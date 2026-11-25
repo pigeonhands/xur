@@ -11,26 +11,26 @@ return
 .SH TYPES
 .SS TcpListener
 .TP
-.B TcpListener::bind(address) -> Result<TcpListener, str>
+.B TcpListener::bind(address) -> Result<TcpListener, io::Error>
 Bind a TCP listener to an address (e.g.\& "127.0.0.1:8080").
 .TP
-.B listener.accept() -> Result<(TcpStream, str), str>
+.B listener.accept() -> Result<(TcpStream, str), io::Error>
 Accept a connection, returning the stream and the peer address.
 .TP
-.B listener.local_addr() -> Result<str, str>
+.B listener.local_addr() -> Result<str, io::Error>
 The listener's bound address.
 .SS TcpStream
 .TP
-.B TcpStream::connect(address) -> Result<TcpStream, str>
+.B TcpStream::connect(address) -> Result<TcpStream, io::Error>
 Connect to a TCP server.
 .TP
 .B stream.write(text)
 Write a string to the stream.
 .TP
-.B stream.read_line() -> Result<str, str>
+.B stream.read_line() -> Result<str, io::Error>
 Read one line from the stream.
 .TP
-.B stream.read(max) -> Result<str, str>
+.B stream.read(max) -> Result<str, io::Error>
 Read up to
 .I max
 bytes and return them as a string.
@@ -39,27 +39,27 @@ bytes and return them as a string.
 Shut down both halves of the connection.
 .SS UdpSocket
 .TP
-.B UdpSocket::bind(address) -> Result<UdpSocket, str>
+.B UdpSocket::bind(address) -> Result<UdpSocket, io::Error>
 Bind a UDP socket.
 .TP
 .B socket.send_to(text, address)
 Send a string as a datagram.
 .TP
-.B socket.recv_from(max) -> Result<(str, str), str>
+.B socket.recv_from(max) -> Result<(str, str), io::Error>
 Receive a datagram, returning the text and the sender's address.
 .TP
-.B socket.local_addr() -> Result<str, str>
+.B socket.local_addr() -> Result<str, io::Error>
 The socket's bound address.
 .SS UnixListener (Unix only)
 .TP
-.B UnixListener::bind(path) -> Result<UnixListener, str>
+.B UnixListener::bind(path) -> Result<UnixListener, io::Error>
 Bind a Unix-domain socket.
 .TP
-.B listener.accept() -> Result<UnixStream, str>
+.B listener.accept() -> Result<UnixStream, io::Error>
 Accept a connection.
 .SS UnixStream (Unix only)
 .TP
-.B UnixStream::connect(path) -> Result<UnixStream, str>
+.B UnixStream::connect(path) -> Result<UnixStream, io::Error>
 Connect to a Unix-domain socket.
 .PP
 Unix streams have the same methods as TCP streams:
@@ -72,7 +72,7 @@ Unix streams have the same methods as TCP streams:
 use std::net;
 use std::io;
 
-fn main() -> Result<(), str> {
+fn main() -> Result<(), io::Error> {
     let listener = net::TcpListener::bind("127.0.0.1:0")?;
     io::println("listening on {}", listener.local_addr()?);
     let (client, addr) = listener.accept()?;
@@ -82,4 +82,5 @@ fn main() -> Result<(), str> {
 }
 .fi
 .SH SEE ALSO
+.BR xur.std.io (7),
 .BR xur.std (7)
