@@ -99,6 +99,10 @@ impl Context for TestCx<'_> {
         value.kind().to_owned()
     }
 
+    fn describe_span(&self, _span: xur_span::Span) -> String {
+        String::new()
+    }
+
     fn type_of(&self, value: &Value) -> xur_resolve::RtType {
         match value {
             Value::Int(i) => i.rt_type(),

@@ -18,7 +18,27 @@ mod unity;
 #[cfg(feature = "unreal")]
 mod unreal;
 
-use xur_runtime::Registry;
+use xur_runtime::registry::Context;
+use xur_runtime::{Registry, RuntimeError};
+
+/// Formats a `RuntimeError` raised inside a native callback (an egui draw fn, a
+/// hook, a dispatch) with its script source location and any `?`-trace notes,
+/// so the log points at the offending line instead of just the message.
+#[allow(dead_code)]
+pub(crate) fn script_error(cx: &dyn Context, e: &RuntimeError) -> String {
+    let mut s = e.message.clone();
+    if let Some(span) = e.span {
+        let loc = cx.describe_span(span);
+        if !loc.is_empty() {
+            s.push_str(&format!(" (at {loc})"));
+        }
+    }
+    for note in &e.notes {
+        s.push_str("\n  ");
+        s.push_str(note);
+    }
+    s
+}
 
 pub(crate) fn register(registry: &Registry) {
     re::register(registry);

@@ -41,7 +41,7 @@ use xur_resolve::{
     NativeVariantDecl, NativeVariantKind, RtType, macros::MacroExpander,
 };
 
-use xur_span::Symbol;
+use xur_span::{Span, Symbol};
 
 use crate::convert::{Builder, ConvertCx};
 use crate::value::NativeObject;
@@ -79,6 +79,10 @@ pub trait Context: ConvertCx {
 
     /// How the type of `value` is named in messages, e.g. `` `Point` ``.
     fn describe_type(&self, value: &Value) -> String;
+    /// A `file:line:col` location for `span`, for reporting errors raised inside
+    /// a native callback (e.g. an egui draw function) where the span would
+    /// otherwise be lost. Returns an empty string if it can't be resolved.
+    fn describe_span(&self, span: Span) -> String;
     /// The runtime type of `value` as a type value, preserving int/float width
     /// (`reflect::type_of`).
     fn type_of(&self, value: &Value) -> RtType;

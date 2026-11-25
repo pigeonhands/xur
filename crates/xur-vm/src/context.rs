@@ -96,6 +96,10 @@ impl Context for Interp<'_> {
         Interp::describe_type(self, value)
     }
 
+    fn describe_span(&self, span: Span) -> String {
+        self.shared.program().krate.source_map.describe_pos(span)
+    }
+
     fn type_of(&self, value: &Value) -> xur_resolve::RtType {
         Interp::type_of(self, value)
     }

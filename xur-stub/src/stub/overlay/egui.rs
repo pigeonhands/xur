@@ -174,9 +174,10 @@ fn register_run(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
 
             let ctx_val = into_value(cx, EguiCtx::from_ctx(&ctx)).expect("EguiCtx registered");
             if let Err(e) = cx.call(&draw, &[ctx_val]) {
-                tracing::error!("draw error: {}", e.message);
+                let msg = crate::stub::script_error(&*cx, &e);
+                tracing::error!("draw error: {msg}");
                 egui::Window::new("xur error").show(&ctx, |ui| {
-                    ui.colored_label(egui::Color32::RED, format!("draw error: {}", e.message));
+                    ui.colored_label(egui::Color32::RED, format!("draw error: {msg}"));
                 });
             }
 
