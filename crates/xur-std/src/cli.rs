@@ -6,7 +6,10 @@ use std::sync::{Arc, Mutex};
 use facet::Facet;
 use xur_runtime::convert::into_value;
 use xur_runtime::registry::XurType;
-use xur_runtime::{NativeObject, Record, Registry, RunResult, RuntimeError, Value, lock};
+use xur_runtime::{
+    NativeObject, OptionalArg, Raise, Record, Registry, RunResult, RuntimeError, Value, XurStr,
+    lock,
+};
 use xur_span::Symbol;
 
 use crate::{error_text, option, result};
@@ -18,6 +21,33 @@ use crate::{error_text, option, result};
 #[derive(Facet)]
 #[facet(opaque)]
 pub struct Args(Mutex<pico_args::Arguments>);
+
+/// A recoverable CLI-parsing error. Match it as `Err(cli::Error::Unexpected(msg))`.
+#[derive(Clone, Facet)]
+#[repr(C)]
+pub enum Error {
+    /// An argument could not be read (missing required value, bad encoding, …).
+    Arg(String),
+    /// Unexpected leftover arguments after parsing.
+    Unexpected(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Arg(m) => f.write_str(m),
+            Error::Unexpected(m) => write!(f, "unexpected arguments: {m}"),
+        }
+    }
+}
+
+/// Builds pico-args keys from a long key, or a short+long pair.
+fn keys_from(first: &str, second: Option<&str>) -> pico_args::Keys {
+    match second {
+        None => pico_args::Keys::from(leak_str(first)),
+        Some(long) => pico_args::Keys::from([leak_str(first), leak_str(long)]),
+    }
+}
 
 fn with_args<R>(object: &NativeObject, f: impl FnOnce(&Args) -> R) -> RunResult<R> {
     object
@@ -31,18 +61,6 @@ fn leak_str(s: &str) -> &'static str {
 
 fn drain_args(inner: &mut pico_args::Arguments) -> Vec<OsString> {
     std::mem::replace(inner, pico_args::Arguments::from_vec(Vec::new())).finish()
-}
-
-fn keys(args: &[Value]) -> Result<pico_args::Keys, RuntimeError> {
-    match args {
-        [Value::Str(long)] => Ok(pico_args::Keys::from(leak_str(long))),
-        [Value::Str(short), Value::Str(long)] => {
-            Ok(pico_args::Keys::from([leak_str(short), leak_str(long)]))
-        }
-        _ => Err(RuntimeError::new(
-            "expected one or two string key arguments",
-        )),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -268,6 +286,7 @@ fn table(cx: &mut dyn xur_runtime::Context, args: &[Value]) -> RunResult<Value> 
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::cli", |module| {
+        module.ty::<Error>("Error");
         // Imperative arg parser
         module.raw_function_returns::<Args>("args", |cx, args| {
             if !args.is_empty() {
@@ -282,41 +301,47 @@ pub(crate) fn register(registry: &Registry) {
         });
         module
             .ty_borrowing::<Args>("Args")
-            .raw_function_returns::<bool>("contains", |_cx, args| {
-                let [Value::Native(object), key_args @ ..] = args else {
-                    return Err(RuntimeError::new("expected an `Args` object"));
-                };
-                let keys = keys(key_args)?;
-                let found = with_args(object, |a| a.0.lock().unwrap().contains(keys))?;
-                Ok(Value::Bool(found))
+            .method(
+                "contains",
+                |a: &Args, key: XurStr, short: OptionalArg<XurStr>| -> bool {
+                    a.0.lock()
+                        .unwrap()
+                        .contains(keys_from(&key, short.0.as_deref()))
+                },
+            )
+            .method(
+                "option",
+                |a: &Args, key: XurStr, short: OptionalArg<XurStr>| -> Raise<Option<String>> {
+                    // The value is returned directly as an Option; a malformed
+                    // value (rare) raises.
+                    Raise(
+                        a.0.lock()
+                            .unwrap()
+                            .opt_value_from_str(keys_from(&key, short.0.as_deref()))
+                            .map_err(|e| RuntimeError::new(error_text(e))),
+                    )
+                },
+            )
+            .method(
+                "value",
+                |a: &Args, key: XurStr, short: OptionalArg<XurStr>| -> Result<String, Error> {
+                    a.0.lock()
+                        .unwrap()
+                        .value_from_str(keys_from(&key, short.0.as_deref()))
+                        .map_err(|e| Error::Arg(error_text(e)))
+                },
+            )
+            .method("subcommand", |a: &Args| -> Result<Option<String>, Error> {
+                a.0.lock()
+                    .unwrap()
+                    .subcommand()
+                    .map_err(|e| Error::Arg(error_text(e)))
             })
-            .raw_function("option", |cx, args| {
-                let [Value::Native(object), key_args @ ..] = args else {
-                    return Err(RuntimeError::new("expected an `Args` object"));
-                };
-                let keys = keys(key_args)?;
-                let value: Option<String> =
-                    with_args(object, |a| a.0.lock().unwrap().opt_value_from_str(keys))?
-                        .map_err(|e| RuntimeError::new(error_text(e)))?;
-                Ok(option(cx, value.map(|s| Value::str(&s))))
-            })
-            .raw_function_returns::<String>("value", |_cx, args| {
-                let [Value::Native(object), key_args @ ..] = args else {
-                    return Err(RuntimeError::new("expected an `Args` object"));
-                };
-                let keys = keys(key_args)?;
-                let value: String =
-                    with_args(object, |a| a.0.lock().unwrap().value_from_str(keys))?
-                        .map_err(|e| RuntimeError::new(error_text(e)))?;
-                Ok(Value::str(&value))
-            })
-            .method("subcommand", |a: &Args| -> Result<Option<String>, String> {
-                a.0.lock().unwrap().subcommand().map_err(error_text)
-            })
-            .method("free", |a: &Args| -> Result<Option<String>, String> {
-                // A parse failure is recoverable: hand the script a Result, not a
-                // fatal raise.
-                a.0.lock().unwrap().opt_free_from_str().map_err(error_text)
+            .method("free", |a: &Args| -> Result<Option<String>, Error> {
+                a.0.lock()
+                    .unwrap()
+                    .opt_free_from_str()
+                    .map_err(|e| Error::Arg(error_text(e)))
             })
             .raw_function_returns_xur("remaining", XurType::list::<String>(), |_cx, args| {
                 let [Value::Native(object)] = args else {
@@ -330,7 +355,7 @@ pub(crate) fn register(registry: &Registry) {
                         .collect(),
                 ))
             })
-            .method("finish", |a: &Args| -> Result<(), String> {
+            .method("finish", |a: &Args| -> Result<(), Error> {
                 let remaining = drain_args(&mut a.0.lock().unwrap());
                 if remaining.is_empty() {
                     Ok(())
@@ -339,7 +364,7 @@ pub(crate) fn register(registry: &Registry) {
                         .iter()
                         .map(|os| os.to_string_lossy().into_owned())
                         .collect();
-                    Err(format!("unexpected arguments: {}", names.join(", ")))
+                    Err(Error::Unexpected(names.join(", ")))
                 }
             });
         // Declarative parsing

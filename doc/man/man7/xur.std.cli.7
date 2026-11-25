@@ -27,16 +27,16 @@ The value of a named option (e.g.\&
 .BR \(dq\-\-output\(dq ).
 Consumes the flag and its value.
 .TP
-.B value(name) -> Result<str, str>
+.B value(name) -> Result<str, cli::Error>
 Like
 .BR option ,
 but returns an error if the option is missing.
 .TP
-.B subcommand() -> Option<str>
+.B subcommand() -> Result<Option<str>, cli::Error>
 The first free argument, if it does not start with
 .BR \- .
 .TP
-.B free() -> Result<Option<str>, str>
+.B free() -> Result<Option<str>, cli::Error>
 The next free (non-flag) argument, or
 .B None
 if there are none. Errors only if the argument is not valid UTF-8, so thread it
@@ -46,12 +46,12 @@ with
 .B remaining() -> [str]
 All remaining arguments, including flags.
 .TP
-.B finish() -> Result<(), str>
+.B finish() -> Result<(), cli::Error>
 Verify that all arguments were consumed. Returns an error naming
 any unexpected arguments.
 .SS Declarative parsing
 .TP
-.B cli::parse(specs) -> Result<record, str>
+.B cli::parse(specs) -> Result<record, cli::Error>
 Parse arguments from a list of spec records. Each spec has a
 .B name
 and optional
@@ -108,6 +108,10 @@ fn main() -> Result<()> {
     Ok(())
 }
 .fi
+.SH ERRORS
+.B cli::Error
+is a matchable enum: \fBArg(str)\fR (a bad/missing argument) and
+\fBUnexpected(str)\fR (leftover arguments at finish).
 .SH SEE ALSO
 .BR xur.std (7),
 .BR xur.std.io (7)
