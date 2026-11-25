@@ -131,3 +131,73 @@ impl<T> From<Result<T, String>> for Res<T> {
         Res(result)
     }
 }
+
+/// A typed-function **argument** that accepts a value of one of several types.
+///
+/// `E` is an enum (defined with the [`one_of!`](crate::one_of) macro) whose
+/// variants each hold a [`FromValue`] type. `OneOf<E>` tries them in order and
+/// builds the first that matches, so a `.function`/`.method` can take a union
+/// argument — e.g. a key that is an int index or a string name — instead of
+/// hand-matching `Value` variants in a `raw_function`.
+pub struct OneOf<E>(pub E);
+
+/// Builds one of several typed variants from a runtime value, for [`OneOf`].
+/// Implemented by the [`one_of!`](crate::one_of) macro, not by hand.
+pub trait OneOfVariants: Sized + Send + 'static {
+    fn try_from_value(cx: &dyn ConvertCx, value: &Value) -> RunResult<Self>;
+}
+
+impl<E: OneOfVariants> FromValue for OneOf<E> {
+    fn from_value(cx: &dyn ConvertCx, value: &Value) -> RunResult<Self> {
+        Ok(OneOf(E::try_from_value(cx, value)?))
+    }
+}
+
+/// Defines an enum for use as a [`OneOf`](crate::OneOf) union argument.
+///
+/// Each variant holds one [`FromValue`](crate::FromValue) type; at the call site
+/// `OneOf<Name>` tries the variants top-to-bottom and builds the first whose
+/// type matches the runtime value, so put the most specific types first.
+///
+/// ```ignore
+/// one_of! {
+///     /// A CLI key: a positional index or a flag name.
+///     pub enum ArgKey {
+///         Index(i64),
+///         Name(XurStr),
+///     }
+/// }
+/// // fn arg(&self, key: OneOf<ArgKey>) -> ... { match key.0 { ArgKey::Index(i) => .., ArgKey::Name(n) => .. } }
+/// ```
+#[macro_export]
+macro_rules! one_of {
+    (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $( $(#[$vmeta:meta])* $variant:ident($ty:ty) ),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        $vis enum $name {
+            $( $(#[$vmeta])* $variant($ty) ),+
+        }
+
+        impl $crate::OneOfVariants for $name {
+            fn try_from_value(
+                cx: &dyn $crate::convert::ConvertCx,
+                value: &$crate::Value,
+            ) -> $crate::RunResult<Self> {
+                $(
+                    if let Ok(v) = <$ty as $crate::FromValue>::from_value(cx, value) {
+                        return Ok(Self::$variant(v));
+                    }
+                )+
+                Err($crate::RuntimeError::new(concat!(
+                    "expected one of the types accepted by `",
+                    stringify!($name),
+                    "`"
+                )))
+            }
+        }
+    };
+}

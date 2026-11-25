@@ -1,16 +1,32 @@
 use std::time;
 
 use facet::Facet;
-use xur_runtime::convert::into_value;
 use xur_runtime::registry::XurType;
-use xur_runtime::{Context, Registry, RunResult, RuntimeError, Value};
+use xur_runtime::{Context, OneOf, Raise, Registry, RunResult, RuntimeError, Value, one_of};
+
+one_of! {
+    /// A number of seconds: a whole count or a fractional value.
+    enum Secs {
+        Int(i64),
+        Float(f64),
+    }
+}
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::time", |module| {
         module
             .function("now", || Instant(time::Instant::now()))
             .raw_function_returns_xur("sleep", XurType::UNIT, time_sleep)
-            .raw_function_returns::<Duration>("from_secs", dur_from_secs)
+            .function("from_secs", |secs: OneOf<Secs>| -> Raise<Duration> {
+                // `from_secs` takes an int or a float — a OneOf union arg.
+                let dur = match secs.0 {
+                    Secs::Int(n) => u64::try_from(n)
+                        .map(time::Duration::from_secs)
+                        .map_err(|_| RuntimeError::new(format!("{n} is not a valid duration"))),
+                    Secs::Float(f) => Ok(time::Duration::from_secs_f64(f)),
+                };
+                Raise(dur.map(Duration))
+            })
             .named_function("from_millis", &["ms"], |ms: i64| {
                 Duration(time::Duration::from_millis(ms as u64))
             });
@@ -60,18 +76,6 @@ impl std::fmt::Display for Duration {
             write!(f, "{}ns", d.as_nanos())
         }
     }
-}
-
-fn dur_from_secs(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
-    let secs = match args {
-        [Value::Int(n)] => time::Duration::from_secs(
-            n.to_u64()
-                .ok_or_else(|| RuntimeError::new(format!("{n} is not a valid duration")))?,
-        ),
-        [Value::Float(f)] => time::Duration::from_secs_f64(f.as_f64()),
-        _ => return Err(RuntimeError::new("`from_secs` takes a number")),
-    };
-    into_value(cx, Duration(secs))
 }
 
 fn time_sleep(_cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {

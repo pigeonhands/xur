@@ -8,7 +8,10 @@ pub mod registry;
 mod value;
 
 pub use error::{RunResult, RuntimeError};
-pub use marshal::{FromValue, IntoXurValue, Opt, Raise, Res, XurBytes, XurList, XurStr};
+pub use marshal::{
+    FromValue, IntoXurValue, OneOf, OneOfVariants, Opt, Raise, Res, XurBytes, XurList, XurPtr,
+    XurStr,
+};
 pub use reflect::{AdtInfo, FieldInfo, FnInfo, TypeRef};
 pub use registry::{Context, Registry};
 pub use value::{

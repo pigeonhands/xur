@@ -6,12 +6,17 @@
 
 use std::time;
 use std::io;
+use std::assert;
 
 fn fib(n: i64) -> i64 {
     if n <= 1 { n } else { fib(n - 1) + fib(n - 2) }
 }
 
 fn main() {
+    // from_secs takes either an int or a float — a OneOf union argument.
+    assert::is_eq(time::from_secs(5).secs(), 5);
+    assert::is_eq(time::from_secs(2.5).millis(), 2500);
+
     let start = time::now();
     let result = fib(30);
     let elapsed = start.elapsed();
