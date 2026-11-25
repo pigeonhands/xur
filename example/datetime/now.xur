@@ -22,7 +22,7 @@ fn main() -> Result<()> {
     io::println("formatted: {}", now.format("%Y-%m-%d %H:%M:%S"));
 
     // from a unix timestamp
-    let epoch = datetime::from_timestamp(0);
+    let epoch = datetime::from_timestamp(0)?;
     io::println("epoch: {}", epoch);
 
     // parse an ISO string
