@@ -18,10 +18,41 @@ use facet::Facet;
 use unrealkit::UeVersion;
 use xur_runtime::convert::into_value;
 use xur_runtime::registry::Context;
-use xur_runtime::{Registry, RuntimeError, Value};
+use xur_runtime::{Registry, RuntimeError, Value, XurStr};
 
 static SDK: OnceLock<unrealkit::Sdk> = OnceLock::new();
 static PROCESS_EVENT: OnceLock<unrealkit::ProcessEventFn> = OnceLock::new();
+
+/// A recoverable Unreal error. Match it as `Err(unreal::Error::NotInitialized)`.
+#[derive(Clone, Facet)]
+#[repr(C)]
+pub enum Error {
+    /// The SDK was not initialized — call `unreal::init()` first.
+    NotInitialized,
+    /// A lookup found nothing (e.g. no UObjects for a vtable read).
+    NotFound,
+    /// An address or index was out of range.
+    OutOfRange,
+    /// `ProcessEvent` was already set.
+    AlreadySet,
+    /// The UFunction has no native pointer to hook.
+    NoNativePointer,
+    /// A hook operation failed, with its message.
+    Hook(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::NotInitialized => f.write_str("unreal SDK not initialized — call init() first"),
+            Error::NotFound => f.write_str("not found"),
+            Error::OutOfRange => f.write_str("address or index out of range"),
+            Error::AlreadySet => f.write_str("ProcessEvent already set"),
+            Error::NoNativePointer => f.write_str("UFunction has no native pointer"),
+            Error::Hook(m) => write!(f, "hook failed: {m}"),
+        }
+    }
+}
 
 fn err(msg: impl std::fmt::Display) -> RuntimeError {
     RuntimeError::new(msg.to_string())
@@ -32,10 +63,10 @@ fn get_sdk() -> Result<&'static unrealkit::Sdk, RuntimeError> {
         .ok_or_else(|| err("unreal SDK not initialized — call unreal::init() first"))
 }
 
-/// `get_sdk` as a recoverable `String` error, for typed methods that return a
+/// `get_sdk` as the matchable `unreal::Error`, for typed methods that return a
 /// `Result` (an uninitialised SDK is something a script can handle, not fatal).
-fn sdk_ref() -> Result<&'static unrealkit::Sdk, String> {
-    get_sdk().map_err(|e| e.to_string())
+fn sdk_ref() -> Result<&'static unrealkit::Sdk, Error> {
+    SDK.get().ok_or(Error::NotInitialized)
 }
 
 fn xur_option(cx: &dyn Context, value: Option<Value>) -> Value {
@@ -146,6 +177,7 @@ impl std::fmt::Display for XurUnrealFunction {
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::stub::unreal", |m| {
+        m.ty::<Error>("Error");
         // init(version: int, text_base: ptr, text_size: int) -> Result<UnrealSdk>
         m.raw_function_returns::<XurUnrealSdk>("init", |cx, args| {
             let (version_int, text_base, text_size) = match args {
@@ -271,31 +303,24 @@ pub(crate) fn register(registry: &Registry) {
         });
 
         // set_process_event(addr: int) -> ()
-        m.function("set_process_event", |addr: i64| -> Result<(), String> {
-            let addr = usize::try_from(addr).map_err(|_| "address out of range".to_string())?;
+        m.function("set_process_event", |addr: i64| -> Result<(), Error> {
+            let addr = usize::try_from(addr).map_err(|_| Error::OutOfRange)?;
             let fn_ptr: unrealkit::ProcessEventFn = unsafe { std::mem::transmute(addr) };
-            PROCESS_EVENT
-                .set(fn_ptr)
-                .map_err(|_| "ProcessEvent already set".to_string())?;
+            PROCESS_EVENT.set(fn_ptr).map_err(|_| Error::AlreadySet)?;
             Ok(())
         });
 
         // set_process_event_vtable(index: int) -> ()
         m.function(
             "set_process_event_vtable",
-            |index: i64| -> Result<(), String> {
+            |index: i64| -> Result<(), Error> {
                 let sdk = sdk_ref()?;
-                let obj = sdk
-                    .objects()
-                    .next()
-                    .ok_or("no UObjects found for vtable read")?;
+                let obj = sdk.objects().next().ok_or(Error::NotFound)?;
                 let vtable_ptr = unsafe { *(obj.ptr() as *const *const *const u8) };
-                let idx = usize::try_from(index).map_err(|_| "index out of range".to_string())?;
+                let idx = usize::try_from(index).map_err(|_| Error::OutOfRange)?;
                 let fn_ptr = unsafe { *vtable_ptr.add(idx) };
                 let pe: unrealkit::ProcessEventFn = unsafe { std::mem::transmute(fn_ptr) };
-                PROCESS_EVENT
-                    .set(pe)
-                    .map_err(|_| "ProcessEvent already set".to_string())?;
+                PROCESS_EVENT.set(pe).map_err(|_| Error::AlreadySet)?;
                 Ok(())
             },
         );
@@ -329,7 +354,7 @@ pub(crate) fn register(registry: &Registry) {
             })
             .method(
                 "is_a",
-                |this: &XurUnrealObject, class_name: String| -> Result<bool, String> {
+                |this: &XurUnrealObject, class_name: XurStr| -> Result<bool, Error> {
                     let sdk = sdk_ref()?;
                     let uobj = unrealkit::UObject::new(this.0, &sdk.names);
                     Ok(uobj.is_a(&class_name))
@@ -391,7 +416,7 @@ pub(crate) fn register(registry: &Registry) {
             })
             .method(
                 "children",
-                |this: &XurUnrealClass| -> Result<Vec<String>, String> {
+                |this: &XurUnrealClass| -> Result<Vec<String>, Error> {
                     let sdk = sdk_ref()?;
                     let ucls = unrealkit::UClass::new(this.0, &sdk.names);
                     Ok(ucls
@@ -406,7 +431,7 @@ pub(crate) fn register(registry: &Registry) {
             })
             .method(
                 "hierarchy",
-                |this: &XurUnrealClass| -> Result<Vec<String>, String> {
+                |this: &XurUnrealClass| -> Result<Vec<String>, Error> {
                     let sdk = sdk_ref()?;
                     let ucls = unrealkit::UClass::new(this.0, &sdk.names);
                     Ok(ucls.class_hierarchy().map(|c| c.name()).collect())
@@ -432,7 +457,7 @@ pub(crate) fn register(registry: &Registry) {
             })
             .method(
                 "properties",
-                |this: &XurUnrealClass| -> Result<Vec<XurUnrealProperty>, String> {
+                |this: &XurUnrealClass| -> Result<Vec<XurUnrealProperty>, Error> {
                     let sdk = sdk_ref()?;
                     let ucls = unrealkit::UClass::new(this.0, &sdk.names);
                     Ok(ucls
@@ -443,7 +468,7 @@ pub(crate) fn register(registry: &Registry) {
             )
             .method(
                 "all_properties",
-                |this: &XurUnrealClass| -> Result<Vec<XurUnrealProperty>, String> {
+                |this: &XurUnrealClass| -> Result<Vec<XurUnrealProperty>, Error> {
                     let sdk = sdk_ref()?;
                     let ucls = unrealkit::UClass::new(this.0, &sdk.names);
                     Ok(ucls
@@ -473,7 +498,7 @@ pub(crate) fn register(registry: &Registry) {
             })
             .method(
                 "methods",
-                |this: &XurUnrealClass| -> Result<Vec<XurUnrealFunction>, String> {
+                |this: &XurUnrealClass| -> Result<Vec<XurUnrealFunction>, Error> {
                     let sdk = sdk_ref()?;
                     let ucls = unrealkit::UClass::new(this.0, &sdk.names);
                     Ok(ucls
@@ -484,7 +509,7 @@ pub(crate) fn register(registry: &Registry) {
             )
             .method(
                 "all_methods",
-                |this: &XurUnrealClass| -> Result<Vec<XurUnrealFunction>, String> {
+                |this: &XurUnrealClass| -> Result<Vec<XurUnrealFunction>, Error> {
                     let sdk = sdk_ref()?;
                     let ucls = unrealkit::UClass::new(this.0, &sdk.names);
                     Ok(ucls
@@ -573,7 +598,7 @@ pub(crate) fn register(registry: &Registry) {
             })
             .method(
                 "signature",
-                |this: &XurUnrealFunction| -> Result<String, String> {
+                |this: &XurUnrealFunction| -> Result<String, Error> {
                     let sdk = sdk_ref()?;
                     let func = unrealkit::UFunction::new(this.0, &sdk.names);
                     Ok(func.signature())
@@ -581,7 +606,7 @@ pub(crate) fn register(registry: &Registry) {
             )
             .method(
                 "params",
-                |this: &XurUnrealFunction| -> Result<Vec<XurUnrealProperty>, String> {
+                |this: &XurUnrealFunction| -> Result<Vec<XurUnrealProperty>, Error> {
                     let sdk = sdk_ref()?;
                     let func = unrealkit::UFunction::new(this.0, &sdk.names);
                     Ok(func.params().map(|p| XurUnrealProperty(p.ptr())).collect())
@@ -589,19 +614,18 @@ pub(crate) fn register(registry: &Registry) {
             )
             .method(
                 "hook",
-                |this: &XurUnrealFunction, detour_addr: i64| -> Result<i64, String> {
-                    let detour = usize::try_from(detour_addr)
-                        .map_err(|_| "detour_addr out of range".to_string())?;
+                |this: &XurUnrealFunction, detour_addr: i64| -> Result<i64, Error> {
+                    let detour = usize::try_from(detour_addr).map_err(|_| Error::OutOfRange)?;
                     let sdk = sdk_ref()?;
                     let func = unrealkit::UFunction::new(this.0, &sdk.names);
                     let native = func.native_func_ptr();
                     if native.is_null() {
-                        return Err("UFunction has no native pointer".to_string());
+                        return Err(Error::NoNativePointer);
                     }
                     let mut hook =
                         unsafe { hooking::Hook::create(native as *mut u8, detour as *mut u8) }
-                            .map_err(|e| e.to_string())?;
-                    unsafe { hook.apply_hook() }.map_err(|e| e.to_string())?;
+                            .map_err(|e| Error::Hook(e.to_string()))?;
+                    unsafe { hook.apply_hook() }.map_err(|e| Error::Hook(e.to_string()))?;
                     let original = hook.original_function().as_ptr() as usize;
                     std::mem::forget(hook);
                     Ok(original as i64)
