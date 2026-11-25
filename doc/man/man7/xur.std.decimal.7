@@ -27,13 +27,16 @@ take or return decimals.
 .B from_int(value) -> Decimal
 Create a decimal from an integer.
 .TP
-.B from_float(value) -> Result<Decimal, str>
-Create a decimal from a float. Returns an error if the float
-cannot be represented exactly (e.g. NaN, infinity).
+.B from_float(value) -> Result<Decimal, Error>
+Create a decimal from a float.
+.B Err(decimal::Error::OutOfRange)
+if the float cannot be represented (e.g. NaN, infinity).
 .TP
-.B from_str(value) -> Result<Decimal, str>
+.B from_str(value) -> Result<Decimal, Error>
 Parse a decimal from a string such as
 .BR \(dq3.14\(dq " or " \(dq\-100.5\(dq .
+.B Err(decimal::Error::Parse)
+if the string is not a valid decimal.
 .SH METHODS
 .TP
 .B scale() -> int
@@ -62,12 +65,25 @@ Round to
 .I dp
 decimal places.
 .TP
-.B to_int() -> int
-Convert to an integer, truncating towards zero. Returns 0 if the
-value is out of range.
+.B to_int() -> Result<int, Error>
+Convert to an integer, truncating towards zero.
+.B Err(decimal::Error::OutOfRange)
+if the value does not fit in a 64-bit integer.
 .TP
-.B to_float() -> float
-Convert to a 64-bit float. Returns 0.0 if the value is out of range.
+.B to_float() -> Result<float, Error>
+Convert to a 64-bit float.
+.B Err(decimal::Error::OutOfRange)
+if the value does not fit.
+.SH ERRORS
+.B decimal::Error
+is a matchable enum:
+.TP
+.B OutOfRange
+A value that does not fit the requested numeric type, or a float that cannot be
+represented as a decimal.
+.TP
+.B Parse
+A string that is not a valid decimal number.
 .SH EXAMPLES
 .nf
 use std::decimal;

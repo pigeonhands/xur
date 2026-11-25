@@ -2,12 +2,33 @@
 
 use facet::Facet;
 use rust_decimal::Decimal;
-use xur_runtime::Registry;
+use xur_runtime::{Registry, XurStr};
 
 /// Wrapper so we can derive Facet and register as a native type.
 #[derive(Clone, Copy, Facet)]
 #[facet(opaque)]
 pub struct XurDecimal(pub Decimal);
+
+/// A recoverable error from a `std::decimal` operation. Scripts can match the
+/// variant, e.g. `Err(decimal::Error::Parse(msg))`.
+#[derive(Clone, Copy, Facet)]
+#[repr(C)]
+pub enum Error {
+    /// The value does not fit the requested numeric type, or a float cannot be
+    /// represented as a decimal.
+    OutOfRange,
+    /// The string is not a valid decimal number.
+    Parse,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Error::OutOfRange => "value out of range for the target type",
+            Error::Parse => "invalid decimal string",
+        })
+    }
+}
 
 impl std::fmt::Display for XurDecimal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -54,6 +75,8 @@ impl XurDecimal {
 pub(crate) fn register(registry: &Registry) {
     let mut m = registry.module("std::decimal");
 
+    m.ty::<Error>("Error");
+
     m.ty::<XurDecimal>("Decimal")
         .method("scale", |d: &XurDecimal| -> i64 { d.0.scale() as i64 })
         .method("is_sign_negative", |d: &XurDecimal| -> bool {
@@ -77,15 +100,13 @@ pub(crate) fn register(registry: &Registry) {
         .method("round_dp", |d: &XurDecimal, dp: i64| -> XurDecimal {
             XurDecimal(d.0.round_dp(dp as u32))
         })
-        .method("to_int", |d: &XurDecimal| -> Result<i64, String> {
+        .method("to_int", |d: &XurDecimal| -> Result<i64, Error> {
             use rust_decimal::prelude::ToPrimitive;
-            d.0.to_i64()
-                .ok_or_else(|| format!("{} does not fit in i64", d.0))
+            d.0.to_i64().ok_or(Error::OutOfRange)
         })
-        .method("to_float", |d: &XurDecimal| -> Result<f64, String> {
+        .method("to_float", |d: &XurDecimal| -> Result<f64, Error> {
             use rust_decimal::prelude::ToPrimitive;
-            d.0.to_f64()
-                .ok_or_else(|| format!("{} does not fit in f64", d.0))
+            d.0.to_f64().ok_or(Error::OutOfRange)
         });
 
     m.named_function("from_int", &["value"], |value: i64| -> XurDecimal {
@@ -94,20 +115,20 @@ pub(crate) fn register(registry: &Registry) {
     m.named_function(
         "from_float",
         &["value"],
-        |value: f64| -> Result<XurDecimal, String> {
+        |value: f64| -> Result<XurDecimal, Error> {
             Decimal::try_from(value)
                 .map(XurDecimal)
-                .map_err(|e| e.to_string())
+                .map_err(|_| Error::OutOfRange)
         },
     );
     m.named_function(
         "from_str",
         &["value"],
-        |value: String| -> Result<XurDecimal, String> {
+        |value: XurStr| -> Result<XurDecimal, Error> {
             value
                 .parse::<Decimal>()
                 .map(XurDecimal)
-                .map_err(|e| e.to_string())
+                .map_err(|_| Error::Parse)
         },
     );
 }

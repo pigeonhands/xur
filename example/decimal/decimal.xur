@@ -30,13 +30,20 @@ fn main() -> Result<()> {
     io::println("b round = {}", b.round());
     io::println("b round_dp(1) = {}", b.round_dp(1));
 
-    // Conversion
-    io::println("c as int   = {}", c.to_int());
-    io::println("c as float = {}", c.to_float());
+    // Conversion (to_int/to_float return a Result — thread it with ?)
+    io::println("c as int   = {}", c.to_int()?);
+    io::println("c as float = {}", c.to_float()?);
 
     // Absolute value
     let neg = decimal::from_int(-42);
     io::println("{}.abs() = {}", neg, neg.abs());
+
+    // Errors are a matchable enum, decimal::Error
+    match decimal::from_str("not a number") {
+        Ok(d) => io::println("parsed: {}", d),
+        Err(decimal::Error::Parse) => io::println("invalid decimal string"),
+        Err(decimal::Error::OutOfRange) => io::println("value out of range"),
+    }
 
     Ok(())
 }
