@@ -19,7 +19,12 @@ pub(crate) fn declare(
     repr_values: &mut HashMap<DefId, i64>,
     modules: &[NativeModule],
 ) -> HashMap<Symbol, DefId> {
-    let mut declarer = Declarer { defs, scopes, lazy, repr_values };
+    let mut declarer = Declarer {
+        defs,
+        scopes,
+        lazy,
+        repr_values,
+    };
     modules
         .iter()
         .map(|module| {
@@ -42,7 +47,13 @@ pub(crate) fn populate(
     path: Vec<String>,
     contents: &NativeModule,
 ) {
-    Declarer { defs, scopes, lazy, repr_values }.contents(def, contents, path);
+    Declarer {
+        defs,
+        scopes,
+        lazy,
+        repr_values,
+    }
+    .contents(def, contents, path);
 }
 
 struct Declarer<'a> {

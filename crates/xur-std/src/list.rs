@@ -4,11 +4,11 @@
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
+use xur_runtime::registry::{ElemHint, XurType};
 use xur_runtime::{
     BuiltinType, IntValue, Opt, Raise, Registry, RunResult, RuntimeError, Value, XurList, lock,
     with_pair,
 };
-use xur_runtime::registry::{ElemHint, XurType};
 
 use crate::option;
 
@@ -22,12 +22,20 @@ pub(crate) fn register(registry: &Registry) {
         .method_mut("push", |list: &mut Vec<Value>, item: Value| {
             list.push(item);
         })
-        .method_mut("pop", |list: &mut Vec<Value>| -> Opt<Value> { Opt(list.pop()) })
-        .method("get", |list: &[Value], index: i64| -> Opt<Value> {
-            Opt(usize::try_from(index).ok().and_then(|i| list.get(i).cloned()))
+        .method_mut("pop", |list: &mut Vec<Value>| -> Opt<Value> {
+            Opt(list.pop())
         })
-        .method("first", |list: &[Value]| -> Opt<Value> { Opt(list.first().cloned()) })
-        .method("last", |list: &[Value]| -> Opt<Value> { Opt(list.last().cloned()) })
+        .method("get", |list: &[Value], index: i64| -> Opt<Value> {
+            Opt(usize::try_from(index)
+                .ok()
+                .and_then(|i| list.get(i).cloned()))
+        })
+        .method("first", |list: &[Value]| -> Opt<Value> {
+            Opt(list.first().cloned())
+        })
+        .method("last", |list: &[Value]| -> Opt<Value> {
+            Opt(list.last().cloned())
+        })
         .raw_function_returns_xur("insert", XurType::UNIT, |_, args| {
             let (list, [index, item]) = receiver(args)? else {
                 return arity(2);
@@ -37,17 +45,24 @@ pub(crate) fn register(registry: &Registry) {
             items.insert(index, item.clone());
             Ok(Value::Unit)
         })
-        .method_mut("remove", |list: &mut Vec<Value>, index: i64| -> Raise<Value> {
-            Raise((|| {
-                let index = position(index, list.len(), list.len())?;
-                Ok(list.remove(index))
-            })())
-        })
+        .method_mut(
+            "remove",
+            |list: &mut Vec<Value>, index: i64| -> Raise<Value> {
+                Raise((|| {
+                    let index = position(index, list.len(), list.len())?;
+                    Ok(list.remove(index))
+                })())
+            },
+        )
         .method("contains", |list: &[Value], item: Value| -> bool {
             list.contains(&item)
         })
-        .method_mut("clear", |list: &mut Vec<Value>| { list.clear(); })
-        .method_mut("reverse", |list: &mut Vec<Value>| { list.reverse(); })
+        .method_mut("clear", |list: &mut Vec<Value>| {
+            list.clear();
+        })
+        .method_mut("reverse", |list: &mut Vec<Value>| {
+            list.reverse();
+        })
         .method("extend", |list: &XurList, other: XurList| {
             // Copy first: `xs.extend(xs)` locks the same list twice.
             let others = lock(&other.0).clone();
@@ -76,21 +91,25 @@ pub(crate) fn register(registry: &Registry) {
             }
             Ok(Value::list(result))
         })
-        .raw_function_returns_xur("filter", XurType::List(Some(ElemHint::Param(0))), |cx, args| {
-            let (list, [f]) = receiver(args)? else {
-                return arity(1);
-            };
-            let items = lock(list).clone();
-            let mut result = Vec::new();
-            for item in items {
-                match cx.call(f, std::slice::from_ref(&item))? {
-                    Value::Bool(true) => result.push(item),
-                    Value::Bool(false) => {}
-                    _ => return Err(RuntimeError::new("filter predicate must return a bool")),
+        .raw_function_returns_xur(
+            "filter",
+            XurType::List(Some(ElemHint::Param(0))),
+            |cx, args| {
+                let (list, [f]) = receiver(args)? else {
+                    return arity(1);
+                };
+                let items = lock(list).clone();
+                let mut result = Vec::new();
+                for item in items {
+                    match cx.call(f, std::slice::from_ref(&item))? {
+                        Value::Bool(true) => result.push(item),
+                        Value::Bool(false) => {}
+                        _ => return Err(RuntimeError::new("filter predicate must return a bool")),
+                    }
                 }
-            }
-            Ok(Value::list(result))
-        })
+                Ok(Value::list(result))
+            },
+        )
         .raw_function_returns::<String>("join", |cx, args| {
             let (list, [Value::Str(separator)]) = receiver(args)? else {
                 return Err(RuntimeError::new("`join` takes a separator string"));
@@ -172,11 +191,7 @@ pub(crate) fn register(registry: &Registry) {
                         break;
                     }
                     Value::Bool(false) => {}
-                    _ => {
-                        return Err(RuntimeError::new(
-                            "find_index predicate must return a bool",
-                        ))
-                    }
+                    _ => return Err(RuntimeError::new("find_index predicate must return a bool")),
                 }
             }
             Ok(option(cx, found))
@@ -412,9 +427,9 @@ fn arity(expected: usize) -> RunResult<Value> {
 
 fn int(value: &Value) -> RunResult<i64> {
     match value {
-        Value::Int(i) => i.to_i64().ok_or_else(|| {
-            RuntimeError::new(format!("{i} does not fit in i64"))
-        }),
+        Value::Int(i) => i
+            .to_i64()
+            .ok_or_else(|| RuntimeError::new(format!("{i} does not fit in i64"))),
         other => Err(RuntimeError::new(format!(
             "expected an integer index, found {}",
             other.kind()

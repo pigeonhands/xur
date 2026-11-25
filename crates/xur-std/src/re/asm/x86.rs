@@ -61,14 +61,16 @@ pub(super) fn register(_registry: &Registry, asm: &mut ModuleBuilder<'_>) {
 }
 
 fn register_enums(x86: &mut ModuleBuilder<'_>) {
-    let codes: Vec<(&str, i64)> = CODE_MAP.iter().map(|(name, code)| {
-        (name.as_str(), *code as i64)
-    }).collect();
+    let codes: Vec<(&str, i64)> = CODE_MAP
+        .iter()
+        .map(|(name, code)| (name.as_str(), *code as i64))
+        .collect();
     x86.repr_enum("Code", &codes);
 
-    let regs: Vec<(&str, i64)> = REG_MAP.iter().map(|(name, reg)| {
-        (name.as_str(), *reg as i64)
-    }).collect();
+    let regs: Vec<(&str, i64)> = REG_MAP
+        .iter()
+        .map(|(name, reg)| (name.as_str(), *reg as i64))
+        .collect();
     x86.repr_enum("Register", &regs);
 }
 
@@ -79,8 +81,19 @@ fn register_enums(x86: &mut ModuleBuilder<'_>) {
 /// `bitness` is 16, 32 or 64. `ip` defaults to 0.
 fn decode(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     let (bitness, data, ip) = match args {
-        [Value::Int(b), Value::Bytes(data)] => (b.to_i64().ok_or_else(|| RuntimeError::new(format!("{b} is not a valid bitness")))?, data, 0u64),
-        [Value::Int(b), Value::Bytes(data), Value::Int(ip)] => (b.to_i64().ok_or_else(|| RuntimeError::new(format!("{b} is not a valid bitness")))?, data, ip.to_u64().ok_or_else(|| RuntimeError::new(format!("{ip} is not a valid address")))?),
+        [Value::Int(b), Value::Bytes(data)] => (
+            b.to_i64()
+                .ok_or_else(|| RuntimeError::new(format!("{b} is not a valid bitness")))?,
+            data,
+            0u64,
+        ),
+        [Value::Int(b), Value::Bytes(data), Value::Int(ip)] => (
+            b.to_i64()
+                .ok_or_else(|| RuntimeError::new(format!("{b} is not a valid bitness")))?,
+            data,
+            ip.to_u64()
+                .ok_or_else(|| RuntimeError::new(format!("{ip} is not a valid address")))?,
+        ),
         _ => {
             return Err(RuntimeError::new(
                 "`decode` takes (bitness, bytes) or (bitness, bytes, ip)",
@@ -104,8 +117,19 @@ fn decode(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
 /// Re-encodes the instructions at the given `ip` (default 0).
 fn encode(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     let (bitness, list, ip) = match args {
-        [Value::Int(b), Value::List(list)] => (b.to_i64().ok_or_else(|| RuntimeError::new(format!("{b} is not a valid bitness")))?, list, 0u64),
-        [Value::Int(b), Value::List(list), Value::Int(ip)] => (b.to_i64().ok_or_else(|| RuntimeError::new(format!("{b} is not a valid bitness")))?, list, ip.to_u64().ok_or_else(|| RuntimeError::new(format!("{ip} is not a valid address")))?),
+        [Value::Int(b), Value::List(list)] => (
+            b.to_i64()
+                .ok_or_else(|| RuntimeError::new(format!("{b} is not a valid bitness")))?,
+            list,
+            0u64,
+        ),
+        [Value::Int(b), Value::List(list), Value::Int(ip)] => (
+            b.to_i64()
+                .ok_or_else(|| RuntimeError::new(format!("{b} is not a valid bitness")))?,
+            list,
+            ip.to_u64()
+                .ok_or_else(|| RuntimeError::new(format!("{ip} is not a valid address")))?,
+        ),
         _ => {
             return Err(RuntimeError::new(
                 "`encode` takes (bitness, instructions) or (bitness, instructions, ip)",
@@ -259,9 +283,16 @@ fn register_insn(x86: &mut ModuleBuilder<'_>) {
 fn create_insn(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     let (code, ops) = match args.split_first() {
         Some((Value::Str(name), rest)) => (parse_code(name)?, rest),
-        Some((Value::Int(n), rest)) => (int_to_code(n.to_i64().ok_or_else(|| RuntimeError::new(format!("{n} is not a valid Code")))?)?, rest),
+        Some((Value::Int(n), rest)) => (
+            int_to_code(
+                n.to_i64()
+                    .ok_or_else(|| RuntimeError::new(format!("{n} is not a valid Code")))?,
+            )?,
+            rest,
+        ),
         Some((Value::Adt(adt), rest)) => {
-            let v = cx.repr_value(adt.ctor)
+            let v = cx
+                .repr_value(adt.ctor)
                 .ok_or_else(|| RuntimeError::new("expected a Code enum value"))?;
             (int_to_code(v)?, rest)
         }
@@ -314,9 +345,12 @@ impl std::fmt::Display for MemOp {
 fn create_mem(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     let mem = match args {
         [Value::Str(base)] => MemoryOperand::with_base(parse_reg(base)?),
-        [Value::Str(base), Value::Int(disp)] => {
-            MemoryOperand::with_base_displ(parse_reg(base)?, disp.to_i64().ok_or_else(|| RuntimeError::new(format!("{disp} does not fit in an i64 displacement")))?)
-        }
+        [Value::Str(base), Value::Int(disp)] => MemoryOperand::with_base_displ(
+            parse_reg(base)?,
+            disp.to_i64().ok_or_else(|| {
+                RuntimeError::new(format!("{disp} does not fit in an i64 displacement"))
+            })?,
+        ),
         [
             Value::Str(base),
             Value::Str(index),
@@ -325,8 +359,12 @@ fn create_mem(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
         ] => MemoryOperand::with_base_index_scale_displ_size(
             parse_reg(base)?,
             parse_reg(index)?,
-            scale.to_u32().ok_or_else(|| RuntimeError::new(format!("{scale} is not a valid scale")))?,
-            disp.to_i64().ok_or_else(|| RuntimeError::new(format!("{disp} does not fit in an i64 displacement")))?,
+            scale
+                .to_u32()
+                .ok_or_else(|| RuntimeError::new(format!("{scale} is not a valid scale")))?,
+            disp.to_i64().ok_or_else(|| {
+                RuntimeError::new(format!("{disp} does not fit in an i64 displacement"))
+            })?,
             1,
         ),
         _ => {
@@ -348,9 +386,12 @@ enum Operand {
 fn parse_operand(cx: &dyn Context, value: &Value) -> RunResult<Operand> {
     match value {
         Value::Str(s) => Ok(Operand::Reg(parse_reg(s)?)),
-        Value::Int(n) => Ok(Operand::Imm(n.to_i64().ok_or_else(|| RuntimeError::new(format!("{n} does not fit in an i64 immediate")))?)),
+        Value::Int(n) => Ok(Operand::Imm(n.to_i64().ok_or_else(|| {
+            RuntimeError::new(format!("{n} does not fit in an i64 immediate"))
+        })?)),
         Value::Adt(adt) => {
-            let v = cx.repr_value(adt.ctor)
+            let v = cx
+                .repr_value(adt.ctor)
                 .ok_or_else(|| RuntimeError::new("enum operand has no repr value"))?;
             Ok(Operand::Reg(int_to_reg(v)?))
         }
@@ -367,7 +408,6 @@ fn parse_operand(cx: &dyn Context, value: &Value) -> RunResult<Operand> {
         )),
     }
 }
-
 
 fn build1(cx: &dyn Context, code: Code, op0: &Value) -> RunResult<Instruction> {
     match parse_operand(cx, op0)? {
@@ -395,7 +435,13 @@ fn build2(cx: &dyn Context, code: Code, op0: &Value, op1: &Value) -> RunResult<I
     .map_err(iced_err)
 }
 
-fn build3(cx: &dyn Context, code: Code, op0: &Value, op1: &Value, op2: &Value) -> RunResult<Instruction> {
+fn build3(
+    cx: &dyn Context,
+    code: Code,
+    op0: &Value,
+    op1: &Value,
+    op2: &Value,
+) -> RunResult<Instruction> {
     let a = parse_operand(cx, op0)?;
     let b = parse_operand(cx, op1)?;
     let c = parse_operand(cx, op2)?;
@@ -435,8 +481,7 @@ fn parse_code(name: &str) -> RunResult<Code> {
 }
 
 fn int_to_code(n: i64) -> RunResult<Code> {
-    Code::try_from(n as usize)
-        .map_err(|_| RuntimeError::new(format!("invalid Code value `{n}`")))
+    Code::try_from(n as usize).map_err(|_| RuntimeError::new(format!("invalid Code value `{n}`")))
 }
 
 fn int_to_reg(n: i64) -> RunResult<IcedRegister> {

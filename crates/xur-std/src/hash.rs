@@ -1,5 +1,5 @@
 use md5::Md5;
-use sha2::{Sha256, Digest};
+use sha2::{Digest, Sha256};
 
 use xur_runtime::Registry;
 
@@ -13,7 +13,5 @@ pub(crate) fn register(registry: &Registry) {
         .function("sha256_bytes", |data: Vec<u8>| {
             Sha256::digest(&data).to_vec()
         })
-        .function("md5", |data: Vec<u8>| {
-            format!("{:x}", Md5::digest(&data))
-        });
+        .function("md5", |data: Vec<u8>| format!("{:x}", Md5::digest(&data)));
 }

@@ -65,9 +65,7 @@ fn dt_parse(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
         [Value::Str(text)] => (&**text, None),
         [Value::Str(text), Value::Str(fmt)] => (&**text, Some(&**fmt)),
         _ => {
-            return Err(RuntimeError::new(
-                "`parse` takes (text) or (text, format)",
-            ));
+            return Err(RuntimeError::new("`parse` takes (text) or (text, format)"));
         }
     };
     let dt = if let Some(fmt) = fmt {
@@ -88,7 +86,9 @@ fn dt_add_months(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     let [this, Value::Int(n)] = args else {
         return Err(RuntimeError::new("`add_months` takes an integer"));
     };
-    let n = n.to_i64().ok_or_else(|| RuntimeError::new(format!("{n} is not a valid month count")))?;
+    let n = n
+        .to_i64()
+        .ok_or_else(|| RuntimeError::new(format!("{n} is not a valid month count")))?;
     let dt = with_dt(this, |d| {
         if n >= 0 {
             DateTime(d.0 + chrono::Months::new(n as u32))
@@ -103,7 +103,9 @@ fn dt_add_years(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     let [this, Value::Int(n)] = args else {
         return Err(RuntimeError::new("`add_years` takes an integer"));
     };
-    let n = n.to_i64().ok_or_else(|| RuntimeError::new(format!("{n} is not a valid year count")))?;
+    let n = n
+        .to_i64()
+        .ok_or_else(|| RuntimeError::new(format!("{n} is not a valid year count")))?;
     let months = n * 12;
     let dt = with_dt(this, |d| {
         if months >= 0 {

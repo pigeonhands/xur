@@ -83,7 +83,10 @@ impl<'de> Visitor<'de> for JsonVisitor {
 impl<'de> DeserializeSeed<'de> for JsonVisitor {
     type Value = JsonValue;
 
-    fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
         de::Deserialize::deserialize(deserializer)
     }
 }

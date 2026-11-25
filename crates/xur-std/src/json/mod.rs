@@ -203,10 +203,7 @@ mod tests {
     fn parse_nested_object() {
         let reg = registry();
         let mut cx = TestCx::new(&reg, crate::PRELUDE);
-        let result = call_parse(
-            &mut cx,
-            r#"{"user": {"name": "Bob"}, "scores": [10, 20]}"#,
-        );
+        let result = call_parse(&mut cx, r#"{"user": {"name": "Bob"}, "scores": [10, 20]}"#);
         let value = unwrap_ok(&cx, &result);
 
         assert_eq!(field(&field(&value, "user"), "name"), Value::str("Bob"));

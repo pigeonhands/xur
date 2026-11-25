@@ -1120,9 +1120,13 @@ fn test_all_examples() {
         let main_xur = repo.join("example/main.xur");
         let registry = Arc::new(xur_std::registry());
         let natives = Box::new(Arc::clone(&registry));
-        let (program, diags) =
-            Program::load(&main_xur, Box::new(RealFileLoader), natives, Some(xur_std::PRELUDE))
-                .expect("failed to load example/main.xur");
+        let (program, diags) = Program::load(
+            &main_xur,
+            Box::new(RealFileLoader),
+            natives,
+            Some(xur_std::PRELUDE),
+        )
+        .expect("failed to load example/main.xur");
         assert!(diags.is_empty(), "compile errors: {diags:?}");
 
         let output = Output::default();
@@ -1132,12 +1136,15 @@ fn test_all_examples() {
 
         let value = result.unwrap_or_else(|e| panic!("test_all failed: {}\n{printed}", e.message));
         let passed = match value {
-            xur_runtime::Value::Int(n) => {
-                n.to_i64().expect("test_all returned an int that doesn't fit i64")
-            }
+            xur_runtime::Value::Int(n) => n
+                .to_i64()
+                .expect("test_all returned an int that doesn't fit i64"),
             other => panic!("test_all returned {other:?}, expected i64"),
         };
-        assert!(passed > 10, "test_all only ran {passed} examples, expected >10");
+        assert!(
+            passed > 10,
+            "test_all only ran {passed} examples, expected >10"
+        );
     });
 }
 
@@ -1243,13 +1250,20 @@ fn repr_enum_equality_is_type_scoped() {
 fn list_to_hex_validates_bytes() {
     // Out-of-byte-range element yields an error (propagated via `?`) instead of
     // silently truncating `as u8`.
-    let over = run(r#"fn main() -> Result<()> { std::io::println("{}", [256].to_hex()?); Ok(()) }"#);
+    let over =
+        run(r#"fn main() -> Result<()> { std::io::println("{}", [256].to_hex()?); Ok(()) }"#);
     assert!(over.is_err(), "to_hex should reject 256, got {over:?}");
     // Non-int element errors instead of being silently dropped.
-    let nonint = run(r#"fn main() -> Result<()> { std::io::println("{}", ["x"].to_hex()?); Ok(()) }"#);
-    assert!(nonint.is_err(), "to_hex should reject a string element, got {nonint:?}");
+    let nonint =
+        run(r#"fn main() -> Result<()> { std::io::println("{}", ["x"].to_hex()?); Ok(()) }"#);
+    assert!(
+        nonint.is_err(),
+        "to_hex should reject a string element, got {nonint:?}"
+    );
     // Valid bytes still render.
-    let ok = run(r#"fn main() -> Result<()> { std::io::println("{}", [255, 0, 16].to_hex()?); Ok(()) }"#);
+    let ok = run(
+        r#"fn main() -> Result<()> { std::io::println("{}", [255, 0, 16].to_hex()?); Ok(()) }"#,
+    );
     assert_eq!(ok, Ok("ff0010\n".into()));
 }
 

@@ -548,14 +548,20 @@ pub use Option::None;
         assert!(matches!(v, Value::Int(IntValue::U64(42))));
         let v = to_value(&cx, &-1i8).unwrap();
         assert!(matches!(v, Value::Int(IntValue::I8(-1))));
-        assert_eq!(from_value::<u64>(&cx, &Value::Int(IntValue::U64(u64::MAX))).unwrap(), u64::MAX);
+        assert_eq!(
+            from_value::<u64>(&cx, &Value::Int(IntValue::U64(u64::MAX))).unwrap(),
+            u64::MAX
+        );
     }
 
     #[test]
     fn compound_values() {
         assert_eq!(
             round_trip(vec![1u32, 2]),
-            Value::list(vec![Value::Int(IntValue::U32(1)), Value::Int(IntValue::U32(2))])
+            Value::list(vec![
+                Value::Int(IntValue::U32(1)),
+                Value::Int(IntValue::U32(2))
+            ])
         );
         assert_eq!(
             round_trip((1i32, String::from("a"))),
@@ -626,7 +632,10 @@ pub use Option::None;
             panic!("expected a record, found {value:?}");
         };
         assert_eq!(record.variant, Some(Symbol::intern("Rect")));
-        assert_eq!(record.field(Symbol::intern("h")), Some(&Value::Int(IntValue::U32(3))));
+        assert_eq!(
+            record.field(Symbol::intern("h")),
+            Some(&Value::Int(IntValue::U32(3)))
+        );
         round_trip(Shape::Empty);
         round_trip(Shape::Circle(1.5));
     }

@@ -37,11 +37,7 @@ impl Crate {
     /// A crate containing only the prelude, ready for its root module to be
     /// added next. The prelude source is provided by the caller (typically
     /// from the standard library's generated `PRELUDE` constant).
-    pub(crate) fn with_prelude(
-        loader: &mut Loader,
-        diags: &mut Vec<Diag>,
-        prelude: &str,
-    ) -> Self {
+    pub(crate) fn with_prelude(loader: &mut Loader, diags: &mut Vec<Diag>, prelude: &str) -> Self {
         let mut krate = Self {
             source_map: SourceMap::new(),
             modules: Vec::new(),

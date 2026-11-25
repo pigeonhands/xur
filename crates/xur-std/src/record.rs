@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use xur_runtime::{BuiltinType, Record, Registry, RunResult, RuntimeError, Value};
 use xur_runtime::registry::XurType;
+use xur_runtime::{BuiltinType, Record, Registry, RunResult, RuntimeError, Value};
 use xur_span::Symbol;
 
 use crate::option;
@@ -41,9 +41,7 @@ pub(crate) fn register(registry: &Registry) {
         })
         .raw_function("get_method", |cx, args| {
             let (record, [Value::Str(name)]) = receiver(args)? else {
-                return Err(RuntimeError::new(
-                    "`get_method` takes a method name string",
-                ));
+                return Err(RuntimeError::new("`get_method` takes a method name string"));
             };
             let value = record.field(sym(name)).filter(|v| is_callable(v)).cloned();
             Ok(option(cx, value))

@@ -64,9 +64,13 @@ fn access_from_int(v: i64) -> RunResult<Access> {
 fn access_arg(cx: &mut dyn xur_runtime::Context, val: &Value) -> RunResult<Access> {
     match val {
         Value::Str(s) => access_from_str(s),
-        Value::Int(v) => access_from_int(v.to_i64().ok_or_else(|| RuntimeError::new("access value out of range"))?),
+        Value::Int(v) => access_from_int(
+            v.to_i64()
+                .ok_or_else(|| RuntimeError::new("access value out of range"))?,
+        ),
         Value::Adt(adt) => {
-            let v = cx.repr_value(adt.ctor)
+            let v = cx
+                .repr_value(adt.ctor)
                 .ok_or_else(|| RuntimeError::new("expected an Access enum value"))?;
             access_from_int(v)
         }
@@ -135,11 +139,14 @@ fn register_in(registry: &Registry, proc: &mut ModuleBuilder<'_>) {
         Ok(Value::Int((address.get()).into()))
     });
 
-    proc.repr_enum("Access", &[
-        ("Read", ACCESS_READ),
-        ("ReadWrite", ACCESS_READ_WRITE),
-        ("All", ACCESS_ALL),
-    ]);
+    proc.repr_enum(
+        "Access",
+        &[
+            ("Read", ACCESS_READ),
+            ("ReadWrite", ACCESS_READ_WRITE),
+            ("All", ACCESS_ALL),
+        ],
+    );
 
     proc.function("processes", || {
         procodile::process::processes()
@@ -254,7 +261,9 @@ fn open(cx: &mut dyn xur_runtime::Context, args: &[Value]) -> RunResult<Value> {
         [Value::Int(pid), val] => (*pid, val),
         _ => return Err(RuntimeError::new("`open` takes (pid, access)")),
     };
-    let pid = pid.to_u32().ok_or_else(|| RuntimeError::new("invalid pid"))?;
+    let pid = pid
+        .to_u32()
+        .ok_or_else(|| RuntimeError::new("invalid pid"))?;
     let access = access_arg(cx, access_val)?;
     handle_result(cx, ProcessHandle::open(pid, access))
 }

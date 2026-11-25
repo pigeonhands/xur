@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use facet::Facet;
 use xur_runtime::convert::into_value;
-use xur_runtime::{NativeObject, Record, Registry, RunResult, RuntimeError, Value, lock};
 use xur_runtime::registry::XurType;
+use xur_runtime::{NativeObject, Record, Registry, RunResult, RuntimeError, Value, lock};
 use xur_span::Symbol;
 
 use crate::{error_text, option, result};
@@ -175,7 +175,7 @@ fn parse_spec(cx: &dyn xur_runtime::Context, args: &[Value]) -> RunResult<Value>
             _ => {
                 return Err(RuntimeError::new(
                     "each spec must be [long, kind] or [long, short, kind]",
-                ))
+                ));
             }
         };
         let field_name = long.trim_start_matches('-');
@@ -201,14 +201,14 @@ fn parse_spec(cx: &dyn xur_runtime::Context, args: &[Value]) -> RunResult<Value>
             other => {
                 return Err(RuntimeError::new(format!(
                     "unknown arg kind `{other}`, expected `flag`, `option`, or `value`"
-                )))
+                )));
             }
         };
         fields.push((Symbol::intern(&field_name), value));
     }
 
-    let remaining = std::mem::replace(&mut pargs, pico_args::Arguments::from_vec(Vec::new()))
-        .finish();
+    let remaining =
+        std::mem::replace(&mut pargs, pico_args::Arguments::from_vec(Vec::new())).finish();
     if !remaining.is_empty() {
         let names: Vec<_> = remaining
             .iter()
@@ -220,15 +220,9 @@ fn parse_spec(cx: &dyn xur_runtime::Context, args: &[Value]) -> RunResult<Value>
         ));
     }
 
-    fields.push((
-        Symbol::intern("rest"),
-        Value::list(Vec::new()),
-    ));
+    fields.push((Symbol::intern("rest"), Value::list(Vec::new())));
 
-    Ok(result(
-        cx,
-        Ok(Value::Record(Arc::new(Record::new(fields)))),
-    ))
+    Ok(result(cx, Ok(Value::Record(Arc::new(Record::new(fields))))))
 }
 
 // ---------------------------------------------------------------------------
@@ -236,14 +230,16 @@ fn parse_spec(cx: &dyn xur_runtime::Context, args: &[Value]) -> RunResult<Value>
 // ---------------------------------------------------------------------------
 
 fn table(cx: &mut dyn xur_runtime::Context, args: &[Value]) -> RunResult<Value> {
-    use comfy_table::{Table, presets::UTF8_FULL_CONDENSED, modifiers::UTF8_ROUND_CORNERS};
+    use comfy_table::{Table, modifiers::UTF8_ROUND_CORNERS, presets::UTF8_FULL_CONDENSED};
 
     let (headers, rows) = match args {
         [Value::List(rows)] => (None, rows),
         [Value::List(headers), Value::List(rows)] => (Some(headers), rows),
-        _ => return Err(RuntimeError::new(
-            "`table` takes a list of rows, or a header list and a row list",
-        )),
+        _ => {
+            return Err(RuntimeError::new(
+                "`table` takes a list of rows, or a header list and a row list",
+            ));
+        }
     };
 
     let mut t = Table::new();
@@ -273,18 +269,17 @@ fn table(cx: &mut dyn xur_runtime::Context, args: &[Value]) -> RunResult<Value> 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::cli", |module| {
         // Imperative arg parser
-        module
-            .raw_function_returns::<Args>("args", |cx, args| {
-                if !args.is_empty() {
-                    return Err(RuntimeError::new("`cli::args` takes no arguments"));
-                }
-                let argv: Vec<OsString> = crate::xur::ARGV
-                    .get()
-                    .map(|(_, args)| args.iter().map(OsString::from).collect())
-                    .unwrap_or_default();
-                let inner = pico_args::Arguments::from_vec(argv);
-                into_value(cx, Args(Mutex::new(inner)))
-            });
+        module.raw_function_returns::<Args>("args", |cx, args| {
+            if !args.is_empty() {
+                return Err(RuntimeError::new("`cli::args` takes no arguments"));
+            }
+            let argv: Vec<OsString> = crate::xur::ARGV
+                .get()
+                .map(|(_, args)| args.iter().map(OsString::from).collect())
+                .unwrap_or_default();
+            let inner = pico_args::Arguments::from_vec(argv);
+            into_value(cx, Args(Mutex::new(inner)))
+        });
         module
             .ty_borrowing::<Args>("Args")
             .raw_function_returns::<bool>("contains", |_cx, args| {
@@ -300,10 +295,9 @@ pub(crate) fn register(registry: &Registry) {
                     return Err(RuntimeError::new("expected an `Args` object"));
                 };
                 let keys = keys(key_args)?;
-                let value: Option<String> = with_args(object, |a| {
-                    a.0.lock().unwrap().opt_value_from_str(keys)
-                })?
-                .map_err(|e| RuntimeError::new(error_text(e)))?;
+                let value: Option<String> =
+                    with_args(object, |a| a.0.lock().unwrap().opt_value_from_str(keys))?
+                        .map_err(|e| RuntimeError::new(error_text(e)))?;
                 Ok(option(cx, value.map(|s| Value::str(&s))))
             })
             .raw_function_returns::<String>("value", |_cx, args| {
@@ -311,10 +305,9 @@ pub(crate) fn register(registry: &Registry) {
                     return Err(RuntimeError::new("expected an `Args` object"));
                 };
                 let keys = keys(key_args)?;
-                let value: String = with_args(object, |a| {
-                    a.0.lock().unwrap().value_from_str(keys)
-                })?
-                .map_err(|e| RuntimeError::new(error_text(e)))?;
+                let value: String =
+                    with_args(object, |a| a.0.lock().unwrap().value_from_str(keys))?
+                        .map_err(|e| RuntimeError::new(error_text(e)))?;
                 Ok(Value::str(&value))
             })
             .method("subcommand", |a: &Args| -> Result<Option<String>, String> {
@@ -352,14 +345,31 @@ pub(crate) fn register(registry: &Registry) {
         // Declarative parsing
         module.named_raw_function("parse", &["specs"], |cx, args| parse_spec(cx, args));
         // Table
-        module.named_raw_function_returns::<String>("table", &["headers", "rows"], |cx, args| table(cx, args));
+        module.named_raw_function_returns::<String>("table", &["headers", "rows"], |cx, args| {
+            table(cx, args)
+        });
         // Prompts
         module
-            .named_raw_function_returns::<String>("prompt", &["message"], |_cx, args| prompt_text(args))
-            .named_raw_function_returns::<bool>("confirm", &["message"], |_cx, args| prompt_confirm(args))
-            .named_raw_function_returns::<String>("select", &["message", "options"], |_cx, args| prompt_select(args))
-            .named_raw_function_returns_xur("multi_select", &["message", "options"], XurType::list::<String>(), |_cx, args| prompt_multi_select(args))
-            .named_raw_function_returns::<String>("password", &["message"], |_cx, args| prompt_password(args))
-            .named_raw_function_returns::<String>("editor", &["message"], |_cx, args| prompt_editor(args));
+            .named_raw_function_returns::<String>("prompt", &["message"], |_cx, args| {
+                prompt_text(args)
+            })
+            .named_raw_function_returns::<bool>("confirm", &["message"], |_cx, args| {
+                prompt_confirm(args)
+            })
+            .named_raw_function_returns::<String>("select", &["message", "options"], |_cx, args| {
+                prompt_select(args)
+            })
+            .named_raw_function_returns_xur(
+                "multi_select",
+                &["message", "options"],
+                XurType::list::<String>(),
+                |_cx, args| prompt_multi_select(args),
+            )
+            .named_raw_function_returns::<String>("password", &["message"], |_cx, args| {
+                prompt_password(args)
+            })
+            .named_raw_function_returns::<String>("editor", &["message"], |_cx, args| {
+                prompt_editor(args)
+            });
     });
 }

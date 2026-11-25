@@ -34,10 +34,14 @@ pub(crate) fn register(registry: &Registry) {
         .named_function("INFINITY", &[], || f64::INFINITY)
         .named_function("NAN", &[], || f64::NAN)
         // Utility
-        .named_function("clamp", &["val", "min", "max"], |x: f64, min: f64, max: f64| -> f64 {
-            x.clamp(min, max)
+        .named_function(
+            "clamp",
+            &["val", "min", "max"],
+            |x: f64, min: f64, max: f64| -> f64 { x.clamp(min, max) },
+        )
+        .named_function("lerp", &["a", "b", "t"], |a: f64, b: f64, t: f64| {
+            a + (b - a) * t
         })
-        .named_function("lerp", &["a", "b", "t"], |a: f64, b: f64, t: f64| a + (b - a) * t)
         .named_function("fmin", &["a", "b"], |a: f64, b: f64| a.min(b))
         .named_function("fmax", &["a", "b"], |a: f64, b: f64| a.max(b));
 }
@@ -149,11 +153,17 @@ mod tests {
     #[test]
     fn utility_functions() {
         assert_eq!(
-            call("clamp", &[Value::float(5.0), Value::float(0.0), Value::float(3.0)]),
+            call(
+                "clamp",
+                &[Value::float(5.0), Value::float(0.0), Value::float(3.0)]
+            ),
             Value::float(3.0)
         );
 
-        let Value::Float(lerp_val) = call("lerp", &[Value::float(0.0), Value::float(10.0), Value::float(0.5)]) else {
+        let Value::Float(lerp_val) = call(
+            "lerp",
+            &[Value::float(0.0), Value::float(10.0), Value::float(0.5)],
+        ) else {
             panic!("expected float");
         };
         assert!(approx_eq(lerp_val.as_f64(), 5.0));

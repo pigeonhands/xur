@@ -7,7 +7,9 @@ use std::thread::{self, JoinHandle};
 use xur_bytecode::Function;
 use xur_resolve::{DefId, LangItems};
 use xur_runtime::convert::ConvertCx;
-use xur_runtime::{AdtInfo, Context, FnInfo, Registry, RunResult, RuntimeError, TypeRef, Value, lock};
+use xur_runtime::{
+    AdtInfo, Context, FnInfo, Registry, RunResult, RuntimeError, TypeRef, Value, lock,
+};
 use xur_span::{Span, Symbol};
 
 use crate::interp::Interp;
@@ -129,7 +131,12 @@ impl Context for Interp<'_> {
     }
 
     fn repr_value(&self, def: DefId) -> Option<i64> {
-        self.shared.program().resolutions().repr_values.get(&def).copied()
+        self.shared
+            .program()
+            .resolutions()
+            .repr_values
+            .get(&def)
+            .copied()
     }
 
     fn shared_handle(&self) -> Option<Box<dyn std::any::Any + Send + Sync>> {
@@ -187,9 +194,7 @@ impl Context for Interp<'_> {
                 })
             }
             Value::Closure(closure) => {
-                let function = Arc::clone(&closure.code)
-                    .downcast::<Function>()
-                    .ok()?;
+                let function = Arc::clone(&closure.code).downcast::<Function>().ok()?;
                 Some(FnInfo {
                     name: function.name.clone(),
                     param_count: function.params as usize,

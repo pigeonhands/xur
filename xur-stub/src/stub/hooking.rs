@@ -65,23 +65,30 @@ pub(crate) fn register(registry: &Registry) {
             "create",
             &["target", "dest"],
             |target: i64, dest: i64| -> Result<XurHook, HookError> {
-                let hook =
-                    unsafe { hooking::Hook::create(target as *mut u8, dest as *mut u8) }
-                        .map_err(|e| HookError::CreateFailed(format!("{e}")))?;
+                let hook = unsafe { hooking::Hook::create(target as *mut u8, dest as *mut u8) }
+                    .map_err(|e| HookError::CreateFailed(format!("{e}")))?;
                 Ok(XurHook(Mutex::new(hook)))
             },
         );
 
         m.raw_function("by_name", |_cx, args| {
             let (module, symbol, dest) = match args {
-                [Value::Str(symbol), Value::Int(dest)] => (None, symbol.clone(), dest.to_usize().ok_or_else(|| RuntimeError::new("dest out of range"))?),
-                [Value::Str(module), Value::Str(symbol), Value::Int(dest)] => {
-                    (Some(module.clone()), symbol.clone(), dest.to_usize().ok_or_else(|| RuntimeError::new("dest out of range"))?)
-                }
+                [Value::Str(symbol), Value::Int(dest)] => (
+                    None,
+                    symbol.clone(),
+                    dest.to_usize()
+                        .ok_or_else(|| RuntimeError::new("dest out of range"))?,
+                ),
+                [Value::Str(module), Value::Str(symbol), Value::Int(dest)] => (
+                    Some(module.clone()),
+                    symbol.clone(),
+                    dest.to_usize()
+                        .ok_or_else(|| RuntimeError::new("dest out of range"))?,
+                ),
                 _ => {
                     return Err(RuntimeError::new(
                         "`by_name` takes (symbol, dest) or (module, symbol, dest)",
-                    ))
+                    ));
                 }
             };
             let module_cstr = module

@@ -4,12 +4,16 @@ use xur_runtime::{Registry, RuntimeError, Value, XurList, lock};
 pub(crate) fn register(registry: &Registry) {
     registry
         .module("std::random")
-        .named_function("int", &["min", "max"], |min: i64, max: i64| -> Result<i64, String> {
-            if min > max {
-                return Err(format!("`int`: min ({min}) must be <= max ({max})"));
-            }
-            Ok(rand::rng().random_range(min..=max))
-        })
+        .named_function(
+            "int",
+            &["min", "max"],
+            |min: i64, max: i64| -> Result<i64, String> {
+                if min > max {
+                    return Err(format!("`int`: min ({min}) must be <= max ({max})"));
+                }
+                Ok(rand::rng().random_range(min..=max))
+            },
+        )
         .function("float", || rand::rng().random::<f64>())
         .function("bool", || rand::rng().random::<bool>())
         .named_raw_function("choice", &["list"], |_cx, args| {

@@ -11,18 +11,19 @@ pub struct Cell(Arc<RwLock<Value>>);
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::cell", |module| {
-        module
-            .raw_function("new", |cx, args| {
-                let [value] = args else {
-                    return Err(RuntimeError::new("`cell::new` takes one argument"));
-                };
-                let ty = cx.registry().type_of_shape(Cell::SHAPE)
-                    .ok_or_else(|| RuntimeError::new("Cell type not registered"))?;
-                let type_args = value.builtin_type().into_iter().collect();
-                let cell = Cell(Arc::new(RwLock::new(value.clone())));
-                let obj = NativeObject::with_type_args(ty, Box::new(cell), type_args);
-                Ok(Value::Native(obj.into()))
-            });
+        module.raw_function("new", |cx, args| {
+            let [value] = args else {
+                return Err(RuntimeError::new("`cell::new` takes one argument"));
+            };
+            let ty = cx
+                .registry()
+                .type_of_shape(Cell::SHAPE)
+                .ok_or_else(|| RuntimeError::new("Cell type not registered"))?;
+            let type_args = value.builtin_type().into_iter().collect();
+            let cell = Cell(Arc::new(RwLock::new(value.clone())));
+            let obj = NativeObject::with_type_args(ty, Box::new(cell), type_args);
+            Ok(Value::Native(obj.into()))
+        });
         module
             .ty::<Cell>("Cell")
             .method("get", |cell: &Cell| -> Value {
@@ -48,4 +49,3 @@ pub(crate) fn register(registry: &Registry) {
             });
     });
 }
-

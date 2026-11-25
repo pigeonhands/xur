@@ -21,7 +21,13 @@ const STACK_SIZE: usize = 256 << 20;
 /// Loads the program rooted at `path` and runs its `main` function.
 pub fn run(path: &Path, tracing: bool) -> Result<()> {
     let (program, registry, diags) = load_program(path)?;
-    run_program(program, registry, &path.display().to_string(), diags, tracing)
+    run_program(
+        program,
+        registry,
+        &path.display().to_string(),
+        diags,
+        tracing,
+    )
 }
 
 /// Runs an in-memory source as if it were at `path`.

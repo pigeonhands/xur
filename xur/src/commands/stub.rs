@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use pewter::elf::ElfFile;
 use procodile::{Access, Address, LoadMethod, Process, ProcessHandle};
 
@@ -41,9 +41,10 @@ pub fn run(command: StubCommand) -> Result<()> {
 fn resolve_stub() -> Result<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent() {
-            candidates.push(dir.join(STUB_SONAME));
-        }
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join(STUB_SONAME));
+    }
     for base in ["/usr/lib", "/usr/local/lib", "/usr/lib/xur"] {
         candidates.push(Path::new(base).join(STUB_SONAME));
     }

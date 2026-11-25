@@ -38,7 +38,10 @@ fn rt_type_or_any(resolutions: &Resolutions, ty: &Ty) -> RtType {
         TyKind::Ptr(_) => RtType::Ptr,
         TyKind::List(_) => RtType::List,
         TyKind::Fn { params, ret } => RtType::Fn {
-            params: params.iter().map(|ty| rt_type_or_any(resolutions, ty)).collect(),
+            params: params
+                .iter()
+                .map(|ty| rt_type_or_any(resolutions, ty))
+                .collect(),
             ret: Box::new(match ret {
                 Some(ty) => rt_type_or_any(resolutions, ty),
                 None => RtType::Unit,

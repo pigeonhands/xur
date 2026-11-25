@@ -14,7 +14,9 @@ pub enum RtType {
     Bool,
     Str,
     Bytes,
-    Float { name: &'static str },
+    Float {
+        name: &'static str,
+    },
     /// An integer type, with the range its values must be in.
     Int {
         name: &'static str,

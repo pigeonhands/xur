@@ -98,14 +98,18 @@ pub(crate) fn register(registry: &Registry) {
             init_early();
         });
 
-        m.named_function("set_scale", &["factor"], |factor: f64| -> Result<(), EguiError> {
-            let f = factor as f32;
-            if f <= 0.0 {
-                return Err(EguiError::InvalidScale);
-            }
-            hao_egui_overlay::set_scale(f);
-            Ok(())
-        });
+        m.named_function(
+            "set_scale",
+            &["factor"],
+            |factor: f64| -> Result<(), EguiError> {
+                let f = factor as f32;
+                if f <= 0.0 {
+                    return Err(EguiError::InvalidScale);
+                }
+                hao_egui_overlay::set_scale(f);
+                Ok(())
+            },
+        );
 
         register_run(m);
 
@@ -115,18 +119,19 @@ pub(crate) fn register(registry: &Registry) {
 
         let mut ty = m.ty_existing::<EguiCtx>();
         ty.method("key", |ctx: &EguiCtx, name: XurStr| -> bool {
-            ctx.ctx().input(|i| match name.to_ascii_lowercase().as_str() {
-                "f1" => i.key_down(egui::Key::F1),
-                "f2" => i.key_down(egui::Key::F2),
-                "f3" => i.key_down(egui::Key::F3),
-                "f4" => i.key_down(egui::Key::F4),
-                "f5" => i.key_down(egui::Key::F5),
-                "escape" | "esc" => i.key_down(egui::Key::Escape),
-                "space" => i.key_down(egui::Key::Space),
-                "tab" => i.key_down(egui::Key::Tab),
-                "return" | "enter" => i.key_down(egui::Key::Enter),
-                _ => false,
-            })
+            ctx.ctx()
+                .input(|i| match name.to_ascii_lowercase().as_str() {
+                    "f1" => i.key_down(egui::Key::F1),
+                    "f2" => i.key_down(egui::Key::F2),
+                    "f3" => i.key_down(egui::Key::F3),
+                    "f4" => i.key_down(egui::Key::F4),
+                    "f5" => i.key_down(egui::Key::F5),
+                    "escape" | "esc" => i.key_down(egui::Key::Escape),
+                    "space" => i.key_down(egui::Key::Space),
+                    "tab" => i.key_down(egui::Key::Tab),
+                    "return" | "enter" => i.key_down(egui::Key::Enter),
+                    _ => false,
+                })
         });
     });
 }

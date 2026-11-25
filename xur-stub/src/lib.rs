@@ -1,4 +1,4 @@
-use std::ffi::{c_void, CStr};
+use std::ffi::{CStr, c_void};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,7 +13,6 @@ mod stub;
 
 const STACK_SIZE: usize = 256 << 20;
 const LOG_PATH: &str = "/tmp/xur-stub.log";
-
 
 fn init_logging() {
     let _ = std::fs::write(LOG_PATH, b"");
@@ -88,24 +87,25 @@ unsafe extern "C" fn crash_signal_handler(
     msg.push_str(&reg_dump);
 
     if rip != 0
-        && let Ok(handle) = procodile::ProcessHandle::open_current() {
-            let addr: procodile::Address = (rip as usize).into();
-            if let Ok(Some(region)) = handle.region_at(addr) {
-                let path = region
-                    .path
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "<anonymous>".into());
-                let base: usize = region.base.into();
-                let offset = rip - base as u64;
-                msg.push_str(&format!(
-                    "[xur-stub]   module: {} base=0x{:x} rip_offset=0x{:x}\n",
-                    path, base, offset,
-                ));
-            } else {
-                msg.push_str("[xur-stub]   rip not in any mapped region (JIT code?)\n");
-            }
+        && let Ok(handle) = procodile::ProcessHandle::open_current()
+    {
+        let addr: procodile::Address = (rip as usize).into();
+        if let Ok(Some(region)) = handle.region_at(addr) {
+            let path = region
+                .path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "<anonymous>".into());
+            let base: usize = region.base.into();
+            let offset = rip - base as u64;
+            msg.push_str(&format!(
+                "[xur-stub]   module: {} base=0x{:x} rip_offset=0x{:x}\n",
+                path, base, offset,
+            ));
+        } else {
+            msg.push_str("[xur-stub]   rip not in any mapped region (JIT code?)\n");
         }
+    }
 
     let _ = std::fs::OpenOptions::new()
         .create(true)
@@ -280,7 +280,11 @@ fn compile_script(path: &Path) -> Result<Vm, String> {
 fn run_ctors(scripts: &[Script]) {
     for script in scripts {
         if let Some(Err(e)) = script.vm.run_fn("ctor") {
-            log(format_args!("{}: ctor: {}", script.path.display(), e.message));
+            log(format_args!(
+                "{}: ctor: {}",
+                script.path.display(),
+                e.message
+            ));
         }
     }
 }

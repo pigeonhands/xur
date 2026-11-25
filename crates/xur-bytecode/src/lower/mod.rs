@@ -17,7 +17,10 @@ use xur_ast::{
 use xur_resolve::{DefId, DefKind, ModuleIdx, Namespace, Program, Res, Resolutions};
 use xur_span::{Span, Symbol};
 
-use crate::ir::{Block, BlockId, Constant, Decorator, DefRef, Function, Inst, InstKind, Reg, RtType, Terminator, TypeArg};
+use crate::ir::{
+    Block, BlockId, Constant, Decorator, DefRef, Function, Inst, InstKind, Reg, RtType, Terminator,
+    TypeArg,
+};
 use crate::items::{ItemIndex, ItemRef};
 
 /// Lowers the function or constant `def`, or returns `None` if `def` is
@@ -27,7 +30,12 @@ pub fn lower(program: &Program, items: &ItemIndex, def: DefId) -> Option<Functio
     let resolutions = program.resolutions();
     let name = resolutions.def_path(def);
     match items.get(def)? {
-        ItemRef::Fn { item, attrs, module, impl_generics } => {
+        ItemRef::Fn {
+            item,
+            attrs,
+            module,
+            impl_generics,
+        } => {
             let mut lowerer = Lowerer::new(program, items, module);
             let impl_type_param_count = if let Some(generics) = impl_generics {
                 for param in &generics.params {
@@ -174,7 +182,8 @@ impl<'a> Lowerer<'a> {
     fn params(&mut self, params: &[Param]) {
         let registers: Vec<_> = params.iter().map(|_| self.new_reg()).collect();
         for (param, reg) in params.iter().zip(registers) {
-            self.param_type_params.push(self.type_param_index(&param.ty));
+            self.param_type_params
+                .push(self.type_param_index(&param.ty));
             let name = match &param.pat.kind {
                 xur_ast::PatKind::Ident(ident) => Some(ident.name),
                 _ => None,
@@ -191,7 +200,10 @@ impl<'a> Lowerer<'a> {
         if let TyKind::Path(path) = &ty.kind
             && let Some(&Res::Def(DefKind::TyParam, param)) = self.resolutions.res.get(&path.id)
         {
-            self.type_params.iter().position(|&p| p == param).map(|i| i as u32)
+            self.type_params
+                .iter()
+                .position(|&p| p == param)
+                .map(|i| i as u32)
         } else {
             None
         }
@@ -200,7 +212,14 @@ impl<'a> Lowerer<'a> {
     /// Returns `value`, checking it against the declared return type.
     fn ret(&mut self, value: Reg, span: Span) {
         if let Some(ty) = self.ret_ty.clone() {
-            self.emit(InstKind::CheckType { value, ty, coerce: false }, span);
+            self.emit(
+                InstKind::CheckType {
+                    value,
+                    ty,
+                    coerce: false,
+                },
+                span,
+            );
         }
         self.terminate(Terminator::Return(value), span);
     }
@@ -209,14 +228,28 @@ impl<'a> Lowerer<'a> {
     /// and concrete. No coercion — use `check_type_coerce` for `as`.
     fn check_type(&mut self, value: Reg, ty: &Ty, span: Span) {
         if let Some(ty) = self.rt_type(ty) {
-            self.emit(InstKind::CheckType { value, ty, coerce: false }, span);
+            self.emit(
+                InstKind::CheckType {
+                    value,
+                    ty,
+                    coerce: false,
+                },
+                span,
+            );
         }
     }
 
     /// Checks and coerces `value` to `ty` (the `as` operator).
     fn check_type_coerce(&mut self, value: Reg, ty: &Ty, span: Span) {
         if let Some(ty) = self.rt_type(ty) {
-            self.emit(InstKind::CheckType { value, ty, coerce: true }, span);
+            self.emit(
+                InstKind::CheckType {
+                    value,
+                    ty,
+                    coerce: true,
+                },
+                span,
+            );
         }
     }
 
@@ -357,7 +390,8 @@ fn resolve_path_in_module(
             let res = resolutions.lookup(scope, Namespace::Value, name)?;
             return res_to_def_ref(res);
         }
-        let res = resolutions.lookup(scope, Namespace::Value, name)
+        let res = resolutions
+            .lookup(scope, Namespace::Value, name)
             .or_else(|| resolutions.lookup(scope, Namespace::Type, name))?;
         match res {
             Res::Def(DefKind::Mod, def) => scope = def,

@@ -90,7 +90,10 @@ impl IntValue {
     }
 
     pub fn is_signed(self) -> bool {
-        matches!(self, Self::I8(_) | Self::I16(_) | Self::I32(_) | Self::I64(_))
+        matches!(
+            self,
+            Self::I8(_) | Self::I16(_) | Self::I32(_) | Self::I64(_)
+        )
     }
 
     pub fn is_zero(self) -> bool {
@@ -205,34 +208,54 @@ impl fmt::Display for IntValue {
 }
 
 impl From<i8> for IntValue {
-    fn from(v: i8) -> Self { Self::I8(v) }
+    fn from(v: i8) -> Self {
+        Self::I8(v)
+    }
 }
 impl From<i16> for IntValue {
-    fn from(v: i16) -> Self { Self::I16(v) }
+    fn from(v: i16) -> Self {
+        Self::I16(v)
+    }
 }
 impl From<i32> for IntValue {
-    fn from(v: i32) -> Self { Self::I32(v) }
+    fn from(v: i32) -> Self {
+        Self::I32(v)
+    }
 }
 impl From<i64> for IntValue {
-    fn from(v: i64) -> Self { Self::I64(v) }
+    fn from(v: i64) -> Self {
+        Self::I64(v)
+    }
 }
 impl From<u8> for IntValue {
-    fn from(v: u8) -> Self { Self::U8(v) }
+    fn from(v: u8) -> Self {
+        Self::U8(v)
+    }
 }
 impl From<u16> for IntValue {
-    fn from(v: u16) -> Self { Self::U16(v) }
+    fn from(v: u16) -> Self {
+        Self::U16(v)
+    }
 }
 impl From<u32> for IntValue {
-    fn from(v: u32) -> Self { Self::U32(v) }
+    fn from(v: u32) -> Self {
+        Self::U32(v)
+    }
 }
 impl From<u64> for IntValue {
-    fn from(v: u64) -> Self { Self::U64(v) }
+    fn from(v: u64) -> Self {
+        Self::U64(v)
+    }
 }
 impl From<usize> for IntValue {
-    fn from(v: usize) -> Self { Self::U64(v as u64) }
+    fn from(v: usize) -> Self {
+        Self::U64(v as u64)
+    }
 }
 impl From<bool> for IntValue {
-    fn from(v: bool) -> Self { Self::U8(v as u8) }
+    fn from(v: bool) -> Self {
+        Self::U8(v as u8)
+    }
 }
 
 /// A float value that preserves its original width.
@@ -299,10 +322,14 @@ impl fmt::Display for FloatValue {
 }
 
 impl From<f32> for FloatValue {
-    fn from(v: f32) -> Self { Self::F32(v) }
+    fn from(v: f32) -> Self {
+        Self::F32(v)
+    }
 }
 impl From<f64> for FloatValue {
-    fn from(v: f64) -> Self { Self::F64(v) }
+    fn from(v: f64) -> Self {
+        Self::F64(v)
+    }
 }
 
 #[derive(Debug, Clone)]

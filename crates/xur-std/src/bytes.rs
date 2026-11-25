@@ -11,7 +11,6 @@ use xur_runtime::{
     lock, with_pair,
 };
 
-
 type Bytes = Arc<Mutex<Vec<u8>>>;
 
 pub(crate) fn register(registry: &Registry) {
@@ -37,14 +36,24 @@ pub(crate) fn register(registry: &Registry) {
             let other = lock(&other.0).clone();
             lock(&bytes.0).extend(other);
         })
-        .method("find", |bytes: &XurBytes, needle: XurBytes| -> Option<i64> {
-            // with_pair locks once when `data.find(data)` aliases the receiver,
-            // twice otherwise — no clone, no double-lock deadlock.
-            with_pair(&bytes.0, &needle.0, |hay, needle| find(hay, needle).map(|at| at as i64))
-        })
-        .method("starts_with", |bytes: &XurBytes, prefix: XurBytes| -> bool {
-            with_pair(&bytes.0, &prefix.0, |bytes, prefix| bytes.starts_with(&prefix[..]))
-        })
+        .method(
+            "find",
+            |bytes: &XurBytes, needle: XurBytes| -> Option<i64> {
+                // with_pair locks once when `data.find(data)` aliases the receiver,
+                // twice otherwise — no clone, no double-lock deadlock.
+                with_pair(&bytes.0, &needle.0, |hay, needle| {
+                    find(hay, needle).map(|at| at as i64)
+                })
+            },
+        )
+        .method(
+            "starts_with",
+            |bytes: &XurBytes, prefix: XurBytes| -> bool {
+                with_pair(&bytes.0, &prefix.0, |bytes, prefix| {
+                    bytes.starts_with(&prefix[..])
+                })
+            },
+        )
         .method("to_hex", |bytes: &[u8]| -> String {
             bytes.iter().map(|byte| format!("{byte:02x}")).collect()
         })
@@ -60,14 +69,20 @@ pub(crate) fn register(registry: &Registry) {
                 .and_then(|i| bytes.get(i).copied())
                 .map(|b| b as i64)
         })
-        .method("slice", |bytes: &[u8], start: i64, end: i64| -> Result<Vec<u8>, String> {
-            let s = usize::try_from(start).map_err(|_| "start out of range".to_string())?;
-            let e = usize::try_from(end).map_err(|_| "end out of range".to_string())?;
-            if s > e || e > bytes.len() {
-                return Err(format!("slice [{s}..{e}] out of range for {} bytes", bytes.len()));
-            }
-            Ok(bytes[s..e].to_vec())
-        });
+        .method(
+            "slice",
+            |bytes: &[u8], start: i64, end: i64| -> Result<Vec<u8>, String> {
+                let s = usize::try_from(start).map_err(|_| "start out of range".to_string())?;
+                let e = usize::try_from(end).map_err(|_| "end out of range".to_string())?;
+                if s > e || e > bytes.len() {
+                    return Err(format!(
+                        "slice [{s}..{e}] out of range for {} bytes",
+                        bytes.len()
+                    ));
+                }
+                Ok(bytes[s..e].to_vec())
+            },
+        );
 
     macro_rules! numbers {
         ($($ty:ty: $read:literal, $write:literal, $from:ident, $to:ident;)*) => {$(
@@ -156,9 +171,9 @@ fn write(bytes: &mut [u8], offset: &Value, raw: &[u8]) -> RunResult<Value> {
 
 fn offset_of(offset: &Value) -> RunResult<usize> {
     match offset {
-        Value::Int(i) => {
-            i.to_usize().ok_or_else(|| RuntimeError::new(format!("{i} is not a valid offset")))
-        }
+        Value::Int(i) => i
+            .to_usize()
+            .ok_or_else(|| RuntimeError::new(format!("{i} is not a valid offset"))),
         other => Err(RuntimeError::new(format!(
             "expected an integer offset, found {}",
             other.kind()
@@ -188,10 +203,14 @@ macro_rules! int_number_value {
 int_number_value!(u8, i8, u16, i16, u32, i32, u64, i64);
 
 impl NumberValue for f32 {
-    fn into_xur(self) -> Value { Value::Float(FloatValue::F32(self)) }
+    fn into_xur(self) -> Value {
+        Value::Float(FloatValue::F32(self))
+    }
 }
 impl NumberValue for f64 {
-    fn into_xur(self) -> Value { Value::Float(FloatValue::F64(self)) }
+    fn into_xur(self) -> Value {
+        Value::Float(FloatValue::F64(self))
+    }
 }
 
 /// A Xur value as a number of type `T`, named `name` in errors.

@@ -89,10 +89,7 @@ fn run_native(
             match into_value(cx, EguiUi::from_ui(ui)) {
                 Ok(ui_val) => {
                     if let Err(e) = cx.call(&draw, &[ui_val]) {
-                        ui.colored_label(
-                            egui::Color32::RED,
-                            format!("error: {}", e.message),
-                        );
+                        ui.colored_label(egui::Color32::RED, format!("error: {}", e.message));
                     }
                 }
                 Err(e) => {
@@ -103,12 +100,8 @@ fn run_native(
     }
 
     let app = XurApp { draw, cx_erased };
-    eframe::run_native(
-        &title,
-        options,
-        Box::new(move |_cc| Ok(Box::new(app))),
-    )
-    .map_err(|e| RuntimeError::new(error_text(e)))?;
+    eframe::run_native(&title, options, Box::new(move |_cc| Ok(Box::new(app))))
+        .map_err(|e| RuntimeError::new(error_text(e)))?;
 
     Ok(Value::Unit)
 }

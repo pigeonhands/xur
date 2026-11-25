@@ -78,11 +78,7 @@ impl std::fmt::Display for Response {
 
 fn read_response(resp: ureq::http::Response<ureq::Body>) -> RunResult<Response> {
     let status = resp.status().as_u16();
-    let status_text = resp
-        .status()
-        .canonical_reason()
-        .unwrap_or("")
-        .to_string();
+    let status_text = resp.status().canonical_reason().unwrap_or("").to_string();
     let url = resp.get_uri().to_string();
 
     let mut headers = Vec::new();
@@ -234,7 +230,9 @@ fn rb_timeout(_cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     let [this, Value::Int(secs)] = args else {
         return Err(RuntimeError::new("`timeout` takes a number of seconds"));
     };
-    let secs = secs.to_u64().ok_or_else(|| RuntimeError::new("timeout must be a non-negative integer"))?;
+    let secs = secs
+        .to_u64()
+        .ok_or_else(|| RuntimeError::new("timeout must be a non-negative integer"))?;
     with_rb(this, |rb| {
         let mut rb = rb.clone();
         rb.timeout_secs = Some(secs);
@@ -280,8 +278,7 @@ fn execute_request(rb: &RequestBuilder) -> RunResult<Response> {
         .build();
     let agent = ureq::Agent::new_with_config(config);
 
-    let uses_body = rb.body.is_some()
-        || matches!(rb.method.as_str(), "POST" | "PUT" | "PATCH");
+    let uses_body = rb.body.is_some() || matches!(rb.method.as_str(), "POST" | "PUT" | "PATCH");
 
     let resp = if uses_body {
         let mut req = match rb.method.as_str() {

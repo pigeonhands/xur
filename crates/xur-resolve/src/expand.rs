@@ -7,16 +7,16 @@
 
 use std::collections::HashMap;
 
+use xur_ast::NodeIdGen;
 use xur_ast::{
     Attribute, Impl, Item, ItemKind, LitKind, MetaItemInner, MetaItemKind, Module, TyKind,
     VariantData,
 };
-use xur_ast::NodeIdGen;
 use xur_errors::Diag;
 
+use crate::NativeProvider;
 use crate::loader::Crate;
 use crate::macros::{MacroAttr, MacroField, MacroFn, MacroParam, MacroTrigger, TriggerKind};
-use crate::NativeProvider;
 
 /// Expands macros in every module of `krate`, mutating it in place.
 pub(crate) fn expand_macros(
@@ -26,8 +26,13 @@ pub(crate) fn expand_macros(
     diags: &mut Vec<Diag>,
 ) {
     for i in 0..krate.modules.len() {
-        let generated =
-            expand_module(krate.modules[i].ast, natives, &mut krate.source_map, ids, diags);
+        let generated = expand_module(
+            krate.modules[i].ast,
+            natives,
+            &mut krate.source_map,
+            ids,
+            diags,
+        );
         if !generated.is_empty() {
             let mut items = krate.modules[i].ast.items.clone();
             items.extend(generated);
@@ -64,8 +69,7 @@ fn expand_module(
             };
             match expander.expand(&trigger) {
                 Ok(source) => {
-                    let (items, parse_diags) =
-                        xur_parser::parse_items(&source, source_map, ids);
+                    let (items, parse_diags) = xur_parser::parse_items(&source, source_map, ids);
                     diags.extend(parse_diags);
                     generated.extend(items);
                 }
@@ -92,10 +96,7 @@ fn build_trigger<'a>(attr: &Attribute, item: &'a Item) -> Option<MacroTrigger<'a
         ItemKind::Impl(imp) => {
             let self_ty = ty_to_string(&imp.self_ty);
             let functions = extract_impl_fns(imp);
-            TriggerKind::Impl {
-                self_ty,
-                functions,
-            }
+            TriggerKind::Impl { self_ty, functions }
         }
         _ => return None,
     };
@@ -120,9 +121,7 @@ fn extract_attr_args(attr: &Attribute) -> Vec<(String, String)> {
                         .collect::<Vec<_>>()
                         .join("::");
                     match &meta.kind {
-                        MetaItemKind::NameValue(lit) => {
-                            Some((key, lit_to_string(lit)))
-                        }
+                        MetaItemKind::NameValue(lit) => Some((key, lit_to_string(lit))),
                         MetaItemKind::Word => Some((key, String::new())),
                         _ => None,
                     }
@@ -192,9 +191,7 @@ fn extract_field_attrs(attrs: &[Attribute]) -> Vec<MacroAttr> {
         .map(|attr| {
             let name = attr_name(attr).unwrap_or_default().to_owned();
             let (args, value) = match &attr.meta.kind {
-                MetaItemKind::NameValue(lit) => {
-                    (Vec::new(), Some(lit_to_string(lit)))
-                }
+                MetaItemKind::NameValue(lit) => (Vec::new(), Some(lit_to_string(lit))),
                 MetaItemKind::List(items) => {
                     let args = items
                         .iter()
@@ -208,12 +205,8 @@ fn extract_field_attrs(attrs: &[Attribute]) -> Vec<MacroAttr> {
                                     .collect::<Vec<_>>()
                                     .join("::");
                                 match &meta.kind {
-                                    MetaItemKind::NameValue(lit) => {
-                                        Some((key, lit_to_string(lit)))
-                                    }
-                                    MetaItemKind::Word => {
-                                        Some((key, String::new()))
-                                    }
+                                    MetaItemKind::NameValue(lit) => Some((key, lit_to_string(lit))),
+                                    MetaItemKind::Word => Some((key, String::new())),
                                     _ => None,
                                 }
                             }
@@ -334,4 +327,3 @@ fn ty_to_string(ty: &xur_ast::Ty) -> String {
         TyKind::Err => "_".to_owned(),
     }
 }
-

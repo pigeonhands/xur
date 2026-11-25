@@ -133,7 +133,10 @@ impl Show for Expr {
             ExprKind::Tuple(exprs) => format!("({})", list(exprs)),
             ExprKind::List(exprs) => format!("[{}]", list(exprs)),
             ExprKind::Map(entries) => {
-                let items: Vec<_> = entries.iter().map(|(k, v)| format!("{}: {}", k.show(), v.show())).collect();
+                let items: Vec<_> = entries
+                    .iter()
+                    .map(|(k, v)| format!("{}: {}", k.show(), v.show()))
+                    .collect();
                 format!("#{{{}}}", items.join(", "))
             }
             ExprKind::Index(list, index) => format!("{}[{}]", list.show(), index.show()),
@@ -196,10 +199,16 @@ impl Show for Expr {
             ExprKind::Continue => "continue".to_owned(),
             ExprKind::Ret(value) => jump("return", value),
             ExprKind::Record(fields) => {
-                let fields: Vec<_> = fields.iter().map(|f| {
-                    if f.shorthand { f.ident.to_string() }
-                    else { format!("{}: {}", f.ident, f.expr.show()) }
-                }).collect();
+                let fields: Vec<_> = fields
+                    .iter()
+                    .map(|f| {
+                        if f.shorthand {
+                            f.ident.to_string()
+                        } else {
+                            format!("{}: {}", f.ident, f.expr.show())
+                        }
+                    })
+                    .collect();
                 format!("@{{ {} }}", fields.join(", "))
             }
             ExprKind::TypeLiteral(ty) => ty.show(),

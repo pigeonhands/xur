@@ -15,7 +15,7 @@ use std::sync::{Mutex, OnceLock};
 
 use facet::Facet;
 use hao_il2cpp_runtime::{self as rt, Il2Cpp};
-use xur_runtime::convert::{into_value, ConvertCx};
+use xur_runtime::convert::{ConvertCx, into_value};
 use xur_runtime::{FloatValue, Raise, Registry, RuntimeError, Value};
 
 // ---------------------------------------------------------------------------
@@ -387,7 +387,9 @@ fn write_instance_field(
                 return Err(RuntimeError::new("expected an Object"));
             }
         }
-        (ElementType::ValueType, Value::Int(v)) => unsafe { field.write(object, v.to_i128() as i32) },
+        (ElementType::ValueType, Value::Int(v)) => unsafe {
+            field.write(object, v.to_i128() as i32)
+        },
         _ => {
             return Err(RuntimeError::new(format!(
                 "cannot write value to field with element type {elem}",
@@ -508,10 +510,11 @@ fn ensure_thread_attached() {
     }
     ATTACHED.with(|a| {
         if !a.get()
-            && let Ok(il2cpp) = Il2Cpp::loaded() {
-                il2cpp.attach_thread();
-                a.set(true);
-            }
+            && let Ok(il2cpp) = Il2Cpp::loaded()
+        {
+            il2cpp.attach_thread();
+            a.set(true);
+        }
     });
 }
 
@@ -839,7 +842,12 @@ pub(crate) fn register(registry: &Registry) {
         // --- Il2Cpp methods ---
         m.ty::<XurUnitySdk>("Runtime")
             .raw_function_returns::<XurUnityClass>("class", |cx, args| {
-                let [_this, Value::Str(assembly), Value::Str(namespace), Value::Str(name)] = args
+                let [
+                    _this,
+                    Value::Str(assembly),
+                    Value::Str(namespace),
+                    Value::Str(name),
+                ] = args
                 else {
                     return Err(RuntimeError::new(
                         "`class` takes (assembly, namespace, name)",
@@ -864,11 +872,14 @@ pub(crate) fn register(registry: &Registry) {
                     Err(e) => Err(rt_err(e)),
                 }
             })
-            .method("assemblies", |_this: &XurUnitySdk| -> Result<Vec<XurUnityImage>, String> {
-                // il2cpp not being loaded yet is recoverable — hand back a Result.
-                let il2cpp = Il2Cpp::loaded().map_err(|e| e.to_string())?;
-                Ok(il2cpp.assemblies().iter().map(XurUnityImage::new).collect())
-            });
+            .method(
+                "assemblies",
+                |_this: &XurUnitySdk| -> Result<Vec<XurUnityImage>, String> {
+                    // il2cpp not being loaded yet is recoverable — hand back a Result.
+                    let il2cpp = Il2Cpp::loaded().map_err(|e| e.to_string())?;
+                    Ok(il2cpp.assemblies().iter().map(XurUnityImage::new).collect())
+                },
+            );
 
         // --- Class methods ---
         m.ty::<XurUnityClass>("Class")
@@ -899,7 +910,8 @@ pub(crate) fn register(registry: &Registry) {
                 };
                 let pc = param_count
                     .to_i64()
-                    .ok_or_else(|| RuntimeError::new("param_count out of range"))? as i32;
+                    .ok_or_else(|| RuntimeError::new("param_count out of range"))?
+                    as i32;
                 let Value::Native(obj) = this else {
                     return Err(RuntimeError::new("expected a `Class`"));
                 };
@@ -936,7 +948,10 @@ pub(crate) fn register(registry: &Registry) {
                 c.class().fields().map(|f| XurUnityField::new(&f)).collect()
             })
             .method("methods", |c: &XurUnityClass| -> Vec<XurUnityMethod> {
-                c.class().methods().map(|m| XurUnityMethod::new(&m)).collect()
+                c.class()
+                    .methods()
+                    .map(|m| XurUnityMethod::new(&m))
+                    .collect()
             })
             .method("name", |c: &XurUnityClass| -> String {
                 c.class().name().to_owned()
@@ -1055,13 +1070,16 @@ pub(crate) fn register(registry: &Registry) {
             .method("code_address", |m: &XurUnityMethod| -> i64 {
                 m.method().code() as usize as i64
             })
-            .method("hook_void_block", |m: &XurUnityMethod| -> Result<XurVoidBlockHook, String> {
-                // A failed hook is recoverable, not a fatal bug.
-                let hook = m.method().hook_void_block().map_err(|e| e.to_string())?;
-                let state = hook.state;
-                std::mem::forget(hook);
-                Ok(XurVoidBlockHook(state))
-            })
+            .method(
+                "hook_void_block",
+                |m: &XurUnityMethod| -> Result<XurVoidBlockHook, String> {
+                    // A failed hook is recoverable, not a fatal bug.
+                    let hook = m.method().hook_void_block().map_err(|e| e.to_string())?;
+                    let state = hook.state;
+                    std::mem::forget(hook);
+                    Ok(XurVoidBlockHook(state))
+                },
+            )
             .raw_function("hook", |cx, args| {
                 let [this, callback] = args else {
                     return Err(RuntimeError::new("`hook` takes a callback closure"));
@@ -1113,26 +1131,27 @@ pub(crate) fn register(registry: &Registry) {
                             Err(_) => return hooking::HookAction::Passthrough,
                         };
 
-                        let result = match handle.call_closure(&callback, std::slice::from_ref(&ctx_val)) {
-                            Ok(v) => v,
-                            Err(e) => {
-                                tracing::error!("hook error: {}", e.message);
-                                return hooking::HookAction::Passthrough;
-                            }
-                        };
+                        let result =
+                            match handle.call_closure(&callback, std::slice::from_ref(&ctx_val)) {
+                                Ok(v) => v,
+                                Err(e) => {
+                                    tracing::error!("hook error: {}", e.message);
+                                    return hooking::HookAction::Passthrough;
+                                }
+                            };
 
                         // Write back modified args (unless ctx.call() already did).
                         if !called.load(std::sync::atomic::Ordering::Relaxed)
                             && let Value::Native(ref n) = ctx_val
-                                && let Some(mods) = n.with(|c: &XurHookContext| {
-                                    xur_runtime::lock(&c.modified).clone()
-                                }) {
-                                    for (idx, val) in mods {
-                                        if idx < meta.params.len() {
-                                            write_arg_to_regs(regs, &meta.params[idx], &val);
-                                        }
-                                    }
+                            && let Some(mods) =
+                                n.with(|c: &XurHookContext| xur_runtime::lock(&c.modified).clone())
+                        {
+                            for (idx, val) in mods {
+                                if idx < meta.params.len() {
+                                    write_arg_to_regs(regs, &meta.params[idx], &val);
                                 }
+                            }
+                        }
 
                         let lang = handle.lang();
                         interpret_hook_result(result, return_element, lang)
@@ -1233,7 +1252,11 @@ pub(crate) fn register(registry: &Registry) {
                     let result = unsafe {
                         hooking::call_with_saved_regs(ctx.original, ctx.int_regs, ctx.sse_regs)
                     };
-                    Ok(marshal_call_result(&ctx.handle, &result, ctx.return_element))
+                    Ok(marshal_call_result(
+                        &ctx.handle,
+                        &result,
+                        ctx.return_element,
+                    ))
                 })())
             });
 
@@ -1251,7 +1274,10 @@ pub(crate) fn register(registry: &Registry) {
                 i.image().name().to_owned()
             })
             .method("classes", |i: &XurUnityImage| -> Vec<XurUnityClass> {
-                i.image().classes().map(|c| XurUnityClass::new(&c)).collect()
+                i.image()
+                    .classes()
+                    .map(|c| XurUnityClass::new(&c))
+                    .collect()
             })
             .method("class_count", |i: &XurUnityImage| -> i64 {
                 i.image().class_count() as i64

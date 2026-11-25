@@ -31,12 +31,8 @@ pub(crate) fn register(registry: &Registry) {
         m.shape_type("ShapeEnum", ShapeEnum::SHAPE);
 
         m.function("ty_alpha", || -> TyEnum { TyEnum::Alpha });
-        m.named_function("ty_beta", &["s"], |s: String| -> TyEnum {
-            TyEnum::Beta(s)
-        });
-        m.named_function("ty_gamma", &["n"], |n: i64| -> TyEnum {
-            TyEnum::Gamma(n)
-        });
+        m.named_function("ty_beta", &["s"], |s: String| -> TyEnum { TyEnum::Beta(s) });
+        m.named_function("ty_gamma", &["n"], |n: i64| -> TyEnum { TyEnum::Gamma(n) });
 
         m.function("shape_alpha", || -> ShapeEnum { ShapeEnum::Alpha });
         m.named_function("shape_beta", &["s"], |s: String| -> ShapeEnum {

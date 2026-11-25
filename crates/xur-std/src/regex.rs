@@ -22,19 +22,28 @@ pub(crate) fn register(registry: &Registry) {
                     .map(|m| m.as_str().to_string())
                     .collect::<Vec<_>>()
             })
-            .method("captures", |re: &Regex, text: String| -> Opt<Vec<Option<String>>> {
-                Opt(re.0.captures(&text).map(|caps| {
-                    caps.iter()
-                        .map(|m| m.map(|m| m.as_str().to_string()))
-                        .collect::<Vec<Option<String>>>()
-                }))
-            })
-            .method("replace", |re: &Regex, text: String, replacement: String| {
-                re.0.replace(&text, replacement.as_str()).into_owned()
-            })
-            .method("replace_all", |re: &Regex, text: String, replacement: String| {
-                re.0.replace_all(&text, replacement.as_str()).into_owned()
-            })
+            .method(
+                "captures",
+                |re: &Regex, text: String| -> Opt<Vec<Option<String>>> {
+                    Opt(re.0.captures(&text).map(|caps| {
+                        caps.iter()
+                            .map(|m| m.map(|m| m.as_str().to_string()))
+                            .collect::<Vec<Option<String>>>()
+                    }))
+                },
+            )
+            .method(
+                "replace",
+                |re: &Regex, text: String, replacement: String| {
+                    re.0.replace(&text, replacement.as_str()).into_owned()
+                },
+            )
+            .method(
+                "replace_all",
+                |re: &Regex, text: String, replacement: String| {
+                    re.0.replace_all(&text, replacement.as_str()).into_owned()
+                },
+            )
             .method("split", |re: &Regex, text: String| {
                 re.0.split(&text).map(|s| s.to_string()).collect::<Vec<_>>()
             });

@@ -31,9 +31,7 @@ pub enum ItemRef {
         repr_value: Option<i64>,
     },
     /// An enum definition: its attributes (e.g. `#[try(unwrap = Ok)]`).
-    Enum {
-        attrs: &'static [Attribute],
-    },
+    Enum { attrs: &'static [Attribute] },
 }
 
 /// Every function, constant and constructor of the loaded modules, by
@@ -148,7 +146,15 @@ impl Visitor<'static> for Indexer<'_> {
         match &item.kind {
             ItemKind::Fn(func) => {
                 let impl_generics = self.current_impl;
-                self.add(item.id, ItemRef::Fn { item: func, attrs: &item.attrs, module, impl_generics });
+                self.add(
+                    item.id,
+                    ItemRef::Fn {
+                        item: func,
+                        attrs: &item.attrs,
+                        module,
+                        impl_generics,
+                    },
+                );
             }
             ItemKind::Const(konst) => self.add(
                 item.id,
@@ -159,7 +165,14 @@ impl Visitor<'static> for Indexer<'_> {
             ),
             ItemKind::Struct(_, _, data) => {
                 let attrs = &item.attrs;
-                self.add(item.id, ItemRef::Ctor { data, attrs, repr_value: None });
+                self.add(
+                    item.id,
+                    ItemRef::Ctor {
+                        data,
+                        attrs,
+                        repr_value: None,
+                    },
+                );
             }
             ItemKind::Enum(..) => {
                 self.add(item.id, ItemRef::Enum { attrs: &item.attrs });
@@ -199,7 +212,14 @@ impl Visitor<'static> for Indexer<'_> {
         } else {
             None
         };
-        self.add(variant.id, ItemRef::Ctor { data, attrs, repr_value });
+        self.add(
+            variant.id,
+            ItemRef::Ctor {
+                data,
+                attrs,
+                repr_value,
+            },
+        );
         visit::walk_variant(self, variant);
     }
 }
@@ -216,7 +236,10 @@ fn find_repr_attr(attrs: &[Attribute]) -> Option<i64> {
             for item in items {
                 if let xur_ast::MetaItemInner::MetaItem(meta) = item {
                     let name = meta.path.segments.last().map(|s| s.ident.name.as_str());
-                    if matches!(name, Some("u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64")) {
+                    if matches!(
+                        name,
+                        Some("u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64")
+                    ) {
                         return Some(0);
                     }
                 }
@@ -234,9 +257,7 @@ fn eval_discriminant(expr: &xur_ast::Expr) -> Option<i64> {
             LitKind::Int(i) => i64::try_from(i).ok(),
             _ => None,
         },
-        xur_ast::ExprKind::Unary(xur_ast::UnOp::Neg, inner) => {
-            eval_discriminant(inner).map(|v| -v)
-        }
+        xur_ast::ExprKind::Unary(xur_ast::UnOp::Neg, inner) => eval_discriminant(inner).map(|v| -v),
         _ => None,
     }
 }

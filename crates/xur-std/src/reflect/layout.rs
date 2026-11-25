@@ -135,7 +135,9 @@ impl Kind {
         use xur_resolve::RtType;
         match self {
             Self::Bool => RtType::Bool,
-            &Self::Float { size } => RtType::Float { name: if size <= 4 { "f32" } else { "f64" } },
+            &Self::Float { size } => RtType::Float {
+                name: if size <= 4 { "f32" } else { "f64" },
+            },
             &Self::Int { size, signed } => {
                 let (name, min, max): (&str, i128, i128) = match (size, signed) {
                     (1, false) => ("u8", 0, u8::MAX as i128),
@@ -270,8 +272,12 @@ impl Layout {
                     raw.reverse();
                 }
                 Value::Float(match size {
-                    4 => xur_runtime::FloatValue::F32(f32::from_le_bytes(raw.try_into().unwrap_or_default())),
-                    _ => xur_runtime::FloatValue::F64(f64::from_le_bytes(raw.try_into().unwrap_or_default())),
+                    4 => xur_runtime::FloatValue::F32(f32::from_le_bytes(
+                        raw.try_into().unwrap_or_default(),
+                    )),
+                    _ => xur_runtime::FloatValue::F64(f64::from_le_bytes(
+                        raw.try_into().unwrap_or_default(),
+                    )),
                 })
             }
             Kind::Bool => Value::Bool(raw[0] != 0),
@@ -620,36 +626,44 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
         .raw_function_returns::<Layout>("field", |_, args| {
             let (name, kind) = match args {
                 [_, Value::Str(name), Value::Type(ty)] => {
-                    let kind = Kind::from_rt_type(ty)
-                        .ok_or_else(|| RuntimeError::new(format!("`{ty}` is not a primitive type")))?;
+                    let kind = Kind::from_rt_type(ty).ok_or_else(|| {
+                        RuntimeError::new(format!("`{ty}` is not a primitive type"))
+                    })?;
                     (name, kind)
                 }
                 [_, Value::Str(name), Value::Str(ty)] => {
-                    let kind = Kind::primitive(ty)
-                        .ok_or_else(|| RuntimeError::new(format!("`{ty}` is not a primitive type")))?;
+                    let kind = Kind::primitive(ty).ok_or_else(|| {
+                        RuntimeError::new(format!("`{ty}` is not a primitive type"))
+                    })?;
                     (name, kind)
                 }
-                _ => return Err(RuntimeError::new(
-                    "`field` takes a name and a type: `field(\"len\", u16)`",
-                )),
+                _ => {
+                    return Err(RuntimeError::new(
+                        "`field` takes a name and a type: `field(\"len\", u16)`",
+                    ));
+                }
             };
             add_field(args, name, kind, None)
         })
         .raw_function_returns::<Layout>("field_at", |_, args| {
             let (name, kind, at) = match args {
                 [_, Value::Str(name), Value::Type(ty), Value::Int(at)] => {
-                    let kind = Kind::from_rt_type(ty)
-                        .ok_or_else(|| RuntimeError::new(format!("`{ty}` is not a primitive type")))?;
+                    let kind = Kind::from_rt_type(ty).ok_or_else(|| {
+                        RuntimeError::new(format!("`{ty}` is not a primitive type"))
+                    })?;
                     (name, kind, *at)
                 }
                 [_, Value::Str(name), Value::Str(ty), Value::Int(at)] => {
-                    let kind = Kind::primitive(ty)
-                        .ok_or_else(|| RuntimeError::new(format!("`{ty}` is not a primitive type")))?;
+                    let kind = Kind::primitive(ty).ok_or_else(|| {
+                        RuntimeError::new(format!("`{ty}` is not a primitive type"))
+                    })?;
                     (name, kind, *at)
                 }
-                _ => return Err(RuntimeError::new(
-                    "`field_at` takes a name, a type and an offset",
-                )),
+                _ => {
+                    return Err(RuntimeError::new(
+                        "`field_at` takes a name, a type and an offset",
+                    ));
+                }
             };
             add_field(args, name, kind, Some(usize_arg(at)?))
         })
@@ -666,7 +680,9 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
             let inner = layout_arg(std::slice::from_ref(inner))?;
             add_field(args, name, Kind::Struct(inner), None)
         })
-        .raw_function_returns::<Layout>("packed", |_, args| options(args, |data| data.packed = true))
+        .raw_function_returns::<Layout>("packed", |_, args| {
+            options(args, |data| data.packed = true)
+        })
         .raw_function_returns::<Layout>("big_endian", |_, args| {
             options(args, |data| data.big_endian = true)
         })
@@ -685,9 +701,12 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
         })
         // Reading untrusted bytes is recoverable (a bad offset/length is a
         // normal parse failure), so return a Result rather than a fatal raise.
-        .method("read", |l: &Layout, data: XurBytes, offset: usize| -> Res<Value> {
-            Res(l.read(&lock(&data.0), offset).map_err(|e| e.to_string()))
-        })
+        .method(
+            "read",
+            |l: &Layout, data: XurBytes, offset: usize| -> Res<Value> {
+                Res(l.read(&lock(&data.0), offset).map_err(|e| e.to_string()))
+            },
+        )
         .method("from_bytes", |l: &Layout, data: XurBytes| -> Res<Value> {
             Res(l.read(&lock(&data.0), 0).map_err(|e| e.to_string()))
         })
@@ -739,7 +758,8 @@ fn layout_arg(args: &[Value]) -> RunResult<Layout> {
 }
 
 fn usize_arg(i: IntValue) -> RunResult<usize> {
-    i.to_usize().ok_or_else(|| RuntimeError::new(format!("{i} is not a valid size or offset")))
+    i.to_usize()
+        .ok_or_else(|| RuntimeError::new(format!("{i} is not a valid size or offset")))
 }
 
 /// A copy of the layout with `name` added.

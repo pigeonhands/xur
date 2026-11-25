@@ -32,7 +32,13 @@ impl Interp<'_> {
             Value::Map(map) => {
                 let entries: Vec<_> = map
                     .iter()
-                    .map(|entry| format!("{}: {}", self.repr(&entry.key().0), self.repr(entry.value())))
+                    .map(|entry| {
+                        format!(
+                            "{}: {}",
+                            self.repr(&entry.key().0),
+                            self.repr(entry.value())
+                        )
+                    })
                     .collect();
                 format!("#{{{}}}", entries.join(", "))
             }
@@ -88,11 +94,19 @@ impl Interp<'_> {
                 if ne.fields.is_empty() {
                     name
                 } else {
-                    let is_tuple = ne.fields.iter().enumerate().all(|(i, (f, _))| f.as_str() == i.to_string());
-                    let fields: Vec<_> = ne.fields.iter().map(|(f, v)| match is_tuple {
-                        true => self.repr(v),
-                        false => format!("{f}: {}", self.repr(v)),
-                    }).collect();
+                    let is_tuple = ne
+                        .fields
+                        .iter()
+                        .enumerate()
+                        .all(|(i, (f, _))| f.as_str() == i.to_string());
+                    let fields: Vec<_> = ne
+                        .fields
+                        .iter()
+                        .map(|(f, v)| match is_tuple {
+                            true => self.repr(v),
+                            false => format!("{f}: {}", self.repr(v)),
+                        })
+                        .collect();
                     if is_tuple {
                         format!("{name}({})", fields.join(", "))
                     } else {

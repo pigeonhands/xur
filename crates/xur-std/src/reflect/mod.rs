@@ -18,8 +18,8 @@
 pub(crate) mod func;
 pub(crate) mod layout;
 
-use xur_runtime::{Context, Registry, RunResult, RuntimeError, Value};
 use xur_runtime::registry::XurType;
+use xur_runtime::{Context, Registry, RunResult, RuntimeError, Value};
 
 use crate::option;
 
@@ -32,12 +32,17 @@ pub(crate) fn register(registry: &Registry) {
                 };
                 Ok(Value::str(&type_name(cx, value)))
             })
-            .named_raw_function_returns_xur("fields", &["value"], XurType::list::<String>(), |cx, args| {
-                let [value] = args else {
-                    return arity("fields", "value");
-                };
-                Ok(names(fields(cx, value)))
-            })
+            .named_raw_function_returns_xur(
+                "fields",
+                &["value"],
+                XurType::list::<String>(),
+                |cx, args| {
+                    let [value] = args else {
+                        return arity("fields", "value");
+                    };
+                    Ok(names(fields(cx, value)))
+                },
+            )
             .named_raw_function_returns::<bool>("has_field", &["value", "name"], |cx, args| {
                 let [value, Value::Str(name)] = args else {
                     return arity("has_field", "value, name");
@@ -72,12 +77,17 @@ pub(crate) fn register(registry: &Registry) {
                 };
                 Ok(option(cx, variant(cx, value).map(|name| Value::str(&name))))
             })
-            .named_raw_function_returns_xur("methods", &["value"], XurType::list::<String>(), |cx, args| {
-                let [value] = args else {
-                    return arity("methods", "value");
-                };
-                Ok(names(cx.methods(value)))
-            })
+            .named_raw_function_returns_xur(
+                "methods",
+                &["value"],
+                XurType::list::<String>(),
+                |cx, args| {
+                    let [value] = args else {
+                        return arity("methods", "value");
+                    };
+                    Ok(names(cx.methods(value)))
+                },
+            )
             .named_raw_function_returns::<bool>("has_method", &["value", "name"], |cx, args| {
                 let [value, Value::Str(name)] = args else {
                     return arity("has_method", "value, name");

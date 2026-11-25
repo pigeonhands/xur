@@ -146,21 +146,22 @@ impl LateResolver<'_, '_> {
                 self.r.res.insert(path.id, res);
                 res
             }
-            Err(value_diag) => {
-                match self.try_resolve_path(path, Namespace::Type) {
-                    Ok(res @ (Res::PrimTy(_) | Res::Def(DefKind::Struct | DefKind::Enum | DefKind::NativeType(_), _))) => {
-                        self.r.res.insert(path.id, res);
-                        res
-                    }
-                    _ => {
-                        if let Some(diag) = value_diag {
-                            self.r.report(diag);
-                        }
-                        self.r.res.insert(path.id, Res::Err);
-                        Res::Err
-                    }
+            Err(value_diag) => match self.try_resolve_path(path, Namespace::Type) {
+                Ok(
+                    res @ (Res::PrimTy(_)
+                    | Res::Def(DefKind::Struct | DefKind::Enum | DefKind::NativeType(_), _)),
+                ) => {
+                    self.r.res.insert(path.id, res);
+                    res
                 }
-            }
+                _ => {
+                    if let Some(diag) = value_diag {
+                        self.r.report(diag);
+                    }
+                    self.r.res.insert(path.id, Res::Err);
+                    Res::Err
+                }
+            },
         }
     }
 
@@ -252,7 +253,10 @@ impl LateResolver<'_, '_> {
         if PrimTy::from_name(ident.name).is_some() {
             self.r.report(
                 Diag::error(
-                    format!("`{}` is a builtin type and cannot be used as a variable name", ident.name),
+                    format!(
+                        "`{}` is a builtin type and cannot be used as a variable name",
+                        ident.name
+                    ),
                     ident.span,
                 )
                 .with_label(ident.span, "shadows a builtin type"),

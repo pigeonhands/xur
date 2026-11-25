@@ -15,14 +15,19 @@ pub fn describe(
         Res::Def(DefKind::Fn, def) => {
             if let Some(ItemRef::Fn { item, .. }) = items.get(def) {
                 let name = resolutions.def_path(def);
-                let params: Vec<String> = item.decl.inputs.iter().map(|p| {
-                    let ty = type_name(resolutions, &p.ty);
-                    if let PatKind::Ident(ident) = &p.pat.kind {
-                        format!("{ident}: {ty}")
-                    } else {
-                        ty
-                    }
-                }).collect();
+                let params: Vec<String> = item
+                    .decl
+                    .inputs
+                    .iter()
+                    .map(|p| {
+                        let ty = type_name(resolutions, &p.ty);
+                        if let PatKind::Ident(ident) = &p.pat.kind {
+                            format!("{ident}: {ty}")
+                        } else {
+                            ty
+                        }
+                    })
+                    .collect();
                 let ret = match &item.decl.output {
                     FnRetTy::Ty(ty) => format!(" -> {}", type_name(resolutions, ty)),
                     FnRetTy::Default(_) => String::new(),
@@ -36,15 +41,20 @@ pub fn describe(
             let name = resolutions.def_path(def);
             let native_fn = registry.function(id);
             if let Some(sig) = native_fn.signature.as_ref() {
-                let params: Vec<String> = sig.params.iter().enumerate().map(|(i, shape)| {
-                    let ty = registry.shape_xur_name(shape);
-                    if let Some(pname) = native_fn.param_names.get(i)
-                        && !pname.is_empty()
-                    {
-                        return format!("{pname}: {ty}");
-                    }
-                    ty
-                }).collect();
+                let params: Vec<String> = sig
+                    .params
+                    .iter()
+                    .enumerate()
+                    .map(|(i, shape)| {
+                        let ty = registry.shape_xur_name(shape);
+                        if let Some(pname) = native_fn.param_names.get(i)
+                            && !pname.is_empty()
+                        {
+                            return format!("{pname}: {ty}");
+                        }
+                        ty
+                    })
+                    .collect();
                 let ret = registry.shape_xur_name(sig.ret);
                 if ret == "()" {
                     format!("fn {name}({})", params.join(", "))
@@ -61,18 +71,22 @@ pub fn describe(
                 if fields.is_empty() {
                     format!("struct {name}")
                 } else {
-                    let fields_str: Vec<String> = fields.iter().map(|f| {
-                        let ty = type_name(resolutions, &f.ty);
-                        if let Some(ident) = f.ident {
-                            format!("    {ident}: {ty}")
-                        } else {
-                            format!("    {ty}")
-                        }
-                    }).collect();
+                    let fields_str: Vec<String> = fields
+                        .iter()
+                        .map(|f| {
+                            let ty = type_name(resolutions, &f.ty);
+                            if let Some(ident) = f.ident {
+                                format!("    {ident}: {ty}")
+                            } else {
+                                format!("    {ty}")
+                            }
+                        })
+                        .collect();
                     format!("struct {name} {{\n{}\n}}", fields_str.join("\n"))
                 }
             } else if let Some(fields) = items.fields(def) {
-                let types: Vec<String> = fields.iter()
+                let types: Vec<String> = fields
+                    .iter()
                     .map(|f| type_name(resolutions, &f.ty))
                     .collect();
                 format!("struct {name}({})", types.join(", "))
@@ -83,25 +97,33 @@ pub fn describe(
         Res::Def(DefKind::Variant | DefKind::NativeVariant(_), def) => {
             let data = resolutions.defs.get(def);
             let variant_name = data.name;
-            let enum_name = data.parent
+            let enum_name = data
+                .parent
                 .map(|p| resolutions.defs.get(p).name.to_string())
                 .unwrap_or_default();
             if let Some(ItemRef::Ctor { data: vdata, .. }) = items.get(def) {
                 match vdata {
                     VariantData::Unit => format!("{enum_name}::{variant_name}"),
                     VariantData::Struct(fields) => {
-                        let fields_str: Vec<String> = fields.iter().map(|f| {
-                            let ty = type_name(resolutions, &f.ty);
-                            if let Some(ident) = f.ident {
-                                format!("{ident}: {ty}")
-                            } else {
-                                ty
-                            }
-                        }).collect();
-                        format!("{enum_name}::{variant_name} {{ {} }}", fields_str.join(", "))
+                        let fields_str: Vec<String> = fields
+                            .iter()
+                            .map(|f| {
+                                let ty = type_name(resolutions, &f.ty);
+                                if let Some(ident) = f.ident {
+                                    format!("{ident}: {ty}")
+                                } else {
+                                    ty
+                                }
+                            })
+                            .collect();
+                        format!(
+                            "{enum_name}::{variant_name} {{ {} }}",
+                            fields_str.join(", ")
+                        )
                     }
                     VariantData::Tuple(fields) => {
-                        let types: Vec<String> = fields.iter()
+                        let types: Vec<String> = fields
+                            .iter()
                             .map(|f| type_name(resolutions, &f.ty))
                             .collect();
                         format!("{enum_name}::{variant_name}({})", types.join(", "))
@@ -117,9 +139,10 @@ pub fn describe(
             if variants.is_empty() {
                 format!("enum {name}")
             } else {
-                let variant_names: Vec<String> = variants.iter().map(|(sym, _)| {
-                    format!("    {sym}")
-                }).collect();
+                let variant_names: Vec<String> = variants
+                    .iter()
+                    .map(|(sym, _)| format!("    {sym}"))
+                    .collect();
                 format!("enum {name} {{\n{}\n}}", variant_names.join("\n"))
             }
         }

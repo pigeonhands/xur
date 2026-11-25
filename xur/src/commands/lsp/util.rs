@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tower_lsp::lsp_types::*;
 
 use xur_errors::{Diag, Level};
-use xur_resolve::{DefKind, DefId, Namespace, Program, Res};
+use xur_resolve::{DefId, DefKind, Namespace, Program, Res};
 use xur_span::{SourceFile, SourceMap, Span, Symbol};
 
 pub fn uri_to_path(uri: &Url) -> Option<PathBuf> {
@@ -234,7 +234,12 @@ pub fn resolve_path_prefix(
         return None;
     }
     let path_str = trimmed.trim_end_matches("::");
-    let segments: Vec<&str> = path_str.rsplit("::").collect::<Vec<_>>().into_iter().rev().collect();
+    let segments: Vec<&str> = path_str
+        .rsplit("::")
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     let first = segments.first()?;
     let first = first.split_whitespace().last()?;
     if first.is_empty() {
@@ -242,8 +247,13 @@ pub fn resolve_path_prefix(
     }
 
     let first_sym = Symbol::intern(first);
-    let first_res = resolutions.lookup(module_def, Namespace::Type, first_sym)
-        .or_else(|| resolutions.root_module(first_sym).map(|id| Res::Def(DefKind::Mod, id)))?;
+    let first_res = resolutions
+        .lookup(module_def, Namespace::Type, first_sym)
+        .or_else(|| {
+            resolutions
+                .root_module(first_sym)
+                .map(|id| Res::Def(DefKind::Mod, id))
+        })?;
     let mut scope = first_res.scope()?;
 
     for &seg in &segments[1..] {
@@ -255,6 +265,6 @@ pub fn resolve_path_prefix(
 }
 
 pub const KEYWORDS: &[&str] = &[
-    "as", "break", "const", "continue", "else", "enum", "false", "fn", "for", "if", "impl",
-    "in", "is", "let", "loop", "match", "pub", "return", "struct", "true", "use", "while",
+    "as", "break", "const", "continue", "else", "enum", "false", "fn", "for", "if", "impl", "in",
+    "is", "let", "loop", "match", "pub", "return", "struct", "true", "use", "while",
 ];

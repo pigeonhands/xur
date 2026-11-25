@@ -1,7 +1,7 @@
-mod types;
-mod widgets;
 #[cfg(feature = "gui")]
 mod desktop;
+mod types;
+mod widgets;
 
 pub use types::{EguiCtx, EguiUi, Texture, with_ctx, with_ui};
 

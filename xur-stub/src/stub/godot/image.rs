@@ -29,32 +29,24 @@ struct CachedAtlas {
 
 static ATLAS_CACHE: Mutex<Option<HashMap<u64, CachedAtlas>>> = Mutex::new(None);
 
-fn readback_direct(
-    rt: &hao_runtime::Runtime,
-    tex: usize,
-) -> Result<(i64, i64, Vec<u8>), String> {
-    let rid = hao_godot::engine::texture2d::get_rid(rt, tex)
-        .map_err(|e| e.to_string())?;
+fn readback_direct(rt: &hao_runtime::Runtime, tex: usize) -> Result<(i64, i64, Vec<u8>), String> {
+    let rid = hao_godot::engine::texture2d::get_rid(rt, tex).map_err(|e| e.to_string())?;
     if rid == 0 {
         return Err("texture RID is 0".into());
     }
-    let (w, h, data) = hao_godot::engine::image::extract_rgba_compound(rt, rid)
-        .map_err(|e| e.to_string())?;
+    let (w, h, data) =
+        hao_godot::engine::image::extract_rgba_compound(rt, rid).map_err(|e| e.to_string())?;
     Ok((w as i64, h as i64, data))
 }
 
-fn readback_atlas(
-    rt: &hao_runtime::Runtime,
-    tex: usize,
-) -> Result<(i64, i64, Vec<u8>), String> {
-    let region = hao_godot::engine::atlas_texture::get_region(rt, tex)
-        .map_err(|e| e.to_string())?;
+fn readback_atlas(rt: &hao_runtime::Runtime, tex: usize) -> Result<(i64, i64, Vec<u8>), String> {
+    let region =
+        hao_godot::engine::atlas_texture::get_region(rt, tex).map_err(|e| e.to_string())?;
     let [rx, ry, rw, rh] = region;
     if rw <= 0.0 || rh <= 0.0 {
         return Err("not an atlas texture".into());
     }
-    let rid = hao_godot::engine::texture2d::get_rid(rt, tex)
-        .map_err(|e| e.to_string())?;
+    let rid = hao_godot::engine::texture2d::get_rid(rt, tex).map_err(|e| e.to_string())?;
     if rid == 0 {
         return Err("atlas RID is 0".into());
     }
@@ -75,8 +67,8 @@ fn get_or_readback_atlas(
         }
     }
 
-    let (w, h, data) = hao_godot::engine::image::extract_rgba_compound(rt, rid)
-        .map_err(|e| e.to_string())?;
+    let (w, h, data) =
+        hao_godot::engine::image::extract_rgba_compound(rt, rid).map_err(|e| e.to_string())?;
 
     let mut cache = ATLAS_CACHE.lock().unwrap();
     let map = cache.get_or_insert_with(HashMap::new);
@@ -92,14 +84,7 @@ fn get_or_readback_atlas(
     Ok((w, h, data))
 }
 
-fn crop_rgba(
-    atlas: &[u8],
-    atlas_w: u32,
-    x: u32,
-    y: u32,
-    w: u32,
-    h: u32,
-) -> Vec<u8> {
+fn crop_rgba(atlas: &[u8], atlas_w: u32, x: u32, y: u32, w: u32, h: u32) -> Vec<u8> {
     let mut out = vec![0u8; (w * h * 4) as usize];
     for row in 0..h {
         let src_off = ((y + row) * atlas_w + x) as usize * 4;
@@ -137,22 +122,18 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
         },
     );
 
-    m.named_function(
-        "resolve_image_bindings",
-        &[],
-        || -> Result<(), String> {
-            let rt = hao_godot::runtime().map_err(|e| e.to_string())?;
-            hao_godot::engine::texture2d::resolve_all(rt).map_err(|e| e.to_string())?;
-            hao_godot::engine::image::resolve_all(rt).map_err(|e| e.to_string())?;
-            hao_godot::engine::rendering_server::resolve_all(rt).map_err(|e| e.to_string())?;
-            hao_godot::engine::atlas_texture::resolve_all(rt).map_err(|e| e.to_string())?;
-            // Build + resolve the compound extraction method here, on the
-            // script thread: its resolution uses UCO Hao.Loader calls that
-            // cannot run on the cooperative-mode game thread. Afterwards the
-            // game thread reaches it via a cached raw pointer.
-            hao_godot::engine::image::warm_compound(rt).map_err(|e| e.to_string())?;
-            tracing::info!("godot::image: all bindings resolved and compound method warmed");
-            Ok(())
-        },
-    );
+    m.named_function("resolve_image_bindings", &[], || -> Result<(), String> {
+        let rt = hao_godot::runtime().map_err(|e| e.to_string())?;
+        hao_godot::engine::texture2d::resolve_all(rt).map_err(|e| e.to_string())?;
+        hao_godot::engine::image::resolve_all(rt).map_err(|e| e.to_string())?;
+        hao_godot::engine::rendering_server::resolve_all(rt).map_err(|e| e.to_string())?;
+        hao_godot::engine::atlas_texture::resolve_all(rt).map_err(|e| e.to_string())?;
+        // Build + resolve the compound extraction method here, on the
+        // script thread: its resolution uses UCO Hao.Loader calls that
+        // cannot run on the cooperative-mode game thread. Afterwards the
+        // game thread reaches it via a cached raw pointer.
+        hao_godot::engine::image::warm_compound(rt).map_err(|e| e.to_string())?;
+        tracing::info!("godot::image: all bindings resolved and compound method warmed");
+        Ok(())
+    });
 }

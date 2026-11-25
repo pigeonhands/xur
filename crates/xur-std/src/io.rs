@@ -2,25 +2,45 @@
 
 use std::io::Write;
 
-use xur_runtime::{Context, Registry, RunResult, RuntimeError, Value};
 use xur_runtime::registry::XurType;
+use xur_runtime::{Context, Registry, RunResult, RuntimeError, Value};
 
 use crate::fmt::format;
 
 pub(crate) fn register(registry: &Registry) {
     registry
         .module("std::io")
-        .named_raw_function_returns_xur("print", &["format", "args"], XurType::UNIT, |cx, args| print(cx, args, ""))
-        .named_raw_function_returns_xur("println", &["format", "args"], XurType::UNIT, |cx, args| print(cx, args, "\n"))
-        .named_raw_function_returns_xur("eprint", &["format", "args"], XurType::UNIT, |cx, args| eprint(cx, args, ""))
-        .named_raw_function_returns_xur("eprintln", &["format", "args"], XurType::UNIT, |cx, args| eprint(cx, args, "\n"));
+        .named_raw_function_returns_xur("print", &["format", "args"], XurType::UNIT, |cx, args| {
+            print(cx, args, "")
+        })
+        .named_raw_function_returns_xur(
+            "println",
+            &["format", "args"],
+            XurType::UNIT,
+            |cx, args| print(cx, args, "\n"),
+        )
+        .named_raw_function_returns_xur("eprint", &["format", "args"], XurType::UNIT, |cx, args| {
+            eprint(cx, args, "")
+        })
+        .named_raw_function_returns_xur(
+            "eprintln",
+            &["format", "args"],
+            XurType::UNIT,
+            |cx, args| eprint(cx, args, "\n"),
+        );
     registry
         .module("std::io::c")
         .named_function("red", &["text"], |s: String| format!("\x1b[31m{s}\x1b[0m"))
-        .named_function("green", &["text"], |s: String| format!("\x1b[32m{s}\x1b[0m"))
-        .named_function("yellow", &["text"], |s: String| format!("\x1b[33m{s}\x1b[0m"))
+        .named_function("green", &["text"], |s: String| {
+            format!("\x1b[32m{s}\x1b[0m")
+        })
+        .named_function("yellow", &["text"], |s: String| {
+            format!("\x1b[33m{s}\x1b[0m")
+        })
         .named_function("blue", &["text"], |s: String| format!("\x1b[34m{s}\x1b[0m"))
-        .named_function("magenta", &["text"], |s: String| format!("\x1b[35m{s}\x1b[0m"))
+        .named_function("magenta", &["text"], |s: String| {
+            format!("\x1b[35m{s}\x1b[0m")
+        })
         .named_function("cyan", &["text"], |s: String| format!("\x1b[36m{s}\x1b[0m"))
         .named_function("bold", &["text"], |s: String| format!("\x1b[1m{s}\x1b[0m"))
         .named_function("dim", &["text"], |s: String| format!("\x1b[2m{s}\x1b[0m"));

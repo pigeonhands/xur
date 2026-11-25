@@ -6,7 +6,9 @@ use xur_bytecode::{Constant, DefRef, Function, InstKind, RecordFields, Reg, Term
 
 use crate::records::RecordArgs;
 use xur_resolve::{DefId, DefKind, ModuleIdx, Res};
-use xur_runtime::{Closure, Range, Record, RunResult, RuntimeError, TypeRef, Value, ValueIter, lock};
+use xur_runtime::{
+    Closure, Range, Record, RunResult, RuntimeError, TypeRef, Value, ValueIter, lock,
+};
 use xur_span::Span;
 
 use crate::Shared;
@@ -109,12 +111,7 @@ impl<'s> Interp<'s> {
             .map_err(|_| RuntimeError::new("this closure was created by another engine"))?;
         let captures = lock(&closure.captures).clone();
         let num_captures = captures.len();
-        let result = self.run(
-            &function,
-            captures,
-            args,
-            closure.type_args.clone(),
-        );
+        let result = self.run(&function, captures, args, closure.type_args.clone());
         if let Some(frame_regs) = self.last_regs.take() {
             let mut caps = lock(&closure.captures);
             for (i, val) in frame_regs.into_iter().enumerate().take(num_captures) {
@@ -155,7 +152,8 @@ impl<'s> Interp<'s> {
             if args.is_empty() {
                 value = self.call_value(&decorator_value, &[value], Vec::new(), function.span)?;
             } else {
-                let factory = self.call_value(&decorator_value, &args, Vec::new(), function.span)?;
+                let factory =
+                    self.call_value(&decorator_value, &args, Vec::new(), function.span)?;
                 value = self.call_value(&factory, &[value], Vec::new(), function.span)?;
             }
         }
@@ -184,9 +182,7 @@ impl<'s> Interp<'s> {
             }
             for (i, required) in function.type_param_required.iter().enumerate() {
                 if *required {
-                    let is_concrete = type_args
-                        .get(i)
-                        .is_some_and(|t| t.def.is_some());
+                    let is_concrete = type_args.get(i).is_some_and(|t| t.def.is_some());
                     if !is_concrete {
                         return Err(RuntimeError::new(format!(
                             "`{}` requires an explicit type for `{}`",
@@ -230,7 +226,10 @@ impl<'s> Interp<'s> {
         let caller_module = self.module.replace(function.module);
 
         let mut regs = vec![Value::Unit; function.registers as usize];
-        for (reg, value) in regs.iter_mut().zip(captures.into_iter().chain(args.iter().cloned())) {
+        for (reg, value) in regs
+            .iter_mut()
+            .zip(captures.into_iter().chain(args.iter().cloned()))
+        {
             *reg = value;
         }
         let mut frame = Frame {
@@ -246,12 +245,7 @@ impl<'s> Interp<'s> {
         result
     }
 
-    fn infer_type_args(
-        &self,
-        function: &Function,
-        args: &[Value],
-        type_args: &mut Vec<TypeRef>,
-    ) {
+    fn infer_type_args(&self, function: &Function, args: &[Value], type_args: &mut Vec<TypeRef>) {
         type_args.resize(function.type_params.len(), TypeRef::named("_"));
         for (i, arg) in args.iter().enumerate() {
             if let Some(tp_index) = function.param_type_params.get(i).copied().flatten() {
@@ -278,15 +272,22 @@ impl<'s> Interp<'s> {
                 continue;
             };
             let idx = tp_index as usize;
-            let Some(expected) = type_args.get(idx) else { continue };
+            let Some(expected) = type_args.get(idx) else {
+                continue;
+            };
             if expected.is_record() {
                 *arg = self.value_to_record(arg)?;
                 continue;
             }
-            let Some(expected_def) = expected.def else { continue };
+            let Some(expected_def) = expected.def else {
+                continue;
+            };
             let program = self.shared.program();
             let name = program.resolutions().def_path(expected_def);
-            let ty = xur_bytecode::RtType::Adt { def: expected_def, name };
+            let ty = xur_bytecode::RtType::Adt {
+                def: expected_def,
+                name,
+            };
             match self.check_type(arg, &ty) {
                 Ok(Some(coerced)) => *arg = coerced,
                 Ok(None) => {}
@@ -301,10 +302,7 @@ impl<'s> Interp<'s> {
             Value::Record(_) => Ok(value.clone()),
             Value::Adt(adt) => {
                 let names = self.shared.field_names(adt.ctor).unwrap_or_default();
-                let fields: Vec<_> = names
-                    .into_iter()
-                    .zip(adt.fields.iter().cloned())
-                    .collect();
+                let fields: Vec<_> = names.into_iter().zip(adt.fields.iter().cloned()).collect();
                 Ok(Value::Record(Arc::new(Record::new(fields))))
             }
             _ => Err(RuntimeError::new(format!(
@@ -349,7 +347,6 @@ impl<'s> Interp<'s> {
             _ => None,
         }
     }
-
 
     fn run_frame(&mut self, frame: &mut Frame<'_>) -> RunResult<Value> {
         let function = frame.function;
@@ -646,12 +643,10 @@ impl<'s> Interp<'s> {
             } => {
                 let is = match frame.get(*value) {
                     Value::Record(record) => {
-                        record.ty == Some(*ty)
-                            && (variant.is_none() || record.variant == *variant)
+                        record.ty == Some(*ty) && (variant.is_none() || record.variant == *variant)
                     }
                     Value::NativeEnum(ne) => {
-                        ne.object.ty == *ty
-                            && (variant.is_none() || Some(ne.variant) == *variant)
+                        ne.object.ty == *ty && (variant.is_none() || Some(ne.variant) == *variant)
                     }
                     _ => false,
                 };
@@ -798,14 +793,21 @@ impl<'s> Interp<'s> {
 fn find_try_unwrap_attr(attrs: &[xur_ast::Attribute]) -> Option<&str> {
     use xur_ast::{LitKind, MetaItemInner, MetaItemKind};
     for attr in attrs {
-        let is_try = attr.meta.path.as_ident().is_some_and(|id| id.name.as_str() == "try");
+        let is_try = attr
+            .meta
+            .path
+            .as_ident()
+            .is_some_and(|id| id.name.as_str() == "try");
         if !is_try {
             continue;
         }
         if let MetaItemKind::List(items) = &attr.meta.kind {
             for item in items {
                 if let MetaItemInner::MetaItem(meta) = item
-                    && meta.path.as_ident().is_some_and(|id| id.name.as_str() == "unwrap")
+                    && meta
+                        .path
+                        .as_ident()
+                        .is_some_and(|id| id.name.as_str() == "unwrap")
                     && let MetaItemKind::NameValue(lit) = &meta.kind
                     && let LitKind::Str(name) = &lit.kind
                 {

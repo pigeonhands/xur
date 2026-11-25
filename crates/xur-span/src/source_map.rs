@@ -233,9 +233,11 @@ mod tests {
         let loader = OverlayFileLoader::new(overrides);
 
         assert_eq!(loader.read_file(&path).unwrap(), "memory content");
-        assert!(loader
-            .read_file(Path::new("/nonexistent/other.xur"))
-            .is_err());
+        assert!(
+            loader
+                .read_file(Path::new("/nonexistent/other.xur"))
+                .is_err()
+        );
     }
 
     #[test]

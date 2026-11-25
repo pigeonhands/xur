@@ -67,7 +67,11 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         )
         .method(
             "function_pointer",
-            |r: &DotnetRuntime, assembly: XurStr, type_name: XurStr, method: XurStr| -> Result<i64, String> {
+            |r: &DotnetRuntime,
+             assembly: XurStr,
+             type_name: XurStr,
+             method: XurStr|
+             -> Result<i64, String> {
                 r.0.function_pointer(&assembly, &type_name, &method)
                     .map(|p| p as usize as i64)
                     .map_err(error_text)
@@ -75,7 +79,11 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         )
         .method(
             "method_pointer",
-            |r: &DotnetRuntime, assembly: XurStr, type_name: XurStr, method: XurStr| -> Result<i64, String> {
+            |r: &DotnetRuntime,
+             assembly: XurStr,
+             type_name: XurStr,
+             method: XurStr|
+             -> Result<i64, String> {
                 r.0.method_pointer(&assembly, &type_name, &method)
                     .map(|p| p as usize as i64)
                     .map_err(error_text)

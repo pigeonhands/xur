@@ -80,13 +80,11 @@ impl Interp<'_> {
             (Sub, Value::Ptr(p), Value::Int(n)) => {
                 Some(Value::Ptr(p.wrapping_sub(n.to_i128() as u64)))
             }
-            (Sub, Value::Ptr(a), Value::Ptr(b)) => Some(Value::int((*a as i64).wrapping_sub(*b as i64))),
-            (BitAnd, Value::Ptr(p), Value::Int(m)) => {
-                Some(Value::Ptr(p & m.to_i128() as u64))
+            (Sub, Value::Ptr(a), Value::Ptr(b)) => {
+                Some(Value::int((*a as i64).wrapping_sub(*b as i64)))
             }
-            (BitOr, Value::Ptr(p), Value::Int(m)) => {
-                Some(Value::Ptr(p | m.to_i128() as u64))
-            }
+            (BitAnd, Value::Ptr(p), Value::Int(m)) => Some(Value::Ptr(p & m.to_i128() as u64)),
+            (BitOr, Value::Ptr(p), Value::Int(m)) => Some(Value::Ptr(p | m.to_i128() as u64)),
             (Lt | Le | Gt | Ge, _, _) => compare(lhs, rhs).map(|ordering| {
                 Value::Bool(match op {
                     Lt => ordering.is_lt(),
@@ -203,7 +201,6 @@ fn shift_right(a: IntValue, b: IntValue) -> RunResult<Value> {
     let result = a.to_i128() >> shift;
     Ok(Value::Int(IntValue::wrap(result, a.is_signed(), a.width())))
 }
-
 
 fn compare(lhs: &Value, rhs: &Value) -> Option<Ordering> {
     match (lhs, rhs) {

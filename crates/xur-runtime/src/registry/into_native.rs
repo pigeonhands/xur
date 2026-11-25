@@ -152,8 +152,8 @@ impl_into_native_fn!(A, B, C, D, E, G);
 // Builtin-type methods: borrow the receiver from a Value without cloning.
 // ---------------------------------------------------------------------------
 
-use std::sync::Arc;
 use crate::value::lock;
+use std::sync::Arc;
 
 /// A type that can be borrowed from a [`Value`] variant without cloning.
 ///
@@ -169,7 +169,10 @@ pub trait BuiltinRecv {
 impl BuiltinRecv for [u8] {
     fn with<R>(value: &Value, f: impl FnOnce(&[u8]) -> R) -> Result<R, RuntimeError> {
         let Value::Bytes(bytes) = value else {
-            return Err(RuntimeError::new(format!("expected bytes, found {}", value.kind())));
+            return Err(RuntimeError::new(format!(
+                "expected bytes, found {}",
+                value.kind()
+            )));
         };
         Ok(f(&lock(bytes)))
     }
@@ -178,7 +181,10 @@ impl BuiltinRecv for [u8] {
 impl BuiltinRecv for str {
     fn with<R>(value: &Value, f: impl FnOnce(&str) -> R) -> Result<R, RuntimeError> {
         let Value::Str(s) = value else {
-            return Err(RuntimeError::new(format!("expected string, found {}", value.kind())));
+            return Err(RuntimeError::new(format!(
+                "expected string, found {}",
+                value.kind()
+            )));
         };
         Ok(f(s))
     }
@@ -187,7 +193,10 @@ impl BuiltinRecv for str {
 impl BuiltinRecv for [Value] {
     fn with<R>(value: &Value, f: impl FnOnce(&[Value]) -> R) -> Result<R, RuntimeError> {
         let Value::List(list) = value else {
-            return Err(RuntimeError::new(format!("expected list, found {}", value.kind())));
+            return Err(RuntimeError::new(format!(
+                "expected list, found {}",
+                value.kind()
+            )));
         };
         Ok(f(&lock(list)))
     }
@@ -196,7 +205,10 @@ impl BuiltinRecv for [Value] {
 impl BuiltinRecv for crate::XurList {
     fn with<R>(value: &Value, f: impl FnOnce(&Self) -> R) -> Result<R, RuntimeError> {
         let Value::List(list) = value else {
-            return Err(RuntimeError::new(format!("expected list, found {}", value.kind())));
+            return Err(RuntimeError::new(format!(
+                "expected list, found {}",
+                value.kind()
+            )));
         };
         Ok(f(&crate::XurList(Arc::clone(list))))
     }
@@ -205,7 +217,10 @@ impl BuiltinRecv for crate::XurList {
 impl BuiltinRecv for crate::XurBytes {
     fn with<R>(value: &Value, f: impl FnOnce(&Self) -> R) -> Result<R, RuntimeError> {
         let Value::Bytes(bytes) = value else {
-            return Err(RuntimeError::new(format!("expected bytes, found {}", value.kind())));
+            return Err(RuntimeError::new(format!(
+                "expected bytes, found {}",
+                value.kind()
+            )));
         };
         Ok(f(&crate::XurBytes(Arc::clone(bytes))))
     }
@@ -219,7 +234,10 @@ pub trait BuiltinRecvMut {
 impl BuiltinRecvMut for Vec<u8> {
     fn with_mut<R>(value: &Value, f: impl FnOnce(&mut Vec<u8>) -> R) -> Result<R, RuntimeError> {
         let Value::Bytes(bytes) = value else {
-            return Err(RuntimeError::new(format!("expected bytes, found {}", value.kind())));
+            return Err(RuntimeError::new(format!(
+                "expected bytes, found {}",
+                value.kind()
+            )));
         };
         Ok(f(&mut lock(bytes)))
     }
@@ -228,7 +246,10 @@ impl BuiltinRecvMut for Vec<u8> {
 impl BuiltinRecvMut for Vec<Value> {
     fn with_mut<R>(value: &Value, f: impl FnOnce(&mut Vec<Value>) -> R) -> Result<R, RuntimeError> {
         let Value::List(list) = value else {
-            return Err(RuntimeError::new(format!("expected list, found {}", value.kind())));
+            return Err(RuntimeError::new(format!(
+                "expected list, found {}",
+                value.kind()
+            )));
         };
         Ok(f(&mut lock(list)))
     }

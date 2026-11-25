@@ -151,7 +151,12 @@ fn inst_text(kind: &InstKind, resolutions: &Resolutions) -> String {
             format!("{dst:?} = {value:?} is record of {len}")
         }
         InstKind::IsTuple { dst, value, len } => format!("{dst:?} = {value:?} is tuple of {len}"),
-        InstKind::IsList { dst, value, len, at_least } => {
+        InstKind::IsList {
+            dst,
+            value,
+            len,
+            at_least,
+        } => {
             let op = if *at_least { ">=" } else { "==" };
             format!("{dst:?} = {value:?} is list {op} {len}")
         }
@@ -161,7 +166,12 @@ fn inst_text(kind: &InstKind, resolutions: &Resolutions) -> String {
             let op = if *coerce { "coerce" } else { "check" };
             format!("{op} {value:?}: {ty}")
         }
-        InstKind::TyParamCall { dst, type_param, method, args } => {
+        InstKind::TyParamCall {
+            dst,
+            type_param,
+            method,
+            args,
+        } => {
             let args: Vec<_> = args.iter().map(|r| format!("{r:?}")).collect();
             format!("{dst:?} = T{type_param}::{method}({})", args.join(", "))
         }

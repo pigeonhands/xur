@@ -185,7 +185,10 @@ pub fn walk_expr<'a, V: Visitor<'a>>(visitor: &mut V, expr: &'a Expr) {
         ExprKind::TypeLiteral(ty) => visitor.visit_ty(ty),
         ExprKind::Lit(_) | ExprKind::Continue | ExprKind::Err => {}
         ExprKind::Path(path) => visitor.visit_path(path),
-        ExprKind::Paren(inner) | ExprKind::Unary(_, inner) | ExprKind::Try(inner) | ExprKind::Deref(inner) => {
+        ExprKind::Paren(inner)
+        | ExprKind::Unary(_, inner)
+        | ExprKind::Try(inner)
+        | ExprKind::Deref(inner) => {
             visitor.visit_expr(inner);
         }
         ExprKind::Field(receiver, _) => visitor.visit_expr(receiver),

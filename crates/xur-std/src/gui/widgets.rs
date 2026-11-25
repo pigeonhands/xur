@@ -3,7 +3,10 @@ use std::sync::Mutex;
 
 use std::sync::Arc;
 
-use egui::{Color32, ColorImage, Frame, Grid, Image, ImageData, ScrollArea, Slider, TextureHandle, TextureId, TextureOptions, Vec2, Window};
+use egui::{
+    Color32, ColorImage, Frame, Grid, Image, ImageData, ScrollArea, Slider, TextureHandle,
+    TextureId, TextureOptions, Vec2, Window,
+};
 use xur_runtime::convert::into_value;
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Registry, RuntimeError, Value, XurStr};
@@ -28,7 +31,8 @@ pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'
         let title = title.clone();
         let cx_ptr = cx as *mut dyn xur_runtime::registry::Context;
         with_ctx(this, |ctx| {
-            let frame = Frame::window(&ctx.style_of(ctx.theme())).fill(Color32::from_rgb(24, 24, 28));
+            let frame =
+                Frame::window(&ctx.style_of(ctx.theme())).fill(Color32::from_rgb(24, 24, 28));
             let mut ret = Value::Unit;
             Window::new(title.as_ref())
                 .frame(frame)
@@ -62,7 +66,8 @@ pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'
         let w = width.as_f32();
         let cx_ptr = cx as *mut dyn xur_runtime::registry::Context;
         with_ctx(this, |ctx| {
-            let frame = Frame::window(&ctx.style_of(ctx.theme())).fill(Color32::from_rgb(24, 24, 28));
+            let frame =
+                Frame::window(&ctx.style_of(ctx.theme())).fill(Color32::from_rgb(24, 24, 28));
             let mut ret = Value::Unit;
             Window::new(title.as_ref())
                 .frame(frame)
@@ -85,13 +90,21 @@ pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'
 
     ty.method(
         "load_texture_rgba",
-        |wrapper: &EguiCtx, name: String, width: i64, height: i64, rgba: Vec<u8>| -> Result<Texture, String> {
+        |wrapper: &EguiCtx,
+         name: String,
+         width: i64,
+         height: i64,
+         rgba: Vec<u8>|
+         -> Result<Texture, String> {
             let w = width as usize;
             let h = height as usize;
             if rgba.len() != w * h * 4 {
                 return Err(format!(
                     "expected {} bytes ({}x{}x4), got {}",
-                    w * h * 4, w, h, rgba.len()
+                    w * h * 4,
+                    w,
+                    h,
+                    rgba.len()
                 ));
             }
             let image = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
@@ -145,11 +158,14 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
         wrapper.ui().separator();
     });
 
-    ty.method("checkbox", |wrapper: &EguiUi, checked: bool, label: XurStr| -> bool {
-        let mut val = checked;
-        wrapper.ui().checkbox(&mut val, &*label);
-        val
-    });
+    ty.method(
+        "checkbox",
+        |wrapper: &EguiUi, checked: bool, label: XurStr| -> bool {
+            let mut val = checked;
+            wrapper.ui().checkbox(&mut val, &*label);
+            val
+        },
+    );
 
     ty.method(
         "slider_float",
@@ -179,11 +195,14 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
         buf
     });
 
-    ty.method("text_edit_multiline", |wrapper: &EguiUi, text: String| -> String {
-        let mut buf = text;
-        wrapper.ui().text_edit_multiline(&mut buf);
-        buf
-    });
+    ty.method(
+        "text_edit_multiline",
+        |wrapper: &EguiUi, text: String| -> String {
+            let mut buf = text;
+            wrapper.ui().text_edit_multiline(&mut buf);
+            buf
+        },
+    );
 
     ty.raw_function("horizontal", |cx, args| {
         let [this, body] = args else {
@@ -201,7 +220,9 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
                 let inner = into_value(cx, EguiUi::from_ui(inner_ui)).expect("EguiUi registered");
                 match cx.call(&body, &[inner]) {
                     Ok(val) => ret = val,
-                    Err(e) => { tracing::error!("gui callback error: {}", e.message); }
+                    Err(e) => {
+                        tracing::error!("gui callback error: {}", e.message);
+                    }
                 }
             });
             Ok(ret)
@@ -224,7 +245,9 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
                 let inner = into_value(cx, EguiUi::from_ui(inner_ui)).expect("EguiUi registered");
                 match cx.call(&body, &[inner]) {
                     Ok(val) => ret = val,
-                    Err(e) => { tracing::error!("gui callback error: {}", e.message); }
+                    Err(e) => {
+                        tracing::error!("gui callback error: {}", e.message);
+                    }
                 }
             });
             Ok(ret)
@@ -250,7 +273,9 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
                 let inner = into_value(cx, EguiUi::from_ui(inner_ui)).expect("EguiUi registered");
                 match cx.call(&body, &[inner]) {
                     Ok(val) => ret = val,
-                    Err(e) => { tracing::error!("gui callback error: {}", e.message); }
+                    Err(e) => {
+                        tracing::error!("gui callback error: {}", e.message);
+                    }
                 }
             });
             Ok(ret)
@@ -278,7 +303,9 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
                 let inner = into_value(cx, EguiUi::from_ui(inner_ui)).expect("EguiUi registered");
                 match cx.call(&body, &[inner]) {
                     Ok(val) => ret = val,
-                    Err(e) => { tracing::error!("gui callback error: {}", e.message); }
+                    Err(e) => {
+                        tracing::error!("gui callback error: {}", e.message);
+                    }
                 }
             });
             if !tip.is_empty() {
@@ -356,7 +383,9 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
                         into_value(cx, EguiUi::from_ui(grid_ui)).expect("EguiUi registered");
                     match cx.call(&body, &[inner]) {
                         Ok(val) => ret = val,
-                        Err(e) => { tracing::error!("gui callback error: {}", e.message); }
+                        Err(e) => {
+                            tracing::error!("gui callback error: {}", e.message);
+                        }
                     }
                 });
             Ok(ret)
@@ -367,9 +396,12 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
         wrapper.ui().end_row();
     });
 
-    ty.method("selectable", |wrapper: &EguiUi, selected: bool, text: XurStr| -> bool {
-        wrapper.ui().selectable_label(selected, &*text).clicked()
-    });
+    ty.method(
+        "selectable",
+        |wrapper: &EguiUi, selected: bool, text: XurStr| -> bool {
+            wrapper.ui().selectable_label(selected, &*text).clicked()
+        },
+    );
 
     ty.method(
         "colored_label",
@@ -384,12 +416,15 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
         wrapper.ui().add_space(amount as f32);
     });
 
-    ty.method("image", |wrapper: &EguiUi, tex: Texture, width: f64, height: f64| {
-        let ui = wrapper.ui();
-        let sized = egui::load::SizedTexture::new(
-            tex.texture_id(),
-            Vec2::new(width as f32, height as f32),
-        );
-        ui.add(Image::new(sized));
-    });
+    ty.method(
+        "image",
+        |wrapper: &EguiUi, tex: Texture, width: f64, height: f64| {
+            let ui = wrapper.ui();
+            let sized = egui::load::SizedTexture::new(
+                tex.texture_id(),
+                Vec2::new(width as f32, height as f32),
+            );
+            ui.add(Image::new(sized));
+        },
+    );
 }

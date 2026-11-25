@@ -1,7 +1,7 @@
 //! `std::ptr`: raw pointer construction and arithmetic.
 
-use xur_runtime::{BuiltinType, Registry, RunResult, RuntimeError, Value};
 use xur_runtime::registry::XurType;
+use xur_runtime::{BuiltinType, Registry, RunResult, RuntimeError, Value};
 
 pub(crate) fn register(registry: &Registry) {
     registry

@@ -7,11 +7,11 @@
 //! Missing fields whose type is `Option` are filled with `None` unless the
 //! struct is marked `#[coerce(strict)]`.
 
+use crate::interp::Interp;
 use xur_ast::MetaItemKind;
 use xur_bytecode::RtType;
 use xur_resolve::{DefId, DefKind};
 use xur_runtime::{RunResult, RuntimeError, Value};
-use crate::interp::Interp;
 
 impl Interp<'_> {
     /// Checks that `value` matches `ty`, returning a coerced value when a
@@ -116,10 +116,9 @@ impl Interp<'_> {
                     )));
                 }
                 None => {
-                    let is_option = self
-                        .shared
-                        .field_type(*def, i)
-                        .is_some_and(|ty| matches!(ty, RtType::Adt { def, .. } if def == option_def));
+                    let is_option = self.shared.field_type(*def, i).is_some_and(
+                        |ty| matches!(ty, RtType::Adt { def, .. } if def == option_def),
+                    );
                     if is_option {
                         fields.push(Value::adt(none_ctor, vec![]));
                     } else {
@@ -140,12 +139,7 @@ impl Interp<'_> {
             Value::Record(record) if record.ty.is_none() => Some(record.fields.clone()),
             Value::Adt(adt) => {
                 let names = self.shared.field_names(adt.ctor)?;
-                Some(
-                    names
-                        .into_iter()
-                        .zip(adt.fields.iter().cloned())
-                        .collect(),
-                )
+                Some(names.into_iter().zip(adt.fields.iter().cloned()).collect())
             }
             _ => None,
         }
@@ -204,7 +198,10 @@ impl Interp<'_> {
             (RtType::Native { id, .. }, Value::Native(object)) => object.ty == *id,
             (RtType::Native { id, .. }, Value::NativeEnum(ne)) => ne.object.ty == *id,
             (RtType::Native { id, .. }, Value::Record(record)) => record.ty == Some(*id),
-            (RtType::Fn { .. }, Value::Fn(_) | Value::NativeFn(_) | Value::Closure(_) | Value::Ctor(_)) => true,
+            (
+                RtType::Fn { .. },
+                Value::Fn(_) | Value::NativeFn(_) | Value::Closure(_) | Value::Ctor(_),
+            ) => true,
             (RtType::Type, Value::Type(_)) => true,
             _ => false,
         }

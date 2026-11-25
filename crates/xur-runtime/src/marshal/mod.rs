@@ -9,9 +9,9 @@ mod wrappers;
 
 use facet::{Facet, Shape};
 
-use crate::convert::{self, ConvertCx};
 use crate::RunResult;
 use crate::Value;
+use crate::convert::{self, ConvertCx};
 
 pub use wrappers::{XurBytes, XurList, XurStr};
 
@@ -131,4 +131,3 @@ impl<T> From<Result<T, String>> for Res<T> {
         Res(result)
     }
 }
-

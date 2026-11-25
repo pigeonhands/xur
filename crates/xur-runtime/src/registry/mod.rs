@@ -38,8 +38,7 @@ use std::thread::JoinHandle;
 use facet::{Facet, Peek, Shape, StructKind, StructType, Type, UserType};
 use xur_resolve::{
     DefId, NativeFnDecl, NativeFnId, NativeModule, NativeProvider, NativeTypeDecl, NativeTypeId,
-    NativeVariantDecl, NativeVariantKind, RtType,
-    macros::MacroExpander,
+    NativeVariantDecl, NativeVariantKind, RtType, macros::MacroExpander,
 };
 
 use xur_span::Symbol;
@@ -48,7 +47,9 @@ use crate::convert::{Builder, ConvertCx};
 use crate::value::NativeObject;
 use crate::{AdtInfo, BuiltinType, RunResult, RuntimeError, TypeRef, Value};
 
-pub use builder::{BuiltinBuilder, ElemHint, ModuleBuilder, ReturnHint, Returns, TypeBuilder, XurType};
+pub use builder::{
+    BuiltinBuilder, ElemHint, ModuleBuilder, ReturnHint, Returns, TypeBuilder, XurType,
+};
 pub use into_native::{
     BuiltinRecv, BuiltinRecvMut, IntoBuiltinMethod, IntoBuiltinMethodMut, IntoNativeFn,
     IntoNativeMethod, IntoNativeMethodMut,
@@ -334,9 +335,11 @@ impl Registry {
     /// The native type registered under `name`, if any.
     pub fn type_id_by_name(&self, name: &str) -> Option<NativeTypeId> {
         let inner = self.read();
-        inner.types.iter().enumerate().find_map(|(i, ty)| {
-            (ty.name == name).then_some(NativeTypeId(i as u32))
-        })
+        inner
+            .types
+            .iter()
+            .enumerate()
+            .find_map(|(i, ty)| (ty.name == name).then_some(NativeTypeId(i as u32)))
     }
 
     /// The xur display name for `shape`, mapping Rust types to their xur
@@ -359,9 +362,7 @@ impl Registry {
             "()" => "()".into(),
             "Vec<u8>" | "alloc::vec::Vec<u8>" => "bytes".into(),
             _ if name.starts_with("Vec<") || name == "Vec" => "list".into(),
-            _ => {
-                name.split('<').next().unwrap_or(&name).into()
-            }
+            _ => name.split('<').next().unwrap_or(&name).into(),
         }
     }
 
@@ -400,7 +401,11 @@ impl Registry {
             XurType::List(Some(hint)) => format!("list<{}>", self.elem_hint_name(hint)),
             XurType::Map(None, None) => "map".into(),
             XurType::Map(Some(k), Some(v)) => {
-                format!("map<{}, {}>", self.shape_xur_name(k), self.shape_xur_name(v))
+                format!(
+                    "map<{}, {}>",
+                    self.shape_xur_name(k),
+                    self.shape_xur_name(v)
+                )
             }
             XurType::Map(Some(k), None) => format!("map<{}, _>", self.shape_xur_name(k)),
             XurType::Map(None, Some(v)) => format!("map<_, {}>", self.shape_xur_name(v)),

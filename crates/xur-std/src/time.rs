@@ -2,8 +2,8 @@ use std::time;
 
 use facet::Facet;
 use xur_runtime::convert::into_value;
-use xur_runtime::{Context, Registry, RunResult, RuntimeError, Value};
 use xur_runtime::registry::XurType;
+use xur_runtime::{Context, Registry, RunResult, RuntimeError, Value};
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::time", |module| {
@@ -41,7 +41,6 @@ impl std::fmt::Display for Instant {
     }
 }
 
-
 // ── Duration ───────────────────────────────────────────────────────
 
 #[derive(Clone, Facet)]
@@ -65,18 +64,22 @@ impl std::fmt::Display for Duration {
 
 fn dur_from_secs(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     let secs = match args {
-        [Value::Int(n)] => time::Duration::from_secs(n.to_u64().ok_or_else(|| RuntimeError::new(format!("{n} is not a valid duration")))?),
+        [Value::Int(n)] => time::Duration::from_secs(
+            n.to_u64()
+                .ok_or_else(|| RuntimeError::new(format!("{n} is not a valid duration")))?,
+        ),
         [Value::Float(f)] => time::Duration::from_secs_f64(f.as_f64()),
         _ => return Err(RuntimeError::new("`from_secs` takes a number")),
     };
     into_value(cx, Duration(secs))
 }
 
-
 fn time_sleep(_cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     match args {
         [Value::Int(ms)] => {
-            std::thread::sleep(time::Duration::from_millis(ms.to_u64().ok_or_else(|| RuntimeError::new(format!("{ms} is not a valid duration")))?));
+            std::thread::sleep(time::Duration::from_millis(ms.to_u64().ok_or_else(
+                || RuntimeError::new(format!("{ms} is not a valid duration")),
+            )?));
         }
         [Value::Native(obj)] => {
             let dur = obj
@@ -84,7 +87,11 @@ fn time_sleep(_cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
                 .ok_or_else(|| RuntimeError::new("`sleep` takes milliseconds or a Duration"))?;
             std::thread::sleep(dur);
         }
-        _ => return Err(RuntimeError::new("`sleep` takes milliseconds or a Duration")),
+        _ => {
+            return Err(RuntimeError::new(
+                "`sleep` takes milliseconds or a Duration",
+            ));
+        }
     }
     Ok(Value::Unit)
 }

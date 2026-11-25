@@ -26,9 +26,9 @@ pub(crate) fn format(cx: &dyn Context, template: &str, args: &[Value]) -> RunRes
             }
             ('{', Some(':')) => {
                 chars.next(); // consume ':'
-                let spec = chars.next().ok_or_else(|| {
-                    RuntimeError::new("unexpected end of format spec after `{:`")
-                })?;
+                let spec = chars
+                    .next()
+                    .ok_or_else(|| RuntimeError::new("unexpected end of format spec after `{:`"))?;
                 let close = chars.next().ok_or_else(|| {
                     RuntimeError::new("unexpected end of format spec, expected `}`")
                 })?;
@@ -46,7 +46,7 @@ pub(crate) fn format(cx: &dyn Context, template: &str, args: &[Value]) -> RunRes
                         _ => {
                             return Err(RuntimeError::new(
                                 "format spec `:x` requires an integer argument",
-                            ))
+                            ));
                         }
                     },
                     'X' => match arg {
@@ -54,13 +54,13 @@ pub(crate) fn format(cx: &dyn Context, template: &str, args: &[Value]) -> RunRes
                         _ => {
                             return Err(RuntimeError::new(
                                 "format spec `:X` requires an integer argument",
-                            ))
+                            ));
                         }
                     },
                     _ => {
                         return Err(RuntimeError::new(format!(
                             "unknown format spec `:{spec}`; supported: `:x`, `:X`"
-                        )))
+                        )));
                     }
                 }
             }

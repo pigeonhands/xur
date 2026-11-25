@@ -57,14 +57,24 @@ impl XurType {
     pub const MAP: Self = Self::Map(None, None);
     pub const UNIT: Self = Self::Unit;
 
-    pub fn ptr<T: Facet<'static>>() -> Self { Self::Ptr(Some(T::SHAPE)) }
-    pub fn list<T: Facet<'static>>() -> Self { Self::List(Some(ElemHint::Shape(T::SHAPE))) }
-    pub fn list_named(name: &'static str) -> Self { Self::List(Some(ElemHint::Name(name))) }
+    pub fn ptr<T: Facet<'static>>() -> Self {
+        Self::Ptr(Some(T::SHAPE))
+    }
+    pub fn list<T: Facet<'static>>() -> Self {
+        Self::List(Some(ElemHint::Shape(T::SHAPE)))
+    }
+    pub fn list_named(name: &'static str) -> Self {
+        Self::List(Some(ElemHint::Name(name)))
+    }
     pub fn map<K: Facet<'static>, V: Facet<'static>>() -> Self {
         Self::Map(Some(K::SHAPE), Some(V::SHAPE))
     }
-    pub fn map_keys<K: Facet<'static>>() -> Self { Self::Map(Some(K::SHAPE), None) }
-    pub fn map_values<V: Facet<'static>>() -> Self { Self::Map(None, Some(V::SHAPE)) }
+    pub fn map_keys<K: Facet<'static>>() -> Self {
+        Self::Map(Some(K::SHAPE), None)
+    }
+    pub fn map_values<V: Facet<'static>>() -> Self {
+        Self::Map(None, Some(V::SHAPE))
+    }
 }
 
 /// A return-type hint stored on a raw function: either a Facet [`Shape`]
@@ -155,7 +165,13 @@ impl ModuleBuilder<'_> {
         name: &str,
         f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
     ) -> &mut Self {
-        self.add_module_fn(name, None, Vec::new(), Box::new(f), Some(ReturnHint::Shape(R::RET)))
+        self.add_module_fn(
+            name,
+            None,
+            Vec::new(),
+            Box::new(f),
+            Some(ReturnHint::Shape(R::RET)),
+        )
     }
 
     /// Like [`raw_function_returns`](Self::raw_function_returns) for
@@ -166,7 +182,13 @@ impl ModuleBuilder<'_> {
         ret: XurType,
         f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
     ) -> &mut Self {
-        self.add_module_fn(name, None, Vec::new(), Box::new(f), Some(ReturnHint::Xur(ret)))
+        self.add_module_fn(
+            name,
+            None,
+            Vec::new(),
+            Box::new(f),
+            Some(ReturnHint::Xur(ret)),
+        )
     }
 
     /// Like [`raw_function`](Self::raw_function), with explicit parameter
@@ -190,7 +212,13 @@ impl ModuleBuilder<'_> {
         f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
     ) -> &mut Self {
         let names = params.iter().map(|s| s.to_string()).collect();
-        self.add_module_fn(name, None, names, Box::new(f), Some(ReturnHint::Shape(R::RET)))
+        self.add_module_fn(
+            name,
+            None,
+            names,
+            Box::new(f),
+            Some(ReturnHint::Shape(R::RET)),
+        )
     }
 
     /// Like [`named_raw_function_returns`](Self::named_raw_function_returns)

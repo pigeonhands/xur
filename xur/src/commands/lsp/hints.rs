@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use xur_ast::{BinOpKind, Expr, ExprKind, FnRetTy, ItemKind, LitKind, Local, NodeId, PatKind, Ty, TyKind};
 use xur_ast::visit::{self, Visitor};
+use xur_ast::{
+    BinOpKind, Expr, ExprKind, FnRetTy, ItemKind, LitKind, Local, NodeId, PatKind, Ty, TyKind,
+};
 use xur_bytecode::{ItemIndex, ItemRef};
 use xur_resolve::{DefId, DefKind, NativeFnId, NativeTypeId, PrimTy, Program, Res, Resolutions};
 use xur_runtime::{BuiltinType, Registry};
@@ -20,7 +22,10 @@ pub enum InferredTy {
     List(Option<Box<InferredTy>>),
     Map,
     Tuple(Vec<InferredTy>),
-    Fn { params: Vec<InferredTy>, ret: Box<InferredTy> },
+    Fn {
+        params: Vec<InferredTy>,
+        ret: Box<InferredTy>,
+    },
     Record,
     Module,
 }
@@ -32,10 +37,16 @@ impl InferredTy {
                 PrimTy::Bool => BuiltinType::Bool,
                 PrimTy::Str => BuiltinType::Str,
                 PrimTy::Bytes => BuiltinType::Bytes,
-                PrimTy::I8 | PrimTy::I16 | PrimTy::I32 | PrimTy::I64 | PrimTy::Isize
-                | PrimTy::U8 | PrimTy::U16 | PrimTy::U32 | PrimTy::U64 | PrimTy::Usize => {
-                    BuiltinType::Int
-                }
+                PrimTy::I8
+                | PrimTy::I16
+                | PrimTy::I32
+                | PrimTy::I64
+                | PrimTy::Isize
+                | PrimTy::U8
+                | PrimTy::U16
+                | PrimTy::U32
+                | PrimTy::U64
+                | PrimTy::Usize => BuiltinType::Int,
                 PrimTy::F32 | PrimTy::F64 => BuiltinType::Float,
                 PrimTy::Map => BuiltinType::Map,
                 PrimTy::Type => return None,
@@ -99,7 +110,12 @@ impl InferredTy {
                 if elems.is_empty() {
                     Self::Unit
                 } else {
-                    Self::Tuple(elems.iter().map(|t| Self::from_ast(t, resolutions)).collect())
+                    Self::Tuple(
+                        elems
+                            .iter()
+                            .map(|t| Self::from_ast(t, resolutions))
+                            .collect(),
+                    )
                 }
             }
             TyKind::Paren(inner) => Self::from_ast(inner, resolutions),
@@ -107,10 +123,15 @@ impl InferredTy {
             TyKind::Record => Self::Record,
             TyKind::Ptr(inner) => Self::Ptr(Box::new(Self::from_ast(inner, resolutions))),
             TyKind::Fn { params, ret } => Self::Fn {
-                params: params.iter().map(|t| Self::from_ast(t, resolutions)).collect(),
-                ret: Box::new(ret.as_ref()
+                params: params
+                    .iter()
                     .map(|t| Self::from_ast(t, resolutions))
-                    .unwrap_or(Self::Unit)),
+                    .collect(),
+                ret: Box::new(
+                    ret.as_ref()
+                        .map(|t| Self::from_ast(t, resolutions))
+                        .unwrap_or(Self::Unit),
+                ),
             },
             TyKind::Infer => Self::Infer,
             _ => Self::Infer,
@@ -169,9 +190,10 @@ impl InferredTy {
         resolutions: &Resolutions,
     ) -> Self {
         if let Some(ty_id) = registry.type_of_shape(shape)
-            && let Some(def) = def_of_native_type(ty_id, resolutions) {
-                return Self::Def(def);
-            }
+            && let Some(def) = def_of_native_type(ty_id, resolutions)
+        {
+            return Self::Def(def);
+        }
         if let Ok(list) = shape.def.into_list() {
             let elem = Self::from_shape(list.t(), registry, resolutions);
             if matches!(elem, Self::Prim(PrimTy::U8)) {
@@ -217,9 +239,7 @@ impl InferredTy {
             "()" => Self::Unit,
             "module" => Self::Module,
             "_" => Self::Infer,
-            _ if name.starts_with('*') => {
-                Self::Ptr(Box::new(Self::from_name(&name[1..])))
-            }
+            _ if name.starts_with('*') => Self::Ptr(Box::new(Self::from_name(&name[1..]))),
             _ => Self::Named(name.to_string()),
         }
     }
@@ -235,16 +255,16 @@ pub struct DisplayTy<'a>(&'a InferredTy, &'a Resolutions);
 impl fmt::Display for DisplayTy<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
-            InferredTy::Def(id) => {
-                f.write_str(self.1.defs.get(*id).name.as_str())
-            }
+            InferredTy::Def(id) => f.write_str(self.1.defs.get(*id).name.as_str()),
             InferredTy::Named(n) => f.write_str(n),
             InferredTy::Ptr(inner) => write!(f, "*{}", inner.display(self.1)),
             InferredTy::List(Some(inner)) => write!(f, "list[{}]", inner.display(self.1)),
             InferredTy::Tuple(elems) => {
                 write!(f, "(")?;
                 for (i, t) in elems.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
                     write!(f, "{}", t.display(self.1))?;
                 }
                 write!(f, ")")
@@ -252,7 +272,9 @@ impl fmt::Display for DisplayTy<'_> {
             InferredTy::Fn { params, ret } => {
                 write!(f, "fn(")?;
                 for (i, p) in params.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
                     write!(f, "{}", p.display(self.1))?;
                 }
                 if matches!(**ret, InferredTy::Unit) {
@@ -284,7 +306,9 @@ impl fmt::Display for InferredTy {
             Self::Tuple(elems) => {
                 write!(f, "(")?;
                 for (i, t) in elems.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
                     write!(f, "{t}")?;
                 }
                 write!(f, ")")
@@ -292,7 +316,9 @@ impl fmt::Display for InferredTy {
             Self::Fn { params, ret } => {
                 write!(f, "fn(")?;
                 for (i, p) in params.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
                     write!(f, "{p}")?;
                 }
                 if matches!(**ret, Self::Unit) {
@@ -345,13 +371,18 @@ impl<'ast> Visitor<'ast> for HintCollector<'ast> {
         match &expr.kind {
             ExprKind::Call(callee, args) if matches!(callee.kind, ExprKind::Path(_)) => {
                 if let ExprKind::Path(path) = &callee.kind {
-                    self.calls.push((path.id, args.iter().map(|a| a.span).collect()));
+                    self.calls
+                        .push((path.id, args.iter().map(|a| a.span).collect()));
                 }
             }
             ExprKind::MethodCall(mc)
-                if matches!(mc.receiver.kind, ExprKind::MethodCall(_) | ExprKind::Call(_, _)) =>
+                if matches!(
+                    mc.receiver.kind,
+                    ExprKind::MethodCall(_) | ExprKind::Call(_, _)
+                ) =>
             {
-                self.chains.push((mc.receiver.span.end, mc.seg.ident.span.start, &mc.receiver));
+                self.chains
+                    .push((mc.receiver.span.end, mc.seg.ident.span.start, &mc.receiver));
             }
             ExprKind::Match(scrutinee, arms) => {
                 self.matches.push((scrutinee.span.end, scrutinee));
@@ -360,7 +391,8 @@ impl<'ast> Visitor<'ast> for HintCollector<'ast> {
                         && pats.len() == 1
                         && let PatKind::Ident(_) = &pats[0].kind
                     {
-                        self.match_arms.push((pats[0].span.end, pats[0].id, scrutinee, path.id));
+                        self.match_arms
+                            .push((pats[0].span.end, pats[0].id, scrutinee, path.id));
                     }
                 }
             }
@@ -419,7 +451,10 @@ pub fn method_at_offset(
         };
         collector.visit_module(module.ast);
         for hit in collector.found {
-            if best.as_ref().is_none_or(|b| hit.method_span.len() < b.method_span.len()) {
+            if best
+                .as_ref()
+                .is_none_or(|b| hit.method_span.len() < b.method_span.len())
+            {
                 best = Some(hit);
             }
         }
@@ -442,7 +477,10 @@ impl<'ast> Visitor<'ast> for MethodCallCollector<'_> {
             let ident_span = mc.seg.ident.span;
             if ident_span.start <= self.offset && self.offset < ident_span.end {
                 let receiver_ty = infer_expr_type(
-                    &mc.receiver, self.resolutions, self.items, self.registry,
+                    &mc.receiver,
+                    self.resolutions,
+                    self.items,
+                    self.registry,
                     self.local_types,
                 );
                 self.found.push(MethodAt {
@@ -479,9 +517,12 @@ pub fn infer_expr_type(
             if elems.is_empty() {
                 return Some(InferredTy::Unit);
             }
-            let types: Vec<_> = elems.iter()
-                .map(|e| infer_expr_type(e, resolutions, items, registry, local_types)
-                    .unwrap_or(InferredTy::Infer))
+            let types: Vec<_> = elems
+                .iter()
+                .map(|e| {
+                    infer_expr_type(e, resolutions, items, registry, local_types)
+                        .unwrap_or(InferredTy::Infer)
+                })
                 .collect();
             Some(InferredTy::Tuple(types))
         }
@@ -510,7 +551,8 @@ pub fn infer_expr_type(
                         if let Some(ty) = InferredTy::from_registry(*id, registry, resolutions) {
                             return Some(ty);
                         }
-                        path.segments.last()
+                        path.segments
+                            .last()
                             .and_then(|seg| seg.args.as_ref())
                             .and_then(|args| args.args.first())
                             .map(|ty| InferredTy::from_ast(ty, resolutions))
@@ -522,9 +564,7 @@ pub fn infer_expr_type(
                         let parent = resolutions.defs.get(*def).parent?;
                         Some(InferredTy::Def(parent))
                     }
-                    Res::Local(node_id) => {
-                        local_types.get(node_id)?.call_return()
-                    }
+                    Res::Local(node_id) => local_types.get(node_id)?.call_return(),
                     _ => None,
                 }
             } else {
@@ -532,16 +572,18 @@ pub fn infer_expr_type(
             }
         }
         ExprKind::MethodCall(mc) => {
-            let receiver_ty = infer_expr_type(&mc.receiver, resolutions, items, registry, local_types)?;
+            let receiver_ty =
+                infer_expr_type(&mc.receiver, resolutions, items, registry, local_types)?;
             let method = mc.seg.ident.name.as_str();
             if let Some(id) = resolve_method(&receiver_ty, method, resolutions, registry)
-                && let Some(ty) = InferredTy::from_registry(id, registry, resolutions) {
-                    return Some(resolve_params(ty, &receiver_ty));
-                }
+                && let Some(ty) = InferredTy::from_registry(id, registry, resolutions)
+            {
+                return Some(resolve_params(ty, &receiver_ty));
+            }
             if let Some(def) = receiver_ty.def_id() {
-                if let Some(ty) = user_method_return_type(
-                    def, method, &mc.receiver, resolutions, items, registry,
-                ) {
+                if let Some(ty) =
+                    user_method_return_type(def, method, &mc.receiver, resolutions, items, registry)
+                {
                     return Some(ty);
                 }
                 if let Some(id) = registry.builtin_method(BuiltinType::Struct, method) {
@@ -550,32 +592,26 @@ pub fn infer_expr_type(
             }
             None
         }
-        ExprKind::Deref(inner) => {
-            infer_expr_type(inner, resolutions, items, registry, local_types)
-                .and_then(|t| t.deref_target())
-        }
+        ExprKind::Deref(inner) => infer_expr_type(inner, resolutions, items, registry, local_types)
+            .and_then(|t| t.deref_target()),
         ExprKind::Paren(inner) => infer_expr_type(inner, resolutions, items, registry, local_types),
-        ExprKind::Block(block) => {
-            block.stmts.last().and_then(|stmt| {
-                if let xur_ast::StmtKind::Expr(e) = &stmt.kind {
-                    infer_expr_type(e, resolutions, items, registry, local_types)
-                } else {
-                    None
-                }
-            })
-        }
-        ExprKind::If(_, then_block, _) => {
-            then_block.stmts.last().and_then(|stmt| {
-                if let xur_ast::StmtKind::Expr(e) = &stmt.kind {
-                    infer_expr_type(e, resolutions, items, registry, local_types)
-                } else {
-                    None
-                }
-            })
-        }
-        ExprKind::Match(_, arms) => {
-            arms.first().and_then(|arm| infer_expr_type(&arm.body, resolutions, items, registry, local_types))
-        }
+        ExprKind::Block(block) => block.stmts.last().and_then(|stmt| {
+            if let xur_ast::StmtKind::Expr(e) = &stmt.kind {
+                infer_expr_type(e, resolutions, items, registry, local_types)
+            } else {
+                None
+            }
+        }),
+        ExprKind::If(_, then_block, _) => then_block.stmts.last().and_then(|stmt| {
+            if let xur_ast::StmtKind::Expr(e) = &stmt.kind {
+                infer_expr_type(e, resolutions, items, registry, local_types)
+            } else {
+                None
+            }
+        }),
+        ExprKind::Match(_, arms) => arms
+            .first()
+            .and_then(|arm| infer_expr_type(&arm.body, resolutions, items, registry, local_types)),
         ExprKind::Try(inner) => {
             let shape = return_shape(inner, resolutions, items, registry, local_types);
             if let Some(shape) = shape {
@@ -591,7 +627,10 @@ pub fn infer_expr_type(
         }
         ExprKind::Cast(_, ty) => Some(InferredTy::from_ast(ty, resolutions)),
         ExprKind::Closure(closure) => {
-            let params: Vec<_> = closure.decl.inputs.iter()
+            let params: Vec<_> = closure
+                .decl
+                .inputs
+                .iter()
                 .map(|p| InferredTy::from_ast(&p.ty, resolutions))
                 .collect();
             let ret = match &closure.decl.output {
@@ -601,22 +640,31 @@ pub fn infer_expr_type(
                         .unwrap_or(InferredTy::Infer)
                 }
             };
-            if params.iter().all(|p| matches!(p, InferredTy::Infer)) && matches!(ret, InferredTy::Infer) {
+            if params.iter().all(|p| matches!(p, InferredTy::Infer))
+                && matches!(ret, InferredTy::Infer)
+            {
                 return None;
             }
-            Some(InferredTy::Fn { params, ret: Box::new(ret) })
+            Some(InferredTy::Fn {
+                params,
+                ret: Box::new(ret),
+            })
         }
         ExprKind::Binary(op, lhs, rhs) => match op.kind {
-            BinOpKind::Eq | BinOpKind::Ne | BinOpKind::Lt | BinOpKind::Le
-            | BinOpKind::Gt | BinOpKind::Ge | BinOpKind::And | BinOpKind::Or => {
-                Some(InferredTy::Prim(PrimTy::Bool))
-            }
-            _ => {
-                infer_expr_type(lhs, resolutions, items, registry, local_types)
-                    .or_else(|| infer_expr_type(rhs, resolutions, items, registry, local_types))
-            }
+            BinOpKind::Eq
+            | BinOpKind::Ne
+            | BinOpKind::Lt
+            | BinOpKind::Le
+            | BinOpKind::Gt
+            | BinOpKind::Ge
+            | BinOpKind::And
+            | BinOpKind::Or => Some(InferredTy::Prim(PrimTy::Bool)),
+            _ => infer_expr_type(lhs, resolutions, items, registry, local_types)
+                .or_else(|| infer_expr_type(rhs, resolutions, items, registry, local_types)),
         },
-        ExprKind::Unary(_, inner) => infer_expr_type(inner, resolutions, items, registry, local_types),
+        ExprKind::Unary(_, inner) => {
+            infer_expr_type(inner, resolutions, items, registry, local_types)
+        }
         ExprKind::Index(collection, index) => {
             let col_ty = infer_expr_type(collection, resolutions, items, registry, local_types)?;
             if matches!(index.kind, ExprKind::Range(..)) {
@@ -636,14 +684,20 @@ pub fn infer_expr_type(
                 Res::Def(DefKind::Mod, _) => Some(InferredTy::Module),
                 Res::Def(DefKind::Fn, def) => {
                     if let Some(ItemRef::Fn { item, .. }) = items.get(*def) {
-                        let params: Vec<_> = item.decl.inputs.iter()
+                        let params: Vec<_> = item
+                            .decl
+                            .inputs
+                            .iter()
                             .map(|p| InferredTy::from_ast(&p.ty, resolutions))
                             .collect();
                         let ret = match &item.decl.output {
                             FnRetTy::Ty(ty) => InferredTy::from_ast(ty, resolutions),
                             FnRetTy::Default(_) => InferredTy::Unit,
                         };
-                        Some(InferredTy::Fn { params, ret: Box::new(ret) })
+                        Some(InferredTy::Fn {
+                            params,
+                            ret: Box::new(ret),
+                        })
                     } else {
                         None
                     }
@@ -651,11 +705,16 @@ pub fn infer_expr_type(
                 Res::Def(DefKind::NativeFn(id), _) => {
                     let f = registry.function(*id);
                     if let Some(sig) = &f.signature {
-                        let params: Vec<_> = sig.params.iter()
+                        let params: Vec<_> = sig
+                            .params
+                            .iter()
                             .map(|s| InferredTy::from_shape(s, registry, resolutions))
                             .collect();
                         let ret = InferredTy::from_shape(sig.ret, registry, resolutions);
-                        Some(InferredTy::Fn { params, ret: Box::new(ret) })
+                        Some(InferredTy::Fn {
+                            params,
+                            ret: Box::new(ret),
+                        })
                     } else {
                         None
                     }
@@ -700,9 +759,10 @@ pub fn infer_match_arm_type(
             }
         }
         if let Ok(o) = shape.def.into_option()
-            && variant_def == lang.some {
-                return Some(InferredTy::from_shape(o.t(), registry, resolutions));
-            }
+            && variant_def == lang.some
+        {
+            return Some(InferredTy::from_shape(o.t(), registry, resolutions));
+        }
     }
     // XurType-based: for raw functions that declare Result/Option return hints.
     let id = resolve_callee_id(scrutinee, resolutions, items, registry, local_types)?;
@@ -717,13 +777,14 @@ pub fn infer_match_arm_type(
             None
         };
         if let Some(i) = index
-            && let Some(&hint) = params.get(i) {
-                return Some(match hint {
-                    ElemHint::Shape(s) => InferredTy::from_shape(s, registry, resolutions),
-                    ElemHint::Name(n) => InferredTy::from_name(n),
-                    ElemHint::Param(_) => InferredTy::Infer,
-                });
-            }
+            && let Some(&hint) = params.get(i)
+        {
+            return Some(match hint {
+                ElemHint::Shape(s) => InferredTy::from_shape(s, registry, resolutions),
+                ElemHint::Name(n) => InferredTy::from_name(n),
+                ElemHint::Param(_) => InferredTy::Infer,
+            });
+        }
     }
     None
 }
@@ -745,8 +806,14 @@ fn resolve_callee_id(
             None
         }
         ExprKind::MethodCall(mc) => {
-            let receiver_ty = infer_expr_type(&mc.receiver, resolutions, items, registry, local_types)?;
-            resolve_method(&receiver_ty, mc.seg.ident.name.as_str(), resolutions, registry)
+            let receiver_ty =
+                infer_expr_type(&mc.receiver, resolutions, items, registry, local_types)?;
+            resolve_method(
+                &receiver_ty,
+                mc.seg.ident.name.as_str(),
+                resolutions,
+                registry,
+            )
         }
         _ => None,
     }
@@ -799,7 +866,8 @@ fn inferred_return_shape(
 ) -> Option<&'static facet::Shape> {
     match &expr.kind {
         ExprKind::MethodCall(mc) => {
-            let receiver_ty = infer_expr_type(&mc.receiver, resolutions, items, registry, local_types)?;
+            let receiver_ty =
+                infer_expr_type(&mc.receiver, resolutions, items, registry, local_types)?;
             let method = mc.seg.ident.name.as_str();
             let id = resolve_method(&receiver_ty, method, resolutions, registry)?;
             registry.native_return_shape(id)
@@ -829,9 +897,10 @@ pub fn infer_iter_element_type(
             let mut seen = Vec::new();
             for e in elems {
                 if let Some(ty) = infer_expr_type(e, resolutions, items, registry, local_types)
-                    && !seen.contains(&ty) {
-                        seen.push(ty);
-                    }
+                    && !seen.contains(&ty)
+                {
+                    seen.push(ty);
+                }
             }
             if seen.len() == 1 {
                 Some(seen.remove(0))
@@ -841,9 +910,10 @@ pub fn infer_iter_element_type(
         }
         _ => {
             if let Some(shape) = native_call_return_shape(iter, resolutions, registry)
-                && let Ok(list) = shape.def.into_list() {
-                    return Some(InferredTy::from_shape(list.t(), registry, resolutions));
-                }
+                && let Ok(list) = shape.def.into_list()
+            {
+                return Some(InferredTy::from_shape(list.t(), registry, resolutions));
+            }
             match infer_expr_type(iter, resolutions, items, registry, local_types) {
                 Some(InferredTy::List(Some(inner))) => return Some(*inner),
                 Some(InferredTy::Prim(PrimTy::Bytes)) => return Some(InferredTy::Prim(PrimTy::U8)),
@@ -866,7 +936,9 @@ fn user_method_return_type(
     let res = resolutions.assoc_fn(type_def, Symbol::intern(method))?;
     match res {
         Res::Def(DefKind::Fn, def) => {
-            let ItemRef::Fn { item, .. } = items.get(def)? else { return None };
+            let ItemRef::Fn { item, .. } = items.get(def)? else {
+                return None;
+            };
             match &item.decl.output {
                 FnRetTy::Ty(ty) => {
                     if let TyKind::Path(path) = &ty.kind
@@ -874,8 +946,7 @@ fn user_method_return_type(
                             resolutions.res.get(&path.id)
                     {
                         let index = type_param_position(resolutions, param_def)?;
-                        let shape =
-                            native_call_return_shape(receiver_expr, resolutions, registry)?;
+                        let shape = native_call_return_shape(receiver_expr, resolutions, registry)?;
                         let name = registry.shape_type_param(shape, index)?;
                         return Some(InferredTy::from_name(&name));
                     }
@@ -930,7 +1001,8 @@ fn resolve_method(
         return registry.builtin_method(builtin, method);
     }
     if let Some(def) = ty.def_id() {
-        return resolutions.assoc_fn(def, Symbol::intern(method))
+        return resolutions
+            .assoc_fn(def, Symbol::intern(method))
             .and_then(|res| match res {
                 Res::Def(DefKind::NativeFn(id), _) => Some(id),
                 _ => None,
@@ -943,7 +1015,6 @@ fn resolve_method(
     None
 }
 
-
 pub fn method_signature(
     receiver_ty: Option<&str>,
     method: &str,
@@ -955,19 +1026,32 @@ pub fn method_signature(
     let id = resolve_method(&ty, method, &empty, registry)?;
     let native_fn = registry.function(id);
     let sig = native_fn.signature.as_ref()?;
-    let params: Vec<String> = sig.params.iter().skip(1).enumerate().map(|(i, shape)| {
-        let ty = registry.shape_xur_name(shape);
-        if let Some(pname) = native_fn.param_names.get(i + 1)
-            && !pname.is_empty()
-        {
-            format!("{pname}: {ty}")
-        } else {
-            ty
-        }
-    }).collect();
+    let params: Vec<String> = sig
+        .params
+        .iter()
+        .skip(1)
+        .enumerate()
+        .map(|(i, shape)| {
+            let ty = registry.shape_xur_name(shape);
+            if let Some(pname) = native_fn.param_names.get(i + 1)
+                && !pname.is_empty()
+            {
+                format!("{pname}: {ty}")
+            } else {
+                ty
+            }
+        })
+        .collect();
     let ret = registry.shape_xur_name(sig.ret);
-    let ret_str = if ret == "()" { String::new() } else { format!(" -> {ret}") };
-    Some(format!("fn {receiver}.{method}({}){ret_str}", params.join(", ")))
+    let ret_str = if ret == "()" {
+        String::new()
+    } else {
+        format!(" -> {ret}")
+    };
+    Some(format!(
+        "fn {receiver}.{method}({}){ret_str}",
+        params.join(", ")
+    ))
 }
 
 pub fn build_param_name_map(program: &Program) -> HashMap<DefId, Vec<Ident>> {
@@ -997,11 +1081,14 @@ pub fn build_param_name_map(program: &Program) -> HashMap<DefId, Vec<Ident>> {
 }
 
 fn param_idents(inputs: &[xur_ast::Param]) -> Vec<Ident> {
-    inputs.iter().filter_map(|p| {
-        if let PatKind::Ident(ident) = &p.pat.kind {
-            Some(*ident)
-        } else {
-            None
-        }
-    }).collect()
+    inputs
+        .iter()
+        .filter_map(|p| {
+            if let PatKind::Ident(ident) = &p.pat.kind {
+                Some(*ident)
+            } else {
+                None
+            }
+        })
+        .collect()
 }

@@ -5,7 +5,7 @@ use facet::Facet;
 use hao_egui::Context;
 use hao_il2cpp_unity::egui as hao_egui;
 use hao_il2cpp_unity::egui::TextureId;
-use hao_il2cpp_unity::{input, KeyCode};
+use hao_il2cpp_unity::{KeyCode, input};
 use xur_runtime::convert::into_value;
 use xur_runtime::{Registry, RuntimeError, Value, XurStr};
 
@@ -131,14 +131,18 @@ pub(crate) fn register(registry: &Registry) {
             init_early();
         });
 
-        m.named_function("set_scale", &["factor"], |factor: f64| -> Result<(), EguiError> {
-            let f = factor as f32;
-            if f <= 0.0 {
-                return Err(EguiError::InvalidScale);
-            }
-            hao_egui::set_ui_scale(f);
-            Ok(())
-        });
+        m.named_function(
+            "set_scale",
+            &["factor"],
+            |factor: f64| -> Result<(), EguiError> {
+                let f = factor as f32;
+                if f <= 0.0 {
+                    return Err(EguiError::InvalidScale);
+                }
+                hao_egui::set_ui_scale(f);
+                Ok(())
+            },
+        );
 
         m.named_function(
             "register_texture",

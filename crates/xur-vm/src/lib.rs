@@ -119,9 +119,7 @@ impl Vm {
             if adt.ctor == lang.err {
                 let inner = adt.fields.first().cloned().unwrap_or(Value::Unit);
                 let shown = interp.display_value(&inner);
-                let mut error = RuntimeError::new(format!(
-                    "{name} returned an error: {shown}"
-                ));
+                let mut error = RuntimeError::new(format!("{name} returned an error: {shown}"));
                 for note in interp.try_trace() {
                     error = error.with_note(note);
                 }
@@ -248,7 +246,12 @@ impl Shared {
     /// The DefId of the `Option` enum (parent of `None` and `Some`).
     fn option_def(&self) -> DefId {
         let program = self.program();
-        program.resolutions().defs.get(self.lang.none).parent.unwrap()
+        program
+            .resolutions()
+            .defs
+            .get(self.lang.none)
+            .parent
+            .unwrap()
     }
 
     /// The bytecode of the function or constant `def`, lowered on first use.

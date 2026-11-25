@@ -93,7 +93,9 @@ impl std::fmt::Display for DotnetMethodSig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "(")?;
         for (i, p) in self.0.params.iter().enumerate() {
-            if i > 0 { write!(f, ", ")?; }
+            if i > 0 {
+                write!(f, ", ")?;
+            }
             write!(f, "{}", DotnetTypeSig(p.clone()))?;
         }
         write!(f, ") -> {}", DotnetTypeSig(self.0.ret.clone()))
@@ -267,45 +269,82 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             m.0.lock().unwrap().runtime_version.clone()
         })
         .method("all_types", |m: &DotnetModule| -> Vec<DotnetTypeDef> {
-            m.0.lock().unwrap().all_types().into_iter().map(DotnetTypeDef).collect()
+            m.0.lock()
+                .unwrap()
+                .all_types()
+                .into_iter()
+                .map(DotnetTypeDef)
+                .collect()
         })
-        .method("all_methods", |m: &DotnetModule| -> Vec<DotnetMethodEntry> {
-            m.0.lock().unwrap().all_methods().into_iter().map(DotnetMethodEntry).collect()
-        })
+        .method(
+            "all_methods",
+            |m: &DotnetModule| -> Vec<DotnetMethodEntry> {
+                m.0.lock()
+                    .unwrap()
+                    .all_methods()
+                    .into_iter()
+                    .map(DotnetMethodEntry)
+                    .collect()
+            },
+        )
         .method("all_fields", |m: &DotnetModule| -> Vec<DotnetField> {
-            m.0.lock().unwrap().all_fields().into_iter().map(DotnetField).collect()
+            m.0.lock()
+                .unwrap()
+                .all_fields()
+                .into_iter()
+                .map(DotnetField)
+                .collect()
         })
-        .raw_function_returns_xur("find_type", XurType::Named("Option", &[ElemHint::Name("TypeDefEntry")]), |cx, args| {
-            let [this, Value::Str(namespace), Value::Str(name)] = args else {
-                return Err(RuntimeError::new(
-                    "`find_type` takes (namespace: str, name: str)",
-                ));
-            };
-            with_module(this, |m| {
-                let val = m.find_type(namespace, name).map(|e| into_value(cx, DotnetTypeDef(e))).transpose()?;
-                Ok(option(cx, val))
-            })
-        })
-        .raw_function_returns_xur("find_type_by_full_name", XurType::Named("Option", &[ElemHint::Name("TypeDefEntry")]), |cx, args| {
-            let [this, Value::Str(full_name)] = args else {
-                return Err(RuntimeError::new(
-                    "`find_type_by_full_name` takes a string",
-                ));
-            };
-            with_module(this, |m| {
-                let val = m.find_type_by_full_name(full_name).map(|e| into_value(cx, DotnetTypeDef(e))).transpose()?;
-                Ok(option(cx, val))
-            })
-        })
-        .raw_function_returns_xur("global_type", XurType::Named("Option", &[ElemHint::Name("TypeDefEntry")]), |cx, args| {
-            let [this] = args else {
-                return Err(RuntimeError::new("`global_type` takes no arguments"));
-            };
-            with_module(this, |m| {
-                let val = m.global_type().map(|e| into_value(cx, DotnetTypeDef(e))).transpose()?;
-                Ok(option(cx, val))
-            })
-        })
+        .raw_function_returns_xur(
+            "find_type",
+            XurType::Named("Option", &[ElemHint::Name("TypeDefEntry")]),
+            |cx, args| {
+                let [this, Value::Str(namespace), Value::Str(name)] = args else {
+                    return Err(RuntimeError::new(
+                        "`find_type` takes (namespace: str, name: str)",
+                    ));
+                };
+                with_module(this, |m| {
+                    let val = m
+                        .find_type(namespace, name)
+                        .map(|e| into_value(cx, DotnetTypeDef(e)))
+                        .transpose()?;
+                    Ok(option(cx, val))
+                })
+            },
+        )
+        .raw_function_returns_xur(
+            "find_type_by_full_name",
+            XurType::Named("Option", &[ElemHint::Name("TypeDefEntry")]),
+            |cx, args| {
+                let [this, Value::Str(full_name)] = args else {
+                    return Err(RuntimeError::new("`find_type_by_full_name` takes a string"));
+                };
+                with_module(this, |m| {
+                    let val = m
+                        .find_type_by_full_name(full_name)
+                        .map(|e| into_value(cx, DotnetTypeDef(e)))
+                        .transpose()?;
+                    Ok(option(cx, val))
+                })
+            },
+        )
+        .raw_function_returns_xur(
+            "global_type",
+            XurType::Named("Option", &[ElemHint::Name("TypeDefEntry")]),
+            |cx, args| {
+                let [this] = args else {
+                    return Err(RuntimeError::new("`global_type` takes no arguments"));
+                };
+                with_module(this, |m| {
+                    let val = m
+                        .global_type()
+                        .map(|e| into_value(cx, DotnetTypeDef(e)))
+                        .transpose()?;
+                    Ok(option(cx, val))
+                })
+            },
+        )
         .method("original_image", |m: &DotnetModule| {
             m.0.lock().unwrap().original_image().to_vec()
         })
@@ -315,9 +354,15 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .method("write", |m: &DotnetModule| -> Result<Vec<u8>, String> {
             m.0.lock().unwrap().write().map_err(error_text)
         })
-        .method("write_to_path", |m: &DotnetModule, path: XurStr| -> Result<(), String> {
-            m.0.lock().unwrap().write_to_path(&*path).map_err(error_text)
-        })
+        .method(
+            "write_to_path",
+            |m: &DotnetModule, path: XurStr| -> Result<(), String> {
+                m.0.lock()
+                    .unwrap()
+                    .write_to_path(&*path)
+                    .map_err(error_text)
+            },
+        )
         .raw_function_returns_xur("add_assembly_ref", XurType::UNIT, |_cx, args| {
             let [this, Value::Str(name)] = args else {
                 return Err(RuntimeError::new(
@@ -600,23 +645,41 @@ fn register_type_def_methods(dotnet: &mut ModuleBuilder<'_>) {
             t.0.get().is_value_type()
         })
         .method("is_visible", |t: &DotnetTypeDef| t.0.get().is_visible())
-        .raw_function_returns_xur("base_type", XurType::Named("Option", &[ElemHint::Name("BaseTypeRef")]), |cx, args| {
-            let [this] = args else {
-                return Err(RuntimeError::new("`base_type` takes no arguments"));
-            };
-            with_type_def(this, |td| {
-                let val = td.extends.as_ref().map(|e| into_value(cx, DotnetTypeRef(e.clone()))).transpose()?;
-                Ok(option(cx, val))
-            })
-        })
+        .raw_function_returns_xur(
+            "base_type",
+            XurType::Named("Option", &[ElemHint::Name("BaseTypeRef")]),
+            |cx, args| {
+                let [this] = args else {
+                    return Err(RuntimeError::new("`base_type` takes no arguments"));
+                };
+                with_type_def(this, |td| {
+                    let val = td
+                        .extends
+                        .as_ref()
+                        .map(|e| into_value(cx, DotnetTypeRef(e.clone())))
+                        .transpose()?;
+                    Ok(option(cx, val))
+                })
+            },
+        )
         .method("fields", |t: &DotnetTypeDef| -> Vec<DotnetField> {
             t.0.get().fields.iter().cloned().map(DotnetField).collect()
         })
         .method("methods", |t: &DotnetTypeDef| -> Vec<DotnetMethodEntry> {
-            t.0.get().methods.iter().cloned().map(DotnetMethodEntry).collect()
+            t.0.get()
+                .methods
+                .iter()
+                .cloned()
+                .map(DotnetMethodEntry)
+                .collect()
         })
         .method("nested_types", |t: &DotnetTypeDef| -> Vec<DotnetTypeDef> {
-            t.0.get().nested_types.iter().cloned().map(DotnetTypeDef).collect()
+            t.0.get()
+                .nested_types
+                .iter()
+                .cloned()
+                .map(DotnetTypeDef)
+                .collect()
         });
 }
 
@@ -634,7 +697,11 @@ fn register_method_entry_methods(dotnet: &mut ModuleBuilder<'_>) {
             DotnetMethodSig(m.0.get().signature.clone())
         })
         .method("params", |m: &DotnetMethodEntry| -> Vec<String> {
-            m.0.get().params.iter().map(|p| p.get().name.clone()).collect()
+            m.0.get()
+                .params
+                .iter()
+                .map(|p| p.get().name.clone())
+                .collect()
         })
         .method("return_type", |m: &DotnetMethodEntry| -> DotnetTypeSig {
             DotnetTypeSig(m.0.get().signature.ret.clone())
@@ -645,28 +712,36 @@ fn register_method_entry_methods(dotnet: &mut ModuleBuilder<'_>) {
         .method("is_abstract", |m: &DotnetMethodEntry| {
             m.0.get().flags.contains(MethodFlags::Abstract)
         })
-        .method("flags", |m: &DotnetMethodEntry| m.0.get().flags.bits() as i64)
-        .raw_function_returns_xur("body", XurType::Named("Option", &[ElemHint::Name("MethodBody")]), |cx, args| {
-            let [this] = args else {
-                return Err(RuntimeError::new("`body` takes no arguments"));
-            };
-            with_method_entry(this, |m| {
-                let val = m.body.as_ref().map(|b| into_value(cx, DotnetMethodBody(b.clone()))).transpose()?;
-                Ok(option(cx, val))
-            })
-        });
+        .method("flags", |m: &DotnetMethodEntry| {
+            m.0.get().flags.bits() as i64
+        })
+        .raw_function_returns_xur(
+            "body",
+            XurType::Named("Option", &[ElemHint::Name("MethodBody")]),
+            |cx, args| {
+                let [this] = args else {
+                    return Err(RuntimeError::new("`body` takes no arguments"));
+                };
+                with_method_entry(this, |m| {
+                    let val = m
+                        .body
+                        .as_ref()
+                        .map(|b| into_value(cx, DotnetMethodBody(b.clone())))
+                        .transpose()?;
+                    Ok(option(cx, val))
+                })
+            },
+        );
 
     register_method_body(dotnet);
 }
 
 fn register_method_body(dotnet: &mut ModuleBuilder<'_>) {
-    use hao::dotnet::il::{Operand, MemberToken as MT};
+    use hao::dotnet::il::{MemberToken as MT, Operand};
 
     dotnet
         .ty::<DotnetMethodBody>("MethodBody")
-        .method("size", |b: &DotnetMethodBody| {
-            b.0.instructions.len() as i64
-        })
+        .method("size", |b: &DotnetMethodBody| b.0.instructions.len() as i64)
         .method("instructions", |b: &DotnetMethodBody| -> Vec<String> {
             b.0.instructions
                 .iter()
@@ -689,37 +764,43 @@ fn register_method_body(dotnet: &mut ModuleBuilder<'_>) {
                         Operand::Arg(idx) => format!(" A_{idx}"),
                         Operand::String(s) => format!(" \"{s}\""),
                         Operand::Sig(_) => " <sig>".into(),
-                        Operand::Token(token) => {
-                            match token {
-                                MT::Method(m) => {
-                                    let g = m.get();
-                                    let ty = g.declaring_type.upgrade()
-                                        .map(|t| t.get().full_name())
-                                        .unwrap_or_default();
-                                    format!(" {ty}::{}", g.name)
-                                }
-                                MT::Field(f) => {
-                                    let g = f.get();
-                                    let ty = g.declaring_type.upgrade()
-                                        .map(|t| t.get().full_name())
-                                        .unwrap_or_default();
-                                    format!(" {ty}::{}", g.name)
-                                }
-                                MT::MemberRef(mr) => {
-                                    let g = mr.get();
-                                    let class = match &g.parent {
-                                        hao::dotnet::entries::MemberRefParent::TypeRef(tr) => tr.get().full_name(),
-                                        hao::dotnet::entries::MemberRefParent::TypeDef(td) => td.get().full_name(),
-                                        _ => String::new(),
-                                    };
-                                    format!(" {class}::{}", g.name)
-                                }
-                                MT::TypeDef(t) => format!(" {}", t.get().full_name()),
-                                MT::TypeRef(t) => format!(" {}", t.get().full_name()),
-                                MT::TypeSpec(_) => " <typespec>".into(),
-                                MT::MethodSpec(_) => " <methodspec>".into(),
+                        Operand::Token(token) => match token {
+                            MT::Method(m) => {
+                                let g = m.get();
+                                let ty = g
+                                    .declaring_type
+                                    .upgrade()
+                                    .map(|t| t.get().full_name())
+                                    .unwrap_or_default();
+                                format!(" {ty}::{}", g.name)
                             }
-                        }
+                            MT::Field(f) => {
+                                let g = f.get();
+                                let ty = g
+                                    .declaring_type
+                                    .upgrade()
+                                    .map(|t| t.get().full_name())
+                                    .unwrap_or_default();
+                                format!(" {ty}::{}", g.name)
+                            }
+                            MT::MemberRef(mr) => {
+                                let g = mr.get();
+                                let class = match &g.parent {
+                                    hao::dotnet::entries::MemberRefParent::TypeRef(tr) => {
+                                        tr.get().full_name()
+                                    }
+                                    hao::dotnet::entries::MemberRefParent::TypeDef(td) => {
+                                        td.get().full_name()
+                                    }
+                                    _ => String::new(),
+                                };
+                                format!(" {class}::{}", g.name)
+                            }
+                            MT::TypeDef(t) => format!(" {}", t.get().full_name()),
+                            MT::TypeRef(t) => format!(" {}", t.get().full_name()),
+                            MT::TypeSpec(_) => " <typespec>".into(),
+                            MT::MethodSpec(_) => " <methodspec>".into(),
+                        },
                     };
                     format!("IL_{i:04x}: {}{operand_str}", instr.opcode)
                 })

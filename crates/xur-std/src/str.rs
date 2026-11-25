@@ -3,13 +3,15 @@
 use xur_runtime::{BuiltinType, Registry, XurStr};
 
 pub(crate) fn register(registry: &Registry) {
-    registry
-        .module("std::str")
-        .named_function("chr", &["codepoint"], |n: u32| -> Result<String, String> {
+    registry.module("std::str").named_function(
+        "chr",
+        &["codepoint"],
+        |n: u32| -> Result<String, String> {
             char::from_u32(n)
                 .map(|c| c.to_string())
                 .ok_or_else(|| format!("{n:#x} is not a valid Unicode codepoint"))
-        });
+        },
+    );
     registry
         .builtin(BuiltinType::Str)
         .method("len", |s: &str| s.chars().count() as i64)
@@ -18,7 +20,10 @@ pub(crate) fn register(registry: &Registry) {
             let mut chars = s.chars();
             match (chars.next(), chars.next()) {
                 (Some(c), None) => Ok(c as u32),
-                _ => Err(format!("`ord` expects a single character, got {}-char string", s.chars().count())),
+                _ => Err(format!(
+                    "`ord` expects a single character, got {}-char string",
+                    s.chars().count()
+                )),
             }
         })
         .method("to_upper", |s: &str| s.to_uppercase())
@@ -30,9 +35,7 @@ pub(crate) fn register(registry: &Registry) {
         .method("starts_with", |s: &str, prefix: XurStr| {
             s.starts_with(&*prefix)
         })
-        .method("ends_with", |s: &str, suffix: XurStr| {
-            s.ends_with(&*suffix)
-        })
+        .method("ends_with", |s: &str, suffix: XurStr| s.ends_with(&*suffix))
         .method("replace", |s: &str, from: XurStr, to: XurStr| {
             s.replace(&*from, &to)
         })
@@ -89,17 +92,22 @@ pub(crate) fn register(registry: &Registry) {
             s.trim().parse::<i64>().map_err(|e| e.to_string())
         })
         .method("parse_hex", |s: &str| {
-            i64::from_str_radix(s.trim().trim_start_matches("0x").trim_start_matches("0X"), 16)
-                .map_err(|e| e.to_string())
+            i64::from_str_radix(
+                s.trim().trim_start_matches("0x").trim_start_matches("0X"),
+                16,
+            )
+            .map_err(|e| e.to_string())
         })
         .method("parse_float", |s: &str| {
             s.trim().parse::<f64>().map_err(|e| e.to_string())
         })
         .method("find", |s: &str, needle: XurStr| -> Option<i64> {
-            s.find(&*needle).map(|byte_offset| s[..byte_offset].chars().count() as i64)
+            s.find(&*needle)
+                .map(|byte_offset| s[..byte_offset].chars().count() as i64)
         })
         .method("rfind", |s: &str, needle: XurStr| -> Option<i64> {
-            s.rfind(&*needle).map(|byte_offset| s[..byte_offset].chars().count() as i64)
+            s.rfind(&*needle)
+                .map(|byte_offset| s[..byte_offset].chars().count() as i64)
         });
 }
 
@@ -125,7 +133,6 @@ fn pad_right(s: &str, width: usize, fill: &str) -> String {
     result.push_str(&padding);
     result
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -220,12 +227,18 @@ mod tests {
     #[test]
     fn pad_right_pads_to_width() {
         assert_eq!(
-            call("pad_right", &[Value::str("hi"), Value::int(5), Value::str(".")]),
+            call(
+                "pad_right",
+                &[Value::str("hi"), Value::int(5), Value::str(".")]
+            ),
             Value::str("hi...")
         );
         // Already at width — no padding.
         assert_eq!(
-            call("pad_right", &[Value::str("hello"), Value::int(3), Value::str(".")]),
+            call(
+                "pad_right",
+                &[Value::str("hello"), Value::int(3), Value::str(".")]
+            ),
             Value::str("hello")
         );
     }
@@ -268,16 +281,25 @@ mod tests {
     #[test]
     fn slice_with_positive_and_negative_indices() {
         assert_eq!(
-            call("slice", &[Value::str("hello"), Value::int(1), Value::int(4)]),
+            call(
+                "slice",
+                &[Value::str("hello"), Value::int(1), Value::int(4)]
+            ),
             Value::str("ell")
         );
         // Negative indices count from end.
         assert_eq!(
-            call("slice", &[Value::str("hello"), Value::int(0), Value::int(-1)]),
+            call(
+                "slice",
+                &[Value::str("hello"), Value::int(0), Value::int(-1)]
+            ),
             Value::str("hell")
         );
         assert_eq!(
-            call("slice", &[Value::str("hello"), Value::int(-3), Value::int(-1)]),
+            call(
+                "slice",
+                &[Value::str("hello"), Value::int(-3), Value::int(-1)]
+            ),
             Value::str("ll")
         );
     }
@@ -301,7 +323,10 @@ mod tests {
     #[test]
     fn insert_at_char_position() {
         assert_eq!(
-            call("insert", &[Value::str("helo"), Value::int(3), Value::str("l")]),
+            call(
+                "insert",
+                &[Value::str("helo"), Value::int(3), Value::str("l")]
+            ),
             Value::str("hello")
         );
     }
@@ -309,7 +334,10 @@ mod tests {
     #[test]
     fn remove_char_range() {
         assert_eq!(
-            call("remove", &[Value::str("hello"), Value::int(1), Value::int(4)]),
+            call(
+                "remove",
+                &[Value::str("hello"), Value::int(1), Value::int(4)]
+            ),
             Value::str("ho")
         );
     }

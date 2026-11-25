@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use dashmap::DashMap;
-use xur_runtime::{BuiltinType, MapKey, Registry, RunResult, RuntimeError, Value};
 use xur_runtime::registry::XurType;
+use xur_runtime::{BuiltinType, MapKey, Registry, RunResult, RuntimeError, Value};
 
 use crate::option;
 

@@ -10,19 +10,17 @@ mod bytes;
 mod cell;
 #[cfg(feature = "cli")]
 mod cli;
+#[cfg(feature = "datetime")]
+mod datetime;
 #[cfg(feature = "rust_decimal")]
 pub mod decimal;
 mod env;
-#[cfg(feature = "random")]
-mod random;
-#[cfg(feature = "hash")]
-mod hash;
-#[cfg(feature = "datetime")]
-mod datetime;
 mod fmt;
 mod fs;
 #[cfg(feature = "egui-widgets")]
 pub mod gui;
+#[cfg(feature = "hash")]
+mod hash;
 #[cfg(feature = "http")]
 mod http;
 mod io;
@@ -39,6 +37,8 @@ mod num;
 mod path;
 mod process;
 mod ptr;
+#[cfg(feature = "random")]
+mod random;
 pub mod re;
 mod record;
 mod reflect;
@@ -54,8 +54,8 @@ pub use xur::{set_argv, set_invoked_by};
 
 include!(concat!(env!("OUT_DIR"), "/prelude.rs"));
 
-use xur_runtime::{Context, Registry, RunResult, RuntimeError, Value};
 use xur_runtime::registry::{ElemHint, XurType};
+use xur_runtime::{Context, Registry, RunResult, RuntimeError, Value};
 
 /// A registry holding only `std`.
 pub fn registry() -> Registry {

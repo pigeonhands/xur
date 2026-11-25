@@ -16,9 +16,13 @@ pub(crate) fn register(registry: &Registry) {
 
         m.function("scale", || -> f64 { time::scale().unwrap_or(1.0) as f64 });
 
-        m.named_function("set_scale", &["scale"], |scale: f64| -> Result<(), TimeError> {
-            time::set_scale(scale as f32).map_err(|e| TimeError::SetScale(e.to_string()))
-        });
+        m.named_function(
+            "set_scale",
+            &["scale"],
+            |scale: f64| -> Result<(), TimeError> {
+                time::set_scale(scale as f32).map_err(|e| TimeError::SetScale(e.to_string()))
+            },
+        );
 
         m.function("delta", || -> f64 { time::delta().unwrap_or(0.0) as f64 });
 

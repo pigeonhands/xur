@@ -32,8 +32,7 @@ impl Interp<'_> {
                 }
                 match args.len() {
                     0 => {
-                        let f: unsafe extern "C" fn() -> u64 =
-                            unsafe { std::mem::transmute(addr) };
+                        let f: unsafe extern "C" fn() -> u64 = unsafe { std::mem::transmute(addr) };
                         Ok(Value::Int((unsafe { f() }).into()))
                     }
                     1 => {
@@ -43,7 +42,7 @@ impl Interp<'_> {
                             _ => {
                                 return Err(RuntimeError::new(
                                     "function pointer arguments must be integers or pointers",
-                                ))
+                                ));
                             }
                         };
                         let f: unsafe extern "C" fn(u64) -> u64 =
@@ -227,9 +226,11 @@ impl Interp<'_> {
             [Value::Str(name)] => (name.as_ref(), None, None),
             [Value::Str(name), Value::Int(n)] => (name.as_ref(), n.to_usize(), None),
             [Value::Str(name), Value::Type(ty)] => (name.as_ref(), None, Some(ty.as_ref())),
-            _ => return Err(RuntimeError::new(
-                "`get_method` takes a name and an optional param count or type: `mod.get_method(\"name\")`, `mod.get_method(\"name\", 2)`, or `mod.get_method(\"name\", fn(u32) -> str)`",
-            )),
+            _ => {
+                return Err(RuntimeError::new(
+                    "`get_method` takes a name and an optional param count or type: `mod.get_method(\"name\")`, `mod.get_method(\"name\", 2)`, or `mod.get_method(\"name\", fn(u32) -> str)`",
+                ));
+            }
         };
         let name = Symbol::intern(name_str);
         let res = {
@@ -256,9 +257,9 @@ impl Interp<'_> {
             None => {
                 let program = self.shared.program();
                 let mod_name = program.resolutions().def_path(module);
-                return Ok(self.result_err(format!(
-                    "module `{mod_name}` has no member `{name_str}`"
-                )));
+                return Ok(
+                    self.result_err(format!("module `{mod_name}` has no member `{name_str}`"))
+                );
             }
         };
         if let Some(expected) = expected_params
@@ -269,7 +270,11 @@ impl Interp<'_> {
                 "`{name_str}` takes {actual} parameter(s), expected {expected}"
             )));
         }
-        if let Some(RtType::Fn { params: sig_params, ret: sig_ret }) = expected_sig {
+        if let Some(RtType::Fn {
+            params: sig_params,
+            ret: sig_ret,
+        }) = expected_sig
+        {
             if let Some(actual) = actual_params
                 && actual != sig_params.len()
             {
@@ -279,7 +284,8 @@ impl Interp<'_> {
                 )));
             }
             if let Some(param_types) = &fn_param_types {
-                for (i, (actual, expected)) in param_types.iter().zip(sig_params.iter()).enumerate() {
+                for (i, (actual, expected)) in param_types.iter().zip(sig_params.iter()).enumerate()
+                {
                     if let Some(actual) = actual
                         && *expected != RtType::Any
                         && actual != expected
@@ -314,9 +320,11 @@ impl Interp<'_> {
     fn module_get_attr(&mut self, module: DefId, args: &[Value]) -> RunResult<Value> {
         let name_str = match args {
             [Value::Str(name)] => name.as_ref(),
-            _ => return Err(RuntimeError::new(
-                "`get_attr` takes a name: `mod.get_attr(\"name\")`",
-            )),
+            _ => {
+                return Err(RuntimeError::new(
+                    "`get_attr` takes a name: `mod.get_attr(\"name\")`",
+                ));
+            }
         };
         let name = Symbol::intern(name_str);
         let res = {
@@ -334,18 +342,14 @@ impl Interp<'_> {
             Some(Res::Def(DefKind::Fn | DefKind::NativeFn(_), _)) => {
                 Ok(self.result_err(format!("`{name_str}` is a function, not an attribute")))
             }
-            Some(Res::Def(DefKind::Mod, def)) => {
-                Ok(self.result_ok(Value::Module(def)))
-            }
+            Some(Res::Def(DefKind::Mod, def)) => Ok(self.result_ok(Value::Module(def))),
             Some(Res::Def(DefKind::Struct | DefKind::Variant, def)) => {
                 Ok(self.result_ok(Value::Ctor(def)))
             }
             Some(_) | None => {
                 let program = self.shared.program();
                 let mod_name = program.resolutions().def_path(module);
-                Ok(self.result_err(format!(
-                    "module `{mod_name}` has no attribute `{name_str}`"
-                )))
+                Ok(self.result_err(format!("module `{mod_name}` has no attribute `{name_str}`")))
             }
         }
     }

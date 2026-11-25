@@ -6,10 +6,7 @@ const SHAPES: &str = "pub enum Shape { Circle(f64) Square(f64) }\nfn helper() {}
 #[test]
 fn accessible_entries_hide_imported_private_items() {
     let resolved = resolve_files(&[
-        (
-            "main.xur",
-            "const shapes = std::import(\"shapes.xur\");",
-        ),
+        ("main.xur", "const shapes = std::import(\"shapes.xur\");"),
         ("shapes.xur", SHAPES),
     ]);
     resolved.assert_no_errors();
@@ -36,7 +33,10 @@ fn accessible_entries_hide_imported_private_items() {
         .iter()
         .map(|(n, _)| n.as_str())
         .collect();
-    assert!(from_self.contains(&"helper"), "own item hidden: {from_self:?}");
+    assert!(
+        from_self.contains(&"helper"),
+        "own item hidden: {from_self:?}"
+    );
 }
 
 #[test]

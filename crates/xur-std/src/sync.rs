@@ -23,12 +23,15 @@ pub(crate) fn register(registry: &Registry) {
                 (Sender(sender), Receiver(Arc::new(Mutex::new(receiver))))
             })
             .ty::<Sender>("Sender")
-            .method("send", |sender: &Sender, value: Value| -> Result<(), String> {
-                sender
-                    .0
-                    .send(value)
-                    .map_err(|_| "the receiver is gone".to_string())
-            });
+            .method(
+                "send",
+                |sender: &Sender, value: Value| -> Result<(), String> {
+                    sender
+                        .0
+                        .send(value)
+                        .map_err(|_| "the receiver is gone".to_string())
+                },
+            );
         module
             .ty::<Receiver>("Receiver")
             .method("recv", |receiver: &Receiver| -> Opt<Value> {

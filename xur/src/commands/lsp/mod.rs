@@ -12,17 +12,16 @@ use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 use tower_lsp::{Client, LanguageServer, LspService, Server};
 
-use xur_ast::{Expr, ExprKind, NodeId};
 use xur_ast::visit::Visitor;
+use xur_ast::{Expr, ExprKind, NodeId};
 use xur_bytecode::ItemIndex;
 use xur_resolve::{DefKind, Program, Res};
 use xur_runtime::Registry;
 use xur_span::{OverlayFileLoader, Span};
 
 use hints::{
-    HintCollector, InferredTy, LetBinding,
-    build_param_name_map, infer_expr_type, infer_iter_element_type, infer_match_arm_type,
-    method_at_offset, method_signature,
+    HintCollector, InferredTy, LetBinding, build_param_name_map, infer_expr_type,
+    infer_iter_element_type, infer_match_arm_type, method_at_offset, method_signature,
 };
 use util::*;
 
@@ -223,9 +222,7 @@ impl LanguageServer for Backend {
         if let Some(name) = name_at_offset(program, offset)
             && let Some(&res) = resolutions.res.get(&name.id)
         {
-            let description = hover::describe(
-                res, resolutions, &state.items, &state.registry, sm,
-            );
+            let description = hover::describe(res, resolutions, &state.items, &state.registry, sm);
             let (_, range) = span_to_range(sm, name.span);
             return Ok(Some(Hover {
                 contents: HoverContents::Markup(MarkupContent {
@@ -238,9 +235,8 @@ impl LanguageServer for Backend {
 
         // Fall back to method calls (dispatched at runtime, not in the name map).
         if let Some(mc) = method_at_offset(program, &state.items, &state.registry, offset)
-            && let Some(sig) = method_signature(
-                mc.receiver_ty.as_deref(), &mc.method_name, &state.registry,
-            )
+            && let Some(sig) =
+                method_signature(mc.receiver_ty.as_deref(), &mc.method_name, &state.registry)
         {
             let (_, range) = span_to_range(sm, mc.method_span);
             return Ok(Some(Hover {
@@ -358,12 +354,10 @@ impl LanguageServer for Backend {
                     continue;
                 };
                 let names: Vec<String> = match res {
-                    Res::Def(DefKind::Fn, def_id) => {
-                        match param_names.get(&def_id) {
-                            Some(idents) => idents.iter().map(|id| id.name.to_string()).collect(),
-                            None => continue,
-                        }
-                    }
+                    Res::Def(DefKind::Fn, def_id) => match param_names.get(&def_id) {
+                        Some(idents) => idents.iter().map(|id| id.name.to_string()).collect(),
+                        None => continue,
+                    },
                     Res::Def(DefKind::NativeFn(id), _) => {
                         state.registry.function(id).param_names.clone()
                     }
@@ -424,12 +418,21 @@ impl LanguageServer for Backend {
                             if let Some(id) = binding.binding_id {
                                 local_types.insert(id, InferredTy::from_ast(ann, resolutions));
                             }
-                        } else if let Some(ty) = infer_expr_type(binding.init, resolutions, &state.items, &state.registry, &local_types) {
+                        } else if let Some(ty) = infer_expr_type(
+                            binding.init,
+                            resolutions,
+                            &state.items,
+                            &state.registry,
+                            &local_types,
+                        ) {
                             if let Some(id) = binding.binding_id {
                                 local_types.insert(id, ty.clone());
                             }
                             if !matches!(ty, InferredTy::Infer | InferredTy::Module)
-                                && in_file(Span { start: binding.pat_end, end: binding.pat_end })
+                                && in_file(Span {
+                                    start: binding.pat_end,
+                                    end: binding.pat_end,
+                                })
                             {
                                 let pos = file.line_col(binding.pat_end);
                                 let label = format!(": {}", ty.display(resolutions));
@@ -455,12 +458,21 @@ impl LanguageServer for Backend {
                         } else {
                             iter
                         };
-                        if let Some(ty) = infer_iter_element_type(effective_iter, resolutions, &state.items, &state.registry, &local_types) {
+                        if let Some(ty) = infer_iter_element_type(
+                            effective_iter,
+                            resolutions,
+                            &state.items,
+                            &state.registry,
+                            &local_types,
+                        ) {
                             if let Some(id) = binding_id {
                                 local_types.insert(*id, ty.clone());
                             }
                             if !matches!(ty, InferredTy::Infer | InferredTy::Module)
-                                && in_file(Span { start: *pat_end, end: *pat_end })
+                                && in_file(Span {
+                                    start: *pat_end,
+                                    end: *pat_end,
+                                })
                             {
                                 let pos = file.line_col(*pat_end);
                                 let label = format!(": {}", ty.display(resolutions));
@@ -481,11 +493,19 @@ impl LanguageServer for Backend {
             }
 
             for (scrutinee_end, scrutinee) in &collector.matches {
-                if !in_file(Span { start: *scrutinee_end, end: *scrutinee_end }) {
+                if !in_file(Span {
+                    start: *scrutinee_end,
+                    end: *scrutinee_end,
+                }) {
                     continue;
                 }
-                if let Some(ty) = infer_expr_type(scrutinee, resolutions, &state.items, &state.registry, &local_types)
-                    && !matches!(ty, InferredTy::Infer | InferredTy::Module)
+                if let Some(ty) = infer_expr_type(
+                    scrutinee,
+                    resolutions,
+                    &state.items,
+                    &state.registry,
+                    &local_types,
+                ) && !matches!(ty, InferredTy::Infer | InferredTy::Module)
                 {
                     let pos = file.line_col(*scrutinee_end);
                     let label = format!(": {}", ty.display(resolutions));
@@ -503,7 +523,10 @@ impl LanguageServer for Backend {
             }
 
             for &(pat_end, binding_id, scrutinee, variant_path_id) in &collector.match_arms {
-                if !in_file(Span { start: pat_end, end: pat_end }) {
+                if !in_file(Span {
+                    start: pat_end,
+                    end: pat_end,
+                }) {
                     continue;
                 }
                 let variant_def = match resolutions.res.get(&variant_path_id) {
@@ -511,8 +534,13 @@ impl LanguageServer for Backend {
                     _ => continue,
                 };
                 let ty = infer_match_arm_type(
-                    scrutinee, variant_def, &lang,
-                    resolutions, &state.items, &state.registry, &local_types,
+                    scrutinee,
+                    variant_def,
+                    &lang,
+                    resolutions,
+                    &state.items,
+                    &state.registry,
+                    &local_types,
                 );
                 if let Some(ty) = ty {
                     local_types.insert(binding_id, ty.clone());
@@ -534,7 +562,10 @@ impl LanguageServer for Backend {
             }
 
             for (span_end, method_start, receiver) in &collector.chains {
-                if !in_file(Span { start: *span_end, end: *span_end }) {
+                if !in_file(Span {
+                    start: *span_end,
+                    end: *span_end,
+                }) {
                     continue;
                 }
                 let receiver_end_line = file.line_col(*span_end).line;
@@ -542,8 +573,13 @@ impl LanguageServer for Backend {
                 if receiver_end_line == method_line {
                     continue;
                 }
-                if let Some(ty) = infer_expr_type(receiver, resolutions, &state.items, &state.registry, &local_types)
-                    && !matches!(ty, InferredTy::Infer | InferredTy::Module)
+                if let Some(ty) = infer_expr_type(
+                    receiver,
+                    resolutions,
+                    &state.items,
+                    &state.registry,
+                    &local_types,
+                ) && !matches!(ty, InferredTy::Infer | InferredTy::Module)
                 {
                     let pos = file.line_col(*span_end);
                     let label = format!(" {}", ty.display(resolutions));
@@ -594,8 +630,13 @@ fn secret() {}
         let loader = Box::new(MemoryFileLoader::new(files.iter().copied()));
         let registry = Arc::new(xur_std::registry());
         let natives = Box::new(Arc::clone(&registry));
-        let (program, _diags) =
-            Program::load(Path::new(files[0].0), loader, natives, Some(xur_std::PRELUDE)).unwrap();
+        let (program, _diags) = Program::load(
+            Path::new(files[0].0),
+            loader,
+            natives,
+            Some(xur_std::PRELUDE),
+        )
+        .unwrap();
         program
     }
 
@@ -684,12 +725,18 @@ fn secret() {}
         ]);
         let items = completions(&program, &uri("/proj/main.xur"), Some("    let e = math::"));
         let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
-        assert!(labels.contains(&"MathError"), "missing MathError: {labels:?}");
+        assert!(
+            labels.contains(&"MathError"),
+            "missing MathError: {labels:?}"
+        );
         assert!(labels.contains(&"add"), "missing add: {labels:?}");
         assert!(labels.contains(&"div"), "missing div: {labels:?}");
         // `secret` is private, so a `math::secret` path is rejected; it must
         // not be offered.
-        assert!(!labels.contains(&"secret"), "private item offered: {labels:?}");
+        assert!(
+            !labels.contains(&"secret"),
+            "private item offered: {labels:?}"
+        );
     }
 
     #[test]

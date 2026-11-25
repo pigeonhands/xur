@@ -365,4 +365,3 @@ pub enum Terminator {
     /// `continue`.
     Unreachable,
 }
-

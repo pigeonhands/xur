@@ -13,8 +13,8 @@ use xur_span::{Span, Symbol};
 
 use super::{LoopScope, Lowerer};
 use crate::ir::{BlockId, Constant, DefRef, InstKind, RecordFields, Reg, Terminator, TypeArg};
-use crate::types::prim_rt_type;
 use crate::items::ItemRef;
+use crate::types::prim_rt_type;
 
 impl Lowerer<'_> {
     /// Lowers `expr`, returning the register that holds its value.
@@ -231,7 +231,13 @@ impl Lowerer<'_> {
                 if let Some(rt) = self.rt_type(ty) {
                     self.emit(InstKind::TypeLiteral { dst, ty: rt }, span);
                 } else {
-                    self.emit(InstKind::TypeLiteral { dst, ty: RtType::Any }, span);
+                    self.emit(
+                        InstKind::TypeLiteral {
+                            dst,
+                            ty: RtType::Any,
+                        },
+                        span,
+                    );
                 }
                 dst
             }
@@ -297,25 +303,49 @@ impl Lowerer<'_> {
                 _ => {
                     let name = self.resolutions.defs.get(def).name.to_string();
                     let dst = self.new_reg();
-                    self.emit(InstKind::TypeLiteral { dst, ty: RtType::Adt { def, name } }, span);
+                    self.emit(
+                        InstKind::TypeLiteral {
+                            dst,
+                            ty: RtType::Adt { def, name },
+                        },
+                        span,
+                    );
                     return dst;
                 }
             },
             Res::PrimTy(prim) => {
                 let dst = self.new_reg();
-                self.emit(InstKind::TypeLiteral { dst, ty: prim_rt_type(prim) }, span);
+                self.emit(
+                    InstKind::TypeLiteral {
+                        dst,
+                        ty: prim_rt_type(prim),
+                    },
+                    span,
+                );
                 return dst;
             }
             Res::Def(DefKind::Enum, def) => {
                 let name = self.resolutions.defs.get(def).name.to_string();
                 let dst = self.new_reg();
-                self.emit(InstKind::TypeLiteral { dst, ty: RtType::Adt { def, name } }, span);
+                self.emit(
+                    InstKind::TypeLiteral {
+                        dst,
+                        ty: RtType::Adt { def, name },
+                    },
+                    span,
+                );
                 return dst;
             }
             Res::Def(DefKind::NativeType(id), def) => {
                 let name = self.resolutions.defs.get(def).name.to_string();
                 let dst = self.new_reg();
-                self.emit(InstKind::TypeLiteral { dst, ty: RtType::Native { id, name } }, span);
+                self.emit(
+                    InstKind::TypeLiteral {
+                        dst,
+                        ty: RtType::Native { id, name },
+                    },
+                    span,
+                );
                 return dst;
             }
             Res::TyParamAssoc(..) => {
@@ -391,8 +421,7 @@ impl Lowerer<'_> {
             return self.record(ty, variant, fields, span);
         }
         if let ExprKind::Path(path) = &callee.kind
-            && let Some(&Res::TyParamAssoc(param, method)) =
-                self.resolutions.res.get(&path.id)
+            && let Some(&Res::TyParamAssoc(param, method)) = self.resolutions.res.get(&path.id)
         {
             let type_param = self
                 .type_params
@@ -401,7 +430,15 @@ impl Lowerer<'_> {
                 .expect("type param resolved but not in scope") as u32;
             let args = self.exprs(args);
             let dst = self.new_reg();
-            self.emit(InstKind::TyParamCall { dst, type_param, method, args }, span);
+            self.emit(
+                InstKind::TyParamCall {
+                    dst,
+                    type_param,
+                    method,
+                    args,
+                },
+                span,
+            );
             return dst;
         }
         let mut type_args = match &callee.kind {

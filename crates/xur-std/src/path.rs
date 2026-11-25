@@ -21,7 +21,7 @@ pub(crate) fn register(registry: &Registry) {
                         return Err(xur_runtime::RuntimeError::new(format!(
                             "`path::join` takes strings, got {}",
                             other.kind()
-                        )))
+                        )));
                     }
                 }
             }
@@ -47,22 +47,40 @@ pub(crate) fn register(registry: &Registry) {
                 .extension()
                 .map(|e| e.to_string_lossy().into_owned())
         })
-        .named_function("with_extension", &["path", "ext"], |path: String, ext: String| -> String {
-            Path::new(&path)
-                .with_extension(ext)
-                .to_string_lossy()
-                .into_owned()
+        .named_function(
+            "with_extension",
+            &["path", "ext"],
+            |path: String, ext: String| -> String {
+                Path::new(&path)
+                    .with_extension(ext)
+                    .to_string_lossy()
+                    .into_owned()
+            },
+        )
+        .named_function("is_absolute", &["path"], |path: String| {
+            Path::new(&path).is_absolute()
         })
-        .named_function("is_absolute", &["path"], |path: String| Path::new(&path).is_absolute())
-        .named_function("is_relative", &["path"], |path: String| Path::new(&path).is_relative())
-        .named_function("is_dir", &["path"], |path: String| Path::new(&path).is_dir())
-        .named_function("is_file", &["path"], |path: String| Path::new(&path).is_file())
-        .named_function("exists", &["path"], |path: String| Path::new(&path).exists())
-        .named_function("absolute", &["path"], |path: String| -> Result<String, String> {
-            std::fs::canonicalize(&path)
-                .map(|p| p.to_string_lossy().into_owned())
-                .map_err(error_text)
+        .named_function("is_relative", &["path"], |path: String| {
+            Path::new(&path).is_relative()
         })
+        .named_function("is_dir", &["path"], |path: String| {
+            Path::new(&path).is_dir()
+        })
+        .named_function("is_file", &["path"], |path: String| {
+            Path::new(&path).is_file()
+        })
+        .named_function("exists", &["path"], |path: String| {
+            Path::new(&path).exists()
+        })
+        .named_function(
+            "absolute",
+            &["path"],
+            |path: String| -> Result<String, String> {
+                std::fs::canonicalize(&path)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .map_err(error_text)
+            },
+        )
         .named_function("components", &["path"], |path: String| -> Vec<String> {
             Path::new(&path)
                 .components()

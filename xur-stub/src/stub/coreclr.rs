@@ -20,7 +20,7 @@ use std::sync::{Mutex, OnceLock};
 
 use facet::Facet;
 
-use xur_runtime::convert::{from_value, into_value, ConvertCx};
+use xur_runtime::convert::{ConvertCx, from_value, into_value};
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Registry, RuntimeError, Value};
 use xur_std::decimal::XurDecimal;
@@ -206,11 +206,27 @@ unsafe fn marshal_in(
     sse_regs: *mut [u8; 16],
     handle: &xur_vm::SharedHandle,
 ) -> Vec<Value> {
-    let read_int = |i: usize| -> u64 { if i < 6 { unsafe { *int_regs.add(i) } } else { 0 } };
-    let read_f64 =
-        |i: usize| -> f64 { if i < 8 { unsafe { *(sse_regs.add(i) as *const f64) } } else { 0.0 } };
-    let read_f32 =
-        |i: usize| -> f32 { if i < 8 { unsafe { *(sse_regs.add(i) as *const f32) } } else { 0.0 } };
+    let read_int = |i: usize| -> u64 {
+        if i < 6 {
+            unsafe { *int_regs.add(i) }
+        } else {
+            0
+        }
+    };
+    let read_f64 = |i: usize| -> f64 {
+        if i < 8 {
+            unsafe { *(sse_regs.add(i) as *const f64) }
+        } else {
+            0.0
+        }
+    };
+    let read_f32 = |i: usize| -> f32 {
+        if i < 8 {
+            unsafe { *(sse_regs.add(i) as *const f32) }
+        } else {
+            0.0
+        }
+    };
     let mut int_i = 0usize;
     let mut sse_i = 0usize;
     let mut out = Vec::with_capacity(arg_kinds.len());
@@ -285,42 +301,41 @@ unsafe fn marshal_out(
         };
         match kind {
             ArgKind::Int => {
-                if changed
-                    && let Some(Value::Int(n)) = rv {
-                        write_int(int_i, n.to_i128() as u64);
-                    }
+                if changed && let Some(Value::Int(n)) = rv {
+                    write_int(int_i, n.to_i128() as u64);
+                }
                 int_i += 1;
             }
             ArgKind::Float32 => {
-                if changed
-                    && let Some(Value::Float(f)) = rv {
-                        write_f32(sse_i, f.as_f32());
-                    }
+                if changed && let Some(Value::Float(f)) = rv {
+                    write_f32(sse_i, f.as_f32());
+                }
                 sse_i += 1;
             }
             ArgKind::Float64 => {
-                if changed
-                    && let Some(Value::Float(f)) = rv {
-                        write_f64(sse_i, f.as_f64());
-                    }
+                if changed && let Some(Value::Float(f)) = rv {
+                    write_f64(sse_i, f.as_f64());
+                }
                 sse_i += 1;
             }
             ArgKind::Managed => {
                 if changed
                     && let Some(v) = rv
-                        && let Ok(m) = from_value::<ManagedObject>(handle, v) {
-                            write_int(int_i, m.0 as u64);
-                        }
+                    && let Ok(m) = from_value::<ManagedObject>(handle, v)
+                {
+                    write_int(int_i, m.0 as u64);
+                }
                 int_i += 1;
             }
             ArgKind::Decimal => {
                 if changed
                     && let Some(v) = rv
-                        && let Ok(d) = from_value::<XurDecimal>(handle, v) {
-                            let r = d.to_dotnet_regs();
-                            write_int(int_i, r[0]);
-                            write_int(int_i + 1, r[1]);
-                        }
+                    && let Ok(d) = from_value::<XurDecimal>(handle, v)
+                {
+                    let r = d.to_dotnet_regs();
+                    write_int(int_i, r[0]);
+                    write_int(int_i + 1, r[1]);
+                }
                 int_i += 2;
             }
         }
@@ -416,7 +431,9 @@ fn hook_dispatch_inner(
                         Value::Tuple(items) => items.to_vec(),
                         other => vec![other],
                     };
-                    unsafe { marshal_out(arg_kinds, &call_args, &rets, int_regs, sse_regs, handle) };
+                    unsafe {
+                        marshal_out(arg_kinds, &call_args, &rets, int_regs, sse_regs, handle)
+                    };
                 }
                 Err(e) => tracing::error!("coreclr hook_args callback error: {}", e.message),
             }
@@ -610,7 +627,8 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
              type_name: String|
              -> Result<Vec<String>, String> {
                 let rt = RUNTIME.get().ok_or("runtime not initialized")?;
-                rt.method_names(&assembly, &type_name).map_err(|e| e.to_string())
+                rt.method_names(&assembly, &type_name)
+                    .map_err(|e| e.to_string())
             },
         );
 }
@@ -659,30 +677,33 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             #[cfg(not(target_arch = "x86_64"))]
             Err(RuntimeError::new("call_float only supported on x86_64"))
         })
-        .method("capture_this", |p: &MethodPtr| -> Result<CapturedRef, String> {
-            if p.0 == 0 {
-                return Err("null MethodPtr".to_string());
-            }
-            #[cfg(target_arch = "x86_64")]
-            {
-                let slot: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
-                let mut hook = unsafe {
-                    hook_writer().create_save_registers(p.0 as *mut u8, coreclr_hook_dispatch)
+        .method(
+            "capture_this",
+            |p: &MethodPtr| -> Result<CapturedRef, String> {
+                if p.0 == 0 {
+                    return Err("null MethodPtr".to_string());
                 }
-                .map_err(|e| format!("hook failed: {e:?}"))?;
-                let orig = hook.original_function().as_ptr() as usize;
-                hooks()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(orig, HookEntry::Capture(slot));
-                unsafe { hook.apply_hook() }
-                    .map_err(|e| format!("apply hook failed: {e:?}"))?;
-                std::mem::forget(hook);
-                Ok(CapturedRef(slot))
-            }
-            #[cfg(not(target_arch = "x86_64"))]
-            Err("capture_this only supported on x86_64".to_string())
-        })
+                #[cfg(target_arch = "x86_64")]
+                {
+                    let slot: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
+                    let mut hook = unsafe {
+                        hook_writer().create_save_registers(p.0 as *mut u8, coreclr_hook_dispatch)
+                    }
+                    .map_err(|e| format!("hook failed: {e:?}"))?;
+                    let orig = hook.original_function().as_ptr() as usize;
+                    hooks()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(orig, HookEntry::Capture(slot));
+                    unsafe { hook.apply_hook() }
+                        .map_err(|e| format!("apply hook failed: {e:?}"))?;
+                    std::mem::forget(hook);
+                    Ok(CapturedRef(slot))
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                Err("capture_this only supported on x86_64".to_string())
+            },
+        )
         .raw_function("hook", |cx, args| {
             let [this, callback] = args else {
                 return Err(RuntimeError::new("`hook` takes a callback closure"));
@@ -778,21 +799,24 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             let b = unsafe { *(p.0 as *const u8) };
             !matches!(b, 0xe9 | 0xeb | 0xe8 | 0xff | 0xcc)
         })
-        .method("resolve_jit", |p: &MethodPtr| -> Result<MethodPtr, String> {
-            if p.0 == 0 {
-                return Err("null MethodPtr".to_string());
-            }
-            #[cfg(target_arch = "x86_64")]
-            {
-                let resolved = unsafe { hao_runtime::jit::resolve_jit(p.0) };
-                if resolved == 0 {
-                    return Err("resolve_jit returned null".to_string());
+        .method(
+            "resolve_jit",
+            |p: &MethodPtr| -> Result<MethodPtr, String> {
+                if p.0 == 0 {
+                    return Err("null MethodPtr".to_string());
                 }
-                Ok(MethodPtr(resolved))
-            }
-            #[cfg(not(target_arch = "x86_64"))]
-            Err("resolve_jit only supported on x86_64".to_string())
-        })
+                #[cfg(target_arch = "x86_64")]
+                {
+                    let resolved = unsafe { hao_runtime::jit::resolve_jit(p.0) };
+                    if resolved == 0 {
+                        return Err("resolve_jit returned null".to_string());
+                    }
+                    Ok(MethodPtr(resolved))
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                Err("resolve_jit only supported on x86_64".to_string())
+            },
+        )
         .method(
             "patch_precode_target",
             |p: &MethodPtr, new_target: MethodPtr| -> Result<(), String> {
@@ -825,20 +849,26 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             #[cfg(not(target_arch = "x86_64"))]
             Err(RuntimeError::new("call_string only supported on x86_64"))
         })
-        .method("peek_bytes", |p: &MethodPtr, count: i64| -> Result<String, String> {
-            if p.0 == 0 {
-                return Err("peek_bytes on null MethodPtr".into());
-            }
-            let n = count.max(0) as usize;
-            Ok(unsafe { hao_runtime::jit::peek_bytes(p.0, n) })
-        })
-        .method("read_bytes", |p: &MethodPtr, count: i64| -> Result<Vec<u8>, String> {
-            if p.0 == 0 {
-                return Err("read_bytes on null MethodPtr".into());
-            }
-            let n = count.max(0) as usize;
-            Ok(unsafe { std::slice::from_raw_parts(p.0 as *const u8, n).to_vec() })
-        });
+        .method(
+            "peek_bytes",
+            |p: &MethodPtr, count: i64| -> Result<String, String> {
+                if p.0 == 0 {
+                    return Err("peek_bytes on null MethodPtr".into());
+                }
+                let n = count.max(0) as usize;
+                Ok(unsafe { hao_runtime::jit::peek_bytes(p.0, n) })
+            },
+        )
+        .method(
+            "read_bytes",
+            |p: &MethodPtr, count: i64| -> Result<Vec<u8>, String> {
+                if p.0 == 0 {
+                    return Err("read_bytes on null MethodPtr".into());
+                }
+                let n = count.max(0) as usize;
+                Ok(unsafe { std::slice::from_raw_parts(p.0 as *const u8, n).to_vec() })
+            },
+        );
 }
 
 fn register_managed_object(m: &mut ModuleBuilder<'_>) {
@@ -852,42 +882,61 @@ fn register_managed_object(m: &mut ModuleBuilder<'_>) {
         .method("non_null", |o: &ManagedObject| -> Option<ManagedObject> {
             if o.0 == 0 { None } else { Some(*o) }
         })
-        .method("read_i64", |o: &ManagedObject, offset: i64| -> Result<i64, String> {
-            let addr = (o.0 as isize + offset as isize) as usize;
-            check_readable(addr, 8)?;
-            Ok(unsafe { std::ptr::read_unaligned(addr as *const i64) })
-        })
-        .method("deref", |o: &ManagedObject, offset: i64| -> Result<ManagedObject, String> {
-            let addr = (o.0 as isize + offset as isize) as usize;
-            check_readable(addr, 8).map_err(|e| format!("deref: {e}"))?;
-            let val = unsafe { std::ptr::read_unaligned(addr as *const usize) };
-            Ok(ManagedObject(val))
-        })
-        .method("read_u8", |o: &ManagedObject, offset: i64| -> Result<i64, String> {
-            let addr = (o.0 as isize + offset as isize) as usize;
-            check_readable(addr, 1)?;
-            Ok(unsafe { std::ptr::read(addr as *const u8) } as i64)
-        })
-        .method("read_i32", |o: &ManagedObject, offset: i64| -> Result<i64, String> {
-            let addr = (o.0 as isize + offset as isize) as usize;
-            check_readable(addr, 4)?;
-            Ok(unsafe { std::ptr::read_unaligned(addr as *const i32) } as i64)
-        })
-        .method("write_i32", |o: &ManagedObject, offset: i64, value: i64| -> Result<(), String> {
-            let addr = (o.0 as isize + offset as isize) as usize;
-            check_readable(addr, 4)?;
-            unsafe { std::ptr::write(addr as *mut i32, value as i32) };
-            Ok(())
-        })
-        .method("read_string", |o: &ManagedObject| -> Result<String, String> {
-            read_clr_string(o.0)
-        })
-        .method("read_bytes", |o: &ManagedObject, offset: i64, count: i64| -> Result<Vec<u8>, String> {
-            let n = count.max(0) as usize;
-            let addr = (o.0 as isize + offset as isize) as usize;
-            check_readable(addr, n.max(1))?;
-            Ok(unsafe { std::slice::from_raw_parts(addr as *const u8, n).to_vec() })
-        });
+        .method(
+            "read_i64",
+            |o: &ManagedObject, offset: i64| -> Result<i64, String> {
+                let addr = (o.0 as isize + offset as isize) as usize;
+                check_readable(addr, 8)?;
+                Ok(unsafe { std::ptr::read_unaligned(addr as *const i64) })
+            },
+        )
+        .method(
+            "deref",
+            |o: &ManagedObject, offset: i64| -> Result<ManagedObject, String> {
+                let addr = (o.0 as isize + offset as isize) as usize;
+                check_readable(addr, 8).map_err(|e| format!("deref: {e}"))?;
+                let val = unsafe { std::ptr::read_unaligned(addr as *const usize) };
+                Ok(ManagedObject(val))
+            },
+        )
+        .method(
+            "read_u8",
+            |o: &ManagedObject, offset: i64| -> Result<i64, String> {
+                let addr = (o.0 as isize + offset as isize) as usize;
+                check_readable(addr, 1)?;
+                Ok(unsafe { std::ptr::read(addr as *const u8) } as i64)
+            },
+        )
+        .method(
+            "read_i32",
+            |o: &ManagedObject, offset: i64| -> Result<i64, String> {
+                let addr = (o.0 as isize + offset as isize) as usize;
+                check_readable(addr, 4)?;
+                Ok(unsafe { std::ptr::read_unaligned(addr as *const i32) } as i64)
+            },
+        )
+        .method(
+            "write_i32",
+            |o: &ManagedObject, offset: i64, value: i64| -> Result<(), String> {
+                let addr = (o.0 as isize + offset as isize) as usize;
+                check_readable(addr, 4)?;
+                unsafe { std::ptr::write(addr as *mut i32, value as i32) };
+                Ok(())
+            },
+        )
+        .method(
+            "read_string",
+            |o: &ManagedObject| -> Result<String, String> { read_clr_string(o.0) },
+        )
+        .method(
+            "read_bytes",
+            |o: &ManagedObject, offset: i64, count: i64| -> Result<Vec<u8>, String> {
+                let n = count.max(0) as usize;
+                let addr = (o.0 as isize + offset as isize) as usize;
+                check_readable(addr, n.max(1))?;
+                Ok(unsafe { std::slice::from_raw_parts(addr as *const u8, n).to_vec() })
+            },
+        );
 }
 
 fn register_captured_ref(m: &mut ModuleBuilder<'_>) {
