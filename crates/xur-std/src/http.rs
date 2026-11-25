@@ -4,9 +4,27 @@ use std::sync::Arc;
 use facet::Facet;
 use ureq::ResponseExt;
 use xur_runtime::convert::into_value;
-use xur_runtime::{Context, NativeObject, Registry, RunResult, RuntimeError, Value, XurStr, lock};
+use xur_runtime::{
+    Context, NativeObject, OneOf, Registry, RunResult, RuntimeError, Value, XurBytes, XurStr, lock,
+    one_of,
+};
 
 use crate::{error_text, result};
+
+one_of! {
+    /// A request body: a string or raw bytes.
+    enum Body {
+        Text(XurStr),
+        Bytes(XurBytes),
+    }
+}
+
+/// Builder-method helper: clone the builder, apply `change`, return the new one.
+fn configured_rb(rb: &RequestBuilder, change: impl FnOnce(&mut RequestBuilder)) -> RequestBuilder {
+    let mut rb = rb.clone();
+    change(&mut rb);
+    rb
+}
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::http", |module| {
@@ -21,13 +39,49 @@ pub(crate) fn register(registry: &Registry) {
 
         module
             .ty::<RequestBuilder>("RequestBuilder")
-            .raw_function_returns::<RequestBuilder>("header", rb_header)
-            .raw_function_returns::<RequestBuilder>("bearer_auth", rb_bearer_auth)
-            .raw_function_returns::<RequestBuilder>("basic_auth", rb_basic_auth)
-            .raw_function_returns::<RequestBuilder>("body", rb_body)
+            .method(
+                "header",
+                |rb: &RequestBuilder, name: XurStr, value: XurStr| {
+                    configured_rb(rb, |rb| {
+                        rb.headers.push((name.to_string(), value.to_string()))
+                    })
+                },
+            )
+            .method("bearer_auth", |rb: &RequestBuilder, token: XurStr| {
+                configured_rb(rb, |rb| {
+                    rb.headers
+                        .push(("authorization".into(), format!("Bearer {}", &*token)))
+                })
+            })
+            .method(
+                "basic_auth",
+                |rb: &RequestBuilder, user: XurStr, pass: XurStr| {
+                    configured_rb(rb, |rb| {
+                        let encoded = base64_encode(format!("{}:{}", &*user, &*pass).as_bytes());
+                        rb.headers
+                            .push(("authorization".into(), format!("Basic {encoded}")));
+                    })
+                },
+            )
+            .method("body", |rb: &RequestBuilder, body: OneOf<Body>| {
+                let bytes = match body.0 {
+                    Body::Text(s) => s.as_bytes().to_vec(),
+                    Body::Bytes(b) => lock(&b.0).clone(),
+                };
+                configured_rb(rb, |rb| rb.body = Some(bytes))
+            })
             .raw_function_returns::<RequestBuilder>("json_body", rb_json_body)
-            .raw_function_returns::<RequestBuilder>("timeout", rb_timeout)
-            .raw_function_returns::<RequestBuilder>("query", rb_query)
+            .method("timeout", |rb: &RequestBuilder, secs: u64| {
+                configured_rb(rb, |rb| rb.timeout_secs = Some(secs))
+            })
+            .method(
+                "query",
+                |rb: &RequestBuilder, key: XurStr, value: XurStr| {
+                    configured_rb(rb, |rb| {
+                        rb.query_params.push((key.to_string(), value.to_string()))
+                    })
+                },
+            )
             .raw_function_returns::<Response>("send", rb_send);
 
         module
@@ -162,57 +216,6 @@ fn with_rb(value: &Value, f: impl FnOnce(&RequestBuilder) -> RequestBuilder) -> 
     }
 }
 
-fn rb_header(_cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
-    let [this, Value::Str(name), Value::Str(value)] = args else {
-        return Err(RuntimeError::new("`header` takes (name, value) strings"));
-    };
-    with_rb(this, |rb| {
-        let mut rb = rb.clone();
-        rb.headers.push((name.to_string(), value.to_string()));
-        rb
-    })
-}
-
-fn rb_bearer_auth(_cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
-    let [this, Value::Str(token)] = args else {
-        return Err(RuntimeError::new("`bearer_auth` takes a token string"));
-    };
-    with_rb(this, |rb| {
-        let mut rb = rb.clone();
-        rb.headers
-            .push(("authorization".into(), format!("Bearer {token}")));
-        rb
-    })
-}
-
-fn rb_basic_auth(_cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
-    let [this, Value::Str(user), Value::Str(pass)] = args else {
-        return Err(RuntimeError::new(
-            "`basic_auth` takes (username, password) strings",
-        ));
-    };
-    with_rb(this, |rb| {
-        let mut rb = rb.clone();
-        let encoded = base64_encode(format!("{user}:{pass}").as_bytes());
-        rb.headers
-            .push(("authorization".into(), format!("Basic {encoded}")));
-        rb
-    })
-}
-
-fn rb_body(_cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
-    let (this, body) = match args {
-        [this, Value::Str(s)] => (this, s.as_bytes().to_vec()),
-        [this, Value::Bytes(b)] => (this, lock(b).clone()),
-        _ => return Err(RuntimeError::new("`body` takes a string or bytes value")),
-    };
-    with_rb(this, |rb| {
-        let mut rb = rb.clone();
-        rb.body = Some(body.clone());
-        rb
-    })
-}
-
 fn rb_json_body(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     let [this, value] = args else {
         return Err(RuntimeError::new("`json_body` takes a value to serialize"));
@@ -222,31 +225,6 @@ fn rb_json_body(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
         let mut rb = rb.clone();
         rb.body = Some(json_str.clone().into_bytes());
         rb.content_type = Some("application/json".into());
-        rb
-    })
-}
-
-fn rb_timeout(_cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
-    let [this, Value::Int(secs)] = args else {
-        return Err(RuntimeError::new("`timeout` takes a number of seconds"));
-    };
-    let secs = secs
-        .to_u64()
-        .ok_or_else(|| RuntimeError::new("timeout must be a non-negative integer"))?;
-    with_rb(this, |rb| {
-        let mut rb = rb.clone();
-        rb.timeout_secs = Some(secs);
-        rb
-    })
-}
-
-fn rb_query(_cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
-    let [this, Value::Str(key), Value::Str(value)] = args else {
-        return Err(RuntimeError::new("`query` takes (key, value) strings"));
-    };
-    with_rb(this, |rb| {
-        let mut rb = rb.clone();
-        rb.query_params.push((key.to_string(), value.to_string()));
         rb
     })
 }
