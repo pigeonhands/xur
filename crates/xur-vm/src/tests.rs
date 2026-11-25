@@ -82,6 +82,21 @@ fn enums_impls_and_match() {
 }
 
 #[test]
+fn if_let_binds_and_runs() {
+    let src = "
+        fn pick(n: i64) { if n > 0 { Some(n) } else { None } }
+        fn main() {
+            if let Some(x) = pick(5) { std::io::println(\"got {}\", x); }
+            else { std::io::println(\"none\"); }
+            if let Some(x) = pick(0) { std::io::println(\"got {}\", x); }
+            else { std::io::println(\"none\"); }
+            // no else: the body runs only on Some
+            if let Some(x) = pick(7) { std::io::println(\"also {}\", x); }
+        }";
+    assert_eq!(run(src), Ok("got 5\nnone\nalso 7\n".into()));
+}
+
+#[test]
 fn closures_capture_values() {
     let src = "
         fn apply(f: _, x: i64) -> i64 { f(x) }

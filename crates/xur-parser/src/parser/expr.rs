@@ -8,8 +8,9 @@
 use std::ops::Bound;
 
 use xur_ast::{
-    Arm, BinOp, BinOpKind, Closure, Expr, ExprField, ExprKind, Fixity, FnDecl, FnRetTy, MethodCall,
-    Param, Path, PathSegment, Precedence, RangeLimits, StructExpr, Ty, TyKind, UnOp,
+    Arm, BinOp, BinOpKind, Block, Closure, Expr, ExprField, ExprKind, Fixity, FnDecl, FnRetTy,
+    MethodCall, Param, Pat, PatKind, Path, PathSegment, Precedence, RangeLimits, StructExpr, Ty,
+    TyKind, UnOp,
 };
 use xur_errors::Diag;
 use xur_span::{Ident, Span, Symbol};
@@ -593,22 +594,75 @@ impl Parser<'_> {
         })
     }
 
-    /// `if cond { ... } else ...`, after the `if`.
+    /// `if cond { ... } else ...` (or `if let`), after the `if`.
     fn parse_expr_if(&mut self) -> PResult<ExprKind> {
+        if self.eat_keyword(Keyword::Let) {
+            return self.parse_expr_if_let();
+        }
         let cond = self.parse_expr_cond(Keyword::If)?;
         let then = self.parse_block()?;
-        let els = if self.eat_keyword(Keyword::Else) {
+        let els = self.parse_else_branch()?;
+        Ok(ExprKind::If(Box::new(cond), Box::new(then), els))
+    }
+
+    /// The optional `else` / `else if` tail shared by `if` and `if let`. An
+    /// `else if` recurses into [`Self::parse_expr_if`], so `else if let` chains too.
+    fn parse_else_branch(&mut self) -> PResult<Option<Box<Expr>>> {
+        if self.eat_keyword(Keyword::Else) {
             let lo = self.token.span;
             let kind = if self.eat_keyword(Keyword::If) {
                 self.parse_expr_if()?
             } else {
                 ExprKind::Block(Box::new(self.parse_block()?))
             };
-            Some(Box::new(mk_expr(kind, lo.to(self.prev_token.span))))
+            Ok(Some(Box::new(mk_expr(kind, lo.to(self.prev_token.span)))))
         } else {
-            None
+            Ok(None)
+        }
+    }
+
+    /// `if let PAT = EXPR { ... } else ...`, after `if let`. Desugars to
+    /// `match EXPR { PAT => { ... }, _ => { else } }` — a missing `else` is an
+    /// empty block (unit). There is no HIR, so the synthesized `match` is what
+    /// the resolver and bytecode lowerer consume; the `_` arm keeps it exhaustive.
+    fn parse_expr_if_let(&mut self) -> PResult<ExprKind> {
+        let pat = self.parse_pat()?;
+        self.expect(TokenKind::Eq)?;
+        let scrutinee = self.parse_expr_before_block()?;
+        let then = self.parse_block()?;
+        let then_span = then.span;
+        let then_arm = Arm {
+            pat,
+            body: mk_expr(ExprKind::Block(Box::new(then)), then_span),
+            span: then_span,
         };
-        Ok(ExprKind::If(Box::new(cond), Box::new(then), els))
+        let else_body = match self.parse_else_branch()? {
+            Some(els) => *els,
+            None => {
+                let span = self.prev_token.span.shrink_to_hi();
+                mk_expr(
+                    ExprKind::Block(Box::new(Block {
+                        stmts: Vec::new(),
+                        span,
+                    })),
+                    span,
+                )
+            }
+        };
+        let wild_span = else_body.span;
+        let wild_arm = Arm {
+            pat: Pat {
+                id: self.next_id(),
+                kind: PatKind::Wild,
+                span: wild_span,
+            },
+            body: else_body,
+            span: wild_span,
+        };
+        Ok(ExprKind::Match(
+            Box::new(scrutinee),
+            vec![then_arm, wild_arm],
+        ))
     }
 
     /// `match scrutinee { pat => expr, ... }`

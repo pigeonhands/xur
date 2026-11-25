@@ -127,6 +127,23 @@ fn match_arms() {
 }
 
 #[test]
+fn if_let_desugars_to_match() {
+    assert_eq!(
+        expr("if let Some(x) = o { x } else { 0 }"),
+        "match o { Some(x) => { x }, _ => { 0 } }"
+    );
+    assert_eq!(
+        expr("if let Some(x) = o { x }"),
+        "match o { Some(x) => { x }, _ => {} }"
+    );
+    // `else if let` chains desugar to a nested match in the `_` arm.
+    assert_eq!(
+        expr("if let Some(a) = x { a } else if let Some(b) = y { b } else { 0 }"),
+        "match x { Some(a) => { a }, _ => match y { Some(b) => { b }, _ => { 0 } } }"
+    );
+}
+
+#[test]
 fn block_like_arms_need_no_comma() {
     assert_eq!(
         expr("match s { A => { 1 } B => if c { 2 } else { 3 } _ => 4 }"),

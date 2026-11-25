@@ -1,0 +1,50 @@
+// `if let` runs a block when a pattern matches, binding its contents — sugar
+// for a `match` with a catch-all `_` arm. It supports `else` and `else if let`.
+//
+// Run it:
+//
+//     xur run example/lang/if_let.xur
+
+use std::io;
+use std::assert;
+
+// Some(n) for a positive n, None otherwise.
+fn positive(n: i64) { if n > 0 { Some(n) } else { None } }
+
+fn main() -> Result<()> {
+    // Binds the inner value on a match.
+    if let Some(x) = positive(10) {
+        io::println("positive: {}", x);
+        assert::is_eq(x, 10);
+    } else {
+        assert::fail("10 is positive");
+    }
+
+    // The else branch runs when it doesn't match.
+    if let Some(x) = positive(-3) {
+        assert::fail("-3 is not positive");
+    } else {
+        io::println("not positive");
+    }
+
+    // No else: the body runs only on a match.
+    if let Some(n) = positive(42) {
+        assert::is_eq(n, 42);
+        io::println("got {}", n);
+    }
+
+    // `else if let` chains, like `else if`.
+    let first = None;
+    let second = Some(7);
+    if let Some(v) = first {
+        assert::fail("first is None");
+    } else if let Some(v) = second {
+        assert::is_eq(v, 7);
+        io::println("second: {}", v);
+    } else {
+        assert::fail("second is Some");
+    }
+
+    io::println("if let: all assertions passed");
+    Ok(())
+}
