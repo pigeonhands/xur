@@ -1,19 +1,21 @@
 use rand::Rng;
-use xur_runtime::{Registry, RuntimeError, Value, XurList, lock};
+use xur_runtime::{Raise, Registry, RuntimeError, Value, XurList, lock};
 
 pub(crate) fn register(registry: &Registry) {
     registry
         .module("std::random")
-        .named_function(
-            "int",
-            &["min", "max"],
-            |min: i64, max: i64| -> Result<i64, String> {
-                if min > max {
-                    return Err(format!("`int`: min ({min}) must be <= max ({max})"));
-                }
+        // Bare int via `Raise`, not `Result`: a caller asks for `int(1, 100)` and
+        // uses the number directly; `min > max` is a caller bug, not a recoverable
+        // runtime error, so it raises rather than forcing a `?` on every draw.
+        .named_function("int", &["min", "max"], |min: i64, max: i64| -> Raise<i64> {
+            Raise(if min > max {
+                Err(RuntimeError::new(format!(
+                    "`int`: min ({min}) must be <= max ({max})"
+                )))
+            } else {
                 Ok(rand::rng().random_range(min..=max))
-            },
-        )
+            })
+        })
         .function("float", || rand::rng().random::<f64>())
         .function("bool", || rand::rng().random::<bool>())
         .named_raw_function("choice", &["list"], |_cx, args| {
