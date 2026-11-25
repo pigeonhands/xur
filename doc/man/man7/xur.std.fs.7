@@ -10,10 +10,10 @@ reads and writes files. All functions that touch the filesystem return
 on failure.
 .SH FUNCTIONS
 .TP
-.B read_to_string(path) -> Result<str, str>
+.B read_to_string(path) -> Result<str, io::Error>
 Read an entire file as a UTF-8 string.
 .TP
-.B read(path) -> Result<bytes, str>
+.B read(path) -> Result<bytes, io::Error>
 Read an entire file as raw bytes.
 .TP
 .B write(path, contents)
@@ -34,17 +34,17 @@ Delete a file.
 .B create_dir_all(path)
 Create a directory and all missing parents.
 .TP
-.B read_dir(path) -> Result<[str], str>
+.B read_dir(path) -> Result<[str], io::Error>
 List the entries of a directory, sorted alphabetically.
 .SS File type
 .TP
-.B File::open(path) -> Result<File, str>
+.B File::open(path) -> Result<File, io::Error>
 Open a file for reading.
 .TP
-.B File::create(path) -> Result<File, str>
+.B File::create(path) -> Result<File, io::Error>
 Create or truncate a file for writing.
 .TP
-.B file.read_to_string() -> Result<str, str>
+.B file.read_to_string() -> Result<str, io::Error>
 Read the rest of the file as a string.
 .TP
 .B file.write(contents)
@@ -54,12 +54,21 @@ Write a string to the file.
 use std::fs;
 use std::io;
 
-fn main() -> Result<(), str> {
+fn main() -> Result<()> {
     fs::write("greeting.txt", "hello")?;
     let text = fs::read_to_string("greeting.txt")?;
     io::println("{}", text);
     Ok(())
 }
 .fi
+.SH ERRORS
+Fallible functions return the shared
+.B io::Error
+(see
+.BR xur.std.io (7)),
+e.g.
+.BR "Err(io::Error::NotFound)" .
 .SH SEE ALSO
-.BR xur.std (7)
+.BR xur.std (7),
+.BR xur.std.io (7),
+.BR xur.std.path (7)
