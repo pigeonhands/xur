@@ -69,6 +69,30 @@ impl IntoXurValue for XurBytes {
     }
 }
 
+/// A raw pointer address, extracted from `Value::Ptr`.
+///
+/// `Value::Ptr` holds a bare `u64` with no `Facet` type, so it can't be a typed
+/// arg via the blanket impl; this wrapper lets `.function`/`.method` take a
+/// pointer directly (e.g. `|p: XurPtr|`) instead of hand-matching in a
+/// `raw_function`.
+#[derive(Clone, Copy)]
+pub struct XurPtr(pub u64);
+
+impl FromValue for XurPtr {
+    fn from_value(_cx: &dyn ConvertCx, value: &Value) -> RunResult<Self> {
+        match value {
+            Value::Ptr(addr) => Ok(XurPtr(*addr)),
+            _ => Err(RuntimeError::new("expected a pointer")),
+        }
+    }
+}
+
+impl IntoXurValue for XurPtr {
+    fn into_xur_value(self, _cx: &dyn ConvertCx) -> RunResult<Value> {
+        Ok(Value::Ptr(self.0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

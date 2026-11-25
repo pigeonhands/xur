@@ -13,7 +13,7 @@ use crate::RunResult;
 use crate::Value;
 use crate::convert::{self, ConvertCx};
 
-pub use wrappers::{XurBytes, XurList, XurStr};
+pub use wrappers::{XurBytes, XurList, XurPtr, XurStr};
 
 /// Extract a Rust value from a Xur [`Value`].
 pub trait FromValue: Sized + Send + 'static {
