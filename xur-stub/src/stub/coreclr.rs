@@ -22,7 +22,7 @@ use facet::Facet;
 
 use xur_runtime::convert::{ConvertCx, from_value, into_value};
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{Registry, RuntimeError, Value, XurStr};
+use xur_runtime::{Raise, Registry, RuntimeError, Value, XurStr};
 use xur_std::decimal::XurDecimal;
 
 pub(crate) static RUNTIME: OnceLock<hao_runtime::Runtime> = OnceLock::new();
@@ -823,20 +823,20 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             let b = unsafe { *(p.0 as *const u8) };
             !matches!(b, 0xe9 | 0xeb | 0xe8 | 0xff | 0xcc)
         })
-        .method("resolve_jit", |p: &MethodPtr| -> Result<MethodPtr, Error> {
+        // Bare `MethodPtr` (0 when null or unresolved), not `Result`: a method
+        // that is not JIT-compiled yet is the expected state every frame during
+        // warmup, which the script polls via `.address() != 0 && .looks_jitted()`.
+        // Raising there would abort the draw loop until the game lazily JITs it.
+        .method("resolve_jit", |p: &MethodPtr| -> MethodPtr {
             if p.0 == 0 {
-                return Err(Error::NullPointer);
+                return MethodPtr(0);
             }
             #[cfg(target_arch = "x86_64")]
             {
-                let resolved = unsafe { hao_runtime::jit::resolve_jit(p.0) };
-                if resolved == 0 {
-                    return Err(Error::NullPointer);
-                }
-                Ok(MethodPtr(resolved))
+                MethodPtr(unsafe { hao_runtime::jit::resolve_jit(p.0) })
             }
             #[cfg(not(target_arch = "x86_64"))]
-            Err(Error::Unsupported)
+            MethodPtr(0)
         })
         .method(
             "patch_precode_target",
@@ -911,13 +911,20 @@ fn register_managed_object(m: &mut ModuleBuilder<'_>) {
                 Ok(unsafe { std::ptr::read_unaligned(addr as *const i64) })
             },
         )
+        // Bare `ManagedObject` via `Raise`, not `Result`: pointer-chasing reads a
+        // pointer that may legitimately be null (the caller checks `.is_null()`)
+        // and chains (`x.deref(8).deref(16)`); only genuinely unreadable memory is
+        // a fault worth raising, which the draw-error handler reports with its span.
         .method(
             "deref",
-            |o: &ManagedObject, offset: i64| -> Result<ManagedObject, Error> {
-                let addr = (o.0 as isize + offset as isize) as usize;
-                check_readable(addr, 8).map_err(|e| Error::Memory(format!("deref: {e}")))?;
-                let val = unsafe { std::ptr::read_unaligned(addr as *const usize) };
-                Ok(ManagedObject(val))
+            |o: &ManagedObject, offset: i64| -> Raise<ManagedObject> {
+                Raise((|| {
+                    let addr = (o.0 as isize + offset as isize) as usize;
+                    check_readable(addr, 8)
+                        .map_err(|e| RuntimeError::new(format!("deref: {e}")))?;
+                    let val = unsafe { std::ptr::read_unaligned(addr as *const usize) };
+                    Ok(ManagedObject(val))
+                })())
             },
         )
         .method(
