@@ -43,8 +43,12 @@ Whether the path points to a file.
 .B exists(path) -> bool
 Whether the path exists on the filesystem.
 .TP
-.B absolute(path) -> Result<str, str>
-Resolve the path to an absolute path.
+.B absolute(path) -> Result<str, io::Error>
+Resolve the path to an absolute path. The error is the shared
+.BR io::Error " (see " xur.std.io (7)),
+e.g.
+.B Err(io::Error::NotFound)
+if the path does not exist.
 .TP
 .B components(path) -> [str]
 Split the path into its components.

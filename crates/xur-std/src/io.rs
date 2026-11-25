@@ -2,32 +2,75 @@
 
 use std::io::Write;
 
+use facet::Facet;
 use xur_runtime::registry::XurType;
 use xur_runtime::{Context, Registry, RunResult, RuntimeError, Value};
 
 use crate::fmt::format;
 
+/// A recoverable I/O error. Shared across the I/O modules (`std::fs`,
+/// `std::net`, `std::path`, …) so a script handles one error type; match it as
+/// `Err(io::Error::NotFound)` etc. Build one with `io::Error::from(std::io::Error)`.
+#[derive(Clone, Facet)]
+#[repr(C)]
+pub enum Error {
+    NotFound,
+    PermissionDenied,
+    AlreadyExists,
+    InvalidInput,
+    UnexpectedEof,
+    Interrupted,
+    /// Any other I/O error, carrying its message.
+    Other(String),
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        use std::io::ErrorKind;
+        match e.kind() {
+            ErrorKind::NotFound => Error::NotFound,
+            ErrorKind::PermissionDenied => Error::PermissionDenied,
+            ErrorKind::AlreadyExists => Error::AlreadyExists,
+            ErrorKind::InvalidInput | ErrorKind::InvalidData => Error::InvalidInput,
+            ErrorKind::UnexpectedEof => Error::UnexpectedEof,
+            ErrorKind::Interrupted => Error::Interrupted,
+            _ => Error::Other(e.to_string()),
+        }
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::NotFound => f.write_str("not found"),
+            Error::PermissionDenied => f.write_str("permission denied"),
+            Error::AlreadyExists => f.write_str("already exists"),
+            Error::InvalidInput => f.write_str("invalid input"),
+            Error::UnexpectedEof => f.write_str("unexpected end of file"),
+            Error::Interrupted => f.write_str("interrupted"),
+            Error::Other(m) => f.write_str(m),
+        }
+    }
+}
+
 pub(crate) fn register(registry: &Registry) {
-    registry
-        .module("std::io")
-        .named_raw_function_returns_xur("print", &["format", "args"], XurType::UNIT, |cx, args| {
-            print(cx, args, "")
-        })
-        .named_raw_function_returns_xur(
-            "println",
-            &["format", "args"],
-            XurType::UNIT,
-            |cx, args| print(cx, args, "\n"),
-        )
-        .named_raw_function_returns_xur("eprint", &["format", "args"], XurType::UNIT, |cx, args| {
-            eprint(cx, args, "")
-        })
-        .named_raw_function_returns_xur(
-            "eprintln",
-            &["format", "args"],
-            XurType::UNIT,
-            |cx, args| eprint(cx, args, "\n"),
-        );
+    let mut m = registry.module("std::io");
+    m.ty::<Error>("Error");
+    m.named_raw_function_returns_xur("print", &["format", "args"], XurType::UNIT, |cx, args| {
+        print(cx, args, "")
+    })
+    .named_raw_function_returns_xur("println", &["format", "args"], XurType::UNIT, |cx, args| {
+        print(cx, args, "\n")
+    })
+    .named_raw_function_returns_xur("eprint", &["format", "args"], XurType::UNIT, |cx, args| {
+        eprint(cx, args, "")
+    })
+    .named_raw_function_returns_xur(
+        "eprintln",
+        &["format", "args"],
+        XurType::UNIT,
+        |cx, args| eprint(cx, args, "\n"),
+    );
     registry
         .module("std::io::c")
         .named_function("red", &["text"], |s: String| format!("\x1b[31m{s}\x1b[0m"))

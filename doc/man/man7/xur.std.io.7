@@ -34,5 +34,16 @@ fn main() {
     io::println("{} + {} = {{}{}{}}", 1, 2, 3);
 }
 .fi
+.SH ERRORS
+.B io::Error
+is the shared, matchable error type for the I/O modules
+.RB ( std::fs ", " std::net ", " std::path ", \[char46]..),"
+so a script handles one error type across them. Variants:
+.BR NotFound ", " PermissionDenied ", " AlreadyExists ", " InvalidInput ", "
+.BR UnexpectedEof ", " Interrupted ", and " "Other(str)" " (any other error, with"
+its message). Match it as, e.g.,
+.BR "Err(io::Error::NotFound)" .
 .SH SEE ALSO
-.BR xur.std (7)
+.BR xur.std (7),
+.BR xur.std.fs (7),
+.BR xur.std.path (7)
