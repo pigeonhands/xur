@@ -69,7 +69,7 @@ Copy
 (bytes) into memory at
 .IR addr .
 .TP
-.B free_page(addr, size) -> ()
+.B free_page(addr, size) -> Result<(), mem::Error>
 Free a page allocated with
 .BR alloc_page .
 .SH PROTECTION ENUM

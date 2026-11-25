@@ -2,12 +2,32 @@
 
 use std::sync::Arc;
 
+use facet::Facet;
 use xur_runtime::registry::XurType;
-use xur_runtime::{BuiltinType, Context, Registry, RunResult, RuntimeError, Value, lock};
+use xur_runtime::{
+    BuiltinType, Context, Raise, Registry, RunResult, RuntimeError, Value, XurBytes, XurPtr, lock,
+};
 
 use crate::reflect::layout::{layout_of_def, type_arg_layout};
 
+/// A recoverable memory error: an OS allocation/free/protect operation failed.
+/// Match it as `Err(mem::Error::Os(msg))`.
+#[derive(Clone, Facet)]
+#[repr(C)]
+pub enum Error {
+    Os(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Os(m) => f.write_str(m),
+        }
+    }
+}
+
 pub(crate) fn register(registry: &Registry) {
+    registry.module("std::mem").ty::<Error>("Error");
     registry
         .module("std::mem")
         .repr_enum("Protection", &[("Read", 1), ("Write", 2), ("Execute", 4)])
@@ -37,21 +57,51 @@ pub(crate) fn register(registry: &Registry) {
             ))
         })
         .named_raw_function_returns::<Vec<u8>>("to_bytes", &["value"], struct_to_bytes)
-        .named_raw_function_returns_xur("alloc_page", &["size"], XurType::ptr::<u8>(), alloc_page)
+        // Ok is XurPtr (not Facet), so Result<XurPtr, _> isn't convertible; a rare
+        // OS allocation failure raises (with the system message).
+        .named_function("alloc_page", &["size"], |size: usize| -> Raise<XurPtr> {
+            Raise(
+                platform::alloc_rw(size)
+                    .map(|a| XurPtr(a as u64))
+                    .map_err(RuntimeError::new),
+            )
+        })
         .named_raw_function_returns_xur(
             "protect",
             &["addr", "size", "mode"],
             XurType::UNIT,
             protect_page,
         )
-        .named_raw_function_returns_xur(
+        .named_function(
             "write_bytes",
             &["addr", "data"],
-            XurType::UNIT,
-            write_bytes,
+            |addr: XurPtr, data: XurBytes| {
+                let data = lock(&data.0);
+                let dest = addr.0 as usize as *mut u8;
+                unsafe {
+                    std::ptr::copy_nonoverlapping(data.as_ptr(), dest, data.len());
+                }
+            },
         )
-        .named_raw_function_returns_xur("free_page", &["addr", "size"], XurType::UNIT, free_page)
-        .named_raw_function("read_bytes", &["addr", "len"], read_bytes);
+        .named_function(
+            "free_page",
+            &["addr", "size"],
+            |addr: XurPtr, size: usize| -> Result<(), Error> {
+                platform::free(addr.0 as usize, size).map_err(Error::Os)
+            },
+        )
+        .named_function(
+            "read_bytes",
+            &["addr", "len"],
+            |addr: XurPtr, len: usize| -> Vec<u8> {
+                let src = addr.0 as usize as *const u8;
+                let mut buf = vec![0u8; len];
+                unsafe {
+                    std::ptr::copy_nonoverlapping(src, buf.as_mut_ptr(), len);
+                }
+                buf
+            },
+        );
     #[cfg(feature = "re-demangle")]
     registry
         .module("std::mem")
@@ -77,18 +127,6 @@ pub(crate) fn register(registry: &Registry) {
                 None => Err(RuntimeError::new("cannot determine name of this value")),
             }
         });
-}
-
-/// `mem::alloc_page(size)` → `*u8`: allocates `size` bytes of read-write memory.
-fn alloc_page(_cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
-    let [Value::Int(size)] = args else {
-        return Err(RuntimeError::new("`alloc_page` takes a size in bytes"));
-    };
-    let size = size
-        .to_usize()
-        .ok_or_else(|| RuntimeError::new("invalid size"))?;
-    let addr = platform::alloc_rw(size).map_err(RuntimeError::new)?;
-    Ok(Value::Ptr(addr as u64))
 }
 
 fn protect_page(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
@@ -138,33 +176,6 @@ fn mode_to_prot(mode: &str) -> RunResult<i32> {
             "unknown protection mode `{mode}`"
         ))),
     }
-}
-
-/// `mem::write_bytes(addr, data)` — copies `data` into memory at `addr`.
-fn write_bytes(_cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
-    let [Value::Ptr(addr), Value::Bytes(data)] = args else {
-        return Err(RuntimeError::new("`write_bytes` takes (ptr, bytes)"));
-    };
-    let data = lock(data);
-    let dest = *addr as usize as *mut u8;
-    unsafe {
-        std::ptr::copy_nonoverlapping(data.as_ptr(), dest, data.len());
-    }
-    Ok(Value::Unit)
-}
-
-/// `mem::free_page(addr, size)` — frees a page allocated with `alloc_page`.
-fn free_page(_cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
-    let [Value::Ptr(addr), Value::Int(size)] = args else {
-        return Err(RuntimeError::new("`free_page` takes (ptr, size)"));
-    };
-    platform::free(
-        *addr as usize,
-        size.to_usize()
-            .ok_or_else(|| RuntimeError::new("invalid size"))?,
-    )
-    .map_err(RuntimeError::new)?;
-    Ok(Value::Unit)
 }
 
 #[cfg(unix)]
@@ -280,24 +291,6 @@ mod platform {
             Ok(())
         }
     }
-}
-
-/// `mem::read_bytes(addr, len)` → bytes: reads `len` bytes from memory at `addr`.
-fn read_bytes(_cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
-    let [Value::Ptr(addr), Value::Int(len)] = args else {
-        return Err(RuntimeError::new("`read_bytes` takes (ptr, len)"));
-    };
-    let len = len.to_usize().ok_or_else(|| {
-        RuntimeError::new(format!(
-            "`read_bytes`: length must be a non-negative integer, got {len}"
-        ))
-    })?;
-    let src = *addr as usize as *const u8;
-    let mut buf = vec![0u8; len];
-    unsafe {
-        std::ptr::copy_nonoverlapping(src, buf.as_mut_ptr(), len);
-    }
-    Ok(Value::Bytes(Arc::new(buf.into())))
 }
 
 #[cfg(feature = "re-demangle")]
