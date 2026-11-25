@@ -10,6 +10,7 @@ mod wrappers;
 use facet::{Facet, Shape};
 
 use crate::RunResult;
+use crate::RuntimeError;
 use crate::Value;
 use crate::convert::{self, ConvertCx};
 
@@ -50,6 +51,45 @@ impl FromValue for Value {
 impl IntoXurValue for Value {
     fn into_xur_value(self, _cx: &dyn ConvertCx) -> RunResult<Value> {
         Ok(self)
+    }
+}
+
+/// How a positional argument is produced from the call's values, including
+/// whether it may be absent. Every [`FromValue`] type is a *required* argument
+/// via the blanket impl; [`OptionalArg`] overrides it to allow a missing
+/// trailing argument. The typed-function machinery binds each parameter through
+/// this trait.
+pub trait FromArg: Sized + Send + 'static {
+    const SHAPE: Option<&'static Shape> = None;
+    /// Whether the caller must supply this argument.
+    const REQUIRED: bool = true;
+    fn from_arg(cx: &dyn ConvertCx, value: Option<&Value>) -> RunResult<Self>;
+}
+
+impl<T: FromValue> FromArg for T {
+    const SHAPE: Option<&'static Shape> = <T as FromValue>::SHAPE;
+    fn from_arg(cx: &dyn ConvertCx, value: Option<&Value>) -> RunResult<Self> {
+        match value {
+            Some(value) => T::from_value(cx, value),
+            None => Err(RuntimeError::new("missing a required argument")),
+        }
+    }
+}
+
+/// An optional **trailing** typed argument: `OptionalArg(None)` when the caller
+/// omits it, `OptionalArg(Some(..))` otherwise. Lets a `.function`/`.method`
+/// have optional parameters instead of hand-matching arg counts in a
+/// `raw_function`. Optional parameters must come after all required ones.
+pub struct OptionalArg<T>(pub Option<T>);
+
+impl<T: FromValue> FromArg for OptionalArg<T> {
+    const SHAPE: Option<&'static Shape> = <T as FromValue>::SHAPE;
+    const REQUIRED: bool = false;
+    fn from_arg(cx: &dyn ConvertCx, value: Option<&Value>) -> RunResult<Self> {
+        match value {
+            Some(value) => Ok(OptionalArg(Some(T::from_value(cx, value)?))),
+            None => Ok(OptionalArg(None)),
+        }
     }
 }
 

@@ -3,11 +3,23 @@
 use facet::{Facet, Shape};
 
 use super::{CallFn, Context, Signature};
-use crate::marshal::{FromValue, IntoXurValue};
+use crate::marshal::{FromArg, IntoXurValue};
 use crate::{RuntimeError, Value};
 
 fn shape_or_unit(s: Option<&'static Shape>) -> &'static Shape {
     s.unwrap_or(<() as Facet>::SHAPE)
+}
+
+/// The "wrong number of arguments" message, a single count when all parameters
+/// are required or a range when some are optional.
+fn arity_error(min: usize, max: usize, found: usize) -> RuntimeError {
+    if min == max {
+        RuntimeError::new(format!("expected {min} argument(s), found {found}"))
+    } else {
+        RuntimeError::new(format!(
+            "expected {min} to {max} argument(s), found {found}"
+        ))
+    }
 }
 
 /// Methods taking `&T`, for [`TypeBuilder::method`].
@@ -54,24 +66,27 @@ macro_rules! impl_into_native_fn {
         where
             F: Fn($($arg),*) -> R + Send + Sync + 'static,
             R: IntoXurValue,
-            $($arg: FromValue,)*
+            $($arg: FromArg,)*
         {
             fn into_native(self) -> (Signature, Box<CallFn>) {
                 let signature = Signature {
-                    params: vec![$(shape_or_unit(<$arg as FromValue>::SHAPE)),*],
+                    params: vec![$(shape_or_unit(<$arg as FromArg>::SHAPE)),*],
                     ret: shape_or_unit(<R as IntoXurValue>::SHAPE),
                     param_names: Vec::new(),
                 };
-                let arity = signature.params.len();
+                let max = signature.params.len();
+                let min = 0usize $(+ <$arg as FromArg>::REQUIRED as usize)*;
                 let call = move |cx: &mut dyn Context, args: &[Value]| {
-                    #[allow(non_snake_case)]
-                    let [$($arg),*] = args else {
-                        return Err(RuntimeError::new(format!(
-                            "expected {arity} argument(s), found {}",
-                            args.len()
-                        )));
-                    };
-                    let result = self($(<$arg as FromValue>::from_value(cx, $arg)?),*);
+                    if args.len() < min || args.len() > max {
+                        return Err(arity_error(min, max, args.len()));
+                    }
+                    #[allow(non_snake_case, unused_mut, unused_variables)]
+                    let mut rest = args.iter();
+                    $(
+                        #[allow(non_snake_case)]
+                        let $arg = <$arg as FromArg>::from_arg(cx, rest.next())?;
+                    )*
+                    let result = self($($arg),*);
                     result.into_xur_value(cx)
                 };
                 (signature, Box::new(call))
@@ -83,7 +98,7 @@ macro_rules! impl_into_native_fn {
             F: Fn(&T, $($arg),*) -> R + Send + Sync + 'static,
             T: Facet<'static> + Send + 'static,
             R: IntoXurValue,
-            $($arg: FromValue,)*
+            $($arg: FromArg,)*
         {
             #[allow(non_snake_case)]
             fn into_native(self) -> (Signature, Box<CallFn>) {
@@ -96,7 +111,7 @@ macro_rules! impl_into_native_fn {
             F: Fn(&mut T, $($arg),*) -> R + Send + Sync + 'static,
             T: Facet<'static> + Send + 'static,
             R: IntoXurValue,
-            $($arg: FromValue,)*
+            $($arg: FromArg,)*
         {
             #[allow(non_snake_case)]
             fn into_native(self) -> (Signature, Box<CallFn>) {
@@ -106,20 +121,23 @@ macro_rules! impl_into_native_fn {
     };
     (@method $f:ident, $ty:ident, $ret:ident, $with:ident, $($arg:ident),*) => {{
         let signature = Signature {
-            params: vec![$ty::SHAPE, $(shape_or_unit(<$arg as FromValue>::SHAPE)),*],
+            params: vec![$ty::SHAPE, $(shape_or_unit(<$arg as FromArg>::SHAPE)),*],
             ret: shape_or_unit(<$ret as IntoXurValue>::SHAPE),
             param_names: Vec::new(),
         };
-        let arity = signature.params.len();
+        let max = signature.params.len();
+        let min = 1usize $(+ <$arg as FromArg>::REQUIRED as usize)*;
         let call = move |cx: &mut dyn Context, args: &[Value]| {
-            #[allow(non_snake_case)]
-            let [receiver, $($arg),*] = args else {
-                return Err(RuntimeError::new(format!(
-                    "expected {arity} argument(s), found {}",
-                    args.len()
-                )));
-            };
-            $(let $arg = <$arg as FromValue>::from_value(cx, $arg)?;)*
+            if args.len() < min || args.len() > max {
+                return Err(arity_error(min, max, args.len()));
+            }
+            #[allow(unused_mut)]
+            let mut rest = args.iter();
+            let receiver = rest.next().expect("min >= 1 guarantees a receiver");
+            $(
+                #[allow(non_snake_case)]
+                let $arg = <$arg as FromArg>::from_arg(cx, rest.next())?;
+            )*
             let object = match receiver {
                 Value::Native(object) => object,
                 Value::NativeEnum(ne) => &ne.object,
@@ -274,25 +292,28 @@ macro_rules! impl_builtin_method {
             F: Fn(&Recv, $($arg),*) -> R + Send + Sync + 'static,
             Recv: BuiltinRecv + ?Sized + 'static,
             R: IntoXurValue,
-            $($arg: FromValue,)*
+            $($arg: FromArg,)*
         {
             #[allow(non_snake_case)]
             fn into_native(self) -> (Signature, Box<CallFn>) {
                 let signature = Signature {
-                    params: vec![$(shape_or_unit(<$arg as FromValue>::SHAPE)),*],
+                    params: vec![$(shape_or_unit(<$arg as FromArg>::SHAPE)),*],
                     ret: shape_or_unit(<R as IntoXurValue>::SHAPE),
                     param_names: Vec::new(),
                 };
-                let arity = signature.params.len() + 1;
+                let max = signature.params.len() + 1;
+                let min = 1usize $(+ <$arg as FromArg>::REQUIRED as usize)*;
                 let call = move |cx: &mut dyn Context, args: &[Value]| {
-                    #[allow(non_snake_case)]
-                    let [receiver, $($arg),*] = args else {
-                        return Err(RuntimeError::new(format!(
-                            "expected {arity} argument(s), found {}",
-                            args.len()
-                        )));
-                    };
-                    $(let $arg = <$arg as FromValue>::from_value(cx, $arg)?;)*
+                    if args.len() < min || args.len() > max {
+                        return Err(arity_error(min, max, args.len()));
+                    }
+                    #[allow(unused_mut)]
+                    let mut rest = args.iter();
+                    let receiver = rest.next().expect("min >= 1 guarantees a receiver");
+                    $(
+                        #[allow(non_snake_case)]
+                        let $arg = <$arg as FromArg>::from_arg(cx, rest.next())?;
+                    )*
                     let result = Recv::with(receiver, |recv| self(recv, $($arg),*))?;
                     result.into_xur_value(cx)
                 };
@@ -305,25 +326,28 @@ macro_rules! impl_builtin_method {
             F: Fn(&mut Recv, $($arg),*) -> R + Send + Sync + 'static,
             Recv: BuiltinRecvMut + 'static,
             R: IntoXurValue,
-            $($arg: FromValue,)*
+            $($arg: FromArg,)*
         {
             #[allow(non_snake_case)]
             fn into_native(self) -> (Signature, Box<CallFn>) {
                 let signature = Signature {
-                    params: vec![$(shape_or_unit(<$arg as FromValue>::SHAPE)),*],
+                    params: vec![$(shape_or_unit(<$arg as FromArg>::SHAPE)),*],
                     ret: shape_or_unit(<R as IntoXurValue>::SHAPE),
                     param_names: Vec::new(),
                 };
-                let arity = signature.params.len() + 1;
+                let max = signature.params.len() + 1;
+                let min = 1usize $(+ <$arg as FromArg>::REQUIRED as usize)*;
                 let call = move |cx: &mut dyn Context, args: &[Value]| {
-                    #[allow(non_snake_case)]
-                    let [receiver, $($arg),*] = args else {
-                        return Err(RuntimeError::new(format!(
-                            "expected {arity} argument(s), found {}",
-                            args.len()
-                        )));
-                    };
-                    $(let $arg = <$arg as FromValue>::from_value(cx, $arg)?;)*
+                    if args.len() < min || args.len() > max {
+                        return Err(arity_error(min, max, args.len()));
+                    }
+                    #[allow(unused_mut)]
+                    let mut rest = args.iter();
+                    let receiver = rest.next().expect("min >= 1 guarantees a receiver");
+                    $(
+                        #[allow(non_snake_case)]
+                        let $arg = <$arg as FromArg>::from_arg(cx, rest.next())?;
+                    )*
                     let result = Recv::with_mut(receiver, |recv| self(recv, $($arg),*))?;
                     result.into_xur_value(cx)
                 };
