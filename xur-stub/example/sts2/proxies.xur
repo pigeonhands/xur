@@ -5,6 +5,7 @@ use std::gui;
 use std::log;
 use std::stub::coreclr;
 use std::stub::godot;
+use std::re::asm::x86;
 
 pub struct GameState {
     get_rm_instance: coreclr::MethodPtr
@@ -307,8 +308,8 @@ impl Combat {
         let lh = self.lose_hp_raw.resolve_jit();
         if lh.address() != 0 && lh.looks_jitted() && lh.address() != self.lose_hp_body.get() {
             self.lose_hp_body.set(lh.address());
-            let prologue = match lh.peek_bytes(8) { Ok(b) => b, Err(_) => "?" };
-            log::info(fmt::format("godmode: hooking LoseHpInternal at 0x{:x} bytes={}", lh.address(), prologue));
+            let prologue = disasm_prologue(lh);
+            log::info(fmt::format("godmode: hooking LoseHpInternal at 0x{:x} insns=[{}]", lh.address(), prologue));
             godot::dispatch(|| {
                 lh.hook_args(|this: coreclr::ManagedObject, amount: decimal::Decimal| {
                     if godmode.get() && this.address() == pca.get() { (this, decimal::from_int(0)) }
@@ -320,8 +321,8 @@ impl Combat {
         let db = self.damage_block_raw.resolve_jit();
         if db.address() != 0 && db.looks_jitted() && db.address() != self.damage_block_body.get() {
             self.damage_block_body.set(db.address());
-            let prologue = match db.peek_bytes(8) { Ok(b) => b, Err(_) => "?" };
-            log::info(fmt::format("godmode: hooking DamageBlockInternal at 0x{:x} bytes={}", db.address(), prologue));
+            let prologue = disasm_prologue(db);
+            log::info(fmt::format("godmode: hooking DamageBlockInternal at 0x{:x} insns=[{}]", db.address(), prologue));
             godot::dispatch(|| {
                 db.hook_args(|this: coreclr::ManagedObject, amount: decimal::Decimal| {
                     if godmode.get() && this.address() == pca.get() { (this, decimal::from_int(0)) }
@@ -333,8 +334,8 @@ impl Combat {
         let ck = self.check_raw.resolve_jit();
         if ck.address() != 0 && ck.looks_jitted() && ck.address() != self.check_body.get() {
             self.check_body.set(ck.address());
-            let prologue = match ck.peek_bytes(8) { Ok(b) => b, Err(_) => "?" };
-            log::info(fmt::format("auto-draw: hooking CheckForEmptyHand at 0x{:x} bytes={}", ck.address(), prologue));
+            let prologue = disasm_prologue(ck);
+            log::info(fmt::format("auto-draw: hooking CheckForEmptyHand at 0x{:x} insns=[{}]", ck.address(), prologue));
             let auto_draw = state.auto_draw;
             let player_addr = state.player_addr;
             let draw_cmd = self.draw_card_cmd;
@@ -779,4 +780,28 @@ impl UiState {
     pub fn mark_relic_icon_requested(self, id: str) {
         self.relic_icons_requested.insert(id, true);
     }
+}
+
+// Disassembles the first few x86 instructions at a JIT'd method body, so the
+// "hooking ..." logs show the actual prologue (e.g. `push rbp; mov rbp,rsp`)
+// instead of raw bytes. Returns "?" if the body can't be read.
+fn disasm_prologue(ptr: coreclr::MethodPtr) -> str {
+    let data = match ptr.read_bytes(16) {
+        Ok(b) => b,
+        Err(_) => return "?",
+    };
+    let parts = [];
+    let n = 0;
+    for insn in x86::decode(64, data, ptr.address()) {
+        // An invalid instruction means the decoder desynced (e.g. the read ran
+        // into a truncated tail) — mark it rather than hiding it, then stop.
+        if insn.is_invalid() {
+            parts.push("<bad insn>");
+            break;
+        }
+        parts.push(fmt::format("{}", insn));
+        n = n + 1;
+        if n >= 3 { break; }
+    }
+    parts.join("; ")
 }
