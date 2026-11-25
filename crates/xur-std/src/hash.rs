@@ -1,17 +1,22 @@
 use md5::Md5;
 use sha2::{Digest, Sha256};
 
-use xur_runtime::Registry;
+use xur_runtime::{Registry, XurBytes, lock};
 
 pub(crate) fn register(registry: &Registry) {
+    // The data is only read, so borrow it (XurBytes) instead of cloning a Vec.
     registry
         .module("std::hash")
-        .function("crc32", |data: Vec<u8>| crc32fast::hash(&data) as i64)
-        .function("sha256", |data: Vec<u8>| {
-            format!("{:x}", Sha256::digest(&data))
+        .function("crc32", |data: XurBytes| {
+            crc32fast::hash(&lock(&data.0)) as i64
         })
-        .function("sha256_bytes", |data: Vec<u8>| {
-            Sha256::digest(&data).to_vec()
+        .function("sha256", |data: XurBytes| {
+            format!("{:x}", Sha256::digest(lock(&data.0).as_slice()))
         })
-        .function("md5", |data: Vec<u8>| format!("{:x}", Md5::digest(&data)));
+        .function("sha256_bytes", |data: XurBytes| {
+            Sha256::digest(lock(&data.0).as_slice()).to_vec()
+        })
+        .function("md5", |data: XurBytes| {
+            format!("{:x}", Md5::digest(lock(&data.0).as_slice()))
+        });
 }
