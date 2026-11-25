@@ -146,6 +146,23 @@ fn init() {
     xur_std::set_invoked_by("stub");
     init_logging();
     install_crash_handler();
+    // Log Rust panics (message, location, backtrace) to LOG_PATH. A panic that
+    // crosses the FFI boundary (or panic=abort) ends in abort() → SIGABRT, where
+    // the signal handler only has registers; this captures *what* panicked.
+    std::panic::set_hook(Box::new(|info| {
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "<unknown>".into());
+        let msg = info
+            .payload()
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("<non-string panic>");
+        let bt = std::backtrace::Backtrace::force_capture();
+        log(format_args!("PANIC at {loc}: {msg}\n{bt}"));
+    }));
     log(format_args!("init"));
 
     // Only auto-run scripts when a source is configured here: the LD_PRELOAD
@@ -345,6 +362,14 @@ fn find_scripts(path: &Path) -> Result<Vec<PathBuf>, String> {
     if path.is_file() {
         return Ok(vec![path.to_path_buf()]);
     }
+
+    let main_script = path.join("main.xur");
+    if main_script.is_file() {
+        // if there is a main.xur, just load and run that.
+        // else run every script in the dir
+        return Ok(vec![main_script]);
+    }
+
     let entries =
         std::fs::read_dir(path).map_err(|e| format!("read_dir {}: {e}", path.display()))?;
     let mut scripts: Vec<_> = entries
