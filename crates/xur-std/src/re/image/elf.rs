@@ -5,6 +5,7 @@
 //! the things pewter computes.
 
 use pewter::elf::{ElfFile, SectionFlags, SegmentFlags};
+use xur_runtime::XurStr;
 use xur_runtime::registry::ModuleBuilder;
 
 use crate::error_text;
@@ -26,13 +27,13 @@ pub(super) fn register(elf: &mut ModuleBuilder<'_>) {
                 .map(|s| s.name.to_owned())
                 .collect::<Vec<_>>()
         })
-        .method("section", |f: &ElfFile<'static>, name: String| {
+        .method("section", |f: &ElfFile<'static>, name: XurStr| {
             f.section_by_name(&name).cloned()
         })
         .method("symbols", |f: &ElfFile<'static>| {
             f.symbols().map_err(error_text)
         })
-        .method("find_symbol", |f: &ElfFile<'static>, name: String| {
+        .method("find_symbol", |f: &ElfFile<'static>, name: XurStr| {
             f.find_symbol(&name).map_err(error_text)
         })
         .method("relocations", |f: &ElfFile<'static>| {

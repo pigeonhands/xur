@@ -20,7 +20,7 @@ use facet::{Facet, Peek};
 use procodile::{Access, Address, LoadMethod, Module, Process, ProcessHandle, Protection, Region};
 use xur_runtime::convert::{ConvertCx, reflect_error, to_value};
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{Record, Registry, RunResult, RuntimeError, Value};
+use xur_runtime::{Record, Registry, RunResult, RuntimeError, Value, XurStr};
 use xur_span::Symbol;
 
 use crate::{error_text, result};
@@ -156,8 +156,8 @@ fn register_in(registry: &Registry, proc: &mut ModuleBuilder<'_>) {
     .function("by_pid", |pid: u32| {
         Process::by_pid(pid).map(wrap_proc).map_err(error_text)
     })
-    .function("by_name", |name: String| {
-        Process::by_name(&name)
+    .function("by_name", |name: XurStr| {
+        Process::by_name(&*name)
             .map(|ps| ps.map(wrap_proc).collect::<Vec<_>>())
             .map_err(error_text)
     })
@@ -214,8 +214,8 @@ fn register_in(registry: &Registry, proc: &mut ModuleBuilder<'_>) {
             h.0.region_at(addr(address)).map_err(error_text)
         })
         .method("modules", |h: &Handle| h.0.modules().map_err(error_text))
-        .method("module", |h: &Handle, name: String| {
-            h.0.module(&name).map_err(error_text)
+        .method("module", |h: &Handle, name: XurStr| {
+            h.0.module(&*name).map_err(error_text)
         })
         .method("module_at", |h: &Handle, address: u64| {
             h.0.module_at(addr(address)).map_err(error_text)
@@ -223,8 +223,8 @@ fn register_in(registry: &Registry, proc: &mut ModuleBuilder<'_>) {
         .method("mapped_images", |h: &Handle| {
             h.0.mapped_images().map_err(error_text)
         })
-        .method("mapped_image", |h: &Handle, name: String| {
-            h.0.mapped_image(&name).map_err(error_text)
+        .method("mapped_image", |h: &Handle, name: XurStr| {
+            h.0.mapped_image(&*name).map_err(error_text)
         })
         // `method` is a `LoadMethod` value: `LoadMethod::Loader` (the OS
         // loader) or `LoadMethod::ManualMap` (mapped directly, without the

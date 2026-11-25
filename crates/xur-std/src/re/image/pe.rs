@@ -16,7 +16,7 @@ use pewter::pe::sections::edata::ExportDef;
 use pewter::pe::sections::{SectionFlags, SectionRow};
 use xur_runtime::convert::{ConvertCx, to_value};
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{Record, Registry, RunResult, Value};
+use xur_runtime::{Record, Registry, RunResult, Value, XurStr};
 use xur_span::Symbol;
 
 use crate::error_text;
@@ -51,12 +51,12 @@ pub(super) fn register(registry: &Registry, pe: &mut ModuleBuilder<'_>) {
         .method("section_names", |f: &PEFile<'static>| {
             f.sections.0.0.iter().map(section_name).collect::<Vec<_>>()
         })
-        .method("section", |f: &PEFile<'static>, name: String| {
+        .method("section", |f: &PEFile<'static>, name: XurStr| {
             f.sections
                 .0
                 .0
                 .iter()
-                .find(|row| section_name(row) == name)
+                .find(|row| section_name(row) == *name)
                 .cloned()
         })
         .method("exports", |f: &PEFile<'static>| {
@@ -91,11 +91,11 @@ pub(super) fn register(registry: &Registry, pe: &mut ModuleBuilder<'_>) {
         .function("parse", |data: Vec<u8>| {
             PEImageDef::parse(&data).map_err(error_text)
         })
-        .function("open", |path: String| {
-            let data = std::fs::read(&path).map_err(error_text)?;
+        .function("open", |path: XurStr| {
+            let data = std::fs::read(&*path).map_err(error_text)?;
             PEImageDef::parse(&data).map_err(error_text)
         })
-        .method("section", |def: &PEImageDef, name: String| {
+        .method("section", |def: &PEImageDef, name: XurStr| {
             def.sections.by_name(&name).cloned()
         })
         .method("read_at_rva", |def: &PEImageDef, rva: u32, len: usize| {
