@@ -406,6 +406,29 @@ mod tests {
             "megabonk_discover.xur",
             include_str!("../example/megabonk_discover.xur"),
         );
+        // `std::re::dotnet` / `re::elf` / `re::asm::x86` static analysis — no live
+        // stub module, so they compile under the base registry.
+        compile(
+            "megabonk_disasm.xur",
+            include_str!("../example/megabonk_disasm.xur"),
+        );
+        compile(
+            "sts2_discover.xur",
+            include_str!("../example/sts2_discover.xur"),
+        );
+        compile(
+            "sts2/discover.xur",
+            include_str!("../example/sts2/discover.xur"),
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "il2cpp-runtime")]
+    fn il2cpp_examples_compile() {
+        compile(
+            "il2cpp_hooks.xur",
+            include_str!("../example/il2cpp_hooks.xur"),
+        );
     }
 
     #[test]
@@ -446,5 +469,10 @@ mod tests {
                 include_str!("../example/sts2/catalog.xur"),
             ),
         ]);
+        // Same coreclr + godot + egui surface as sts2, in a single file.
+        compile(
+            "godot_scene.xur",
+            include_str!("../example/godot_scene.xur"),
+        );
     }
 }
