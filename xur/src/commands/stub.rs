@@ -149,9 +149,15 @@ fn inject(
 
     let handle = open_target(pid, name).map_err(with_ptrace_hint)?;
 
-    // 1. Load the stub into the target (dlopen, or a manual ELF map). Either way
-    //    its #[ctor] init() fires but auto-runs nothing (no XUR_STUB_PATH here),
-    //    so it returns promptly, and we get back the loaded base address.
+    // 1. Load the stub into the target: the OS loader (dlopen) by default, or a
+    //    manual ELF map via --manual. Either way its #[ctor] init() fires but
+    //    auto-runs nothing (no XUR_STUB_PATH here), so it returns promptly, and
+    //    we get back the loaded base address. dlopen is the default because it
+    //    resolves IFUNC/versioned symbols and sets up TLS via the target's linker;
+    //    the manual map doesn't do general-dynamic TLS (so it can't load a Rust
+    //    cdylib like the stub), and dlopen now works in sandboxes too (the loader
+    //    reads the sandbox libc via /proc/<pid>/root and stages the .so into the
+    //    target's /tmp).
     let method = if manual {
         LoadMethod::ManualMap
     } else {

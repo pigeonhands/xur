@@ -52,9 +52,12 @@ pub enum StubCommand {
         /// Override the `libxur_stub.so` path instead of auto-resolving it.
         #[arg(long)]
         stub: Option<PathBuf>,
-        /// Map the stub manually instead of via the OS loader (`dlopen`).
-        /// Resolves imports against the target's loaded libraries and does not
-        /// register the module with the dynamic linker.
+        /// Map the stub manually (manual ELF map) instead of the default OS
+        /// loader (`dlopen`). `dlopen` resolves IFUNC/versioned symbols and sets
+        /// up TLS via the target's own linker; the manual map does not set up
+        /// general-dynamic TLS, so it is unsuitable for TLS-using libraries
+        /// (e.g. Rust cdylibs). Manual map avoids registering the module with
+        /// the linker.
         #[arg(long)]
         manual: bool,
     },
