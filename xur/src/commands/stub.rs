@@ -214,31 +214,61 @@ fn generate_proxy(
 ) -> Result<()> {
     let data = std::fs::read(real).with_context(|| format!("reading {}", real.display()))?;
 
-    // The forwarders point at a renamed copy of the real library; default to the
-    // real library's base name (up to the first dot) so the user renames it to
-    // `<base>_orig` — but they can override to anything.
-    let real_base = real
+    let real_name = real
         .file_name()
         .and_then(|n| n.to_str())
-        .and_then(|n| n.split('.').next())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("{} has no usable file name", real.display()))?;
-    let forward_to = forward_to.unwrap_or(real_base);
     let out_name = out
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("proxy.dll");
 
-    let (bytes, forwarded) = build_proxy(&data, out_name, forward_to, stub, no_reexport)
+    let proxy = build_proxy(&data, real_name, out_name, forward_to, stub, no_reexport)
         .with_context(|| format!("generating a proxy for {}", real.display()))?;
-    std::fs::write(out, &bytes).with_context(|| format!("writing {}", out.display()))?;
+    std::fs::write(out, &proxy.bytes).with_context(|| format!("writing {}", out.display()))?;
 
     println!(
-        "wrote {} — forwarded {forwarded} exports to {forward_to}, imports {}",
+        "wrote {} — {} exports forwarded to {}, loads {}",
         out.display(),
-        stub.unwrap_or("xur_stub.dll"),
+        proxy.forwarded,
+        proxy.forward_to,
+        proxy.payload,
+    );
+    println!(
+        "place {} next to the game as {} and rename the real library to {}",
+        out.display(),
+        out_name,
+        proxy.forward_to,
     );
     Ok(())
+}
+
+/// A generated proxy and the resolved names used, for the status line.
+struct Proxy {
+    bytes: Vec<u8>,
+    /// Exports in the real library (forwarded for PE; resolved transitively for ELF).
+    forwarded: usize,
+    /// The renamed real library the proxy defers to.
+    forward_to: String,
+    /// The payload the proxy makes the loader auto-load.
+    payload: String,
+}
+
+/// The default name of the renamed real library, inserting `_orig` before the
+/// first extension: PE forwarder modules drop the extension (`version` →
+/// `version_orig`), while an ELF `DT_NEEDED` keeps the full soname (`libz.so.1`
+/// → `libz_orig.so.1`).
+fn default_renamed(real_name: &str, is_pe: bool) -> String {
+    let (stem, ext) = match real_name.find('.') {
+        Some(i) => real_name.split_at(i),
+        None => (real_name, ""),
+    };
+    if is_pe {
+        format!("{stem}_orig")
+    } else {
+        format!("{stem}_orig{ext}")
+    }
 }
 
 /// Build proxy bytes from the real library's bytes; the format (PE/ELF) is
@@ -248,32 +278,43 @@ fn generate_proxy(
 /// name for the format and counts the exports for the status line.
 fn build_proxy(
     data: &[u8],
+    real_name: &str,
     out_name: &str,
-    forward_to: &str,
+    forward_to: Option<&str>,
     stub: Option<&str>,
     no_reexport: bool,
-) -> Result<(Vec<u8>, usize)> {
+) -> Result<Proxy> {
     use pewter::image::{AnyImage, LoadedImage, ProxyConfig};
 
     let image = AnyImage::load(data).map_err(|e| anyhow!("parsing the real library: {e}"))?;
     let forwarded = image.exports().map(|e| e.len()).unwrap_or(0);
+    let is_pe = matches!(image, AnyImage::Pe(_));
+
+    let forward_to = match forward_to {
+        Some(name) => name.to_string(),
+        None => default_renamed(real_name, is_pe),
+    };
     let payload = match stub {
         Some(name) => name.to_string(),
-        None => match image {
-            AnyImage::Pe(_) => "xur_stub.dll".to_string(),
-            AnyImage::Elf(_) => "libxur_stub.so".to_string(),
-        },
+        None if is_pe => "xur_stub.dll".to_string(),
+        None => "libxur_stub.so".to_string(),
     };
+
     let bytes = image
         .forwarding_proxy(&ProxyConfig {
             module_name: out_name,
-            forward_to,
+            forward_to: &forward_to,
             payload: &payload,
             payload_symbol: STUB_ENTRY,
             reexport: !no_reexport,
         })
         .map_err(|e| anyhow!("{e}"))?;
-    Ok((bytes, forwarded))
+    Ok(Proxy {
+        bytes,
+        forwarded,
+        forward_to,
+        payload,
+    })
 }
 
 #[cfg(test)]
@@ -306,24 +347,27 @@ mod tests {
         .unwrap();
         let real_bytes = real.write_file().unwrap();
 
-        let (proxy, forwarded) = build_proxy(
+        let proxy = build_proxy(
             &real_bytes,
+            "real.dll",
             "proxy.dll",
-            "real_orig",
+            Some("real_orig"),
             Some("stub.dll"),
             false,
         )
         .unwrap();
-        assert_eq!(forwarded, 2);
+        assert_eq!(proxy.forwarded, 2);
+        assert_eq!(proxy.forward_to, "real_orig");
+        assert_eq!(proxy.payload, "stub.dll");
 
-        let pe = PEFile::parse(&proxy).unwrap();
+        let pe = PEFile::parse(&proxy.bytes).unwrap();
         let imports = pe.read_import_table().unwrap().expect("import table");
         assert!(
             imports.entries.0.iter().any(|e| e.dll_name == "stub.dll"),
             "proxy must import the stub"
         );
 
-        let names: Vec<String> = AnyImage::load(&proxy)
+        let names: Vec<String> = AnyImage::load(&proxy.bytes)
             .unwrap()
             .exports()
             .unwrap()
@@ -331,5 +375,17 @@ mod tests {
             .filter_map(|e| e.name)
             .collect();
         assert!(names.contains(&"Foo".to_string()) && names.contains(&"Bar".to_string()));
+    }
+
+    /// The default renamed-library name inserts `_orig`: PE drops the extension
+    /// (forwarder module names have none), ELF keeps the full soname.
+    #[test]
+    fn default_renamed_is_format_aware() {
+        use super::default_renamed;
+        assert_eq!(default_renamed("version.dll", true), "version_orig");
+        assert_eq!(default_renamed("libz.so.1", false), "libz_orig.so.1");
+        assert_eq!(default_renamed("libfoo.so", false), "libfoo_orig.so");
+        // No extension: just append.
+        assert_eq!(default_renamed("thing", true), "thing_orig");
     }
 }
