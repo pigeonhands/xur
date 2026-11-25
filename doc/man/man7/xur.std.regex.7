@@ -10,7 +10,7 @@ provides Perl-compatible regular expressions backed by the Rust
 crate.
 .SH FUNCTIONS
 .TP
-.B regex::new(pattern) -> Result<Regex, str>
+.B regex::new(pattern) -> Result<Regex, regex::Error>
 Compile a regex pattern. Returns Err on invalid syntax.
 .SH REGEX METHODS
 .TP
@@ -58,6 +58,9 @@ fn main() -> Result<()> {
     Ok(())
 }
 .fi
+.SH ERRORS
+.B regex::Error::Invalid(msg)
+if the pattern fails to compile.
 .SH SEE ALSO
 .BR xur.std (7),
 .BR xur.std.str (7)
