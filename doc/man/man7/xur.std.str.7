@@ -61,10 +61,10 @@ characters until it reaches
 .I width
 characters.
 .TP
-.B parse_int() -> Result<i64, str>
+.B parse_int() -> Result<i64, str::Error>
 Parse the string as an integer.
 .TP
-.B parse_float() -> Result<f64, str>
+.B parse_float() -> Result<f64, str::Error>
 Parse the string as a float.
 .SH EXAMPLES
 .nf
@@ -78,5 +78,9 @@ fn main() {
     io::println("{}", "42".parse_int().unwrap());
 }
 .fi
+.SH ERRORS
+.B str::Error
+is a matchable enum: \fBInvalidCodepoint\fR (chr), \fBNotSingleChar\fR (ord),
+\fBParse\fR (parse_int/parse_hex/parse_float).
 .SH SEE ALSO
 .BR xur.std (7)

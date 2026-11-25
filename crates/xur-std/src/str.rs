@@ -1,29 +1,47 @@
 //! Methods of strings.
 
+use facet::Facet;
 use xur_runtime::{BuiltinType, Registry, XurStr};
 
+/// A recoverable string error. Match it as `Err(str::Error::Parse)` etc.
+#[derive(Clone, Copy, Facet)]
+#[repr(C)]
+pub enum Error {
+    /// `chr`: the integer is not a valid Unicode codepoint.
+    InvalidCodepoint,
+    /// `ord`: the string is not exactly one character.
+    NotSingleChar,
+    /// `parse_int`/`parse_hex`/`parse_float`: not a valid number.
+    Parse,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Error::InvalidCodepoint => "not a valid Unicode codepoint",
+            Error::NotSingleChar => "expected a single character",
+            Error::Parse => "not a valid number",
+        })
+    }
+}
+
 pub(crate) fn register(registry: &Registry) {
-    registry.module("std::str").named_function(
-        "chr",
-        &["codepoint"],
-        |n: u32| -> Result<String, String> {
-            char::from_u32(n)
-                .map(|c| c.to_string())
-                .ok_or_else(|| format!("{n:#x} is not a valid Unicode codepoint"))
-        },
-    );
+    let mut m = registry.module("std::str");
+    m.ty::<Error>("Error");
+    m.named_function("chr", &["codepoint"], |n: u32| -> Result<String, Error> {
+        char::from_u32(n)
+            .map(|c| c.to_string())
+            .ok_or(Error::InvalidCodepoint)
+    });
     registry
         .builtin(BuiltinType::Str)
         .method("len", |s: &str| s.chars().count() as i64)
         .method("is_empty", |s: &str| s.is_empty())
-        .method("ord", |s: &str| -> Result<u32, String> {
+        .method("ord", |s: &str| -> Result<u32, Error> {
             let mut chars = s.chars();
             match (chars.next(), chars.next()) {
                 (Some(c), None) => Ok(c as u32),
-                _ => Err(format!(
-                    "`ord` expects a single character, got {}-char string",
-                    s.chars().count()
-                )),
+                _ => Err(Error::NotSingleChar),
             }
         })
         .method("to_upper", |s: &str| s.to_uppercase())
@@ -89,17 +107,17 @@ pub(crate) fn register(registry: &Registry) {
             chars.into_iter().collect::<String>()
         })
         .method("parse_int", |s: &str| {
-            s.trim().parse::<i64>().map_err(|e| e.to_string())
+            s.trim().parse::<i64>().map_err(|_| Error::Parse)
         })
         .method("parse_hex", |s: &str| {
             i64::from_str_radix(
                 s.trim().trim_start_matches("0x").trim_start_matches("0X"),
                 16,
             )
-            .map_err(|e| e.to_string())
+            .map_err(|_| Error::Parse)
         })
         .method("parse_float", |s: &str| {
-            s.trim().parse::<f64>().map_err(|e| e.to_string())
+            s.trim().parse::<f64>().map_err(|_| Error::Parse)
         })
         .method("find", |s: &str, needle: XurStr| -> Option<i64> {
             s.find(&*needle)
@@ -184,10 +202,11 @@ mod tests {
             call("parse_int", &[Value::str(" 42 ")]),
             Value::adt(lang.ok, vec![Value::int(42)])
         );
-        assert_eq!(
+        // A bad parse is Err(str::Error::Parse) — an Err of the enum.
+        assert!(matches!(
             call("parse_int", &[Value::str("x")]),
-            Value::adt(lang.err, vec![Value::str("invalid digit found in string")])
-        );
+            Value::Adt(adt) if adt.ctor == lang.err
+        ));
     }
 
     #[test]
@@ -206,10 +225,10 @@ mod tests {
             call("parse_hex", &[Value::str(" 7ee45f400000 ")]),
             Value::adt(lang.ok, vec![Value::int(0x7ee45f400000)])
         );
-        assert_eq!(
+        assert!(matches!(
             call("parse_hex", &[Value::str("zz")]),
-            Value::adt(lang.err, vec![Value::str("invalid digit found in string")])
-        );
+            Value::Adt(adt) if adt.ctor == lang.err
+        ));
     }
 
     #[test]
