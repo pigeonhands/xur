@@ -65,3 +65,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # bump hao-runtime to the published 0.0.9 once that release is out.
 [patch.crates-io]
 hao-runtime = { path = "../hao/crates/hao-runtime" }
+hao-il2cpp = { path = "../hao/crates/hao-il2cpp" }
+hao-il2cpp-runtime = { path = "../hao/crates/hao-il2cpp-runtime" }
+hao-il2cpp-unity = { path = "../hao/crates/hao-il2cpp-unity" }
+hao-egui-overlay = { path = "../hao/crates/hao-egui-overlay" }
+procodile = { path = "../procodile/procodile" }
