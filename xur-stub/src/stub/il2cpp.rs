@@ -518,6 +518,25 @@ fn ensure_thread_attached() {
     });
 }
 
+/// A recoverable il2cpp error. Match it as `Err(il2cpp::Error::NotLoaded)`.
+#[derive(Clone, facet::Facet)]
+#[repr(C)]
+pub enum Error {
+    /// il2cpp is not loaded yet.
+    NotLoaded,
+    /// A hook operation failed, with its message.
+    HookFailed(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::NotLoaded => f.write_str("il2cpp not loaded"),
+            Error::HookFailed(m) => write!(f, "hook failed: {m}"),
+        }
+    }
+}
+
 fn rt_err(e: rt::Error) -> RuntimeError {
     RuntimeError::new(e.to_string())
 }
@@ -814,6 +833,7 @@ fn marshal_call_result(
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::stub::il2cpp", |m| {
+        m.ty::<Error>("Error");
         m.register_macro("il2cpp_proxy", super::il2cpp_proxy::Il2CppProxyExpander);
 
         // --- loaded() ---
@@ -874,9 +894,8 @@ pub(crate) fn register(registry: &Registry) {
             })
             .method(
                 "assemblies",
-                |_this: &XurUnitySdk| -> Result<Vec<XurUnityImage>, String> {
-                    // il2cpp not being loaded yet is recoverable — hand back a Result.
-                    let il2cpp = Il2Cpp::loaded().map_err(|e| e.to_string())?;
+                |_this: &XurUnitySdk| -> Result<Vec<XurUnityImage>, Error> {
+                    let il2cpp = Il2Cpp::loaded().map_err(|_| Error::NotLoaded)?;
                     Ok(il2cpp.assemblies().iter().map(XurUnityImage::new).collect())
                 },
             );
@@ -1072,9 +1091,11 @@ pub(crate) fn register(registry: &Registry) {
             })
             .method(
                 "hook_void_block",
-                |m: &XurUnityMethod| -> Result<XurVoidBlockHook, String> {
-                    // A failed hook is recoverable, not a fatal bug.
-                    let hook = m.method().hook_void_block().map_err(|e| e.to_string())?;
+                |m: &XurUnityMethod| -> Result<XurVoidBlockHook, Error> {
+                    let hook = m
+                        .method()
+                        .hook_void_block()
+                        .map_err(|e| Error::HookFailed(e.to_string()))?;
                     let state = hook.state;
                     std::mem::forget(hook);
                     Ok(XurVoidBlockHook(state))
