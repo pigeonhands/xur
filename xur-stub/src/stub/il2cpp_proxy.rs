@@ -61,7 +61,7 @@ fn expand_struct(
                     "        let {temp} = _cls.method(\"{il2cpp_name}\", {params})?;"
                 ));
                 field_inits.push(format!(
-                    "            {}: {temp}.hook_void_block(),",
+                    "            {}: {temp}.hook_void_block()?,",
                     field.name
                 ));
             }

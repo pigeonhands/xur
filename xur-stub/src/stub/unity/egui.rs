@@ -7,7 +7,7 @@ use hao_il2cpp_unity::egui as hao_egui;
 use hao_il2cpp_unity::egui::TextureId;
 use hao_il2cpp_unity::{input, KeyCode};
 use xur_runtime::convert::into_value;
-use xur_runtime::{Registry, RuntimeError, Value};
+use xur_runtime::{Registry, RuntimeError, Value, XurStr};
 
 use xur_std::gui::{EguiCtx, Texture};
 
@@ -166,10 +166,10 @@ pub(crate) fn register(registry: &Registry) {
         });
 
         let mut ty = m.ty_existing::<EguiCtx>();
-        ty.method("key", |_ctx: &EguiCtx, name: &str| -> bool {
+        ty.method("key", |_ctx: &EguiCtx, name: XurStr| -> bool {
             // An unknown key name is simply "not pressed" (false), matching the
             // overlay egui `key` and the `if f1 && !f1_down` toggle pattern.
-            parse_keycode(name).is_some_and(|code| input::key(code).unwrap_or(false))
+            parse_keycode(&name).is_some_and(|code| input::key(code).unwrap_or(false))
         });
     });
 }

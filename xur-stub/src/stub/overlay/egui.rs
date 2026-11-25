@@ -4,7 +4,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use facet::Facet;
 use hao_egui_overlay::egui;
 use xur_runtime::convert::into_value;
-use xur_runtime::{Registry, RuntimeError, Value};
+use xur_runtime::{Registry, RuntimeError, Value, XurStr};
 
 use xur_std::gui::EguiCtx;
 
@@ -114,7 +114,7 @@ pub(crate) fn register(registry: &Registry) {
         });
 
         let mut ty = m.ty_existing::<EguiCtx>();
-        ty.method("key", |ctx: &EguiCtx, name: &str| -> bool {
+        ty.method("key", |ctx: &EguiCtx, name: XurStr| -> bool {
             ctx.ctx().input(|i| match name.to_ascii_lowercase().as_str() {
                 "f1" => i.key_down(egui::Key::F1),
                 "f2" => i.key_down(egui::Key::F2),
