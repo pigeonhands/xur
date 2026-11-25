@@ -1578,6 +1578,18 @@ dependencies = [
 [[package]]
 name = "hao"
 version = "0.0.11"
+dependencies = [
+ "bitflags 2.13.2",
+ "facet",
+ "pewter",
+ "strum 0.28.0",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
+name = "hao"
+version = "0.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5cc989e60678f3d421894f4d39d593f06c6f62727ee4ad64dcafc8489deeb2c"
 dependencies = [
@@ -1623,7 +1635,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e255dcd97fe56094cac555528e0a09aac8be4c129ec8049842ce3b9176b36434"
 dependencies = [
  "facet",
- "hao",
+ "hao 0.0.11 (registry+https://github.com/rust-lang/crates.io-index)",
  "pewter",
  "thiserror 2.0.21",
 ]
@@ -1657,12 +1669,11 @@ dependencies = [
 [[package]]
 name = "hao-runtime"
 version = "0.0.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a4dbd4bd475c67349044b711e9c87d5c475d37b7221bed2b9168e5b7150869a"
 dependencies = [
  "facet",
- "hao",
+ "hao 0.0.11",
  "hooking",
+ "iced-x86",
  "libloading 0.9.0",
  "thiserror 2.0.21",
  "tracing",
@@ -4950,7 +4961,7 @@ dependencies = [
  "eframe",
  "egui",
  "facet",
- "hao",
+ "hao 0.0.11 (registry+https://github.com/rust-lang/crates.io-index)",
  "hao-il2cpp",
  "hao-runtime",
  "iced-x86",

@@ -305,54 +305,57 @@ impl Combat {
         // resolve_jit() yields a shared CLR fixup thunk (a jump), and hooking that
         // thunk fires for unrelated methods and corrupts them. We only hook once
         // the body is real code, and log its first bytes to confirm.
-        let lh = self.lose_hp_raw.resolve_jit();
-        if lh.address() != 0 && lh.looks_jitted() && lh.address() != self.lose_hp_body.get() {
-            self.lose_hp_body.set(lh.address());
-            let prologue = disasm_prologue(lh);
-            log::info(fmt::format("godmode: hooking LoseHpInternal at 0x{:x} insns=[{}]", lh.address(), prologue));
-            godot::dispatch(|| {
-                lh.hook_args(|this: coreclr::ManagedObject, amount: decimal::Decimal| {
-                    if godmode.get() && this.address() == pca.get() { (this, decimal::from_int(0)) }
-                    else { (this, amount) }
+        if let Some(lh) = self.lose_hp_raw.resolve_jit_body() {
+            if lh.looks_jitted() && lh.address() != self.lose_hp_body.get() {
+                self.lose_hp_body.set(lh.address());
+                let prologue = disasm_prologue(lh);
+                log::info(fmt::format("godmode: hooking LoseHpInternal at 0x{:x} insns=[{}]", lh.address(), prologue));
+                godot::dispatch(|| {
+                    lh.hook_args(|this: coreclr::ManagedObject, amount: decimal::Decimal| {
+                        if godmode.get() && this.address() == pca.get() { (this, decimal::from_int(0)) }
+                        else { (this, amount) }
+                    });
                 });
-            });
+            }
         }
 
-        let db = self.damage_block_raw.resolve_jit();
-        if db.address() != 0 && db.looks_jitted() && db.address() != self.damage_block_body.get() {
-            self.damage_block_body.set(db.address());
-            let prologue = disasm_prologue(db);
-            log::info(fmt::format("godmode: hooking DamageBlockInternal at 0x{:x} insns=[{}]", db.address(), prologue));
-            godot::dispatch(|| {
-                db.hook_args(|this: coreclr::ManagedObject, amount: decimal::Decimal| {
-                    if godmode.get() && this.address() == pca.get() { (this, decimal::from_int(0)) }
-                    else { (this, amount) }
+        if let Some(db) = self.damage_block_raw.resolve_jit_body() {
+            if db.looks_jitted() && db.address() != self.damage_block_body.get() {
+                self.damage_block_body.set(db.address());
+                let prologue = disasm_prologue(db);
+                log::info(fmt::format("godmode: hooking DamageBlockInternal at 0x{:x} insns=[{}]", db.address(), prologue));
+                godot::dispatch(|| {
+                    db.hook_args(|this: coreclr::ManagedObject, amount: decimal::Decimal| {
+                        if godmode.get() && this.address() == pca.get() { (this, decimal::from_int(0)) }
+                        else { (this, amount) }
+                    });
                 });
-            });
+            }
         }
 
-        let ck = self.check_raw.resolve_jit();
-        if ck.address() != 0 && ck.looks_jitted() && ck.address() != self.check_body.get() {
-            self.check_body.set(ck.address());
-            let prologue = disasm_prologue(ck);
-            log::info(fmt::format("auto-draw: hooking CheckForEmptyHand at 0x{:x} insns=[{}]", ck.address(), prologue));
-            let auto_draw = state.auto_draw;
-            let player_addr = state.player_addr;
-            let draw_cmd = self.draw_card_cmd;
-            godot::dispatch(|| {
-                ck.hook(|_this| {
-                    if auto_draw.get() {
-                        let addr = player_addr.get();
-                        if addr != 0 {
-                            let player = coreclr::from_address(addr);
-                            godot::dispatch(|| {
-                                draw_cmd.call(coreclr::null(), player);
-                            });
+        if let Some(ck) = self.check_raw.resolve_jit_body() {
+            if ck.looks_jitted() && ck.address() != self.check_body.get() {
+                self.check_body.set(ck.address());
+                let prologue = disasm_prologue(ck);
+                log::info(fmt::format("auto-draw: hooking CheckForEmptyHand at 0x{:x} insns=[{}]", ck.address(), prologue));
+                let auto_draw = state.auto_draw;
+                let player_addr = state.player_addr;
+                let draw_cmd = self.draw_card_cmd;
+                godot::dispatch(|| {
+                    ck.hook(|_this| {
+                        if auto_draw.get() {
+                            let addr = player_addr.get();
+                            if addr != 0 {
+                                let player = coreclr::from_address(addr);
+                                godot::dispatch(|| {
+                                    draw_cmd.call(coreclr::null(), player);
+                                });
+                            }
                         }
-                    }
-                    None
+                        None
+                    });
                 });
-            });
+            }
         }
     }
 

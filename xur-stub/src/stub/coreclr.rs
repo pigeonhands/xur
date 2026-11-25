@@ -823,20 +823,36 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             let b = unsafe { *(p.0 as *const u8) };
             !matches!(b, 0xe9 | 0xeb | 0xe8 | 0xff | 0xcc)
         })
-        // Bare `MethodPtr` (0 when null or unresolved), not `Result`: a method
-        // that is not JIT-compiled yet is the expected state every frame during
-        // warmup, which the script polls via `.address() != 0 && .looks_jitted()`.
-        // Raising there would abort the draw loop until the game lazily JITs it.
-        .method("resolve_jit", |p: &MethodPtr| -> MethodPtr {
+        // `Option<MethodPtr>` — `None` when the pointer is null or doesn't resolve
+        // to code, so callers get a compiler-checked Option instead of a null
+        // sentinel to remember to test. A not-yet-JIT'd method still resolves to a
+        // thunk (`Some`); gate that with `.looks_jitted()`.
+        .method("resolve_jit", |p: &MethodPtr| -> Option<MethodPtr> {
             if p.0 == 0 {
-                return MethodPtr(0);
+                return None;
             }
             #[cfg(target_arch = "x86_64")]
             {
-                MethodPtr(unsafe { hao_runtime::jit::resolve_jit(p.0) })
+                let r = unsafe { hao_runtime::jit::resolve_jit(p.0) };
+                (r != 0).then_some(MethodPtr(r))
             }
             #[cfg(not(target_arch = "x86_64"))]
-            MethodPtr(0)
+            None
+        })
+        // Like `resolve_jit`, but sees through a tiered-compilation
+        // CallCountingStub to the method's current native body. Hook this to get
+        // the real code instead of the Tier0 call counter.
+        .method("resolve_jit_body", |p: &MethodPtr| -> Option<MethodPtr> {
+            if p.0 == 0 {
+                return None;
+            }
+            #[cfg(target_arch = "x86_64")]
+            {
+                let r = unsafe { hao_runtime::jit::resolve_jit_body(p.0) };
+                (r != 0).then_some(MethodPtr(r))
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            None
         })
         .method(
             "patch_precode_target",

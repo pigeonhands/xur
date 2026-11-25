@@ -59,3 +59,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # cranelift-jit = "0.137"
 # cranelift-module = "0.137"
+
+# Local dev: build xur-stub against the local hao checkout so coreclr can use
+# hao_runtime::jit::resolve_jit_body (added locally, unpublished). Drop this and
+# bump hao-runtime to the published 0.0.9 once that release is out.
+[patch.crates-io]
+hao-runtime = { path = "../hao/crates/hao-runtime" }
