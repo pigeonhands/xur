@@ -70,3 +70,4 @@ hao-il2cpp-runtime = { path = "../hao/crates/hao-il2cpp-runtime" }
 hao-il2cpp-unity = { path = "../hao/crates/hao-il2cpp-unity" }
 hao-egui-overlay = { path = "../hao/crates/hao-egui-overlay" }
 procodile = { path = "../procodile/procodile" }
+pewter = { path = "../pewter" }
