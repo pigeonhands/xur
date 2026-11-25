@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use facet::Facet;
 use xur_runtime::registry::XurType;
-use xur_runtime::{Context, NativeObject, Registry, RunResult, RuntimeError, Value};
+use xur_runtime::{Context, NativeObject, Registry, RunResult, RuntimeError, Value, XurStr};
 
 use crate::fmt;
 
@@ -100,6 +100,16 @@ fn with_config(args: &[Value], change: impl FnOnce(&mut SubscriberConfig)) -> Ru
     native(&args[0], SubscriberBuilder(Arc::new(config)))
 }
 
+/// Builder-method helper: clone the config, apply `change`, return a new builder.
+fn configured(
+    b: &SubscriberBuilder,
+    change: impl FnOnce(&mut SubscriberConfig),
+) -> SubscriberBuilder {
+    let mut config = SubscriberConfig::clone(&b.0);
+    change(&mut config);
+    SubscriberBuilder(Arc::new(config))
+}
+
 const LEVEL_TRACE: i64 = 0;
 const LEVEL_DEBUG: i64 = 1;
 const LEVEL_INFO: i64 = 2;
@@ -149,20 +159,6 @@ fn level_string(cx: &mut dyn Context, args: &[Value], pos: usize) -> RunResult<S
             Ok(parse_level_int(v)?.to_string())
         }
         _ => Err(RuntimeError::new("expected a Level or level string")),
-    }
-}
-
-fn bool_arg(args: &[Value], pos: usize, name: &str) -> RunResult<bool> {
-    match args.get(pos) {
-        Some(Value::Bool(b)) => Ok(*b),
-        _ => Err(RuntimeError::new(format!("`{name}` takes a bool"))),
-    }
-}
-
-fn str_arg(args: &[Value], pos: usize, name: &str) -> RunResult<Arc<str>> {
-    match args.get(pos) {
-        Some(Value::Str(s)) => Ok(Arc::clone(s)),
-        _ => Err(RuntimeError::new(format!("`{name}` takes a string"))),
     }
 }
 
@@ -457,44 +453,38 @@ pub(crate) fn register(registry: &Registry) {
                 let level = level_string(cx, args, 1)?;
                 with_config(args, |c| c.max_level = level)
             })
-            .raw_function_returns::<SubscriberBuilder>("with_target", |_cx, args| {
-                let b = bool_arg(args, 1, "with_target")?;
-                with_config(args, |c| c.with_target = b)
+            .method("with_target", |b: &SubscriberBuilder, v: bool| {
+                configured(b, |c| c.with_target = v)
             })
-            .raw_function_returns::<SubscriberBuilder>("with_file", |_cx, args| {
-                let b = bool_arg(args, 1, "with_file")?;
-                with_config(args, |c| c.with_file = b)
+            .method("with_file", |b: &SubscriberBuilder, v: bool| {
+                configured(b, |c| c.with_file = v)
             })
-            .raw_function_returns::<SubscriberBuilder>("with_line_number", |_cx, args| {
-                let b = bool_arg(args, 1, "with_line_number")?;
-                with_config(args, |c| c.with_line_number = b)
+            .method("with_line_number", |b: &SubscriberBuilder, v: bool| {
+                configured(b, |c| c.with_line_number = v)
             })
-            .raw_function_returns::<SubscriberBuilder>("with_ansi", |_cx, args| {
-                let b = bool_arg(args, 1, "with_ansi")?;
-                with_config(args, |c| c.with_ansi = b)
+            .method("with_ansi", |b: &SubscriberBuilder, v: bool| {
+                configured(b, |c| c.with_ansi = v)
             })
-            .raw_function_returns::<SubscriberBuilder>("json", |_cx, args| {
-                with_config(args, |c| c.format = Format::Json)
+            .method("json", |b: &SubscriberBuilder| {
+                configured(b, |c| c.format = Format::Json)
             })
-            .raw_function_returns::<SubscriberBuilder>("pretty", |_cx, args| {
-                with_config(args, |c| c.format = Format::Pretty)
+            .method("pretty", |b: &SubscriberBuilder| {
+                configured(b, |c| c.format = Format::Pretty)
             })
-            .raw_function_returns::<SubscriberBuilder>("compact", |_cx, args| {
-                with_config(args, |c| c.format = Format::Compact)
+            .method("compact", |b: &SubscriberBuilder| {
+                configured(b, |c| c.format = Format::Compact)
             })
-            .raw_function_returns::<SubscriberBuilder>("with_filter", |_cx, args| {
-                let filter = str_arg(args, 1, "with_filter")?;
-                with_config(args, |c| c.filter = Some(filter.to_string()))
+            .method("with_filter", |b: &SubscriberBuilder, filter: XurStr| {
+                configured(b, |c| c.filter = Some(filter.to_string()))
             })
-            .raw_function_returns::<SubscriberBuilder>("truncate", |_cx, args| {
-                with_config(args, |c| c.truncate = true)
+            .method("truncate", |b: &SubscriberBuilder| {
+                configured(b, |c| c.truncate = true)
             })
-            .raw_function_returns::<SubscriberBuilder>("to_file", |_cx, args| {
-                let path = str_arg(args, 1, "to_file")?;
-                with_config(args, |c| c.output = Output::File(path.to_string()))
+            .method("to_file", |b: &SubscriberBuilder, path: XurStr| {
+                configured(b, |c| c.output = Output::File(path.to_string()))
             })
-            .raw_function_returns::<SubscriberBuilder>("to_stderr", |_cx, args| {
-                with_config(args, |c| c.output = Output::Stderr)
+            .method("to_stderr", |b: &SubscriberBuilder| {
+                configured(b, |c| c.output = Output::Stderr)
             })
             .raw_function_returns_xur("init", XurType::UNIT, |_cx, args| {
                 let builder = builder_arg(args)?;
