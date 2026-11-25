@@ -108,7 +108,8 @@ impl Interp<'_> {
             return Err(RuntimeError::new(format!(
                 "no method `{method}` on {}",
                 self.describe_type(&receiver)
-            )));
+            ))
+            .at(span));
         };
         let mut full = Vec::with_capacity(1 + args.len());
         full.push(receiver);
