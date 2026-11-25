@@ -1,19 +1,53 @@
 use chrono::{Datelike, Timelike};
 use facet::Facet;
-use xur_runtime::convert::into_value;
-use xur_runtime::{Context, Registry, RunResult, RuntimeError, Value};
+use xur_runtime::{OptionalArg, Registry, XurStr};
+
+/// A recoverable datetime error. Match it as `Err(datetime::Error::Parse)` etc.
+#[derive(Clone, Copy, Facet)]
+#[repr(C)]
+pub enum Error {
+    /// `from_timestamp`: the seconds value is out of range.
+    InvalidTimestamp,
+    /// `parse`: the text is not a datetime in the expected format.
+    Parse,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Error::InvalidTimestamp => "invalid timestamp",
+            Error::Parse => "failed to parse datetime",
+        })
+    }
+}
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::datetime", |module| {
+        module.ty::<Error>("Error");
         module
             .function("now", || DateTime(chrono::Local::now().fixed_offset()))
             .function("utc_now", || DateTime(chrono::Utc::now().fixed_offset()))
             .named_function("from_timestamp", &["secs"], |ts: i64| {
                 chrono::DateTime::from_timestamp(ts, 0)
                     .map(|dt| DateTime(dt.fixed_offset()))
-                    .ok_or_else(|| "invalid timestamp".to_string())
+                    .ok_or(Error::InvalidTimestamp)
             })
-            .raw_function_returns::<DateTime>("parse", dt_parse);
+            .named_function(
+                "parse",
+                &["text", "format"],
+                |text: XurStr, format: OptionalArg<XurStr>| -> Result<DateTime, Error> {
+                    let dt = match format.0 {
+                        Some(fmt) => chrono::NaiveDateTime::parse_from_str(&text, &fmt)
+                            .map_err(|_| Error::Parse)?
+                            .and_utc()
+                            .fixed_offset(),
+                        None => chrono::DateTime::parse_from_rfc3339(&text)
+                            .or_else(|_| chrono::DateTime::parse_from_rfc2822(&text))
+                            .map_err(|_| Error::Parse)?,
+                    };
+                    Ok(DateTime(dt))
+                },
+            );
 
         module
             .ty::<DateTime>("DateTime")
@@ -27,7 +61,7 @@ pub(crate) fn register(registry: &Registry) {
             .method("timestamp_millis", |d: &DateTime| d.0.timestamp_millis())
             .method("weekday", |d: &DateTime| d.0.format("%A").to_string())
             .method("iso", |d: &DateTime| d.0.to_rfc3339())
-            .method("format", |d: &DateTime, fmt: String| {
+            .method("format", |d: &DateTime, fmt: XurStr| {
                 d.0.format(&fmt).to_string()
             })
             .method("add_days", |d: &DateTime, n: i64| {
@@ -45,8 +79,8 @@ pub(crate) fn register(registry: &Registry) {
             .method("add_weeks", |d: &DateTime, n: i64| {
                 DateTime(d.0 + chrono::TimeDelta::weeks(n))
             })
-            .raw_function_returns::<DateTime>("add_months", dt_add_months)
-            .raw_function_returns::<DateTime>("add_years", dt_add_years);
+            .method("add_months", |d: &DateTime, n: i64| add_months(d, n))
+            .method("add_years", |d: &DateTime, n: i64| add_months(d, n * 12));
     });
 }
 
@@ -60,68 +94,10 @@ impl std::fmt::Display for DateTime {
     }
 }
 
-fn dt_parse(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
-    let (text, fmt) = match args {
-        [Value::Str(text)] => (&**text, None),
-        [Value::Str(text), Value::Str(fmt)] => (&**text, Some(&**fmt)),
-        _ => {
-            return Err(RuntimeError::new("`parse` takes (text) or (text, format)"));
-        }
-    };
-    let dt = if let Some(fmt) = fmt {
-        chrono::NaiveDateTime::parse_from_str(text, fmt)
-            .map_err(|e| RuntimeError::new(format!("failed to parse datetime: {e}")))?
-            .and_utc()
-            .fixed_offset()
+fn add_months(d: &DateTime, months: i64) -> DateTime {
+    if months >= 0 {
+        DateTime(d.0 + chrono::Months::new(months as u32))
     } else {
-        chrono::DateTime::parse_from_rfc3339(text)
-            .or_else(|_| chrono::DateTime::parse_from_rfc2822(text))
-            .map_err(|e| RuntimeError::new(format!("failed to parse datetime: {e}")))?
-    };
-    let value = into_value(cx, DateTime(dt))?;
-    Ok(crate::result(cx, Ok(value)))
-}
-
-fn dt_add_months(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
-    let [this, Value::Int(n)] = args else {
-        return Err(RuntimeError::new("`add_months` takes an integer"));
-    };
-    let n = n
-        .to_i64()
-        .ok_or_else(|| RuntimeError::new(format!("{n} is not a valid month count")))?;
-    let dt = with_dt(this, |d| {
-        if n >= 0 {
-            DateTime(d.0 + chrono::Months::new(n as u32))
-        } else {
-            DateTime(d.0 - chrono::Months::new((-n) as u32))
-        }
-    })?;
-    into_value(cx, dt)
-}
-
-fn dt_add_years(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
-    let [this, Value::Int(n)] = args else {
-        return Err(RuntimeError::new("`add_years` takes an integer"));
-    };
-    let n = n
-        .to_i64()
-        .ok_or_else(|| RuntimeError::new(format!("{n} is not a valid year count")))?;
-    let months = n * 12;
-    let dt = with_dt(this, |d| {
-        if months >= 0 {
-            DateTime(d.0 + chrono::Months::new(months as u32))
-        } else {
-            DateTime(d.0 - chrono::Months::new((-months) as u32))
-        }
-    })?;
-    into_value(cx, dt)
-}
-
-fn with_dt(value: &Value, f: impl FnOnce(&DateTime) -> DateTime) -> RunResult<DateTime> {
-    match value {
-        Value::Native(obj) => obj
-            .with(f)
-            .ok_or_else(|| RuntimeError::new("expected a DateTime")),
-        _ => Err(RuntimeError::new("expected a DateTime")),
+        DateTime(d.0 - chrono::Months::new((-months) as u32))
     }
 }

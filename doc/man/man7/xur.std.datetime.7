@@ -16,15 +16,18 @@ Current local time.
 .B datetime::utc_now() -> DateTime
 Current UTC time.
 .TP
-.B datetime::from_timestamp(secs) -> DateTime
+.B datetime::from_timestamp(secs) -> Result<DateTime, datetime::Error>
 DateTime from a Unix timestamp (seconds since epoch, UTC).
+.B Err(datetime::Error::InvalidTimestamp)
+if out of range.
 .TP
-.B datetime::parse(text) -> Result<DateTime, str>
-Parse an RFC 3339 or RFC 2822 string.
-.TP
-.B datetime::parse(text, format) -> Result<DateTime, str>
-Parse with a chrono format string (e.g.\&
+.B datetime::parse(text, [format]) -> Result<DateTime, datetime::Error>
+Parse an RFC 3339 or RFC 2822 string, or with the optional chrono
+.I format
+string (e.g.\&
 .BR "%Y-%m-%d %H:%M:%S" ).
+.B Err(datetime::Error::Parse)
+on failure.
 .SH DATETIME METHODS
 .TP
 .B year() -> int
