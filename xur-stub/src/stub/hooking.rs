@@ -44,7 +44,7 @@ impl Clone for XurHook {
     }
 }
 
-#[derive(Facet)]
+#[derive(Facet, Clone)]
 #[repr(C)]
 #[allow(dead_code)]
 enum HookError {
@@ -57,7 +57,7 @@ enum HookError {
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::stub::hooking", |m| {
         m.ty::<XurSkip>("Skip");
-        m.shape_type("HookError", HookError::SHAPE);
+        m.ty::<HookError>("HookError");
 
         m.function("Skip", || -> XurSkip { XurSkip });
 
