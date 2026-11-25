@@ -18,7 +18,7 @@ zero bytes.
 .B from_list(list) -> bytes
 Convert a list of integers (0\(en255) to bytes.
 .TP
-.B from_hex(hex) -> Result<bytes, str>
+.B from_hex(hex) -> Result<bytes, bytes::Error>
 Parse hex pairs, ignoring whitespace: "4d 5a".
 .SH BYTE METHODS
 .TP
@@ -46,7 +46,7 @@ Whether the buffer starts with
 .B to_hex() -> str
 Format the buffer as a hex string.
 .TP
-.B decode() -> Result<str, str>
+.B decode() -> Result<str, bytes::Error>
 Decode the buffer as UTF-8.
 .TP
 .B to_list() -> [i64]
@@ -95,7 +95,7 @@ Strings also have:
 .B "text".to_bytes() -> bytes
 Encode the string as UTF-8 bytes.
 .TP
-.B str::from_hex(hex) -> Result<bytes, str>
+.B str::from_hex(hex) -> Result<bytes, bytes::Error>
 Same as
 .BR bytes::from_hex .
 .SH EXAMPLES

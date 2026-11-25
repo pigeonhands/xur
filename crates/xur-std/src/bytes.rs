@@ -4,16 +4,70 @@
 //! `data.read_u32_le(0x3c)`, `data.write_u16_be(4, 0xbeef)`. Methods that
 //! change the buffer change it in place.
 
-use std::sync::{Arc, Mutex};
-
+use facet::Facet;
 use xur_runtime::{
-    BuiltinType, FloatValue, IntValue, Registry, RunResult, RuntimeError, Value, XurBytes, XurStr,
-    lock, with_pair,
+    BuiltinType, FloatValue, IntValue, OneOf, Raise, Registry, RunResult, RuntimeError, Value,
+    XurBytes, XurStr, lock, one_of, with_pair,
 };
 
-type Bytes = Arc<Mutex<Vec<u8>>>;
+/// A recoverable bytes error. Match it as `Err(bytes::Error::OutOfRange)` etc.
+#[derive(Clone, Copy, Facet)]
+#[repr(C)]
+pub enum Error {
+    /// An offset or range was out of bounds.
+    OutOfRange,
+    /// The bytes are not valid UTF-8 (`decode`).
+    Utf8,
+    /// A hex string was malformed (`from_hex`).
+    BadHex,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Error::OutOfRange => "offset or range out of bounds",
+            Error::Utf8 => "not valid UTF-8",
+            Error::BadHex => "invalid hex string",
+        })
+    }
+}
+
+one_of! {
+    /// A number to write into a byte buffer: an integer or a float.
+    enum ByteNumber {
+        Int(i128),
+        Float(f64),
+    }
+}
+
+/// Converts a `ByteNumber` (from a `OneOf` write arg) to the target width.
+fn to_num<T: TryFrom<Number>>(n: ByteNumber, name: &str) -> RunResult<T> {
+    let (number, shown) = match n {
+        ByteNumber::Int(i) => (Number::Int(i), i.to_string()),
+        ByteNumber::Float(f) => (Number::Float(f), f.to_string()),
+    };
+    T::try_from(number).map_err(|_| RuntimeError::new(format!("{shown} does not fit in `{name}`")))
+}
+
+/// The `N` bytes at `offset`, or an out-of-range error.
+fn read_at<const N: usize>(bytes: &[u8], offset: usize) -> RunResult<[u8; N]> {
+    bytes
+        .get(offset..offset + N)
+        .and_then(|slice| slice.try_into().ok())
+        .ok_or_else(|| out_of_range(offset, N, bytes.len()))
+}
+
+fn write_at(bytes: &mut [u8], offset: usize, raw: &[u8]) -> RunResult<()> {
+    let len = bytes.len();
+    let target = bytes
+        .get_mut(offset..offset + raw.len())
+        .ok_or_else(|| out_of_range(offset, raw.len(), len))?;
+    target.copy_from_slice(raw);
+    Ok(())
+}
 
 pub(crate) fn register(registry: &Registry) {
+    registry.module("std::bytes").ty::<Error>("Error");
     registry
         .module("std::bytes")
         .named_function("zeroed", &["len"], |len: usize| vec![0u8; len])
@@ -57,8 +111,8 @@ pub(crate) fn register(registry: &Registry) {
         .method("to_hex", |bytes: &[u8]| -> String {
             bytes.iter().map(|byte| format!("{byte:02x}")).collect()
         })
-        .method("decode", |bytes: &[u8]| -> Result<String, String> {
-            String::from_utf8(bytes.to_vec()).map_err(|e| e.to_string())
+        .method("decode", |bytes: &[u8]| -> Result<String, Error> {
+            String::from_utf8(bytes.to_vec()).map_err(|_| Error::Utf8)
         })
         .method("to_list", |bytes: &[u8]| -> Vec<i64> {
             bytes.iter().map(|&b| b as i64).collect()
@@ -71,14 +125,11 @@ pub(crate) fn register(registry: &Registry) {
         })
         .method(
             "slice",
-            |bytes: &[u8], start: i64, end: i64| -> Result<Vec<u8>, String> {
-                let s = usize::try_from(start).map_err(|_| "start out of range".to_string())?;
-                let e = usize::try_from(end).map_err(|_| "end out of range".to_string())?;
+            |bytes: &[u8], start: i64, end: i64| -> Result<Vec<u8>, Error> {
+                let s = usize::try_from(start).map_err(|_| Error::OutOfRange)?;
+                let e = usize::try_from(end).map_err(|_| Error::OutOfRange)?;
                 if s > e || e > bytes.len() {
-                    return Err(format!(
-                        "slice [{s}..{e}] out of range for {} bytes",
-                        bytes.len()
-                    ));
+                    return Err(Error::OutOfRange);
                 }
                 Ok(bytes[s..e].to_vec())
             },
@@ -87,16 +138,22 @@ pub(crate) fn register(registry: &Registry) {
     macro_rules! numbers {
         ($($ty:ty: $read:literal, $write:literal, $from:ident, $to:ident;)*) => {$(
             methods
-                .raw_function($read, |_, args| {
-                    let (bytes, [offset]) = receiver(args)? else { return arity(1) };
-                    let raw = read::<{ size_of::<$ty>() }>(&lock(bytes), offset)?;
-                    Ok(<$ty>::$from(raw).into_xur())
+                .method($read, |bytes: &XurBytes, offset: usize| -> Raise<Value> {
+                    // The read preserves width: read_u32_le -> u32, read_f32_le -> f32.
+                    Raise((|| {
+                        let raw = read_at::<{ size_of::<$ty>() }>(&lock(&bytes.0), offset)?;
+                        Ok(<$ty>::$from(raw).into_xur())
+                    })())
                 })
-                .raw_function($write, |_, args| {
-                    let (bytes, [offset, value]) = receiver(args)? else { return arity(2) };
-                    let value: $ty = number_from(value, stringify!($ty))?;
-                    write(&mut lock(bytes), offset, &value.$to())
-                });
+                .method(
+                    $write,
+                    |bytes: &XurBytes, offset: usize, value: OneOf<ByteNumber>| -> Raise<()> {
+                        Raise((|| {
+                            let value: $ty = to_num(value.0, stringify!($ty))?;
+                            write_at(&mut lock(&bytes.0), offset, &value.$to())
+                        })())
+                    },
+                );
         )*};
     }
     numbers! {
@@ -122,63 +179,18 @@ pub(crate) fn register(registry: &Registry) {
 }
 
 /// Parses pairs of hex digits, ignoring whitespace: `"4d 5a"`.
-pub(crate) fn from_hex(hex: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn from_hex(hex: &str) -> Result<Vec<u8>, Error> {
     let digits: Vec<char> = hex.chars().filter(|c| !c.is_whitespace()).collect();
     if !digits.len().is_multiple_of(2) {
-        return Err("hex strings need two digits per byte".to_owned());
+        return Err(Error::BadHex);
     }
     digits
         .chunks(2)
         .map(|pair| {
             let pair: String = pair.iter().collect();
-            u8::from_str_radix(&pair, 16).map_err(|_| format!("`{pair}` is not a hex byte"))
+            u8::from_str_radix(&pair, 16).map_err(|_| Error::BadHex)
         })
         .collect()
-}
-
-/// Splits a method call's arguments into the bytes and the rest.
-fn receiver(args: &[Value]) -> RunResult<(&Bytes, &[Value])> {
-    match args {
-        [Value::Bytes(bytes), rest @ ..] => Ok((bytes, rest)),
-        _ => Err(RuntimeError::new("expected bytes")),
-    }
-}
-
-fn arity(expected: usize) -> RunResult<Value> {
-    Err(RuntimeError::new(format!(
-        "expected {expected} argument(s)"
-    )))
-}
-
-/// The `N` bytes at `offset`.
-fn read<const N: usize>(bytes: &[u8], offset: &Value) -> RunResult<[u8; N]> {
-    let start = offset_of(offset)?;
-    bytes
-        .get(start..start + N)
-        .and_then(|slice| slice.try_into().ok())
-        .ok_or_else(|| out_of_range(start, N, bytes.len()))
-}
-
-fn write(bytes: &mut [u8], offset: &Value, raw: &[u8]) -> RunResult<Value> {
-    let start = offset_of(offset)?;
-    let len = bytes.len();
-    let target = bytes
-        .get_mut(start..start + raw.len())
-        .ok_or_else(|| out_of_range(start, raw.len(), len))?;
-    target.copy_from_slice(raw);
-    Ok(Value::Unit)
-}
-
-fn offset_of(offset: &Value) -> RunResult<usize> {
-    match offset {
-        Value::Int(i) => i
-            .to_usize()
-            .ok_or_else(|| RuntimeError::new(format!("{i} is not a valid offset"))),
-        other => Err(RuntimeError::new(format!(
-            "expected an integer offset, found {}",
-            other.kind()
-        ))),
-    }
 }
 
 fn out_of_range(start: usize, len: usize, total: usize) -> RuntimeError {
@@ -214,20 +226,6 @@ impl NumberValue for f64 {
 }
 
 /// A Xur value as a number of type `T`, named `name` in errors.
-fn number_from<T: TryFrom<Number>>(value: &Value, name: &str) -> RunResult<T> {
-    let (number, shown) = match value {
-        Value::Int(i) => (Number::Int(i.to_i128()), i.to_string()),
-        Value::Float(f) => (Number::Float(f.as_f64()), f.to_string()),
-        other => {
-            return Err(RuntimeError::new(format!(
-                "expected a number, found {}",
-                other.kind()
-            )));
-        }
-    };
-    T::try_from(number).map_err(|_| RuntimeError::new(format!("{shown} does not fit in `{name}`")))
-}
-
 /// Any number that can be read or written.
 enum Number {
     Int(i128),
