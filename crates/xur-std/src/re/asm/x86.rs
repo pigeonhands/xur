@@ -15,8 +15,10 @@ use iced_x86::{
     IntelFormatter, MasmFormatter, MemoryOperand, NasmFormatter, Register as IcedRegister,
 };
 use xur_runtime::convert::into_value;
-use xur_runtime::registry::{ModuleBuilder, XurType};
-use xur_runtime::{Context, Registry, RunResult, RuntimeError, Value};
+use xur_runtime::registry::ModuleBuilder;
+use xur_runtime::{
+    Context, OptionalArg, Raise, Registry, RunResult, RuntimeError, Value, XurBytes, XurStr, lock,
+};
 
 use crate::error_text;
 
@@ -50,11 +52,28 @@ impl std::fmt::Display for Insn {
 pub(super) fn register(_registry: &Registry, asm: &mut ModuleBuilder<'_>) {
     let mut x86 = asm.submodule("x86");
 
-    x86.raw_function_returns_xur("decode", XurType::list::<Insn>(), decode)
-        .raw_function_returns::<Vec<u8>>("encode", encode)
-        .raw_function_returns::<String>("format", format_insn)
-        .raw_function_returns::<Insn>("insn", create_insn)
-        .raw_function_returns::<MemOp>("mem", create_mem);
+    x86.function(
+        "decode",
+        |bitness: i64, data: XurBytes, ip: OptionalArg<i64>| -> Raise<Vec<Insn>> {
+            Raise(decode_insns(bitness, &data, ip.0))
+        },
+    )
+    .function(
+        "encode",
+        |bitness: i64, insns: Vec<Insn>, ip: OptionalArg<i64>| -> Raise<Result<Vec<u8>, String>> {
+            Raise(encode_insns(bitness, &insns, ip.0))
+        },
+    )
+    .function(
+        "format",
+        |insn: Insn, syntax: OptionalArg<XurStr>| -> Raise<String> {
+            // An unknown syntax is a programmer typo; format returns the string
+            // directly and raises, like the original.
+            Raise(format_with(syntax.0.as_deref().unwrap_or("masm"), &insn.0))
+        },
+    )
+    .raw_function_returns::<Insn>("insn", create_insn)
+    .raw_function_returns::<MemOp>("mem", create_mem);
 
     register_insn(&mut x86);
     register_enums(&mut x86);
@@ -79,35 +98,16 @@ fn register_enums(x86: &mut ModuleBuilder<'_>) {
 /// `x86::decode(bitness, bytes, ip?)` → list of `Instruction`.
 ///
 /// `bitness` is 16, 32 or 64. `ip` defaults to 0.
-fn decode(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
-    let (bitness, data, ip) = match args {
-        [Value::Int(b), Value::Bytes(data)] => (
-            b.to_i64()
-                .ok_or_else(|| RuntimeError::new(format!("{b} is not a valid bitness")))?,
-            data,
-            0u64,
-        ),
-        [Value::Int(b), Value::Bytes(data), Value::Int(ip)] => (
-            b.to_i64()
-                .ok_or_else(|| RuntimeError::new(format!("{b} is not a valid bitness")))?,
-            data,
-            ip.to_u64()
-                .ok_or_else(|| RuntimeError::new(format!("{ip} is not a valid address")))?,
-        ),
-        _ => {
-            return Err(RuntimeError::new(
-                "`decode` takes (bitness, bytes) or (bitness, bytes, ip)",
-            ));
-        }
-    };
+fn decode_insns(bitness: i64, data: &XurBytes, ip: Option<i64>) -> RunResult<Vec<Insn>> {
     let bitness = validate_bitness(bitness)?;
-    let bytes = xur_runtime::lock(data);
+    let ip = match ip {
+        Some(ip) => u64::try_from(ip)
+            .map_err(|_| RuntimeError::new(format!("{ip} is not a valid address")))?,
+        None => 0,
+    };
+    let bytes = lock(&data.0);
     let decoder = Decoder::with_ip(bitness, &bytes, ip, DecoderOptions::NONE);
-    let mut list = Vec::new();
-    for insn in decoder {
-        list.push(into_value(cx, Insn(insn))?);
-    }
-    Ok(Value::list(list))
+    Ok(decoder.into_iter().map(Insn).collect())
 }
 
 // ── encode ──────────────────────────────────────────────────────────
@@ -115,39 +115,25 @@ fn decode(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
 /// `x86::encode(bitness, instructions, ip?)` → `Result<bytes, str>`.
 ///
 /// Re-encodes the instructions at the given `ip` (default 0).
-fn encode(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
-    let (bitness, list, ip) = match args {
-        [Value::Int(b), Value::List(list)] => (
-            b.to_i64()
-                .ok_or_else(|| RuntimeError::new(format!("{b} is not a valid bitness")))?,
-            list,
-            0u64,
-        ),
-        [Value::Int(b), Value::List(list), Value::Int(ip)] => (
-            b.to_i64()
-                .ok_or_else(|| RuntimeError::new(format!("{b} is not a valid bitness")))?,
-            list,
-            ip.to_u64()
-                .ok_or_else(|| RuntimeError::new(format!("{ip} is not a valid address")))?,
-        ),
-        _ => {
-            return Err(RuntimeError::new(
-                "`encode` takes (bitness, instructions) or (bitness, instructions, ip)",
-            ));
-        }
-    };
+fn encode_insns(
+    bitness: i64,
+    insns: &[Insn],
+    ip: Option<i64>,
+) -> RunResult<Result<Vec<u8>, String>> {
     let bitness = validate_bitness(bitness)?;
-    let items = xur_runtime::lock(list);
+    let mut rip = match ip {
+        Some(ip) => u64::try_from(ip)
+            .map_err(|_| RuntimeError::new(format!("{ip} is not a valid address")))?,
+        None => 0,
+    };
     let mut encoder = Encoder::new(bitness);
-    let mut rip = ip;
-    for value in items.iter() {
-        let insn = extract_insn(value)?;
+    for insn in insns {
         match encoder.encode(&insn.0, rip) {
             Ok(len) => rip += len as u64,
-            Err(e) => return Ok(crate::result(cx, Err(error_text(e)))),
+            Err(e) => return Ok(Err(error_text(e))),
         }
     }
-    Ok(crate::result(cx, Ok(Value::bytes(encoder.take_buffer()))))
+    Ok(Ok(encoder.take_buffer()))
 }
 
 // ── format ──────────────────────────────────────────────────────────
@@ -155,22 +141,6 @@ fn encode(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
 /// `x86::format(instruction, syntax?)` → string.
 ///
 /// `syntax` is `"intel"`, `"nasm"`, `"masm"` (default), or `"gas"`.
-fn format_insn(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
-    let (value, syntax) = match args {
-        [value] => (value, None),
-        [value, Value::Str(s)] => (value, Some(s.clone())),
-        _ => {
-            return Err(RuntimeError::new(
-                "`format` takes (instruction) or (instruction, syntax)",
-            ));
-        }
-    };
-    let insn = extract_insn(value)?;
-    let _ = cx;
-    let text = format_with(syntax.as_deref().unwrap_or("masm"), &insn.0)?;
-    Ok(Value::str(&text))
-}
-
 fn format_with(syntax: &str, insn: &Instruction) -> RunResult<String> {
     let mut output = String::new();
     match syntax {
@@ -256,21 +226,12 @@ fn register_insn(x86: &mut ModuleBuilder<'_>) {
             format!("{:?}", insn.0.segment_prefix())
         })
         // ── formatting ──
-        .raw_function_returns::<String>("format", |cx, args| {
-            let (this, syntax) = match args {
-                [this] => (this, None),
-                [this, Value::Str(s)] => (this, Some(s.clone())),
-                _ => {
-                    return Err(RuntimeError::new(
-                        "`format` takes an optional syntax string",
-                    ));
-                }
-            };
-            let insn = extract_insn(this)?;
-            let _ = cx;
-            let text = format_with(syntax.as_deref().unwrap_or("masm"), &insn.0)?;
-            Ok(Value::str(&text))
-        });
+        .method(
+            "format",
+            |insn: &Insn, syntax: OptionalArg<XurStr>| -> Raise<String> {
+                Raise(format_with(syntax.0.as_deref().unwrap_or("masm"), &insn.0))
+            },
+        );
 }
 
 // ── instruction construction ────────────────────────────────────────
@@ -504,14 +465,5 @@ fn validate_bitness(b: i64) -> RunResult<u32> {
         _ => Err(RuntimeError::new(format!(
             "bitness must be 16, 32 or 64, got {b}"
         ))),
-    }
-}
-
-fn extract_insn(value: &Value) -> RunResult<Insn> {
-    match value {
-        Value::Native(obj) => obj
-            .with(|insn: &Insn| insn.clone())
-            .ok_or_else(|| RuntimeError::new("expected an x86 Instruction")),
-        _ => Err(RuntimeError::new("expected an x86 Instruction")),
     }
 }
