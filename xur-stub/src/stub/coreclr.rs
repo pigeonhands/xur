@@ -22,7 +22,7 @@ use facet::Facet;
 
 use xur_runtime::convert::{ConvertCx, from_value, into_value};
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{Registry, RuntimeError, Value};
+use xur_runtime::{Registry, RuntimeError, Value, XurStr};
 use xur_std::decimal::XurDecimal;
 
 pub(crate) static RUNTIME: OnceLock<hao_runtime::Runtime> = OnceLock::new();
@@ -60,6 +60,33 @@ fn probe_readable(addr: usize, len: usize) -> bool {
         }
     }
     true
+}
+
+/// A recoverable CoreCLR error. Match it as `Err(coreclr::Error::NotInitialized)`.
+#[derive(Clone, facet::Facet)]
+#[repr(C)]
+pub enum Error {
+    /// The CoreCLR runtime was not initialized.
+    NotInitialized,
+    /// A null MethodPtr, or a JIT resolution that returned null.
+    NullPointer,
+    /// An operation is only supported on x86_64.
+    Unsupported,
+    /// An underlying CoreCLR operation failed, with its message.
+    Clr(String),
+    /// A memory access failed (unreadable address), with its message.
+    Memory(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::NotInitialized => f.write_str("CoreCLR runtime not initialized"),
+            Error::NullPointer => f.write_str("null pointer"),
+            Error::Unsupported => f.write_str("only supported on x86_64"),
+            Error::Clr(m) | Error::Memory(m) => f.write_str(m),
+        }
+    }
 }
 
 fn check_readable(addr: usize, len: usize) -> Result<(), String> {
@@ -517,6 +544,7 @@ fn safe_call_native_float(ptr: usize, args: &[u64]) -> Result<f64, RuntimeError>
 pub(crate) fn register(registry: &Registry) {
     init_probe();
     registry.lazy_module("std::stub::coreclr", |m| {
+        m.ty::<Error>("Error");
         m.function("null", || -> ManagedObject { ManagedObject(0) });
 
         m.named_function("from_address", &["addr"], |addr: i64| -> ManagedObject {
@@ -531,25 +559,21 @@ pub(crate) fn register(registry: &Registry) {
         m.named_function(
             "enumerate",
             &["obj"],
-            |obj: ManagedObject| -> Result<Vec<ManagedObject>, String> {
+            |obj: ManagedObject| -> Result<Vec<ManagedObject>, Error> {
                 if obj.0 == 0 {
                     return Ok(Vec::new());
                 }
-                let rt = RUNTIME
-                    .get()
-                    .ok_or_else(|| "runtime not initialized".to_string())?;
-                let items = rt.enumerate(obj.0).map_err(|e| e.to_string())?;
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+                let items = rt.enumerate(obj.0).map_err(|e| Error::Clr(e.to_string()))?;
                 Ok(items.into_iter().map(ManagedObject).collect())
             },
         );
 
         // JIT-compiles and caches the Enumerate helper. Call once off the game
         // thread (at init) before any `enumerate` call on the game thread.
-        m.named_function("warm_enumerate", &[], || -> Result<(), String> {
-            let rt = RUNTIME
-                .get()
-                .ok_or_else(|| "runtime not initialized".to_string())?;
-            rt.warm_enumerate().map_err(|e| e.to_string())
+        m.named_function("warm_enumerate", &[], || -> Result<(), Error> {
+            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            rt.warm_enumerate().map_err(|e| Error::Clr(e.to_string()))
         });
 
         // Injects a dynamically-created .NET assembly from its raw bytes (e.g.
@@ -558,12 +582,10 @@ pub(crate) fn register(registry: &Registry) {
         m.named_function(
             "load_library",
             &["name", "bytes"],
-            |name: String, bytes: Vec<u8>| -> Result<(), String> {
-                let rt = RUNTIME
-                    .get()
-                    .ok_or_else(|| "runtime not initialized".to_string())?;
+            |name: String, bytes: Vec<u8>| -> Result<(), Error> {
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
                 rt.load_assembly_bytes(&name, &bytes)
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| Error::Clr(e.to_string()))
             },
         );
 
@@ -579,56 +601,58 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
         .method(
             "method",
             |_this: &CoreClrRuntime,
-             assembly: String,
-             type_name: String,
-             method: String|
-             -> Result<MethodPtr, String> {
-                let rt = RUNTIME.get().ok_or("runtime not initialized")?;
+             assembly: XurStr,
+             type_name: XurStr,
+             method: XurStr|
+             -> Result<MethodPtr, Error> {
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
                 rt.method_pointer_from_loaded(&assembly, &type_name, &method)
                     .or_else(|_| rt.method_pointer(&assembly, &type_name, &method))
                     .map(|ptr| MethodPtr(ptr as usize))
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| Error::Clr(e.to_string()))
             },
         )
         .method(
             "find_method",
             |_this: &CoreClrRuntime,
-             assembly: String,
-             type_name: String,
-             method: String,
+             assembly: XurStr,
+             type_name: XurStr,
+             method: XurStr,
              param_count: i64|
-             -> Result<MethodPtr, String> {
-                let rt = RUNTIME.get().ok_or("runtime not initialized")?;
+             -> Result<MethodPtr, Error> {
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
                 let pc = i32::try_from(param_count)
-                    .map_err(|_| "param_count out of range".to_string())?;
+                    .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
                 rt.find_method_from_loaded(&assembly, &type_name, &method, pc)
                     .map(|ptr| MethodPtr(ptr as usize))
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| Error::Clr(e.to_string()))
             },
         )
         .method(
             "load_assembly",
-            |_this: &CoreClrRuntime, path: String| -> Result<(), String> {
-                let rt = RUNTIME.get().ok_or("runtime not initialized")?;
-                rt.load_assembly(&path).map_err(|e| e.to_string())
+            |_this: &CoreClrRuntime, path: XurStr| -> Result<(), Error> {
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+                rt.load_assembly(&*path)
+                    .map_err(|e| Error::Clr(e.to_string()))
             },
         )
         .method(
             "type_names",
-            |_this: &CoreClrRuntime, assembly: String| -> Result<Vec<String>, String> {
-                let rt = RUNTIME.get().ok_or("runtime not initialized")?;
-                rt.type_names(&assembly).map_err(|e| e.to_string())
+            |_this: &CoreClrRuntime, assembly: XurStr| -> Result<Vec<String>, Error> {
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+                rt.type_names(&assembly)
+                    .map_err(|e| Error::Clr(e.to_string()))
             },
         )
         .method(
             "method_names",
             |_this: &CoreClrRuntime,
-             assembly: String,
-             type_name: String|
-             -> Result<Vec<String>, String> {
-                let rt = RUNTIME.get().ok_or("runtime not initialized")?;
+             assembly: XurStr,
+             type_name: XurStr|
+             -> Result<Vec<String>, Error> {
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
                 rt.method_names(&assembly, &type_name)
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| Error::Clr(e.to_string()))
             },
         );
 }
@@ -679,9 +703,9 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
         })
         .method(
             "capture_this",
-            |p: &MethodPtr| -> Result<CapturedRef, String> {
+            |p: &MethodPtr| -> Result<CapturedRef, Error> {
                 if p.0 == 0 {
-                    return Err("null MethodPtr".to_string());
+                    return Err(Error::NullPointer);
                 }
                 #[cfg(target_arch = "x86_64")]
                 {
@@ -689,19 +713,19 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                     let mut hook = unsafe {
                         hook_writer().create_save_registers(p.0 as *mut u8, coreclr_hook_dispatch)
                     }
-                    .map_err(|e| format!("hook failed: {e:?}"))?;
+                    .map_err(|e| Error::Clr(format!("hook failed: {e:?}")))?;
                     let orig = hook.original_function().as_ptr() as usize;
                     hooks()
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .insert(orig, HookEntry::Capture(slot));
                     unsafe { hook.apply_hook() }
-                        .map_err(|e| format!("apply hook failed: {e:?}"))?;
+                        .map_err(|e| Error::Clr(format!("apply hook failed: {e:?}")))?;
                     std::mem::forget(hook);
                     Ok(CapturedRef(slot))
                 }
                 #[cfg(not(target_arch = "x86_64"))]
-                Err("capture_this only supported on x86_64".to_string())
+                Err(Error::Unsupported)
             },
         )
         .raw_function("hook", |cx, args| {
@@ -799,38 +823,35 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             let b = unsafe { *(p.0 as *const u8) };
             !matches!(b, 0xe9 | 0xeb | 0xe8 | 0xff | 0xcc)
         })
-        .method(
-            "resolve_jit",
-            |p: &MethodPtr| -> Result<MethodPtr, String> {
-                if p.0 == 0 {
-                    return Err("null MethodPtr".to_string());
+        .method("resolve_jit", |p: &MethodPtr| -> Result<MethodPtr, Error> {
+            if p.0 == 0 {
+                return Err(Error::NullPointer);
+            }
+            #[cfg(target_arch = "x86_64")]
+            {
+                let resolved = unsafe { hao_runtime::jit::resolve_jit(p.0) };
+                if resolved == 0 {
+                    return Err(Error::NullPointer);
                 }
-                #[cfg(target_arch = "x86_64")]
-                {
-                    let resolved = unsafe { hao_runtime::jit::resolve_jit(p.0) };
-                    if resolved == 0 {
-                        return Err("resolve_jit returned null".to_string());
-                    }
-                    Ok(MethodPtr(resolved))
-                }
-                #[cfg(not(target_arch = "x86_64"))]
-                Err("resolve_jit only supported on x86_64".to_string())
-            },
-        )
+                Ok(MethodPtr(resolved))
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            Err(Error::Unsupported)
+        })
         .method(
             "patch_precode_target",
-            |p: &MethodPtr, new_target: MethodPtr| -> Result<(), String> {
+            |p: &MethodPtr, new_target: MethodPtr| -> Result<(), Error> {
                 if p.0 == 0 {
-                    return Err("null MethodPtr".to_string());
+                    return Err(Error::NullPointer);
                 }
                 #[cfg(target_arch = "x86_64")]
                 {
                     unsafe { hao_runtime::jit::patch_precode_target(p.0, new_target.0) }
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| Error::Clr(e.to_string()))?;
                     Ok(())
                 }
                 #[cfg(not(target_arch = "x86_64"))]
-                Err("patch_precode_target only supported on x86_64".to_string())
+                Err(Error::Unsupported)
             },
         )
         .raw_function("call_string", |_cx, args| {
@@ -851,9 +872,9 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
         })
         .method(
             "peek_bytes",
-            |p: &MethodPtr, count: i64| -> Result<String, String> {
+            |p: &MethodPtr, count: i64| -> Result<String, Error> {
                 if p.0 == 0 {
-                    return Err("peek_bytes on null MethodPtr".into());
+                    return Err(Error::NullPointer);
                 }
                 let n = count.max(0) as usize;
                 Ok(unsafe { hao_runtime::jit::peek_bytes(p.0, n) })
@@ -861,9 +882,9 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
         )
         .method(
             "read_bytes",
-            |p: &MethodPtr, count: i64| -> Result<Vec<u8>, String> {
+            |p: &MethodPtr, count: i64| -> Result<Vec<u8>, Error> {
                 if p.0 == 0 {
-                    return Err("read_bytes on null MethodPtr".into());
+                    return Err(Error::NullPointer);
                 }
                 let n = count.max(0) as usize;
                 Ok(unsafe { std::slice::from_raw_parts(p.0 as *const u8, n).to_vec() })
@@ -884,56 +905,58 @@ fn register_managed_object(m: &mut ModuleBuilder<'_>) {
         })
         .method(
             "read_i64",
-            |o: &ManagedObject, offset: i64| -> Result<i64, String> {
+            |o: &ManagedObject, offset: i64| -> Result<i64, Error> {
                 let addr = (o.0 as isize + offset as isize) as usize;
-                check_readable(addr, 8)?;
+                check_readable(addr, 8).map_err(Error::Memory)?;
                 Ok(unsafe { std::ptr::read_unaligned(addr as *const i64) })
             },
         )
         .method(
             "deref",
-            |o: &ManagedObject, offset: i64| -> Result<ManagedObject, String> {
+            |o: &ManagedObject, offset: i64| -> Result<ManagedObject, Error> {
                 let addr = (o.0 as isize + offset as isize) as usize;
-                check_readable(addr, 8).map_err(|e| format!("deref: {e}"))?;
+                check_readable(addr, 8).map_err(|e| Error::Memory(format!("deref: {e}")))?;
                 let val = unsafe { std::ptr::read_unaligned(addr as *const usize) };
                 Ok(ManagedObject(val))
             },
         )
         .method(
             "read_u8",
-            |o: &ManagedObject, offset: i64| -> Result<i64, String> {
+            |o: &ManagedObject, offset: i64| -> Result<i64, Error> {
                 let addr = (o.0 as isize + offset as isize) as usize;
-                check_readable(addr, 1)?;
+                check_readable(addr, 1).map_err(Error::Memory)?;
                 Ok(unsafe { std::ptr::read(addr as *const u8) } as i64)
             },
         )
         .method(
             "read_i32",
-            |o: &ManagedObject, offset: i64| -> Result<i64, String> {
+            |o: &ManagedObject, offset: i64| -> Result<i64, Error> {
                 let addr = (o.0 as isize + offset as isize) as usize;
-                check_readable(addr, 4)?;
+                check_readable(addr, 4).map_err(Error::Memory)?;
                 Ok(unsafe { std::ptr::read_unaligned(addr as *const i32) } as i64)
             },
         )
         .method(
             "write_i32",
-            |o: &ManagedObject, offset: i64, value: i64| -> Result<(), String> {
+            |o: &ManagedObject, offset: i64, value: i64| -> Result<(), Error> {
                 let addr = (o.0 as isize + offset as isize) as usize;
-                check_readable(addr, 4)?;
+                check_readable(addr, 4).map_err(Error::Memory)?;
                 unsafe { std::ptr::write(addr as *mut i32, value as i32) };
                 Ok(())
             },
         )
         .method(
             "read_string",
-            |o: &ManagedObject| -> Result<String, String> { read_clr_string(o.0) },
+            |o: &ManagedObject| -> Result<String, Error> {
+                read_clr_string(o.0).map_err(Error::Memory)
+            },
         )
         .method(
             "read_bytes",
-            |o: &ManagedObject, offset: i64, count: i64| -> Result<Vec<u8>, String> {
+            |o: &ManagedObject, offset: i64, count: i64| -> Result<Vec<u8>, Error> {
                 let n = count.max(0) as usize;
                 let addr = (o.0 as isize + offset as isize) as usize;
-                check_readable(addr, n.max(1))?;
+                check_readable(addr, n.max(1)).map_err(Error::Memory)?;
                 Ok(unsafe { std::slice::from_raw_parts(addr as *const u8, n).to_vec() })
             },
         );
