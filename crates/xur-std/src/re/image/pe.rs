@@ -139,6 +139,14 @@ pub(super) fn register(registry: &Registry, pe: &mut ModuleBuilder<'_>) {
                     .map_err(error_text)
             },
         )
+        .method_mut(
+            "add_imports",
+            |def: &mut PEImageDef, dll_name: String, symbols: Vec<String>| {
+                let symbol_refs: Vec<&str> = symbols.iter().map(String::as_str).collect();
+                def.add_import_table(&[(dll_name.as_str(), &symbol_refs)])
+                    .map_err(error_text)
+            },
+        )
         .method_mut("strip_certificate", |def: &mut PEImageDef| {
             def.strip_certificate()
         })

@@ -394,6 +394,23 @@ Injection needs ptrace permission: on most distros `sudo sysctl
 kernel.yama.ptrace_scope=0`, run `xur` with `sudo`, or grant it `CAP_SYS_PTRACE`.
 Linux x86-64 only.
 
+### Proxy loading: `xur stub generate-proxy`
+
+A third way to load the stub, for when neither `LD_PRELOAD` nor ptrace injection
+is convenient: generate a **proxy library** the game loads in place of a real
+library it already depends on (DLL/`.so` proxying, as ReShade does). The proxy
+forwards the real library's exports to a renamed copy and imports the stub, so
+the OS loader auto-loads the stub and its `ctor()` runs the script.
+
+```sh
+# Rename the game's real dxgi.dll to dxgi_orig.dll, then generate a proxy dxgi.dll:
+xur stub generate-proxy dxgi_orig.dll --out dxgi.dll --forward-to dxgi_orig --stub xur_stub.dll
+```
+
+The real library may be a PE `.dll` or an ELF `.so`; the proxy matches its format.
+Point the stub at a script with `XUR_STUB_PATH` or a `xur/` directory beside the
+game. *PE proxies work today; ELF proxy generation is in progress.*
+
 Scripts can define `fn ctor()` for work that must run before the host's
 `main` (e.g. installing hooks), and `fn main()` or `fn stub_main()` for
 the payload. The stub adds extra modules for game engines:
