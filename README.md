@@ -403,13 +403,23 @@ forwards the real library's exports to a renamed copy and imports the stub, so
 the OS loader auto-loads the stub and its `ctor()` runs the script.
 
 ```sh
-# Rename the game's real dxgi.dll to dxgi_orig.dll, then generate a proxy dxgi.dll:
-xur stub generate-proxy dxgi_orig.dll --out dxgi.dll --forward-to dxgi_orig --stub xur_stub.dll
+# Generate a proxy from the real library (PE .dll or ELF .so); by default it
+# defers to a copy named <name>_orig. Then swap the proxy in for the real one:
+xur stub generate-proxy dxgi.dll --out dxgi-proxy.dll
+mv dxgi.dll dxgi_orig.dll && mv dxgi-proxy.dll dxgi.dll
+
+# ELF works the same way (the _orig default keeps the full soname):
+xur stub generate-proxy libfoo.so.1 --out libfoo-proxy.so.1
+mv libfoo.so.1 libfoo_orig.so.1 && mv libfoo-proxy.so.1 libfoo.so.1
 ```
 
-The real library may be a PE `.dll` or an ELF `.so`; the proxy matches its format.
+The proxy matches the real library's format. A **PE** proxy forwards every export
+to the renamed copy and imports the stub. An **ELF** proxy is a `DT_NEEDED` shared
+object naming the renamed copy and the stub — ELF symbol scope is flat, so the
+game resolves the real library's symbols transitively (no per-symbol thunks).
 Point the stub at a script with `XUR_STUB_PATH` or a `xur/` directory beside the
-game. *PE proxies work today; ELF proxy generation is in progress.*
+game. *The Windows stub import target (`xur_stub.dll`) and ELF symbol versioning
+(`.gnu.version*`, for libraries that need it) are still in progress.*
 
 Scripts can define `fn ctor()` for work that must run before the host's
 `main` (e.g. installing hooks), and `fn main()` or `fn stub_main()` for
