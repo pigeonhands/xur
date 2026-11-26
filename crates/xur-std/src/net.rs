@@ -13,7 +13,9 @@ use std::net;
 use std::sync::{Arc, Mutex};
 
 use facet::Facet;
-use xur_runtime::registry::{ModuleBuilder, TypeBuilder};
+#[cfg(unix)]
+use xur_runtime::registry::ModuleBuilder;
+use xur_runtime::registry::TypeBuilder;
 use xur_runtime::{Registry, XurStr, lock};
 
 use crate::io::Error as IoError;

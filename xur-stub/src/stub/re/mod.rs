@@ -1,5 +1,17 @@
 use xur_runtime::Registry;
 
+// Every registration below is gated on an engine feature; with none enabled
+// (e.g. a minimal Windows build) `registry` goes unused, which is expected.
+#[cfg_attr(
+    not(any(
+        feature = "il2cpp-runtime",
+        feature = "il2cpp-unity",
+        feature = "godot",
+        feature = "hao-runtime",
+        feature = "unreal"
+    )),
+    allow(unused_variables)
+)]
 pub(crate) fn register(registry: &Registry) {
     #[cfg(feature = "il2cpp-runtime")]
     registry.lazy_module("std::stub::re::il2cpp_runtime", |m| {

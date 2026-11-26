@@ -57,17 +57,24 @@ crc32fast = { version = "1", optional = true }
 rekit = { workspace = true, features = ["demangle", "pattern"], optional = true }
 egui = { version = "0.37", optional = true }
 rust_decimal = { version = "1.43.0", optional = true }
-
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
-serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
+# Cross-platform crates (previously grouped under cfg(unix) when the stub was
+# Linux-only). They must build on Windows too, so the core stub can.
 dashmap.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 comfy-table = { workspace = true, optional = true }
 pico-args = { workspace = true, optional = true }
 inquire = { workspace = true, optional = true }
+
+# libc is only used in cfg(unix) code; windows-sys backs the cfg(windows) memory
+# primitives in mem.rs (VirtualAlloc/VirtualProtect/VirtualFree).
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.60", features = ["Win32_System_Memory"] }
 
 [dev-dependencies]
 xur-runtime = { workspace = true, features = ["testing"] }
