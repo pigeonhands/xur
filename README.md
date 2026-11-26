@@ -421,6 +421,22 @@ Point the stub at a script with `XUR_STUB_PATH` or a `xur/` directory beside the
 game. *The Windows stub import target (`xur_stub.dll`) and ELF symbol versioning
 (`.gnu.version*`, for libraries that need it) are still in progress.*
 
+### Direct loading: `xur stub add-needed`
+
+For an ELF game you can skip the proxy entirely and edit the game's own library
+to depend on the stub directly (like `patchelf --add-needed`):
+
+```sh
+# Add a DT_NEEDED on libxur_stub.so to the game's own .so, then swap it in:
+xur stub add-needed libgame.so --out libgame.patched.so
+mv libgame.so libgame.orig.so && mv libgame.patched.so libgame.so
+```
+
+The loader then auto-loads `libxur_stub.so` whenever the game loads that library
+(it must be findable: beside it, in an `RPATH`/`RUNPATH`, or on `LD_LIBRARY_PATH`).
+This grows `.dynstr` and uses a spare `.dynamic` slot for the new entry, leaving
+the original segments in place. ELF only — for PE, use `generate-proxy`.
+
 Scripts can define `fn ctor()` for work that must run before the host's
 `main` (e.g. installing hooks), and `fn main()` or `fn stub_main()` for
 the payload. The stub adds extra modules for game engines:

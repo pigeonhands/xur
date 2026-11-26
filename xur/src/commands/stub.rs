@@ -45,7 +45,38 @@ pub fn run(command: StubCommand) -> Result<()> {
             stub.as_deref(),
             no_reexport,
         ),
+        StubCommand::AddNeeded { real, out, stub } => add_needed(&real, &out, stub.as_deref()),
     }
+}
+
+/// Edit a game's own ELF library in place to add a `DT_NEEDED` on the stub, so
+/// the OS loader auto-loads it when the game loads that library (like
+/// `patchelf --add-needed`). The stub's ctor then runs the script.
+fn add_needed(real: &Path, out: &Path, stub: Option<&str>) -> Result<()> {
+    use pewter::image::AnyImage;
+
+    let soname = stub.unwrap_or(STUB_SONAME);
+    let data = std::fs::read(real).with_context(|| format!("reading {}", real.display()))?;
+    let mut image =
+        AnyImage::load(&data).map_err(|e| anyhow!("parsing {}: {e}", real.display()))?;
+    let elf = image.as_elf_mut().ok_or_else(|| {
+        anyhow!(
+            "{} is not an ELF; `add-needed` is ELF-only (use `generate-proxy` for PE)",
+            real.display()
+        )
+    })?;
+    elf.add_needed(soname)
+        .map_err(|e| anyhow!("adding DT_NEEDED {soname} to {}: {e}", real.display()))?;
+    let bytes = image.write_file().map_err(|e| anyhow!("{e}"))?;
+    std::fs::write(out, &bytes).with_context(|| format!("writing {}", out.display()))?;
+
+    println!("wrote {} — added DT_NEEDED {soname}", out.display());
+    println!(
+        "swap it in for {}; the loader must be able to find {soname} \
+         (beside it, in an RPATH/RUNPATH, or on LD_LIBRARY_PATH)",
+        real.display(),
+    );
+    Ok(())
 }
 
 /// Locate `libxur_stub.so`: next to the `xur` executable (covers a dev build,

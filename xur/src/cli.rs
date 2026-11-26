@@ -91,6 +91,21 @@ pub enum StubCommand {
         #[arg(long)]
         no_reexport: bool,
     },
+    /// Edit a game's own ELF library in place to add a `DT_NEEDED` on the stub,
+    /// so the OS loader auto-loads it when the game loads that library — no proxy
+    /// file needed (ELF only; like `patchelf --add-needed`). The stub's ctor then
+    /// runs a `.xur` script (via `XUR_STUB_PATH` or a `xur/` directory beside the
+    /// game).
+    AddNeeded {
+        /// The game's ELF library (or executable) to edit.
+        real: PathBuf,
+        /// Output path for the edited library; swap it in for the original.
+        #[arg(long)]
+        out: PathBuf,
+        /// Stub soname to depend on. Defaults to `libxur_stub.so`.
+        #[arg(long)]
+        stub: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
