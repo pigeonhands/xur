@@ -358,9 +358,17 @@ There are complete programs in [`example/`](example):
 ## In-process injection with xur-stub
 
 [`xur-stub`](xur-stub) is a shared library (`cdylib`) that embeds the
-Xur VM. Load it into a running process with `LD_PRELOAD` and it compiles
-and runs `.xur` scripts inside the target, with full access to the
-process's memory and modules.
+Xur VM: once loaded into a process it compiles and runs `.xur` scripts
+inside the target, with full access to the process's memory and modules.
+There are four ways to get it loaded:
+
+1. **`LD_PRELOAD`** at launch (below) — set `XUR_STUB_PATH` to the script.
+2. **[`xur stub inject`](#attach-time-injection-xur-stub-inject)** — attach to an already-running process via ptrace.
+3. **[`xur stub generate-proxy`](#proxy-loading-xur-stub-generate-proxy)** — a proxy DLL/`.so` the game loads in place of a real library it depends on.
+4. **[`xur stub add-needed`](#direct-loading-xur-stub-add-needed)** — patch the game's own ELF to depend on the stub directly.
+
+The core stub (load + compile + run scripts) builds on Linux and Windows; the
+engine-specific modules listed further down are Linux-oriented.
 
 ```sh
 cargo build --release -p xur-stub
@@ -388,7 +396,10 @@ xur stub inject <script.xur> --name <process-name>
 background thread — the same `ctor()` → `stub_main()` path as `LD_PRELOAD`, except
 the host's `main` is already running, so `ctor()` hooks install mid-flight. The
 stub is auto-located next to the `xur` binary or on the system library path
-(override with `--stub`).
+(override with `--stub`). By default it is mapped with the target's own loader
+(`dlopen`); `--manual` maps it manually (no linker registration) but can't set up
+general-dynamic TLS, so it won't load a TLS-using cdylib like the stub — keep the
+default here.
 
 Injection needs ptrace permission: on most distros `sudo sysctl
 kernel.yama.ptrace_scope=0`, run `xur` with `sudo`, or grant it `CAP_SYS_PTRACE`.
@@ -417,9 +428,16 @@ The proxy matches the real library's format. A **PE** proxy forwards every expor
 to the renamed copy and imports the stub. An **ELF** proxy is a `DT_NEEDED` shared
 object naming the renamed copy and the stub — ELF symbol scope is flat, so the
 game resolves the real library's symbols transitively (no per-symbol thunks).
-Point the stub at a script with `XUR_STUB_PATH` or a `xur/` directory beside the
-game. *The Windows stub import target (`xur_stub.dll`) and ELF symbol versioning
-(`.gnu.version*`, for libraries that need it) are still in progress.*
+
+Flags: `--out <path>` (required) names the proxy; `--forward-to <module>` overrides
+the renamed-copy name the proxy defers to (default `<name>_orig`); `--stub <name>`
+overrides the stub module to import/depend on (default `xur_stub.dll` for PE,
+`libxur_stub.so` for ELF); `--no-reexport` (ELF only) emits a minimal
+`DT_NEEDED`-only proxy instead of re-exporting the real symbols. Point the stub at
+a script with `XUR_STUB_PATH` or a `xur/` directory beside the game.
+
+*Follow-up: ELF symbol versioning (`.gnu.version*`) isn't emitted, so a real library
+whose consumers bind versioned symbols may need it added.*
 
 ### Direct loading: `xur stub add-needed`
 
@@ -435,7 +453,9 @@ mv libgame.so libgame.orig.so && mv libgame.patched.so libgame.so
 The loader then auto-loads `libxur_stub.so` whenever the game loads that library
 (it must be findable: beside it, in an `RPATH`/`RUNPATH`, or on `LD_LIBRARY_PATH`).
 This grows `.dynstr` and uses a spare `.dynamic` slot for the new entry, leaving
-the original segments in place. ELF only — for PE, use `generate-proxy`.
+the original segments in place. `--out <path>` names the edited library; `--stub
+<soname>` overrides the dependency added (default `libxur_stub.so`). ELF only — for
+PE, use `generate-proxy`.
 
 Scripts can define `fn ctor()` for work that must run before the host's
 `main` (e.g. installing hooks), and `fn main()` or `fn stub_main()` for
@@ -443,17 +463,21 @@ the payload. The stub adds extra modules for game engines:
 
 | Module | Feature flag | Contents |
 | ------ | ------------ | -------- |
-| `std::stub::re::unity` | `il2cpp-unity` | Unity Il2Cpp type trees, method hooks, egui overlays |
+| `std::stub::re::unity` | `il2cpp-unity` | Unity Il2Cpp type trees and method hooks |
 | `std::stub::re::unity::time` | `il2cpp-unity` | `scale`, `set_scale`, `delta`, `frame_count` |
-| `std::stub::re::unity::egui` | `egui` | egui rendering inside a Unity game |
-| `std::stub::re::il2cpp_runtime` | `il2cpp-runtime` | Il2Cpp runtime reflection |
+| `std::stub::unity::egui` | `egui` | egui rendering inside a Unity game |
+| `std::stub::re::il2cpp_runtime` | `il2cpp-runtime` | Il2Cpp runtime reflection (static) |
 | `std::stub::il2cpp` | `il2cpp-runtime` | live Il2Cpp class/field/method access (read/write fields, invoke methods) |
-| `std::stub::re::godot` | `godot` | Godot engine reflection |
+| `std::stub::re::godot` | `godot` | Godot engine reflection (static) |
+| `std::stub::godot` | `godot` | live Godot node/object access |
+| `std::stub::coreclr` | `hao-runtime` | CoreCLR/.NET runtime reflection and method hooks |
+| `std::stub::overlay::egui` | `overlay` | egui overlay rendering (hao-egui-overlay) |
 | `std::stub::hooking` | `hooking` | inline function hooking via hooking-rs |
-| `std::stub::tracing` | (always) | structured logging via `tracing` |
+| `std::stub::unreal` | `unreal` | Unreal Engine introspection |
 
-See [`xur-stub/example/`](xur-stub/example/) for complete examples, including
-a Unity game trainer, egui overlay, Godot inspector, and hooking demo.
+(Logging is `std::log` from xur-std, available to any script.) See
+[`xur-stub/example/`](xur-stub/example/) for complete examples, including a Unity
+game trainer, egui overlay, Godot inspector, and hooking demo.
 
 ## Extending Xur with Rust
 
@@ -543,7 +567,7 @@ Manpages are in [`doc/man/`](doc/man): `xur(1)` for the CLI and
 | | Crate | Purpose |
 |-|-------|---------|
 | [![crates.io](https://img.shields.io/crates/v/xur)](https://crates.io/crates/xur) | [`xur`](xur) | CLI tool — `xur run`, `xur debug`, `xur lsp` |
-| [![crates.io](https://img.shields.io/crates/v/xur-stub)](https://crates.io/crates/xur-stub) | [`xur-stub`](xur-stub) | `LD_PRELOAD` stub for in-process injection |
+| [![crates.io](https://img.shields.io/crates/v/xur-stub)](https://crates.io/crates/xur-stub) | [`xur-stub`](xur-stub) | in-process stub (LD_PRELOAD / inject / proxy / add-needed) |
 | [![crates.io](https://img.shields.io/crates/v/xur-span)](https://crates.io/crates/xur-span) | [`xur-span`](crates/xur-span) | Source map, spans and interned symbols |
 | [![crates.io](https://img.shields.io/crates/v/xur-errors)](https://crates.io/crates/xur-errors) | [`xur-errors`](crates/xur-errors) | Diagnostics and rendered error snippets |
 | [![crates.io](https://img.shields.io/crates/v/xur-ast)](https://crates.io/crates/xur-ast) | [`xur-ast`](crates/xur-ast) | Syntax tree types and visitor |
