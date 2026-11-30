@@ -36,8 +36,8 @@ use std::io;
 use std::re::asm::x86;
 
 fn main() -> Result<()> {
-    let bytes = std::bytes::from_list([0x90, 0x31, 0xC0, 0xC3]);
-    let insns = x86::decode(64, bytes, 0x1000);
+    let code = std::bytes::from_list([0x90, 0x31, 0xC0, 0xC3]);
+    let insns = x86::decode(64, code, 0x1000);
 
     for insn in insns {
         io::println("{}  {}  {}", insn.ip().to_hex(), insn, insn.mnemonic());
@@ -55,10 +55,10 @@ use std::re::pe::ImageFileMachine;
 
 fn main() -> Result<()> {
     let dll = pe::ImageDef::new_dll(ImageFileMachine::Amd64);
-    let flags = pe::section_flags(["CNT_CODE", "MEM_EXECUTE", "MEM_READ"])?;
+    let flags = pe::SectionFlags::CNT_CODE | pe::SectionFlags::MEM_EXECUTE | pe::SectionFlags::MEM_READ;
     dll.add_section(".text", flags, b"\xc3"); // a single `ret`
-    let bytes = dll.write()?;
-    io::println("built {} bytes, magic {}", bytes.len(), bytes.read_u16_le(0).to_hex());
+    let out = dll.write()?;
+    io::println("built {} bytes, magic {}", out.len(), out.read_u16_le(0).to_hex());
     Ok(())
 }
 ```
@@ -70,8 +70,8 @@ use std::re::asm::x86;
 use std::re::proc;
 
 fn main() -> Result<()> {
-    let mov = x86::insn("Mov_r32_imm32", "EAX", 42)?;
-    let ret = x86::insn("Retnq")?;
+    let mov = x86::insn(x86::Code::Mov_r32_imm32, x86::Register::EAX, 42)?;
+    let ret = x86::insn(x86::Code::Retnq)?;
     let code = x86::encode(64, [mov, ret], 0)?;
 
     let child = std::process::spawn("sleep", ["10"])?;
@@ -96,9 +96,9 @@ use std::re::dotnet;
 fn main() -> Result<()> {
     let loaded = dotnet::parse(dotnet::new("Example").write()?)?;
     for ty in loaded.all_types() {
-        io::println("type {} ({})", ty.name, dotnet::type_attributes_names(ty.flags));
-        for method in ty.methods {
-            io::println("  method: {}", method.name);
+        io::println("type {}", ty.full_name());
+        for method in ty.methods() {
+            io::println("  method: {}", method.name());
         }
     }
     Ok(())
@@ -353,7 +353,7 @@ There are complete programs in [`example/`](example):
 | [`xur-stub/example/tracing.xur`](xur-stub/example/tracing.xur) | structured logging with `stub::tracing` |
 | [`xur-stub/example/godot.xur`](xur-stub/example/godot.xur) | Godot (.NET) game inspector |
 | [`xur-stub/example/megabonk/`](xur-stub/example/megabonk/) | Megabonk (Unity Il2Cpp) trainer mod with egui overlay |
-| [`xur-stub/example/sts2.xur`](xur-stub/example/sts2.xur) | Slay the Spire 2 (Godot CoreCLR) game analysis |
+| [`xur-stub/example/sts2/`](xur-stub/example/sts2/) | Slay the Spire 2 (Godot CoreCLR) game analysis |
 
 ## In-process injection with xur-stub
 
