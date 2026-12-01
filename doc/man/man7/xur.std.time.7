@@ -26,14 +26,16 @@ A negative number is a runtime error.
 .B from_secs(secs: i64 | f64) -> Duration
 A duration of
 .I secs
-seconds, which may be fractional. A negative integer is a runtime error.
+seconds, which may be fractional. A negative or non\-finite number is a
+runtime error.
 .TP
 .B from_millis(ms: i64) -> Duration
 A duration of
 .I ms
 milliseconds.
+A negative
 .I ms
-must not be negative.
+is a runtime error.
 .SS Instant type
 .TP
 .B elapsed() -> Duration

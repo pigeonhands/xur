@@ -35,13 +35,20 @@ pub(crate) fn register(registry: &Registry) {
                         Secs::Int(n) => u64::try_from(n)
                             .map(time::Duration::from_secs)
                             .map_err(|_| RuntimeError::new(format!("{n} is not a valid duration"))),
-                        Secs::Float(f) => Ok(time::Duration::from_secs_f64(f)),
+                        // from_secs_f64 panics on these.
+                        Secs::Float(f) => time::Duration::try_from_secs_f64(f)
+                            .map_err(|_| RuntimeError::new(format!("{f} is not a valid duration"))),
                     };
                     Raise(dur.map(Duration))
                 },
             )
-            .named_function("from_millis", &["ms"], |ms: i64| {
-                Duration(time::Duration::from_millis(ms as u64))
+            .named_function("from_millis", &["ms"], |ms: i64| -> Raise<Duration> {
+                // A negative count would wrap to a huge duration.
+                Raise(
+                    u64::try_from(ms)
+                        .map(|ms| Duration(time::Duration::from_millis(ms)))
+                        .map_err(|_| RuntimeError::new(format!("{ms} is not a valid duration"))),
+                )
             });
 
         module

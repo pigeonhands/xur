@@ -53,8 +53,9 @@ the other is returned.
 limited to the range
 .RI [ min ", " max ].
 .I min
-must not be greater than
-.IR max .
+greater than
+.IR max ,
+or either of them NaN, is a runtime error.
 .TP
 .B lerp(a: f64, b: f64, t: f64) -> f64
 Linear interpolation:

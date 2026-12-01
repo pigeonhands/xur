@@ -1,6 +1,6 @@
 //! `std::math`: plain Rust functions, registered with their facet types.
 
-use xur_runtime::Registry;
+use xur_runtime::{Raise, Registry, RuntimeError};
 
 pub(crate) fn register(registry: &Registry) {
     registry
@@ -37,7 +37,16 @@ pub(crate) fn register(registry: &Registry) {
         .named_function(
             "clamp",
             &["val", "min", "max"],
-            |x: f64, min: f64, max: f64| -> f64 { x.clamp(min, max) },
+            |x: f64, min: f64, max: f64| -> Raise<f64> {
+                // f64::clamp panics on these; a script gets an error instead.
+                Raise(if min > max || min.is_nan() || max.is_nan() {
+                    Err(RuntimeError::new(format!(
+                        "clamp: min ({min}) must not be greater than max ({max}), nor NaN"
+                    )))
+                } else {
+                    Ok(x.clamp(min, max))
+                })
+            },
         )
         .named_function("lerp", &["a", "b", "t"], |a: f64, b: f64, t: f64| {
             a + (b - a) * t
