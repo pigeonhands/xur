@@ -284,6 +284,7 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     register_method_entry_methods(dotnet);
     register_field_methods(dotnet);
     register_property_event_param(dotnet);
+    register_custom_attributes(dotnet);
 
     // --- module creation / loading ---
 
@@ -833,7 +834,11 @@ fn register_type_def_methods(dotnet: &mut ModuleBuilder<'_>) {
         })
         .method("events", |t: &DotnetTypeDef| -> Vec<DotnetEvent> {
             t.0.get().events.iter().cloned().map(DotnetEvent).collect()
-        });
+        })
+        .method(
+            "custom_attributes",
+            |t: &DotnetTypeDef| -> Vec<CustomAttribute> { t.0.get().custom_attributes.clone() },
+        );
 }
 
 fn register_method_entry_methods(dotnet: &mut ModuleBuilder<'_>) {
@@ -876,6 +881,10 @@ fn register_method_entry_methods(dotnet: &mut ModuleBuilder<'_>) {
         .method("parameters", |m: &DotnetMethodEntry| -> Vec<DotnetParam> {
             m.0.get().params.iter().cloned().map(DotnetParam).collect()
         })
+        .method(
+            "custom_attributes",
+            |m: &DotnetMethodEntry| -> Vec<CustomAttribute> { m.0.get().custom_attributes.clone() },
+        )
         .raw_function_returns_xur(
             "body",
             XurType::Named("Option", &[ElemHint::Name("MethodBody")]),
@@ -982,7 +991,11 @@ fn register_field_methods(dotnet: &mut ModuleBuilder<'_>) {
         })
         .method("constant", |f: &DotnetField| -> Option<ConstantValue> {
             f.0.get().constant.as_ref().and_then(|c| c.decode())
-        });
+        })
+        .method(
+            "custom_attributes",
+            |f: &DotnetField| -> Vec<CustomAttribute> { f.0.get().custom_attributes.clone() },
+        );
 }
 
 fn register_property_event_param(dotnet: &mut ModuleBuilder<'_>) {
@@ -1031,6 +1044,19 @@ fn register_property_event_param(dotnet: &mut ModuleBuilder<'_>) {
         .method("constant", |p: &DotnetParam| -> Option<ConstantValue> {
             p.0.get().constant.as_ref().and_then(|c| c.decode())
         });
+}
+
+// `CustomAttribute` is already a reflected type (reached from a type's
+// `custom_attributes`), so scripts hold it directly; its computed `type_name`
+// and `is_type` are exposed as free functions over that reflected value.
+fn register_custom_attributes(dotnet: &mut ModuleBuilder<'_>) {
+    dotnet.function("attribute_type_name", |attr: CustomAttribute| {
+        attr.type_name()
+    });
+    dotnet.function(
+        "attribute_is_type",
+        |attr: CustomAttribute, name: OneOf<TypeNameArg>| attr.is_type(name.0),
+    );
 }
 
 fn with_type_def(

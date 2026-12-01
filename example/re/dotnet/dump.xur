@@ -25,6 +25,10 @@ fn main() -> Result<()> {
             Some(base) => io::println("  : {}", base.full_name()),
             None => (),
         }
+        // Custom attributes, named by their attribute type.
+        for attr in ty.custom_attributes() {
+            io::println("  [{}]", dotnet::attribute_type_name(attr));
+        }
 
         for field in ty.fields() {
             // `constant()` decodes a field's compile-time constant, when it has one.
