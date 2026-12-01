@@ -7,7 +7,7 @@ use xur_runtime::{Context, RunResult, RuntimeError, Value};
 /// Replaces each `{}` in `template` by the next argument, displayed; `{{`
 /// and `}}` write literal braces.  `{:x}` and `{:X}` format integers as
 /// lowercase or uppercase hexadecimal.
-pub(crate) fn format(cx: &dyn Context, template: &str, args: &[Value]) -> RunResult<String> {
+pub fn format(cx: &dyn Context, template: &str, args: &[Value]) -> RunResult<String> {
     let mut out = String::with_capacity(template.len());
     let mut args = args.iter();
     let mut chars = template.chars().peekable();

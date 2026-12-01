@@ -16,7 +16,7 @@ mod datetime;
 pub mod decimal;
 #[cfg(feature = "env")]
 mod env;
-mod fmt;
+pub mod fmt;
 #[cfg(feature = "fs")]
 mod fs;
 #[cfg(feature = "egui-widgets")]
@@ -25,7 +25,7 @@ pub mod gui;
 mod hash;
 #[cfg(feature = "http")]
 mod http;
-mod io;
+pub mod io;
 #[cfg(feature = "json")]
 mod json;
 mod list;
