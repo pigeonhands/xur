@@ -338,6 +338,14 @@ fn build(cx: &dyn ConvertCx, partial: Builder, value: &Value) -> RunResult<Build
             let Some(variant) = record.variant else {
                 return Err(mismatch(shape, value));
             };
+            // A value of another registered enum doesn't convert just because
+            // it has a variant of the same name (`ArrayListMethod::New` isn't a
+            // `StringBuilderMethod::New`).
+            if let (Some(have), Some(want)) = (record.ty, registry.record_type_of_shape(shape))
+                && have != want
+            {
+                return Err(mismatch(shape, value));
+            }
             let mut partial = partial
                 .select_variant_named(variant.as_str())
                 .map_err(reflect_error)?;

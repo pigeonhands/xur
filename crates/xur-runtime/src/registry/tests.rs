@@ -362,3 +362,31 @@ fn long_named_unions_show_their_name() {
     let tree = crate::doc::dump(&registry, &[]);
     assert_eq!(tree.aliases["Many"], ["i64", "f64", "bool", "str"]);
 }
+
+#[test]
+fn enums_only_convert_from_their_own_values() {
+    use crate::convert::{from_value, into_value};
+
+    #[derive(Facet, Debug, Clone, Copy, PartialEq)]
+    #[repr(u8)]
+    enum Builder {
+        New,
+        Append,
+    }
+    #[derive(Facet, Debug, Clone, Copy, PartialEq)]
+    #[repr(u8)]
+    enum List {
+        New,
+        Add,
+    }
+
+    let registry = Registry::new();
+    registry.module("t").shape_type("Builder", Builder::SHAPE);
+    registry.module("t").shape_type("List", List::SHAPE);
+    let cx = TestCx::new(&registry, TEST_PRELUDE);
+
+    let list_new = into_value(&cx, List::New).unwrap();
+    assert_eq!(from_value::<List>(&cx, &list_new), Ok(List::New));
+    // Same variant name, different enum.
+    assert!(from_value::<Builder>(&cx, &list_new).is_err());
+}
