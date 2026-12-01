@@ -28,6 +28,13 @@ use facet::{Facet, Peek};
 // `WellKnown`, `WellKnownMethod`, the flag sets and most hao types come from the
 // prelude; `SystemType` (a `well_known` sub-enum) is the only extra we name.
 use hao::dotnet::entries::well_known::SystemType;
+use hao::prelude::well_known::{
+    AppDomainMethod, ArrayListMethod, ArrayMethod, AssemblyMethod, AssemblyNameMethod,
+    ConsoleMethod, ConvertMethod, EnvironmentMethod, ExceptionMethod, GcMethod, IEnumerableMethod,
+    IEnumeratorMethod, MarshalMethod, MathMethod, MemberInfoMethod, MethodBaseMethod, ObjectMethod,
+    RuntimeHelpersMethod, RuntimeMethodHandleMethod, StringBuilderMethod, StringExtMethod,
+    StringMethod, TypeExtMethod, TypeMethod,
+};
 use hao::prelude::*;
 use xur_runtime::convert::{reflect_error, to_value};
 use xur_runtime::registry::ModuleBuilder;
@@ -142,6 +149,73 @@ one_of! {
         Module(WellKnownModule),
         Type(WellKnown),
         System(SystemType),
+    }
+}
+
+one_of! {
+    /// A well-known BCL method: either a full `WellKnownMethod`
+    /// (`WellKnownMethod::Console(ConsoleMethod::WriteLineStr)`) or a bare method
+    /// sub-enum (`ConsoleMethod::WriteLineStr`), which already knows its type.
+    pub enum WellKnownMethodArg {
+        Full(WellKnownMethod),
+        Console(ConsoleMethod),
+        Object(ObjectMethod),
+        Type(TypeMethod),
+        String(StringMethod),
+        StringBuilder(StringBuilderMethod),
+        Math(MathMethod),
+        Convert(ConvertMethod),
+        Environment(EnvironmentMethod),
+        Gc(GcMethod),
+        Marshal(MarshalMethod),
+        Array(ArrayMethod),
+        Exception(ExceptionMethod),
+        Assembly(AssemblyMethod),
+        TypeExt(TypeExtMethod),
+        MethodBase(MethodBaseMethod),
+        RuntimeMethodHandle(RuntimeMethodHandleMethod),
+        RuntimeHelpers(RuntimeHelpersMethod),
+        AppDomain(AppDomainMethod),
+        AssemblyName(AssemblyNameMethod),
+        MemberInfo(MemberInfoMethod),
+        StringExt(StringExtMethod),
+        ArrayList(ArrayListMethod),
+        IEnumerable(IEnumerableMethod),
+        IEnumerator(IEnumeratorMethod),
+    }
+}
+
+// Every method sub-enum is `Into<WellKnownMethod>` (hao generates the `From`s),
+// so the union flows straight into `import_well_known_method`.
+impl From<WellKnownMethodArg> for WellKnownMethod {
+    fn from(v: WellKnownMethodArg) -> Self {
+        match v {
+            WellKnownMethodArg::Full(m) => m,
+            WellKnownMethodArg::Console(m) => m.into(),
+            WellKnownMethodArg::Object(m) => m.into(),
+            WellKnownMethodArg::Type(m) => m.into(),
+            WellKnownMethodArg::String(m) => m.into(),
+            WellKnownMethodArg::StringBuilder(m) => m.into(),
+            WellKnownMethodArg::Math(m) => m.into(),
+            WellKnownMethodArg::Convert(m) => m.into(),
+            WellKnownMethodArg::Environment(m) => m.into(),
+            WellKnownMethodArg::Gc(m) => m.into(),
+            WellKnownMethodArg::Marshal(m) => m.into(),
+            WellKnownMethodArg::Array(m) => m.into(),
+            WellKnownMethodArg::Exception(m) => m.into(),
+            WellKnownMethodArg::Assembly(m) => m.into(),
+            WellKnownMethodArg::TypeExt(m) => m.into(),
+            WellKnownMethodArg::MethodBase(m) => m.into(),
+            WellKnownMethodArg::RuntimeMethodHandle(m) => m.into(),
+            WellKnownMethodArg::RuntimeHelpers(m) => m.into(),
+            WellKnownMethodArg::AppDomain(m) => m.into(),
+            WellKnownMethodArg::AssemblyName(m) => m.into(),
+            WellKnownMethodArg::MemberInfo(m) => m.into(),
+            WellKnownMethodArg::StringExt(m) => m.into(),
+            WellKnownMethodArg::ArrayList(m) => m.into(),
+            WellKnownMethodArg::IEnumerable(m) => m.into(),
+            WellKnownMethodArg::IEnumerator(m) => m.into(),
+        }
     }
 }
 
@@ -548,10 +622,10 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         )
         .method(
             "import_well_known_method",
-            |m: &DotnetModule, method: WellKnownMethod| -> Result<DotnetToken, String> {
+            |m: &DotnetModule, method: OneOf<WellKnownMethodArg>| -> Result<DotnetToken, String> {
                 m.0.lock()
                     .unwrap()
-                    .import_well_known_method(method)
+                    .import_well_known_method(method.0)
                     .map_err(error_text)
                     .map(DotnetToken)
             },

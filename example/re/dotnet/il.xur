@@ -8,7 +8,7 @@
 
 use std::io;
 use std::re::dotnet;
-use std::re::dotnet::{ConsoleMethod, WellKnownMethod, WellKnownModule};
+use std::re::dotnet::{ConsoleMethod, WellKnownModule};
 
 fn main() -> Result<()> {
     let sig = dotnet::sig;
@@ -18,9 +18,7 @@ fn main() -> Result<()> {
     // WellKnownModule) and import Console.WriteLine(string) by its well-known
     // identity — no hand-written assembly/type/signature.
     module.add_assembly_ref(WellKnownModule::SystemConsole);
-    let write_line = module.import_well_known_method(
-        WellKnownMethod::Console(ConsoleMethod::WriteLineStr)
-    )?;
+    let write_line = module.import_well_known_method(ConsoleMethod::WriteLineStr)?;
 
     // Build the IL body:
     //   ldstr   "Hello from hao!"
