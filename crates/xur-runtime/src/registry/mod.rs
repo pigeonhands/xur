@@ -350,6 +350,13 @@ impl Registry {
         self.read().types[id.0 as usize].name.clone()
     }
 
+    /// The Rust shape `id` was registered with: its fields, variants and
+    /// the doc comments on all of them (`shape.doc`, `field.doc`), for
+    /// generated docs.
+    pub fn type_shape(&self, id: NativeTypeId) -> &'static Shape {
+        self.read().types[id.0 as usize].shape
+    }
+
     /// The native type registered under `name`, if any.
     pub fn type_id_by_name(&self, name: &str) -> Option<NativeTypeId> {
         let inner = self.read();

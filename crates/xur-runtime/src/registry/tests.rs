@@ -258,3 +258,22 @@ fn named_methods_put_self_first() {
         .unwrap();
     assert_eq!(registry.function(repeat).param_names, ["times"]);
 }
+
+#[test]
+fn type_shapes_carry_doc_comments() {
+    /// A thing with a size.
+    #[derive(Facet, Clone)]
+    struct Box2 {
+        /// How big it is.
+        size: i64,
+    }
+    let registry = Registry::new();
+    registry.module("t").ty::<Box2>("Box2");
+    let id = registry.type_id_by_name("Box2").unwrap();
+    let shape = registry.type_shape(id);
+    assert_eq!(shape.doc, [" A thing with a size."]);
+    let Type::User(UserType::Struct(st)) = shape.ty else {
+        panic!("a struct");
+    };
+    assert_eq!(st.fields[0].doc, [" How big it is."]);
+}
