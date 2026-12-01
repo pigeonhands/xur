@@ -4,11 +4,11 @@
 
 use std::io;
 use std::re::pe;
-use std::re::pe::ImageFileMachine;
+use std::re::pe::{ImageFileMachine, SectionFlags};
 
 fn main() -> Result<()> {
     let dll = pe::ImageDef::new_dll(ImageFileMachine::Amd64);
-    let flags = pe::section_flags(["CNT_CODE", "MEM_EXECUTE", "MEM_READ"])?;
+    let flags = SectionFlags::CNT_CODE | SectionFlags::MEM_EXECUTE | SectionFlags::MEM_READ;
     dll.add_section(".text", flags, b"\xc3"); // a single `ret`
     let data = dll.write()?;
     io::println("built {} bytes, magic {}", data.len(), data.read_u16_le(0).to_hex());

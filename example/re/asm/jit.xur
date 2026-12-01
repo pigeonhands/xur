@@ -9,13 +9,13 @@
 // through `execute_remote`.
 
 use std::io;
-use std::re::asm::x86;
-use std::re::proc;
+use std::re::asm::x86::{self, Code, Register};
+use std::re::proc::{self, Access};
 
 fn main() -> Result<()> {
     // Build the instructions: mov eax, 42; ret.
-    let mov = x86::insn("Mov_r32_imm32", "EAX", 42)?;
-    let ret = x86::insn("Retnq")?;
+    let mov = x86::insn(Code::Mov_r32_imm32, Register::EAX, 42)?;
+    let ret = x86::insn(Code::Retnq)?;
     io::println("assembled:");
     io::println("  {}", mov);
     io::println("  {}", ret);
@@ -26,7 +26,7 @@ fn main() -> Result<()> {
 
     // Spawn a disposable child process.
     let child = std::process::spawn("sleep", ["10"])?;
-    let handle = proc::open(child.pid(), proc::Access::ReadWrite)?;
+    let handle = proc::open(child.pid(), Access::ReadWrite)?;
 
     // Inject the code and call it.
     let address = handle.inject_bytes(code)?;

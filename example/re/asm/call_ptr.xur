@@ -8,15 +8,15 @@
 // The return value (RAX = 42) comes back as an integer.
 
 use std::io;
-use std::mem;
 use std::assert;
-use std::re::asm::x86;
+use std::mem::{self, Protection};
+use std::re::asm::x86::{self, Code, Register};
 
 fn main() -> Result<()> {
     // Build the instructions using enum operands.
     let instructions = [
-        x86::insn(x86::Code::Mov_r32_imm32, x86::Register::EAX, 42)?,
-        x86::insn(x86::Code::Retnq)?,
+        x86::insn(Code::Mov_r32_imm32, Register::EAX, 42)?,
+        x86::insn(Code::Retnq)?,
     ];
 
     io::println("assembled:");
@@ -32,7 +32,7 @@ fn main() -> Result<()> {
     let page_size = 4096;
     let page: *fn() -> i32 = mem::alloc_page(page_size);
     mem::write_bytes(page, code);
-    mem::protect(page, page_size, mem::Protection::Read | mem::Protection::Execute);
+    mem::protect(page, page_size, Protection::Read | Protection::Execute);
 
     io::println("page at {}", page.to_hex());
 
