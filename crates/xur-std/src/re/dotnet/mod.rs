@@ -135,6 +135,16 @@ impl AssemblyName for AssemblyNameArg {
     }
 }
 
+one_of! {
+    /// Any reflected well-known value whose serialize string `dotnet::name`
+    /// reads: a `WellKnownModule`, a `WellKnown` type, or a bare `SystemType`.
+    pub enum WellKnownAny {
+        Module(WellKnownModule),
+        Type(WellKnown),
+        System(SystemType),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Opaque wrapper types
 // ---------------------------------------------------------------------------
@@ -292,6 +302,28 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
         submodule_of,
         &skip,
     );
+
+    // Serialize-string accessors for the reflected well-known enums. Free
+    // functions, because a reflected enum value is a record with no owned Rust
+    // value to hang a method on.
+    dotnet
+        .function("name", |v: OneOf<WellKnownAny>| -> String {
+            match v.0 {
+                WellKnownAny::Module(w) => {
+                    let s: &'static str = (&w).into();
+                    s.to_string()
+                }
+                WellKnownAny::Type(w) => w.type_name().to_string(),
+                WellKnownAny::System(t) => {
+                    let s: &'static str = (&t).into();
+                    s.to_string()
+                }
+            }
+        })
+        .function("assembly_name", |w: WellKnownModule| {
+            w.assembly_name().to_string()
+        })
+        .function("module_of", |w: WellKnown| w.module());
 
     #[cfg(feature = "re-dotnet-il2cpp")]
     il2cpp::register(registry, &mut dotnet);

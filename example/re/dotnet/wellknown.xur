@@ -2,15 +2,17 @@
 //
 //     xur run example/re/dotnet/wellknown.xur
 //
-// `SystemType` and `WellKnown` are hao's well-known-type vocabulary, registered
-// as real enums under `std::re::dotnet`. A well-known type can be passed
-// anywhere a type name is accepted — `full_name_is`, `extends_type` — right
+// `SystemType` and `WellKnown` are hao's well-known-type vocabulary, and
+// `WellKnownModule` its assemblies, registered as real enums under
+// `std::re::dotnet`. A well-known type can be passed anywhere a type name is
+// accepted — `full_name_is`, `extends_type`, `import_well_known_type` — right
 // alongside a plain "Namespace.Name" string or a (namespace, name) pair.
 
 use std::io;
 use std::re::dotnet;
 use std::re::dotnet::SystemType;
 use std::re::dotnet::WellKnown;
+use std::re::dotnet::WellKnownModule;
 
 fn main() -> Result<()> {
     let module = dotnet::new("Demo");
@@ -34,5 +36,17 @@ fn main() -> Result<()> {
         }
         None => io::println("no base type"),
     }
+
+    // The vocabulary knows its own serialize strings and home assembly.
+    io::println("\nSystemType::Uri name:   {}", dotnet::name(SystemType::Uri));
+    let uri_module = dotnet::module_of(WellKnown::System(SystemType::Uri));
+    io::println("  lives in module:      {}", dotnet::assembly_name(uri_module));
+    io::println("WellKnownModule name:   {}", dotnet::name(WellKnownModule::SystemRuntime));
+    io::println("  assembly name:        {}", dotnet::assembly_name(WellKnownModule::SystemRuntime));
+
+    // Import a well-known type with its assembly reference resolved automatically
+    // from WellKnown::module() — no assembly name needed.
+    let uri = module.import_well_known_type(WellKnown::System(SystemType::Uri))?;
+    io::println("imported {}", uri.full_name());
     Ok(())
 }
