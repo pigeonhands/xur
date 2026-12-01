@@ -6,23 +6,23 @@ exclude = ["crates/xur-jit"]
 default-members = ["xur"]
 
 [workspace.package]
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/pigeonhands/xur"
 
 
 [workspace.dependencies]
-xur-ast = { path = "crates/xur-ast", version = "0.1.4" }
-xur-bytecode = { path = "crates/xur-bytecode", version = "0.1.4" }
-xur-errors = { path = "crates/xur-errors", version = "0.1.4" }
-xur-jit = { path = "crates/xur-jit", version = "0.1.4" }
-xur-parser = { path = "crates/xur-parser", version = "0.1.4" }
-xur-resolve = { path = "crates/xur-resolve", version = "0.1.4" }
-xur-runtime = { path = "crates/xur-runtime", version = "0.1.4" }
-xur-std = { path = "crates/xur-std", version = "0.1.4" }
-xur-vm = { path = "crates/xur-vm", version = "0.1.4" }
-xur-span = { path = "crates/xur-span", version = "0.1.4" }
+xur-ast = { path = "crates/xur-ast", version = "0.1.5" }
+xur-bytecode = { path = "crates/xur-bytecode", version = "0.1.5" }
+xur-errors = { path = "crates/xur-errors", version = "0.1.5" }
+xur-jit = { path = "crates/xur-jit", version = "0.1.5" }
+xur-parser = { path = "crates/xur-parser", version = "0.1.5" }
+xur-resolve = { path = "crates/xur-resolve", version = "0.1.5" }
+xur-runtime = { path = "crates/xur-runtime", version = "0.1.5" }
+xur-std = { path = "crates/xur-std", version = "0.1.5" }
+xur-vm = { path = "crates/xur-vm", version = "0.1.5" }
+xur-span = { path = "crates/xur-span", version = "0.1.5" }
 strum = { version = "0.27", features = ["derive"] }
 unicode-ident = "1.0"
 thiserror = "2.0"
@@ -33,12 +33,12 @@ facet = { version = "=0.50.0-rc.7", features = ["reflect"] }
 pewter = { version = "0.0.12", features = ["reflect"] }
 procodile = { version = "0.3.5", default-features = false, features = ["reflect", "inject"] }
 bitflags = "2.13"
-hao = { version = "0.0.16", features = ["reflect"] }
-hao-il2cpp = { version = "0.0.11", features = ["reflect"] }
-hao-runtime = { version = "0.0.13", features = ["reflect"] }
+hao = { version = "0.0.17", features = ["reflect"] }
+hao-il2cpp = { version = "0.0.12", features = ["reflect"] }
+hao-runtime = { version = "0.0.14", features = ["reflect"] }
 hao-il2cpp-runtime = { version = "0.0.6", features = ["reflect"] }
 hao-il2cpp-unity = { version = "0.0.7", features = ["reflect"] }
-hao-godot = { version = "0.0.12", features = ["reflect"] }
+hao-godot = { version = "0.0.13", features = ["reflect"] }
 rekit = { version = "0.1.0", default-features = false }
 unrealkit = { version = "0.1.0" }
 hooking = "0.6.2"
@@ -59,11 +59,3 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # cranelift-jit = "0.137"
 # cranelift-module = "0.137"
-
-# TEMPORARY: test against local hao (WellKnownModule / AssemblyName) before its
-# release. Remove before publishing xur; bump the hao pins to the released versions.
-[patch.crates-io]
-hao = { path = "../hao/crates/hao" }
-hao-il2cpp = { path = "../hao/crates/hao-il2cpp" }
-hao-runtime = { path = "../hao/crates/hao-runtime" }
-hao-godot = { path = "../hao/crates/hao-godot" }
