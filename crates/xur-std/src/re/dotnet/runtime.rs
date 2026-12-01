@@ -51,14 +51,16 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .method("backend", |r: &DotnetRuntime| -> String {
             format!("{:?}", r.0.backend())
         })
-        .method(
+        .named_method(
             "load_assembly",
+            &["path"],
             |r: &DotnetRuntime, path: XurStr| -> Result<(), String> {
                 r.0.load_assembly(&*path).map_err(error_text)
             },
         )
-        .method(
+        .named_method(
             "function_pointer",
+            &["assembly", "type_name", "method"],
             |r: &DotnetRuntime,
              assembly: XurStr,
              type_name: XurStr,
@@ -69,8 +71,9 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     .map_err(error_text)
             },
         )
-        .method(
+        .named_method(
             "method_pointer",
+            &["assembly", "type_name", "method"],
             |r: &DotnetRuntime,
              assembly: XurStr,
              type_name: XurStr,
@@ -81,8 +84,9 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     .map_err(error_text)
             },
         )
-        .method(
+        .named_method(
             "method_pointer_from_loaded",
+            &["assembly", "type_name", "method"],
             |r: &DotnetRuntime,
              assembly: XurStr,
              type_name: XurStr,
@@ -93,8 +97,9 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     .map_err(error_text)
             },
         )
-        .method(
+        .named_method(
             "find_method_from_loaded",
+            &["assembly", "type_name", "method", "param_count"],
             |r: &DotnetRuntime,
              assembly: XurStr,
              type_name: XurStr,
@@ -106,8 +111,9 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     .map_err(error_text)
             },
         )
-        .method(
+        .named_method(
             "invoke",
+            &["ptr", "args"],
             |r: &DotnetRuntime, ptr: i64, args: Vec<i64>| -> Result<i64, String> {
                 let args: Vec<u64> = args.iter().map(|&a| a as u64).collect();
                 r.0.invoke(ptr as usize, &args)
@@ -115,34 +121,39 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     .map_err(error_text)
             },
         )
-        .method(
+        .named_method(
             "invoke_float",
+            &["ptr", "args"],
             |r: &DotnetRuntime, ptr: i64, args: Vec<i64>| -> Result<f64, String> {
                 let args: Vec<u64> = args.iter().map(|&a| a as u64).collect();
                 r.0.invoke_float(ptr as usize, &args).map_err(error_text)
             },
         )
-        .method(
+        .named_method(
             "load_assembly_bytes",
+            &["name", "bytes"],
             |r: &DotnetRuntime, name: XurStr, bytes: Vec<u8>| -> Result<(), String> {
                 r.0.load_assembly_bytes(&name, &bytes).map_err(error_text)
             },
         )
-        .method(
+        .named_method(
             "load_module",
+            &["module"],
             |r: &DotnetRuntime, module: super::DotnetModule| -> Result<(), String> {
                 r.0.load_module(&module.0.lock().unwrap())
                     .map_err(error_text)
             },
         )
-        .method(
+        .named_method(
             "type_names",
+            &["assembly"],
             |r: &DotnetRuntime, assembly: XurStr| -> Result<Vec<String>, String> {
                 r.0.type_names(&assembly).map_err(error_text)
             },
         )
-        .method(
+        .named_method(
             "method_names",
+            &["assembly", "type_name"],
             |r: &DotnetRuntime,
              assembly: XurStr,
              type_name: XurStr|
@@ -153,16 +164,18 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .method("dotnet_major", |r: &DotnetRuntime| -> Option<i64> {
             r.0.dotnet_major().map(|v| v as i64)
         })
-        .method(
+        .named_method(
             "enumerate",
+            &["obj"],
             |r: &DotnetRuntime, obj: i64| -> Result<Vec<i64>, String> {
                 r.0.enumerate(obj as usize)
                     .map(|ptrs| ptrs.into_iter().map(|p| p as i64).collect())
                     .map_err(error_text)
             },
         )
-        .method(
+        .named_method(
             "suppress_gc",
+            &["budget"],
             |r: &DotnetRuntime, budget: i64| -> Result<bool, String> {
                 r.0.suppress_gc(budget).map_err(error_text)
             },

@@ -453,16 +453,18 @@ pub(crate) fn register(registry: &Registry) {
                 let level = level_string(cx, args, 1)?;
                 with_config(args, |c| c.max_level = level)
             })
-            .method("with_target", |b: &SubscriberBuilder, v: bool| {
+            .named_method("with_target", &["v"], |b: &SubscriberBuilder, v: bool| {
                 configured(b, |c| c.with_target = v)
             })
-            .method("with_file", |b: &SubscriberBuilder, v: bool| {
+            .named_method("with_file", &["v"], |b: &SubscriberBuilder, v: bool| {
                 configured(b, |c| c.with_file = v)
             })
-            .method("with_line_number", |b: &SubscriberBuilder, v: bool| {
-                configured(b, |c| c.with_line_number = v)
-            })
-            .method("with_ansi", |b: &SubscriberBuilder, v: bool| {
+            .named_method(
+                "with_line_number",
+                &["v"],
+                |b: &SubscriberBuilder, v: bool| configured(b, |c| c.with_line_number = v),
+            )
+            .named_method("with_ansi", &["v"], |b: &SubscriberBuilder, v: bool| {
                 configured(b, |c| c.with_ansi = v)
             })
             .method("json", |b: &SubscriberBuilder| {
@@ -474,15 +476,23 @@ pub(crate) fn register(registry: &Registry) {
             .method("compact", |b: &SubscriberBuilder| {
                 configured(b, |c| c.format = Format::Compact)
             })
-            .method("with_filter", |b: &SubscriberBuilder, filter: XurStr| {
-                configured(b, |c| c.filter = Some(filter.to_string()))
-            })
+            .named_method(
+                "with_filter",
+                &["filter"],
+                |b: &SubscriberBuilder, filter: XurStr| {
+                    configured(b, |c| c.filter = Some(filter.to_string()))
+                },
+            )
             .method("truncate", |b: &SubscriberBuilder| {
                 configured(b, |c| c.truncate = true)
             })
-            .method("to_file", |b: &SubscriberBuilder, path: XurStr| {
-                configured(b, |c| c.output = Output::File(path.to_string()))
-            })
+            .named_method(
+                "to_file",
+                &["path"],
+                |b: &SubscriberBuilder, path: XurStr| {
+                    configured(b, |c| c.output = Output::File(path.to_string()))
+                },
+            )
             .method("to_stderr", |b: &SubscriberBuilder| {
                 configured(b, |c| c.output = Output::Stderr)
             })

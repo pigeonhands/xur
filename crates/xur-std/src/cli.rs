@@ -301,16 +301,18 @@ pub(crate) fn register(registry: &Registry) {
         });
         module
             .ty_borrowing::<Args>("Args")
-            .method(
+            .named_method(
                 "contains",
+                &["key", "short"],
                 |a: &Args, key: XurStr, short: OptionalArg<XurStr>| -> bool {
                     a.0.lock()
                         .unwrap()
                         .contains(keys_from(&key, short.0.as_deref()))
                 },
             )
-            .method(
+            .named_method(
                 "option",
+                &["key", "short"],
                 |a: &Args, key: XurStr, short: OptionalArg<XurStr>| -> Raise<Option<String>> {
                     // The value is returned directly as an Option; a malformed
                     // value (rare) raises.
@@ -322,8 +324,9 @@ pub(crate) fn register(registry: &Registry) {
                     )
                 },
             )
-            .method(
+            .named_method(
                 "value",
+                &["key", "short"],
                 |a: &Args, key: XurStr, short: OptionalArg<XurStr>| -> Result<String, Error> {
                     a.0.lock()
                         .unwrap()

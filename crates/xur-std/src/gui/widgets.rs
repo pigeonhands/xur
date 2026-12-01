@@ -88,8 +88,9 @@ pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'
         })
     });
 
-    ty.method(
+    ty.named_method(
         "load_texture_rgba",
+        &["name", "width", "height", "rgba"],
         |wrapper: &EguiCtx,
          name: String,
          width: i64,
@@ -125,41 +126,48 @@ pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'
         },
     );
 
-    ty.method("free_texture", |_wrapper: &EguiCtx, tex: Texture| {
-        if let Texture::Managed(id) = tex {
-            let mut map = TEXTURES.lock().unwrap();
-            if let Some(m) = map.as_mut() {
-                m.remove(&(id as u64));
+    ty.named_method(
+        "free_texture",
+        &["tex"],
+        |_wrapper: &EguiCtx, tex: Texture| {
+            if let Texture::Managed(id) = tex {
+                let mut map = TEXTURES.lock().unwrap();
+                if let Some(m) = map.as_mut() {
+                    m.remove(&(id as u64));
+                }
             }
-        }
-    });
+        },
+    );
 }
 
 pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_>) {
     let mut ty = m.ty::<EguiUi>("Ui");
 
-    ty.method("label", |wrapper: &EguiUi, text: XurStr| {
+    ty.named_method("label", &["text"], |wrapper: &EguiUi, text: XurStr| {
         wrapper.ui().label(&*text);
     });
 
-    ty.method("heading", |wrapper: &EguiUi, text: XurStr| {
+    ty.named_method("heading", &["text"], |wrapper: &EguiUi, text: XurStr| {
         wrapper.ui().heading(&*text);
     });
 
-    ty.method("small", |wrapper: &EguiUi, text: XurStr| {
+    ty.named_method("small", &["text"], |wrapper: &EguiUi, text: XurStr| {
         wrapper.ui().small(&*text);
     });
 
-    ty.method("button", |wrapper: &EguiUi, text: XurStr| -> bool {
-        wrapper.ui().button(&*text).clicked()
-    });
+    ty.named_method(
+        "button",
+        &["text"],
+        |wrapper: &EguiUi, text: XurStr| -> bool { wrapper.ui().button(&*text).clicked() },
+    );
 
     ty.method("separator", |wrapper: &EguiUi| {
         wrapper.ui().separator();
     });
 
-    ty.method(
+    ty.named_method(
         "checkbox",
+        &["checked", "label"],
         |wrapper: &EguiUi, checked: bool, label: XurStr| -> bool {
             let mut val = checked;
             wrapper.ui().checkbox(&mut val, &*label);
@@ -167,8 +175,9 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
         },
     );
 
-    ty.method(
+    ty.named_method(
         "slider_float",
+        &["label", "value", "min", "max"],
         |wrapper: &EguiUi, label: XurStr, value: f64, min: f64, max: f64| -> f64 {
             let mut val = value as f32;
             wrapper
@@ -178,8 +187,9 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
         },
     );
 
-    ty.method(
+    ty.named_method(
         "slider_int",
+        &["label", "value", "min", "max"],
         |wrapper: &EguiUi, label: XurStr, value: i64, min: i64, max: i64| -> i64 {
             let mut val = value;
             wrapper
@@ -189,14 +199,19 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
         },
     );
 
-    ty.method("text_edit", |wrapper: &EguiUi, text: String| -> String {
-        let mut buf = text;
-        wrapper.ui().text_edit_singleline(&mut buf);
-        buf
-    });
+    ty.named_method(
+        "text_edit",
+        &["text"],
+        |wrapper: &EguiUi, text: String| -> String {
+            let mut buf = text;
+            wrapper.ui().text_edit_singleline(&mut buf);
+            buf
+        },
+    );
 
-    ty.method(
+    ty.named_method(
         "text_edit_multiline",
+        &["text"],
         |wrapper: &EguiUi, text: String| -> String {
             let mut buf = text;
             wrapper.ui().text_edit_multiline(&mut buf);
@@ -396,15 +411,17 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
         wrapper.ui().end_row();
     });
 
-    ty.method(
+    ty.named_method(
         "selectable",
+        &["selected", "text"],
         |wrapper: &EguiUi, selected: bool, text: XurStr| -> bool {
             wrapper.ui().selectable_label(selected, &*text).clicked()
         },
     );
 
-    ty.method(
+    ty.named_method(
         "colored_label",
+        &["r", "g", "b", "text"],
         |wrapper: &EguiUi, r: i64, g: i64, b: i64, text: XurStr| {
             wrapper
                 .ui()
@@ -412,12 +429,13 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
         },
     );
 
-    ty.method("add_space", |wrapper: &EguiUi, amount: f64| {
+    ty.named_method("add_space", &["amount"], |wrapper: &EguiUi, amount: f64| {
         wrapper.ui().add_space(amount as f32);
     });
 
-    ty.method(
+    ty.named_method(
         "image",
+        &["tex", "width", "height"],
         |wrapper: &EguiUi, tex: Texture, width: f64, height: f64| {
             let ui = wrapper.ui();
             let sized = egui::load::SizedTexture::new(

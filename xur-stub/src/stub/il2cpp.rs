@@ -1282,9 +1282,13 @@ pub(crate) fn register(registry: &Registry) {
             });
 
         m.ty::<XurVoidBlockHook>("VoidBlockHook")
-            .method("set_blocked", |h: &XurVoidBlockHook, blocked: bool| {
-                h.0.store(blocked, std::sync::atomic::Ordering::Relaxed);
-            })
+            .named_method(
+                "set_blocked",
+                &["blocked"],
+                |h: &XurVoidBlockHook, blocked: bool| {
+                    h.0.store(blocked, std::sync::atomic::Ordering::Relaxed);
+                },
+            )
             .method("is_blocked", |h: &XurVoidBlockHook| -> bool {
                 h.0.load(std::sync::atomic::Ordering::Relaxed)
             });

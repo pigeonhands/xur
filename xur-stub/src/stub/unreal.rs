@@ -303,16 +303,21 @@ pub(crate) fn register(registry: &Registry) {
         });
 
         // set_process_event(addr: int) -> ()
-        m.function("set_process_event", |addr: i64| -> Result<(), Error> {
-            let addr = usize::try_from(addr).map_err(|_| Error::OutOfRange)?;
-            let fn_ptr: unrealkit::ProcessEventFn = unsafe { std::mem::transmute(addr) };
-            PROCESS_EVENT.set(fn_ptr).map_err(|_| Error::AlreadySet)?;
-            Ok(())
-        });
+        m.named_function(
+            "set_process_event",
+            &["addr"],
+            |addr: i64| -> Result<(), Error> {
+                let addr = usize::try_from(addr).map_err(|_| Error::OutOfRange)?;
+                let fn_ptr: unrealkit::ProcessEventFn = unsafe { std::mem::transmute(addr) };
+                PROCESS_EVENT.set(fn_ptr).map_err(|_| Error::AlreadySet)?;
+                Ok(())
+            },
+        );
 
         // set_process_event_vtable(index: int) -> ()
-        m.function(
+        m.named_function(
             "set_process_event_vtable",
+            &["index"],
             |index: i64| -> Result<(), Error> {
                 let sdk = sdk_ref()?;
                 let obj = sdk.objects().next().ok_or(Error::NotFound)?;
@@ -328,11 +333,11 @@ pub(crate) fn register(registry: &Registry) {
         // --- UObject type ---
 
         m.ty::<XurUnrealObject>("UObject")
-            .function("name", |obj: &XurUnrealObject| -> String {
+            .named_function("name", &["obj"], |obj: &XurUnrealObject| -> String {
                 let sdk = get_sdk().expect("SDK not initialized");
                 unrealkit::UObject::new(obj.0, &sdk.names).name()
             })
-            .function("full_name", |obj: &XurUnrealObject| -> String {
+            .named_function("full_name", &["obj"], |obj: &XurUnrealObject| -> String {
                 let sdk = get_sdk().expect("SDK not initialized");
                 unrealkit::UObject::new(obj.0, &sdk.names).full_name()
             })
@@ -352,15 +357,18 @@ pub(crate) fn register(registry: &Registry) {
                     .transpose()?;
                 Ok(xur_option(cx, outer))
             })
-            .method(
+            .named_method(
                 "is_a",
+                &["class_name"],
                 |this: &XurUnrealObject, class_name: XurStr| -> Result<bool, Error> {
                     let sdk = sdk_ref()?;
                     let uobj = unrealkit::UObject::new(this.0, &sdk.names);
                     Ok(uobj.is_a(&class_name))
                 },
             )
-            .function("ptr", |obj: &XurUnrealObject| -> u64 { obj.0 as u64 })
+            .named_function("ptr", &["obj"], |obj: &XurUnrealObject| -> u64 {
+                obj.0 as u64
+            })
             .raw_function("get", |cx, args| {
                 if args.len() != 2 {
                     return Err(err("`get` takes (name: str)"));
@@ -400,7 +408,7 @@ pub(crate) fn register(registry: &Registry) {
         // --- UClass type ---
 
         m.ty::<XurUnrealClass>("UClass")
-            .function("name", |cls: &XurUnrealClass| -> String {
+            .named_function("name", &["cls"], |cls: &XurUnrealClass| -> String {
                 let sdk = get_sdk().expect("SDK not initialized");
                 unrealkit::UClass::new(cls.0, &sdk.names).name()
             })
@@ -425,7 +433,7 @@ pub(crate) fn register(registry: &Registry) {
                         .collect())
                 },
             )
-            .function("instance_size", |cls: &XurUnrealClass| -> i64 {
+            .named_function("instance_size", &["cls"], |cls: &XurUnrealClass| -> i64 {
                 let sdk = get_sdk().expect("SDK not initialized");
                 unrealkit::UClass::new(cls.0, &sdk.names).instance_size() as i64
             })
@@ -523,23 +531,31 @@ pub(crate) fn register(registry: &Registry) {
         // --- UProperty type ---
 
         m.ty::<XurUnrealProperty>("UProperty")
-            .function("name", |prop: &XurUnrealProperty| -> String {
+            .named_function("name", &["prop"], |prop: &XurUnrealProperty| -> String {
                 let sdk = get_sdk().expect("SDK not initialized");
                 unrealkit::FProperty::new(prop.0, &sdk.names).name()
             })
-            .function("type_name", |prop: &XurUnrealProperty| -> String {
-                let sdk = get_sdk().expect("SDK not initialized");
-                unrealkit::FProperty::new(prop.0, &sdk.names).class_name()
-            })
-            .function("offset", |prop: &XurUnrealProperty| -> i64 {
+            .named_function(
+                "type_name",
+                &["prop"],
+                |prop: &XurUnrealProperty| -> String {
+                    let sdk = get_sdk().expect("SDK not initialized");
+                    unrealkit::FProperty::new(prop.0, &sdk.names).class_name()
+                },
+            )
+            .named_function("offset", &["prop"], |prop: &XurUnrealProperty| -> i64 {
                 let sdk = get_sdk().expect("SDK not initialized");
                 unrealkit::FProperty::new(prop.0, &sdk.names).offset() as i64
             })
-            .function("element_size", |prop: &XurUnrealProperty| -> i64 {
-                let sdk = get_sdk().expect("SDK not initialized");
-                unrealkit::FProperty::new(prop.0, &sdk.names).element_size() as i64
-            })
-            .function("ptr", |prop: &XurUnrealProperty| -> i64 {
+            .named_function(
+                "element_size",
+                &["prop"],
+                |prop: &XurUnrealProperty| -> i64 {
+                    let sdk = get_sdk().expect("SDK not initialized");
+                    unrealkit::FProperty::new(prop.0, &sdk.names).element_size() as i64
+                },
+            )
+            .named_function("ptr", &["prop"], |prop: &XurUnrealProperty| -> i64 {
                 prop.0 as usize as i64
             })
             .raw_function("read", |cx, args| {
@@ -569,31 +585,31 @@ pub(crate) fn register(registry: &Registry) {
         // --- UFunction type ---
 
         m.ty::<XurUnrealFunction>("UFunction")
-            .function("name", |f: &XurUnrealFunction| -> String {
+            .named_function("name", &["f"], |f: &XurUnrealFunction| -> String {
                 let sdk = get_sdk().expect("SDK not initialized");
                 unrealkit::UFunction::new(f.0, &sdk.names).name()
             })
-            .function("full_name", |f: &XurUnrealFunction| -> String {
+            .named_function("full_name", &["f"], |f: &XurUnrealFunction| -> String {
                 let sdk = get_sdk().expect("SDK not initialized");
                 unrealkit::UFunction::new(f.0, &sdk.names).full_name()
             })
-            .function("num_params", |f: &XurUnrealFunction| -> i64 {
+            .named_function("num_params", &["f"], |f: &XurUnrealFunction| -> i64 {
                 let sdk = get_sdk().expect("SDK not initialized");
                 unrealkit::UFunction::new(f.0, &sdk.names).num_params() as i64
             })
-            .function("params_size", |f: &XurUnrealFunction| -> i64 {
+            .named_function("params_size", &["f"], |f: &XurUnrealFunction| -> i64 {
                 let sdk = get_sdk().expect("SDK not initialized");
                 unrealkit::UFunction::new(f.0, &sdk.names).params_size() as i64
             })
-            .function("flags", |f: &XurUnrealFunction| -> i64 {
+            .named_function("flags", &["f"], |f: &XurUnrealFunction| -> i64 {
                 let sdk = get_sdk().expect("SDK not initialized");
                 unrealkit::UFunction::new(f.0, &sdk.names).function_flags() as i64
             })
-            .function("native_ptr", |f: &XurUnrealFunction| -> i64 {
+            .named_function("native_ptr", &["f"], |f: &XurUnrealFunction| -> i64 {
                 let sdk = get_sdk().expect("SDK not initialized");
                 unrealkit::UFunction::new(f.0, &sdk.names).native_func_ptr() as usize as i64
             })
-            .function("ptr", |f: &XurUnrealFunction| -> i64 {
+            .named_function("ptr", &["f"], |f: &XurUnrealFunction| -> i64 {
                 f.0 as usize as i64
             })
             .method(
@@ -612,8 +628,9 @@ pub(crate) fn register(registry: &Registry) {
                     Ok(func.params().map(|p| XurUnrealProperty(p.ptr())).collect())
                 },
             )
-            .method(
+            .named_method(
                 "hook",
+                &["detour_addr"],
                 |this: &XurUnrealFunction, detour_addr: i64| -> Result<i64, Error> {
                     let detour = usize::try_from(detour_addr).map_err(|_| Error::OutOfRange)?;
                     let sdk = sdk_ref()?;

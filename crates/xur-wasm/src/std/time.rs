@@ -25,16 +25,20 @@ pub fn register(registry: &Registry) {
                     "`time::sleep` isn't available in the browser",
                 ))
             })
-            .function("from_secs", |secs: OneOf<Secs>| -> Raise<Duration> {
-                Raise(match secs.0 {
-                    Secs::Int(n) => u64::try_from(n)
-                        .map(|n| Duration(StdDuration::from_secs(n)))
-                        .map_err(|_| RuntimeError::new(format!("{n} is not a valid duration"))),
-                    Secs::Float(f) => StdDuration::try_from_secs_f64(f)
-                        .map(Duration)
-                        .map_err(|_| RuntimeError::new(format!("{f} is not a valid duration"))),
-                })
-            })
+            .named_function(
+                "from_secs",
+                &["secs"],
+                |secs: OneOf<Secs>| -> Raise<Duration> {
+                    Raise(match secs.0 {
+                        Secs::Int(n) => u64::try_from(n)
+                            .map(|n| Duration(StdDuration::from_secs(n)))
+                            .map_err(|_| RuntimeError::new(format!("{n} is not a valid duration"))),
+                        Secs::Float(f) => StdDuration::try_from_secs_f64(f)
+                            .map(Duration)
+                            .map_err(|_| RuntimeError::new(format!("{f} is not a valid duration"))),
+                    })
+                },
+            )
             .named_function("from_millis", &["ms"], |ms: i64| {
                 Duration(StdDuration::from_millis(ms.max(0) as u64))
             });

@@ -17,16 +17,20 @@ pub(crate) fn register(registry: &Registry) {
         module
             .function("now", || Instant(time::Instant::now()))
             .raw_function_returns_xur("sleep", XurType::UNIT, time_sleep)
-            .function("from_secs", |secs: OneOf<Secs>| -> Raise<Duration> {
-                // `from_secs` takes an int or a float — a OneOf union arg.
-                let dur = match secs.0 {
-                    Secs::Int(n) => u64::try_from(n)
-                        .map(time::Duration::from_secs)
-                        .map_err(|_| RuntimeError::new(format!("{n} is not a valid duration"))),
-                    Secs::Float(f) => Ok(time::Duration::from_secs_f64(f)),
-                };
-                Raise(dur.map(Duration))
-            })
+            .named_function(
+                "from_secs",
+                &["secs"],
+                |secs: OneOf<Secs>| -> Raise<Duration> {
+                    // `from_secs` takes an int or a float — a OneOf union arg.
+                    let dur = match secs.0 {
+                        Secs::Int(n) => u64::try_from(n)
+                            .map(time::Duration::from_secs)
+                            .map_err(|_| RuntimeError::new(format!("{n} is not a valid duration"))),
+                        Secs::Float(f) => Ok(time::Duration::from_secs_f64(f)),
+                    };
+                    Raise(dur.map(Duration))
+                },
+            )
             .named_function("from_millis", &["ms"], |ms: i64| {
                 Duration(time::Duration::from_millis(ms as u64))
             });

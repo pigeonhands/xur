@@ -29,7 +29,7 @@ pub(crate) fn register(registry: &Registry) {
             let i = rand::rng().random_range(0..items.len());
             Ok(items[i].clone())
         })
-        .function("shuffle", |list: XurList| -> Value {
+        .named_function("shuffle", &["list"], |list: XurList| -> Value {
             let mut items = lock(&list.0).clone();
             let mut rng = rand::rng();
             for i in (1..items.len()).rev() {

@@ -49,63 +49,85 @@ pub(crate) fn register(registry: &Registry) {
         .method("trim", |s: &str| s.trim().to_owned())
         .method("trim_start", |s: &str| s.trim_start().to_owned())
         .method("trim_end", |s: &str| s.trim_end().to_owned())
-        .method("contains", |s: &str, part: XurStr| s.contains(&*part))
-        .method("starts_with", |s: &str, prefix: XurStr| {
+        .named_method("contains", &["part"], |s: &str, part: XurStr| {
+            s.contains(&*part)
+        })
+        .named_method("starts_with", &["prefix"], |s: &str, prefix: XurStr| {
             s.starts_with(&*prefix)
         })
-        .method("ends_with", |s: &str, suffix: XurStr| s.ends_with(&*suffix))
-        .method("replace", |s: &str, from: XurStr, to: XurStr| {
-            s.replace(&*from, &to)
+        .named_method("ends_with", &["suffix"], |s: &str, suffix: XurStr| {
+            s.ends_with(&*suffix)
         })
-        .method("split", |s: &str, separator: XurStr| {
+        .named_method(
+            "replace",
+            &["from", "to"],
+            |s: &str, from: XurStr, to: XurStr| s.replace(&*from, &to),
+        )
+        .named_method("split", &["separator"], |s: &str, separator: XurStr| {
             s.split(&*separator).map(str::to_owned).collect::<Vec<_>>()
         })
         .method("lines", |s: &str| {
             s.lines().map(str::to_owned).collect::<Vec<_>>()
         })
-        .method("repeat", |s: &str, n: u32| s.repeat(n as usize))
-        .method("pad_left", |s: &str, width: usize, fill: XurStr| {
-            pad_left(s, width, &fill)
-        })
-        .method("pad_right", |s: &str, width: usize, fill: XurStr| {
-            pad_right(s, width, &fill)
-        })
-        .method("slice", |s: &str, start: i64, end: i64| {
-            let chars: Vec<char> = s.chars().collect();
-            let len = chars.len();
-            let start = resolve_index(start, len);
-            let end = resolve_index(end, len);
-            if start >= end {
-                String::new()
-            } else {
-                chars[start..end].iter().collect()
-            }
-        })
+        .named_method("repeat", &["n"], |s: &str, n: u32| s.repeat(n as usize))
+        .named_method(
+            "pad_left",
+            &["width", "fill"],
+            |s: &str, width: usize, fill: XurStr| pad_left(s, width, &fill),
+        )
+        .named_method(
+            "pad_right",
+            &["width", "fill"],
+            |s: &str, width: usize, fill: XurStr| pad_right(s, width, &fill),
+        )
+        .named_method(
+            "slice",
+            &["start", "end"],
+            |s: &str, start: i64, end: i64| {
+                let chars: Vec<char> = s.chars().collect();
+                let len = chars.len();
+                let start = resolve_index(start, len);
+                let end = resolve_index(end, len);
+                if start >= end {
+                    String::new()
+                } else {
+                    chars[start..end].iter().collect()
+                }
+            },
+        )
         .method("chars", |s: &str| {
             s.chars().map(|c| c.to_string()).collect::<Vec<_>>()
         })
         .method("bytes", |s: &str| {
             s.bytes().map(|b| b as i64).collect::<Vec<i64>>()
         })
-        .method("insert", |s: &str, index: i64, substr: XurStr| {
-            let chars: Vec<char> = s.chars().collect();
-            let len = chars.len();
-            let pos = resolve_index(index, len);
-            let byte_pos = chars[..pos].iter().map(|c| c.len_utf8()).sum::<usize>();
-            let mut result = s.to_owned();
-            result.insert_str(byte_pos, &substr);
-            result
-        })
-        .method("remove", |s: &str, start: i64, end: i64| {
-            let mut chars: Vec<char> = s.chars().collect();
-            let len = chars.len();
-            let start = resolve_index(start, len);
-            let end = resolve_index(end, len);
-            if start < end {
-                chars.drain(start..end);
-            }
-            chars.into_iter().collect::<String>()
-        })
+        .named_method(
+            "insert",
+            &["index", "substr"],
+            |s: &str, index: i64, substr: XurStr| {
+                let chars: Vec<char> = s.chars().collect();
+                let len = chars.len();
+                let pos = resolve_index(index, len);
+                let byte_pos = chars[..pos].iter().map(|c| c.len_utf8()).sum::<usize>();
+                let mut result = s.to_owned();
+                result.insert_str(byte_pos, &substr);
+                result
+            },
+        )
+        .named_method(
+            "remove",
+            &["start", "end"],
+            |s: &str, start: i64, end: i64| {
+                let mut chars: Vec<char> = s.chars().collect();
+                let len = chars.len();
+                let start = resolve_index(start, len);
+                let end = resolve_index(end, len);
+                if start < end {
+                    chars.drain(start..end);
+                }
+                chars.into_iter().collect::<String>()
+            },
+        )
         .method("parse_int", |s: &str| {
             s.trim().parse::<i64>().map_err(|_| Error::Parse)
         })
@@ -119,14 +141,22 @@ pub(crate) fn register(registry: &Registry) {
         .method("parse_float", |s: &str| {
             s.trim().parse::<f64>().map_err(|_| Error::Parse)
         })
-        .method("find", |s: &str, needle: XurStr| -> Option<i64> {
-            s.find(&*needle)
-                .map(|byte_offset| s[..byte_offset].chars().count() as i64)
-        })
-        .method("rfind", |s: &str, needle: XurStr| -> Option<i64> {
-            s.rfind(&*needle)
-                .map(|byte_offset| s[..byte_offset].chars().count() as i64)
-        });
+        .named_method(
+            "find",
+            &["needle"],
+            |s: &str, needle: XurStr| -> Option<i64> {
+                s.find(&*needle)
+                    .map(|byte_offset| s[..byte_offset].chars().count() as i64)
+            },
+        )
+        .named_method(
+            "rfind",
+            &["needle"],
+            |s: &str, needle: XurStr| -> Option<i64> {
+                s.rfind(&*needle)
+                    .map(|byte_offset| s[..byte_offset].chars().count() as i64)
+            },
+        );
 }
 
 /// Resolve a possibly-negative char index into a clamped `usize`.

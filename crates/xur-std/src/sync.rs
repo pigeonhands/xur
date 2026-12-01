@@ -23,8 +23,9 @@ pub(crate) fn register(registry: &Registry) {
                 (Sender(sender), Receiver(Arc::new(Mutex::new(receiver))))
             })
             .ty::<Sender>("Sender")
-            .method(
+            .named_method(
                 "send",
+                &["value"],
                 |sender: &Sender, value: Value| -> Result<(), String> {
                     sender
                         .0

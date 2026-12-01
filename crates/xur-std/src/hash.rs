@@ -7,16 +7,16 @@ pub(crate) fn register(registry: &Registry) {
     // The data is only read, so borrow it (XurBytes) instead of cloning a Vec.
     registry
         .module("std::hash")
-        .function("crc32", |data: XurBytes| {
+        .named_function("crc32", &["data"], |data: XurBytes| {
             crc32fast::hash(&lock(&data.0)) as i64
         })
-        .function("sha256", |data: XurBytes| {
+        .named_function("sha256", &["data"], |data: XurBytes| {
             format!("{:x}", Sha256::digest(lock(&data.0).as_slice()))
         })
-        .function("sha256_bytes", |data: XurBytes| {
+        .named_function("sha256_bytes", &["data"], |data: XurBytes| {
             Sha256::digest(lock(&data.0).as_slice()).to_vec()
         })
-        .function("md5", |data: XurBytes| {
+        .named_function("md5", &["data"], |data: XurBytes| {
             format!("{:x}", Md5::digest(lock(&data.0).as_slice()))
         });
 }

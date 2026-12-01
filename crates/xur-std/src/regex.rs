@@ -30,17 +30,20 @@ pub(crate) fn register(registry: &Registry) {
 
         module
             .ty::<Regex>("Regex")
-            .method("is_match", |re: &Regex, text: XurStr| re.0.is_match(&text))
-            .method("find", |re: &Regex, text: XurStr| {
+            .named_method("is_match", &["text"], |re: &Regex, text: XurStr| {
+                re.0.is_match(&text)
+            })
+            .named_method("find", &["text"], |re: &Regex, text: XurStr| {
                 re.0.find(&text).map(|m| m.as_str().to_string())
             })
-            .method("find_all", |re: &Regex, text: XurStr| {
+            .named_method("find_all", &["text"], |re: &Regex, text: XurStr| {
                 re.0.find_iter(&text)
                     .map(|m| m.as_str().to_string())
                     .collect::<Vec<_>>()
             })
-            .method(
+            .named_method(
                 "captures",
+                &["text"],
                 |re: &Regex, text: XurStr| -> Opt<Vec<Option<String>>> {
                     Opt(re.0.captures(&text).map(|caps| {
                         caps.iter()
@@ -49,19 +52,21 @@ pub(crate) fn register(registry: &Registry) {
                     }))
                 },
             )
-            .method(
+            .named_method(
                 "replace",
+                &["text", "replacement"],
                 |re: &Regex, text: XurStr, replacement: XurStr| {
                     re.0.replace(&text, &*replacement).into_owned()
                 },
             )
-            .method(
+            .named_method(
                 "replace_all",
+                &["text", "replacement"],
                 |re: &Regex, text: XurStr, replacement: XurStr| {
                     re.0.replace_all(&text, &*replacement).into_owned()
                 },
             )
-            .method("split", |re: &Regex, text: XurStr| {
+            .named_method("split", &["text"], |re: &Regex, text: XurStr| {
                 re.0.split(&text).map(|s| s.to_string()).collect::<Vec<_>>()
             });
     });

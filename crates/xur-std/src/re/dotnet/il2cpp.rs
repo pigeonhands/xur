@@ -146,14 +146,19 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
 
     // --- open ---
 
-    il2cpp.function("open", |path: XurStr| -> Result<Il2CppGame, String> {
-        Game::open(&*path)
-            .map(|game| Il2CppGame(Arc::new(game)))
-            .map_err(error_text)
-    });
+    il2cpp.named_function(
+        "open",
+        &["path"],
+        |path: XurStr| -> Result<Il2CppGame, String> {
+            Game::open(&*path)
+                .map(|game| Il2CppGame(Arc::new(game)))
+                .map_err(error_text)
+        },
+    );
 
-    il2cpp.function(
+    il2cpp.named_function(
         "from_files",
+        &["metadata", "binary"],
         |metadata: XurStr, binary: XurStr| -> Result<Il2CppGame, String> {
             Game::from_files(&*metadata, &*binary)
                 .map(|game| Il2CppGame(Arc::new(game)))
@@ -161,8 +166,9 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         },
     );
 
-    il2cpp.function(
+    il2cpp.named_function(
         "from_bytes",
+        &["metadata", "binary"],
         |metadata: Vec<u8>, binary: Vec<u8>| -> Result<Il2CppGame, String> {
             Game::from_bytes(metadata, &binary)
                 .map(|game| Il2CppGame(Arc::new(game)))
@@ -177,8 +183,9 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .method("types", |g: &Il2CppGame| -> Vec<Il2CppTypeView> {
             g.0.types().map(|tv| snapshot_type(&g.0, tv)).collect()
         })
-        .method(
+        .named_method(
             "find_type",
+            &["name"],
             |g: &Il2CppGame, name: String| -> Option<Il2CppTypeView> {
                 g.0.find_type(&name).map(|tv| snapshot_type(&g.0, tv))
             },
@@ -186,16 +193,18 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .method("image_names", |g: &Il2CppGame| -> Vec<String> {
             g.0.image_names().map(|s| s.to_owned()).collect()
         })
-        .method(
+        .named_method(
             "write_assemblies",
+            &["dir"],
             |g: &Il2CppGame, dir: XurStr| -> Result<Vec<String>, String> {
                 g.0.write_assemblies(&*dir)
                     .map(|paths| paths.into_iter().map(|p| p.display().to_string()).collect())
                     .map_err(error_text)
             },
         )
-        .method(
+        .named_method(
             "bytes_at",
+            &["vaddr", "len"],
             |g: &Il2CppGame, vaddr: u64, len: usize| -> Option<Vec<u8>> {
                 g.0.bytes_at(vaddr, len)
             },
@@ -289,8 +298,9 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 }
             },
         )
-        .method(
+        .named_method(
             "find_field",
+            &["name"],
             |tv: &Il2CppTypeView, name: String| -> Option<Il2CppFieldInfo> {
                 let types: Vec<_> = tv.game.types().collect();
                 types
@@ -300,8 +310,9 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     .map(snapshot_field)
             },
         )
-        .method(
+        .named_method(
             "find_method",
+            &["name"],
             |tv: &Il2CppTypeView, name: String| -> Option<Il2CppMethodInfo> {
                 let types: Vec<_> = tv.game.types().collect();
                 types

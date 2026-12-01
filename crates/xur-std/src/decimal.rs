@@ -97,9 +97,11 @@ pub(crate) fn register(registry: &Registry) {
         .method("round", |d: &XurDecimal| -> XurDecimal {
             XurDecimal(d.0.round())
         })
-        .method("round_dp", |d: &XurDecimal, dp: i64| -> XurDecimal {
-            XurDecimal(d.0.round_dp(dp as u32))
-        })
+        .named_method(
+            "round_dp",
+            &["dp"],
+            |d: &XurDecimal, dp: i64| -> XurDecimal { XurDecimal(d.0.round_dp(dp as u32)) },
+        )
         .method("to_int", |d: &XurDecimal| -> Result<i64, Error> {
             use rust_decimal::prelude::ToPrimitive;
             d.0.to_i64().ok_or(Error::OutOfRange)

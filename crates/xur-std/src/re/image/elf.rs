@@ -29,29 +29,41 @@ pub(super) fn register(elf: &mut ModuleBuilder<'_>) {
                 .map(|s| s.name.to_owned())
                 .collect::<Vec<_>>()
         })
-        .method("section", |f: &ElfFile<'static>, name: XurStr| {
-            f.section_by_name(&name).cloned()
-        })
+        .named_method(
+            "section",
+            &["name"],
+            |f: &ElfFile<'static>, name: XurStr| f.section_by_name(&name).cloned(),
+        )
         .method("symbols", |f: &ElfFile<'static>| {
             f.symbols().map_err(error_text)
         })
-        .method("find_symbol", |f: &ElfFile<'static>, name: XurStr| {
-            f.find_symbol(&name).map_err(error_text)
-        })
+        .named_method(
+            "find_symbol",
+            &["name"],
+            |f: &ElfFile<'static>, name: XurStr| f.find_symbol(&name).map_err(error_text),
+        )
         .method("relocations", |f: &ElfFile<'static>| {
             f.relocations().map_err(error_text)
         })
-        .method("vaddr_to_offset", |f: &ElfFile<'static>, vaddr: u64| {
-            f.vaddr_to_offset(vaddr)
-        })
-        .method("offset_to_vaddr", |f: &ElfFile<'static>, offset: usize| {
-            f.offset_to_vaddr(offset)
-        })
-        .method("read", |f: &ElfFile<'static>, vaddr: u64, len: usize| {
-            f.data_at_vaddr(vaddr)
-                .and_then(|data| data.get(..len))
-                .map(<[u8]>::to_vec)
-        })
+        .named_method(
+            "vaddr_to_offset",
+            &["vaddr"],
+            |f: &ElfFile<'static>, vaddr: u64| f.vaddr_to_offset(vaddr),
+        )
+        .named_method(
+            "offset_to_vaddr",
+            &["offset"],
+            |f: &ElfFile<'static>, offset: usize| f.offset_to_vaddr(offset),
+        )
+        .named_method(
+            "read",
+            &["vaddr", "len"],
+            |f: &ElfFile<'static>, vaddr: u64, len: usize| {
+                f.data_at_vaddr(vaddr)
+                    .and_then(|data| data.get(..len))
+                    .map(<[u8]>::to_vec)
+            },
+        )
         // Relocation-resolved pointers as (location, target) virtual-address pairs.
         .method(
             "relocated_pointers",
@@ -70,14 +82,19 @@ pub(super) fn register(elf: &mut ModuleBuilder<'_>) {
 /// for a forwarding `.so`. Mirrors `pe::ImageDef`.
 fn register_image_def(elf: &mut ModuleBuilder<'_>) {
     elf.ty::<ElfImageDef>("ImageDef")
-        .function("new_shared", |class: ElfClass, machine: ElfMachine| {
-            ElfImageDef::new_shared(class, machine)
-        })
-        .method("section_index", |def: &ElfImageDef, name: XurStr| {
-            def.section_index(&name)
-        })
-        .method_mut(
+        .named_function(
+            "new_shared",
+            &["class", "machine"],
+            |class: ElfClass, machine: ElfMachine| ElfImageDef::new_shared(class, machine),
+        )
+        .named_method(
+            "section_index",
+            &["name"],
+            |def: &ElfImageDef, name: XurStr| def.section_index(&name),
+        )
+        .named_method_mut(
             "add_section",
+            &["name", "section_type", "flags", "data"],
             |def: &mut ElfImageDef,
              name: String,
              section_type: SectionType,
@@ -96,8 +113,9 @@ fn register_image_def(elf: &mut ModuleBuilder<'_>) {
             def.write_file().map_err(error_text)
         });
 
-    elf.function(
+    elf.named_function(
         "dynamic_proxy",
+        &["class", "machine", "soname", "needed"],
         |class: ElfClass, machine: ElfMachine, soname: String, needed: Vec<String>| {
             let needed: Vec<&str> = needed.iter().map(String::as_str).collect();
             ElfImageDef::dynamic_proxy(class, machine, &soname, &needed).map_err(error_text)

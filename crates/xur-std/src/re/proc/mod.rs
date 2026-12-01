@@ -153,10 +153,10 @@ fn register_in(registry: &Registry, proc: &mut ModuleBuilder<'_>) {
             .map(|ps| ps.map(wrap_proc).collect::<Vec<_>>())
             .map_err(error_text)
     })
-    .function("by_pid", |pid: u32| {
+    .named_function("by_pid", &["pid"], |pid: u32| {
         Process::by_pid(pid).map(wrap_proc).map_err(error_text)
     })
-    .function("by_name", |name: XurStr| {
+    .named_function("by_name", &["name"], |name: XurStr| {
         Process::by_name(&*name)
             .map(|ps| ps.map(wrap_proc).collect::<Vec<_>>())
             .map_err(error_text)
@@ -189,19 +189,32 @@ fn register_in(registry: &Registry, proc: &mut ModuleBuilder<'_>) {
         .method("pointer_width", |h: &Handle| {
             h.0.pointer_width().map_err(error_text)
         })
-        .method("read", |h: &Handle, address: u64, len: usize| {
-            h.0.read_vec(addr(address), len).map_err(error_text)
-        })
-        .method("write", |h: &Handle, address: u64, bytes: Vec<u8>| {
-            h.0.write_bytes(addr(address), &bytes).map_err(error_text)
-        })
-        .method("read_pointer", |h: &Handle, address: u64, width: usize| {
-            h.0.read_pointer(addr(address), width)
-                .map(|a| a.get() as u64)
-                .map_err(error_text)
-        })
-        .method(
+        .named_method(
+            "read",
+            &["address", "len"],
+            |h: &Handle, address: u64, len: usize| {
+                h.0.read_vec(addr(address), len).map_err(error_text)
+            },
+        )
+        .named_method(
+            "write",
+            &["address", "bytes"],
+            |h: &Handle, address: u64, bytes: Vec<u8>| {
+                h.0.write_bytes(addr(address), &bytes).map_err(error_text)
+            },
+        )
+        .named_method(
+            "read_pointer",
+            &["address", "width"],
+            |h: &Handle, address: u64, width: usize| {
+                h.0.read_pointer(addr(address), width)
+                    .map(|a| a.get() as u64)
+                    .map_err(error_text)
+            },
+        )
+        .named_method(
             "resolve_pointer_chain",
+            &["base", "offsets"],
             |h: &Handle, base: u64, offsets: Vec<i64>| {
                 let offsets: Vec<isize> = offsets.into_iter().map(|o| o as isize).collect();
                 h.0.resolve_pointer_chain(addr(base), &offsets)
@@ -210,44 +223,50 @@ fn register_in(registry: &Registry, proc: &mut ModuleBuilder<'_>) {
             },
         )
         .method("regions", |h: &Handle| h.0.regions().map_err(error_text))
-        .method("region_at", |h: &Handle, address: u64| {
+        .named_method("region_at", &["address"], |h: &Handle, address: u64| {
             h.0.region_at(addr(address)).map_err(error_text)
         })
         .method("modules", |h: &Handle| h.0.modules().map_err(error_text))
-        .method("module", |h: &Handle, name: XurStr| {
+        .named_method("module", &["name"], |h: &Handle, name: XurStr| {
             h.0.module(&*name).map_err(error_text)
         })
-        .method("module_at", |h: &Handle, address: u64| {
+        .named_method("module_at", &["address"], |h: &Handle, address: u64| {
             h.0.module_at(addr(address)).map_err(error_text)
         })
         .method("mapped_images", |h: &Handle| {
             h.0.mapped_images().map_err(error_text)
         })
-        .method("mapped_image", |h: &Handle, name: XurStr| {
+        .named_method("mapped_image", &["name"], |h: &Handle, name: XurStr| {
             h.0.mapped_image(&*name).map_err(error_text)
         })
         // `method` is a `LoadMethod` value: `LoadMethod::Loader` (the OS
         // loader) or `LoadMethod::ManualMap` (mapped directly, without the
         // OS loader's involvement or module-list entry).
-        .method(
+        .named_method(
             "load_library",
+            &["path", "method"],
             |h: &Handle, path: String, method: LoadMethod| {
                 h.0.load_library(path, method).map_err(error_text)
             },
         )
-        .method("map_image", |h: &Handle, bytes: Vec<u8>| {
+        .named_method("map_image", &["bytes"], |h: &Handle, bytes: Vec<u8>| {
             h.0.map_image(&bytes).map_err(error_text)
         })
-        .method("inject_bytes", |h: &Handle, bytes: Vec<u8>| {
+        .named_method("inject_bytes", &["bytes"], |h: &Handle, bytes: Vec<u8>| {
             h.0.inject_bytes(&bytes)
                 .map(|a| a.get() as u64)
                 .map_err(error_text)
         })
-        .method("execute_remote", |h: &Handle, address: u64, arg: u64| {
-            h.0.execute_remote(addr(address), arg).map_err(error_text)
-        })
-        .method(
+        .named_method(
+            "execute_remote",
+            &["address", "arg"],
+            |h: &Handle, address: u64, arg: u64| {
+                h.0.execute_remote(addr(address), arg).map_err(error_text)
+            },
+        )
+        .named_method(
             "execute_remote_detached",
+            &["address", "arg"],
             |h: &Handle, address: u64, arg: u64| {
                 h.0.execute_remote_detached(addr(address), arg)
                     .map_err(error_text)

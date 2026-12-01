@@ -43,18 +43,30 @@ pub fn register(registry: &Registry) {
                 let level = level_arg(cx, args.get(1))?;
                 xur::runtime::convert::into_value(cx, SubscriberBuilder(level))
             })
-            .method("with_target", |b: &SubscriberBuilder, _: bool| b.clone())
-            .method("with_file", |b: &SubscriberBuilder, _: bool| b.clone())
-            .method("with_line_number", |b: &SubscriberBuilder, _: bool| {
+            .named_method("with_target", &["_"], |b: &SubscriberBuilder, _: bool| {
                 b.clone()
             })
-            .method("with_ansi", |b: &SubscriberBuilder, _: bool| b.clone())
+            .named_method("with_file", &["_"], |b: &SubscriberBuilder, _: bool| {
+                b.clone()
+            })
+            .named_method(
+                "with_line_number",
+                &["_"],
+                |b: &SubscriberBuilder, _: bool| b.clone(),
+            )
+            .named_method("with_ansi", &["_"], |b: &SubscriberBuilder, _: bool| {
+                b.clone()
+            })
             .method("json", SubscriberBuilder::clone)
             .method("pretty", SubscriberBuilder::clone)
             .method("compact", SubscriberBuilder::clone)
-            .method("with_filter", |b: &SubscriberBuilder, _: XurStr| b.clone())
+            .named_method("with_filter", &["_"], |b: &SubscriberBuilder, _: XurStr| {
+                b.clone()
+            })
             .method("truncate", SubscriberBuilder::clone)
-            .method("to_file", |b: &SubscriberBuilder, _: XurStr| b.clone())
+            .named_method("to_file", &["_"], |b: &SubscriberBuilder, _: XurStr| {
+                b.clone()
+            })
             .method("to_stderr", SubscriberBuilder::clone)
             .method("init", move |b: &SubscriberBuilder| {
                 installed.store(b.0, Ordering::Relaxed);

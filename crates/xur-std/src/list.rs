@@ -19,17 +19,21 @@ pub(crate) fn register(registry: &Registry) {
         .builtin(BuiltinType::List)
         .method("len", |list: &[Value]| -> i64 { list.len() as i64 })
         .method("is_empty", |list: &[Value]| -> bool { list.is_empty() })
-        .method_mut("push", |list: &mut Vec<Value>, item: Value| {
+        .named_method_mut("push", &["item"], |list: &mut Vec<Value>, item: Value| {
             list.push(item);
         })
         .method_mut("pop", |list: &mut Vec<Value>| -> Opt<Value> {
             Opt(list.pop())
         })
-        .method("get", |list: &[Value], index: i64| -> Opt<Value> {
-            Opt(usize::try_from(index)
-                .ok()
-                .and_then(|i| list.get(i).cloned()))
-        })
+        .named_method(
+            "get",
+            &["index"],
+            |list: &[Value], index: i64| -> Opt<Value> {
+                Opt(usize::try_from(index)
+                    .ok()
+                    .and_then(|i| list.get(i).cloned()))
+            },
+        )
         .method("first", |list: &[Value]| -> Opt<Value> {
             Opt(list.first().cloned())
         })
@@ -45,8 +49,9 @@ pub(crate) fn register(registry: &Registry) {
             items.insert(index, item.clone());
             Ok(Value::Unit)
         })
-        .method_mut(
+        .named_method_mut(
             "remove",
+            &["index"],
             |list: &mut Vec<Value>, index: i64| -> Raise<Value> {
                 Raise((|| {
                     let index = position(index, list.len(), list.len())?;
@@ -54,16 +59,18 @@ pub(crate) fn register(registry: &Registry) {
                 })())
             },
         )
-        .method("contains", |list: &[Value], item: Value| -> bool {
-            list.contains(&item)
-        })
+        .named_method(
+            "contains",
+            &["item"],
+            |list: &[Value], item: Value| -> bool { list.contains(&item) },
+        )
         .method_mut("clear", |list: &mut Vec<Value>| {
             list.clear();
         })
         .method_mut("reverse", |list: &mut Vec<Value>| {
             list.reverse();
         })
-        .method("extend", |list: &XurList, other: XurList| {
+        .named_method("extend", &["other"], |list: &XurList, other: XurList| {
             // Copy first: `xs.extend(xs)` locks the same list twice.
             let others = lock(&other.0).clone();
             lock(&list.0).extend(others);
@@ -297,15 +304,19 @@ pub(crate) fn register(registry: &Registry) {
             }
             Value::list(result)
         })
-        .method("slice", |list: &[Value], start: i64, end: i64| -> Value {
-            let len = list.len();
-            let start = resolve_index(start, len);
-            let end = resolve_index(end, len);
-            if start >= end {
-                return Value::list(Vec::new());
-            }
-            Value::list(list[start..end].to_vec())
-        })
+        .named_method(
+            "slice",
+            &["start", "end"],
+            |list: &[Value], start: i64, end: i64| -> Value {
+                let len = list.len();
+                let start = resolve_index(start, len);
+                let end = resolve_index(end, len);
+                if start >= end {
+                    return Value::list(Vec::new());
+                }
+                Value::list(list[start..end].to_vec())
+            },
+        )
         .method("dedup", |list: &[Value]| -> Value {
             let mut result: Vec<Value> = Vec::new();
             for item in list {
@@ -381,17 +392,21 @@ pub(crate) fn register(registry: &Registry) {
                 Ok(Opt(Some(best.clone())))
             })())
         })
-        .method("zip", |list: &XurList, other: XurList| -> Value {
-            // with_pair locks once when `xs.zip(xs)` aliases, twice otherwise.
-            with_pair(&list.0, &other.0, |left, right| {
-                let result = left
-                    .iter()
-                    .zip(right.iter())
-                    .map(|(a, b)| Value::list(vec![a.clone(), b.clone()]))
-                    .collect();
-                Value::list(result)
-            })
-        });
+        .named_method(
+            "zip",
+            &["other"],
+            |list: &XurList, other: XurList| -> Value {
+                // with_pair locks once when `xs.zip(xs)` aliases, twice otherwise.
+                with_pair(&list.0, &other.0, |left, right| {
+                    let result = left
+                        .iter()
+                        .zip(right.iter())
+                        .map(|(a, b)| Value::list(vec![a.clone(), b.clone()]))
+                        .collect();
+                    Value::list(result)
+                })
+            },
+        );
 }
 
 fn compare(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {

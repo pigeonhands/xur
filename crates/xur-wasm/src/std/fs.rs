@@ -86,20 +86,28 @@ pub fn register(registry: &Registry, fs: &SharedFs) {
     let create_fs = fs.clone();
     module
         .ty::<File>("File")
-        .function("open", move |path: XurStr| -> Result<File, IoError> {
-            let path = normalize(&path);
-            // Fail now, as the native `open` does, if it can't be read.
-            open_fs.lock().read(&path).map_err(IoError::from)?;
-            Ok(File::new(&open_fs, path))
-        })
-        .function("create", move |path: XurStr| -> Result<File, IoError> {
-            let path = normalize(&path);
-            create_fs
-                .lock()
-                .write(&path, Vec::new())
-                .map_err(IoError::from)?;
-            Ok(File::new(&create_fs, path))
-        })
+        .named_function(
+            "open",
+            &["path"],
+            move |path: XurStr| -> Result<File, IoError> {
+                let path = normalize(&path);
+                // Fail now, as the native `open` does, if it can't be read.
+                open_fs.lock().read(&path).map_err(IoError::from)?;
+                Ok(File::new(&open_fs, path))
+            },
+        )
+        .named_function(
+            "create",
+            &["path"],
+            move |path: XurStr| -> Result<File, IoError> {
+                let path = normalize(&path);
+                create_fs
+                    .lock()
+                    .write(&path, Vec::new())
+                    .map_err(IoError::from)?;
+                Ok(File::new(&create_fs, path))
+            },
+        )
         .method("read_to_string", |file: &File| -> Result<String, IoError> {
             let mut handle = lock(&file.0);
             let data = handle.fs.lock().read(&handle.path)?;
@@ -108,7 +116,7 @@ pub fn register(registry: &Registry, fs: &SharedFs) {
             handle.pos = data.len();
             Ok(text)
         })
-        .method("write", |file: &File, contents: XurStr| {
+        .named_method("write", &["contents"], |file: &File, contents: XurStr| {
             let handle = lock(&file.0);
             handle
                 .fs

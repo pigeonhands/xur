@@ -39,22 +39,28 @@ pub(crate) fn register(registry: &Registry) {
 
         module
             .ty::<RequestBuilder>("RequestBuilder")
-            .method(
+            .named_method(
                 "header",
+                &["name", "value"],
                 |rb: &RequestBuilder, name: XurStr, value: XurStr| {
                     configured_rb(rb, |rb| {
                         rb.headers.push((name.to_string(), value.to_string()))
                     })
                 },
             )
-            .method("bearer_auth", |rb: &RequestBuilder, token: XurStr| {
-                configured_rb(rb, |rb| {
-                    rb.headers
-                        .push(("authorization".into(), format!("Bearer {}", &*token)))
-                })
-            })
-            .method(
+            .named_method(
+                "bearer_auth",
+                &["token"],
+                |rb: &RequestBuilder, token: XurStr| {
+                    configured_rb(rb, |rb| {
+                        rb.headers
+                            .push(("authorization".into(), format!("Bearer {}", &*token)))
+                    })
+                },
+            )
+            .named_method(
                 "basic_auth",
+                &["user", "pass"],
                 |rb: &RequestBuilder, user: XurStr, pass: XurStr| {
                     configured_rb(rb, |rb| {
                         let encoded = base64_encode(format!("{}:{}", &*user, &*pass).as_bytes());
@@ -63,19 +69,24 @@ pub(crate) fn register(registry: &Registry) {
                     })
                 },
             )
-            .method("body", |rb: &RequestBuilder, body: OneOf<Body>| {
-                let bytes = match body.0 {
-                    Body::Text(s) => s.as_bytes().to_vec(),
-                    Body::Bytes(b) => lock(&b.0).clone(),
-                };
-                configured_rb(rb, |rb| rb.body = Some(bytes))
-            })
+            .named_method(
+                "body",
+                &["body"],
+                |rb: &RequestBuilder, body: OneOf<Body>| {
+                    let bytes = match body.0 {
+                        Body::Text(s) => s.as_bytes().to_vec(),
+                        Body::Bytes(b) => lock(&b.0).clone(),
+                    };
+                    configured_rb(rb, |rb| rb.body = Some(bytes))
+                },
+            )
             .raw_function_returns::<RequestBuilder>("json_body", rb_json_body)
-            .method("timeout", |rb: &RequestBuilder, secs: u64| {
+            .named_method("timeout", &["secs"], |rb: &RequestBuilder, secs: u64| {
                 configured_rb(rb, |rb| rb.timeout_secs = Some(secs))
             })
-            .method(
+            .named_method(
                 "query",
+                &["key", "value"],
                 |rb: &RequestBuilder, key: XurStr, value: XurStr| {
                     configured_rb(rb, |rb| {
                         rb.query_params.push((key.to_string(), value.to_string()))
@@ -94,13 +105,17 @@ pub(crate) fn register(registry: &Registry) {
             })
             .raw_function_returns::<Vec<u8>>("bytes", resp_bytes)
             .raw_function("json", resp_json)
-            .method("header", |r: &Response, name: XurStr| -> Option<String> {
-                let lower = name.to_lowercase();
-                r.headers
-                    .iter()
-                    .find(|(k, _)| k.to_lowercase() == lower)
-                    .map(|(_, v)| v.clone())
-            })
+            .named_method(
+                "header",
+                &["name"],
+                |r: &Response, name: XurStr| -> Option<String> {
+                    let lower = name.to_lowercase();
+                    r.headers
+                        .iter()
+                        .find(|(k, _)| k.to_lowercase() == lower)
+                        .map(|(_, v)| v.clone())
+                },
+            )
             .method("headers", |r: &Response| -> Value {
                 let fields: Vec<(xur_span::Symbol, Value)> = r
                     .headers

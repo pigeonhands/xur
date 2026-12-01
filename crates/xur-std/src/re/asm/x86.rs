@@ -52,20 +52,23 @@ impl std::fmt::Display for Insn {
 pub(super) fn register(_registry: &Registry, asm: &mut ModuleBuilder<'_>) {
     let mut x86 = asm.submodule("x86");
 
-    x86.function(
+    x86.named_function(
         "decode",
+        &["bitness", "data", "ip"],
         |bitness: i64, data: XurBytes, ip: OptionalArg<i64>| -> Raise<Vec<Insn>> {
             Raise(decode_insns(bitness, &data, ip.0))
         },
     )
-    .function(
+    .named_function(
         "encode",
+        &["bitness", "insns", "ip"],
         |bitness: i64, insns: Vec<Insn>, ip: OptionalArg<i64>| -> Raise<Result<Vec<u8>, String>> {
             Raise(encode_insns(bitness, &insns, ip.0))
         },
     )
-    .function(
+    .named_function(
         "format",
+        &["insn", "syntax"],
         |insn: Insn, syntax: OptionalArg<XurStr>| -> Raise<String> {
             // An unknown syntax is a programmer typo; format returns the string
             // directly and raises, like the original.
@@ -171,13 +174,15 @@ fn register_insn(x86: &mut ModuleBuilder<'_>) {
         .method("code", |insn: &Insn| format!("{:?}", insn.0.code()))
         // ── operands ──
         .method("op_count", |insn: &Insn| insn.0.op_count())
-        .method("op_kind", |insn: &Insn, n: u32| {
+        .named_method("op_kind", &["n"], |insn: &Insn, n: u32| {
             format!("{:?}", insn.0.op_kind(n))
         })
-        .method("op_register", |insn: &Insn, n: u32| {
+        .named_method("op_register", &["n"], |insn: &Insn, n: u32| {
             format!("{:?}", insn.0.op_register(n))
         })
-        .method("immediate", |insn: &Insn, n: u32| insn.0.immediate(n))
+        .named_method("immediate", &["n"], |insn: &Insn, n: u32| {
+            insn.0.immediate(n)
+        })
         .method("near_branch_target", |insn: &Insn| {
             insn.0.near_branch_target()
         })
@@ -226,8 +231,9 @@ fn register_insn(x86: &mut ModuleBuilder<'_>) {
             format!("{:?}", insn.0.segment_prefix())
         })
         // ── formatting ──
-        .method(
+        .named_method(
             "format",
+            &["syntax"],
             |insn: &Insn, syntax: OptionalArg<XurStr>| -> Raise<String> {
                 Raise(format_with(syntax.0.as_deref().unwrap_or("masm"), &insn.0))
             },

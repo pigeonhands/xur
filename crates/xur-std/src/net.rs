@@ -43,7 +43,7 @@ macro_rules! stream {
 
             /// Registers the methods every stream has.
             fn methods(ty: &mut TypeBuilder<'_, $name>) {
-                ty.method("write", |stream: &$name, text: XurStr| {
+                ty.named_method("write", &["text"], |stream: &$name, text: XurStr| {
                     lock(&stream.writer)
                         .write_all(text.as_bytes())
                         .map_err(IoError::from)
@@ -55,7 +55,7 @@ macro_rules! stream {
                         .map(|_| line)
                         .map_err(IoError::from)
                 })
-                .method("read", |stream: &$name, max: u32| {
+                .named_method("read", &["max"], |stream: &$name, max: u32| {
                     let mut buffer = vec![0; max as usize];
                     let read = lock(&stream.reader)
                         .read(&mut buffer)
@@ -101,7 +101,7 @@ pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::net", |module| {
         module
             .ty::<TcpListener>("TcpListener")
-            .function("bind", |address: XurStr| {
+            .named_function("bind", &["address"], |address: XurStr| {
                 net::TcpListener::bind(&*address)
                     .map(|listener| TcpListener(Arc::new(listener)))
                     .map_err(IoError::from)
@@ -120,20 +120,21 @@ pub(crate) fn register(registry: &Registry) {
             });
         let mut stream = module.ty::<TcpStream>("TcpStream");
         TcpStream::methods(&mut stream);
-        stream.function("connect", |address: XurStr| {
+        stream.named_function("connect", &["address"], |address: XurStr| {
             let socket = net::TcpStream::connect(&*address).map_err(IoError::from)?;
             TcpStream::new(socket).map_err(IoError::from)
         });
 
         module
             .ty::<UdpSocket>("UdpSocket")
-            .function("bind", |address: XurStr| {
+            .named_function("bind", &["address"], |address: XurStr| {
                 net::UdpSocket::bind(&*address)
                     .map(|socket| UdpSocket(Arc::new(socket)))
                     .map_err(IoError::from)
             })
-            .method(
+            .named_method(
                 "send_to",
+                &["text", "address"],
                 |socket: &UdpSocket, text: XurStr, address: XurStr| {
                     socket
                         .0
@@ -141,7 +142,7 @@ pub(crate) fn register(registry: &Registry) {
                         .map_err(IoError::from)
                 },
             )
-            .method("recv_from", |socket: &UdpSocket, max: u32| {
+            .named_method("recv_from", &["max"], |socket: &UdpSocket, max: u32| {
                 let mut buffer = vec![0; max as usize];
                 let (read, from) = socket.0.recv_from(&mut buffer).map_err(IoError::from)?;
                 let text = String::from_utf8_lossy(&buffer[..read]).into_owned();
@@ -166,7 +167,7 @@ fn register_unix(module: &mut ModuleBuilder<'_>) {
 
     module
         .ty::<UnixListener>("UnixListener")
-        .function("bind", |path: XurStr| {
+        .named_function("bind", &["path"], |path: XurStr| {
             unix::UnixListener::bind(&*path)
                 .map(|listener| UnixListener(Arc::new(listener)))
                 .map_err(IoError::from)
@@ -177,7 +178,7 @@ fn register_unix(module: &mut ModuleBuilder<'_>) {
         });
     let mut stream = module.ty::<UnixStream>("UnixStream");
     UnixStream::methods(&mut stream);
-    stream.function("connect", |path: XurStr| {
+    stream.named_function("connect", &["path"], |path: XurStr| {
         let socket = unix::UnixStream::connect(&*path).map_err(IoError::from)?;
         UnixStream::new(socket).map_err(IoError::from)
     });

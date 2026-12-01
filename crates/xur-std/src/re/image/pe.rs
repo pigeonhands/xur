@@ -51,7 +51,7 @@ pub(super) fn register(registry: &Registry, pe: &mut ModuleBuilder<'_>) {
         .method("section_names", |f: &PEFile<'static>| {
             f.sections.0.0.iter().map(section_name).collect::<Vec<_>>()
         })
-        .method("section", |f: &PEFile<'static>, name: XurStr| {
+        .named_method("section", &["name"], |f: &PEFile<'static>, name: XurStr| {
             f.sections
                 .0
                 .0
@@ -88,19 +88,21 @@ pub(super) fn register(registry: &Registry, pe: &mut ModuleBuilder<'_>) {
     // change it or compute things facet cannot.
     pe.ty::<PEImageDef>("ImageDef")
         .function("new_dll", PEImageDef::new_dll)
-        .function("parse", |data: Vec<u8>| {
+        .named_function("parse", &["data"], |data: Vec<u8>| {
             PEImageDef::parse(&data).map_err(error_text)
         })
-        .function("open", |path: XurStr| {
+        .named_function("open", &["path"], |path: XurStr| {
             let data = std::fs::read(&*path).map_err(error_text)?;
             PEImageDef::parse(&data).map_err(error_text)
         })
-        .method("section", |def: &PEImageDef, name: XurStr| {
+        .named_method("section", &["name"], |def: &PEImageDef, name: XurStr| {
             def.sections.by_name(&name).cloned()
         })
-        .method("read_at_rva", |def: &PEImageDef, rva: u32, len: usize| {
-            def.read_at_rva(rva, len).map(<[u8]>::to_vec)
-        })
+        .named_method(
+            "read_at_rva",
+            &["rva", "len"],
+            |def: &PEImageDef, rva: u32, len: usize| def.read_at_rva(rva, len).map(<[u8]>::to_vec),
+        )
         .method("exports", |def: &PEImageDef| {
             def.read_export_table().map_err(error_text)
         })
@@ -110,17 +112,23 @@ pub(super) fn register(registry: &Registry, pe: &mut ModuleBuilder<'_>) {
         .method("image_base", |def: &PEImageDef| {
             def.optional_header.windows_specific_fields.image_base()
         })
-        .method_mut("set_entry_point", |def: &mut PEImageDef, rva: u32| {
-            def.optional_header.standard_fields.address_of_entry_point = rva;
-        })
-        .method_mut(
+        .named_method_mut(
+            "set_entry_point",
+            &["rva"],
+            |def: &mut PEImageDef, rva: u32| {
+                def.optional_header.standard_fields.address_of_entry_point = rva;
+            },
+        )
+        .named_method_mut(
             "write_at_rva",
+            &["rva", "data"],
             |def: &mut PEImageDef, rva: u32, data: Vec<u8>| {
                 def.write_at_rva(rva, &data).map_err(error_text)
             },
         )
-        .method_mut(
+        .named_method_mut(
             "add_section",
+            &["name", "flags", "data"],
             |def: &mut PEImageDef, name: String, flags: u32, data: Vec<u8>| {
                 let section: &mut SectionHeap =
                     def.new_section(name, SectionFlags::from_bits_retain(flags));
@@ -128,8 +136,9 @@ pub(super) fn register(registry: &Registry, pe: &mut ModuleBuilder<'_>) {
                 section.virtual_address
             },
         )
-        .method_mut(
+        .named_method_mut(
             "add_exports",
+            &["dll_name", "exports"],
             |def: &mut PEImageDef, dll_name: String, exports: Vec<(String, u32)>| {
                 let exports: Vec<_> = exports
                     .into_iter()
@@ -139,8 +148,9 @@ pub(super) fn register(registry: &Registry, pe: &mut ModuleBuilder<'_>) {
                     .map_err(error_text)
             },
         )
-        .method_mut(
+        .named_method_mut(
             "add_imports",
+            &["dll_name", "symbols"],
             |def: &mut PEImageDef, dll_name: String, symbols: Vec<String>| {
                 let symbol_refs: Vec<&str> = symbols.iter().map(String::as_str).collect();
                 def.add_import_table(&[(dll_name.as_str(), &symbol_refs)])

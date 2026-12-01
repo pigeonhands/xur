@@ -82,16 +82,17 @@ pub(crate) fn register(registry: &Registry) {
     methods
         .method("len", |bytes: &[u8]| -> i64 { bytes.len() as i64 })
         .method("is_empty", |bytes: &[u8]| -> bool { bytes.is_empty() })
-        .method_mut("push", |bytes: &mut Vec<u8>, byte: i64| {
+        .named_method_mut("push", &["byte"], |bytes: &mut Vec<u8>, byte: i64| {
             bytes.push(byte as u8);
         })
-        .method("extend", |bytes: &XurBytes, other: XurBytes| {
+        .named_method("extend", &["other"], |bytes: &XurBytes, other: XurBytes| {
             // Copy first: `data.extend(data)` locks the same buffer twice.
             let other = lock(&other.0).clone();
             lock(&bytes.0).extend(other);
         })
-        .method(
+        .named_method(
             "find",
+            &["needle"],
             |bytes: &XurBytes, needle: XurBytes| -> Option<i64> {
                 // with_pair locks once when `data.find(data)` aliases the receiver,
                 // twice otherwise — no clone, no double-lock deadlock.
@@ -100,8 +101,9 @@ pub(crate) fn register(registry: &Registry) {
                 })
             },
         )
-        .method(
+        .named_method(
             "starts_with",
+            &["prefix"],
             |bytes: &XurBytes, prefix: XurBytes| -> bool {
                 with_pair(&bytes.0, &prefix.0, |bytes, prefix| {
                     bytes.starts_with(&prefix[..])
@@ -117,14 +119,19 @@ pub(crate) fn register(registry: &Registry) {
         .method("to_list", |bytes: &[u8]| -> Vec<i64> {
             bytes.iter().map(|&b| b as i64).collect()
         })
-        .method("get", |bytes: &[u8], index: i64| -> Option<i64> {
-            usize::try_from(index)
-                .ok()
-                .and_then(|i| bytes.get(i).copied())
-                .map(|b| b as i64)
-        })
-        .method(
+        .named_method(
+            "get",
+            &["index"],
+            |bytes: &[u8], index: i64| -> Option<i64> {
+                usize::try_from(index)
+                    .ok()
+                    .and_then(|i| bytes.get(i).copied())
+                    .map(|b| b as i64)
+            },
+        )
+        .named_method(
             "slice",
+            &["start", "end"],
             |bytes: &[u8], start: i64, end: i64| -> Result<Vec<u8>, Error> {
                 let s = usize::try_from(start).map_err(|_| Error::OutOfRange)?;
                 let e = usize::try_from(end).map_err(|_| Error::OutOfRange)?;

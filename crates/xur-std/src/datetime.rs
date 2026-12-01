@@ -61,26 +61,30 @@ pub(crate) fn register(registry: &Registry) {
             .method("timestamp_millis", |d: &DateTime| d.0.timestamp_millis())
             .method("weekday", |d: &DateTime| d.0.format("%A").to_string())
             .method("iso", |d: &DateTime| d.0.to_rfc3339())
-            .method("format", |d: &DateTime, fmt: XurStr| {
+            .named_method("format", &["fmt"], |d: &DateTime, fmt: XurStr| {
                 d.0.format(&fmt).to_string()
             })
-            .method("add_days", |d: &DateTime, n: i64| {
+            .named_method("add_days", &["n"], |d: &DateTime, n: i64| {
                 DateTime(d.0 + chrono::TimeDelta::days(n))
             })
-            .method("add_hours", |d: &DateTime, n: i64| {
+            .named_method("add_hours", &["n"], |d: &DateTime, n: i64| {
                 DateTime(d.0 + chrono::TimeDelta::hours(n))
             })
-            .method("add_minutes", |d: &DateTime, n: i64| {
+            .named_method("add_minutes", &["n"], |d: &DateTime, n: i64| {
                 DateTime(d.0 + chrono::TimeDelta::minutes(n))
             })
-            .method("add_seconds", |d: &DateTime, n: i64| {
+            .named_method("add_seconds", &["n"], |d: &DateTime, n: i64| {
                 DateTime(d.0 + chrono::TimeDelta::seconds(n))
             })
-            .method("add_weeks", |d: &DateTime, n: i64| {
+            .named_method("add_weeks", &["n"], |d: &DateTime, n: i64| {
                 DateTime(d.0 + chrono::TimeDelta::weeks(n))
             })
-            .method("add_months", |d: &DateTime, n: i64| add_months(d, n))
-            .method("add_years", |d: &DateTime, n: i64| add_months(d, n * 12));
+            .named_method("add_months", &["n"], |d: &DateTime, n: i64| {
+                add_months(d, n)
+            })
+            .named_method("add_years", &["n"], |d: &DateTime, n: i64| {
+                add_months(d, n * 12)
+            });
     });
 }
 

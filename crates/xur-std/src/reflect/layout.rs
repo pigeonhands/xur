@@ -608,7 +608,7 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
         });
     module
         .ty::<Layout>("Layout")
-        .function("new", |name: String| {
+        .named_function("new", &["name"], |name: String| {
             Layout(Arc::new(LayoutData::empty(name, None)))
         })
         .method("name", |l: &Layout| l.0.name.clone())
@@ -701,15 +701,20 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
         })
         // Reading untrusted bytes is recoverable (a bad offset/length is a
         // normal parse failure), so return a Result rather than a fatal raise.
-        .method(
+        .named_method(
             "read",
+            &["data", "offset"],
             |l: &Layout, data: XurBytes, offset: usize| -> Res<Value> {
                 Res(l.read(&lock(&data.0), offset).map_err(|e| e.to_string()))
             },
         )
-        .method("from_bytes", |l: &Layout, data: XurBytes| -> Res<Value> {
-            Res(l.read(&lock(&data.0), 0).map_err(|e| e.to_string()))
-        })
+        .named_method(
+            "from_bytes",
+            &["data"],
+            |l: &Layout, data: XurBytes| -> Res<Value> {
+                Res(l.read(&lock(&data.0), 0).map_err(|e| e.to_string()))
+            },
+        )
         .raw_function("write", |cx, args| {
             let [_, Value::Bytes(data), Value::Int(offset), value] = args else {
                 return Err(RuntimeError::new(

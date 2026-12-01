@@ -52,41 +52,57 @@ pub(super) fn register(re: &mut ModuleBuilder<'_>) {
         .method("image_base", |i: &AnyImage<'static>| {
             i.as_pe().map(PeImage::image_base)
         })
-        .method("bytes", |i: &AnyImage<'static>, vaddr: u64, len: usize| {
-            i.bytes(vaddr, len).map(<[u8]>::to_vec)
+        .named_method(
+            "bytes",
+            &["vaddr", "len"],
+            |i: &AnyImage<'static>, vaddr: u64, len: usize| i.bytes(vaddr, len).map(<[u8]>::to_vec),
+        )
+        .named_method("u8", &["vaddr"], |i: &AnyImage<'static>, vaddr: u64| {
+            i.u8(vaddr)
         })
-        .method("u8", |i: &AnyImage<'static>, vaddr: u64| i.u8(vaddr))
-        .method("u32", |i: &AnyImage<'static>, vaddr: u64| i.u32(vaddr))
-        .method("pointer", |i: &AnyImage<'static>, vaddr: u64| {
-            i.pointer(vaddr)
+        .named_method("u32", &["vaddr"], |i: &AnyImage<'static>, vaddr: u64| {
+            i.u32(vaddr)
         })
-        .method(
+        .named_method(
+            "pointer",
+            &["vaddr"],
+            |i: &AnyImage<'static>, vaddr: u64| i.pointer(vaddr),
+        )
+        .named_method(
             "pointer_at",
+            &["base", "index"],
             |i: &AnyImage<'static>, base: u64, index: u64| i.pointer_at(base, index),
         )
-        .method(
+        .named_method(
             "pointers",
+            &["vaddr", "count"],
             |i: &AnyImage<'static>, vaddr: u64, count: u64| i.pointers(vaddr, count),
         )
-        .method("c_str", |i: &AnyImage<'static>, vaddr: u64| i.c_str(vaddr))
-        .method("is_mapped", |i: &AnyImage<'static>, vaddr: u64| {
-            i.is_mapped(vaddr)
+        .named_method("c_str", &["vaddr"], |i: &AnyImage<'static>, vaddr: u64| {
+            i.c_str(vaddr)
         })
+        .named_method(
+            "is_mapped",
+            &["vaddr"],
+            |i: &AnyImage<'static>, vaddr: u64| i.is_mapped(vaddr),
+        )
         .method("data_segments", |i: &AnyImage<'static>| i.data_segments())
         .method("exports", |i: &AnyImage<'static>| {
             i.exports().map_err(crate::error_text)
         })
         // --- edit -> write flow (format-neutral, mutates in place) ---
-        .method_mut(
+        .named_method_mut(
             "add_section",
+            &["name", "data", "perms"],
             |i: &mut AnyImage<'static>, name: String, data: Vec<u8>, perms: String| {
                 let perms = section_permissions(&perms)?;
                 i.add_section(&name, &data, perms)
                     .map_err(crate::error_text)
             },
         )
-        .method_mut(
+        .named_method_mut(
             "write_at_vaddr",
+            &["vaddr", "data"],
             |i: &mut AnyImage<'static>, vaddr: u64, data: Vec<u8>| {
                 i.write_at_vaddr(vaddr, &data).map_err(crate::error_text)
             },

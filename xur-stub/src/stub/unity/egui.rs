@@ -170,7 +170,7 @@ pub(crate) fn register(registry: &Registry) {
         });
 
         let mut ty = m.ty_existing::<EguiCtx>();
-        ty.method("key", |_ctx: &EguiCtx, name: XurStr| -> bool {
+        ty.named_method("key", &["name"], |_ctx: &EguiCtx, name: XurStr| -> bool {
             // An unknown key name is simply "not pressed" (false), matching the
             // overlay egui `key` and the `if f1 && !f1_down` toggle pattern.
             parse_keycode(&name).is_some_and(|code| input::key(code).unwrap_or(false))

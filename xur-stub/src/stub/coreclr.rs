@@ -598,8 +598,9 @@ pub(crate) fn register(registry: &Registry) {
 
 fn register_runtime(m: &mut ModuleBuilder<'_>) {
     m.ty::<CoreClrRuntime>("Runtime")
-        .method(
+        .named_method(
             "method",
+            &["assembly", "type_name", "method"],
             |_this: &CoreClrRuntime,
              assembly: XurStr,
              type_name: XurStr,
@@ -612,8 +613,9 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
                     .map_err(|e| Error::Clr(e.to_string()))
             },
         )
-        .method(
+        .named_method(
             "find_method",
+            &["assembly", "type_name", "method", "param_count"],
             |_this: &CoreClrRuntime,
              assembly: XurStr,
              type_name: XurStr,
@@ -628,24 +630,27 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
                     .map_err(|e| Error::Clr(e.to_string()))
             },
         )
-        .method(
+        .named_method(
             "load_assembly",
+            &["path"],
             |_this: &CoreClrRuntime, path: XurStr| -> Result<(), Error> {
                 let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
                 rt.load_assembly(&*path)
                     .map_err(|e| Error::Clr(e.to_string()))
             },
         )
-        .method(
+        .named_method(
             "type_names",
+            &["assembly"],
             |_this: &CoreClrRuntime, assembly: XurStr| -> Result<Vec<String>, Error> {
                 let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
                 rt.type_names(&assembly)
                     .map_err(|e| Error::Clr(e.to_string()))
             },
         )
-        .method(
+        .named_method(
             "method_names",
+            &["assembly", "type_name"],
             |_this: &CoreClrRuntime,
              assembly: XurStr,
              type_name: XurStr|
@@ -854,8 +859,9 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             #[cfg(not(target_arch = "x86_64"))]
             None
         })
-        .method(
+        .named_method(
             "patch_precode_target",
+            &["new_target"],
             |p: &MethodPtr, new_target: MethodPtr| -> Result<(), Error> {
                 if p.0 == 0 {
                     return Err(Error::NullPointer);
@@ -886,8 +892,9 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             #[cfg(not(target_arch = "x86_64"))]
             Err(RuntimeError::new("call_string only supported on x86_64"))
         })
-        .method(
+        .named_method(
             "peek_bytes",
+            &["count"],
             |p: &MethodPtr, count: i64| -> Result<String, Error> {
                 if p.0 == 0 {
                     return Err(Error::NullPointer);
@@ -896,8 +903,9 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 Ok(unsafe { hao_runtime::jit::peek_bytes(p.0, n) })
             },
         )
-        .method(
+        .named_method(
             "read_bytes",
+            &["count"],
             |p: &MethodPtr, count: i64| -> Result<Vec<u8>, Error> {
                 if p.0 == 0 {
                     return Err(Error::NullPointer);
@@ -919,8 +927,9 @@ fn register_managed_object(m: &mut ModuleBuilder<'_>) {
         .method("non_null", |o: &ManagedObject| -> Option<ManagedObject> {
             if o.0 == 0 { None } else { Some(*o) }
         })
-        .method(
+        .named_method(
             "read_i64",
+            &["offset"],
             |o: &ManagedObject, offset: i64| -> Result<i64, Error> {
                 let addr = (o.0 as isize + offset as isize) as usize;
                 check_readable(addr, 8).map_err(Error::Memory)?;
@@ -931,8 +940,9 @@ fn register_managed_object(m: &mut ModuleBuilder<'_>) {
         // pointer that may legitimately be null (the caller checks `.is_null()`)
         // and chains (`x.deref(8).deref(16)`); only genuinely unreadable memory is
         // a fault worth raising, which the draw-error handler reports with its span.
-        .method(
+        .named_method(
             "deref",
+            &["offset"],
             |o: &ManagedObject, offset: i64| -> Raise<ManagedObject> {
                 Raise((|| {
                     let addr = (o.0 as isize + offset as isize) as usize;
@@ -943,24 +953,27 @@ fn register_managed_object(m: &mut ModuleBuilder<'_>) {
                 })())
             },
         )
-        .method(
+        .named_method(
             "read_u8",
+            &["offset"],
             |o: &ManagedObject, offset: i64| -> Result<i64, Error> {
                 let addr = (o.0 as isize + offset as isize) as usize;
                 check_readable(addr, 1).map_err(Error::Memory)?;
                 Ok(unsafe { std::ptr::read(addr as *const u8) } as i64)
             },
         )
-        .method(
+        .named_method(
             "read_i32",
+            &["offset"],
             |o: &ManagedObject, offset: i64| -> Result<i64, Error> {
                 let addr = (o.0 as isize + offset as isize) as usize;
                 check_readable(addr, 4).map_err(Error::Memory)?;
                 Ok(unsafe { std::ptr::read_unaligned(addr as *const i32) } as i64)
             },
         )
-        .method(
+        .named_method(
             "write_i32",
+            &["offset", "value"],
             |o: &ManagedObject, offset: i64, value: i64| -> Result<(), Error> {
                 let addr = (o.0 as isize + offset as isize) as usize;
                 check_readable(addr, 4).map_err(Error::Memory)?;
@@ -974,8 +987,9 @@ fn register_managed_object(m: &mut ModuleBuilder<'_>) {
                 read_clr_string(o.0).map_err(Error::Memory)
             },
         )
-        .method(
+        .named_method(
             "read_bytes",
+            &["offset", "count"],
             |o: &ManagedObject, offset: i64, count: i64| -> Result<Vec<u8>, Error> {
                 let n = count.max(0) as usize;
                 let addr = (o.0 as isize + offset as isize) as usize;

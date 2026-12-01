@@ -15,20 +15,22 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     sig.function("string", || DotnetTypeSig(TypeSig::STRING));
     sig.function("object", || DotnetTypeSig(TypeSig::OBJECT));
     sig.function("intptr", || DotnetTypeSig(TypeSig::NATIVE_INT));
-    sig.function("sz_array", |elem: DotnetTypeSig| {
+    sig.named_function("sz_array", &["elem"], |elem: DotnetTypeSig| {
         DotnetTypeSig(TypeSig::sz_array(elem.0))
     });
 
-    sig.function(
+    sig.named_function(
         "method_static",
+        &["ret", "params"],
         |ret: DotnetTypeSig, params: Vec<DotnetTypeSig>| -> DotnetMethodSig {
             let param_sigs = params.into_iter().map(|p| p.0).collect();
             DotnetMethodSig(MethodSig::new_static(ret.0, param_sigs))
         },
     );
 
-    sig.function(
+    sig.named_function(
         "method_instance",
+        &["ret", "params"],
         |ret: DotnetTypeSig, params: Vec<DotnetTypeSig>| -> DotnetMethodSig {
             let param_sigs = params.into_iter().map(|p| p.0).collect();
             DotnetMethodSig(MethodSig::new_instance(ret.0, param_sigs))

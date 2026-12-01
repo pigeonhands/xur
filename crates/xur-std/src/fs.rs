@@ -77,10 +77,10 @@ pub(crate) fn register(registry: &Registry) {
             },
         )
         .ty::<File>("File")
-        .function("open", |path: XurStr| {
+        .named_function("open", &["path"], |path: XurStr| {
             fs::File::open(&*path).map(File::new).map_err(IoError::from)
         })
-        .function("create", |path: XurStr| {
+        .named_function("create", &["path"], |path: XurStr| {
             fs::File::create(&*path)
                 .map(File::new)
                 .map_err(IoError::from)
@@ -92,7 +92,7 @@ pub(crate) fn register(registry: &Registry) {
                 .map(|_| contents)
                 .map_err(IoError::from)
         })
-        .method("write", |file: &File, contents: XurStr| {
+        .named_method("write", &["contents"], |file: &File, contents: XurStr| {
             lock(&file.0)
                 .write_all(contents.as_bytes())
                 .map_err(IoError::from)
