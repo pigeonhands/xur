@@ -11,6 +11,8 @@ use xur_vm::Vm;
 
 mod stub;
 
+pub use stub::{MODULE_FEATURES, register as register_modules};
+
 const STACK_SIZE: usize = 256 << 20;
 const LOG_PATH: &str = "/tmp/xur-stub.log";
 
@@ -141,7 +143,8 @@ struct Script {
     path: PathBuf,
 }
 
-#[ctor::ctor]
+#[cfg_attr(feature = "init", ctor::ctor)]
+#[cfg_attr(not(feature = "init"), allow(dead_code))]
 fn init() {
     xur_std::set_invoked_by("stub");
     init_logging();

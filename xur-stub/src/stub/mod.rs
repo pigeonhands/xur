@@ -40,7 +40,23 @@ pub(crate) fn script_error(cx: &dyn Context, e: &RuntimeError) -> String {
     s
 }
 
-pub(crate) fn register(registry: &Registry) {
+/// The cargo feature of xur-stub that provides each `std::stub` module, by
+/// path prefix (the longest match wins), for generated docs.
+pub const MODULE_FEATURES: &[(&str, &str)] = &[
+    ("std::stub::coreclr", "hao-runtime"),
+    ("std::stub::godot", "godot"),
+    ("std::stub::hooking", "hooking"),
+    ("std::stub::il2cpp", "il2cpp-runtime"),
+    ("std::stub::overlay", "overlay"),
+    ("std::stub::re::godot", "godot"),
+    ("std::stub::re::il2cpp_runtime", "il2cpp-runtime"),
+    ("std::stub::re::unity", "il2cpp-unity"),
+    ("std::stub::unity::egui", "egui"),
+    ("std::stub::unreal", "unreal"),
+];
+
+/// Registers the stub-only `std::stub` modules in `registry`.
+pub fn register(registry: &Registry) {
     re::register(registry);
     #[cfg(feature = "il2cpp-unity")]
     time::register(registry);

@@ -7,7 +7,8 @@ repository.workspace = true
 description = "Shared library that embeds the Xur VM — load via LD_PRELOAD or inject into a process"
 
 [lib]
-crate-type = ["cdylib"]
+# The rlib is for xur-doc, which documents the stub's modules (without `init`).
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 xur-resolve.workspace = true
@@ -15,7 +16,7 @@ xur-runtime.workspace = true
 xur-std = { workspace = true, default-features = false, features = ["os"] }
 xur-vm.workspace = true
 xur-span.workspace = true
-ctor = "0.4"
+ctor = { version = "0.4", optional = true }
 facet.workspace = true
 hao-il2cpp-runtime = { workspace = true, optional = true }
 hao-il2cpp-unity = { workspace = true, optional = true }
@@ -40,7 +41,10 @@ libc.workspace = true
 procodile = { version = "0.3.4" }
 
 [features]
-default = ["il2cpp-runtime", "il2cpp-unity", "godot", "hooking", "unreal", "egui", "overlay", "xur-http", "xur-regex", "xur-datetime", "xur-json", "xur-re", "xur-gui", "xur-random", "xur-hash", "xur-decimal"]
+# Start the stub when it's loaded (the #[ctor] initializer). Off for xur-doc,
+# which links the stub as a library to document its modules.
+init = ["dep:ctor"]
+default = ["init", "il2cpp-runtime", "il2cpp-unity", "godot", "hooking", "unreal", "egui", "overlay", "xur-http", "xur-regex", "xur-datetime", "xur-json", "xur-re", "xur-gui", "xur-random", "xur-hash", "xur-decimal"]
 hooking = ["dep:hooking", "xur-re-asm"]
 hao-runtime = ["dep:hao-runtime", "hooking"]
 il2cpp-runtime = ["dep:hao-il2cpp-runtime", "dep:libloading", "hooking"]
