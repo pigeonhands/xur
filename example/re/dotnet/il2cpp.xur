@@ -26,8 +26,18 @@ fn main() -> Result<()> {
         if ty.base_type_name() != () {
             io::println("  extends {}", ty.base_type_name());
         }
+        // Enum types expose their named members directly.
+        for pair in ty.enum_values() {
+            io::println("  = {} ({})", pair.0, pair.1);
+        }
         for field in ty.fields() {
-            io::println("  field: {} {}", field.type_name(), field.name());
+            // `constant()` decodes a const/enum field's compile-time value.
+            match field.constant() {
+                Some(value) => {
+                    io::println("  field: {} {} = {}", field.type_name(), field.name(), value)
+                }
+                None => io::println("  field: {} {}", field.type_name(), field.name()),
+            }
         }
         for method in ty.methods() {
             io::println("  method: {}", method);

@@ -15,6 +15,7 @@
 use std::sync::Arc;
 
 use facet::Facet;
+use hao::dotnet::entries::ConstantValue;
 use hao_il2cpp::{FieldView, Game, MethodView, ParameterView, TypeView};
 use xur_runtime::convert::into_value;
 use xur_runtime::registry::{ElemHint, ModuleBuilder, XurType};
@@ -62,6 +63,7 @@ struct Il2CppFieldInfo {
     name: String,
     type_name: String,
     is_static: bool,
+    constant: Option<ConstantValue>,
 }
 
 impl std::fmt::Display for Il2CppFieldInfo {
@@ -119,6 +121,7 @@ fn snapshot_field(view: FieldView<'_>) -> Il2CppFieldInfo {
         name: view.name().to_owned(),
         type_name: view.type_name(),
         is_static: view.is_static(),
+        constant: view.constant(),
     }
 }
 
@@ -164,6 +167,23 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             ));
         };
         match Game::from_files(metadata.as_ref(), binary.as_ref()) {
+            Ok(game) => {
+                let v = into_value(cx, Il2CppGame(Arc::new(game)))?;
+                Ok(result(cx, Ok(v)))
+            }
+            Err(e) => Ok(result(cx, Err(error_text(e)))),
+        }
+    });
+
+    il2cpp.raw_function_returns::<Il2CppGame>("from_bytes", |cx, args| {
+        let [Value::Bytes(metadata), Value::Bytes(binary)] = args else {
+            return Err(RuntimeError::new(
+                "`from_bytes` takes (metadata_bytes, binary_bytes)",
+            ));
+        };
+        let metadata = metadata.lock().unwrap().clone();
+        let binary = binary.lock().unwrap();
+        match Game::from_bytes(metadata, &binary) {
             Ok(game) => {
                 let v = into_value(cx, Il2CppGame(Arc::new(game)))?;
                 Ok(result(cx, Ok(v)))
@@ -302,6 +322,19 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 .find(|t| t.index() == tv.index)
                 .and_then(|t| t.base_type_name())
         })
+        .method("enum_values", |tv: &Il2CppTypeView| -> Vec<(String, i64)> {
+            let types: Vec<_> = tv.game.types().collect();
+            types
+                .iter()
+                .find(|t| t.index() == tv.index)
+                .map(|t| {
+                    t.enum_values()
+                        .into_iter()
+                        .map(|(name, value)| (name.to_owned(), value))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
         .raw_function_returns_xur("fields", XurType::list::<Il2CppFieldInfo>(), |cx, args| {
             let [this] = args else {
                 return Err(RuntimeError::new("`fields` takes no arguments"));
@@ -359,7 +392,10 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .ty::<Il2CppFieldInfo>("FieldView")
         .method("name", |f: &Il2CppFieldInfo| f.name.clone())
         .method("type_name", |f: &Il2CppFieldInfo| f.type_name.clone())
-        .method("is_static", |f: &Il2CppFieldInfo| f.is_static);
+        .method("is_static", |f: &Il2CppFieldInfo| f.is_static)
+        .method("constant", |f: &Il2CppFieldInfo| -> Option<ConstantValue> {
+            f.constant.clone()
+        });
 
     il2cpp
         .ty::<Il2CppMethodInfo>("MethodView")
