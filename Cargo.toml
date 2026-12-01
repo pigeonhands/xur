@@ -2,7 +2,9 @@
 resolver = "3"
 # Executables live in top-level folders; their libraries in crates/.
 members = ["xur", "xur-stub", "crates/*"]
-exclude = ["crates/xur-jit"]
+# xur-wasm builds xur-std without its host-OS modules; in the workspace the
+# CLI members would turn them back on (features unify), so it stands alone.
+exclude = ["crates/xur-jit", "crates/xur-wasm"]
 default-members = ["xur"]
 
 [workspace.package]

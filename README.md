@@ -632,6 +632,7 @@ Manpages are in [`doc/man/`](doc/man): `xur(1)` for the CLI and
 | [![crates.io](https://img.shields.io/crates/v/xur-vm)](https://crates.io/crates/xur-vm) | [`xur-vm`](crates/xur-vm) | Bytecode interpreter |
 | [![crates.io](https://img.shields.io/crates/v/xur-jit)](https://crates.io/crates/xur-jit) | [`xur-jit`](crates/xur-jit) | Cranelift JIT (not yet implemented) |
 | [![crates.io](https://img.shields.io/crates/v/xur-std)](https://crates.io/crates/xur-std) | [`xur-std`](crates/xur-std) | Standard library, prelude and native modules |
+| [![crates.io](https://img.shields.io/crates/v/xur-wasm)](https://crates.io/crates/xur-wasm) | [`xur-wasm`](crates/xur-wasm) | Xur in the browser: wasm-bindgen session, in-memory fs, `web` rendering |
 
 ## Development
 

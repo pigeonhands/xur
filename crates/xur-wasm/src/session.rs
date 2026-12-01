@@ -1,0 +1,452 @@
+//! Running programs and inspecting compiler stages against a session's
+//! filesystem. Plain Rust (no wasm-bindgen) so it is tested natively.
+
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use serde::Serialize;
+use web_time::Instant;
+use xur::ast::NodeIdGen;
+use xur::bytecode::{ItemIndex, ItemRef};
+use xur::errors::{Diag, Emitter, Level};
+use xur::parser::Lexer;
+use xur::resolve::Program;
+use xur::runtime::Registry;
+use xur::span::{SourceMap, Span};
+use xur::vm::Vm;
+
+use crate::vfs::{Change, SharedFs, normalize};
+use crate::web::Render;
+
+/// A diagnostic, rendered for the console and located for the editor.
+#[derive(Clone, Debug, Serialize)]
+pub struct Diagnostic {
+    /// `"error"` or `"warning"`.
+    pub level: String,
+    pub message: String,
+    /// ariadne's report, with ANSI colours.
+    pub rendered: String,
+    /// The file the primary span is in, if it has one.
+    pub file: Option<String>,
+    /// UTF-16 offsets into that file, as editors count.
+    pub from: usize,
+    pub to: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RunOutput {
+    /// Whether the program compiled and `main` returned without error.
+    pub ok: bool,
+    pub stdout: String,
+    pub stderr: String,
+    /// What the program rendered with `web::show`, in order.
+    pub html: Vec<String>,
+    pub diagnostics: Vec<Diagnostic>,
+    /// Files the program wrote or removed.
+    pub changes: Vec<Change>,
+    pub millis: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Inspection {
+    pub text: String,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// A growable buffer the VM writes into, readable afterwards.
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl Captured {
+    fn take(&self) -> String {
+        let bytes = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+impl Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub struct Session {
+    fs: SharedFs,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        // Lets scripts tell where they run (`std::xur::invoked_by()`);
+        // only the first call takes effect.
+        xur::std::set_invoked_by("web");
+        Self {
+            fs: SharedFs::default(),
+        }
+    }
+}
+
+impl Session {
+    pub fn fs(&self) -> &SharedFs {
+        &self.fs
+    }
+
+    /// The standard library as the browser has it: xur-std without its
+    /// host-OS modules, plus our replacements and `web`.
+    fn registry(&self, render: &Render) -> Arc<Registry> {
+        let registry = xur::std::registry();
+        crate::std::register(&registry, &self.fs);
+        crate::web::register(&registry, render);
+        Arc::new(registry)
+    }
+
+    /// Compiles the program rooted at `entry` and runs its `main`.
+    pub fn run(&self, entry: &str) -> RunOutput {
+        let started = Instant::now();
+        let entry = normalize(entry);
+        let render = Render::default();
+        let registry = self.registry(&render);
+
+        let mut out = RunOutput {
+            ok: false,
+            stdout: String::new(),
+            stderr: String::new(),
+            html: Vec::new(),
+            diagnostics: Vec::new(),
+            changes: Vec::new(),
+            millis: 0.0,
+        };
+
+        let loaded = Program::load(
+            Path::new(&entry),
+            Box::new(self.fs.clone()),
+            Box::new(Arc::clone(&registry)),
+            Some(xur::std::PRELUDE),
+        );
+        let (program, diags) = match loaded {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                out.stderr = format!("couldn't load `{entry}`: {error}\n");
+                out.millis = started.elapsed().as_secs_f64() * 1e3;
+                return out;
+            }
+        };
+
+        let failed = diags.iter().any(|d| d.level == Level::Error);
+        out.diagnostics = diagnostics(&program.krate.source_map, &diags);
+        if failed {
+            out.millis = started.elapsed().as_secs_f64() * 1e3;
+            return out;
+        }
+
+        let (stdout, stderr) = (Captured::default(), Captured::default());
+        let vm = Vm::new(program, registry, Box::new(stdout.clone()));
+        vm.set_stderr(Box::new(stderr.clone()));
+        let result = vm.run_main();
+        vm.flush_stdout();
+
+        let program = vm.program();
+        let source_map = &program.krate.source_map;
+        out.diagnostics
+            .extend(diagnostics(source_map, &vm.take_diagnostics()));
+        out.stdout = stdout.take();
+        out.stderr = stderr.take();
+        match result {
+            Ok(_) => out.ok = true,
+            Err(error) => match error.span {
+                Some(span) => out
+                    .diagnostics
+                    .extend(diagnostics(source_map, &[error.into_diag(span)])),
+                None => {
+                    let mut text = format!("\x1b[31mError:\x1b[0m {}\n", error.message);
+                    for note in &error.notes {
+                        text.push_str(&format!("  {note}\n"));
+                    }
+                    out.stderr.push_str(&text);
+                }
+            },
+        }
+        out.html = render.take();
+        out.changes = self.fs.lock().take_changes();
+        out.millis = started.elapsed().as_secs_f64() * 1e3;
+        out
+    }
+
+    /// One row per token: position, kind, and the text it covers.
+    pub fn tokens(&self, path: &str) -> Inspection {
+        self.with_file(path, |source_map, file| {
+            let (tokens, errors) = Lexer::for_file(file).tokenise();
+            let mut text = String::new();
+            for token in &tokens {
+                let position = file.line_col(token.span.start).to_string();
+                let kind = token.kind.to_string();
+                text.push_str(&format!(
+                    "{position:<8} {kind:<10} {}\n",
+                    file.slice(token.span)
+                ));
+            }
+            let diags: Vec<Diag> = errors.into_iter().map(Diag::from).collect();
+            Inspection {
+                text,
+                diagnostics: diagnostics(source_map, &diags),
+            }
+        })
+    }
+
+    /// The module's syntax tree, with `Err` nodes where parsing failed.
+    pub fn ast(&self, path: &str) -> Inspection {
+        self.with_file(path, |source_map, file| {
+            let (module, diags) = xur::parser::parse_file(file, &mut NodeIdGen::default());
+            Inspection {
+                text: format!("{module:#?}\n"),
+                diagnostics: diagnostics(source_map, &diags),
+            }
+        })
+    }
+
+    /// The bytecode of every function and constant in the root module.
+    pub fn bytecode(&self, entry: &str) -> Inspection {
+        let entry = normalize(entry);
+        let registry = self.registry(&Render::default());
+        let loaded = Program::load(
+            Path::new(&entry),
+            Box::new(self.fs.clone()),
+            Box::new(registry),
+            Some(xur::std::PRELUDE),
+        );
+        let (program, diags) = match loaded {
+            Ok(loaded) => loaded,
+            Err(error) => return failed_inspection(&entry, &error),
+        };
+        let diagnostics = diagnostics(&program.krate.source_map, &diags);
+        if diags.iter().any(|d| d.level == Level::Error) {
+            return Inspection {
+                text: String::new(),
+                diagnostics,
+            };
+        }
+
+        let items = ItemIndex::new(&program);
+        let root = program.krate.root;
+        let mut defs: Vec<_> = items
+            .iter()
+            .filter_map(|(def, item)| match item {
+                ItemRef::Fn { item, module, .. } if module == root => Some((item.body.span, def)),
+                ItemRef::Const { item, module } if module == root => Some((item.expr.span, def)),
+                _ => None,
+            })
+            .collect();
+        defs.sort_by_key(|(span, _)| span.start);
+        let mut text = String::new();
+        for (_, def) in defs {
+            if let Some(function) = xur::bytecode::lower(&program, &items, def) {
+                text.push_str(&format!(
+                    "{}\n",
+                    xur::bytecode::display_function(&function, program.resolutions())
+                ));
+            }
+        }
+        Inspection { text, diagnostics }
+    }
+
+    fn with_file(
+        &self,
+        path: &str,
+        f: impl FnOnce(&SourceMap, &xur::span::SourceFile) -> Inspection,
+    ) -> Inspection {
+        let path = normalize(path);
+        let src = match self.fs.lock().read_to_string(&path) {
+            Ok(src) => src,
+            Err(error) => return failed_inspection(&path, &error),
+        };
+        let mut source_map = SourceMap::new();
+        let file = source_map.add_file(path, src);
+        f(&source_map, &file)
+    }
+}
+
+fn failed_inspection(path: &str, error: &io::Error) -> Inspection {
+    Inspection {
+        text: format!("couldn't load `{path}`: {error}\n"),
+        diagnostics: Vec::new(),
+    }
+}
+
+fn diagnostics(source_map: &SourceMap, diags: &[Diag]) -> Vec<Diagnostic> {
+    let emitter = Emitter::new(source_map).with_color(true);
+    diags
+        .iter()
+        .map(|diag| {
+            let mut rendered = Vec::new();
+            // Writing to a Vec can't fail; a rendering bug shouldn't hide the message.
+            if emitter.emit(diag, &mut rendered).is_err() || rendered.is_empty() {
+                rendered = format!("{}: {}\n", diag.level, diag.message).into_bytes();
+            }
+            let (file, from, to) = locate(source_map, diag.span);
+            Diagnostic {
+                level: diag.level.to_string(),
+                message: diag.message.clone(),
+                rendered: String::from_utf8_lossy(&rendered).into_owned(),
+                file,
+                from,
+                to,
+            }
+        })
+        .collect()
+}
+
+/// The file `span` is in and its UTF-16 offsets within it. The prelude and
+/// spans that point nowhere come back without a file.
+fn locate(source_map: &SourceMap, span: Span) -> (Option<String>, usize, usize) {
+    if source_map.files().is_empty() || (span.start == 0 && span.end == 0) {
+        return (None, 0, 0);
+    }
+    let file = source_map.lookup_file(span.start);
+    if !file.contains(span.start) && span.start != file.end() {
+        return (None, 0, 0);
+    }
+    let utf16 = |pos: usize| {
+        let local = pos.saturating_sub(file.start).min(file.src.len());
+        let local = (0..=local)
+            .rev()
+            .find(|&i| file.src.is_char_boundary(i))
+            .unwrap_or(0);
+        file.src[..local].encode_utf16().count()
+    };
+    let end = span.end.clamp(span.start, file.end());
+    (Some(file.name.clone()), utf16(span.start), utf16(end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(files: &[(&str, &str)]) -> Session {
+        let session = Session::default();
+        for (path, src) in files {
+            session.fs().lock().put(path, src.as_bytes().to_vec());
+        }
+        session
+    }
+
+    #[test]
+    fn runs_hello_world() {
+        let s = session(&[(
+            "/main.xur",
+            "fn main() { std::io::println(\"hi {}\", 1 + 1); std::io::eprintln(\"e\"); }",
+        )]);
+        let out = s.run("main.xur");
+        assert!(out.ok, "{:?}", out.diagnostics);
+        assert_eq!(out.stdout, "hi 2\n");
+        assert_eq!(out.stderr, "e\n");
+    }
+
+    #[test]
+    fn imports_from_the_filesystem() {
+        let s = session(&[
+            (
+                "/main.xur",
+                "const lib = std::import(\"./lib/math.xur\");\nfn main() { std::io::println(\"{}\", lib::double(21)); }",
+            ),
+            ("/lib/math.xur", "pub fn double(x: i64) -> i64 { x * 2 }"),
+        ]);
+        let out = s.run("/main.xur");
+        assert!(out.ok, "{:?}", out.diagnostics);
+        assert_eq!(out.stdout, "42\n");
+    }
+
+    #[test]
+    fn scripts_read_and_write_files() {
+        let s = session(&[(
+            "/main.xur",
+            r#"
+            use std::{fs, io};
+            fn main() -> Result<(), io::Error> {
+                let data = fs::read("samples/in.bin")?;
+                fs::create_dir_all("out")?;
+                fs::write_bytes("out/copy.bin", data)?;
+                fs::write("notes.txt", "done")?;
+                Ok(())
+            }"#,
+        )]);
+        s.fs().lock().put("/samples/in.bin", vec![0x4d, 0x5a]);
+        let out = s.run("/main.xur");
+        assert!(out.ok, "{:?} {}", out.diagnostics, out.stderr);
+        let paths: Vec<_> = out.changes.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(paths, ["/notes.txt", "/out/copy.bin"]);
+        assert_eq!(s.fs().lock().read("/out/copy.bin").unwrap(), [0x4d, 0x5a]);
+    }
+
+    #[test]
+    fn compile_errors_are_located() {
+        let s = session(&[("/main.xur", "fn main() {\n    let x = ;\n}")]);
+        let out = s.run("/main.xur");
+        assert!(!out.ok);
+        let d = out.diagnostics.first().expect("a diagnostic");
+        assert_eq!(d.level, "error");
+        assert_eq!(d.file.as_deref(), Some("/main.xur"));
+        assert!(d.from >= 12 && d.from <= d.to, "{d:?}");
+        assert!(d.rendered.contains("main.xur"), "{}", d.rendered);
+    }
+
+    #[test]
+    fn runtime_errors_are_reported() {
+        let s = session(&[("/main.xur", "fn main() { std::panic(\"boom\"); }")]);
+        let out = s.run("/main.xur");
+        assert!(!out.ok);
+        let all = format!(
+            "{}{}",
+            out.stderr,
+            out.diagnostics
+                .iter()
+                .map(|d| d.rendered.as_str())
+                .collect::<String>()
+        );
+        assert!(all.contains("boom"), "{all}");
+    }
+
+    #[test]
+    fn missing_entry() {
+        let out = Session::default().run("/nope.xur");
+        assert!(!out.ok);
+        assert!(out.stderr.contains("/nope.xur"));
+    }
+
+    #[test]
+    fn time_and_log_work_without_a_host() {
+        let s = session(&[(
+            "/main.xur",
+            r#"
+            use std::{log, time};
+            fn main() {
+                let t = time::now();
+                log::debug("hidden");
+                log::subscriber().with_max_level(log::Level::Debug).init();
+                log::debug("shown {}", 1);
+                let _ = t.elapsed().millis();
+            }"#,
+        )]);
+        let out = s.run("/main.xur");
+        assert!(out.ok, "{:?} {}", out.diagnostics, out.stderr);
+        assert!(!out.stderr.contains("hidden"));
+        assert!(out.stderr.contains("shown 1"), "{}", out.stderr);
+    }
+
+    #[test]
+    fn inspects_stages() {
+        let s = session(&[("/main.xur", "fn main() { let x = 1; }")]);
+        assert!(s.tokens("/main.xur").text.contains("<ident>"));
+        assert!(s.ast("/main.xur").text.contains("Fn"));
+        let bytecode = s.bytecode("/main.xur");
+        assert!(bytecode.diagnostics.is_empty());
+        assert!(bytecode.text.contains("main"), "{}", bytecode.text);
+    }
+}

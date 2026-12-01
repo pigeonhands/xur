@@ -1,0 +1,244 @@
+//! Helpers for looking at data: hex dumps, key/value tables and download
+//! links for files a script wrote.
+
+use xur::runtime::registry::ModuleBuilder;
+use xur::runtime::{Context, RunResult, RuntimeError, Value, lock};
+
+use super::{escape, html_of, list_arg, node, text_of};
+use crate::vfs::normalize;
+
+/// Past this many bytes, `hexdump` stops and says how many it left out.
+const HEXDUMP_LIMIT: usize = 64 * 1024;
+
+pub fn register(module: &mut ModuleBuilder<'_>) {
+    module
+        .named_raw_function("hexdump", &["data", "offset", "len"], |cx, args| {
+            let usage = || {
+                RuntimeError::new(
+                    "`web::hexdump` takes bytes, then optionally the offset to label the first \
+                     byte with and how many bytes to show",
+                )
+            };
+            let (data, rest) = args.split_first().ok_or_else(usage)?;
+            let base = match rest.first() {
+                None => 0,
+                Some(Value::Int(offset)) => offset.to_i64().unwrap_or(0).max(0) as u64,
+                Some(Value::Ptr(addr)) => *addr,
+                Some(_) => return Err(usage()),
+            };
+            let limit = match rest.get(1) {
+                None => HEXDUMP_LIMIT,
+                Some(Value::Int(len)) => len.to_usize().unwrap_or(0).min(HEXDUMP_LIMIT),
+                Some(_) => return Err(usage()),
+            };
+            if rest.len() > 2 {
+                return Err(usage());
+            }
+            let bytes = bytes_arg(data)?;
+            node(cx, hexdump(&bytes, base, limit))
+        })
+        .named_raw_function("kv", &["value"], |cx, args| {
+            let [value] = args else {
+                return Err(RuntimeError::new(
+                    "`web::kv` takes a map, a struct or a list of pairs",
+                ));
+            };
+            let mut html = String::from("<table class=\"xw-kv\"><tbody>");
+            for (key, value) in pairs(cx, value)? {
+                html.push_str(&format!(
+                    "<tr><th>{}</th><td>{}</td></tr>",
+                    escape(&key),
+                    html_of(cx, &value)?
+                ));
+            }
+            html.push_str("</tbody></table>");
+            node(cx, html)
+        })
+        .named_raw_function("download", &["path", "label"], |cx, args| {
+            let (path, label) = match args {
+                [Value::Str(path)] => (path.to_string(), None),
+                [Value::Str(path), label] => (path.to_string(), Some(text_of(cx, label))),
+                _ => {
+                    return Err(RuntimeError::new(
+                        "`web::download` takes a file path and an optional label",
+                    ));
+                }
+            };
+            let path = normalize(&path);
+            let label = label.unwrap_or_else(|| path.rsplit('/').next().unwrap_or("").to_owned());
+            node(
+                cx,
+                format!(
+                    "<a class=\"xw-download\" href=\"#\" data-path=\"{}\">{}</a>",
+                    escape(&path),
+                    escape(&label)
+                ),
+            )
+        });
+}
+
+fn bytes_arg(value: &Value) -> RunResult<Vec<u8>> {
+    match value {
+        Value::Bytes(bytes) => Ok(lock(bytes).clone()),
+        Value::Str(s) => Ok(s.as_bytes().to_vec()),
+        Value::List(_) => list_arg(value, "`web::hexdump`")?
+            .iter()
+            .map(|v| match v {
+                Value::Int(n) => n
+                    .to_i64()
+                    .and_then(|n| u8::try_from(n).ok())
+                    .ok_or_else(|| RuntimeError::new("`web::hexdump`: list items must be bytes")),
+                _ => Err(RuntimeError::new(
+                    "`web::hexdump`: list items must be bytes",
+                )),
+            })
+            .collect(),
+        _ => Err(RuntimeError::new("`web::hexdump` takes bytes")),
+    }
+}
+
+/// 16 bytes per line: offset, hex (split in two groups of 8) and ASCII,
+/// for the first `limit` bytes.
+fn hexdump(bytes: &[u8], base: u64, limit: usize) -> String {
+    let shown = &bytes[..bytes.len().min(limit)];
+    let mut html = String::from("<pre class=\"xw-hex\">");
+    for (i, line) in shown.chunks(16).enumerate() {
+        let offset = base.wrapping_add((i * 16) as u64);
+        let mut hex = String::new();
+        for j in 0..16 {
+            if j == 8 {
+                hex.push(' ');
+            }
+            match line.get(j) {
+                Some(b) => hex.push_str(&format!("{b:02x} ")),
+                None => hex.push_str("   "),
+            }
+        }
+        let ascii: String = line
+            .iter()
+            .map(|&b| {
+                if b.is_ascii_graphic() || b == b' ' {
+                    b as char
+                } else {
+                    '.'
+                }
+            })
+            .collect();
+        html.push_str(&format!(
+            "<span class=\"xw-off\">{offset:08x}</span>  <span class=\"xw-bytes\">{}</span> <span class=\"xw-ascii\">{}</span>\n",
+            hex.trim_end(),
+            escape(&ascii)
+        ));
+    }
+    if bytes.len() > shown.len() {
+        html.push_str(&format!(
+            "<span class=\"xw-more\">… {} more bytes</span>\n",
+            bytes.len() - shown.len()
+        ));
+    }
+    html.push_str("</pre>");
+    html
+}
+
+/// The entries of a map (sorted by key), the fields of a struct, or a list
+/// of `(key, value)` pairs, with keys as text.
+fn pairs(cx: &mut dyn Context, value: &Value) -> RunResult<Vec<(String, Value)>> {
+    match value {
+        Value::Map(map) => {
+            let mut entries: Vec<(String, Value)> = map
+                .iter()
+                .map(|entry| (entry.key().0.clone(), entry.value().clone()))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|(k, v)| (text_of(cx, &k), v))
+                .collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Ok(entries)
+        }
+        Value::Record(record) => Ok(record
+            .fields
+            .iter()
+            .map(|(name, value)| (name.as_str().to_owned(), value.clone()))
+            .collect()),
+        Value::Adt(adt) => {
+            let info = cx
+                .adt_info(adt.ctor)
+                .ok_or_else(|| RuntimeError::new("`web::kv`: unknown struct"))?;
+            Ok(info
+                .fields
+                .iter()
+                .zip(&adt.fields)
+                .enumerate()
+                .map(|(i, (field, value))| {
+                    let name = field
+                        .name
+                        .map_or_else(|| i.to_string(), |n| n.as_str().to_owned());
+                    (name, value.clone())
+                })
+                .collect())
+        }
+        Value::List(_) | Value::Tuple(_) => list_arg(value, "`web::kv`")?
+            .iter()
+            .map(|pair| match list_arg(pair, "`web::kv`")?.as_slice() {
+                [k, v] => Ok((text_of(cx, k), v.clone())),
+                _ => Err(RuntimeError::new(
+                    "`web::kv`: each item of a list must be a (key, value) pair",
+                )),
+            })
+            .collect(),
+        _ => Err(RuntimeError::new(
+            "`web::kv` takes a map, a struct or a list of pairs",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::shown;
+    use super::{HEXDUMP_LIMIT, hexdump};
+
+    #[test]
+    fn hexdump_lines() {
+        let html = hexdump(b"MZ\x90\x00<tag>0123456789", 0x400, HEXDUMP_LIMIT);
+        assert_eq!(
+            html,
+            "<pre class=\"xw-hex\">\
+             <span class=\"xw-off\">00000400</span>  <span class=\"xw-bytes\">4d 5a 90 00 3c 74 61 67  3e 30 31 32 33 34 35 36</span> <span class=\"xw-ascii\">MZ..&lt;tag&gt;0123456</span>\n\
+             <span class=\"xw-off\">00000410</span>  <span class=\"xw-bytes\">37 38 39</span> <span class=\"xw-ascii\">789</span>\n\
+             </pre>"
+        );
+    }
+
+    #[test]
+    fn hexdump_truncates() {
+        let html = hexdump(&vec![0; 70_000], 0, HEXDUMP_LIMIT);
+        assert!(html.contains("… 4464 more bytes"));
+    }
+
+    #[test]
+    fn hexdump_limits_and_labels() {
+        let html = shown(r#"web::show(web::hexdump(b"abcdefghijklmnopqrstuvwxyz", 0x10, 4));"#);
+        assert!(html.contains("00000010"), "{html}");
+        assert!(html.contains(">abcd<"), "{html}");
+        assert!(html.contains("… 22 more bytes"), "{html}");
+    }
+
+    #[test]
+    fn kv_from_maps_structs_and_pairs() {
+        assert_eq!(
+            shown(r#"web::show(web::kv(#{"b": 2, "a": "<1>"}));"#),
+            "<table class=\"xw-kv\"><tbody><tr><th>a</th><td>&lt;1&gt;</td></tr><tr><th>b</th><td>2</td></tr></tbody></table>"
+        );
+        let html = shown(r#"web::show(web::kv([("k", 3)]));"#);
+        assert!(html.contains("<th>k</th><td>3</td>"), "{html}");
+    }
+
+    #[test]
+    fn download_links() {
+        assert_eq!(
+            shown(r#"web::show(web::download("out/a b.bin"), web::download("/x", "get"));"#),
+            "<a class=\"xw-download\" href=\"#\" data-path=\"/out/a b.bin\">a b.bin</a>\
+             <a class=\"xw-download\" href=\"#\" data-path=\"/x\">get</a>"
+        );
+    }
+}

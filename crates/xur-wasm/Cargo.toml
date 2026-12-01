@@ -1,0 +1,26 @@
+[package]
+name = "xur-wasm"
+version = "0.1.6"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/pigeonhands/xur"
+description = "Xur in the browser: wasm-bindgen bindings, an in-memory filesystem, browser versions of the host-OS std modules and a `web` module for rendering HTML"
+readme = "README.md"
+keywords = ["xur", "wasm", "interpreter", "scripting"]
+categories = ["wasm", "development-tools"]
+
+[dependencies]
+# `wasm`: every xur crate plus the xur-std features that run in the browser.
+xur = { path = "../../xur", version = "0.1.6", default-features = false, features = ["wasm"] }
+facet = { version = "=0.50.0-rc.7", features = ["reflect"] }
+serde = { version = "1", features = ["derive"] }
+web-time = "1.1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2.130"
+serde-wasm-bindgen = "0.6"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+# Not used directly: turn on the browser backends of crates xur-std uses.
+getrandom = { version = "0.3", features = ["wasm_js"] }
+chrono = { version = "0.4", default-features = false, features = ["wasmbind", "clock"] }
