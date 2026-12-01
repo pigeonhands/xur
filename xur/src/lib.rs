@@ -27,3 +27,7 @@ pub use xur_span as span;
 pub use xur_std as std;
 #[cfg(feature = "vm")]
 pub use xur_vm as vm;
+
+/// The command-line interface's clap definition, for tools that document it.
+#[cfg(feature = "cli")]
+pub mod cli;

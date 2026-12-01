@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 
-use crate::cli::Command;
+use xur::cli::Command;
 
 pub fn run(command: Command) -> Result<()> {
     match command {

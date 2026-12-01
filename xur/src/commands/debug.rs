@@ -11,9 +11,9 @@ use xur_parser::{Lexer, Token};
 use xur_resolve::{Crate, Res, Resolutions};
 use xur_span::{SourceFile, SourceMap};
 
-use crate::cli::DebugCommand;
 use crate::load::{fail_on_errors, load_program};
 use crate::source;
+use xur::cli::DebugCommand;
 
 pub fn run(command: DebugCommand) -> Result<()> {
     match command {

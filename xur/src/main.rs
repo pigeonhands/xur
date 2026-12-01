@@ -1,4 +1,3 @@
-mod cli;
 mod commands;
 mod diagnostics;
 mod load;
@@ -8,7 +7,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use crate::cli::Cli;
+use xur::cli::Cli;
 
 fn main() -> ExitCode {
     xur_std::set_invoked_by("cli");

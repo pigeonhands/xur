@@ -12,7 +12,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use pewter::elf::ElfFile;
 use procodile::{Access, Address, LoadMethod, Process, ProcessHandle};
 
-use crate::cli::StubCommand;
+use xur::cli::StubCommand;
 
 /// The soname produced by `xur-stub/build.rs`.
 const STUB_SONAME: &str = "libxur_stub.so";
