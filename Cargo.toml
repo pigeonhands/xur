@@ -8,23 +8,23 @@ exclude = ["crates/xur-jit", "crates/xur-wasm"]
 default-members = ["xur"]
 
 [workspace.package]
-version = "0.1.6"
+version = "0.1.7"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/pigeonhands/xur"
 
 
 [workspace.dependencies]
-xur-ast = { path = "crates/xur-ast", version = "0.1.6" }
-xur-bytecode = { path = "crates/xur-bytecode", version = "0.1.6" }
-xur-errors = { path = "crates/xur-errors", version = "0.1.6" }
-xur-jit = { path = "crates/xur-jit", version = "0.1.6" }
-xur-parser = { path = "crates/xur-parser", version = "0.1.6" }
-xur-resolve = { path = "crates/xur-resolve", version = "0.1.6" }
-xur-runtime = { path = "crates/xur-runtime", version = "0.1.6" }
-xur-std = { path = "crates/xur-std", version = "0.1.6" }
-xur-vm = { path = "crates/xur-vm", version = "0.1.6" }
-xur-span = { path = "crates/xur-span", version = "0.1.6" }
+xur-ast = { path = "crates/xur-ast", version = "0.1.7" }
+xur-bytecode = { path = "crates/xur-bytecode", version = "0.1.7" }
+xur-errors = { path = "crates/xur-errors", version = "0.1.7" }
+xur-jit = { path = "crates/xur-jit", version = "0.1.7" }
+xur-parser = { path = "crates/xur-parser", version = "0.1.7" }
+xur-resolve = { path = "crates/xur-resolve", version = "0.1.7" }
+xur-runtime = { path = "crates/xur-runtime", version = "0.1.7" }
+xur-std = { path = "crates/xur-std", version = "0.1.7" }
+xur-vm = { path = "crates/xur-vm", version = "0.1.7" }
+xur-span = { path = "crates/xur-span", version = "0.1.7" }
 strum = { version = "0.27", features = ["derive"] }
 unicode-ident = "1.0"
 thiserror = "2.0"
