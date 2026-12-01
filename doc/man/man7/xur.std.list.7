@@ -212,16 +212,14 @@ items that can't be compared raise a runtime error. Of equal items the
 first is returned.
 .TP
 .B enumerate() -> list<(i64, T)>
-A list with one pair per item: its index, then the item. Each pair is
-a two\-item list,
-\fB[3, 1].enumerate()\fR is \fB[[0, 3], [1, 1]]\fR, so read it with
-\fBp[0]\fR and \fBp[1]\fR; tuple patterns such as
-\fBfor (i, x) in ...\fR don't match it.
+A list with one tuple per item: its index, then the item, so
+\fBfor (i, x) in xs.enumerate()\fR walks indices and items together.
+\fB[3, 1].enumerate()\fR is \fB[(0, 3), (1, 1)]\fR.
 .TP
 .B zip(other: list) -> list<(T, U)>
-A list pairing each item with the item at the same index of
+A list of tuples pairing each item with the item at the same index of
 .IR other ,
-as two\-item lists like
+like
 .BR enumerate .
 It stops at the end of the shorter list.
 .SH EXAMPLES

@@ -345,7 +345,7 @@ pub(crate) fn register(registry: &Registry) {
                 Dyn::new(Value::list(
                     list.iter()
                         .enumerate()
-                        .map(|(i, item)| Value::list(vec![Value::int(i as i64), item.clone()]))
+                        .map(|(i, item)| Value::tuple(vec![Value::int(i as i64), item.clone()]))
                         .collect(),
                 ))
             },
@@ -459,7 +459,7 @@ pub(crate) fn register(registry: &Registry) {
                     let result = left
                         .iter()
                         .zip(right.iter())
-                        .map(|(a, b)| Value::list(vec![a.clone(), b.clone()]))
+                        .map(|(a, b)| Value::tuple(vec![a.clone(), b.clone()]))
                         .collect();
                     Dyn::new(Value::list(result))
                 })

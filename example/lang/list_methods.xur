@@ -44,7 +44,10 @@ fn main() -> Result<()> {
 
     let letters = ["a", "b", "c"];
     let pairs = letters.enumerate();
-    assert::is_eq(pairs, [[0, "a"], [1, "b"], [2, "c"]]);
+    assert::is_eq(pairs, [(0, "a"), (1, "b"), (2, "c")]);
+    for (i, letter) in pairs {
+        assert::is_eq(letters[i], letter);
+    }
 
     // -- flatten / flat_map --------------------------------------------------
 
@@ -98,10 +101,10 @@ fn main() -> Result<()> {
 
     let left = [1, 2, 3];
     let right = ["a", "b", "c"];
-    assert::is_eq(left.zip(right), [[1, "a"], [2, "b"], [3, "c"]]);
+    assert::is_eq(left.zip(right), [(1, "a"), (2, "b"), (3, "c")]);
 
     // zip with different lengths: truncates to shorter
-    assert::is_eq([1, 2].zip(["x", "y", "z"]), [[1, "x"], [2, "y"]]);
+    assert::is_eq([1, 2].zip(["x", "y", "z"]), [(1, "x"), (2, "y")]);
 
     io::println("list_methods: all assertions passed");
     Ok(())
