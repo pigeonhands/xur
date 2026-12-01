@@ -1580,9 +1580,9 @@ dependencies = [
 
 [[package]]
 name = "hao"
-version = "0.0.14"
+version = "0.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b88c3e54d07ca42cc99f16308ec26e0b2daf2736bbebfd960b6bbea3ee4012d"
+checksum = "87107a9379dc94cd14ef91cba6972cc89d19d29800989d7c20f0bdb036f6c98e"
 dependencies = [
  "bitflags 2.13.2",
  "facet",
@@ -1609,9 +1609,9 @@ dependencies = [
 
 [[package]]
 name = "hao-godot"
-version = "0.0.10"
+version = "0.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "588f55b4e97f2376ffe71f6089a79cdb8020cf13512c40c678d778896ef45839"
+checksum = "545d7bd2fc5b1393e7933297c4d36da5433b6126afaab952da446c8bb90eda3d"
 dependencies = [
  "hao-runtime",
  "hooking",
@@ -1621,9 +1621,9 @@ dependencies = [
 
 [[package]]
 name = "hao-il2cpp"
-version = "0.0.9"
+version = "0.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9ce106b56b38ec196a66f919a4e69790e414dc737c7a1960d61a12069240492"
+checksum = "eb2a66e27dd43b96416ced4c6eba96930800ac93dabaf2e93be85073e843fe84"
 dependencies = [
  "facet",
  "hao",
@@ -1659,9 +1659,9 @@ dependencies = [
 
 [[package]]
 name = "hao-runtime"
-version = "0.0.11"
+version = "0.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "de182250499fe6ab227d678581d24bb2c0334438a16ba0788de9d90fb48106fe"
+checksum = "a5386db563ddda66ca81631099474d9cef40af7aaa13fa08de2a410491526312"
 dependencies = [
  "facet",
  "hao",

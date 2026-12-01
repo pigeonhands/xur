@@ -25,8 +25,9 @@ use std::sync::{Arc, Mutex};
 
 use facet::{Facet, Peek};
 // Most hao types come from its prelude; these are the few it doesn't re-export.
-use hao::dotnet::entries::well_known::WellKnown;
-use hao::dotnet::md::streams::tables_stream::{AssemblyFlags, FileFlags, ManifestResourceFlags};
+// `WellKnown`, `WellKnownMethod`, the flag sets and most hao types come from the
+// prelude; `SystemType` (a `well_known` sub-enum) is the only extra we name.
+use hao::dotnet::entries::well_known::SystemType;
 use hao::prelude::*;
 use xur_runtime::convert::{into_value, reflect_error, to_value};
 use xur_runtime::registry::{ElemHint, ModuleBuilder, XurType};
@@ -35,11 +36,13 @@ use xur_runtime::{OneOf, Registry, RuntimeError, Value, XurStr, one_of};
 use crate::{error_text, option, result};
 
 one_of! {
-    /// A .NET type name argument, mirroring hao's `TypeName`: a [`WellKnown`]
-    /// value (from `dotnet::well_known(..)`), a full `Namespace.Name` string,
-    /// or a `(namespace, name)` pair.
+    /// A .NET type name argument, mirroring hao's `TypeName`: a `WellKnown`
+    /// value (`dotnet::WellKnown::System(..)`), a bare system type
+    /// (`dotnet::SystemType::Object`, shorthand for the `System` namespace), a
+    /// full `Namespace.Name` string, or a `(namespace, name)` pair.
     pub enum TypeNameArg {
-        Known(DotnetWellKnown),
+        Known(WellKnown),
+        System(SystemType),
         // A `(namespace, name)` pair. `String`, not `XurStr`: tuple marshalling
         // goes through facet, which `XurStr` does not implement.
         Parts((String, String)),
@@ -53,7 +56,11 @@ impl TypeName for TypeNameArg {
     fn type_name(&self) -> (Cow<'_, str>, Cow<'_, str>) {
         match self {
             TypeNameArg::Known(wk) => {
-                let (namespace, name) = wk.0.full_name();
+                let (namespace, name) = wk.full_name();
+                (Cow::Borrowed(namespace), Cow::Borrowed(name))
+            }
+            TypeNameArg::System(sys) => {
+                let (namespace, name) = WellKnown::System(*sys).full_name();
                 (Cow::Borrowed(namespace), Cow::Borrowed(name))
             }
             TypeNameArg::Full(s) => {
@@ -89,17 +96,6 @@ struct DotnetEmitter(Arc<Mutex<Option<hao::dotnet::il::Emitter>>>);
 impl std::fmt::Display for DotnetEmitter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Emitter")
-    }
-}
-
-#[derive(Facet, Clone)]
-#[facet(opaque)]
-struct DotnetWellKnown(WellKnown);
-
-impl std::fmt::Display for DotnetWellKnown {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (namespace, name) = self.0.full_name();
-        write!(f, "{namespace}.{name}")
     }
 }
 
@@ -253,30 +249,6 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .method("resolve", |t: &DotnetTypeRef| -> Option<DotnetTypeDef> {
             t.0.resolve().map(DotnetTypeDef)
         });
-
-    // A well-known .NET type, built from a name and usable anywhere a type
-    // name is accepted (`full_name_is`, `extends_type`, ...).
-    dotnet
-        .ty::<DotnetWellKnown>("WellKnown")
-        .method("full_name", |w: &DotnetWellKnown| {
-            let (namespace, name) = w.0.full_name();
-            if namespace.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{namespace}.{name}")
-            }
-        })
-        .method("name", |w: &DotnetWellKnown| w.0.full_name().1.to_owned())
-        .method("namespace", |w: &DotnetWellKnown| {
-            w.0.full_name().0.to_owned()
-        });
-    dotnet.function(
-        "well_known",
-        |name: OneOf<TypeNameArg>| -> Option<DotnetWellKnown> {
-            let (namespace, name) = name.0.type_name();
-            WellKnown::from_full_name(namespace.as_ref(), name.as_ref()).map(DotnetWellKnown)
-        },
-    );
 
     register_type_def_methods(dotnet);
     register_method_entry_methods(dotnet);
