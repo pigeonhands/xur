@@ -184,6 +184,12 @@ impl Parser<'_> {
         let mut segments = prefix.to_vec();
         loop {
             let ident = self.parse_ident()?;
+            // `path::self` (e.g. the `self` in `use a::b::{self, c}`) imports the
+            // prefix path itself, binding its last segment. It is a leaf, so stop
+            // here and emit the prefix as the import path.
+            if ident.name.as_str() == "self" && !segments.is_empty() {
+                break;
+            }
             segments.push(PathSegment { ident, args: None });
             if !self.eat(TokenKind::ColonColon) {
                 break;

@@ -31,6 +31,13 @@ fn use_and_const() {
         "use a::b + a::c::d + a::c::e + a::f::g;"
     );
     assert_eq!(item("use a::{};"), "use ;");
+    // `self` in a group imports the prefix path itself.
+    assert_eq!(
+        item("use std::mem::{self, Protection};"),
+        "use std::mem + std::mem::Protection;"
+    );
+    assert_eq!(item("use a::b::self;"), "use a::b;");
+    assert_eq!(item("use a::{self, b};"), "use a + a::b;");
     assert_eq!(
         item(r#"const math = std::import("./math.xur");"#),
         r#"const math = std::import("./math.xur");"#
