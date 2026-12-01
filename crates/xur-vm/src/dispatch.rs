@@ -26,10 +26,13 @@ impl Interp<'_> {
                 result
             }
             Value::Ptr(addr) => {
-                let addr = *addr;
-                if addr == 0 {
+                if *addr == 0 {
                     return Err(RuntimeError::new("cannot call null pointer"));
                 }
+                // A function pointer is pointer-sized, which isn't 64 bits everywhere.
+                let addr = usize::try_from(*addr).map_err(|_| {
+                    RuntimeError::new(format!("{addr:#x} is not an address on this platform"))
+                })?;
                 match args.len() {
                     0 => {
                         let f: unsafe extern "C" fn() -> u64 = unsafe { std::mem::transmute(addr) };
