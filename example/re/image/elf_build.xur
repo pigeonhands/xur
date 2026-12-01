@@ -1,0 +1,31 @@
+// Building an ELF shared object from scratch, and a forwarding proxy `.so`.
+//
+//     xur run example/re/image/elf_build.xur
+//
+// The ELF counterpart of `build.xur`: `elf::ImageDef` assembles a `.so`, and
+// `elf::dynamic_proxy` builds one that forwards to another library.
+
+use std::io;
+use std::re;
+use std::re::elf;
+use std::re::elf::{ElfClass, ElfMachine, SectionType};
+
+fn main() -> Result<()> {
+    let so = elf::ImageDef::new_shared(ElfClass::Elf64, ElfMachine::X86_64);
+    let flags = elf::section_flags(["ALLOC", "EXECINSTR"])?;
+    so.add_section(".text", SectionType::ProgBits, flags, b"\xc3"); // a single `ret`
+    let image = so.write()?;
+
+    // Read it back format-neutrally.
+    let img = re::AnyImage::load(image)?;
+    io::println("built a {} image, 64-bit: {}, {} bytes", img.format(), img.is_64(), image.len());
+    match so.section_index(".text") {
+        Some(index) => io::println(".text is section {}", index),
+        None => io::println("no .text section"),
+    }
+
+    // A forwarding proxy `.so`: a thin libfoo.so that depends on libreal.so.
+    let proxy = elf::dynamic_proxy(ElfClass::Elf64, ElfMachine::X86_64, "libfoo.so", ["libreal.so"])?;
+    io::println("proxy .so: {} bytes", proxy.len());
+    Ok(())
+}

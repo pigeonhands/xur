@@ -4,7 +4,9 @@
 //! `program_headers`) are read straight through facet, and its methods are
 //! the things pewter computes.
 
-use pewter::elf::{ElfFile, SectionFlags, SegmentFlags};
+use pewter::elf::{
+    ElfClass, ElfFile, ElfImageDef, ElfMachine, SectionFlags, SectionType, SegmentFlags,
+};
 use xur_runtime::XurStr;
 use xur_runtime::registry::ModuleBuilder;
 
@@ -49,8 +51,56 @@ pub(super) fn register(elf: &mut ModuleBuilder<'_>) {
             f.data_at_vaddr(vaddr)
                 .and_then(|data| data.get(..len))
                 .map(<[u8]>::to_vec)
-        });
+        })
+        // Relocation-resolved pointers as (location, target) virtual-address pairs.
+        .method(
+            "relocated_pointers",
+            |f: &ElfFile<'static>| -> Result<Vec<(u64, u64)>, String> {
+                f.relocated_pointers().map(|rp| rp.0).map_err(error_text)
+            },
+        );
+
+    register_image_def(elf);
 
     register_flags!(elf, "section_flags", SectionFlags, u64);
     register_flags!(elf, "segment_flags", SegmentFlags, u32);
+}
+
+/// `elf::ImageDef`: build a shared object from scratch, and `elf::dynamic_proxy`
+/// for a forwarding `.so`. Mirrors `pe::ImageDef`.
+fn register_image_def(elf: &mut ModuleBuilder<'_>) {
+    elf.ty::<ElfImageDef>("ImageDef")
+        .function("new_shared", |class: ElfClass, machine: ElfMachine| {
+            ElfImageDef::new_shared(class, machine)
+        })
+        .method("section_index", |def: &ElfImageDef, name: XurStr| {
+            def.section_index(&name)
+        })
+        .method_mut(
+            "add_section",
+            |def: &mut ElfImageDef,
+             name: String,
+             section_type: SectionType,
+             flags: u64,
+             data: Vec<u8>|
+             -> usize {
+                def.add_section(
+                    &name,
+                    section_type,
+                    SectionFlags::from_bits_retain(flags),
+                    data,
+                )
+            },
+        )
+        .method_mut("write", |def: &mut ElfImageDef| {
+            def.write_file().map_err(error_text)
+        });
+
+    elf.function(
+        "dynamic_proxy",
+        |class: ElfClass, machine: ElfMachine, soname: String, needed: Vec<String>| {
+            let needed: Vec<&str> = needed.iter().map(String::as_str).collect();
+            ElfImageDef::dynamic_proxy(class, machine, &soname, &needed).map_err(error_text)
+        },
+    );
 }

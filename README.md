@@ -284,6 +284,7 @@ There are complete programs in [`example/`](example):
 | [`re/image/fields.xur`](example/re/image/fields.xur) | reading PE header fields through facet |
 | [`re/image/loaded.xur`](example/re/image/loaded.xur) | parsing a PE/ELF from this process |
 | [`re/image/edit.xur`](example/re/image/edit.xur) | editing a loaded image (add section, patch, write) |
+| [`re/image/elf_build.xur`](example/re/image/elf_build.xur) | building an ELF `.so` and a forwarding proxy |
 | [`re/asm/decode.xur`](example/re/asm/decode.xur) | decoding x86-64 bytes into instructions |
 | [`re/asm/encode.xur`](example/re/asm/encode.xur) | decoding and re-encoding instructions |
 | [`re/asm/format.xur`](example/re/asm/format.xur) | formatting instructions with operand details |
