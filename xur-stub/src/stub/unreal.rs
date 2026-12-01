@@ -426,7 +426,7 @@ pub(crate) fn register(registry: &Registry) {
                 RawSig::new()
                     .param("name", "str")
                     .param("value", PROPERTY_INPUT),
-                |_cx, args| {
+                |cx, args| {
                     if args.len() != 3 {
                         return Err(err("`set` takes (name: str, value)"));
                     }
@@ -440,7 +440,7 @@ pub(crate) fn register(registry: &Registry) {
                     let prop = ucls
                         .find_property(name)
                         .ok_or_else(|| err(format!("no property '{name}'")))?;
-                    let pv = xur_to_property_value(&args[2])?;
+                    let pv = xur_to_property_value(cx, &args[2])?;
                     unsafe { prop.write(this.0 as *mut u8, &pv) };
                     Ok(Value::Unit)
                 },
@@ -637,7 +637,7 @@ pub(crate) fn register(registry: &Registry) {
                 RawSig::new()
                     .param("obj", TypeDesc::of::<XurUnrealObject>())
                     .param("value", PROPERTY_INPUT),
-                |_cx, args| {
+                |cx, args| {
                     if args.len() != 3 {
                         return Err(err("`write` takes (obj: UObject, value)"));
                     }
@@ -645,7 +645,7 @@ pub(crate) fn register(registry: &Registry) {
                     let obj = extract_uobject(&args[1])?;
                     let sdk = get_sdk()?;
                     let prop = unrealkit::FProperty::new(this.0, &sdk.names);
-                    let pv = xur_to_property_value(&args[2])?;
+                    let pv = xur_to_property_value(cx, &args[2])?;
                     unsafe { prop.write(obj.0 as *mut u8, &pv) };
                     Ok(Value::Unit)
                 },
@@ -722,7 +722,7 @@ pub(crate) fn register(registry: &Registry) {
                 RawSig::new()
                     .param("obj", TypeDesc::of::<XurUnrealObject>())
                     .rest("params", PROPERTY_INPUT)
-                    .returns("bool | i64 | f64 | str | bytes | UObject | None | ()"),
+                    .returns("bool | i64 | f64 | str | bytes | Option<UObject> | ()"),
                 |cx, args| {
                     if args.len() < 2 {
                         return Err(err("`invoke` takes (obj: UObject, ...params)"));
@@ -740,7 +740,7 @@ pub(crate) fn register(registry: &Registry) {
                     let input_params: Vec<_> = func.input_params().collect();
                     for (i, prop) in input_params.iter().enumerate() {
                         if let Some(arg_val) = args.get(i + 2) {
-                            let pv = xur_to_property_value(arg_val)?;
+                            let pv = xur_to_property_value(cx, arg_val)?;
                             unsafe { prop.write(params_buf.as_mut_ptr(), &pv) };
                         }
                     }
@@ -759,10 +759,10 @@ pub(crate) fn register(registry: &Registry) {
 }
 
 /// What `property_value_to_xur` returns: `None` for a null object.
-const PROPERTY_VALUE: &str = "bool | i64 | f64 | str | bytes | UObject | None";
+const PROPERTY_VALUE: &str = "bool | i64 | f64 | str | bytes | Option<UObject>";
 
 /// What `xur_to_property_value` takes.
-const PROPERTY_INPUT: &str = "bool | i64 | f64 | str | bytes | UObject";
+const PROPERTY_INPUT: &str = "bool | i64 | f64 | str | bytes | UObject | Option<UObject>";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -809,20 +809,31 @@ fn property_value_to_xur(
         unrealkit::PropertyValue::Int(v) => Ok(Value::int(v)),
         unrealkit::PropertyValue::Float(v) => Ok(Value::float(v)),
         unrealkit::PropertyValue::Name(s) | unrealkit::PropertyValue::Str(s) => Ok(Value::str(&s)),
+        // An object property may be null: Some(object) or None.
         unrealkit::PropertyValue::Object(ptr) => {
-            if ptr.is_null() {
-                let none = cx.lang().none;
-                Ok(Value::adt(none, Vec::new()))
+            let object = if ptr.is_null() {
+                None
             } else {
-                into_value(cx, XurUnrealObject(ptr))
-            }
+                Some(into_value(cx, XurUnrealObject(ptr))?)
+            };
+            Ok(xur_option(cx, object))
         }
         unrealkit::PropertyValue::Bytes(b) => Ok(Value::bytes(b)),
     }
 }
 
-fn xur_to_property_value(val: &Value) -> Result<unrealkit::PropertyValue, RuntimeError> {
+fn xur_to_property_value(
+    cx: &dyn Context,
+    val: &Value,
+) -> Result<unrealkit::PropertyValue, RuntimeError> {
     match val {
+        // An object property takes Some(object), or None for null.
+        Value::Adt(adt) if adt.ctor == cx.lang().some && adt.fields.len() == 1 => {
+            xur_to_property_value(cx, &adt.fields[0])
+        }
+        Value::Adt(adt) if adt.ctor == cx.lang().none => {
+            Ok(unrealkit::PropertyValue::Object(std::ptr::null_mut()))
+        }
         Value::Bool(v) => Ok(unrealkit::PropertyValue::Bool(*v)),
         Value::Int(v) => Ok(unrealkit::PropertyValue::Int(
             v.to_i64().ok_or_else(|| err("integer out of i64 range"))?,

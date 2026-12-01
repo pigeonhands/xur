@@ -39,9 +39,16 @@ Property values cross into Xur as
 (names and strings),
 .B bytes
 (anything else, raw), or a
-.BR UObject ;
-a null object reference reads as
-.BR None .
+.B Option<UObject>
+for object references:
+.B Some(object)
+or
+.B None
+for null. Writing takes an object,
+.BR Some(object) ,
+or
+.B None
+to store null.
 .SH ERRORS
 .B unreal::Error
 is one of
@@ -116,11 +123,11 @@ Raw memory address.
 .B is_a(class_name: str) -> Result<bool, Error>
 Whether the object's class is, or derives from, the named class.
 .TP
-.B get(name: str) -> bool | i64 | f64 | str | bytes | UObject | None
+.B get(name: str) -> bool | i64 | f64 | str | bytes | Option<UObject>
 Read a property by name, searching the class and its superclasses.
 Raises if there is no such property.
 .TP
-.B set(name: str, value: bool | i64 | f64 | str | bytes | UObject) -> ()
+.B set(name: str, value: bool | i64 | f64 | str | bytes | UObject | Option<UObject>) -> ()
 Write a property by name. Raises if there is no such property.
 .SH UCLASS METHODS
 .TP
@@ -173,10 +180,10 @@ Size of one element in bytes.
 .B ptr() -> i64
 Raw memory address of the property descriptor.
 .TP
-.B read(obj: UObject) -> bool | i64 | f64 | str | bytes | UObject | None
+.B read(obj: UObject) -> bool | i64 | f64 | str | bytes | Option<UObject>
 Read this property from an object.
 .TP
-.B write(obj: UObject, value: bool | i64 | f64 | str | bytes | UObject) -> ()
+.B write(obj: UObject, value: bool | i64 | f64 | str | bytes | UObject | Option<UObject>) -> ()
 Write this property on an object.
 .SH UFUNCTION METHODS
 .TP
@@ -207,7 +214,7 @@ Raw address of the UFunction object.
 .B params() -> Result<list<UProperty>, Error>
 Parameter properties (including the return value).
 .TP
-.B invoke(obj: UObject, ...params?: bool | i64 | f64 | str | bytes | UObject) -> bool | i64 | f64 | str | bytes | UObject | None | ()
+.B invoke(obj: UObject, ...params?: bool | i64 | f64 | str | bytes | UObject | Option<UObject>) -> bool | i64 | f64 | str | bytes | Option<UObject> | ()
 Call the function on
 .I obj
 through ProcessEvent. Arguments fill the input parameters in order
