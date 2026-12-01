@@ -61,6 +61,8 @@ pub fn describe(
                 } else {
                     format!("fn {name}({}) -> {ret}", params.join(", "))
                 }
+            } else if let Some(raw) = native_fn.raw_sig.as_ref() {
+                format!("fn {name}{}", raw_signature(raw, registry))
             } else {
                 format!("fn {name}(..)")
             }
@@ -147,5 +149,26 @@ pub fn describe(
             }
         }
         _ => resolutions.describe(res, sm),
+    }
+}
+
+/// `(a: T, b?: U, ..rest: V) -> R` for a raw function's declared signature.
+pub fn raw_signature(sig: &xur_runtime::registry::RawSig, registry: &Registry) -> String {
+    let params: Vec<String> = sig
+        .params
+        .iter()
+        .map(|p| {
+            let dots = if p.rest { ".." } else { "" };
+            let opt = if p.optional && !p.rest { "?" } else { "" };
+            format!("{dots}{}{opt}: {}", p.name, registry.type_desc_name(&p.ty))
+        })
+        .collect();
+    match &sig.ret {
+        Some(ret) => format!(
+            "({}) -> {}",
+            params.join(", "),
+            registry.type_desc_name(ret)
+        ),
+        None => format!("({})", params.join(", ")),
     }
 }

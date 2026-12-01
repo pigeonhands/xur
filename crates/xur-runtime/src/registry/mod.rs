@@ -28,6 +28,7 @@
 mod builder;
 mod hooks;
 mod into_native;
+mod raw_sig;
 #[cfg(test)]
 mod tests;
 
@@ -35,7 +36,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread::JoinHandle;
 
-use facet::{Def, Facet, Peek, Shape, StructKind, StructType, Type, UserType};
+use facet::{Def, Facet, Peek, PointerType, Shape, StructKind, StructType, Type, UserType};
 use xur_resolve::{
     DefId, NativeFnDecl, NativeFnId, NativeModule, NativeProvider, NativeTypeDecl, NativeTypeId,
     NativeVariantDecl, NativeVariantKind, RtType, macros::MacroExpander,
@@ -54,6 +55,7 @@ pub use into_native::{
     BuiltinRecv, BuiltinRecvMut, IntoBuiltinMethod, IntoBuiltinMethodMut, IntoNativeFn,
     IntoNativeMethod, IntoNativeMethodMut,
 };
+pub use raw_sig::{RawParam, RawSig};
 
 use hooks::TypeHooks;
 
@@ -135,6 +137,9 @@ pub trait Context: ConvertCx {
     }
 }
 
+/// Named unions with up to this many options print inline (`str | bytes`).
+pub const ALIAS_INLINE_MAX: usize = 3;
+
 pub(crate) type CallFn = dyn Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync;
 
 /// The Rust types of a typed native function, for checking calls.
@@ -157,6 +162,8 @@ pub struct NativeFn {
     pub signature: Option<Signature>,
     /// Return type for raw functions that lack a full signature.
     pub return_hint: Option<ReturnHint>,
+    /// What a raw function takes and returns, when it says.
+    pub raw_sig: Option<RawSig>,
     pub param_names: Vec<String>,
     call: Box<CallFn>,
 }
@@ -342,6 +349,11 @@ impl Registry {
         }
     }
 
+    /// How many native functions are registered (ids are `0..count`).
+    pub fn function_count(&self) -> usize {
+        self.read().fns.len()
+    }
+
     pub fn function(&self, id: NativeFnId) -> Arc<NativeFn> {
         Arc::clone(&self.read().fns[id.0 as usize])
     }
@@ -382,6 +394,28 @@ impl Registry {
                 format!("{wrap}<{}>", self.shape_xur_name(t))
             }
         };
+        // `&T`, `Box<T>`, `Arc<T>`: what they point to.
+        if let Type::Pointer(PointerType::Reference(p) | PointerType::Raw(p)) = shape.ty {
+            return self.shape_xur_name(p.target());
+        }
+        if let Def::Pointer(p) = shape.def
+            && let Some(pointee) = p.pointee()
+        {
+            return self.shape_xur_name(pointee);
+        }
+        // Tuples: `(str, i64)`.
+        if let Type::User(UserType::Struct(StructType {
+            kind: StructKind::Tuple,
+            fields,
+            ..
+        })) = shape.ty
+        {
+            let items: Vec<_> = fields
+                .iter()
+                .map(|f| self.shape_xur_name(f.shape()))
+                .collect();
+            return format!("({})", items.join(", "));
+        }
         match shape.def {
             Def::Option(o) => return format!("Option<{}>", self.shape_xur_name(o.t())),
             Def::Result(r) => {
@@ -404,14 +438,14 @@ impl Registry {
             }
             _ => {}
         }
-        let name = shape.type_name().to_string();
-        match name.as_str() {
-            "String" | "&str" | "str" | "alloc::string::String" | "Arc<str>" => "str".into(),
-            _ => name.split('<').next().unwrap_or(&name).into(),
+        match shape.type_identifier {
+            "String" | "str" => "str".into(),
+            ident => ident.into(),
         }
     }
 
-    /// The display name of a [`TypeDesc`].
+    /// The display name of a [`TypeDesc`]. A named union with more than
+    /// [`ALIAS_INLINE_MAX`] options shows its name.
     pub fn type_desc_name(&self, desc: &TypeDesc) -> String {
         match desc {
             TypeDesc::Shape(shape) => self.shape_xur_name(shape),
@@ -420,7 +454,12 @@ impl Registry {
                 let args: Vec<_> = args.iter().map(|a| self.type_desc_name(a)).collect();
                 format!("{name}<{}>", args.join(", "))
             }
-            TypeDesc::Union(options) => {
+            TypeDesc::Tuple(items) => {
+                let items: Vec<_> = items.iter().map(|a| self.type_desc_name(a)).collect();
+                format!("({})", items.join(", "))
+            }
+            TypeDesc::Alias(name, options) if options.len() > ALIAS_INLINE_MAX => (*name).into(),
+            TypeDesc::Alias(_, options) | TypeDesc::Union(options) => {
                 let options: Vec<_> = options.iter().map(|a| self.type_desc_name(a)).collect();
                 options.join(" | ")
             }
@@ -445,6 +484,13 @@ impl Registry {
     /// The xur type name of a native function's return type, if known.
     pub fn native_return_name(&self, id: NativeFnId) -> Option<String> {
         let f = self.function(id);
+        if let Some(sig) = &f.raw_sig {
+            return Some(
+                sig.ret
+                    .as_ref()
+                    .map_or_else(|| "()".into(), |t| self.type_desc_name(t)),
+            );
+        }
         if let Some(sig) = &f.signature {
             return Some(self.type_desc_name(&sig.ret_type));
         }
@@ -493,11 +539,14 @@ impl Registry {
 
     /// full signature, for LSP inlay hints.
     pub(super) fn set_return_hint(&self, id: NativeFnId, hint: ReturnHint) {
+        self.with_fn_mut(id, |f| f.return_hint = Some(hint));
+    }
+
+    /// Changes a function while it's being registered.
+    pub(super) fn with_fn_mut(&self, id: NativeFnId, change: impl FnOnce(&mut NativeFn)) {
         let mut inner = self.write();
         let slot = &mut inner.fns[id.0 as usize];
-        Arc::get_mut(slot)
-            .expect("return hint set during registration")
-            .return_hint = Some(hint);
+        change(Arc::get_mut(slot).expect("changed during registration"));
     }
 
     /// Extract the xur name of the `index`th type parameter from a generic
@@ -800,6 +849,7 @@ impl Inner {
             name: name.to_owned(),
             signature,
             return_hint: None,
+            raw_sig: None,
             param_names: param_names.clone(),
             call,
         }));

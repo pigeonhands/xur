@@ -6,12 +6,15 @@
 //! [`dump`] builds a [`DocTree`]; with the `serde` feature it serializes, so
 //! a tool can write it out as JSON.
 
-use facet::{StructType, Type, UserType};
+use std::collections::BTreeMap;
+
+use facet::{PointerType, StructType, Type, UserType};
 
 use xur_resolve::{NativeFnId, NativeTypeId};
 
 use crate::BuiltinType;
-use crate::registry::Registry;
+use crate::TypeDesc;
+use crate::registry::{ALIAS_INLINE_MAX, Registry};
 
 /// Everything a registry provides.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,6 +25,9 @@ pub struct DocTree {
     pub modules: Vec<DocModule>,
     /// The methods of built-in values (`str`, `list`, `bytes`, ...).
     pub builtins: Vec<DocBuiltin>,
+    /// Named unions signatures show by name (`TypeName`), with the types
+    /// each accepts.
+    pub aliases: BTreeMap<String, Vec<String>>,
 }
 
 /// One module, `std::fs` say.
@@ -57,6 +63,8 @@ pub struct DocParam {
     pub ty: Option<String>,
     /// Whether it may be left out (only trailing parameters can be).
     pub optional: bool,
+    /// Whether it takes any number of further arguments (the last only).
+    pub rest: bool,
 }
 
 /// A native type.
@@ -142,7 +150,50 @@ pub fn dump(registry: &Registry, skip: &[&str]) -> DocTree {
             })
         })
         .collect();
-    DocTree { modules, builtins }
+    DocTree {
+        modules,
+        builtins,
+        aliases: aliases(registry),
+    }
+}
+
+/// Every named union some signature shows by name, with its options.
+fn aliases(registry: &Registry) -> BTreeMap<String, Vec<String>> {
+    fn visit(registry: &Registry, desc: &TypeDesc, out: &mut BTreeMap<String, Vec<String>>) {
+        match desc {
+            TypeDesc::Alias(name, options) => {
+                if options.len() > ALIAS_INLINE_MAX {
+                    out.entry((*name).to_string()).or_insert_with(|| {
+                        options.iter().map(|o| registry.type_desc_name(o)).collect()
+                    });
+                }
+                options.iter().for_each(|o| visit(registry, o, out));
+            }
+            TypeDesc::Generic(_, items) | TypeDesc::Union(items) | TypeDesc::Tuple(items) => {
+                items.iter().for_each(|o| visit(registry, o, out));
+            }
+            TypeDesc::Shape(_) | TypeDesc::Name(_) | TypeDesc::Unknown => {}
+        }
+    }
+    let mut out = BTreeMap::new();
+    for i in 0..registry.function_count() {
+        let f = registry.function(NativeFnId(i as u32));
+        if let Some(sig) = &f.signature {
+            sig.param_types
+                .iter()
+                .for_each(|t| visit(registry, t, &mut out));
+            visit(registry, &sig.ret_type, &mut out);
+        }
+        if let Some(raw) = &f.raw_sig {
+            raw.params
+                .iter()
+                .for_each(|p| visit(registry, &p.ty, &mut out));
+            if let Some(ret) = &raw.ret {
+                visit(registry, ret, &mut out);
+            }
+        }
+    }
+    out
 }
 
 fn walk(
@@ -207,8 +258,18 @@ fn describe_fn(registry: &Registry, id: NativeFnId, receiver: Receiver) -> DocFn
             .filter(|n| !n.is_empty() && n.as_str() != "_")
             .cloned()
     };
-    let params = match &f.signature {
-        Some(sig) => sig
+    let params = match (&f.signature, &f.raw_sig) {
+        (None, Some(raw)) => raw
+            .params
+            .iter()
+            .map(|p| DocParam {
+                name: Some(p.name.to_string()),
+                ty: Some(registry.type_desc_name(&p.ty)),
+                optional: p.optional,
+                rest: p.rest,
+            })
+            .collect(),
+        (Some(sig), _) => sig
             .param_types
             .iter()
             .enumerate()
@@ -217,13 +278,15 @@ fn describe_fn(registry: &Registry, id: NativeFnId, receiver: Receiver) -> DocFn
                 name: name_at(i),
                 ty: Some(registry.type_desc_name(ty)),
                 optional: i >= sig.required,
+                rest: false,
             })
             .collect(),
-        None => (skip..f.param_names.len())
+        (None, None) => (skip..f.param_names.len())
             .map(|i| DocParam {
                 name: name_at(i),
                 ty: None,
                 optional: false,
+                rest: false,
             })
             .collect(),
     };
@@ -231,7 +294,7 @@ fn describe_fn(registry: &Registry, id: NativeFnId, receiver: Receiver) -> DocFn
         name: f.name.clone(),
         params,
         ret: registry.native_return_name(id),
-        raw: f.signature.is_none(),
+        raw: f.signature.is_none() && f.raw_sig.is_none(),
     }
 }
 
@@ -246,7 +309,11 @@ fn describe_type(
     for decl in decls {
         let f = registry.function(decl.id);
         let is_method = match &f.signature {
-            Some(sig) => sig.params.first() == Some(&shape),
+            // Taking the type, or a reference to it, first.
+            Some(sig) => sig.params.first().is_some_and(|first| {
+                *first == shape
+                    || matches!(first.ty, Type::Pointer(PointerType::Reference(p)) if p.target() == shape)
+            }),
             None => f.param_names.first().is_some_and(|n| n == "self"),
         };
         if is_method {
@@ -331,10 +398,19 @@ mod tests {
             .module("app")
             .ty::<Counter>("Counter")
             .named_function("new", &["n"], |n: i64| Counter { n })
-            .named_method("add", &["by"], |c: &Counter, by: i64| c.n + by);
+            .named_method("add", &["by"], |c: &Counter, by: i64| c.n + by)
+            .named_function("double", &["c"], |c: &Counter| c.n * 2);
         registry.lazy_module("app::later", |m| {
             m.named_function("go", &["x"], |x: f64| x);
         });
+        registry.module("app").raw_function_sig(
+            "format",
+            crate::registry::RawSig::new()
+                .param("template", "str")
+                .rest("args", "any")
+                .returns("str"),
+            |_, _| Ok(crate::Value::Unit),
+        );
         registry.lazy_module("app::test", |m| {
             m.function("hidden", || 1i64);
         });
@@ -353,7 +429,12 @@ mod tests {
         assert_eq!(paths, ["app", "app::later"]);
 
         let app = &tree.modules[0];
-        let greet = &app.functions[0];
+        let format = &app.functions[0];
+        assert_eq!(format.name, "format");
+        assert!(!format.raw);
+        assert_eq!(format.ret.as_deref(), Some("str"));
+        assert!(format.params[1].rest);
+        let greet = &app.functions[1];
         assert_eq!(greet.name, "greet");
         assert_eq!(
             greet.params,
@@ -361,12 +442,14 @@ mod tests {
                 DocParam {
                     name: Some("name".into()),
                     ty: Some("str".into()),
-                    optional: false
+                    optional: false,
+                    rest: false,
                 },
                 DocParam {
                     name: Some("times".into()),
                     ty: Some("i64".into()),
-                    optional: true
+                    optional: true,
+                    rest: false,
                 },
             ]
         );
@@ -378,6 +461,9 @@ mod tests {
         assert_eq!(counter.fields[0].ty, "i64");
         assert_eq!(counter.fields[0].doc.as_deref(), Some("The count."));
         assert_eq!(counter.functions[0].name, "new");
+        // A function taking `&Counter` first is a method too.
+        assert_eq!(counter.methods[1].name, "double");
+        assert!(counter.methods[1].params.is_empty());
         let add = &counter.methods[0];
         assert_eq!(add.name, "add");
         assert_eq!(add.params.len(), 1);

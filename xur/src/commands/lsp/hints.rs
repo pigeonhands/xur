@@ -1025,6 +1025,14 @@ pub fn method_signature(
     let empty = Resolutions::empty();
     let id = resolve_method(&ty, method, &empty, registry)?;
     let native_fn = registry.function(id);
+    if native_fn.signature.is_none()
+        && let Some(raw) = native_fn.raw_sig.as_ref()
+    {
+        return Some(format!(
+            "fn {receiver}.{method}{}",
+            super::hover::raw_signature(raw, registry)
+        ));
+    }
     let sig = native_fn.signature.as_ref()?;
     let params: Vec<String> = sig
         .param_types

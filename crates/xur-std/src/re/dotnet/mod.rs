@@ -47,7 +47,7 @@ one_of! {
     /// value (`dotnet::WellKnown::System(..)`), a bare system type
     /// (`dotnet::SystemType::Object`, shorthand for the `System` namespace), a
     /// full `Namespace.Name` string, or a `(namespace, name)` pair.
-    pub enum TypeNameArg {
+    pub enum TypeNameArg as "TypeName" {
         Known(WellKnown),
         System(SystemType),
         // A `(namespace, name)` pair. `String`, not `XurStr`: tuple marshalling
@@ -105,7 +105,7 @@ one_of! {
     /// [`WellKnownModule`] (`dotnet::WellKnownModule::SystemConsole`, carrying the
     /// stable public-key token), a plain assembly name string, or either of those
     /// paired with a `(major, minor, build, revision)` version.
-    pub enum AssemblyNameArg {
+    pub enum AssemblyNameArg as "AssemblyName" {
         // Bare forms first so a lone enum / string doesn't match the tuple forms.
         Known(WellKnownModule),
         Name(XurStr),
@@ -156,7 +156,7 @@ one_of! {
     /// A well-known BCL method: either a full `WellKnownMethod`
     /// (`WellKnownMethod::Console(ConsoleMethod::WriteLineStr)`) or a bare method
     /// sub-enum (`ConsoleMethod::WriteLineStr`), which already knows its type.
-    pub enum WellKnownMethodArg {
+    pub enum WellKnownMethodArg as "AnyWellKnownMethod" {
         Full(WellKnownMethod),
         Console(ConsoleMethod),
         Object(ObjectMethod),

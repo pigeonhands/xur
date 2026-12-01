@@ -5,6 +5,7 @@
 //! both traits via blanket impls, while types like `Value`, `XurList`
 //! and `XurBytes` provide their own custom conversions.
 
+mod dynamic;
 mod type_desc;
 mod wrappers;
 
@@ -15,6 +16,7 @@ use crate::RuntimeError;
 use crate::Value;
 use crate::convert::{self, ConvertCx};
 
+pub use dynamic::{Describe, Dyn, desc};
 pub use type_desc::TypeDesc;
 pub use wrappers::{XurBytes, XurList, XurPtr, XurStr};
 
@@ -219,6 +221,8 @@ pub struct OneOf<E>(pub E);
 /// Builds one of several typed variants from a runtime value, for [`OneOf`].
 /// Implemented by the [`one_of!`](crate::one_of) macro, not by hand.
 pub trait OneOfVariants: Sized + Send + 'static {
+    /// The enum's name, which docs use for a long union.
+    const NAME: &'static str = "";
     /// The variants' types, in the order they are tried.
     fn type_descs() -> Vec<TypeDesc> {
         Vec::new()
@@ -228,7 +232,11 @@ pub trait OneOfVariants: Sized + Send + 'static {
 
 impl<E: OneOfVariants> FromValue for OneOf<E> {
     fn type_desc() -> TypeDesc {
-        TypeDesc::Union(E::type_descs())
+        if E::NAME.is_empty() {
+            TypeDesc::Union(E::type_descs())
+        } else {
+            TypeDesc::Alias(E::NAME, E::type_descs())
+        }
     }
     fn from_value(cx: &dyn ConvertCx, value: &Value) -> RunResult<Self> {
         Ok(OneOf(E::try_from_value(cx, value)?))
@@ -251,12 +259,31 @@ impl<E: OneOfVariants> FromValue for OneOf<E> {
 /// }
 /// // fn arg(&self, key: OneOf<ArgKey>) -> ... { match key.0 { ArgKey::Index(i) => .., ArgKey::Name(n) => .. } }
 /// ```
+///
+/// Docs show a union with more than a few options by its name; give it a
+/// friendlier one with `as`: `pub enum TypeNameArg as "TypeName" { .. }`.
 #[macro_export]
 macro_rules! one_of {
     (
         $(#[$meta:meta])*
+        $vis:vis enum $name:ident as $shown:literal {
+            $( $(#[$vmeta:meta])* $variant:ident($ty:ty) ),+ $(,)?
+        }
+    ) => {
+        $crate::one_of!(@impl $shown; $(#[$meta])* $vis enum $name { $( $(#[$vmeta])* $variant($ty) ),+ });
+    };
+    (
+        $(#[$meta:meta])*
         $vis:vis enum $name:ident {
             $( $(#[$vmeta:meta])* $variant:ident($ty:ty) ),+ $(,)?
+        }
+    ) => {
+        $crate::one_of!(@impl stringify!($name); $(#[$meta])* $vis enum $name { $( $(#[$vmeta])* $variant($ty) ),+ });
+    };
+    (@impl $shown:expr;
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $( $(#[$vmeta:meta])* $variant:ident($ty:ty) ),+
         }
     ) => {
         $(#[$meta])*
@@ -265,6 +292,7 @@ macro_rules! one_of {
         }
 
         impl $crate::OneOfVariants for $name {
+            const NAME: &'static str = $shown;
             fn type_descs() -> ::std::vec::Vec<$crate::TypeDesc> {
                 ::std::vec![$( <$ty as $crate::FromValue>::type_desc() ),+]
             }

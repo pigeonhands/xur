@@ -277,3 +277,88 @@ fn type_shapes_carry_doc_comments() {
     };
     assert_eq!(st.fields[0].doc, [" How big it is."]);
 }
+
+#[test]
+fn dyn_values_describe_themselves() {
+    use crate::desc::{Int, ListOf, T, Tuple2};
+    use crate::{Dyn, Opt};
+    let registry = Registry::new();
+    registry
+        .builtin(BuiltinType::List)
+        .named_method(
+            "first_of",
+            &["fallback"],
+            |list: &[Value], fallback: Dyn<T>| {
+                Opt(Some(Dyn::<T>::new(
+                    list.first().cloned().unwrap_or(fallback.0),
+                )))
+            },
+        )
+        .method("pairs", |_list: &[Value]| -> Dyn<ListOf<Tuple2<Int, T>>> {
+            Dyn::new(Value::list(Vec::new()))
+        });
+    let describe = |name: &str| {
+        let id = registry.builtin_method(BuiltinType::List, name).unwrap();
+        let f = registry.function(id);
+        let sig = f.signature.as_ref().unwrap();
+        let params: Vec<_> = sig
+            .param_types
+            .iter()
+            .map(|t| registry.type_desc_name(t))
+            .collect();
+        (params, registry.type_desc_name(&sig.ret_type))
+    };
+    assert_eq!(
+        describe("first_of"),
+        (vec!["T".to_string()], "Option<T>".to_string())
+    );
+    assert_eq!(describe("pairs"), (vec![], "list<(i64, T)>".to_string()));
+}
+
+crate::one_of! {
+    #[allow(dead_code)]
+    enum Small {
+        Int(i64),
+        Text(crate::XurStr),
+    }
+}
+
+crate::one_of! {
+    #[allow(dead_code)]
+    enum Many {
+        A(i64),
+        B(f64),
+        C(bool),
+        D(crate::XurStr),
+    }
+}
+
+crate::one_of! {
+    #[allow(dead_code)]
+    enum ManyArg as "Plenty" {
+        A(i64),
+        B(f64),
+        C(bool),
+        D(crate::XurStr),
+    }
+}
+
+#[test]
+fn long_named_unions_show_their_name() {
+    use crate::OneOf;
+    let registry = Registry::new();
+    registry
+        .module("t")
+        .named_function("small", &["x"], |_x: OneOf<Small>| ())
+        .named_function("many", &["x"], |_x: OneOf<Many>| ())
+        .named_function("plenty", &["x"], |_x: OneOf<ManyArg>| ());
+    let param = |name: &str| {
+        let f = registry.function(fn_id(&registry, name));
+        registry.type_desc_name(&f.signature.as_ref().unwrap().param_types[0])
+    };
+    assert_eq!(param("t::small"), "i64 | str");
+    assert_eq!(param("t::many"), "Many");
+    assert_eq!(param("t::plenty"), "Plenty");
+    let tree = crate::doc::dump(&registry, &[]);
+    assert_eq!(tree.aliases["Many"], ["i64", "f64", "bool", "str"]);
+}

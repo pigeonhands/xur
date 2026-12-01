@@ -21,6 +21,11 @@ pub enum TypeDesc {
     Generic(&'static str, Vec<TypeDesc>),
     /// One of several types, as `A | B` (a [`OneOf`](super::OneOf) argument).
     Union(Vec<TypeDesc>),
+    /// A named union (a [`one_of!`](crate::one_of) enum): shown by its name
+    /// when it has more than a few options, so long unions stay readable.
+    Alias(&'static str, Vec<TypeDesc>),
+    /// A tuple, `(A, B)`.
+    Tuple(Vec<TypeDesc>),
     /// Not known.
     Unknown,
 }

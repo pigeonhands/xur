@@ -1,7 +1,7 @@
 use std::marker::PhantomData;
 
 use facet::{Facet, Shape};
-use xur_resolve::NativeTypeId;
+use xur_resolve::{NativeFnId, NativeTypeId};
 
 use super::hooks::TypeHooks;
 use super::into_native::{
@@ -232,6 +232,20 @@ impl ModuleBuilder<'_> {
     ) -> &mut Self {
         let names = params.iter().map(|s| s.to_string()).collect();
         self.add_module_fn(name, None, names, Box::new(f), Some(ReturnHint::Xur(ret)))
+    }
+
+    pub(super) fn add_raw(
+        &mut self,
+        name: &str,
+        names: Vec<String>,
+        call: Box<CallFn>,
+    ) -> NativeFnId {
+        let decl = self.registry.add_fn(name, None, names, call);
+        let id = decl.id;
+        let module = self.module;
+        self.registry
+            .with_inner(|inner| inner.modules[module].functions.push(decl));
+        id
     }
 
     fn add_module_fn(
@@ -485,6 +499,25 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
         self.add(name, Some(signature), with_self(params), call, None)
     }
 
+    /// The registry being filled in.
+    pub fn registry(&self) -> &Registry {
+        self.registry
+    }
+
+    pub(super) fn add_raw(
+        &mut self,
+        name: &str,
+        names: Vec<String>,
+        call: Box<CallFn>,
+    ) -> NativeFnId {
+        let decl = self.registry.add_fn(name, None, names, call);
+        let id = decl.id;
+        let ty = self.ty;
+        self.registry
+            .with_inner(|inner| inner.types[ty.0 as usize].functions.push(decl));
+        id
+    }
+
     fn add(
         &mut self,
         name: &str,
@@ -628,6 +661,24 @@ impl<'r> BuiltinBuilder<'r> {
     ) -> &mut Self {
         let (signature, call) = f.into_native();
         self.add(name, Some(signature), owned(params), call, None)
+    }
+
+    /// The registry being filled in.
+    pub fn registry(&self) -> &'r Registry {
+        self.registry
+    }
+
+    pub(super) fn add_raw(
+        &mut self,
+        name: &str,
+        names: Vec<String>,
+        call: Box<CallFn>,
+    ) -> NativeFnId {
+        let decl = self.registry.add_fn(name, None, names, call);
+        let key = (self.ty, name.to_owned());
+        self.registry
+            .with_inner(|inner| inner.builtin_methods.insert(key, decl.id));
+        decl.id
     }
 
     fn add(

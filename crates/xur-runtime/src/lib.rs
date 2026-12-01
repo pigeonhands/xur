@@ -10,8 +10,8 @@ mod value;
 
 pub use error::{RunResult, RuntimeError};
 pub use marshal::{
-    FromArg, FromValue, IntoXurValue, OneOf, OneOfVariants, Opt, OptionalArg, Raise, Res, TypeDesc,
-    XurBytes, XurList, XurPtr, XurStr,
+    Describe, Dyn, FromArg, FromValue, IntoXurValue, OneOf, OneOfVariants, Opt, OptionalArg, Raise,
+    Res, TypeDesc, XurBytes, XurList, XurPtr, XurStr, desc,
 };
 pub use reflect::{AdtInfo, FieldInfo, FnInfo, TypeRef};
 pub use registry::{Context, Registry};
