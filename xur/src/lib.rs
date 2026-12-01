@@ -5,14 +5,25 @@
 //! use xur::{ast, parser, resolve, runtime, std as xur_std, vm};
 //! ```
 //!
-//! The command-line tool lives in the same package's binary.
+//! Each member is behind a feature of the same name (`ast`, `std`, `vm`, …);
+//! the `cli` feature (on by default) enables them all plus the command-line
+//! binary. xur-std's own features pass through (`re-dotnet`, `gui`, `json`, …).
 
+#[cfg(feature = "ast")]
 pub use xur_ast as ast;
+#[cfg(feature = "bytecode")]
 pub use xur_bytecode as bytecode;
+#[cfg(feature = "errors")]
 pub use xur_errors as errors;
+#[cfg(feature = "parser")]
 pub use xur_parser as parser;
+#[cfg(feature = "resolve")]
 pub use xur_resolve as resolve;
+#[cfg(feature = "runtime")]
 pub use xur_runtime as runtime;
+#[cfg(feature = "span")]
 pub use xur_span as span;
+#[cfg(feature = "std")]
 pub use xur_std as std;
+#[cfg(feature = "vm")]
 pub use xur_vm as vm;

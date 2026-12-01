@@ -9,21 +9,88 @@ readme = "../README.md"
 keywords = ["language", "interpreter", "scripting"]
 categories = ["compilers", "command-line-utilities"]
 
+[lib]
+name = "xur"
+path = "src/lib.rs"
+
+[[bin]]
+name = "xur"
+path = "src/main.rs"
+required-features = ["cli"]
+
 [dependencies]
-xur-ast.workspace = true
-xur-bytecode.workspace = true
-xur-parser.workspace = true
-xur-resolve.workspace = true
-xur-runtime.workspace = true
-xur-std.workspace = true
-xur-vm.workspace = true
-xur-span.workspace = true
-xur-errors.workspace = true
-facet.workspace = true
-anyhow.workspace = true
-ariadne.workspace = true
-clap.workspace = true
-tower-lsp.workspace = true
-tokio.workspace = true
-procodile.workspace = true
-pewter.workspace = true
+# Workspace member crates, re-exported from the lib under short names.
+xur-ast = { workspace = true, optional = true }
+xur-bytecode = { workspace = true, optional = true }
+xur-errors = { workspace = true, optional = true }
+xur-parser = { workspace = true, optional = true }
+xur-resolve = { workspace = true, optional = true }
+xur-runtime = { workspace = true, optional = true }
+xur-span = { workspace = true, optional = true }
+xur-std = { workspace = true, optional = true }
+xur-vm = { workspace = true, optional = true }
+# Command-line binary dependencies (only needed for the `cli` feature).
+facet = { workspace = true, optional = true }
+anyhow = { workspace = true, optional = true }
+ariadne = { workspace = true, optional = true }
+clap = { workspace = true, optional = true }
+tower-lsp = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+procodile = { workspace = true, optional = true }
+pewter = { workspace = true, optional = true }
+
+[features]
+default = ["cli"]
+
+# --- library re-exports (each enables one member crate) ---
+ast = ["dep:xur-ast"]
+bytecode = ["dep:xur-bytecode"]
+errors = ["dep:xur-errors"]
+parser = ["dep:xur-parser"]
+resolve = ["dep:xur-resolve"]
+runtime = ["dep:xur-runtime"]
+span = ["dep:xur-span"]
+std = ["dep:xur-std"]
+vm = ["dep:xur-vm"]
+
+# The command-line tool: every member plus its binary-only dependencies, with
+# the full standard library. This is what the `xur` binary requires.
+cli = [
+    "ast",
+    "bytecode",
+    "errors",
+    "parser",
+    "resolve",
+    "runtime",
+    "span",
+    "std",
+    "vm",
+    "dep:facet",
+    "dep:anyhow",
+    "dep:ariadne",
+    "dep:clap",
+    "dep:tower-lsp",
+    "dep:tokio",
+    "dep:procodile",
+    "dep:pewter",
+    "std-default",
+]
+
+# --- pass-through xur-std features (each also pulls the `std` member) ---
+std-default = ["std", "xur-std/default"]
+os = ["std", "xur-std/os"]
+http = ["std", "xur-std/http"]
+regex = ["std", "xur-std/regex"]
+datetime = ["std", "xur-std/datetime"]
+json = ["std", "xur-std/json"]
+gui = ["std", "xur-std/gui"]
+random = ["std", "xur-std/random"]
+hash = ["std", "xur-std/hash"]
+re = ["std", "xur-std/re"]
+re-image = ["std", "xur-std/re-image"]
+re-proc = ["std", "xur-std/re-proc"]
+re-asm = ["std", "xur-std/re-asm"]
+re-dotnet = ["std", "xur-std/re-dotnet"]
+re-dotnet-il2cpp = ["std", "xur-std/re-dotnet-il2cpp"]
+re-dotnet-runtime = ["std", "xur-std/re-dotnet-runtime"]
+re-demangle = ["std", "xur-std/re-demangle"]
