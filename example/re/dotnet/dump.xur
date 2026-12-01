@@ -2,8 +2,10 @@
 //
 //     xur run example/re/dotnet/dump.xur
 //
-// Creates a small .NET module, writes it, reads it back, and dumps
-// every type with its fields and methods.
+// Creates a small .NET module, writes it, reads it back, and dumps every
+// type with its kind, fields and methods. `all_types()` yields `TypeDefEntry`
+// handles, so the type's data is read through methods (`name()`, `kind()`,
+// `fields()`, ...), not fields.
 
 use std::io;
 use std::re::dotnet;
@@ -16,14 +18,18 @@ fn main() -> Result<()> {
     io::println("module: {} ({})", loaded.name(), loaded.runtime_version());
 
     for ty in loaded.all_types() {
-        let vis = dotnet::type_attributes_names(ty.flags);
-        io::println("\ntype {} (flags: {})", ty.name, vis);
+        // `kind()` is hao's C# classifier: class / struct / interface / enum / delegate.
+        io::println("\n{} {}", ty.kind(), ty.full_name());
 
-        for field in ty.fields {
-            io::println("  field: {}", field.name);
+        for field in ty.fields() {
+            // `constant()` decodes a field's compile-time constant, when it has one.
+            match field.constant() {
+                Some(value) => io::println("  field: {} = {}", field.name(), value),
+                None => io::println("  field: {}", field.name()),
+            }
         }
-        for method in ty.methods {
-            io::println("  method: {}", method.name);
+        for method in ty.methods() {
+            io::println("  method: {}", method.name());
         }
     }
     Ok(())

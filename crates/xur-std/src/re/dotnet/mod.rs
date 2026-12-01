@@ -24,9 +24,9 @@ use std::sync::{Arc, Mutex};
 
 use facet::{Facet, Peek};
 use hao::dotnet::entries::{
-    Assembly, AssemblyRef, Entry, Event, ExportedType, Field, File, GenericParam, ManifestResource,
-    MemberRef, Method, MethodSpec, ModuleDef, ModuleRef, Param, Property, TypeDef, TypeRef,
-    TypeSpec, WeakEntry,
+    Assembly, AssemblyRef, ConstantValue, Entry, Event, ExportedType, Field, File, GenericParam,
+    ManifestResource, MemberRef, Method, MethodSpec, ModuleDef, ModuleRef, Param, Property,
+    TypeDef, TypeKind, TypeRef, TypeSpec, WeakEntry,
 };
 use hao::dotnet::il::MemberToken;
 use hao::dotnet::md::streams::tables_stream::{
@@ -645,6 +645,7 @@ fn register_type_def_methods(dotnet: &mut ModuleBuilder<'_>) {
             t.0.get().is_value_type()
         })
         .method("is_visible", |t: &DotnetTypeDef| t.0.get().is_visible())
+        .method("kind", |t: &DotnetTypeDef| -> TypeKind { t.0.get().kind() })
         .raw_function_returns_xur(
             "base_type",
             XurType::Named("Option", &[ElemHint::Name("BaseTypeRef")]),
@@ -818,6 +819,9 @@ fn register_field_methods(dotnet: &mut ModuleBuilder<'_>) {
         })
         .method("signature", |f: &DotnetField| -> DotnetTypeSig {
             DotnetTypeSig(f.0.get().signature.ty.clone())
+        })
+        .method("constant", |f: &DotnetField| -> Option<ConstantValue> {
+            f.0.get().constant.as_ref().and_then(|c| c.decode())
         });
 }
 

@@ -96,7 +96,7 @@ use std::re::dotnet;
 fn main() -> Result<()> {
     let loaded = dotnet::parse(dotnet::new("Example").write()?)?;
     for ty in loaded.all_types() {
-        io::println("type {}", ty.full_name());
+        io::println("{} {}", ty.kind(), ty.full_name());
         for method in ty.methods() {
             io::println("  method: {}", method.name());
         }
