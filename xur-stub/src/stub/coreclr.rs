@@ -14,16 +14,16 @@
 //! let val = method.call(obj);
 //! ```
 
-use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
 
 use facet::Facet;
 
-use xur_runtime::convert::{ConvertCx, from_value, into_value};
+use xur_runtime::convert::into_value;
 use xur_runtime::registry::{ModuleBuilder, RawSig};
 use xur_runtime::{Raise, Registry, RuntimeError, TypeDesc, Value, XurStr};
-use xur_std::decimal::XurDecimal;
+
+use super::native_hook::{self, classify_params};
 
 pub(crate) static RUNTIME: OnceLock<hao_runtime::Runtime> = OnceLock::new();
 
@@ -159,335 +159,6 @@ impl std::fmt::Display for CapturedRef {
             write!(f, "CapturedRef(0x{val:x})")
         }
     }
-}
-
-// ---------------------------------------------------------------------------
-// Hook dispatch infrastructure
-// ---------------------------------------------------------------------------
-
-#[derive(Clone)]
-enum HookEntry {
-    Capture(&'static AtomicUsize),
-    Callback {
-        closure: Value,
-        handle: xur_vm::SharedHandle,
-        arg_kinds: Vec<ArgKind>,
-    },
-    // Argument-rewriting hook. The callback's declared parameter types drive
-    // marshalling: each argument is read from its ABI slot into a typed xur value,
-    // passed to the callback, and the (possibly modified) values it returns are
-    // written back before the original runs. `arg_kinds[i]` is how parameter i
-    // maps to the ABI. Fully generic: any arg rewrite lives in the callback.
-    RewriteArgs {
-        closure: Value,
-        handle: xur_vm::SharedHandle,
-        arg_kinds: Vec<ArgKind>,
-    },
-}
-
-/// How one hooked-method parameter maps to the x86-64 SysV ABI, picked from the
-/// callback parameter's declared xur type. Integer-class args consume the next
-/// integer register (`rdi, rsi, rdx, rcx, r8, r9`); float-class args the next SSE
-/// register (`xmm0..`); a `Decimal` is a 16-byte value spanning two int regs.
-#[derive(Clone, Copy)]
-enum ArgKind {
-    Int,     // int reg  <-> xur int / bool / pointer
-    Float32, // SSE reg  <-> xur f32
-    Float64, // SSE reg  <-> xur f64
-    Managed, // int reg  <-> coreclr::ManagedObject (a managed pointer)
-    Decimal, // 2 int regs <-> std::decimal (System.Decimal, by value)
-}
-
-/// Maps each declared parameter of `callback` to its ABI slot, from the xur type
-/// the parameter was written as. Native types are matched by registry id (robust
-/// vs the type's def-path string). Shared by `hook` and `hook_args`.
-fn classify_params(handle: &xur_vm::SharedHandle, callback: &Value) -> Vec<ArgKind> {
-    let managed_id = handle.registry().type_id_by_name("ManagedObject");
-    let decimal_id = handle.registry().type_id_by_name("Decimal");
-    handle
-        .callee_param_types(callback)
-        .map(|types| {
-            types
-                .iter()
-                .map(|t| match t {
-                    Some(xur_vm::RtType::Float { name: "f32" }) => ArgKind::Float32,
-                    Some(xur_vm::RtType::Float { .. }) => ArgKind::Float64,
-                    Some(xur_vm::RtType::Native { id, .. }) if Some(*id) == managed_id => {
-                        ArgKind::Managed
-                    }
-                    Some(xur_vm::RtType::Native { id, .. }) if Some(*id) == decimal_id => {
-                        ArgKind::Decimal
-                    }
-                    _ => ArgKind::Int,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Reads each hooked argument from its ABI register into a typed xur value.
-#[cfg(target_arch = "x86_64")]
-unsafe fn marshal_in(
-    arg_kinds: &[ArgKind],
-    int_regs: *mut u64,
-    sse_regs: *mut [u8; 16],
-    handle: &xur_vm::SharedHandle,
-) -> Vec<Value> {
-    let read_int = |i: usize| -> u64 {
-        if i < 6 {
-            unsafe { *int_regs.add(i) }
-        } else {
-            0
-        }
-    };
-    let read_f64 = |i: usize| -> f64 {
-        if i < 8 {
-            unsafe { *(sse_regs.add(i) as *const f64) }
-        } else {
-            0.0
-        }
-    };
-    let read_f32 = |i: usize| -> f32 {
-        if i < 8 {
-            unsafe { *(sse_regs.add(i) as *const f32) }
-        } else {
-            0.0
-        }
-    };
-    let mut int_i = 0usize;
-    let mut sse_i = 0usize;
-    let mut out = Vec::with_capacity(arg_kinds.len());
-    for &kind in arg_kinds {
-        match kind {
-            ArgKind::Int => {
-                out.push(Value::int(read_int(int_i) as i64));
-                int_i += 1;
-            }
-            ArgKind::Float32 => {
-                out.push(Value::float(read_f32(sse_i) as f64));
-                sse_i += 1;
-            }
-            ArgKind::Float64 => {
-                out.push(Value::float(read_f64(sse_i)));
-                sse_i += 1;
-            }
-            ArgKind::Managed => {
-                let p = read_int(int_i) as usize;
-                out.push(into_value(handle, ManagedObject(p)).unwrap_or(Value::int(p as i64)));
-                int_i += 1;
-            }
-            ArgKind::Decimal => {
-                let d = XurDecimal::from_dotnet_regs([read_int(int_i), read_int(int_i + 1)]);
-                out.push(into_value(handle, d).unwrap_or(Value::Unit));
-                int_i += 2;
-            }
-        }
-    }
-    out
-}
-
-/// Writes the callback's returned values back into the ABI argument registers.
-/// Only arguments the callback actually CHANGED are written; an argument returned
-/// unchanged (the same value it was given) is left untouched, so its register
-/// keeps its exact original bits rather than being round-tripped through a xur
-/// type (which can be lossy, e.g. a Decimal) and corrupting the original call.
-#[cfg(target_arch = "x86_64")]
-unsafe fn marshal_out(
-    arg_kinds: &[ArgKind],
-    inputs: &[Value],
-    rets: &[Value],
-    int_regs: *mut u64,
-    sse_regs: *mut [u8; 16],
-    handle: &xur_vm::SharedHandle,
-) {
-    let write_int = |i: usize, v: u64| {
-        if i < 6 {
-            unsafe { *int_regs.add(i) = v }
-        }
-    };
-    let write_f64 = |i: usize, v: f64| {
-        if i < 8 {
-            unsafe { *(sse_regs.add(i) as *mut f64) = v }
-        }
-    };
-    let write_f32 = |i: usize, v: f32| {
-        if i < 8 {
-            unsafe { *(sse_regs.add(i) as *mut f32) = v }
-        }
-    };
-    let mut int_i = 0usize;
-    let mut sse_i = 0usize;
-    for (i, &kind) in arg_kinds.iter().enumerate() {
-        let rv = rets.get(i);
-        // Unchanged (callback returned the same value it received) -> leave the
-        // register alone. Native values (ManagedObject/Decimal) compare by Arc
-        // identity, so an untouched arg is recognised and preserved exactly.
-        let changed = match (rv, inputs.get(i)) {
-            (Some(r), Some(inp)) => r != inp,
-            _ => false,
-        };
-        match kind {
-            ArgKind::Int => {
-                if changed && let Some(Value::Int(n)) = rv {
-                    write_int(int_i, n.to_i128() as u64);
-                }
-                int_i += 1;
-            }
-            ArgKind::Float32 => {
-                if changed && let Some(Value::Float(f)) = rv {
-                    write_f32(sse_i, f.as_f32());
-                }
-                sse_i += 1;
-            }
-            ArgKind::Float64 => {
-                if changed && let Some(Value::Float(f)) = rv {
-                    write_f64(sse_i, f.as_f64());
-                }
-                sse_i += 1;
-            }
-            ArgKind::Managed => {
-                if changed
-                    && let Some(v) = rv
-                    && let Ok(m) = from_value::<ManagedObject>(handle, v)
-                {
-                    write_int(int_i, m.0 as u64);
-                }
-                int_i += 1;
-            }
-            ArgKind::Decimal => {
-                if changed
-                    && let Some(v) = rv
-                    && let Ok(d) = from_value::<XurDecimal>(handle, v)
-                {
-                    let r = d.to_dotnet_regs();
-                    write_int(int_i, r[0]);
-                    write_int(int_i + 1, r[1]);
-                }
-                int_i += 2;
-            }
-        }
-    }
-}
-
-static HOOKS: OnceLock<Mutex<HashMap<usize, HookEntry>>> = OnceLock::new();
-
-#[cfg(target_arch = "x86_64")]
-static PROTECT_PATCHER: hooking::patch::ProtectPatcher = hooking::patch::ProtectPatcher::new();
-
-#[cfg(target_arch = "x86_64")]
-fn hook_writer() -> hooking::HookWriter<'static> {
-    hooking::HookWriter::from_static().with_patcher(&PROTECT_PATCHER)
-}
-
-fn hooks() -> &'static Mutex<HashMap<usize, HookEntry>> {
-    HOOKS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-#[cfg(target_arch = "x86_64")]
-extern "C" fn coreclr_hook_dispatch(
-    original: usize,
-    int_regs: *mut u64,
-    sse_regs: *mut [u8; 16],
-    result: *mut hooking::DispatchResult,
-) {
-    // A panic must never unwind across this extern "C" boundary into the game's
-    // JIT code (that is UB and corrupts control flow). Any panic in the argument
-    // marshalling or the xur VM is caught here and turned into a safe passthrough,
-    // and logged so we can see what failed instead of crashing the game.
-    let dr = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        hook_dispatch_inner(original, int_regs, sse_regs)
-    }))
-    .unwrap_or_else(|e| {
-        let msg = e
-            .downcast_ref::<&str>()
-            .map(|s| (*s).to_string())
-            .or_else(|| e.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "<non-string panic>".to_string());
-        tracing::error!("coreclr hook dispatch panicked ({msg}); passing through");
-        hooking::DispatchResult::passthrough()
-    });
-    unsafe {
-        *result = dr;
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-fn hook_dispatch_inner(
-    original: usize,
-    int_regs: *mut u64,
-    sse_regs: *mut [u8; 16],
-) -> hooking::DispatchResult {
-    let entry = {
-        let map = hooks().lock().unwrap_or_else(|e| e.into_inner());
-        map.get(&original).cloned()
-    };
-    let Some(entry) = entry else {
-        return hooking::DispatchResult::passthrough();
-    };
-    match &entry {
-        HookEntry::Capture(slot) => {
-            let this_ptr = unsafe { *int_regs };
-            slot.store(this_ptr as usize, Ordering::Relaxed);
-            hooking::DispatchResult::passthrough()
-        }
-        HookEntry::Callback {
-            closure,
-            handle,
-            arg_kinds,
-        } => {
-            let args = unsafe { marshal_in(arg_kinds, int_regs, sse_regs, handle) };
-            match handle.call_closure(closure, &args) {
-                Ok(val) => interpret_hook_result(val, handle.lang(), int_regs),
-                Err(e) => {
-                    tracing::error!("coreclr hook callback error: {}", e.message);
-                    hooking::DispatchResult::passthrough()
-                }
-            }
-        }
-        HookEntry::RewriteArgs {
-            closure,
-            handle,
-            arg_kinds,
-        } => {
-            let call_args = unsafe { marshal_in(arg_kinds, int_regs, sse_regs, handle) };
-            match handle.call_closure(closure, &call_args) {
-                Ok(ret) => {
-                    // The callback returns the (possibly modified) values: a tuple
-                    // for several params, or a single value for one.
-                    let rets: Vec<Value> = match ret {
-                        Value::Tuple(items) => items.to_vec(),
-                        other => vec![other],
-                    };
-                    unsafe {
-                        marshal_out(arg_kinds, &call_args, &rets, int_regs, sse_regs, handle)
-                    };
-                }
-                Err(e) => tracing::error!("coreclr hook_args callback error: {}", e.message),
-            }
-            hooking::DispatchResult::passthrough()
-        }
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-fn interpret_hook_result(
-    result: Value,
-    lang: &xur_resolve::LangItems,
-    _int_regs: *mut u64,
-) -> hooking::DispatchResult {
-    if let Value::Adt(ref adt) = result {
-        if adt.ctor == lang.none {
-            return hooking::DispatchResult::passthrough();
-        }
-        if adt.ctor == lang.some {
-            let val = match adt.fields.first() {
-                Some(Value::Int(v)) => v.to_i128() as u64,
-                _ => 0,
-            };
-            return hooking::DispatchResult::override_int(val);
-        }
-    }
-    hooking::DispatchResult::passthrough()
 }
 
 // ---------------------------------------------------------------------------
@@ -719,15 +390,9 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 #[cfg(target_arch = "x86_64")]
                 {
                     let slot: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
-                    let mut hook = unsafe {
-                        hook_writer().create_save_registers(p.0 as *mut u8, coreclr_hook_dispatch)
-                    }
-                    .map_err(|e| Error::Clr(format!("hook failed: {e:?}")))?;
-                    let orig = hook.original_function().as_ptr() as usize;
-                    hooks()
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(orig, HookEntry::Capture(slot));
+                    let mut hook =
+                        native_hook::install(p.0 as *mut u8, native_hook::HookEntry::Capture(slot))
+                            .map_err(|e| Error::Clr(format!("hook failed: {e}")))?;
                     unsafe { hook.apply_hook() }
                         .map_err(|e| Error::Clr(format!("apply hook failed: {e:?}")))?;
                     std::mem::forget(hook);
@@ -756,19 +421,15 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
 
                 #[cfg(target_arch = "x86_64")]
                 {
-                    let mut hook = unsafe {
-                        hook_writer().create_save_registers(ptr.0 as *mut u8, coreclr_hook_dispatch)
-                    }
-                    .map_err(|e| RuntimeError::new(format!("hook failed: {e:?}")))?;
-                    let orig = hook.original_function().as_ptr() as usize;
-                    hooks().lock().unwrap_or_else(|e| e.into_inner()).insert(
-                        orig,
-                        HookEntry::Callback {
+                    let mut hook = native_hook::install(
+                        ptr.0 as *mut u8,
+                        native_hook::HookEntry::Callback {
                             closure: callback,
                             handle,
                             arg_kinds,
                         },
-                    );
+                    )
+                    .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
                     unsafe { hook.apply_hook() }
                         .map_err(|e| RuntimeError::new(format!("apply hook failed: {e:?}")))?;
                     std::mem::forget(hook);
@@ -804,19 +465,15 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
 
                 #[cfg(target_arch = "x86_64")]
                 {
-                    let mut hook = unsafe {
-                        hook_writer().create_save_registers(ptr.0 as *mut u8, coreclr_hook_dispatch)
-                    }
-                    .map_err(|e| RuntimeError::new(format!("hook failed: {e:?}")))?;
-                    let orig = hook.original_function().as_ptr() as usize;
-                    hooks().lock().unwrap_or_else(|e| e.into_inner()).insert(
-                        orig,
-                        HookEntry::RewriteArgs {
+                    let mut hook = native_hook::install(
+                        ptr.0 as *mut u8,
+                        native_hook::HookEntry::RewriteArgs {
                             closure: callback,
                             handle,
                             arg_kinds,
                         },
-                    );
+                    )
+                    .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
                     unsafe { hook.apply_hook() }
                         .map_err(|e| RuntimeError::new(format!("apply hook failed: {e:?}")))?;
                     std::mem::forget(hook);

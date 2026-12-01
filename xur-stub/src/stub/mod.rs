@@ -8,6 +8,8 @@ pub(crate) mod hooking;
 pub(crate) mod il2cpp;
 #[cfg(feature = "il2cpp-runtime")]
 mod il2cpp_proxy;
+#[cfg(feature = "hooking")]
+mod native_hook;
 #[cfg(feature = "overlay")]
 mod overlay;
 mod re;
