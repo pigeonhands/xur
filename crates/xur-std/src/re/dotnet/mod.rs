@@ -37,9 +37,19 @@ use hao::dotnet::module::{ModuleKind, TargetRuntime};
 use hao::dotnet::signature::{MethodSig, SignatureFlags, TypeSig};
 use xur_runtime::convert::{into_value, reflect_error, to_value};
 use xur_runtime::registry::{ElemHint, ModuleBuilder, XurType};
-use xur_runtime::{Registry, RuntimeError, Value, XurStr};
+use xur_runtime::{OneOf, Registry, RuntimeError, Value, XurStr, one_of};
 
 use crate::{error_text, option, result};
+
+one_of! {
+    /// A .NET type name argument, mirroring hao's `TypeName`: either a full
+    /// `Namespace.Name` string, or a `(namespace, name)` pair. (A well-known
+    /// system type is reached by its full name, e.g. `"System.Object"`.)
+    pub enum TypeNameArg {
+        Parts((String, String)),
+        Full(String),
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Opaque wrapper types
@@ -203,7 +213,21 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     dotnet.ty::<DotnetToken>("MemberToken");
     dotnet.ty::<DotnetTypeSig>("TypeSigDef");
     dotnet.ty::<DotnetMethodSig>("MethodSigDef");
-    dotnet.ty::<DotnetTypeRef>("BaseTypeRef");
+    dotnet
+        .ty::<DotnetTypeRef>("BaseTypeRef")
+        .method("full_name", |t: &DotnetTypeRef| t.0.full_name())
+        .method("name", |t: &DotnetTypeRef| t.0.name())
+        .method("namespace", |t: &DotnetTypeRef| t.0.namespace())
+        .method(
+            "full_name_is",
+            |t: &DotnetTypeRef, name: OneOf<TypeNameArg>| match name.0 {
+                TypeNameArg::Full(s) => t.0.full_name_is(s.as_str()),
+                TypeNameArg::Parts((ns, n)) => t.0.full_name_is((ns.as_str(), n.as_str())),
+            },
+        )
+        .method("resolve", |t: &DotnetTypeRef| -> Option<DotnetTypeDef> {
+            t.0.resolve().map(DotnetTypeDef)
+        });
 
     register_type_def_methods(dotnet);
     register_method_entry_methods(dotnet);
@@ -265,6 +289,33 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     dotnet
         .ty::<DotnetModule>("Module")
         .method("name", |m: &DotnetModule| m.0.lock().unwrap().name())
+        .method(
+            "find_method",
+            |m: &DotnetModule, type_full_name: String, name: String| -> Option<DotnetMethodEntry> {
+                m.0.lock()
+                    .unwrap()
+                    .find_method(&type_full_name, &name)
+                    .map(DotnetMethodEntry)
+            },
+        )
+        .method(
+            "find_field",
+            |m: &DotnetModule, type_full_name: String, name: String| -> Option<DotnetField> {
+                m.0.lock()
+                    .unwrap()
+                    .find_field(&type_full_name, &name)
+                    .map(DotnetField)
+            },
+        )
+        .method(
+            "resolve_type",
+            |m: &DotnetModule, namespace: String, name: String| -> Option<DotnetTypeDef> {
+                m.0.lock()
+                    .unwrap()
+                    .resolve_type(&namespace, &name)
+                    .map(DotnetTypeDef)
+            },
+        )
         .method("runtime_version", |m: &DotnetModule| {
             m.0.lock().unwrap().runtime_version.clone()
         })
@@ -646,6 +697,26 @@ fn register_type_def_methods(dotnet: &mut ModuleBuilder<'_>) {
         })
         .method("is_visible", |t: &DotnetTypeDef| t.0.get().is_visible())
         .method("kind", |t: &DotnetTypeDef| -> TypeKind { t.0.get().kind() })
+        .method("is_delegate", |t: &DotnetTypeDef| t.0.get().is_delegate())
+        .method("is_static", |t: &DotnetTypeDef| t.0.get().is_static())
+        .method("is_nested", |t: &DotnetTypeDef| t.0.get().is_nested())
+        .method("top_level_namespace", |t: &DotnetTypeDef| {
+            t.0.get().top_level_namespace()
+        })
+        .method(
+            "full_name_is",
+            |t: &DotnetTypeDef, name: OneOf<TypeNameArg>| match name.0 {
+                TypeNameArg::Full(s) => t.0.get().full_name_is(s.as_str()),
+                TypeNameArg::Parts((ns, n)) => t.0.get().full_name_is((ns.as_str(), n.as_str())),
+            },
+        )
+        .method(
+            "extends_type",
+            |t: &DotnetTypeDef, name: OneOf<TypeNameArg>| match name.0 {
+                TypeNameArg::Full(s) => t.0.get().extends_type(s.as_str()),
+                TypeNameArg::Parts((ns, n)) => t.0.get().extends_type((ns.as_str(), n.as_str())),
+            },
+        )
         .raw_function_returns_xur(
             "base_type",
             XurType::Named("Option", &[ElemHint::Name("BaseTypeRef")]),
@@ -681,7 +752,31 @@ fn register_type_def_methods(dotnet: &mut ModuleBuilder<'_>) {
                 .cloned()
                 .map(DotnetTypeDef)
                 .collect()
-        });
+        })
+        .method("with_nested", |t: &DotnetTypeDef| -> Vec<DotnetTypeDef> {
+            TypeDef::with_nested(&t.0)
+                .into_iter()
+                .map(DotnetTypeDef)
+                .collect()
+        })
+        .method(
+            "find_method",
+            |t: &DotnetTypeDef, name: String| -> Option<DotnetMethodEntry> {
+                t.0.get().find_method(&name).map(DotnetMethodEntry)
+            },
+        )
+        .method(
+            "find_field",
+            |t: &DotnetTypeDef, name: String| -> Option<DotnetField> {
+                t.0.get().find_field(&name).map(DotnetField)
+            },
+        )
+        .method(
+            "enum_underlying_field",
+            |t: &DotnetTypeDef| -> Option<DotnetField> {
+                t.0.get().enum_underlying_field().map(DotnetField)
+            },
+        );
 }
 
 fn register_method_entry_methods(dotnet: &mut ModuleBuilder<'_>) {
@@ -715,6 +810,11 @@ fn register_method_entry_methods(dotnet: &mut ModuleBuilder<'_>) {
         })
         .method("flags", |m: &DotnetMethodEntry| {
             m.0.get().flags.bits() as i64
+        })
+        .method("is_ctor", |m: &DotnetMethodEntry| m.0.get().is_ctor())
+        .method("is_cctor", |m: &DotnetMethodEntry| m.0.get().is_cctor())
+        .method("param_name", |m: &DotnetMethodEntry, index: usize| {
+            m.0.get().param_name(index)
         })
         .raw_function_returns_xur(
             "body",

@@ -20,6 +20,11 @@ fn main() -> Result<()> {
     for ty in loaded.all_types() {
         // `kind()` is hao's C# classifier: class / struct / interface / enum / delegate.
         io::println("\n{} {}", ty.kind(), ty.full_name());
+        // The base type, read through its `BaseTypeRef`, when the type has one.
+        match ty.base_type() {
+            Some(base) => io::println("  : {}", base.full_name()),
+            None => (),
+        }
 
         for field in ty.fields() {
             // `constant()` decodes a field's compile-time constant, when it has one.
