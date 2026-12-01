@@ -113,11 +113,14 @@ Lays out the widgets
 .I body
 adds side by side, or one above the other.
 .TP
-.B collapsing(heading: str, body: fn(Ui) -> T) -> T | ()
+.B collapsing(heading: str, body: fn(Ui) -> T) -> Option<T>
 A section that opens and closes when its heading is clicked.
 .I body
-runs only while it is open; otherwise the result is
-.BR () .
+runs only while it is open:
+.B Some
+of what it returns, or
+.B None
+while closed.
 .TP
 .B grid(id: str, columns: i64, body: fn(Ui) -> T) -> T
 A striped grid with
@@ -172,17 +175,20 @@ feature.
 Draws a texture at the given size in points.
 .SH CTX METHODS
 .TP
-.B window(title: str, body: fn(Ui) -> T) -> T | ()
-A movable window inside the overlay, 400 points wide by default. Returns
-what
+.B window(title: str, body: fn(Ui) -> T) -> Option<T>
+A movable window inside the overlay, 400 points wide by default.
+.B Some
+of what
 .I body
 returns, or
-.B ()
-when the window is collapsed. An error in
+.B None
+when the window is collapsed or
+.I body
+failed; an error in
 .I body
 is shown in red in the window.
 .TP
-.B window_sized(title: str, width: f64, body: fn(Ui) -> T) -> T | ()
+.B window_sized(title: str, width: f64, body: fn(Ui) -> T) -> Option<T>
 Like
 .BR window ,
 but at most

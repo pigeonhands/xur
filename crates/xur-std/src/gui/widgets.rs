@@ -23,7 +23,7 @@ pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'
         RawSig::new()
             .param("title", "str")
             .param("body", "fn(Ui) -> T")
-            .returns("T | ()"),
+            .returns("Option<T>"),
         |cx, args| {
             let [this, Value::Str(title), body] = args else {
                 return Err(RuntimeError::new(
@@ -39,7 +39,8 @@ pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'
             with_ctx(this, |ctx| {
                 let frame =
                     Frame::window(&ctx.style_of(ctx.theme())).fill(Color32::from_rgb(24, 24, 28));
-                let mut ret = Value::Unit;
+                // Some(what the body returned), or None when it didn't run.
+                let mut ret = None;
                 Window::new(title.as_ref())
                     .frame(frame)
                     .default_width(400.0)
@@ -48,14 +49,14 @@ pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'
                         let ui_val =
                             into_value(cx, EguiUi::from_ui(ui)).expect("EguiUi registered");
                         match cx.call(&body, &[ui_val]) {
-                            Ok(val) => ret = val,
+                            Ok(val) => ret = Some(val),
                             Err(e) => {
                                 tracing::error!("{}", e.message);
                                 ui.colored_label(Color32::RED, format!("error: {}", e.message));
                             }
                         }
                     });
-                Ok(ret)
+                Ok(crate::option(cx, ret))
             })
         },
     );
@@ -66,7 +67,7 @@ pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'
             .param("title", "str")
             .param("width", "f64")
             .param("body", "fn(Ui) -> T")
-            .returns("T | ()"),
+            .returns("Option<T>"),
         |cx, args| {
             let [this, Value::Str(title), Value::Float(width), body] = args else {
                 return Err(RuntimeError::new(
@@ -83,7 +84,8 @@ pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'
             with_ctx(this, |ctx| {
                 let frame =
                     Frame::window(&ctx.style_of(ctx.theme())).fill(Color32::from_rgb(24, 24, 28));
-                let mut ret = Value::Unit;
+                // Some(what the body returned), or None when it didn't run.
+                let mut ret = None;
                 Window::new(title.as_ref())
                     .frame(frame)
                     .default_width(w)
@@ -93,14 +95,14 @@ pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'
                         let ui_val =
                             into_value(cx, EguiUi::from_ui(ui)).expect("EguiUi registered");
                         match cx.call(&body, &[ui_val]) {
-                            Ok(val) => ret = val,
+                            Ok(val) => ret = Some(val),
                             Err(e) => {
                                 tracing::error!("{}", e.message);
                                 ui.colored_label(Color32::RED, format!("error: {}", e.message));
                             }
                         }
                     });
-                Ok(ret)
+                Ok(crate::option(cx, ret))
             })
         },
     );
@@ -301,7 +303,7 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
         RawSig::new()
             .param("heading", "str")
             .param("body", "fn(Ui) -> T")
-            .returns("T | ()"),
+            .returns("Option<T>"),
         |cx, args| {
             let [this, Value::Str(heading), body] = args else {
                 return Err(RuntimeError::new(
@@ -315,19 +317,20 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
             let heading = heading.clone();
             let cx_ptr = cx as *mut dyn xur_runtime::registry::Context;
             with_ui(this, |ui| {
-                let mut ret = Value::Unit;
+                // Some(what the body returned), or None when it didn't run.
+                let mut ret = None;
                 ui.collapsing(heading.as_ref(), |inner_ui| {
                     let cx = unsafe { &mut *cx_ptr };
                     let inner =
                         into_value(cx, EguiUi::from_ui(inner_ui)).expect("EguiUi registered");
                     match cx.call(&body, &[inner]) {
-                        Ok(val) => ret = val,
+                        Ok(val) => ret = Some(val),
                         Err(e) => {
                             tracing::error!("gui callback error: {}", e.message);
                         }
                     }
                 });
-                Ok(ret)
+                Ok(crate::option(cx, ret))
             })
         },
     );
