@@ -69,6 +69,14 @@ pub trait Context: ConvertCx {
     fn type_args(&self) -> &[TypeRef];
     /// Writes `text` to the program's standard output.
     fn print(&mut self, text: &str) -> RunResult<()>;
+    /// Writes `text` to the program's standard error. By default this is the
+    /// process's stderr; embedders can redirect it.
+    fn eprint(&mut self, text: &str) -> RunResult<()> {
+        use std::io::Write;
+        std::io::stderr()
+            .write_all(text.as_bytes())
+            .map_err(|error| RuntimeError::new(format!("couldn't write to stderr: {error}")))
+    }
     /// Calls a function, closure or constructor value.
     fn call(&mut self, callee: &Value, args: &[Value]) -> RunResult<Value>;
     /// Calls `f`, a function or closure taking no arguments, on a new

@@ -56,6 +56,26 @@ fn hello_world() {
 }
 
 #[test]
+fn eprint_goes_to_the_redirected_stderr() {
+    let src = "fn main() { std::io::println(\"out\"); std::io::eprintln(\"err {}\", 1); }";
+    let registry = Arc::new(xur_std::registry());
+    let (program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(MemoryFileLoader::new([("main.xur", src)])),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty());
+    let (stdout, stderr) = (Output::default(), Output::default());
+    let vm = Vm::new(program, registry, Box::new(stdout.clone()));
+    vm.set_stderr(Box::new(stderr.clone()));
+    vm.run_main().unwrap();
+    assert_eq!(*stdout.0.lock().unwrap(), b"out\n");
+    assert_eq!(*stderr.0.lock().unwrap(), b"err 1\n");
+}
+
+#[test]
 fn arithmetic_control_flow_and_recursion() {
     let src = "
         fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }

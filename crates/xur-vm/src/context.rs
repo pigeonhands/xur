@@ -92,6 +92,12 @@ impl Context for Interp<'_> {
             .map_err(|error| RuntimeError::new(format!("couldn't write to stdout: {error}")))
     }
 
+    fn eprint(&mut self, text: &str) -> RunResult<()> {
+        lock(&self.shared.stderr)
+            .write_all(text.as_bytes())
+            .map_err(|error| RuntimeError::new(format!("couldn't write to stderr: {error}")))
+    }
+
     fn describe_type(&self, value: &Value) -> String {
         Interp::describe_type(self, value)
     }

@@ -1,7 +1,5 @@
 //! `std::io`: printing.
 
-use std::io::Write;
-
 use facet::Facet;
 use xur_runtime::registry::XurType;
 use xur_runtime::{Context, Registry, RunResult, RuntimeError, Value};
@@ -119,9 +117,7 @@ fn eprint(cx: &mut dyn Context, args: &[Value], end: &str) -> RunResult<Value> {
         format(cx, template, args)?
     };
     text.push_str(end);
-    std::io::stderr()
-        .write_all(text.as_bytes())
-        .map_err(|e| RuntimeError::new(e.to_string()))?;
+    cx.eprint(&text)?;
     Ok(Value::Unit)
 }
 

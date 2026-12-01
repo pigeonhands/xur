@@ -56,6 +56,9 @@ struct Shared {
     /// Decorated function values, cached after first application.
     decorated: Mutex<HashMap<DefId, Value>>,
     stdout: Mutex<Box<dyn Write + Send>>,
+    /// Where `eprint` writes: the process's stderr unless redirected with
+    /// [`Vm::set_stderr`].
+    stderr: Mutex<Box<dyn Write + Send>>,
     /// Diagnostics for modules imported while running.
     diags: Mutex<Vec<Diag>>,
     /// Whether to record where an error passed through `?`, shown if it
@@ -78,6 +81,7 @@ impl Vm {
             consts: Mutex::new(HashMap::new()),
             decorated: Mutex::new(HashMap::new()),
             stdout: Mutex::new(stdout),
+            stderr: Mutex::new(Box::new(std::io::stderr())),
             diags: Mutex::new(Vec::new()),
             tracing: AtomicBool::new(true),
         };
@@ -129,9 +133,16 @@ impl Vm {
         Some(Ok(value))
     }
 
+    /// Sends the program's standard error (`eprint`, `eprintln`) to
+    /// `stderr` instead of the process's stderr.
+    pub fn set_stderr(&self, stderr: Box<dyn Write + Send>) {
+        *lock(&self.shared.stderr) = stderr;
+    }
+
     /// Flushes any buffered output.
     pub fn flush_stdout(&self) {
         let _ = lock(&self.shared.stdout).flush();
+        let _ = lock(&self.shared.stderr).flush();
     }
 
     /// Diagnostics for modules imported while the program ran.
