@@ -21,8 +21,8 @@ use std::sync::{Mutex, OnceLock};
 use facet::Facet;
 
 use xur_runtime::convert::{ConvertCx, from_value, into_value};
-use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{Raise, Registry, RuntimeError, Value, XurStr};
+use xur_runtime::registry::{ModuleBuilder, RawSig};
+use xur_runtime::{Raise, Registry, RuntimeError, TypeDesc, Value, XurStr};
 use xur_std::decimal::XurDecimal;
 
 pub(crate) static RUNTIME: OnceLock<hao_runtime::Runtime> = OnceLock::new();
@@ -664,7 +664,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
 
 fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
     m.ty::<MethodPtr>("MethodPtr")
-        .raw_function("call", |_cx, args| {
+        .raw_method_sig("call", call_sig("i64"), |_cx, args| {
             if args.is_empty() {
                 return Err(RuntimeError::new("`call` takes at least self"));
             }
@@ -678,21 +678,25 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             #[cfg(not(target_arch = "x86_64"))]
             Err(RuntimeError::new("call only supported on x86_64"))
         })
-        .raw_function("call_ptr", |cx, args| {
-            if args.is_empty() {
-                return Err(RuntimeError::new("`call_ptr` takes at least self"));
-            }
-            let ptr = extract_ptr(&args[0])?;
-            let call_args = marshal_int_args(&args[1..])?;
-            #[cfg(target_arch = "x86_64")]
-            {
-                let result = safe_call_native(ptr.0, &call_args)?;
-                into_value(cx, ManagedObject(result as usize))
-            }
-            #[cfg(not(target_arch = "x86_64"))]
-            Err(RuntimeError::new("call_ptr only supported on x86_64"))
-        })
-        .raw_function("call_float", |_cx, args| {
+        .raw_method_sig(
+            "call_ptr",
+            call_sig(TypeDesc::of::<ManagedObject>()),
+            |cx, args| {
+                if args.is_empty() {
+                    return Err(RuntimeError::new("`call_ptr` takes at least self"));
+                }
+                let ptr = extract_ptr(&args[0])?;
+                let call_args = marshal_int_args(&args[1..])?;
+                #[cfg(target_arch = "x86_64")]
+                {
+                    let result = safe_call_native(ptr.0, &call_args)?;
+                    into_value(cx, ManagedObject(result as usize))
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                Err(RuntimeError::new("call_ptr only supported on x86_64"))
+            },
+        )
+        .raw_method_sig("call_float", call_sig("f64"), |_cx, args| {
             if args.is_empty() {
                 return Err(RuntimeError::new("`call_float` takes at least self"));
             }
@@ -733,43 +737,47 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 Err(Error::Unsupported)
             },
         )
-        .raw_function("hook", |cx, args| {
-            let [this, callback] = args else {
-                return Err(RuntimeError::new("`hook` takes a callback closure"));
-            };
-            let ptr = extract_ptr(this)?;
-            let callback = callback.clone();
+        .raw_method_sig(
+            "hook",
+            RawSig::new().param("callback", "fn(..) -> Option<i64>"),
+            |cx, args| {
+                let [this, callback] = args else {
+                    return Err(RuntimeError::new("`hook` takes a callback closure"));
+                };
+                let ptr = extract_ptr(this)?;
+                let callback = callback.clone();
 
-            let handle: Box<xur_vm::SharedHandle> = cx
-                .shared_handle()
-                .and_then(|h| h.downcast().ok())
-                .ok_or_else(|| RuntimeError::new("hook requires VM support"))?;
-            let handle = *handle;
-            let arg_kinds = classify_params(&handle, &callback);
+                let handle: Box<xur_vm::SharedHandle> = cx
+                    .shared_handle()
+                    .and_then(|h| h.downcast().ok())
+                    .ok_or_else(|| RuntimeError::new("hook requires VM support"))?;
+                let handle = *handle;
+                let arg_kinds = classify_params(&handle, &callback);
 
-            #[cfg(target_arch = "x86_64")]
-            {
-                let mut hook = unsafe {
-                    hook_writer().create_save_registers(ptr.0 as *mut u8, coreclr_hook_dispatch)
+                #[cfg(target_arch = "x86_64")]
+                {
+                    let mut hook = unsafe {
+                        hook_writer().create_save_registers(ptr.0 as *mut u8, coreclr_hook_dispatch)
+                    }
+                    .map_err(|e| RuntimeError::new(format!("hook failed: {e:?}")))?;
+                    let orig = hook.original_function().as_ptr() as usize;
+                    hooks().lock().unwrap_or_else(|e| e.into_inner()).insert(
+                        orig,
+                        HookEntry::Callback {
+                            closure: callback,
+                            handle,
+                            arg_kinds,
+                        },
+                    );
+                    unsafe { hook.apply_hook() }
+                        .map_err(|e| RuntimeError::new(format!("apply hook failed: {e:?}")))?;
+                    std::mem::forget(hook);
+                    Ok(Value::Unit)
                 }
-                .map_err(|e| RuntimeError::new(format!("hook failed: {e:?}")))?;
-                let orig = hook.original_function().as_ptr() as usize;
-                hooks().lock().unwrap_or_else(|e| e.into_inner()).insert(
-                    orig,
-                    HookEntry::Callback {
-                        closure: callback,
-                        handle,
-                        arg_kinds,
-                    },
-                );
-                unsafe { hook.apply_hook() }
-                    .map_err(|e| RuntimeError::new(format!("apply hook failed: {e:?}")))?;
-                std::mem::forget(hook);
-                Ok(Value::Unit)
-            }
-            #[cfg(not(target_arch = "x86_64"))]
-            Err(RuntimeError::new("hook only supported on x86_64"))
-        })
+                #[cfg(not(target_arch = "x86_64"))]
+                Err(RuntimeError::new("hook only supported on x86_64"))
+            },
+        )
         // Argument-rewriting hook. The callback receives the integer argument
         // registers as a list `[rdi, rsi, rdx, rcx, r8, r9]` and returns the
         // (possibly modified) list; the modified registers are written back before
@@ -777,43 +785,47 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
         // this rewrites ARGUMENTS and lets the original run normally — so the
         // method still returns a valid result. (A game can use it to e.g. zero a
         // damage argument for godmode.)
-        .raw_function("hook_args", |cx, args| {
-            let [this, callback] = args else {
-                return Err(RuntimeError::new("`hook_args` takes a callback closure"));
-            };
-            let ptr = extract_ptr(this)?;
-            let callback = callback.clone();
+        .raw_method_sig(
+            "hook_args",
+            RawSig::new().param("callback", "fn(..) -> (..)"),
+            |cx, args| {
+                let [this, callback] = args else {
+                    return Err(RuntimeError::new("`hook_args` takes a callback closure"));
+                };
+                let ptr = extract_ptr(this)?;
+                let callback = callback.clone();
 
-            let handle: Box<xur_vm::SharedHandle> = cx
-                .shared_handle()
-                .and_then(|h| h.downcast().ok())
-                .ok_or_else(|| RuntimeError::new("hook requires VM support"))?;
-            let handle = *handle;
-            let arg_kinds = classify_params(&handle, &callback);
+                let handle: Box<xur_vm::SharedHandle> = cx
+                    .shared_handle()
+                    .and_then(|h| h.downcast().ok())
+                    .ok_or_else(|| RuntimeError::new("hook requires VM support"))?;
+                let handle = *handle;
+                let arg_kinds = classify_params(&handle, &callback);
 
-            #[cfg(target_arch = "x86_64")]
-            {
-                let mut hook = unsafe {
-                    hook_writer().create_save_registers(ptr.0 as *mut u8, coreclr_hook_dispatch)
+                #[cfg(target_arch = "x86_64")]
+                {
+                    let mut hook = unsafe {
+                        hook_writer().create_save_registers(ptr.0 as *mut u8, coreclr_hook_dispatch)
+                    }
+                    .map_err(|e| RuntimeError::new(format!("hook failed: {e:?}")))?;
+                    let orig = hook.original_function().as_ptr() as usize;
+                    hooks().lock().unwrap_or_else(|e| e.into_inner()).insert(
+                        orig,
+                        HookEntry::RewriteArgs {
+                            closure: callback,
+                            handle,
+                            arg_kinds,
+                        },
+                    );
+                    unsafe { hook.apply_hook() }
+                        .map_err(|e| RuntimeError::new(format!("apply hook failed: {e:?}")))?;
+                    std::mem::forget(hook);
+                    Ok(Value::Unit)
                 }
-                .map_err(|e| RuntimeError::new(format!("hook failed: {e:?}")))?;
-                let orig = hook.original_function().as_ptr() as usize;
-                hooks().lock().unwrap_or_else(|e| e.into_inner()).insert(
-                    orig,
-                    HookEntry::RewriteArgs {
-                        closure: callback,
-                        handle,
-                        arg_kinds,
-                    },
-                );
-                unsafe { hook.apply_hook() }
-                    .map_err(|e| RuntimeError::new(format!("apply hook failed: {e:?}")))?;
-                std::mem::forget(hook);
-                Ok(Value::Unit)
-            }
-            #[cfg(not(target_arch = "x86_64"))]
-            Err(RuntimeError::new("hook_args only supported on x86_64"))
-        })
+                #[cfg(not(target_arch = "x86_64"))]
+                Err(RuntimeError::new("hook_args only supported on x86_64"))
+            },
+        )
         .method("address", |p: &MethodPtr| -> i64 { p.0 as i64 })
         // True when the code at this address looks like a real JIT'd method body
         // (a normal prologue), not a precode or a shared CLR fixup thunk for a
@@ -876,7 +888,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 Err(Error::Unsupported)
             },
         )
-        .raw_function("call_string", |_cx, args| {
+        .raw_method_sig("call_string", call_sig("str"), |_cx, args| {
             if args.is_empty() {
                 return Err(RuntimeError::new("`call_string` takes at least self"));
             }
@@ -914,6 +926,14 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 Ok(unsafe { std::slice::from_raw_parts(p.0 as *const u8, n).to_vec() })
             },
         );
+}
+
+/// A `MethodPtr` call: its arguments, each passed as a 64-bit integer (see
+/// `marshal_int_args`), and what the result is read as.
+fn call_sig(ret: impl Into<TypeDesc>) -> RawSig {
+    RawSig::new()
+        .rest("args", "i64 | bool | f64 | ManagedObject | Decimal | ()")
+        .returns(ret)
 }
 
 fn register_managed_object(m: &mut ModuleBuilder<'_>) {

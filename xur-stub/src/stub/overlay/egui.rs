@@ -4,6 +4,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use facet::Facet;
 use hao_egui_overlay::egui;
 use xur_runtime::convert::into_value;
+use xur_runtime::registry::RawSig;
 use xur_runtime::{Registry, RuntimeError, Value, XurStr};
 
 use xur_std::gui::EguiCtx;
@@ -137,7 +138,8 @@ pub(crate) fn register(registry: &Registry) {
 }
 
 fn register_run(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
-    m.raw_function("run", move |cx, args| {
+    let run = RawSig::new().param("draw", "fn(Ctx)");
+    m.raw_function_sig("run", run, move |cx, args| {
         let [draw] = args else {
             return Err(RuntimeError::new("`run` takes a draw function"));
         };

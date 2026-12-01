@@ -16,7 +16,9 @@ use std::sync::{Mutex, OnceLock};
 use facet::Facet;
 use hao_il2cpp_runtime::{self as rt, Il2Cpp};
 use xur_runtime::convert::{ConvertCx, into_value};
-use xur_runtime::{FloatValue, Raise, Registry, RuntimeError, Value};
+use xur_runtime::desc::{Any, ListOf};
+use xur_runtime::registry::RawSig;
+use xur_runtime::{Dyn, FloatValue, Raise, Registry, RuntimeError, TypeDesc, Value};
 
 // ---------------------------------------------------------------------------
 // Static-field API — not in hao's Api struct, loaded from the game binary.
@@ -837,22 +839,27 @@ pub(crate) fn register(registry: &Registry) {
         m.register_macro("il2cpp_proxy", super::il2cpp_proxy::Il2CppProxyExpander);
 
         // --- loaded() ---
-        m.raw_function_returns::<XurUnitySdk>("loaded", |cx, args| {
-            if !args.is_empty() {
-                return Err(RuntimeError::new("`loaded` takes no arguments"));
-            }
-            match Il2Cpp::loaded() {
-                Ok(_il2cpp) => {
-                    ensure_thread_attached();
-                    let v = into_value(cx, XurUnitySdk)?;
-                    Ok(xur_result(cx, Ok(v)))
+        m.raw_function_sig(
+            "loaded",
+            RawSig::new().returns(result::<XurUnitySdk>()),
+            |cx, args| {
+                if !args.is_empty() {
+                    return Err(RuntimeError::new("`loaded` takes no arguments"));
                 }
-                Err(e) => Ok(xur_result(cx, Err(e.to_string()))),
-            }
-        });
+                match Il2Cpp::loaded() {
+                    Ok(_il2cpp) => {
+                        ensure_thread_attached();
+                        let v = into_value(cx, XurUnitySdk)?;
+                        Ok(xur_result(cx, Ok(v)))
+                    }
+                    Err(e) => Ok(xur_result(cx, Err(e.to_string()))),
+                }
+            },
+        );
 
         // --- null() ---
-        m.raw_function_returns::<XurUnityObject>("null", |cx, args| {
+        let null = RawSig::new().returns(TypeDesc::of::<XurUnityObject>());
+        m.raw_function_sig("null", null, |cx, args| {
             if !args.is_empty() {
                 return Err(RuntimeError::new("`null` takes no arguments"));
             }
@@ -861,37 +868,51 @@ pub(crate) fn register(registry: &Registry) {
 
         // --- Il2Cpp methods ---
         m.ty::<XurUnitySdk>("Runtime")
-            .raw_function_returns::<XurUnityClass>("class", |cx, args| {
-                let [
-                    _this,
-                    Value::Str(assembly),
-                    Value::Str(namespace),
-                    Value::Str(name),
-                ] = args
-                else {
-                    return Err(RuntimeError::new(
-                        "`class` takes (assembly, namespace, name)",
-                    ));
-                };
-                let il2cpp = Il2Cpp::loaded().map_err(rt_err)?;
-                match il2cpp.class(assembly, namespace, name) {
-                    Ok(cls) => {
-                        let v = into_value(cx, XurUnityClass::new(&cls))?;
-                        Ok(xur_result(cx, Ok(v)))
+            .raw_method_sig(
+                "class",
+                RawSig::new()
+                    .param("assembly", "str")
+                    .param("namespace", "str")
+                    .param("name", "str")
+                    .returns(result::<XurUnityClass>()),
+                |cx, args| {
+                    let [
+                        _this,
+                        Value::Str(assembly),
+                        Value::Str(namespace),
+                        Value::Str(name),
+                    ] = args
+                    else {
+                        return Err(RuntimeError::new(
+                            "`class` takes (assembly, namespace, name)",
+                        ));
+                    };
+                    let il2cpp = Il2Cpp::loaded().map_err(rt_err)?;
+                    match il2cpp.class(assembly, namespace, name) {
+                        Ok(cls) => {
+                            let v = into_value(cx, XurUnityClass::new(&cls))?;
+                            Ok(xur_result(cx, Ok(v)))
+                        }
+                        Err(e) => Ok(xur_result(cx, Err(e.to_string()))),
                     }
-                    Err(e) => Ok(xur_result(cx, Err(e.to_string()))),
-                }
-            })
-            .raw_function_returns::<XurUnityObject>("string", |cx, args| {
-                let [_this, Value::Str(value)] = args else {
-                    return Err(RuntimeError::new("`string` takes a string"));
-                };
-                let il2cpp = Il2Cpp::loaded().map_err(rt_err)?;
-                match il2cpp.string(value) {
-                    Ok(s) => into_value(cx, XurUnityObject::from_obj(s.0)),
-                    Err(e) => Err(rt_err(e)),
-                }
-            })
+                },
+            )
+            .raw_method_sig(
+                "string",
+                RawSig::new()
+                    .param("value", "str")
+                    .returns(TypeDesc::of::<XurUnityObject>()),
+                |cx, args| {
+                    let [_this, Value::Str(value)] = args else {
+                        return Err(RuntimeError::new("`string` takes a string"));
+                    };
+                    let il2cpp = Il2Cpp::loaded().map_err(rt_err)?;
+                    match il2cpp.string(value) {
+                        Ok(s) => into_value(cx, XurUnityObject::from_obj(s.0)),
+                        Err(e) => Err(rt_err(e)),
+                    }
+                },
+            )
             .method(
                 "assemblies",
                 |_this: &XurUnitySdk| -> Result<Vec<XurUnityImage>, Error> {
@@ -902,67 +923,84 @@ pub(crate) fn register(registry: &Registry) {
 
         // --- Class methods ---
         m.ty::<XurUnityClass>("Class")
-            .raw_function_returns::<XurUnityField>("field", |cx, args| {
-                let [this, Value::Str(name)] = args else {
-                    return Err(RuntimeError::new("`field` takes a field name"));
-                };
-                let Value::Native(obj) = this else {
-                    return Err(RuntimeError::new("expected a `Class`"));
-                };
-                let result = obj
-                    .with(|c: &XurUnityClass| -> Result<Value, RuntimeError> {
-                        let cls = c.class();
-                        match cls.field(name) {
-                            Ok(f) => {
-                                let v = into_value(cx, XurUnityField::new(&f))?;
-                                Ok(xur_result(cx, Ok(v)))
+            .raw_method_sig(
+                "field",
+                RawSig::new()
+                    .param("name", "str")
+                    .returns(result::<XurUnityField>()),
+                |cx, args| {
+                    let [this, Value::Str(name)] = args else {
+                        return Err(RuntimeError::new("`field` takes a field name"));
+                    };
+                    let Value::Native(obj) = this else {
+                        return Err(RuntimeError::new("expected a `Class`"));
+                    };
+                    let result = obj
+                        .with(|c: &XurUnityClass| -> Result<Value, RuntimeError> {
+                            let cls = c.class();
+                            match cls.field(name) {
+                                Ok(f) => {
+                                    let v = into_value(cx, XurUnityField::new(&f))?;
+                                    Ok(xur_result(cx, Ok(v)))
+                                }
+                                Err(e) => Ok(xur_result(cx, Err(e.to_string()))),
                             }
-                            Err(e) => Ok(xur_result(cx, Err(e.to_string()))),
-                        }
-                    })
-                    .ok_or_else(|| RuntimeError::new("expected a `Class`"))??;
-                Ok(result)
-            })
-            .raw_function_returns::<XurUnityMethod>("method", |cx, args| {
-                let [this, Value::Str(name), Value::Int(param_count)] = args else {
-                    return Err(RuntimeError::new("`method` takes (name, parameter_count)"));
-                };
-                let pc = param_count
-                    .to_i64()
-                    .ok_or_else(|| RuntimeError::new("param_count out of range"))?
-                    as i32;
-                let Value::Native(obj) = this else {
-                    return Err(RuntimeError::new("expected a `Class`"));
-                };
-                let result = obj
-                    .with(|c: &XurUnityClass| -> Result<Value, RuntimeError> {
-                        let cls = c.class();
-                        match cls.method(name, pc) {
-                            Ok(m) => {
-                                let v = into_value(cx, XurUnityMethod::new(&m))?;
-                                Ok(xur_result(cx, Ok(v)))
+                        })
+                        .ok_or_else(|| RuntimeError::new("expected a `Class`"))??;
+                    Ok(result)
+                },
+            )
+            .raw_method_sig(
+                "method",
+                RawSig::new()
+                    .param("name", "str")
+                    .param("param_count", "i64")
+                    .returns(result::<XurUnityMethod>()),
+                |cx, args| {
+                    let [this, Value::Str(name), Value::Int(param_count)] = args else {
+                        return Err(RuntimeError::new("`method` takes (name, parameter_count)"));
+                    };
+                    let pc = param_count
+                        .to_i64()
+                        .ok_or_else(|| RuntimeError::new("param_count out of range"))?
+                        as i32;
+                    let Value::Native(obj) = this else {
+                        return Err(RuntimeError::new("expected a `Class`"));
+                    };
+                    let result = obj
+                        .with(|c: &XurUnityClass| -> Result<Value, RuntimeError> {
+                            let cls = c.class();
+                            match cls.method(name, pc) {
+                                Ok(m) => {
+                                    let v = into_value(cx, XurUnityMethod::new(&m))?;
+                                    Ok(xur_result(cx, Ok(v)))
+                                }
+                                Err(e) => Ok(xur_result(cx, Err(e.to_string()))),
                             }
-                            Err(e) => Ok(xur_result(cx, Err(e.to_string()))),
-                        }
-                    })
-                    .ok_or_else(|| RuntimeError::new("expected a `Class`"))??;
-                Ok(result)
-            })
-            .raw_function_returns::<XurUnityObject>("new_object", |cx, args| {
-                let [this] = args else {
-                    return Err(RuntimeError::new("`new_object` takes no arguments"));
-                };
-                let Value::Native(obj) = this else {
-                    return Err(RuntimeError::new("expected a `Class`"));
-                };
-                let result = obj
-                    .with(|c: &XurUnityClass| {
-                        let cls = c.class();
-                        into_value(cx, XurUnityObject::from_obj(cls.new_object()))
-                    })
-                    .ok_or_else(|| RuntimeError::new("expected a `Class`"))??;
-                Ok(result)
-            })
+                        })
+                        .ok_or_else(|| RuntimeError::new("expected a `Class`"))??;
+                    Ok(result)
+                },
+            )
+            .raw_method_sig(
+                "new_object",
+                RawSig::new().returns(TypeDesc::of::<XurUnityObject>()),
+                |cx, args| {
+                    let [this] = args else {
+                        return Err(RuntimeError::new("`new_object` takes no arguments"));
+                    };
+                    let Value::Native(obj) = this else {
+                        return Err(RuntimeError::new("expected a `Class`"));
+                    };
+                    let result = obj
+                        .with(|c: &XurUnityClass| {
+                            let cls = c.class();
+                            into_value(cx, XurUnityObject::from_obj(cls.new_object()))
+                        })
+                        .ok_or_else(|| RuntimeError::new("expected a `Class`"))??;
+                    Ok(result)
+                },
+            )
             .method("fields", |c: &XurUnityClass| -> Vec<XurUnityField> {
                 c.class().fields().map(|f| XurUnityField::new(&f)).collect()
             })
@@ -981,38 +1019,54 @@ pub(crate) fn register(registry: &Registry) {
 
         // --- Field methods ---
         m.ty::<XurUnityField>("Field")
-            .raw_function("read", |cx, args| {
-                let [this, obj_val] = args else {
-                    return Err(RuntimeError::new("`read` takes an object"));
-                };
-                let field = extract_field(this)?;
-                let object = extract_object(obj_val)?;
-                read_instance_field(cx, &field, object)
-            })
-            .raw_function("write", |_cx, args| {
-                let [this, obj_val, value] = args else {
-                    return Err(RuntimeError::new("`write` takes (object, value)"));
-                };
-                let field = extract_field(this)?;
-                let object = extract_object(obj_val)?;
-                write_instance_field(&field, object, value)?;
-                Ok(Value::Unit)
-            })
-            .raw_function("read_static", |cx, args| {
+            .raw_method_sig(
+                "read",
+                RawSig::new()
+                    .param("object", TypeDesc::of::<XurUnityObject>())
+                    .returns("any"),
+                |cx, args| {
+                    let [this, obj_val] = args else {
+                        return Err(RuntimeError::new("`read` takes an object"));
+                    };
+                    let field = extract_field(this)?;
+                    let object = extract_object(obj_val)?;
+                    read_instance_field(cx, &field, object)
+                },
+            )
+            .raw_method_sig(
+                "write",
+                RawSig::new()
+                    .param("object", TypeDesc::of::<XurUnityObject>())
+                    .param("value", "any"),
+                |_cx, args| {
+                    let [this, obj_val, value] = args else {
+                        return Err(RuntimeError::new("`write` takes (object, value)"));
+                    };
+                    let field = extract_field(this)?;
+                    let object = extract_object(obj_val)?;
+                    write_instance_field(&field, object, value)?;
+                    Ok(Value::Unit)
+                },
+            )
+            .raw_method_sig("read_static", RawSig::new().returns("any"), |cx, args| {
                 let [this] = args else {
                     return Err(RuntimeError::new("`read_static` takes no arguments"));
                 };
                 let field = extract_field(this)?;
                 read_static_field(cx, &field)
             })
-            .raw_function("write_static", |_cx, args| {
-                let [this, value] = args else {
-                    return Err(RuntimeError::new("`write_static` takes a value"));
-                };
-                let field = extract_field(this)?;
-                write_static_field(&field, value)?;
-                Ok(Value::Unit)
-            })
+            .raw_method_sig(
+                "write_static",
+                RawSig::new().param("value", "any"),
+                |_cx, args| {
+                    let [this, value] = args else {
+                        return Err(RuntimeError::new("`write_static` takes a value"));
+                    };
+                    let field = extract_field(this)?;
+                    write_static_field(&field, value)?;
+                    Ok(Value::Unit)
+                },
+            )
             .method("name", |f: &XurUnityField| -> String {
                 f.field().name().to_owned()
             })
@@ -1028,7 +1082,7 @@ pub(crate) fn register(registry: &Registry) {
 
         // --- Method methods ---
         m.ty::<XurUnityMethod>("Method")
-            .raw_function("invoke", |cx, args| {
+            .raw_method_sig("invoke", invoke_sig(), |cx, args| {
                 if args.is_empty() {
                     return Err(RuntimeError::new("`invoke` takes (object, ...args)"));
                 }
@@ -1045,7 +1099,7 @@ pub(crate) fn register(registry: &Registry) {
                     &args[2..],
                 )
             })
-            .raw_function("invoke_on_main", |cx, args| {
+            .raw_method_sig("invoke_on_main", invoke_sig(), |cx, args| {
                 #[cfg(not(feature = "il2cpp-unity"))]
                 return Err(RuntimeError::new(
                     "invoke_on_main requires the il2cpp-unity feature",
@@ -1101,59 +1155,65 @@ pub(crate) fn register(registry: &Registry) {
                     Ok(XurVoidBlockHook(state))
                 },
             )
-            .raw_function("hook", |cx, args| {
-                let [this, callback] = args else {
-                    return Err(RuntimeError::new("`hook` takes a callback closure"));
-                };
-                let method = extract_method(this)?;
-                let callback = callback.clone();
+            .raw_method_sig(
+                "hook",
+                RawSig::new().param("callback", "fn(HookContext) -> Option<any>"),
+                |cx, args| {
+                    let [this, callback] = args else {
+                        return Err(RuntimeError::new("`hook` takes a callback closure"));
+                    };
+                    let method = extract_method(this)?;
+                    let callback = callback.clone();
 
-                let handle: Box<xur_vm::SharedHandle> = cx
-                    .shared_handle()
-                    .and_then(|h| h.downcast().ok())
-                    .ok_or_else(|| RuntimeError::new("hook requires VM support"))?;
-                let handle = *handle;
+                    let handle: Box<xur_vm::SharedHandle> = cx
+                        .shared_handle()
+                        .and_then(|h| h.downcast().ok())
+                        .ok_or_else(|| RuntimeError::new("hook requires VM support"))?;
+                    let handle = *handle;
 
-                let signature = method.signature();
-                let return_element = {
-                    let il2cpp =
-                        Il2Cpp::get().ok_or_else(|| RuntimeError::new("il2cpp not loaded"))?;
-                    let ret_ty =
-                        unsafe { (il2cpp.api().il2cpp_method_get_return_type)(method.as_ptr()) };
-                    unsafe { (il2cpp.api().il2cpp_type_get_type)(ret_ty) }
-                };
+                    let signature = method.signature();
+                    let return_element = {
+                        let il2cpp =
+                            Il2Cpp::get().ok_or_else(|| RuntimeError::new("il2cpp not loaded"))?;
+                        let ret_ty = unsafe {
+                            (il2cpp.api().il2cpp_method_get_return_type)(method.as_ptr())
+                        };
+                        unsafe { (il2cpp.api().il2cpp_type_get_type)(ret_ty) }
+                    };
 
-                let hook = method
-                    .hook_generic(move |original, meta, regs| {
-                        let mut arg_pairs = Vec::with_capacity(meta.params.len());
-                        for param in &meta.params {
-                            let val = match marshal_arg(&handle, regs, param) {
+                    let hook = method
+                        .hook_generic(move |original, meta, regs| {
+                            let mut arg_pairs = Vec::with_capacity(meta.params.len());
+                            for param in &meta.params {
+                                let val = match marshal_arg(&handle, regs, param) {
+                                    Ok(v) => v,
+                                    Err(_) => return hooking::HookAction::Passthrough,
+                                };
+                                arg_pairs.push((param.name.clone(), val));
+                            }
+
+                            let called =
+                                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                            let ctx = XurHookContext {
+                                args: arg_pairs,
+                                modified: std::sync::Arc::new(Mutex::new(Vec::new())),
+                                signature: signature.clone(),
+                                original,
+                                int_regs: regs.int_regs,
+                                sse_regs: regs.sse_regs,
+                                params: meta.params.clone(),
+                                return_element,
+                                handle: handle.clone(),
+                                called: called.clone(),
+                            };
+                            let ctx_val = match into_value(&handle, ctx) {
                                 Ok(v) => v,
                                 Err(_) => return hooking::HookAction::Passthrough,
                             };
-                            arg_pairs.push((param.name.clone(), val));
-                        }
 
-                        let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                        let ctx = XurHookContext {
-                            args: arg_pairs,
-                            modified: std::sync::Arc::new(Mutex::new(Vec::new())),
-                            signature: signature.clone(),
-                            original,
-                            int_regs: regs.int_regs,
-                            sse_regs: regs.sse_regs,
-                            params: meta.params.clone(),
-                            return_element,
-                            handle: handle.clone(),
-                            called: called.clone(),
-                        };
-                        let ctx_val = match into_value(&handle, ctx) {
-                            Ok(v) => v,
-                            Err(_) => return hooking::HookAction::Passthrough,
-                        };
-
-                        let result =
-                            match handle.call_closure(&callback, std::slice::from_ref(&ctx_val)) {
+                            let result = match handle
+                                .call_closure(&callback, std::slice::from_ref(&ctx_val))
+                            {
                                 Ok(v) => v,
                                 Err(e) => {
                                     tracing::error!("hook error: {}", e.message);
@@ -1161,92 +1221,117 @@ pub(crate) fn register(registry: &Registry) {
                                 }
                             };
 
-                        // Write back modified args (unless ctx.call() already did).
-                        if !called.load(std::sync::atomic::Ordering::Relaxed)
-                            && let Value::Native(ref n) = ctx_val
-                            && let Some(mods) =
-                                n.with(|c: &XurHookContext| xur_runtime::lock(&c.modified).clone())
-                        {
-                            for (idx, val) in mods {
-                                if idx < meta.params.len() {
-                                    write_arg_to_regs(regs, &meta.params[idx], &val);
+                            // Write back modified args (unless ctx.call() already did).
+                            if !called.load(std::sync::atomic::Ordering::Relaxed)
+                                && let Value::Native(ref n) = ctx_val
+                                && let Some(mods) = n.with(|c: &XurHookContext| {
+                                    xur_runtime::lock(&c.modified).clone()
+                                })
+                            {
+                                for (idx, val) in mods {
+                                    if idx < meta.params.len() {
+                                        write_arg_to_regs(regs, &meta.params[idx], &val);
+                                    }
                                 }
                             }
-                        }
 
-                        let lang = handle.lang();
-                        interpret_hook_result(result, return_element, lang)
-                    })
-                    .map_err(rt_err)?;
+                            let lang = handle.lang();
+                            interpret_hook_result(result, return_element, lang)
+                        })
+                        .map_err(rt_err)?;
 
-                std::mem::forget(hook);
-                Ok(Value::Unit)
-            });
+                    std::mem::forget(hook);
+                    Ok(Value::Unit)
+                },
+            );
 
         m.ty::<XurHookContext>("HookContext")
-            .raw_function("arg", |_cx, args| {
-                let [this, key] = args else {
-                    return Err(RuntimeError::new(
-                        "`arg` takes one argument (index or name)",
-                    ));
-                };
-                let Value::Native(obj) = this else {
-                    return Err(RuntimeError::new("expected a `HookContext`"));
-                };
-                obj.with(|ctx: &XurHookContext| -> Result<Value, RuntimeError> {
-                    match key {
-                        Value::Int(i) => {
-                            let idx = i.to_usize().ok_or_else(|| {
-                                RuntimeError::new(format!("arg index {} out of range", i))
-                            })?;
-                            ctx.args.get(idx).map(|(_, v)| v.clone()).ok_or_else(|| {
-                                RuntimeError::new(format!("arg index {} out of range", idx))
-                            })
-                        }
-                        Value::Str(name) => ctx
-                            .args
-                            .iter()
-                            .find(|(n, _)| n.as_str() == name.as_ref())
-                            .map(|(_, v)| v.clone())
-                            .ok_or_else(|| RuntimeError::new(format!("no arg named \"{}\"", name))),
-                        _ => Err(RuntimeError::new("`arg` takes an int index or string name")),
-                    }
-                })
-                .ok_or_else(|| RuntimeError::new("expected a `HookContext`"))?
-            })
-            .method("args", |ctx: &XurHookContext| -> Value {
-                Value::list(ctx.args.iter().map(|(_, v)| v.clone()).collect())
-            })
-            .raw_function("set_arg", |_cx, args| {
-                let [this, key, val] = args else {
-                    return Err(RuntimeError::new("`set_arg` takes a key and a value"));
-                };
-                let Value::Native(obj) = this else {
-                    return Err(RuntimeError::new("expected a `HookContext`"));
-                };
-                obj.with(|ctx: &XurHookContext| -> Result<(), RuntimeError> {
-                    let idx = match key {
-                        Value::Int(i) => i.to_usize().ok_or_else(|| {
-                            RuntimeError::new(format!("set_arg index {} out of range", i))
-                        })?,
-                        Value::Str(name) => ctx
-                            .args
-                            .iter()
-                            .position(|(n, _)| n.as_str() == name.as_ref())
-                            .ok_or_else(|| {
-                                RuntimeError::new(format!("no arg named \"{}\"", name))
-                            })?,
-                        _ => return Err(RuntimeError::new("`set_arg` key must be int or string")),
+            .raw_method_sig(
+                "arg",
+                RawSig::new()
+                    .param("index_or_name", "i64 | str")
+                    .returns("any"),
+                |_cx, args| {
+                    let [this, key] = args else {
+                        return Err(RuntimeError::new(
+                            "`arg` takes one argument (index or name)",
+                        ));
                     };
-                    if idx >= ctx.args.len() {
-                        return Err(RuntimeError::new(format!("arg index {} out of range", idx)));
-                    }
-                    xur_runtime::lock(&ctx.modified).push((idx, val.clone()));
-                    Ok(())
-                })
-                .ok_or_else(|| RuntimeError::new("expected a `HookContext`"))??;
-                Ok(Value::Unit)
+                    let Value::Native(obj) = this else {
+                        return Err(RuntimeError::new("expected a `HookContext`"));
+                    };
+                    obj.with(|ctx: &XurHookContext| -> Result<Value, RuntimeError> {
+                        match key {
+                            Value::Int(i) => {
+                                let idx = i.to_usize().ok_or_else(|| {
+                                    RuntimeError::new(format!("arg index {} out of range", i))
+                                })?;
+                                ctx.args.get(idx).map(|(_, v)| v.clone()).ok_or_else(|| {
+                                    RuntimeError::new(format!("arg index {} out of range", idx))
+                                })
+                            }
+                            Value::Str(name) => ctx
+                                .args
+                                .iter()
+                                .find(|(n, _)| n.as_str() == name.as_ref())
+                                .map(|(_, v)| v.clone())
+                                .ok_or_else(|| {
+                                    RuntimeError::new(format!("no arg named \"{}\"", name))
+                                }),
+                            _ => Err(RuntimeError::new("`arg` takes an int index or string name")),
+                        }
+                    })
+                    .ok_or_else(|| RuntimeError::new("expected a `HookContext`"))?
+                },
+            )
+            .method("args", |ctx: &XurHookContext| -> Dyn<ListOf<Any>> {
+                Dyn::new(Value::list(
+                    ctx.args.iter().map(|(_, v)| v.clone()).collect(),
+                ))
             })
+            .raw_method_sig(
+                "set_arg",
+                RawSig::new()
+                    .param("index_or_name", "i64 | str")
+                    .param("value", "any"),
+                |_cx, args| {
+                    let [this, key, val] = args else {
+                        return Err(RuntimeError::new("`set_arg` takes a key and a value"));
+                    };
+                    let Value::Native(obj) = this else {
+                        return Err(RuntimeError::new("expected a `HookContext`"));
+                    };
+                    obj.with(|ctx: &XurHookContext| -> Result<(), RuntimeError> {
+                        let idx = match key {
+                            Value::Int(i) => i.to_usize().ok_or_else(|| {
+                                RuntimeError::new(format!("set_arg index {} out of range", i))
+                            })?,
+                            Value::Str(name) => ctx
+                                .args
+                                .iter()
+                                .position(|(n, _)| n.as_str() == name.as_ref())
+                                .ok_or_else(|| {
+                                    RuntimeError::new(format!("no arg named \"{}\"", name))
+                                })?,
+                            _ => {
+                                return Err(RuntimeError::new(
+                                    "`set_arg` key must be int or string",
+                                ));
+                            }
+                        };
+                        if idx >= ctx.args.len() {
+                            return Err(RuntimeError::new(format!(
+                                "arg index {} out of range",
+                                idx
+                            )));
+                        }
+                        xur_runtime::lock(&ctx.modified).push((idx, val.clone()));
+                        Ok(())
+                    })
+                    .ok_or_else(|| RuntimeError::new("expected a `HookContext`"))??;
+                    Ok(Value::Unit)
+                },
+            )
             .method("signature", |ctx: &XurHookContext| -> String {
                 ctx.signature.clone()
             })
@@ -1312,20 +1397,38 @@ pub(crate) fn register(registry: &Registry) {
         m.ty::<XurUnityObject>("Object")
             .method("address", |o: &XurUnityObject| -> i64 { o.0 as i64 })
             .method("is_null", |o: &XurUnityObject| -> bool { o.0 == 0 })
-            .raw_function_returns::<XurUnityClass>("class", |cx, args| {
-                let [this] = args else {
-                    return Err(RuntimeError::new("`class` takes no arguments"));
-                };
-                let object = extract_object(this)?;
-                if object.is_null() {
-                    return Err(RuntimeError::new("cannot get class of null object"));
-                }
-                let il2cpp =
-                    rt::Il2Cpp::get().ok_or_else(|| RuntimeError::new("il2cpp not loaded"))?;
-                let cls = unsafe { il2cpp.class_of(object) };
-                into_value(cx, XurUnityClass::new(&cls))
-            });
+            .raw_method_sig(
+                "class",
+                RawSig::new().returns(TypeDesc::of::<XurUnityClass>()),
+                |cx, args| {
+                    let [this] = args else {
+                        return Err(RuntimeError::new("`class` takes no arguments"));
+                    };
+                    let object = extract_object(this)?;
+                    if object.is_null() {
+                        return Err(RuntimeError::new("cannot get class of null object"));
+                    }
+                    let il2cpp =
+                        rt::Il2Cpp::get().ok_or_else(|| RuntimeError::new("il2cpp not loaded"))?;
+                    let cls = unsafe { il2cpp.class_of(object) };
+                    into_value(cx, XurUnityClass::new(&cls))
+                },
+            );
     });
+}
+
+/// `Result<T, str>`, what `xur_result` builds.
+fn result<T: Facet<'static>>() -> TypeDesc {
+    TypeDesc::of::<Result<T, String>>()
+}
+
+/// `invoke` and `invoke_on_main`: the object (`null()` or left out for a
+/// static method), then the method's arguments.
+fn invoke_sig() -> RawSig {
+    RawSig::new()
+        .optional("object", TypeDesc::of::<XurUnityObject>())
+        .rest("args", "any")
+        .returns("any")
 }
 
 // ---------------------------------------------------------------------------

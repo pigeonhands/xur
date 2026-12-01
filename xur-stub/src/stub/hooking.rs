@@ -13,7 +13,8 @@ use std::ffi::CString;
 use std::sync::Mutex;
 
 use facet::Facet;
-use xur_runtime::{Registry, RuntimeError, Value};
+use xur_runtime::registry::RawSig;
+use xur_runtime::{Registry, RuntimeError, TypeDesc, Value};
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
@@ -71,7 +72,13 @@ pub(crate) fn register(registry: &Registry) {
             },
         );
 
-        m.raw_function("by_name", |_cx, args| {
+        // `by_name(symbol, dest)` or `by_name(module, symbol, dest)`.
+        let by_name = RawSig::new()
+            .param("module_or_symbol", "str")
+            .param("symbol_or_dest", "str | i64")
+            .optional("dest", "i64")
+            .returns(TypeDesc::of::<XurHook>());
+        m.raw_function_sig("by_name", by_name, |_cx, args| {
             let (module, symbol, dest) = match args {
                 [Value::Str(symbol), Value::Int(dest)] => (
                     None,

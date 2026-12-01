@@ -17,8 +17,8 @@ use std::sync::OnceLock;
 use facet::Facet;
 use unrealkit::UeVersion;
 use xur_runtime::convert::into_value;
-use xur_runtime::registry::Context;
-use xur_runtime::{Registry, RuntimeError, Value, XurStr};
+use xur_runtime::registry::{Context, RawSig};
+use xur_runtime::{Registry, RuntimeError, TypeDesc, Value, XurStr};
 
 static SDK: OnceLock<unrealkit::Sdk> = OnceLock::new();
 static PROCESS_EVENT: OnceLock<unrealkit::ProcessEventFn> = OnceLock::new();
@@ -179,7 +179,12 @@ pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::stub::unreal", |m| {
         m.ty::<Error>("Error");
         // init(version: int, text_base: ptr, text_size: int) -> Result<UnrealSdk>
-        m.raw_function_returns::<XurUnrealSdk>("init", |cx, args| {
+        let init = RawSig::new()
+            .param("version", "i64")
+            .param("text_base", "ptr")
+            .param("text_size", "i64")
+            .returns(TypeDesc::of::<Result<XurUnrealSdk, String>>());
+        m.raw_function_sig("init", init, |cx, args| {
             let (version_int, text_base, text_size) = match args {
                 [Value::Int(v), Value::Ptr(base), Value::Int(size)] => {
                     let v = v.to_i64().ok_or_else(|| err("version out of range"))?;
@@ -219,7 +224,12 @@ pub(crate) fn register(registry: &Registry) {
         });
 
         // init_from_pointers(version: int, gnames: ptr, gobjects: ptr) -> Result<UnrealSdk>
-        m.raw_function_returns::<XurUnrealSdk>("init_from_pointers", |cx, args| {
+        let init_from_pointers = RawSig::new()
+            .param("version", "i64")
+            .param("gnames", "ptr")
+            .param("gobjects", "ptr")
+            .returns(TypeDesc::of::<Result<XurUnrealSdk, String>>());
+        m.raw_function_sig("init_from_pointers", init_from_pointers, |cx, args| {
             let (version_int, gnames_ptr, gobjects_ptr) = match args {
                 [Value::Int(v), Value::Ptr(gn), Value::Ptr(go)] => {
                     let v = v.to_i64().ok_or_else(|| err("version out of range"))?;
@@ -256,7 +266,8 @@ pub(crate) fn register(registry: &Registry) {
         });
 
         // objects() -> [UObject]
-        m.raw_function_returns::<XurUnrealObject>("objects", |cx, args| {
+        let objects = RawSig::new().returns(TypeDesc::of::<Vec<XurUnrealObject>>());
+        m.raw_function_sig("objects", objects, |cx, args| {
             if !args.is_empty() {
                 return Err(err("`objects` takes no arguments"));
             }
@@ -271,7 +282,10 @@ pub(crate) fn register(registry: &Registry) {
         });
 
         // find_object(name: str) -> Option<UObject>
-        m.raw_function_returns::<XurUnrealObject>("find_object", |cx, args| {
+        let find_object = RawSig::new()
+            .param("name", "str")
+            .returns(TypeDesc::of::<Option<XurUnrealObject>>());
+        m.raw_function_sig("find_object", find_object, |cx, args| {
             let name = match args {
                 [Value::Str(s)] => s.clone(),
                 _ => return Err(err("`find_object` takes (name: str)")),
@@ -286,21 +300,28 @@ pub(crate) fn register(registry: &Registry) {
         });
 
         // find_objects_by_class(class_name: str) -> [UObject]
-        m.raw_function_returns::<XurUnrealObject>("find_objects_by_class", |cx, args| {
-            let class_name = match args {
-                [Value::Str(s)] => s.clone(),
-                _ => return Err(err("`find_objects_by_class` takes (class_name: str)")),
-            };
+        let find_objects_by_class = RawSig::new()
+            .param("class_name", "str")
+            .returns(TypeDesc::of::<Vec<XurUnrealObject>>());
+        m.raw_function_sig(
+            "find_objects_by_class",
+            find_objects_by_class,
+            |cx, args| {
+                let class_name = match args {
+                    [Value::Str(s)] => s.clone(),
+                    _ => return Err(err("`find_objects_by_class` takes (class_name: str)")),
+                };
 
-            let sdk = get_sdk()?;
-            let objects: Result<Vec<Value>, _> = sdk
-                .objects()
-                .filter(|obj| obj.class().name() == *class_name)
-                .map(|obj| into_value(cx, XurUnrealObject(obj.ptr())))
-                .collect();
+                let sdk = get_sdk()?;
+                let objects: Result<Vec<Value>, _> = sdk
+                    .objects()
+                    .filter(|obj| obj.class().name() == *class_name)
+                    .map(|obj| into_value(cx, XurUnrealObject(obj.ptr())))
+                    .collect();
 
-            Ok(Value::list(objects?))
-        });
+                Ok(Value::list(objects?))
+            },
+        );
 
         // set_process_event(addr: int) -> ()
         m.named_function(
@@ -341,22 +362,30 @@ pub(crate) fn register(registry: &Registry) {
                 let sdk = get_sdk().expect("SDK not initialized");
                 unrealkit::UObject::new(obj.0, &sdk.names).full_name()
             })
-            .raw_function_returns::<XurUnrealClass>("class", |cx, args| {
-                let this = extract_uobject(&args[0])?;
-                let sdk = get_sdk()?;
-                let uobj = unrealkit::UObject::new(this.0, &sdk.names);
-                into_value(cx, XurUnrealClass(uobj.class().ptr()))
-            })
-            .raw_function_returns::<XurUnrealObject>("outer", |cx, args| {
-                let this = extract_uobject(&args[0])?;
-                let sdk = get_sdk()?;
-                let uobj = unrealkit::UObject::new(this.0, &sdk.names);
-                let outer = uobj
-                    .outer()
-                    .map(|o| into_value(cx, XurUnrealObject(o.ptr())))
-                    .transpose()?;
-                Ok(xur_option(cx, outer))
-            })
+            .raw_method_sig(
+                "class",
+                RawSig::new().returns(TypeDesc::of::<XurUnrealClass>()),
+                |cx, args| {
+                    let this = extract_uobject(&args[0])?;
+                    let sdk = get_sdk()?;
+                    let uobj = unrealkit::UObject::new(this.0, &sdk.names);
+                    into_value(cx, XurUnrealClass(uobj.class().ptr()))
+                },
+            )
+            .raw_method_sig(
+                "outer",
+                RawSig::new().returns(TypeDesc::of::<Option<XurUnrealObject>>()),
+                |cx, args| {
+                    let this = extract_uobject(&args[0])?;
+                    let sdk = get_sdk()?;
+                    let uobj = unrealkit::UObject::new(this.0, &sdk.names);
+                    let outer = uobj
+                        .outer()
+                        .map(|o| into_value(cx, XurUnrealObject(o.ptr())))
+                        .transpose()?;
+                    Ok(xur_option(cx, outer))
+                },
+            )
             .named_method(
                 "is_a",
                 &["class_name"],
@@ -369,41 +398,51 @@ pub(crate) fn register(registry: &Registry) {
             .named_function("ptr", &["obj"], |obj: &XurUnrealObject| -> u64 {
                 obj.0 as u64
             })
-            .raw_function("get", |cx, args| {
-                if args.len() != 2 {
-                    return Err(err("`get` takes (name: str)"));
-                }
-                let this = extract_uobject(&args[0])?;
-                let Value::Str(name) = &args[1] else {
-                    return Err(err("`get` takes (name: str)"));
-                };
-                let sdk = get_sdk()?;
-                let uobj = unrealkit::UObject::new(this.0, &sdk.names);
-                let ucls = uobj.class();
-                let prop = ucls
-                    .find_property(name)
-                    .ok_or_else(|| err(format!("no property '{name}'")))?;
-                let pv = unsafe { prop.read(this.0) };
-                property_value_to_xur(cx, pv)
-            })
-            .raw_function("set", |_cx, args| {
-                if args.len() != 3 {
-                    return Err(err("`set` takes (name: str, value)"));
-                }
-                let this = extract_uobject(&args[0])?;
-                let Value::Str(name) = &args[1] else {
-                    return Err(err("`set` takes (name: str, value)"));
-                };
-                let sdk = get_sdk()?;
-                let uobj = unrealkit::UObject::new(this.0, &sdk.names);
-                let ucls = uobj.class();
-                let prop = ucls
-                    .find_property(name)
-                    .ok_or_else(|| err(format!("no property '{name}'")))?;
-                let pv = xur_to_property_value(&args[2])?;
-                unsafe { prop.write(this.0 as *mut u8, &pv) };
-                Ok(Value::Unit)
-            });
+            .raw_method_sig(
+                "get",
+                RawSig::new().param("name", "str").returns(PROPERTY_VALUE),
+                |cx, args| {
+                    if args.len() != 2 {
+                        return Err(err("`get` takes (name: str)"));
+                    }
+                    let this = extract_uobject(&args[0])?;
+                    let Value::Str(name) = &args[1] else {
+                        return Err(err("`get` takes (name: str)"));
+                    };
+                    let sdk = get_sdk()?;
+                    let uobj = unrealkit::UObject::new(this.0, &sdk.names);
+                    let ucls = uobj.class();
+                    let prop = ucls
+                        .find_property(name)
+                        .ok_or_else(|| err(format!("no property '{name}'")))?;
+                    let pv = unsafe { prop.read(this.0) };
+                    property_value_to_xur(cx, pv)
+                },
+            )
+            .raw_method_sig(
+                "set",
+                RawSig::new()
+                    .param("name", "str")
+                    .param("value", PROPERTY_INPUT),
+                |_cx, args| {
+                    if args.len() != 3 {
+                        return Err(err("`set` takes (name: str, value)"));
+                    }
+                    let this = extract_uobject(&args[0])?;
+                    let Value::Str(name) = &args[1] else {
+                        return Err(err("`set` takes (name: str, value)"));
+                    };
+                    let sdk = get_sdk()?;
+                    let uobj = unrealkit::UObject::new(this.0, &sdk.names);
+                    let ucls = uobj.class();
+                    let prop = ucls
+                        .find_property(name)
+                        .ok_or_else(|| err(format!("no property '{name}'")))?;
+                    let pv = xur_to_property_value(&args[2])?;
+                    unsafe { prop.write(this.0 as *mut u8, &pv) };
+                    Ok(Value::Unit)
+                },
+            );
 
         // --- UClass type ---
 
@@ -412,16 +451,20 @@ pub(crate) fn register(registry: &Registry) {
                 let sdk = get_sdk().expect("SDK not initialized");
                 unrealkit::UClass::new(cls.0, &sdk.names).name()
             })
-            .raw_function_returns::<XurUnrealClass>("super_class", |cx, args| {
-                let this = extract_uclass(&args[0])?;
-                let sdk = get_sdk()?;
-                let ucls = unrealkit::UClass::new(this.0, &sdk.names);
-                let sup = ucls
-                    .super_class()
-                    .map(|s| into_value(cx, XurUnrealClass(s.ptr())))
-                    .transpose()?;
-                Ok(xur_option(cx, sup))
-            })
+            .raw_method_sig(
+                "super_class",
+                RawSig::new().returns(TypeDesc::of::<Option<XurUnrealClass>>()),
+                |cx, args| {
+                    let this = extract_uclass(&args[0])?;
+                    let sdk = get_sdk()?;
+                    let ucls = unrealkit::UClass::new(this.0, &sdk.names);
+                    let sup = ucls
+                        .super_class()
+                        .map(|s| into_value(cx, XurUnrealClass(s.ptr())))
+                        .transpose()?;
+                    Ok(xur_option(cx, sup))
+                },
+            )
             .method(
                 "children",
                 |this: &XurUnrealClass| -> Result<Vec<String>, Error> {
@@ -445,24 +488,30 @@ pub(crate) fn register(registry: &Registry) {
                     Ok(ucls.class_hierarchy().map(|c| c.name()).collect())
                 },
             )
-            .raw_function_returns::<XurUnrealProperty>("property", |cx, args| {
-                if args.len() != 2 {
-                    return Err(err("`property` takes (name: str)"));
-                }
-                let this = extract_uclass(&args[0])?;
-                let Value::Str(name) = &args[1] else {
-                    return Err(err("`property` takes (name: str)"));
-                };
-                let sdk = get_sdk()?;
-                let ucls = unrealkit::UClass::new(this.0, &sdk.names);
-                match ucls.find_property(name) {
-                    Some(prop) => {
-                        let v = into_value(cx, XurUnrealProperty(prop.ptr()))?;
-                        Ok(xur_option(cx, Some(v)))
+            .raw_method_sig(
+                "property",
+                RawSig::new()
+                    .param("name", "str")
+                    .returns(TypeDesc::of::<Option<XurUnrealProperty>>()),
+                |cx, args| {
+                    if args.len() != 2 {
+                        return Err(err("`property` takes (name: str)"));
                     }
-                    None => Ok(xur_option(cx, None)),
-                }
-            })
+                    let this = extract_uclass(&args[0])?;
+                    let Value::Str(name) = &args[1] else {
+                        return Err(err("`property` takes (name: str)"));
+                    };
+                    let sdk = get_sdk()?;
+                    let ucls = unrealkit::UClass::new(this.0, &sdk.names);
+                    match ucls.find_property(name) {
+                        Some(prop) => {
+                            let v = into_value(cx, XurUnrealProperty(prop.ptr()))?;
+                            Ok(xur_option(cx, Some(v)))
+                        }
+                        None => Ok(xur_option(cx, None)),
+                    }
+                },
+            )
             .method(
                 "properties",
                 |this: &XurUnrealClass| -> Result<Vec<XurUnrealProperty>, Error> {
@@ -486,24 +535,30 @@ pub(crate) fn register(registry: &Registry) {
                         .collect())
                 },
             )
-            .raw_function_returns::<XurUnrealFunction>("method", |cx, args| {
-                if args.len() != 2 {
-                    return Err(err("`method` takes (name: str)"));
-                }
-                let this = extract_uclass(&args[0])?;
-                let Value::Str(name) = &args[1] else {
-                    return Err(err("`method` takes (name: str)"));
-                };
-                let sdk = get_sdk()?;
-                let ucls = unrealkit::UClass::new(this.0, &sdk.names);
-                match ucls.find_function(name) {
-                    Some(func) => {
-                        let v = into_value(cx, XurUnrealFunction(func.ptr()))?;
-                        Ok(xur_option(cx, Some(v)))
+            .raw_method_sig(
+                "method",
+                RawSig::new()
+                    .param("name", "str")
+                    .returns(TypeDesc::of::<Option<XurUnrealFunction>>()),
+                |cx, args| {
+                    if args.len() != 2 {
+                        return Err(err("`method` takes (name: str)"));
                     }
-                    None => Ok(xur_option(cx, None)),
-                }
-            })
+                    let this = extract_uclass(&args[0])?;
+                    let Value::Str(name) = &args[1] else {
+                        return Err(err("`method` takes (name: str)"));
+                    };
+                    let sdk = get_sdk()?;
+                    let ucls = unrealkit::UClass::new(this.0, &sdk.names);
+                    match ucls.find_function(name) {
+                        Some(func) => {
+                            let v = into_value(cx, XurUnrealFunction(func.ptr()))?;
+                            Ok(xur_option(cx, Some(v)))
+                        }
+                        None => Ok(xur_option(cx, None)),
+                    }
+                },
+            )
             .method(
                 "methods",
                 |this: &XurUnrealClass| -> Result<Vec<XurUnrealFunction>, Error> {
@@ -558,29 +613,41 @@ pub(crate) fn register(registry: &Registry) {
             .named_function("ptr", &["prop"], |prop: &XurUnrealProperty| -> i64 {
                 prop.0 as usize as i64
             })
-            .raw_function("read", |cx, args| {
-                if args.len() != 2 {
-                    return Err(err("`read` takes (obj: UObject)"));
-                }
-                let this = extract_uproperty(&args[0])?;
-                let obj = extract_uobject(&args[1])?;
-                let sdk = get_sdk()?;
-                let prop = unrealkit::FProperty::new(this.0, &sdk.names);
-                let pv = unsafe { prop.read(obj.0) };
-                property_value_to_xur(cx, pv)
-            })
-            .raw_function("write", |_cx, args| {
-                if args.len() != 3 {
-                    return Err(err("`write` takes (obj: UObject, value)"));
-                }
-                let this = extract_uproperty(&args[0])?;
-                let obj = extract_uobject(&args[1])?;
-                let sdk = get_sdk()?;
-                let prop = unrealkit::FProperty::new(this.0, &sdk.names);
-                let pv = xur_to_property_value(&args[2])?;
-                unsafe { prop.write(obj.0 as *mut u8, &pv) };
-                Ok(Value::Unit)
-            });
+            .raw_method_sig(
+                "read",
+                RawSig::new()
+                    .param("obj", TypeDesc::of::<XurUnrealObject>())
+                    .returns(PROPERTY_VALUE),
+                |cx, args| {
+                    if args.len() != 2 {
+                        return Err(err("`read` takes (obj: UObject)"));
+                    }
+                    let this = extract_uproperty(&args[0])?;
+                    let obj = extract_uobject(&args[1])?;
+                    let sdk = get_sdk()?;
+                    let prop = unrealkit::FProperty::new(this.0, &sdk.names);
+                    let pv = unsafe { prop.read(obj.0) };
+                    property_value_to_xur(cx, pv)
+                },
+            )
+            .raw_method_sig(
+                "write",
+                RawSig::new()
+                    .param("obj", TypeDesc::of::<XurUnrealObject>())
+                    .param("value", PROPERTY_INPUT),
+                |_cx, args| {
+                    if args.len() != 3 {
+                        return Err(err("`write` takes (obj: UObject, value)"));
+                    }
+                    let this = extract_uproperty(&args[0])?;
+                    let obj = extract_uobject(&args[1])?;
+                    let sdk = get_sdk()?;
+                    let prop = unrealkit::FProperty::new(this.0, &sdk.names);
+                    let pv = xur_to_property_value(&args[2])?;
+                    unsafe { prop.write(obj.0 as *mut u8, &pv) };
+                    Ok(Value::Unit)
+                },
+            );
 
         // --- UFunction type ---
 
@@ -648,39 +715,52 @@ pub(crate) fn register(registry: &Registry) {
                     Ok(original as i64)
                 },
             )
-            .raw_function("invoke", |cx, args| {
-                if args.len() < 2 {
-                    return Err(err("`invoke` takes (obj: UObject, ...params)"));
-                }
-                let this = extract_ufunction(&args[0])?;
-                let obj = extract_uobject(&args[1])?;
-                let pe = PROCESS_EVENT
-                    .get()
-                    .ok_or_else(|| err("ProcessEvent not set — call set_process_event() first"))?;
-                let sdk = get_sdk()?;
-                let func = unrealkit::UFunction::new(this.0, &sdk.names);
-
-                let mut params_buf = func.alloc_params();
-
-                let input_params: Vec<_> = func.input_params().collect();
-                for (i, prop) in input_params.iter().enumerate() {
-                    if let Some(arg_val) = args.get(i + 2) {
-                        let pv = xur_to_property_value(arg_val)?;
-                        unsafe { prop.write(params_buf.as_mut_ptr(), &pv) };
+            .raw_method_sig(
+                "invoke",
+                RawSig::new()
+                    .param("obj", TypeDesc::of::<XurUnrealObject>())
+                    .rest("params", PROPERTY_INPUT)
+                    .returns("bool | i64 | f64 | str | bytes | UObject | None | ()"),
+                |cx, args| {
+                    if args.len() < 2 {
+                        return Err(err("`invoke` takes (obj: UObject, ...params)"));
                     }
-                }
+                    let this = extract_ufunction(&args[0])?;
+                    let obj = extract_uobject(&args[1])?;
+                    let pe = PROCESS_EVENT.get().ok_or_else(|| {
+                        err("ProcessEvent not set — call set_process_event() first")
+                    })?;
+                    let sdk = get_sdk()?;
+                    let func = unrealkit::UFunction::new(this.0, &sdk.names);
 
-                unsafe { pe(obj.0, func.ptr(), params_buf.as_mut_ptr()) };
+                    let mut params_buf = func.alloc_params();
 
-                if let Some(ret_prop) = func.return_param() {
-                    let pv = unsafe { ret_prop.read(params_buf.as_ptr()) };
-                    property_value_to_xur(cx, pv)
-                } else {
-                    Ok(Value::Unit)
-                }
-            });
+                    let input_params: Vec<_> = func.input_params().collect();
+                    for (i, prop) in input_params.iter().enumerate() {
+                        if let Some(arg_val) = args.get(i + 2) {
+                            let pv = xur_to_property_value(arg_val)?;
+                            unsafe { prop.write(params_buf.as_mut_ptr(), &pv) };
+                        }
+                    }
+
+                    unsafe { pe(obj.0, func.ptr(), params_buf.as_mut_ptr()) };
+
+                    if let Some(ret_prop) = func.return_param() {
+                        let pv = unsafe { ret_prop.read(params_buf.as_ptr()) };
+                        property_value_to_xur(cx, pv)
+                    } else {
+                        Ok(Value::Unit)
+                    }
+                },
+            );
     }); // end lazy_module
 }
+
+/// What `property_value_to_xur` returns: `None` for a null object.
+const PROPERTY_VALUE: &str = "bool | i64 | f64 | str | bytes | UObject | None";
+
+/// What `xur_to_property_value` takes.
+const PROPERTY_INPUT: &str = "bool | i64 | f64 | str | bytes | UObject";
 
 // ---------------------------------------------------------------------------
 // Helpers
