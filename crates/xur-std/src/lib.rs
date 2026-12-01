@@ -14,8 +14,10 @@ mod cli;
 mod datetime;
 #[cfg(feature = "rust_decimal")]
 pub mod decimal;
+#[cfg(feature = "env")]
 mod env;
 mod fmt;
+#[cfg(feature = "fs")]
 mod fs;
 #[cfg(feature = "egui-widgets")]
 pub mod gui;
@@ -27,15 +29,19 @@ mod io;
 #[cfg(feature = "json")]
 mod json;
 mod list;
+#[cfg(feature = "log")]
 mod log;
 mod map;
 mod math;
 mod mem;
 mod native_enum_test;
+#[cfg(feature = "net")]
 mod net;
 mod num;
 mod path;
+#[cfg(feature = "process")]
 mod process;
+#[cfg(feature = "ptr")]
 mod ptr;
 #[cfg(feature = "random")]
 mod random;
@@ -46,7 +52,9 @@ mod reflect;
 mod regex;
 mod str;
 mod sync;
+#[cfg(feature = "thread")]
 mod thread;
+#[cfg(feature = "time")]
 mod time;
 mod xur;
 
@@ -81,10 +89,14 @@ pub fn register(registry: &Registry) {
         .module("std::fmt")
         .named_raw_function_returns::<String>("format", &["template", "args"], format);
     io::register(registry);
+    #[cfg(feature = "fs")]
     fs::register(registry);
+    #[cfg(feature = "process")]
     process::register(registry);
+    #[cfg(feature = "thread")]
     thread::register(registry);
     sync::register(registry);
+    #[cfg(feature = "net")]
     net::register(registry);
     any::register(registry);
     assert::register(registry);
@@ -100,6 +112,7 @@ pub fn register(registry: &Registry) {
     mem::register(registry);
     native_enum_test::register(registry);
     list::register(registry);
+    #[cfg(feature = "log")]
     log::register(registry);
     map::register(registry);
     bytes::register(registry);
@@ -107,13 +120,16 @@ pub fn register(registry: &Registry) {
     str::register(registry);
     num::register(registry);
     path::register(registry);
+    #[cfg(feature = "ptr")]
     ptr::register(registry);
     record::register(registry);
     #[cfg(feature = "regex")]
     regex::register(registry);
     #[cfg(feature = "datetime")]
     datetime::register(registry);
+    #[cfg(feature = "time")]
     time::register(registry);
+    #[cfg(feature = "env")]
     env::register(registry);
     #[cfg(feature = "random")]
     random::register(registry);

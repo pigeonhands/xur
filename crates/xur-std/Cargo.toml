@@ -11,7 +11,19 @@ name = "xur_std"
 path = "src/lib.rs"
 
 [features]
-default = ["cli", "http", "regex", "datetime", "json", "re", "gui", "random", "hash", "rust_decimal"]
+default = ["os", "cli", "http", "regex", "datetime", "json", "re", "gui", "random", "hash", "rust_decimal"]
+# Modules that talk to the host OS. Embedders without one (or that provide
+# their own versions) turn these off and register replacements.
+os                = ["fs", "process", "env", "net", "thread", "time", "log", "ptr", "mem-native"]
+fs                = []
+process           = []
+env               = []
+net               = []
+thread            = []
+time              = []
+log               = ["dep:tracing", "dep:tracing-subscriber"]
+ptr               = []
+mem-native        = ["dep:libc", "dep:windows-sys"]
 random            = ["dep:rand"]
 hash              = ["dep:sha2", "dep:md-5", "dep:crc32fast"]
 cli               = ["dep:pico-args", "dep:inquire", "dep:comfy-table"]
@@ -28,7 +40,7 @@ re-dotnet-runtime = ["re-dotnet", "dep:hao-runtime"]
 re-demangle       = ["dep:rekit"]
 re-unreal         = []
 re                = ["re-image", "re-proc", "re-asm", "re-dotnet", "re-dotnet-il2cpp", "re-dotnet-runtime", "re-demangle", "re-unreal"]
-egui-widgets      = ["dep:egui"]
+egui-widgets      = ["dep:egui", "dep:tracing"]
 gui               = ["dep:eframe", "dep:winit", "egui-widgets"]
 rust_decimal = ["dep:rust_decimal"]
 
@@ -60,8 +72,8 @@ rust_decimal = { version = "1.43.0", optional = true }
 # Cross-platform crates (previously grouped under cfg(unix) when the stub was
 # Linux-only). They must build on Windows too, so the core stub can.
 dashmap.workspace = true
-tracing.workspace = true
-tracing-subscriber.workspace = true
+tracing = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 comfy-table = { workspace = true, optional = true }
@@ -71,10 +83,10 @@ inquire = { workspace = true, optional = true }
 # libc is only used in cfg(unix) code; windows-sys backs the cfg(windows) memory
 # primitives in mem.rs (VirtualAlloc/VirtualProtect/VirtualFree).
 [target.'cfg(unix)'.dependencies]
-libc.workspace = true
+libc = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.60", features = ["Win32_System_Memory"] }
+windows-sys = { version = "0.60", features = ["Win32_System_Memory"], optional = true }
 
 [dev-dependencies]
 xur-runtime = { workspace = true, features = ["testing"] }

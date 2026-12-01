@@ -2,22 +2,26 @@
 
 use std::sync::Arc;
 
+#[cfg(feature = "mem-native")]
 use facet::Facet;
+#[cfg(feature = "mem-native")]
 use xur_runtime::registry::XurType;
-use xur_runtime::{
-    BuiltinType, Context, Raise, Registry, RunResult, RuntimeError, Value, XurBytes, XurPtr, lock,
-};
+use xur_runtime::{BuiltinType, Context, Registry, RunResult, RuntimeError, Value, lock};
+#[cfg(feature = "mem-native")]
+use xur_runtime::{Raise, XurBytes, XurPtr};
 
 use crate::reflect::layout::{layout_of_def, type_arg_layout};
 
 /// A recoverable memory error: an OS allocation/free/protect operation failed.
 /// Match it as `Err(mem::Error::Os(msg))`.
+#[cfg(feature = "mem-native")]
 #[derive(Clone, Facet)]
 #[repr(C)]
 pub enum Error {
     Os(String),
 }
 
+#[cfg(feature = "mem-native")]
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -27,10 +31,8 @@ impl std::fmt::Display for Error {
 }
 
 pub(crate) fn register(registry: &Registry) {
-    registry.module("std::mem").ty::<Error>("Error");
     registry
         .module("std::mem")
-        .repr_enum("Protection", &[("Read", 1), ("Write", 2), ("Execute", 4)])
         .named_raw_function_returns::<i64>("size_of", &[], |cx, args| {
             let layout = type_arg_layout(cx, args, "size_of")?;
             Ok(Value::int(layout.byte_size() as i64))
@@ -56,7 +58,20 @@ pub(crate) fn register(registry: &Registry) {
                 layout_of_def(cx, adt.ctor, 0)?.byte_size() as i64
             ))
         })
-        .named_raw_function_returns::<Vec<u8>>("to_bytes", &["value"], struct_to_bytes)
+        .named_raw_function_returns::<Vec<u8>>("to_bytes", &["value"], struct_to_bytes);
+    #[cfg(feature = "mem-native")]
+    register_native(registry);
+    register_struct_methods(registry);
+}
+
+/// Raw access to the process's memory: page allocation, protection, and
+/// reads, writes and scans at arbitrary addresses.
+#[cfg(feature = "mem-native")]
+fn register_native(registry: &Registry) {
+    registry.module("std::mem").ty::<Error>("Error");
+    registry
+        .module("std::mem")
+        .repr_enum("Protection", &[("Read", 1), ("Write", 2), ("Execute", 4)])
         // Ok is XurPtr (not Facet), so Result<XurPtr, _> isn't convertible; a rare
         // OS allocation failure raises (with the system message).
         .named_function("alloc_page", &["size"], |size: usize| -> Raise<XurPtr> {
@@ -107,6 +122,9 @@ pub(crate) fn register(registry: &Registry) {
         .module("std::mem")
         .named_raw_function("scan", &["addr", "size", "pattern"], scan_first)
         .named_raw_function("scan_all", &["addr", "size", "pattern"], scan_all);
+}
+
+fn register_struct_methods(registry: &Registry) {
     registry
         .builtin(BuiltinType::Struct)
         .raw_function_returns::<Vec<u8>>("to_bytes", struct_to_bytes)
@@ -129,6 +147,7 @@ pub(crate) fn register(registry: &Registry) {
         });
 }
 
+#[cfg(feature = "mem-native")]
 fn protect_page(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     let (addr, size, prot) = match args {
         [Value::Ptr(a), Value::Int(s), Value::Str(mode)] => (
@@ -166,6 +185,7 @@ fn protect_page(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     Ok(Value::Unit)
 }
 
+#[cfg(feature = "mem-native")]
 fn mode_to_prot(mode: &str) -> RunResult<i32> {
     match mode {
         "r" => Ok(1),
@@ -178,7 +198,7 @@ fn mode_to_prot(mode: &str) -> RunResult<i32> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(feature = "mem-native", unix))]
 mod platform {
     use std::ffi::c_void;
 
@@ -235,7 +255,7 @@ mod platform {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(feature = "mem-native", windows))]
 mod platform {
     pub fn alloc_rw(size: usize) -> Result<usize, String> {
         use windows_sys::Win32::System::Memory::*;
@@ -293,7 +313,7 @@ mod platform {
     }
 }
 
-#[cfg(feature = "re-demangle")]
+#[cfg(all(feature = "re-demangle", feature = "mem-native"))]
 fn parse_pattern(s: &str) -> RunResult<rekit::pattern::Pattern> {
     s.parse::<rekit::pattern::Pattern>()
         .map_err(|e| RuntimeError::new(e.to_string()))
@@ -301,7 +321,7 @@ fn parse_pattern(s: &str) -> RunResult<rekit::pattern::Pattern> {
 
 /// `mem::scan(ptr, size, pattern)` → Option<ptr>
 /// `mem::scan(bytes, pattern)` → Option<int>
-#[cfg(feature = "re-demangle")]
+#[cfg(all(feature = "re-demangle", feature = "mem-native"))]
 fn scan_first(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     match args {
         [Value::Ptr(addr), Value::Int(size), Value::Str(pattern)] => {
@@ -333,7 +353,7 @@ fn scan_first(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
 
 /// `mem::scan_all(ptr, size, pattern)` → [ptr]
 /// `mem::scan_all(bytes, pattern)` → [int]
-#[cfg(feature = "re-demangle")]
+#[cfg(all(feature = "re-demangle", feature = "mem-native"))]
 fn scan_all(_cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     match args {
         [Value::Ptr(addr), Value::Int(size), Value::Str(pattern)] => {

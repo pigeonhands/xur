@@ -239,11 +239,23 @@ numbers (`abs`, `pow`, `to_hex`, ...), bytes (`read_u32`, `write_u16`,
 
 ### Feature flags
 
-Modules backed by heavyweight external crates are behind Cargo features so
-embedders only compile what they need. All are enabled by default.
+Modules backed by heavyweight external crates, and modules that need a host
+OS, are behind Cargo features so embedders only compile what they need (and
+can register their own versions instead, e.g. a sandboxed `std::fs`). All are
+enabled by default.
 
 | Feature | Modules | Backing crate |
 | ------- | ------- | ------------- |
+| `fs` | `std::fs`, filesystem queries in `std::path` (`exists`, `is_file`, `is_dir`, `absolute`) | |
+| `process` | `std::process` | |
+| `env` | `std::env` | |
+| `net` | `std::net` | |
+| `thread` | `std::thread` | |
+| `time` | `std::time` | |
+| `log` | `std::log` | tracing, tracing-subscriber |
+| `ptr` | `std::ptr` | |
+| `mem-native` | raw memory in `std::mem` (`alloc_page`, `protect`, `read_bytes`, `write_bytes`, `free_page`, `scan`) | libc / windows-sys |
+| `os` | all of the above | |
 | `cli` | `std::cli` | pico-args, inquire, comfy-table |
 | `http` | `std::http` | ureq |
 | `regex` | `std::regex` | regex |

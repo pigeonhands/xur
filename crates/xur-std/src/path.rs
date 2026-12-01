@@ -61,6 +61,22 @@ pub(crate) fn register(registry: &Registry) {
         .named_function("is_relative", &["path"], |path: XurStr| {
             Path::new(&*path).is_relative()
         })
+        .named_function("components", &["path"], |path: XurStr| -> Vec<String> {
+            Path::new(&*path)
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect()
+        });
+    #[cfg(feature = "fs")]
+    register_fs(registry);
+}
+
+/// The functions that ask the filesystem about a path, rather than just
+/// manipulating its text. They come with `std::fs`.
+#[cfg(feature = "fs")]
+fn register_fs(registry: &Registry) {
+    registry
+        .module("std::path")
         .named_function("is_dir", &["path"], |path: XurStr| {
             Path::new(&*path).is_dir()
         })
@@ -78,11 +94,5 @@ pub(crate) fn register(registry: &Registry) {
                     .map(|p| p.to_string_lossy().into_owned())
                     .map_err(Into::into)
             },
-        )
-        .named_function("components", &["path"], |path: XurStr| -> Vec<String> {
-            Path::new(&*path)
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect()
-        });
+        );
 }
