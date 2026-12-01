@@ -1,6 +1,6 @@
 # xur-wasm
 
-Xur in the browser. A `Session` owns an in-memory filesystem and runs
+Xur in the browser. A session owns an in-memory filesystem and runs
 programs against it, with xur-std built without its host-OS modules and
 these registered in their place:
 
@@ -10,16 +10,21 @@ these registered in their place:
 - `web`: builds HTML fragments (`row`, `col`, `grid`, `card`, `table`,
   `kv`, `hexdump`, `download`, …) and collects what `web::show` renders
 
-On `wasm32` it exports a wasm-bindgen class, `XurSession`: `put`, `get`,
-`delete`, `list`, `run`, `tokens`, `ast`, `bytecode`, `modules`, `version`.
-Everything else is plain Rust and tested natively.
+On `wasm32` it exports a JavaScript class, `XurSession`. Everything else is
+plain Rust and tested natively. [xur.sh](https://xur.sh) is built on it.
 
-## Using it
+## Building the wasm module
 
 wasm-bindgen exports from a dependency end up in the final module, so a
-`cdylib` that re-exports this crate is enough:
+`cdylib` that re-exports this crate is all you need:
 
 ```toml
+# Cargo.toml
+[package]
+name = "my-xur"
+version = "0.1.0"
+edition = "2024"
+
 [lib]
 crate-type = ["cdylib"]
 
@@ -28,11 +33,12 @@ xur-wasm = "0.1"
 ```
 
 ```rust
+// src/lib.rs
 pub use xur_wasm::*;
 ```
 
-Build for `wasm32-unknown-unknown` with these flags (e.g. in
-`.cargo/config.toml`):
+Build for `wasm32-unknown-unknown` with these flags, e.g. in
+`.cargo/config.toml`:
 
 ```toml
 [target.wasm32-unknown-unknown]
@@ -44,5 +50,161 @@ rustflags = [
 ]
 ```
 
-then run `wasm-bindgen --target web` on the output. xur.sh
-(<https://xur.sh>) is built this way.
+Then build and generate the JavaScript bindings. `wasm-bindgen-cli` must be
+the same version as the `wasm-bindgen` crate in your `Cargo.lock`:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version <version in Cargo.lock>
+
+cargo build --release --target wasm32-unknown-unknown
+wasm-bindgen target/wasm32-unknown-unknown/release/my_xur.wasm \
+    --out-dir pkg --out-name xur --target web
+# Optional, roughly halves the size: wasm-opt -O3 pkg/xur_bg.wasm -o pkg/xur_bg.wasm
+```
+
+`pkg/` now holds `xur.js` (an ES module), `xur_bg.wasm` and `xur.d.ts`.
+
+## Using it from JavaScript
+
+```js
+import init, { XurSession } from './pkg/xur.js';
+
+await init(); // fetches xur_bg.wasm next to xur.js
+
+const session = new XurSession();
+const enc = new TextEncoder();
+
+// Files are bytes, at absolute paths. Scripts are files too.
+session.put('/main.xur', enc.encode(`
+use std::{fs, io};
+fn main() -> Result<()> {
+    let data = fs::read("/input.bin")?;
+    io::println("{} bytes, starts {}", data.len(), data.slice(0, 2)?.to_hex());
+    fs::create_dir_all("/out")?;
+    fs::write("/out/report.txt", "done")?;
+    web::show(web::hexdump(data));
+    Ok(())
+}`));
+session.put('/input.bin', new Uint8Array([0x4d, 0x5a, 0x90, 0x00]));
+
+const out = session.run('/main.xur');
+console.log(out.ok, out.stdout); // true "4 bytes, starts 4d5a\n"
+
+// Files the program wrote or removed, and their new contents:
+for (const { path, kind } of out.changes) {
+	if (kind === 'written') console.log(path, session.get(path)); // Uint8Array
+}
+
+session.free(); // release the wasm memory when you're done with it
+```
+
+### What a run returns
+
+```ts
+interface RunOutput {
+	ok: boolean; // it compiled and `main` returned Ok / didn't raise
+	stdout: string;
+	stderr: string; // io::eprintln, std::log and runtime errors
+	html: string[]; // each web::show(..), in order
+	diagnostics: Diagnostic[];
+	changes: { path: string; kind: 'written' | 'removed' }[];
+	millis: number;
+}
+
+interface Diagnostic {
+	level: 'error' | 'warning';
+	message: string;
+	rendered: string; // the full report, with ANSI colours
+	file: string | null;
+	from: number; // UTF-16 offsets into `file`, as editors count
+	to: number;
+}
+```
+
+`rendered` is what the CLI prints; convert the ANSI colours for a page (or
+strip them: `s.replace(/\x1b\[[0-9;]*m/g, '')`). `file`/`from`/`to` mark the
+span in an editor.
+
+### The session's methods
+
+| Method | |
+| --- | --- |
+| `new XurSession()` | an empty filesystem |
+| `put(path, bytes)` | add or replace a file (`Uint8Array`) |
+| `get(path)` | a file's bytes, or `undefined` |
+| `delete(path)` | remove a file or directory tree |
+| `clear()` | remove everything |
+| `list()` | every file path |
+| `run(entry)` | compile and run `entry`'s `main`; a `RunOutput` |
+| `tokens(path)`, `ast(path)` | the lexer's / parser's output for one file: `{ text, diagnostics }` |
+| `bytecode(entry)` | the compiled program's bytecode: `{ text, diagnostics }` |
+| `XurSession.modules()` | the std modules this build provides |
+| `XurSession.version()` | the xur version |
+
+`put`, `delete` and `clear` aren't recorded in `changes`; only what a run
+does is. Files persist across runs in the same session, so a script can
+`std::import("lib/util.xur")` a file you put earlier, or read what the last
+run wrote.
+
+### Showing `web::` output
+
+`html` holds HTML fragments built from the script's values; text is
+escaped, except what a script passes to `web::raw`. The fragments use
+`xw-*` classes (`xw-card`, `xw-table`, `xw-hexdump`, …) that you style.
+Since a script can still emit arbitrary markup through `web::raw`, render
+it in a sandboxed frame rather than your page:
+
+```js
+const frame = document.createElement('iframe');
+frame.sandbox = 'allow-scripts'; // no allow-same-origin: it can't reach your page
+frame.srcdoc = `<!doctype html><style>${css}</style>${out.html.join('')}`;
+document.body.append(frame);
+```
+
+`web::download(path)` renders `<a class="xw-download" data-path="<path>">`;
+to offer the file, listen for clicks on those in the frame, `postMessage`
+the path to your page, and serve `session.get(path)` as a Blob.
+
+### Running off the main thread
+
+`run` is synchronous, and a script can loop forever. Run sessions in a Web
+Worker, and terminate the worker when a run takes too long; start a new one
+(and `put` the files back) to carry on.
+
+```js
+// worker.js
+import init, { XurSession } from './pkg/xur.js';
+
+const ready = init();
+let session;
+onmessage = async ({ data }) => {
+	await ready;
+	session ??= new XurSession();
+	for (const [path, bytes] of data.files) session.put(path, bytes);
+	postMessage(session.run(data.entry));
+};
+```
+
+```js
+// page
+const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+const timer = setTimeout(() => worker.terminate(), 5000);
+worker.onmessage = ({ data: out }) => {
+	clearTimeout(timer);
+	console.log(out.stdout);
+};
+worker.postMessage({ entry: '/main.xur', files: [['/main.xur', enc.encode(src)]] });
+```
+
+### In Node
+
+Build with `--target web` as above and initialise from the bytes:
+
+```js
+import { readFileSync } from 'node:fs';
+import { initSync, XurSession } from './pkg/xur.js';
+
+initSync({ module: readFileSync(new URL('./pkg/xur_bg.wasm', import.meta.url)) });
+const session = new XurSession();
+```
