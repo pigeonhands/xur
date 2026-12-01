@@ -13,6 +13,8 @@ path = "src/lib.rs"
 [features]
 # A stand-in for the interpreter, for unit-testing native functions.
 testing = []
+# Serialize `doc::DocTree`, for tools that write the API docs out as JSON.
+serde = ["dep:serde"]
 
 [dependencies]
 xur-ast.workspace = true
@@ -21,6 +23,7 @@ xur-resolve.workspace = true
 xur-span.workspace = true
 facet.workspace = true
 dashmap.workspace = true
+serde = { workspace = true, features = ["derive"], optional = true }
 
 #[dev-dependencies]
 #xur-std.workspace = true

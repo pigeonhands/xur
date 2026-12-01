@@ -5006,6 +5006,7 @@ version = "0.1.6"
 dependencies = [
  "dashmap 6.2.1",
  "facet",
+ "serde",
  "xur-ast",
  "xur-errors",
  "xur-resolve",

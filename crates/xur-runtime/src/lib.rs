@@ -1,6 +1,7 @@
 //! Running Xur programs.
 
 pub mod convert;
+pub mod doc;
 mod error;
 pub mod marshal;
 pub mod reflect;
