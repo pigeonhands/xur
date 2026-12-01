@@ -19,10 +19,10 @@ fn main() -> Result<()> {
     io::println("loaded back: {}", loaded.name());
 
     for ty in loaded.all_types() {
-        if ty.namespace != "" {
-            io::println("  type: {}.{}", ty.namespace, ty.name);
+        if ty.namespace() != "" {
+            io::println("  type: {}.{}", ty.namespace(), ty.name());
         } else {
-            io::println("  type: {}", ty.name);
+            io::println("  type: {}", ty.name());
         }
     }
     Ok(())

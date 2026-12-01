@@ -105,6 +105,45 @@ fn main() -> Result<()> {
 }
 ```
 
+### Build a .NET assembly
+
+```rust
+use std::re::dotnet;
+use std::re::dotnet::{ConsoleMethod, WellKnownMethod, WellKnownModule};
+
+fn main() -> Result<()> {
+    let sig = dotnet::sig;
+    let module = dotnet::new("Hello", "console");
+
+    // Reference System.Console (its public-key token comes from the enum) and
+    // import Console.WriteLine(string) by its well-known identity — no
+    // hand-written assembly, type or signature.
+    module.add_assembly_ref(WellKnownModule::SystemConsole);
+    let write_line = module.import_well_known_method(
+        WellKnownMethod::Console(ConsoleMethod::WriteLineStr)
+    )?;
+
+    let body = {
+        let e = dotnet::il::emitter();
+        e.ldstr("Hello from Xur!");
+        e.call(write_line);
+        e.ldc_i4(0);
+        e.ret();
+        e.finish()
+    };
+
+    let main = dotnet::public_static_method("Main",
+        sig::method_static(sig::int32(), [sig::sz_array(sig::string())]), body);
+    let program = dotnet::static_class(module, "Hello", "Program");
+    let entry = dotnet::add_method(program, main);
+    module.add_type(program);
+    module.set_entry_point(entry);
+
+    module.write_to_path("Hello.dll")?;
+    Ok(())
+}
+```
+
 ## The language
 
 Xur has Rust-like syntax — `let`, `fn`, `struct`, `enum`, `impl`, `match`,

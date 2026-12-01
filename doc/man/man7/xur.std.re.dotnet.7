@@ -1,4 +1,4 @@
-.TH XUR.STD.RE.DOTNET 7 "2026-12-01" "xur 0.1.3" "Xur Manual"
+.TH XUR.STD.RE.DOTNET 7 "2026-12-01" "xur 0.1.5" "Xur Manual"
 .SH NAME
 xur.std.re.dotnet \- read, construct and write .NET assemblies
 .SH DESCRIPTION
@@ -35,14 +35,19 @@ The assembly name and target runtime version.
 .B module.all_types(), module.all_methods(), module.all_fields()
 Every type, method or field in the module.
 .TP
-.B module.find_type(ns, name), module.find_type_by_full_name(full), module.resolve_type(ns, name)
-Look up a type by namespace and name; the last is resolver\-aware.
+.B module.find_type(type), module.find_type_by_full_name(type), module.resolve_type(type)
+Look up a type; the last is resolver\-aware. The argument is any type name (a
+string, a
+.RB ( namespace ,
+.BR name )
+pair, or a well\-known type \(em see
+.BR "WELL-KNOWN TYPES" ).
 .TP
-.B module.find_method(type_full_name, name), module.find_field(type_full_name, name)
-Look up a member by its declaring type's full name.
+.B module.find_method(type, name), module.find_field(type, name)
+Look up a member by its declaring type (a type name) and the member name.
 .TP
-.B module.global_type(), module.corlib_type(ns, name)
-The module's <Module> type, and a core\-library type reference.
+.B module.global_type(), module.corlib_type(type)
+The module's <Module> type, and a core\-library type reference by type name.
 .TP
 .B module.to_csharp()
 Decompile the module to a C# source string.
@@ -175,20 +180,42 @@ has
 .B SystemType
 and
 .B WellKnown
-are hao's well\-known\-type vocabulary, registered as real enums.
+are hao's well\-known\-type vocabulary, and
+.B WellKnownModule
+its assemblies, registered as real enums.
 .B SystemType::Object
 names a
 .B System
 type;
 .B WellKnown::System(SystemType::Object)
-names any well\-known type. A well\-known value can be passed anywhere a type
-name is accepted \(em
+names any well\-known type;
+.B WellKnownModule::SystemConsole
+names an assembly. A well\-known type can be passed anywhere a type name is
+accepted \(em
 .BR full_name_is ,
-.B extends_type
+.BR extends_type ,
+.BR find_type ,
+.B import_well_known_type
 \(em beside a string or a
 .RB ( namespace ,
 .BR name )
-pair.
+pair, and a
+.B WellKnownModule
+anywhere an assembly is.
+.PP
+.B dotnet::name(value)
+returns the serialize string of a well\-known value
+.RB ( SystemType::Uri
+\(->
+.RB \(dq Uri \(dq );
+.B dotnet::assembly_name(module)
+the assembly name of a
+.BR WellKnownModule ;
+and
+.B dotnet::module_of(type)
+the
+.B WellKnownModule
+a well\-known type lives in.
 .SH CUSTOM ATTRIBUTES
 .B type.custom_attributes()
 (also on methods and fields) returns the reflected
@@ -206,16 +233,36 @@ Whether it is a given attribute type (same name argument as
 .B new(name, kind)
 A new module;
 .I kind
-is
+is optional, defaulting to
+.BR \(dqdll\(dq ,
+and may be
 .B \(dqconsole\(dq
 or
-.BR \(dqdll\(dq .
+.BR \(dqwindows\(dq .
 .TP
-.B module.add_assembly_ref(name), module.add_type(td), module.set_entry_point(m)
-Add an assembly reference or a constructed type, or set the entry point.
+.B module.add_assembly_ref(assembly), module.add_type(td), module.set_entry_point(m)
+Add an assembly reference, a constructed type, or set the entry point. The
+assembly is a name string, a
+.B WellKnownModule
+(carrying the stable public\-key token), or either of those plus a
+.RB ( major , minor , build , revision )
+version tuple (see
+.BR "WELL-KNOWN TYPES" ).
 .TP
 .B module.import_method(asm, type, name, sig)
-Import a method from an assembly reference; returns a member token.
+Import a method, naming the assembly (as above) and the type (a type name);
+returns a member token.
+.TP
+.B module.import_well_known_method(method)
+Import a well\-known BCL member by its identity, e.g.\&
+.BR "WellKnownMethod::Console(ConsoleMethod::WriteLineStr)" ,
+with its signature baked in \(em no assembly, type or signature to spell out.
+.TP
+.B module.import_well_known_type(type), module.import_corlib_method(type, name, sig)
+Import a well\-known type (its assembly reference resolved automatically from the
+type's module via
+.BR dotnet::module_of ),
+or a core\-library method.
 .TP
 .B static_class(module, ns, name), public_static_method(name, sig, body), add_method(td, method)
 Build a static class, a public static method, and attach it.
