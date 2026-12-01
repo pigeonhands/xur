@@ -79,7 +79,9 @@ pub enum StubCommand {
         out: PathBuf,
         /// Module the forwarders point at — your renamed copy of the real
         /// library (e.g. `dxgi_orig`), so the proxy does not forward to itself.
-        /// Defaults to the real library's base name.
+        /// Defaults to the real library's name with `_orig` before its first
+        /// extension: `version.dll` -> `version_orig` (PE forwarders name no
+        /// extension), `libz.so.1` -> `libz_orig.so.1` (ELF).
         #[arg(long)]
         forward_to: Option<String>,
         /// Stub module to import / depend on so the loader auto-loads it.
