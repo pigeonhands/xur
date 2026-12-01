@@ -385,7 +385,7 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
     /// parameter is `T` it can also be called as a method, on a copy.
     pub fn function<Marker>(&mut self, name: &str, f: impl IntoNativeFn<Marker>) -> &mut Self {
         let (signature, call) = f.into_native();
-        self.add(name, Some(signature), call, None)
+        self.add(name, Some(signature), Vec::new(), call, None)
     }
 
     /// Registers a function working on Xur values directly, with the
@@ -396,7 +396,7 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
         name: &str,
         f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
     ) -> &mut Self {
-        self.add(name, None, Box::new(f), None)
+        self.add(name, None, Vec::new(), Box::new(f), None)
     }
 
     /// Like [`raw_function`](Self::raw_function), declaring the return type
@@ -406,7 +406,13 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
         name: &str,
         f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
     ) -> &mut Self {
-        self.add(name, None, Box::new(f), Some(ReturnHint::Shape(R::RET)))
+        self.add(
+            name,
+            None,
+            Vec::new(),
+            Box::new(f),
+            Some(ReturnHint::Shape(R::RET)),
+        )
     }
 
     /// Like [`raw_function_returns`](Self::raw_function_returns) for
@@ -417,13 +423,19 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
         ret: XurType,
         f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
     ) -> &mut Self {
-        self.add(name, None, Box::new(f), Some(ReturnHint::Xur(ret)))
+        self.add(
+            name,
+            None,
+            Vec::new(),
+            Box::new(f),
+            Some(ReturnHint::Xur(ret)),
+        )
     }
 
     /// Registers a method taking `&self`: `value.name(args)` in Xur.
     pub fn method<Marker>(&mut self, name: &str, f: impl IntoNativeMethod<T, Marker>) -> &mut Self {
         let (signature, call) = f.into_native();
-        self.add(name, Some(signature), call, None)
+        self.add(name, Some(signature), Vec::new(), call, None)
     }
 
     /// Registers a method taking `&mut self`, which changes the object in
@@ -434,17 +446,54 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
         f: impl IntoNativeMethodMut<T, Marker>,
     ) -> &mut Self {
         let (signature, call) = f.into_native();
-        self.add(name, Some(signature), call, None)
+        self.add(name, Some(signature), Vec::new(), call, None)
+    }
+
+    /// Like [`function`](Self::function), naming the parameters for hovers
+    /// and docs.
+    pub fn named_function<Marker>(
+        &mut self,
+        name: &str,
+        params: &[&str],
+        f: impl IntoNativeFn<Marker>,
+    ) -> &mut Self {
+        let (signature, call) = f.into_native();
+        self.add(name, Some(signature), owned(params), call, None)
+    }
+
+    /// Like [`method`](Self::method), naming the parameters after the
+    /// receiver for hovers and docs.
+    pub fn named_method<Marker>(
+        &mut self,
+        name: &str,
+        params: &[&str],
+        f: impl IntoNativeMethod<T, Marker>,
+    ) -> &mut Self {
+        let (signature, call) = f.into_native();
+        self.add(name, Some(signature), with_self(params), call, None)
+    }
+
+    /// Like [`method_mut`](Self::method_mut), naming the parameters after
+    /// the receiver for hovers and docs.
+    pub fn named_method_mut<Marker>(
+        &mut self,
+        name: &str,
+        params: &[&str],
+        f: impl IntoNativeMethodMut<T, Marker>,
+    ) -> &mut Self {
+        let (signature, call) = f.into_native();
+        self.add(name, Some(signature), with_self(params), call, None)
     }
 
     fn add(
         &mut self,
         name: &str,
         signature: Option<Signature>,
+        param_names: Vec<String>,
         call: Box<CallFn>,
         return_hint: Option<ReturnHint>,
     ) -> &mut Self {
-        let decl = self.registry.add_fn(name, signature, Vec::new(), call);
+        let decl = self.registry.add_fn(name, signature, param_names, call);
         if let Some(hint) = return_hint {
             self.registry.set_return_hint(decl.id, hint);
         }
@@ -474,7 +523,7 @@ impl<'r> BuiltinBuilder<'r> {
     /// [`method`](Self::method) which borrows in place.
     pub fn function<Marker>(&mut self, name: &str, f: impl IntoNativeFn<Marker>) -> &mut Self {
         let (signature, call) = f.into_native();
-        self.add(name, Some(signature), call, None)
+        self.add(name, Some(signature), Vec::new(), call, None)
     }
 
     /// Registers a method that borrows the receiver without cloning:
@@ -488,7 +537,7 @@ impl<'r> BuiltinBuilder<'r> {
         f: impl IntoBuiltinMethod<Recv, Marker>,
     ) -> &mut Self {
         let (signature, call) = f.into_native();
-        self.add(name, Some(signature), call, None)
+        self.add(name, Some(signature), Vec::new(), call, None)
     }
 
     /// Like [`method`](Self::method) but borrows mutably:
@@ -499,7 +548,7 @@ impl<'r> BuiltinBuilder<'r> {
         f: impl IntoBuiltinMethodMut<Recv, Marker>,
     ) -> &mut Self {
         let (signature, call) = f.into_native();
-        self.add(name, Some(signature), call, None)
+        self.add(name, Some(signature), Vec::new(), call, None)
     }
 
     /// Registers a method working on Xur values directly, with the receiver
@@ -509,7 +558,7 @@ impl<'r> BuiltinBuilder<'r> {
         name: &str,
         f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
     ) -> &mut Self {
-        self.add(name, None, Box::new(f), None)
+        self.add(name, None, Vec::new(), Box::new(f), None)
     }
 
     /// Like [`raw_function`](Self::raw_function), declaring the return type
@@ -519,7 +568,13 @@ impl<'r> BuiltinBuilder<'r> {
         name: &str,
         f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
     ) -> &mut Self {
-        self.add(name, None, Box::new(f), Some(ReturnHint::Shape(R::RET)))
+        self.add(
+            name,
+            None,
+            Vec::new(),
+            Box::new(f),
+            Some(ReturnHint::Shape(R::RET)),
+        )
     }
 
     /// Like [`raw_function_returns`](Self::raw_function_returns) for
@@ -530,17 +585,60 @@ impl<'r> BuiltinBuilder<'r> {
         ret: XurType,
         f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
     ) -> &mut Self {
-        self.add(name, None, Box::new(f), Some(ReturnHint::Xur(ret)))
+        self.add(
+            name,
+            None,
+            Vec::new(),
+            Box::new(f),
+            Some(ReturnHint::Xur(ret)),
+        )
+    }
+
+    /// Like [`function`](Self::function), naming the parameters (the
+    /// receiver first) for hovers and docs.
+    pub fn named_function<Marker>(
+        &mut self,
+        name: &str,
+        params: &[&str],
+        f: impl IntoNativeFn<Marker>,
+    ) -> &mut Self {
+        let (signature, call) = f.into_native();
+        self.add(name, Some(signature), owned(params), call, None)
+    }
+
+    /// Like [`method`](Self::method), naming the parameters after the
+    /// receiver for hovers and docs.
+    pub fn named_method<Recv: ?Sized + 'static, Marker>(
+        &mut self,
+        name: &str,
+        params: &[&str],
+        f: impl IntoBuiltinMethod<Recv, Marker>,
+    ) -> &mut Self {
+        let (signature, call) = f.into_native();
+        self.add(name, Some(signature), owned(params), call, None)
+    }
+
+    /// Like [`method_mut`](Self::method_mut), naming the parameters after
+    /// the receiver for hovers and docs.
+    pub fn named_method_mut<Recv: 'static, Marker>(
+        &mut self,
+        name: &str,
+        params: &[&str],
+        f: impl IntoBuiltinMethodMut<Recv, Marker>,
+    ) -> &mut Self {
+        let (signature, call) = f.into_native();
+        self.add(name, Some(signature), owned(params), call, None)
     }
 
     fn add(
         &mut self,
         name: &str,
         signature: Option<Signature>,
+        param_names: Vec<String>,
         call: Box<CallFn>,
         return_hint: Option<ReturnHint>,
     ) -> &mut Self {
-        let decl = self.registry.add_fn(name, signature, Vec::new(), call);
+        let decl = self.registry.add_fn(name, signature, param_names, call);
         if let Some(hint) = return_hint {
             self.registry.set_return_hint(decl.id, hint);
         }
@@ -549,4 +647,17 @@ impl<'r> BuiltinBuilder<'r> {
             .with_inner(|inner| inner.builtin_methods.insert(key, decl.id));
         self
     }
+}
+
+fn owned(names: &[&str]) -> Vec<String> {
+    names.iter().map(|s| s.to_string()).collect()
+}
+
+/// Parameter names for a native type's method, whose signature includes the
+/// receiver: `self` and then `params`.
+fn with_self(params: &[&str]) -> Vec<String> {
+    std::iter::once("self")
+        .chain(params.iter().copied())
+        .map(String::from)
+        .collect()
 }

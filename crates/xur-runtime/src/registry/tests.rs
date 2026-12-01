@@ -233,3 +233,28 @@ fn shape_xur_name_maps_rust_types() {
     );
     assert_eq!(registry.shape_type_param(String::SHAPE, 0), None);
 }
+
+#[test]
+fn named_methods_put_self_first() {
+    #[derive(Facet, Clone)]
+    struct Counter {
+        n: i64,
+    }
+    let registry = Registry::new();
+    registry.module("t").ty::<Counter>("Counter").named_method(
+        "add",
+        &["by"],
+        |c: &Counter, by: i64| c.n + by,
+    );
+    registry.builtin(BuiltinType::Str).named_method(
+        "repeat_n",
+        &["times"],
+        |s: &str, times: i64| s.repeat(times as usize),
+    );
+    let add = registry.function(fn_id(&registry, "t::Counter::add"));
+    assert_eq!(add.param_names, ["self", "by"]);
+    let repeat = registry
+        .builtin_method(BuiltinType::Str, "repeat_n")
+        .unwrap();
+    assert_eq!(registry.function(repeat).param_names, ["times"]);
+}
