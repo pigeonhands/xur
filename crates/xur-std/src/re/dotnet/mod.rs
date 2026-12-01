@@ -186,6 +186,36 @@ impl std::fmt::Display for DotnetField {
     }
 }
 
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+struct DotnetProperty(Entry<Property>);
+
+impl std::fmt::Display for DotnetProperty {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Property({})", self.0.get().name)
+    }
+}
+
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+struct DotnetEvent(Entry<Event>);
+
+impl std::fmt::Display for DotnetEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Event({})", self.0.get().name)
+    }
+}
+
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+struct DotnetParam(Entry<Param>);
+
+impl std::fmt::Display for DotnetParam {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Param({})", self.0.get().name)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
@@ -253,6 +283,7 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     register_type_def_methods(dotnet);
     register_method_entry_methods(dotnet);
     register_field_methods(dotnet);
+    register_property_event_param(dotnet);
 
     // --- module creation / loading ---
 
@@ -791,7 +822,18 @@ fn register_type_def_methods(dotnet: &mut ModuleBuilder<'_>) {
             |t: &DotnetTypeDef| -> Option<DotnetField> {
                 t.0.get().enum_underlying_field().map(DotnetField)
             },
-        );
+        )
+        .method("properties", |t: &DotnetTypeDef| -> Vec<DotnetProperty> {
+            t.0.get()
+                .properties
+                .iter()
+                .cloned()
+                .map(DotnetProperty)
+                .collect()
+        })
+        .method("events", |t: &DotnetTypeDef| -> Vec<DotnetEvent> {
+            t.0.get().events.iter().cloned().map(DotnetEvent).collect()
+        });
 }
 
 fn register_method_entry_methods(dotnet: &mut ModuleBuilder<'_>) {
@@ -830,6 +872,9 @@ fn register_method_entry_methods(dotnet: &mut ModuleBuilder<'_>) {
         .method("is_cctor", |m: &DotnetMethodEntry| m.0.get().is_cctor())
         .method("param_name", |m: &DotnetMethodEntry, index: usize| {
             m.0.get().param_name(index)
+        })
+        .method("parameters", |m: &DotnetMethodEntry| -> Vec<DotnetParam> {
+            m.0.get().params.iter().cloned().map(DotnetParam).collect()
         })
         .raw_function_returns_xur(
             "body",
@@ -937,6 +982,54 @@ fn register_field_methods(dotnet: &mut ModuleBuilder<'_>) {
         })
         .method("constant", |f: &DotnetField| -> Option<ConstantValue> {
             f.0.get().constant.as_ref().and_then(|c| c.decode())
+        });
+}
+
+fn register_property_event_param(dotnet: &mut ModuleBuilder<'_>) {
+    dotnet
+        .ty::<DotnetProperty>("PropertyEntry")
+        .method("name", |p: &DotnetProperty| p.0.get().name.clone())
+        .method("flags", |p: &DotnetProperty| p.0.get().flags.bits() as i64)
+        .method(
+            "getter",
+            |p: &DotnetProperty| -> Option<DotnetMethodEntry> {
+                p.0.get().getter.clone().map(DotnetMethodEntry)
+            },
+        )
+        .method(
+            "setter",
+            |p: &DotnetProperty| -> Option<DotnetMethodEntry> {
+                p.0.get().setter.clone().map(DotnetMethodEntry)
+            },
+        )
+        .method("constant", |p: &DotnetProperty| -> Option<ConstantValue> {
+            p.0.get().constant.as_ref().and_then(|c| c.decode())
+        });
+
+    dotnet
+        .ty::<DotnetEvent>("EventEntry")
+        .method("name", |e: &DotnetEvent| e.0.get().name.clone())
+        .method("flags", |e: &DotnetEvent| e.0.get().flags.bits() as i64)
+        .method("event_type", |e: &DotnetEvent| -> Option<DotnetTypeRef> {
+            e.0.get().event_type.clone().map(DotnetTypeRef)
+        })
+        .method("add", |e: &DotnetEvent| -> Option<DotnetMethodEntry> {
+            e.0.get().add.clone().map(DotnetMethodEntry)
+        })
+        .method("remove", |e: &DotnetEvent| -> Option<DotnetMethodEntry> {
+            e.0.get().remove.clone().map(DotnetMethodEntry)
+        })
+        .method("fire", |e: &DotnetEvent| -> Option<DotnetMethodEntry> {
+            e.0.get().fire.clone().map(DotnetMethodEntry)
+        });
+
+    dotnet
+        .ty::<DotnetParam>("ParamEntry")
+        .method("name", |p: &DotnetParam| p.0.get().name.clone())
+        .method("sequence", |p: &DotnetParam| p.0.get().sequence as i64)
+        .method("flags", |p: &DotnetParam| p.0.get().flags.bits() as i64)
+        .method("constant", |p: &DotnetParam| -> Option<ConstantValue> {
+            p.0.get().constant.as_ref().and_then(|c| c.decode())
         });
 }
 
