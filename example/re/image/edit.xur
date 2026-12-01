@@ -1,0 +1,38 @@
+// Editing a loaded image format-neutrally with `AnyImage`, then writing it
+// back out — the load -> edit -> write flow.
+//
+//     xur run example/re/image/edit.xur
+//
+// Works the same on a PE or an ELF: `add_section`, `write_at_vaddr` and
+// `write` dispatch on the image's format.
+
+use std::io;
+use std::re;
+use std::re::pe;
+use std::re::pe::ImageFileMachine;
+
+fn main() -> Result<()> {
+    // Build a tiny PE to edit (any PE/ELF bytes would do).
+    let dll = pe::ImageDef::new_dll(ImageFileMachine::Amd64);
+    let flags = pe::section_flags(["CNT_CODE", "MEM_EXECUTE", "MEM_READ"])?;
+    dll.add_section(".text", flags, b"\xc3"); // a single `ret`
+    let original = dll.write()?;
+
+    // Load it without caring whether it is PE or ELF.
+    let img = re::AnyImage::load(original)?;
+    io::println("loaded {} image, {} bytes", img.format(), original.len());
+
+    // Append a new section (ro / rw / rx) and get its virtual address.
+    let vaddr = img.add_section("payload", b"hello payload\x00", "rx")?;
+    io::println("added `payload` at vaddr {}", vaddr.to_hex());
+
+    // Patch bytes at a virtual address.
+    img.write_at_vaddr(vaddr, b"HELLO")?;
+
+    // Serialise the edited image and read it back to confirm the edit stuck.
+    let edited = img.write()?;
+    let reloaded = re::AnyImage::load(edited)?;
+    io::println("edited size: {} -> {} bytes", original.len(), edited.len());
+    io::println("payload reads back as: {}", reloaded.c_str(vaddr));
+    Ok(())
+}

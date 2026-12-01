@@ -1,11 +1,24 @@
 //! `std::re::AnyImage`: a PE or ELF file read by virtual address, as it
 //! would be once a loader mapped it.
 
-use pewter::image::{AnyImage, LoadedImage, PeImage};
+use pewter::image::{AnyImage, LoadedImage, PeImage, SectionPermissions};
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Context, RunResult, RuntimeError, Value};
 
 use crate::re::native::{borrow_from, keep_alive_of, open_bytes, open_path};
+
+/// Maps a permission string to pewter's format-neutral [`SectionPermissions`].
+/// Accepts `ro`/`r`, `rw`, `rx`/`code` (case-insensitive).
+fn section_permissions(perms: &str) -> Result<SectionPermissions, String> {
+    match perms.to_ascii_lowercase().as_str() {
+        "ro" | "r" | "read" | "readonly" => Ok(SectionPermissions::ReadOnly),
+        "rw" | "readwrite" => Ok(SectionPermissions::ReadWrite),
+        "rx" | "code" | "readexecute" => Ok(SectionPermissions::ReadExecute),
+        other => Err(format!(
+            "unknown section permissions {other:?}; expected ro, rw or rx"
+        )),
+    }
+}
 
 /// The `AnyImage` behind a receiver value, for a method that reads it.
 fn image<R>(value: &Value, f: impl FnOnce(&AnyImage<'static>) -> R) -> RunResult<R> {
@@ -62,6 +75,24 @@ pub(super) fn register(re: &mut ModuleBuilder<'_>) {
         .method("data_segments", |i: &AnyImage<'static>| i.data_segments())
         .method("exports", |i: &AnyImage<'static>| {
             i.exports().map_err(crate::error_text)
+        })
+        // --- edit -> write flow (format-neutral, mutates in place) ---
+        .method_mut(
+            "add_section",
+            |i: &mut AnyImage<'static>, name: String, data: Vec<u8>, perms: String| {
+                let perms = section_permissions(&perms)?;
+                i.add_section(&name, &data, perms)
+                    .map_err(crate::error_text)
+            },
+        )
+        .method_mut(
+            "write_at_vaddr",
+            |i: &mut AnyImage<'static>, vaddr: u64, data: Vec<u8>| {
+                i.write_at_vaddr(vaddr, &data).map_err(crate::error_text)
+            },
+        )
+        .method_mut("write", |i: &mut AnyImage<'static>| {
+            i.write_file().map_err(crate::error_text)
         })
         // The owned PE image definition; no borrow of the file's bytes.
         .method("as_pe", |i: &AnyImage<'static>| {
