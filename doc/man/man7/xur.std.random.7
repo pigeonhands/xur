@@ -1,4 +1,4 @@
-.TH XUR.STD.RANDOM 7 "2026-11-19" "xur 0.1.3" "Xur Manual"
+.TH XUR.STD.RANDOM 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.random \- random number generation
 .SH SYNOPSIS
@@ -9,28 +9,41 @@ let n = random::int(1, 100);
 .fi
 .SH DESCRIPTION
 .B std::random
-provides random value generation backed by the OS CSPRNG.
+generates random values with
+.BR rand 's
+thread-local generator, a cryptographically secure generator seeded from
+the OS.
 .SH FUNCTIONS
 .TP
-.B int(min: int, max: int) -> int
-Random integer in the inclusive range [min, max].
+.B int(min: i64, max: i64) -> i64
+A random integer in the inclusive range
+.RI [ min ", " max ].
+.I min
+greater than
+.I max
+is a runtime error.
 .TP
-.B float() -> float
-Random floating-point number in [0.0, 1.0).
+.B float() -> f64
+A random float in [0.0, 1.0).
 .TP
 .B bool() -> bool
-Random boolean.
+A random boolean.
 .TP
-.B choice(list) -> Value
-Pick a random element from a non-empty list. Errors if the list is empty.
+.B choice(list: list<T>) -> T
+A random item of
+.IR list .
+An empty list is a runtime error.
 .TP
-.B shuffle(list) -> list
-Return a new list with the elements in random order.
+.B shuffle(list: list) -> list<T>
+A new list with the items of
+.I list
+in random order;
+.I list
+is unchanged.
 .TP
-.B bytes(len: int) -> bytes
-Generate
+.B bytes(len: usize) -> bytes
 .I len
-cryptographically random bytes.
+random bytes.
 .SH EXAMPLES
 .nf
 use std::random;

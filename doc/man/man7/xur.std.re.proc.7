@@ -1,0 +1,272 @@
+.TH XUR.STD.RE.PROC 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
+.SH NAME
+xur.std.re.proc \- read, write and inject into running processes
+.SH DESCRIPTION
+.B std::re::proc
+lists running processes and opens handles to them.
+Through a
+.B Handle
+a script reads and writes memory by address, walks the loaded modules and
+mapped regions, and loads code into the target.
+.PP
+Addresses are plain integers.
+.B Process
+and
+.B Handle
+are opaque OS objects; modules and regions come back as records
+.RB ( Module
+has
+.BR name ,
+.BR path ,
+.B base
+and
+.BR size ;
+.B Region
+has
+.BR base ,
+.BR size ,
+.BR protection ,
+.B kind
+and
+.BR path ).
+.PP
+.B Access
+says what a handle may do:
+.B Access::Read
+(query and read memory),
+.B Access::ReadWrite
+(also write) or
+.B Access::All
+(everything the OS allows).
+Where an access is taken, the strings
+.BR \(dqread\(dq ,
+.B \(dqreadwrite\(dq
+(or
+.BR \(dqwrite\(dq )
+and
+.B \(dqall\(dq
+work too, in any case.
+.PP
+Backed by
+.BR procodile ,
+on Linux and Windows.
+Methods that touch the target return
+.B Err
+with the OS error when it fails, for example without permission to trace it.
+.SH FUNCTIONS
+.TP
+.B processes() -> Result<list<Process>, str>
+Every process running on the system.
+.TP
+.B by_pid(pid: u32) -> Result<Process, str>
+The process with id
+.IR pid ,
+or
+.B Err
+if there is none.
+.TP
+.B by_name(name: str) -> Result<list<Process>, str>
+The processes whose executable file name is exactly
+.IR name ,
+such as
+.BR \(dqgame.exe\(dq .
+.TP
+.B current_pid() -> u32
+The id of the process running this script.
+.TP
+.B open(pid: u32, access: Access | str) -> Result<Handle, str>
+Open process
+.I pid
+with the given access.
+.TP
+.B open_current() -> Result<Handle, str>
+Open a handle to the process running this script.
+.TP
+.B protection_names(bits: u8) -> list<str>
+The names of the flags set in a region's
+.B protection
+field:
+.BR \(dqREAD\(dq ,
+.BR \(dqWRITE\(dq ,
+.BR \(dqEXECUTE\(dq ,
+.BR \(dqCOPY_ON_WRITE\(dq ,
+.B \(dqGUARD\(dq
+and
+.BR \(dqNO_CACHE\(dq .
+.SH PROCESS METHODS
+A
+.B Process
+is a snapshot from the process list; it doesn't keep the process alive or
+give access to its memory.
+.TP
+.B pid() -> u32
+The process id.
+.TP
+.B parent_pid() -> Option<u32>
+The parent's process id, if known.
+.TP
+.B name() -> str
+The executable's file name, such as
+.BR \(dqgame.exe\(dq .
+.TP
+.B exe_path() -> Result<str, str>
+The full path of the executable.
+.TP
+.B open(access: Access | str) -> Result<Handle, str>
+Open a handle to this process, like
+.BR proc::open(pid,\ access) .
+.SH HANDLE METHODS
+.TP
+.B pid() -> u32
+The id of the process this handle is open on.
+.TP
+.B is_alive() -> bool
+Whether the process is still running (a zombie counts as exited).
+.TP
+.B suspend() -> Result<(), str>
+Stop all of the process's threads, for example to take a consistent
+snapshot.
+On Linux this sends
+.BR SIGSTOP .
+.TP
+.B resume() -> Result<(), str>
+Let a suspended process run again.
+On Linux this sends
+.BR SIGCONT .
+.TP
+.B pointer_width() -> Result<usize, str>
+The size of a pointer in the target: 4 for a 32\-bit process, 8 for 64\-bit.
+.TP
+.B read(address: u64, len: usize) -> Result<bytes, str>
+Read exactly
+.I len
+bytes at
+.IR address .
+Reading fewer (an unmapped page part way through) is an
+.BR Err .
+.TP
+.B write(address: u64, bytes: bytes) -> Result<usize, str>
+Write
+.I bytes
+at
+.IR address ,
+returning how many were written.
+Needs
+.B ReadWrite
+or
+.B All
+access.
+.TP
+.B read_pointer(address: u64, width: usize) -> Result<u64, str>
+Read a pointer of
+.I width
+bytes (4 or 8; see
+.BR pointer_width() )
+at
+.IR address .
+.TP
+.B resolve_pointer_chain(base: u64, offsets: list<i64>) -> Result<u64, str>
+Follow a Cheat Engine style pointer path: starting at
+.IR base ,
+each step reads the pointer at the current address and adds the next offset.
+With no offsets the result is
+.IR base .
+.TP
+.B regions() -> Result<list<Region>, str>
+Every committed memory region, in address order, including inaccessible
+ones.
+.TP
+.B region_at(address: u64) -> Result<Option<Region>, str>
+The region containing
+.IR address ,
+if any.
+.TP
+.B modules() -> Result<list<Module>, str>
+The loaded modules (executable and shared libraries), in address order.
+.TP
+.B module(name: str) -> Result<Option<Module>, str>
+The loaded module with file name
+.IR name .
+An exact match wins; otherwise case is ignored.
+.TP
+.B module_at(address: u64) -> Result<Option<Module>, str>
+The loaded module containing
+.IR address ,
+if any.
+.TP
+.B mapped_images() -> Result<list<Module>, str>
+Every file\-backed ELF or PE image in the address space, including ones the
+OS module list doesn't show, such as .NET assemblies that CoreCLR maps itself.
+.TP
+.B mapped_image(name: str) -> Result<Option<Module>, str>
+Like
+.BR module() ,
+but searching
+.BR mapped_images() .
+.TP
+.B load_library(path: str, method: LoadMethod) -> Result<Module, str>
+Load the shared library at
+.I path
+(as the target sees its filesystem) into the target, and return it.
+.B LoadMethod::Loader
+uses the OS loader
+.RB ( LoadLibraryW
+on Windows,
+.B dlopen
+via ptrace on Linux x86\-64), so the library shows in
+.BR modules() ;
+.B LoadMethod::ManualMap
+maps it without the loader.
+Needs
+.B ReadWrite
+or
+.B All
+access.
+.TP
+.B map_image(bytes: bytes) -> Result<Module, str>
+Manually map a library held in memory into the target, without the OS
+loader; it does not appear in
+.BR modules() .
+x86\-64 only.
+.TP
+.B inject_bytes(bytes: bytes) -> Result<u64, str>
+Allocate executable memory in the target, copy
+.I bytes
+into it, and return its address.
+.TP
+.B execute_remote(address: u64, arg: u64) -> Result<u64, str>
+Run the code at
+.I address
+in the target with
+.I arg
+as its first argument, wait for it to return, and give its return value.
+Windows uses a remote thread; Linux uses ptrace (x86\-64 only).
+.TP
+.B execute_remote_detached(address: u64, arg: u64) -> Result<(), str>
+Start a new thread in the target at
+.I address
+with
+.I arg
+and return without waiting for it.
+.SH EXAMPLES
+.PP
+.RS
+.nf
+use std::io;
+use std::re::proc;
+
+fn main() -> Result<(), str> {
+    let handle = proc::open_current()?;
+    for module in handle.modules()? {
+        io::println("{} {} {}", module.base, module.size, module.name);
+    }
+    let first = handle.modules()?[0];
+    let magic = handle.read(first.base, 4)?;
+    io::println("{}", magic.to_hex());
+    Ok(())
+}
+.fi
+.RE
+.SH SEE ALSO
+.BR xur.std.re (7),
+.BR xur.std.mem (7)

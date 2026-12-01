@@ -1,717 +1,231 @@
-.TH XUR.STD 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std \- overview of Xur's standard library
+.SH SYNOPSIS
+.nf
+.B use std::io;
+.B std::panic(\(dqunreachable\(dq);
+.fi
 .SH DESCRIPTION
 The
 .B std
 module is Xur's standard library, registered automatically at startup.
-Each submodule is loaded lazily on first
+Its submodules are brought in with
+.BR use ,
+and each has its own page, such as
+.BR xur.std.io (7).
+A few functions live at the top level of
+.B std
+itself, and the prelude adds
+.B Option
+and
+.B Result
+to every program.
+.PP
+Some modules depend on Cargo features of
+.B xur-std
+and are missing from builds without them; they are all on in the
+.B xur
+command-line tool.
+.SH FUNCTIONS
+These are called by their full path,
+.BR std::import(..) ,
+without a
 .BR use .
-.SH MODULES
 .TP
-.B std::io
-Console I/O.
-.BR println ,
-.BR eprintln ,
-.BR print ,
-.BR eprint ,
-and
-.B readln
-for reading a line from stdin.
+.B import(path: str) -> module
+Loads the Xur file at
+.I path
+and returns it as a module value. A relative path is relative to the
+file of the code that calls it; a directory loads its
+.BR lib.xur .
+With a string-literal path the file is loaded before the program runs,
+so its items resolve at compile time and the language server can follow
+them. Any other argument is loaded when the call runs. A file that can't
+be read or has errors is a runtime error.
 .TP
-.B std::io::c
-ANSI colour helpers.
-.BR red ,
-.BR green ,
-.BR yellow ,
-.BR blue ,
-.BR magenta ,
-.BR cyan ,
-.BR bold ,
-.BR dim .
-.TP
-.B std::fs
-Filesystem access.
-.BR read_bytes ,
-.BR read_text ,
-.BR write_bytes ,
-.BR write_text ,
-and
-.BR exists .
-.TP
-.B std::process
-Run external programs.
-.B spawn(program, args)
-returns a handle with
-.BR wait ,
-.BR stdout ,
-and
-.BR stderr .
-.TP
-.B std::thread
-Threads.
-.B spawn(closure)
-returns a join handle;
-.B sleep(ms)
-pauses the current thread.
-.TP
-.B std::sync
-Synchronisation primitives.
-.B Mutex
-wraps a value with
-.B lock()
-and
-.BR try_lock() .
-.B Channel
-provides
-.B send()
-and
-.BR recv() .
-.TP
-.B std::net
-Networking.
-.B TcpStream
-(connect, read, write) and
-.B TcpListener
-(bind, accept).
-.TP
-.B std::math
-Mathematical functions:
-.BR abs ,
-.BR floor ,
-.BR ceil ,
-.BR sqrt ,
-.BR pow ,
-.BR min ,
-.BR max ,
-.BR PI ,
-.BR E .
-.TP
-.B std::any
-Runtime type introspection.
-.B name_of::<T>()
-returns a type's name as a string.
-.TP
-.B std::reflect
-Reflection.
-.BR fields ,
-.BR get ,
-.BR set ,
-.BR call ,
-.BR variants .
-Inspect and manipulate structs and enums at runtime.
-.TP
-.B std::re
-Reverse engineering toolkit. See
-.BR xur.std.re (7).
-.TP
-.B std::list
-List utilities:
-.BR map ,
-.BR filter ,
-.BR fold ,
-.BR zip ,
-.BR flat_map ,
-.BR sort ,
-.BR sort_by ,
-.BR rev ,
-.BR range .
-.TP
-.B std::bytes
-Byte buffer operations.
-.BR zeroed ,
-.BR from_list ,
-.BR read_u8 / u16 / u32 / u64 ,
-.BR write_u8 / u16 / u32 / u64
-(little-endian).
-.TP
-.B std::str
-String utilities:
-.BR split ,
-.BR join ,
-.BR trim ,
-.BR starts_with ,
-.BR ends_with ,
-.BR contains ,
-.BR replace ,
-.BR to_upper ,
-.BR to_lower .
-.TP
-.B std::mem
-Struct layout, binary conversion and page allocation.
-.BR size_of ,
-.BR align_of ,
-.BR to_bytes ,
-.BR from_bytes ,
-.BR alloc_page ,
-.BR protect ,
-.BR write_bytes ,
-.BR free_page .
-Includes the
-.B Protection
-bitwise flags enum.
-See
-.BR xur.std.mem (7).
-.TP
-.B std::num
-Integer and float methods (available on values directly):
-.BR abs ,
-.BR pow ,
-.BR min ,
-.BR max ,
-.BR to_float ,
-.BR to_hex ,
-.BR to_string ,
-.BR sqrt ,
-.BR floor ,
-.BR ceil ,
-.BR round ,
-.BR to_int .
-.TP
-.B std::fmt
-Format strings.
-.B format(template, args...)
-returns a formatted string.
-.TP
-.B std::http
-HTTP client.
-.BR get ,
-.BR post ,
-.BR put ,
-.BR patch ,
-.BR delete ,
-.BR head ,
-.BR request
-(builder).
-.B Response
-type with
-.BR status() ,
-.BR text() ,
-.BR json() ,
-.BR header() ,
-.BR headers() .
-See
-.BR xur.std.http (7).
-.TP
-.B std::json
-JSON serialisation.
-.B parse(text)
-parses a JSON string into Xur values;
-.B stringify(value)
-serialises a value to JSON.
-.TP
-.B std::assert
-Test assertions.
-.BR is_eq ,
-.BR is_ne ,
-.BR is_true ,
-.BR is_false ,
-.BR fail .
-.TP
-.B std::log
-Structured logging via a builder-style subscriber.
-.BR subscriber() ,
-.BR trace ,
-.BR debug ,
-.BR info ,
-.BR warn ,
-.BR error .
-See
-.BR xur.std.log (7).
-.TP
-.B std::path
-Path manipulation.
-.BR join ,
-.BR parent ,
-.BR file_name ,
-.BR stem ,
-.BR extension ,
-.BR with_extension ,
-.BR is_absolute ,
-.BR is_relative ,
-.BR is_dir ,
-.BR is_file ,
-.BR exists ,
-.BR absolute ,
-.BR components .
-.TP
-.B std::ptr
-Raw pointer utilities.
-.BR null ,
-.BR from_int ,
-.BR to_int ,
-.BR is_null ,
-.BR offset ,
-.BR to_hex .
-.TP
-.B std::cli
-Argument parsing (pico-args) and interactive prompts (inquire).
-.BR parse ,
-.BR table .
-.B Args
-type with
-.BR contains ,
-.BR option ,
-.BR value ,
-.BR subcommand ,
-.BR free ,
-.BR remaining ,
-.BR finish .
-Prompts:
-.BR prompt ,
-.BR confirm ,
-.BR select ,
-.BR multi_select ,
-.BR password ,
-.BR editor .
-.TP
-.B std::time
-Monotonic timing.
-.B now()
-returns an
-.B Instant
-with
-.BR elapsed() ;
-.B Duration
-has
-.BR secs() ,
-.BR millis() ,
-.BR as_secs_f64() .
-Also
-.BR sleep() ,
-.BR from_secs() ,
-.BR from_millis() .
-See
-.BR xur.std.time (7).
-.TP
-.B std::datetime
-Date and time.
-.B now()
-and
-.B utc_now()
-return a
-.B DateTime
-with accessors, formatting, arithmetic
-.RB ( add_days() ,
-.BR add_hours() ,
-.BR add_months() ),
-and parsing (RFC\ 3339, RFC\ 2822, custom templates).
-See
-.BR xur.std.datetime (7).
-.TP
-.B std::regex
-Regular expressions.
-.B new(pattern)
-returns a
-.B Regex
-with
-.BR is_match() ,
-.BR find() ,
-.BR find_all() ,
-.BR captures() ,
-.BR replace() ,
-.BR replace_all() ,
-.BR split() .
-See
-.BR xur.std.regex (7).
-.TP
-.B std::decimal
-Arbitrary-precision decimal numbers.
-.BR from_int ,
-.BR from_float ,
-.BR from_str .
-.B Decimal
-type with
-.BR scale() ,
-.BR abs() ,
-.BR floor() ,
-.BR ceil() ,
-.BR round() ,
-.BR round_dp() ,
-.BR to_int() ,
-.BR to_float() .
-See
-.BR xur.std.decimal (7).
-.TP
-.B std::xur
-Runtime metadata.
-.B invoked_by()
-returns how the program was launched
-.RB ( \(dqcli\(dq " or " \(dqstub\(dq ).
-.SH LIST METHODS
-Lists support these builtin methods in addition to
-.BR len() ", " is_empty() ", " push() ", " pop() ", "
-.BR get() ", " first() ", " last() ", " insert() ", "
-.BR remove() ", " contains() ", " clear() ", " reverse() ", "
-.BR extend() ", " map() ", " filter() ", " join() :
-.TP
-.B sort()
-Returns a new sorted list. Works on homogeneous Int, Float, or Str lists.
-.TP
-.B sort_by(f)
-Returns a new list sorted by comparator
-.IR f(a,\ b) ,
-which must return \-1, 0, or 1.
-.TP
-.B find(f)
-Returns
-.B Some(item)
-for the first item where
-.I f
-returns true, or
-.BR None .
-.TP
-.B find_index(f)
-Returns
-.B Some(index)
-or
-.BR None .
-.TP
-.B any(f)
-Returns true if any item satisfies
-.IR f .
-.TP
-.B all(f)
-Returns true if all items satisfy
-.IR f .
-.TP
-.B reduce(f)
-Folds the list with
-.IR f(acc,\ item) ,
-using the first element as the initial accumulator.
-.TP
-.B flat_map(f)
+.B try_import(path: str) -> Result<module, str>
 Like
-.B map
-but flattens one level of nested lists.
+.BR import ,
+but returns
+.B Err
+with the message instead of stopping the program.
 .TP
-.B enumerate()
-Returns a list of [index, value] pairs.
+.B panic(format: str, ...args: any) -> ()
+Stops the program with a runtime error whose message is
+.I format
+formatted with
+.I args
+as by
+.BR fmt::format .
 .TP
-.B flatten()
-Flattens one level of nested lists.
-.TP
-.B slice(start, end)
-Returns a sublist. Supports negative indices (from end).
-.TP
-.B dedup()
-Removes consecutive duplicates.
-.TP
-.B sum()
-Returns the sum of an Int or Float list.
-.TP
-.B min() / max()
-Returns
-.B Some(value)
-or
+.B argv() -> list<str>
+The program's command line. The first item is
+.B Some(path)
+with the script's path, or
 .B None
-for empty lists. Works on Int, Float, Str.
-.TP
-.B zip(other)
-Returns a list of [a, b] pairs, truncated to the shorter list.
-.SH STRING METHODS
-Strings support these builtin methods in addition to
-.BR len() ", " is_empty() ", " contains() ", " starts_with() ", "
-.BR ends_with() ", " to_upper() ", " to_lower() ", " trim() ", "
-.BR replace() ", " split() ", " repeat() ", " pad_left() ", "
-.BR to_int() ", " to_float() ", " to_bytes() ", " ord() ", " chr() :
-.TP
-.B find(needle)
-Returns
-.B Some(index)
-(char index) of the first occurrence, or
-.BR None .
-.TP
-.B rfind(needle)
-Returns
-.B Some(index)
-of the last occurrence, or
-.BR None .
-.TP
-.B trim_start() / trim_end()
-Trims leading or trailing whitespace.
-.TP
-.B pad_right(width, fill)
-Pads with
-.I fill
-on the right to reach
-.IR width .
-.TP
-.B slice(start, end)
-Returns a substring by char indices. Supports negative indices.
-.TP
-.B chars()
-Returns a list of single-character strings.
-.TP
-.B bytes()
-Returns a list of byte integer values.
-.TP
-.B insert(index, substr)
-Inserts a string at the given char position.
-.TP
-.B remove(start, end)
-Removes a char range.
-.SH STD::MATH
-Mathematical functions.
-In addition to the existing
-.BR abs() ", " min() ", " max() ", " pow() ", " sqrt() :
-.SS Trigonometry
-.BR sin(x) ", " cos(x) ", " tan(x) ", "
-.BR asin(x) ", " acos(x) ", " atan(x) ", " atan2(y,x)
-.SS Logarithms and exponentials
-.BR ln(x) ", " log2(x) ", " log10(x) ", " exp(x)
-.SS Rounding
-.BR floor(x) ", " ceil(x) ", " round(x)
-.SS Constants
-.BR PI() ", " E() ", " TAU() ", " INFINITY() ", " NAN()
-.SS Utility
-.TP
-.B clamp(x, min, max)
-Clamps
-.I x
-to the range [min, max].
-.TP
-.B lerp(a, b, t)
-Linear interpolation between
-.I a
-and
-.IR b .
-.TP
-.B fmin(a, b) / fmax(a, b)
-Float-aware min/max (NaN-propagating).
-.SH RECORD METHODS
-All records support these builtin methods:
-.TP
-.B fields()
-Returns a list of field name strings.
-.TP
-.B get_field(name)
-Returns
-.B Some(value)
-or
-.BR None .
-.TP
-.B set_field(name, value)
-Returns a new record with the field added or replaced.
-.TP
-.B get_method(name)
-Returns
-.B Some(fn)
-or
-.BR None .
-.TP
-.B set_method(name, fn)
-Returns a new record with the method attached.
-.SH ENUM METHODS
-All enums (user-defined, repr, and native) have these built-in methods:
-.SS Instance methods
-.TP
-.B to_str()
-Returns the variant name as a string.
-.B Color::Red.to_str()
-returns
-.BR \(dqRed\(dq .
-.SS Associated functions
-.TP
-.B from_str(name)
-Returns
-.B Some(variant)
-if
-.I name
-matches a unit variant, otherwise
-.BR None .
-.TP
-.B len()
-Returns the total number of variants.
-.TP
-.B values()
-Returns a list of all unit variants in declaration order.
-Data-carrying variants are excluded.
-.SH BUILT-IN FUNCTIONS
-These are available without importing
-.BR std :
-.TP
-.B std::import(path)
-Import a module by path and return it as a value.
-A string-literal path (e.g.
-.BR "std::import(\(dq./math.xur\(dq)" )
-is resolved statically: the file is loaded ahead of time, so
-.B math::Item
-paths resolve at compile time and the language server can navigate into it.
-Any other argument is imported dynamically at runtime.
-.TP
-.B std::panic(format, args...)
-Stop the program with a formatted runtime error.
+when the script was read from stdin; the rest are the arguments that
+followed it, as strings. The list is empty when the host didn't set the
+arguments (for example inside a stub).
+.SH MODULES
+.IP
+.BR std::any " \(em runtime type information"
+.IP
+.BR std::assert " \(em test assertions"
+.IP
+.BR std::bytes " \(em byte buffer operations"
+.IP
+.BR std::cell " \(em shared mutable values"
+.IP
+.BR std::cli " \(em argument parsing and interactive prompts"
+.IP
+.BR std::datetime " \(em date and time"
+.IP
+.BR std::decimal " \(em arbitrary-precision decimal numbers"
+.IP
+.BR std::env " \(em environment variables and process paths"
+.IP
+.BR std::fmt " \(em format strings"
+.IP
+.BR std::fs " \(em filesystem access"
+.IP
+.BR std::gui " \(em desktop GUI with egui"
+.IP
+.BR std::hash " \(em checksums and hashes"
+.IP
+.BR std::http " \(em HTTP client"
+.IP
+.BR std::io " \(em console I/O, and " std::io::c " for ANSI colours"
+.IP
+.BR std::json " \(em JSON serialisation"
+.IP
+.BR std::list " \(em list methods"
+.IP
+.BR std::log " \(em structured logging"
+.IP
+.BR std::map " \(em map methods"
+.IP
+.BR std::math " \(em mathematical functions"
+.IP
+.BR std::mem " \(em struct layout, raw memory and page allocation"
+.IP
+.BR std::net " \(em TCP, UDP and Unix-domain sockets"
+.IP
+.BR std::num " \(em integer and float methods"
+.IP
+.BR std::path " \(em path manipulation"
+.IP
+.BR std::process " \(em spawning and controlling child processes"
+.IP
+.BR std::ptr " \(em raw pointer utilities"
+.IP
+.BR std::random " \(em random number generation"
+.IP
+.BR std::re " \(em reverse engineering: executables, processes, .NET"
+.IP
+.BR std::record " \(em record methods"
+.IP
+.BR std::reflect " \(em runtime reflection and binary layout, and " std::reflect::func " for functions"
+.IP
+.BR std::regex " \(em regular expressions"
+.IP
+.BR std::str " \(em string methods"
+.IP
+.BR std::stub " \(em scripting inside another process, injected with " "xur stub"
+.IP
+.BR std::sync " \(em channels for sending values between threads"
+.IP
+.BR std::thread " \(em running code in parallel"
+.IP
+.BR std::time " \(em timing, durations and sleep"
+.IP
+.BR std::xur " \(em how the program was started"
 .SH PRELUDE
-The prelude is loaded into every program automatically and provides:
-.TP
-.B Option<T>
-.BR Some(T) " and " None .
-Methods:
-.BR unwrap() ,
-.BR unwrap_or(default) ,
-.BR is_some() ,
-.BR is_none() ,
-.BR map(f) ,
-.BR and_then(f) .
-.TP
-.B Result<T, E>
-.BR Ok(T) " and " Err(E) .
-Methods:
-.BR unwrap() ,
-.BR unwrap_or(default) ,
-.BR is_ok() ,
-.BR is_err() ,
-.BR map(f) ,
-.BR map_err(f) ,
-.BR and_then(f) .
-Supports the
+The prelude is loaded into every program. It defines
+.B Option
+and
+.BR Result ,
+and brings
+.BR Some ", " None ", " Ok " and " Err
+into scope.
+.PP
+.nf
+enum Option<T> { Some(T), None }
+
+    is_some() -> bool
+    is_none() -> bool
+    unwrap() -> T                  // panics on None
+    expect(message: str) -> T      // panics with message on None
+    unwrap_or(default: T) -> T
+    unwrap_or_else(f: fn() -> T) -> T
+    map(f: fn(T) -> U) -> Option<U>
+    ok_or(error: E) -> Result<T, E>
+
+enum Result<T, E = str> { Ok(T), Err(E) }
+
+    is_ok() -> bool
+    is_err() -> bool
+    unwrap() -> T                  // panics with the error on Err
+    expect(message: str) -> T      // panics with "message: error" on Err
+    unwrap_or(default: T) -> T
+    unwrap_or_else(f: fn(E) -> T) -> T
+    ok() -> Option<T>
+    map(f: fn(T) -> U) -> Result<U, E>
+    map_err(f: fn(E) -> F) -> Result<T, F>
+.fi
+.PP
+The
 .B ?
-operator for early return.
-.SH STD::ENV
-Environment variable access.
-.TP
-.B get(name)
-Returns
-.B Some(value)
+operator works on both: it returns early with the
+.B None
 or
-.BR None .
-.TP
-.B set(name, value)
-Sets an environment variable.
-.TP
-.B remove(name)
-Removes an environment variable.
-.TP
-.B vars()
-Returns a list of [key, value] pairs for all environment variables.
-.TP
-.B current_dir()
-Returns the current working directory as a string.
-.TP
-.B home_dir()
-Returns
-.B Some(path)
-for the home directory, or
-.BR None .
-.TP
-.B exe_path()
-Returns
-.B Some(path)
-for the current executable, or
-.BR None .
-.SH STD::RANDOM
-Random number generation.
-.TP
-.B int(min, max)
-Returns a random integer in [min, max].
-.TP
-.B float()
-Returns a random float in [0.0, 1.0).
-.TP
-.B bool()
-Returns a random boolean.
-.TP
-.B choice(list)
-Returns a random element from the list.
-.TP
-.B shuffle(list)
-Returns a shuffled copy of the list.
-.TP
-.B bytes(len)
-Returns random bytes of the given length.
-.SH STD::HASH
-Cryptographic and checksum hashing.
-.TP
-.B crc32(data)
-Returns the CRC-32 checksum of
-.I data
-(bytes) as an integer.
-.TP
-.B sha256(data)
-Returns the SHA-256 hash as a hex string.
-.TP
-.B sha256_bytes(data)
-Returns the SHA-256 hash as raw bytes.
-.TP
-.B md5(data)
-Returns the MD5 hash as a hex string.
-.SH STD::RE DEMANGLING
-C++ name demangling via rekit (feature
-.BR re-demangle ,
-included in
-.BR re ).
-.TP
-.B demangle(name)
-Auto-detects mangling scheme and returns
-.B Some(demangled)
-or
-.BR None .
-.TP
-.B demangle_itanium(name)
-Demangles Itanium (GCC/Clang) names.
-.TP
-.B demangle_msvc(name)
-Demangles MSVC names.
-.SH STD::MEM PATTERN SCANNING
-In-process byte pattern scanning via rekit (feature
-.BR re-demangle ).
-.TP
-.B read_bytes(addr, len)
-Reads
-.I len
-bytes from memory at
-.IR addr .
-.TP
-.B scan(addr, size, pattern)
-Returns
-.B Some(ptr)
-for the first IDA-style pattern match in
-.RI [ addr ", " addr+size ),
-or
-.BR None .
-.TP
-.B scan_all(addr, size, pattern)
-Returns a list of all matching pointers.
+.BR Err ,
+and otherwise unwraps the value.
 .SH EXAMPLES
 .nf
 use std::io;
 use std::fs;
 
-fn main() -> Result<(), str> {
-    let text = fs::read_text("hello.txt")?;
-    io::println("contents: {}", text);
-    Ok(())
+fn main() {
+    match fs::read_to_string("hello.txt") {
+        Ok(text) => io::println("contents: {}", text),
+        Err(e) => std::panic("couldn't read hello.txt: {}", e),
+    }
 }
 .fi
 .SH SEE ALSO
 .BR xur (1),
-.BR xur.std.io (7),
-.BR xur.std.fs (7),
-.BR xur.std.process (7),
-.BR xur.std.thread (7),
-.BR xur.std.sync (7),
-.BR xur.std.net (7),
-.BR xur.std.math (7),
 .BR xur.std.any (7),
-.BR xur.std.reflect (7),
-.BR xur.std.re (7),
-.BR xur.std.list (7),
-.BR xur.std.bytes (7),
-.BR xur.std.str (7),
-.BR xur.std.num (7),
-.BR xur.std.mem (7),
-.BR xur.std.json (7),
 .BR xur.std.assert (7),
-.BR xur.std.log (7),
-.BR xur.std.path (7),
-.BR xur.std.ptr (7),
+.BR xur.std.bytes (7),
+.BR xur.std.cell (7),
 .BR xur.std.cli (7),
-.BR xur.std.http (7),
-.BR xur.std.time (7),
-.BR xur.std.regex (7),
 .BR xur.std.datetime (7),
+.BR xur.std.decimal (7),
 .BR xur.std.env (7),
-.BR xur.std.random (7),
+.BR xur.std.fmt (7),
+.BR xur.std.fs (7),
+.BR xur.std.gui (7),
 .BR xur.std.hash (7),
-.BR xur.std.decimal (7)
+.BR xur.std.http (7),
+.BR xur.std.io (7),
+.BR xur.std.json (7),
+.BR xur.std.list (7),
+.BR xur.std.log (7),
+.BR xur.std.map (7),
+.BR xur.std.math (7),
+.BR xur.std.mem (7),
+.BR xur.std.net (7),
+.BR xur.std.num (7),
+.BR xur.std.path (7),
+.BR xur.std.process (7),
+.BR xur.std.ptr (7),
+.BR xur.std.random (7),
+.BR xur.std.re (7),
+.BR xur.std.record (7),
+.BR xur.std.reflect (7),
+.BR xur.std.regex (7),
+.BR xur.std.str (7),
+.BR xur.std.sync (7),
+.BR xur.std.thread (7),
+.BR xur.std.time (7)

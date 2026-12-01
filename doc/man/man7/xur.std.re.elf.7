@@ -1,0 +1,204 @@
+.TH XUR.STD.RE.ELF 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
+.SH NAME
+xur.std.re.elf \- read and build ELF files
+.SH DESCRIPTION
+.B std::re::elf
+reads ELF files (Linux executables, shared objects and object files) and
+builds new shared objects.
+.PP
+.B ElfFile
+is a file as it is on disk.
+Its headers are fields:
+.BR header ,
+.B sections
+and
+.BR program_headers .
+Its methods compute what the headers point at: symbols, relocations and the
+mapping between virtual addresses and file offsets.
+.PP
+.B ImageDef
+builds a shared object from scratch.
+.PP
+Section and segment flags are integers.
+The
+.B *_names
+functions turn them into flag names and the matching functions turn a list
+of names back into an integer.
+Section flags are
+.BR \(dqWRITE\(dq ,
+.BR \(dqALLOC\(dq ,
+.BR \(dqEXECINSTR\(dq ,
+.BR \(dqMERGE\(dq ,
+.BR \(dqSTRINGS\(dq ,
+.B \(dqINFO_LINK\(dq
+and
+.BR \(dqTLS\(dq ;
+segment flags are
+.BR \(dqREAD\(dq ,
+.B \(dqWRITE\(dq
+and
+.BR \(dqEXECUTE\(dq .
+.PP
+Backed by
+.BR pewter .
+For a PE or ELF file read by virtual address, see
+.B AnyImage
+in
+.BR xur.std.re (7).
+.SH FUNCTIONS
+.TP
+.B section_flags(names: list<str>) -> Result<u64, str>
+Combine section flag names, such as
+.BR [\(dqALLOC\(dq,\ \(dqEXECINSTR\(dq] ,
+into the integer for a section header.
+An unknown name gives
+.BR Err .
+.TP
+.B section_flags_names(bits: u64) -> list<str>
+The names of the section flags set in
+.IR bits ,
+for example in
+.BR section.header.flags .
+.TP
+.B segment_flags(names: list<str>) -> Result<u32, str>
+Combine segment flag names into the integer for a program header.
+.TP
+.B segment_flags_names(bits: u32) -> list<str>
+The names of the segment flags set in
+.IR bits ,
+for example in a program header's
+.BR flags .
+.TP
+.B dynamic_proxy(class: ElfClass, machine: ElfMachine, soname: str, needed: list<str>) -> Result<bytes, str>
+Build a minimal shared object named
+.I soname
+whose only job is to make the loader load the libraries in
+.I needed
+(one
+.B DT_NEEDED
+each).
+Because ELF symbol lookup is flat, a program linked against it still finds
+the real library's symbols.
+.SH ELFFILE METHODS
+.TP
+.B ElfFile::open(path: str) -> Result<ElfFile, str>
+Read and parse the ELF file at
+.IR path .
+.TP
+.B ElfFile::parse(data: bytes) -> Result<ElfFile, str>
+Parse an ELF file held in memory.
+.TP
+.B is_64() -> bool
+Whether it is a 64\-bit
+.RB ( ELFCLASS64 )
+file.
+.TP
+.B section_names() -> list<str>
+The section names, in table order, such as
+.BR \(dq.text\(dq .
+.TP
+.B section(name: str) -> Option<Section>
+The first section named
+.IR name ,
+with its header and data.
+.TP
+.B symbols() -> Result<list<Symbol>, str>
+The symbols of
+.B .symtab
+and
+.BR .dynsym .
+A symbol's
+.B dynamic
+field says which table it came from.
+.TP
+.B find_symbol(name: str) -> Result<Option<Symbol>, str>
+The first symbol named
+.IR name .
+.TP
+.B relocations() -> Result<list<Relocation>, str>
+The relocations of every
+.B SHT_REL
+and
+.B SHT_RELA
+section.
+.TP
+.B relocated_pointers() -> Result<list<(u64, u64)>, str>
+The pointers the loader writes when it loads the file at its preferred
+address, as
+.RI ( location ,\  value )
+virtual\-address pairs sorted by location.
+Covers relative relocations and absolute relocations against dynamic symbols.
+.TP
+.B vaddr_to_offset(vaddr: u64) -> Option<usize>
+The file offset of virtual address
+.IR vaddr ,
+through the
+.B PT_LOAD
+segments, or
+.B None
+if no segment maps it.
+.TP
+.B offset_to_vaddr(offset: usize) -> Option<u64>
+The virtual address that file offset
+.I offset
+is loaded at, or
+.BR None .
+.TP
+.B read(vaddr: u64, len: usize) -> Option<bytes>
+.I len
+bytes of file data at
+.IR vaddr ,
+or
+.B None
+if they aren't all inside one segment's file data (so
+.B .bss
+can't be read).
+.SH IMAGEDEF METHODS
+.TP
+.B ImageDef::new_shared(class: ElfClass, machine: ElfMachine) -> ImageDef
+A new, empty shared object
+.RB ( ET_DYN ,
+little\-endian, System V ABI) for
+.IR machine .
+.TP
+.B add_section(name: str, section_type: SectionType, flags: u64, data: bytes) -> usize
+Append a section and return its index.
+.I flags
+come from
+.BR section_flags() .
+.TP
+.B section_index(name: str) -> Option<usize>
+The index of the section named
+.IR name .
+.TP
+.B write() -> Result<bytes, str>
+Serialize the object: lay out the sections, add a
+.BR .shstrtab ,
+and write the headers and data.
+.SH EXAMPLES
+.PP
+.RS
+.nf
+use std::io;
+use std::re::elf;
+
+fn main() -> Result<(), str> {
+    let file = elf::ElfFile::open("/bin/ls")?;
+    io::println("64-bit: {}", file.is_64());
+    for name in file.section_names() {
+        let section = file.section(name).unwrap();
+        let flags = elf::section_flags_names(section.header.flags);
+        io::println("{} {}", name, flags.join("|"));
+    }
+    for sym in file.symbols()? {
+        if sym.dynamic && sym.value != 0 {
+            io::println("{} at {}", sym.name, sym.value.to_hex());
+        }
+    }
+    Ok(())
+}
+.fi
+.RE
+.SH SEE ALSO
+.BR xur.std.re (7),
+.BR xur.std.re.pe (7)

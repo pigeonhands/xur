@@ -1,87 +1,155 @@
-.TH XUR.STD.RE.DOTNET.RUNTIME 7 "2026-12-01" "xur 0.1.7" "Xur Manual"
+.TH XUR.STD.RE.DOTNET.RUNTIME 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.re.dotnet.runtime \- host a .NET runtime
 .SH DESCRIPTION
 .B std::re::dotnet::runtime
-starts and drives a .NET runtime (CoreCLR) from Xur.
-Assemblies can be loaded from disk and methods called by looking up
-their native function pointers.
+starts and drives a .NET runtime inside the Xur process.
+Assemblies are loaded from disk, from bytes, or straight from a
+.B dotnet::Module
+built in the script, and static methods are called through native function
+pointers.
+.PP
+Pointers and managed object addresses are plain integers.
+A
+.B Runtime
+runs on CoreCLR, or on Mono when a script is handed one for a Mono game;
+the methods below say where the backends differ.
 .PP
 Backed by
 .BR hao\-runtime .
 .SH FUNCTIONS
 .TP
-.B coreclr()
-Start the CoreCLR runtime, or return the one already running.
-Only one CoreCLR can exist per process.
-Returns
-.BR Result<Runtime,\ str> .
-.SH Runtime METHODS
+.B coreclr() -> Result<Runtime, str>
+Start CoreCLR with the newest installed .NET framework, or return the one
+already running.
+Only one CoreCLR can run in a process.
+.SH RUNTIME METHODS
 .TP
-.B backend()
-The active backend name:
+.B backend() -> str
+Which runtime this is:
 .B \(dqCoreClr\(dq
 or
 .BR \(dqMono\(dq .
 .TP
-.B load_assembly(path)
-Load a .NET assembly from disk and make it available by name.
-Returns
-.BR Result<(),\ str> .
+.B dotnet_major() -> Option<i64>
+The major .NET version the runtime was started with, such as 9;
+.B None
+on Mono.
 .TP
-.B function_pointer(assembly, type, method)
-Get a native function pointer to a static
-.B [UnmanagedCallersOnly]
-method.
-Returns
-.BR Result<int,\ str> .
+.B load_assembly(path: str) -> Result<(), str>
+Load the assembly at
+.I path
+and make it available to later loads by name.
+On CoreCLR, dependencies next to it are found too.
 .TP
-.B method_pointer(assembly, type, method)
-Get a JIT-compiled function pointer to any static method, whether or
-not it is
-.BR [UnmanagedCallersOnly] .
-Returns
-.BR Result<int,\ str> .
+.B load_assembly_bytes(name: str, bytes: bytes) -> Result<(), str>
+Load an assembly held in memory;
+.I name
+is its assembly name.
 .TP
-.B method_pointer_from_loaded(assembly, type, method), find_method_from_loaded(assembly, type, method, param_count)
-Resolve a pointer from an already\-loaded assembly; the second is overload\-aware.
+.B load_module(module: Module) -> Result<(), str>
+Load a
+.B dotnet::Module
+built or edited in the script, without writing it to disk.
 .TP
-.B invoke(ptr, args), invoke_float(ptr, args)
-Call a resolved method pointer with a list of integer arguments, returning an
-int or a float.
+.B type_names(assembly: str) -> Result<list<str>, str>
+The full names of every type in a loaded assembly.
 .TP
-.B load_assembly(path), load_assembly_bytes(name, bytes), load_module(module)
-Load an assembly from disk, from bytes, or from a
-.B dotnet
-.B Module
-built or edited in\-process.
+.B method_names(assembly: str, type_name: str) -> Result<list<str>, str>
+The names of a type's methods in a loaded assembly.
+On CoreCLR the list includes inherited methods such as
+.BR ToString ;
+on Mono only the type's own.
 .TP
-.B type_names(assembly), method_names(assembly, type)
-List the type or method names in a loaded assembly.
+.B function_pointer(assembly: str, type_name: str, method: str) -> Result<i64, str>
+A native pointer to static method
+.I method
+of
+.I type_name
+in
+.IR assembly .
+On CoreCLR the method must be
+.BR [UnmanagedCallersOnly] ;
+on Mono the pointer takes an extra, trailing exception argument.
 .TP
-.B dotnet_major()
-The major .NET version, if known.
+.B method_pointer(assembly: str, type_name: str, method: str) -> Result<i64, str>
+A native pointer to any static method, which is JIT\-compiled first.
+It uses the managed calling convention, which matches the C one for
+primitive and pointer arguments, and takes no exception argument, so a
+managed exception thrown through it is unhandled.
 .TP
-.B enumerate(obj)
-Walk a managed
+.B method_pointer_from_loaded(assembly: str, type_name: str, method: str) -> Result<i64, str>
+Like
+.BR method_pointer() ,
+but finds the type in whichever load context actually loaded the assembly,
+such as a game's own.
+On Mono it is the same as
+.BR method_pointer() .
+.TP
+.B find_method_from_loaded(assembly: str, type_name: str, method: str, param_count: i32) -> Result<i64, str>
+Like
+.BR method_pointer_from_loaded() ,
+but picks the overload with
+.I param_count
+parameters.
+.TP
+.B invoke(ptr: i64, args: list<i64>) -> Result<i64, str>
+Call the method pointer
+.I ptr
+with integer (or pointer) arguments and return its integer result.
+The calling thread is registered with the runtime first.
+.TP
+.B invoke_float(ptr: i64, args: list<i64>) -> Result<f64, str>
+Like
+.BR invoke() ,
+for a method that returns a floating\-point number.
+.TP
+.B enumerate(obj: i64) -> Result<list<i64>, str>
+Walk the managed
 .B IEnumerable
-to a list of element pointers.
+at address
+.I obj
+and return the addresses of its elements.
+Handles lazy iterators and LINQ chains.
+On CoreCLR call
+.B warm_enumerate()
+first, and call this on the game's managed thread.
+On Mono the addresses stay valid only until the next garbage collection.
 .TP
-.B suppress_gc(budget), resume_gc(), warm_enumerate(), attach_thread()
-GC and thread controls for stable pointer scanning.
+.B warm_enumerate() -> Result<(), str>
+Prepare
+.B enumerate()
+so it does no setup later.
+On CoreCLR this must be called off the game's managed thread, for example
+at start\-up; on Mono it is only an optimisation.
+.TP
+.B suppress_gc(budget: i64) -> Result<bool, str>
+Ask for no garbage collection during the next
+.I budget
+bytes of managed allocation, for example while scanning pointers.
+Returns whether the runtime agreed; always false on Mono.
+.TP
+.B resume_gc() -> Result<(), str>
+End a no\-GC region started by
+.BR suppress_gc() .
+Does nothing if there isn't one, or on Mono.
+.TP
+.B attach_thread() -> ()
+Let the calling thread run managed code.
+Needed on Mono for threads it didn't start; does nothing on CoreCLR.
 .SH EXAMPLES
 .PP
 .RS
 .nf
+use std::io;
 use std::re::dotnet::runtime;
 
 fn main() -> Result<(), str> {
     let rt = runtime::coreclr()?;
     rt.load_assembly("MyLib.dll")?;
-    let fp = rt.function_pointer(
-        "MyLib", "MyClass", "MyMethod"
-    )?;
-    io::println("pointer: 0x{}", fp.to_hex());
+    let add = rt.method_pointer("MyLib", "MyLib.Math", "Add")?;
+    let sum = rt.invoke(add, [2, 3])?;
+    io::println("2 + 3 = {}", sum);
     Ok(())
 }
 .fi
@@ -89,4 +157,5 @@ fn main() -> Result<(), str> {
 .SH SEE ALSO
 .BR xur (1),
 .BR xur.std.re (7),
+.BR xur.std.re.dotnet (7),
 .BR xur.std.re.dotnet.il2cpp (7)

@@ -1,83 +1,243 @@
-.TH XUR.STD.LIST 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.LIST 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.list \- list methods
 .SH DESCRIPTION
-Lists in Xur are shared and change in place, like Python's.
-.B std::list
-is not imported directly; instead these are methods on any list value.
-.SH METHODS
+Lists in Xur are shared and change in place, like Python's:
+\fBlet ys = xs; ys.push(1);\fR changes
+.B xs
+too. These are methods on any list value; there is no module to import.
+.PP
+In the signatures,
+.B T
+is the type of the list's items and
+.B U
+is another type you choose, such as what a closure you pass returns.
+.PP
+Methods that change the list
+.RB ( push ,
+.BR pop ,
+.BR insert ,
+.BR remove ,
+.BR clear ,
+.BR reverse ,
+.BR extend )
+change it in place. Every other method leaves the list as it is and
+returns a new value; in particular
+.B sort
+and
+.B sort_by
+return a sorted copy.
+.PP
+Closures passed to
+.BR filter ,
+.BR find ,
+.BR find_index ,
+.B any
+and
+.B all
+must return a
+.BR bool ;
+any other value raises a runtime error.
+.SH LIST METHODS
 .TP
 .B len() -> i64
-Number of elements.
+The number of items.
 .TP
 .B is_empty() -> bool
-Whether the list has no elements.
+Whether the list has no items.
 .TP
-.B push(item) -> ()
-Append an item to the end.
-.TP
-.B pop() -> Option<Value>
-Remove and return the last item.
-.TP
-.B get(index) -> Option<Value>
-Return the item at
+.B get(index: i64) -> Option<T>
+The item at
 .IR index ,
 or
 .B None
-if out of bounds.
+when the index is negative or past the end.
 .TP
-.B first() -> Option<Value>
-The first item.
+.B first() -> Option<T>
+The first item, or
+.B None
+for an empty list.
 .TP
-.B last() -> Option<Value>
-The last item.
+.B last() -> Option<T>
+The last item, or
+.B None
+for an empty list.
 .TP
-.B insert(index, item) -> ()
-Insert an item at the given position.
+.B contains(item: T) -> bool
+Whether an item equal to
+.I item
+is in the list.
 .TP
-.B remove(index) -> Value
-Remove and return the item at the given position.
+.B push(item: T) -> ()
+Appends
+.I item
+to the end.
 .TP
-.B contains(item) -> bool
-Whether the list contains the item.
+.B pop() -> Option<T>
+Removes and returns the last item, or
+.B None
+for an empty list.
+.TP
+.B insert(index: i64, item: T) -> ()
+Inserts
+.I item
+before the item at
+.IR index ;
+an index equal to the length appends. Any other index raises a runtime
+error.
+.TP
+.B remove(index: i64) -> T
+Removes and returns the item at
+.IR index .
+An index that is negative or not less than the length raises a runtime
+error.
 .TP
 .B clear() -> ()
-Remove all items.
+Removes every item.
 .TP
 .B reverse() -> ()
-Reverse the list in place.
+Reverses the order of the items in place.
 .TP
-.B extend(other) -> ()
-Append all items from another list. Safe to call as
-.BR xs.extend(xs) .
+.B extend(other: list) -> ()
+Appends every item of
+.IR other .
+\fBxs.extend(xs)\fR doubles the list.
 .TP
-.B to_hex() -> Result<str>
-Format a list of bytes as a hex string. Errors if an element is not an
-integer in the range 0..=255.
+.B slice(start: i64, end: i64) -> list<T>
+A new list of the items from
+.I start
+up to, not including,
+.IR end .
+Negative indices count from the end (\-1 is the position before the last
+item) and indices past either end are clamped, so
+\fB[1, 2, 3].slice(-2, 10)\fR is \fB[2, 3]\fR. When
+.I start
+is not before
+.IR end ,
+the result is empty.
 .TP
-.B map(f) -> list
-Apply a function to each element and return a new list of results.
+.B join(separator: str) -> str
+The items, each formatted as \fB{}\fR would show it, joined with
+.IR separator .
 .TP
-.B filter(f) -> list
-Return a new list containing only elements for which
+.B to_hex() -> Result<str, str>
+For a list of byte values, lowercase hex with two digits per item:
+\fB[1, 255].to_hex()\fR is \fBOk("01ff")\fR. An item that isn't an integer
+0\(en255 gives an
+.B Err
+with a message.
+.TP
+.B map(f: fn(T) -> U) -> list<U>
+A new list of
+.I f
+applied to each item.
+.TP
+.B filter(f: fn(T) -> bool) -> list<T>
+A new list of the items for which
 .I f
 returns true.
 .TP
-.B join(separator) -> str
-Join all items into a string, separated by
-.IR separator .
+.B flat_map(f: fn(T) -> list<U>) -> list<U>
+Calls
+.I f
+on each item and joins the lists it returns into one list. A result
+that isn't a list is added as a single item.
+.TP
+.B flatten() -> list<U>
+For a list of lists, one list of all their items. Only one level is
+removed, and items that aren't lists are kept as they are:
+\fB[1, [2, 3], [[4]]].flatten()\fR is \fB[1, 2, 3, [4]]\fR.
+.TP
+.B find(f: fn(T) -> bool) -> Option<T>
+The first item for which
+.I f
+returns true, or
+.BR None .
+.TP
+.B find_index(f: fn(T) -> bool) -> Option<i64>
+The index of the first item for which
+.I f
+returns true, or
+.BR None .
+.TP
+.B any(f: fn(T) -> bool) -> bool
+Whether
+.I f
+returns true for at least one item. It stops at the first true and is
+false for an empty list.
+.TP
+.B all(f: fn(T) -> bool) -> bool
+Whether
+.I f
+returns true for every item. It stops at the first false and is true
+for an empty list.
+.TP
+.B reduce(f: fn(T, T) -> T) -> T
+Combines the items from left to right: the first item, then
+.I f
+of that and the second, and so on. A list of one item returns that
+item; an empty list raises a runtime error.
+.TP
+.B sort() -> list<T>
+A sorted copy, smallest first. The items must be all integers, all
+floats or all strings (compared by bytes); anything else, including a
+float NaN, raises a runtime error.
+.TP
+.B sort_by(compare: fn(T, T) -> i64) -> list<T>
+A sorted copy, ordered by
+.IR compare ,
+which returns a negative integer when its first argument comes first,
+0 when they are equal and a positive integer otherwise:
+\fBxs.sort_by(|a, b| b - a)\fR sorts largest first. Equal items keep
+their order. A result that isn't an integer raises a runtime error.
+.TP
+.B dedup() -> list<T>
+A copy without consecutive repeated items:
+\fB[1, 1, 2, 1].dedup()\fR is \fB[1, 2, 1]\fR. Sort first to remove
+every duplicate.
+.TP
+.B sum() -> int | float
+The sum of a list of all integers or all floats. An empty list, a mix
+of integers and floats, other items, or an integer sum that overflows
+raises a runtime error.
+.TP
+.B min() -> Option<T>
+.TQ
+.B max() -> Option<T>
+The smallest or largest item, or
+.B None
+for an empty list. Items are compared as for
+.BR sort ;
+items that can't be compared raise a runtime error. Of equal items the
+first is returned.
+.TP
+.B enumerate() -> list<(i64, T)>
+A list with one pair per item: its index, then the item. Each pair is
+a two\-item list,
+\fB[3, 1].enumerate()\fR is \fB[[0, 3], [1, 1]]\fR, so read it with
+\fBp[0]\fR and \fBp[1]\fR; tuple patterns such as
+\fBfor (i, x) in ...\fR don't match it.
+.TP
+.B zip(other: list) -> list<(T, U)>
+A list pairing each item with the item at the same index of
+.IR other ,
+as two\-item lists like
+.BR enumerate .
+It stops at the end of the shorter list.
 .SH EXAMPLES
 .nf
 use std::io;
 
 fn main() {
-    let xs = [1, 2, 3];
+    let xs = [3, 1, 2];
     xs.push(4);
     io::println("len: {}", xs.len());
-    io::println("last: {}", xs.last().unwrap());
+    io::println("sorted: {}", xs.sort());
+    io::println("evens: {}", xs.filter(|x| x % 2 == 0));
     io::println("joined: {}", xs.join(", "));
 }
 .fi
 .SH SEE ALSO
 .BR xur.std (7),
+.BR xur.std.map (7),
 .BR xur.std.bytes (7)

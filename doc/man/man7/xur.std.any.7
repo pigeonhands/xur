@@ -1,24 +1,25 @@
-.TH XUR.STD.ANY 7 "2026-11-25" "xur 0.1.3" "Xur Manual"
+.TH XUR.STD.ANY 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
-xur.std.any \- runtime type introspection
+xur.std.any \- runtime type information
 .SH SYNOPSIS
 .B use std::any;
 .SH DESCRIPTION
 .B std::any
-provides basic runtime type information.
+names the types of values at runtime, converts structs to records, and
+checks a value against a struct type.
 .SH FUNCTIONS
 .TP
-.B type_name::<T>() -> str
-Returns the name of
-.I T
-as a string.
+.B type_name() -> str
+Returns the name of the type argument, called as
+.BR any::type_name::<i64>() .
+Without exactly one type argument it is a runtime error.
 .TP
-.B type_name_val(value) -> str
+.B type_name_val(value: any) -> str
 Returns the name of
 .IR value 's
-runtime type as a string.
+runtime type.
 .TP
-.B type_of(value) -> type
+.B type_of(value: any) -> type
 Returns
 .IR value 's
 runtime type as a type value, preserving integer and float width (so the
@@ -28,6 +29,27 @@ byte is
 .BR u8 ", not " i64 ).
 Compare it against a type literal (e.g.
 .BR u8 ", " f32 ) to assert a value's exact type.
+.TP
+.B try_cast(value: any) -> Result<T, str>
+Called as
+.BR any::try_cast::<T>(value) ,
+where
+.B T
+is a struct type. Returns
+.B Ok
+with
+.I value
+coerced to
+.BR T ,
+or
+.B Err
+with the reason it doesn't fit.
+.TP
+.B record(value: any) -> record
+Converts a struct into an untyped record with the same fields (tuple
+fields are named
+.BR 0 ", " 1 ", ...)."
+A record is returned unchanged; anything else is a runtime error.
 .SH EXAMPLES
 .nf
 use std::any;
@@ -39,7 +61,7 @@ fn main() {
     io::println("{}", any::type_of(42));        // i64
 
     // Byte indexing yields a u8; assert the type directly.
-    let byte = b"\\xff"[0];
+    let byte = b"\exff"[0];
     assert::is_eq(u8, any::type_of(byte));
 }
 .fi

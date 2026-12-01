@@ -1,4 +1,4 @@
-.TH XUR.STD.CELL 7 "2026-11-19" "xur 0.1.3" "Xur Manual"
+.TH XUR.STD.CELL 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.cell \- shared mutable values
 .SH SYNOPSIS
@@ -14,26 +14,25 @@ io::println("{}", c.get());
 provides a
 .B Cell
 type for sharing mutable state across closures and threads.
-A Cell wraps a single value that can be read and written through a
-shared reference.
+A closure captures a copy of each plain variable, so its changes aren't
+seen outside it. A cell holds one value that every copy of the cell
+shares, so a write through one is seen through all.
 .PP
-Cells are type-checked: a
-.B Cell<int>
-created with an integer will reject writes of other types.
+A cell created with a built-in value, such as an integer or a string,
+only accepts values of that type.
 .SH FUNCTIONS
 .TP
-.B new(value) -> Cell
+.B new(value: T) -> Cell<T>
 Create a new cell containing
 .IR value .
-.SH METHODS
+.SS Cell type
 .TP
-.B get() -> Value
-Read the current value.
+.B get() -> T
+Returns the current value.
 .TP
-.B set(value) -> ()
-Replace the stored value. Errors if
-.I value
-has a different type than the cell was created with.
+.B set(value: T) -> ()
+Replaces the value. A value of another type than the cell was created
+with is a runtime error.
 .SH EXAMPLES
 .nf
 use std::cell;
@@ -42,7 +41,7 @@ use std::io;
 fn main() {
     let counter = cell::new(0);
 
-    let inc = fn() {
+    let inc = || {
         counter.set(counter.get() + 1);
     };
 

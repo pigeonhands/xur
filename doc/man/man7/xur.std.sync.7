@@ -1,4 +1,4 @@
-.TH XUR.STD.SYNC 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.SYNC 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.sync \- channels for sending values between threads
 .SH SYNOPSIS
@@ -13,23 +13,29 @@ pair.
 .SH FUNCTIONS
 .TP
 .B channel() -> (Sender, Receiver)
-Create a new channel. Multiple senders can be cloned from the same sender;
-there is one receiver.
-.SS Sender methods
+Creates a channel. Values sent are received in order. Copies of the
+.B Sender
+(such as ones captured by several threads) all send to the same
+.BR Receiver .
+.SS Sender type
 .TP
-.B send(value) -> Result<(), str>
-Send a value to the receiver. Returns an error if the receiver has been
-dropped.
-.SS Receiver methods
+.B send(value: T) -> Result<(), str>
+Sends
+.I value
+without waiting. Returns
+.B Err
+if the receiver is gone.
+.SS Receiver type
 .TP
-.B recv() -> Option<Value>
-Block until a value arrives, or return
+.B recv() -> Option<T>
+Waits for the next value. Returns
 .B None
-if all senders are gone.
+once every sender is gone and nothing is left to receive.
 .TP
-.B try_recv() -> Option<Value>
-Return a value if one is already waiting, otherwise
-.BR None .
+.B try_recv() -> Option<T>
+The next value if one is waiting, otherwise
+.B None
+without waiting.
 .SH EXAMPLES
 .nf
 use std::sync;

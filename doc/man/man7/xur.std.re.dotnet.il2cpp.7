@@ -1,115 +1,183 @@
-.TH XUR.STD.RE.DOTNET.IL2CPP 7 "2026-12-01" "xur 0.1.7" "Xur Manual"
+.TH XUR.STD.RE.DOTNET.IL2CPP 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.re.dotnet.il2cpp \- read Unity Il2Cpp games
 .SH DESCRIPTION
 .B std::re::dotnet::il2cpp
-reads the metadata and type table of a Unity Il2Cpp game.
-.B Game
-is the entry point: it opens a game folder, finds the
+reads the type metadata of a Unity game built with Il2Cpp: its
 .B global\-metadata.dat
-and
+and its
 .B GameAssembly
-binary, and gives every type, field and method by name.
-It can also generate .NET proxy assemblies with
-.BR write_assemblies() .
+binary.
+.B Game
+is the entry point; it gives every type, field and method by name, and can
+generate .NET declaration assemblies to compile mods against.
+.PP
+.B TypeView
+is a handle on one type of the game.
+.B FieldView
+and
+.B MethodView
+are snapshots of a field or method; printing one shows a C#\-like
+declaration such as
+.BR "static string Concat(string str0, string str1)" .
+Type names are C#\-like too, such as
+.BR List<int> .
 .PP
 Backed by
 .BR hao\-il2cpp .
 .SH FUNCTIONS
 .TP
-.B open(path)
-Open a game folder (the one holding
+.B open(path: str) -> Result<Game, str>
+Open a game folder: the one holding
 .B GameAssembly.so
-and
-.BR *_Data ).
-Returns
-.BR Result<Game,\ str> .
+or
+.B GameAssembly.dll
+and a
+.B *_Data
+folder with
+.BR il2cpp_data/Metadata/global\-metadata.dat .
 .TP
-.B from_files(metadata, binary)
-Open from explicit paths to
+.B from_files(metadata: str, binary: str) -> Result<Game, str>
+Open a game from the paths of its
 .B global\-metadata.dat
 and
-.BR GameAssembly .
-Returns
-.BR Result<Game,\ str> .
+.B GameAssembly
+binary.
 .TP
-.B from_bytes(metadata, binary)
-Open from in\-memory
-.B global\-metadata.dat
-and binary byte buffers.
-Returns
-.BR Result<Game,\ str> .
-.SH Game METHODS
+.B from_bytes(metadata: bytes, binary: bytes) -> Result<Game, str>
+Read a game from the contents of those two files.
+.SH GAME METHODS
 .TP
-.B types()
-A list of every
-.B TypeView
-in the game.
+.B types() -> list<TypeView>
+Every type definition in the game.
 .TP
-.B find_type(full_name)
-Look up a type by its full name (e.g.\&
-.BR \(dqSystem.String\(dq ).
-Returns
-.BR Result<TypeView,\ str> .
+.B find_type(name: str) -> Option<TypeView>
+The type with full name
+.IR name ,
+such as
+.BR \(dqUnityEngine.GameObject\(dq ,
+.B \(dqOuter/Nested\(dq
+or
+.BR \(dqList\(ga1\(dq .
 .TP
-.B image_names()
-The assembly names, e.g.\&
+.B image_names() -> list<str>
+The assembly names, such as
 .BR \(dqAssembly\-CSharp.dll\(dq .
 .TP
-.B write_assemblies(dir)
-Generate .NET proxy assemblies and write them to
-.IR dir .
-Returns
-.BR Result<list<str>,\ str> .
-.SH TypeView METHODS
+.B write_assemblies(dir: str) -> Result<list<str>, str>
+Generate a declaration assembly for every image and write them to
+.IR dir ,
+returning their paths.
 .TP
-.B name(), namespace(), full_name(), image_name()
-The type's name parts and containing assembly.
+.B bytes_at(vaddr: u64, len: usize) -> Option<bytes>
+.I len
+bytes of the
+.B GameAssembly
+binary at virtual address
+.IR vaddr ,
+such as a method's
+.BR code_address() ;
+.B None
+if they aren't mapped.
+.SH TYPEVIEW METHODS
 .TP
-.B flags()
-The
+.B name() -> str
+The type's name.
+.TP
+.B namespace() -> str
+The type's namespace.
+.TP
+.B full_name() -> str
+.BR \(dqNamespace.Name\(dq ,
+with
+.B /
+before a nested type's name.
+.TP
+.B image_name() -> str
+The assembly the type is in, such as
+.BR \(dqAssembly\-CSharp.dll\(dq .
+.TP
+.B flags() -> i64
+The type's
 .B TypeAttributes
-flags as an integer.
+as an integer; see
+.BR dotnet::type_attributes_names() .
 .TP
-.B base_type_name()
-The parent type name, if any.
+.B base_type_name() -> Option<str>
+The base type's name, such as
+.BR \(dqUnityEngine.MonoBehaviour\(dq ,
+if it has one.
 .TP
-.B declaring_type(), nested_types()
-The enclosing type, and the nested types, as
-.BR TypeView s.
+.B declaring_type() -> Option<TypeView>
+The type this one is nested in, if any.
 .TP
-.B enum_values()
-For an enum type, its named members as (name, value) pairs.
+.B nested_types() -> list<TypeView>
+The types nested directly in this one.
 .TP
-.B fields(), methods()
-Lists of
-.B FieldView
-and
-.BR MethodView .
+.B enum_values() -> list<(str, i64)>
+For an enum, each member's name and value; empty for other types.
 .TP
-.B find_field(name), find_method(name)
-Look up a member by name.
-.SH FieldView METHODS
+.B fields() -> list<FieldView>
+The type's fields.
 .TP
-.B name(), type_name()
-The field's name and type.
+.B methods() -> list<MethodView>
+The type's methods, overloads included.
 .TP
-.B is_static()
+.B find_field(name: str) -> Option<FieldView>
+The field named
+.IR name .
+.TP
+.B find_method(name: str) -> Option<MethodView>
+The first method named
+.IR name ;
+use
+.B methods()
+to see every overload.
+.SH FIELDVIEW METHODS
+.TP
+.B name() -> str
+The field's name.
+.TP
+.B type_name() -> str
+The field's type, such as
+.BR \(dqList<int>\(dq .
+.TP
+.B is_static() -> bool
 Whether the field is static.
 .TP
-.B constant()
-The field's decoded compile\-time constant (for a const or enum field), if any.
-.SH MethodView METHODS
+.B constant() -> Option<ConstantValue>
+The field's compile\-time constant (enum members and
+.B const
+fields), if it has one.
+.SH METHODVIEW METHODS
 .TP
-.B name(), return_type(), is_static()
-The method's name, return type name, and whether it is static.
+.B name() -> str
+The method's name.
 .TP
-.B parameter_names(), parameter_type_names()
-The parameter names and type names as lists of strings.
+.B return_type() -> str
+The return type's name.
+.TP
+.B is_static() -> bool
+Whether the method is static.
+.TP
+.B parameter_names() -> list<str>
+The parameter names, in order.
+.TP
+.B parameter_type_names() -> list<str>
+The parameter type names, in order, such as
+.BR [\(dqstring\(dq,\ \(dqint\(dq] .
+.TP
+.B code_address() -> Option<i64>
+The virtual address of the method's native code in the
+.B GameAssembly
+binary, if known.
+Read it with
+.BR Game.bytes_at() .
 .SH EXAMPLES
 .PP
 .RS
 .nf
+use std::io;
 use std::re::dotnet::il2cpp;
 
 fn main() -> Result<(), str> {
@@ -128,4 +196,6 @@ fn main() -> Result<(), str> {
 .SH SEE ALSO
 .BR xur (1),
 .BR xur.std.re (7),
+.BR xur.std.re.dotnet (7),
+.BR xur.std.re.asm.x86 (7),
 .BR xur.std.re.dotnet.runtime (7)

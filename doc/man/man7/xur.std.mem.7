@@ -1,6 +1,6 @@
-.TH XUR.STD.MEM 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.MEM 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
-xur.std.mem \- struct layout, binary conversion and page allocation
+xur.std.mem \- struct layout, raw memory and page allocation
 .SH SYNOPSIS
 .B use std::mem;
 .SH DESCRIPTION
@@ -8,86 +8,140 @@ xur.std.mem \- struct layout, binary conversion and page allocation
 provides size and alignment queries, binary conversion for structs
 with a layout (see
 .BR xur.std.reflect (7)),
-and cross-platform memory page allocation for assembling and
-executing machine code at runtime.
+raw reads and writes of process memory, byte pattern scanning, and
+memory page allocation for assembling and executing machine code at
+runtime.
+.PP
+The raw memory functions trust their arguments: a bad address or size
+crashes the process instead of raising an error.
 .SH LAYOUT FUNCTIONS
 .TP
-.B size_of::<T>() -> i64
-The size in bytes of
-.IR T .
+.B size_of() -> i64
+The size in bytes of the type argument, called as
+.BR mem::size_of::<T>() .
+.I T
+must be a type with a layout, such as a struct.
 .TP
-.B align_of::<T>() -> i64
-The alignment of
-.IR T .
+.B align_of() -> i64
+The alignment in bytes of the type argument, called as
+.BR mem::align_of::<T>() .
 .TP
-.B size_of_val(value) -> i64
-The size in bytes of a struct value.
+.B size_of_val(value: any) -> i64
+The size in bytes of a struct value's type.
 .TP
-.B from_bytes::<T>(data) -> T
-Read a struct of type
+.B from_bytes(data: bytes) -> T
+Called as
+.BR mem::from_bytes::<T>(data) .
+Reads a
 .I T
 from the start of
-.IR data .
+.I data
+using
+.IR T 's
+layout.
 .TP
-.B to_bytes(value) -> bytes
-Serialize a struct value to bytes.
+.B to_bytes(value: any) -> bytes
+Encodes a struct value as bytes using its type's layout.
 .SH STRUCT METHODS
-Every struct value also has:
+Every struct and enum value also has these methods. The layout used by
+.B to_bytes
+and
+.B byte_size
+is the type's layout from
+.BR xur.std.reflect (7):
+fields in order with C alignment and padding unless attributes say
+otherwise. A field whose type has no layout, such as a
+.BR str ,
+raises a runtime error.
 .TP
-.B value.to_bytes() -> bytes
-Serialize the struct to bytes using its layout.
+.B to_bytes() -> bytes
+The value written into a new buffer using its layout:
+\fBHeader { magic: 0x5a4d, version: 1 }.to_bytes()\fR, with
+\fBmagic: u32, version: u16\fR, is the 8 bytes \fB4d5a000001000000\fR.
 .TP
-.B value.byte_size() -> i64
-The struct's size in bytes.
-.SH PAGE ALLOCATION
+.B byte_size() -> i64
+The size in bytes of the value's layout, padding included; the length
+.B to_bytes
+returns.
 .TP
-.B alloc_page(size) -> *u8
-Allocate
+.B to_str() -> str
+The name of the value's struct, or of its enum variant without the enum
+name: \fBColor::Red.to_str()\fR is \fB"Red"\fR.
+.SH MEMORY FUNCTIONS
+.TP
+.B alloc_page(size: usize) -> ptr
+Allocates
 .I size
-bytes of read-write memory. Returns a raw pointer.
-Uses
+bytes of zeroed read-write memory and returns its address. It uses
 .B mmap
 on Unix and
 .B VirtualAlloc
-on Windows.
+on Windows. Failure is a runtime error.
 .TP
-.B protect(addr, size, mode) -> ()
-Change page protection.
+.B protect(addr: ptr, size: usize, mode: Protection | i64 | str) -> ()
+Changes the protection of the pages at
+.IR addr .
 .I mode
 is a
 .B Protection
-flags value (see below) or a string:
+value, an integer of
+.B Protection
+bits, or one of the strings
 .BR \(dqr\(dq ,
 .BR \(dqrw\(dq ,
-.BR \(dqrx\(dq ,
-or
+.BR \(dqrx\(dq
+and
 .BR \(dqrwx\(dq .
+Failure is a runtime error.
 .TP
-.B write_bytes(addr, data) -> ()
-Copy
-.I data
-(bytes) into memory at
+.B free_page(addr: ptr, size: usize) -> Result<(), Error>
+Frees memory from
+.BR alloc_page .
+Returns
+.B Err(mem::Error::Os(message))
+if the OS refuses.
+.TP
+.B read_bytes(addr: ptr, len: usize) -> bytes
+Copies
+.I len
+bytes from memory at
 .IR addr .
 .TP
-.B free_page(addr, size) -> Result<(), mem::Error>
-Free a page allocated with
-.BR alloc_page .
-.SH PROTECTION ENUM
+.B write_bytes(addr: ptr, data: bytes) -> ()
+Copies
+.I data
+into memory at
+.IR addr .
+.TP
+.B scan(addr: ptr | bytes, size: usize, pattern: str) -> Option<ptr | i64>
+Finds the first match of an IDA-style byte pattern such as
+.BR "\(dq48 8B ?? 05\(dq" ,
+where
+.B ??
+matches any byte (the compact form
+.B \(dq488b??05\(dq
+also works). Called with a pointer and size it searches that memory and
+returns
+.B Some
+with the address of the match; called as
+.B scan(data, pattern)
+on bytes it returns
+.B Some
+with the offset. Returns
+.B None
+if there is no match.
+.TP
+.B scan_all(addr: ptr | bytes, size: usize, pattern: str) -> list<ptr | i64>
+Like
+.BR scan ,
+but returns every match: addresses for a pointer, offsets for bytes.
+.SH PROTECTION
 .B mem::Protection
 is a
 .B #[repr(i64)]
-bitwise flags enum:
-.TP
-.B Protection::Read \fR(1)
-Allow reading.
-.TP
-.B Protection::Write \fR(2)
-Allow writing.
-.TP
-.B Protection::Execute \fR(4)
-Allow execution.
-.PP
-Flags are combined with
+flags enum:
+.BR Read " (1), " Write " (2) and " Execute " (4)."
+Combine them with
 .BR | :
 .PP
 .RS
@@ -95,42 +149,54 @@ Flags are combined with
 mem::Protection::Read | mem::Protection::Execute
 .fi
 .RE
+.PP
+.B scan
+and
+.B scan_all
+need the
+.B re-demangle
+feature; the memory functions are missing from the browser build.
 .SH EXAMPLES
-Struct layout:
-.PP
-.RS
 .nf
-use std::mem;
+use std::assert;
 use std::io;
+use std::mem;
 
-#[repr(C)]
-struct Header { magic: u32, version: u16 }
+#[repr(packed)]
+#[endian(Big)]
+struct Header {
+    magic: u16
+    version: u8
+    flags: u8
+    length: u32
+}
 
 fn main() {
-    io::println("size: {}", mem::size_of::<Header>());
-    let h = Header { magic: 0x5a4d, version: 1 };
-    let data = h.to_bytes();
+    io::println("size: {}", mem::size_of::<Header>());   // 8
+    let h = Header { magic: 0xCAFE, version: 1, flags: 0x80, length: 256 };
+    let data = mem::to_bytes(h);
     io::println("bytes: {}", data.to_hex());
+    let back = mem::from_bytes::<Header>(data) as Header;
+    assert::is_eq(h, back);
 }
 .fi
-.RE
 .PP
-Allocate, write, protect and call executable memory:
-.PP
-.RS
 .nf
+use std::bytes;
+use std::io;
 use std::mem;
 
 fn main() {
-    let page: *fn() = mem::alloc_page(4096);
-    mem::write_bytes(page, code);
-    mem::protect(page, 4096,
-        mem::Protection::Read | mem::Protection::Execute);
-    let result = page();
+    let page = mem::alloc_page(4096);
+    mem::write_bytes(page.offset(100), bytes::from_hex("48 8B C1 05").unwrap());
+    let found = mem::scan(page, 4096, "48 8B ?? 05").unwrap();
+    io::println("match at offset {}", found.to_int() - page.to_int());  // 100
     mem::free_page(page, 4096);
+
+    let buf = bytes::from_hex("00 00 48 8B AA 05").unwrap();
+    io::println("{}", mem::scan(buf, "48 8B ?? 05"));   // Some(2)
 }
 .fi
-.RE
 .SH SEE ALSO
 .BR xur.std (7),
 .BR xur.std.reflect (7),

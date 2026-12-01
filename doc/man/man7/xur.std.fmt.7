@@ -1,15 +1,30 @@
-.TH XUR.STD.FMT 7 "2026-11-19" "xur 0.1.3" "Xur Manual"
+.TH XUR.STD.FMT 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
-xur.std.fmt \- format string syntax
+xur.std.fmt \- format strings
+.SH SYNOPSIS
+.B use std::fmt;
 .SH DESCRIPTION
 .B std::fmt
-documents the format string syntax used by
+formats a template and its arguments into a string. The same syntax is
+used by
 .BR io::print ,
 .BR io::println ,
-and string interpolation throughout xur.
-.PP
-This module is not imported directly; it is used internally by the I/O
+.BR std::panic ,
+and the
+.B std::log
 functions.
+.SH FUNCTIONS
+.TP
+.B format(template: str, ...args: any) -> str
+Returns
+.I template
+with each placeholder replaced by the next argument, as described below.
+Unlike
+.BR io::println ,
+it always processes the template, even with no arguments, so
+.B fmt::format(\(dq{{}}\(dq)
+returns
+.BR {} .
 .SH FORMAT SYNTAX
 Each
 .B {}
@@ -19,6 +34,7 @@ in the template is replaced by the next argument, displayed as a string.
 and
 .B {:X}
 format an integer argument as lowercase or uppercase hexadecimal.
+No other format specifiers exist.
 .PP
 Literal braces are written by doubling them:
 .B {{
@@ -29,25 +45,23 @@ and
 produces
 .BR } .
 .PP
-Unmatched braces are an error. Extra arguments beyond the number of
-.B {}
-placeholders are also an error.
-Using
+These are runtime errors: an unmatched brace, more placeholders than
+arguments, more arguments than placeholders, an unknown specifier, and
 .B {:x}
 or
 .B {:X}
-with a non-integer argument is an error.
+with a non-integer argument.
 .SH EXAMPLES
 .nf
+use std::fmt;
 use std::io;
 
 fn main() {
-    io::println("hello, {}!", "world");
-    io::println("{} + {} = {}", 1, 2, 3);
-    io::println("literal braces: {{}}");
+    let s = fmt::format("{} + {} = {}", 1, 2, 3);  // "1 + 2 = 3"
+    io::println("{}", s);
+    io::println("braces: {{{}}}", 1);   // "braces: {1}"
     io::println("hex: {:x}", 255);       // "hex: ff"
     io::println("HEX: {:X}", 48879);     // "HEX: BEEF"
-    io::println("{} at {:x}", "ptr", 42); // "ptr at 2a"
 }
 .fi
 .SH SEE ALSO

@@ -1,113 +1,218 @@
-.TH XUR.STD.REFLECT 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.REFLECT 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.reflect \- runtime reflection and binary layout
 .SH SYNOPSIS
+.nf
 .B use std::reflect;
+.B use std::reflect::func;
+.fi
 .SH DESCRIPTION
 .B std::reflect
-inspects and manipulates values at runtime: listing fields, reading and
-writing them by name, calling methods dynamically, and reading/writing
-structs as binary data through layouts.
+inspects values at runtime: it lists fields and methods, reads and
+writes fields by name, and calls methods by name. It works on Xur structs
+and enum variants, records, tuples, native objects and built-in values.
+.PP
+Its
+.B Layout
+type says where a struct's fields sit in memory, for reading and writing
+binary data.
+.B std::reflect::func
+inspects functions.
 .SH FUNCTIONS
 .TP
-.B type_name(value) -> str
-The type name of a value (e.g.\& "Point", "Shape::Circle", "list").
+.B type_name(value: any) -> str
+The name of
+.IR value 's
+type, such as
+.BR \(dqPoint\(dq ,
+.B \(dqShape::Circle\(dq
+or
+.BR \(dqlist\(dq .
 .TP
-.B fields(value) -> [str]
-The names of the value's fields (numbers for tuples).
+.B fields(value: any) -> list<str>
+The names of
+.IR value 's
+fields: numbers (\(dq0\(dq, \(dq1\(dq, ...) for tuples and tuple structs,
+and an empty list for values without fields.
 .TP
-.B has_field(value, name) -> bool
-Whether the value has a field with this name.
+.B has_field(value: any, name: str) -> bool
+Whether
+.I value
+has a field called
+.IR name .
 .TP
-.B get(value, name) -> Value
-Read a field by name.
+.B get(value: any, name: str) -> any
+The field called
+.IR name .
+A missing field is a runtime error.
 .TP
-.B try_get(value, name) -> Option<Value>
-Read a field by name, returning
+.B try_get(value: any, name: str) -> Option<any>
+Like
+.BR get ,
+but
 .B None
-if it doesn't exist.
+if there is no such field.
 .TP
-.B set(value, name, new_value) -> Value
-Return a copy of the value with one field changed.
+.B set(value: T, name: str, new_value: any) -> T
+Returns a copy of
+.I value
+with one field changed;
+.I value
+itself is unchanged.
 .TP
-.B variant(value) -> Option<str>
-The variant name of an enum value (e.g.\& "Circle" for Shape::Circle).
+.B variant(value: any) -> Option<str>
+The variant name of an enum value, such as
+.B \(dqCircle\(dq
+for
+.BR Shape::Circle(1.0) ;
+.B None
+for anything that isn't an enum variant.
 .TP
-.B methods(value) -> [str]
-List the value's methods.
+.B methods(value: any) -> list<str>
+The names of the methods of
+.IR value 's
+type. The
+.B to_bytes
+and
+.B byte_size
+methods every struct has are not listed.
 .TP
-.B has_method(value, name) -> bool
-Whether the value has a method with this name.
+.B has_method(value: any, name: str) -> bool
+Whether
+.B methods
+would list
+.IR name .
 .TP
-.B call(value, name, args) -> Value
-Call a method by name with a list of arguments.
-.SS Layout
-Layouts describe where a struct's fields sit in memory, for reading and
-writing binary data. They come from struct attributes or are built at
-runtime.
+.B call(value: any, name: str, args: list<any>) -> any
+Calls the method
+.I name
+on
+.I value
+with
+.I args
+and returns its result.
+.SH LAYOUTS
+A layout comes from a struct's type and attributes, or is built at
+runtime. A layout built at runtime reads as a record; one from a struct
+reads as that struct.
 .TP
-.B layout::<T>() -> Layout
-Get the layout of a Xur struct from its type and attributes.
+.B layout() -> Layout
+The layout of the type argument, called as
+.BR reflect::layout::<T>() .
+.I T
+must be a struct.
 .TP
-.B layout_of(value) -> Layout
-Get the layout of a struct value.
+.B layout_of(value: any) -> Layout
+The layout of a struct value's type.
+.SH LAYOUT METHODS
+Building methods return a new layout; the original is unchanged.
 .TP
-.B Layout::new(name) -> Layout
-Start building a layout at runtime.
-.PP
-Layout methods (each returns a new layout):
+.B Layout::new(name: str) -> Layout
+An empty layout called
+.IR name ,
+to add fields to.
 .TP
-.B layout.field(name, type) -> Layout
-Add a field of a primitive type ("u8", "u32", "f64", "bool", etc).
+.B field(name: str, ty: type | str) -> Layout
+Adds a field of a primitive type, given as a type
+.RB ( u16 )
+or a name
+.RB ( \(dqu16\(dq ):
+.BR u8 \(en u64 ", " i8 \(en i64 ", " usize ", " isize ", " f32 ", " f64
+or
+.BR bool .
+A duplicate name is a runtime error.
 .TP
-.B layout.field_at(name, type, offset) -> Layout
-Add a field at an explicit byte offset.
+.B field_at(name: str, ty: type | str, offset: usize) -> Layout
+Like
+.BR field ,
+but at an explicit byte offset.
 .TP
-.B layout.bytes(name, len) -> Layout
-Add a fixed-length raw byte field.
+.B bytes(name: str, len: usize) -> Layout
+Adds a field of
+.I len
+raw bytes.
 .TP
-.B layout.nested(name, inner_layout) -> Layout
-Add a nested struct field.
+.B nested(name: str, inner: Layout) -> Layout
+Adds a field laid out by
+.IR inner .
 .TP
-.B layout.packed() -> Layout
-No padding between fields.
+.B packed() -> Layout
+No padding between fields, alignment 1.
 .TP
-.B layout.big_endian() -> Layout
+.B big_endian() -> Layout
 .TQ
-.B layout.little_endian() -> Layout
-Set the byte order for integer and float fields.
+.B little_endian() -> Layout
+Sets the byte order of integer and float fields (little-endian by
+default).
 .TP
-.B layout.aligned(n) -> Layout
-Set minimum alignment.
-.PP
-Layout properties:
-.BR name() ,
-.BR size() ,
-.BR align() ,
-.BR is_big_endian() ,
-.BR fields() ,
-.BR offset_of(name) .
-.PP
-Reading and writing:
+.B aligned(align: usize) -> Layout
+Sets a minimum alignment, which must be a power of two.
 .TP
-.B layout.read(data, offset) -> Result<Value>
-Read a struct from bytes at the given offset. Returns a
-.B Result
-because malformed or too-short input is a recoverable error; thread it with
-.BR ? .
+.B name() -> str
+The layout's name.
 .TP
-.B layout.from_bytes(data) -> Result<Value>
-Read a struct from the start of bytes. Returns a
-.B Result
-like
-.BR read .
+.B size() -> usize
+.TQ
+.B align() -> usize
+Its size and alignment in bytes.
 .TP
-.B layout.write(data, offset, value)
-Write a struct's fields into a byte buffer.
+.B is_big_endian() -> bool
+Whether fields are big-endian.
 .TP
-.B layout.to_bytes(value) -> bytes
-Serialize a value to bytes.
-.SS Struct attributes for layout
+.B fields() -> list<record>
+One record per field, with
+.BR name ,
+.B ty
+(a type),
+.B offset
+and
+.BR size .
+.TP
+.B offset_of(name: str) -> i64
+The byte offset of the field
+.IR name ;
+a missing field is a runtime error.
+.TP
+.B to_string() -> str
+A one-line description, such as
+.BR "Point (size 16, align 8) { x: i64 @ 0, y: i64 @ 8 }" .
+.TP
+.B read(data: bytes, offset: usize) -> Result<any, str>
+Reads a value from
+.I data
+at
+.IR offset .
+Returns
+.B Err
+if there are too few bytes.
+.TP
+.B from_bytes(data: bytes) -> Result<any, str>
+Like
+.B read
+at offset 0.
+.TP
+.B write(data: bytes, offset: usize, value: any) -> ()
+Writes
+.IR value 's
+fields into
+.I data
+at
+.IR offset ,
+in place.
+.I value
+can be a struct or record with the layout's fields. Too few bytes, a
+missing field or a value that doesn't fit its field is a runtime error,
+and then
+.I data
+is unchanged.
+.TP
+.B to_bytes(value: any) -> bytes
+Encodes
+.I value
+as a new buffer of
+.B size()
+bytes.
+.SH STRUCT ATTRIBUTES
 .nf
 #[repr(C)]             // C layout (default)
 #[repr(packed)]        // no padding
@@ -119,23 +224,59 @@ Serialize a value to bytes.
 .SH EXAMPLES
 .nf
 use std::reflect;
+use std::reflect::func;
 use std::io;
 
-struct Point { x: i64, y: i64 }
+struct Point {
+    x: i64
+    y: i64
+}
+
+fn add(a: i64, b: i64) -> i64 {
+    a + b
+}
 
 fn main() -> Result<()> {
     let p = Point { x: 1, y: 2 };
-    io::println("fields: {}", reflect::fields(p));
-    io::println("x = {}", reflect::get(p, "x"));
+    io::println("fields: {}", reflect::fields(p));   // ["x", "y"]
+    io::println("x = {}", reflect::get(p, "x"));     // 1
 
     let layout = reflect::layout::<Point>();
-    io::println("{}", layout);
+    io::println("{}", layout.to_string());
     let data = layout.to_bytes(p);
     let p2 = layout.from_bytes(data)?;
     io::println("round-trip: {}", p2);
+
+    io::println("{}({})", func::name(add), func::param_names(add));
     Ok(())
 }
 .fi
+.SH FUNCTION SIGNATURES
+.SS std::reflect::func \(em function signatures
+Inspects a function value: a named function, a closure, an enum or
+struct constructor, or a native function. Native functions report only
+their name and parameter count. Anything else is a runtime error.
+.TP
+.B name(f: fn) -> str
+The function's name.
+.TP
+.B params(f: fn) -> i64
+How many parameters it takes.
+.TP
+.B param_names(f: fn) -> list<str>
+Its parameter names, with
+.B \(dq_\(dq
+for a parameter that is a pattern.
+.TP
+.B param_types(f: fn) -> list<Option<type>>
+Its parameter types,
+.B None
+where a parameter has no type annotation.
+.TP
+.B return_type(f: fn) -> Option<type>
+Its return type, or
+.B None
+when it isn't declared.
 .SH SEE ALSO
 .BR xur.std (7),
 .BR xur.std.any (7),

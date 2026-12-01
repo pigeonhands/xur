@@ -1,4 +1,4 @@
-.TH XUR 1 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR 1 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur \- run and inspect Xur programs
 .SH SYNOPSIS
@@ -21,6 +21,35 @@ xur \- run and inspect Xur programs
 .I file
 .br
 .B xur lsp
+.br
+.B xur stub inject
+.RB ( \-\-pid
+.IR pid " | "
+.B \-\-name
+.IR name )
+.RB [ \-\-stub
+.IR path ]
+.RB [ \-\-manual ]
+.I script
+.br
+.B xur stub path
+.br
+.B xur stub generate\-proxy
+.B \-\-out
+.I path
+.RB [ \-\-forward\-to
+.IR name ]
+.RB [ \-\-stub
+.IR name ]
+.RB [ \-\-no\-reexport ]
+.I real
+.br
+.B xur stub add\-needed
+.B \-\-out
+.I path
+.RB [ \-\-stub
+.IR soname ]
+.I real
 .SH DESCRIPTION
 .B xur
 is the command-line interface for the Xur programming language, a
@@ -93,8 +122,161 @@ with a string-literal path is resolved statically, so
 navigates, completes, and hovers into
 .IR other.xur ,
 and a missing path is flagged on the literal.
-Editors launch this as a subprocess;
-see the Neovim and VS Code examples below.
+Editors launch this as a subprocess.
+.SS Stub commands
+The
+.B stub
+commands get the Xur stub
+.RB ( libxur_stub.so ", " xur_stub.dll )
+into another process, where it runs Xur scripts; see
+.BR xur.stub (7)
+for what the stub does once loaded.
+.TP
+.B stub inject \fR(\fB\-\-pid \fIpid\fR | \fB\-\-name \fIname\fR) [\fIoptions\fR] \fIscript\fR
+Load the stub into a running process (Linux x86-64, via ptrace) and run
+.I script
+\(em a
+.B .xur
+file, or a directory of them \(em inside it: the attach-time equivalent
+of
+.B LD_PRELOAD
+plus
+.BR XUR_STUB_PATH .
+The script path is made absolute and handed to the stub's exported
+.B xur_stub_run
+on a new thread in the target. Logs go to
+.B /tmp/xur-stub.log
+in the target.
+If ptrace is refused, set
+.B /proc/sys/kernel/yama/ptrace_scope
+to 0, run as root, or give
+.B xur
+.BR CAP_SYS_PTRACE .
+.RS
+.TP
+.B \-\-pid \fIpid\fR
+The target process by PID.
+.TP
+.B \-\-name \fIname\fR
+The target process by executable name. Fails if no process, or more
+than one, has that name.
+.TP
+.B \-\-stub \fIpath\fR
+The stub library to load, instead of the one
+.B stub path
+finds.
+.TP
+.B \-\-manual
+Map the stub manually instead of loading it with the target's own
+.BR dlopen .
+A manual map isn't registered with the dynamic linker, but it doesn't
+set up general-dynamic TLS, so it can't load TLS-using libraries such as
+a Rust cdylib.
+.RE
+.TP
+.B stub path
+Print the path of the
+.B libxur_stub.so
+that
+.B stub inject
+uses: the first found beside the
+.B xur
+executable, in
+.BR /usr/lib ,
+.B /usr/local/lib
+or
+.BR /usr/lib/xur ,
+or on
+.BR LD_LIBRARY_PATH .
+.TP
+.B stub generate\-proxy \-\-out \fIpath\fR [\fIoptions\fR] \fIreal\fR
+Generate a proxy library that a game loads in place of
+.IR real ,
+a library it depends on: the proxy forwards (PE) or re-exports (ELF)
+.IR real 's
+exports to a renamed copy of it and depends on the stub, so the OS
+loader loads the stub, whose constructor runs the scripts. The proxy has
+the same format (PE
+.B .dll
+or ELF
+.BR .so )
+as
+.IR real .
+Put the proxy beside the game under
+.IR real 's
+name and rename
+.I real
+to the
+.B \-\-forward\-to
+name.
+.RS
+.TP
+.B \-\-out \fIpath\fR
+Where to write the proxy, named like the library the game loads
+(e.g.
+.BR dxgi.dll ).
+.TP
+.B \-\-forward\-to \fIname\fR
+The module the proxy forwards to: your renamed copy of
+.IR real .
+Defaults to
+.IR real 's
+name with
+.B _orig
+before its first extension:
+.B version.dll
+\(->
+.B version_orig
+(PE forwarders name no extension),
+.B libz.so.1
+\(->
+.B libz_orig.so.1
+(ELF).
+.TP
+.B \-\-stub \fIname\fR
+The stub module the proxy depends on. Defaults to
+.B xur_stub.dll
+(PE) or
+.B libxur_stub.so
+(ELF).
+.TP
+.B \-\-no\-reexport
+(ELF only) Don't re-export
+.IR real 's
+symbols; emit a minimal proxy that only adds the
+.B DT_NEEDED
+entries.
+.RE
+.TP
+.B stub add\-needed \-\-out \fIpath\fR [\fB\-\-stub \fIsoname\fR] \fIreal\fR
+Copy the game's own ELF library (or executable)
+.I real
+to
+.I path
+with a
+.B DT_NEEDED
+entry for the stub added, like
+.BR "patchelf \-\-add\-needed" ,
+so the loader loads the stub along with it; no proxy needed. Swap
+.I path
+in for
+.IR real .
+The loader must be able to find the stub: beside it, through an
+.BR RPATH / RUNPATH ,
+or on
+.BR LD_LIBRARY_PATH .
+ELF only; use
+.B stub generate\-proxy
+for PE.
+.RS
+.TP
+.B \-\-out \fIpath\fR
+Where to write the edited library.
+.TP
+.B \-\-stub \fIsoname\fR
+The stub soname to depend on. Defaults to
+.BR libxur_stub.so .
+.RE
 .SH EXAMPLES
 Run a program:
 .PP
@@ -111,6 +293,26 @@ Inspect a file's tokens:
 xur debug tokens example/main.xur
 .fi
 .RE
+.PP
+Run a script inside a running game:
+.PP
+.RS
+.nf
+xur stub inject \-\-name game.x86_64 mod.xur
+.fi
+.RE
+.PP
+Proxy a Windows game's
+.B version.dll
+(a copy of the real one) so it loads the stub:
+.PP
+.RS
+.nf
+xur stub generate\-proxy \-\-out proxy/version.dll version.dll
+# beside the game: proxy/version.dll, the real one renamed to
+# version_orig.dll, xur_stub.dll, and the scripts in xur/
+.fi
+.RE
 .SH FEATURE FLAGS
 Standard library modules backed by heavyweight crates are behind Cargo
 features so embedders only compile what they need.
@@ -120,12 +322,16 @@ All features are enabled by default.
 l l l .
 Feature	Modules	Crate
 _
+os	std::fs, process, env, net, thread, time, log, ptr; std::mem natives	libc, tracing
 cli	std::cli	pico-args, inquire, comfy-table
 http	std::http	ureq
 regex	std::regex	regex
 datetime	std::datetime	chrono
 json	std::json	serde, serde_json
 gui	std::gui	eframe (egui)
+random	std::random	rand
+hash	std::hash	sha2, md-5, crc32fast
+rust_decimal	std::decimal	rust_decimal
 re-image	std::re (pe, elf)	pewter
 re-proc	std::re::proc	procodile
 re-asm	std::re::asm	iced-x86
@@ -133,7 +339,6 @@ re-dotnet	std::re::dotnet	hao
 re-dotnet-il2cpp	std::re::dotnet::il2cpp	hao-il2cpp
 re-dotnet-runtime	std::re::dotnet::runtime	hao-runtime
 re-demangle	std::re::demangle	rekit
-re-unreal	std::stub::unreal	unrealkit
 re	all re-* features
 .TE
 .SH EXIT STATUS
@@ -149,6 +354,11 @@ A compile error, runtime error, or
 .B Err
 from
 .BR main .
+.SH FILES
+.TP
+.B /tmp/xur-stub.log
+The stub's log, in the process it runs in.
 .SH SEE ALSO
 .BR xur.std (7),
-.BR xur.std.re (7)
+.BR xur.std.re (7),
+.BR xur.stub (7)

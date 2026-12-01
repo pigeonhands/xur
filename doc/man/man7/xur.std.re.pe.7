@@ -1,0 +1,280 @@
+.TH XUR.STD.RE.PE 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
+.SH NAME
+xur.std.re.pe \- read, edit and build Windows PE files
+.SH DESCRIPTION
+.B std::re::pe
+reads Windows PE files
+.RB ( .exe ,
+.BR .dll ,
+.BR .sys )
+and builds or edits them.
+.PP
+.B PEFile
+is a file as it is on disk.
+Its headers are fields:
+.BR dos_header ,
+.BR coff_header ,
+.B optional_header
+and
+.BR sections .
+Its methods parse the tables those headers point at.
+.PP
+.B ImageDef
+is an image that can be changed and written back out.
+Make one with
+.BR ImageDef::new_dll ,
+.BR ImageDef::open ,
+.B ImageDef::parse
+or
+.BR PEFile.to_image_def() .
+It has the same header fields, and its sections are
+.B SectionHeap
+records whose
+.B data
+is the section's bytes.
+.PP
+Flags fields (section characteristics, file and DLL characteristics) are
+integers.
+The
+.B *_names
+functions turn them into flag names and the matching functions turn a list
+of names back into an integer.
+The names are those of the Windows SDK without their prefix, such as
+.BR \(dqCNT_CODE\(dq ,
+.B \(dqMEM_EXECUTE\(dq
+and
+.BR \(dqMEM_READ\(dq .
+The enums
+.BR SectionFlags ,
+.B FileCharacteristics
+and
+.B DllCharacteristics
+name the same values.
+.PP
+Backed by
+.BR pewter .
+For a PE or ELF file read by virtual address, see
+.B AnyImage
+in
+.BR xur.std.re (7).
+.SH FUNCTIONS
+.TP
+.B section_flags(names: list<str>) -> Result<u32, str>
+Combine section characteristic names, such as
+.BR [\(dqCNT_CODE\(dq,\ \(dqMEM_EXECUTE\(dq,\ \(dqMEM_READ\(dq] ,
+into the integer for a section header.
+An unknown name gives
+.BR Err .
+.TP
+.B section_flags_names(bits: u32) -> list<str>
+The names of the section characteristics set in
+.IR bits .
+The
+.B ALIGN_*
+values share bits, so an alignment can list more than one of them.
+.TP
+.B file_characteristics(names: list<str>) -> Result<u16, str>
+Combine COFF file characteristic names, such as
+.BR \(dqEXECUTABLE_IMAGE\(dq
+and
+.BR \(dqFILE_DLL\(dq ,
+into an integer.
+.TP
+.B file_characteristics_names(bits: u16) -> list<str>
+The names of the COFF file characteristics set in
+.IR bits ,
+for example in
+.BR coff_header.characteristics .
+.TP
+.B dll_characteristics(names: list<str>) -> Result<u16, str>
+Combine DLL characteristic names, such as
+.BR \(dqDYNAMIC_BASE\(dq
+and
+.BR \(dqNX_COMPAT\(dq ,
+into an integer.
+.TP
+.B dll_characteristics_names(bits: u16) -> list<str>
+The names of the DLL characteristics set in
+.IR bits ,
+for example in the optional header's
+.BR dll_characteristics .
+.SH PEFILE METHODS
+.TP
+.B PEFile::open(path: str) -> Result<PEFile, str>
+Read and parse the PE file at
+.IR path .
+.TP
+.B PEFile::parse(data: bytes) -> Result<PEFile, str>
+Parse a PE file held in memory.
+.TP
+.B section_names() -> list<str>
+The section names, in table order, such as
+.BR \(dq.text\(dq ,
+without the padding of the 8\-byte name field.
+.TP
+.B section(name: str) -> Option<SectionRow>
+The section named
+.IR name ,
+with its header and raw data.
+.TP
+.B exports() -> Result<Option<ExportTableDataDirectory>, str>
+The export table, or
+.B None
+if the file has none.
+.TP
+.B imports() -> Result<Option<ImportTableDataDirectory>, str>
+The import table, or
+.B None
+if the file has none.
+.TP
+.B resources() -> Result<Option<ResourceDataDirectory>, str>
+The resource directory tree, or
+.B None
+if the file has none.
+.TP
+.B relocations() -> Result<Option<BaseRelocationDataDitectory>, str>
+The base relocation table, or
+.B None
+if the file has none.
+.TP
+.B exceptions() -> Result<Option<ExceptionHandlerDataDirectory>, str>
+The exception table
+.RB ( .pdata
+function entries), or
+.B None
+if the file has none.
+.TP
+.B certificates() -> Result<Option<CertificateDataDirectory>, str>
+The Authenticode certificate table, or
+.B None
+if the file isn't signed.
+.TP
+.B clr_header() -> Result<Option<ImageCor20Header>, str>
+The CLR runtime header of a .NET assembly, or
+.B None
+for a native file.
+.TP
+.B to_image_def() -> ImageDef
+An editable copy of the file.
+.SH IMAGEDEF METHODS
+.TP
+.B ImageDef::new_dll(machine: ImageFileMachine) -> ImageDef
+A new, empty DLL for
+.IR machine :
+PE32+ for a 64\-bit machine, PE32 otherwise.
+.TP
+.B ImageDef::open(path: str) -> Result<ImageDef, str>
+Read the PE file at
+.I path
+as an editable image.
+.TP
+.B ImageDef::parse(data: bytes) -> Result<ImageDef, str>
+Parse a PE file held in memory as an editable image.
+.TP
+.B section(name: str) -> Option<SectionHeap>
+The section named
+.IR name .
+.TP
+.B read_at_rva(rva: u32, len: usize) -> Option<bytes>
+.I len
+bytes at relative virtual address
+.IR rva ,
+or
+.B None
+if they aren't all inside one section's data.
+.TP
+.B write_at_rva(rva: u32, data: bytes) -> Result<(), str>
+Overwrite the bytes at
+.I rva
+with
+.IR data .
+They must fit inside the data of the section holding
+.IR rva .
+.TP
+.B exports() -> Result<Option<ExportTableDataDirectory>, str>
+The export table, or
+.B None
+if the image has none.
+.TP
+.B entry_point() -> u32
+The entry point's RVA, from the optional header.
+.TP
+.B set_entry_point(rva: u32) -> ()
+Set the entry point's RVA.
+.TP
+.B image_base() -> u64
+The preferred load address, from the optional header.
+.TP
+.B add_section(name: str, flags: u32, data: bytes) -> u32
+Append a section after the last one and return its RVA.
+.I flags
+are its characteristics; see
+.BR section_flags() .
+.TP
+.B add_exports(dll_name: str, exports: list<(str, u32)>) -> Result<u32, str>
+Build an export table naming the DLL
+.I dll_name
+in a new
+.B .edata
+section, exporting each
+.RI ( name ,\  rva )
+pair with ordinals from 1.
+Returns the table's RVA.
+.TP
+.B add_imports(dll_name: str, symbols: list<str>) -> Result<u32, str>
+Build an import table in a new
+.B .idata
+section that imports
+.I symbols
+by name from
+.IR dll_name ,
+so the loader loads that DLL too.
+Returns the table's RVA.
+.TP
+.B strip_certificate() -> ()
+Remove the certificate table.
+Any edit invalidates the signature anyway.
+.TP
+.B write() -> Result<bytes, str>
+Serialize the image, recomputing header sizes, section offsets and the
+checksum.
+.SH EXAMPLES
+List a DLL's sections and their flags:
+.PP
+.RS
+.nf
+use std::io;
+use std::re::pe;
+
+fn main() -> Result<(), str> {
+    let file = pe::PEFile::open("C:/Windows/System32/kernel32.dll")?;
+    for name in file.section_names() {
+        let section = file.section(name).unwrap();
+        let flags = pe::section_flags_names(section.row.characteristics);
+        io::println("{} {}", name, flags.join("|"));
+    }
+    Ok(())
+}
+.fi
+.RE
+.PP
+Add a section of code to a copy of a DLL:
+.PP
+.RS
+.nf
+use std::fs;
+use std::re::pe;
+
+fn main() -> Result<(), str> {
+    let image = pe::ImageDef::open("game.dll")?;
+    let flags = pe::section_flags(["CNT_CODE", "MEM_EXECUTE", "MEM_READ"])?;
+    let rva = image.add_section(".hook", flags, b"\\xc3");
+    image.strip_certificate();
+    fs::write_bytes("game_patched.dll", image.write()?);
+    Ok(())
+}
+.fi
+.RE
+.SH SEE ALSO
+.BR xur.std.re (7),
+.BR xur.std.re.elf (7)

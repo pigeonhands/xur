@@ -1,28 +1,45 @@
-.TH XUR.STD.PROCESS 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.PROCESS 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.process \- spawning and controlling child processes
 .SH SYNOPSIS
 .B use std::process;
 .SH DESCRIPTION
 .B std::process
-starts OS child processes and waits for them to finish.
+starts child processes and waits for them to finish. A child shares the
+script's stdin, stdout and stderr, and its current directory and
+environment.
 .SH FUNCTIONS
 .TP
-.B spawn(program, args) -> Result<Process, str>
-Start a new process with the given program path and argument list.
-.SH PROCESS METHODS
+.B spawn(program: str, args: list<str>) -> Result<Process, str>
+Starts
+.I program
+with the arguments
+.IR args .
+A
+.I program
+without a path separator is looked up in
+.BR PATH .
+The program is run directly, not through a shell. Returns
+.B Err
+with the message if it can't be started.
+.SS Process type
 .TP
-.B pid() -> i64
-The process ID of the child.
+.B pid() -> u32
+The child's process ID.
 .TP
-.B kill()
-Send a kill signal to the child.
+.B kill() -> Result<(), str>
+Kills the child (SIGKILL on Unix).
 .TP
-.B wait() -> Result<i64, str>
-Wait for the child to exit and return its exit code.
+.B wait() -> Result<i32, str>
+Waits for the child to exit and returns its exit code, or \-1 if it was
+killed by a signal.
 .TP
-.B try_wait() -> Result<Option<i64>, str>
-Check whether the child has exited without blocking.
+.B try_wait() -> Result<Option<i32>, str>
+Like
+.BR wait ,
+but returns
+.B None
+at once if the child is still running.
 .SH EXAMPLES
 .nf
 use std::process;

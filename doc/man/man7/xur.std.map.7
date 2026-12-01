@@ -1,53 +1,80 @@
-.TH XUR.STD.MAP 7 "2026-11-19" "xur 0.1.3" "Xur Manual"
+.TH XUR.STD.MAP 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.map \- map methods
 .SH DESCRIPTION
-Maps in xur are shared and change in place (like lists).
-.B std::map
-is not imported directly; instead these are methods on any map value
-.RB ( "#{}" ).
+Maps in xur are shared and change in place, like lists.
+These are methods on any map value
+.RB ( "#{}" );
+there is no module to import.
 The type is written
 .B map
 in annotations (e.g. a struct field or parameter); like a list, only the
 container is type-checked \(em keys and values are dynamic.
-.SH METHODS
+.PP
+In the signatures,
+.B K
+is the type of the map's keys and
+.B V
+the type of its values.
+.PP
+Keys must be integers, strings, booleans,
+.B ()
+or enum variants without fields. Using another value as a key, such as
+a float or a list, currently stops the interpreter with a panic.
+.PP
+A map has no order:
+.BR keys ,
+.B values
+and
+.B entries
+list the entries in an arbitrary order that can change as the map
+changes.
+.SH MAP METHODS
 .TP
-.B len() -> int
-Number of key-value pairs.
+.B len() -> i64
+The number of entries.
 .TP
 .B is_empty() -> bool
 Whether the map has no entries.
 .TP
-.B get(key) -> Option<Value>
-Return the value for
+.B get(key: K) -> Option<V>
+The value stored under
 .IR key ,
 or
 .B None
-if not present.
+if there is none.
 .TP
-.B contains_key(key) -> bool
-Whether the map contains
+.B contains_key(key: K) -> bool
+Whether the map has an entry for
 .IR key .
 .TP
-.B insert(key, value) -> ()
-Insert or overwrite a key-value pair.
+.B insert(key: K, value: V) -> ()
+Stores
+.I value
+under
+.IR key ,
+replacing any value already there.
 .TP
-.B remove(key) -> Option<Value>
-Remove a key and return its value, or
+.B remove(key: K) -> Option<V>
+Removes the entry for
+.I key
+and returns its value, or
 .B None
-if not present.
+if there was none.
 .TP
-.B keys() -> list
-All keys as a list (unordered).
+.B keys() -> list<K>
+A new list of the keys.
 .TP
-.B values() -> list
-All values as a list (unordered).
+.B values() -> list<V>
+A new list of the values.
 .TP
-.B entries() -> list
-All entries as a list of (key, value) tuples.
+.B entries() -> list<(K, V)>
+A new list of
+.B (key, value)
+tuples, one per entry.
 .TP
 .B clear() -> ()
-Remove all entries.
+Removes every entry.
 .SH EXAMPLES
 .nf
 use std::io;

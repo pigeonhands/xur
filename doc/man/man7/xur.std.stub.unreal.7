@@ -1,57 +1,102 @@
-.TH XUR.STD.STUB.UNREAL 7 "2026-11-19" "xur 0.1.3" "Xur Manual"
+.TH XUR.STD.STUB.UNREAL 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.stub.unreal \- Unreal Engine introspection and manipulation
 .SH SYNOPSIS
 .nf
 use std::stub::unreal;
-use std::mem;
+use std::re::proc;
 
-let text = mem::find_module_section(".text");
-let sdk = unreal::init(5, text.base, text.size).unwrap();
+let main_mod = proc::open_current().unwrap().modules().unwrap()[0];
+let sdk = unreal::init(5, main_mod.base, main_mod.size).unwrap();
 .fi
 .SH DESCRIPTION
 .B std::stub::unreal
 provides runtime introspection of Unreal Engine 4 and 5 games
 via the
 .B unrealkit
-crate. It discovers GNames and GObjects by AOB-scanning,
-then exposes the full UObject reflection system: classes, properties,
+crate. It finds GNames and GObjects by AOB-scanning the game's code,
+then exposes the UObject reflection system: classes, properties,
 functions, and ProcessEvent invocation.
 .PP
-Only available when xur is loaded as a shared library
-.RB ( LD_PRELOAD )
-into a running UE game process.
-.SH MODULE FUNCTIONS
+Only useful inside a running UE game process, i.e. from a script run by
+the stub (see
+.BR xur.stub (7)).
+Everything but
+.B init()
+and
+.B init_from_pointers()
+needs the SDK initialised first: functions that return a
+.B Result
+fail with
+.BR Error::NotInitialized ,
+the rest raise.
+.PP
+Property values cross into Xur as
+.BR bool ,
+.BR i64 ,
+.BR f64 ,
+.B str
+(names and strings),
+.B bytes
+(anything else, raw), or a
+.BR UObject ;
+a null object reference reads as
+.BR None .
+.SH ERRORS
+.B unreal::Error
+is one of
+.B NotInitialized
+(call
+.B init()
+first),
+.B NotFound
+(e.g. no UObjects to read a vtable from),
+.B OutOfRange
+(a negative address or index),
+.B AlreadySet
+(ProcessEvent was already set),
+.B NoNativePointer
+(the UFunction has no native code to hook) or
+.BR Hook(message) .
+.SH FUNCTIONS
 .TP
-.B init(version: int, text_base: int, text_size: int) -> Result<()>
-Initialise the SDK by scanning the
-.B .text
-section for GNames and GObjects. Pass
+.B init(version: i64, text_base: ptr, text_size: i64) -> Result<XurUnrealSdk, str>
+Initialise the SDK by scanning
+.I text_size
+bytes of code at
+.I text_base
+for GNames and GObjects.
+.I version
+is
 .B 4
 for UE4 or
 .B 5
-for UE5.
+for UE5; anything else raises, as does initialising twice.
 .TP
-.B init_with_pointers(version: int, gnames: int, gobjects: int) -> Result<()>
-Initialise from known addresses (skip AOB scanning).
+.B init_from_pointers(version: i64, gnames: ptr, gobjects: ptr) -> Result<XurUnrealSdk, str>
+Initialise from known GNames and GObjects addresses, skipping the
+scan.
 .TP
-.B objects() -> [UObject]
-Iterate all live UObjects.
+.B objects() -> list<UObject>
+All live UObjects.
 .TP
 .B find_object(name: str) -> Option<UObject>
-Find the first object whose short name matches.
+The first object whose short name matches.
 .TP
-.B find_objects_by_class(class_name: str) -> [UObject]
-Find all objects whose class short name matches.
+.B find_objects_by_class(class_name: str) -> list<UObject>
+All objects whose class short name matches.
 .TP
-.B set_process_event(addr: int) -> ()
-Store the ProcessEvent function pointer (for
-.BR UFunction.invoke ).
+.B set_process_event(addr: i64) -> Result<(), Error>
+Set the ProcessEvent function pointer used by
+.BR UFunction.invoke() .
+It can only be set once
+.RB ( Error::AlreadySet ).
 .TP
-.B set_process_event_vtable(index: int) -> ()
-Discover ProcessEvent by reading a UObject vtable at the given
-index (typical: UE4 ~66\(en68, UE5 ~68\(en72).
-.SH UOBJECT TYPE
+.B set_process_event_vtable(index: i64) -> Result<(), Error>
+Set ProcessEvent from slot
+.I index
+of the first UObject's vtable (typically UE4 ~66\(en68, UE5 ~68\(en72).
+.SH UOBJECT METHODS
 .TP
 .B name() -> str
 Short name (e.g. "PlayerController_0").
@@ -62,46 +107,56 @@ Full path name (e.g. "Class /Script/Engine.Actor").
 .B class() -> UClass
 The object's UClass.
 .TP
-.B ptr() -> int
+.B outer() -> Option<UObject>
+The object's outer (the object it lives in), if any.
+.TP
+.B ptr() -> u64
 Raw memory address.
 .TP
-.B is_a(class_name: str) -> bool
-Check class hierarchy membership.
+.B is_a(class_name: str) -> Result<bool, Error>
+Whether the object's class is, or derives from, the named class.
 .TP
-.B get(property_name: str) -> Value
-Read a property by name.
+.B get(name: str) -> bool | i64 | f64 | str | bytes | UObject | None
+Read a property by name, searching the class and its superclasses.
+Raises if there is no such property.
 .TP
-.B set(property_name: str, value) -> ()
-Write a property by name.
-.SH UCLASS TYPE
+.B set(name: str, value: bool | i64 | f64 | str | bytes | UObject) -> ()
+Write a property by name. Raises if there is no such property.
+.SH UCLASS METHODS
 .TP
 .B name() -> str
 Class short name.
 .TP
-.B instance_size() -> int
+.B super_class() -> Option<UClass>
+The class this one derives from, if any.
+.TP
+.B children() -> Result<list<str>, Error>
+The class's own child fields, each as "name (FieldClass)".
+.TP
+.B instance_size() -> i64
 Size of an instance in bytes.
 .TP
-.B hierarchy() -> [str]
-Inheritance chain as class names.
+.B hierarchy() -> Result<list<str>, Error>
+Inheritance chain as class names, starting with this class.
 .TP
 .B property(name: str) -> Option<UProperty>
 Find a property by name (searches superclasses).
 .TP
-.B properties() -> [UProperty]
+.B properties() -> Result<list<UProperty>, Error>
 This class's own properties.
 .TP
-.B all_properties() -> [UProperty]
-All properties including inherited ones.
+.B all_properties() -> Result<list<UProperty>, Error>
+All properties, including inherited ones.
 .TP
 .B method(name: str) -> Option<UFunction>
 Find a function by name (searches superclasses).
 .TP
-.B methods() -> [UFunction]
+.B methods() -> Result<list<UFunction>, Error>
 This class's own functions.
 .TP
-.B all_methods() -> [UFunction]
-All functions including inherited ones.
-.SH UPROPERTY TYPE
+.B all_methods() -> Result<list<UFunction>, Error>
+All functions, including inherited ones.
+.SH UPROPERTY METHODS
 .TP
 .B name() -> str
 Property name.
@@ -109,21 +164,21 @@ Property name.
 .B type_name() -> str
 Property type (e.g. "FloatProperty", "BoolProperty").
 .TP
-.B offset() -> int
+.B offset() -> i64
 Byte offset within the owning object.
 .TP
-.B element_size() -> int
+.B element_size() -> i64
 Size of one element in bytes.
 .TP
-.B ptr() -> int
+.B ptr() -> i64
 Raw memory address of the property descriptor.
 .TP
-.B read(obj: UObject) -> Value
+.B read(obj: UObject) -> bool | i64 | f64 | str | bytes | UObject | None
 Read this property from an object.
 .TP
-.B write(obj: UObject, value) -> ()
+.B write(obj: UObject, value: bool | i64 | f64 | str | bytes | UObject) -> ()
 Write this property on an object.
-.SH UFUNCTION TYPE
+.SH UFUNCTION METHODS
 .TP
 .B name() -> str
 Function short name.
@@ -131,48 +186,53 @@ Function short name.
 .B full_name() -> str
 Full path name.
 .TP
-.B signature() -> str
+.B signature() -> Result<str, Error>
 Human-readable signature (e.g. "void Jump()").
 .TP
-.B num_params() -> int
+.B num_params() -> i64
 Number of parameters.
 .TP
-.B params_size() -> int
+.B params_size() -> i64
 Size of the parameter struct in bytes.
 .TP
-.B flags() -> int
+.B flags() -> i64
 UFunction flags bitmask.
 .TP
-.B native_ptr() -> int
+.B native_ptr() -> i64
 Address of the native C++ implementation.
 .TP
-.B ptr() -> int
+.B ptr() -> i64
 Raw address of the UFunction object.
 .TP
-.B params() -> [UProperty]
-Parameter properties (including return value).
+.B params() -> Result<list<UProperty>, Error>
+Parameter properties (including the return value).
 .TP
-.B invoke(obj: UObject, ...args) -> Value
-Call via ProcessEvent. Arguments are matched positionally to input
-parameters; return value is extracted from the return parameter.
-Requires
-.B set_process_event
+.B invoke(obj: UObject, ...params?: bool | i64 | f64 | str | bytes | UObject) -> bool | i64 | f64 | str | bytes | UObject | None | ()
+Call the function on
+.I obj
+through ProcessEvent. Arguments fill the input parameters in order
+(missing ones stay zeroed); the result is the return parameter, or
+.B ()
+if there is none. Raises unless
+.B set_process_event()
 or
-.B set_process_event_vtable
-to be called first.
+.B set_process_event_vtable()
+was called first.
 .TP
-.B hook(detour_addr: int) -> int
-Inline-hook the native function pointer. Returns the original function
-address for trampolining. The hook is permanent.
+.B hook(detour_addr: i64) -> Result<i64, Error>
+Inline-hook the function's native implementation to jump to
+.IR detour_addr .
+Returns the address of a trampoline to the original. The hook is
+permanent.
 .SH EXAMPLES
 .nf
 use std::stub::unreal;
-use std::mem;
+use std::re::proc;
 use std::io;
 
-fn main() {
-    let text = mem::find_module_section(".text");
-    unreal::init(5, text.base, text.size).unwrap();
+fn stub_main() -> Result<()> {
+    let main_mod = proc::open_current()?.modules()?[0];
+    unreal::init(5, main_mod.base, main_mod.size)?;
     io::println("SDK initialised");
 
     // Dump objects
@@ -183,11 +243,11 @@ fn main() {
     // Inspect a class
     let player = unreal::find_object("MyCharacter").unwrap();
     let cls = player.class();
-    for p in cls.all_properties() {
+    for p in cls.all_properties()? {
         io::println("  {} : {}", p.name(), p.type_name());
     }
-    for f in cls.all_methods() {
-        io::println("  {}", f.signature());
+    for f in cls.all_methods()? {
+        io::println("  {}", f.signature()?);
     }
 
     // Read/write properties
@@ -196,12 +256,13 @@ fn main() {
     player.set("Health", 999.0);
 
     // Call a function
-    unreal::set_process_event_vtable(68);
+    unreal::set_process_event_vtable(68)?;
     let jump = cls.method("Jump").unwrap();
     jump.invoke(player);
+    Ok(())
 }
 .fi
 .SH SEE ALSO
-.BR xur.std (7),
+.BR xur.stub (7),
 .BR xur.std.stub.hooking (7),
-.BR xur.std.mem (7)
+.BR xur.std.re (7)

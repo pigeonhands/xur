@@ -1,4 +1,4 @@
-.TH XUR.STD.DECIMAL 7 "2026-11-22" "xur 0.1.3" "Xur Manual"
+.TH XUR.STD.DECIMAL 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.decimal \- arbitrary-precision decimal numbers
 .SH SYNOPSIS
@@ -24,66 +24,70 @@ values, making them essential for interacting with CoreCLR methods that
 take or return decimals.
 .SH FUNCTIONS
 .TP
-.B from_int(value) -> Decimal
-Create a decimal from an integer.
+.B from_int(value: i64) -> Decimal
+A decimal with the integer's value.
 .TP
-.B from_float(value) -> Result<Decimal, Error>
-Create a decimal from a float.
+.B from_float(value: f64) -> Result<Decimal, Error>
+A decimal close to the float's value
+.RB ( 0.1 " gives " 0.1 ).
 .B Err(decimal::Error::OutOfRange)
-if the float cannot be represented (e.g. NaN, infinity).
+if the float can't be represented, such as NaN, infinity or a value too
+large.
 .TP
-.B from_str(value) -> Result<Decimal, Error>
-Parse a decimal from a string such as
-.BR \(dq3.14\(dq " or " \(dq\-100.5\(dq .
+.B from_str(value: str) -> Result<Decimal, Error>
+Parses a string such as
+.BR \(dq3.14\(dq ,
+.B \(dq\-100.5\(dq
+or
+.BR \(dq1e3\(dq .
 .B Err(decimal::Error::Parse)
-if the string is not a valid decimal.
-.SH METHODS
+if it isn't a valid decimal.
+.SS Decimal type
 .TP
-.B scale() -> int
+.B scale() -> i64
 The number of decimal places (0\(en28).
 .TP
 .B is_sign_negative() -> bool
-True if the value is negative.
-.TP
+.TQ
 .B is_sign_positive() -> bool
-True if the value is positive or zero.
+Whether the sign is negative or positive. Zero is positive.
 .TP
 .B abs() -> Decimal
-Absolute value.
+The absolute value.
 .TP
 .B floor() -> Decimal
-Round towards negative infinity.
-.TP
+.TQ
 .B ceil() -> Decimal
-Round towards positive infinity.
+Rounds towards negative or positive infinity.
 .TP
 .B round() -> Decimal
-Round to the nearest integer (half away from zero).
+Rounds to a whole number, halves to even
+.RB ( 2.5 " gives " 2 ", " 3.5 " gives " 4 ).
 .TP
-.B round_dp(dp) -> Decimal
-Round to
+.B round_dp(dp: i64) -> Decimal
+Rounds to
 .I dp
-decimal places.
+decimal places, halves to even.
 .TP
-.B to_int() -> Result<int, Error>
-Convert to an integer, truncating towards zero.
+.B to_int() -> Result<i64, Error>
+The value truncated towards zero.
 .B Err(decimal::Error::OutOfRange)
-if the value does not fit in a 64-bit integer.
+if it doesn't fit in an
+.BR i64 .
 .TP
-.B to_float() -> Result<float, Error>
-Convert to a 64-bit float.
+.B to_float() -> Result<f64, Error>
+The nearest
+.BR f64 .
 .B Err(decimal::Error::OutOfRange)
-if the value does not fit.
+if the conversion fails.
 .SH ERRORS
 .B decimal::Error
-is a matchable enum:
-.TP
+is a matchable enum with two variants:
 .B OutOfRange
-A value that does not fit the requested numeric type, or a float that cannot be
-represented as a decimal.
-.TP
+(a value doesn't fit the requested type, or a float can't be represented
+as a decimal) and
 .B Parse
-A string that is not a valid decimal number.
+(a string isn't a valid decimal).
 .SH EXAMPLES
 .nf
 use std::decimal;

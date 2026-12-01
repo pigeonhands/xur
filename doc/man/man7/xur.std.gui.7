@@ -1,155 +1,248 @@
-.TH XUR.STD.GUI 7 "2026-11-19" "xur 0.1.3" "Xur Manual"
+.TH XUR.STD.GUI 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.gui \- desktop GUI with egui
 .SH SYNOPSIS
-.nf
-use std::gui;
-
-gui::run("My App", fn(ui) {
-    ui.heading("Welcome");
-    if ui.button("Click me") {
-        io::println("clicked!");
-    }
-});
-.fi
+.B use std::gui;
 .SH DESCRIPTION
 .B std::gui
 provides an immediate-mode GUI backed by
-.BR egui / eframe .
+.BR egui .
 Call
 .B gui::run
 or
 .B gui::dialog
-with a title and a draw callback; the callback receives a
+with a title and a draw function; it is called every frame with a
 .B Ui
-handle and is called every frame.
+to add widgets to. Widgets don't keep state between frames: pass the
+current value in and store what comes back. A closure keeps its own
+copy of the variables it captures, and changes to that copy last from
+frame to frame, so state can live in variables declared before
+.BR gui::run .
+To see the changes outside the closure, keep the state in a
+.B cell
+(see
+.BR xur.std.cell (7)).
+.PP
+In-game overlays such as
+.B std::stub::unity::egui
+call their draw function with a
+.B Ctx
+instead, and open windows from it.
+.PP
+.B run
+and
+.B dialog
+need the
+.B gui
+feature; the
+.B Ui
+and
+.B Ctx
+types also exist without it, for overlays.
 .SH FUNCTIONS
 .TP
-.B run(title: str, draw: fn(ui)) -> ()
-Open a window and run the draw loop until it is closed.
+.B run(title: str, draw: fn(Ui)) -> ()
+Opens a 600\(mu400 window and calls
+.I draw
+every frame until the window is closed. An error in
+.I draw
+is shown in red in the window instead of stopping the program.
 .TP
-.B dialog(title: str, draw: fn(ui)) -> ()
+.B dialog(title: str, draw: fn(Ui)) -> ()
 Like
-.B run
-but with a dialog window type hint (X11).
+.BR run ,
+but asks the window manager for a dialog window (on X11).
 .SH UI METHODS
+Methods that take a
+.I body
+function call it with a nested
+.B Ui
+and return what it returns. An error in a nested
+.I body
+is logged and the rest of the frame is drawn.
 .TP
 .B label(text: str) -> ()
-Display a text label.
-.TP
+.TQ
 .B heading(text: str) -> ()
-Display a heading.
-.TP
+.TQ
 .B small(text: str) -> ()
-Display small text.
+Shows text at normal, heading or small size.
+.TP
+.B colored_label(r: i64, g: i64, b: i64, text: str) -> ()
+Shows text in an RGB colour; each component is 0\(en255.
 .TP
 .B button(text: str) -> bool
-Display a button. Returns
+A button; returns
 .B true
-if clicked this frame.
+in the frame it is clicked.
 .TP
-.B separator() -> ()
-Draw a horizontal separator line.
+.B selectable(selected: bool, text: str) -> bool
+A label that can be highlighted, drawn as selected when
+.I selected
+is true. Returns
+.B true
+in the frame it is clicked.
 .TP
 .B checkbox(checked: bool, label: str) -> bool
-Display a checkbox. Returns the new checked state.
+A checkbox; returns the new checked state.
 .TP
-.B slider_float(label: str, value: float, min: float, max: float) -> float
-A float slider. Returns the new value.
-.TP
-.B slider_int(label: str, value: int, min: int, max: int) -> int
-An integer slider. Returns the new value.
+.B slider_float(label: str, value: f64, min: f64, max: f64) -> f64
+.TQ
+.B slider_int(label: str, value: i64, min: i64, max: i64) -> i64
+A slider over
+.RI [ min ", " max ];
+returns the new value. The float slider works in 32-bit precision.
 .TP
 .B text_edit(text: str) -> str
-A single-line text input. Returns the new text.
-.TP
+.TQ
 .B text_edit_multiline(text: str) -> str
-A multi-line text input. Returns the new text.
+A single-line or multi-line text box; returns the new text.
 .TP
-.B horizontal(body: fn(ui)) -> ()
-Lay out children horizontally.
+.B separator() -> ()
+A horizontal line.
 .TP
-.B vertical(body: fn(ui)) -> ()
-Lay out children vertically.
+.B add_space(amount: f64) -> ()
+Empty space of
+.I amount
+points.
 .TP
-.B collapsing(heading: str, body: fn(ui)) -> ()
-A collapsible section.
+.B horizontal(body: fn(Ui) -> T) -> T
+.TQ
+.B vertical(body: fn(Ui) -> T) -> T
+Lays out the widgets
+.I body
+adds side by side, or one above the other.
 .TP
-.B hover_text(tip: str, body: fn(ui)) -> ()
-Group the widgets drawn by
-.B body
-and show
-.B tip
-as a tooltip when the pointer hovers over them. An empty
-.B tip
+.B collapsing(heading: str, body: fn(Ui) -> T) -> T | ()
+A section that opens and closes when its heading is clicked.
+.I body
+runs only while it is open; otherwise the result is
+.BR () .
+.TP
+.B grid(id: str, columns: i64, body: fn(Ui) -> T) -> T
+A striped grid with
+.I columns
+columns. Widgets fill a row left to right; call
+.B end_row
+to start the next row.
+.I id
+must be unique among grids in the window.
+.TP
+.B end_row() -> ()
+Ends the current row of a
+.BR grid .
+.TP
+.B scroll(id: str, max_height: f64, body: fn(Ui) -> T) -> T
+A vertical scroll area.
+.I id
+and
+.I max_height
+are optional: give an
+.I id
+when there is more than one scroll area, and
+.I max_height
+to limit its height in points.
+.TP
+.B hover_text(tip: str, body: fn(Ui) -> T) -> T
+Groups the widgets
+.I body
+adds and shows
+.I tip
+as a tooltip when the pointer is over them. An empty
+.I tip
 shows nothing.
 .TP
-.B scroll(body: fn(ui)) -> ()
-Wrap children in a vertical scroll area.
+.B panel_left(id: str, body: fn(Ui)) -> ()
+A panel on the left side. Errors in
+.I body
+are ignored. Needs the
+.B gui
+feature.
 .TP
-.B window(title: str, body: fn(ui)) -> ()
-Open a child window (viewport).
+.B window(title: str, body: fn(Ui)) -> ()
+.TQ
+.B dialog(title: str, body: fn(Ui)) -> ()
+Shows another native 400\(mu300 window, or a dialog window, drawn by
+.IR body .
+Keep calling it every frame to keep the window open. Needs the
+.B gui
+feature.
 .TP
-.B dialog(title: str, body: fn(ui)) -> ()
-Open a child dialog window.
+.B image(tex: Texture, width: f64, height: f64) -> ()
+Draws a texture at the given size in points.
+.SH CTX METHODS
 .TP
-.B panel_left(id: str, body: fn(ui)) -> ()
-A left side panel.
+.B window(title: str, body: fn(Ui) -> T) -> T | ()
+A movable window inside the overlay, 400 points wide by default. Returns
+what
+.I body
+returns, or
+.B ()
+when the window is collapsed. An error in
+.I body
+is shown in red in the window.
 .TP
-.B add_space(amount: float) -> ()
-Add vertical spacing.
+.B window_sized(title: str, width: f64, body: fn(Ui) -> T) -> T | ()
+Like
+.BR window ,
+but at most
+.I width
+points wide.
+.TP
+.B load_texture_rgba(name: str, width: i64, height: i64, rgba: bytes) -> Result<Texture, str>
+Uploads
+.I width
+\(mu
+.I height
+pixels of RGBA, 4 bytes per pixel, and returns a texture for
+.BR image .
+Returns
+.B Err
+if
+.I rgba
+has the wrong length.
+.TP
+.B free_texture(tex: Texture) -> ()
+Releases a texture from
+.BR load_texture_rgba .
+Other textures are left alone.
 .SH TEXTURES
 A
 .B Texture
-is an opaque handle to an image the overlay can draw. It is an enum with two
-variants:
-.B Managed(int)
-for an image uploaded to the overlay (e.g.
-.BR load_texture_rgba )
+is a handle to an image that
+.B image
+can draw. It is an enum with two variants:
+.B Managed(i64)
+for an image uploaded with
+.B load_texture_rgba
 and
-.B User(int)
-for a native game texture registered by an engine module (e.g.
-.BR unity::egui::register_texture ).
-Scripts normally just hold a
-.B Texture
-and pass it to
-.BR image ;
-the variant is only relevant to the backend.
-.TP
-.B Ctx.load_texture_rgba(name: str, width: int, height: int, rgba: bytes) -> Result<Texture>
-Upload raw RGBA8 pixels (length
-.BR width*height*4 )
-as a managed texture and return its
-.BR Texture .
-.TP
-.B Ctx.free_texture(tex: Texture) -> ()
-Release a managed texture. User textures are released through their engine
-module's unregister function.
-.TP
-.B Ui.image(tex: Texture, width: float, height: float) -> ()
-Draw a texture at the given size. Handles both
-.B Managed
-and
-.B User
-textures.
+.B User(i64)
+for a native game texture registered by an engine module, such as
+.BR unity::egui::register_texture .
+Scripts normally just hold one and pass it to
+.BR image .
 .SH EXAMPLES
 .nf
+use std::fmt;
 use std::gui;
-use std::cell;
-use std::io;
 
 fn main() {
-    let count = cell::new(0);
+    let name = "";
+    let clicks = 0;
 
-    gui::run("Counter", fn(ui) {
-        ui.heading("Counter app");
-        ui.label("count: {}".format(count.get()));
-        if ui.button("+1") {
-            count.set(count.get() + 1);
+    gui::run("Hello", |ui| {
+        ui.heading("Hello from Xur!");
+        name = ui.text_edit(name);
+        if name != "" {
+            ui.label(fmt::format("Hello, {}!", name));
         }
+        if ui.button("Click me") {
+            clicks = clicks + 1;
+        }
+        ui.label(fmt::format("{} click(s)", clicks));
     });
 }
 .fi
 .SH SEE ALSO
 .BR xur.std (7),
-.BR xur.std.cell (7)
+.BR xur (1)

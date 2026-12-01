@@ -1,4 +1,4 @@
-.TH XUR.STD.STUB.IL2CPP 7 "2026-10-30" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.STUB.IL2CPP 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.stub.il2cpp \- interact with a live Unity Il2Cpp game
 .SH SYNOPSIS
@@ -13,57 +13,73 @@ Fields can be read/written, methods can be invoked, and methods can
 be hooked with closures that intercept calls at runtime.
 .SH FUNCTIONS
 .TP
-.B loaded() -> Result<Runtime>
-Get the Il2Cpp runtime handle. Fails if Il2Cpp has not initialised yet.
+.B loaded() -> Result<Runtime, str>
+The Il2Cpp runtime handle, attaching the calling thread to Il2Cpp the
+first time. Fails if Il2Cpp hasn't initialised yet.
 .TP
 .B null() -> Object
-Return a null managed object reference.
-.SH Runtime METHODS
+A null managed object reference, e.g. the
+.I object
+of a static method's
+.BR invoke() .
+.SH RUNTIME METHODS
 .TP
-.B class(assembly, namespace, name) -> Result<Class>
+.B class(assembly: str, namespace: str, name: str) -> Result<Class, str>
 Look up a managed class by assembly name, namespace, and class name.
 .TP
-.B string(value) -> Object
-Create a managed System.String from a xur string.
+.B string(value: str) -> Object
+Create a managed
+.B System.String
+from a Xur string. Raises if Il2Cpp isn't loaded.
 .TP
-.B assemblies() -> [Image]
-List all loaded assemblies as Image objects.
-.SH Class METHODS
+.B assemblies() -> Result<list<Image>, Error>
+All loaded assemblies as Image objects. Fails with
+.B Error::NotLoaded
+if Il2Cpp isn't loaded.
+.SH CLASS METHODS
 .TP
-.B field(name) -> Result<Field>
+.B field(name: str) -> Result<Field, str>
 Look up a field by name.
 .TP
-.B method(name, param_count) -> Result<Method>
+.B method(name: str, param_count: i64) -> Result<Method, str>
 Look up a method by name and parameter count.
 .TP
 .B new_object() -> Object
 Allocate a new managed object of this class (does not call a constructor).
 .TP
-.B fields() -> [Field]
-List all fields on the class.
+.B fields() -> list<Field>
+All fields on the class.
 .TP
-.B methods() -> [Method]
-List all methods on the class.
+.B methods() -> list<Method>
+All methods on the class.
 .TP
 .B name() -> str
 The class name.
 .TP
 .B namespace() -> str
 The class namespace.
-.SH Field METHODS
+.SH FIELD METHODS
 .TP
-.B read(object) -> value
-Read this instance field's value from an object. The return type depends
-on the field's element type (bool, int, float, or Object).
+.B read(object: Object) -> any
+Read this instance field from
+.IR object .
+The value's type follows the field's element type: a
+.BR bool ,
+an integer, a float, or an
+.B Object
+for references.
 .TP
-.B write(object, value) -> ()
-Write a value to this instance field on an object.
+.B write(object: Object, value: any) -> ()
+Write
+.I value
+to this instance field on
+.IR object .
 .TP
-.B read_static() -> value
-Read a static field's value.
+.B read_static() -> any
+Read this static field's value.
 .TP
-.B write_static(value) -> ()
-Write a value to a static field.
+.B write_static(value: any) -> ()
+Write a value to this static field.
 .TP
 .B name() -> str
 The field name.
@@ -71,46 +87,51 @@ The field name.
 .B type_name() -> str
 The field's type name.
 .TP
-.B offset() -> int
-The field's offset in the object layout.
+.B offset() -> i64
+The field's byte offset in the object layout.
 .TP
 .B is_static() -> bool
 Whether the field is static.
-.SH Method METHODS
+.SH METHOD METHODS
 .TP
-.B invoke(object, args...) -> value
-Call the method via il2cpp_runtime_invoke. The first argument after the
-method is the instance object (or
-.BR null() ).
-Remaining arguments are boxed and passed to the method.
+.B invoke(object?: Object, ...args?: any) -> any
+Call the method through
+.BR il2cpp_runtime_invoke .
+.I object
+is the instance, or
+.B null()
+(or left out) for a static method. The remaining arguments are boxed and
+passed to the method; the result is unboxed by the return type.
 .TP
-.B invoke_on_main(object, args...) -> value
+.B invoke_on_main(object?: Object, ...args?: any) -> any
 Like
-.B invoke
-but dispatches the call to Unity's main thread and blocks until it
-completes. Use this for methods that instantiate GameObjects or fire
-events that touch the Unity API, which is only safe from the main
-thread. The call executes on the next frame's update and the result is
-returned to the caller.
+.B invoke()
+but runs the call on Unity's main thread and blocks until it completes.
+Use this for methods that instantiate GameObjects or fire events that
+touch the Unity API, which is only safe from the main thread. The call
+runs during the next frame's update.
 .TP
-.B hook(callback) -> ()
-Install a generic hook on this method. The callback receives a
+.B hook(callback: fn(HookContext) -> Option<any>) -> ()
+Hook this method (x86_64 only). The callback receives a
 .B HookContext
-and returns
-.B Option<value>
-\(em
+with the call's arguments, and returns
 .B None
-passes through to the original,
+to run the original or
 .B Some(value)
-overrides the return value.
-For void methods, use
+to skip it and return
+.I value
+instead. For a void method, return
 .B Some(hooking::Skip())
-to skip the original without providing a return value.
+to skip the original without a return value. Arguments changed with
+.B set_arg()
+are written back before the original runs. A callback error is logged
+and the original runs.
 .TP
-.B hook_void_block() -> VoidBlockHook
-Install a simple block/unblock hook. When blocked, the method returns
-immediately without executing. Useful for void methods where you just
-want to prevent execution.
+.B hook_void_block() -> Result<VoidBlockHook, Error>
+Install a simple block/unblock hook. While blocked, the method returns
+immediately without running. Useful for void methods you just want to
+stop. Fails with
+.BR Error::HookFailed(message) .
 .TP
 .B name() -> str
 The method name.
@@ -118,55 +139,60 @@ The method name.
 .B signature() -> str
 The full method signature string.
 .TP
-.B code_address() -> int
+.B code_address() -> i64
 The native code address of the method.
-.SH HookContext METHODS
+.SH HOOKCONTEXT METHODS
 Available inside a
 .BR hook() " callback:"
 .TP
-.B arg(index_or_name) -> value
-Read a marshalled argument by index (int) or parameter name (str).
+.B arg(index_or_name: i64 | str) -> any
+An argument, marshalled to a Xur value, by index or parameter name.
+Raises for an unknown index or name.
 .TP
-.B args() -> [value]
-All marshalled arguments as a list.
+.B args() -> list<any>
+All arguments, in order.
 .TP
-.B set_arg(index_or_name, value) -> ()
-Mark an argument as modified. Changes are written back to the
-saved registers before the original is called.
+.B set_arg(index_or_name: i64 | str, value: any) -> ()
+Replace an argument. Changes are written back to the saved registers
+before the original runs (on
+.B call()
+or after the callback returns).
 .TP
 .B signature() -> str
 The hooked method's signature string.
 .TP
-.B call() -> value
-Call the original method with the (possibly modified) arguments.
-Can only be called once per hook invocation. Returns the original's
-return value.
-.SH Object METHODS
+.B call() -> any
+Call the original method with the (possibly modified) arguments and
+return its result. Raises if called more than once per hook invocation.
+.SH OBJECT METHODS
 .TP
-.B address() -> int
+.B address() -> i64
 The raw memory address of the managed object.
 .TP
 .B is_null() -> bool
 Whether this is a null object reference.
 .TP
 .B class() -> Class
-Get the runtime class of this object. Useful for calling methods on
-objects whose type was not known at proxy time, such as generic
-collections.
-.SH VoidBlockHook METHODS
+The object's runtime class. Useful for calling methods on objects whose
+type wasn't known at proxy time, such as generic collections. Raises for
+a null object.
+.SH VOIDBLOCKHOOK METHODS
 .TP
 .B set_blocked(blocked: bool) -> ()
 Enable or disable blocking.
 .TP
 .B is_blocked() -> bool
 Whether the hook is currently blocking.
-.SH Image METHODS
+.SH IMAGE METHODS
 .TP
 .B name() -> str
 The assembly image name.
 .TP
-.B classes() -> [Class]
+.B classes() -> list<Class>
 All classes in this assembly image.
+.TP
+.B class_count() -> i64
+How many classes the image has, without listing them.
 .SH IL2CPP PROXY MACROS
 The
 .B #[il2cpp_proxy]
@@ -206,7 +232,7 @@ The field stores an
 looked up as
 .BR cls.method("N",\ P) .
 .TP
-.B #[il2cpp_hook(name="N")]
+.B #[il2cpp_hook(name="N", params=P)]
 The field stores an
 .B il2cpp::VoidBlockHook
 created by
@@ -340,6 +366,7 @@ fn stub_main() {
 }
 .fi
 .SH SEE ALSO
-.BR xur.std.stub.re.unity.egui (7),
+.BR xur.stub (7),
+.BR xur.std.stub.unity.egui (7),
 .BR xur.std.stub.re.unity.time (7),
 .BR xur.std.stub.hooking (7)

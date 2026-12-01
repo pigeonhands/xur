@@ -1,0 +1,189 @@
+.TH XUR.STD.STUB.GODOT 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
+.SH NAME
+xur.std.stub.godot \- Godot (.NET) engine attach, lifecycle and scene tree
+.SH SYNOPSIS
+.B use std::stub::godot;
+.SH DESCRIPTION
+.B std::stub::godot
+attaches to the CoreCLR runtime of a Godot .NET game and returns it as a
+.B std::stub::coreclr
+.BR Runtime .
+It also sets up a per-frame pump on the game's main thread, so scripts
+can run code there
+.RB ( on_process() ,
+.BR dispatch() ,
+.BR dispatch_call() ),
+walk the scene tree, and read texture pixels.
+.PP
+Godot's API is main-thread only. The script's own threads
+.RB ( stub_main() )
+must go through
+.B dispatch()
+or
+.B dispatch_call()
+to touch nodes. The pump has to be set up first, with
+.B hook_scene_tree()
+(any Godot game) or
+.B intercept_process()
+(a specific game method); until then dispatching raises.
+.PP
+Nodes and textures are
+.B coreclr::ManagedObject
+values (raw object pointers). Errors are
+.BR GodotError :
+.BR NullPointer ,
+.B NotInitialized
+or
+.BR Failed(message) .
+.SH FUNCTIONS
+.SS Attaching to the CLR
+.TP
+.B init(major: i64) -> Result<Runtime, GodotError>
+Attach to the game's CoreCLR, where
+.I major
+is the game's .NET major version (e.g. 9). Blocks until the game has
+initialised the CLR (immediately if it already has), then starts the
+SceneTree pump if
+.B hook_scene_tree()
+asked for it. Returns the
+.B coreclr::Runtime
+for finding and calling managed methods.
+.SS Frame lifecycle
+.TP
+.B hook_scene_tree() -> ()
+Ask for a per-frame pump on GodotSharp's
+.BR SceneTree ,
+which works for any Godot .NET game. Call it from
+.B ctor()
+so the GodotSharp assembly can be rewritten as it loads; if it was
+already loaded (e.g. the stub was injected), the pump falls back to
+patching native code when
+.B init()
+attaches.
+.TP
+.B intercept_process(assembly: str, type_name: str, method: str) -> ()
+Pump from a specific game method instead: rewrite
+.I method
+of
+.I type_name
+(e.g. \fB"Game.MainNode"\fR, \fB"_Process"\fR) in the assembly file
+.I assembly
+(e.g. \fB"game.dll"\fR) to tick the pump each time it runs. Must be
+called before that assembly loads. Only on x86_64 Unix; a no-op
+elsewhere.
+.TP
+.B on_process(callback: fn()) -> ()
+Run
+.I callback
+once per frame on the game's main thread, from whichever pump is set
+up. Errors it raises are logged.
+.TP
+.B shutdown() -> ()
+Stop all per-frame callbacks. Call it when the game is exiting, so no
+callback runs during engine teardown.
+.TP
+.B is_shutting_down() -> bool
+Whether
+.B shutdown()
+has been called.
+.SS Main-thread dispatch
+.TP
+.B dispatch(callback: fn()) -> ()
+Queue
+.I callback
+to run on the main thread on the next frame and return at once. Raises
+if no pump is running. Errors in
+.I callback
+are logged.
+.TP
+.B dispatch_call(callback: fn() -> T) -> T
+Run
+.I callback
+on the main thread and wait for its result. Raises if no pump is
+running, or if
+.I callback
+raises.
+.SS Scene tree
+These call Godot and so must run on the main thread.
+.TP
+.B scene_tree() -> Result<ManagedObject, GodotError>
+The game's
+.B SceneTree
+(from
+.BR Engine.GetMainLoop ).
+.TP
+.B root() -> Result<ManagedObject, GodotError>
+The scene tree's root
+.B Window
+node.
+.TP
+.B child_count(node: ManagedObject) -> Result<i64, GodotError>
+How many children
+.I node
+has.
+.TP
+.B child(node: ManagedObject, index: i64) -> Result<ManagedObject, GodotError>
+The
+.IR index th
+child of
+.IR node .
+.TP
+.B node_name(node: ManagedObject) -> Result<str, GodotError>
+The node's
+.B ToString()
+(Godot's
+.B GodotObject
+string form), or \fB"?"\fR if that is null.
+.SS Texture readback
+.TP
+.B resolve_image_bindings() -> Result<(), str>
+Resolve the Godot texture, image and rendering-server methods the texture
+readers use. Call it once from the script thread (not the main thread)
+before
+.B texture_to_rgba()
+or
+.BR texture_to_rgba_direct() .
+.TP
+.B texture_to_rgba(tex: ManagedObject) -> Result<(i64, i64, bytes), str>
+Read a
+.B Texture2D
+back from the GPU as
+.B (width, height, rgba)
+with 4 bytes per pixel. An
+.B AtlasTexture
+is cropped from its atlas, which is read once and cached; anything else
+falls back to
+.BR texture_to_rgba_direct() .
+.TP
+.B texture_to_rgba_direct(tex: ManagedObject) -> Result<(i64, i64, bytes), str>
+Read the whole texture back from the GPU as
+.BR "(width, height, rgba)" ,
+without atlas handling.
+.SH EXAMPLES
+.nf
+use std::stub::godot;
+use std::log;
+
+fn ctor() {
+    godot::hook_scene_tree();
+}
+
+fn stub_main() -> Result<()> {
+    let rt = godot::init(9)?;
+
+    godot::on_process(|| {
+        // runs every frame on the game thread
+    });
+
+    let n = godot::dispatch_call(|| {
+        let root = godot::root().unwrap();
+        godot::child_count(root).unwrap()
+    });
+    log::info("root has {} children", n);
+    Ok(())
+}
+.fi
+.SH SEE ALSO
+.BR xur.stub (7),
+.BR xur.std.stub.coreclr (7),
+.BR xur.std.stub.overlay.egui (7)

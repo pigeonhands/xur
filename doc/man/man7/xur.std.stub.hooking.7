@@ -1,4 +1,4 @@
-.TH XUR.STD.STUB.HOOKING 7 "2026-11-25" "xur 0.1.3" "Xur Manual"
+.TH XUR.STD.STUB.HOOKING 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.stub.hooking \- low-level inline function hooking
 .SH SYNOPSIS
@@ -16,53 +16,66 @@ yourself.
 .SH FUNCTIONS
 .TP
 .B Skip() -> Skip
-Sentinel value for skipping void method hooks.
-Return \fBSome(hooking::Skip())\fR from a hook callback to skip the original
-method without providing a return value.
+Sentinel for skipping the original method in an Il2Cpp hook.
+Return \fBSome(hooking::Skip())\fR from a
+.B Method.hook()
+callback to skip the original without supplying a return value
+(the caller sees 0).
 .TP
-.B create(target, destination) -> Result<Hook>
-Create a hook that redirects calls from
+.B create(target: i64, dest: i64) -> Result<Hook, HookError>
+Create a hook that redirects calls from the
 .I target
-address to
-.I destination
+address to the
+.I dest
 address. The hook is not active until
 .BR apply() " is called."
+Fails with
+.B HookError::CreateFailed
+if the target can't be hooked.
 .TP
-.B by_name(symbol, destination) -> Result<Hook>
-.TQ
-.B by_name(module, symbol, destination) -> Result<Hook>
-Create a hook by looking up a symbol name, optionally in a specific
-shared library. Returns the hook or an error if the symbol is not found.
-.SH Hook METHODS
+.B by_name(module_or_symbol: str, symbol_or_dest: str | i64, dest?: i64) -> Hook
+Create a hook by looking up a symbol: \fBby_name(symbol, dest)\fR searches
+every loaded library, \fBby_name(module, symbol, dest)\fR only
+.IR module .
+Returns a bare
+.B Hook
+(not a Result) and raises a runtime error if the symbol isn't found or
+the arguments don't fit either form.
+.SH HOOK METHODS
 These return a
 .B Result
+whose error is a
+.B HookError
+(\fBLockPoisoned\fR, \fBCreateFailed\fR, \fBApplyFailed\fR or \fBRemoveFailed\fR, each but the first carrying a message)
 \(em thread them with
 .BR ? .
 .TP
-.B apply() -> Result<()>
+.B apply() -> Result<(), HookError>
 Activate the hook. Calls to the target are redirected to the
 destination.
 .TP
-.B remove() -> Result<()>
+.B remove() -> Result<(), HookError>
 Remove the hook and restore the original code.
 .TP
-.B original() -> Result<int>
+.B original() -> Result<i64, HookError>
 Get the address of the trampoline that calls the original function.
 .TP
-.B target() -> Result<int>
+.B target() -> Result<i64, HookError>
 Get the target address being hooked.
 .SH EXAMPLES
 .nf
 use std::stub::hooking;
 
-fn ctor() -> Result<()> {
+// `detour` is the address of your replacement function.
+fn install(detour: i64) -> Result<()> {
     // Hook a function by address
-    let hook = hooking::create(0x7f0001000, my_detour_addr)?;
+    let hook = hooking::create(0x7f0001000, detour)?;
     hook.apply()?;
     let orig = hook.original()?;
 
     // Hook by symbol name
-    let hook = hooking::by_name("libgame.so", "GameUpdate", detour_addr)?;
+    // (by_name raises instead of returning a Result)
+    let hook = hooking::by_name("libgame.so", "GameUpdate", detour);
     hook.apply()?;
 
     // Remove when done

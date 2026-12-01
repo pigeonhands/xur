@@ -1,30 +1,115 @@
-.TH XUR.STD.MATH 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.MATH 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.math \- mathematical functions
 .SH SYNOPSIS
 .B use std::math;
 .SH DESCRIPTION
 .B std::math
-provides basic mathematical operations on numbers.
+provides floating-point maths, a few integer helpers, and constants.
+Angles are in radians. Constants are functions:
+.BR math::PI() .
 .SH FUNCTIONS
 .TP
 .B sqrt(x: f64) -> f64
-Square root.
+Square root;
+.B NaN
+for a negative
+.IR x .
 .TP
-.B pow(x: f64, y: f64) -> f64
-Raise
-.I x
-to the power
-.IR y .
+.B pow(base: f64, exp: f64) -> f64
+.I base
+raised to the power
+.IR exp .
+.TP
+.B exp(x: f64) -> f64
+.I e
+raised to the power
+.IR x .
+.TP
+.B ln(x: f64) -> f64
+.TQ
+.B log2(x: f64) -> f64
+.TQ
+.B log10(x: f64) -> f64
+Natural, base-2 and base-10 logarithm.
 .TP
 .B abs(x: f64) -> f64
 Absolute value.
 .TP
 .B min(a: i64, b: i64) -> i64
-The smaller of two integers.
-.TP
+.TQ
 .B max(a: i64, b: i64) -> i64
-The larger of two integers.
+The smaller or larger of two integers.
+.TP
+.B fmin(a: f64, b: f64) -> f64
+.TQ
+.B fmax(a: f64, b: f64) -> f64
+The smaller or larger of two floats. If one is
+.BR NaN ,
+the other is returned.
+.TP
+.B clamp(val: f64, min: f64, max: f64) -> f64
+.I val
+limited to the range
+.RI [ min ", " max ].
+.I min
+must not be greater than
+.IR max .
+.TP
+.B lerp(a: f64, b: f64, t: f64) -> f64
+Linear interpolation:
+.IR "a + (b \- a) * t" .
+.I t
+is not clamped.
+.TP
+.B floor(x: f64) -> f64
+.TQ
+.B ceil(x: f64) -> f64
+Rounds down or up to a whole number.
+.TP
+.B round(x: f64) -> f64
+Rounds to the nearest whole number, halves away from zero
+.RB ( 2.5 " gives " 3.0 ).
+.TP
+.B sin(x: f64) -> f64
+.TQ
+.B cos(x: f64) -> f64
+.TQ
+.B tan(x: f64) -> f64
+Sine, cosine and tangent.
+.TP
+.B asin(x: f64) -> f64
+.TQ
+.B acos(x: f64) -> f64
+.TQ
+.B atan(x: f64) -> f64
+Inverse sine, cosine and tangent.
+.B asin
+and
+.B acos
+return
+.B NaN
+outside [\-1, 1].
+.TP
+.B atan2(y: f64, x: f64) -> f64
+The angle of the point
+.RI ( x ", " y )
+from the positive x axis, in [\-pi, pi].
+.SH CONSTANTS
+.TP
+.B PI() -> f64
+.TQ
+.B TAU() -> f64
+Pi and 2 pi (tau).
+.TP
+.B E() -> f64
+Euler's number,
+.IR e .
+.TP
+.B INFINITY() -> f64
+.TQ
+.B NAN() -> f64
+Positive infinity and not-a-number.
 .SH EXAMPLES
 .nf
 use std::math;
@@ -33,6 +118,8 @@ use std::io;
 fn main() {
     io::println("sqrt(9) = {}", math::sqrt(9.0));
     io::println("2^10 = {}", math::pow(2.0, 10.0));
+    io::println("{}", math::clamp(1.5, 0.0, 1.0));  // 1
+    io::println("{}", math::sin(math::PI() / 2.0)); // 1
 }
 .fi
 .SH SEE ALSO

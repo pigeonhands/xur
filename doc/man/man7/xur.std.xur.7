@@ -1,0 +1,41 @@
+.TH XUR.STD.XUR 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
+.SH NAME
+xur.std.xur \- how the program was started
+.SH SYNOPSIS
+.B use std::xur;
+.SH DESCRIPTION
+.B std::xur
+tells a script which host is running it, so one script can behave
+differently on the command line and inside a stub.
+.SH FUNCTIONS
+.TP
+.B invoked_by() -> str
+Returns the name the host set at startup:
+.B \(dqcli\(dq
+for the
+.B xur
+command,
+.B \(dqstub\(dq
+inside
+.BR xur-stub ,
+and
+.B \(dqweb\(dq
+in the browser build. Returns
+.B \(dqunknown\(dq
+when the host set none, for example when xur is embedded as a library.
+.SH EXAMPLES
+.nf
+use std::io;
+use std::xur;
+
+fn main() {
+    if xur::invoked_by() == "stub" {
+        io::println("running inside a game");
+    } else {
+        io::println("running from {}", xur::invoked_by());
+    }
+}
+.fi
+.SH SEE ALSO
+.BR xur (1),
+.BR xur.std (7)

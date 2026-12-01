@@ -1,0 +1,264 @@
+.TH XUR.STUB 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
+.SH NAME
+xur.stub \- running Xur scripts inside another process
+.SH SYNOPSIS
+.nf
+XUR_STUB_PATH=mod.xur LD_PRELOAD=libxur_stub.so ./game
+xur stub inject \-\-pid 1234 mod.xur
+.fi
+.SH DESCRIPTION
+The Xur stub is a shared library
+.RB ( libxur_stub.so
+on Linux,
+.B xur_stub.dll
+on Windows, built from the
+.B xur\-stub
+crate) that runs Xur scripts inside the process that loads it. Scripts
+get the whole standard library plus the stub-only
+.B std::stub
+modules (see
+.BR MODULES ),
+which hook functions and reach into game engines from the inside.
+.PP
+Inside the stub,
+.B std::xur::invoked_by()
+returns
+.BR \(dqstub\(dq
+(it is
+.B \(dqcli\(dq
+under
+.BR "xur run" ),
+so one script can tell which way it was started.
+.SH LOADING THE STUB
+.TP
+.B LD_PRELOAD
+Start the host with
+.B LD_PRELOAD=/path/to/libxur_stub.so
+(and usually
+.BR XUR_STUB_PATH ).
+The stub's constructor runs before the host's
+.BR main ,
+so scripts can install hooks before the program starts.
+.TP
+.B xur stub inject
+Load the stub into an already running process (Linux x86-64, via
+ptrace) and run a script there; see
+.BR xur (1).
+The stub's constructor still runs on load but, with no script source
+configured in the target, does nothing; the injector then calls the
+exported entry point
+.B xur_stub_run
+with the script's path.
+.TP
+.B xur stub generate\-proxy
+Build a proxy for a library the host loads (PE
+.B .dll
+or ELF
+.BR .so ):
+it forwards the real library's exports to a renamed copy and depends on
+the stub, so the OS loader loads the stub too. Useful where
+.B LD_PRELOAD
+isn't available, e.g. Windows games.
+.TP
+.B xur stub add\-needed
+Add a
+.B DT_NEEDED
+entry for the stub to one of the host's own ELF libraries, so the
+loader loads the stub with it.
+.PP
+The proxy and
+.B DT_NEEDED
+routes load the stub at startup like
+.BR LD_PRELOAD ,
+so its constructor finds scripts the same way.
+.SH FINDING SCRIPTS
+When the stub's constructor runs, it looks for scripts in:
+.IP 1. 4
+.BR XUR_STUB_PATH ,
+if set: a
+.B .xur
+file, or a directory. If it names neither, the stub logs an error and
+runs nothing.
+.IP 2. 4
+Otherwise, a directory named
+.B xur
+beside the host executable
+.RI ( "<host exe dir>" /xur/ ).
+If there is none, the stub logs that and runs nothing.
+.PP
+For a directory, if it has a
+.B main.xur
+only that is run (it can import the rest); otherwise every
+.B *.xur
+file in it is run, in sorted path order. Each script is compiled into
+its own VM, so scripts share no globals. A script with compile errors is
+logged and skipped.
+.SH LIFECYCLE
+.TP
+.B ctor()
+If a script defines
+.BR "fn ctor()" ,
+it runs first, for every script in turn, while the host waits: the
+stub's library constructor blocks until all
+.B ctor()
+functions have returned, so they finish before the host's
+.B main
+starts. Put early hooks here (e.g.
+.BR egui::init() ).
+Keep it short: the host is stalled until it returns. Errors are logged.
+.TP
+.B stub_main()
+Then each script's
+.B fn stub_main()
+\(em or
+.B fn main()
+if it has no
+.B stub_main
+\(em starts on its own background thread, and the host carries on.
+It may run forever (e.g. an overlay's draw loop). Defining
+.B stub_main
+lets one file be both a CLI program
+.RB ( main ,
+for
+.BR "xur run" )
+and a stub payload. A runtime error, or an
+.B Err
+it returns, is logged.
+.PP
+Script threads run with a 256 MiB stack. What a script prints with
+.B std::io
+goes to the host's standard error.
+.PP
+.B xur_stub_run(path)
+is the entry
+.B xur stub inject
+uses: a C function taking a NUL-terminated path to a
+.B .xur
+file or directory. It finds scripts there as above, then runs the
+.B ctor()
+functions and starts the
+.B stub_main()
+threads, all on a new thread of its own, and returns at once. Nothing
+waits for
+.B ctor()
+here, since the host is already running.
+.SH LOGGING
+The stub truncates
+.B /tmp/xur-stub.log
+when it loads, then appends a line for each step (scripts found and
+compiled, compile errors, each script started, errors from
+.BR ctor() " and " stub_main() ).
+Each line also goes to standard error with a
+.B [xur-stub]
+prefix. Rust panics inside the stub are logged with their location and
+a backtrace.
+.PP
+On Unix the stub also installs a crash handler for
+.BR SIGSEGV ,
+.B SIGBUS
+and
+.BR SIGABRT :
+it logs the signal, the faulting address, the instruction pointer and
+the main registers, and the module and offset the instruction pointer is
+in, then re-raises the signal so the process dies as it would have.
+.PP
+Scripts can log to their own file with
+.B std::log
+(see
+.BR xur.std.log (7)).
+.SH MODULES
+On top of
+.BR xur.std (7),
+the stub registers these modules (each behind a cargo feature of
+.BR xur\-stub ,
+all on by default):
+.TP
+.B std::stub::hooking
+Inline function hooks by address or symbol; see
+.BR xur.std.stub.hooking (7).
+.TP
+.B std::stub::il2cpp
+Unity Il2Cpp classes, fields, methods and hooks; see
+.BR xur.std.stub.il2cpp (7).
+.TP
+.B std::stub::unity::egui
+An egui overlay drawn by a Unity game; see
+.BR xur.std.stub.unity.egui (7).
+.TP
+.B std::stub::re::unity::time
+Unity's time scale and frame timing; see
+.BR xur.std.stub.re.unity.time (7).
+.TP
+.B std::stub::coreclr
+Calling, reading and hooking a CoreCLR (.NET) runtime; see
+.BR xur.std.stub.coreclr (7).
+.TP
+.B std::stub::godot
+Attach to a Godot .NET game, run code on its main thread, walk its scene
+tree; see
+.BR xur.std.stub.godot (7).
+.TP
+.B std::stub::overlay::egui
+An egui overlay for any OpenGL or Vulkan game; see
+.BR xur.std.stub.overlay.egui (7).
+.TP
+.B std::stub::unreal
+Unreal Engine 4/5 object and class introspection; see
+.BR xur.std.stub.unreal (7).
+.TP
+.BR std::stub::re::unity ", " std::stub::re::il2cpp_runtime ", " std::stub::re::godot
+Data types of the engine libraries the modules above are built on.
+.SH ENVIRONMENT
+.TP
+.B XUR_STUB_PATH
+The script file or directory to run when the stub loads.
+.TP
+.B LD_PRELOAD
+How to load the stub into a program at launch on Linux.
+.SH FILES
+.TP
+.B /tmp/xur-stub.log
+The stub's log.
+.TP
+.IB "<host exe dir>" /xur/
+Where scripts are looked for when
+.B XUR_STUB_PATH
+isn't set.
+.SH EXAMPLES
+A script that hooks early and then runs alongside the host:
+.PP
+.nf
+use std::log;
+use std::xur;
+
+fn ctor() {
+    // Runs before the host's main; keep it short.
+    log::info("loaded by {}", xur::invoked_by());
+}
+
+fn stub_main() {
+    // Runs on its own thread for as long as it likes.
+}
+
+fn main() {
+    // Only used by `xur run`.
+}
+.fi
+.PP
+Run it at launch, or inject it into a running process:
+.PP
+.nf
+XUR_STUB_PATH=mod.xur LD_PRELOAD=target/release/libxur_stub.so ./game
+xur stub inject \-\-name game mod.xur
+.fi
+.SH SEE ALSO
+.BR xur (1),
+.BR xur.std (7),
+.BR xur.std.stub.coreclr (7),
+.BR xur.std.stub.godot (7),
+.BR xur.std.stub.hooking (7),
+.BR xur.std.stub.il2cpp (7),
+.BR xur.std.stub.overlay.egui (7),
+.BR xur.std.stub.re.unity.time (7),
+.BR xur.std.stub.unity.egui (7),
+.BR xur.std.stub.unreal (7)

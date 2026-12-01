@@ -1,95 +1,136 @@
-.TH XUR.STD.CLI 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.CLI 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.cli \- argument parsing and interactive prompts
 .SH SYNOPSIS
 .B use std::cli;
 .SH DESCRIPTION
 .B std::cli
-provides command-line argument parsing via pico-args and
-interactive terminal prompts via inquire.
-.SH ARGUMENT PARSING
+parses the program's command-line arguments with
+.BR pico-args ,
+draws tables, and asks questions on the terminal with
+.BR inquire .
+The arguments are the ones after the script's path (see
+.BR std::argv ).
+.SH FUNCTIONS
 .TP
-.B cli::args() -> Args
-Parse the program's command-line arguments into an
+.B args() -> Args
+A fresh
 .B Args
-handle.
-.SS Args methods
+holding all of the program's arguments, to take apart piece by piece.
 .TP
-.B contains(flag) -> bool
-Whether
-.I flag
-(e.g.\&
-.BR \(dq\-\-verbose\(dq )
-is present. Consumes it.
+.B parse(specs: list<list<str>>) -> Result<record, str>
+Parses all the arguments at once. Each spec is
+.B [long, kind]
+or
+.BR "[long, short, kind]" ,
+such as
+.BR "[\(dq\-\-out\(dq, \(dq\-o\(dq, \(dqoption\(dq]" .
+.I kind
+is
+.B \(dqflag\(dq
+(a
+.BR bool ),
+.B \(dqoption\(dq
+(an
+.BR Option<str> )
+or
+.B \(dqvalue\(dq
+(a required
+.BR str ).
+The record has a field per spec, named after the long form without its
+dashes and with
+.B \-
+turned into
+.B _
+.RB ( \-\-dry\-run " gives " dry_run ),
+and an empty
+.B rest
+list. Returns
+.B Err
+naming any arguments left over. A missing required value or an option
+without its value is a runtime error.
 .TP
-.B option(name) -> Option<str>
-The value of a named option (e.g.\&
-.BR \(dq\-\-output\(dq ).
-Consumes the flag and its value.
+.B table(headers: list<any>, rows: list<list<any>>) -> str
+A table with rounded box-drawing borders, as a string to print.
+.I headers
+is optional: called with one list, it is the rows. Each cell is shown as
+by
+.BR {} .
+.SH ARGS METHODS
+Each method consumes what it finds, so later calls don't see it.
+A flag is named by one spelling, such as
+.BR \(dq\-\-verbose\(dq ,
+or by two: the short one first, then the long one, as in
+.BR "args.option(\(dq\-o\(dq, \(dq\-\-output\(dq)" .
+Despite the parameter names, the other order trips an assertion in
+.BR pico-args .
 .TP
-.B value(name) -> Result<str, cli::Error>
+.B contains(key: str, short: str) -> bool
+Whether the flag is present anywhere among the arguments.
+.TP
+.B option(key: str, short: str) -> Option<str>
+The value after the option, as in
+.BR "\-\-output out.txt" ,
+or
+.B None
+if it isn't given. The option without a value is a runtime error.
+.TP
+.B value(key: str, short: str) -> Result<str, Error>
 Like
 .BR option ,
-but returns an error if the option is missing.
+but a missing option is
+.BR Err(cli::Error::Arg(message)) .
 .TP
-.B subcommand() -> Result<Option<str>, cli::Error>
-The first free argument, if it does not start with
-.BR \- .
+.B subcommand() -> Result<Option<str>, Error>
+The first remaining argument, if it doesn't start with
+.BR \- ;
+otherwise
+.BR None .
 .TP
-.B free() -> Result<Option<str>, cli::Error>
-The next free (non-flag) argument, or
+.B free() -> Result<Option<str>, Error>
+The next remaining argument, whatever it is, or
 .B None
-if there are none. Errors only if the argument is not valid UTF-8, so thread it
-with
-.BR ? .
+if none are left. Call it after taking the flags and options.
 .TP
-.B remaining() -> [str]
-All remaining arguments, including flags.
+.B remaining() -> list<str>
+Takes all the arguments that are left.
 .TP
-.B finish() -> Result<(), cli::Error>
-Verify that all arguments were consumed. Returns an error naming
-any unexpected arguments.
-.SS Declarative parsing
-.TP
-.B cli::parse(specs) -> Result<record, cli::Error>
-Parse arguments from a list of spec records. Each spec has a
-.B name
-and optional
-.BR short ,
-.BR kind
-.RB ( \(dqflag\(dq ,
-.BR \(dqoption\(dq ,
-.BR \(dqpositional\(dq ),
-and
-.BR default .
-.SH TABLE
-.TP
-.B cli::table(headers, rows)
-Print a formatted table to stdout.
-.I headers
-is a list of column name strings;
-.I rows
-is a list of lists.
+.B finish() -> Result<(), Error>
+Checks that nothing is left:
+.B Err(cli::Error::Unexpected(names))
+if something is.
 .SH PROMPTS
-Interactive prompts that read from the terminal:
+Each prompt waits for the user. If the user cancels (Esc or Ctrl-C) or
+stdin isn't a terminal, it is a runtime error.
 .TP
-.B cli::prompt(message) -> str
-Ask for free-text input.
+.B prompt(message: str) -> str
+Asks for a line of text.
 .TP
-.B cli::confirm(message) -> bool
-Ask a yes/no question.
+.B confirm(message: str) -> bool
+Asks a yes/no question.
 .TP
-.B cli::select(message, options) -> str
-Choose one from a list of options.
+.B select(message: str, options: list<str>) -> str
+Asks the user to pick one of
+.IR options ,
+which must not be empty.
 .TP
-.B cli::multi_select(message, options) -> [str]
-Choose one or more from a list.
+.B multi_select(message: str, options: list<str>) -> list<str>
+Asks the user to pick any number of
+.IR options .
 .TP
-.B cli::password(message) -> str
-Read a password (input is hidden).
+.B password(message: str) -> str
+Asks for text without showing it, and without asking twice.
 .TP
-.B cli::editor(message) -> str
-Open the user's editor and return the text.
+.B editor(message: str) -> str
+Opens an editor
+.RB ( $EDITOR ,
+else
+.BR $VISUAL ,
+else
+.B nano
+or
+.BR notepad )
+and returns the text saved in it.
 .SH EXAMPLES
 .nf
 use std::cli;
@@ -110,8 +151,12 @@ fn main() -> Result<()> {
 .fi
 .SH ERRORS
 .B cli::Error
-is a matchable enum: \fBArg(str)\fR (a bad/missing argument) and
-\fBUnexpected(str)\fR (leftover arguments at finish).
+is a matchable enum:
+.B Arg(str)
+for a missing or unreadable argument, and
+.B Unexpected(str)
+for arguments left over at
+.BR finish .
 .SH SEE ALSO
 .BR xur.std (7),
 .BR xur.std.io (7)

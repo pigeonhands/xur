@@ -1,4 +1,4 @@
-.TH XUR.STD.JSON 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.JSON 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.json \- JSON serialisation
 .SH SYNOPSIS
@@ -12,22 +12,44 @@ and
 .B null
 becomes
 .BR None .
+Parsing and serialising don't round-trip
+.B None
+exactly; see
+.BR stringify .
 .SH FUNCTIONS
 .TP
-.B parse(text) -> Result<value, str>
-Parse a JSON string. Returns the parsed value or an error.
+.B parse(text: str) -> Result<any, str>
+Parses JSON text into a Xur value, or returns
+.B Err
+with the parser's message.
 .TP
-.B stringify(value) -> str
-Serialise a value to a JSON string.
+.B stringify(value: any) -> Result<str, str>
+Serialises
+.I value
+as compact JSON. Records, structs and enum variants become objects keyed
+by field name, with tuple fields named by position, so
+.B Some(3)
+gives
+.B {\(dq0\(dq:3}
+and
+.B None
+gives
+.BR {} .
+Lists and tuples become arrays, bytes an array of numbers, and
+.B ()
+becomes
+.BR null .
+Functions, modules and native objects can't be serialised and give
+.BR Err .
 .SH EXAMPLES
 .nf
 use std::json;
 use std::io;
 
 fn main() -> Result<()> {
-    let data = json::parse("{\\"name\\": \\"xur\\", \\"version\\": 1}")?;
+    let data = json::parse("{\e"name\e": \e"xur\e", \e"version\e": 1}")?;
     io::println("name: {}", data.name);
-    io::println("{}", json::stringify(data));
+    io::println("{}", json::stringify(data)?);
     Ok(())
 }
 .fi

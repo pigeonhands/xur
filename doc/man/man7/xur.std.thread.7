@@ -1,26 +1,35 @@
-.TH XUR.STD.THREAD 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.THREAD 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.thread \- running code in parallel
 .SH SYNOPSIS
 .B use std::thread;
 .SH DESCRIPTION
 .B std::thread
-spawns OS threads that run Xur closures.
+spawns OS threads that run Xur functions and closures. A closure
+captures copies of the variables it uses, so share state through
+.B std::sync
+channels or a
+.BR cell .
 .SH FUNCTIONS
 .TP
-.B spawn(closure) -> JoinHandle
-Start a new thread running
-.IR closure .
+.B spawn(f: fn() -> T) -> JoinHandle
+Starts a new thread that calls
+.IR f .
 .TP
-.B sleep(millis)
-Pause the current thread for
+.B sleep(millis: u64) -> ()
+Pauses the current thread for
 .I millis
 milliseconds.
-.SS JoinHandle methods
+.SS JoinHandle type
 .TP
-.B join() -> Value
-Wait for the thread to finish and return its result. Panics if the thread
-has already been joined.
+.B join() -> T
+Waits for the thread to finish and returns what
+.I f
+returned. If
+.I f
+stopped with a runtime error, so does
+.BR join .
+Joining the same thread twice is a runtime error.
 .SH EXAMPLES
 .nf
 use std::thread;

@@ -1,66 +1,83 @@
-.TH XUR.STD.REGEX 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.REGEX 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.regex \- regular expressions
 .SH SYNOPSIS
 .B use std::regex;
 .SH DESCRIPTION
 .B std::regex
-provides Perl-compatible regular expressions backed by the Rust
+provides regular expressions using the Rust
 .B regex
-crate.
+crate's syntax: Perl-like, but without look-around or backreferences,
+and matching in linear time. Matching works on Unicode text.
 .SH FUNCTIONS
 .TP
-.B regex::new(pattern) -> Result<Regex, regex::Error>
-Compile a regex pattern. Returns Err on invalid syntax.
-.SH REGEX METHODS
+.B new(pattern: str) -> Result<Regex, Error>
+Compiles
+.IR pattern .
+Returns
+.B Err(regex::Error::Invalid(message))
+if it isn't a valid regex.
+.SS Regex type
 .TP
-.B is_match(text) -> bool
+.B is_match(text: str) -> bool
 Whether the pattern matches anywhere in
 .IR text .
 .TP
-.B find(text) -> Option<str>
-The first match as a string, or None.
+.B find(text: str) -> Option<str>
+The first match, or
+.BR None .
 .TP
-.B find_all(text) -> [str]
-All non-overlapping matches.
+.B find_all(text: str) -> list<str>
+All non-overlapping matches, left to right.
 .TP
-.B captures(text) -> Option<[value]>
-Capture groups from the first match. Index 0 is the full match.
-Unmatched groups are
-.BR () .
-Returns None if no match.
+.B captures(text: str) -> Option<list<Option<str>>>
+The groups of the first match: item 0 is the whole match, then one item
+per group, with
+.B None
+for a group that didn't take part. Returns
+.B None
+if there is no match.
 .TP
-.B replace(text, replacement) -> str
-Replace the first match. Use
+.B replace(text: str, replacement: str) -> str
+.TQ
+.B replace_all(text: str, replacement: str) -> str
+Replaces the first match, or every match. In
+.IR replacement ,
 .B $1
-etc. in the replacement to reference capture groups.
+or
+.B ${name}
+inserts a group and
+.B $$
+a literal
+.BR $ .
 .TP
-.B replace_all(text, replacement) -> str
-Replace all matches.
-.TP
-.B split(text) -> [str]
-Split the text around all matches.
+.B split(text: str) -> list<str>
+The pieces of
+.I text
+between matches.
 .SH EXAMPLES
 .nf
 use std::regex;
 use std::io;
 
 fn main() -> Result<()> {
-    let re = regex::new("\\\\d+")?;
+    let re = regex::new("\e\ed+")?;
     io::println("{}", re.find_all("a1 b22 c333"));
     // => ["1", "22", "333"]
 
-    let email = regex::new("(\\\\w+)@(\\\\w+\\\\.\\\\w+)")?;
+    let email = regex::new("(\e\ew+)@(\e\ew+\e\e.\e\ew+)")?;
     match email.captures("user@example.com") {
-        Some(caps) => io::println("{} at {}", caps[1], caps[2]),
+        Some(caps) => io::println("{} at {}", caps[1].unwrap(), caps[2].unwrap()),
         None => io::println("no match"),
     }
     Ok(())
 }
 .fi
 .SH ERRORS
-.B regex::Error::Invalid(msg)
-if the pattern fails to compile.
+.B regex::Error
+has one variant,
+.BR Invalid(str) ,
+with the compiler's message.
 .SH SEE ALSO
 .BR xur.std (7),
 .BR xur.std.str (7)

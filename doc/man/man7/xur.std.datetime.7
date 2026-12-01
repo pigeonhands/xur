@@ -1,104 +1,106 @@
-.TH XUR.STD.DATETIME 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.DATETIME 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.datetime \- date and time
 .SH SYNOPSIS
 .B use std::datetime;
 .SH DESCRIPTION
 .B std::datetime
-provides wall-clock date and time, backed by chrono.
-For monotonic timing, see
+provides wall-clock dates and times, backed by
+.BR chrono .
+A
+.B DateTime
+is a moment with a fixed offset from UTC; arithmetic keeps that offset
+and doesn't follow daylight-saving changes. It prints in RFC\ 3339
+form. For measuring durations, see
 .BR xur.std.time (7).
 .SH FUNCTIONS
 .TP
-.B datetime::now() -> DateTime
-Current local time.
+.B now() -> DateTime
+The current time, in the local time zone's current offset.
 .TP
-.B datetime::utc_now() -> DateTime
-Current UTC time.
+.B utc_now() -> DateTime
+The current time in UTC.
 .TP
-.B datetime::from_timestamp(secs) -> Result<DateTime, datetime::Error>
-DateTime from a Unix timestamp (seconds since epoch, UTC).
+.B from_timestamp(secs: i64) -> Result<DateTime, Error>
+The UTC time
+.I secs
+seconds after the Unix epoch.
 .B Err(datetime::Error::InvalidTimestamp)
-if out of range.
+if it is out of range.
 .TP
-.B datetime::parse(text, [format]) -> Result<DateTime, datetime::Error>
-Parse an RFC 3339 or RFC 2822 string, or with the optional chrono
+.B parse(text: str, format: str) -> Result<DateTime, Error>
+Without
+.IR format ,
+parses an RFC\ 3339 or RFC\ 2822 string, keeping its offset. With a
+.B chrono
 .I format
-string (e.g.\&
-.BR "%Y-%m-%d %H:%M:%S" ).
+string such as
+.BR "\(dq%Y-%m-%d %H:%M:%S\(dq" ,
+parses a date and time with no offset and takes it as UTC; the format
+must include both.
 .B Err(datetime::Error::Parse)
-on failure.
-.SH DATETIME METHODS
+if the text doesn't match.
+.SS DateTime type
 .TP
-.B year() -> int
-Four-digit year.
+.B year() -> i64
+The year.
 .TP
-.B month() -> int
-Month (1\(en12).
+.B month() -> i64
+.TQ
+.B day() -> i64
+The month (1\(en12) and day of the month (1\(en31).
 .TP
-.B day() -> int
-Day of the month (1\(en31).
-.TP
-.B hour() -> int
-Hour (0\(en23).
-.TP
-.B minute() -> int
-Minute (0\(en59).
-.TP
-.B second() -> int
-Second (0\(en59).
+.B hour() -> i64
+.TQ
+.B minute() -> i64
+.TQ
+.B second() -> i64
+The hour (0\(en23), minute (0\(en59) and second (0\(en59).
 .TP
 .B weekday() -> str
-Day name (e.g. "Monday").
+The day's English name, such as
+.BR \(dqMonday\(dq .
 .TP
-.B timestamp() -> int
-Unix timestamp in seconds.
-.TP
-.B timestamp_millis() -> int
-Unix timestamp in milliseconds.
+.B timestamp() -> i64
+.TQ
+.B timestamp_millis() -> i64
+Seconds or milliseconds since the Unix epoch.
 .TP
 .B iso() -> str
-RFC 3339 representation.
+The RFC\ 3339 form, such as
+.BR 2026-12-02T09:30:00+13:00 .
 .TP
-.B format(pattern) -> str
-Format the datetime using a chrono format string.
-.SS Arithmetic
-All arithmetic methods accept negative values and return a new DateTime.
+.B format(fmt: str) -> str
+Formats with a
+.B chrono
+format string, such as
+.BR "\(dq%Y-%m-%d %H:%M\(dq" .
 .TP
-.B add_days(n) -> DateTime
-Add (or subtract)
+.B add_seconds(n: i64) -> DateTime
+.TQ
+.B add_minutes(n: i64) -> DateTime
+.TQ
+.B add_hours(n: i64) -> DateTime
+.TQ
+.B add_days(n: i64) -> DateTime
+.TQ
+.B add_weeks(n: i64) -> DateTime
+A new
+.B DateTime
 .I n
-days.
+units later, or earlier for a negative
+.IR n .
 .TP
-.B add_hours(n) -> DateTime
-Add
+.B add_months(n: i64) -> DateTime
+.TQ
+.B add_years(n: i64) -> DateTime
+A new
+.B DateTime
 .I n
-hours.
-.TP
-.B add_minutes(n) -> DateTime
-Add
-.I n
-minutes.
-.TP
-.B add_seconds(n) -> DateTime
-Add
-.I n
-seconds.
-.TP
-.B add_weeks(n) -> DateTime
-Add
-.I n
-weeks.
-.TP
-.B add_months(n) -> DateTime
-Add
-.I n
-calendar months.
-.TP
-.B add_years(n) -> DateTime
-Add
-.I n
-years.
+calendar months or years later (earlier for a negative
+.IR n ).
+A day past the end of the new month becomes its last day, so 31 January
+plus one month is 28 or 29 February.
 .SH EXAMPLES
 .nf
 use std::datetime;
@@ -110,12 +112,18 @@ fn main() -> Result<()> {
     io::println("weekday: {}", now.weekday());
     io::println("timestamp: {}", now.timestamp());
 
-    let epoch = datetime::from_timestamp(0);
+    let epoch = datetime::from_timestamp(0)?;
     io::println("epoch: {}", epoch.iso());
 
     Ok(())
 }
 .fi
+.SH ERRORS
+.B datetime::Error
+has two variants:
+.B InvalidTimestamp
+and
+.BR Parse .
 .SH SEE ALSO
 .BR xur.std (7),
 .BR xur.std.time (7)

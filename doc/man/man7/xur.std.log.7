@@ -1,95 +1,125 @@
-.TH XUR.STD.LOG 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.LOG 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.log \- structured logging
 .SH SYNOPSIS
 .B use std::log;
 .SH DESCRIPTION
 .B std::log
-provides structured logging backed by the
+emits log events through the
 .B tracing
-ecosystem. A subscriber is configured with a builder, then log
-functions emit events at different severity levels.
+crate. Configure a subscriber with
+.BR subscriber() ,
+install it with
+.BR init() ,
+then log with
+.BR trace ,
+.BR debug ,
+.BR info ,
+.B warn
+and
+.BR error .
+Until a subscriber is installed, events go nowhere unless the host
+program set one up.
 .SH FUNCTIONS
 .TP
 .B subscriber() -> SubscriberBuilder
-Create a new subscriber builder with default settings.
+A new builder with the defaults: level
+.BR info ,
+the full format on stderr, targets and ANSI colours on, file names and
+line numbers off.
 .TP
-.B trace(format, args...) -> ()
-Emit a trace-level event.
-.TP
-.B debug(format, args...) -> ()
-Emit a debug-level event.
-.TP
-.B info(format, args...) -> ()
-Emit an info-level event.
-.TP
-.B warn(format, args...) -> ()
-Emit a warning-level event.
-.TP
-.B error(format, args...) -> ()
-Emit an error-level event.
-.SH ENUMS
-.TP
-.B Level
-Log severity level:
+.B trace(format: str, ...args: any) -> ()
+.TQ
+.B debug(format: str, ...args: any) -> ()
+.TQ
+.B info(format: str, ...args: any) -> ()
+.TQ
+.B warn(format: str, ...args: any) -> ()
+.TQ
+.B error(format: str, ...args: any) -> ()
+Emits an event at that level, with the message formatted as by
+.BR fmt::format .
+With no
+.I args
+the message is used as is.
+.SH LEVEL
+.B log::Level
+is an enum of severities, lowest first:
 .BR Trace ,
 .BR Debug ,
 .BR Info ,
-.BR Warn ,
+.B Warn
+and
 .BR Error .
 .SH SUBSCRIBERBUILDER METHODS
+Each method except
+.B init
+returns a new builder; the original is unchanged.
 .TP
-.B with_max_level(level) -> SubscriberBuilder
-Set the maximum log level.
+.B with_max_level(level: Level | str) -> SubscriberBuilder
+Logs events at
+.I level
+and above.
 .I level
 is a
 .B Level
-enum variant:
-.BR Level::Trace ,
-.BR Level::Debug ,
-.BR Level::Info ,
-.BR Level::Warn ,
-or
-.BR Level::Error .
-Strings
-.RB ( \(dqdebug\(dq
-etc.) are accepted for backwards compatibility.
+or one of the strings
+.BR \(dqtrace\(dq ,
+.BR \(dqdebug\(dq ,
+.BR \(dqinfo\(dq ,
+.B \(dqwarn\(dq
+and
+.BR \(dqerror\(dq ;
+anything else is a runtime error.
 .TP
-.B with_target(bool) -> SubscriberBuilder
-Show or hide the target (module path) in output.
+.B with_target(v: bool) -> SubscriberBuilder
+Shows or hides each event's target. Events from scripts all have the
+target
+.BR xur_std::log .
 .TP
-.B with_file(bool) -> SubscriberBuilder
-Show or hide the source file name.
+.B with_file(v: bool) -> SubscriberBuilder
+.TQ
+.B with_line_number(v: bool) -> SubscriberBuilder
+Shows or hides the source file and line number.
 .TP
-.B with_line_number(bool) -> SubscriberBuilder
-Show or hide the line number.
-.TP
-.B with_ansi(bool) -> SubscriberBuilder
-Enable or disable ANSI colour codes.
+.B with_ansi(v: bool) -> SubscriberBuilder
+Turns ANSI colours on or off. Output to a file never has colours.
 .TP
 .B json() -> SubscriberBuilder
-Output events as JSON.
-.TP
+.TQ
 .B pretty() -> SubscriberBuilder
-Use the pretty (multi-line) output format.
-.TP
+.TQ
 .B compact() -> SubscriberBuilder
-Use the compact (single-line) output format.
+Writes events as JSON lines, in the multi-line pretty format, or in the
+compact single-line format.
 .TP
-.B with_filter(directive) -> SubscriberBuilder
-Apply an
+.B with_filter(filter: str) -> SubscriberBuilder
+Filters events with a
+.B tracing
 .B EnvFilter
-directive, e.g.\&
-.BR \(dqinfo,mymodule=debug\(dq .
+directive such as
+.BR \(dqdebug,xur_std::log=info\(dq ,
+instead of the max level. Directives also apply to Rust code logging in
+the same process, such as a stub's host. If the
+.B RUST_LOG
+environment variable is set, it is used instead.
 .TP
-.B to_file(path) -> SubscriberBuilder
-Write log output to a file instead of stderr.
+.B to_file(path: str) -> SubscriberBuilder
+Appends output to the file at
+.IR path ,
+creating it if needed, instead of writing to stderr.
+.TP
+.B truncate() -> SubscriberBuilder
+With
+.BR to_file ,
+empties the file when the subscriber is installed.
 .TP
 .B to_stderr() -> SubscriberBuilder
-Write log output to stderr (the default).
+Writes output to stderr (the default).
 .TP
 .B init() -> ()
-Install the subscriber as the global default. Call once at startup.
+Installs the subscriber for the whole process. It is a runtime error if
+a subscriber is already installed or the log file can't be opened.
 .SH EXAMPLES
 .nf
 use std::log;

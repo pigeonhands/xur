@@ -1,57 +1,84 @@
-.TH XUR.STD.PATH 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.PATH 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.path \- path manipulation
 .SH SYNOPSIS
 .B use std::path;
 .SH DESCRIPTION
 .B std::path
-provides functions for manipulating filesystem paths as strings.
+works with filesystem paths as strings, using the host's path rules.
+Most functions only look at the string;
+.BR is_dir ,
+.BR is_file ,
+.B exists
+and
+.B absolute
+look at the filesystem and need the
+.B fs
+feature.
 .SH FUNCTIONS
 .TP
-.B join(parts...) -> str
-Join path components. Accepts strings or a list of strings.
+.B join(...parts: str) -> str
+Joins the parts with the path separator. A part that is an absolute
+path replaces everything before it. With no parts it returns
+.BR \(dq\(dq .
 .TP
-.B parent(path) -> Option<str>
-The parent directory, or
+.B parent(path: str) -> Option<str>
+The path without its last component;
 .B None
-for a root path.
+for a root or empty path. A bare file name has the parent
+.BR \(dq\(dq .
 .TP
-.B file_name(path) -> Option<str>
-The final component of the path.
+.B file_name(path: str) -> Option<str>
+The last component, or
+.B None
+if the path ends in
+.BR .. .
 .TP
-.B stem(path) -> Option<str>
-The file name without its extension.
+.B stem(path: str) -> Option<str>
+The file name without its last extension
+.RB ( \(dqarchive.tar\(dq " for " \(dqarchive.tar.gz\(dq ).
 .TP
-.B extension(path) -> Option<str>
-The file extension, without the leading dot.
+.B extension(path: str) -> Option<str>
+The file name's last extension, without the dot
+.RB ( \(dqgz\(dq " for " \(dqarchive.tar.gz\(dq );
+.B None
+if there is none.
 .TP
-.B with_extension(path, ext) -> str
-Replace the extension.
+.B with_extension(path: str, ext: str) -> str
+The path with its extension replaced by
+.IR ext ,
+or added if it has none. An empty
+.I ext
+removes the extension.
 .TP
-.B is_absolute(path) -> bool
-Whether the path is absolute.
+.B is_absolute(path: str) -> bool
+.TQ
+.B is_relative(path: str) -> bool
+Whether the path is absolute or relative.
 .TP
-.B is_relative(path) -> bool
-Whether the path is relative.
+.B components(path: str) -> list<str>
+The components of the path, such as
+.B [\(dq/\(dq, \(dqusr\(dq, \(dqbin\(dq]
+for
+.BR \(dq/usr/bin\(dq .
 .TP
-.B is_dir(path) -> bool
-Whether the path points to a directory.
+.B is_dir(path: str) -> bool
+.TQ
+.B is_file(path: str) -> bool
+Whether the path exists and is a directory, or a file. Symbolic links
+are followed.
 .TP
-.B is_file(path) -> bool
-Whether the path points to a file.
+.B exists(path: str) -> bool
+Whether the path exists.
 .TP
-.B exists(path) -> bool
-Whether the path exists on the filesystem.
-.TP
-.B absolute(path) -> Result<str, io::Error>
-Resolve the path to an absolute path. The error is the shared
+.B absolute(path: str) -> Result<str, Error>
+The canonical absolute form of the path, with symbolic links and
+.BR . / ..
+resolved. The path must exist. The error is the shared
 .BR io::Error " (see " xur.std.io (7)),
-e.g.
+such as
 .B Err(io::Error::NotFound)
 if the path does not exist.
-.TP
-.B components(path) -> [str]
-Split the path into its components.
 .SH EXAMPLES
 .nf
 use std::path;

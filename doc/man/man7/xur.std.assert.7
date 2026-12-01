@@ -1,41 +1,48 @@
-.TH XUR.STD.ASSERT 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.ASSERT 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.assert \- test assertions
 .SH SYNOPSIS
 .B use std::assert;
 .SH DESCRIPTION
 .B std::assert
-provides assertion functions for testing. Each function
-panics with a descriptive message when the assertion fails.
+provides assertion functions for testing. A failed assertion stops the
+program with a runtime error that starts
+.BR "assertion failed" .
+.PP
+Equality is value equality. A fieldless
+.B #[repr]
+enum variant also equals its integer value.
 .SH FUNCTIONS
 .TP
-.B is_eq(left, right) -> ()
+.B is_eq(left: T, right: T) -> ()
 Assert that
 .I left
 equals
-.IR right .
+.IR right ,
+showing both values if not.
 .TP
-.B is_ne(left, right) -> ()
+.B is_ne(left: T, right: T) -> ()
 Assert that
 .I left
 does not equal
 .IR right .
 .TP
-.B is_true(value) -> ()
+.B is_true(value: bool) -> ()
 Assert that
 .I value
 is
 .BR true .
 .TP
-.B is_false(value) -> ()
+.B is_false(value: bool) -> ()
 Assert that
 .I value
 is
 .BR false .
 .TP
-.B fail(message) -> ()
-Unconditionally fail with
-.IR message .
+.B fail(message: any) -> ()
+Always fails, with
+.I message
+in the error if given. It may be any value.
 .SH EXAMPLES
 .nf
 use std::assert;

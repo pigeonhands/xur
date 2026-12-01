@@ -1,4 +1,4 @@
-.TH XUR.STD.STUB.CORECLR 7 "2026-11-23" "xur 0.1.3" "Xur Manual"
+.TH XUR.STD.STUB.CORECLR 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.stub.coreclr \- interact with a live CoreCLR (.NET) game
 .SH SYNOPSIS
@@ -20,151 +20,178 @@ Once attached, all types in this module operate on the live process.
 .SH FUNCTIONS
 .TP
 .B null() -> ManagedObject
-Return a null managed object reference.
+A null managed object reference.
 .TP
-.B from_address(addr: int) -> ManagedObject
+.B from_address(addr: i64) -> ManagedObject
 Wrap a raw memory address as a ManagedObject. No validation is
 performed; the address is trusted.
 .TP
-.B enumerate(obj: ManagedObject) -> Result<[ManagedObject]>
+.B enumerate(obj: ManagedObject) -> Result<list<ManagedObject>, Error>
 Materialize any managed
 .B System.Collections.IEnumerable
 into a list of its elements, using the CLR's own
 .B foreach
 (a helper injected into the running runtime). This reads collections
-whose concrete layout pointer math cannot — compiler-generated lazy
-iterators, LINQ chains, and dictionary views — not just plain arrays and
+whose layout pointer math cannot \(em compiler-generated lazy
+iterators, LINQ chains and dictionary views \(em not just plain arrays and
 .BR List<T> .
 Must be called on the cooperative (engine) thread, and
-.B warm_enumerate
+.B warm_enumerate()
 must have run once off that thread first. Returns an empty list for a
 null argument.
 .TP
-.B warm_enumerate() -> Result<()>
+.B warm_enumerate() -> Result<(), Error>
 JIT-compile and cache the enumerate helper. Call once off the
-cooperative (engine) thread — e.g. at init, alongside other binding
-warm-up — before any
-.B enumerate
+cooperative (engine) thread \(em e.g. at init, alongside other binding
+warm-up \(em before any
+.B enumerate()
 call on that thread. Idempotent.
 .TP
-.B load_library(name: str, bytes: bytes) -> Result<()>
-Inject a dynamically-created .NET assembly, from its raw image bytes,
-into the running runtime. The bytes may come from a file
+.B load_library(name: str, bytes: bytes) -> Result<(), Error>
+Inject a .NET assembly, from its raw image bytes, into the running
+runtime. The bytes may come from a file
 .RB ( std::fs::read ),
 an embedded resource, or a module built elsewhere.
 .I name
 is the assembly name (used for identity on Mono; cosmetic on CoreCLR).
-.SH Runtime METHODS
+.SH ERRORS
+Fallible functions and methods return
+.BR coreclr::Error :
+.B NotInitialized
+(no runtime attached yet),
+.B NullPointer
+(a null MethodPtr),
+.B Unsupported
+(not x86_64),
+.B Clr(message)
+(a CoreCLR operation failed) or
+.B Memory(message)
+(an unreadable address).
+.SH RUNTIME METHODS
 The Runtime handle is obtained from the engine module (e.g.
 .BR godot::init() ).
 .TP
-.B method(assembly, type, name) -> Result<MethodPtr>
+.B method(assembly: str, type_name: str, method: str) -> Result<MethodPtr, Error>
 Resolve a managed method by assembly name, fully qualified type name,
 and method name. Searches loaded assemblies first, then falls back to
 metadata resolution. Fails if the method is not found.
 .TP
-.B find_method(assembly, type, name, param_count) -> Result<MethodPtr>
+.B find_method(assembly: str, type_name: str, method: str, param_count: i64) -> Result<MethodPtr, Error>
 Like
-.B method
-but disambiguates overloads by parameter count.
-Use this when a type has multiple methods with the same name.
+.B method()
+but disambiguates overloads by parameter count, searching loaded
+assemblies only. Use this when a type has several methods with the same
+name.
 .TP
-.B load_assembly(path) -> Result<()>
+.B load_assembly(path: str) -> Result<(), Error>
 Load a .NET assembly from a file path into the runtime.
 .TP
-.B type_names(assembly) -> Result<[str]>
+.B type_names(assembly: str) -> Result<list<str>, Error>
 List all type names in a loaded assembly.
 .TP
-.B method_names(assembly, type) -> Result<[str]>
+.B method_names(assembly: str, type_name: str) -> Result<list<str>, Error>
 List all method names on a type in a loaded assembly.
-.SH MethodPtr METHODS
-A MethodPtr is a resolved native function pointer to a managed method.
-All call variants marshal arguments as integers (pointers) using the
-System V AMD64 ABI and are only supported on x86_64.
+.SH METHODPTR METHODS
+A MethodPtr is a native code pointer to a managed method. Calling and
+hooking use the System V AMD64 ABI and are only supported on x86_64.
 .TP
-.B call(args...) -> int
-Call the method and return the raw integer result.
-Arguments are marshalled as 64-bit integers.
-ManagedObject arguments are passed as their address.
+.B call(...args?: i64 | bool | f64 | ManagedObject | Decimal | ()) -> i64
+Call the method and return the raw integer result. Arguments are
+marshalled to integer registers (see ARGUMENT MARSHALLING).
 .TP
-.B call_ptr(args...) -> ManagedObject
+.B call_ptr(...args?: i64 | bool | f64 | ManagedObject | Decimal | ()) -> ManagedObject
 Call the method and wrap the result as a ManagedObject.
 Use this when the method returns a managed reference.
 .TP
-.B call_float(args...) -> float
-Call the method and return a floating-point result from the
-XMM0 register.
+.B call_float(...args?: i64 | bool | f64 | ManagedObject | Decimal | ()) -> f64
+Call the method and return the floating-point result from XMM0.
 .TP
-.B call_string(args...) -> str
-Call the method and read the return value as a System.String.
-Equivalent to calling
-.B call_ptr
-followed by
-.BR read_string() .
+.B call_string(...args?: i64 | bool | f64 | ManagedObject | Decimal | ()) -> str
+Call the method and read the returned reference as a
+.BR System.String .
+Raises if it can't be read.
 .TP
-.B address() -> int
+.B address() -> i64
 The raw native code address of the method.
 .TP
-.B resolve_jit() -> MethodPtr
-Follow the JIT precode stub to the actual compiled method body.
-Returns a new MethodPtr pointing to the resolved code.
-Fails if the precode cannot be resolved (e.g. the method has
-not been JIT-compiled yet).
+.B looks_jitted() -> bool
+Whether the code at this address looks like a real JIT-compiled body
+rather than a jump/call stub (its first byte isn't a
+.BR jmp ,
+.BR call ,
+or
+.BR int3 ).
+A not-yet-compiled method points at a stub that may be shared with
+unrelated methods, so gate hooks on this. False for a null pointer.
 .TP
-.B patch_precode_target(new_target: MethodPtr) -> ()
+.B resolve_jit() -> Option<MethodPtr>
+Follow the JIT precode stub to the code it currently targets.
+.B None
+for a null pointer, if it doesn't resolve, or off x86_64. A method that
+isn't compiled yet still resolves (to a thunk); check
+.BR looks_jitted() .
+.TP
+.B resolve_jit_body() -> Option<MethodPtr>
+Like
+.BR resolve_jit() ,
+but also sees through a tiered-compilation call-counting stub to the
+method's current native body. Hook this to get the real code rather than
+the Tier0 call counter.
+.TP
+.B patch_precode_target(new_target: MethodPtr) -> Result<(), Error>
 Redirect the JIT precode stub to point at a different method.
 This is a low-level operation for method replacement; prefer
-.B hook
-for most use cases.
+.B hook()
+for most uses.
 .TP
-.B capture_this() -> CapturedRef
+.B capture_this() -> Result<CapturedRef, Error>
 Install a lightweight hook that saves the first argument (the
 .I this
-pointer) of every call into an atomic slot. The hook passes
-through to the original method. Use this to capture object
-references from methods you cannot call yourself, such as
-singleton accessors invoked by the game's own code.
+pointer) of every call into an atomic slot, then runs the original.
+Use this to capture object references from methods you cannot call
+yourself, such as singleton accessors the game calls.
 .TP
-.B hook(callback) -> ()
-Install a hook on the method. The callback's declared parameters are
-marshalled from the call's arguments by their xur types: an
-.B f32 / f64
-from the matching SSE register, a
+.B hook(callback: fn(..) -> Option<i64>) -> ()
+Hook the method. The callback's declared parameters are
+marshalled from the call's arguments by their Xur types: an
+.B f32
+or
+.B f64
+from the next SSE register, a
 .B coreclr::ManagedObject
-or a
+from the next integer register, a
 .B decimal::Decimal
-from the integer registers, and anything else as an
-.BR int .
-So a hook on a method taking a creature and a decimal amount can be written
+from the next two integer registers, and anything else as an
+.B i64
+from the next integer register. So a hook on a method taking a creature
+and a decimal amount can be written
 .BR "|this: coreclr::ManagedObject, amount: decimal::Decimal|" .
 The callback returns
-.B Option<int>
-\(em
 .B None
-passes through to the original,
+to run the original, or
 .B Some(value)
-overrides the return value.
+to skip it and return
+.I value
+(an integer) instead. A callback error is logged and the original runs.
 .TP
-.B hook_args(callback) -> ()
+.B hook_args(callback: fn(..) -> (..)) -> ()
 Like
-.BR hook ,
+.BR hook() ,
 but the callback returns the (possibly modified) arguments \(em a tuple with
 one entry per parameter, or a single value for one parameter \(em which are
 written back before the original runs. Arguments returned unchanged are left
 exactly as they were. Use this to rewrite a call's arguments (e.g. zero a
 damage amount) while letting the method run and return a valid result.
 .TP
-.B peek_bytes(count) -> str
-Read
+.B peek_bytes(count: i64) -> Result<str, Error>
+A hex dump of
 .I count
-bytes at the method address, returning a hex dump string.
-Useful for inspecting JIT precode stubs.
+bytes at the method address. Useful for inspecting JIT precode stubs.
 .TP
-.B read_bytes(count) -> [int]
-Read
+.B read_bytes(count: i64) -> Result<bytes, Error>
 .I count
-raw bytes at the method address as a byte array.
-.SH ManagedObject METHODS
+raw bytes at the method address.
+.SH MANAGEDOBJECT METHODS
 A ManagedObject is a reference to a live .NET object in the game's
 managed heap. Field access uses explicit offsets derived from static
 analysis of the game's assemblies.
@@ -182,7 +209,7 @@ fields are packed at their natural size. Use
 +0 MethodTable, +8 _items (T[] array reference), +16 _size (int32).
 The backing array has: +0 MethodTable, +8 length (nint), +16 elements.
 .TP
-.B address() -> int
+.B address() -> i64
 The raw memory address.
 .TP
 .B is_null() -> bool
@@ -198,31 +225,39 @@ instead of an easy-to-forget
 .B is_null()
 check.
 .TP
-.B read_i64(offset) -> Result<int>
+.B read_i64(offset: i64) -> Result<i64, Error>
 Read a 64-bit integer at the given byte offset.
 .TP
-.B read_i32(offset) -> Result<int>
+.B read_i32(offset: i64) -> Result<i64, Error>
 Read a 32-bit integer at the given byte offset (sign-extended).
 .TP
-.B write_i32(offset, value) -> Result<()>
-Write a 32-bit integer at the given byte offset.
+.B write_i32(offset: i64, value: i64) -> Result<(), Error>
+Write the low 32 bits of
+.I value
+at the given byte offset.
 .TP
-.B read_u8(offset) -> Result<int>
+.B read_u8(offset: i64) -> Result<i64, Error>
 Read a single unsigned byte at the given byte offset.
 .TP
-.B deref(offset) -> ManagedObject
+.B deref(offset: i64) -> ManagedObject
 Read a pointer at the given byte offset and return it as a
-ManagedObject. This is the primary way to follow reference fields.
+ManagedObject \(em the way to follow reference fields. The result may be
+null (check
+.BR is_null() );
+only unreadable memory raises, so calls chain:
+.BR obj.deref(8).deref(16) .
 .TP
-.B read_string() -> Result<str>
-Read this object as a System.String. The object must point to a
-valid .NET string (+8 = length, +12 = UTF-16 chars).
+.B read_string() -> Result<str, Error>
+Read this object as a
+.BR System.String .
+The object must point to a valid .NET string (+8 = length, +12 = UTF-16
+chars).
 .TP
-.B read_bytes(offset, count) -> Result<[int]>
+.B read_bytes(offset: i64, count: i64) -> Result<bytes, Error>
 Read
 .I count
 raw bytes starting at the given offset.
-.SH CapturedRef METHODS
+.SH CAPTUREDREF METHODS
 A CapturedRef is an atomic slot that holds the most recently
 captured
 .I this
@@ -230,35 +265,30 @@ pointer from a
 .BR capture_this() " hook."
 .TP
 .B get() -> ManagedObject
-Read the current captured reference. Returns a null ManagedObject
-if no call has been intercepted yet.
+The current captured reference; null if no call has been intercepted
+yet.
 .SH ARGUMENT MARSHALLING
-.B call
+.BR call() ,
+.BR call_ptr() ,
+.B call_float()
 and
-.B call_ptr
-marshal xur values to 64-bit integers for the System V AMD64 calling
-convention:
-.TP
-.B int
-Passed directly.
-.TP
+.B call_string()
+pass every argument in integer registers (System V AMD64):
+an
+.B i64
+as is; a
 .B bool
-0 or 1.
-.TP
-.B float
-Cast to integer (truncated).
-.TP
+as 0 or 1; an
+.B f64
+cast to an integer (truncated); a
 .B ManagedObject
-Passed as its address.
-.TP
+as its address (checked readable first); a
+.B Decimal
+as the two 64-bit halves of a
+.BR System.Decimal ;
+and
 .B ()
-Passed as 0 (used for null arguments).
-.PP
-Return values are always raw 64-bit integers;
-.B call_ptr
-wraps the result as a ManagedObject, and
-.B call_float
-reads the XMM0 register.
+as 0 (a null argument). Anything else raises.
 .PP
 Static methods take no implicit
 .I this
@@ -322,7 +352,7 @@ fn read_list(list: coreclr::ManagedObject) -> [coreclr::ManagedObject] {
 .nf
 // Capture a singleton reference from the game's own calls
 let get_state = rt.method("asm", "GameState", "get_Instance").unwrap();
-let captured = get_state.capture_this();
+let captured = get_state.capture_this().unwrap();
 
 // Later, read the captured reference
 let state = captured.get();
@@ -357,5 +387,7 @@ coreclr::load_library("Helper", bytes).unwrap();
 let hello = rt.method("Helper", "Helper.Entry", "Hello").unwrap();
 .fi
 .SH SEE ALSO
+.BR xur.stub (7),
+.BR xur.std.stub.godot (7),
 .BR xur.std.stub.hooking (7),
 .BR xur.std.stub.il2cpp (7)

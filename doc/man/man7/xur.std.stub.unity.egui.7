@@ -1,0 +1,148 @@
+.TH XUR.STD.STUB.UNITY.EGUI 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
+.SH NAME
+xur.std.stub.unity.egui \- egui overlay for Unity (Il2Cpp) games
+.SH SYNOPSIS
+.B use std::stub::unity::egui;
+.SH DESCRIPTION
+.B std::stub::unity::egui
+draws an
+.B egui
+immediate-mode GUI inside a Unity Il2Cpp game, rendered by the game itself.
+Call
+.B init()
+in
+.B ctor()
+to install the render hooks, then
+.B run()
+in
+.B stub_main()
+to enter the draw loop.
+.PP
+Each frame the game's render thread hands its egui context to the
+.B run()
+thread and waits until the draw function returns, so the draw function
+runs on the script thread but in lockstep with the game. Work queued for
+the main thread (e.g.
+.BR Method.invoke_on_main() )
+is drained while the render thread waits.
+.PP
+The draw function receives a
+.BR Ctx ;
+its windows, widgets and textures are the
+.B std::gui
+ones \(em see
+.BR xur.std.gui (7).
+This module also gives
+.B Ctx
+a
+.B key(name)
+method that is true while a key is held, read from Unity's input.
+Key names (case-insensitive):
+.BR f1 \(en f6 ,
+.BR escape / esc ,
+.BR space ,
+.BR tab ,
+.BR return / enter ,
+.BR backspace ,
+.BR insert / ins ,
+.BR delete / del ,
+.BR home ,
+.BR end ,
+.BR left ,
+.BR right ,
+.BR up ,
+.BR down ,
+.BR lshift ,
+.BR rshift ,
+.BR lctrl ,
+.BR rctrl ,
+.BR lalt ,
+.BR ralt .
+Unknown names are never pressed.
+.SH FUNCTIONS
+.TP
+.B init() -> ()
+Install the egui render hooks. Call it from
+.BR ctor() ,
+before the game's Il2Cpp runtime starts. It also hooks
+.B Application.Quit
+so
+.B run()
+returns when the game exits.
+.TP
+.B run(draw: fn(Ctx)) -> ()
+Enter the draw loop: calls
+.I draw
+once per rendered frame with a
+.BR Ctx .
+Blocks until the game shuts down. Raises if
+.B init()
+wasn't called. A runtime error in
+.I draw
+is logged and shown in an "xur error" window for that frame; the loop
+keeps going.
+.TP
+.B frame_count() -> i64
+The number of frames the overlay hook has seen since
+.BR init() ,
+counted whether or not
+.B run()
+has started; 0 before
+.BR init() .
+.TP
+.B set_scale(factor: f64) -> Result<(), EguiError>
+Set the overlay's UI scale (1.0 = default). Fails with
+.B EguiError::InvalidScale
+if
+.I factor
+is not positive.
+.TP
+.B register_texture(obj: Object) -> Result<Texture, str>
+Register a Unity texture object (e.g. a
+.B Texture2D
+or
+.BR RenderTexture )
+for drawing with
+.BR Ui.image() .
+Returns a
+.B Texture::User
+handle; the object is GC\-pinned until it is unregistered.
+.TP
+.B unregister_texture(tex: Texture) -> ()
+Release a texture registered with
+.BR register_texture() .
+Other textures are ignored.
+.SH EXAMPLES
+.nf
+use std::stub::unity::egui;
+use std::log;
+
+fn ctor() {
+    egui::init();
+}
+
+fn stub_main() {
+    let visible = true;
+    let f1_down = false;
+
+    egui::run(|ctx| {
+        let f1 = ctx.key("f1");
+        if f1 && !f1_down { visible = !visible; }
+        f1_down = f1;
+        if !visible { return; }
+
+        ctx.window_sized("My Mod", 300.0, |ui| {
+            ui.heading("Hello");
+            if ui.button("Click me") {
+                log::info("clicked!");
+            }
+        });
+    });
+}
+.fi
+.SH SEE ALSO
+.BR xur.stub (7),
+.BR xur.std.gui (7),
+.BR xur.std.stub.il2cpp (7),
+.BR xur.std.stub.overlay.egui (7),
+.BR xur.std.stub.re.unity.time (7)

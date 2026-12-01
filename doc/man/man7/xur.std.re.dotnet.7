@@ -1,314 +1,804 @@
-.TH XUR.STD.RE.DOTNET 7 "2026-12-01" "xur 0.1.7" "Xur Manual"
+.TH XUR.STD.RE.DOTNET 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.re.dotnet \- read, construct and write .NET assemblies
 .SH DESCRIPTION
 .B std::re::dotnet
-reads, constructs and writes .NET (ECMA\-335) assemblies, backed by
-.BR hao .
-.B open(path)
-loads a module and its dependencies;
-.B parse(bytes)
-parses raw bytes without resolving. The returned
-.B Module
-gives every type, method, field, property and event, and can be written back
-out or decompiled to C#.
+reads, builds and writes .NET (ECMA\-335) assemblies.
+.B open
+and
+.B parse
+give a
+.BR Module ,
+which holds every type, method, field, property and event, and can be
+written back out or decompiled to C#.
+.B new
+starts an empty one to build.
 .PP
-Values a script holds \(em
 .BR Module ,
 .BR TypeDefEntry ,
 .BR MethodEntry ,
 .BR FieldEntry ,
-and the rest \(em are opaque handles with the methods below. Plain data types
-reachable from them (signatures, flags, constants) are read straight through
-reflection.
-.SH READING
-.TP
-.B open(path)
-Load an assembly file and resolve its dependencies.
-.TP
-.B parse(bytes)
-Parse an assembly from a byte buffer without resolving.
-.TP
-.B module.name(), module.runtime_version()
-The assembly name and target runtime version.
-.TP
-.B module.all_types(), module.all_methods(), module.all_fields()
-Every type, method or field in the module.
-.TP
-.B module.find_type(type), module.find_type_by_full_name(type), module.resolve_type(type)
-Look up a type; the last is resolver\-aware. The argument is any type name (a
-string, a
-.RB ( namespace ,
-.BR name )
-pair, or a well\-known type \(em see
-.BR "WELL-KNOWN TYPES" ).
-.TP
-.B module.find_method(type, name), module.find_field(type, name)
-Look up a member by its declaring type (a type name) and the member name.
-.TP
-.B module.global_type(), module.corlib_type(type)
-The module's <Module> type, and a core\-library type reference by type name.
-.TP
-.B module.to_csharp()
-Decompile the module to a C# source string.
-.SH TYPES
-A
+.BR PropertyEntry ,
+.BR EventEntry ,
+.BR ParamEntry ,
+.BR BaseTypeRef ,
+.BR MethodBody ,
+.BR MemberToken ,
+.B TypeSigDef
+and
+.B MethodSigDef
+are handles with the methods below.
+They share what they point at: a
 .B TypeDefEntry
-(from
-.BR all_types() ,
-.BR nested_types() ,
-.BR with_nested() )
-exposes:
-.TP
-.B name(), namespace(), full_name(), top_level_namespace()
-Naming.
-.TP
-.B kind()
-The C# classifier \(em
-.BR class ,
-.BR struct ,
-.BR interface ,
-.B enum
+changed through one handle is changed for all.
+Plain data reachable from them (custom attributes, constants, enums) are
+records and enums read through reflection.
+.PP
+Flags come back as integers.
+For each flags set there are two functions:
+.BI name _names( bits )
+lists the names of the flags set in
+.IR bits ,
+and
+.IB name ( names )
+combines a list of names into an integer, failing on an unknown one.
+Names are hao's, which follow the ECMA\-335 spelling, such as
+.BR \(dqPublic\(dq ,
+.B \(dqStatic\(dq
 or
-.BR delegate .
-.TP
-.B is_interface(), is_enum(), is_value_type(), is_delegate(), is_static(), is_nested(), is_visible()
-Predicates.
-.TP
-.B full_name_is(name), extends_type(name)
-Whether the type, or its base, matches a type name. The argument is a full
-.RB \(dq Namespace.Name \(dq
-string, a
-.RB ( namespace ,
-.BR name )
-pair, or a well\-known type (see
-.BR "WELL-KNOWN TYPES" ).
-.TP
-.B base_type()
-The base type as a
-.B BaseTypeRef
-(see below), if any.
-.TP
-.B fields(), methods(), nested_types(), properties(), events()
-The members, as
-.BR FieldEntry ,
-.BR MethodEntry ,
-.BR TypeDefEntry ,
-.B PropertyEntry
+.BR \(dqBeforeFieldInit\(dq .
+Access and layout are multi\-bit fields, so the names of a value list every
+name whose bits are all set: a public method lists
+.BR \(dqFamANDAssem\(dq ,
+.B \(dqFamily\(dq
 and
-.B EventEntry
-handles.
-.TP
-.B find_method(name), find_field(name), enum_underlying_field()
-Member lookup; the last is an enum's backing field.
-.TP
-.B custom_attributes()
-The type's custom attributes (see
-.BR "CUSTOM ATTRIBUTES" ).
+.BR \(dqPublic\(dq .
 .PP
-A
-.B MethodEntry
-exposes
-.BR name() ,
-.BR is_static() ,
-.BR is_public() ,
-.BR is_virtual() ,
-.BR is_abstract() ,
-.BR is_ctor() ,
-.BR is_cctor() ,
-.BR signature() ,
-.BR return_type() ,
-.BR flags() ,
-.BR params() " (names),"
-.BR param_name(i) ,
-.BR parameters() " (as " ParamEntry "),"
-.BR custom_attributes() ,
-and
-.BR body() .
-A method
-.B body()
-has
-.BR size() " and " instructions() .
-.PP
-A
-.B FieldEntry
-exposes
-.BR name() ,
-.BR is_static() ,
-.BR field_type() ,
-.BR signature() ,
-.BR constant() " (the decoded compile-time constant, if any),"
-and
-.BR custom_attributes() .
-.PP
-A
-.B BaseTypeRef
-(from
-.BR base_type() )
-exposes
-.BR full_name() ,
-.BR name() ,
-.BR namespace() ,
-.BR full_name_is(name) ,
-and
-.BR resolve() ,
-which looks the reference up to a
-.BR TypeDefEntry .
-.PP
-.B PropertyEntry
-has
-.BR name() ,
-.BR flags() ,
-.BR getter() ,
-.BR setter() ,
-.BR constant() .
-.B EventEntry
-has
-.BR name() ,
-.BR flags() ,
-.BR event_type() ,
-.BR add() ,
-.BR remove() ,
-.BR fire() .
-.B ParamEntry
-has
-.BR name() ,
-.BR sequence() ,
-.BR flags() ,
-.BR constant() .
-.SH WELL-KNOWN TYPES
+Backed by
+.BR hao .
+.SS Type names, assemblies and well-known types
+Where a function takes a
+.B TypeName
+it accepts a full
+.B \(dqNamespace.Name\(dq
+string (nested types as
+.BR \(dqNamespace.Outer/Inner\(dq ),
+a
+.B (namespace, name)
+pair, a
 .B SystemType
-and
-.B WellKnown
-are hao's well\-known\-type vocabulary, and
-.B WellKnownModule
-its assemblies, registered as real enums.
+such as
 .B SystemType::Object
-names a
+(a type in the
 .B System
-type;
-.B WellKnown::System(SystemType::Object)
-names any well\-known type;
-.B WellKnownModule::SystemConsole
-names an assembly. A well\-known type can be passed anywhere a type name is
-accepted \(em
-.BR full_name_is ,
-.BR extends_type ,
-.BR find_type ,
-.B import_well_known_type
-\(em beside a string or a
-.RB ( namespace ,
-.BR name )
-pair, and a
-.B WellKnownModule
-anywhere an assembly is.
+namespace), or a
+.B WellKnown
+such as
+.BR WellKnown::System(SystemType::Uri) .
 .PP
-.B dotnet::name(value)
-returns the serialize string of a well\-known value
-.RB ( SystemType::Uri
-\(->
-.RB \(dq Uri \(dq );
-.B dotnet::assembly_name(module)
-the assembly name of a
-.BR WellKnownModule ;
-and
-.B dotnet::module_of(type)
-the
+Where it takes an
+.B AssemblyName
+it accepts an assembly name string, a
 .B WellKnownModule
-a well\-known type lives in.
-.SH CUSTOM ATTRIBUTES
-.B type.custom_attributes()
-(also on methods and fields) returns the reflected
-.B CustomAttribute
-values. For each,
+such as
+.B WellKnownModule::SystemConsole
+(which carries the assembly's public\-key token), or either of those paired
+with a
+.B (major, minor, build, revision)
+version.
+Without a version the reference is to version 0.0.0.0.
+.PP
+An
+.B AnyWellKnownMethod
+is a
+.B WellKnownMethod
+such as
+.BR WellKnownMethod::Console(ConsoleMethod::WriteLineStr) ,
+or one of its inner enums on its own, such as
+.BR ConsoleMethod::WriteLineStr .
+These name common base class library methods with their signatures built in.
+.SH FUNCTIONS
 .TP
-.B dotnet::attribute_type_name(attr)
-The attribute's type name.
+.B open(path: str) -> Result<Module, str>
+Load the assembly at
+.IR path ,
+resolving the assemblies it references from the same directory.
 .TP
-.B dotnet::attribute_is_type(attr, name)
-Whether it is a given attribute type (same name argument as
-.BR full_name_is ).
-.SH CONSTRUCTION
+.B parse(bytes: bytes) -> Result<Module, str>
+Parse an assembly held in memory, without resolving its references.
 .TP
-.B new(name, kind)
-A new module;
+.B new(name: str, kind?: str) -> Module
+Start an empty module named
+.I name
+that targets .NET 9.
 .I kind
-is optional, defaulting to
-.BR \(dqdll\(dq ,
-and may be
+is
+.B \(dqdll\(dq
+(the default),
 .B \(dqconsole\(dq
+(or
+.BR \(dqexe\(dq )
 or
-.BR \(dqwindows\(dq .
+.BR \(dqwindows\(dq ;
+anything else raises an error.
 .TP
-.B module.add_assembly_ref(assembly), module.add_type(td), module.set_entry_point(m)
-Add an assembly reference, a constructed type, or set the entry point. The
-assembly is a name string, a
-.B WellKnownModule
-(carrying the stable public\-key token), or either of those plus a
-.RB ( major , minor , build , revision )
-version tuple (see
-.BR "WELL-KNOWN TYPES" ).
+.B static_class(module: Module, namespace: str, name: str) -> TypeDefEntry
+A new public static class (abstract and sealed, extending
+.BR System.Object ).
+Add it to the module with
+.BR Module.add_type() .
 .TP
-.B module.import_method(asm, type, name, sig)
-Import a method, naming the assembly (as above) and the type (a type name);
-returns a member token.
+.B public_static_method(name: str, sig: MethodSigDef, body: MethodBody) -> MethodEntry
+A new public static method with signature
+.I sig
+(from
+.BR dotnet::sig )
+and IL
+.I body
+(from
+.BR dotnet::il ).
 .TP
-.B module.import_well_known_method(method)
-Import a well\-known BCL member by its identity, e.g.\&
-.BR "WellKnownMethod::Console(ConsoleMethod::WriteLineStr)" ,
-with its signature baked in \(em no assembly, type or signature to spell out.
+.B add_method(typedef: TypeDefEntry, method: MethodEntry) -> MethodEntry
+Add a copy of
+.I method
+to
+.I typedef
+and return the added method, which is the one to pass to
+.BR Module.set_entry_point() .
 .TP
-.B module.import_well_known_type(type), module.import_corlib_method(type, name, sig)
-Import a well\-known type (its assembly reference resolved automatically from the
-type's module via
-.BR dotnet::module_of ),
-or a core\-library method.
+.B name(v: WellKnownModule | WellKnown | SystemType) -> str
+The name of a well\-known value: a type's name such as
+.B \(dqUri\(dq
+for
+.BR SystemType::Uri ,
+or a module's variant name such as
+.BR \(dqSystemConsole\(dq .
 .TP
-.B static_class(module, ns, name), public_static_method(name, sig, body), add_method(td, method)
-Build a static class, a public static method, and attach it.
+.B assembly_name(w: WellKnownModule) -> str
+The assembly name of a well\-known module, such as
+.B \(dqSystem.Console\(dq
+for
+.BR WellKnownModule::SystemConsole .
 .TP
-.B module.write()
-Serialise the module to bytes.
-.SS Signatures (dotnet::sig)
-.B void(), bool(), char(), int32(), int64(), float64(), string(), object(), intptr()
-are primitive signatures;
-.B sz_array(elem)
-a single\-dimension array;
-.B method_static(ret, params)
-and
-.B method_instance(ret, params)
-method signatures.
-.SS IL emitter (dotnet::il)
-.B emitter()
-creates an emitter with
-.BR ldstr ,
-.BR call ,
-.BR callvirt ,
-.BR newobj ,
-.BR ldc_i4 ,
-.BR ldarg ,
-.BR ldloc ,
-.BR stloc ,
-.BR ret ,
-.BR pop ,
-.BR dup ,
-.BR ldnull ,
-and
-.B finish()
-to return the method body.
+.B module_of(w: WellKnown) -> WellKnownModule
+The assembly a well\-known type lives in.
+It is worked out per namespace, so a type that lives outside its namespace's
+main assembly gets that main assembly.
+.TP
+.B attribute_type_name(attr: CustomAttribute) -> str
+The full name of a custom attribute's type.
+.TP
+.B attribute_is_type(attr: CustomAttribute, name: TypeName) -> bool
+Whether a custom attribute's type is
+.IR name .
+.TP
+.B type_attributes(names: list<str>) -> Result<u32, str>
+Combine type attribute names into an integer.
+.TQ
+.B type_attributes_names(bits: u32) -> list<str>
+The type attribute names set in
+.IR bits .
+.TP
+.B method_flags(names: list<str>) -> Result<u16, str>
+Combine method attribute names into an integer.
+.TQ
+.B method_flags_names(bits: u16) -> list<str>
+The method attribute names set in
+.IR bits ,
+for example from
+.BR MethodEntry.flags() .
+.TP
+.B field_flags(names: list<str>) -> Result<u16, str>
+Combine field attribute names into an integer.
+.TQ
+.B field_flags_names(bits: u16) -> list<str>
+The field attribute names set in
+.IR bits .
+.TP
+.B param_flags(names: list<str>) -> Result<u16, str>
+Combine parameter attribute names into an integer.
+.TQ
+.B param_flags_names(bits: u16) -> list<str>
+The parameter attribute names set in
+.IR bits ,
+for example from
+.BR ParamEntry.flags() .
+.TP
+.B event_flags(names: list<str>) -> Result<u16, str>
+Combine event attribute names into an integer.
+.TQ
+.B event_flags_names(bits: u16) -> list<str>
+The event attribute names set in
+.IR bits ,
+for example from
+.BR EventEntry.flags() .
+.TP
+.B property_flags(names: list<str>) -> Result<u16, str>
+Combine property attribute names into an integer.
+.TQ
+.B property_flags_names(bits: u16) -> list<str>
+The property attribute names set in
+.IR bits ,
+for example from
+.BR PropertyEntry.flags() .
+.TP
+.B assembly_flags(names: list<str>) -> Result<u32, str>
+Combine assembly flag names into an integer.
+.TQ
+.B assembly_flags_names(bits: u32) -> list<str>
+The assembly flag names set in
+.IR bits .
+.TP
+.B generic_param_flags(names: list<str>) -> Result<u16, str>
+Combine generic parameter attribute names into an integer.
+.TQ
+.B generic_param_flags_names(bits: u16) -> list<str>
+The generic parameter attribute names set in
+.IR bits .
+.SH MODULE METHODS
+.TP
+.B name() -> str
+The module's name, such as
+.BR \(dqGame.dll\(dq .
+.TP
+.B runtime_version() -> str
+The metadata version string, such as
+.BR \(dqv4.0.30319\(dq .
+.TP
+.B all_types() -> list<TypeDefEntry>
+Every type, nested ones included, depth first.
+The first is
+.BR <Module> ,
+which holds global fields and methods.
+.TP
+.B all_methods() -> list<MethodEntry>
+Every method of every type.
+.TP
+.B all_fields() -> list<FieldEntry>
+Every field of every type.
+.TP
+.B find_type(ty: TypeName) -> Option<TypeDefEntry>
+The top\-level type named
+.IR ty .
+.TP
+.B find_type_by_full_name(ty: TypeName) -> Option<TypeDefEntry>
+The type named
+.IR ty ,
+nested types included
+.RB ( \(dqNamespace.Outer/Inner\(dq ).
+.TP
+.B resolve_type(ty: TypeName) -> Option<TypeDefEntry>
+Like
+.BR find_type() ,
+but also follows type forwarders into the loaded assemblies this one
+references.
+.TP
+.B find_method(ty: TypeName, name: str) -> Option<MethodEntry>
+The first method named
+.I name
+in the type named
+.I ty
+(found as by
+.BR find_type_by_full_name() ).
+.TP
+.B find_field(ty: TypeName, name: str) -> Option<FieldEntry>
+The field named
+.I name
+in the type named
+.IR ty .
+.TP
+.B global_type() -> Option<TypeDefEntry>
+The
+.B <Module>
+type, which holds global fields and methods.
+.TP
+.B original_image() -> bytes
+The bytes the module was loaded from.
+.TP
+.B to_csharp() -> str
+Decompile the module to C# source.
+.TP
+.B write() -> Result<bytes, str>
+Serialize the module, with any changes, to a PE image.
+.TP
+.B write_to_path(path: str) -> Result<(), str>
+Serialize the module and write it to
+.IR path .
+.TP
+.B add_assembly_ref(assembly: AssemblyName) -> ()
+Add a reference to an assembly, unless there already is one.
+.TP
+.B add_type(typedef: TypeDefEntry) -> ()
+Add a type built with
+.B static_class()
+to the module.
+.TP
+.B set_entry_point(method: MethodEntry) -> ()
+Make
+.I method
+the program's entry point.
+.TP
+.B corlib_type(ty: TypeName) -> Result<BaseTypeRef, str>
+A reference to a type in the core library, such as
+.BR \(dqSystem.Object\(dq .
+.TP
+.B import_method(assembly: AssemblyName, type_name: TypeName, method_name: str, sig: MethodSigDef) -> Result<MemberToken, str>
+A token for method
+.I method_name
+with signature
+.I sig
+on type
+.I type_name
+in
+.IR assembly ,
+for
+.BR Emitter.call() .
+Add the assembly with
+.B add_assembly_ref()
+first.
+.TP
+.B import_corlib_method(ty: TypeName, name: str, sig: MethodSigDef) -> Result<MemberToken, str>
+A token for method
+.I name
+with signature
+.I sig
+on a core library type, such as
+.BR System.Math::Max .
+.TP
+.B import_well_known_method(method: AnyWellKnownMethod) -> Result<MemberToken, str>
+A token for a well\-known method, such as
+.BR ConsoleMethod::WriteLineStr ,
+with no assembly, type or signature to spell out.
+.TP
+.B import_well_known_type(ty: WellKnown) -> Result<BaseTypeRef, str>
+A reference to a well\-known type, adding a reference to the assembly it lives
+in (see
+.BR module_of() ).
+.SH TYPEDEFENTRY METHODS
+A type defined in a module.
+.TP
+.B name() -> str
+The type's name, such as
+.BR \(dqProgram\(dq .
+.TP
+.B namespace() -> str
+The type's namespace; empty for a nested type.
+.TP
+.B full_name() -> str
+.BR \(dqNamespace.Name\(dq ,
+or
+.B \(dqNamespace.Outer/Inner\(dq
+for a nested type.
+.TP
+.B top_level_namespace() -> str
+The namespace of the outermost declaring type, for nested types.
+.TP
+.B full_name_is(name: TypeName) -> bool
+Whether this type's namespace and name are
+.IR name .
+.TP
+.B extends_type(name: TypeName) -> bool
+Whether this type's direct base type is
+.IR name .
+.TP
+.B base_type() -> Option<BaseTypeRef>
+The direct base type, if any.
+.TP
+.B kind() -> TypeKind
+Which kind of type it is: class, struct (value type), interface, enum or
+delegate.
+.TP
+.B is_interface() -> bool
+Whether it is an interface.
+.TP
+.B is_enum() -> bool
+Whether it extends
+.BR System.Enum .
+.TP
+.B is_value_type() -> bool
+Whether it is a struct or enum.
+.TP
+.B is_delegate() -> bool
+Whether it extends
+.BR System.MulticastDelegate .
+.TP
+.B is_static() -> bool
+Whether it is a static class: abstract and sealed, and not an interface.
+.TP
+.B is_nested() -> bool
+Whether it is declared inside another type.
+.TP
+.B is_visible() -> bool
+Whether it is public, and if nested, only inside other visible types.
+.TP
+.B fields() -> list<FieldEntry>
+The type's fields.
+.TP
+.B methods() -> list<MethodEntry>
+The type's methods.
+.TP
+.B properties() -> list<PropertyEntry>
+The type's properties.
+.TP
+.B events() -> list<EventEntry>
+The type's events.
+.TP
+.B nested_types() -> list<TypeDefEntry>
+The types declared directly inside this one.
+.TP
+.B with_nested() -> list<TypeDefEntry>
+This type and every type nested in it, depth first.
+.TP
+.B find_method(name: str) -> Option<MethodEntry>
+The first method named
+.IR name .
+.TP
+.B find_field(name: str) -> Option<FieldEntry>
+The field named
+.IR name .
+.TP
+.B enum_underlying_field() -> Option<FieldEntry>
+For an enum, the instance field
+.RB ( value__ )
+whose type is the enum's underlying type.
+.TP
+.B custom_attributes() -> list<CustomAttribute>
+The type's custom attributes.
+.SH METHODENTRY METHODS
+.TP
+.B name() -> str
+The method's name;
+.B \(dq.ctor\(dq
+for a constructor.
+.TP
+.B signature() -> MethodSigDef
+The method's signature.
+.TP
+.B return_type() -> TypeSigDef
+The return type from its signature.
+.TP
+.B flags() -> i64
+Its method attributes; see
+.BR method_flags_names() .
+.TP
+.B is_static() -> bool
+Whether it is static.
+.TP
+.B is_public() -> bool
+Whether its access is public.
+.TP
+.B is_virtual() -> bool
+Whether it is virtual.
+.TP
+.B is_abstract() -> bool
+Whether it is abstract.
+.TP
+.B is_ctor() -> bool
+Whether it is an instance constructor
+.RB ( .ctor ).
+.TP
+.B is_cctor() -> bool
+Whether it is a static constructor
+.RB ( .cctor ).
+.TP
+.B params() -> list<str>
+The names of its parameter rows.
+.TP
+.B param_name(index: usize) -> str
+The name of parameter
+.I index
+(from 0, not counting
+.BR this ),
+or
+.BI arg index
+if it has no name.
+.TP
+.B parameters() -> list<ParamEntry>
+Its parameter rows.
+.TP
+.B body() -> Option<MethodBody>
+Its IL body;
+.B None
+for abstract, extern and runtime methods.
+.TP
+.B custom_attributes() -> list<CustomAttribute>
+The method's custom attributes.
+.SH METHODBODY METHODS
+.TP
+.B size() -> i64
+The number of IL instructions (not bytes).
+.TP
+.B instructions() -> list<str>
+The instructions as text, such as
+.BR \(dqIL_0002:\ call\ System.Console::WriteLine\(dq .
+The
+.B IL_
+labels number instructions by index, not byte offset.
+.SH FIELDENTRY METHODS
+.TP
+.B name() -> str
+The field's name.
+.TP
+.B is_static() -> bool
+Whether it is static.
+.TP
+.B field_type() -> TypeSigDef
+The field's type.
+.TP
+.B signature() -> TypeSigDef
+The field's type; the same as
+.BR field_type() .
+.TP
+.B constant() -> Option<ConstantValue>
+The field's compile\-time constant (a
+.B const
+or enum member), if it has one.
+.TP
+.B custom_attributes() -> list<CustomAttribute>
+The field's custom attributes.
+.SH PROPERTYENTRY METHODS
+.TP
+.B name() -> str
+The property's name.
+.TP
+.B flags() -> i64
+Its property attributes; see
+.BR property_flags_names() .
+.TP
+.B getter() -> Option<MethodEntry>
+The
+.B get
+accessor, if any.
+.TP
+.B setter() -> Option<MethodEntry>
+The
+.B set
+accessor, if any.
+.TP
+.B constant() -> Option<ConstantValue>
+The property's default value, if it has one.
+.SH EVENTENTRY METHODS
+.TP
+.B name() -> str
+The event's name.
+.TP
+.B flags() -> i64
+Its event attributes; see
+.BR event_flags_names() .
+.TP
+.B event_type() -> Option<BaseTypeRef>
+The event's delegate type.
+.TP
+.B add() -> Option<MethodEntry>
+The
+.B add
+accessor.
+.TP
+.B remove() -> Option<MethodEntry>
+The
+.B remove
+accessor.
+.TP
+.B fire() -> Option<MethodEntry>
+The
+.B raise
+accessor, which C# never emits.
+.SH PARAMENTRY METHODS
+.TP
+.B name() -> str
+The parameter's name.
+.TP
+.B sequence() -> i64
+Its position: 0 for the return value, 1 for the first parameter.
+.TP
+.B flags() -> i64
+Its parameter attributes (in, out, optional...); see
+.BR param_flags_names() .
+.TP
+.B constant() -> Option<ConstantValue>
+Its default value, if it has one.
+.SH BASETYPEREF METHODS
+A reference to a type: one defined in this module, one in another assembly,
+or a generic instance.
+.TP
+.B name() -> str
+The type's name.
+.TP
+.B namespace() -> str
+The type's namespace.
+.TP
+.B full_name() -> str
+.BR \(dqNamespace.Name\(dq ,
+or the signature for a generic instance.
+.TP
+.B full_name_is(name: TypeName) -> bool
+Whether the type is
+.IR name .
+.TP
+.B resolve() -> Option<TypeDefEntry>
+The type's definition, if it is in this module or a loaded referenced one.
+.B None
+for a generic instance.
 .SH EXAMPLES
-.EX
+List every type and method:
+.PP
+.RS
+.nf
 use std::io;
 use std::re::dotnet;
 
-let loaded = dotnet::parse(dotnet::new(\(dqExample\(dq).write()?)?;
-for ty in loaded.all_types() {
-    io::println(\(dq{} {}\(dq, ty.kind(), ty.full_name());
-    for method in ty.methods() {
-        io::println(\(dq  {}\(dq, method.name());
+fn main() -> Result<(), str> {
+    let module = dotnet::open("Game.dll")?;
+    for ty in module.all_types() {
+        io::println("{} {}", ty.kind(), ty.full_name());
+        for method in ty.methods() {
+            let flags = dotnet::method_flags_names(method.flags());
+            io::println("  {} {}", method.name(), flags);
+        }
     }
+    Ok(())
 }
-.EE
+.fi
+.RE
+.PP
+Build a console app that prints a line:
+.PP
+.RS
+.nf
+use std::re::dotnet;
+use std::re::dotnet::{ConsoleMethod, WellKnownModule};
+
+fn main() -> Result<(), str> {
+    let sig = dotnet::sig;
+    let module = dotnet::new("Hello", "console");
+    module.add_assembly_ref(WellKnownModule::SystemConsole);
+    let write_line = module.import_well_known_method(ConsoleMethod::WriteLineStr)?;
+    let body = {
+        let e = dotnet::il::emitter();
+        e.ldstr("Hello from Xur!");
+        e.call(write_line);
+        e.ldc_i4(0);
+        e.ret();
+        e.finish()
+    };
+    let main_sig = sig::method_static(sig::int32(), [sig::sz_array(sig::string())]);
+    let main = dotnet::public_static_method("Main", main_sig, body);
+    let program = dotnet::static_class(module, "Hello", "Program");
+    let entry = dotnet::add_method(program, main);
+    module.add_type(program);
+    module.set_entry_point(entry);
+    module.write_to_path("Hello.dll")?;
+    Ok(())
+}
+.fi
+.RE
+.SH SUBMODULES
+.SS std::re::dotnet::sig \(em type and method signatures
+Signatures for
+.BR import_method() ,
+.B import_corlib_method()
+and
+.BR public_static_method() .
+.TP
+.B void() -> TypeSigDef
+.BR void ,
+for a return type.
+.TP
+.B bool() -> TypeSigDef
+.BR System.Boolean .
+.TP
+.B char() -> TypeSigDef
+.BR System.Char .
+.TP
+.B int32() -> TypeSigDef
+.BR System.Int32 .
+.TP
+.B int64() -> TypeSigDef
+.BR System.Int64 .
+.TP
+.B float64() -> TypeSigDef
+.BR System.Double .
+.TP
+.B string() -> TypeSigDef
+.BR System.String .
+.TP
+.B object() -> TypeSigDef
+.BR System.Object .
+.TP
+.B intptr() -> TypeSigDef
+.BR System.IntPtr ,
+a native\-sized integer.
+.TP
+.B sz_array(elem: TypeSigDef) -> TypeSigDef
+A one\-dimensional, zero\-based array of
+.IR elem ,
+such as
+.BR string[] .
+.TP
+.B method_static(ret: TypeSigDef, params: list<TypeSigDef>) -> MethodSigDef
+The signature of a static method returning
+.I ret
+and taking
+.IR params .
+.TP
+.B method_instance(ret: TypeSigDef, params: list<TypeSigDef>) -> MethodSigDef
+The same for an instance method, which also takes
+.BR this .
+.SS std::re::dotnet::il \(em an IL emitter
+Builds a
+.B MethodBody
+one instruction at a time.
+Each call appends an instruction, picking the shortest encoding;
+.B finish
+returns the body.
+.TP
+.B emitter() -> Emitter
+A new, empty emitter.
+.SS Emitter methods
+.TP
+.B ldstr(s: str) -> ()
+Push the string
+.IR s .
+.TP
+.B ldc_i4(v: i64) -> ()
+Push
+.I v
+as a 32\-bit integer (truncated if it doesn't fit).
+.TP
+.B ldnull() -> ()
+Push
+.BR null .
+.TP
+.B ldarg(i: i64) -> ()
+Push argument
+.I i
+(argument 0 is
+.B this
+in an instance method).
+.TP
+.B ldloc(i: i64) -> ()
+Push local variable
+.IR i .
+.TP
+.B stloc(i: i64) -> ()
+Pop into local variable
+.IR i .
+.TP
+.B call(token: MemberToken) -> ()
+Call the method
+.I token
+names (from
+.B Module.import_method()
+and friends).
+.TP
+.B callvirt(token: MemberToken) -> ()
+Call it virtually.
+.TP
+.B newobj(token: MemberToken) -> ()
+Create an object with the constructor
+.I token
+names.
+.TP
+.B dup() -> ()
+Duplicate the value on top of the stack.
+.TP
+.B pop() -> ()
+Discard the value on top of the stack.
+.TP
+.B ret() -> ()
+Return from the method.
+.TP
+.B finish() -> MethodBody
+The finished body.
+The emitter can't be used afterwards; calling
+.B finish
+again raises an error.
+.SH BUGS
+The emitter can't declare local variables, so a body that uses
+.B ldloc
+or
+.B stloc
+has no locals to refer to.
 .SH SEE ALSO
 .BR xur.std.re (7),
 .BR xur.std.re.dotnet.il2cpp (7),

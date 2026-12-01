@@ -1,71 +1,190 @@
-.TH XUR.STD.STR 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.STR 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.str \- string methods
+.SH SYNOPSIS
+.B use std::str;
 .SH DESCRIPTION
-These are methods on string values. They are not imported from a module;
-they are available on any
+The methods below are on string values. They are available on any
 .B str
-value directly.
-.SH METHODS
+value directly, without importing a module. The
+.B std::str
+module adds the
+.B chr
+function and the
+.B str::Error
+type.
+.PP
+Strings are UTF\-8. Lengths, indices and offsets count characters
+(Unicode scalar values), not bytes: \fB"αβ".len()\fR is 2. Strings never
+change; methods that edit return a new string.
+.PP
+.BR slice ,
+.B insert
+and
+.B remove
+take indices that may be negative, counting from the end:
+\-1 is the position before the last character. Indices past either end
+are clamped to the string, so these methods never fail.
+.SH FUNCTIONS
+.TP
+.B str::chr(codepoint: u32) -> Result<str, Error>
+The one\-character string for the Unicode codepoint
+.IR codepoint :
+\fBstr::chr(65)\fR is \fB"A"\fR. A surrogate or a value above 0x10FFFF
+gives
+.BR Err(str::Error::InvalidCodepoint) .
+.SH STR METHODS
 .TP
 .B len() -> i64
-Number of characters (Unicode scalar values).
+The number of characters.
 .TP
 .B is_empty() -> bool
-Whether the string is empty.
+Whether the string has no characters.
+.TP
+.B chars() -> list<str>
+The characters, each as a one\-character string.
+.TP
+.B bytes() -> list<i64>
+The UTF\-8 bytes, each as an integer 0\(en255.
+.TP
+.B to_bytes() -> bytes
+The UTF\-8 bytes as a
+.B bytes
+buffer.
+.TP
+.B ord() -> Result<u32, Error>
+The Unicode codepoint of a one\-character string:
+\fB"A".ord()\fR is \fBOk(65)\fR. Any other length gives
+.BR Err(str::Error::NotSingleChar) .
 .TP
 .B to_upper() -> str
-Convert to uppercase.
+The string in uppercase, using Unicode case rules.
 .TP
 .B to_lower() -> str
-Convert to lowercase.
+The string in lowercase, using Unicode case rules.
 .TP
 .B trim() -> str
-Remove leading and trailing whitespace.
+The string without leading and trailing whitespace.
 .TP
-.B contains(part) -> bool
-Whether the string contains
-.IR part .
+.B trim_start() -> str
+The string without leading whitespace.
 .TP
-.B starts_with(prefix) -> bool
-Whether the string starts with
+.B trim_end() -> str
+The string without trailing whitespace.
+.TP
+.B contains(part: str) -> bool
+Whether
+.I part
+occurs in the string.
+.TP
+.B starts_with(prefix: str) -> bool
+Whether the string begins with
 .IR prefix .
 .TP
-.B ends_with(suffix) -> bool
+.B ends_with(suffix: str) -> bool
 Whether the string ends with
 .IR suffix .
 .TP
-.B replace(from, to) -> str
-Replace all occurrences of
+.B find(needle: str) -> Option<i64>
+The character index of the first occurrence of
+.IR needle ,
+or
+.BR None .
+.TP
+.B rfind(needle: str) -> Option<i64>
+The character index of the last occurrence of
+.IR needle ,
+or
+.BR None .
+.TP
+.B replace(from: str, to: str) -> str
+The string with every occurrence of
 .I from
-with
+replaced by
 .IR to .
 .TP
-.B split(separator) -> [str]
-Split the string by
-.I separator
-into a list.
+.B split(separator: str) -> list<str>
+The pieces between occurrences of
+.IR separator .
+Empty pieces are kept: \fB"a,,b".split(",")\fR is
+\fB["a", "", "b"]\fR.
 .TP
-.B lines() -> [str]
-Split the string into lines.
+.B lines() -> list<str>
+The lines of the string, split at \fB\\n\fR or \fB\\r\\n\fR. A final
+line ending does not add an empty line.
 .TP
-.B repeat(n) -> str
-Repeat the string
+.B repeat(n: u32) -> str
+The string repeated
 .I n
 times.
 .TP
-.B pad_left(width, fill) -> str
-Pad the string on the left with
-.I fill
-characters until it reaches
+.B pad_left(width: usize, fill: str) -> str
+.TQ
+.B pad_right(width: usize, fill: str) -> str
+The string padded on the left or right to
 .I width
-characters.
+characters, repeating the characters of
+.I fill
+as needed. A string already
+.I width
+long or longer, or an empty
+.IR fill ,
+leaves the string unchanged.
 .TP
-.B parse_int() -> Result<i64, str::Error>
-Parse the string as an integer.
+.B slice(start: i64, end: i64) -> str
+The characters from
+.I start
+up to, not including,
+.IR end .
+\fB"hello".slice(1, 4)\fR is \fB"ell"\fR and
+\fB"hello".slice(0, -1)\fR is \fB"hell"\fR. When
+.I start
+is not before
+.IR end ,
+the result is empty.
 .TP
-.B parse_float() -> Result<f64, str::Error>
-Parse the string as a float.
+.B insert(index: i64, substr: str) -> str
+The string with
+.I substr
+inserted before the character at
+.IR index :
+\fB"helo".insert(3, "l")\fR is \fB"hello"\fR.
+.TP
+.B remove(start: i64, end: i64) -> str
+The string without the characters from
+.I start
+up to, not including,
+.IR end :
+\fB"hello".remove(1, 4)\fR is \fB"ho"\fR. When
+.I start
+is not before
+.IR end ,
+the string is unchanged.
+.TP
+.B parse_int() -> Result<i64, Error>
+The string, without surrounding whitespace, as a decimal integer.
+Anything else gives
+.BR Err(str::Error::Parse) .
+.TP
+.B parse_hex() -> Result<i64, Error>
+The string, without surrounding whitespace and an optional
+\fB0x\fR or \fB0X\fR prefix, as a hexadecimal integer:
+\fB"0xff".parse_hex()\fR is \fBOk(255)\fR. Anything else gives
+.BR Err(str::Error::Parse) .
+.TP
+.B parse_float() -> Result<f64, Error>
+The string, without surrounding whitespace, as a float.
+Anything else gives
+.BR Err(str::Error::Parse) .
+.TP
+.B from_hex() -> Result<bytes, Error>
+Parses the string as pairs of hex digits, ignoring whitespace, the same
+as
+.BR bytes::from_hex .
+The error is a
+.BR bytes::Error :
+.B BadHex
+for an odd number of digits or a non\-hex character.
 .SH EXAMPLES
 .nf
 use std::io;
@@ -80,7 +199,14 @@ fn main() {
 .fi
 .SH ERRORS
 .B str::Error
-is a matchable enum: \fBInvalidCodepoint\fR (chr), \fBNotSingleChar\fR (ord),
-\fBParse\fR (parse_int/parse_hex/parse_float).
+is an enum to match on:
+.B InvalidCodepoint
+(\fBstr::chr\fR),
+.B NotSingleChar
+(\fBord\fR) and
+.B Parse
+(\fBparse_int\fR, \fBparse_hex\fR, \fBparse_float\fR).
 .SH SEE ALSO
-.BR xur.std (7)
+.BR xur.std (7),
+.BR xur.std.bytes (7),
+.BR xur.std.fmt (7)

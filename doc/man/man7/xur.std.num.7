@@ -1,54 +1,83 @@
-.TH XUR.STD.NUM 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.NUM 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.num \- integer and float methods
 .SH DESCRIPTION
 These are methods on integer and float values, available directly without
-importing a module.
-.SS Integer methods (i64)
+importing a module. In each signature
+.I x
+is the value the method is called on: \fB3.min(5)\fR calls
+.B min
+with
+.I x
+= 3 and
+.I y
+= 5. Wrap a negative literal in parentheses to call a method on it:
+\fB(-5).abs()\fR.
+.PP
+Integer methods work on 64\-bit signed values. Overflow is not checked:
+\fB2.pow(70)\fR, or
+.B abs
+of the smallest i64, wraps around in a release build of xur and stops the
+program with a panic in a debug build.
+.SH INT METHODS
 .TP
-.B abs() -> i64
-Absolute value.
+.B abs(x: i64) -> i64
+The absolute value.
 .TP
-.B pow(exp: u32) -> i64
-Raise to the power
+.B pow(x: i64, exp: u32) -> i64
+.I x
+raised to the power
 .IR exp .
 .TP
-.B min(other) -> i64
-The smaller of the two.
+.B min(x: i64, y: i64) -> i64
+The smaller of
+.I x
+and
+.IR y .
 .TP
-.B max(other) -> i64
-The larger of the two.
+.B max(x: i64, y: i64) -> i64
+The larger of
+.I x
+and
+.IR y .
 .TP
-.B to_float() -> f64
-Convert to a float.
+.B to_float(x: i64) -> f64
+The value as a float. Integers beyond 2^53 lose precision.
 .TP
-.B to_string() -> str
-Decimal string representation.
+.B to_string(x: i64) -> str
+The value in decimal: \fB"-42"\fR.
 .TP
-.B to_hex() -> str
-Lowercase hexadecimal string representation.
-.SS Float methods (f64)
+.B to_hex(x: i64) -> str
+The value in lowercase hexadecimal without a \fB0x\fR prefix:
+\fB255.to_hex()\fR is \fB"ff"\fR. A negative value is shown as its 64\-bit
+two's complement: \fB(-1).to_hex()\fR is \fB"ffffffffffffffff"\fR.
+.SH FLOAT METHODS
 .TP
-.B abs() -> f64
-Absolute value.
+.B abs(x: f64) -> f64
+The absolute value.
 .TP
-.B sqrt() -> f64
-Square root.
+.B sqrt(x: f64) -> f64
+The square root. A negative value gives NaN.
 .TP
-.B floor() -> f64
-Round toward negative infinity.
+.B floor(x: f64) -> f64
+The largest whole number not greater than
+.IR x .
 .TP
-.B ceil() -> f64
-Round toward positive infinity.
+.B ceil(x: f64) -> f64
+The smallest whole number not less than
+.IR x .
 .TP
-.B round() -> f64
-Round to the nearest integer (half away from zero).
+.B round(x: f64) -> f64
+The nearest whole number, rounding halves away from zero:
+\fB2.5.round()\fR is 3 and \fB(-2.5).round()\fR is \-3.
 .TP
-.B to_int() -> i64
-Truncate to an integer.
+.B to_int(x: f64) -> i64
+The value as an integer, dropping the fraction (toward zero). Values
+beyond the i64 range give the largest or smallest i64, and NaN gives 0.
 .TP
-.B to_string() -> str
-String representation.
+.B to_string(x: f64) -> str
+The value as a string. Whole numbers have no fraction:
+\fB3.0.to_string()\fR is \fB"3"\fR.
 .SH EXAMPLES
 .nf
 use std::io;

@@ -1,49 +1,98 @@
-.TH XUR.STD.IO 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.IO 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.io \- console I/O
 .SH SYNOPSIS
+.nf
 .B use std::io;
+.B use std::io::c;
+.fi
 .SH DESCRIPTION
 .B std::io
-provides formatted printing to stdout. Format strings use
+prints formatted text to stdout and stderr. Format strings use
 .B {}
-as placeholders, replaced by the next argument's display form.
-Literal braces are written as
-.B {{
-and
-.BR }} .
+as placeholders, replaced by the next argument's display form, and
+.B {:x}
+or
+.B {:X}
+for an integer in hex; see
+.BR xur.std.fmt (7).
+.PP
+When no arguments follow the format string it is printed as is, so
+.B io::println(\(dq{}\(dq)
+prints
+.BR {} .
+.PP
+.B std::io::c
+colours text for a terminal.
 .SH FUNCTIONS
 .TP
-.B println(format, args...) -> ()
-Print a formatted line to stdout (with trailing newline).
+.B println(format: str, ...args: any) -> ()
+Print a formatted line to stdout, with a trailing newline.
 .TP
-.B print(format, args...) -> ()
-Print formatted text to stdout (no trailing newline).
+.B print(format: str, ...args: any) -> ()
+Print formatted text to stdout, with no trailing newline.
 .TP
-.B eprintln(format, args...) -> ()
-Print a formatted line to stderr (with trailing newline).
+.B eprintln(format: str, ...args: any) -> ()
+Print a formatted line to stderr, with a trailing newline.
 .TP
-.B eprint(format, args...) -> ()
-Print formatted text to stderr (no trailing newline).
+.B eprint(format: str, ...args: any) -> ()
+Print formatted text to stderr, with no trailing newline.
+.PP
+A format string with more placeholders than arguments, more arguments
+than placeholders, or an unmatched brace is a runtime error.
 .SH EXAMPLES
 .nf
 use std::io;
+use std::io::c;
 
 fn main() {
     io::println("Hello, {}!", "world");
-    io::println("{} + {} = {{}{}{}}", 1, 2, 3);
+    io::println("{} + {} = {}", 1, 2, 3);
+    io::println("{{{}}}", "braced");   // {braced}
+    io::eprintln("{}", c::red("something went wrong"));
 }
 .fi
 .SH ERRORS
 .B io::Error
 is the shared, matchable error type for the I/O modules
-.RB ( std::fs ", " std::net ", " std::path ", \[char46]..),"
+.RB ( std::fs ", " std::net ", " std::path ", ...),"
 so a script handles one error type across them. Variants:
 .BR NotFound ", " PermissionDenied ", " AlreadyExists ", " InvalidInput ", "
 .BR UnexpectedEof ", " Interrupted ", and " "Other(str)" " (any other error, with"
 its message). Match it as, e.g.,
 .BR "Err(io::Error::NotFound)" .
+.SH COLOURS
+.SS std::io::c \(em ANSI colours
+Each function returns
+.I text
+wrapped in an ANSI escape sequence and a reset, for printing to a terminal.
+.TP
+.B red(text: str) -> str
+.TQ
+.B green(text: str) -> str
+.TQ
+.B yellow(text: str) -> str
+.TQ
+.B blue(text: str) -> str
+.TQ
+.B magenta(text: str) -> str
+.TQ
+.B cyan(text: str) -> str
+Returns
+.I text
+in that foreground colour.
+.TP
+.B bold(text: str) -> str
+Returns
+.I text
+in bold.
+.TP
+.B dim(text: str) -> str
+Returns
+.I text
+dimmed (faint).
 .SH SEE ALSO
 .BR xur.std (7),
+.BR xur.std.fmt (7),
 .BR xur.std.fs (7),
 .BR xur.std.path (7)

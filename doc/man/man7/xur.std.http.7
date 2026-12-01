@@ -1,93 +1,116 @@
-.TH XUR.STD.HTTP 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.HTTP 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.http \- HTTP client
 .SH SYNOPSIS
 .B use std::http;
 .SH DESCRIPTION
 .B std::http
-provides a synchronous HTTP client backed by ureq.
+is a blocking HTTP client built on
+.BR ureq .
 Requests return
-.BR "Result<Response, str>" .
-.SH SHORTHAND FUNCTIONS
+.BR "Result<Response, str>" :
+.B Err
+holds the message for a network failure, a timeout, or a status code
+of 400 or above (such as
+.BR "\(dqHTTP error: status 404\(dq" ).
+Redirects are followed. Each request times out after 30 seconds unless
+the builder sets otherwise.
+.SH FUNCTIONS
 .TP
-.B http::get(url) -> Result<Response, str>
-Send a GET request.
-.TP
-.B http::post(url) -> Result<Response, str>
+.B get(url: str) -> Result<Response, str>
 .TQ
-.B http::post(url, body) -> Result<Response, str>
-Send a POST request, optionally with a string or bytes body.
+.B delete(url: str) -> Result<Response, str>
+.TQ
+.B head(url: str) -> Result<Response, str>
+Sends a GET, DELETE or HEAD request.
 .TP
-.B http::put(url) / http::put(url, body)
-Send a PUT request.
+.B post(url: str, body: str | bytes) -> Result<Response, str>
+.TQ
+.B put(url: str, body: str | bytes) -> Result<Response, str>
+.TQ
+.B patch(url: str, body: str | bytes) -> Result<Response, str>
+Sends a POST, PUT or PATCH request.
+.I body
+is optional; without it the body is empty.
 .TP
-.B http::patch(url) / http::patch(url, body)
-Send a PATCH request.
+.B request(method: str, url: str) -> RequestBuilder
+A builder for a request with headers, a query, a body or a timeout.
+.I method
+is case-insensitive. A request with a body is sent as PUT or PATCH if
+that is the method and as POST otherwise; one without a body is sent
+as DELETE, HEAD, OPTIONS, POST, PUT or PATCH if named, and otherwise as
+GET.
+.SH REQUESTBUILDER METHODS
+Each method except
+.B send
+returns a new builder; the original is unchanged.
 .TP
-.B http::delete(url) -> Result<Response, str>
-Send a DELETE request.
+.B header(name: str, value: str) -> RequestBuilder
+Adds a header.
 .TP
-.B http::head(url) -> Result<Response, str>
-Send a HEAD request.
-.SH REQUEST BUILDER
+.B bearer_auth(token: str) -> RequestBuilder
+Adds an
+.B Authorization: Bearer
+.I token
+header.
 .TP
-.B http::request(method, url) -> RequestBuilder
-Create a builder for an arbitrary HTTP method.
-.SS RequestBuilder methods
-All builder methods return a new RequestBuilder (immutable builder pattern).
+.B basic_auth(user: str, pass: str) -> RequestBuilder
+Adds an
+.B Authorization: Basic
+header with
+.IR user : pass
+in base64.
 .TP
-.B header(name, value) -> RequestBuilder
-Add a header.
+.B body(body: str | bytes) -> RequestBuilder
+Sets the request body.
 .TP
-.B bearer_auth(token) -> RequestBuilder
-Set the Authorization header to
-.BI "Bearer " token .
-.TP
-.B basic_auth(username, password) -> RequestBuilder
-Set the Authorization header to
-.BI "Basic " base64(username:password) .
-.TP
-.B body(data) -> RequestBuilder
-Set the request body (string or bytes).
-.TP
-.B json_body(value) -> RequestBuilder
-Serialize
+.B json_body(value: any) -> RequestBuilder
+Sets the body to
 .I value
-as JSON, set the body and Content-Type.
+as JSON and the
+.B Content-Type
+to
+.BR application/json .
 .TP
-.B query(key, value) -> RequestBuilder
-Append a URL query parameter.
+.B query(key: str, value: str) -> RequestBuilder
+Adds a URL query parameter.
 .TP
-.B timeout(seconds) -> RequestBuilder
-Set the request timeout in seconds (default 30).
+.B timeout(secs: u64) -> RequestBuilder
+Sets the timeout for the whole request, in seconds (30 by default).
 .TP
 .B send() -> Result<Response, str>
-Execute the request.
-.SH RESPONSE
+Sends the request.
+.SH RESPONSE METHODS
 .TP
-.B status() -> int
+.B status() -> i64
 The HTTP status code.
 .TP
 .B status_text() -> str
-The reason phrase (e.g.\& "OK", "Not Found").
+The standard reason phrase for the status, such as
+.B \(dqOK\(dq
+or
+.BR "\(dqNot Found\(dq" .
 .TP
 .B url() -> str
-The final URL after any redirects.
+The URL of the response, after any redirects.
 .TP
 .B text() -> str
-The response body as a UTF-8 string.
+The body as text. Invalid UTF-8 is replaced with U+FFFD.
 .TP
 .B bytes() -> bytes
-The response body as raw bytes.
+The body as raw bytes.
 .TP
-.B json() -> Result<value, str>
-Parse the response body as JSON.
+.B json() -> Result<any, str>
+The body parsed as JSON, as by
+.BR json::parse .
 .TP
-.B header(name) -> Option<str>
-Look up a response header by name (case-insensitive).
+.B header(name: str) -> Option<str>
+The first header called
+.IR name ,
+ignoring case.
 .TP
 .B headers() -> record
-All response headers as a record.
+All headers as a record from name to value.
 .SH EXAMPLES
 Simple GET:
 .PP

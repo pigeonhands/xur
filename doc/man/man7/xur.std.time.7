@@ -1,4 +1,4 @@
-.TH XUR.STD.TIME 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.TIME 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.time \- timing, durations and sleep
 .SH SYNOPSIS
@@ -12,53 +12,68 @@ and
 plus a sleep function.
 .SH FUNCTIONS
 .TP
-.B time::now() -> Instant
-The current monotonic time.
+.B now() -> Instant
+The current time on a monotonic clock, for measuring how long things
+take.
 .TP
-.B time::sleep(ms) -> ()
-.TQ
-.B time::sleep(duration) -> ()
-Pause the current thread for the given milliseconds or Duration.
+.B sleep(duration: i64 | Duration) -> ()
+Pauses the current thread for
+.I duration
+milliseconds, or for a
+.BR Duration .
+A negative number is a runtime error.
 .TP
-.B time::from_secs(n) -> Duration
-Create a Duration from seconds (int or float).
+.B from_secs(secs: i64 | f64) -> Duration
+A duration of
+.I secs
+seconds, which may be fractional. A negative integer is a runtime error.
 .TP
-.B time::from_millis(n) -> Duration
-Create a Duration from milliseconds.
-.SH INSTANT METHODS
+.B from_millis(ms: i64) -> Duration
+A duration of
+.I ms
+milliseconds.
+.I ms
+must not be negative.
+.SS Instant type
 .TP
 .B elapsed() -> Duration
-Time elapsed since the Instant was created.
-.SH DURATION METHODS
+The time since the
+.B Instant
+was taken.
+.SS Duration type
 .TP
-.B secs() -> int
-Whole seconds.
+.B secs() -> i64
+The whole seconds.
 .TP
-.B millis() -> int
-Total milliseconds.
+.B millis() -> i64
+.TQ
+.B micros() -> i64
+.TQ
+.B nanos() -> i64
+The whole duration in milliseconds, microseconds or nanoseconds.
 .TP
-.B micros() -> int
-Total microseconds.
-.TP
-.B nanos() -> int
-Total nanoseconds.
-.TP
-.B as_secs_f64() -> float
-Seconds as a floating-point number.
+.B as_secs_f64() -> f64
+The duration in seconds, with a fraction.
 .PP
-Duration values print in a human-friendly format: "1.234s", "42ms",
-"100\(mcs", or "500ns".
+A
+.B Duration
+prints in the largest unit that is at least 1, such as
+.BR 1.234s ,
+.BR 42ms ,
+.B 100µs
+or
+.BR 500ns .
 .SH EXAMPLES
 .nf
-use std::time;
 use std::io;
+use std::time;
 
 fn main() {
     let start = time::now();
-    // ... work ...
+    time::sleep(time::from_millis(20));
     let elapsed = start.elapsed();
     io::println("took {}", elapsed);
-    io::println("{:.3}s", elapsed.as_secs_f64());
+    io::println("{} ms", elapsed.millis());
 }
 .fi
 .SH SEE ALSO

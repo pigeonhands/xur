@@ -1,38 +1,49 @@
-.TH XUR.STD.PTR 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.PTR 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.ptr \- raw pointer utilities
 .SH SYNOPSIS
 .B use std::ptr;
 .SH DESCRIPTION
-.B std::ptr
-provides functions for creating and inspecting raw pointers.
-Raw pointers in Xur are typed as
-.B *T
-and support arithmetic with
+A
+.B ptr
+is a raw 64\-bit address. It prints in hex, and adding or subtracting
+an integer with
 .B +
 and
-.BR \- .
+.B \-
+moves it by that many bytes.
+.B std::ptr
+makes pointers, and pointer values have the methods below. None of them
+read or write memory; see
+.BR xur.std.mem (7)
+for that.
 .SH FUNCTIONS
 .TP
-.B null() -> *u8
-A null pointer.
+.B ptr::null() -> ptr
+The null pointer, address 0.
 .TP
-.B from_int(addr) -> *u8
-Create a pointer from an integer address.
+.B ptr::from_int(addr: i64) -> ptr
+The pointer to address
+.IR addr .
+A negative address raises a runtime error.
+.SH PTR METHODS
 .TP
-.B to_int(ptr) -> i64
-Convert a pointer to its integer address.
+.B to_int() -> i64
+The address as an integer. An address above the largest i64 comes back
+as an unsigned 64\-bit integer rather than a negative one.
 .TP
-.B is_null(ptr) -> bool
-Whether the pointer is null.
+.B is_null() -> bool
+Whether the address is 0.
 .TP
-.B offset(ptr, n) -> *u8
-Add
+.B offset(n: i64) -> ptr
+The pointer moved by
 .I n
-bytes to the pointer.
+bytes, which may be negative. The address wraps around instead of
+failing.
 .TP
-.B to_hex(ptr) -> str
-The pointer address as a hexadecimal string.
+.B to_hex() -> str
+The address as lowercase hex with a \fB0x\fR prefix and no padding:
+\fB"0x1000"\fR.
 .SH EXAMPLES
 .nf
 use std::ptr;
@@ -40,8 +51,8 @@ use std::io;
 
 fn main() {
     let p = ptr::from_int(0x1000);
-    io::println("addr: {}", ptr::to_hex(p));
-    io::println("null? {}", ptr::is_null(ptr::null()));
+    io::println("addr: {}", p.offset(16).to_hex());
+    io::println("null? {}", ptr::null().is_null());
 }
 .fi
 .SH SEE ALSO
