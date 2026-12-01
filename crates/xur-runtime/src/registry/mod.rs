@@ -35,7 +35,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread::JoinHandle;
 
-use facet::{Facet, Peek, Shape, StructKind, StructType, Type, UserType};
+use facet::{Def, Facet, Peek, Shape, StructKind, StructType, Type, UserType};
 use xur_resolve::{
     DefId, NativeFnDecl, NativeFnId, NativeModule, NativeProvider, NativeTypeDecl, NativeTypeId,
     NativeVariantDecl, NativeVariantKind, RtType, macros::MacroExpander,
@@ -45,7 +45,7 @@ use xur_span::{Span, Symbol};
 
 use crate::convert::{Builder, ConvertCx};
 use crate::value::NativeObject;
-use crate::{AdtInfo, BuiltinType, RunResult, RuntimeError, TypeRef, Value};
+use crate::{AdtInfo, BuiltinType, RunResult, RuntimeError, TypeDesc, TypeRef, Value};
 
 pub use builder::{
     BuiltinBuilder, ElemHint, ModuleBuilder, ReturnHint, Returns, TypeBuilder, XurType,
@@ -143,6 +143,12 @@ pub struct Signature {
     pub params: Vec<&'static Shape>,
     pub ret: &'static Shape,
     pub param_names: Vec<String>,
+    /// The parameters' types for display, one per entry in `params`.
+    pub param_types: Vec<TypeDesc>,
+    /// The return type for display.
+    pub ret_type: TypeDesc,
+    /// How many leading parameters are required; the rest are optional.
+    pub required: usize,
 }
 
 pub struct NativeFn {
@@ -355,26 +361,63 @@ impl Registry {
     }
 
     /// The xur display name for `shape`, mapping Rust types to their xur
-    /// equivalents: `String` → `str`, `Vec<u8>` → `bytes`, registered types
-    /// by their xur name, and falling back to the Rust name.
+    /// equivalents: `String` → `str`, `Vec<u8>` → `bytes`, `Vec<T>` →
+    /// `list<T>`, `Option`/`Result` with their type arguments, registered
+    /// types by their xur name, and falling back to the Rust name.
     pub fn shape_xur_name(&self, shape: &'static Shape) -> String {
         if let Some(id) = self.type_of_shape(shape) {
             return self.type_name(id);
         }
+        let elem = |t: &'static Shape, wrap: &str| {
+            if t == u8::SHAPE {
+                "bytes".to_string()
+            } else {
+                format!("{wrap}<{}>", self.shape_xur_name(t))
+            }
+        };
+        match shape.def {
+            Def::Option(o) => return format!("Option<{}>", self.shape_xur_name(o.t())),
+            Def::Result(r) => {
+                return format!(
+                    "Result<{}, {}>",
+                    self.shape_xur_name(r.t()),
+                    self.shape_xur_name(r.e())
+                );
+            }
+            Def::List(l) => return elem(l.t(), "list"),
+            Def::Array(a) => return elem(a.t(), "list"),
+            Def::Slice(sl) => return elem(sl.t(), "list"),
+            Def::Set(set) => return format!("list<{}>", self.shape_xur_name(set.t())),
+            Def::Map(m) => {
+                return format!(
+                    "map<{}, {}>",
+                    self.shape_xur_name(m.k()),
+                    self.shape_xur_name(m.v())
+                );
+            }
+            _ => {}
+        }
         let name = shape.type_name().to_string();
         match name.as_str() {
-            "String" | "&str" | "alloc::string::String" => "str".into(),
-            "bool" => "bool".into(),
-            "i64" => "i64".into(),
-            "f64" => "f64".into(),
-            "i32" => "i32".into(),
-            "u32" => "u32".into(),
-            "u64" => "u64".into(),
-            "usize" => "usize".into(),
-            "()" => "()".into(),
-            "Vec<u8>" | "alloc::vec::Vec<u8>" => "bytes".into(),
-            _ if name.starts_with("Vec<") || name == "Vec" => "list".into(),
+            "String" | "&str" | "str" | "alloc::string::String" | "Arc<str>" => "str".into(),
             _ => name.split('<').next().unwrap_or(&name).into(),
+        }
+    }
+
+    /// The display name of a [`TypeDesc`].
+    pub fn type_desc_name(&self, desc: &TypeDesc) -> String {
+        match desc {
+            TypeDesc::Shape(shape) => self.shape_xur_name(shape),
+            TypeDesc::Name(name) => (*name).into(),
+            TypeDesc::Generic(name, args) => {
+                let args: Vec<_> = args.iter().map(|a| self.type_desc_name(a)).collect();
+                format!("{name}<{}>", args.join(", "))
+            }
+            TypeDesc::Union(options) => {
+                let options: Vec<_> = options.iter().map(|a| self.type_desc_name(a)).collect();
+                options.join(" | ")
+            }
+            TypeDesc::Unknown => "_".into(),
         }
     }
 
@@ -396,7 +439,7 @@ impl Registry {
     pub fn native_return_name(&self, id: NativeFnId) -> Option<String> {
         let f = self.function(id);
         if let Some(sig) = &f.signature {
-            return Some(self.shape_xur_name(sig.ret));
+            return Some(self.type_desc_name(&sig.ret_type));
         }
         match f.return_hint {
             Some(ReturnHint::Shape(s)) => Some(self.shape_xur_name(s)),

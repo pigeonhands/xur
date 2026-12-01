@@ -5,6 +5,7 @@
 //! both traits via blanket impls, while types like `Value`, `XurList`
 //! and `XurBytes` provide their own custom conversions.
 
+mod type_desc;
 mod wrappers;
 
 use facet::{Facet, Shape};
@@ -14,17 +15,26 @@ use crate::RuntimeError;
 use crate::Value;
 use crate::convert::{self, ConvertCx};
 
+pub use type_desc::TypeDesc;
 pub use wrappers::{XurBytes, XurList, XurPtr, XurStr};
 
 /// Extract a Rust value from a Xur [`Value`].
 pub trait FromValue: Sized + Send + 'static {
     const SHAPE: Option<&'static Shape> = None;
+    /// The type as people should see it (docs, hovers).
+    fn type_desc() -> TypeDesc {
+        TypeDesc::of_shape(Self::SHAPE)
+    }
     fn from_value(cx: &dyn ConvertCx, value: &Value) -> RunResult<Self>;
 }
 
 /// Convert a Rust value into a Xur [`Value`].
 pub trait IntoXurValue: Send + 'static {
     const SHAPE: Option<&'static Shape> = None;
+    /// The type as people should see it (docs, hovers).
+    fn type_desc() -> TypeDesc {
+        TypeDesc::of_shape(Self::SHAPE)
+    }
     fn into_xur_value(self, cx: &dyn ConvertCx) -> RunResult<Value>;
 }
 
@@ -43,12 +53,18 @@ impl<T: Facet<'static> + Send + 'static> IntoXurValue for T {
 }
 
 impl FromValue for Value {
+    fn type_desc() -> TypeDesc {
+        TypeDesc::ANY
+    }
     fn from_value(_cx: &dyn ConvertCx, value: &Value) -> RunResult<Self> {
         Ok(value.clone())
     }
 }
 
 impl IntoXurValue for Value {
+    fn type_desc() -> TypeDesc {
+        TypeDesc::ANY
+    }
     fn into_xur_value(self, _cx: &dyn ConvertCx) -> RunResult<Value> {
         Ok(self)
     }
@@ -63,11 +79,18 @@ pub trait FromArg: Sized + Send + 'static {
     const SHAPE: Option<&'static Shape> = None;
     /// Whether the caller must supply this argument.
     const REQUIRED: bool = true;
+    /// The parameter's type as people should see it (docs, hovers).
+    fn type_desc() -> TypeDesc {
+        TypeDesc::of_shape(Self::SHAPE)
+    }
     fn from_arg(cx: &dyn ConvertCx, value: Option<&Value>) -> RunResult<Self>;
 }
 
 impl<T: FromValue> FromArg for T {
     const SHAPE: Option<&'static Shape> = <T as FromValue>::SHAPE;
+    fn type_desc() -> TypeDesc {
+        <T as FromValue>::type_desc()
+    }
     fn from_arg(cx: &dyn ConvertCx, value: Option<&Value>) -> RunResult<Self> {
         match value {
             Some(value) => T::from_value(cx, value),
@@ -85,6 +108,9 @@ pub struct OptionalArg<T>(pub Option<T>);
 impl<T: FromValue> FromArg for OptionalArg<T> {
     const SHAPE: Option<&'static Shape> = <T as FromValue>::SHAPE;
     const REQUIRED: bool = false;
+    fn type_desc() -> TypeDesc {
+        <T as FromValue>::type_desc()
+    }
     fn from_arg(cx: &dyn ConvertCx, value: Option<&Value>) -> RunResult<Self> {
         match value {
             Some(value) => Ok(OptionalArg(Some(T::from_value(cx, value)?))),
@@ -116,6 +142,9 @@ pub struct Raise<T>(pub RunResult<T>);
 
 impl<T: IntoXurValue> IntoXurValue for Raise<T> {
     const SHAPE: Option<&'static Shape> = T::SHAPE;
+    fn type_desc() -> TypeDesc {
+        T::type_desc()
+    }
     fn into_xur_value(self, cx: &dyn ConvertCx) -> RunResult<Value> {
         self.0?.into_xur_value(cx)
     }
@@ -134,6 +163,9 @@ impl<T> From<RunResult<T>> for Raise<T> {
 pub struct Opt<T>(pub Option<T>);
 
 impl<T: IntoXurValue> IntoXurValue for Opt<T> {
+    fn type_desc() -> TypeDesc {
+        TypeDesc::Generic("Option", vec![T::type_desc()])
+    }
     fn into_xur_value(self, cx: &dyn ConvertCx) -> RunResult<Value> {
         let lang = cx.lang();
         Ok(match self.0 {
@@ -157,6 +189,9 @@ impl<T> From<Option<T>> for Opt<T> {
 pub struct Res<T>(pub Result<T, String>);
 
 impl<T: IntoXurValue> IntoXurValue for Res<T> {
+    fn type_desc() -> TypeDesc {
+        TypeDesc::Generic("Result", vec![T::type_desc(), TypeDesc::STR])
+    }
     fn into_xur_value(self, cx: &dyn ConvertCx) -> RunResult<Value> {
         let lang = cx.lang();
         Ok(match self.0 {
@@ -184,10 +219,17 @@ pub struct OneOf<E>(pub E);
 /// Builds one of several typed variants from a runtime value, for [`OneOf`].
 /// Implemented by the [`one_of!`](crate::one_of) macro, not by hand.
 pub trait OneOfVariants: Sized + Send + 'static {
+    /// The variants' types, in the order they are tried.
+    fn type_descs() -> Vec<TypeDesc> {
+        Vec::new()
+    }
     fn try_from_value(cx: &dyn ConvertCx, value: &Value) -> RunResult<Self>;
 }
 
 impl<E: OneOfVariants> FromValue for OneOf<E> {
+    fn type_desc() -> TypeDesc {
+        TypeDesc::Union(E::type_descs())
+    }
     fn from_value(cx: &dyn ConvertCx, value: &Value) -> RunResult<Self> {
         Ok(OneOf(E::try_from_value(cx, value)?))
     }
@@ -223,6 +265,9 @@ macro_rules! one_of {
         }
 
         impl $crate::OneOfVariants for $name {
+            fn type_descs() -> ::std::vec::Vec<$crate::TypeDesc> {
+                ::std::vec![$( <$ty as $crate::FromValue>::type_desc() ),+]
+            }
             fn try_from_value(
                 cx: &dyn $crate::convert::ConvertCx,
                 value: &$crate::Value,

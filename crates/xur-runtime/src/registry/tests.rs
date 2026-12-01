@@ -76,6 +76,27 @@ fn signatures_record_shapes() {
     assert_eq!(signature.ret, String::SHAPE);
 }
 
+#[test]
+fn signatures_describe_types_without_shapes() {
+    use crate::{Opt, OptionalArg, XurStr};
+    let registry = Registry::new();
+    registry.module("t").named_function(
+        "find",
+        &["text", "needle", "start"],
+        |_t: XurStr, _n: Value, _s: OptionalArg<i64>| -> Opt<XurStr> { Opt(None) },
+    );
+    let f = registry.function(fn_id(&registry, "t::find"));
+    let signature = f.signature.as_ref().unwrap();
+    let names: Vec<_> = signature
+        .param_types
+        .iter()
+        .map(|t| registry.type_desc_name(t))
+        .collect();
+    assert_eq!(names, ["str", "any", "i64"]);
+    assert_eq!(signature.required, 2);
+    assert_eq!(registry.type_desc_name(&signature.ret_type), "Option<str>");
+}
+
 fn new_point(cx: &mut TestCx<'_>, x: f64, y: f64) -> Value {
     let new = fn_id(cx.registry, "geo::Point::new");
     cx.call(new, &[Value::float(x), Value::float(y)]).unwrap()
@@ -183,21 +204,24 @@ fn shape_xur_name_maps_rust_types() {
     assert_eq!(registry.shape_xur_name(bool::SHAPE), "bool");
     assert_eq!(registry.shape_xur_name(i64::SHAPE), "i64");
     assert_eq!(registry.shape_xur_name(f64::SHAPE), "f64");
-    assert_eq!(registry.shape_xur_name(<Vec<String>>::SHAPE), "list");
+    assert_eq!(registry.shape_xur_name(<Vec<String>>::SHAPE), "list<str>");
     assert_eq!(registry.shape_xur_name(<Vec<u8>>::SHAPE), "bytes");
     assert_eq!(registry.shape_xur_name(<()>::SHAPE), "()");
-    // Result and Option fall through to the short name.
+    // Generic types keep their type arguments.
     assert_eq!(
         registry.shape_xur_name(<Result<Vec<String>, String>>::SHAPE),
-        "Result",
+        "Result<list<str>, str>",
     );
-    assert_eq!(registry.shape_xur_name(<Option<String>>::SHAPE), "Option");
+    assert_eq!(
+        registry.shape_xur_name(<Option<String>>::SHAPE),
+        "Option<str>"
+    );
     // Registered types use their xur name.
     assert_eq!(registry.shape_xur_name(Point::SHAPE), "Point");
     // shape_type_param extracts generic arguments.
     assert_eq!(
         registry.shape_type_param(<Result<Vec<String>, String>>::SHAPE, 0),
-        Some("list".into()),
+        Some("list<str>".into()),
     );
     assert_eq!(
         registry.shape_type_param(<Result<Vec<String>, String>>::SHAPE, 1),

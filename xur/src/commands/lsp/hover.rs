@@ -42,11 +42,11 @@ pub fn describe(
             let native_fn = registry.function(id);
             if let Some(sig) = native_fn.signature.as_ref() {
                 let params: Vec<String> = sig
-                    .params
+                    .param_types
                     .iter()
                     .enumerate()
-                    .map(|(i, shape)| {
-                        let ty = registry.shape_xur_name(shape);
+                    .map(|(i, desc)| {
+                        let ty = registry.type_desc_name(desc);
                         if let Some(pname) = native_fn.param_names.get(i)
                             && !pname.is_empty()
                         {
@@ -55,7 +55,7 @@ pub fn describe(
                         ty
                     })
                     .collect();
-                let ret = registry.shape_xur_name(sig.ret);
+                let ret = registry.type_desc_name(&sig.ret_type);
                 if ret == "()" {
                     format!("fn {name}({})", params.join(", "))
                 } else {

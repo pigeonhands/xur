@@ -6,12 +6,15 @@ use std::sync::{Arc, Mutex};
 use crate::convert::ConvertCx;
 use crate::{RunResult, RuntimeError, Value};
 
-use super::{FromValue, IntoXurValue};
+use super::{FromValue, IntoXurValue, TypeDesc};
 
 /// A shared mutable list, extracted from `Value::List` without copying.
 pub struct XurList(pub Arc<Mutex<Vec<Value>>>);
 
 impl FromValue for XurList {
+    fn type_desc() -> TypeDesc {
+        TypeDesc::Name("list")
+    }
     fn from_value(_cx: &dyn ConvertCx, value: &Value) -> RunResult<Self> {
         match value {
             Value::List(arc) => Ok(XurList(Arc::clone(arc))),
@@ -21,6 +24,9 @@ impl FromValue for XurList {
 }
 
 impl IntoXurValue for XurList {
+    fn type_desc() -> TypeDesc {
+        TypeDesc::Name("list")
+    }
     fn into_xur_value(self, _cx: &dyn ConvertCx) -> RunResult<Value> {
         Ok(Value::List(self.0))
     }
@@ -37,6 +43,9 @@ impl std::ops::Deref for XurStr {
 }
 
 impl FromValue for XurStr {
+    fn type_desc() -> TypeDesc {
+        TypeDesc::Name("str")
+    }
     fn from_value(_cx: &dyn ConvertCx, value: &Value) -> RunResult<Self> {
         match value {
             Value::Str(arc) => Ok(XurStr(Arc::clone(arc))),
@@ -46,6 +55,9 @@ impl FromValue for XurStr {
 }
 
 impl IntoXurValue for XurStr {
+    fn type_desc() -> TypeDesc {
+        TypeDesc::Name("str")
+    }
     fn into_xur_value(self, _cx: &dyn ConvertCx) -> RunResult<Value> {
         Ok(Value::Str(self.0))
     }
@@ -55,6 +67,9 @@ impl IntoXurValue for XurStr {
 pub struct XurBytes(pub Arc<Mutex<Vec<u8>>>);
 
 impl FromValue for XurBytes {
+    fn type_desc() -> TypeDesc {
+        TypeDesc::Name("bytes")
+    }
     fn from_value(_cx: &dyn ConvertCx, value: &Value) -> RunResult<Self> {
         match value {
             Value::Bytes(arc) => Ok(XurBytes(Arc::clone(arc))),
@@ -64,6 +79,9 @@ impl FromValue for XurBytes {
 }
 
 impl IntoXurValue for XurBytes {
+    fn type_desc() -> TypeDesc {
+        TypeDesc::Name("bytes")
+    }
     fn into_xur_value(self, _cx: &dyn ConvertCx) -> RunResult<Value> {
         Ok(Value::Bytes(self.0))
     }
@@ -79,6 +97,9 @@ impl IntoXurValue for XurBytes {
 pub struct XurPtr(pub u64);
 
 impl FromValue for XurPtr {
+    fn type_desc() -> TypeDesc {
+        TypeDesc::Name("ptr")
+    }
     fn from_value(_cx: &dyn ConvertCx, value: &Value) -> RunResult<Self> {
         match value {
             Value::Ptr(addr) => Ok(XurPtr(*addr)),
@@ -88,6 +109,9 @@ impl FromValue for XurPtr {
 }
 
 impl IntoXurValue for XurPtr {
+    fn type_desc() -> TypeDesc {
+        TypeDesc::Name("ptr")
+    }
     fn into_xur_value(self, _cx: &dyn ConvertCx) -> RunResult<Value> {
         Ok(Value::Ptr(self.0))
     }

@@ -1027,12 +1027,12 @@ pub fn method_signature(
     let native_fn = registry.function(id);
     let sig = native_fn.signature.as_ref()?;
     let params: Vec<String> = sig
-        .params
+        .param_types
         .iter()
         .skip(1)
         .enumerate()
-        .map(|(i, shape)| {
-            let ty = registry.shape_xur_name(shape);
+        .map(|(i, desc)| {
+            let ty = registry.type_desc_name(desc);
             if let Some(pname) = native_fn.param_names.get(i + 1)
                 && !pname.is_empty()
             {
@@ -1042,7 +1042,7 @@ pub fn method_signature(
             }
         })
         .collect();
-    let ret = registry.shape_xur_name(sig.ret);
+    let ret = registry.type_desc_name(&sig.ret_type);
     let ret_str = if ret == "()" {
         String::new()
     } else {

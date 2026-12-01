@@ -3,7 +3,7 @@
 use facet::{Facet, Shape};
 
 use super::{CallFn, Context, Signature};
-use crate::marshal::{FromArg, IntoXurValue};
+use crate::marshal::{FromArg, IntoXurValue, TypeDesc};
 use crate::{RuntimeError, Value};
 
 fn shape_or_unit(s: Option<&'static Shape>) -> &'static Shape {
@@ -69,13 +69,16 @@ macro_rules! impl_into_native_fn {
             $($arg: FromArg,)*
         {
             fn into_native(self) -> (Signature, Box<CallFn>) {
+                let min = 0usize $(+ <$arg as FromArg>::REQUIRED as usize)*;
                 let signature = Signature {
                     params: vec![$(shape_or_unit(<$arg as FromArg>::SHAPE)),*],
                     ret: shape_or_unit(<R as IntoXurValue>::SHAPE),
                     param_names: Vec::new(),
+                    param_types: vec![$(<$arg as FromArg>::type_desc()),*],
+                    ret_type: <R as IntoXurValue>::type_desc(),
+                    required: min,
                 };
                 let max = signature.params.len();
-                let min = 0usize $(+ <$arg as FromArg>::REQUIRED as usize)*;
                 let call = move |cx: &mut dyn Context, args: &[Value]| {
                     if args.len() < min || args.len() > max {
                         return Err(arity_error(min, max, args.len()));
@@ -120,13 +123,16 @@ macro_rules! impl_into_native_fn {
         }
     };
     (@method $f:ident, $ty:ident, $ret:ident, $with:ident, $($arg:ident),*) => {{
+        let min = 1usize $(+ <$arg as FromArg>::REQUIRED as usize)*;
         let signature = Signature {
             params: vec![$ty::SHAPE, $(shape_or_unit(<$arg as FromArg>::SHAPE)),*],
             ret: shape_or_unit(<$ret as IntoXurValue>::SHAPE),
             param_names: Vec::new(),
+            param_types: vec![TypeDesc::Shape($ty::SHAPE), $(<$arg as FromArg>::type_desc()),*],
+            ret_type: <$ret as IntoXurValue>::type_desc(),
+            required: min,
         };
         let max = signature.params.len();
-        let min = 1usize $(+ <$arg as FromArg>::REQUIRED as usize)*;
         let call = move |cx: &mut dyn Context, args: &[Value]| {
             if args.len() < min || args.len() > max {
                 return Err(arity_error(min, max, args.len()));
@@ -296,13 +302,17 @@ macro_rules! impl_builtin_method {
         {
             #[allow(non_snake_case)]
             fn into_native(self) -> (Signature, Box<CallFn>) {
+                let min = 1usize $(+ <$arg as FromArg>::REQUIRED as usize)*;
                 let signature = Signature {
                     params: vec![$(shape_or_unit(<$arg as FromArg>::SHAPE)),*],
                     ret: shape_or_unit(<R as IntoXurValue>::SHAPE),
                     param_names: Vec::new(),
+                    param_types: vec![$(<$arg as FromArg>::type_desc()),*],
+                    ret_type: <R as IntoXurValue>::type_desc(),
+                    // The receiver isn't in `params` for builtin methods.
+                    required: min - 1,
                 };
                 let max = signature.params.len() + 1;
-                let min = 1usize $(+ <$arg as FromArg>::REQUIRED as usize)*;
                 let call = move |cx: &mut dyn Context, args: &[Value]| {
                     if args.len() < min || args.len() > max {
                         return Err(arity_error(min, max, args.len()));
@@ -330,13 +340,17 @@ macro_rules! impl_builtin_method {
         {
             #[allow(non_snake_case)]
             fn into_native(self) -> (Signature, Box<CallFn>) {
+                let min = 1usize $(+ <$arg as FromArg>::REQUIRED as usize)*;
                 let signature = Signature {
                     params: vec![$(shape_or_unit(<$arg as FromArg>::SHAPE)),*],
                     ret: shape_or_unit(<R as IntoXurValue>::SHAPE),
                     param_names: Vec::new(),
+                    param_types: vec![$(<$arg as FromArg>::type_desc()),*],
+                    ret_type: <R as IntoXurValue>::type_desc(),
+                    // The receiver isn't in `params` for builtin methods.
+                    required: min - 1,
                 };
                 let max = signature.params.len() + 1;
-                let min = 1usize $(+ <$arg as FromArg>::REQUIRED as usize)*;
                 let call = move |cx: &mut dyn Context, args: &[Value]| {
                     if args.len() < min || args.len() > max {
                         return Err(arity_error(min, max, args.len()));
