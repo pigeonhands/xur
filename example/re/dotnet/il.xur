@@ -20,16 +20,21 @@ fn main() -> Result<()> {
     module.add_assembly_ref(WellKnownModule::SystemConsole);
     let write_line = module.import_well_known_method(ConsoleMethod::WriteLineStr)?;
 
-    // Build the IL body:
+    // Build the IL body, with an int32 local for the exit code:
     //   ldstr   "Hello from hao!"
     //   call    System.Console::WriteLine
     //   ldc.i4  0
+    //   stloc.0
+    //   ldloc.0
     //   ret
     let body = {
         let e = dotnet::il::emitter();
+        let exit_code = e.declare_local(sig::int32());
         e.ldstr("Hello from hao!");
         e.call(write_line);
         e.ldc_i4(0);
+        e.stloc(exit_code);
+        e.ldloc(exit_code);
         e.ret();
         e.finish()
     };

@@ -3,7 +3,10 @@ use std::sync::{Arc, Mutex};
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Raise, RuntimeError};
 
-use super::{DotnetEmitter, DotnetMethodBody, DotnetToken};
+use hao::dotnet::il::{Instruction, MethodBody, OpCode, Operand};
+use xur_runtime::RunResult;
+
+use super::{DotnetEmitter, DotnetMethodBody, DotnetToken, DotnetTypeSig};
 
 macro_rules! emit {
     ($e:expr) => {
@@ -45,14 +48,32 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         .named_method("ldc_i4", &["v"], |e: &DotnetEmitter, v: i64| {
             emit!(e).ldc_i4(v as i32);
         })
-        .named_method("ldarg", &["i"], |e: &DotnetEmitter, i: i64| {
-            emit!(e).ldarg(i as u16);
+        .named_method("ldarg", &["i"], |e: &DotnetEmitter, i: i64| -> Raise<()> {
+            Raise(index("argument", i).map(|i| {
+                emit!(e).ldarg(i);
+            }))
         })
-        .named_method("ldloc", &["i"], |e: &DotnetEmitter, i: i64| {
-            emit!(e).ldloc(i as u16);
+        .named_method(
+            "declare_local",
+            &["ty"],
+            |e: &DotnetEmitter, ty: DotnetTypeSig| -> i64 {
+                i64::from(emit!(e).declare_local(ty.0))
+            },
+        )
+        .named_method("ldloc", &["i"], |e: &DotnetEmitter, i: i64| -> Raise<()> {
+            Raise(index("local", i).map(|i| {
+                emit!(e).ldloc(i);
+            }))
         })
-        .named_method("stloc", &["i"], |e: &DotnetEmitter, i: i64| {
-            emit!(e).stloc(i as u16);
+        .named_method("stloc", &["i"], |e: &DotnetEmitter, i: i64| -> Raise<()> {
+            Raise(index("local", i).map(|i| {
+                emit!(e).stloc(i);
+            }))
+        })
+        .named_method("ldloca", &["i"], |e: &DotnetEmitter, i: i64| -> Raise<()> {
+            Raise(index("local", i).map(|i| {
+                emit!(e).ldloca(i);
+            }))
         })
         .method("ret", |e: &DotnetEmitter| {
             emit!(e).ret();
@@ -68,8 +89,46 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         })
         .method("finish", |e: &DotnetEmitter| -> Raise<DotnetMethodBody> {
             Raise(match e.0.lock().unwrap().take() {
-                Some(emitter) => Ok(DotnetMethodBody(emitter.finish())),
+                Some(emitter) => {
+                    let body = emitter.finish();
+                    check_locals(&body).map(|()| DotnetMethodBody(body))
+                }
                 None => Err(RuntimeError::new("emitter already finished")),
             })
         });
+}
+
+/// An argument or local index, which IL encodes in 16 bits.
+fn index(what: &str, i: i64) -> RunResult<u16> {
+    u16::try_from(i).map_err(|_| RuntimeError::new(format!("{i} is not a valid {what} index")))
+}
+
+/// The local an instruction loads, stores or takes the address of.
+fn local_of(insn: &Instruction) -> Option<u16> {
+    match insn.opcode {
+        OpCode::Ldloc_0 | OpCode::Stloc_0 => Some(0),
+        OpCode::Ldloc_1 | OpCode::Stloc_1 => Some(1),
+        OpCode::Ldloc_2 | OpCode::Stloc_2 => Some(2),
+        OpCode::Ldloc_3 | OpCode::Stloc_3 => Some(3),
+        _ => match insn.operand {
+            Operand::Local(i) => Some(i),
+            _ => None,
+        },
+    }
+}
+
+/// Every local the body uses was declared, so the assembly is valid.
+fn check_locals(body: &MethodBody) -> RunResult<()> {
+    let declared = body.locals.len();
+    match body.instructions.iter().find_map(|insn| {
+        local_of(insn)
+            .filter(|&i| usize::from(i) >= declared)
+            .map(|i| (insn.opcode, i))
+    }) {
+        Some((opcode, i)) => Err(RuntimeError::new(format!(
+            "`{}` uses local {i}, but only {declared} local(s) were declared (see declare_local)",
+            opcode.name()
+        ))),
+        None => Ok(()),
+    }
 }

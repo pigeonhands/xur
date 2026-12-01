@@ -641,6 +641,37 @@ fn main() -> Result<(), str> {
 .fi
 .RE
 .PP
+Build a console app whose
+.B Main
+returns 7 through an
+.B int32
+local:
+.PP
+.RS
+.nf
+use std::fs;
+use std::re::dotnet;
+
+fn main() -> Result<(), str> {
+    let sig = dotnet::sig;
+    let module = dotnet::new("Seven", "console");
+    let e = dotnet::il::emitter();
+    let code = e.declare_local(sig::int32());
+    e.ldc_i4(7);
+    e.stloc(code);
+    e.ldloc(code);
+    e.ret();
+    let main_sig = sig::method_static(sig::int32(), [sig::sz_array(sig::string())]);
+    let program = dotnet::static_class(module, "Seven", "Program");
+    let main = dotnet::public_static_method("Main", main_sig, e.finish());
+    module.set_entry_point(dotnet::add_method(program, main));
+    module.add_type(program);
+    fs::write_bytes("Seven.dll", module.write()?)?;
+    Ok(())
+}
+.fi
+.RE
+.PP
 Build a console app that prints a line:
 .PP
 .RS
@@ -756,6 +787,18 @@ Push argument
 .B this
 in an instance method).
 .TP
+.B declare_local(ty: TypeSig) -> i64
+Add a local variable of type
+.I ty
+(from
+.BR dotnet::sig )
+to the body, returning its index for
+.BR ldloc ,
+.B stloc
+and
+.BR ldloca .
+Locals start zeroed.
+.TP
 .B ldloc(i: i64) -> ()
 Push local variable
 .IR i .
@@ -763,6 +806,11 @@ Push local variable
 .B stloc(i: i64) -> ()
 Pop into local variable
 .IR i .
+.TP
+.B ldloca(i: i64) -> ()
+Push the address of local variable
+.IR i ,
+for example to call a method on a struct held in it.
 .TP
 .B call(token: MemberToken) -> ()
 Call the method
@@ -790,15 +838,10 @@ Return from the method.
 .TP
 .B finish() -> MethodBody
 The finished body.
+A body that uses a local it didn't declare is a runtime error here.
 The emitter can't be used afterwards; calling
 .B finish
 again raises an error.
-.SH BUGS
-The emitter can't declare local variables, so a body that uses
-.B ldloc
-or
-.B stloc
-has no locals to refer to.
 .SH SEE ALSO
 .BR xur.std.re (7),
 .BR xur.std.re.dotnet.il2cpp (7),
