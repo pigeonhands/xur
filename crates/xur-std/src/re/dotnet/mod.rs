@@ -75,6 +75,24 @@ impl TypeName for TypeNameArg {
     }
 }
 
+impl TypeNameArg {
+    /// The `(namespace, name)` parts as owned strings.
+    fn parts(&self) -> (String, String) {
+        let (ns, name) = self.type_name();
+        (ns.into_owned(), name.into_owned())
+    }
+
+    /// The full `Namespace.Name` string.
+    fn full_name(&self) -> String {
+        let (ns, name) = self.type_name();
+        if ns.is_empty() {
+            name.into_owned()
+        } else {
+            format!("{ns}.{name}")
+        }
+    }
+}
+
 one_of! {
     /// An assembly-reference argument, mirroring hao's `AssemblyName`: a
     /// [`WellKnownModule`] (`dotnet::WellKnownModule::SystemConsole`, carrying the
@@ -366,25 +384,26 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .method("name", |m: &DotnetModule| m.0.lock().unwrap().name())
         .method(
             "find_method",
-            |m: &DotnetModule, type_full_name: String, name: String| -> Option<DotnetMethodEntry> {
+            |m: &DotnetModule, ty: OneOf<TypeNameArg>, name: String| -> Option<DotnetMethodEntry> {
                 m.0.lock()
                     .unwrap()
-                    .find_method(&type_full_name, &name)
+                    .find_method(&ty.0.full_name(), &name)
                     .map(DotnetMethodEntry)
             },
         )
         .method(
             "find_field",
-            |m: &DotnetModule, type_full_name: String, name: String| -> Option<DotnetField> {
+            |m: &DotnetModule, ty: OneOf<TypeNameArg>, name: String| -> Option<DotnetField> {
                 m.0.lock()
                     .unwrap()
-                    .find_field(&type_full_name, &name)
+                    .find_field(&ty.0.full_name(), &name)
                     .map(DotnetField)
             },
         )
         .method(
             "resolve_type",
-            |m: &DotnetModule, namespace: String, name: String| -> Option<DotnetTypeDef> {
+            |m: &DotnetModule, ty: OneOf<TypeNameArg>| -> Option<DotnetTypeDef> {
+                let (namespace, name) = ty.0.parts();
                 m.0.lock()
                     .unwrap()
                     .resolve_type(&namespace, &name)
@@ -423,7 +442,8 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         })
         .method(
             "find_type",
-            |m: &DotnetModule, namespace: String, name: String| -> Option<DotnetTypeDef> {
+            |m: &DotnetModule, ty: OneOf<TypeNameArg>| -> Option<DotnetTypeDef> {
+                let (namespace, name) = ty.0.parts();
                 m.0.lock()
                     .unwrap()
                     .find_type(&namespace, &name)
@@ -432,10 +452,10 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         )
         .method(
             "find_type_by_full_name",
-            |m: &DotnetModule, full_name: String| -> Option<DotnetTypeDef> {
+            |m: &DotnetModule, ty: OneOf<TypeNameArg>| -> Option<DotnetTypeDef> {
                 m.0.lock()
                     .unwrap()
-                    .find_type_by_full_name(&full_name)
+                    .find_type_by_full_name(&ty.0.full_name())
                     .map(DotnetTypeDef)
             },
         )
@@ -474,10 +494,9 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
              method_name: String,
              sig: DotnetMethodSig|
              -> Result<DotnetToken, String> {
-                let asm_name = assembly.0.assembly_ref().name;
                 let mut module = m.0.lock().unwrap();
                 let ty = module
-                    .import_type_from(&asm_name, type_name.0)
+                    .import_type_from(assembly.0, type_name.0)
                     .map_err(error_text)?;
                 module
                     .import_method_on(&ty, &method_name, sig.0)
@@ -517,6 +536,16 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     .import_corlib_method(ty.0, &name, sig.0)
                     .map_err(error_text)
                     .map(DotnetToken)
+            },
+        )
+        .method(
+            "import_well_known_type",
+            |m: &DotnetModule, ty: WellKnown| -> Result<DotnetTypeRef, String> {
+                m.0.lock()
+                    .unwrap()
+                    .import_well_known_type(ty)
+                    .map_err(error_text)
+                    .map(DotnetTypeRef)
             },
         )
         .method("add_type", |m: &DotnetModule, typedef: DotnetTypeDef| {
