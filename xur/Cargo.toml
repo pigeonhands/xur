@@ -27,7 +27,7 @@ xur-parser = { workspace = true, optional = true }
 xur-resolve = { workspace = true, optional = true }
 xur-runtime = { workspace = true, optional = true }
 xur-span = { workspace = true, optional = true }
-xur-std = { workspace = true, optional = true }
+xur-std = { workspace = true, optional = true, default-features = false }
 xur-vm = { workspace = true, optional = true }
 # Command-line binary dependencies (only needed for the `cli` feature).
 facet = { workspace = true, optional = true }
@@ -94,3 +94,28 @@ re-dotnet = ["std", "xur-std/re-dotnet"]
 re-dotnet-il2cpp = ["std", "xur-std/re-dotnet-il2cpp"]
 re-dotnet-runtime = ["std", "xur-std/re-dotnet-runtime"]
 re-demangle = ["std", "xur-std/re-demangle"]
+
+# A wasm-friendly interpreter: the full pipeline plus the portable parts of the
+# standard library (no OS/GUI/HTTP, no native-only RE backends like process
+# injection or a hosted .NET runtime), and none of the CLI binary's deps.
+wasm = [
+    "ast",
+    "bytecode",
+    "errors",
+    "parser",
+    "resolve",
+    "runtime",
+    "span",
+    "std",
+    "vm",
+    "xur-std/regex",
+    "xur-std/json",
+    "xur-std/hash",
+    "xur-std/rust_decimal",
+    "xur-std/random",
+    "xur-std/datetime",
+    "xur-std/re-asm",
+    "xur-std/re-demangle",
+    "xur-std/re-image",
+    "xur-std/re-dotnet",
+]
