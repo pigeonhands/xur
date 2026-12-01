@@ -29,11 +29,11 @@ use facet::{Facet, Peek};
 // prelude; `SystemType` (a `well_known` sub-enum) is the only extra we name.
 use hao::dotnet::entries::well_known::SystemType;
 use hao::prelude::*;
-use xur_runtime::convert::{into_value, reflect_error, to_value};
-use xur_runtime::registry::{ElemHint, ModuleBuilder, XurType};
-use xur_runtime::{OneOf, Registry, RuntimeError, Value, XurStr, one_of};
+use xur_runtime::convert::{reflect_error, to_value};
+use xur_runtime::registry::ModuleBuilder;
+use xur_runtime::{OneOf, OptionalArg, Raise, Registry, RuntimeError, Value, XurStr, one_of};
 
-use crate::{error_text, option, result};
+use crate::error_text;
 
 one_of! {
     /// A .NET type name argument, mirroring hao's `TypeName`: a `WellKnown`
@@ -289,52 +289,32 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     // --- module creation / loading ---
 
     dotnet
-        .raw_function_returns::<DotnetModule>("new", |cx, args| {
-            let (name, kind) = match args {
-                [Value::Str(name)] => (name.as_ref(), ModuleKind::Dll),
-                [Value::Str(name), Value::Str(kind)] => {
-                    let k = match kind.as_ref() {
-                        "dll" => ModuleKind::Dll,
-                        "console" | "exe" => ModuleKind::Console,
-                        "windows" => ModuleKind::Windows,
-                        other => {
-                            return Err(RuntimeError::new(format!(
-                                "unknown module kind `{other}`; use \"dll\", \"console\" or \"windows\""
-                            )))
-                        }
-                    };
-                    (name.as_ref(), k)
-                }
-                _ => return Err(RuntimeError::new("`new` takes a name and optional kind")),
-            };
-            let module = hao::Module::new(name, kind, TargetRuntime::NetCore(9));
-            let v = into_value(cx, DotnetModule(Arc::new(Mutex::new(module))))?;
-            Ok(v)
+        .function(
+            "new",
+            |name: XurStr, kind: OptionalArg<XurStr>| -> Raise<DotnetModule> {
+                let kind = match kind.0.as_deref() {
+                    None | Some("dll") => ModuleKind::Dll,
+                    Some("console") | Some("exe") => ModuleKind::Console,
+                    Some("windows") => ModuleKind::Windows,
+                    Some(other) => {
+                        return Raise(Err(RuntimeError::new(format!(
+                            "unknown module kind `{other}`; use \"dll\", \"console\" or \"windows\""
+                        ))));
+                    }
+                };
+                let module = hao::Module::new(&name, kind, TargetRuntime::NetCore(9));
+                Raise(Ok(DotnetModule(Arc::new(Mutex::new(module)))))
+            },
+        )
+        .function("open", |path: XurStr| -> Result<DotnetModule, String> {
+            hao::Module::from_path(&*path)
+                .map(|module| DotnetModule(Arc::new(Mutex::new(module))))
+                .map_err(error_text)
         })
-        .raw_function_returns::<DotnetModule>("open", |cx, args| {
-            let [Value::Str(path)] = args else {
-                return Err(RuntimeError::new("`open` takes a path string"));
-            };
-            match hao::Module::from_path(path.as_ref()) {
-                Ok(module) => {
-                    let v = into_value(cx, DotnetModule(Arc::new(Mutex::new(module))))?;
-                    Ok(result(cx, Ok(v)))
-                }
-                Err(e) => Ok(result(cx, Err(error_text(e)))),
-            }
-        })
-        .raw_function_returns::<DotnetModule>("parse", |cx, args| {
-            let [Value::Bytes(bytes)] = args else {
-                return Err(RuntimeError::new("`parse` takes bytes"));
-            };
-            let bytes = bytes.lock().unwrap();
-            match hao::Module::from_bytes(&bytes) {
-                Ok(module) => {
-                    let v = into_value(cx, DotnetModule(Arc::new(Mutex::new(module))))?;
-                    Ok(result(cx, Ok(v)))
-                }
-                Err(e) => Ok(result(cx, Err(error_text(e)))),
-            }
+        .function("parse", |bytes: Vec<u8>| -> Result<DotnetModule, String> {
+            hao::Module::from_bytes(&bytes)
+                .map(|module| DotnetModule(Arc::new(Mutex::new(module))))
+                .map_err(error_text)
         });
 
     // --- read-only module methods ---
@@ -399,56 +379,27 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 .map(DotnetField)
                 .collect()
         })
-        .raw_function_returns_xur(
+        .method(
             "find_type",
-            XurType::Named("Option", &[ElemHint::Name("TypeDefEntry")]),
-            |cx, args| {
-                let [this, Value::Str(namespace), Value::Str(name)] = args else {
-                    return Err(RuntimeError::new(
-                        "`find_type` takes (namespace: str, name: str)",
-                    ));
-                };
-                with_module(this, |m| {
-                    let val = m
-                        .find_type(namespace, name)
-                        .map(|e| into_value(cx, DotnetTypeDef(e)))
-                        .transpose()?;
-                    Ok(option(cx, val))
-                })
+            |m: &DotnetModule, namespace: String, name: String| -> Option<DotnetTypeDef> {
+                m.0.lock()
+                    .unwrap()
+                    .find_type(&namespace, &name)
+                    .map(DotnetTypeDef)
             },
         )
-        .raw_function_returns_xur(
+        .method(
             "find_type_by_full_name",
-            XurType::Named("Option", &[ElemHint::Name("TypeDefEntry")]),
-            |cx, args| {
-                let [this, Value::Str(full_name)] = args else {
-                    return Err(RuntimeError::new("`find_type_by_full_name` takes a string"));
-                };
-                with_module(this, |m| {
-                    let val = m
-                        .find_type_by_full_name(full_name)
-                        .map(|e| into_value(cx, DotnetTypeDef(e)))
-                        .transpose()?;
-                    Ok(option(cx, val))
-                })
+            |m: &DotnetModule, full_name: String| -> Option<DotnetTypeDef> {
+                m.0.lock()
+                    .unwrap()
+                    .find_type_by_full_name(&full_name)
+                    .map(DotnetTypeDef)
             },
         )
-        .raw_function_returns_xur(
-            "global_type",
-            XurType::Named("Option", &[ElemHint::Name("TypeDefEntry")]),
-            |cx, args| {
-                let [this] = args else {
-                    return Err(RuntimeError::new("`global_type` takes no arguments"));
-                };
-                with_module(this, |m| {
-                    let val = m
-                        .global_type()
-                        .map(|e| into_value(cx, DotnetTypeDef(e)))
-                        .transpose()?;
-                    Ok(option(cx, val))
-                })
-            },
-        )
+        .method("global_type", |m: &DotnetModule| -> Option<DotnetTypeDef> {
+            m.0.lock().unwrap().global_type().map(DotnetTypeDef)
+        })
         .method("original_image", |m: &DotnetModule| {
             m.0.lock().unwrap().original_image().to_vec()
         })
@@ -467,179 +418,78 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     .map_err(error_text)
             },
         )
-        .raw_function_returns_xur("add_assembly_ref", XurType::UNIT, |_cx, args| {
-            let [this, Value::Str(name)] = args else {
-                return Err(RuntimeError::new(
-                    "`add_assembly_ref` takes an assembly name",
-                ));
-            };
-            let Value::Native(obj) = this else {
-                return Err(RuntimeError::new("expected a `Module`"));
-            };
-            obj.with(|m: &DotnetModule| {
+        .method("add_assembly_ref", |m: &DotnetModule, name: String| {
+            m.0.lock()
+                .unwrap()
+                .add_assembly_ref(name.as_str(), Default::default(), &[]);
+        })
+        .method(
+            "import_method",
+            |m: &DotnetModule,
+             assembly: String,
+             type_name: String,
+             method_name: String,
+             sig: DotnetMethodSig|
+             -> Result<DotnetToken, String> {
+                let mut module = m.0.lock().unwrap();
+                let ty = module
+                    .import_type_from(&assembly, type_name.as_str())
+                    .map_err(error_text)?;
+                module
+                    .import_method_on(&ty, &method_name, sig.0)
+                    .map_err(error_text)
+                    .map(DotnetToken)
+            },
+        )
+        .method(
+            "corlib_type",
+            |m: &DotnetModule, full_name: String| -> Result<DotnetTypeRef, String> {
                 m.0.lock()
                     .unwrap()
-                    .add_assembly_ref(name.as_ref(), Default::default(), &[]);
-            })
-            .ok_or_else(|| RuntimeError::new("expected a `Module`"))?;
-            Ok(Value::Unit)
+                    .corlib_type(full_name.as_str())
+                    .map_err(error_text)
+                    .map(DotnetTypeRef)
+            },
+        )
+        .method("add_type", |m: &DotnetModule, typedef: DotnetTypeDef| {
+            m.0.lock().unwrap().types.push(typedef.0);
         })
-        .raw_function_returns::<DotnetToken>("import_method", |cx, args| {
-            let [
-                this,
-                Value::Str(assembly),
-                Value::Str(type_name),
-                Value::Str(method_name),
-                Value::Native(sig),
-            ] = args
-            else {
-                return Err(RuntimeError::new(
-                    "`import_method` takes (assembly, type, method, method_sig)",
-                ));
-            };
-            let Value::Native(obj) = this else {
-                return Err(RuntimeError::new("expected a `Module`"));
-            };
-            let method_sig = sig
-                .with(|s: &DotnetMethodSig| s.0.clone())
-                .ok_or_else(|| RuntimeError::new("expected a MethodSig"))?;
-            let res = obj
-                .with(|m: &DotnetModule| {
-                    let mut module = m.0.lock().unwrap();
-                    let ty = module
-                        .import_type_from(assembly.as_ref(), type_name.as_ref())
-                        .map_err(error_text)?;
-                    module
-                        .import_method_on(&ty, method_name.as_ref(), method_sig)
-                        .map_err(error_text)
-                })
-                .ok_or_else(|| RuntimeError::new("expected a `Module`"))?;
-            match res {
-                Ok(token) => {
-                    let v = into_value(cx, DotnetToken(token))?;
-                    Ok(result(cx, Ok(v)))
-                }
-                Err(e) => Ok(result(cx, Err(e))),
-            }
-        })
-        .raw_function_returns::<DotnetTypeRef>("corlib_type", |cx, args| {
-            let [this, Value::Str(full_name)] = args else {
-                return Err(RuntimeError::new("`corlib_type` takes a full type name"));
-            };
-            let Value::Native(obj) = this else {
-                return Err(RuntimeError::new("expected a `Module`"));
-            };
-            let res = obj
-                .with(|m: &DotnetModule| {
-                    m.0.lock()
-                        .unwrap()
-                        .corlib_type(full_name.as_ref())
-                        .map_err(error_text)
-                })
-                .ok_or_else(|| RuntimeError::new("expected a `Module`"))?;
-            match res {
-                Ok(tyref) => {
-                    let v = into_value(cx, DotnetTypeRef(tyref))?;
-                    Ok(result(cx, Ok(v)))
-                }
-                Err(e) => Ok(result(cx, Err(e))),
-            }
-        })
-        .raw_function_returns_xur("add_type", XurType::UNIT, |_cx, args| {
-            let [this, Value::Native(typedef)] = args else {
-                return Err(RuntimeError::new("`add_type` takes a TypeDef"));
-            };
-            let Value::Native(obj) = this else {
-                return Err(RuntimeError::new("expected a `Module`"));
-            };
-            let entry = typedef
-                .with(|t: &DotnetTypeDef| t.0.clone())
-                .ok_or_else(|| RuntimeError::new("expected a TypeDef"))?;
-            obj.with(|m: &DotnetModule| {
-                m.0.lock().unwrap().types.push(entry);
-            })
-            .ok_or_else(|| RuntimeError::new("expected a `Module`"))?;
-            Ok(Value::Unit)
-        })
-        .raw_function_returns_xur("set_entry_point", XurType::UNIT, |_cx, args| {
-            let [this, Value::Native(method)] = args else {
-                return Err(RuntimeError::new("`set_entry_point` takes a Method"));
-            };
-            let Value::Native(obj) = this else {
-                return Err(RuntimeError::new("expected a `Module`"));
-            };
-            let entry = method
-                .with(|m: &DotnetMethodEntry| m.0.clone())
-                .ok_or_else(|| RuntimeError::new("expected a Method"))?;
-            obj.with(|m: &DotnetModule| {
-                m.0.lock().unwrap().entry_point = Some(entry);
-            })
-            .ok_or_else(|| RuntimeError::new("expected a `Module`"))?;
-            Ok(Value::Unit)
-        });
+        .method(
+            "set_entry_point",
+            |m: &DotnetModule, method: DotnetMethodEntry| {
+                m.0.lock().unwrap().entry_point = Some(method.0);
+            },
+        );
 
     // --- type/method construction ---
 
-    dotnet.raw_function_returns::<DotnetTypeDef>("static_class", |cx, args| {
-        let [
-            Value::Native(module),
-            Value::Str(namespace),
-            Value::Str(name),
-        ] = args
-        else {
-            return Err(RuntimeError::new(
-                "`static_class` takes (module, namespace, name)",
-            ));
-        };
-        let base = module
-            .with(|m: &DotnetModule| {
-                m.0.lock()
-                    .unwrap()
-                    .corlib_type("System.Object")
-                    .map_err(error_text)
-            })
-            .ok_or_else(|| RuntimeError::new("expected a Module"))?
-            .map_err(RuntimeError::new)?;
-        let td = TypeDef::new_static_class(namespace.as_ref(), name.as_ref(), base);
-        let entry = Entry::new(td);
-        into_value(cx, DotnetTypeDef(entry))
-    });
+    dotnet.function(
+        "static_class",
+        |module: DotnetModule, namespace: String, name: String| -> Raise<DotnetTypeDef> {
+            let base = match module.0.lock().unwrap().corlib_type("System.Object") {
+                Ok(base) => base,
+                Err(e) => return Raise(Err(RuntimeError::new(error_text(e)))),
+            };
+            let td = TypeDef::new_static_class(&namespace, &name, base);
+            Raise(Ok(DotnetTypeDef(Entry::new(td))))
+        },
+    );
 
-    dotnet.raw_function_returns::<DotnetMethodEntry>("public_static_method", |cx, args| {
-        let [
-            Value::Str(name),
-            Value::Native(sig),
-            Value::Native(body_val),
-        ] = args
-        else {
-            return Err(RuntimeError::new(
-                "`public_static_method` takes (name, method_sig, body)",
-            ));
-        };
-        let method_sig = sig
-            .with(|s: &DotnetMethodSig| s.0.clone())
-            .ok_or_else(|| RuntimeError::new("expected a MethodSig"))?;
-        let body = body_val
-            .with(|b: &DotnetMethodBody| b.0.clone())
-            .ok_or_else(|| RuntimeError::new("expected a MethodBody"))?;
-        let method = Method::public_static(name.as_ref(), method_sig).with_body(body);
-        into_value(cx, DotnetMethodEntry(Entry::new(method)))
-    });
+    dotnet.function(
+        "public_static_method",
+        |name: String, sig: DotnetMethodSig, body: DotnetMethodBody| -> DotnetMethodEntry {
+            let method = Method::public_static(&name, sig.0).with_body(body.0);
+            DotnetMethodEntry(Entry::new(method))
+        },
+    );
 
-    dotnet.raw_function_returns::<DotnetMethodEntry>("add_method", |cx, args| {
-        let [Value::Native(typedef), Value::Native(method)] = args else {
-            return Err(RuntimeError::new("`add_method` takes (typedef, method)"));
-        };
-        let td_entry = typedef
-            .with(|t: &DotnetTypeDef| t.0.clone())
-            .ok_or_else(|| RuntimeError::new("expected a TypeDef"))?;
-        let m_entry = method
-            .with(|m: &DotnetMethodEntry| m.0.clone())
-            .ok_or_else(|| RuntimeError::new("expected a Method"))?;
-        let m_inner = m_entry.get().clone();
-        let result_entry = TypeDef::add_method(&td_entry, m_inner);
-        into_value(cx, DotnetMethodEntry(result_entry))
-    });
+    dotnet.function(
+        "add_method",
+        |typedef: DotnetTypeDef, method: DotnetMethodEntry| -> DotnetMethodEntry {
+            let m_inner = method.0.get().clone();
+            DotnetMethodEntry(TypeDef::add_method(&typedef.0, m_inner))
+        },
+    );
 
     emitter::register(dotnet);
     sig::register(dotnet);
@@ -764,23 +614,9 @@ fn register_type_def_methods(dotnet: &mut ModuleBuilder<'_>) {
             "extends_type",
             |t: &DotnetTypeDef, name: OneOf<TypeNameArg>| t.0.get().extends_type(name.0),
         )
-        .raw_function_returns_xur(
-            "base_type",
-            XurType::Named("Option", &[ElemHint::Name("BaseTypeRef")]),
-            |cx, args| {
-                let [this] = args else {
-                    return Err(RuntimeError::new("`base_type` takes no arguments"));
-                };
-                with_type_def(this, |td| {
-                    let val = td
-                        .extends
-                        .as_ref()
-                        .map(|e| into_value(cx, DotnetTypeRef(e.clone())))
-                        .transpose()?;
-                    Ok(option(cx, val))
-                })
-            },
-        )
+        .method("base_type", |t: &DotnetTypeDef| -> Option<DotnetTypeRef> {
+            t.0.get().extends.as_ref().map(|e| DotnetTypeRef(e.clone()))
+        })
         .method("fields", |t: &DotnetTypeDef| -> Vec<DotnetField> {
             t.0.get().fields.iter().cloned().map(DotnetField).collect()
         })
@@ -885,21 +721,10 @@ fn register_method_entry_methods(dotnet: &mut ModuleBuilder<'_>) {
             "custom_attributes",
             |m: &DotnetMethodEntry| -> Vec<CustomAttribute> { m.0.get().custom_attributes.clone() },
         )
-        .raw_function_returns_xur(
+        .method(
             "body",
-            XurType::Named("Option", &[ElemHint::Name("MethodBody")]),
-            |cx, args| {
-                let [this] = args else {
-                    return Err(RuntimeError::new("`body` takes no arguments"));
-                };
-                with_method_entry(this, |m| {
-                    let val = m
-                        .body
-                        .as_ref()
-                        .map(|b| into_value(cx, DotnetMethodBody(b.clone())))
-                        .transpose()?;
-                    Ok(option(cx, val))
-                })
+            |m: &DotnetMethodEntry| -> Option<DotnetMethodBody> {
+                m.0.get().body.as_ref().map(|b| DotnetMethodBody(b.clone()))
             },
         );
 
@@ -1057,37 +882,4 @@ fn register_custom_attributes(dotnet: &mut ModuleBuilder<'_>) {
         "attribute_is_type",
         |attr: CustomAttribute, name: OneOf<TypeNameArg>| attr.is_type(name.0),
     );
-}
-
-fn with_type_def(
-    val: &Value,
-    f: impl FnOnce(&TypeDef) -> Result<Value, RuntimeError>,
-) -> Result<Value, RuntimeError> {
-    let Value::Native(obj) = val else {
-        return Err(RuntimeError::new("expected a `TypeDefEntry`"));
-    };
-    obj.with(|t: &DotnetTypeDef| f(&t.0.get()))
-        .ok_or_else(|| RuntimeError::new("expected a `TypeDefEntry`"))?
-}
-
-fn with_method_entry(
-    val: &Value,
-    f: impl FnOnce(&Method) -> Result<Value, RuntimeError>,
-) -> Result<Value, RuntimeError> {
-    let Value::Native(obj) = val else {
-        return Err(RuntimeError::new("expected a `MethodEntry`"));
-    };
-    obj.with(|m: &DotnetMethodEntry| f(&m.0.get()))
-        .ok_or_else(|| RuntimeError::new("expected a `MethodEntry`"))?
-}
-
-fn with_module(
-    val: &Value,
-    f: impl FnOnce(&hao::Module) -> Result<Value, RuntimeError>,
-) -> Result<Value, RuntimeError> {
-    let Value::Native(obj) = val else {
-        return Err(RuntimeError::new("expected a `Module`"));
-    };
-    obj.with(|m: &DotnetModule| f(&m.0.lock().unwrap()))
-        .ok_or_else(|| RuntimeError::new("expected a `Module`"))?
 }

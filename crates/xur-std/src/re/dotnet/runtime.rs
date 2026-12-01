@@ -11,11 +11,10 @@ use std::sync::Arc;
 
 use facet::Facet;
 use hao_runtime::Runtime;
-use xur_runtime::convert::into_value;
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{Registry, RuntimeError, XurStr};
+use xur_runtime::{Registry, XurStr};
 
-use crate::{error_text, result};
+use crate::error_text;
 
 // ---------------------------------------------------------------------------
 // Opaque wrapper — Runtime holds Arc<Inner> internally, not Facet-derivable.
@@ -40,17 +39,10 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
 
     // --- constructors ---
 
-    rt.raw_function_returns::<DotnetRuntime>("coreclr", |cx, args| {
-        if !args.is_empty() {
-            return Err(RuntimeError::new("`coreclr` takes no arguments"));
-        }
-        match Runtime::coreclr() {
-            Ok(runtime) => {
-                let v = into_value(cx, DotnetRuntime(Arc::new(runtime)))?;
-                Ok(result(cx, Ok(v)))
-            }
-            Err(e) => Ok(result(cx, Err(error_text(e)))),
-        }
+    rt.function("coreclr", || -> Result<DotnetRuntime, String> {
+        Runtime::coreclr()
+            .map(|runtime| DotnetRuntime(Arc::new(runtime)))
+            .map_err(error_text)
     });
 
     // --- Runtime methods ---

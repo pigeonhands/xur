@@ -17,11 +17,10 @@ use std::sync::Arc;
 use facet::Facet;
 use hao::dotnet::entries::ConstantValue;
 use hao_il2cpp::{FieldView, Game, MethodView, ParameterView, TypeView};
-use xur_runtime::convert::into_value;
-use xur_runtime::registry::{ElemHint, ModuleBuilder, XurType};
-use xur_runtime::{Registry, RuntimeError, Value, XurStr};
+use xur_runtime::registry::ModuleBuilder;
+use xur_runtime::{Registry, XurStr};
 
-use crate::{error_text, option, result};
+use crate::error_text;
 
 // ---------------------------------------------------------------------------
 // Opaque wrappers — Game owns its data; views borrow it with lifetimes that
@@ -147,94 +146,41 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
 
     // --- open ---
 
-    il2cpp.raw_function_returns::<Il2CppGame>("open", |cx, args| {
-        let [Value::Str(path)] = args else {
-            return Err(RuntimeError::new("`open` takes a path string"));
-        };
-        match Game::open(path.as_ref()) {
-            Ok(game) => {
-                let v = into_value(cx, Il2CppGame(Arc::new(game)))?;
-                Ok(result(cx, Ok(v)))
-            }
-            Err(e) => Ok(result(cx, Err(error_text(e)))),
-        }
+    il2cpp.function("open", |path: XurStr| -> Result<Il2CppGame, String> {
+        Game::open(&*path)
+            .map(|game| Il2CppGame(Arc::new(game)))
+            .map_err(error_text)
     });
 
-    il2cpp.raw_function_returns::<Il2CppGame>("from_files", |cx, args| {
-        let [Value::Str(metadata), Value::Str(binary)] = args else {
-            return Err(RuntimeError::new(
-                "`from_files` takes (metadata_path, binary_path)",
-            ));
-        };
-        match Game::from_files(metadata.as_ref(), binary.as_ref()) {
-            Ok(game) => {
-                let v = into_value(cx, Il2CppGame(Arc::new(game)))?;
-                Ok(result(cx, Ok(v)))
-            }
-            Err(e) => Ok(result(cx, Err(error_text(e)))),
-        }
-    });
+    il2cpp.function(
+        "from_files",
+        |metadata: XurStr, binary: XurStr| -> Result<Il2CppGame, String> {
+            Game::from_files(&*metadata, &*binary)
+                .map(|game| Il2CppGame(Arc::new(game)))
+                .map_err(error_text)
+        },
+    );
 
-    il2cpp.raw_function_returns::<Il2CppGame>("from_bytes", |cx, args| {
-        let [Value::Bytes(metadata), Value::Bytes(binary)] = args else {
-            return Err(RuntimeError::new(
-                "`from_bytes` takes (metadata_bytes, binary_bytes)",
-            ));
-        };
-        let metadata = metadata.lock().unwrap().clone();
-        let binary = binary.lock().unwrap();
-        match Game::from_bytes(metadata, &binary) {
-            Ok(game) => {
-                let v = into_value(cx, Il2CppGame(Arc::new(game)))?;
-                Ok(result(cx, Ok(v)))
-            }
-            Err(e) => Ok(result(cx, Err(error_text(e)))),
-        }
-    });
+    il2cpp.function(
+        "from_bytes",
+        |metadata: Vec<u8>, binary: Vec<u8>| -> Result<Il2CppGame, String> {
+            Game::from_bytes(metadata, &binary)
+                .map(|game| Il2CppGame(Arc::new(game)))
+                .map_err(error_text)
+        },
+    );
 
     // --- Game methods ---
 
     il2cpp
         .ty::<Il2CppGame>("Game")
-        .raw_function_returns_xur("types", XurType::list::<Il2CppTypeView>(), |cx, args| {
-            let [this] = args else {
-                return Err(RuntimeError::new("`types` takes no arguments"));
-            };
-            let Value::Native(obj) = this else {
-                return Err(RuntimeError::new("expected a `Game`"));
-            };
-            let list = obj
-                .with(
-                    |g: &Il2CppGame| -> std::result::Result<Vec<Value>, RuntimeError> {
-                        g.0.types()
-                            .map(|tv| into_value(cx, snapshot_type(&g.0, tv)))
-                            .collect()
-                    },
-                )
-                .ok_or_else(|| RuntimeError::new("expected a `Game`"))??;
-            Ok(Value::list(list))
+        .method("types", |g: &Il2CppGame| -> Vec<Il2CppTypeView> {
+            g.0.types().map(|tv| snapshot_type(&g.0, tv)).collect()
         })
-        .raw_function_returns_xur(
+        .method(
             "find_type",
-            XurType::Named("Option", &[ElemHint::Name("TypeView")]),
-            |cx, args| {
-                let [this, Value::Str(name)] = args else {
-                    return Err(RuntimeError::new("`find_type` takes a type name string"));
-                };
-                let Value::Native(obj) = this else {
-                    return Err(RuntimeError::new("expected a `Game`"));
-                };
-                let found = obj
-                    .with(
-                        |g: &Il2CppGame| -> std::result::Result<Option<Value>, RuntimeError> {
-                            match g.0.find_type(name.as_ref()) {
-                                Some(tv) => Ok(Some(into_value(cx, snapshot_type(&g.0, tv))?)),
-                                None => Ok(None),
-                            }
-                        },
-                    )
-                    .ok_or_else(|| RuntimeError::new("expected a `Game`"))??;
-                Ok(option(cx, found))
+            |g: &Il2CppGame, name: String| -> Option<Il2CppTypeView> {
+                g.0.find_type(&name).map(|tv| snapshot_type(&g.0, tv))
             },
         )
         .method("image_names", |g: &Il2CppGame| -> Vec<String> {
@@ -248,26 +194,10 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     .map_err(error_text)
             },
         )
-        .raw_function_returns_xur(
+        .method(
             "bytes_at",
-            XurType::Named("Option", &[ElemHint::Name("bytes")]),
-            |cx, args| {
-                let [this, Value::Int(vaddr), Value::Int(len)] = args else {
-                    return Err(RuntimeError::new("`bytes_at` takes (vaddr: int, len: int)"));
-                };
-                let Value::Native(obj) = this else {
-                    return Err(RuntimeError::new("expected a `Game`"));
-                };
-                let v = vaddr
-                    .to_u64()
-                    .ok_or_else(|| RuntimeError::new("vaddr out of u64 range"))?;
-                let l = len
-                    .to_usize()
-                    .ok_or_else(|| RuntimeError::new("len out of range"))?;
-                let result = obj
-                    .with(|g: &Il2CppGame| g.0.bytes_at(v, l))
-                    .ok_or_else(|| RuntimeError::new("expected a `Game`"))?;
-                Ok(option(cx, result.map(Value::bytes)))
+            |g: &Il2CppGame, vaddr: u64, len: usize| -> Option<Vec<u8>> {
+                g.0.bytes_at(vaddr, len)
             },
         );
 
@@ -381,56 +311,20 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     .map(snapshot_method)
             },
         )
-        .raw_function_returns_xur("fields", XurType::list::<Il2CppFieldInfo>(), |cx, args| {
-            let [this] = args else {
-                return Err(RuntimeError::new("`fields` takes no arguments"));
-            };
-            let Value::Native(obj) = this else {
-                return Err(RuntimeError::new("expected a `TypeView`"));
-            };
-            let list = obj
-                .with(
-                    |tv: &Il2CppTypeView| -> std::result::Result<Vec<Value>, RuntimeError> {
-                        let types: Vec<_> = tv.game.types().collect();
-                        let view = types
-                            .iter()
-                            .find(|t| t.index() == tv.index)
-                            .ok_or_else(|| RuntimeError::new("type not found"))?;
-                        view.fields()
-                            .map(|fv| into_value(cx, snapshot_field(fv)))
-                            .collect()
-                    },
-                )
-                .ok_or_else(|| RuntimeError::new("expected a `TypeView`"))??;
-            Ok(Value::list(list))
+        .method("fields", |tv: &Il2CppTypeView| -> Vec<Il2CppFieldInfo> {
+            let types: Vec<_> = tv.game.types().collect();
+            match types.iter().find(|t| t.index() == tv.index) {
+                Some(view) => view.fields().map(snapshot_field).collect(),
+                None => Vec::new(),
+            }
         })
-        .raw_function_returns_xur(
-            "methods",
-            XurType::list::<Il2CppMethodInfo>(),
-            |cx, args| {
-                let [this] = args else {
-                    return Err(RuntimeError::new("`methods` takes no arguments"));
-                };
-                let Value::Native(obj) = this else {
-                    return Err(RuntimeError::new("expected a `TypeView`"));
-                };
-                let list = obj
-                    .with(
-                        |tv: &Il2CppTypeView| -> std::result::Result<Vec<Value>, RuntimeError> {
-                            let types: Vec<_> = tv.game.types().collect();
-                            let view = types
-                                .iter()
-                                .find(|t| t.index() == tv.index)
-                                .ok_or_else(|| RuntimeError::new("type not found"))?;
-                            view.methods()
-                                .map(|mv| into_value(cx, snapshot_method(mv)))
-                                .collect()
-                        },
-                    )
-                    .ok_or_else(|| RuntimeError::new("expected a `TypeView`"))??;
-                Ok(Value::list(list))
-            },
-        );
+        .method("methods", |tv: &Il2CppTypeView| -> Vec<Il2CppMethodInfo> {
+            let types: Vec<_> = tv.game.types().collect();
+            match types.iter().find(|t| t.index() == tv.index) {
+                Some(view) => view.methods().map(snapshot_method).collect(),
+                None => Vec::new(),
+            }
+        });
 
     // --- FieldView / MethodView read-only accessors ---
 

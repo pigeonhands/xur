@@ -1,8 +1,7 @@
 use std::sync::{Arc, Mutex};
 
-use xur_runtime::convert::into_value;
-use xur_runtime::registry::{ModuleBuilder, XurType};
-use xur_runtime::{RuntimeError, Value};
+use xur_runtime::registry::ModuleBuilder;
+use xur_runtime::{Raise, RuntimeError};
 
 use super::{DotnetEmitter, DotnetMethodBody, DotnetToken};
 
@@ -22,53 +21,14 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         .method("ldstr", |e: &DotnetEmitter, s: String| {
             emit!(e).ldstr(&s);
         })
-        .raw_function_returns_xur("call", XurType::UNIT, |_cx, args| {
-            let [this, Value::Native(token)] = args else {
-                return Err(RuntimeError::new("`call` takes a Token"));
-            };
-            let Value::Native(obj) = this else {
-                return Err(RuntimeError::new("expected an Emitter"));
-            };
-            let tok = token
-                .with(|t: &DotnetToken| t.0.clone())
-                .ok_or_else(|| RuntimeError::new("expected a Token"))?;
-            obj.with(|e: &DotnetEmitter| {
-                emit!(e).call(tok);
-            })
-            .ok_or_else(|| RuntimeError::new("expected an Emitter"))?;
-            Ok(Value::Unit)
+        .method("call", |e: &DotnetEmitter, token: DotnetToken| {
+            emit!(e).call(token.0);
         })
-        .raw_function_returns_xur("callvirt", XurType::UNIT, |_cx, args| {
-            let [this, Value::Native(token)] = args else {
-                return Err(RuntimeError::new("`callvirt` takes a Token"));
-            };
-            let Value::Native(obj) = this else {
-                return Err(RuntimeError::new("expected an Emitter"));
-            };
-            let tok = token
-                .with(|t: &DotnetToken| t.0.clone())
-                .ok_or_else(|| RuntimeError::new("expected a Token"))?;
-            obj.with(|e: &DotnetEmitter| {
-                emit!(e).callvirt(tok);
-            })
-            .ok_or_else(|| RuntimeError::new("expected an Emitter"))?;
-            Ok(Value::Unit)
+        .method("callvirt", |e: &DotnetEmitter, token: DotnetToken| {
+            emit!(e).callvirt(token.0);
         })
-        .raw_function_returns_xur("newobj", XurType::UNIT, |_cx, args| {
-            let [this, Value::Native(token)] = args else {
-                return Err(RuntimeError::new("`newobj` takes a Token"));
-            };
-            let Value::Native(obj) = this else {
-                return Err(RuntimeError::new("expected an Emitter"));
-            };
-            let tok = token
-                .with(|t: &DotnetToken| t.0.clone())
-                .ok_or_else(|| RuntimeError::new("expected a Token"))?;
-            obj.with(|e: &DotnetEmitter| {
-                emit!(e).newobj(tok);
-            })
-            .ok_or_else(|| RuntimeError::new("expected an Emitter"))?;
-            Ok(Value::Unit)
+        .method("newobj", |e: &DotnetEmitter, token: DotnetToken| {
+            emit!(e).newobj(token.0);
         })
         .method("ldc_i4", |e: &DotnetEmitter, v: i64| {
             emit!(e).ldc_i4(v as i32);
@@ -94,22 +54,10 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         .method("ldnull", |e: &DotnetEmitter| {
             emit!(e).ldnull();
         })
-        .raw_function_returns::<DotnetMethodBody>("finish", |cx, args| {
-            let [this] = args else {
-                return Err(RuntimeError::new("`finish` takes no arguments"));
-            };
-            let Value::Native(obj) = this else {
-                return Err(RuntimeError::new("expected an Emitter"));
-            };
-            let body = obj
-                .with(|e: &DotnetEmitter| {
-                    e.0.lock()
-                        .unwrap()
-                        .take()
-                        .ok_or_else(|| RuntimeError::new("emitter already finished"))
-                        .map(|e| e.finish())
-                })
-                .ok_or_else(|| RuntimeError::new("expected an Emitter"))??;
-            into_value(cx, DotnetMethodBody(body))
+        .method("finish", |e: &DotnetEmitter| -> Raise<DotnetMethodBody> {
+            Raise(match e.0.lock().unwrap().take() {
+                Some(emitter) => Ok(DotnetMethodBody(emitter.finish())),
+                None => Err(RuntimeError::new("emitter already finished")),
+            })
         });
 }

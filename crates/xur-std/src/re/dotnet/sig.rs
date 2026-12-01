@@ -1,7 +1,5 @@
 use hao::dotnet::signature::{MethodSig, TypeSig};
-use xur_runtime::convert::into_value;
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{RuntimeError, Value};
 
 use super::{DotnetMethodSig, DotnetTypeSig};
 
@@ -21,51 +19,19 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         DotnetTypeSig(TypeSig::sz_array(elem.0))
     });
 
-    sig.raw_function_returns::<DotnetMethodSig>("method_static", |cx, args| {
-        let [Value::Native(ret), Value::List(params)] = args else {
-            return Err(RuntimeError::new(
-                "`method_static` takes (ret_type, [param_types...])",
-            ));
-        };
-        let ret_sig = ret
-            .with(|s: &DotnetTypeSig| s.0.clone())
-            .ok_or_else(|| RuntimeError::new("expected a TypeSig for return type"))?;
-        let param_sigs = extract_type_sigs(params)?;
-        into_value(
-            cx,
-            DotnetMethodSig(MethodSig::new_static(ret_sig, param_sigs)),
-        )
-    });
+    sig.function(
+        "method_static",
+        |ret: DotnetTypeSig, params: Vec<DotnetTypeSig>| -> DotnetMethodSig {
+            let param_sigs = params.into_iter().map(|p| p.0).collect();
+            DotnetMethodSig(MethodSig::new_static(ret.0, param_sigs))
+        },
+    );
 
-    sig.raw_function_returns::<DotnetMethodSig>("method_instance", |cx, args| {
-        let [Value::Native(ret), Value::List(params)] = args else {
-            return Err(RuntimeError::new(
-                "`method_instance` takes (ret_type, [param_types...])",
-            ));
-        };
-        let ret_sig = ret
-            .with(|s: &DotnetTypeSig| s.0.clone())
-            .ok_or_else(|| RuntimeError::new("expected a TypeSig for return type"))?;
-        let param_sigs = extract_type_sigs(params)?;
-        into_value(
-            cx,
-            DotnetMethodSig(MethodSig::new_instance(ret_sig, param_sigs)),
-        )
-    });
-}
-
-fn extract_type_sigs(
-    params: &std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
-) -> Result<Vec<TypeSig>, RuntimeError> {
-    params
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|v| match v {
-            Value::Native(n) => n
-                .with(|s: &DotnetTypeSig| s.0.clone())
-                .ok_or_else(|| RuntimeError::new("expected a TypeSig in params")),
-            _ => Err(RuntimeError::new("expected a TypeSig in params")),
-        })
-        .collect()
+    sig.function(
+        "method_instance",
+        |ret: DotnetTypeSig, params: Vec<DotnetTypeSig>| -> DotnetMethodSig {
+            let param_sigs = params.into_iter().map(|p| p.0).collect();
+            DotnetMethodSig(MethodSig::new_instance(ret.0, param_sigs))
+        },
+    );
 }
