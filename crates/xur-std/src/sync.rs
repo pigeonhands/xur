@@ -3,7 +3,8 @@
 use std::sync::{Arc, Mutex, mpsc};
 
 use facet::Facet;
-use xur_runtime::{Opt, Registry, Value, lock};
+use xur_runtime::desc::T;
+use xur_runtime::{Dyn, Opt, Registry, Value, lock};
 
 /// The sending half of a channel. Copies of it send to the same receiver.
 #[derive(Facet, Clone)]
@@ -26,20 +27,20 @@ pub(crate) fn register(registry: &Registry) {
             .named_method(
                 "send",
                 &["value"],
-                |sender: &Sender, value: Value| -> Result<(), String> {
+                |sender: &Sender, value: Dyn<T>| -> Result<(), String> {
                     sender
                         .0
-                        .send(value)
+                        .send(value.0)
                         .map_err(|_| "the receiver is gone".to_string())
                 },
             );
         module
             .ty::<Receiver>("Receiver")
-            .method("recv", |receiver: &Receiver| -> Opt<Value> {
-                Opt(lock(&receiver.0).recv().ok())
+            .method("recv", |receiver: &Receiver| -> Opt<Dyn<T>> {
+                Opt(lock(&receiver.0).recv().ok().map(Dyn::new))
             })
-            .method("try_recv", |receiver: &Receiver| -> Opt<Value> {
-                Opt(lock(&receiver.0).try_recv().ok())
+            .method("try_recv", |receiver: &Receiver| -> Opt<Dyn<T>> {
+                Opt(lock(&receiver.0).try_recv().ok().map(Dyn::new))
             });
     });
 }

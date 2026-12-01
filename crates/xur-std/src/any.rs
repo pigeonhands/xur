@@ -2,7 +2,8 @@
 
 use std::sync::Arc;
 
-use xur_runtime::{Context, Record, Registry, RunResult, RuntimeError, Value};
+use xur_runtime::registry::RawSig;
+use xur_runtime::{Context, Record, Registry, RunResult, RuntimeError, TypeDesc, Value};
 use xur_span::Symbol;
 
 use crate::result;
@@ -10,11 +11,35 @@ use crate::result;
 pub(crate) fn register(registry: &Registry) {
     registry
         .module("std::any")
-        .named_raw_function_returns::<String>("type_name", &[], type_name)
-        .named_raw_function("try_cast", &["value"], try_cast)
-        .named_raw_function("record", &["value"], to_record)
-        .named_raw_function("type_name_val", &["value"], type_name_val)
-        .named_raw_function("type_of", &["value"], type_of);
+        .raw_function_sig(
+            "type_name",
+            RawSig::new().returns(TypeDesc::of::<String>()),
+            type_name,
+        )
+        .raw_function_sig(
+            "try_cast",
+            RawSig::new()
+                .param("value", "any")
+                .returns("Result<T, str>"),
+            try_cast,
+        )
+        .raw_function_sig(
+            "record",
+            RawSig::new().param("value", "any").returns("record"),
+            to_record,
+        )
+        .raw_function_sig(
+            "type_name_val",
+            RawSig::new()
+                .param("value", "any")
+                .returns(TypeDesc::of::<String>()),
+            type_name_val,
+        )
+        .raw_function_sig(
+            "type_of",
+            RawSig::new().param("value", "any").returns("type"),
+            type_of,
+        );
 }
 
 /// `type_of(value)`: the runtime type of `value` as a type value, preserving

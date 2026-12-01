@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use dashmap::DashMap;
-use xur_runtime::registry::XurType;
-use xur_runtime::{BuiltinType, MapKey, Registry, RunResult, RuntimeError, Value};
+use xur_runtime::registry::{RawSig, XurType};
+use xur_runtime::{BuiltinType, MapKey, Registry, RunResult, RuntimeError, TypeDesc, Value};
 
 use crate::option;
 
@@ -13,70 +13,108 @@ type Map = Arc<DashMap<MapKey, Value>>;
 pub(crate) fn register(registry: &Registry) {
     registry
         .builtin(BuiltinType::Map)
-        .raw_function_returns::<i64>("len", |_, args| {
-            let (map, []) = receiver(args)? else {
-                return arity(0);
-            };
-            Ok(Value::int(map.len() as i64))
-        })
-        .raw_function_returns::<bool>("is_empty", |_, args| {
-            let (map, []) = receiver(args)? else {
-                return arity(0);
-            };
-            Ok(Value::Bool(map.is_empty()))
-        })
-        .raw_function("get", |cx, args| {
-            let (map, [key]) = receiver(args)? else {
-                return arity(1);
-            };
-            let k = MapKey(key.clone());
-            Ok(option(cx, map.get(&k).map(|v| v.value().clone())))
-        })
-        .raw_function_returns::<bool>("contains_key", |_, args| {
-            let (map, [key]) = receiver(args)? else {
-                return arity(1);
-            };
-            Ok(Value::Bool(map.contains_key(&MapKey(key.clone()))))
-        })
-        .raw_function_returns_xur("insert", XurType::UNIT, |_, args| {
-            let (map, [key, value]) = receiver(args)? else {
-                return arity(2);
-            };
-            map.insert(MapKey(key.clone()), value.clone());
-            Ok(Value::Unit)
-        })
-        .raw_function("remove", |cx, args| {
-            let (map, [key]) = receiver(args)? else {
-                return arity(1);
-            };
-            let removed = map.remove(&MapKey(key.clone())).map(|(_, v)| v);
-            Ok(option(cx, removed))
-        })
-        .raw_function_returns_xur("keys", XurType::LIST, |_, args| {
-            let (map, []) = receiver(args)? else {
-                return arity(0);
-            };
-            let keys: Vec<Value> = map.iter().map(|entry| entry.key().0.clone()).collect();
-            Ok(Value::list(keys))
-        })
-        .raw_function_returns_xur("values", XurType::LIST, |_, args| {
-            let (map, []) = receiver(args)? else {
-                return arity(0);
-            };
-            let values: Vec<Value> = map.iter().map(|entry| entry.value().clone()).collect();
-            Ok(Value::list(values))
-        })
-        .raw_function_returns_xur("entries", XurType::LIST, |_, args| {
-            let (map, []) = receiver(args)? else {
-                return arity(0);
-            };
-            let entries: Vec<Value> = map
-                .iter()
-                .map(|entry| Value::tuple(vec![entry.key().0.clone(), entry.value().clone()]))
-                .collect();
-            Ok(Value::list(entries))
-        })
-        .raw_function_returns_xur("clear", XurType::UNIT, |_, args| {
+        .raw_method_sig(
+            "len",
+            RawSig::new().returns(TypeDesc::of::<i64>()),
+            |_, args| {
+                let (map, []) = receiver(args)? else {
+                    return arity(0);
+                };
+                Ok(Value::int(map.len() as i64))
+            },
+        )
+        .raw_method_sig(
+            "is_empty",
+            RawSig::new().returns(TypeDesc::of::<bool>()),
+            |_, args| {
+                let (map, []) = receiver(args)? else {
+                    return arity(0);
+                };
+                Ok(Value::Bool(map.is_empty()))
+            },
+        )
+        .raw_method_sig(
+            "get",
+            RawSig::new().param("key", "K").returns("Option<V>"),
+            |cx, args| {
+                let (map, [key]) = receiver(args)? else {
+                    return arity(1);
+                };
+                let k = MapKey(key.clone());
+                Ok(option(cx, map.get(&k).map(|v| v.value().clone())))
+            },
+        )
+        .raw_method_sig(
+            "contains_key",
+            RawSig::new()
+                .param("key", "K")
+                .returns(TypeDesc::of::<bool>()),
+            |_, args| {
+                let (map, [key]) = receiver(args)? else {
+                    return arity(1);
+                };
+                Ok(Value::Bool(map.contains_key(&MapKey(key.clone()))))
+            },
+        )
+        .raw_method_sig(
+            "insert",
+            RawSig::new().param("key", "K").param("value", "V"),
+            |_, args| {
+                let (map, [key, value]) = receiver(args)? else {
+                    return arity(2);
+                };
+                map.insert(MapKey(key.clone()), value.clone());
+                Ok(Value::Unit)
+            },
+        )
+        .raw_method_sig(
+            "remove",
+            RawSig::new().param("key", "K").returns("Option<V>"),
+            |cx, args| {
+                let (map, [key]) = receiver(args)? else {
+                    return arity(1);
+                };
+                let removed = map.remove(&MapKey(key.clone())).map(|(_, v)| v);
+                Ok(option(cx, removed))
+            },
+        )
+        .raw_method_sig(
+            "keys",
+            RawSig::new().returns("list<K>").lsp(XurType::LIST),
+            |_, args| {
+                let (map, []) = receiver(args)? else {
+                    return arity(0);
+                };
+                let keys: Vec<Value> = map.iter().map(|entry| entry.key().0.clone()).collect();
+                Ok(Value::list(keys))
+            },
+        )
+        .raw_method_sig(
+            "values",
+            RawSig::new().returns("list<V>").lsp(XurType::LIST),
+            |_, args| {
+                let (map, []) = receiver(args)? else {
+                    return arity(0);
+                };
+                let values: Vec<Value> = map.iter().map(|entry| entry.value().clone()).collect();
+                Ok(Value::list(values))
+            },
+        )
+        .raw_method_sig(
+            "entries",
+            RawSig::new().returns("list<(K, V)>").lsp(XurType::LIST),
+            |_, args| {
+                let (map, []) = receiver(args)? else {
+                    return arity(0);
+                };
+                let entries: Vec<Value> = map
+                    .iter()
+                    .map(|entry| Value::tuple(vec![entry.key().0.clone(), entry.value().clone()]))
+                    .collect();
+                Ok(Value::list(entries))
+            },
+        )
+        .raw_method_sig("clear", RawSig::new(), |_, args| {
             let (map, []) = receiver(args)? else {
                 return arity(0);
             };

@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use facet::Facet;
 use xur_runtime::convert::into_value;
-use xur_runtime::{Raise, Registry, RunResult, RuntimeError, Value, lock};
+use xur_runtime::desc::T;
+use xur_runtime::registry::RawSig;
+use xur_runtime::{Dyn, Raise, Registry, RunResult, RuntimeError, TypeDesc, Value, lock};
 
 /// A running thread. Joining it gives the result of its function.
 #[derive(Facet, Clone)]
@@ -16,18 +18,24 @@ pub struct JoinHandle(Arc<Mutex<Option<thread::JoinHandle<RunResult<Value>>>>>);
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::thread", |module| {
         module
-            .named_raw_function_returns::<JoinHandle>("spawn", &["f"], |cx, args| {
-                let [f] = args else {
-                    return Err(RuntimeError::new("`spawn` takes a function or closure"));
-                };
-                let handle = cx.spawn(f.clone())?;
-                into_value(cx, JoinHandle(Arc::new(Mutex::new(Some(handle)))))
-            })
+            .raw_function_sig(
+                "spawn",
+                RawSig::new()
+                    .param("f", "fn() -> T")
+                    .returns(TypeDesc::of::<JoinHandle>()),
+                |cx, args| {
+                    let [f] = args else {
+                        return Err(RuntimeError::new("`spawn` takes a function or closure"));
+                    };
+                    let handle = cx.spawn(f.clone())?;
+                    into_value(cx, JoinHandle(Arc::new(Mutex::new(Some(handle)))))
+                },
+            )
             .named_function("sleep", &["millis"], |millis: u64| {
                 thread::sleep(Duration::from_millis(millis))
             })
             .ty::<JoinHandle>("JoinHandle")
-            .method("join", |handle: &JoinHandle| -> Raise<Value> {
+            .method("join", |handle: &JoinHandle| -> Raise<Dyn<T>> {
                 Raise((|| {
                     let joined = lock(&handle.0)
                         .take()
@@ -36,6 +44,7 @@ pub(crate) fn register(registry: &Registry) {
                     joined
                         .join()
                         .map_err(|_| RuntimeError::new("the thread panicked"))?
+                        .map(Dyn::new)
                 })())
             });
     });

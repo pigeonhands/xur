@@ -17,8 +17,10 @@
 use std::sync::Arc;
 
 use facet::Facet;
-use xur_runtime::registry::XurType;
-use xur_runtime::{Context, NativeObject, Registry, RunResult, RuntimeError, Value, XurStr};
+use xur_runtime::registry::RawSig;
+use xur_runtime::{
+    Context, NativeObject, Registry, RunResult, RuntimeError, TypeDesc, Value, XurStr,
+};
 
 use crate::fmt;
 
@@ -449,10 +451,16 @@ pub(crate) fn register(registry: &Registry) {
 
         module
             .ty::<SubscriberBuilder>("SubscriberBuilder")
-            .raw_function_returns::<SubscriberBuilder>("with_max_level", |cx, args| {
-                let level = level_string(cx, args, 1)?;
-                with_config(args, |c| c.max_level = level)
-            })
+            .raw_method_sig(
+                "with_max_level",
+                RawSig::new()
+                    .param("level", "Level | str")
+                    .returns(TypeDesc::of::<SubscriberBuilder>()),
+                |cx, args| {
+                    let level = level_string(cx, args, 1)?;
+                    with_config(args, |c| c.max_level = level)
+                },
+            )
             .named_method("with_target", &["v"], |b: &SubscriberBuilder, v: bool| {
                 configured(b, |c| c.with_target = v)
             })
@@ -496,7 +504,7 @@ pub(crate) fn register(registry: &Registry) {
             .method("to_stderr", |b: &SubscriberBuilder| {
                 configured(b, |c| c.output = Output::Stderr)
             })
-            .raw_function_returns_xur("init", XurType::UNIT, |_cx, args| {
+            .raw_method_sig("init", RawSig::new(), |_cx, args| {
                 let builder = builder_arg(args)?;
                 init_subscriber(&builder.0)?;
                 Ok(Value::Unit)
@@ -508,27 +516,28 @@ pub(crate) fn register(registry: &Registry) {
         });
 
         // Log functions: trace, debug, info, warn, error.
-        module.raw_function_returns_xur("trace", XurType::UNIT, |cx, args| {
+        let message = || RawSig::new().param("format", "str").rest("args", "any");
+        module.raw_function_sig("trace", message(), |cx, args| {
             let msg = log_message(cx, args)?;
             tracing::trace!("{}", msg);
             Ok(Value::Unit)
         });
-        module.raw_function_returns_xur("debug", XurType::UNIT, |cx, args| {
+        module.raw_function_sig("debug", message(), |cx, args| {
             let msg = log_message(cx, args)?;
             tracing::debug!("{}", msg);
             Ok(Value::Unit)
         });
-        module.raw_function_returns_xur("info", XurType::UNIT, |cx, args| {
+        module.raw_function_sig("info", message(), |cx, args| {
             let msg = log_message(cx, args)?;
             tracing::info!("{}", msg);
             Ok(Value::Unit)
         });
-        module.raw_function_returns_xur("warn", XurType::UNIT, |cx, args| {
+        module.raw_function_sig("warn", message(), |cx, args| {
             let msg = log_message(cx, args)?;
             tracing::warn!("{}", msg);
             Ok(Value::Unit)
         });
-        module.raw_function_returns_xur("error", XurType::UNIT, |cx, args| {
+        module.raw_function_sig("error", message(), |cx, args| {
             let msg = log_message(cx, args)?;
             tracing::error!("{}", msg);
             Ok(Value::Unit)

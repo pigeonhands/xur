@@ -3,7 +3,9 @@
 use std::sync::{Arc, RwLock};
 
 use facet::Facet;
-use xur_runtime::{NativeObject, Registry, RuntimeError, Value};
+use xur_runtime::desc::T;
+use xur_runtime::registry::RawSig;
+use xur_runtime::{Dyn, NativeObject, Registry, RuntimeError, Value};
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
@@ -11,25 +13,29 @@ pub struct Cell(Arc<RwLock<Value>>);
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::cell", |module| {
-        module.raw_function("new", |cx, args| {
-            let [value] = args else {
-                return Err(RuntimeError::new("`cell::new` takes one argument"));
-            };
-            let ty = cx
-                .registry()
-                .type_of_shape(Cell::SHAPE)
-                .ok_or_else(|| RuntimeError::new("Cell type not registered"))?;
-            let type_args = value.builtin_type().into_iter().collect();
-            let cell = Cell(Arc::new(RwLock::new(value.clone())));
-            let obj = NativeObject::with_type_args(ty, Box::new(cell), type_args);
-            Ok(Value::Native(obj.into()))
-        });
+        module.raw_function_sig(
+            "new",
+            RawSig::new().param("value", "T").returns("Cell<T>"),
+            |cx, args| {
+                let [value] = args else {
+                    return Err(RuntimeError::new("`cell::new` takes one argument"));
+                };
+                let ty = cx
+                    .registry()
+                    .type_of_shape(Cell::SHAPE)
+                    .ok_or_else(|| RuntimeError::new("Cell type not registered"))?;
+                let type_args = value.builtin_type().into_iter().collect();
+                let cell = Cell(Arc::new(RwLock::new(value.clone())));
+                let obj = NativeObject::with_type_args(ty, Box::new(cell), type_args);
+                Ok(Value::Native(obj.into()))
+            },
+        );
         module
             .ty::<Cell>("Cell")
-            .method("get", |cell: &Cell| -> Value {
-                cell.0.read().unwrap_or_else(|p| p.into_inner()).clone()
+            .method("get", |cell: &Cell| -> Dyn<T> {
+                Dyn::new(cell.0.read().unwrap_or_else(|p| p.into_inner()).clone())
             })
-            .raw_function("set", |_cx, args| {
+            .raw_method_sig("set", RawSig::new().param("value", "T"), |_cx, args| {
                 let [Value::Native(object), value] = args else {
                     return Err(RuntimeError::new("`set` takes one argument"));
                 };

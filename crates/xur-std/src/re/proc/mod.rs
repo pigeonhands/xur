@@ -19,8 +19,8 @@ use std::sync::Arc;
 use facet::{Facet, Peek};
 use procodile::{Access, Address, LoadMethod, Module, Process, ProcessHandle, Protection, Region};
 use xur_runtime::convert::{ConvertCx, reflect_error, to_value};
-use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{Record, Registry, RunResult, RuntimeError, Value, XurStr};
+use xur_runtime::registry::{ModuleBuilder, RawSig};
+use xur_runtime::{Record, Registry, RunResult, RuntimeError, TypeDesc, Value, XurStr};
 use xur_span::Symbol;
 
 use crate::{error_text, result};
@@ -162,13 +162,20 @@ fn register_in(registry: &Registry, proc: &mut ModuleBuilder<'_>) {
             .map_err(error_text)
     })
     .function("current_pid", Process::current_pid)
-    .raw_function_returns::<Handle>("open", |cx, args| open(cx, args))
+    .raw_function_sig(
+        "open",
+        RawSig::new()
+            .param("pid", "u32")
+            .param("access", "Access | str")
+            .returns(TypeDesc::of::<Result<Handle, String>>()),
+        |cx, args| open(cx, args),
+    )
     .function("open_current", || {
         ProcessHandle::open_current()
             .map(wrap_handle)
             .map_err(error_text)
     })
-    .function("protection_names", protection_names);
+    .named_function("protection_names", &["bits"], protection_names);
 
     proc.ty::<Proc>("Process")
         .method("pid", |p: &Proc| p.0.pid())
@@ -179,7 +186,13 @@ fn register_in(registry: &Registry, proc: &mut ModuleBuilder<'_>) {
                 .map(|path| path.display().to_string())
                 .map_err(error_text)
         })
-        .raw_function_returns::<Handle>("open", |cx, args| open_process(cx, args));
+        .raw_method_sig(
+            "open",
+            RawSig::new()
+                .param("access", "Access | str")
+                .returns(TypeDesc::of::<Result<Handle, String>>()),
+            |cx, args| open_process(cx, args),
+        );
 
     proc.ty::<Handle>("Handle")
         .method("pid", |h: &Handle| h.0.pid())

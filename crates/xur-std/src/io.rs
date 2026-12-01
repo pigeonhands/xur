@@ -1,7 +1,7 @@
 //! `std::io`: printing.
 
 use facet::Facet;
-use xur_runtime::registry::XurType;
+use xur_runtime::registry::RawSig;
 use xur_runtime::{Context, Registry, RunResult, RuntimeError, Value};
 
 use crate::fmt::format;
@@ -54,21 +54,11 @@ impl std::fmt::Display for Error {
 pub(crate) fn register(registry: &Registry) {
     let mut m = registry.module("std::io");
     m.ty::<Error>("Error");
-    m.named_raw_function_returns_xur("print", &["format", "args"], XurType::UNIT, |cx, args| {
-        print(cx, args, "")
-    })
-    .named_raw_function_returns_xur("println", &["format", "args"], XurType::UNIT, |cx, args| {
-        print(cx, args, "\n")
-    })
-    .named_raw_function_returns_xur("eprint", &["format", "args"], XurType::UNIT, |cx, args| {
-        eprint(cx, args, "")
-    })
-    .named_raw_function_returns_xur(
-        "eprintln",
-        &["format", "args"],
-        XurType::UNIT,
-        |cx, args| eprint(cx, args, "\n"),
-    );
+    let sig = || RawSig::new().param("format", "str").rest("args", "any");
+    m.raw_function_sig("print", sig(), |cx, args| print(cx, args, ""))
+        .raw_function_sig("println", sig(), |cx, args| print(cx, args, "\n"))
+        .raw_function_sig("eprint", sig(), |cx, args| eprint(cx, args, ""))
+        .raw_function_sig("eprintln", sig(), |cx, args| eprint(cx, args, "\n"));
     registry
         .module("std::io::c")
         .named_function("red", &["text"], |s: String| format!("\x1b[31m{s}\x1b[0m"))

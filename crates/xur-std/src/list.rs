@@ -4,10 +4,11 @@
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
-use xur_runtime::registry::{ElemHint, XurType};
+use xur_runtime::desc::{Int, ListOf, Number, T, Tuple2, U};
+use xur_runtime::registry::{ElemHint, RawSig, XurType};
 use xur_runtime::{
-    BuiltinType, IntValue, Opt, Raise, Registry, RunResult, RuntimeError, Value, XurList, lock,
-    with_pair,
+    BuiltinType, Dyn, IntValue, Opt, Raise, Registry, RunResult, RuntimeError, TypeDesc, Value,
+    XurList, lock, with_pair,
 };
 
 use crate::option;
@@ -19,28 +20,32 @@ pub(crate) fn register(registry: &Registry) {
         .builtin(BuiltinType::List)
         .method("len", |list: &[Value]| -> i64 { list.len() as i64 })
         .method("is_empty", |list: &[Value]| -> bool { list.is_empty() })
-        .named_method_mut("push", &["item"], |list: &mut Vec<Value>, item: Value| {
-            list.push(item);
+        .named_method_mut("push", &["item"], |list: &mut Vec<Value>, item: Dyn<T>| {
+            list.push(item.0);
         })
-        .method_mut("pop", |list: &mut Vec<Value>| -> Opt<Value> {
-            Opt(list.pop())
+        .method_mut("pop", |list: &mut Vec<Value>| -> Opt<Dyn<T>> {
+            Opt(list.pop().map(Dyn::new))
         })
         .named_method(
             "get",
             &["index"],
-            |list: &[Value], index: i64| -> Opt<Value> {
+            |list: &[Value], index: i64| -> Opt<Dyn<T>> {
                 Opt(usize::try_from(index)
                     .ok()
-                    .and_then(|i| list.get(i).cloned()))
+                    .and_then(|i| list.get(i).cloned())
+                    .map(Dyn::new))
             },
         )
-        .method("first", |list: &[Value]| -> Opt<Value> {
-            Opt(list.first().cloned())
+        .method("first", |list: &[Value]| -> Opt<Dyn<T>> {
+            Opt(list.first().cloned().map(Dyn::new))
         })
-        .method("last", |list: &[Value]| -> Opt<Value> {
-            Opt(list.last().cloned())
+        .method("last", |list: &[Value]| -> Opt<Dyn<T>> {
+            Opt(list.last().cloned().map(Dyn::new))
         })
-        .raw_function_returns_xur("insert", XurType::UNIT, |_, args| {
+        .raw_method_sig(
+            "insert",
+            RawSig::new().param("index", "i64").param("item", "T"),
+            |_, args| {
             let (list, [index, item]) = receiver(args)? else {
                 return arity(2);
             };
@@ -52,17 +57,17 @@ pub(crate) fn register(registry: &Registry) {
         .named_method_mut(
             "remove",
             &["index"],
-            |list: &mut Vec<Value>, index: i64| -> Raise<Value> {
+            |list: &mut Vec<Value>, index: i64| -> Raise<Dyn<T>> {
                 Raise((|| {
                     let index = position(index, list.len(), list.len())?;
-                    Ok(list.remove(index))
+                    Ok(Dyn::new(list.remove(index)))
                 })())
             },
         )
         .named_method(
             "contains",
             &["item"],
-            |list: &[Value], item: Value| -> bool { list.contains(&item) },
+            |list: &[Value], item: Dyn<T>| -> bool { list.contains(&item.0) },
         )
         .method_mut("clear", |list: &mut Vec<Value>| {
             list.clear();
@@ -87,7 +92,13 @@ pub(crate) fn register(registry: &Registry) {
                 })
                 .collect::<Result<String, String>>()
         })
-        .raw_function_returns_xur("map", XurType::LIST, |cx, args| {
+        .raw_method_sig(
+            "map",
+            RawSig::new()
+                .param("f", "fn(T) -> U")
+                .returns("list<U>")
+                .lsp(XurType::LIST),
+            |cx, args| {
             let (list, [f]) = receiver(args)? else {
                 return arity(1);
             };
@@ -98,9 +109,12 @@ pub(crate) fn register(registry: &Registry) {
             }
             Ok(Value::list(result))
         })
-        .raw_function_returns_xur(
+        .raw_method_sig(
             "filter",
-            XurType::List(Some(ElemHint::Param(0))),
+            RawSig::new()
+                .param("f", "fn(T) -> bool")
+                .returns("list<T>")
+                .lsp(XurType::List(Some(ElemHint::Param(0)))),
             |cx, args| {
                 let (list, [f]) = receiver(args)? else {
                     return arity(1);
@@ -117,7 +131,12 @@ pub(crate) fn register(registry: &Registry) {
                 Ok(Value::list(result))
             },
         )
-        .raw_function_returns::<String>("join", |cx, args| {
+        .raw_method_sig(
+            "join",
+            RawSig::new()
+                .param("separator", "str")
+                .returns(TypeDesc::of::<String>()),
+            |cx, args| {
             let (list, [Value::Str(separator)]) = receiver(args)? else {
                 return Err(RuntimeError::new("`join` takes a separator string"));
             };
@@ -126,7 +145,13 @@ pub(crate) fn register(registry: &Registry) {
             Ok(Value::str(&parts.join(separator)))
         })
         // -- Callback-based methods ------------------------------------------
-        .raw_function_returns_xur("sort_by", XurType::LIST, |cx, args| {
+        .raw_method_sig(
+            "sort_by",
+            RawSig::new()
+                .param("compare", "fn(T, T) -> i64")
+                .returns("list<T>")
+                .lsp(XurType::LIST),
+            |cx, args| {
             let (list, [f]) = receiver(args)? else {
                 return arity(1);
             };
@@ -167,7 +192,10 @@ pub(crate) fn register(registry: &Registry) {
             }
             Ok(Value::list(items))
         })
-        .raw_function("find", |cx, args| {
+        .raw_method_sig(
+            "find",
+            RawSig::new().param("f", "fn(T) -> bool").returns("Option<T>"),
+            |cx, args| {
             let (list, [f]) = receiver(args)? else {
                 return arity(1);
             };
@@ -185,7 +213,10 @@ pub(crate) fn register(registry: &Registry) {
             }
             Ok(option(cx, found))
         })
-        .raw_function("find_index", |cx, args| {
+        .raw_method_sig(
+            "find_index",
+            RawSig::new().param("f", "fn(T) -> bool").returns("Option<i64>"),
+            |cx, args| {
             let (list, [f]) = receiver(args)? else {
                 return arity(1);
             };
@@ -203,7 +234,12 @@ pub(crate) fn register(registry: &Registry) {
             }
             Ok(option(cx, found))
         })
-        .raw_function_returns::<bool>("any", |cx, args| {
+        .raw_method_sig(
+            "any",
+            RawSig::new()
+                .param("f", "fn(T) -> bool")
+                .returns(TypeDesc::of::<bool>()),
+            |cx, args| {
             let (list, [f]) = receiver(args)? else {
                 return arity(1);
             };
@@ -217,7 +253,12 @@ pub(crate) fn register(registry: &Registry) {
             }
             Ok(Value::Bool(false))
         })
-        .raw_function_returns::<bool>("all", |cx, args| {
+        .raw_method_sig(
+            "all",
+            RawSig::new()
+                .param("f", "fn(T) -> bool")
+                .returns(TypeDesc::of::<bool>()),
+            |cx, args| {
             let (list, [f]) = receiver(args)? else {
                 return arity(1);
             };
@@ -231,7 +272,10 @@ pub(crate) fn register(registry: &Registry) {
             }
             Ok(Value::Bool(true))
         })
-        .raw_function("reduce", |cx, args| {
+        .raw_method_sig(
+            "reduce",
+            RawSig::new().param("f", "fn(T, T) -> T").returns("T"),
+            |cx, args| {
             let (list, [f]) = receiver(args)? else {
                 return arity(1);
             };
@@ -245,7 +289,13 @@ pub(crate) fn register(registry: &Registry) {
             }
             Ok(acc)
         })
-        .raw_function_returns_xur("flat_map", XurType::LIST, |cx, args| {
+        .raw_method_sig(
+            "flat_map",
+            RawSig::new()
+                .param("f", "fn(T) -> list<U>")
+                .returns("list<U>")
+                .lsp(XurType::LIST),
+            |cx, args| {
             let (list, [f]) = receiver(args)? else {
                 return arity(1);
             };
@@ -261,7 +311,10 @@ pub(crate) fn register(registry: &Registry) {
             Ok(Value::list(result))
         })
         // -- Non-callback methods --------------------------------------------
-        .raw_function_returns_xur("sort", XurType::LIST, |_, args| {
+        .raw_method_sig(
+            "sort",
+            RawSig::new().returns("list<T>").lsp(XurType::LIST),
+            |_, args| {
             let (list, []) = receiver(args)? else {
                 return arity(0);
             };
@@ -286,15 +339,19 @@ pub(crate) fn register(registry: &Registry) {
             }
             Ok(Value::list(items))
         })
-        .method("enumerate", |list: &[Value]| -> Value {
-            Value::list(
-                list.iter()
-                    .enumerate()
-                    .map(|(i, item)| Value::list(vec![Value::int(i as i64), item.clone()]))
-                    .collect(),
-            )
-        })
-        .method("flatten", |list: &[Value]| -> Value {
+        .method(
+            "enumerate",
+            |list: &[Value]| -> Dyn<ListOf<Tuple2<Int, T>>> {
+                Dyn::new(Value::list(
+                    list.iter()
+                        .enumerate()
+                        .map(|(i, item)| Value::list(vec![Value::int(i as i64), item.clone()]))
+                        .collect(),
+                ))
+            },
+        )
+        // A list of lists of U flattens to a list of U (other items stay).
+        .method("flatten", |list: &[Value]| -> Dyn<ListOf<U>> {
             let mut result = Vec::new();
             for item in list {
                 match item {
@@ -302,31 +359,31 @@ pub(crate) fn register(registry: &Registry) {
                     other => result.push(other.clone()),
                 }
             }
-            Value::list(result)
+            Dyn::new(Value::list(result))
         })
         .named_method(
             "slice",
             &["start", "end"],
-            |list: &[Value], start: i64, end: i64| -> Value {
+            |list: &[Value], start: i64, end: i64| -> Dyn<ListOf<T>> {
                 let len = list.len();
                 let start = resolve_index(start, len);
                 let end = resolve_index(end, len);
                 if start >= end {
-                    return Value::list(Vec::new());
+                    return Dyn::new(Value::list(Vec::new()));
                 }
-                Value::list(list[start..end].to_vec())
+                Dyn::new(Value::list(list[start..end].to_vec()))
             },
         )
-        .method("dedup", |list: &[Value]| -> Value {
+        .method("dedup", |list: &[Value]| -> Dyn<ListOf<T>> {
             let mut result: Vec<Value> = Vec::new();
             for item in list {
                 if result.last() != Some(item) {
                     result.push(item.clone());
                 }
             }
-            Value::list(result)
+            Dyn::new(Value::list(result))
         })
-        .method("sum", |items: &[Value]| -> Raise<Value> {
+        .method("sum", |items: &[Value]| -> Raise<Dyn<Number>> {
             Raise((|| {
                 let Some(first) = items.first() else {
                     return Err(RuntimeError::new("sum on an empty list"));
@@ -344,6 +401,7 @@ pub(crate) fn register(registry: &Registry) {
                         i64::try_from(total)
                             .map(Value::int)
                             .or_else(|_| u64::try_from(total).map(|u| Value::Int(IntValue::U64(u))))
+                            .map(Dyn::new)
                             .map_err(|_| RuntimeError::new("sum: integer overflow"))
                     }
                     Value::Float(_) => {
@@ -354,13 +412,13 @@ pub(crate) fn register(registry: &Registry) {
                                 _ => return Err(RuntimeError::new("sum: mixed types")),
                             }
                         }
-                        Ok(Value::float(total))
+                        Ok(Dyn::new(Value::float(total)))
                     }
                     _ => Err(RuntimeError::new("sum: elements must be Int or Float")),
                 }
             })())
         })
-        .method("min", |items: &[Value]| -> Raise<Opt<Value>> {
+        .method("min", |items: &[Value]| -> Raise<Opt<Dyn<T>>> {
             Raise((|| {
                 let Some((first, rest)) = items.split_first() else {
                     return Ok(Opt(None));
@@ -373,10 +431,10 @@ pub(crate) fn register(registry: &Registry) {
                         None => return Err(RuntimeError::new("min: elements are not comparable")),
                     }
                 }
-                Ok(Opt(Some(best.clone())))
+                Ok(Opt(Some(Dyn::new(best.clone()))))
             })())
         })
-        .method("max", |items: &[Value]| -> Raise<Opt<Value>> {
+        .method("max", |items: &[Value]| -> Raise<Opt<Dyn<T>>> {
             Raise((|| {
                 let Some((first, rest)) = items.split_first() else {
                     return Ok(Opt(None));
@@ -389,13 +447,13 @@ pub(crate) fn register(registry: &Registry) {
                         None => return Err(RuntimeError::new("max: elements are not comparable")),
                     }
                 }
-                Ok(Opt(Some(best.clone())))
+                Ok(Opt(Some(Dyn::new(best.clone()))))
             })())
         })
         .named_method(
             "zip",
             &["other"],
-            |list: &XurList, other: XurList| -> Value {
+            |list: &XurList, other: XurList| -> Dyn<ListOf<Tuple2<T, U>>> {
                 // with_pair locks once when `xs.zip(xs)` aliases, twice otherwise.
                 with_pair(&list.0, &other.0, |left, right| {
                     let result = left
@@ -403,7 +461,7 @@ pub(crate) fn register(registry: &Registry) {
                         .zip(right.iter())
                         .map(|(a, b)| Value::list(vec![a.clone(), b.clone()]))
                         .collect();
-                    Value::list(result)
+                    Dyn::new(Value::list(result))
                 })
             },
         );

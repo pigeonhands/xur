@@ -1,11 +1,12 @@
 //! `std::re::AnyImage`: a PE or ELF file read by virtual address, as it
 //! would be once a loader mapped it.
 
+use pewter::elf::ElfFile;
 use pewter::image::{AnyImage, LoadedImage, PeImage, SectionPermissions};
-use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{Context, RunResult, RuntimeError, Value};
+use xur_runtime::registry::{ModuleBuilder, RawSig};
+use xur_runtime::{Context, RunResult, RuntimeError, TypeDesc, Value};
 
-use crate::re::native::{borrow_from, keep_alive_of, open_bytes, open_path};
+use crate::re::native::{borrow_from, bytes_sig, keep_alive_of, open_bytes, open_path, path_sig};
 
 /// Maps a permission string to pewter's format-neutral [`SectionPermissions`].
 /// Accepts `ro`/`r`, `rw`, `rx`/`code` (case-insensitive).
@@ -39,10 +40,12 @@ fn format(image: &AnyImage<'_>) -> &'static str {
 
 pub(super) fn register(re: &mut ModuleBuilder<'_>) {
     re.ty_borrowing::<AnyImage<'static>>("AnyImage")
-        .raw_function_returns::<AnyImage<'static>>("load", |cx, args| {
-            open_bytes(cx, args, AnyImage::load)
-        })
-        .raw_function_returns::<AnyImage<'static>>("open", |cx, args| {
+        .raw_function_sig(
+            "load",
+            bytes_sig::<AnyImage<'static>>("data"),
+            |cx, args| open_bytes(cx, args, AnyImage::load),
+        )
+        .raw_function_sig("open", path_sig::<AnyImage<'static>>(), |cx, args| {
             open_path(cx, args, AnyImage::load)
         })
         .method("format", |i: &AnyImage<'static>| format(i).to_owned())
@@ -115,16 +118,20 @@ pub(super) fn register(re: &mut ModuleBuilder<'_>) {
             i.as_pe().map(|pe| pe.file().clone())
         })
         // The ELF inside, sharing this image's bytes.
-        .raw_function("as_elf", |cx, args| {
-            let [this, ..] = args else {
-                return Err(RuntimeError::new("`as_elf` takes no arguments"));
-            };
-            let Some(elf) = image(this, |i| i.as_elf().map(|e| e.elf().clone()))? else {
-                return Ok(none(cx));
-            };
-            let value = borrow_from(cx, elf, keep_alive_of(this)?)?;
-            Ok(some(cx, value))
-        });
+        .raw_method_sig(
+            "as_elf",
+            RawSig::new().returns(TypeDesc::of::<Option<ElfFile<'static>>>()),
+            |cx, args| {
+                let [this, ..] = args else {
+                    return Err(RuntimeError::new("`as_elf` takes no arguments"));
+                };
+                let Some(elf) = image(this, |i| i.as_elf().map(|e| e.elf().clone()))? else {
+                    return Ok(none(cx));
+                };
+                let value = borrow_from(cx, elf, keep_alive_of(this)?)?;
+                Ok(some(cx, value))
+            },
+        );
 }
 
 fn none(cx: &dyn Context) -> Value {

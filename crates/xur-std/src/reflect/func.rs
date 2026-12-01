@@ -1,32 +1,46 @@
 //! `std::reflect::func`: inspecting function signatures at runtime.
 
-use xur_runtime::registry::XurType;
-use xur_runtime::{RunResult, RuntimeError, Value};
+use xur_runtime::registry::{RawSig, XurType};
+use xur_runtime::{RunResult, RuntimeError, TypeDesc, Value};
 
 pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
     let mut func = module.submodule("func");
-    func.named_raw_function_returns::<String>("name", &["f"], |cx, args| {
-        let [value] = args else {
-            return arity("name", "f");
-        };
-        let info = cx
-            .fn_info(value)
-            .ok_or_else(|| RuntimeError::new("`reflect::func::name` expects a function"))?;
-        Ok(Value::str(&info.name))
-    })
-    .named_raw_function_returns::<i64>("params", &["f"], |cx, args| {
-        let [value] = args else {
-            return arity("params", "f");
-        };
-        let info = cx
-            .fn_info(value)
-            .ok_or_else(|| RuntimeError::new("`reflect::func::params` expects a function"))?;
-        Ok(Value::int(info.param_count as i64))
-    })
-    .named_raw_function_returns_xur(
+    func.raw_function_sig(
+        "name",
+        RawSig::new()
+            .param("f", "fn")
+            .returns(TypeDesc::of::<String>()),
+        |cx, args| {
+            let [value] = args else {
+                return arity("name", "f");
+            };
+            let info = cx
+                .fn_info(value)
+                .ok_or_else(|| RuntimeError::new("`reflect::func::name` expects a function"))?;
+            Ok(Value::str(&info.name))
+        },
+    )
+    .raw_function_sig(
+        "params",
+        RawSig::new()
+            .param("f", "fn")
+            .returns(TypeDesc::of::<i64>()),
+        |cx, args| {
+            let [value] = args else {
+                return arity("params", "f");
+            };
+            let info = cx
+                .fn_info(value)
+                .ok_or_else(|| RuntimeError::new("`reflect::func::params` expects a function"))?;
+            Ok(Value::int(info.param_count as i64))
+        },
+    )
+    .raw_function_sig(
         "param_names",
-        &["f"],
-        XurType::list::<String>(),
+        RawSig::new()
+            .param("f", "fn")
+            .returns("list<str>")
+            .lsp(XurType::list::<String>()),
         |cx, args| {
             let [value] = args else {
                 return arity("param_names", "f");
@@ -45,10 +59,12 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
             Ok(Value::list(names))
         },
     )
-    .named_raw_function_returns_xur(
+    .raw_function_sig(
         "param_types",
-        &["f"],
-        XurType::list_named("type"),
+        RawSig::new()
+            .param("f", "fn")
+            .returns("list<Option<type>>")
+            .lsp(XurType::list_named("type")),
         |cx, args| {
             let [value] = args else {
                 return arity("param_types", "f");
@@ -68,19 +84,23 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
             Ok(Value::list(types))
         },
     )
-    .named_raw_function("return_type", &["f"], |cx, args| {
-        let [value] = args else {
-            return arity("return_type", "f");
-        };
-        let info = cx
-            .fn_info(value)
-            .ok_or_else(|| RuntimeError::new("`reflect::func::return_type` expects a function"))?;
-        let lang = cx.lang();
-        match info.return_type {
-            Some(ty) => Ok(Value::adt(lang.some, vec![Value::Type(Box::new(ty))])),
-            None => Ok(Value::adt(lang.none, Vec::new())),
-        }
-    });
+    .raw_function_sig(
+        "return_type",
+        RawSig::new().param("f", "fn").returns("Option<type>"),
+        |cx, args| {
+            let [value] = args else {
+                return arity("return_type", "f");
+            };
+            let info = cx.fn_info(value).ok_or_else(|| {
+                RuntimeError::new("`reflect::func::return_type` expects a function")
+            })?;
+            let lang = cx.lang();
+            match info.return_type {
+                Some(ty) => Ok(Value::adt(lang.some, vec![Value::Type(Box::new(ty))])),
+                None => Ok(Value::adt(lang.none, Vec::new())),
+            }
+        },
+    );
 }
 
 fn arity(name: &str, params: &str) -> RunResult<Value> {

@@ -6,8 +6,7 @@
 
 use facet::Facet;
 use xur_runtime::{
-    BuiltinType, FloatValue, IntValue, OneOf, Raise, Registry, RunResult, RuntimeError, Value,
-    XurBytes, XurStr, lock, one_of, with_pair,
+    BuiltinType, Raise, Registry, RunResult, RuntimeError, XurBytes, XurStr, lock, with_pair,
 };
 
 /// A recoverable bytes error. Match it as `Err(bytes::Error::OutOfRange)` etc.
@@ -30,23 +29,6 @@ impl std::fmt::Display for Error {
             Error::BadHex => "invalid hex string",
         })
     }
-}
-
-one_of! {
-    /// A number to write into a byte buffer: an integer or a float.
-    enum ByteNumber {
-        Int(i128),
-        Float(f64),
-    }
-}
-
-/// Converts a `ByteNumber` (from a `OneOf` write arg) to the target width.
-fn to_num<T: TryFrom<Number>>(n: ByteNumber, name: &str) -> RunResult<T> {
-    let (number, shown) = match n {
-        ByteNumber::Int(i) => (Number::Int(i), i.to_string()),
-        ByteNumber::Float(f) => (Number::Float(f), f.to_string()),
-    };
-    T::try_from(number).map_err(|_| RuntimeError::new(format!("{shown} does not fit in `{name}`")))
 }
 
 /// The `N` bytes at `offset`, or an out-of-range error.
@@ -142,23 +124,20 @@ pub(crate) fn register(registry: &Registry) {
             },
         );
 
+    // Reads return the width they read (read_u32_le -> u32); writes take it,
+    // range-checked (an int that doesn't fit is an error, as is a float for
+    // an int width).
     macro_rules! numbers {
         ($($ty:ty: $read:literal, $write:literal, $from:ident, $to:ident;)*) => {$(
             methods
-                .method($read, |bytes: &XurBytes, offset: usize| -> Raise<Value> {
-                    // The read preserves width: read_u32_le -> u32, read_f32_le -> f32.
-                    Raise((|| {
-                        let raw = read_at::<{ size_of::<$ty>() }>(&lock(&bytes.0), offset)?;
-                        Ok(<$ty>::$from(raw).into_xur())
-                    })())
+                .named_method($read, &["offset"], |bytes: &XurBytes, offset: usize| -> Raise<$ty> {
+                    Raise(read_at::<{ size_of::<$ty>() }>(&lock(&bytes.0), offset).map(<$ty>::$from))
                 })
-                .method(
+                .named_method(
                     $write,
-                    |bytes: &XurBytes, offset: usize, value: OneOf<ByteNumber>| -> Raise<()> {
-                        Raise((|| {
-                            let value: $ty = to_num(value.0, stringify!($ty))?;
-                            write_at(&mut lock(&bytes.0), offset, &value.$to())
-                        })())
+                    &["offset", "value"],
+                    |bytes: &XurBytes, offset: usize, value: $ty| -> Raise<()> {
+                        Raise(write_at(&mut lock(&bytes.0), offset, &value.$to()))
                     },
                 );
         )*};
@@ -205,78 +184,6 @@ fn out_of_range(start: usize, len: usize, total: usize) -> RuntimeError {
         "{len} byte(s) at offset {start} are out of range for {total} byte(s)"
     ))
 }
-
-/// Wraps a Rust numeric value as a width-preserving Xur value, so a read
-/// returns the type it read (`read_u32_le` → `u32`, `read_f32_le` → `f32`).
-trait NumberValue {
-    fn into_xur(self) -> Value;
-}
-
-macro_rules! int_number_value {
-    ($($t:ty),*) => {$(
-        impl NumberValue for $t {
-            fn into_xur(self) -> Value { Value::Int(IntValue::from(self)) }
-        }
-    )*};
-}
-int_number_value!(u8, i8, u16, i16, u32, i32, u64, i64);
-
-impl NumberValue for f32 {
-    fn into_xur(self) -> Value {
-        Value::Float(FloatValue::F32(self))
-    }
-}
-impl NumberValue for f64 {
-    fn into_xur(self) -> Value {
-        Value::Float(FloatValue::F64(self))
-    }
-}
-
-/// A Xur value as a number of type `T`, named `name` in errors.
-/// Any number that can be read or written.
-enum Number {
-    Int(i128),
-    Float(f64),
-}
-
-macro_rules! number_conversions {
-    (ints: $($int:ty),*; floats: $($float:ty),*) => {
-        $(
-            impl From<$int> for Number {
-                fn from(value: $int) -> Self {
-                    Self::Int(value.into())
-                }
-            }
-            impl TryFrom<Number> for $int {
-                type Error = ();
-                fn try_from(number: Number) -> Result<Self, ()> {
-                    match number {
-                        Number::Int(i) => i.try_into().map_err(|_| ()),
-                        Number::Float(_) => Err(()),
-                    }
-                }
-            }
-        )*
-        $(
-            impl From<$float> for Number {
-                fn from(value: $float) -> Self {
-                    Self::Float(value.into())
-                }
-            }
-            impl TryFrom<Number> for $float {
-                type Error = ();
-                fn try_from(number: Number) -> Result<Self, ()> {
-                    match number {
-                        Number::Float(f) => Ok(f as $float),
-                        Number::Int(_) => Err(()),
-                    }
-                }
-            }
-        )*
-    };
-}
-
-number_conversions!(ints: u8, i8, u16, i16, u32, i32, u64, i64; floats: f32, f64);
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() {

@@ -24,13 +24,16 @@
 
 use std::sync::Arc;
 
+use crate::describe::Record as RecordDesc;
 use facet::Facet;
 use xur_ast::{Attribute, LitKind, MetaItem, MetaItemInner, MetaItemKind};
 use xur_resolve::DefId;
 use xur_runtime::convert::into_value;
+use xur_runtime::desc::ListOf;
+use xur_runtime::registry::RawSig;
 use xur_runtime::{
-    AdtInfo, Context, IntValue, Record, Res, RunResult, RuntimeError, TypeRef, Value, XurBytes,
-    lock,
+    AdtInfo, Context, Dyn, IntValue, Record, Res, RunResult, RuntimeError, TypeDesc, TypeRef,
+    Value, XurBytes, lock,
 };
 use xur_span::Symbol;
 
@@ -587,25 +590,35 @@ fn attr_error(attr: &Attribute, expected: &str) -> RuntimeError {
 
 pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
     module
-        .raw_function_returns::<Layout>("layout", |cx, args| {
-            let ([ty], []) = (cx.type_args(), args) else {
-                return Err(RuntimeError::new(
-                    "`layout` takes a type argument: `layout::<T>()`",
-                ));
-            };
-            let Some(def) = ty.def else {
-                return Err(RuntimeError::new(format!("`{}` has no layout", ty.name)));
-            };
-            let layout = layout_of_def(cx, def, 0)?;
-            into_value(cx, layout)
-        })
-        .raw_function_returns::<Layout>("layout_of", |cx, args| {
-            let [Value::Adt(adt)] = args else {
-                return Err(RuntimeError::new("`layout_of` takes a struct value"));
-            };
-            let layout = layout_of_def(cx, adt.ctor, 0)?;
-            into_value(cx, layout)
-        });
+        .raw_function_sig(
+            "layout",
+            RawSig::new().returns(TypeDesc::of::<Layout>()),
+            |cx, args| {
+                let ([ty], []) = (cx.type_args(), args) else {
+                    return Err(RuntimeError::new(
+                        "`layout` takes a type argument: `layout::<T>()`",
+                    ));
+                };
+                let Some(def) = ty.def else {
+                    return Err(RuntimeError::new(format!("`{}` has no layout", ty.name)));
+                };
+                let layout = layout_of_def(cx, def, 0)?;
+                into_value(cx, layout)
+            },
+        )
+        .raw_function_sig(
+            "layout_of",
+            RawSig::new()
+                .param("value", "any")
+                .returns(TypeDesc::of::<Layout>()),
+            |cx, args| {
+                let [Value::Adt(adt)] = args else {
+                    return Err(RuntimeError::new("`layout_of` takes a struct value"));
+                };
+                let layout = layout_of_def(cx, adt.ctor, 0)?;
+                into_value(cx, layout)
+            },
+        );
     module
         .ty::<Layout>("Layout")
         .named_function("new", &["name"], |name: String| {
@@ -616,89 +629,138 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
         .method("align", |l: &Layout| l.0.align)
         .method("is_big_endian", |l: &Layout| l.0.big_endian)
         .method("to_string", |l: &Layout| l.to_string())
-        .method("fields", |l: &Layout| -> Value { l.field_records() })
-        .raw_function_returns::<i64>("offset_of", |_, args| {
-            let [_, Value::Str(name)] = args else {
-                return Err(RuntimeError::new("`offset_of` takes a field name"));
-            };
-            Ok(Value::int(layout_arg(args)?.field(name)?.offset as i64))
+        .method("fields", |l: &Layout| -> Dyn<ListOf<RecordDesc>> {
+            Dyn::new(l.field_records())
         })
-        .raw_function_returns::<Layout>("field", |_, args| {
-            let (name, kind) = match args {
-                [_, Value::Str(name), Value::Type(ty)] => {
-                    let kind = Kind::from_rt_type(ty).ok_or_else(|| {
-                        RuntimeError::new(format!("`{ty}` is not a primitive type"))
-                    })?;
-                    (name, kind)
+        .raw_method_sig(
+            "offset_of",
+            RawSig::new()
+                .param("name", "str")
+                .returns(TypeDesc::of::<i64>()),
+            |_, args| {
+                let [_, Value::Str(name)] = args else {
+                    return Err(RuntimeError::new("`offset_of` takes a field name"));
+                };
+                Ok(Value::int(layout_arg(args)?.field(name)?.offset as i64))
+            },
+        )
+        .raw_method_sig(
+            "field",
+            RawSig::new()
+                .param("name", "str")
+                .param("ty", "type | str")
+                .returns(TypeDesc::of::<Layout>()),
+            |_, args| {
+                let (name, kind) = match args {
+                    [_, Value::Str(name), Value::Type(ty)] => {
+                        let kind = Kind::from_rt_type(ty).ok_or_else(|| {
+                            RuntimeError::new(format!("`{ty}` is not a primitive type"))
+                        })?;
+                        (name, kind)
+                    }
+                    [_, Value::Str(name), Value::Str(ty)] => {
+                        let kind = Kind::primitive(ty).ok_or_else(|| {
+                            RuntimeError::new(format!("`{ty}` is not a primitive type"))
+                        })?;
+                        (name, kind)
+                    }
+                    _ => {
+                        return Err(RuntimeError::new(
+                            "`field` takes a name and a type: `field(\"len\", u16)`",
+                        ));
+                    }
+                };
+                add_field(args, name, kind, None)
+            },
+        )
+        .raw_method_sig(
+            "field_at",
+            RawSig::new()
+                .param("name", "str")
+                .param("ty", "type | str")
+                .param("offset", "usize")
+                .returns(TypeDesc::of::<Layout>()),
+            |_, args| {
+                let (name, kind, at) = match args {
+                    [_, Value::Str(name), Value::Type(ty), Value::Int(at)] => {
+                        let kind = Kind::from_rt_type(ty).ok_or_else(|| {
+                            RuntimeError::new(format!("`{ty}` is not a primitive type"))
+                        })?;
+                        (name, kind, *at)
+                    }
+                    [_, Value::Str(name), Value::Str(ty), Value::Int(at)] => {
+                        let kind = Kind::primitive(ty).ok_or_else(|| {
+                            RuntimeError::new(format!("`{ty}` is not a primitive type"))
+                        })?;
+                        (name, kind, *at)
+                    }
+                    _ => {
+                        return Err(RuntimeError::new(
+                            "`field_at` takes a name, a type and an offset",
+                        ));
+                    }
+                };
+                add_field(args, name, kind, Some(usize_arg(at)?))
+            },
+        )
+        .raw_method_sig(
+            "bytes",
+            RawSig::new()
+                .param("name", "str")
+                .param("len", "usize")
+                .returns(TypeDesc::of::<Layout>()),
+            |_, args| {
+                let [_, Value::Str(name), Value::Int(len)] = args else {
+                    return Err(RuntimeError::new("`bytes` takes a name and a length"));
+                };
+                add_field(args, name, Kind::Bytes(usize_arg(*len)?), None)
+            },
+        )
+        .raw_method_sig(
+            "nested",
+            RawSig::new()
+                .param("name", "str")
+                .param("inner", TypeDesc::of::<Layout>())
+                .returns(TypeDesc::of::<Layout>()),
+            |_, args| {
+                let [_, Value::Str(name), inner] = args else {
+                    return Err(RuntimeError::new("`nested` takes a name and a layout"));
+                };
+                let inner = layout_arg(std::slice::from_ref(inner))?;
+                add_field(args, name, Kind::Struct(inner), None)
+            },
+        )
+        .raw_method_sig(
+            "packed",
+            RawSig::new().returns(TypeDesc::of::<Layout>()),
+            |_, args| options(args, |data| data.packed = true),
+        )
+        .raw_method_sig(
+            "big_endian",
+            RawSig::new().returns(TypeDesc::of::<Layout>()),
+            |_, args| options(args, |data| data.big_endian = true),
+        )
+        .raw_method_sig(
+            "little_endian",
+            RawSig::new().returns(TypeDesc::of::<Layout>()),
+            |_, args| options(args, |data| data.big_endian = false),
+        )
+        .raw_method_sig(
+            "aligned",
+            RawSig::new()
+                .param("align", "usize")
+                .returns(TypeDesc::of::<Layout>()),
+            |_, args| {
+                let [_, Value::Int(align)] = args else {
+                    return Err(RuntimeError::new("`aligned` takes an alignment"));
+                };
+                let align = usize_arg(*align)?;
+                if !align.is_power_of_two() {
+                    return Err(RuntimeError::new("alignments are powers of two"));
                 }
-                [_, Value::Str(name), Value::Str(ty)] => {
-                    let kind = Kind::primitive(ty).ok_or_else(|| {
-                        RuntimeError::new(format!("`{ty}` is not a primitive type"))
-                    })?;
-                    (name, kind)
-                }
-                _ => {
-                    return Err(RuntimeError::new(
-                        "`field` takes a name and a type: `field(\"len\", u16)`",
-                    ));
-                }
-            };
-            add_field(args, name, kind, None)
-        })
-        .raw_function_returns::<Layout>("field_at", |_, args| {
-            let (name, kind, at) = match args {
-                [_, Value::Str(name), Value::Type(ty), Value::Int(at)] => {
-                    let kind = Kind::from_rt_type(ty).ok_or_else(|| {
-                        RuntimeError::new(format!("`{ty}` is not a primitive type"))
-                    })?;
-                    (name, kind, *at)
-                }
-                [_, Value::Str(name), Value::Str(ty), Value::Int(at)] => {
-                    let kind = Kind::primitive(ty).ok_or_else(|| {
-                        RuntimeError::new(format!("`{ty}` is not a primitive type"))
-                    })?;
-                    (name, kind, *at)
-                }
-                _ => {
-                    return Err(RuntimeError::new(
-                        "`field_at` takes a name, a type and an offset",
-                    ));
-                }
-            };
-            add_field(args, name, kind, Some(usize_arg(at)?))
-        })
-        .raw_function_returns::<Layout>("bytes", |_, args| {
-            let [_, Value::Str(name), Value::Int(len)] = args else {
-                return Err(RuntimeError::new("`bytes` takes a name and a length"));
-            };
-            add_field(args, name, Kind::Bytes(usize_arg(*len)?), None)
-        })
-        .raw_function_returns::<Layout>("nested", |_, args| {
-            let [_, Value::Str(name), inner] = args else {
-                return Err(RuntimeError::new("`nested` takes a name and a layout"));
-            };
-            let inner = layout_arg(std::slice::from_ref(inner))?;
-            add_field(args, name, Kind::Struct(inner), None)
-        })
-        .raw_function_returns::<Layout>("packed", |_, args| {
-            options(args, |data| data.packed = true)
-        })
-        .raw_function_returns::<Layout>("big_endian", |_, args| {
-            options(args, |data| data.big_endian = true)
-        })
-        .raw_function_returns::<Layout>("little_endian", |_, args| {
-            options(args, |data| data.big_endian = false)
-        })
-        .raw_function_returns::<Layout>("aligned", |_, args| {
-            let [_, Value::Int(align)] = args else {
-                return Err(RuntimeError::new("`aligned` takes an alignment"));
-            };
-            let align = usize_arg(*align)?;
-            if !align.is_power_of_two() {
-                return Err(RuntimeError::new("alignments are powers of two"));
-            }
-            options(args, |data| data.min_align = align)
-        })
+                options(args, |data| data.min_align = align)
+            },
+        )
         // Reading untrusted bytes is recoverable (a bad offset/length is a
         // normal parse failure), so return a Result rather than a fatal raise.
         .named_method(
@@ -715,29 +777,42 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
                 Res(l.read(&lock(&data.0), 0).map_err(|e| e.to_string()))
             },
         )
-        .raw_function("write", |cx, args| {
-            let [_, Value::Bytes(data), Value::Int(offset), value] = args else {
-                return Err(RuntimeError::new(
-                    "`write` takes bytes, an offset and a value",
-                ));
-            };
-            let layout = layout_arg(args)?;
-            // Write into a copy, so the value's fields can be read while
-            // the buffer is not locked, and a failed write changes nothing.
-            let mut buffer = lock(data).clone();
-            layout.write(cx, &mut buffer, usize_arg(*offset)?, value)?;
-            *lock(data) = buffer;
-            Ok(Value::Unit)
-        })
-        .raw_function_returns::<Vec<u8>>("to_bytes", |cx, args| {
-            let [_, value] = args else {
-                return Err(RuntimeError::new("`to_bytes` takes a value"));
-            };
-            let layout = layout_arg(args)?;
-            let mut buffer = vec![0; layout.0.size];
-            layout.write(cx, &mut buffer, 0, value)?;
-            Ok(Value::Bytes(Arc::new(buffer.into())))
-        });
+        .raw_method_sig(
+            "write",
+            RawSig::new()
+                .param("data", "bytes")
+                .param("offset", "usize")
+                .param("value", "any"),
+            |cx, args| {
+                let [_, Value::Bytes(data), Value::Int(offset), value] = args else {
+                    return Err(RuntimeError::new(
+                        "`write` takes bytes, an offset and a value",
+                    ));
+                };
+                let layout = layout_arg(args)?;
+                // Write into a copy, so the value's fields can be read while
+                // the buffer is not locked, and a failed write changes nothing.
+                let mut buffer = lock(data).clone();
+                layout.write(cx, &mut buffer, usize_arg(*offset)?, value)?;
+                *lock(data) = buffer;
+                Ok(Value::Unit)
+            },
+        )
+        .raw_method_sig(
+            "to_bytes",
+            RawSig::new()
+                .param("value", "any")
+                .returns(TypeDesc::of::<Vec<u8>>()),
+            |cx, args| {
+                let [_, value] = args else {
+                    return Err(RuntimeError::new("`to_bytes` takes a value"));
+                };
+                let layout = layout_arg(args)?;
+                let mut buffer = vec![0; layout.0.size];
+                layout.write(cx, &mut buffer, 0, value)?;
+                Ok(Value::Bytes(Arc::new(buffer.into())))
+            },
+        );
 }
 
 /// The layout of a function's one type argument, which takes no other

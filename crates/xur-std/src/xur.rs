@@ -2,7 +2,8 @@
 
 use std::sync::OnceLock;
 
-use xur_runtime::{Registry, RuntimeError, Value};
+use xur_runtime::registry::RawSig;
+use xur_runtime::{Registry, RuntimeError, TypeDesc, Value};
 
 static INVOKED_BY: OnceLock<String> = OnceLock::new();
 pub(crate) static ARGV: OnceLock<(Option<Value>, Vec<String>)> = OnceLock::new();
@@ -25,13 +26,15 @@ pub fn set_argv(script: Option<String>, args: Vec<String>) {
 }
 
 pub(crate) fn register(registry: &Registry) {
-    registry
-        .module("std::xur")
-        .named_raw_function_returns::<String>("invoked_by", &[], |_cx, args| {
+    registry.module("std::xur").raw_function_sig(
+        "invoked_by",
+        RawSig::new().returns(TypeDesc::of::<String>()),
+        |_cx, args| {
             if !args.is_empty() {
                 return Err(RuntimeError::new("`invoked_by` takes no arguments"));
             }
             let name = INVOKED_BY.get().map_or("unknown", |s| s.as_str());
             Ok(Value::str(name))
-        });
+        },
+    );
 }

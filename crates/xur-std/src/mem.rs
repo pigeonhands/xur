@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 #[cfg(feature = "mem-native")]
 use facet::Facet;
-#[cfg(feature = "mem-native")]
+use xur_runtime::registry::RawSig;
+#[cfg(all(feature = "mem-native", feature = "re-demangle"))]
 use xur_runtime::registry::XurType;
-use xur_runtime::{BuiltinType, Context, Registry, RunResult, RuntimeError, Value, lock};
+use xur_runtime::{BuiltinType, Context, Registry, RunResult, RuntimeError, TypeDesc, Value, lock};
 #[cfg(feature = "mem-native")]
 use xur_runtime::{Raise, XurBytes, XurPtr};
 
@@ -33,32 +34,56 @@ impl std::fmt::Display for Error {
 pub(crate) fn register(registry: &Registry) {
     registry
         .module("std::mem")
-        .named_raw_function_returns::<i64>("size_of", &[], |cx, args| {
-            let layout = type_arg_layout(cx, args, "size_of")?;
-            Ok(Value::int(layout.byte_size() as i64))
-        })
-        .named_raw_function_returns::<i64>("align_of", &[], |cx, args| {
-            let layout = type_arg_layout(cx, args, "align_of")?;
-            Ok(Value::int(layout.alignment() as i64))
-        })
-        .named_raw_function("from_bytes", &["data"], |cx, args| {
-            let [Value::Bytes(data)] = args else {
-                return Err(RuntimeError::new(
-                    "`from_bytes` takes bytes: `from_bytes::<T>(data)`",
-                ));
-            };
-            let layout = type_arg_layout(cx, &[], "from_bytes")?;
-            layout.read(&lock(data), 0)
-        })
-        .named_raw_function_returns::<i64>("size_of_val", &["value"], |cx, args| {
-            let [Value::Adt(adt)] = args else {
-                return Err(RuntimeError::new("`size_of_val` takes a struct"));
-            };
-            Ok(Value::int(
-                layout_of_def(cx, adt.ctor, 0)?.byte_size() as i64
-            ))
-        })
-        .named_raw_function_returns::<Vec<u8>>("to_bytes", &["value"], struct_to_bytes);
+        .raw_function_sig(
+            "size_of",
+            RawSig::new().returns(TypeDesc::of::<i64>()),
+            |cx, args| {
+                let layout = type_arg_layout(cx, args, "size_of")?;
+                Ok(Value::int(layout.byte_size() as i64))
+            },
+        )
+        .raw_function_sig(
+            "align_of",
+            RawSig::new().returns(TypeDesc::of::<i64>()),
+            |cx, args| {
+                let layout = type_arg_layout(cx, args, "align_of")?;
+                Ok(Value::int(layout.alignment() as i64))
+            },
+        )
+        .raw_function_sig(
+            "from_bytes",
+            RawSig::new().param("data", "bytes").returns("T"),
+            |cx, args| {
+                let [Value::Bytes(data)] = args else {
+                    return Err(RuntimeError::new(
+                        "`from_bytes` takes bytes: `from_bytes::<T>(data)`",
+                    ));
+                };
+                let layout = type_arg_layout(cx, &[], "from_bytes")?;
+                layout.read(&lock(data), 0)
+            },
+        )
+        .raw_function_sig(
+            "size_of_val",
+            RawSig::new()
+                .param("value", "any")
+                .returns(TypeDesc::of::<i64>()),
+            |cx, args| {
+                let [Value::Adt(adt)] = args else {
+                    return Err(RuntimeError::new("`size_of_val` takes a struct"));
+                };
+                Ok(Value::int(
+                    layout_of_def(cx, adt.ctor, 0)?.byte_size() as i64
+                ))
+            },
+        )
+        .raw_function_sig(
+            "to_bytes",
+            RawSig::new()
+                .param("value", "any")
+                .returns(TypeDesc::of::<Vec<u8>>()),
+            struct_to_bytes,
+        );
     #[cfg(feature = "mem-native")]
     register_native(registry);
     register_struct_methods(registry);
@@ -81,10 +106,12 @@ fn register_native(registry: &Registry) {
                     .map_err(RuntimeError::new),
             )
         })
-        .named_raw_function_returns_xur(
+        .raw_function_sig(
             "protect",
-            &["addr", "size", "mode"],
-            XurType::UNIT,
+            RawSig::new()
+                .param("addr", "ptr")
+                .param("size", "usize")
+                .param("mode", "Protection | i64 | str"),
             protect_page,
         )
         .named_function(
@@ -120,31 +147,47 @@ fn register_native(registry: &Registry) {
     #[cfg(feature = "re-demangle")]
     registry
         .module("std::mem")
-        .named_raw_function("scan", &["addr", "size", "pattern"], scan_first)
-        .named_raw_function("scan_all", &["addr", "size", "pattern"], scan_all);
+        .raw_function_sig("scan", scan_sig().returns("Option<ptr | i64>"), scan_first)
+        .raw_function_sig(
+            "scan_all",
+            scan_sig().returns("list<ptr | i64>").lsp(XurType::LIST),
+            scan_all,
+        );
 }
 
 fn register_struct_methods(registry: &Registry) {
     registry
         .builtin(BuiltinType::Struct)
-        .raw_function_returns::<Vec<u8>>("to_bytes", struct_to_bytes)
-        .raw_function_returns::<i64>("byte_size", |cx, args| {
-            let [Value::Adt(adt)] = args else {
-                return Err(RuntimeError::new("`byte_size` takes no arguments"));
-            };
-            Ok(Value::int(
-                layout_of_def(cx, adt.ctor, 0)?.byte_size() as i64
-            ))
-        })
-        .raw_function_returns::<String>("to_str", |cx, args| {
-            let [Value::Adt(adt)] = args else {
-                return Err(RuntimeError::new("`to_str` takes no arguments"));
-            };
-            match cx.def_name(adt.ctor) {
-                Some(name) => Ok(Value::str(&name)),
-                None => Err(RuntimeError::new("cannot determine name of this value")),
-            }
-        });
+        .raw_method_sig(
+            "to_bytes",
+            RawSig::new().returns(TypeDesc::of::<Vec<u8>>()),
+            struct_to_bytes,
+        )
+        .raw_method_sig(
+            "byte_size",
+            RawSig::new().returns(TypeDesc::of::<i64>()),
+            |cx, args| {
+                let [Value::Adt(adt)] = args else {
+                    return Err(RuntimeError::new("`byte_size` takes no arguments"));
+                };
+                Ok(Value::int(
+                    layout_of_def(cx, adt.ctor, 0)?.byte_size() as i64
+                ))
+            },
+        )
+        .raw_method_sig(
+            "to_str",
+            RawSig::new().returns(TypeDesc::of::<String>()),
+            |cx, args| {
+                let [Value::Adt(adt)] = args else {
+                    return Err(RuntimeError::new("`to_str` takes no arguments"));
+                };
+                match cx.def_name(adt.ctor) {
+                    Some(name) => Ok(Value::str(&name)),
+                    None => Err(RuntimeError::new("cannot determine name of this value")),
+                }
+            },
+        );
 }
 
 #[cfg(feature = "mem-native")]
@@ -311,6 +354,16 @@ mod platform {
             Ok(())
         }
     }
+}
+
+/// `scan`'s and `scan_all`'s parameters: `(ptr, size, pattern)`, or
+/// `(bytes, pattern)` to search a buffer.
+#[cfg(all(feature = "re-demangle", feature = "mem-native"))]
+fn scan_sig() -> RawSig {
+    RawSig::new()
+        .param("addr", "ptr | bytes")
+        .param("size", "usize")
+        .param("pattern", "str")
 }
 
 #[cfg(all(feature = "re-demangle", feature = "mem-native"))]

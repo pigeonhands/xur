@@ -2,29 +2,36 @@
 
 use std::path::{Path, PathBuf};
 
-use xur_runtime::{Registry, XurStr};
+use xur_runtime::registry::RawSig;
+use xur_runtime::{Registry, TypeDesc, XurStr};
 
 pub(crate) fn register(registry: &Registry) {
     registry
         .module("std::path")
-        .named_raw_function_returns::<String>("join", &["parts"], |_cx, args| {
-            if args.is_empty() {
-                return Ok(xur_runtime::Value::str(""));
-            }
-            let mut path = PathBuf::new();
-            for arg in args {
-                match arg {
-                    xur_runtime::Value::Str(s) => path.push(&**s),
-                    other => {
-                        return Err(xur_runtime::RuntimeError::new(format!(
-                            "`path::join` takes strings, got {}",
-                            other.kind()
-                        )));
+        .raw_function_sig(
+            "join",
+            RawSig::new()
+                .rest("parts", "str")
+                .returns(TypeDesc::of::<String>()),
+            |_cx, args| {
+                if args.is_empty() {
+                    return Ok(xur_runtime::Value::str(""));
+                }
+                let mut path = PathBuf::new();
+                for arg in args {
+                    match arg {
+                        xur_runtime::Value::Str(s) => path.push(&**s),
+                        other => {
+                            return Err(xur_runtime::RuntimeError::new(format!(
+                                "`path::join` takes strings, got {}",
+                                other.kind()
+                            )));
+                        }
                     }
                 }
-            }
-            Ok(xur_runtime::Value::str(&path.to_string_lossy()))
-        })
+                Ok(xur_runtime::Value::str(&path.to_string_lossy()))
+            },
+        )
         .named_function("parent", &["path"], |path: XurStr| -> Option<String> {
             Path::new(&*path)
                 .parent()

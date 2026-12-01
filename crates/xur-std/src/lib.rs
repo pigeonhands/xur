@@ -14,6 +14,7 @@ mod cli;
 mod datetime;
 #[cfg(feature = "rust_decimal")]
 pub mod decimal;
+mod describe;
 #[cfg(feature = "env")]
 mod env;
 mod features;
@@ -64,8 +65,8 @@ pub use xur::{set_argv, set_invoked_by};
 
 include!(concat!(env!("OUT_DIR"), "/prelude.rs"));
 
-use xur_runtime::registry::{ElemHint, XurType};
-use xur_runtime::{Context, Registry, RunResult, RuntimeError, Value};
+use xur_runtime::registry::{ElemHint, RawSig, XurType};
+use xur_runtime::{Context, Registry, RunResult, RuntimeError, TypeDesc, Value};
 
 /// A registry holding only `std`.
 pub fn registry() -> Registry {
@@ -78,18 +79,45 @@ pub fn registry() -> Registry {
 pub fn register(registry: &Registry) {
     registry
         .module("std")
-        .named_raw_function("import", &["path"], import)
-        .named_raw_function_returns_xur(
+        .raw_function_sig(
+            "import",
+            RawSig::new()
+                .param("path", "str")
+                .returns("module")
+                .lsp(XurType::Module),
+            import,
+        )
+        .raw_function_sig(
             "try_import",
-            &["path"],
-            XurType::Named("Result", &[ElemHint::Name("module"), ElemHint::Name("str")]),
+            RawSig::new()
+                .param("path", "str")
+                .returns("Result<module, str>")
+                .lsp(XurType::Named(
+                    "Result",
+                    &[ElemHint::Name("module"), ElemHint::Name("str")],
+                )),
             try_import,
         )
-        .named_raw_function_returns_xur("panic", &["format", "args"], XurType::UNIT, panic)
-        .named_raw_function_returns_xur("argv", &[], XurType::list::<String>(), argv);
-    registry
-        .module("std::fmt")
-        .named_raw_function_returns::<String>("format", &["template", "args"], format);
+        .raw_function_sig(
+            "panic",
+            RawSig::new().param("format", "str").rest("args", "any"),
+            panic,
+        )
+        .raw_function_sig(
+            "argv",
+            RawSig::new()
+                .returns("list<str>")
+                .lsp(XurType::list::<String>()),
+            argv,
+        );
+    registry.module("std::fmt").raw_function_sig(
+        "format",
+        RawSig::new()
+            .param("template", "str")
+            .rest("args", "any")
+            .returns(TypeDesc::of::<String>()),
+        format,
+    );
     io::register(registry);
     #[cfg(feature = "fs")]
     fs::register(registry);

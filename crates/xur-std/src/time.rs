@@ -1,8 +1,10 @@
 use std::time;
 
 use facet::Facet;
-use xur_runtime::registry::XurType;
-use xur_runtime::{Context, OneOf, Raise, Registry, RunResult, RuntimeError, Value, one_of};
+use xur_runtime::registry::RawSig;
+use xur_runtime::{
+    Context, OneOf, Raise, Registry, RunResult, RuntimeError, TypeDesc, Value, one_of,
+};
 
 one_of! {
     /// A number of seconds: a whole count or a fractional value.
@@ -16,7 +18,14 @@ pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::time", |module| {
         module
             .function("now", || Instant(time::Instant::now()))
-            .raw_function_returns_xur("sleep", XurType::UNIT, time_sleep)
+            .raw_function_sig(
+                "sleep",
+                RawSig::new().param(
+                    "duration",
+                    TypeDesc::Union(vec![TypeDesc::Name("i64"), TypeDesc::of::<Duration>()]),
+                ),
+                time_sleep,
+            )
             .named_function(
                 "from_secs",
                 &["secs"],

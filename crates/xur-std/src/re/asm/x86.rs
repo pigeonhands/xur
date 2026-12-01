@@ -15,9 +15,10 @@ use iced_x86::{
     IntelFormatter, MasmFormatter, MemoryOperand, NasmFormatter, Register as IcedRegister,
 };
 use xur_runtime::convert::into_value;
-use xur_runtime::registry::ModuleBuilder;
+use xur_runtime::registry::{ModuleBuilder, RawSig};
 use xur_runtime::{
-    Context, OptionalArg, Raise, Registry, RunResult, RuntimeError, Value, XurBytes, XurStr, lock,
+    Context, OptionalArg, Raise, Registry, RunResult, RuntimeError, TypeDesc, Value, XurBytes,
+    XurStr, lock,
 };
 
 use crate::error_text;
@@ -75,8 +76,22 @@ pub(super) fn register(_registry: &Registry, asm: &mut ModuleBuilder<'_>) {
             Raise(format_with(syntax.0.as_deref().unwrap_or("masm"), &insn.0))
         },
     )
-    .raw_function_returns::<Insn>("insn", create_insn)
-    .raw_function_returns::<MemOp>("mem", create_mem);
+    .raw_function_sig(
+        "insn",
+        RawSig::new()
+            .param("code", "Code | str")
+            .rest("ops", "Register | str | i64 | MemOp")
+            .returns(TypeDesc::of::<Result<Insn, String>>()),
+        create_insn,
+    )
+    .raw_function_sig(
+        "mem",
+        RawSig::new()
+            .param("base", "str")
+            .rest("args", "str | i64")
+            .returns(TypeDesc::of::<MemOp>()),
+        create_mem,
+    );
 
     register_insn(&mut x86);
     register_enums(&mut x86);

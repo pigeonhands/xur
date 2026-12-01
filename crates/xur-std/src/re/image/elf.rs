@@ -12,14 +12,16 @@ use xur_runtime::registry::ModuleBuilder;
 
 use crate::error_text;
 use crate::re::flags::register_flags;
-use crate::re::native::{open_bytes, open_path};
+use crate::re::native::{bytes_sig, open_bytes, open_path, path_sig};
 
 pub(super) fn register(elf: &mut ModuleBuilder<'_>) {
     elf.ty::<ElfFile<'static>>("ElfFile")
-        .raw_function_returns::<ElfFile<'static>>("parse", |cx, args| {
-            open_bytes(cx, args, ElfFile::parse)
-        })
-        .raw_function_returns::<ElfFile<'static>>("open", |cx, args| {
+        .raw_function_sig(
+            "parse",
+            bytes_sig::<ElfFile<'static>>("data"),
+            |cx, args| open_bytes(cx, args, ElfFile::parse),
+        )
+        .raw_function_sig("open", path_sig::<ElfFile<'static>>(), |cx, args| {
             open_path(cx, args, ElfFile::parse)
         })
         .method("is_64", |f: &ElfFile<'static>| f.is_64())

@@ -12,7 +12,8 @@ use std::sync::Mutex;
 
 use facet::Facet;
 use xur_runtime::convert::into_value;
-use xur_runtime::{Registry, RunResult, RuntimeError, Value};
+use xur_runtime::registry::RawSig;
+use xur_runtime::{Registry, RunResult, RuntimeError, TypeDesc, Value};
 
 use crate::{error_text, result};
 
@@ -24,33 +25,40 @@ pub struct Process(Mutex<Child>);
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::process", |module| {
         module
-            .named_raw_function("spawn", &["program", "args"], |cx, args| {
-                let [Value::Str(program), Value::List(args_list)] = args else {
-                    return Err(RuntimeError::new(
-                        "`spawn` takes a program path and a list of arguments",
-                    ));
-                };
-                let program_args: Vec<String> = xur_runtime::lock(args_list)
-                    .iter()
-                    .map(|value| match value {
-                        Value::Str(s) => Ok(s.to_string()),
-                        other => Err(RuntimeError::new(format!(
-                            "expected a string argument, found {}",
-                            other.kind()
-                        ))),
-                    })
-                    .collect::<RunResult<_>>()?;
-                match std::process::Command::new(&**program)
-                    .args(&program_args)
-                    .spawn()
-                {
-                    Ok(child) => {
-                        let value = into_value(cx, Process(Mutex::new(child)))?;
-                        Ok(result(cx, Ok(value)))
+            .raw_function_sig(
+                "spawn",
+                RawSig::new()
+                    .param("program", "str")
+                    .param("args", "list<str>")
+                    .returns(TypeDesc::of::<Result<Process, String>>()),
+                |cx, args| {
+                    let [Value::Str(program), Value::List(args_list)] = args else {
+                        return Err(RuntimeError::new(
+                            "`spawn` takes a program path and a list of arguments",
+                        ));
+                    };
+                    let program_args: Vec<String> = xur_runtime::lock(args_list)
+                        .iter()
+                        .map(|value| match value {
+                            Value::Str(s) => Ok(s.to_string()),
+                            other => Err(RuntimeError::new(format!(
+                                "expected a string argument, found {}",
+                                other.kind()
+                            ))),
+                        })
+                        .collect::<RunResult<_>>()?;
+                    match std::process::Command::new(&**program)
+                        .args(&program_args)
+                        .spawn()
+                    {
+                        Ok(child) => {
+                            let value = into_value(cx, Process(Mutex::new(child)))?;
+                            Ok(result(cx, Ok(value)))
+                        }
+                        Err(error) => Ok(result(cx, Err(error_text(error)))),
                     }
-                    Err(error) => Ok(result(cx, Err(error_text(error)))),
-                }
-            })
+                },
+            )
             .ty_borrowing::<Process>("Process")
             .method("pid", |p: &Process| p.0.lock().unwrap().id())
             .method_mut("kill", |p: &mut Process| {

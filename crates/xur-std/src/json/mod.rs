@@ -5,6 +5,7 @@ mod ser;
 
 use std::sync::Arc;
 
+use xur_runtime::registry::RawSig;
 use xur_runtime::{Context, Record, Registry, RunResult, RuntimeError, Value, lock};
 use xur_span::Symbol;
 
@@ -24,8 +25,20 @@ impl JsonValue {
 pub(crate) fn register(registry: &Registry) {
     registry
         .module("std::json")
-        .named_raw_function("parse", &["text"], parse)
-        .named_raw_function("stringify", &["value"], stringify);
+        .raw_function_sig(
+            "parse",
+            RawSig::new()
+                .param("text", "str")
+                .returns("Result<any, str>"),
+            parse,
+        )
+        .raw_function_sig(
+            "stringify",
+            RawSig::new()
+                .param("value", "any")
+                .returns("Result<str, str>"),
+            stringify,
+        );
 }
 
 /// For other modules (`std::http`) that parse JSON bodies.

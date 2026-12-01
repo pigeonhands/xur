@@ -1,12 +1,14 @@
 use std::io::Read as _;
 use std::sync::Arc;
 
+use crate::describe::Record;
 use facet::Facet;
 use ureq::ResponseExt;
 use xur_runtime::convert::into_value;
+use xur_runtime::registry::RawSig;
 use xur_runtime::{
-    Context, NativeObject, OneOf, Registry, RunResult, RuntimeError, Value, XurBytes, XurStr, lock,
-    one_of,
+    Context, Dyn, NativeObject, OneOf, Registry, RunResult, RuntimeError, TypeDesc, Value,
+    XurBytes, XurStr, lock, one_of,
 };
 
 use crate::{error_text, result};
@@ -29,13 +31,20 @@ fn configured_rb(rb: &RequestBuilder, change: impl FnOnce(&mut RequestBuilder)) 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::http", |module| {
         module
-            .raw_function_returns::<Response>("get", http_get)
-            .raw_function_returns::<Response>("post", http_post)
-            .raw_function_returns::<Response>("put", http_put)
-            .raw_function_returns::<Response>("patch", http_patch)
-            .raw_function_returns::<Response>("delete", http_delete)
-            .raw_function_returns::<Response>("head", http_head)
-            .raw_function_returns::<RequestBuilder>("request", http_request);
+            .raw_function_sig("get", url_only(), http_get)
+            .raw_function_sig("post", url_and_body(), http_post)
+            .raw_function_sig("put", url_and_body(), http_put)
+            .raw_function_sig("patch", url_and_body(), http_patch)
+            .raw_function_sig("delete", url_only(), http_delete)
+            .raw_function_sig("head", url_only(), http_head)
+            .raw_function_sig(
+                "request",
+                RawSig::new()
+                    .param("method", "str")
+                    .param("url", "str")
+                    .returns(TypeDesc::of::<RequestBuilder>()),
+                http_request,
+            );
 
         module
             .ty::<RequestBuilder>("RequestBuilder")
@@ -80,7 +89,13 @@ pub(crate) fn register(registry: &Registry) {
                     configured_rb(rb, |rb| rb.body = Some(bytes))
                 },
             )
-            .raw_function_returns::<RequestBuilder>("json_body", rb_json_body)
+            .raw_method_sig(
+                "json_body",
+                RawSig::new()
+                    .param("value", "any")
+                    .returns(TypeDesc::of::<RequestBuilder>()),
+                rb_json_body,
+            )
             .named_method("timeout", &["secs"], |rb: &RequestBuilder, secs: u64| {
                 configured_rb(rb, |rb| rb.timeout_secs = Some(secs))
             })
@@ -93,7 +108,7 @@ pub(crate) fn register(registry: &Registry) {
                     })
                 },
             )
-            .raw_function_returns::<Response>("send", rb_send);
+            .raw_method_sig("send", RawSig::new().returns(response()), rb_send);
 
         module
             .ty::<Response>("Response")
@@ -103,8 +118,12 @@ pub(crate) fn register(registry: &Registry) {
             .method("text", |r: &Response| {
                 String::from_utf8_lossy(&r.body).into_owned()
             })
-            .raw_function_returns::<Vec<u8>>("bytes", resp_bytes)
-            .raw_function("json", resp_json)
+            .raw_method_sig(
+                "bytes",
+                RawSig::new().returns(TypeDesc::of::<Vec<u8>>()),
+                resp_bytes,
+            )
+            .raw_method_sig("json", RawSig::new().returns("Result<any, str>"), resp_json)
             .named_method(
                 "header",
                 &["name"],
@@ -116,15 +135,33 @@ pub(crate) fn register(registry: &Registry) {
                         .map(|(_, v)| v.clone())
                 },
             )
-            .method("headers", |r: &Response| -> Value {
+            .method("headers", |r: &Response| -> Dyn<Record> {
                 let fields: Vec<(xur_span::Symbol, Value)> = r
                     .headers
                     .iter()
                     .map(|(k, v)| (xur_span::Symbol::intern(k), Value::str(v)))
                     .collect();
-                Value::Record(xur_runtime::Record::new(fields).into())
+                Dyn::new(Value::Record(xur_runtime::Record::new(fields).into()))
             });
     });
+}
+
+/// What a request gives: `Result<Response, str>`.
+fn response() -> TypeDesc {
+    TypeDesc::of::<Result<Response, String>>()
+}
+
+/// `get(url)`, `delete(url)`, `head(url)`.
+fn url_only() -> RawSig {
+    RawSig::new().param("url", "str").returns(response())
+}
+
+/// `post(url, body?)`, `put` and `patch`: the body a string or bytes.
+fn url_and_body() -> RawSig {
+    RawSig::new()
+        .param("url", "str")
+        .optional("body", "str | bytes")
+        .returns(response())
 }
 
 // ── Response ───────────────────────────────────────────────────────

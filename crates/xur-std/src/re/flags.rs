@@ -28,10 +28,10 @@ pub(super) fn from_names<F: Flags>(names: Vec<String>) -> Result<F::Bits, String
 macro_rules! register_flags {
     ($module:expr, $name:literal, $flags:ty, $bits:ty) => {
         $module
-            .function(concat!($name, "_names"), |bits: $bits| {
+            .named_function(concat!($name, "_names"), &["bits"], |bits: $bits| {
                 $crate::re::flags::names(<$flags>::from_bits_retain(bits))
             })
-            .function($name, |names: Vec<String>| {
+            .named_function($name, &["names"], |names: Vec<String>| {
                 $crate::re::flags::from_names::<$flags>(names)
             });
     };

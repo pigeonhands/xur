@@ -1,6 +1,6 @@
 use eframe::egui;
 use xur_runtime::convert::into_value;
-use xur_runtime::registry::ModuleBuilder;
+use xur_runtime::registry::{ModuleBuilder, RawSig};
 use xur_runtime::{RuntimeError, Value};
 
 use super::types::{EguiUi, with_ui};
@@ -12,25 +12,33 @@ pub(crate) fn register_desktop(m: &mut ModuleBuilder<'_>) {
 }
 
 fn register_run(m: &mut ModuleBuilder<'_>) {
-    m.raw_function("run", |cx, args| {
-        let [Value::Str(title), draw] = args else {
-            return Err(RuntimeError::new("`run` takes (title: str, draw: fn(ui))"));
-        };
-        let viewport = egui::ViewportBuilder::default().with_inner_size([600.0, 400.0]);
-        run_native(cx, title, draw, viewport)
-    });
+    m.raw_function_sig(
+        "run",
+        RawSig::new().param("title", "str").param("draw", "fn(Ui)"),
+        |cx, args| {
+            let [Value::Str(title), draw] = args else {
+                return Err(RuntimeError::new("`run` takes (title: str, draw: fn(ui))"));
+            };
+            let viewport = egui::ViewportBuilder::default().with_inner_size([600.0, 400.0]);
+            run_native(cx, title, draw, viewport)
+        },
+    );
 
-    m.raw_function("dialog", |cx, args| {
-        let [Value::Str(title), draw] = args else {
-            return Err(RuntimeError::new(
-                "`dialog` takes (title: str, draw: fn(ui))",
-            ));
-        };
-        let viewport = egui::ViewportBuilder::default()
-            .with_inner_size([600.0, 400.0])
-            .with_window_type(egui::X11WindowType::Dialog);
-        run_native(cx, title, draw, viewport)
-    });
+    m.raw_function_sig(
+        "dialog",
+        RawSig::new().param("title", "str").param("draw", "fn(Ui)"),
+        |cx, args| {
+            let [Value::Str(title), draw] = args else {
+                return Err(RuntimeError::new(
+                    "`dialog` takes (title: str, draw: fn(ui))",
+                ));
+            };
+            let viewport = egui::ViewportBuilder::default()
+                .with_inner_size([600.0, 400.0])
+                .with_window_type(egui::X11WindowType::Dialog);
+            run_native(cx, title, draw, viewport)
+        },
+    );
 }
 
 fn run_native(
@@ -109,45 +117,58 @@ fn run_native(
 fn register_desktop_ui_methods(m: &mut ModuleBuilder<'_>) {
     let mut ty = m.ty_existing::<EguiUi>();
 
-    ty.raw_function("window", |cx, args| {
-        let [this, Value::Str(title), body] = args else {
-            return Err(RuntimeError::new(
-                "`window` takes (title: str, body: fn(ui))",
-            ));
-        };
-        show_viewport(cx, this, title, body, None)
-    });
+    ty.raw_method_sig(
+        "window",
+        RawSig::new().param("title", "str").param("body", "fn(Ui)"),
+        |cx, args| {
+            let [this, Value::Str(title), body] = args else {
+                return Err(RuntimeError::new(
+                    "`window` takes (title: str, body: fn(ui))",
+                ));
+            };
+            show_viewport(cx, this, title, body, None)
+        },
+    );
 
-    ty.raw_function("dialog", |cx, args| {
-        let [this, Value::Str(title), body] = args else {
-            return Err(RuntimeError::new(
-                "`dialog` takes (title: str, body: fn(ui))",
-            ));
-        };
-        show_viewport(cx, this, title, body, Some(egui::X11WindowType::Dialog))
-    });
+    ty.raw_method_sig(
+        "dialog",
+        RawSig::new().param("title", "str").param("body", "fn(Ui)"),
+        |cx, args| {
+            let [this, Value::Str(title), body] = args else {
+                return Err(RuntimeError::new(
+                    "`dialog` takes (title: str, body: fn(ui))",
+                ));
+            };
+            show_viewport(cx, this, title, body, Some(egui::X11WindowType::Dialog))
+        },
+    );
 
-    ty.raw_function("panel_left", |cx, args| {
-        let [this, Value::Str(id), body] = args else {
-            return Err(RuntimeError::new(
-                "`panel_left` takes (id: str, body: fn(ui))",
-            ));
-        };
-        if !matches!(body, Value::Closure(_) | Value::Fn(_)) {
-            return Err(RuntimeError::new("body must be a function"));
-        }
-        let body = body.clone();
-        let id = id.clone();
-        let cx_ptr = cx as *mut dyn xur_runtime::Context;
-        with_ui(this, |ui| {
-            egui::Panel::left(id.to_string()).show(ui, |inner_ui| {
-                let cx = unsafe { &mut *cx_ptr };
-                let inner = into_value(cx, EguiUi::from_ui(inner_ui)).expect("EguiUi registered");
-                let _ = cx.call(&body, &[inner]);
-            });
-            Ok(Value::Unit)
-        })
-    });
+    ty.raw_method_sig(
+        "panel_left",
+        RawSig::new().param("id", "str").param("body", "fn(Ui)"),
+        |cx, args| {
+            let [this, Value::Str(id), body] = args else {
+                return Err(RuntimeError::new(
+                    "`panel_left` takes (id: str, body: fn(ui))",
+                ));
+            };
+            if !matches!(body, Value::Closure(_) | Value::Fn(_)) {
+                return Err(RuntimeError::new("body must be a function"));
+            }
+            let body = body.clone();
+            let id = id.clone();
+            let cx_ptr = cx as *mut dyn xur_runtime::Context;
+            with_ui(this, |ui| {
+                egui::Panel::left(id.to_string()).show(ui, |inner_ui| {
+                    let cx = unsafe { &mut *cx_ptr };
+                    let inner =
+                        into_value(cx, EguiUi::from_ui(inner_ui)).expect("EguiUi registered");
+                    let _ = cx.call(&body, &[inner]);
+                });
+                Ok(Value::Unit)
+            })
+        },
+    );
 }
 
 fn show_viewport(

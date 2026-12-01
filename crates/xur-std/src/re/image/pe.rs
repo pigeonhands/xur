@@ -21,7 +21,7 @@ use xur_span::Symbol;
 
 use crate::error_text;
 use crate::re::flags::{flag_variants, register_flags};
-use crate::re::native::{open_bytes, open_path};
+use crate::re::native::{bytes_sig, open_bytes, open_path, path_sig};
 
 /// A section's name, without the padding of its 8-byte field.
 fn section_name(row: &SectionRow<'_>) -> String {
@@ -42,10 +42,10 @@ pub(super) fn register(registry: &Registry, pe: &mut ModuleBuilder<'_>) {
     // pewter's own `PEFile`, holding the bytes it borrows. Its fields are
     // read through facet; only the computed tables are methods.
     pe.ty::<PEFile<'static>>("PEFile")
-        .raw_function_returns::<PEFile<'static>>("parse", |cx, args| {
+        .raw_function_sig("parse", bytes_sig::<PEFile<'static>>("data"), |cx, args| {
             open_bytes(cx, args, PEFile::parse)
         })
-        .raw_function_returns::<PEFile<'static>>("open", |cx, args| {
+        .raw_function_sig("open", path_sig::<PEFile<'static>>(), |cx, args| {
             open_path(cx, args, PEFile::parse)
         })
         .method("section_names", |f: &PEFile<'static>| {
@@ -87,7 +87,7 @@ pub(super) fn register(registry: &Registry, pe: &mut ModuleBuilder<'_>) {
     // An editable image. Its fields are read through facet too; the methods
     // change it or compute things facet cannot.
     pe.ty::<PEImageDef>("ImageDef")
-        .function("new_dll", PEImageDef::new_dll)
+        .named_function("new_dll", &["machine"], PEImageDef::new_dll)
         .named_function("parse", &["data"], |data: Vec<u8>| {
             PEImageDef::parse(&data).map_err(error_text)
         })

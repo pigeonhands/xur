@@ -9,9 +9,26 @@
 use std::sync::Arc;
 
 use facet::Facet;
-use xur_runtime::{Context, RunResult, RuntimeError, Value};
+use xur_runtime::registry::RawSig;
+use xur_runtime::{Context, RunResult, RuntimeError, TypeDesc, Value};
 
 use crate::{error_text, result};
+
+/// The signature of an [`open_bytes`] function giving a `T`:
+/// `(data: bytes) -> Result<T, str>`.
+pub(super) fn bytes_sig<T: Facet<'static>>(name: &'static str) -> RawSig {
+    RawSig::new()
+        .param(name, "bytes")
+        .returns(TypeDesc::of::<Result<T, String>>())
+}
+
+/// The signature of an [`open_path`] function giving a `T`:
+/// `(path: str) -> Result<T, str>`.
+pub(super) fn path_sig<T: Facet<'static>>() -> RawSig {
+    RawSig::new()
+        .param("path", "str")
+        .returns(TypeDesc::of::<Result<T, String>>())
+}
 
 /// A `parse(bytes)` raw function body for a type that borrows its bytes:
 /// takes one `bytes` argument and returns the parsed value as a `Result`.

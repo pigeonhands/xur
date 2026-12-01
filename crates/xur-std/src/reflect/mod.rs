@@ -18,24 +18,32 @@
 pub(crate) mod func;
 pub(crate) mod layout;
 
-use xur_runtime::registry::XurType;
-use xur_runtime::{Context, Registry, RunResult, RuntimeError, Value};
+use xur_runtime::registry::{RawSig, XurType};
+use xur_runtime::{Context, Registry, RunResult, RuntimeError, TypeDesc, Value};
 
 use crate::option;
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::reflect", |module| {
         module
-            .named_raw_function_returns::<String>("type_name", &["value"], |cx, args| {
-                let [value] = args else {
-                    return arity("type_name", "value");
-                };
-                Ok(Value::str(&type_name(cx, value)))
-            })
-            .named_raw_function_returns_xur(
+            .raw_function_sig(
+                "type_name",
+                RawSig::new()
+                    .param("value", "any")
+                    .returns(TypeDesc::of::<String>()),
+                |cx, args| {
+                    let [value] = args else {
+                        return arity("type_name", "value");
+                    };
+                    Ok(Value::str(&type_name(cx, value)))
+                },
+            )
+            .raw_function_sig(
                 "fields",
-                &["value"],
-                XurType::list::<String>(),
+                RawSig::new()
+                    .param("value", "any")
+                    .returns("list<str>")
+                    .lsp(XurType::list::<String>()),
                 |cx, args| {
                     let [value] = args else {
                         return arity("fields", "value");
@@ -43,44 +51,79 @@ pub(crate) fn register(registry: &Registry) {
                     Ok(names(fields(cx, value)))
                 },
             )
-            .named_raw_function_returns::<bool>("has_field", &["value", "name"], |cx, args| {
-                let [value, Value::Str(name)] = args else {
-                    return arity("has_field", "value, name");
-                };
-                Ok(Value::Bool(fields(cx, value).iter().any(|f| f == &**name)))
-            })
-            .named_raw_function("get", &["value", "name"], |cx, args| {
-                let [value, Value::Str(name)] = args else {
-                    return arity("get", "value, name");
-                };
-                cx.field(value, name)
-            })
-            .named_raw_function("try_get", &["value", "name"], |cx, args| {
-                let [value, Value::Str(name)] = args else {
-                    return arity("try_get", "value, name");
-                };
-                let found = match fields(cx, value).iter().any(|f| f == &**name) {
-                    true => Some(cx.field(value, name)?),
-                    false => None,
-                };
-                Ok(option(cx, found))
-            })
-            .named_raw_function("set", &["value", "name", "new_value"], |cx, args| {
-                let [value, Value::Str(name), new] = args else {
-                    return arity("set", "value, name, new_value");
-                };
-                cx.set_field(value, name, new.clone())
-            })
-            .named_raw_function("variant", &["value"], |cx, args| {
-                let [value] = args else {
-                    return arity("variant", "value");
-                };
-                Ok(option(cx, variant(cx, value).map(|name| Value::str(&name))))
-            })
-            .named_raw_function_returns_xur(
+            .raw_function_sig(
+                "has_field",
+                RawSig::new()
+                    .param("value", "any")
+                    .param("name", "str")
+                    .returns(TypeDesc::of::<bool>()),
+                |cx, args| {
+                    let [value, Value::Str(name)] = args else {
+                        return arity("has_field", "value, name");
+                    };
+                    Ok(Value::Bool(fields(cx, value).iter().any(|f| f == &**name)))
+                },
+            )
+            .raw_function_sig(
+                "get",
+                RawSig::new()
+                    .param("value", "any")
+                    .param("name", "str")
+                    .returns("any"),
+                |cx, args| {
+                    let [value, Value::Str(name)] = args else {
+                        return arity("get", "value, name");
+                    };
+                    cx.field(value, name)
+                },
+            )
+            .raw_function_sig(
+                "try_get",
+                RawSig::new()
+                    .param("value", "any")
+                    .param("name", "str")
+                    .returns("Option<any>"),
+                |cx, args| {
+                    let [value, Value::Str(name)] = args else {
+                        return arity("try_get", "value, name");
+                    };
+                    let found = match fields(cx, value).iter().any(|f| f == &**name) {
+                        true => Some(cx.field(value, name)?),
+                        false => None,
+                    };
+                    Ok(option(cx, found))
+                },
+            )
+            .raw_function_sig(
+                "set",
+                RawSig::new()
+                    .param("value", "T")
+                    .param("name", "str")
+                    .param("new_value", "any")
+                    .returns("T"),
+                |cx, args| {
+                    let [value, Value::Str(name), new] = args else {
+                        return arity("set", "value, name, new_value");
+                    };
+                    cx.set_field(value, name, new.clone())
+                },
+            )
+            .raw_function_sig(
+                "variant",
+                RawSig::new().param("value", "any").returns("Option<str>"),
+                |cx, args| {
+                    let [value] = args else {
+                        return arity("variant", "value");
+                    };
+                    Ok(option(cx, variant(cx, value).map(|name| Value::str(&name))))
+                },
+            )
+            .raw_function_sig(
                 "methods",
-                &["value"],
-                XurType::list::<String>(),
+                RawSig::new()
+                    .param("value", "any")
+                    .returns("list<str>")
+                    .lsp(XurType::list::<String>()),
                 |cx, args| {
                     let [value] = args else {
                         return arity("methods", "value");
@@ -88,19 +131,34 @@ pub(crate) fn register(registry: &Registry) {
                     Ok(names(cx.methods(value)))
                 },
             )
-            .named_raw_function_returns::<bool>("has_method", &["value", "name"], |cx, args| {
-                let [value, Value::Str(name)] = args else {
-                    return arity("has_method", "value, name");
-                };
-                Ok(Value::Bool(cx.methods(value).iter().any(|m| m == &**name)))
-            })
-            .named_raw_function("call", &["value", "name", "args"], |cx, args| {
-                let [receiver, Value::Str(name), Value::List(call_args)] = args else {
-                    return arity("call", "value, name, [args]");
-                };
-                let call_args = xur_runtime::lock(call_args).clone();
-                cx.call_method(receiver.clone(), name, &call_args)
-            });
+            .raw_function_sig(
+                "has_method",
+                RawSig::new()
+                    .param("value", "any")
+                    .param("name", "str")
+                    .returns(TypeDesc::of::<bool>()),
+                |cx, args| {
+                    let [value, Value::Str(name)] = args else {
+                        return arity("has_method", "value, name");
+                    };
+                    Ok(Value::Bool(cx.methods(value).iter().any(|m| m == &**name)))
+                },
+            )
+            .raw_function_sig(
+                "call",
+                RawSig::new()
+                    .param("value", "any")
+                    .param("name", "str")
+                    .param("args", "list<any>")
+                    .returns("any"),
+                |cx, args| {
+                    let [receiver, Value::Str(name), Value::List(call_args)] = args else {
+                        return arity("call", "value, name, [args]");
+                    };
+                    let call_args = xur_runtime::lock(call_args).clone();
+                    cx.call_method(receiver.clone(), name, &call_args)
+                },
+            );
         func::register(module);
         layout::register(module);
     });

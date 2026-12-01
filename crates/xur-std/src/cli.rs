@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex};
 
 use facet::Facet;
 use xur_runtime::convert::into_value;
-use xur_runtime::registry::XurType;
+use xur_runtime::registry::{RawSig, XurType};
 use xur_runtime::{
-    NativeObject, OptionalArg, Raise, Record, Registry, RunResult, RuntimeError, Value, XurStr,
-    lock,
+    NativeObject, OptionalArg, Raise, Record, Registry, RunResult, RuntimeError, TypeDesc, Value,
+    XurStr, lock,
 };
 use xur_span::Symbol;
 
@@ -284,21 +284,32 @@ fn table(cx: &mut dyn xur_runtime::Context, args: &[Value]) -> RunResult<Value> 
 // Registration
 // ---------------------------------------------------------------------------
 
+/// A prompt taking a `message`, giving an `R`.
+fn message<R: Facet<'static>>() -> RawSig {
+    RawSig::new()
+        .param("message", "str")
+        .returns(TypeDesc::of::<R>())
+}
+
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::cli", |module| {
         module.ty::<Error>("Error");
         // Imperative arg parser
-        module.raw_function_returns::<Args>("args", |cx, args| {
-            if !args.is_empty() {
-                return Err(RuntimeError::new("`cli::args` takes no arguments"));
-            }
-            let argv: Vec<OsString> = crate::xur::ARGV
-                .get()
-                .map(|(_, args)| args.iter().map(OsString::from).collect())
-                .unwrap_or_default();
-            let inner = pico_args::Arguments::from_vec(argv);
-            into_value(cx, Args(Mutex::new(inner)))
-        });
+        module.raw_function_sig(
+            "args",
+            RawSig::new().returns(TypeDesc::of::<Args>()),
+            |cx, args| {
+                if !args.is_empty() {
+                    return Err(RuntimeError::new("`cli::args` takes no arguments"));
+                }
+                let argv: Vec<OsString> = crate::xur::ARGV
+                    .get()
+                    .map(|(_, args)| args.iter().map(OsString::from).collect())
+                    .unwrap_or_default();
+                let inner = pico_args::Arguments::from_vec(argv);
+                into_value(cx, Args(Mutex::new(inner)))
+            },
+        );
         module
             .ty_borrowing::<Args>("Args")
             .named_method(
@@ -346,18 +357,24 @@ pub(crate) fn register(registry: &Registry) {
                     .opt_free_from_str()
                     .map_err(|e| Error::Arg(error_text(e)))
             })
-            .raw_function_returns_xur("remaining", XurType::list::<String>(), |_cx, args| {
-                let [Value::Native(object)] = args else {
-                    return Err(RuntimeError::new("`remaining` takes no arguments"));
-                };
-                let remaining = with_args(object, |a| drain_args(&mut a.0.lock().unwrap()))?;
-                Ok(Value::list(
-                    remaining
-                        .into_iter()
-                        .map(|os| Value::str(&os.to_string_lossy()))
-                        .collect(),
-                ))
-            })
+            .raw_method_sig(
+                "remaining",
+                RawSig::new()
+                    .returns("list<str>")
+                    .lsp(XurType::list::<String>()),
+                |_cx, args| {
+                    let [Value::Native(object)] = args else {
+                        return Err(RuntimeError::new("`remaining` takes no arguments"));
+                    };
+                    let remaining = with_args(object, |a| drain_args(&mut a.0.lock().unwrap()))?;
+                    Ok(Value::list(
+                        remaining
+                            .into_iter()
+                            .map(|os| Value::str(&os.to_string_lossy()))
+                            .collect(),
+                    ))
+                },
+            )
             .method("finish", |a: &Args| -> Result<(), Error> {
                 let remaining = drain_args(&mut a.0.lock().unwrap());
                 if remaining.is_empty() {
@@ -371,32 +388,46 @@ pub(crate) fn register(registry: &Registry) {
                 }
             });
         // Declarative parsing
-        module.named_raw_function("parse", &["specs"], |cx, args| parse_spec(cx, args));
+        module.raw_function_sig(
+            "parse",
+            RawSig::new()
+                .param("specs", "list<list<str>>")
+                .returns("Result<record, str>"),
+            |cx, args| parse_spec(cx, args),
+        );
         // Table
-        module.named_raw_function_returns::<String>("table", &["headers", "rows"], |cx, args| {
-            table(cx, args)
-        });
+        module.raw_function_sig(
+            "table",
+            RawSig::new()
+                .param("headers", "list<any>")
+                .param("rows", "list<list<any>>")
+                .returns(TypeDesc::of::<String>()),
+            |cx, args| table(cx, args),
+        );
         // Prompts
         module
-            .named_raw_function_returns::<String>("prompt", &["message"], |_cx, args| {
-                prompt_text(args)
-            })
-            .named_raw_function_returns::<bool>("confirm", &["message"], |_cx, args| {
+            .raw_function_sig("prompt", message::<String>(), |_cx, args| prompt_text(args))
+            .raw_function_sig("confirm", message::<bool>(), |_cx, args| {
                 prompt_confirm(args)
             })
-            .named_raw_function_returns::<String>("select", &["message", "options"], |_cx, args| {
-                prompt_select(args)
-            })
-            .named_raw_function_returns_xur(
+            .raw_function_sig(
+                "select",
+                message::<String>().param("options", "list<str>"),
+                |_cx, args| prompt_select(args),
+            )
+            .raw_function_sig(
                 "multi_select",
-                &["message", "options"],
-                XurType::list::<String>(),
+                RawSig::new()
+                    .param("message", "str")
+                    .param("options", "list<str>")
+                    .returns("list<str>")
+                    .lsp(XurType::list::<String>()),
                 |_cx, args| prompt_multi_select(args),
             )
-            .named_raw_function_returns::<String>("password", &["message"], |_cx, args| {
+            .raw_function_sig("password", message::<String>(), |_cx, args| {
                 prompt_password(args)
             })
-            .named_raw_function_returns::<String>("editor", &["message"], |_cx, args| {
+            .raw_function_sig("editor", message::<String>(), |_cx, args| {
                 prompt_editor(args)
             });
     });
