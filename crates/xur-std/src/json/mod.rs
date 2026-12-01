@@ -28,6 +28,8 @@ pub(crate) fn register(registry: &Registry) {
         .named_raw_function("stringify", &["value"], stringify);
 }
 
+/// For other modules (`std::http`) that parse JSON bodies.
+#[cfg(feature = "http")]
 pub(crate) fn parse_str(cx: &dyn Context, text: &str) -> RunResult<Value> {
     match serde_json::from_str::<JsonValue>(text) {
         Ok(JsonValue(value)) => Ok(fixup_nulls(cx, &value)),
@@ -35,6 +37,8 @@ pub(crate) fn parse_str(cx: &dyn Context, text: &str) -> RunResult<Value> {
     }
 }
 
+/// For other modules (`std::http`) that send JSON bodies.
+#[cfg(feature = "http")]
 pub(crate) fn stringify_value(cx: &mut dyn Context, value: &Value) -> RunResult<String> {
     let prepared = prepare_for_json(cx, value)?;
     serde_json::to_string(&JsonValue(prepared)).map_err(|e| RuntimeError::new(crate::error_text(e)))
