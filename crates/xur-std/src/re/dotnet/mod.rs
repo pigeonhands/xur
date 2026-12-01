@@ -20,21 +20,14 @@ pub(super) mod il2cpp;
 mod runtime;
 mod sig;
 
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
 use facet::{Facet, Peek};
-use hao::dotnet::entries::{
-    Assembly, AssemblyRef, ConstantValue, Entry, Event, ExportedType, Field, File, GenericParam,
-    ManifestResource, MemberRef, Method, MethodSpec, ModuleDef, ModuleRef, Param, Property,
-    TypeDef, TypeKind, TypeRef, TypeSpec, WeakEntry,
-};
-use hao::dotnet::il::MemberToken;
-use hao::dotnet::md::streams::tables_stream::{
-    AssemblyFlags, EventFlags, FieldFlags, FileFlags, GenericParamFlags, ManifestResourceFlags,
-    MethodFlags, MethodImplFlags, PInvokeMapFlags, ParamFlags, PropertyFlags, TypeAttributes,
-};
-use hao::dotnet::module::{ModuleKind, TargetRuntime};
-use hao::dotnet::signature::{MethodSig, SignatureFlags, TypeSig};
+// Most hao types come from its prelude; these are the few it doesn't re-export.
+use hao::dotnet::entries::well_known::WellKnown;
+use hao::dotnet::md::streams::tables_stream::{AssemblyFlags, FileFlags, ManifestResourceFlags};
+use hao::prelude::*;
 use xur_runtime::convert::{into_value, reflect_error, to_value};
 use xur_runtime::registry::{ElemHint, ModuleBuilder, XurType};
 use xur_runtime::{OneOf, Registry, RuntimeError, Value, XurStr, one_of};
@@ -42,12 +35,36 @@ use xur_runtime::{OneOf, Registry, RuntimeError, Value, XurStr, one_of};
 use crate::{error_text, option, result};
 
 one_of! {
-    /// A .NET type name argument, mirroring hao's `TypeName`: either a full
-    /// `Namespace.Name` string, or a `(namespace, name)` pair. (A well-known
-    /// system type is reached by its full name, e.g. `"System.Object"`.)
+    /// A .NET type name argument, mirroring hao's `TypeName`: a [`WellKnown`]
+    /// value (from `dotnet::well_known(..)`), a full `Namespace.Name` string,
+    /// or a `(namespace, name)` pair.
     pub enum TypeNameArg {
+        Known(DotnetWellKnown),
+        // A `(namespace, name)` pair. `String`, not `XurStr`: tuple marshalling
+        // goes through facet, which `XurStr` does not implement.
         Parts((String, String)),
-        Full(String),
+        Full(XurStr),
+    }
+}
+
+// `TypeNameArg` is itself a hao `TypeName`, so every call site can pass it
+// straight to `full_name_is` / `extends_type` without matching the variant.
+impl TypeName for TypeNameArg {
+    fn type_name(&self) -> (Cow<'_, str>, Cow<'_, str>) {
+        match self {
+            TypeNameArg::Known(wk) => {
+                let (namespace, name) = wk.0.full_name();
+                (Cow::Borrowed(namespace), Cow::Borrowed(name))
+            }
+            TypeNameArg::Full(s) => {
+                let full: &str = &s.0;
+                let (namespace, name) = full.rsplit_once('.').unwrap_or(("", full));
+                (Cow::Borrowed(namespace), Cow::Borrowed(name))
+            }
+            TypeNameArg::Parts((namespace, name)) => {
+                (Cow::Borrowed(namespace), Cow::Borrowed(name))
+            }
+        }
     }
 }
 
@@ -72,6 +89,17 @@ struct DotnetEmitter(Arc<Mutex<Option<hao::dotnet::il::Emitter>>>);
 impl std::fmt::Display for DotnetEmitter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Emitter")
+    }
+}
+
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+struct DotnetWellKnown(WellKnown);
+
+impl std::fmt::Display for DotnetWellKnown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (namespace, name) = self.0.full_name();
+        write!(f, "{namespace}.{name}")
     }
 }
 
@@ -220,14 +248,35 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .method("namespace", |t: &DotnetTypeRef| t.0.namespace())
         .method(
             "full_name_is",
-            |t: &DotnetTypeRef, name: OneOf<TypeNameArg>| match name.0 {
-                TypeNameArg::Full(s) => t.0.full_name_is(s.as_str()),
-                TypeNameArg::Parts((ns, n)) => t.0.full_name_is((ns.as_str(), n.as_str())),
-            },
+            |t: &DotnetTypeRef, name: OneOf<TypeNameArg>| t.0.full_name_is(name.0),
         )
         .method("resolve", |t: &DotnetTypeRef| -> Option<DotnetTypeDef> {
             t.0.resolve().map(DotnetTypeDef)
         });
+
+    // A well-known .NET type, built from a name and usable anywhere a type
+    // name is accepted (`full_name_is`, `extends_type`, ...).
+    dotnet
+        .ty::<DotnetWellKnown>("WellKnown")
+        .method("full_name", |w: &DotnetWellKnown| {
+            let (namespace, name) = w.0.full_name();
+            if namespace.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{namespace}.{name}")
+            }
+        })
+        .method("name", |w: &DotnetWellKnown| w.0.full_name().1.to_owned())
+        .method("namespace", |w: &DotnetWellKnown| {
+            w.0.full_name().0.to_owned()
+        });
+    dotnet.function(
+        "well_known",
+        |name: OneOf<TypeNameArg>| -> Option<DotnetWellKnown> {
+            let (namespace, name) = name.0.type_name();
+            WellKnown::from_full_name(namespace.as_ref(), name.as_ref()).map(DotnetWellKnown)
+        },
+    );
 
     register_type_def_methods(dotnet);
     register_method_entry_methods(dotnet);
@@ -705,17 +754,11 @@ fn register_type_def_methods(dotnet: &mut ModuleBuilder<'_>) {
         })
         .method(
             "full_name_is",
-            |t: &DotnetTypeDef, name: OneOf<TypeNameArg>| match name.0 {
-                TypeNameArg::Full(s) => t.0.get().full_name_is(s.as_str()),
-                TypeNameArg::Parts((ns, n)) => t.0.get().full_name_is((ns.as_str(), n.as_str())),
-            },
+            |t: &DotnetTypeDef, name: OneOf<TypeNameArg>| t.0.get().full_name_is(name.0),
         )
         .method(
             "extends_type",
-            |t: &DotnetTypeDef, name: OneOf<TypeNameArg>| match name.0 {
-                TypeNameArg::Full(s) => t.0.get().extends_type(s.as_str()),
-                TypeNameArg::Parts((ns, n)) => t.0.get().extends_type((ns.as_str(), n.as_str())),
-            },
+            |t: &DotnetTypeDef, name: OneOf<TypeNameArg>| t.0.get().extends_type(name.0),
         )
         .raw_function_returns_xur(
             "base_type",

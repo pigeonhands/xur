@@ -1,0 +1,48 @@
+// Matching .NET types against well-known system types.
+//
+//     xur run example/re/dotnet/wellknown.xur
+//
+// `dotnet::well_known(name)` builds a validated well-known type (returning
+// none for a name that is not well-known). It can be passed anywhere a type
+// name is accepted — `full_name_is`, `extends_type` — right alongside a plain
+// "Namespace.Name" string or a (namespace, name) pair.
+
+use std::io;
+use std::re::dotnet;
+
+fn main() -> Result<()> {
+    let object = match dotnet::well_known("System.Object") {
+        Some(o) => o,
+        None => return Err("System.Object should be a well-known type"),
+    };
+    io::println(
+        "well-known: {} (name {}, namespace {})",
+        object,
+        object.name(),
+        object.namespace(),
+    );
+
+    let module = dotnet::new("Demo");
+    let program = dotnet::static_class(module, "App", "Program");
+
+    // A fresh static class extends System.Object. The same check, three ways:
+    io::println("extends Object (well-known): {}", program.extends_type(object));
+    io::println("extends Object (string):     {}", program.extends_type("System.Object"));
+    io::println("extends Object (parts):      {}", program.extends_type(("System", "Object")));
+
+    // `full_name_is` on the base type reference also takes a well-known type.
+    match program.base_type() {
+        Some(base) => {
+            let is_object = base.full_name_is(object);
+            io::println("base {} is Object: {}", base.full_name(), is_object);
+        }
+        None => io::println("no base type"),
+    }
+
+    // A name that is not a well-known type yields none.
+    match dotnet::well_known("App.Program") {
+        Some(_) => io::println("well_known(\"App.Program\"): found"),
+        None => io::println("well_known(\"App.Program\"): none (not a system type)"),
+    }
+    Ok(())
+}
