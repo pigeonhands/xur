@@ -1,25 +1,41 @@
-// Starting the .NET CoreCLR runtime and loading an assembly.
+// Starting the .NET CoreCLR runtime, inspecting an assembly, and calling
+// into it.
 //
-//     xur run example/re/dotnet/runtime.xur -- path/to/MyLib.dll
+//     xur run example/re/dotnet/runtime.xur -- path/to/MyLib.dll MyLib
 //
-// Starts the .NET runtime, loads the given assembly, and looks up
-// a function pointer.
+// Starts the runtime, loads the assembly, lists its types and methods, then
+// resolves a static method to a pointer and invokes it.
 
 use std::io;
 use std::re::dotnet::runtime;
 
 fn main() -> Result<()> {
     let args = std::argv();
-    if args.len() < 2 {
-        io::println("usage: xur run example/re/dotnet/runtime.xur -- <assembly.dll>");
-        return Err("missing assembly path argument");
+    if args.len() < 3 {
+        io::println("usage: xur run example/re/dotnet/runtime.xur -- <assembly.dll> <assembly-name>");
+        return Err("missing arguments");
     }
+    let path = args[1];
+    let assembly = args[2];
 
     let rt = runtime::coreclr()?;
-    io::println("backend: {}", rt.backend());
+    match rt.dotnet_major() {
+        Some(major) => io::println("backend: {} (.NET {})", rt.backend(), major),
+        None => io::println("backend: {}", rt.backend()),
+    }
 
-    rt.load_assembly(args[1])?;
-    io::println("loaded {}", args[1]);
+    rt.load_assembly(path)?;
+    io::println("loaded {}", path);
 
+    for ty in rt.type_names(assembly)? {
+        io::println("type {}", ty);
+        for method in rt.method_names(assembly, ty)? {
+            io::println("  method {}", method);
+        }
+    }
+
+    // Resolve a parameterless static method and call it, e.g. `int Answer()`.
+    let ptr = rt.function_pointer(assembly, assembly + ".Program", "Answer")?;
+    io::println("Answer() = {}", rt.invoke(ptr, [])?);
     Ok(())
 }
