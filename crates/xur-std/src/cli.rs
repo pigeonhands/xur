@@ -41,11 +41,34 @@ impl std::fmt::Display for Error {
     }
 }
 
-/// Builds pico-args keys from a long key, or a short+long pair.
-fn keys_from(first: &str, second: Option<&str>) -> pico_args::Keys {
+/// Builds pico-args keys from one flag name, or a short and a long one in
+/// either order (`"--out", "-o"` or `"-o", "--out"`). pico-args wants the
+/// short one first and asserts on anything that isn't `-x` / `--name`.
+fn keys_from(first: &str, second: Option<&str>) -> RunResult<pico_args::Keys> {
+    let is_short = |k: &str| k.len() == 2 && k.starts_with('-') && k != "--";
+    let is_long = |k: &str| k.len() > 2 && k.starts_with("--");
+    let bad = |k: &str| {
+        RuntimeError::new(format!(
+            "`{k}` isn't a flag name: use a short `-x` or a long `--name`"
+        ))
+    };
     match second {
-        None => pico_args::Keys::from(leak_str(first)),
-        Some(long) => pico_args::Keys::from([leak_str(first), leak_str(long)]),
+        None if is_short(first) || is_long(first) => Ok(pico_args::Keys::from(leak_str(first))),
+        None => Err(bad(first)),
+        Some(second) => {
+            let (short, long) = if is_short(first) {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            if !is_short(short) {
+                return Err(bad(short));
+            }
+            if !is_long(long) {
+                return Err(bad(long));
+            }
+            Ok(pico_args::Keys::from([leak_str(short), leak_str(long)]))
+        }
     }
 }
 
@@ -315,10 +338,11 @@ pub(crate) fn register(registry: &Registry) {
             .named_method(
                 "contains",
                 &["key", "short"],
-                |a: &Args, key: XurStr, short: OptionalArg<XurStr>| -> bool {
-                    a.0.lock()
-                        .unwrap()
-                        .contains(keys_from(&key, short.0.as_deref()))
+                |a: &Args, key: XurStr, short: OptionalArg<XurStr>| -> Raise<bool> {
+                    Raise(
+                        keys_from(&key, short.0.as_deref())
+                            .map(|keys| a.0.lock().unwrap().contains(keys)),
+                    )
                 },
             )
             .named_method(
@@ -327,22 +351,28 @@ pub(crate) fn register(registry: &Registry) {
                 |a: &Args, key: XurStr, short: OptionalArg<XurStr>| -> Raise<Option<String>> {
                     // The value is returned directly as an Option; a malformed
                     // value (rare) raises.
-                    Raise(
+                    Raise(keys_from(&key, short.0.as_deref()).and_then(|keys| {
                         a.0.lock()
                             .unwrap()
-                            .opt_value_from_str(keys_from(&key, short.0.as_deref()))
-                            .map_err(|e| RuntimeError::new(error_text(e))),
-                    )
+                            .opt_value_from_str(keys)
+                            .map_err(|e| RuntimeError::new(error_text(e)))
+                    }))
                 },
             )
             .named_method(
                 "value",
                 &["key", "short"],
-                |a: &Args, key: XurStr, short: OptionalArg<XurStr>| -> Result<String, Error> {
-                    a.0.lock()
-                        .unwrap()
-                        .value_from_str(keys_from(&key, short.0.as_deref()))
-                        .map_err(|e| Error::Arg(error_text(e)))
+                |a: &Args,
+                 key: XurStr,
+                 short: OptionalArg<XurStr>|
+                 -> Raise<Result<String, Error>> {
+                    // A malformed flag name raises; a missing or bad value is an Err.
+                    Raise(keys_from(&key, short.0.as_deref()).map(|keys| {
+                        a.0.lock()
+                            .unwrap()
+                            .value_from_str(keys)
+                            .map_err(|e| Error::Arg(error_text(e)))
+                    }))
                 },
             )
             .method("subcommand", |a: &Args| -> Result<Option<String>, Error> {
@@ -431,4 +461,18 @@ pub(crate) fn register(registry: &Registry) {
                 prompt_editor(args)
             });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keys_from;
+
+    #[test]
+    fn flag_names_go_in_either_order() {
+        assert!(keys_from("--out", Some("-o")).is_ok());
+        assert!(keys_from("-o", Some("--out")).is_ok());
+        assert!(keys_from("--verbose", None).is_ok());
+        assert!(keys_from("out", None).is_err());
+        assert!(keys_from("--out", Some("--o")).is_err());
+    }
 }

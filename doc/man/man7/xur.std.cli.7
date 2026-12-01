@@ -60,10 +60,13 @@ by
 Each method consumes what it finds, so later calls don't see it.
 A flag is named by one spelling, such as
 .BR \(dq\-\-verbose\(dq ,
-or by two: the short one first, then the long one, as in
-.BR "args.option(\(dq\-o\(dq, \(dq\-\-output\(dq)" .
-Despite the parameter names, the other order trips an assertion in
-.BR pico-args .
+or by two, a short and a long one in either order, as in
+.BR "args.option(\(dq\-\-output\(dq, \(dq\-o\(dq)" .
+A name that isn't
+.B \-x
+or
+.B \-\-name
+is a runtime error.
 .TP
 .B contains(key: str, short: str) -> bool
 Whether the flag is present anywhere among the arguments.
