@@ -23,8 +23,12 @@ fn main() -> Result<()> {
 
     for ty in types {
         io::println("\n{} (flags: {})", ty.full_name(), ty.flags());
-        if ty.base_type_name() != () {
-            io::println("  extends {}", ty.base_type_name());
+        match ty.base_type_name() {
+            Some(base) => io::println("  extends {}", base),
+            None => (),
+        }
+        for nested in ty.nested_types() {
+            io::println("  nested: {}", nested.full_name());
         }
         // Enum types expose their named members directly.
         for pair in ty.enum_values() {

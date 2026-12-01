@@ -335,6 +335,52 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 })
                 .unwrap_or_default()
         })
+        .method(
+            "declaring_type",
+            |tv: &Il2CppTypeView| -> Option<Il2CppTypeView> {
+                let types: Vec<_> = tv.game.types().collect();
+                types
+                    .iter()
+                    .find(|t| t.index() == tv.index)
+                    .and_then(|t| t.declaring_type())
+                    .map(|dt| snapshot_type(&tv.game, dt))
+            },
+        )
+        .method(
+            "nested_types",
+            |tv: &Il2CppTypeView| -> Vec<Il2CppTypeView> {
+                let types: Vec<_> = tv.game.types().collect();
+                match types.iter().find(|t| t.index() == tv.index) {
+                    Some(t) => t
+                        .nested_types()
+                        .map(|nt| snapshot_type(&tv.game, nt))
+                        .collect(),
+                    None => Vec::new(),
+                }
+            },
+        )
+        .method(
+            "find_field",
+            |tv: &Il2CppTypeView, name: String| -> Option<Il2CppFieldInfo> {
+                let types: Vec<_> = tv.game.types().collect();
+                types
+                    .iter()
+                    .find(|t| t.index() == tv.index)
+                    .and_then(|t| t.find_field(&name))
+                    .map(snapshot_field)
+            },
+        )
+        .method(
+            "find_method",
+            |tv: &Il2CppTypeView, name: String| -> Option<Il2CppMethodInfo> {
+                let types: Vec<_> = tv.game.types().collect();
+                types
+                    .iter()
+                    .find(|t| t.index() == tv.index)
+                    .and_then(|t| t.find_method(&name))
+                    .map(snapshot_method)
+            },
+        )
         .raw_function_returns_xur("fields", XurType::list::<Il2CppFieldInfo>(), |cx, args| {
             let [this] = args else {
                 return Err(RuntimeError::new("`fields` takes no arguments"));
