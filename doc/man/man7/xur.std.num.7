@@ -14,11 +14,10 @@ with
 = 5. Wrap a negative literal in parentheses to call a method on it:
 \fB(-5).abs()\fR.
 .PP
-Integer methods work on 64\-bit signed values. Overflow is not checked:
-\fB2.pow(70)\fR, or
+Integer methods work on 64\-bit signed values. A result that doesn't fit,
+such as \fB2.pow(70)\fR or
 .B abs
-of the smallest i64, wraps around in a release build of xur and stops the
-program with a panic in a debug build.
+of the smallest i64, is a runtime error.
 .SH INT METHODS
 .TP
 .B abs(x: i64) -> i64
