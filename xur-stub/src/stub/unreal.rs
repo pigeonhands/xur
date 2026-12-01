@@ -178,6 +178,8 @@ impl std::fmt::Display for XurUnrealFunction {
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::stub::unreal", |m| {
         m.ty::<Error>("Error");
+        // What init returns: a handle saying the SDK is set up.
+        m.ty::<XurUnrealSdk>("UnrealSdk");
         // init(version: int, text_base: ptr, text_size: int) -> Result<UnrealSdk>
         let init = RawSig::new()
             .param("version", "i64")

@@ -60,7 +60,7 @@ first),
 .BR Hook(message) .
 .SH FUNCTIONS
 .TP
-.B init(version: i64, text_base: ptr, text_size: i64) -> Result<XurUnrealSdk, str>
+.B init(version: i64, text_base: ptr, text_size: i64) -> Result<UnrealSdk, str>
 Initialise the SDK by scanning
 .I text_size
 bytes of code at
@@ -73,7 +73,7 @@ for UE4 or
 .B 5
 for UE5; anything else raises, as does initialising twice.
 .TP
-.B init_from_pointers(version: i64, gnames: ptr, gobjects: ptr) -> Result<XurUnrealSdk, str>
+.B init_from_pointers(version: i64, gnames: ptr, gobjects: ptr) -> Result<UnrealSdk, str>
 Initialise from known GNames and GObjects addresses, skipping the
 scan.
 .TP
