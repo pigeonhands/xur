@@ -16,6 +16,7 @@ mod datetime;
 pub mod decimal;
 #[cfg(feature = "env")]
 mod env;
+mod features;
 pub mod fmt;
 #[cfg(feature = "fs")]
 mod fs;
@@ -58,6 +59,7 @@ mod thread;
 mod time;
 mod xur;
 
+pub use features::module_feature;
 pub use xur::{set_argv, set_invoked_by};
 
 include!(concat!(env!("OUT_DIR"), "/prelude.rs"));
