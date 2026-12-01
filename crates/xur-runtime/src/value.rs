@@ -7,6 +7,7 @@
 //! Values are `Send + Sync` so threads can share them: shared mutable values
 //! are behind a [`Mutex`].
 
+use crate::RuntimeError;
 use std::any::Any;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -597,12 +598,13 @@ impl Value {
         Self::List(Arc::new(Mutex::new(items)))
     }
 
-    pub fn map(entries: Vec<(Value, Value)>) -> Self {
+    /// A map of `entries`, or an error if a key can't be a map key.
+    pub fn map(entries: Vec<(Value, Value)>) -> Result<Self, RuntimeError> {
         let map = DashMap::new();
         for (k, v) in entries {
-            map.insert(MapKey(k), v);
+            map.insert(MapKey::new(k)?, v);
         }
-        Self::Map(Arc::new(map))
+        Ok(Self::Map(Arc::new(map)))
     }
 
     pub fn bytes(bytes: Vec<u8>) -> Self {
@@ -748,10 +750,33 @@ impl PartialEq for Value {
     }
 }
 
-/// A value used as a map key. Only hashable types (str, int, bool) are
-/// accepted; unhashable ones (list, map, etc.) will panic if used as keys.
+/// A value used as a map key: a str, int, bool, `()` or a unit enum variant.
+/// Build one with [`MapKey::new`], which refuses anything else.
 #[derive(Debug, Clone)]
 pub struct MapKey(pub Value);
+
+impl MapKey {
+    /// `value` as a key, or an error for a value that can't be one (a float,
+    /// list, map, ...).
+    pub fn new(value: Value) -> Result<Self, RuntimeError> {
+        if Self::hashable(&value) {
+            Ok(Self(value))
+        } else {
+            Err(RuntimeError::new(format!(
+                "a {} can't be a map key (use a str, int, bool or unit enum variant)",
+                value.kind()
+            )))
+        }
+    }
+
+    fn hashable(value: &Value) -> bool {
+        match value {
+            Value::Unit | Value::Bool(_) | Value::Int(_) | Value::Str(_) => true,
+            Value::Adt(adt) => adt.fields.is_empty(),
+            _ => false,
+        }
+    }
+}
 
 impl PartialEq for MapKey {
     fn eq(&self, other: &Self) -> bool {
@@ -770,7 +795,8 @@ impl Hash for MapKey {
             Value::Int(i) => i.hash(state),
             Value::Str(s) => s.hash(state),
             Value::Adt(adt) if adt.fields.is_empty() => adt.ctor.hash(state),
-            other => panic!("{} is not hashable", other.kind()),
+            // MapKey::new refuses these; equal values still hash alike.
+            _ => {}
         }
     }
 }
@@ -778,6 +804,15 @@ impl Hash for MapKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_hashable_values_are_map_keys() {
+        assert!(MapKey::new(Value::int(1)).is_ok());
+        assert!(MapKey::new(Value::str("a")).is_ok());
+        assert!(MapKey::new(Value::float(1.5)).is_err());
+        assert!(MapKey::new(Value::list(vec![])).is_err());
+        assert!(Value::map(vec![(Value::float(1.0), Value::Unit)]).is_err());
+    }
 
     #[test]
     fn values_can_be_shared_between_threads() {

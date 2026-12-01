@@ -562,7 +562,7 @@ impl<'s> Interp<'s> {
                     .chunks(2)
                     .map(|chunk| (chunk[0].clone(), chunk[1].clone()))
                     .collect();
-                frame.set(*dst, Value::map(pairs));
+                frame.set(*dst, Value::map(pairs)?);
             }
             InstKind::Adt { dst, ctor, fields } => {
                 let value = Value::adt(*ctor, frame.values(fields));

@@ -40,7 +40,7 @@ pub(crate) fn register(registry: &Registry) {
                 let (map, [key]) = receiver(args)? else {
                     return arity(1);
                 };
-                let k = MapKey(key.clone());
+                let k = MapKey::new(key.clone())?;
                 Ok(option(cx, map.get(&k).map(|v| v.value().clone())))
             },
         )
@@ -53,7 +53,7 @@ pub(crate) fn register(registry: &Registry) {
                 let (map, [key]) = receiver(args)? else {
                     return arity(1);
                 };
-                Ok(Value::Bool(map.contains_key(&MapKey(key.clone()))))
+                Ok(Value::Bool(map.contains_key(&MapKey::new(key.clone())?)))
             },
         )
         .raw_method_sig(
@@ -63,7 +63,7 @@ pub(crate) fn register(registry: &Registry) {
                 let (map, [key, value]) = receiver(args)? else {
                     return arity(2);
                 };
-                map.insert(MapKey(key.clone()), value.clone());
+                map.insert(MapKey::new(key.clone())?, value.clone());
                 Ok(Value::Unit)
             },
         )
@@ -74,7 +74,7 @@ pub(crate) fn register(registry: &Registry) {
                 let (map, [key]) = receiver(args)? else {
                     return arity(1);
                 };
-                let removed = map.remove(&MapKey(key.clone())).map(|(_, v)| v);
+                let removed = map.remove(&MapKey::new(key.clone())?).map(|(_, v)| v);
                 Ok(option(cx, removed))
             },
         )

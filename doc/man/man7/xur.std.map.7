@@ -20,7 +20,7 @@ the type of its values.
 Keys must be integers, strings, booleans,
 .B ()
 or enum variants without fields. Using another value as a key, such as
-a float or a list, currently stops the interpreter with a panic.
+a float or a list, is a runtime error.
 .PP
 A map has no order:
 .BR keys ,

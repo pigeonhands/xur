@@ -245,7 +245,7 @@ pub(crate) fn index(base: &Value, index: &Value) -> RunResult<Value> {
             Ok(Value::str(&text))
         }
         (Value::Map(map), key) => {
-            let k = MapKey(key.clone());
+            let k = MapKey::new(key.clone())?;
             map.get(&k)
                 .map(|v| v.value().clone())
                 .ok_or_else(|| RuntimeError::new(format!("key not found: {}", index.kind())))
@@ -285,7 +285,7 @@ pub(crate) fn set_index(base: &Value, index: &Value, value: Value) -> RunResult<
             Ok(())
         }
         (Value::Map(map), key) => {
-            map.insert(MapKey(key.clone()), value);
+            map.insert(MapKey::new(key.clone())?, value);
             Ok(())
         }
         _ => Err(RuntimeError::new(format!(
