@@ -1,4 +1,4 @@
-.TH XUR.STD.RE 7 "2026-10-29" "xur 0.1.2" "Xur Manual"
+.TH XUR.STD.RE 7 "2026-12-01" "xur 0.1.3" "Xur Manual"
 .SH NAME
 xur.std.re \- Xur's reverse engineering standard library module
 .SH DESCRIPTION
@@ -15,6 +15,17 @@ Open a PE or ELF file from disk; returns a parsed image.
 .TP
 .B AnyImage::load(bytes)
 Parse a binary image from a byte buffer.
+.TP
+.B img.add_section(name, data, perms), img.write_at_vaddr(vaddr, data), img.write()
+Format\-neutral load \(-> edit \(-> write:
+.I perms
+is
+.BR \(dqro\(dq ,
+.B \(dqrw\(dq
+or
+.BR \(dqrx\(dq ;
+.B write()
+serialises the edited image.
 .PP
 Top-level also exposes export/import types:
 .BR ExportEntry ,
@@ -43,6 +54,20 @@ Convert a list of flag name strings to a section flags value.
 Access to ELF structures:
 .BR ElfFile::open(path) ,
 header fields, sections, segments, symbols.
+.TP
+.B file.relocated_pointers()
+Relocation\-resolved (location, target) pointer pairs.
+.TP
+.B ImageDef::new_shared(class, machine)
+Build a new shared object:
+.BR add_section(name, type, flags, data) ,
+.BR section_index(name) ,
+.BR write() .
+.TP
+.B dynamic_proxy(class, machine, soname, needed)
+Build a forwarding
+.B .so
+that depends on other libraries.
 .SS std::re::proc \(em live processes via procodile
 Attach to and interact with running processes.
 .TP
@@ -161,113 +186,21 @@ enums that coerce to integers in arithmetic contexts.
 .BR segment_prefix() ,
 .BR format(syntax?) .
 .SS std::re::dotnet \(em .NET assemblies via hao
-Read, construct, and write .NET (ECMA-335) assemblies.
+Read, construct and write .NET (ECMA\-335) assemblies:
+.BR open(path) ,
+.BR parse(bytes) ,
+and a
+.B Module
+giving every type, method, field, property and event, plus construction, an IL
+emitter, custom attributes and well\-known\-type enums. See
+.BR xur.std.re.dotnet (7).
 .SS std::re::dotnet::il2cpp \(em Unity Il2Cpp games via hao\-il2cpp
 Read type metadata from Unity Il2Cpp games and generate .NET proxy assemblies.
-.TP
-.B il2cpp::open(path)
-Open a game folder. Returns a
-.B Game
-with
-.BR types() ,
-.BR find_type() ,
-.BR write_assemblies() .
+See
+.BR xur.std.re.dotnet.il2cpp (7).
 .SS std::re::dotnet::runtime \(em .NET runtime hosting via hao\-runtime
-Start a .NET runtime (CoreCLR) and call into managed code.
-.TP
-.B runtime::coreclr()
-Start or get the running CoreCLR. Returns a
-.B Runtime
-with
-.BR load_assembly() ,
-.BR function_pointer() ,
-.BR method_pointer() .
-.PP
-.I Reading:
-.TP
-.B open(path)
-Open a .NET assembly file from disk.
-.TP
-.B parse(bytes)
-Parse a .NET assembly from a byte buffer.
-.TP
-.B module.all_types()
-List all type definitions. Each type has
-.BR name ,
-.BR namespace ,
-.BR methods ,
-.BR fields .
-.TP
-.B module.to_csharp()
-Decompile the module to a C# string representation.
-.PP
-.I Construction:
-.TP
-.B new(name, kind)
-Create a new module.
-.I kind
-is
-.B \(dqconsole\(dq
-or
-.BR \(dqdll\(dq .
-.TP
-.B module.add_assembly_ref(name)
-Add a reference to an external assembly.
-.TP
-.B module.import_method(asm, type, name, sig)
-Import a method from an assembly reference. Returns a member token.
-.TP
-.B module.corlib_type(ns, name)
-Get a type reference from the core library.
-.TP
-.B module.add_type(typedef)
-Add a constructed type definition to the module.
-.TP
-.B module.set_entry_point(method)
-Set the module's entry point method.
-.TP
-.B module.write()
-Serialize the module to bytes.
-.TP
-.B static_class(module, ns, name)
-Create a new static class type definition.
-.TP
-.B public_static_method(name, sig, body)
-Create a new public static method with the given signature and IL body.
-.TP
-.B add_method(typedef, method)
-Add a method to a type definition, returning a method token.
-.PP
-.I Type and method signatures (\fBdotnet::sig\fR):
-.TP
-.B void(), bool(), char(), int32(), int64(), float64(), string(), object(), intptr()
-Primitive type signatures.
-.TP
-.B sz_array(elem)
-Single-dimension zero-based array of
-.IR elem .
-.TP
-.B method_static(ret, params)
-.TQ
-.B method_instance(ret, params)
-Method signatures, taking a return type and a list of parameter types.
-.PP
-.I IL emitter (\fBdotnet::il\fR):
-.TP
-.B emitter()
-Create a new IL emitter.
-.TP
-.B e.ldstr(s), e.call(token), e.callvirt(token), e.newobj(token)
-Load a string literal, call a method, virtual call, or constructor call.
-.TP
-.B e.ldc_i4(n), e.ldarg(n), e.ldloc(n), e.stloc(n)
-Load an integer constant, load an argument, load/store a local.
-.TP
-.B e.ret(), e.pop(), e.dup(), e.ldnull()
-Return, pop, duplicate, or load null.
-.TP
-.B e.finish()
-Finalise the emitter and return a method body.
+Start a .NET runtime (CoreCLR), load assemblies and call into managed code. See
+.BR xur.std.re.dotnet.runtime (7).
 .SH EXAMPLES
 Disassemble bytes:
 .PP
@@ -364,6 +297,7 @@ fn main() -> Result<(), str> {
 .SH SEE ALSO
 .BR xur (1),
 .BR xur.std (7),
+.BR xur.std.re.dotnet (7),
 .BR xur.std.re.dotnet.il2cpp (7),
 .BR xur.std.re.dotnet.runtime (7),
 .BR xur.std.io (7),

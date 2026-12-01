@@ -1,0 +1,273 @@
+.TH XUR.STD.RE.DOTNET 7 "2026-12-01" "xur 0.1.3" "Xur Manual"
+.SH NAME
+xur.std.re.dotnet \- read, construct and write .NET assemblies
+.SH DESCRIPTION
+.B std::re::dotnet
+reads, constructs and writes .NET (ECMA\-335) assemblies, backed by
+.BR hao .
+.B open(path)
+loads a module and its dependencies;
+.B parse(bytes)
+parses raw bytes without resolving. The returned
+.B Module
+gives every type, method, field, property and event, and can be written back
+out or decompiled to C#.
+.PP
+Values a script holds \(em
+.BR Module ,
+.BR TypeDefEntry ,
+.BR MethodEntry ,
+.BR FieldEntry ,
+and the rest \(em are opaque handles with the methods below. Plain data types
+reachable from them (signatures, flags, constants) are read straight through
+reflection.
+.SH READING
+.TP
+.B open(path)
+Load an assembly file and resolve its dependencies.
+.TP
+.B parse(bytes)
+Parse an assembly from a byte buffer without resolving.
+.TP
+.B module.name(), module.runtime_version()
+The assembly name and target runtime version.
+.TP
+.B module.all_types(), module.all_methods(), module.all_fields()
+Every type, method or field in the module.
+.TP
+.B module.find_type(ns, name), module.find_type_by_full_name(full), module.resolve_type(ns, name)
+Look up a type by namespace and name; the last is resolver\-aware.
+.TP
+.B module.find_method(type_full_name, name), module.find_field(type_full_name, name)
+Look up a member by its declaring type's full name.
+.TP
+.B module.global_type(), module.corlib_type(ns, name)
+The module's <Module> type, and a core\-library type reference.
+.TP
+.B module.to_csharp()
+Decompile the module to a C# source string.
+.SH TYPES
+A
+.B TypeDefEntry
+(from
+.BR all_types() ,
+.BR nested_types() ,
+.BR with_nested() )
+exposes:
+.TP
+.B name(), namespace(), full_name(), top_level_namespace()
+Naming.
+.TP
+.B kind()
+The C# classifier \(em
+.BR class ,
+.BR struct ,
+.BR interface ,
+.B enum
+or
+.BR delegate .
+.TP
+.B is_interface(), is_enum(), is_value_type(), is_delegate(), is_static(), is_nested(), is_visible()
+Predicates.
+.TP
+.B full_name_is(name), extends_type(name)
+Whether the type, or its base, matches a type name. The argument is a full
+.RB \(dq Namespace.Name \(dq
+string, a
+.RB ( namespace ,
+.BR name )
+pair, or a well\-known type (see
+.BR "WELL-KNOWN TYPES" ).
+.TP
+.B base_type()
+The base type as a
+.B BaseTypeRef
+(see below), if any.
+.TP
+.B fields(), methods(), nested_types(), properties(), events()
+The members, as
+.BR FieldEntry ,
+.BR MethodEntry ,
+.BR TypeDefEntry ,
+.B PropertyEntry
+and
+.B EventEntry
+handles.
+.TP
+.B find_method(name), find_field(name), enum_underlying_field()
+Member lookup; the last is an enum's backing field.
+.TP
+.B custom_attributes()
+The type's custom attributes (see
+.BR "CUSTOM ATTRIBUTES" ).
+.PP
+A
+.B MethodEntry
+exposes
+.BR name() ,
+.BR is_static() ,
+.BR is_public() ,
+.BR is_virtual() ,
+.BR is_abstract() ,
+.BR is_ctor() ,
+.BR is_cctor() ,
+.BR signature() ,
+.BR return_type() ,
+.BR flags() ,
+.BR params() " (names),"
+.BR param_name(i) ,
+.BR parameters() " (as " ParamEntry "),"
+.BR custom_attributes() ,
+and
+.BR body() .
+A method
+.B body()
+has
+.BR size() " and " instructions() .
+.PP
+A
+.B FieldEntry
+exposes
+.BR name() ,
+.BR is_static() ,
+.BR field_type() ,
+.BR signature() ,
+.BR constant() " (the decoded compile-time constant, if any),"
+and
+.BR custom_attributes() .
+.PP
+A
+.B BaseTypeRef
+(from
+.BR base_type() )
+exposes
+.BR full_name() ,
+.BR name() ,
+.BR namespace() ,
+.BR full_name_is(name) ,
+and
+.BR resolve() ,
+which looks the reference up to a
+.BR TypeDefEntry .
+.PP
+.B PropertyEntry
+has
+.BR name() ,
+.BR flags() ,
+.BR getter() ,
+.BR setter() ,
+.BR constant() .
+.B EventEntry
+has
+.BR name() ,
+.BR flags() ,
+.BR event_type() ,
+.BR add() ,
+.BR remove() ,
+.BR fire() .
+.B ParamEntry
+has
+.BR name() ,
+.BR sequence() ,
+.BR flags() ,
+.BR constant() .
+.SH WELL-KNOWN TYPES
+.B SystemType
+and
+.B WellKnown
+are hao's well\-known\-type vocabulary, registered as real enums.
+.B SystemType::Object
+names a
+.B System
+type;
+.B WellKnown::System(SystemType::Object)
+names any well\-known type. A well\-known value can be passed anywhere a type
+name is accepted \(em
+.BR full_name_is ,
+.B extends_type
+\(em beside a string or a
+.RB ( namespace ,
+.BR name )
+pair.
+.SH CUSTOM ATTRIBUTES
+.B type.custom_attributes()
+(also on methods and fields) returns the reflected
+.B CustomAttribute
+values. For each,
+.TP
+.B dotnet::attribute_type_name(attr)
+The attribute's type name.
+.TP
+.B dotnet::attribute_is_type(attr, name)
+Whether it is a given attribute type (same name argument as
+.BR full_name_is ).
+.SH CONSTRUCTION
+.TP
+.B new(name, kind)
+A new module;
+.I kind
+is
+.B \(dqconsole\(dq
+or
+.BR \(dqdll\(dq .
+.TP
+.B module.add_assembly_ref(name), module.add_type(td), module.set_entry_point(m)
+Add an assembly reference or a constructed type, or set the entry point.
+.TP
+.B module.import_method(asm, type, name, sig)
+Import a method from an assembly reference; returns a member token.
+.TP
+.B static_class(module, ns, name), public_static_method(name, sig, body), add_method(td, method)
+Build a static class, a public static method, and attach it.
+.TP
+.B module.write()
+Serialise the module to bytes.
+.SS Signatures (dotnet::sig)
+.B void(), bool(), char(), int32(), int64(), float64(), string(), object(), intptr()
+are primitive signatures;
+.B sz_array(elem)
+a single\-dimension array;
+.B method_static(ret, params)
+and
+.B method_instance(ret, params)
+method signatures.
+.SS IL emitter (dotnet::il)
+.B emitter()
+creates an emitter with
+.BR ldstr ,
+.BR call ,
+.BR callvirt ,
+.BR newobj ,
+.BR ldc_i4 ,
+.BR ldarg ,
+.BR ldloc ,
+.BR stloc ,
+.BR ret ,
+.BR pop ,
+.BR dup ,
+.BR ldnull ,
+and
+.B finish()
+to return the method body.
+.SH EXAMPLES
+.EX
+use std::io;
+use std::re::dotnet;
+
+let loaded = dotnet::parse(dotnet::new(\(dqExample\(dq).write()?)?;
+for ty in loaded.all_types() {
+    io::println(\(dq{} {}\(dq, ty.kind(), ty.full_name());
+    for method in ty.methods() {
+        io::println(\(dq  {}\(dq, method.name());
+    }
+}
+.EE
+.SH SEE ALSO
+.BR xur.std.re (7),
+.BR xur.std.re.dotnet.il2cpp (7),
+.BR xur.std.re.dotnet.runtime (7)
+.PP
+Examples:
+.BR example/re/dotnet/dump.xur ,
+.BR example/re/dotnet/wellknown.xur ,
+.BR example/re/dotnet/il.xur .
