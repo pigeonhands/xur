@@ -75,6 +75,48 @@ impl TypeName for TypeNameArg {
     }
 }
 
+one_of! {
+    /// An assembly-reference argument, mirroring hao's `AssemblyName`: a
+    /// [`WellKnownModule`] (`dotnet::WellKnownModule::SystemConsole`, carrying the
+    /// stable public-key token), a plain assembly name string, or either of those
+    /// paired with a `(major, minor, build, revision)` version.
+    pub enum AssemblyNameArg {
+        // Bare forms first so a lone enum / string doesn't match the tuple forms.
+        Known(WellKnownModule),
+        Name(XurStr),
+        KnownVersioned((WellKnownModule, (u16, u16, u16, u16))),
+        NameVersioned((String, (u16, u16, u16, u16))),
+    }
+}
+
+fn version_of(parts: (u16, u16, u16, u16)) -> Version {
+    Version {
+        major: parts.0,
+        minor: parts.1,
+        build: parts.2,
+        revision: parts.3,
+    }
+}
+
+// `AssemblyNameArg` is itself a hao `AssemblyName`, so it flows straight into
+// `add_assembly_ref` without matching the variant at the call site.
+impl AssemblyName for AssemblyNameArg {
+    fn assembly_ref(&self) -> AssemblyRef {
+        match self {
+            AssemblyNameArg::Known(wk) => wk.assembly_ref(),
+            AssemblyNameArg::Name(s) => {
+                let name: &str = &s.0;
+                name.assembly_ref()
+            }
+            AssemblyNameArg::KnownVersioned((wk, v)) => (*wk, version_of(*v)).assembly_ref(),
+            AssemblyNameArg::NameVersioned((s, v)) => {
+                let name: &str = s;
+                (name, version_of(*v)).assembly_ref()
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Opaque wrapper types
 // ---------------------------------------------------------------------------
@@ -418,22 +460,24 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     .map_err(error_text)
             },
         )
-        .method("add_assembly_ref", |m: &DotnetModule, name: String| {
-            m.0.lock()
-                .unwrap()
-                .add_assembly_ref(name.as_str(), Default::default(), &[]);
-        })
+        .method(
+            "add_assembly_ref",
+            |m: &DotnetModule, assembly: OneOf<AssemblyNameArg>| {
+                m.0.lock().unwrap().add_assembly_ref(assembly.0);
+            },
+        )
         .method(
             "import_method",
             |m: &DotnetModule,
-             assembly: String,
-             type_name: String,
+             assembly: OneOf<AssemblyNameArg>,
+             type_name: OneOf<TypeNameArg>,
              method_name: String,
              sig: DotnetMethodSig|
              -> Result<DotnetToken, String> {
+                let asm_name = assembly.0.assembly_ref().name;
                 let mut module = m.0.lock().unwrap();
                 let ty = module
-                    .import_type_from(&assembly, type_name.as_str())
+                    .import_type_from(&asm_name, type_name.0)
                     .map_err(error_text)?;
                 module
                     .import_method_on(&ty, &method_name, sig.0)
@@ -443,12 +487,36 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         )
         .method(
             "corlib_type",
-            |m: &DotnetModule, full_name: String| -> Result<DotnetTypeRef, String> {
+            |m: &DotnetModule, ty: OneOf<TypeNameArg>| -> Result<DotnetTypeRef, String> {
                 m.0.lock()
                     .unwrap()
-                    .corlib_type(full_name.as_str())
+                    .corlib_type(ty.0)
                     .map_err(error_text)
                     .map(DotnetTypeRef)
+            },
+        )
+        .method(
+            "import_well_known_method",
+            |m: &DotnetModule, method: WellKnownMethod| -> Result<DotnetToken, String> {
+                m.0.lock()
+                    .unwrap()
+                    .import_well_known_method(method)
+                    .map_err(error_text)
+                    .map(DotnetToken)
+            },
+        )
+        .method(
+            "import_corlib_method",
+            |m: &DotnetModule,
+             ty: OneOf<TypeNameArg>,
+             name: String,
+             sig: DotnetMethodSig|
+             -> Result<DotnetToken, String> {
+                m.0.lock()
+                    .unwrap()
+                    .import_corlib_method(ty.0, &name, sig.0)
+                    .map_err(error_text)
+                    .map(DotnetToken)
             },
         )
         .method("add_type", |m: &DotnetModule, typedef: DotnetTypeDef| {

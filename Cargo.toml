@@ -59,3 +59,11 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # cranelift-jit = "0.137"
 # cranelift-module = "0.137"
+
+# TEMPORARY: test against local hao (WellKnownModule / AssemblyName) before its
+# release. Remove before publishing xur; bump the hao pins to the released versions.
+[patch.crates-io]
+hao = { path = "../hao/crates/hao" }
+hao-il2cpp = { path = "../hao/crates/hao-il2cpp" }
+hao-runtime = { path = "../hao/crates/hao-runtime" }
+hao-godot = { path = "../hao/crates/hao-godot" }

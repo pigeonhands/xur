@@ -8,16 +8,18 @@
 
 use std::io;
 use std::re::dotnet;
+use std::re::dotnet::{ConsoleMethod, WellKnownMethod, WellKnownModule};
 
 fn main() -> Result<()> {
     let sig = dotnet::sig;
     let module = dotnet::new("Hello", "console");
 
-    // Import Console.WriteLine(string) from System.Console.
-    module.add_assembly_ref("System.Console");
-    let write_line = module.import_method(
-        "System.Console", "System.Console", "WriteLine",
-        sig::method_static(sig::void(), [sig::string()])
+    // Reference System.Console (its stable public-key token comes from the
+    // WellKnownModule) and import Console.WriteLine(string) by its well-known
+    // identity — no hand-written assembly/type/signature.
+    module.add_assembly_ref(WellKnownModule::SystemConsole);
+    let write_line = module.import_well_known_method(
+        WellKnownMethod::Console(ConsoleMethod::WriteLineStr)
     )?;
 
     // Build the IL body:
@@ -53,22 +55,21 @@ fn main() -> Result<()> {
 
     io::println("=== types and methods ===");
     for ty in loaded.all_types() {
-        if ty.namespace != "" {
-            io::println("\ntype {}.{}", ty.namespace, ty.name);
+        if ty.namespace() != "" {
+            io::println("\ntype {}.{}", ty.namespace(), ty.name());
         } else {
-            io::println("\ntype {}", ty.name);
+            io::println("\ntype {}", ty.name());
         }
 
-        for method in ty.methods {
-            let flags = dotnet::method_flags_names(method.flags);
-            io::println("  method: {} (flags: {})", method.name, flags);
+        for method in ty.methods() {
+            let flags = dotnet::method_flags_names(method.flags());
+            io::println("  method: {} (flags: {})", method.name(), flags);
 
-            match method.body {
+            match method.body() {
                 Some(body) => {
-                    io::println("    max_stack: {}", body.max_stack);
-                    io::println("    instructions ({}):", body.instructions.len());
-                    for insn in body.instructions {
-                        io::println("      {}", insn.opcode);
+                    io::println("    instructions ({}):", body.size());
+                    for insn in body.instructions() {
+                        io::println("      {}", insn);
                     }
                 }
                 _ => {}
