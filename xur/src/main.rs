@@ -1,6 +1,7 @@
 mod commands;
 mod diagnostics;
 mod load;
+mod profiling;
 mod source;
 
 use std::process::ExitCode;

@@ -59,6 +59,14 @@ pico-args = "0.5"
 inquire = { version = "0.9", features = ["editor"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+pprof = { version = "0.15", default-features = false, features = ["flamegraph", "huge-depth"] }
 # cranelift-jit = "0.137"
 # cranelift-module = "0.137"
+
+# Like release, but with debug info so a sampling profiler (pprof, via the
+# `profiling` feature) can symbolicate the flamegraph. Normal `--release`
+# builds are unaffected; profile with `cargo build --profile profiling`.
+[profile.profiling]
+inherits = "release"
+debug = true
 

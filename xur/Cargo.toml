@@ -38,6 +38,7 @@ tower-lsp = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 procodile = { workspace = true, optional = true }
 pewter = { workspace = true, optional = true }
+pprof = { workspace = true, optional = true }
 
 [features]
 default = ["cli"]
@@ -119,3 +120,4 @@ wasm = [
     "xur-std/re-image",
     "xur-std/re-dotnet",
 ]
+profiling = ["dep:pprof"]

@@ -56,7 +56,7 @@ fn run_program(
         thread::Builder::new()
             .name("main".to_owned())
             .stack_size(STACK_SIZE)
-            .spawn_scoped(scope, || vm.run_main())
+            .spawn_scoped(scope, || crate::profiling::run(|| vm.run_main()))
             .map(|handle| handle.join())
     });
     let result = match result {
