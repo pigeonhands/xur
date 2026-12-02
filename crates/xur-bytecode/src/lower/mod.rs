@@ -18,8 +18,8 @@ use xur_resolve::{DefId, DefKind, ModuleIdx, Namespace, Program, Res, Resolution
 use xur_span::{Span, Symbol};
 
 use crate::ir::{
-    Block, BlockId, Constant, Decorator, DefRef, Function, Inst, InstKind, JitPolicy, Reg, RtType,
-    Terminator, TypeArg,
+    Block, BlockId, Constant, Decorator, DefRef, Function, Inst, InstKind, Reg, RtType, Terminator,
+    TypeArg,
 };
 use crate::items::{ItemIndex, ItemRef};
 
@@ -61,10 +61,8 @@ pub fn lower(program: &Program, items: &ItemIndex, def: DefId) -> Option<Functio
             lowerer.ret(value, item.body.span);
             let params = item.decl.inputs.len() as u32;
             let decorators = extract_decorators(resolutions, module, attrs);
-            let jit = JitPolicy::from_attrs(attrs);
             let mut func = lowerer.finish(name, 0, params, item.body.span);
             func.decorators = decorators;
-            func.jit = jit;
             Some(func)
         }
         ItemRef::Const { item, module } => {
@@ -173,7 +171,6 @@ impl<'a> Lowerer<'a> {
             param_types: self.param_types,
             ret_type: self.ret_ty,
             decorators: Vec::new(),
-            jit: JitPolicy::default(),
             blocks,
             closures: self.closures,
             span,

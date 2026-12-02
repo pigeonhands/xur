@@ -9,7 +9,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use xur_ast::{Attribute, BinOpKind, MetaItemInner, MetaItemKind, UnOp};
+use xur_ast::{BinOpKind, UnOp};
 use xur_resolve::{DefId, ModuleIdx, NativeFnId, NativeTypeId};
 use xur_span::{Span, Symbol};
 
@@ -64,60 +64,10 @@ pub struct Function {
     /// The declared return type, for reflection.
     pub ret_type: Option<RtType>,
     pub decorators: Vec<Decorator>,
-    /// Whether/when to JIT-compile this function, from `#[jit(...)]`.
-    pub jit: JitPolicy,
     pub blocks: Vec<Block>,
     /// The bodies of closures created by this function, by index.
     pub closures: Vec<Arc<Function>>,
     pub span: Span,
-}
-
-/// Per-function JIT policy, from the `#[jit(...)]` attribute. The Cranelift JIT
-/// is only built with the `jit` feature; without it the policy is inert and the
-/// interpreter runs everything.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum JitPolicy {
-    /// No `#[jit]` attribute: always interpret (the default).
-    #[default]
-    Interpret,
-    /// `#[jit(always)]`: compile on first call, then run native code.
-    Always,
-    /// `#[jit(never)]`: never compile; always interpret.
-    Never,
-    /// `#[jit(eager)]`: compile before the function is first called.
-    Eager,
-}
-
-impl JitPolicy {
-    /// Reads the `#[jit(always|never|eager)]` attribute. A missing or
-    /// unrecognized word leaves the default (`Interpret`); if repeated, the
-    /// last recognized word wins.
-    pub fn from_attrs(attrs: &[Attribute]) -> Self {
-        let mut policy = JitPolicy::Interpret;
-        for attr in attrs {
-            let segments = &attr.meta.path.segments;
-            if segments.len() != 1 || segments[0].ident.name.as_str() != "jit" {
-                continue;
-            }
-            let MetaItemKind::List(items) = &attr.meta.kind else {
-                continue;
-            };
-            for item in items {
-                let MetaItemInner::MetaItem(meta) = item else {
-                    continue;
-                };
-                if let Some(word) = meta.path.as_ident().map(|i| i.name.as_str()) {
-                    policy = match word {
-                        "always" => JitPolicy::Always,
-                        "never" => JitPolicy::Never,
-                        "eager" => JitPolicy::Eager,
-                        _ => policy,
-                    };
-                }
-            }
-        }
-        policy
-    }
 }
 
 #[derive(Debug)]

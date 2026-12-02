@@ -128,7 +128,7 @@ impl Jit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xur_bytecode::{Block, Constant, Inst, InstKind, JitPolicy, Reg, RtType, Terminator};
+    use xur_bytecode::{Block, Constant, Inst, InstKind, Reg, RtType, Terminator};
 
     fn i64_type() -> RtType {
         RtType::Int {
@@ -156,7 +156,6 @@ mod tests {
             param_types: vec![Some(i64_type()); params as usize],
             ret_type: Some(i64_type()),
             decorators: Vec::new(),
-            jit: JitPolicy::Interpret,
             blocks: vec![Block {
                 insts: insts.into_iter().map(|kind| Inst { kind, span }).collect(),
                 term: Terminator::Return(ret),
@@ -262,7 +261,6 @@ mod tests {
             param_types: Vec::new(),
             ret_type: None,
             decorators: Vec::new(),
-            jit: xur_bytecode::JitPolicy::Interpret,
             blocks: Vec::new(),
             closures: Vec::new(),
             span: xur_span::Span::default(),

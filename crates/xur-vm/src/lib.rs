@@ -328,24 +328,25 @@ impl Shared {
     }
 
     /// Compiles every `#[jit(eager)]` function up front, before any code runs.
+    /// A function's `#[jit(...)]` level, from the registered-attribute store.
+    #[cfg(feature = "jit")]
+    fn jit_level(&self, def: DefId) -> Option<xur_runtime::JitLevel> {
+        self.program()
+            .resolutions()
+            .attribute::<xur_runtime::JitLevel>(xur_resolve::AttrTarget::Item(def), "jit")
+            .copied()
+    }
+
     #[cfg(feature = "jit")]
     fn compile_eager(&self) {
-        let eager: Vec<DefId> = {
+        let candidates: Vec<DefId> = {
             let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
-            items
-                .iter()
-                .filter_map(|(def, _)| {
-                    let attrs = items.attrs(def)?;
-                    matches!(
-                        xur_bytecode::JitPolicy::from_attrs(attrs),
-                        xur_bytecode::JitPolicy::Eager
-                    )
-                    .then_some(def)
-                })
-                .collect()
+            items.iter().map(|(def, _)| def).collect()
         };
-        for def in eager {
-            if let Ok(function) = self.code(def) {
+        for def in candidates {
+            if self.jit_level(def) == Some(xur_runtime::JitLevel::Eager)
+                && let Ok(function) = self.code(def)
+            {
                 self.jit_compiled(def, &function);
             }
         }
