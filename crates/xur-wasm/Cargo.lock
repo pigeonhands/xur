@@ -417,6 +417,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hao-il2cpp"
+version = "0.0.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b88f6d9973d9eb3774ebc6505c518b9ea501b4e7df0b6a0d35ef1874fd9f734"
+dependencies = [
+ "facet",
+ "hao",
+ "pewter",
+ "thiserror",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1297,6 +1309,7 @@ dependencies = [
  "dashmap",
  "facet",
  "hao",
+ "hao-il2cpp",
  "iced-x86",
  "md-5",
  "pewter",

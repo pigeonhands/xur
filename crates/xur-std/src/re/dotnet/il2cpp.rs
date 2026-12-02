@@ -12,7 +12,7 @@
 //! game.write_assemblies("out")?;
 //! ```
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use facet::Facet;
 use hao::dotnet::entries::ConstantValue;
@@ -193,6 +193,23 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .method("image_names", |g: &Il2CppGame| -> Vec<String> {
             g.0.image_names().map(|s| s.to_owned()).collect()
         })
+        // The declaration assemblies in memory, as (file name, module): no
+        // filesystem needed (the browser saves them with module.write()).
+        .method(
+            "generate",
+            |g: &Il2CppGame| -> Result<Vec<(String, super::DotnetModule)>, String> {
+                Ok(g.0
+                    .generate()
+                    .map_err(error_text)?
+                    .into_iter()
+                    .map(|a| {
+                        let module =
+                            super::DotnetModule::from_shared(Arc::new(Mutex::new(a.module)));
+                        (a.file_name, module)
+                    })
+                    .collect())
+            },
+        )
         .named_method(
             "write_assemblies",
             &["dir"],

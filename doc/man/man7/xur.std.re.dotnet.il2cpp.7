@@ -69,6 +69,14 @@ Generate a declaration assembly for every image and write them to
 .IR dir ,
 returning their paths.
 .TP
+.B generate() -> Result<list<(str, std::re::dotnet::Module)>, str>
+The same declaration assemblies in memory, as
+.RI ( "file name" , " module" )
+pairs: browse them like any parsed module, or
+.B module.write()
+for their bytes (in the browser, save them with
+.BR std::fs::write ).
+.TP
 .B bytes_at(vaddr: u64, len: usize) -> Option<bytes>
 .I len
 bytes of the
