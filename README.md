@@ -403,7 +403,7 @@ There are complete programs in [`example/`](example):
 | [`xur-stub/example/hello.xur`](xur-stub/example/hello.xur) | minimal stub injection |
 | [`xur-stub/example/game_inspector.xur`](xur-stub/example/game_inspector.xur) | in-process Unity Il2Cpp game inspector via `LD_PRELOAD` |
 | [`xur-stub/example/egui_overlay.xur`](xur-stub/example/egui_overlay.xur) | egui overlay injected into a running process |
-| [`xur-stub/example/hooking.xur`](xur-stub/example/hooking.xur) | inline function hooking with hooking-rs |
+| [`xur-stub/example/hooking.xur`](xur-stub/example/hooking.xur) | inline function hooking — detour a function with a xur function |
 | [`xur-stub/example/tracing.xur`](xur-stub/example/tracing.xur) | structured logging with `stub::tracing` |
 | [`xur-stub/example/godot.xur`](xur-stub/example/godot.xur) | Godot (.NET) game inspector |
 | [`xur-stub/example/megabonk/`](xur-stub/example/megabonk/) | Megabonk (Unity Il2Cpp) trainer mod with egui overlay |
@@ -526,7 +526,7 @@ the payload. The stub adds extra modules for game engines:
 | `std::stub::godot` | `godot` | live Godot node/object access |
 | `std::stub::coreclr` | `hao-runtime` | CoreCLR/.NET runtime reflection and method hooks |
 | `std::stub::overlay::egui` | `overlay` | egui overlay rendering (hao-egui-overlay) |
-| `std::stub::hooking` | `hooking` | inline function hooking via hooking-rs |
+| `std::stub::hooking` | `hooking` | inline function hooking (a xur function or address as the detour) |
 | `std::stub::unreal` | `unreal` | Unreal Engine introspection |
 
 (Logging is `std::log` from xur-std, available to any script.) See

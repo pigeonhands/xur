@@ -5,7 +5,13 @@ xur.std.stub.hooking \- low-level inline function hooking
 .B use std::stub::hooking;
 .SH DESCRIPTION
 .B std::stub::hooking
-provides low-level inline function hooking by address or symbol name.
+provides low-level inline function hooking by address or symbol name. A detour
+is either a raw address or a
+.B xur function,
+whose declared parameters are read from the hooked function's argument registers
+and whose
+.B Option
+return overrides the result \(em no separate type list needed.
 For Il2Cpp method hooking, prefer
 .BR Method.hook() " or " Method.hook_void_block()
 from
@@ -22,21 +28,31 @@ Return \fBSome(hooking::Skip())\fR from a
 callback to skip the original without supplying a return value
 (the caller sees 0).
 .TP
-.B create(target: i64, dest: i64) -> Result<Hook, HookError>
+.B create(target: i64, detour: i64 | fn(..) -> Option<i64>) -> Result<Hook, HookError>
 Create a hook that redirects calls from the
 .I target
-address to the
-.I dest
-address. The hook is not active until
+address to
+.IR detour ,
+which is either the address of a replacement function or a
+.B xur function.
+A xur-function detour reads the hooked arguments into its declared parameters
+(from the saved argument registers) and returns an
+.B Option<i64>
+to override the result: \fBNone\fR runs the original, \fBSome(v)\fR returns
+.IR v .
+The hook is not active until
 .BR apply() " is called."
 Fails with
 .B HookError::CreateFailed
 if the target can't be hooked.
 .TP
-.B by_name(module_or_symbol: str, symbol_or_dest: str | i64, dest?: i64) -> Hook
-Create a hook by looking up a symbol: \fBby_name(symbol, dest)\fR searches
-every loaded library, \fBby_name(module, symbol, dest)\fR only
+.B by_name(module_or_symbol: str, symbol_or_detour: str | i64 | fn, detour?: i64 | fn) -> Hook
+Create a hook by looking up a symbol: \fBby_name(symbol, detour)\fR searches
+every loaded library, \fBby_name(module, symbol, detour)\fR only
 .IR module .
+.I detour
+is an address or a xur function, exactly as for
+.BR create() .
 Returns a bare
 .B Hook
 (not a Result) and raises a runtime error if the symbol isn't found or
@@ -66,20 +82,22 @@ Get the target address being hooked.
 .nf
 use std::stub::hooking;
 
-// `detour` is the address of your replacement function.
-fn install(detour: i64) -> Result<()> {
-    // Hook a function by address
-    let hook = hooking::create(0x7f0001000, detour)?;
-    hook.apply()?;
-    let orig = hook.original()?;
+// A xur-function detour: the hooked arguments are read into its declared
+// parameters; returning None runs the original, Some(v) overrides the result.
+fn log_getenv(name: i64) -> Option<i64> {
+    None
+}
 
-    // Hook by symbol name
-    // (by_name raises instead of returning a Result)
-    let hook = hooking::by_name("libgame.so", "GameUpdate", detour);
+fn install() -> Result<()> {
+    // Hook an exported symbol with a xur function.
+    let hook = hooking::by_name("getenv", log_getenv)?;
     hook.apply()?;
 
-    // Remove when done
-    hook.remove()?;
+    // Or hook by address; the detour may also be a raw address.
+    // let hook = hooking::create(0x7f0001000, log_getenv)?;
+
+    let orig = hook.original()?;   // the relocated original
+    hook.remove()?;               // restore when done
     Ok(())
 }
 .fi

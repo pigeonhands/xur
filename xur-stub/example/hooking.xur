@@ -1,35 +1,38 @@
-// Inline function hooking with hooking-rs.
+// Inline function hooking — detour a function with a xur function.
 //
-// Demonstrates the hooking API. In a real mod, `destination` would be
-// the address of your detour function (e.g. from an Il2Cpp method
-// pointer).  This example shows the module's API shape; running it
-// requires a target process with symbols to hook.
+// `hooking::by_name` / `hooking::create` take a detour that is either an
+// address (i64) or a xur function. For a function detour, the hooked
+// arguments are read into the function's declared parameters, and its
+// `Option` return overrides the result: `None` runs the original, `Some(v)`
+// returns `v` instead — no separate type list needed.
 //
 //     cargo build -p xur-stub
 //     XUR_STUB_PATH=xur-stub/example/hooking.xur \
-//         LD_PRELOAD=target/debug/libxur_stub.so ./some_target
+//         LD_PRELOAD=target/debug/libxur_stub.so some_program
+//
+// This hooks libc `getenv`, logging each lookup and leaving the result alone.
 
 use std::io;
 use std::stub::hooking;
 
+// getenv(const char* name) -> char*. The first integer argument (the `name`
+// pointer) is read into `name`. Returning None runs the real getenv.
+fn log_getenv(name: i64) -> Option<i64> {
+    io::println("[hooking] getenv({}) called", name);
+    None
+}
+
 fn main() -> Result<()> {
-    io::println("[hooking] stub::hooking API:");
-    io::println("  hooking::create(target_addr, dest_addr)  — hook by address");
-    io::println("  hooking::by_name(symbol, dest)           — hook by symbol");
-    io::println("  hooking::by_name(module, symbol, dest)   — hook in a specific module");
-    io::println("  hook.apply()?   — install the detour");
-    io::println("  hook.remove()?  — restore original code");
-    io::println("  hook.original()? — address of the relocated original");
-    io::println("  hook.target()?  — address of the hooked function");
+    let hook = hooking::by_name("getenv", log_getenv)?;
+    hook.apply()?;
+    io::println("[hooking] getenv hooked at {}", hook.target()?);
 
-    // The hook ops return a Result, so thread them with `?`.
-    // Example (requires real addresses):
+    // Other forms:
+    //   hooking::create(target_addr, log_getenv)             — hook by address
+    //   hooking::by_name("libc.so.6", "getenv", log_getenv)  — within a module
+    //   hooking::by_name("getenv", detour_addr)              — detour is an address
     //
-    //   let hook = hooking::by_name("puts", my_detour_addr)?;
-    //   hook.apply()?;
-    //   // ... puts() now redirects to my_detour_addr
-    //   let original = hook.original()?;  // call this to reach the real puts
-    //   hook.remove()?;
-
+    // Keep `hook` alive while the detour should run; `hook.remove()?` restores
+    // the original code, and `hook.original()?` is the relocated original.
     Ok(())
 }

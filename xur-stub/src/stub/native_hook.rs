@@ -270,13 +270,12 @@ extern "C" fn save_registers_dispatch(
     original: usize,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
-    result: *mut hooking::DispatchResult,
-) {
+) -> hooking::DispatchResult {
     // A panic must never unwind across this extern "C" boundary into the game's
     // JIT code (that is UB and corrupts control flow). Any panic in the argument
     // marshalling or the xur VM is caught here and turned into a safe passthrough,
     // and logged so we can see what failed instead of crashing the game.
-    let dr = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         hook_dispatch_inner(original, int_regs, sse_regs)
     }))
     .unwrap_or_else(|e| {
@@ -287,10 +286,7 @@ extern "C" fn save_registers_dispatch(
             .unwrap_or_else(|| "<non-string panic>".to_string());
         tracing::error!("coreclr hook dispatch panicked ({msg}); passing through");
         hooking::DispatchResult::passthrough()
-    });
-    unsafe {
-        *result = dr;
-    }
+    })
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -379,6 +375,26 @@ fn interpret_hook_result(
 pub(crate) fn install(target: *mut u8, entry: HookEntry) -> Result<hooking::Hook<'static>, String> {
     let hook = unsafe { hook_writer().create_save_registers(target, save_registers_dispatch) }
         .map_err(|e| format!("{e}"))?;
+    let orig = hook.original_function().as_ptr() as usize;
+    hooks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(orig, entry);
+    Ok(hook)
+}
+
+/// Like [`install`], but resolves the target by exported symbol name instead of
+/// by address (optionally within `module`).
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn install_by_name(
+    module: Option<&std::ffi::CStr>,
+    symbol: &std::ffi::CStr,
+    entry: HookEntry,
+) -> Result<hooking::Hook<'static>, String> {
+    let hook = unsafe {
+        hook_writer().create_save_registers_by_name(module, symbol, save_registers_dispatch)
+    }
+    .map_err(|e| format!("{e}"))?;
     let orig = hook.original_function().as_ptr() as usize;
     hooks()
         .lock()

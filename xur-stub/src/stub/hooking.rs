@@ -1,11 +1,19 @@
 //! `stub::hooking` — inline function hooking via [hooking-rs](https://docs.rs/hooking).
 //!
+//! `create`/`by_name` take a detour that is either a raw address (`i64`) or a
+//! **xur function**. For a function detour, the hooked function's arguments are
+//! read from the saved registers into the detour's declared parameters (no
+//! separate type list), and the detour's `Option` return overrides the result
+//! (`None` → run the original, `Some(v)` → return `v`).
+//!
 //! ```text
 //! use std::stub::hooking;
 //!
-//! let hook = hooking::create(target_addr, detour_addr);
+//! // Detour an exported function with a xur function:
+//! let hook = hooking::by_name("getenv", fn(name: i64) -> Option<i64> {
+//!     None // inspect `name`, then let the original run
+//! });
 //! hook.apply();
-//! let original = hook.original();
 //! hook.remove();
 //! ```
 
@@ -13,8 +21,10 @@ use std::ffi::CString;
 use std::sync::Mutex;
 
 use facet::Facet;
-use xur_runtime::registry::RawSig;
+use xur_runtime::registry::{Context, RawSig};
 use xur_runtime::{Registry, RuntimeError, TypeDesc, Value};
+
+use super::native_hook;
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
@@ -55,6 +65,38 @@ enum HookError {
     RemoveFailed(String),
 }
 
+/// Builds a save-registers [`HookEntry`](native_hook::HookEntry) whose detour is
+/// the xur function `detour`: its declared parameter types drive how the hooked
+/// arguments are read from the registers.
+#[cfg(target_arch = "x86_64")]
+fn callback_entry(
+    cx: &dyn Context,
+    detour: &Value,
+) -> Result<native_hook::HookEntry, RuntimeError> {
+    let handle: Box<xur_vm::SharedHandle> = cx
+        .shared_handle()
+        .and_then(|h| h.downcast().ok())
+        .ok_or_else(|| RuntimeError::new("a function detour requires VM support"))?;
+    let handle = *handle;
+    let detour = detour.clone();
+    let arg_kinds = native_hook::classify_params(&handle, &detour);
+    Ok(native_hook::HookEntry::Callback {
+        closure: detour,
+        handle,
+        arg_kinds,
+    })
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn callback_entry(
+    _cx: &dyn Context,
+    _detour: &Value,
+) -> Result<native_hook::HookEntry, RuntimeError> {
+    Err(RuntimeError::new(
+        "function detours are only supported on x86_64",
+    ))
+}
+
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::stub::hooking", |m| {
         m.ty::<XurSkip>("Skip");
@@ -62,39 +104,58 @@ pub(crate) fn register(registry: &Registry) {
 
         m.function("Skip", || -> XurSkip { XurSkip });
 
-        m.named_function(
-            "create",
-            &["target", "dest"],
-            |target: i64, dest: i64| -> Result<XurHook, HookError> {
-                let hook = unsafe { hooking::Hook::create(target as *mut u8, dest as *mut u8) }
-                    .map_err(|e| HookError::CreateFailed(format!("{e}")))?;
-                Ok(XurHook(Mutex::new(hook)))
-            },
-        );
-
-        // `by_name(symbol, dest)` or `by_name(module, symbol, dest)`.
-        let by_name = RawSig::new()
-            .param("module_or_symbol", "str")
-            .param("symbol_or_dest", "str | i64")
-            .optional("dest", "i64")
+        // `create(target, detour)`: `detour` is an address (i64) or a xur
+        // function whose declared parameters are read from the argument
+        // registers, returning an `Option<i64>` to override the result.
+        let create = RawSig::new()
+            .param("target", "i64")
+            .param("detour", "i64 | fn(..) -> Option<i64>")
             .returns(TypeDesc::of::<XurHook>());
-        m.raw_function_sig("by_name", by_name, |_cx, args| {
-            let (module, symbol, dest) = match args {
-                [Value::Str(symbol), Value::Int(dest)] => (
-                    None,
-                    symbol.clone(),
-                    dest.to_usize()
-                        .ok_or_else(|| RuntimeError::new("dest out of range"))?,
-                ),
-                [Value::Str(module), Value::Str(symbol), Value::Int(dest)] => (
-                    Some(module.clone()),
-                    symbol.clone(),
-                    dest.to_usize()
-                        .ok_or_else(|| RuntimeError::new("dest out of range"))?,
-                ),
+        m.raw_function_sig("create", create, |cx, args| {
+            let [Value::Int(target), detour] = args else {
+                return Err(RuntimeError::new("`create` takes (target, detour)"));
+            };
+            let target = target
+                .to_usize()
+                .ok_or_else(|| RuntimeError::new("target out of range"))?
+                as *mut u8;
+            let hook = match detour {
+                Value::Int(dest) => {
+                    let dest = dest
+                        .to_usize()
+                        .ok_or_else(|| RuntimeError::new("dest out of range"))?
+                        as *mut u8;
+                    unsafe { hooking::Hook::create(target, dest) }
+                        .map_err(|e| RuntimeError::new(format!("{e}")))?
+                }
+                Value::Fn(_) | Value::Closure(_) => {
+                    let entry = callback_entry(cx, detour)?;
+                    native_hook::install(target, entry).map_err(RuntimeError::new)?
+                }
                 _ => {
                     return Err(RuntimeError::new(
-                        "`by_name` takes (symbol, dest) or (module, symbol, dest)",
+                        "detour must be an address (i64) or a function",
+                    ));
+                }
+            };
+            xur_runtime::convert::into_value(cx, XurHook(Mutex::new(hook)))
+        });
+
+        // `by_name(symbol, detour)` or `by_name(module, symbol, detour)`.
+        let by_name = RawSig::new()
+            .param("module_or_symbol", "str")
+            .param("symbol_or_detour", "str | i64 | fn(..) -> Option<i64>")
+            .optional("detour", "i64 | fn(..) -> Option<i64>")
+            .returns(TypeDesc::of::<XurHook>());
+        m.raw_function_sig("by_name", by_name, |cx, args| {
+            let (module, symbol, detour) = match args {
+                [Value::Str(symbol), detour] => (None, symbol.clone(), detour),
+                [Value::Str(module), Value::Str(symbol), detour] => {
+                    (Some(module.clone()), symbol.clone(), detour)
+                }
+                _ => {
+                    return Err(RuntimeError::new(
+                        "`by_name` takes (symbol, detour) or (module, symbol, detour)",
                     ));
                 }
             };
@@ -104,12 +165,27 @@ pub(crate) fn register(registry: &Registry) {
                 .transpose()?;
             let symbol_cstr =
                 CString::new(symbol.as_ref()).map_err(|e| RuntimeError::new(format!("{e}")))?;
-            let hook = unsafe {
-                hooking::Hook::by_name(module_cstr.as_deref(), &symbol_cstr, dest as *mut u8)
-            }
-            .map_err(|e| RuntimeError::new(format!("{e}")))?;
-            let wrapped = XurHook(Mutex::new(hook));
-            xur_runtime::convert::into_value(_cx, wrapped)
+            let hook = match detour {
+                Value::Int(dest) => {
+                    let dest = dest
+                        .to_usize()
+                        .ok_or_else(|| RuntimeError::new("dest out of range"))?
+                        as *mut u8;
+                    unsafe { hooking::Hook::by_name(module_cstr.as_deref(), &symbol_cstr, dest) }
+                        .map_err(|e| RuntimeError::new(format!("{e}")))?
+                }
+                Value::Fn(_) | Value::Closure(_) => {
+                    let entry = callback_entry(cx, detour)?;
+                    native_hook::install_by_name(module_cstr.as_deref(), &symbol_cstr, entry)
+                        .map_err(RuntimeError::new)?
+                }
+                _ => {
+                    return Err(RuntimeError::new(
+                        "detour must be an address (i64) or a function",
+                    ));
+                }
+            };
+            xur_runtime::convert::into_value(cx, XurHook(Mutex::new(hook)))
         });
 
         let mut ty = m.ty::<XurHook>("Hook");

@@ -716,7 +716,7 @@ fn marshal_arg(
 }
 
 #[cfg(target_arch = "x86_64")]
-fn write_arg_to_regs(regs: &mut hooking::SavedRegs, param: &rt::GenericParam, val: &Value) {
+fn write_arg_to_regs(regs: &hooking::SavedRegs, param: &rt::GenericParam, val: &Value) {
     match param.slot {
         rt::ParamSlot::IntReg(i) => {
             let raw: u64 = match val {
@@ -749,27 +749,27 @@ fn write_arg_to_regs(regs: &mut hooking::SavedRegs, param: &rt::GenericParam, va
 }
 
 #[cfg(target_arch = "x86_64")]
-fn value_to_override(val: Value, return_element: i32) -> hooking::HookAction {
+fn value_to_override(val: Value, return_element: i32) -> hooking::DispatchResult {
     use rt::element;
     match val {
-        Value::Unit => hooking::HookAction::OverrideInt(0),
-        Value::Bool(b) => hooking::HookAction::OverrideInt(b as u64),
+        Value::Unit => hooking::DispatchResult::OverrideInt(0),
+        Value::Bool(b) => hooking::DispatchResult::OverrideInt(b as u64),
         Value::Int(i) => match return_element {
-            element::R4 => hooking::HookAction::OverrideFloat((i.as_f64() as f32) as f64),
-            element::R8 => hooking::HookAction::OverrideFloat(i.as_f64()),
-            _ => hooking::HookAction::OverrideInt(i.to_i128() as u64),
+            element::R4 => hooking::DispatchResult::OverrideFloat((i.as_f64() as f32) as f64),
+            element::R8 => hooking::DispatchResult::OverrideFloat(i.as_f64()),
+            _ => hooking::DispatchResult::OverrideInt(i.to_i128() as u64),
         },
-        Value::Float(f) => hooking::HookAction::OverrideFloat(f.as_f64()),
+        Value::Float(f) => hooking::DispatchResult::OverrideFloat(f.as_f64()),
         Value::Native(ref n) => {
             if n.with(|_: &XurSkip| ()).is_some() {
-                hooking::HookAction::OverrideInt(0)
+                hooking::DispatchResult::OverrideInt(0)
             } else if let Some(ptr) = n.with(|o: &XurUnityObject| o.0 as u64) {
-                hooking::HookAction::OverrideInt(ptr)
+                hooking::DispatchResult::OverrideInt(ptr)
             } else {
-                hooking::HookAction::OverrideInt(0)
+                hooking::DispatchResult::OverrideInt(0)
             }
         }
-        _ => hooking::HookAction::OverrideInt(0),
+        _ => hooking::DispatchResult::OverrideInt(0),
     }
 }
 
@@ -780,10 +780,10 @@ fn interpret_hook_result(
     result: Value,
     return_element: i32,
     lang: &xur_resolve::LangItems,
-) -> hooking::HookAction {
+) -> hooking::DispatchResult {
     if let Value::Adt(ref adt) = result {
         if adt.ctor == lang.none {
-            return hooking::HookAction::Passthrough;
+            return hooking::DispatchResult::Passthrough;
         }
         if adt.ctor == lang.some {
             let inner = adt.fields.first().cloned().unwrap_or(Value::Unit);
@@ -792,7 +792,7 @@ fn interpret_hook_result(
     }
     // Backwards compat: bare Unit still means passthrough
     if matches!(result, Value::Unit) {
-        return hooking::HookAction::Passthrough;
+        return hooking::DispatchResult::Passthrough;
     }
     value_to_override(result, return_element)
 }
@@ -1187,7 +1187,7 @@ pub(crate) fn register(registry: &Registry) {
                             for param in &meta.params {
                                 let val = match marshal_arg(&handle, regs, param) {
                                     Ok(v) => v,
-                                    Err(_) => return hooking::HookAction::Passthrough,
+                                    Err(_) => return hooking::DispatchResult::Passthrough,
                                 };
                                 arg_pairs.push((param.name.clone(), val));
                             }
@@ -1208,7 +1208,7 @@ pub(crate) fn register(registry: &Registry) {
                             };
                             let ctx_val = match into_value(&handle, ctx) {
                                 Ok(v) => v,
-                                Err(_) => return hooking::HookAction::Passthrough,
+                                Err(_) => return hooking::DispatchResult::Passthrough,
                             };
 
                             let result = match handle
@@ -1217,7 +1217,7 @@ pub(crate) fn register(registry: &Registry) {
                                 Ok(v) => v,
                                 Err(e) => {
                                     tracing::error!("hook error: {}", e.message);
-                                    return hooking::HookAction::Passthrough;
+                                    return hooking::DispatchResult::Passthrough;
                                 }
                             };
 
@@ -1344,13 +1344,13 @@ pub(crate) fn register(registry: &Registry) {
                     // Write back any modified args before calling the original.
                     {
                         let mods = xur_runtime::lock(&ctx.modified);
-                        let mut regs = hooking::SavedRegs {
+                        let regs = hooking::SavedRegs {
                             int_regs: ctx.int_regs,
                             sse_regs: ctx.sse_regs,
                         };
                         for (idx, val) in mods.iter() {
                             if *idx < ctx.params.len() {
-                                write_arg_to_regs(&mut regs, &ctx.params[*idx], val);
+                                write_arg_to_regs(&regs, &ctx.params[*idx], val);
                             }
                         }
                     }
