@@ -690,6 +690,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cranelift"
+version = "0.137.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c31239fe1de3464614be27d24b83d2035fc93fd345f0e6fd44e91e43aab43e12"
+dependencies = [
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-module",
+]
+
+[[package]]
 name = "cranelift-assembler-x64"
 version = "0.137.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -788,6 +799,19 @@ checksum = "7c048097f9ae9b7c23db66e6f35882f6e1fbcd522f3db2a520d5c7aaa0079a67"
 dependencies = [
  "cranelift-bitset",
  "wasmtime-internal-core",
+]
+
+[[package]]
+name = "cranelift-frontend"
+version = "0.137.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b45328ff7bac253860079032352989eae50341e155ddd4c6cfb8f5d40c490fa"
+dependencies = [
+ "cranelift-codegen",
+ "hashbrown 0.17.2",
+ "log",
+ "smallvec 1.16.6",
+ "target-lexicon",
 ]
 
 [[package]]
@@ -5464,8 +5488,10 @@ dependencies = [
 name = "xur-jit"
 version = "0.1.9"
 dependencies = [
+ "cranelift",
  "cranelift-jit",
  "cranelift-module",
+ "cranelift-native",
  "thiserror 2.0.21",
  "xur-bytecode",
  "xur-resolve",

@@ -12,6 +12,8 @@ path = "src/lib.rs"
 
 [dependencies]
 xur-bytecode.workspace = true
+cranelift.workspace = true
+cranelift-native.workspace = true
 cranelift-jit.workspace = true
 cranelift-module.workspace = true
 thiserror.workspace = true

@@ -18,6 +18,7 @@ pub use ir::{
 pub use items::{ItemIndex, ItemRef};
 pub use lower::lower;
 pub use types::{rt_type, type_def, type_name};
+pub use xur_ast::{BinOpKind, UnOp};
 
 #[cfg(test)]
 mod tests;

@@ -60,6 +60,8 @@ inquire = { version = "0.9", features = ["editor"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 pprof = { version = "0.15", default-features = false, features = ["flamegraph", "huge-depth"] }
+cranelift = "0.137"
+cranelift-native = "0.137"
 cranelift-jit = "0.137"
 cranelift-module = "0.137"
 

@@ -15,6 +15,11 @@ use xur_span::Span;
 
 use crate::Shared;
 
+/// Counts calls that ran JIT-compiled code, so tests can tell native execution
+/// from interpreter fallback.
+#[cfg(all(test, feature = "jit"))]
+pub(crate) static JIT_RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// How deeply calls may nest before the program is stopped, rather than
 /// overflowing the interpreter's own stack.
 const MAX_DEPTH: usize = 10_000;
@@ -203,6 +208,8 @@ impl<'s> Interp<'s> {
         function: &Function,
         args: &[Value],
     ) -> RunResult<Value> {
+        #[cfg(test)]
+        JIT_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut regs = self.take_regs(function.registers as usize);
         for (reg, value) in regs.iter_mut().zip(args.iter().cloned()) {
             *reg = value;
@@ -1007,5 +1014,41 @@ fn constant_to_value(c: &Constant) -> Value {
         Constant::Float(f) => Value::float(*f),
         Constant::Str(s) => Value::Str(Arc::clone(s)),
         Constant::Bytes(b) => Value::bytes(b.to_vec()),
+    }
+}
+
+/// Runtime helpers the JIT-compiled code calls back into. Their addresses are
+/// registered with Cranelift by the `HELPER_*` names in `xur_jit`.
+#[cfg(feature = "jit")]
+pub(crate) mod jit_abi {
+    use super::Frame;
+    use xur_runtime::{RunResult, Value};
+
+    /// Reads register `reg` of the frame as an i64. The JIT only emits this for
+    /// registers its analysis proved hold an i64; a non-int (which shouldn't
+    /// occur) reads as 0.
+    extern "C" fn reg_i64(frame: *mut u8, reg: u32) -> i64 {
+        // SAFETY: the VM passes a live `*mut Frame` for the duration of the
+        // compiled call; this only reads it.
+        let frame = unsafe { &*(frame as *const Frame) };
+        match &frame.regs[reg as usize] {
+            Value::Int(int) => int.to_i64().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    /// Writes `Ok(Value::int(v))` into the uninitialized result slot.
+    extern "C" fn return_int(out: *mut u8, v: i64) {
+        // SAFETY: `out` is the uninitialized `RunResult<Value>` slot the VM set
+        // up in `run_compiled`; the compiled code initializes it exactly once.
+        unsafe { (out as *mut RunResult<Value>).write(Ok(Value::int(v))) };
+    }
+
+    /// The runtime helpers available to compiled code, by name and address.
+    pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
+        vec![
+            (xur_jit::HELPER_REG_I64, reg_i64 as *const u8),
+            (xur_jit::HELPER_RETURN_INT, return_int as *const u8),
+        ]
     }
 }

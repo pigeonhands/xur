@@ -93,7 +93,7 @@ impl Vm {
             diags: Mutex::new(Vec::new()),
             tracing: AtomicBool::new(true),
             #[cfg(feature = "jit")]
-            jit: Mutex::new(xur_jit::Jit::new().ok()),
+            jit: Mutex::new(xur_jit::Jit::new(&crate::interp::jit_abi::symbols()).ok()),
             #[cfg(feature = "jit")]
             jit_code: RwLock::new(HashMap::new()),
         };

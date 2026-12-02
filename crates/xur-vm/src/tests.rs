@@ -1369,3 +1369,21 @@ fn jit_eager_pass_runs_and_falls_back() {
         fn main() { std::io::println(\"{}\", add(2, 3)); }";
     assert_eq!(run(src), Ok("5\n".into()));
 }
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_runs_a_compiled_integer_function() {
+    use std::sync::atomic::Ordering;
+    // `poly` is single-block i64 arithmetic, so the JIT compiles it and the
+    // call runs native code through `run_compiled` (not the interpreter).
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn poly(x: i64) -> i64 { x * x + 3 * x - 1 }
+        fn main() { std::io::println(\"{}\", poly(5)); }";
+    assert_eq!(run(src), Ok("39\n".into()));
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "poly should have run as native JIT code, not interpreted"
+    );
+}
