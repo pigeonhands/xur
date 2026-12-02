@@ -63,11 +63,13 @@ impl TypeName for TypeNameArg {
     fn type_name(&self) -> (Cow<'_, str>, Cow<'_, str>) {
         match self {
             TypeNameArg::Known(wk) => {
-                let (namespace, name) = wk.full_name();
+                // Use the metadata name (arity suffix included, e.g. `HashSet`1`)
+                // so this resolves a generic type's reference, not just `HashSet`.
+                let (namespace, name) = wk.metadata_full_name();
                 (Cow::Borrowed(namespace), Cow::Borrowed(name))
             }
             TypeNameArg::System(sys) => {
-                let (namespace, name) = WellKnown::System(*sys).full_name();
+                let (namespace, name) = WellKnown::System(*sys).metadata_full_name();
                 (Cow::Borrowed(namespace), Cow::Borrowed(name))
             }
             TypeNameArg::Full(s) => {
