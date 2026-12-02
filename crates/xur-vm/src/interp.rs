@@ -53,12 +53,25 @@ struct Frame<'f> {
 }
 
 impl Frame<'_> {
+    #[inline]
     fn get(&self, reg: Reg) -> &Value {
-        &self.regs[reg.0 as usize]
+        let idx = reg.0 as usize;
+        debug_assert!(idx < self.regs.len(), "register r{idx} out of range");
+        // SAFETY: the bytecode lowerer sizes `function.registers` to cover every
+        // `Reg` it emits, and `regs` is allocated to exactly that length (see
+        // `Interp::take_regs` / `run`), so `idx` is always in bounds. Bounds-
+        // checked indexing here was ~69% of a tight loop's time.
+        unsafe { self.regs.get_unchecked(idx) }
     }
 
+    #[inline]
     fn set(&mut self, reg: Reg, value: Value) {
-        self.regs[reg.0 as usize] = value;
+        let idx = reg.0 as usize;
+        debug_assert!(idx < self.regs.len(), "register r{idx} out of range");
+        // SAFETY: see `get`.
+        unsafe {
+            *self.regs.get_unchecked_mut(idx) = value;
+        }
     }
 
     fn values(&self, regs: &[Reg]) -> Vec<Value> {
