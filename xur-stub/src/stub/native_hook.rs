@@ -84,8 +84,19 @@ pub(crate) fn classify_params(handle: &xur_vm::SharedHandle, callback: &Value) -
             types
                 .iter()
                 .map(|t| match t {
-                    Some(xur_vm::RtType::Float { name: "f32" }) => ArgKind::Float32,
-                    Some(xur_vm::RtType::Float { .. }) => ArgKind::Float64,
+                    Some(xur_vm::RtType::Prim(p)) => match p {
+                        xur_vm::PrimTy::Float(xur_vm::FloatKind::F32) => ArgKind::Float32,
+                        xur_vm::PrimTy::Float(xur_vm::FloatKind::F64) => ArgKind::Float64,
+                        // Everything else arrives in an integer register. Listed
+                        // exhaustively (no `_`) so a new primitive forces a choice.
+                        xur_vm::PrimTy::Bool
+                        | xur_vm::PrimTy::Str
+                        | xur_vm::PrimTy::Bytes
+                        | xur_vm::PrimTy::Int(_)
+                        | xur_vm::PrimTy::Map
+                        | xur_vm::PrimTy::Record
+                        | xur_vm::PrimTy::Type => ArgKind::Int,
+                    },
                     #[cfg(feature = "hao-runtime")]
                     Some(xur_vm::RtType::Native { id, .. }) if Some(*id) == managed_id => {
                         ArgKind::Managed

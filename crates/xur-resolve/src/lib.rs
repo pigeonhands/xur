@@ -53,7 +53,7 @@ pub use native::{
     NativeVariantDecl, NativeVariantKind,
 };
 pub use program::Program;
-pub use rt_type::RtType;
+pub use rt_type::{FloatKind, IntKind, RtType};
 
 use imports::Import;
 use scope::{Scope, Vis};

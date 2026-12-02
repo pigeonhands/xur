@@ -12,8 +12,6 @@ use xur_resolve::{DefId, DefKind, Namespace, PrimTy, Program, Res, Resolutions};
 use xur_span::Symbol;
 
 use crate::ItemIndex;
-use crate::ir::RtType;
-use crate::types::prim_rt_type;
 
 /// A function's parameters and return type.
 #[derive(Debug, Clone, PartialEq)]
@@ -224,13 +222,17 @@ impl Sigs<'_> {
 }
 
 fn prim_sig(prim: PrimTy) -> TypeSig {
-    match prim_rt_type(prim) {
-        RtType::Bool => TypeSig::Bool,
-        RtType::Str => TypeSig::Str,
-        RtType::Bytes => TypeSig::Bytes,
-        RtType::Map => TypeSig::Map,
-        RtType::Int { name, min, max } => TypeSig::Int { name, min, max },
-        RtType::Float { name } => TypeSig::Float { name },
-        _ => TypeSig::Any,
+    match prim {
+        PrimTy::Bool => TypeSig::Bool,
+        PrimTy::Str => TypeSig::Str,
+        PrimTy::Bytes => TypeSig::Bytes,
+        PrimTy::Map => TypeSig::Map,
+        PrimTy::Int(kind) => TypeSig::Int {
+            name: kind.name(),
+            min: kind.min(),
+            max: kind.max(),
+        },
+        PrimTy::Float(kind) => TypeSig::Float { name: kind.name() },
+        PrimTy::Record | PrimTy::Type => TypeSig::Any,
     }
 }

@@ -252,7 +252,7 @@ fn scalar_to_value(peek: Peek<'_, 'static>, scalar: ScalarType) -> RunResult<Val
                 .map_err(|_| RuntimeError::new(format!("{v} does not fit in a Xur integer")))?;
             Value::Int(IntValue::U64(v))
         }
-        ScalarType::USize => Value::Int(IntValue::U64(get::<usize>(peek)? as u64)),
+        ScalarType::USize => Value::Int(IntValue::Usize(get::<usize>(peek)?)),
         ScalarType::I8 => Value::Int(IntValue::I8(get(peek)?)),
         ScalarType::I16 => Value::Int(IntValue::I16(get(peek)?)),
         ScalarType::I32 => Value::Int(IntValue::I32(get(peek)?)),
@@ -263,7 +263,7 @@ fn scalar_to_value(peek: Peek<'_, 'static>, scalar: ScalarType) -> RunResult<Val
                 .map_err(|_| RuntimeError::new(format!("{v} does not fit in a Xur integer")))?;
             Value::Int(IntValue::I64(v))
         }
-        ScalarType::ISize => Value::Int(IntValue::I64(get::<isize>(peek)? as i64)),
+        ScalarType::ISize => Value::Int(IntValue::Isize(get::<isize>(peek)?)),
         _ => return Err(unsupported(peek.shape())),
     })
 }

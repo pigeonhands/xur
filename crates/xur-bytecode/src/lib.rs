@@ -21,6 +21,7 @@ pub use lower::lower;
 pub use signature::{FieldSig, FnSig, ParamSig, TypeSig, VariantSig, fn_signature};
 pub use types::{rt_type, type_def, type_name};
 pub use xur_ast::{BinOpKind, UnOp};
+pub use xur_resolve::{FloatKind, IntKind, PrimTy};
 
 #[cfg(test)]
 mod tests;

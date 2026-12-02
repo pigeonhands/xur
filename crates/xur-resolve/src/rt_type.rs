@@ -1,6 +1,6 @@
 //! Runtime type representation, used for runtime type checks and reflection.
 
-use crate::def::DefId;
+use crate::def::{DefId, PrimTy};
 use crate::native::NativeTypeId;
 
 /// A type written in the source, as checked at runtime. Xur is checked
@@ -8,29 +8,17 @@ use crate::native::NativeTypeId;
 /// arrives, and where it isn't (or is generic) anything goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RtType {
+    /// A primitive builtin (`bool`, `str`, `bytes`, an int/float width, `map`,
+    /// `record`, `type`). `PrimTy` is exactly the primitive subset of `RtType`,
+    /// so there is one vocabulary for them — see [`PrimTy`].
+    Prim(PrimTy),
     /// Not checked: no type, `_`, or a type parameter.
     Any,
     Unit,
-    Bool,
-    Str,
-    Bytes,
-    Float {
-        name: &'static str,
-    },
-    /// An integer type, with the range its values must be in.
-    Int {
-        name: &'static str,
-        min: i128,
-        max: i128,
-    },
     Tuple(Vec<RtType>),
     /// A list. Only the list itself is checked, not each element, so a
     /// check doesn't take time proportional to the list's length.
     List,
-    /// A map (`#{}`). Like List, only the container is checked.
-    Map,
-    /// An untyped record (`@{}`). Like Map, only that it is a record is checked.
-    Record,
     /// A struct or enum defined in Xur, by its definition.
     Adt {
         def: DefId,
@@ -47,34 +35,142 @@ pub enum RtType {
         params: Vec<RtType>,
         ret: Box<RtType>,
     },
-    /// The metatype: a value that is itself a type.
-    Type,
 }
 
 impl std::fmt::Display for RtType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Prim(p) => f.write_str(p.name()),
             Self::Any => f.write_str("_"),
             Self::Unit => f.write_str("()"),
-            Self::Bool => f.write_str("bool"),
-            Self::Str => f.write_str("str"),
-            Self::Bytes => f.write_str("bytes"),
-            Self::Float { name } => f.write_str(name),
-            Self::Int { name, .. } => f.write_str(name),
             Self::Tuple(tys) => {
                 let tys: Vec<_> = tys.iter().map(ToString::to_string).collect();
                 write!(f, "({})", tys.join(", "))
             }
             Self::Ptr => f.write_str("*_"),
             Self::List => f.write_str("[_]"),
-            Self::Map => f.write_str("map"),
-            Self::Record => f.write_str("record"),
             Self::Adt { name, .. } | Self::Native { name, .. } => f.write_str(name),
             Self::Fn { params, ret } => {
                 let params: Vec<_> = params.iter().map(ToString::to_string).collect();
                 write!(f, "fn({}) -> {}", params.join(", "), ret)
             }
-            Self::Type => f.write_str("type"),
+        }
+    }
+}
+
+impl From<PrimTy> for RtType {
+    fn from(p: PrimTy) -> Self {
+        RtType::Prim(p)
+    }
+}
+
+impl From<IntKind> for RtType {
+    fn from(k: IntKind) -> Self {
+        RtType::Prim(PrimTy::Int(k))
+    }
+}
+
+impl From<FloatKind> for RtType {
+    fn from(k: FloatKind) -> Self {
+        RtType::Prim(PrimTy::Float(k))
+    }
+}
+
+impl RtType {
+    /// The primitive, if this type is one.
+    pub fn as_prim(&self) -> Option<PrimTy> {
+        if let RtType::Prim(p) = self {
+            Some(*p)
+        } else {
+            None
+        }
+    }
+}
+
+/// A float type (`f32` or `f64`), the single source of truth for its name and
+/// width, so two float types compare as an enum rather than by string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::IntoStaticStr, strum::EnumString)]
+#[strum(serialize_all = "lowercase")]
+pub enum FloatKind {
+    F32,
+    F64,
+}
+
+impl FloatKind {
+    /// The type's name, `"f32"` or `"f64"`.
+    pub fn name(self) -> &'static str {
+        self.into()
+    }
+
+    /// The type's width in bytes.
+    pub fn bytes(self) -> u8 {
+        match self {
+            Self::F32 => 4,
+            Self::F64 => 8,
+        }
+    }
+}
+
+/// An integer type: the eight fixed-width kinds plus pointer-width `usize`/
+/// `isize`. The single source of truth for an int type's name and value range
+/// (what `RtType::Int` and `IntValue` both key off), so comparing two int types
+/// is an enum comparison rather than a string compare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::IntoStaticStr, strum::EnumString)]
+#[strum(serialize_all = "lowercase")]
+pub enum IntKind {
+    I8,
+    I16,
+    I32,
+    I64,
+    Isize,
+    U8,
+    U16,
+    U32,
+    U64,
+    Usize,
+}
+
+impl IntKind {
+    /// The type's name, e.g. `"i64"` or `"usize"`.
+    pub fn name(self) -> &'static str {
+        self.into()
+    }
+
+    /// Whether the type is signed.
+    pub fn is_signed(self) -> bool {
+        matches!(
+            self,
+            Self::I8 | Self::I16 | Self::I32 | Self::I64 | Self::Isize
+        )
+    }
+
+    /// The smallest value the type can hold. `isize`/`usize` use the host
+    /// target's pointer width (e.g. `i32`/`u32` range on a 32-bit build).
+    pub fn min(self) -> i128 {
+        match self {
+            Self::I8 => i8::MIN as i128,
+            Self::I16 => i16::MIN as i128,
+            Self::I32 => i32::MIN as i128,
+            Self::I64 => i64::MIN as i128,
+            Self::Isize => isize::MIN as i128,
+            Self::U8 | Self::U16 | Self::U32 | Self::U64 | Self::Usize => 0,
+        }
+    }
+
+    /// The largest value the type can hold. `isize`/`usize` use the host
+    /// target's pointer width (e.g. `i32`/`u32` range on a 32-bit build).
+    pub fn max(self) -> i128 {
+        match self {
+            Self::I8 => i8::MAX as i128,
+            Self::I16 => i16::MAX as i128,
+            Self::I32 => i32::MAX as i128,
+            Self::I64 => i64::MAX as i128,
+            Self::Isize => isize::MAX as i128,
+            Self::U8 => u8::MAX as i128,
+            Self::U16 => u16::MAX as i128,
+            Self::U32 => u32::MAX as i128,
+            Self::U64 => u64::MAX as i128,
+            Self::Usize => usize::MAX as i128,
         }
     }
 }
