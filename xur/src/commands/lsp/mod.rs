@@ -21,7 +21,7 @@ use xur_span::{OverlayFileLoader, Span};
 
 use hints::{
     HintCollector, InferredTy, LetBinding, build_param_name_map, infer_expr_type,
-    infer_iter_element_type, infer_match_arm_type, method_at_offset, method_signature,
+    infer_iter_element_type, infer_match_arm_type, method_at_offset, method_hover,
 };
 use util::*;
 
@@ -235,8 +235,15 @@ impl LanguageServer for Backend {
 
         // Fall back to method calls (dispatched at runtime, not in the name map).
         if let Some(mc) = method_at_offset(program, &state.items, &state.registry, offset)
-            && let Some(sig) =
-                method_signature(mc.receiver_ty.as_deref(), &mc.method_name, &state.registry)
+            && let Some(ty) = &mc.receiver_ty
+            && let Some(sig) = method_hover(
+                ty,
+                &mc.method_name,
+                resolutions,
+                &state.items,
+                &state.registry,
+                sm,
+            )
         {
             let (_, range) = span_to_range(sm, mc.method_span);
             return Ok(Some(Hover {
@@ -772,6 +779,37 @@ fn secret() {}
         assert_eq!(
             program.krate.source_map.slice(Span { start, end }),
             "\"./gone.xur\""
+        );
+    }
+
+    #[test]
+    fn hover_on_a_user_method_shows_its_signature() {
+        // A user `impl` method called on a local-variable receiver: exercises
+        // both local-type inference (the receiver `p`) and user-method
+        // resolution (`DefKind::Fn`), which previously yielded no hover.
+        let program = load(&[(
+            "/proj/main.xur",
+            "struct P { x: i64 }\n\
+             impl P { fn doubled(self) -> i64 { self.x * 2 } }\n\
+             fn main() { let p = P { x: 3 }; p.doubled(); }\n",
+        )]);
+        let items = xur_bytecode::ItemIndex::new(&program);
+        let registry = xur_std::registry();
+        let resolutions = program.resolutions();
+        let sm = &program.krate.source_map;
+
+        // Land the cursor on `doubled` in `p.doubled()`.
+        let offset = offset_of(&program, "main.xur", "p.doubled") + 2;
+        let mc = super::hints::method_at_offset(&program, &items, &registry, offset)
+            .expect("a method call at the offset");
+        assert_eq!(mc.method_name, "doubled");
+        let ty = mc.receiver_ty.as_ref().expect("an inferred receiver type");
+        let sig =
+            super::hints::method_hover(ty, &mc.method_name, resolutions, &items, &registry, sm)
+                .expect("a method signature");
+        assert!(
+            sig.contains("doubled") && sig.contains("i64"),
+            "signature was: {sig}"
         );
     }
 }
