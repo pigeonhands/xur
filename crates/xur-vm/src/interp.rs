@@ -77,6 +77,17 @@ impl Frame<'_> {
     fn values(&self, regs: &[Reg]) -> Vec<Value> {
         regs.iter().map(|&reg| self.get(reg).clone()).collect()
     }
+
+    /// Moves a register's value out, leaving `Unit` behind. Used for the return
+    /// value, whose frame is discarded (recycled) immediately after, so moving
+    /// avoids a clone of the returned value.
+    #[inline]
+    fn take(&mut self, reg: Reg) -> Value {
+        let idx = reg.0 as usize;
+        debug_assert!(idx < self.regs.len(), "register r{idx} out of range");
+        // SAFETY: see `get`.
+        unsafe { std::mem::replace(self.regs.get_unchecked_mut(idx), Value::Unit) }
+    }
 }
 
 impl<'s> Interp<'s> {
@@ -445,10 +456,10 @@ impl<'s> Interp<'s> {
                         return Err(RuntimeError::new(message).at(span));
                     }
                 },
-                Terminator::Return(value) => return Ok(frame.get(*value).clone()),
+                Terminator::Return(value) => return Ok(frame.take(*value)),
                 Terminator::TryReturn(value) => {
                     self.record_try(span);
-                    return Ok(frame.get(*value).clone());
+                    return Ok(frame.take(*value));
                 }
                 Terminator::Next {
                     iter,
