@@ -591,7 +591,7 @@ impl<'s> Interp<'s> {
                     end: bound(end)?,
                     inclusive: *inclusive,
                 };
-                frame.set(*dst, Value::Range(range));
+                frame.set(*dst, Value::Range(Box::new(range)));
             }
             InstKind::Closure {
                 dst,
@@ -839,16 +839,13 @@ fn iterate(value: &Value) -> RunResult<Arc<ValueIter>> {
                 .collect();
             ValueIter::new(chars.into_iter())
         }
-        Value::Range(Range {
-            start,
-            end,
-            inclusive,
-        }) => {
-            let start =
-                start.ok_or_else(|| RuntimeError::new("cannot iterate a range without a start"))?;
-            match (end, inclusive) {
-                (Some(end), false) => ValueIter::new((start..*end).map(Value::int)),
-                (Some(end), true) => ValueIter::new((start..=*end).map(Value::int)),
+        Value::Range(range) => {
+            let start = range
+                .start
+                .ok_or_else(|| RuntimeError::new("cannot iterate a range without a start"))?;
+            match (range.end, range.inclusive) {
+                (Some(end), false) => ValueIter::new((start..end).map(Value::int)),
+                (Some(end), true) => ValueIter::new((start..=end).map(Value::int)),
                 (None, _) => ValueIter::new((start..).map(Value::int)),
             }
         }

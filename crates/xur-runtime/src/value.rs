@@ -372,8 +372,10 @@ pub enum Value {
     Iterator(Arc<ValueIter>),
     /// A module: modules are values.
     Module(DefId),
-    /// `a..b`, `a..=b`, `a..`, `..b` over integers.
-    Range(Range),
+    /// `a..b`, `a..=b`, `a..`, `..b` over integers. Boxed so the (rarely used,
+    /// ~40-byte) range doesn't bloat every `Value` — keeping `Value` small
+    /// makes the hot register load/store copies cheaper.
+    Range(Box<Range>),
     /// A type used as a value: `u32`, `fn(u32) -> str`, etc.
     Type(Box<RtType>),
 }
@@ -855,5 +857,17 @@ mod tests {
     #[test]
     fn float_value_cross_width_equality() {
         assert_eq!(FloatValue::F32(1.0), FloatValue::F64(1.0));
+    }
+
+    #[test]
+    fn value_stays_small() {
+        // `Value` is copied on every register load/store in the VM, so it must
+        // stay compact. `Range` is boxed (rather than inlined) specifically to
+        // keep a rarely-used ~40-byte variant from bloating every `Value`.
+        assert!(
+            size_of::<Value>() <= 24,
+            "Value grew to {} bytes — did a large variant get inlined?",
+            size_of::<Value>()
+        );
     }
 }

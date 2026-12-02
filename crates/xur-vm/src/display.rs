@@ -1,7 +1,7 @@
 //! Formatting values, as `{}` does.
 
 use xur_resolve::{DefKind, RtType};
-use xur_runtime::{Range, Value, lock};
+use xur_runtime::{Value, lock};
 
 use crate::interp::Interp;
 
@@ -119,14 +119,10 @@ impl Interp<'_> {
             Value::Closure(_) => "<closure>".to_owned(),
             Value::Module(def) => format!("<module {}>", self.def_path(*def)),
             Value::Iterator(_) => "<iterator>".to_owned(),
-            Value::Range(Range {
-                start,
-                end,
-                inclusive,
-            }) => {
+            Value::Range(range) => {
                 let bound = |b: &Option<i64>| b.map(|b| b.to_string()).unwrap_or_default();
-                let op = if *inclusive { "..=" } else { ".." };
-                format!("{}{op}{}", bound(start), bound(end))
+                let op = if range.inclusive { "..=" } else { ".." };
+                format!("{}{op}{}", bound(&range.start), bound(&range.end))
             }
             Value::Type(ty) => ty.to_string(),
         }
