@@ -5514,6 +5514,7 @@ dependencies = [
 name = "xur-resolve"
 version = "0.1.10"
 dependencies = [
+ "strum 0.27.2",
  "xur-ast",
  "xur-errors",
  "xur-parser",

@@ -128,14 +128,10 @@ impl Jit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xur_bytecode::{Block, Constant, Inst, InstKind, Reg, RtType, Terminator};
+    use xur_bytecode::{Block, Constant, Inst, InstKind, IntKind, PrimTy, Reg, RtType, Terminator};
 
     fn i64_type() -> RtType {
-        RtType::Int {
-            name: "i64",
-            min: i64::MIN as i128,
-            max: i64::MAX as i128,
-        }
+        RtType::Prim(PrimTy::Int(IntKind::I64))
     }
 
     /// A `Function` with `params` i64 params, `registers` registers, and one

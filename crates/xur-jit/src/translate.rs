@@ -16,7 +16,9 @@ use cranelift::codegen::ir::UserFuncName;
 use cranelift::prelude::*;
 use cranelift_jit::JITModule;
 use cranelift_module::{Linkage, Module};
-use xur_bytecode::{BinOpKind, Constant, Function, InstKind, RtType, Terminator, UnOp};
+use xur_bytecode::{
+    BinOpKind, Constant, Function, InstKind, IntKind, PrimTy, RtType, Terminator, UnOp,
+};
 
 use crate::{HELPER_REG_I64, HELPER_RETURN_INT, JitError};
 
@@ -43,7 +45,7 @@ pub(crate) fn is_supported(function: &Function) -> bool {
 }
 
 fn is_i64(ty: Option<&RtType>) -> bool {
-    matches!(ty, Some(RtType::Int { name, .. }) if *name == "i64")
+    matches!(ty, Some(RtType::Prim(PrimTy::Int(IntKind::I64))))
 }
 
 fn inst_supported(kind: &InstKind) -> bool {
@@ -57,10 +59,10 @@ fn inst_supported(kind: &InstKind) -> bool {
         | InstKind::Copy { .. } => true,
         // A `check` of the already-known i64 type is a no-op for us.
         InstKind::CheckType {
-            ty: RtType::Int { name, .. },
+            ty: RtType::Prim(PrimTy::Int(IntKind::I64)),
             coerce: false,
             ..
-        } => *name == "i64",
+        } => true,
         InstKind::Unary {
             op: UnOp::Neg | UnOp::BitNot,
             ..

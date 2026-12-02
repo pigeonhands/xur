@@ -79,6 +79,38 @@ fn a_record_annotation_coerces_a_struct_and_back() {
 }
 
 #[test]
+fn integers_take_the_type_of_their_position() {
+    // An integer adopts the type of the variable, parameter, return, or `as` it
+    // flows into — including the distinct `usize`/`isize`. (Unannotated literals
+    // stay `i64`; see `the default literal type`.)
+    let src = "
+        fn param_ty(n: u8) -> type { std::any::type_of(n) }
+        fn gives() -> usize { 42 }
+        fn main() {
+            let a: usize = 5;
+            let b: isize = -3;
+            let c = 9 as u16;
+            std::io::println(\"{} {} {} {} {}\",
+                std::any::type_of(a), std::any::type_of(b), std::any::type_of(c),
+                std::any::type_of(gives()), param_ty(7));
+        }
+    ";
+    assert_eq!(run(src), Ok("usize isize u16 usize u8\n".into()));
+}
+
+#[test]
+fn the_default_literal_type_is_i64() {
+    let src = "fn main() { std::io::println(\"{}\", std::any::type_of(5)); }";
+    assert_eq!(run(src), Ok("i64\n".into()));
+}
+
+#[test]
+fn an_out_of_range_integer_for_its_type_is_an_error() {
+    let err = run("fn main() { let x: u8 = 300; }").unwrap_err();
+    assert!(err.contains("expected `u8`"), "{err}");
+}
+
+#[test]
 fn eprint_goes_to_the_redirected_stderr() {
     let src = "fn main() { std::io::println(\"out\"); std::io::eprintln(\"err {}\", 1); }";
     let registry = Arc::new(xur_std::registry());

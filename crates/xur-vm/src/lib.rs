@@ -32,7 +32,7 @@ use interp::Interp;
 
 /// Re-exported so callers of [`SharedHandle::callee_param_types`] can name the
 /// parameter types without depending on `xur-bytecode` directly.
-pub use xur_bytecode::RtType;
+pub use xur_bytecode::{FloatKind, IntKind, PrimTy, RtType};
 
 /// The stack of threads a program spawns. Deep recursion in Xur recurses
 /// in the interpreter too.

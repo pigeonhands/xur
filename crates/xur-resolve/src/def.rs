@@ -5,6 +5,7 @@ use std::fmt;
 use xur_ast::NodeId;
 
 use crate::native::{NativeFnId, NativeTypeId};
+use crate::rt_type::{FloatKind, IntKind};
 use xur_span::{Span, Symbol};
 
 /// Identifies a definition: a module, item, enum variant, type parameter
@@ -68,18 +69,8 @@ pub enum PrimTy {
     Bool,
     Str,
     Bytes,
-    U8,
-    U16,
-    U32,
-    U64,
-    Usize,
-    I8,
-    I16,
-    I32,
-    I64,
-    Isize,
-    F32,
-    F64,
+    Int(IntKind),
+    Float(FloatKind),
     /// A map (`#{}`), backed by a shared DashMap. Like a list, only the
     /// container is type-checked; keys and values are dynamic.
     Map,
@@ -91,44 +82,13 @@ pub enum PrimTy {
 }
 
 impl PrimTy {
-    pub const ALL: [PrimTy; 18] = [
-        Self::Bool,
-        Self::Str,
-        Self::Bytes,
-        Self::U8,
-        Self::U16,
-        Self::U32,
-        Self::U64,
-        Self::Usize,
-        Self::I8,
-        Self::I16,
-        Self::I32,
-        Self::I64,
-        Self::Isize,
-        Self::F32,
-        Self::F64,
-        Self::Map,
-        Self::Record,
-        Self::Type,
-    ];
-
     pub fn name(self) -> &'static str {
         match self {
             Self::Bool => "bool",
             Self::Str => "str",
             Self::Bytes => "bytes",
-            Self::U8 => "u8",
-            Self::U16 => "u16",
-            Self::U32 => "u32",
-            Self::U64 => "u64",
-            Self::Usize => "usize",
-            Self::I8 => "i8",
-            Self::I16 => "i16",
-            Self::I32 => "i32",
-            Self::I64 => "i64",
-            Self::Isize => "isize",
-            Self::F32 => "f32",
-            Self::F64 => "f64",
+            Self::Int(k) => k.name(),
+            Self::Float(k) => k.name(),
             Self::Map => "map",
             Self::Record => "record",
             Self::Type => "type",
@@ -136,7 +96,34 @@ impl PrimTy {
     }
 
     pub fn from_name(name: Symbol) -> Option<Self> {
-        Self::ALL.into_iter().find(|ty| ty.name() == name.as_str())
+        let s = name.as_str();
+        if let Ok(k) = s.parse::<IntKind>() {
+            return Some(Self::Int(k));
+        }
+        if let Ok(k) = s.parse::<FloatKind>() {
+            return Some(Self::Float(k));
+        }
+        Some(match s {
+            "bool" => Self::Bool,
+            "str" => Self::Str,
+            "bytes" => Self::Bytes,
+            "map" => Self::Map,
+            "record" => Self::Record,
+            "type" => Self::Type,
+            _ => return None,
+        })
+    }
+}
+
+impl From<IntKind> for PrimTy {
+    fn from(k: IntKind) -> Self {
+        Self::Int(k)
+    }
+}
+
+impl From<FloatKind> for PrimTy {
+    fn from(k: FloatKind) -> Self {
+        Self::Float(k)
     }
 }
 

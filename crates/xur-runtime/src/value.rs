@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dashmap::DashMap;
 
-use xur_resolve::{DefId, NativeFnId, NativeTypeId, RtType};
+use xur_resolve::{DefId, FloatKind, IntKind, NativeFnId, NativeTypeId, RtType};
 use xur_span::Symbol;
 
 /// Locks `mutex`. A panic while it was held doesn't stop the program from
@@ -54,6 +54,8 @@ pub enum IntValue {
     U16(u16),
     U32(u32),
     U64(u64),
+    Usize(usize),
+    Isize(isize),
 }
 
 impl IntValue {
@@ -67,6 +69,8 @@ impl IntValue {
             Self::U16(v) => v as i128,
             Self::U32(v) => v as i128,
             Self::U64(v) => v as i128,
+            Self::Usize(v) => v as i128,
+            Self::Isize(v) => v as i128,
         }
     }
 
@@ -93,7 +97,7 @@ impl IntValue {
     pub fn is_signed(self) -> bool {
         matches!(
             self,
-            Self::I8(_) | Self::I16(_) | Self::I32(_) | Self::I64(_)
+            Self::I8(_) | Self::I16(_) | Self::I32(_) | Self::I64(_) | Self::Isize(_)
         )
     }
 
@@ -106,7 +110,7 @@ impl IntValue {
             Self::I8(_) | Self::U8(_) => 1,
             Self::I16(_) | Self::U16(_) => 2,
             Self::I32(_) | Self::U32(_) => 4,
-            Self::I64(_) | Self::U64(_) => 8,
+            Self::I64(_) | Self::U64(_) | Self::Usize(_) | Self::Isize(_) => 8,
         }
     }
 
@@ -138,19 +142,25 @@ impl IntValue {
         Self::wrap(self.to_i128().wrapping_neg(), true, self.width())
     }
 
+    /// This value's integer kind (its width and signedness as one enum).
+    pub fn kind(self) -> IntKind {
+        match self {
+            Self::I8(_) => IntKind::I8,
+            Self::I16(_) => IntKind::I16,
+            Self::I32(_) => IntKind::I32,
+            Self::I64(_) => IntKind::I64,
+            Self::U8(_) => IntKind::U8,
+            Self::U16(_) => IntKind::U16,
+            Self::U32(_) => IntKind::U32,
+            Self::U64(_) => IntKind::U64,
+            Self::Usize(_) => IntKind::Usize,
+            Self::Isize(_) => IntKind::Isize,
+        }
+    }
+
     /// This value's type, preserving width and signedness.
     pub fn rt_type(self) -> RtType {
-        let (name, min, max) = match self {
-            Self::I8(_) => ("i8", i8::MIN as i128, i8::MAX as i128),
-            Self::I16(_) => ("i16", i16::MIN as i128, i16::MAX as i128),
-            Self::I32(_) => ("i32", i32::MIN as i128, i32::MAX as i128),
-            Self::I64(_) => ("i64", i64::MIN as i128, i64::MAX as i128),
-            Self::U8(_) => ("u8", 0, u8::MAX as i128),
-            Self::U16(_) => ("u16", 0, u16::MAX as i128),
-            Self::U32(_) => ("u32", 0, u32::MAX as i128),
-            Self::U64(_) => ("u64", 0, u64::MAX as i128),
-        };
-        RtType::Int { name, min, max }
+        RtType::from(self.kind())
     }
 
     pub fn bit_not(self) -> Self {
@@ -163,7 +173,26 @@ impl IntValue {
             Self::U16(v) => Self::U16(!v),
             Self::U32(v) => Self::U32(!v),
             Self::U64(v) => Self::U64(!v),
+            Self::Usize(v) => Self::Usize(!v),
+            Self::Isize(v) => Self::Isize(!v),
         }
+    }
+
+    /// Reinterpret `value` as the integer type `kind`, returning `None` if
+    /// `value` is out of that type's range. The reverse of [`kind`](Self::kind).
+    pub fn as_type(value: i128, kind: IntKind) -> Option<Self> {
+        Some(match kind {
+            IntKind::I8 => Self::I8(i8::try_from(value).ok()?),
+            IntKind::I16 => Self::I16(i16::try_from(value).ok()?),
+            IntKind::I32 => Self::I32(i32::try_from(value).ok()?),
+            IntKind::I64 => Self::I64(i64::try_from(value).ok()?),
+            IntKind::Isize => Self::Isize(isize::try_from(value).ok()?),
+            IntKind::U8 => Self::U8(u8::try_from(value).ok()?),
+            IntKind::U16 => Self::U16(u16::try_from(value).ok()?),
+            IntKind::U32 => Self::U32(u32::try_from(value).ok()?),
+            IntKind::U64 => Self::U64(u64::try_from(value).ok()?),
+            IntKind::Usize => Self::Usize(usize::try_from(value).ok()?),
+        })
     }
 }
 
@@ -204,6 +233,8 @@ impl fmt::Display for IntValue {
             Self::U16(v) => write!(f, "{v}"),
             Self::U32(v) => write!(f, "{v}"),
             Self::U64(v) => write!(f, "{v}"),
+            Self::Usize(v) => write!(f, "{v}"),
+            Self::Isize(v) => write!(f, "{v}"),
         }
     }
 }
@@ -250,7 +281,12 @@ impl From<u64> for IntValue {
 }
 impl From<usize> for IntValue {
     fn from(v: usize) -> Self {
-        Self::U64(v as u64)
+        Self::Usize(v)
+    }
+}
+impl From<isize> for IntValue {
+    fn from(v: isize) -> Self {
+        Self::Isize(v)
     }
 }
 impl From<bool> for IntValue {
@@ -298,12 +334,10 @@ impl FloatValue {
 
     /// This value's type, preserving width.
     pub fn rt_type(self) -> RtType {
-        RtType::Float {
-            name: match self {
-                Self::F32(_) => "f32",
-                Self::F64(_) => "f64",
-            },
-        }
+        RtType::from(match self {
+            Self::F32(_) => FloatKind::F32,
+            Self::F64(_) => FloatKind::F64,
+        })
     }
 }
 
@@ -831,6 +865,33 @@ mod tests {
         assert_ne!(Value::int(1), Value::float(1.0));
         assert_eq!(Value::str("a"), Value::str("a"));
         assert_eq!(Value::tuple(vec![]), Value::Unit);
+    }
+
+    #[test]
+    fn usize_and_isize_report_their_own_type() {
+        // Pointer-width ints carry their own kind, distinct from u64/i64.
+        assert_eq!(IntValue::from(5usize).kind(), IntKind::Usize);
+        assert_eq!(IntValue::from(-3isize).kind(), IntKind::Isize);
+    }
+
+    #[test]
+    fn as_type_retags_in_range_and_rejects_out_of_range() {
+        // `matches!`, not `==`: IntValue equality compares by value, so it must
+        // be the right variant, not merely the right magnitude.
+        assert!(matches!(
+            IntValue::as_type(5, IntKind::Usize),
+            Some(IntValue::Usize(5))
+        ));
+        assert!(matches!(
+            IntValue::as_type(200, IntKind::U8),
+            Some(IntValue::U8(200))
+        ));
+        assert!(matches!(
+            IntValue::as_type(-3, IntKind::Isize),
+            Some(IntValue::Isize(-3))
+        ));
+        assert_eq!(IntValue::as_type(300, IntKind::U8), None); // out of range
+        assert_eq!(IntValue::as_type(-1, IntKind::U8), None); // out of range
     }
 
     #[test]

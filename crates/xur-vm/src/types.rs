@@ -9,14 +9,17 @@
 
 use crate::interp::Interp;
 use xur_ast::MetaItemKind;
-use xur_bytecode::RtType;
+use xur_bytecode::{PrimTy, RtType};
 use xur_resolve::{DefId, DefKind};
-use xur_runtime::{RunResult, RuntimeError, Value};
+use xur_runtime::{IntValue, RunResult, RuntimeError, Value};
 
 impl Interp<'_> {
     /// Checks that `value` matches `ty`, returning a coerced value when a
     /// conversion was needed (Record → Adt).
     pub(crate) fn check_type(&self, value: &Value, ty: &RtType) -> RunResult<Option<Value>> {
+        if let Some(result) = self.retype_int(value, ty) {
+            return result;
+        }
         if self.has_type(value, ty) {
             return Ok(None);
         }
@@ -24,7 +27,7 @@ impl Interp<'_> {
             return Ok(Some(coerced));
         }
         let found = match value {
-            Value::Int(i) if matches!(ty, RtType::Int { .. }) => i.to_string(),
+            Value::Int(i) if matches!(ty, RtType::Prim(PrimTy::Int(_))) => i.to_string(),
             other => self.describe_type(other),
         };
         Err(RuntimeError::new(format!("expected `{ty}`, found {found}")))
@@ -33,21 +36,48 @@ impl Interp<'_> {
     /// Type check that allows Record → Adt coercion but not Adt → Adt.
     /// Use `check_type` (via `as`) for full coercion including Adt → Adt.
     pub(crate) fn strict_check_type(&self, value: &Value, ty: &RtType) -> RunResult<Option<Value>> {
+        if let Some(result) = self.retype_int(value, ty) {
+            return result;
+        }
         if self.has_type(value, ty) {
             return Ok(None);
         }
         // An untyped record coerces into an Adt, and any struct coerces into a
         // record (`let r: record = p`) — both lossless field-by-field moves.
-        let coercible =
-            matches!(value, Value::Record(r) if r.ty.is_none()) || matches!(ty, RtType::Record);
+        let coercible = matches!(value, Value::Record(r) if r.ty.is_none())
+            || matches!(ty, RtType::Prim(PrimTy::Record));
         if coercible && let Some(coerced) = self.try_coerce(value, ty)? {
             return Ok(Some(coerced));
         }
         let found = match value {
-            Value::Int(i) if matches!(ty, RtType::Int { .. }) => i.to_string(),
+            Value::Int(i) if matches!(ty, RtType::Prim(PrimTy::Int(_))) => i.to_string(),
             other => self.describe_type(other),
         };
         Err(RuntimeError::new(format!("expected `{ty}`, found {found}")))
+    }
+
+    /// When `value` is an integer checked against an integer type, normalises
+    /// the value's tag to that type, so an int takes the type of its position:
+    /// `let x: usize = 5` makes `x` a `usize`, a parameter `n: u8` receives a
+    /// `u8`, and `v as u16` yields a `u16`. Returns:
+    /// - `None` — not an int→int-type case, or the value is out of the target's
+    ///   range (left for the caller's error path to report `expected …, found N`);
+    /// - `Some(Ok(None))` — already exactly that type, nothing to change;
+    /// - `Some(Ok(Some(v)))` — `value` retagged to the target type.
+    #[inline]
+    fn retype_int(&self, value: &Value, ty: &RtType) -> Option<RunResult<Option<Value>>> {
+        let Value::Int(i) = value else {
+            return None;
+        };
+        let RtType::Prim(PrimTy::Int(target)) = ty else {
+            return None;
+        };
+        // Fast path: already exactly this type (the common case — e.g. an `i64`
+        // arg to an `i64` parameter on every call), a plain enum comparison.
+        if i.kind() == *target {
+            return Some(Ok(None));
+        }
+        IntValue::as_type(i.to_i128(), *target).map(|v| Ok(Some(Value::Int(v))))
     }
 
     /// Tries to coerce `value` into a value matching `ty`.
@@ -64,7 +94,7 @@ impl Interp<'_> {
         // Adt → record: drop the nominal type, keeping the fields by name. (A
         // value that is already a record satisfies `has_type` and never gets
         // here, so only a struct needs converting.)
-        if matches!(ty, RtType::Record) {
+        if matches!(ty, RtType::Prim(PrimTy::Record)) {
             return Ok(match value {
                 Value::Adt(_) => Some(self.value_to_record(value)?),
                 _ => None,
@@ -177,20 +207,11 @@ impl Interp<'_> {
 
     fn has_type(&self, value: &Value, ty: &RtType) -> bool {
         match (ty, value) {
-            (RtType::Any, _)
-            | (RtType::Unit, Value::Unit)
-            | (RtType::Bool, Value::Bool(_))
-            | (RtType::Str, Value::Str(_))
-            | (RtType::Bytes, Value::Bytes(_))
-            | (RtType::Float { .. }, Value::Float(_))
+            (RtType::Any, _) => true,
+            (RtType::Prim(p), v) => Self::prim_matches(*p, v),
+            (RtType::Unit, Value::Unit)
             | (RtType::Ptr, Value::Ptr(_))
-            | (RtType::List, Value::List(_))
-            | (RtType::Map, Value::Map(_))
-            | (RtType::Record, Value::Record(_)) => true,
-            (RtType::Int { min, max, .. }, Value::Int(i)) => {
-                let v = i.to_i128();
-                v >= *min && v <= *max
-            }
+            | (RtType::List, Value::List(_)) => true,
             (RtType::Tuple(tys), Value::Tuple(items)) => {
                 tys.len() == items.len()
                     && tys
@@ -214,8 +235,24 @@ impl Interp<'_> {
                 RtType::Fn { .. },
                 Value::Fn(_) | Value::NativeFn(_) | Value::Closure(_) | Value::Ctor(_),
             ) => true,
-            (RtType::Type, Value::Type(_)) => true,
             _ => false,
+        }
+    }
+
+    /// Whether `value` is of the primitive type `p`. Exhaustive over `PrimTy`
+    /// (no wildcard), so adding a primitive variant forces a decision here.
+    fn prim_matches(p: PrimTy, value: &Value) -> bool {
+        match p {
+            PrimTy::Bool => matches!(value, Value::Bool(_)),
+            PrimTy::Str => matches!(value, Value::Str(_)),
+            PrimTy::Bytes => matches!(value, Value::Bytes(_)),
+            PrimTy::Int(kind) => {
+                matches!(value, Value::Int(i) if (kind.min()..=kind.max()).contains(&i.to_i128()))
+            }
+            PrimTy::Float(_) => matches!(value, Value::Float(_)),
+            PrimTy::Map => matches!(value, Value::Map(_)),
+            PrimTy::Record => matches!(value, Value::Record(_)),
+            PrimTy::Type => matches!(value, Value::Type(_)),
         }
     }
 }

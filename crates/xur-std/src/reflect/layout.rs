@@ -96,13 +96,19 @@ impl Kind {
     }
 
     fn from_rt_type(ty: &xur_resolve::RtType) -> Option<Self> {
-        use xur_resolve::RtType;
-        match ty {
-            RtType::Bool => Some(Self::Bool),
-            RtType::Float { name: "f32" } => Some(Self::Float { size: 4 }),
-            RtType::Float { .. } => Some(Self::Float { size: 8 }),
-            RtType::Int { name, .. } => Self::primitive(name),
-            _ => None,
+        use xur_resolve::{PrimTy, RtType};
+        let RtType::Prim(p) = ty else {
+            return None;
+        };
+        match p {
+            PrimTy::Bool => Some(Self::Bool),
+            PrimTy::Float(kind) => Some(Self::Float {
+                size: kind.bytes() as usize,
+            }),
+            PrimTy::Int(kind) => Self::primitive(kind.name()),
+            // No fixed byte layout for these; `_` is avoided on purpose so a new
+            // primitive forces a decision here.
+            PrimTy::Str | PrimTy::Bytes | PrimTy::Map | PrimTy::Record | PrimTy::Type => None,
         }
     }
 
@@ -135,27 +141,25 @@ impl Kind {
     }
 
     fn to_rt_type(&self) -> xur_resolve::RtType {
-        use xur_resolve::RtType;
+        use xur_resolve::{FloatKind, IntKind, PrimTy, RtType};
         match self {
-            Self::Bool => RtType::Bool,
-            &Self::Float { size } => RtType::Float {
-                name: if size <= 4 { "f32" } else { "f64" },
-            },
-            &Self::Int { size, signed } => {
-                let (name, min, max): (&str, i128, i128) = match (size, signed) {
-                    (1, false) => ("u8", 0, u8::MAX as i128),
-                    (2, false) => ("u16", 0, u16::MAX as i128),
-                    (4, false) => ("u32", 0, u32::MAX as i128),
-                    (8, false) => ("u64", 0, u64::MAX as i128),
-                    (1, true) => ("i8", i8::MIN as i128, i8::MAX as i128),
-                    (2, true) => ("i16", i16::MIN as i128, i16::MAX as i128),
-                    (4, true) => ("i32", i32::MIN as i128, i32::MAX as i128),
-                    (8, true) => ("i64", i64::MIN as i128, i64::MAX as i128),
-                    _ => ("i64", i64::MIN as i128, i64::MAX as i128),
-                };
-                RtType::Int { name, min, max }
-            }
-            Self::Bytes(_) => RtType::Bytes,
+            Self::Bool => RtType::Prim(PrimTy::Bool),
+            &Self::Float { size } => RtType::from(if size <= 4 {
+                FloatKind::F32
+            } else {
+                FloatKind::F64
+            }),
+            &Self::Int { size, signed } => RtType::from(match (size, signed) {
+                (1, false) => IntKind::U8,
+                (2, false) => IntKind::U16,
+                (4, false) => IntKind::U32,
+                (8, false) => IntKind::U64,
+                (1, true) => IntKind::I8,
+                (2, true) => IntKind::I16,
+                (4, true) => IntKind::I32,
+                _ => IntKind::I64,
+            }),
+            Self::Bytes(_) => RtType::Prim(PrimTy::Bytes),
             Self::Struct(_) => RtType::Any,
         }
     }

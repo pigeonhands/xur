@@ -1,6 +1,6 @@
 //! Formatting values, as `{}` does.
 
-use xur_resolve::{DefKind, RtType};
+use xur_resolve::{DefKind, PrimTy, RtType};
 use xur_runtime::{Value, lock};
 
 use crate::interp::Interp;
@@ -155,15 +155,15 @@ impl Interp<'_> {
     pub(crate) fn type_of(&self, value: &Value) -> RtType {
         match value {
             Value::Unit => RtType::Unit,
-            Value::Bool(_) => RtType::Bool,
+            Value::Bool(_) => RtType::Prim(PrimTy::Bool),
             Value::Int(i) => i.rt_type(),
             Value::Float(f) => f.rt_type(),
-            Value::Str(_) => RtType::Str,
-            Value::Bytes(_) => RtType::Bytes,
+            Value::Str(_) => RtType::Prim(PrimTy::Str),
+            Value::Bytes(_) => RtType::Prim(PrimTy::Bytes),
             Value::Ptr(_) => RtType::Ptr,
             Value::List(_) => RtType::List,
-            Value::Map(_) => RtType::Map,
-            Value::Type(_) => RtType::Type,
+            Value::Map(_) => RtType::Prim(PrimTy::Map),
+            Value::Type(_) => RtType::Prim(PrimTy::Type),
             Value::Tuple(items) => RtType::Tuple(items.iter().map(|v| self.type_of(v)).collect()),
             Value::Adt(adt) => {
                 let program = self.shared.program();
@@ -191,7 +191,7 @@ impl Interp<'_> {
                     id: ty,
                     name: self.shared.registry.type_name(ty),
                 },
-                None => RtType::Record,
+                None => RtType::Prim(PrimTy::Record),
             },
             _ => RtType::Any,
         }

@@ -6,7 +6,9 @@ use xur_ast::{
     BinOpKind, Expr, ExprKind, FnRetTy, ItemKind, LitKind, Local, NodeId, PatKind, Ty, TyKind,
 };
 use xur_bytecode::{ItemIndex, ItemRef};
-use xur_resolve::{DefId, DefKind, NativeFnId, NativeTypeId, PrimTy, Program, Res, Resolutions};
+use xur_resolve::{
+    DefId, DefKind, FloatKind, IntKind, NativeFnId, NativeTypeId, PrimTy, Program, Res, Resolutions,
+};
 use xur_runtime::{BuiltinType, Registry};
 use xur_span::{Ident, SourceMap, Span, Symbol};
 
@@ -37,17 +39,8 @@ impl InferredTy {
                 PrimTy::Bool => BuiltinType::Bool,
                 PrimTy::Str => BuiltinType::Str,
                 PrimTy::Bytes => BuiltinType::Bytes,
-                PrimTy::I8
-                | PrimTy::I16
-                | PrimTy::I32
-                | PrimTy::I64
-                | PrimTy::Isize
-                | PrimTy::U8
-                | PrimTy::U16
-                | PrimTy::U32
-                | PrimTy::U64
-                | PrimTy::Usize => BuiltinType::Int,
-                PrimTy::F32 | PrimTy::F64 => BuiltinType::Float,
+                PrimTy::Int(_) => BuiltinType::Int,
+                PrimTy::Float(_) => BuiltinType::Float,
                 PrimTy::Map => BuiltinType::Map,
                 PrimTy::Record => BuiltinType::Record,
                 PrimTy::Type => return None,
@@ -197,7 +190,7 @@ impl InferredTy {
         }
         if let Ok(list) = shape.def.into_list() {
             let elem = Self::from_shape(list.t(), registry, resolutions);
-            if matches!(elem, Self::Prim(PrimTy::U8)) {
+            if matches!(elem, Self::Prim(PrimTy::Int(IntKind::U8))) {
                 return Self::Prim(PrimTy::Bytes);
             }
             return Self::List(Some(Box::new(elem)));
@@ -567,8 +560,8 @@ pub fn infer_expr_type(
     match &expr.kind {
         ExprKind::Lit(lit) => match &lit.kind {
             LitKind::Str(_) => Some(InferredTy::Prim(PrimTy::Str)),
-            LitKind::Int(_) => Some(InferredTy::Prim(PrimTy::I64)),
-            LitKind::Float(_) => Some(InferredTy::Prim(PrimTy::F64)),
+            LitKind::Int(_) => Some(InferredTy::Prim(PrimTy::Int(IntKind::I64))),
+            LitKind::Float(_) => Some(InferredTy::Prim(PrimTy::Float(FloatKind::F64))),
             LitKind::Bool(_) => Some(InferredTy::Prim(PrimTy::Bool)),
             LitKind::ByteStr(_) => Some(InferredTy::Prim(PrimTy::Bytes)),
             LitKind::Err => None,
@@ -736,7 +729,7 @@ pub fn infer_expr_type(
             match col_ty {
                 InferredTy::List(Some(inner)) => Some(*inner),
                 InferredTy::Prim(PrimTy::Str) => Some(InferredTy::Prim(PrimTy::Str)),
-                InferredTy::Prim(PrimTy::Bytes) => Some(InferredTy::Prim(PrimTy::U8)),
+                InferredTy::Prim(PrimTy::Bytes) => Some(InferredTy::Prim(PrimTy::Int(IntKind::U8))),
                 _ => None,
             }
         }
@@ -955,7 +948,7 @@ pub fn infer_iter_element_type(
     local_types: &HashMap<NodeId, InferredTy>,
 ) -> Option<InferredTy> {
     match &iter.kind {
-        ExprKind::Range(..) => Some(InferredTy::Prim(PrimTy::I64)),
+        ExprKind::Range(..) => Some(InferredTy::Prim(PrimTy::Int(IntKind::I64))),
         ExprKind::List(elems) => {
             let mut seen = Vec::new();
             for e in elems {
@@ -979,7 +972,9 @@ pub fn infer_iter_element_type(
             }
             match infer_expr_type(iter, resolutions, items, registry, local_types) {
                 Some(InferredTy::List(Some(inner))) => return Some(*inner),
-                Some(InferredTy::Prim(PrimTy::Bytes)) => return Some(InferredTy::Prim(PrimTy::U8)),
+                Some(InferredTy::Prim(PrimTy::Bytes)) => {
+                    return Some(InferredTy::Prim(PrimTy::Int(IntKind::U8)));
+                }
                 Some(InferredTy::Prim(PrimTy::Str)) => return Some(InferredTy::Prim(PrimTy::Str)),
                 _ => {}
             }

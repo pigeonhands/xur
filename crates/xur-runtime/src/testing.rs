@@ -107,9 +107,9 @@ impl Context for TestCx<'_> {
         match value {
             Value::Int(i) => i.rt_type(),
             Value::Float(f) => f.rt_type(),
-            Value::Bool(_) => xur_resolve::RtType::Bool,
-            Value::Str(_) => xur_resolve::RtType::Str,
-            Value::Bytes(_) => xur_resolve::RtType::Bytes,
+            Value::Bool(_) => xur_resolve::RtType::Prim(xur_resolve::PrimTy::Bool),
+            Value::Str(_) => xur_resolve::RtType::Prim(xur_resolve::PrimTy::Str),
+            Value::Bytes(_) => xur_resolve::RtType::Prim(xur_resolve::PrimTy::Bytes),
             _ => xur_resolve::RtType::Any,
         }
     }

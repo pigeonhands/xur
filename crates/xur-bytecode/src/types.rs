@@ -47,33 +47,13 @@ fn rt_type_or_any(resolutions: &Resolutions, ty: &Ty) -> RtType {
                 None => RtType::Unit,
             }),
         },
-        TyKind::Record => RtType::Record,
+        TyKind::Record => RtType::Prim(PrimTy::Record),
         TyKind::Infer | TyKind::ImplicitSelf | TyKind::Err => RtType::Any,
     }
 }
 
 pub(crate) fn prim_rt_type(prim: PrimTy) -> RtType {
-    let int = |name, min, max| RtType::Int { name, min, max };
-    match prim {
-        PrimTy::Bool => RtType::Bool,
-        PrimTy::Str => RtType::Str,
-        PrimTy::Bytes => RtType::Bytes,
-        PrimTy::F32 => RtType::Float { name: "f32" },
-        PrimTy::F64 => RtType::Float { name: "f64" },
-        PrimTy::U8 => int("u8", 0, u8::MAX as i128),
-        PrimTy::U16 => int("u16", 0, u16::MAX as i128),
-        PrimTy::U32 => int("u32", 0, u32::MAX as i128),
-        PrimTy::U64 => int("u64", 0, u64::MAX as i128),
-        PrimTy::Usize => int("usize", 0, u64::MAX as i128),
-        PrimTy::I8 => int("i8", i8::MIN as i128, i8::MAX as i128),
-        PrimTy::I16 => int("i16", i16::MIN as i128, i16::MAX as i128),
-        PrimTy::I32 => int("i32", i32::MIN as i128, i32::MAX as i128),
-        PrimTy::I64 => int("i64", i64::MIN as i128, i64::MAX as i128),
-        PrimTy::Isize => int("isize", i64::MIN as i128, i64::MAX as i128),
-        PrimTy::Map => RtType::Map,
-        PrimTy::Record => RtType::Record,
-        PrimTy::Type => RtType::Type,
-    }
+    RtType::Prim(prim)
 }
 
 /// How a written type is named at runtime, e.g. by `type_name`: `u32`,
