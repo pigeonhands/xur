@@ -4,9 +4,13 @@
 //!
 //! ```text
 //! struct Opts {
-//!     #[range(0, 100)] volume: web::Slider<u8>,
+//!     #[range(0, 100)]
+//!     volume: web::Slider<u8>,
+//!
 //!     notes: web::TextArea,
-//!     #[options("hex", "text")] view: web::Select,
+//!
+//!     #[options("hex", "text")]
+//!     view: web::Select,
 //! }
 //! fn web_widget(opts: Opts) -> web::Node {
 //!     web::kv([("volume", opts.volume.get()), ("view", opts.view.get())])

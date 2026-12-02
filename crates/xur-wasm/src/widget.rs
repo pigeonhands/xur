@@ -451,8 +451,13 @@ mod tests {
         }
 
         struct WebOpts {
-            #[range(0, 10)] #[label("How many")] value: web::Slider<u8>,
-            #[placeholder("say something")] str_value: str,
+            #[range(0, 10)]
+            #[label("How many")]
+            value: web::Slider<u8>,
+
+            #[placeholder("say something")]
+            str_value: str,
+
             list_items: [ListItem],
         }
 
@@ -549,8 +554,13 @@ mod tests {
             struct Opts {
                 notes: web::TextArea,
                 secret: web::Password,
-                #[options("hex", "text")] view: web::Select,
-                #[options("a", "b")] pick: web::Radio,
+
+                #[options("hex", "text")]
+                view: web::Select,
+
+                #[options("a", "b")]
+                pick: web::Radio,
+
                 colour: web::Color,
                 day: web::Date,
                 data: web::Hex,
@@ -558,7 +568,9 @@ mod tests {
                 ratio: web::Slider<f64>,
                 mode: Mode,
                 on: bool,
-                #[default(3)] n: i32,
+
+                #[default(3)]
+                n: i32,
             }
             fn web_widget(o: Opts, extra: f64) -> web::Node {
                 web::text(std::fmt::format("{} {} {} {} {} {} {} {}:{} {} {} {} {} {}",

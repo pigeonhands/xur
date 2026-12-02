@@ -180,8 +180,13 @@ item of the output's `html`.
 ```rust
 struct Person { name: str, age: u8 }
 struct Opts {
-    #[range(0, 10)] #[label("How many")] count: web::Slider<u8>,
-    #[options("table", "list")] view: web::Select,
+    #[range(0, 10)]
+    #[label("How many")]
+    count: web::Slider<u8>,
+
+    #[options("table", "list")]
+    view: web::Select,
+
     people: [Person],
 }
 fn web_widget(opts: Opts) -> web::Node {
