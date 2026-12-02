@@ -29,7 +29,7 @@ mod asm;
 #[cfg(feature = "re-demangle")]
 mod demangle;
 #[cfg(feature = "re-dotnet")]
-mod dotnet;
+pub mod dotnet;
 #[allow(unused)]
 mod flags;
 #[cfg(feature = "re-image")]

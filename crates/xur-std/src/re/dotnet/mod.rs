@@ -21,6 +21,11 @@ mod runtime;
 mod sig;
 mod types;
 
+pub use types::{
+    DotnetEvent, DotnetField, DotnetMethodBody, DotnetMethodEntry, DotnetModule, DotnetParam,
+    DotnetProperty, DotnetTypeDef,
+};
+
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 

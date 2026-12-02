@@ -1,5 +1,10 @@
 //! The opaque values scripts get from `std::re::dotnet`: handles on a
 //! module, its entries (types, methods, fields, ...), signatures and IL.
+//!
+//! A host can make them too, around a module or entry it keeps itself:
+//! the handles share state (hao's entries are `Arc`s, and a module is behind
+//! an `Arc<Mutex<..>>`), so what a script changes through one is what the
+//! host sees, and the other way round.
 
 use std::sync::{Arc, Mutex};
 
@@ -8,7 +13,7 @@ use hao::prelude::*;
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub(crate) struct DotnetModule(pub(crate) Arc<Mutex<hao::Module>>);
+pub struct DotnetModule(pub(crate) Arc<Mutex<hao::Module>>);
 
 impl std::fmt::Display for DotnetModule {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -18,7 +23,7 @@ impl std::fmt::Display for DotnetModule {
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub(crate) struct DotnetEmitter(pub(crate) Arc<Mutex<Option<hao::dotnet::il::Emitter>>>);
+pub struct DotnetEmitter(pub(crate) Arc<Mutex<Option<hao::dotnet::il::Emitter>>>);
 
 impl std::fmt::Display for DotnetEmitter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -28,7 +33,7 @@ impl std::fmt::Display for DotnetEmitter {
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub(crate) struct DotnetToken(pub(crate) MemberToken);
+pub struct DotnetToken(pub(crate) MemberToken);
 
 impl std::fmt::Display for DotnetToken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -38,7 +43,7 @@ impl std::fmt::Display for DotnetToken {
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub(crate) struct DotnetTypeSig(pub(crate) TypeSig);
+pub struct DotnetTypeSig(pub(crate) TypeSig);
 
 impl std::fmt::Display for DotnetTypeSig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -48,7 +53,7 @@ impl std::fmt::Display for DotnetTypeSig {
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub(crate) struct DotnetMethodSig(pub(crate) MethodSig);
+pub struct DotnetMethodSig(pub(crate) MethodSig);
 
 impl std::fmt::Display for DotnetMethodSig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -65,7 +70,7 @@ impl std::fmt::Display for DotnetMethodSig {
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub(crate) struct DotnetTypeDef(pub(crate) Entry<TypeDef>);
+pub struct DotnetTypeDef(pub(crate) Entry<TypeDef>);
 
 impl std::fmt::Display for DotnetTypeDef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -75,7 +80,7 @@ impl std::fmt::Display for DotnetTypeDef {
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub(crate) struct DotnetMethodEntry(pub(crate) Entry<Method>);
+pub struct DotnetMethodEntry(pub(crate) Entry<Method>);
 
 impl std::fmt::Display for DotnetMethodEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -85,7 +90,7 @@ impl std::fmt::Display for DotnetMethodEntry {
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub(crate) struct DotnetMethodBody(pub(crate) hao::dotnet::il::MethodBody);
+pub struct DotnetMethodBody(pub(crate) hao::dotnet::il::MethodBody);
 
 impl std::fmt::Display for DotnetMethodBody {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -95,7 +100,7 @@ impl std::fmt::Display for DotnetMethodBody {
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub(crate) struct DotnetTypeRef(pub(crate) hao::dotnet::entries::TypeDefOrRef);
+pub struct DotnetTypeRef(pub(crate) hao::dotnet::entries::TypeDefOrRef);
 
 impl std::fmt::Display for DotnetTypeRef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -105,7 +110,7 @@ impl std::fmt::Display for DotnetTypeRef {
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub(crate) struct DotnetField(pub(crate) Entry<Field>);
+pub struct DotnetField(pub(crate) Entry<Field>);
 
 impl std::fmt::Display for DotnetField {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -115,7 +120,7 @@ impl std::fmt::Display for DotnetField {
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub(crate) struct DotnetProperty(pub(crate) Entry<Property>);
+pub struct DotnetProperty(pub(crate) Entry<Property>);
 
 impl std::fmt::Display for DotnetProperty {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -125,7 +130,7 @@ impl std::fmt::Display for DotnetProperty {
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub(crate) struct DotnetEvent(pub(crate) Entry<Event>);
+pub struct DotnetEvent(pub(crate) Entry<Event>);
 
 impl std::fmt::Display for DotnetEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -135,10 +140,44 @@ impl std::fmt::Display for DotnetEvent {
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub(crate) struct DotnetParam(pub(crate) Entry<Param>);
+pub struct DotnetParam(pub(crate) Entry<Param>);
 
 impl std::fmt::Display for DotnetParam {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Param({})", self.0.get().name)
+    }
+}
+
+impl DotnetModule {
+    /// A script handle on a module the host keeps too.
+    pub fn from_shared(module: Arc<Mutex<hao::Module>>) -> Self {
+        Self(module)
+    }
+
+    /// The module this handle shares.
+    pub fn shared(&self) -> Arc<Mutex<hao::Module>> {
+        Arc::clone(&self.0)
+    }
+}
+
+impl DotnetTypeDef {
+    /// A script handle on a type the host has.
+    pub fn from_entry(entry: Entry<TypeDef>) -> Self {
+        Self(entry)
+    }
+
+    pub fn entry(&self) -> &Entry<TypeDef> {
+        &self.0
+    }
+}
+
+impl DotnetMethodEntry {
+    /// A script handle on a method the host has.
+    pub fn from_entry(entry: Entry<Method>) -> Self {
+        Self(entry)
+    }
+
+    pub fn entry(&self) -> &Entry<Method> {
+        &self.0
     }
 }

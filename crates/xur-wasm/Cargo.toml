@@ -25,3 +25,7 @@ console_error_panic_hook = "0.1"
 # Not used directly: turn on the browser backends of crates xur-std uses.
 getrandom = { version = "0.3", features = ["wasm_js"] }
 chrono = { version = "0.4", default-features = false, features = ["wasmbind", "clock"] }
+
+[dev-dependencies]
+# Tests that share a .NET module between Rust and a script.
+hao = { version = "0.0.19", features = ["reflect"] }

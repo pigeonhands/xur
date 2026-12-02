@@ -540,6 +540,41 @@ mod tests {
     }
 
     #[test]
+    fn scripts_and_hosts_share_a_dotnet_module() {
+        use std::sync::{Arc, Mutex};
+        use xur::std::re::dotnet::DotnetModule;
+
+        let shared = Arc::new(Mutex::new(hao::Module::new(
+            "Host",
+            hao::prelude::ModuleKind::Dll,
+            hao::prelude::TargetRuntime::NetCore(9),
+        )));
+        let s = session(&[(
+            "/main.xur",
+            r#"
+            use std::re::dotnet;
+            fn main() {
+                let m = host::module();
+                m.add_type(dotnet::static_class(m, "App", "Added"));
+            }"#,
+        )]);
+        let handle = DotnetModule::from_shared(Arc::clone(&shared));
+        s.registry()
+            .module("host")
+            .function("module", move || handle.clone());
+        let out = s.run("/main.xur");
+        assert!(out.ok, "{}{:?}", out.stderr, out.diagnostics);
+        // The script's edit is in the host's module.
+        let module = shared.lock().unwrap();
+        assert!(
+            module
+                .all_types()
+                .iter()
+                .any(|t| t.get().full_name() == "App.Added")
+        );
+    }
+
+    #[test]
     fn hosts_add_modules_through_the_registry() {
         let s = session(&[(
             "/main.xur",
