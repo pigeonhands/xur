@@ -237,15 +237,19 @@ type Input =
 	| { kind: 'enum'; name: string; variants: string[] } // unit variants
 	| { kind: 'slider'; float: boolean; min: number; max: number; step: number }
 	| { kind: 'select' | 'radio'; options: string[] } // #[options(...)]
-	| { kind: 'text_area' | 'password' | 'color' | 'date' | 'hex' | 'file' }
+	| { kind: 'text_area' | 'password' | 'color' | 'date' | 'hex' }
+	| { kind: 'file'; current?: true } // #[current]: start as the file being viewed
 	| { kind: 'unsupported'; ty: string };
 ```
 
 Values are plain JSON: numbers, strings (hex for `bytes` and `web::Hex`,
 `YYYY-MM-DD` for `web::Date`, `#rrggbb` for `web::Color`), an object for a
 struct, an array for a list, a variant's name for an enum, and
-`{ name, base64 }` for a `web::File`. Each `web::` input type's `get()`
-returns the value (`web::File` also has `name()`).
+for a `web::File` either `{ name, path }` (a workspace file, read in the
+worker so the page needn't copy it) or `{ name, base64 }` (an upload). Each
+`web::` input type's `get()` returns the value (`web::File` also has
+`name()`). A `web::File` marked `#[current]` should start as the file
+being viewed, when there is one.
 
 ### Action links
 

@@ -10,6 +10,9 @@
 //!
 //!     #[options("hexdump", "table")]
 //!     mode: web::Select,
+//!
+//!     #[current]
+//!     file: web::File,
 //! }
 //! ```
 
@@ -54,11 +57,17 @@ pub struct Default {
     pub flag: Option<bool>,
 }
 
+/// `#[current]`: a `web::File` starts as the file being viewed (the active
+/// editor tab, or what the app shows), when there is one.
+#[derive(Facet, Debug, Clone, PartialEq)]
+pub struct Current {}
+
 pub fn register(module: &mut ModuleBuilder<'_>) {
     module
         .register_attribute::<Range>("range", AttributeKind::Field)
         .register_attribute::<Options>("options", AttributeKind::Field)
         .register_attribute::<Label>("label", AttributeKind::Field)
         .register_attribute::<Placeholder>("placeholder", AttributeKind::Field)
-        .register_attribute::<Default>("default", AttributeKind::Field);
+        .register_attribute::<Default>("default", AttributeKind::Field)
+        .register_attribute::<Current>("current", AttributeKind::Field);
 }

@@ -535,6 +535,33 @@ mod tests {
     }
 
     #[test]
+    fn a_widget_file_can_start_as_the_file_being_viewed() {
+        let s = session(&[(
+            "/widget/pick.xur",
+            r#"
+            struct Pick {
+                #[current]
+                viewed: web::File,
+                other: web::File,
+            }
+            fn web_widget(pick: Pick) -> web::Node { web::text(pick.viewed.name()) }
+            "#,
+        )]);
+        let schema = serde_json::to_value(s.widget_schema("/widget/pick.xur")).unwrap();
+        let fields = &schema["params"][0]["input"]["fields"];
+        assert_eq!(
+            fields[0]["input"],
+            serde_json::json!({ "kind": "file", "current": true }),
+            "{schema}"
+        );
+        assert_eq!(
+            fields[1]["input"],
+            serde_json::json!({ "kind": "file" }),
+            "{schema}"
+        );
+    }
+
+    #[test]
     fn a_widget_file_comes_by_path_or_as_base64() {
         let s = session(&[(
             "/widget/size.xur",

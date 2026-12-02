@@ -83,8 +83,12 @@ pub enum Input {
     },
     Color,
     Date,
-    /// A workspace file or an upload: `{ name, base64 }`.
-    File,
+    /// A workspace file (`{ name, path }`) or an upload (`{ name, base64 }`);
+    /// `current` starts it as the file being viewed (`#[current]`).
+    File {
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        current: bool,
+    },
     Hex,
     /// Any JSON value.
     Any,
@@ -112,6 +116,7 @@ struct Attrs {
     label: Option<attrs::Label>,
     placeholder: Option<attrs::Placeholder>,
     default: Option<attrs::Default>,
+    current: bool,
 }
 
 impl Attrs {
@@ -124,6 +129,9 @@ impl Attrs {
             label: resolutions.attribute(target, "label").cloned(),
             placeholder: resolutions.attribute(target, "placeholder").cloned(),
             default: resolutions.attribute(target, "default").cloned(),
+            current: resolutions
+                .attribute::<attrs::Current>(target, "current")
+                .is_some(),
         }
     }
 
@@ -260,7 +268,9 @@ fn native_input(name: &str, arg: Option<&TypeSig>, attrs: &Attrs) -> Input {
         },
         "Color" => Input::Color,
         "Date" => Input::Date,
-        "File" => Input::File,
+        "File" => Input::File {
+            current: attrs.current,
+        },
         "Hex" => Input::Hex,
         other => Input::Unsupported {
             ty: format!("web::{other}"),
