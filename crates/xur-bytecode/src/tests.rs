@@ -246,3 +246,109 @@ fn jit_policy_from_attribute() {
         JitPolicy::Eager
     );
 }
+
+/// The signature of `name` in a program made of `src`.
+fn signature(src: &str, name: &str) -> crate::FnSig {
+    let loader = MemoryFileLoader::new([("main.xur", src)]);
+    let (program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(loader),
+        Box::new(xur_std::registry()),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:#?}");
+    let items = ItemIndex::new(&program);
+    crate::fn_signature(&program, &items, name).expect("a function")
+}
+
+#[test]
+fn signature_of_struct_params() {
+    use crate::{AttrArg, TypeSig};
+    let sig = signature(
+        "use std::cell;
+        enum Mode { Hex, Text, Rgb(u8, u8, u8) }
+        struct Item { name: str, age: u8 }
+        struct Opts {
+            #[range(0, 100, step = 5)] level: cell::Cell<u8>,
+            items: [Item],
+            mode: Mode,
+        }
+        fn widget(opts: Opts, scale: f64, (a, b): (i32, bool)) -> str { \"\" }",
+        "widget",
+    );
+    assert_eq!(sig.params.len(), 3);
+    assert_eq!(sig.params[0].name, "opts");
+    assert_eq!(sig.params[2].name, "_");
+    assert_eq!(sig.ret, TypeSig::Str);
+    assert_eq!(sig.params[1].ty, TypeSig::Float { name: "f64" });
+    assert!(matches!(&sig.params[2].ty, TypeSig::Tuple(tys) if tys.len() == 2));
+
+    let TypeSig::Struct { name, fields, .. } = &sig.params[0].ty else {
+        panic!("{:?}", sig.params[0].ty);
+    };
+    assert_eq!(name, "Opts");
+    let names: Vec<_> = fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["level", "items", "mode"]);
+
+    // A native type keeps its type argument, and the field its attribute.
+    let TypeSig::Native { args, .. } = &fields[0].ty else {
+        panic!("{:?}", fields[0].ty);
+    };
+    assert_eq!(
+        args[0],
+        TypeSig::Int {
+            name: "u8",
+            min: 0,
+            max: 255
+        }
+    );
+    let range = &fields[0].attrs[0];
+    assert_eq!(range.name, "range");
+    assert_eq!((range.number(0), range.number(1)), (Some(0.0), Some(100.0)));
+    assert_eq!(range.named("step"), Some(&AttrArg::Int(5)));
+
+    // A list keeps its element type, here a struct with its fields.
+    let TypeSig::List(item) = &fields[1].ty else {
+        panic!("{:?}", fields[1].ty);
+    };
+    let TypeSig::Struct {
+        fields: item_fields,
+        ..
+    } = &**item
+    else {
+        panic!("{item:?}");
+    };
+    assert_eq!(
+        item_fields[1].ty,
+        TypeSig::Int {
+            name: "u8",
+            min: 0,
+            max: 255
+        }
+    );
+
+    // Enums list their variants, marking which carry data.
+    let TypeSig::Enum { variants, .. } = &fields[2].ty else {
+        panic!("{:?}", fields[2].ty);
+    };
+    let variants: Vec<_> = variants.iter().map(|v| (v.name.as_str(), v.unit)).collect();
+    assert_eq!(variants, [("Hex", true), ("Text", true), ("Rgb", false)]);
+}
+
+#[test]
+fn signature_stops_at_recursive_structs() {
+    let sig = signature(
+        "struct Node { value: i64, children: [Node] }
+        fn walk(node: Node) {}",
+        "walk",
+    );
+    let crate::TypeSig::Struct { fields, .. } = &sig.params[0].ty else {
+        panic!();
+    };
+    assert!(matches!(
+        &fields[1].ty,
+        crate::TypeSig::List(inner) if matches!(**inner, crate::TypeSig::Recursive { .. })
+    ));
+    assert_eq!(sig.ret, crate::TypeSig::Unit);
+}
