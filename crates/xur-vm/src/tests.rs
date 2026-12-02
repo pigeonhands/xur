@@ -1508,3 +1508,93 @@ fn call_fn_passes_arguments() {
     let err = vm.call_fn("fails", vec![]).unwrap().unwrap_err();
     assert!(err.into_message().contains("fails returned an error"));
 }
+
+#[test]
+fn registered_attributes_take_plain_literals_and_lists_on_fields() {
+    use facet::Facet;
+    use xur_resolve::{AttrTarget, AttributeKind, DefKind, Namespace, Res};
+    use xur_span::Symbol;
+
+    // `#[range(0, 100)]`, `#[range(0.5, 2, step = 0.5)]`: plain literals fill
+    // fields in order; a whole number is fine for a float.
+    #[derive(Facet, Debug, PartialEq)]
+    struct Range {
+        min: f64,
+        max: f64,
+        step: Option<f64>,
+    }
+    // `#[choices("a", "b")]`: a list field takes the rest.
+    #[derive(Facet, Debug, PartialEq)]
+    struct Choices {
+        values: Vec<String>,
+    }
+
+    let registry = Arc::new(xur_std::registry());
+    registry
+        .module("std")
+        .register_attribute::<Range>("range", AttributeKind::Field)
+        .register_attribute::<Choices>("choices", AttributeKind::Field);
+
+    let src = "struct S {
+            #[range(0, 100)] a: i64,
+            b: i64,
+            #[range(0.5, 2, step = 0.5)] #[choices(\"x\", \"y\")] c: f64,
+        }";
+    let (program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(MemoryFileLoader::new([("main.xur", src)])),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:#?}");
+    let resolutions = program.resolutions();
+    let root = resolutions.module_defs[program.krate.root.0];
+    let Some(Res::Def(DefKind::Struct, def)) =
+        resolutions.lookup(root, Namespace::Type, Symbol::intern("S"))
+    else {
+        panic!("no struct S");
+    };
+    let range = |i| resolutions.attribute::<Range>(AttrTarget::Field(def, i), "range");
+    assert_eq!(
+        range(0),
+        Some(&Range {
+            min: 0.0,
+            max: 100.0,
+            step: None
+        })
+    );
+    assert_eq!(range(1), None);
+    assert_eq!(
+        range(2),
+        Some(&Range {
+            min: 0.5,
+            max: 2.0,
+            step: Some(0.5)
+        })
+    );
+    assert_eq!(
+        resolutions.attribute::<Choices>(AttrTarget::Field(def, 2), "choices"),
+        Some(&Choices {
+            values: vec!["x".into(), "y".into()]
+        })
+    );
+
+    // Too many literals is an error at the attribute.
+    let (_, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(MemoryFileLoader::new([(
+            "main.xur",
+            "struct T { #[range(1, 2, 3, 4)] a: i64 }",
+        )])),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.message.contains("invalid `#[range]`: too many arguments")),
+        "{diags:#?}"
+    );
+}

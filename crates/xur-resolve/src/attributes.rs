@@ -47,11 +47,13 @@ pub enum AttrLit {
 /// A normalized `#[name(...)]` attribute's arguments, free of the AST and of
 /// facet so it can cross from resolution to the runtime parser (mirroring how
 /// `MacroTrigger` carries `attr_args`). Bare words (`always`, `strict`) go in
-/// `words`; `name = lit` pairs (`offset = 100`) go in `pairs`.
+/// `words`; `name = lit` pairs (`offset = 100`) go in `pairs`; plain literals
+/// (`0, 100` in `#[range(0, 100)]`) go in `args`, in order.
 #[derive(Debug, Clone, Default)]
 pub struct AttrInput {
     pub words: Vec<String>,
     pub pairs: Vec<(String, AttrLit)>,
+    pub args: Vec<AttrLit>,
     pub span: Option<Span>,
 }
 
