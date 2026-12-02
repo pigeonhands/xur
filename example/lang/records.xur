@@ -1,8 +1,12 @@
-// Record methods: get_field, set_field, get_method, set_method, fields.
+// Record methods: get_field, set_field, get_method, set_method, fields,
+// and struct <-> record coercion.
 //
 //     xur run example/lang/records.xur
 
 use std::io;
+use std::any;
+
+struct Point { x: i64, y: i64 }
 
 fn greet(name: str) {
     io::println("hello, {}!", name);
@@ -55,6 +59,18 @@ fn main() -> Result<()> {
         Some(f) => f(r5),
         None    => io::println("no describe method"),
     }
+
+    // Structs and records convert both ways; `any::type_of` proves it.
+    let p = Point { x: 3, y: 4 };
+    io::println("struct     {}  (type_of = {})", p, any::type_of(p));
+
+    // struct -> record: `any::record` drops the nominal type (now untyped `_`).
+    let rec = any::record(p);
+    io::println("-> record  {}  (type_of = {})", rec, any::type_of(rec));
+
+    // record -> struct: a type annotation coerces the record back by field name.
+    let p2: Point = rec;
+    io::println("-> struct  {}  (type_of = {})", p2, any::type_of(p2));
 
     Ok(())
 }
