@@ -61,6 +61,15 @@ fn to_js(value: &impl Serialize) -> JsValue {
 #[wasm_bindgen]
 pub struct XurSession(Session);
 
+// Not exported to JavaScript: for a host crate's own `#[wasm_bindgen]`
+// functions, which can take `&XurSession` and add modules to its registry.
+impl XurSession {
+    /// The session behind this object.
+    pub fn session(&self) -> &Session {
+        &self.0
+    }
+}
+
 #[wasm_bindgen]
 impl XurSession {
     #[wasm_bindgen(constructor)]
@@ -98,15 +107,6 @@ impl XurSession {
         let sink = handler.is_some().then_some(send_event as EventSink);
         EVENT_HANDLER.with(|slot| *slot.borrow_mut() = handler);
         self.0.set_event_sink(sink);
-    }
-
-    /// Sets what the page is showing, for `web::view`: `{ current?, files?,
-    /// selection? }` (the file viewed, the open files, what's selected).
-    pub fn set_view(&self, view: JsValue) -> Result<(), JsError> {
-        let view = serde_wasm_bindgen::from_value(view)
-            .map_err(|e| JsError::new(&format!("set_view: {e}")))?;
-        self.0.set_view(view);
-        Ok(())
     }
 
     /// Runs the program rooted at `entry`; returns a `RunOutput`.

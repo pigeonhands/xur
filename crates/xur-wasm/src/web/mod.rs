@@ -9,8 +9,6 @@
 //! event (the value as JSON) is collected in the run's output and passed to
 //! the page's event handler as it happens.
 //!
-//! `web::view` tells a script what the page is showing (see [`view`]).
-//!
 //! ```text
 //! web::show(web::row([
 //!     web::card("DOS header", web::kv(#{"magic": "MZ", "e_lfanew": 0x80})),
@@ -22,7 +20,6 @@ pub mod attrs;
 mod data;
 pub mod inputs;
 mod layout;
-pub mod view;
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -54,7 +51,7 @@ impl Render {
             .push(html);
     }
 
-    fn clear(&self) {
+    pub fn clear(&self) {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -81,19 +78,18 @@ pub type EventSink = fn(&Event);
 #[derive(Clone, Default)]
 pub struct Events {
     list: Arc<Mutex<Vec<Event>>>,
-    sink: Option<EventSink>,
+    sink: Arc<Mutex<Option<EventSink>>>,
 }
 
 impl Events {
-    pub fn new(sink: Option<EventSink>) -> Self {
-        Self {
-            list: Arc::default(),
-            sink,
-        }
+    /// Who to tell of each event as it's emitted, if anyone.
+    pub fn set_sink(&self, sink: Option<EventSink>) {
+        *self.sink.lock().unwrap_or_else(PoisonError::into_inner) = sink;
     }
 
     fn push(&self, event: Event) {
-        if let Some(sink) = self.sink {
+        let sink = *self.sink.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(sink) = sink {
             sink(&event);
         }
         self.list

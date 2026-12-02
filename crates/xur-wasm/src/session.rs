@@ -17,7 +17,6 @@ use xur::span::{SourceMap, Span};
 use xur::vm::Vm;
 
 use crate::vfs::{Change, SharedFs, normalize};
-use crate::web::view::{SharedView, View};
 use crate::web::{self, Event, EventSink, Events, Render};
 use crate::widget::{self, Field, WIDGET_FN};
 
@@ -97,10 +96,12 @@ impl Write for Captured {
 
 pub struct Session {
     fs: SharedFs,
-    /// Told of each `web::emit` as it happens.
-    event_sink: Option<EventSink>,
-    /// What the page is showing, for `web::view`.
-    view: SharedView,
+    /// What the current run has shown and emitted; emptied as each run starts.
+    render: Render,
+    events: Events,
+    /// The modules scripts see, built once; a host adds its own through
+    /// [`Session::registry`].
+    registry: Arc<Registry>,
 }
 
 impl Default for Session {
@@ -108,10 +109,19 @@ impl Default for Session {
         // Lets scripts tell where they run (`std::xur::invoked_by()`);
         // only the first call takes effect.
         xur::std::set_invoked_by("web");
+        let fs = SharedFs::default();
+        let render = Render::default();
+        let events = Events::default();
+        // The standard library as the browser has it: xur-std without its
+        // host-OS modules, plus our replacements and `web`.
+        let registry = xur::std::registry();
+        crate::std::register(&registry, &fs);
+        crate::web::register(&registry, &render, &events);
         Self {
-            fs: SharedFs::default(),
-            event_sink: None,
-            view: SharedView::default(),
+            fs,
+            render,
+            events,
+            registry: Arc::new(registry),
         }
     }
 }
@@ -124,22 +134,13 @@ impl Session {
     /// Calls `sink` with each event a run emits, as it is emitted (they are
     /// also in the run's output).
     pub fn set_event_sink(&mut self, sink: Option<EventSink>) {
-        self.event_sink = sink;
+        self.events.set_sink(sink);
     }
 
-    /// Sets what the page is showing, which later runs see through `web::view`.
-    pub fn set_view(&self, view: View) {
-        self.view.set(view);
-    }
-
-    /// The standard library as the browser has it: xur-std without its
-    /// host-OS modules, plus our replacements and `web`.
-    fn registry(&self, render: &Render, events: &Events) -> Arc<Registry> {
-        let registry = xur::std::registry();
-        crate::std::register(&registry, &self.fs);
-        crate::web::register(&registry, render, events);
-        crate::web::view::register(&registry, &self.view);
-        Arc::new(registry)
+    /// The modules scripts can use. A host adds its own here (with
+    /// `registry.module("name")`); runs after that see them.
+    pub fn registry(&self) -> &Registry {
+        &self.registry
     }
 
     /// Compiles the program rooted at `entry` and runs its `main`.
@@ -151,7 +152,7 @@ impl Session {
     /// parameters, as fields to fill in.
     pub fn widget_schema(&self, path: &str) -> WidgetSchema {
         let path = normalize(path);
-        let registry = self.registry(&Render::default(), &Events::default());
+        let registry = Arc::clone(&self.registry);
         let loaded = Program::load(
             Path::new(&path),
             Box::new(self.fs.clone()),
@@ -198,9 +199,11 @@ impl Session {
     fn execute(&self, entry: &str, widget: Option<&serde_json::Value>) -> RunOutput {
         let started = Instant::now();
         let entry = normalize(entry);
-        let render = Render::default();
-        let events = Events::new(self.event_sink);
-        let registry = self.registry(&render, &events);
+        let (render, events) = (&self.render, &self.events);
+        // Nothing from an earlier run (one that failed partway, say).
+        render.clear();
+        events.take();
+        let registry = Arc::clone(&self.registry);
 
         let mut out = RunOutput {
             ok: false,
@@ -334,7 +337,7 @@ impl Session {
     /// The bytecode of every function and constant in the root module.
     pub fn bytecode(&self, entry: &str) -> Inspection {
         let entry = normalize(entry);
-        let registry = self.registry(&Render::default(), &Events::default());
+        let registry = Arc::clone(&self.registry);
         let loaded = Program::load(
             Path::new(&entry),
             Box::new(self.fs.clone()),
@@ -454,6 +457,36 @@ mod tests {
             session.fs().lock().put(path, src.as_bytes().to_vec());
         }
         session
+    }
+
+    #[test]
+    fn hosts_add_modules_through_the_registry() {
+        let s = session(&[(
+            "/main.xur",
+            "fn main() { std::io::println(\"{}\", host::greeting()); }",
+        )]);
+        s.registry()
+            .module("host")
+            .function("greeting", || "hello from the page".to_owned());
+        let out = s.run("/main.xur");
+        assert!(out.ok, "{}{:?}", out.stderr, out.diagnostics);
+        assert_eq!(out.stdout, "hello from the page\n");
+    }
+
+    #[test]
+    fn runs_dont_see_each_others_output() {
+        let s = session(&[
+            (
+                "/a.xur",
+                "fn main() { web::show(\"a\"); web::emit(\"a\", 1); }",
+            ),
+            ("/b.xur", "fn main() { web::show(\"b\"); }"),
+        ]);
+        let a = s.run("/a.xur");
+        assert_eq!((a.html.len(), a.events.len()), (1, 1));
+        let b = s.run("/b.xur");
+        assert_eq!(b.html, ["b".to_owned()]);
+        assert!(b.events.is_empty());
     }
 
     #[test]

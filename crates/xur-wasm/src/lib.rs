@@ -15,4 +15,8 @@ pub mod widget;
 #[cfg(target_arch = "wasm32")]
 mod bindings;
 
+#[cfg(target_arch = "wasm32")]
+pub use bindings::XurSession;
 pub use session::{Diagnostic, Inspection, RunOutput, Session, WidgetSchema};
+/// The xur this crate is built with, for hosts adding modules ([`Session::registry`]).
+pub use xur;
