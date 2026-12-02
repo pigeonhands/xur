@@ -128,6 +128,27 @@ impl ModuleBuilder<'_> {
         self
     }
 
+    /// Registers an attribute whose arguments parse into `T` (a
+    /// `#[derive(Facet)]` type authored to match its syntax). After
+    /// resolution the parsed value is queryable via
+    /// `resolutions.attribute::<T>(target, name)`.
+    pub fn register_attribute<T>(
+        &mut self,
+        name: &str,
+        kind: xur_resolve::AttributeKind,
+    ) -> &mut Self
+    where
+        T: Facet<'static> + Send + Sync,
+    {
+        let spec = super::attribute::spec::<T>(kind);
+        self.registry.with_inner(|inner| {
+            inner.modules[self.module]
+                .attributes
+                .insert(name.to_owned(), spec);
+        });
+        self
+    }
+
     /// Registers a Rust function or closure whose argument and return
     /// types implement [`Facet`].
     pub fn function<Marker>(&mut self, name: &str, f: impl IntoNativeFn<Marker>) -> &mut Self {

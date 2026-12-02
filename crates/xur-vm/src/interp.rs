@@ -2,9 +2,9 @@
 
 use std::sync::{Arc, Mutex};
 
-#[cfg(feature = "jit")]
-use xur_bytecode::JitPolicy;
 use xur_bytecode::{Constant, DefRef, Function, InstKind, RecordFields, Reg, Terminator, TypeArg};
+#[cfg(feature = "jit")]
+use xur_runtime::JitLevel;
 
 use crate::records::RecordArgs;
 use xur_resolve::{DefId, DefKind, ModuleIdx, Res};
@@ -182,7 +182,10 @@ impl<'s> Interp<'s> {
         // could compile it; otherwise (and for generic calls) it interprets.
         #[cfg(feature = "jit")]
         if type_args.is_empty()
-            && matches!(function.jit, JitPolicy::Always | JitPolicy::Eager)
+            && matches!(
+                self.shared.jit_level(def),
+                Some(JitLevel::Always | JitLevel::Eager)
+            )
             && let Some(compiled) = self.shared.jit_compiled(def, &function)
         {
             let result = self.run_compiled(&compiled, &function, args);

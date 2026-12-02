@@ -1,0 +1,72 @@
+//! Registered attributes: a generic, extensible alternative to hardcoding each
+//! attribute at its own site.
+//!
+//! An attribute is registered on the `Registry` with a `#[derive(Facet)]` type
+//! (see `xur_runtime`), its arguments are parsed into that type during name
+//! resolution, and the typed value is stored per target in
+//! [`crate::Resolutions`] for any consumer to query. This module holds the
+//! facet-free pieces (so `xur-resolve` needn't depend on the runtime): the
+//! kinds, the store key, and the normalized argument input that crosses to the
+//! runtime parser.
+
+use xur_span::Span;
+
+use crate::DefId;
+
+/// Where an attribute is allowed to appear (for validation and to know which
+/// nodes to scan).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttributeKind {
+    Fn,
+    Struct,
+    Enum,
+    Field,
+    Variant,
+}
+
+/// The node an attribute is attached to — the key in the attribute store.
+/// Fields and variants have no `DefId`, so they are keyed by their parent plus
+/// an index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AttrTarget {
+    Item(DefId),
+    Field(DefId, u32),
+    Variant(DefId, u32),
+}
+
+/// A literal in an attribute argument, keeping its kind so the runtime parser
+/// can build a typed value (an int field vs a string field, etc.).
+#[derive(Debug, Clone)]
+pub enum AttrLit {
+    Int(i64),
+    Str(String),
+    Bool(bool),
+    Float(f64),
+}
+
+/// A normalized `#[name(...)]` attribute's arguments, free of the AST and of
+/// facet so it can cross from resolution to the runtime parser (mirroring how
+/// `MacroTrigger` carries `attr_args`). Bare words (`always`, `strict`) go in
+/// `words`; `name = lit` pairs (`offset = 100`) go in `pairs`.
+#[derive(Debug, Clone, Default)]
+pub struct AttrInput {
+    pub words: Vec<String>,
+    pub pairs: Vec<(String, AttrLit)>,
+    pub span: Option<Span>,
+}
+
+/// An error parsing an attribute's arguments into its registered type.
+#[derive(Debug, Clone)]
+pub struct AttrError {
+    pub message: String,
+    pub span: Option<Span>,
+}
+
+impl AttrError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            span: None,
+        }
+    }
+}

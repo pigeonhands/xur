@@ -8,7 +8,7 @@ use xur_ast::{
 use xur_bytecode::{ItemIndex, ItemRef};
 use xur_resolve::{DefId, DefKind, NativeFnId, NativeTypeId, PrimTy, Program, Res, Resolutions};
 use xur_runtime::{BuiltinType, Registry};
-use xur_span::{Ident, Span, Symbol};
+use xur_span::{Ident, SourceMap, Span, Symbol};
 
 #[derive(Clone, PartialEq)]
 pub enum InferredTy {
@@ -425,10 +425,72 @@ impl<'ast> Visitor<'ast> for HintCollector<'ast> {
     }
 }
 
+/// A best-effort `local binding NodeId -> inferred type` map for a module, so
+/// hover can infer a method receiver's type. Seeds typed function parameters
+/// and walks `let` bindings in source order (a later binding may use earlier
+/// ones). This mirrors the inference the inlay-hint handler does inline.
+pub fn module_local_types(
+    module: &xur_ast::Module,
+    resolutions: &Resolutions,
+    items: &ItemIndex,
+    registry: &Registry,
+) -> HashMap<NodeId, InferredTy> {
+    let mut local_types = HashMap::new();
+    for item in &module.items {
+        match &item.kind {
+            ItemKind::Fn(f) => seed_params(&f.decl.inputs, &mut local_types, resolutions),
+            ItemKind::Impl(imp) => {
+                for impl_item in &imp.items {
+                    if let ItemKind::Fn(f) = &impl_item.kind {
+                        seed_params(&f.decl.inputs, &mut local_types, resolutions);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut collector = HintCollector::new();
+    collector.visit_module(module);
+    let mut lets: Vec<&LetBinding> = collector.lets.iter().collect();
+    lets.sort_by_key(|b| b.pat_end);
+    for b in lets {
+        let Some(id) = b.binding_id else { continue };
+        let ty = if let Some(ann) = b.ty {
+            InferredTy::from_ast(ann, resolutions)
+        } else if let Some(ty) = infer_expr_type(b.init, resolutions, items, registry, &local_types)
+        {
+            ty
+        } else {
+            continue;
+        };
+        if !matches!(ty, InferredTy::Infer) {
+            local_types.insert(id, ty);
+        }
+    }
+    local_types
+}
+
+/// Seeds typed `fn` parameters into the local-type map (the pattern's `NodeId`
+/// is what a `Res::Local` reference resolves to).
+fn seed_params(
+    inputs: &[xur_ast::Param],
+    local_types: &mut HashMap<NodeId, InferredTy>,
+    resolutions: &Resolutions,
+) {
+    for p in inputs {
+        if let PatKind::Ident(_) = &p.pat.kind {
+            let ty = InferredTy::from_ast(&p.ty, resolutions);
+            if !matches!(ty, InferredTy::Infer) {
+                local_types.insert(p.pat.id, ty);
+            }
+        }
+    }
+}
+
 pub struct MethodAt {
     pub method_name: String,
     pub method_span: Span,
-    pub receiver_ty: Option<String>,
+    pub receiver_ty: Option<InferredTy>,
 }
 
 pub fn method_at_offset(
@@ -438,15 +500,15 @@ pub fn method_at_offset(
     offset: usize,
 ) -> Option<MethodAt> {
     let resolutions = program.resolutions();
-    let empty = HashMap::new();
     let mut best: Option<MethodAt> = None;
     for module in &program.krate.modules {
+        let local_types = module_local_types(module.ast, resolutions, items, registry);
         let mut collector = MethodCallCollector {
             offset,
             resolutions,
             items,
             registry,
-            local_types: &empty,
+            local_types: &local_types,
             found: Vec::new(),
         };
         collector.visit_module(module.ast);
@@ -486,7 +548,7 @@ impl<'ast> Visitor<'ast> for MethodCallCollector<'_> {
                 self.found.push(MethodAt {
                     method_name: mc.seg.ident.name.to_string(),
                     method_span: ident_span,
-                    receiver_ty: receiver_ty.map(|t| t.display(self.resolutions).to_string()),
+                    receiver_ty,
                 });
             }
         }
@@ -1015,15 +1077,44 @@ fn resolve_method(
     None
 }
 
-pub fn method_signature(
-    receiver_ty: Option<&str>,
+/// Hover text for `receiver.method(...)`. A user- or native-defined method with
+/// a resolvable `Res` reuses the normal signature formatter (so `impl`-block
+/// methods now show); builtin/native-by-name methods (e.g. `str`, `list`) are
+/// formatted from the registry signature.
+pub fn method_hover(
+    receiver: &InferredTy,
     method: &str,
+    resolutions: &Resolutions,
+    items: &ItemIndex,
+    registry: &Registry,
+    sm: &SourceMap,
+) -> Option<String> {
+    if let Some(def) = receiver.def_id()
+        && let Some(res) = resolutions.assoc_fn(def, Symbol::intern(method))
+        && matches!(
+            res,
+            Res::Def(DefKind::Fn, _) | Res::Def(DefKind::NativeFn(_), _)
+        )
+    {
+        return Some(super::hover::describe(
+            res,
+            resolutions,
+            items,
+            registry,
+            sm,
+        ));
+    }
+    native_method_signature(receiver, method, resolutions, registry)
+}
+
+fn native_method_signature(
+    receiver: &InferredTy,
+    method: &str,
+    resolutions: &Resolutions,
     registry: &Registry,
 ) -> Option<String> {
-    let receiver = receiver_ty?;
-    let ty = InferredTy::from_name(receiver);
-    let empty = Resolutions::empty();
-    let id = resolve_method(&ty, method, &empty, registry)?;
+    let id = resolve_method(receiver, method, resolutions, registry)?;
+    let receiver = receiver.display(resolutions).to_string();
     let native_fn = registry.function(id);
     if native_fn.signature.is_none()
         && let Some(raw) = native_fn.raw_sig.as_ref()

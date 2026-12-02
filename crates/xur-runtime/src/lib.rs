@@ -1,5 +1,6 @@
 //! Running Xur programs.
 
+pub mod attrs;
 pub mod convert;
 pub mod doc;
 mod error;
@@ -8,6 +9,7 @@ pub mod reflect;
 pub mod registry;
 mod value;
 
+pub use attrs::JitLevel;
 pub use error::{RunResult, RuntimeError};
 pub use marshal::{
     Describe, Dyn, FromArg, FromValue, IntoXurValue, OneOf, OneOfVariants, Opt, OptionalArg, Raise,

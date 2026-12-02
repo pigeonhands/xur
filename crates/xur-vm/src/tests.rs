@@ -1411,6 +1411,53 @@ fn jit_runs_a_compiled_loop() {
     );
 }
 
+#[test]
+fn a_registered_attribute_parses_and_is_queryable() {
+    use facet::Facet;
+    use xur_resolve::{AttrTarget, AttributeKind, DefKind, Namespace, Res};
+    use xur_span::Symbol;
+
+    // An attribute type authored to match its syntax (name=value fields + a flag).
+    #[derive(Facet, Debug, PartialEq)]
+    struct Probe {
+        level: u64,
+        tag: String,
+        fast: bool,
+    }
+
+    let registry = Arc::new(xur_std::registry());
+    registry
+        .module("std")
+        .register_attribute::<Probe>("probe", AttributeKind::Fn);
+
+    let src = "#[probe(level = 7, tag = \"x\", fast)] fn f() {}";
+    let loader = MemoryFileLoader::new([("main.xur", src)]);
+    let (program, diags) = Program::load(
+        std::path::Path::new("main.xur"),
+        Box::new(loader),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:#?}");
+
+    let resolutions = program.resolutions();
+    let root = resolutions.module_defs[program.krate.root.0];
+    let Some(Res::Def(DefKind::Fn, def)) =
+        resolutions.lookup(root, Namespace::Value, Symbol::intern("f"))
+    else {
+        panic!("no fn f");
+    };
+    assert_eq!(
+        resolutions.attribute::<Probe>(AttrTarget::Item(def), "probe"),
+        Some(&Probe {
+            level: 7,
+            tag: "x".to_owned(),
+            fast: true,
+        })
+    );
+}
+
 /// A VM for `src`, to call its functions from the host.
 fn vm(src: &str) -> Vm {
     let registry = Arc::new(xur_std::registry());

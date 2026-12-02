@@ -14,6 +14,7 @@
 //! Names only ever resolve statically. Members reached through a value
 //! (`math.add`, `point.x`) are not names and are left for later stages.
 
+pub mod attributes;
 mod collect;
 mod def;
 pub(crate) mod expand;
@@ -33,13 +34,16 @@ mod scope;
 #[cfg(test)]
 mod tests;
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use xur_ast::NodeId;
 use xur_errors::Diag;
 use xur_span::{Ident, Symbol};
 
+pub use attributes::{AttrError, AttrInput, AttrLit, AttrTarget, AttributeKind};
 pub use def::{DefData, DefId, DefKind, Definitions, Namespace, PrimTy, Res};
 pub use lang::LangItems;
 pub use loader::{Crate, LoadedModule, ModuleIdx};
@@ -78,6 +82,11 @@ pub struct Resolutions {
     lazy_natives: HashMap<DefId, Vec<String>>,
     /// Repr enum variants (native and xur-defined), keyed by their DefId.
     pub repr_values: HashMap<DefId, i64>,
+    /// Parsed values of registered attributes, keyed by the node they are on
+    /// and the attribute name. The value is the `#[derive(Facet)]` type the
+    /// attribute was registered with, type-erased (downcast via
+    /// [`Resolutions::attribute`]).
+    attributes: HashMap<AttrTarget, HashMap<Symbol, Arc<dyn Any + Send + Sync>>>,
 }
 
 impl Resolutions {
@@ -105,6 +114,7 @@ impl Resolutions {
             native_roots,
             lazy_natives,
             repr_values,
+            attributes: HashMap::new(),
         }
     }
 
@@ -122,7 +132,30 @@ impl Resolutions {
             native_roots: HashMap::new(),
             lazy_natives: HashMap::new(),
             repr_values: HashMap::new(),
+            attributes: HashMap::new(),
         }
+    }
+
+    /// Records the parsed value of a registered attribute on `target`.
+    pub fn set_attribute(
+        &mut self,
+        target: AttrTarget,
+        name: Symbol,
+        value: Arc<dyn Any + Send + Sync>,
+    ) {
+        self.attributes
+            .entry(target)
+            .or_default()
+            .insert(name, value);
+    }
+
+    /// The parsed value of attribute `name` on `target`, as its registered
+    /// type `T` (the `#[derive(Facet)]` type it was registered with).
+    pub fn attribute<T: Any>(&self, target: AttrTarget, name: &str) -> Option<&T> {
+        self.attributes
+            .get(&target)?
+            .get(&Symbol::intern(name))?
+            .downcast_ref::<T>()
     }
 
     /// The path a definition is known by, e.g. `std::io::println`,
@@ -247,6 +280,7 @@ struct Resolver<'a> {
     native_roots: HashMap<Symbol, DefId>,
     lazy_natives: HashMap<DefId, Vec<String>>,
     repr_values: HashMap<DefId, i64>,
+    attributes: HashMap<AttrTarget, HashMap<Symbol, Arc<dyn Any + Send + Sync>>>,
     /// `use` declarations not yet resolved.
     pending_imports: Vec<Import<'a>>,
     /// What the type of each `impl` block resolved to, by the impl item.
@@ -268,6 +302,7 @@ impl<'a> Resolver<'a> {
             native_roots,
             lazy_natives,
             repr_values,
+            attributes,
         } = resolutions;
         Self {
             krate,
@@ -281,6 +316,7 @@ impl<'a> Resolver<'a> {
             native_roots,
             lazy_natives,
             repr_values,
+            attributes,
             pending_imports: Vec::new(),
             impl_self_tys: HashMap::new(),
             diags: Vec::new(),
@@ -357,6 +393,7 @@ impl<'a> Resolver<'a> {
             native_roots: self.native_roots,
             lazy_natives: self.lazy_natives,
             repr_values: self.repr_values,
+            attributes: self.attributes,
         };
         (resolutions, self.diags)
     }

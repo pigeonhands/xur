@@ -25,6 +25,7 @@
 //! Its fields can be read (`p.x`) and it is displayed with its `Display` or
 //! `Debug` implementation.
 
+mod attribute;
 mod builder;
 mod hooks;
 mod into_native;
@@ -38,8 +39,9 @@ use std::thread::JoinHandle;
 
 use facet::{Def, Facet, Peek, PointerType, Shape, StructKind, StructType, Type, UserType};
 use xur_resolve::{
-    DefId, NativeFnDecl, NativeFnId, NativeModule, NativeProvider, NativeTypeDecl, NativeTypeId,
-    NativeVariantDecl, NativeVariantKind, RtType, macros::MacroExpander,
+    AttrError, AttrInput, AttributeKind, DefId, NativeFnDecl, NativeFnId, NativeModule,
+    NativeProvider, NativeTypeDecl, NativeTypeId, NativeVariantDecl, NativeVariantKind, RtType,
+    macros::MacroExpander,
 };
 
 use xur_span::{Span, Symbol};
@@ -197,6 +199,7 @@ struct ModuleData {
     functions: Vec<NativeFnDecl>,
     types: Vec<NativeTypeId>,
     macros: HashMap<String, Arc<dyn MacroExpander>>,
+    attributes: HashMap<String, attribute::AttributeSpec>,
 }
 
 /// Every native function and type, organised into modules.
@@ -829,6 +832,7 @@ impl Inner {
             functions: Vec::new(),
             types: Vec::new(),
             macros: HashMap::new(),
+            attributes: HashMap::new(),
         });
         match parent {
             Some(parent) => self.modules[parent].children.push(module),
@@ -903,6 +907,32 @@ impl NativeProvider for Registry {
 
         let parent = module?;
         self.read().modules[parent].macros.get(macro_name).cloned()
+    }
+
+    fn attribute_kind(&self, path: &[&str]) -> Option<AttributeKind> {
+        let name = *path.last()?;
+        let inner = self.read();
+        inner
+            .modules
+            .iter()
+            .find_map(|m| m.attributes.get(name).map(|spec| spec.kind))
+    }
+
+    fn parse_attribute(
+        &self,
+        path: &[&str],
+        input: &AttrInput,
+    ) -> Option<Result<Arc<dyn std::any::Any + Send + Sync>, AttrError>> {
+        let name = *path.last()?;
+        // Clone the parser so the lock is released before parsing.
+        let parse = {
+            let inner = self.read();
+            inner
+                .modules
+                .iter()
+                .find_map(|m| m.attributes.get(name).map(|spec| spec.parse.clone()))?
+        };
+        Some(parse(input))
     }
 
     fn register_enum_builtins(&self, enum_def: DefId) -> Vec<NativeFnDecl> {

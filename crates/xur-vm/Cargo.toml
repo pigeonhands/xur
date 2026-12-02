@@ -25,4 +25,5 @@ xur-runtime.workspace = true
 xur-span.workspace = true
 
 [dev-dependencies]
+facet.workspace = true
 xur-std.workspace = true

@@ -109,7 +109,9 @@ pub fn register(registry: &Registry) {
                 .returns("list<str>")
                 .lsp(XurType::list::<String>()),
             argv,
-        );
+        )
+        // Built-in attributes (parsed by the registry attribute system).
+        .register_attribute::<xur_runtime::JitLevel>("jit", xur_resolve::AttributeKind::Fn);
     registry.module("std::fmt").raw_function_sig(
         "format",
         RawSig::new()
