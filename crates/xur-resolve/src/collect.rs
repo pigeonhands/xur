@@ -1,12 +1,13 @@
 //! Declaring items in scopes (rustc's `build_reduced_graph`).
 
 use xur_ast::{
-    Attribute, Expr, ExprKind, Impl, Item, ItemKind, LitKind, MetaItemKind, TyKind, UnOp,
-    VariantData, Visibility,
+    Attribute, Expr, ExprKind, Impl, Item, ItemKind, Lit, LitKind, MetaItem, MetaItemInner,
+    MetaItemKind, TyKind, UnOp, VariantData, Visibility,
 };
 use xur_errors::Diag;
 use xur_span::{Ident, Symbol};
 
+use crate::attributes::{AttrInput, AttrLit, AttrTarget};
 use crate::def::{DefData, DefId, DefKind, Namespace, Res};
 use crate::imports::Import;
 use crate::loader::ModuleIdx;
@@ -69,6 +70,9 @@ impl<'a> Resolver<'a> {
             },
             ItemKind::Fn(func) => {
                 let res = self.create_def(item, DefKind::Fn, func.ident, parent);
+                if let Res::Def(_, def) = res {
+                    self.collect_attributes(AttrTarget::Item(def), &item.attrs);
+                }
                 names.push((Namespace::VALUE, func.ident, res));
             }
             ItemKind::Struct(ident, _, data) => {
@@ -81,6 +85,7 @@ impl<'a> Resolver<'a> {
                 let def =
                     create_scoped_def(&mut self.defs, &mut self.scopes, data_def, Some(module));
                 self.node_defs.insert(item.id, def);
+                self.collect_attributes(AttrTarget::Item(def), &item.attrs);
                 let res = Res::Def(DefKind::Struct, def);
                 // Tuple and unit structs also name their constructor.
                 let namespaces = match data {
@@ -99,6 +104,7 @@ impl<'a> Resolver<'a> {
                 let enum_def =
                     create_scoped_def(&mut self.defs, &mut self.scopes, data, Some(module));
                 self.node_defs.insert(item.id, enum_def);
+                self.collect_attributes(AttrTarget::Item(enum_def), &item.attrs);
                 names.push((Namespace::TYPE, *ident, Res::Def(DefKind::Enum, enum_def)));
 
                 let mut next_discriminant = find_repr_attr(&item.attrs);
@@ -141,6 +147,38 @@ impl<'a> Resolver<'a> {
         });
         self.node_defs.insert(item.id, def);
         Res::Def(kind, def)
+    }
+
+    /// Parses any registered attributes on `attrs` and records their values on
+    /// `target`. Unregistered attributes are left for their legacy handlers.
+    fn collect_attributes(&mut self, target: AttrTarget, attrs: &[Attribute]) {
+        let natives = self.natives;
+        for attr in attrs {
+            let Some(name) = attr.meta.path.as_ident().map(|i| i.name) else {
+                continue;
+            };
+            let name_str = name.as_str();
+            if natives.attribute_kind(&[name_str]).is_none() {
+                continue;
+            }
+            let input = attr_input(&attr.meta);
+            match natives.parse_attribute(&[name_str], &input) {
+                Some(Ok(value)) => {
+                    self.attributes
+                        .entry(target)
+                        .or_default()
+                        .insert(name, value);
+                }
+                Some(Err(err)) => {
+                    let span = err.span.unwrap_or(attr.span);
+                    self.diags.push(Diag::error(
+                        format!("invalid `#[{name_str}]`: {}", err.message),
+                        span,
+                    ));
+                }
+                None => {}
+            }
+        }
     }
 
     /// The module `expr` loads, if it is `std::import` with a literal path.
@@ -309,6 +347,41 @@ impl Resolver<'_> {
                 let _ = scope.insert(Namespace::Value, name, binding);
             }
         }
+    }
+}
+
+/// Normalizes a `#[name(...)]` meta into facet-free [`AttrInput`] for the
+/// runtime parser: bare words into `words`, `k = lit` into `pairs`.
+fn attr_input(meta: &MetaItem) -> AttrInput {
+    let mut input = AttrInput {
+        span: Some(meta.span),
+        ..AttrInput::default()
+    };
+    if let MetaItemKind::List(items) = &meta.kind {
+        for inner in items {
+            let MetaItemInner::MetaItem(m) = inner else {
+                continue;
+            };
+            let Some(key) = m.path.as_ident().map(|i| i.name.to_string()) else {
+                continue;
+            };
+            match &m.kind {
+                MetaItemKind::Word => input.words.push(key),
+                MetaItemKind::NameValue(lit) => input.pairs.push((key, attr_lit(lit))),
+                MetaItemKind::List(_) => {}
+            }
+        }
+    }
+    input
+}
+
+fn attr_lit(lit: &Lit) -> AttrLit {
+    match &lit.kind {
+        LitKind::Int(n) => AttrLit::Int(*n as i64),
+        LitKind::Str(s) => AttrLit::Str(s.to_string()),
+        LitKind::Bool(b) => AttrLit::Bool(*b),
+        LitKind::Float(s) => AttrLit::Float(s.as_str().parse().unwrap_or(0.0)),
+        LitKind::ByteStr(_) | LitKind::Err => AttrLit::Int(0),
     }
 }
 

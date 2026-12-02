@@ -39,6 +39,24 @@ pub trait NativeProvider: Send + Sync {
     ) -> Option<std::sync::Arc<dyn super::macros::MacroExpander>> {
         None
     }
+
+    /// The kind of the registered attribute at `path` (last segment is the
+    /// name), if any. Used to know which attributes to parse and where they
+    /// may appear.
+    fn attribute_kind(&self, _path: &[&str]) -> Option<crate::attributes::AttributeKind> {
+        None
+    }
+
+    /// Parses the arguments of the registered attribute at `path` into its
+    /// registered type, returned type-erased. `None` means no such attribute.
+    fn parse_attribute(
+        &self,
+        _path: &[&str],
+        _input: &crate::attributes::AttrInput,
+    ) -> Option<Result<std::sync::Arc<dyn std::any::Any + Send + Sync>, crate::attributes::AttrError>>
+    {
+        None
+    }
 }
 
 impl<T: NativeProvider + ?Sized> NativeProvider for std::sync::Arc<T> {
@@ -59,6 +77,19 @@ impl<T: NativeProvider + ?Sized> NativeProvider for std::sync::Arc<T> {
         path: &[&str],
     ) -> Option<std::sync::Arc<dyn super::macros::MacroExpander>> {
         (**self).macro_expander(path)
+    }
+
+    fn attribute_kind(&self, path: &[&str]) -> Option<crate::attributes::AttributeKind> {
+        (**self).attribute_kind(path)
+    }
+
+    fn parse_attribute(
+        &self,
+        path: &[&str],
+        input: &crate::attributes::AttrInput,
+    ) -> Option<Result<std::sync::Arc<dyn std::any::Any + Send + Sync>, crate::attributes::AttrError>>
+    {
+        (**self).parse_attribute(path, input)
     }
 }
 
