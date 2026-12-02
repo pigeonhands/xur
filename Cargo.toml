@@ -8,23 +8,23 @@ exclude = ["crates/xur-jit", "crates/xur-wasm"]
 default-members = ["xur"]
 
 [workspace.package]
-version = "0.1.8"
+version = "0.1.9"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/pigeonhands/xur"
 
 
 [workspace.dependencies]
-xur-ast = { path = "crates/xur-ast", version = "0.1.8" }
-xur-bytecode = { path = "crates/xur-bytecode", version = "0.1.8" }
-xur-errors = { path = "crates/xur-errors", version = "0.1.8" }
-xur-jit = { path = "crates/xur-jit", version = "0.1.8" }
-xur-parser = { path = "crates/xur-parser", version = "0.1.8" }
-xur-resolve = { path = "crates/xur-resolve", version = "0.1.8" }
-xur-runtime = { path = "crates/xur-runtime", version = "0.1.8" }
-xur-std = { path = "crates/xur-std", version = "0.1.8" }
-xur-vm = { path = "crates/xur-vm", version = "0.1.8" }
-xur-span = { path = "crates/xur-span", version = "0.1.8" }
+xur-ast = { path = "crates/xur-ast", version = "0.1.9" }
+xur-bytecode = { path = "crates/xur-bytecode", version = "0.1.9" }
+xur-errors = { path = "crates/xur-errors", version = "0.1.9" }
+xur-jit = { path = "crates/xur-jit", version = "0.1.9" }
+xur-parser = { path = "crates/xur-parser", version = "0.1.9" }
+xur-resolve = { path = "crates/xur-resolve", version = "0.1.9" }
+xur-runtime = { path = "crates/xur-runtime", version = "0.1.9" }
+xur-std = { path = "crates/xur-std", version = "0.1.9" }
+xur-vm = { path = "crates/xur-vm", version = "0.1.9" }
+xur-span = { path = "crates/xur-span", version = "0.1.9" }
 strum = { version = "0.27", features = ["derive"] }
 unicode-ident = "1.0"
 thiserror = "2.0"
@@ -35,15 +35,15 @@ facet = { version = "=0.50.0-rc.7", features = ["reflect"] }
 pewter = { version = "0.0.12", features = ["reflect"] }
 procodile = { version = "0.3.5", default-features = false, features = ["reflect", "inject"] }
 bitflags = "2.13"
-hao = { version = "0.0.18", features = ["reflect"] }
-hao-il2cpp = { version = "0.0.13", features = ["reflect"] }
-hao-runtime = { version = "0.0.15", features = ["reflect"] }
-hao-il2cpp-runtime = { version = "0.0.6", features = ["reflect"] }
-hao-il2cpp-unity = { version = "0.0.7", features = ["reflect"] }
-hao-godot = { version = "0.0.14", features = ["reflect"] }
+hao = { version = "0.0.19", features = ["reflect"] }
+hao-il2cpp = { version = "0.0.14", features = ["reflect"] }
+hao-runtime = { version = "0.0.16", features = ["reflect"] }
+hao-il2cpp-runtime = { version = "0.0.7", features = ["reflect"] }
+hao-il2cpp-unity = { version = "0.0.8", features = ["reflect"] }
+hao-godot = { version = "0.0.15", features = ["reflect"] }
 rekit = { version = "0.1.0", default-features = false }
 unrealkit = { version = "0.1.0" }
-hooking = "0.7"
+hooking = "0.8"
 iced-x86 = "1.21"
 ureq = "3.0"
 regex = "1.13"
@@ -62,13 +62,3 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # cranelift-jit = "0.137"
 # cranelift-module = "0.137"
 
-# TEMPORARY (remove before release): develop against the local hooking checkout
-# that adds `create_save_registers_by_name`, until hooking 0.7.1 is published.
-[patch.crates-io]
-hooking = { path = "/home/samm/src/projects/hooking-rs/hooking" }
-hao = { path = "/home/samm/src/projects/hao/crates/hao" }
-hao-il2cpp = { path = "/home/samm/src/projects/hao/crates/hao-il2cpp" }
-hao-runtime = { path = "/home/samm/src/projects/hao/crates/hao-runtime" }
-hao-il2cpp-runtime = { path = "/home/samm/src/projects/hao/crates/hao-il2cpp-runtime" }
-hao-il2cpp-unity = { path = "/home/samm/src/projects/hao/crates/hao-il2cpp-unity" }
-hao-godot = { path = "/home/samm/src/projects/hao/crates/hao-godot" }
