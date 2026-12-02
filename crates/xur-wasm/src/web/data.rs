@@ -142,7 +142,7 @@ fn hexdump(bytes: &[u8], base: u64, limit: usize) -> String {
 
 /// The entries of a map (sorted by key), the fields of a struct, or a list
 /// of `(key, value)` pairs, with keys as text.
-fn pairs(cx: &mut dyn Context, value: &Value) -> RunResult<Vec<(String, Value)>> {
+pub(super) fn pairs(cx: &mut dyn Context, value: &Value) -> RunResult<Vec<(String, Value)>> {
     match value {
         Value::Map(map) => {
             let mut entries: Vec<(String, Value)> = map

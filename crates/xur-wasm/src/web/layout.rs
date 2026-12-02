@@ -3,6 +3,7 @@
 use xur::runtime::registry::ModuleBuilder;
 use xur::runtime::{Context, RunResult, RuntimeError, Value};
 
+use super::data::pairs;
 use super::{escape, html_of, list_arg, node, text_of};
 
 pub fn register(module: &mut ModuleBuilder<'_>) {
@@ -83,6 +84,48 @@ pub fn register(module: &mut ModuleBuilder<'_>) {
             }
             html.push_str("</tbody></table>");
             node(cx, html)
+        })
+        .named_raw_function("table_values", &["rows"], |cx, args| {
+            let [rows] = args else {
+                return Err(RuntimeError::new(
+                    "`web::table_values` takes a list of structs, records or maps",
+                ));
+            };
+            // Columns are the fields of the rows, in the order they first
+            // appear; a row without one leaves its cell empty.
+            let mut columns: Vec<String> = Vec::new();
+            let mut table: Vec<Vec<(String, Value)>> = Vec::new();
+            for row in list_arg(rows, "`web::table_values`")? {
+                let fields = pairs(cx, &row).map_err(|_| {
+                    RuntimeError::new(
+                        "each row of `web::table_values` must be a struct, record or map",
+                    )
+                })?;
+                for (name, _) in &fields {
+                    if !columns.contains(name) {
+                        columns.push(name.clone());
+                    }
+                }
+                table.push(fields);
+            }
+            let mut html = String::from("<table class=\"xw-table\"><thead><tr>");
+            for column in &columns {
+                html.push_str(&format!("<th>{}</th>", escape(column)));
+            }
+            html.push_str("</tr></thead><tbody>");
+            for row in table {
+                html.push_str("<tr>");
+                for column in &columns {
+                    let cell = match row.iter().find(|(name, _)| name == column) {
+                        Some((_, value)) => html_of(cx, value)?,
+                        None => String::new(),
+                    };
+                    html.push_str(&format!("<td>{cell}</td>"));
+                }
+                html.push_str("</tr>");
+            }
+            html.push_str("</tbody></table>");
+            node(cx, html)
         });
 }
 
@@ -124,7 +167,7 @@ fn items(cx: &mut dyn Context, list: &Value, name: &str, class: &str) -> RunResu
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::shown;
+    use super::super::tests::{shown, shown_with};
 
     #[test]
     fn rows_and_cards_nest() {
@@ -133,6 +176,19 @@ mod tests {
             "<div class=\"xw-row\" style=\"gap:8px\">\
              <div><section class=\"xw-card\"><header class=\"xw-card-title\">&lt;T&gt;</header>\
              <div class=\"xw-card-body\">a</div></section></div><div>1</div></div>"
+        );
+    }
+
+    #[test]
+    fn table_values_takes_structs_records_and_maps() {
+        assert_eq!(
+            shown_with(
+                "struct P { name: str, age: u8 }",
+                r#"web::show(web::table_values([P { name: "<a>", age: 3 }, #{"name": "b", "extra": 1}]));"#
+            ),
+            "<table class=\"xw-table\"><thead><tr><th>name</th><th>age</th><th>extra</th></tr></thead>\
+             <tbody><tr><td>&lt;a&gt;</td><td>3</td><td></td></tr><tr><td>b</td><td></td><td>1</td></tr>\
+             </tbody></table>"
         );
     }
 

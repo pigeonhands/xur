@@ -221,8 +221,13 @@ mod tests {
 
     /// Runs `body` as `main` and returns what it showed.
     pub(super) fn shown(body: &str) -> String {
+        shown_with("", body)
+    }
+
+    /// Like [`shown`], with `items` (structs, functions) before `main`.
+    pub(super) fn shown_with(items: &str, body: &str) -> String {
         let session = Session::default();
-        let src = format!("fn main() {{\n{body}\n}}");
+        let src = format!("{items}\nfn main() {{\n{body}\n}}");
         session.fs().lock().put("/main.xur", src.into_bytes());
         let out = session.run("/main.xur");
         assert!(

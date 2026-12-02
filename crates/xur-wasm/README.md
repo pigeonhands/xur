@@ -8,7 +8,7 @@ these registered in their place:
   filesystem, which is also the loader `std::import` reads from
 - `std::time` (via `web-time`) and `std::log` (to the run's stderr)
 - `web`: builds HTML fragments (`row`, `col`, `grid`, `card`, `table`,
-  `kv`, `hexdump`, `download`, …), collects what `web::show` renders, and
+  `table_values`, `kv`, `hexdump`, `download`, …), collects what `web::show` renders, and
   sends structured events to the page with `web::emit`
 
 On `wasm32` it exports a JavaScript class, `XurSession`. Everything else is
