@@ -1,6 +1,6 @@
 //! `stub::hooking` — inline function hooking via [hooking-rs](https://docs.rs/hooking).
 //!
-//! `create`/`by_name` take a detour that is either a raw address (`i64`) or a
+//! `create`/`by_name` take a detour that is either a raw address (`usize`) or a
 //! **xur function**. For a function detour, the hooked function's arguments are
 //! read from the saved registers into the detour's declared parameters (no
 //! separate type list), and the detour's `Option` return overrides the result
@@ -10,7 +10,7 @@
 //! use std::stub::hooking;
 //!
 //! // Detour an exported function with a xur function:
-//! let hook = hooking::by_name("getenv", fn(name: i64) -> Option<i64> {
+//! let hook = hooking::by_name("getenv", fn(name: usize) -> Option<usize> {
 //!     None // inspect `name`, then let the original run
 //! });
 //! hook.apply();
@@ -104,12 +104,12 @@ pub(crate) fn register(registry: &Registry) {
 
         m.function("Skip", || -> XurSkip { XurSkip });
 
-        // `create(target, detour)`: `detour` is an address (i64) or a xur
+        // `create(target, detour)`: `detour` is an address (usize) or a xur
         // function whose declared parameters are read from the argument
-        // registers, returning an `Option<i64>` to override the result.
+        // registers, returning an `Option<usize>` to override the result.
         let create = RawSig::new()
-            .param("target", "i64")
-            .param("detour", "i64 | fn(..) -> Option<i64>")
+            .param("target", "usize")
+            .param("detour", "usize | fn(..) -> Option<usize>")
             .returns(TypeDesc::of::<XurHook>());
         m.raw_function_sig("create", create, |cx, args| {
             let [Value::Int(target), detour] = args else {
@@ -134,7 +134,7 @@ pub(crate) fn register(registry: &Registry) {
                 }
                 _ => {
                     return Err(RuntimeError::new(
-                        "detour must be an address (i64) or a function",
+                        "detour must be an address (usize) or a function",
                     ));
                 }
             };
@@ -144,8 +144,8 @@ pub(crate) fn register(registry: &Registry) {
         // `by_name(symbol, detour)` or `by_name(module, symbol, detour)`.
         let by_name = RawSig::new()
             .param("module_or_symbol", "str")
-            .param("symbol_or_detour", "str | i64 | fn(..) -> Option<i64>")
-            .optional("detour", "i64 | fn(..) -> Option<i64>")
+            .param("symbol_or_detour", "str | usize | fn(..) -> Option<usize>")
+            .optional("detour", "usize | fn(..) -> Option<usize>")
             .returns(TypeDesc::of::<XurHook>());
         m.raw_function_sig("by_name", by_name, |cx, args| {
             let (module, symbol, detour) = match args {
@@ -181,7 +181,7 @@ pub(crate) fn register(registry: &Registry) {
                 }
                 _ => {
                     return Err(RuntimeError::new(
-                        "detour must be an address (i64) or a function",
+                        "detour must be an address (usize) or a function",
                     ));
                 }
             };
@@ -200,14 +200,14 @@ pub(crate) fn register(registry: &Registry) {
             unsafe { guard.remove_hook() }.map_err(|e| HookError::RemoveFailed(format!("{e}")))
         });
 
-        ty.method("original", |h: &XurHook| -> Result<i64, HookError> {
+        ty.method("original", |h: &XurHook| -> Result<usize, HookError> {
             let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-            Ok(guard.original_function().as_ptr() as i64)
+            Ok(guard.original_function().as_ptr() as usize)
         });
 
-        ty.method("target", |h: &XurHook| -> Result<i64, HookError> {
+        ty.method("target", |h: &XurHook| -> Result<usize, HookError> {
             let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-            Ok(guard.data.symbol_address.as_ptr() as i64)
+            Ok(guard.data.symbol_address.as_ptr() as usize)
         });
     });
 }
