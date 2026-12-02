@@ -116,6 +116,14 @@ impl Vm {
     /// Runs the root module's function `name`, if it exists. Returns
     /// `None` when no such function is defined.
     pub fn run_fn(&self, name: &str) -> Option<RunResult<Value>> {
+        self.call_fn(name, Vec::new())
+    }
+
+    /// Calls the root module's function `name` with `args`, checked against
+    /// its written parameter types as any call is. Returns `None` when no
+    /// such function is defined. As with `main`, a returned `Err(..)`
+    /// becomes a runtime error that carries the `?` trace.
+    pub fn call_fn(&self, name: &str, args: Vec<Value>) -> Option<RunResult<Value>> {
         #[cfg(feature = "jit")]
         self.shared.compile_eager();
         let def = {
@@ -128,7 +136,7 @@ impl Vm {
             }
         };
         let mut interp = Interp::new(&self.shared);
-        let value = match interp.call_fn(def, &[], Vec::new()) {
+        let value = match interp.call_fn(def, &args, Vec::new()) {
             Ok(v) => v,
             Err(e) => return Some(Err(e)),
         };

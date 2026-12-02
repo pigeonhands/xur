@@ -1410,3 +1410,54 @@ fn jit_runs_a_compiled_loop() {
         "the loop should have run as native JIT code"
     );
 }
+
+/// A VM for `src`, to call its functions from the host.
+fn vm(src: &str) -> Vm {
+    let registry = Arc::new(xur_std::registry());
+    let (program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(MemoryFileLoader::new([("main.xur", src)])),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty());
+    Vm::new(program, registry, Box::new(Output::default()))
+}
+
+#[test]
+fn call_fn_passes_arguments() {
+    use xur_runtime::{Record, Value};
+    use xur_span::Symbol;
+
+    let vm = vm("struct Item { name: str, count: u8 }
+        fn describe(item: Item, times: i64) -> str {
+            std::fmt::format(\"{} x{}\", item.name, item.count * times)
+        }
+        fn fails() -> Result<(), str> { Err(\"nope\") }");
+    // A record is checked against (and made into) the struct parameter.
+    let item = Value::Record(Arc::new(Record::new(vec![
+        (Symbol::intern("name"), Value::str("apple")),
+        (Symbol::intern("count"), Value::int(3)),
+    ])));
+    let out = vm
+        .call_fn("describe", vec![item, Value::int(2)])
+        .unwrap()
+        .unwrap();
+    assert_eq!(out, Value::str("apple x6"));
+
+    // The wrong number of arguments, a value of the wrong type, or no such
+    // function.
+    assert!(
+        vm.call_fn("describe", vec![Value::int(1)])
+            .unwrap()
+            .is_err()
+    );
+    let wrong = vm.call_fn("describe", vec![Value::str("x"), Value::int(1)]);
+    assert!(wrong.unwrap().is_err());
+    assert!(vm.call_fn("missing", vec![]).is_none());
+
+    // A returned Err is an error, as for main.
+    let err = vm.call_fn("fails", vec![]).unwrap().unwrap_err();
+    assert!(err.into_message().contains("fails returned an error"));
+}
