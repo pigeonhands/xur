@@ -4,7 +4,7 @@ resolver = "3"
 members = ["xur", "xur-stub", "crates/*"]
 # xur-wasm builds xur-std without its host-OS modules; in the workspace the
 # CLI members would turn them back on (features unify), so it stands alone.
-exclude = ["crates/xur-jit", "crates/xur-wasm"]
+exclude = ["crates/xur-wasm"]
 default-members = ["xur"]
 
 [workspace.package]
@@ -60,8 +60,8 @@ inquire = { version = "0.9", features = ["editor"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 pprof = { version = "0.15", default-features = false, features = ["flamegraph", "huge-depth"] }
-# cranelift-jit = "0.137"
-# cranelift-module = "0.137"
+cranelift-jit = "0.137"
+cranelift-module = "0.137"
 
 # Like release, but with debug info so a sampling profiler (pprof, via the
 # `profiling` feature) can symbolicate the flamegraph. Normal `--release`

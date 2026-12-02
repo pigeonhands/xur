@@ -64,10 +64,28 @@ pub struct Function {
     /// The declared return type, for reflection.
     pub ret_type: Option<RtType>,
     pub decorators: Vec<Decorator>,
+    /// Whether/when to JIT-compile this function, from `#[jit(...)]`.
+    pub jit: JitPolicy,
     pub blocks: Vec<Block>,
     /// The bodies of closures created by this function, by index.
     pub closures: Vec<Arc<Function>>,
     pub span: Span,
+}
+
+/// Per-function JIT policy, from the `#[jit(...)]` attribute. The Cranelift JIT
+/// is only built with the `jit` feature; without it the policy is inert and the
+/// interpreter runs everything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum JitPolicy {
+    /// No `#[jit]` attribute: always interpret (the default).
+    #[default]
+    Interpret,
+    /// `#[jit(always)]`: compile on first call, then run native code.
+    Always,
+    /// `#[jit(never)]`: never compile; always interpret.
+    Never,
+    /// `#[jit(eager)]`: compile before the function is first called.
+    Eager,
 }
 
 #[derive(Debug)]

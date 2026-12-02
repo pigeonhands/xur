@@ -5,6 +5,11 @@
 //! cached. Each thread of a program runs its own [`Interp`] over the
 //! state in [`Shared`]; the bytecode is the same a JIT would compile.
 
+// The Cranelift JIT is consumed by the call dispatch (added next); this keeps
+// the optional dependency referenced until then.
+#[cfg(feature = "jit")]
+use xur_jit as _;
+
 mod context;
 mod dispatch;
 mod display;

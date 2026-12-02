@@ -10,10 +10,16 @@ description = "The bytecode interpreter of the Xur language"
 name = "xur_vm"
 path = "src/lib.rs"
 
+[features]
+# Cranelift JIT (heavy dependency, off by default). The interpreter runs
+# everything unless a function opts in with `#[jit(...)]`.
+jit = ["dep:xur-jit"]
+
 [dependencies]
 xur-ast.workspace = true
 xur-bytecode.workspace = true
 xur-errors.workspace = true
+xur-jit = { workspace = true, optional = true }
 xur-resolve.workspace = true
 xur-runtime.workspace = true
 xur-span.workspace = true
