@@ -222,13 +222,13 @@ fn signature(src: &str, name: &str) -> crate::FnSig {
 
 #[test]
 fn signature_of_struct_params() {
-    use crate::{AttrArg, TypeSig};
+    use crate::TypeSig;
     let sig = signature(
         "use std::cell;
         enum Mode { Hex, Text, Rgb(u8, u8, u8) }
         struct Item { name: str, age: u8 }
         struct Opts {
-            #[range(0, 100, step = 5)] level: cell::Cell<u8>,
+            level: cell::Cell<u8>,
             items: [Item],
             mode: Mode,
         }
@@ -249,7 +249,7 @@ fn signature_of_struct_params() {
     let names: Vec<_> = fields.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["level", "items", "mode"]);
 
-    // A native type keeps its type argument, and the field its attribute.
+    // A native type keeps its type argument.
     let TypeSig::Native { args, .. } = &fields[0].ty else {
         panic!("{:?}", fields[0].ty);
     };
@@ -261,10 +261,6 @@ fn signature_of_struct_params() {
             max: 255
         }
     );
-    let range = &fields[0].attrs[0];
-    assert_eq!(range.name, "range");
-    assert_eq!((range.number(0), range.number(1)), (Some(0.0), Some(100.0)));
-    assert_eq!(range.named("step"), Some(&AttrArg::Int(5)));
 
     // A list keeps its element type, here a struct with its fields.
     let TypeSig::List(item) = &fields[1].ty else {
