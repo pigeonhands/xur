@@ -43,7 +43,7 @@ hao-il2cpp-unity = { version = "0.0.7", features = ["reflect"] }
 hao-godot = { version = "0.0.14", features = ["reflect"] }
 rekit = { version = "0.1.0", default-features = false }
 unrealkit = { version = "0.1.0" }
-hooking = "0.6.2"
+hooking = "0.7"
 iced-x86 = "1.21"
 ureq = "3.0"
 regex = "1.13"
@@ -61,3 +61,14 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # cranelift-jit = "0.137"
 # cranelift-module = "0.137"
+
+# TEMPORARY (remove before release): develop against the local hooking checkout
+# that adds `create_save_registers_by_name`, until hooking 0.7.1 is published.
+[patch.crates-io]
+hooking = { path = "/home/samm/src/projects/hooking-rs/hooking" }
+hao = { path = "/home/samm/src/projects/hao/crates/hao" }
+hao-il2cpp = { path = "/home/samm/src/projects/hao/crates/hao-il2cpp" }
+hao-runtime = { path = "/home/samm/src/projects/hao/crates/hao-runtime" }
+hao-il2cpp-runtime = { path = "/home/samm/src/projects/hao/crates/hao-il2cpp-runtime" }
+hao-il2cpp-unity = { path = "/home/samm/src/projects/hao/crates/hao-il2cpp-unity" }
+hao-godot = { path = "/home/samm/src/projects/hao/crates/hao-godot" }

@@ -1581,8 +1581,6 @@ dependencies = [
 [[package]]
 name = "hao"
 version = "0.0.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a04ae6d4b31f98e14222a69e14372473cbb90ebe43c909d89ae24a25937fca20"
 dependencies = [
  "bitflags 2.13.2",
  "facet",
@@ -1602,7 +1600,7 @@ dependencies = [
  "egui",
  "egui_glow",
  "glow",
- "hooking",
+ "hooking 0.6.2",
  "libc",
  "tracing",
 ]
@@ -1610,11 +1608,9 @@ dependencies = [
 [[package]]
 name = "hao-godot"
 version = "0.0.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7bb1e2f70c7c0467c6f19ea888dcd36d18d9808847c7d849fb42174f7686faf"
 dependencies = [
  "hao-runtime",
- "hooking",
+ "hooking 0.7.0",
  "tracing",
  "tracing-subscriber",
 ]
@@ -1622,8 +1618,6 @@ dependencies = [
 [[package]]
 name = "hao-il2cpp"
 version = "0.0.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5787d09e84db4804dec9f0955ca01a38fc1c857c82e2804ae92675fff46874a9"
 dependencies = [
  "facet",
  "hao",
@@ -1634,11 +1628,9 @@ dependencies = [
 [[package]]
 name = "hao-il2cpp-runtime"
 version = "0.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c452d989f9d24454b1900e7ec3bb9b908d60df976ddc0291c77613ae5d3981a8"
 dependencies = [
  "facet",
- "hooking",
+ "hooking 0.7.0",
  "libc",
  "libloading 0.9.1",
  "thiserror 2.0.21",
@@ -1648,8 +1640,6 @@ dependencies = [
 [[package]]
 name = "hao-il2cpp-unity"
 version = "0.0.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48757908e38f3c65aed273df8ed0fcf38c5a0e95d515b89083fa2cade0cd8a70"
 dependencies = [
  "egui",
  "facet",
@@ -1660,12 +1650,10 @@ dependencies = [
 [[package]]
 name = "hao-runtime"
 version = "0.0.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d53ca3935761407c5c8cf0c3eefac9505f81c7c2e502dcd83ea3b4f62be3b70"
 dependencies = [
  "facet",
  "hao",
- "hooking",
+ "hooking 0.7.0",
  "iced-x86",
  "libloading 0.9.1",
  "thiserror 2.0.21",
@@ -1730,7 +1718,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "159cfa6f5ff7d63753f362991a62ceebd1da947afb99c4a4842087431da56afc"
 dependencies = [
  "ctor 1.0.14",
- "hooking_macros",
+ "hooking_macros 0.6.0",
+ "iced-x86",
+ "libc",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "hooking"
+version = "0.7.0"
+dependencies = [
+ "ctor 1.0.14",
+ "hooking_macros 0.7.0",
  "iced-x86",
  "libc",
  "thiserror 2.0.21",
@@ -1742,6 +1742,16 @@ name = "hooking_macros"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "135f02a35c34d1a9b00cf1d3fdf89d70ba13bc0bfdf5b238f6635f8709b82695"
+dependencies = [
+ "darling",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "hooking_macros"
+version = "0.7.0"
 dependencies = [
  "darling",
  "proc-macro2",
@@ -5068,7 +5078,7 @@ dependencies = [
  "hao-il2cpp-runtime",
  "hao-il2cpp-unity",
  "hao-runtime",
- "hooking",
+ "hooking 0.7.0",
  "libc",
  "libloading 0.9.1",
  "procodile",
