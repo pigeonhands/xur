@@ -40,7 +40,9 @@ fn run_files(files: &[(&str, &str)]) -> Result<String, String> {
     let vm = Vm::new(program, registry, Box::new(output.clone()));
     let result = vm.run_main();
     let printed = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
-    result.map(|_| printed).map_err(|error| error.message)
+    result
+        .map(|_| printed)
+        .map_err(|error| error.into_message())
 }
 
 fn run(src: &str) -> Result<String, String> {
@@ -1099,16 +1101,16 @@ fn question_mark_traces_to_main_by_default() {
         fn main() -> Result<(), str> { middle()?; Ok(()) }
     ";
     let error = run_for_error(src, true);
-    assert_eq!(error.message, "main returned an error: boom");
+    assert_eq!(error.message(), "main returned an error: boom");
     // Innermost `?` first: inner()? inside middle, then middle()? in main.
-    assert_eq!(error.notes.len(), 2);
+    assert_eq!(error.notes().len(), 2);
     assert!(
-        error.notes.iter().all(|note| note.contains("`?`")),
+        error.notes().iter().all(|note| note.contains("`?`")),
         "{:?}",
-        error.notes
+        error.notes()
     );
     // The runtime can turn tracing off.
-    assert!(run_for_error(src, false).notes.is_empty());
+    assert!(run_for_error(src, false).notes().is_empty());
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -1169,7 +1171,8 @@ fn test_all_examples() {
         let result = vm.run_fn("test_all").expect("no test_all function");
         let printed = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
 
-        let value = result.unwrap_or_else(|e| panic!("test_all failed: {}\n{printed}", e.message));
+        let value =
+            result.unwrap_or_else(|e| panic!("test_all failed: {}\n{printed}", e.message()));
         let passed = match value {
             xur_runtime::Value::Int(n) => n
                 .to_i64()

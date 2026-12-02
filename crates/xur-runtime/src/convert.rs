@@ -622,15 +622,15 @@ pub use Option::None;
     #[test]
     fn out_of_range_integers_are_errors() {
         let error = from_value::<u8>(&cx(), &Value::Int(IntValue::I32(300))).unwrap_err();
-        assert_eq!(error.message, "300 does not fit in `u8`");
+        assert_eq!(error.message(), "300 does not fit in `u8`");
     }
 
     #[test]
     fn mismatched_values_are_errors() {
         let error = from_value::<u32>(&cx(), &Value::str("1")).unwrap_err();
-        assert_eq!(error.message, "expected `u32`, found string");
+        assert_eq!(error.message(), "expected `u32`, found string");
         let error = from_value::<Vec<u32>>(&cx(), &Value::int(1)).unwrap_err();
-        assert_eq!(error.message, "expected `Vec<u32>`, found integer");
+        assert_eq!(error.message(), "expected `Vec<u32>`, found integer");
     }
 
     #[test]

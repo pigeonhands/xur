@@ -1216,7 +1216,7 @@ pub(crate) fn register(registry: &Registry) {
                             {
                                 Ok(v) => v,
                                 Err(e) => {
-                                    tracing::error!("hook error: {}", e.message);
+                                    tracing::error!("hook error: {}", e.message());
                                     return hooking::DispatchResult::Passthrough;
                                 }
                             };

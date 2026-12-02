@@ -484,7 +484,7 @@ fn layout_of_adt(cx: &dyn Context, info: &AdtInfo, depth: usize) -> RunResult<La
             }
         }
         let kind = field_kind(cx, &field.ty, size, depth)
-            .map_err(|error| RuntimeError::new(format!("field `{name}`: {}", error.message)))?;
+            .map_err(|error| RuntimeError::new(format!("field `{name}`: {}", error.message())))?;
         data.fields.push(Field {
             name,
             kind,

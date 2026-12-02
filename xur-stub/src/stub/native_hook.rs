@@ -317,7 +317,7 @@ fn hook_dispatch_inner(
             match handle.call_closure(closure, &args) {
                 Ok(val) => interpret_hook_result(val, handle.lang(), int_regs),
                 Err(e) => {
-                    tracing::error!("coreclr hook callback error: {}", e.message);
+                    tracing::error!("coreclr hook callback error: {}", e.message());
                     hooking::DispatchResult::passthrough()
                 }
             }
@@ -340,7 +340,7 @@ fn hook_dispatch_inner(
                         marshal_out(arg_kinds, &call_args, &rets, int_regs, sse_regs, handle)
                     };
                 }
-                Err(e) => tracing::error!("coreclr hook_args callback error: {}", e.message),
+                Err(e) => tracing::error!("coreclr hook_args callback error: {}", e.message()),
             }
             hooking::DispatchResult::passthrough()
         }

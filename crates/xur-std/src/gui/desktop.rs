@@ -97,11 +97,11 @@ fn run_native(
             match into_value(cx, EguiUi::from_ui(ui)) {
                 Ok(ui_val) => {
                     if let Err(e) = cx.call(&draw, &[ui_val]) {
-                        ui.colored_label(egui::Color32::RED, format!("error: {}", e.message));
+                        ui.colored_label(egui::Color32::RED, format!("error: {}", e.message()));
                     }
                 }
                 Err(e) => {
-                    ui.colored_label(egui::Color32::RED, format!("error: {}", e.message));
+                    ui.colored_label(egui::Color32::RED, format!("error: {}", e.message()));
                 }
             }
         }
@@ -197,7 +197,7 @@ fn show_viewport(
             let cx = unsafe { &mut *cx_ptr };
             let inner = into_value(cx, EguiUi::from_ui(inner_ui)).expect("EguiUi registered");
             if let Err(e) = cx.call(&body, &[inner]) {
-                inner_ui.colored_label(egui::Color32::RED, format!("error: {}", e.message));
+                inner_ui.colored_label(egui::Color32::RED, format!("error: {}", e.message()));
             }
         });
         Ok(Value::Unit)

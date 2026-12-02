@@ -303,7 +303,7 @@ fn run_ctors(scripts: &[Script]) {
             log(format_args!(
                 "{}: ctor: {}",
                 script.path.display(),
-                e.message
+                e.message()
             ));
         }
     }
@@ -337,7 +337,7 @@ fn run_main(script: &Script) -> Result<(), String> {
     log(format_args!("run_main: stub_main returned"));
     result
         .map(|_| ())
-        .map_err(|e| format!("runtime error: {}", e.message))
+        .map_err(|e| format!("runtime error: {}", e.message()))
 }
 
 fn script_dir() -> Result<PathBuf, String> {

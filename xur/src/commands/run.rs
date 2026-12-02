@@ -71,11 +71,11 @@ fn run_program(
     let source_map = &program.krate.source_map;
     diagnostics::emit(source_map, vm.take_diagnostics())?;
     if let Err(error) = result {
-        match error.span {
+        match error.span() {
             Some(span) => diagnostics::emit(source_map, [error.into_diag(span)])?,
             None => {
-                eprintln!("Error: {}", error.message);
-                for note in &error.notes {
+                eprintln!("Error: {}", error.message());
+                for note in error.notes() {
                     eprintln!("  {note}");
                 }
             }

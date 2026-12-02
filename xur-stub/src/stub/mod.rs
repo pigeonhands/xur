@@ -28,14 +28,14 @@ use xur_runtime::{Registry, RuntimeError};
 /// so the log points at the offending line instead of just the message.
 #[allow(dead_code)]
 pub(crate) fn script_error(cx: &dyn Context, e: &RuntimeError) -> String {
-    let mut s = e.message.clone();
-    if let Some(span) = e.span {
+    let mut s = e.message().to_owned();
+    if let Some(span) = e.span() {
         let loc = cx.describe_span(span);
         if !loc.is_empty() {
             s.push_str(&format!(" (at {loc})"));
         }
     }
-    for note in &e.notes {
+    for note in e.notes() {
         s.push_str("\n  ");
         s.push_str(note);
     }

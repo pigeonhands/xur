@@ -51,8 +51,8 @@ pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'
                         match cx.call(&body, &[ui_val]) {
                             Ok(val) => ret = Some(val),
                             Err(e) => {
-                                tracing::error!("{}", e.message);
-                                ui.colored_label(Color32::RED, format!("error: {}", e.message));
+                                tracing::error!("{}", e.message());
+                                ui.colored_label(Color32::RED, format!("error: {}", e.message()));
                             }
                         }
                     });
@@ -97,8 +97,8 @@ pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'
                         match cx.call(&body, &[ui_val]) {
                             Ok(val) => ret = Some(val),
                             Err(e) => {
-                                tracing::error!("{}", e.message);
-                                ui.colored_label(Color32::RED, format!("error: {}", e.message));
+                                tracing::error!("{}", e.message());
+                                ui.colored_label(Color32::RED, format!("error: {}", e.message()));
                             }
                         }
                     });
@@ -259,7 +259,7 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
                     match cx.call(&body, &[inner]) {
                         Ok(val) => ret = val,
                         Err(e) => {
-                            tracing::error!("gui callback error: {}", e.message);
+                            tracing::error!("gui callback error: {}", e.message());
                         }
                     }
                 });
@@ -289,7 +289,7 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
                     match cx.call(&body, &[inner]) {
                         Ok(val) => ret = val,
                         Err(e) => {
-                            tracing::error!("gui callback error: {}", e.message);
+                            tracing::error!("gui callback error: {}", e.message());
                         }
                     }
                 });
@@ -326,7 +326,7 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
                     match cx.call(&body, &[inner]) {
                         Ok(val) => ret = Some(val),
                         Err(e) => {
-                            tracing::error!("gui callback error: {}", e.message);
+                            tracing::error!("gui callback error: {}", e.message());
                         }
                     }
                 });
@@ -364,7 +364,7 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
                     match cx.call(&body, &[inner]) {
                         Ok(val) => ret = val,
                         Err(e) => {
-                            tracing::error!("gui callback error: {}", e.message);
+                            tracing::error!("gui callback error: {}", e.message());
                         }
                     }
                 });
@@ -420,7 +420,7 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
                     let inner = into_value(cx, EguiUi::from_ui(inner_ui)).expect("EguiUi registered");
                     match cx.call(&body_fn, &[inner]) {
                         Ok(val) => ret = val,
-                        Err(e) => { tracing::error!("gui callback error: {}", e.message); }
+                        Err(e) => { tracing::error!("gui callback error: {}", e.message()); }
                     }
                 });
                 Ok(ret)
@@ -460,7 +460,7 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
                         match cx.call(&body, &[inner]) {
                             Ok(val) => ret = val,
                             Err(e) => {
-                                tracing::error!("gui callback error: {}", e.message);
+                                tracing::error!("gui callback error: {}", e.message());
                             }
                         }
                     });

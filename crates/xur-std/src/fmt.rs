@@ -92,7 +92,8 @@ mod tests {
         let registry = registry();
         let mut cx = TestCx::new(&registry, crate::PRELUDE);
         let print = fn_id(&registry, "std::io::print");
-        let error = |cx: &mut TestCx<'_>, args: &[Value]| cx.call(print, args).unwrap_err().message;
+        let error =
+            |cx: &mut TestCx<'_>, args: &[Value]| cx.call(print, args).unwrap_err().into_message();
         assert_eq!(
             error(&mut cx, &[Value::str("x"), Value::int(1)]),
             "more arguments than `{}` in the format string"
@@ -117,7 +118,7 @@ mod tests {
         let registry = registry();
         let cx = TestCx::new(&registry, crate::PRELUDE);
         let err = super::format(&cx, "{:x}", &[Value::str("nope")]).unwrap_err();
-        assert!(err.message.contains("integer"), "{}", err.message);
+        assert!(err.message().contains("integer"), "{}", err.message());
     }
 
     #[test]

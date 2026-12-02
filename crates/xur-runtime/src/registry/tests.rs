@@ -152,11 +152,11 @@ fn bad_calls_are_runtime_errors() {
     let mut cx = TestCx::new(&registry, TEST_PRELUDE);
     let double = fn_id(&registry, "geo::shapes::double");
     assert_eq!(
-        cx.call(double, &[]).unwrap_err().message,
+        cx.call(double, &[]).unwrap_err().message(),
         "expected 1 argument(s), found 0"
     );
     assert_eq!(
-        cx.call(double, &[Value::str("x")]).unwrap_err().message,
+        cx.call(double, &[Value::str("x")]).unwrap_err().message(),
         "expected `i64`, found string"
     );
 }

@@ -535,7 +535,7 @@ mod tests {
             .registry
             .builtin_method(BuiltinType::List, name)
             .expect("method exists");
-        cx.call(id, args).map_err(|e| e.message)
+        cx.call(id, args).map_err(|e| e.into_message())
     }
 
     fn items(list: &Value) -> Vec<Value> {

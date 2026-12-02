@@ -190,7 +190,7 @@ fn try_import(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
             let lang = *cx.lang();
             match cx.import(path) {
                 Ok(module) => Ok(Value::adt(lang.ok, vec![module])),
-                Err(error) => Ok(Value::adt(lang.err, vec![Value::str(&error.message)])),
+                Err(error) => Ok(Value::adt(lang.err, vec![Value::str(error.message())])),
             }
         }
         _ => Err(RuntimeError::new(

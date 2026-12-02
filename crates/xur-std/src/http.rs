@@ -231,7 +231,7 @@ fn resp_json(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     let text = with_response(this, |r| String::from_utf8_lossy(&r.body).into_owned())?;
     match crate::json::parse_str(cx, &text) {
         Ok(value) => Ok(result(cx, Ok(value))),
-        Err(e) => Ok(result(cx, Err(e.message))),
+        Err(e) => Ok(result(cx, Err(e.into_message()))),
     }
 }
 
@@ -296,7 +296,7 @@ fn rb_send(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
             let value = into_value(cx, resp)?;
             Ok(result(cx, Ok(value)))
         }
-        Err(e) => Ok(result(cx, Err(e.message))),
+        Err(e) => Ok(result(cx, Err(e.into_message()))),
     }
 }
 
@@ -441,7 +441,7 @@ fn simple_request(
             let value = into_value(cx, resp)?;
             Ok(result(cx, Ok(value)))
         }
-        Err(e) => Ok(result(cx, Err(e.message))),
+        Err(e) => Ok(result(cx, Err(e.into_message()))),
     }
 }
 

@@ -300,7 +300,7 @@ fn create_insn(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
             let value = into_value(cx, Insn(i))?;
             Ok(crate::result(cx, Ok(value)))
         }
-        Err(e) => Ok(crate::result(cx, Err(e.message))),
+        Err(e) => Ok(crate::result(cx, Err(e.into_message()))),
     }
 }
 

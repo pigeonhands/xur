@@ -18,7 +18,7 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
 
         hao_godot::dispatch::queue(move || {
             if let Err(e) = handle.call_closure(&callback, &[]) {
-                tracing::error!("godot dispatch callback error: {}", e.message);
+                tracing::error!("godot dispatch callback error: {}", e.message());
             }
         })
         .map_err(|e| RuntimeError::new(e.to_string()))?;
@@ -40,6 +40,6 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
         let result = hao_godot::dispatch::call(move || handle.call_closure(&callback, &[]))
             .map_err(|e| RuntimeError::new(e.to_string()))?;
 
-        result.map_err(|e| RuntimeError::new(e.message))
+        result.map_err(|e| RuntimeError::new(e.message()))
     });
 }
