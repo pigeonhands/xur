@@ -19,6 +19,7 @@ pub(super) mod il2cpp;
 #[cfg(feature = "re-dotnet-runtime")]
 mod runtime;
 mod sig;
+mod types;
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
@@ -41,6 +42,7 @@ use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{OneOf, OptionalArg, Raise, Registry, RuntimeError, Value, XurStr, one_of};
 
 use crate::error_text;
+use types::*;
 
 one_of! {
     /// A .NET type name argument, mirroring hao's `TypeName`: a `WellKnown`
@@ -218,147 +220,6 @@ impl From<WellKnownMethodArg> for WellKnownMethod {
             WellKnownMethodArg::IEnumerable(m) => m.into(),
             WellKnownMethodArg::IEnumerator(m) => m.into(),
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Opaque wrapper types
-// ---------------------------------------------------------------------------
-
-#[derive(Facet, Clone)]
-#[facet(opaque)]
-struct DotnetModule(Arc<Mutex<hao::Module>>);
-
-impl std::fmt::Display for DotnetModule {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Module({})", self.0.lock().unwrap().name())
-    }
-}
-
-#[derive(Facet, Clone)]
-#[facet(opaque)]
-struct DotnetEmitter(Arc<Mutex<Option<hao::dotnet::il::Emitter>>>);
-
-impl std::fmt::Display for DotnetEmitter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Emitter")
-    }
-}
-
-#[derive(Facet, Clone)]
-#[facet(opaque)]
-struct DotnetToken(MemberToken);
-
-impl std::fmt::Display for DotnetToken {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Token")
-    }
-}
-
-#[derive(Facet, Clone)]
-#[facet(opaque)]
-struct DotnetTypeSig(TypeSig);
-
-impl std::fmt::Display for DotnetTypeSig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:?}", self.0)
-    }
-}
-
-#[derive(Facet, Clone)]
-#[facet(opaque)]
-struct DotnetMethodSig(MethodSig);
-
-impl std::fmt::Display for DotnetMethodSig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "(")?;
-        for (i, p) in self.0.params.iter().enumerate() {
-            if i > 0 {
-                write!(f, ", ")?;
-            }
-            write!(f, "{}", DotnetTypeSig(p.clone()))?;
-        }
-        write!(f, ") -> {}", DotnetTypeSig(self.0.ret.clone()))
-    }
-}
-
-#[derive(Facet, Clone)]
-#[facet(opaque)]
-struct DotnetTypeDef(Entry<TypeDef>);
-
-impl std::fmt::Display for DotnetTypeDef {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "TypeDef({})", self.0.get().full_name())
-    }
-}
-
-#[derive(Facet, Clone)]
-#[facet(opaque)]
-struct DotnetMethodEntry(Entry<Method>);
-
-impl std::fmt::Display for DotnetMethodEntry {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Method({})", self.0.get().name)
-    }
-}
-
-#[derive(Facet, Clone)]
-#[facet(opaque)]
-struct DotnetMethodBody(hao::dotnet::il::MethodBody);
-
-impl std::fmt::Display for DotnetMethodBody {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "MethodBody({} instructions)", self.0.instructions.len())
-    }
-}
-
-#[derive(Facet, Clone)]
-#[facet(opaque)]
-struct DotnetTypeRef(hao::dotnet::entries::TypeDefOrRef);
-
-impl std::fmt::Display for DotnetTypeRef {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "TypeRef({})", self.0.full_name())
-    }
-}
-
-#[derive(Facet, Clone)]
-#[facet(opaque)]
-struct DotnetField(Entry<Field>);
-
-impl std::fmt::Display for DotnetField {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Field({})", self.0.get().name)
-    }
-}
-
-#[derive(Facet, Clone)]
-#[facet(opaque)]
-struct DotnetProperty(Entry<Property>);
-
-impl std::fmt::Display for DotnetProperty {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Property({})", self.0.get().name)
-    }
-}
-
-#[derive(Facet, Clone)]
-#[facet(opaque)]
-struct DotnetEvent(Entry<Event>);
-
-impl std::fmt::Display for DotnetEvent {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Event({})", self.0.get().name)
-    }
-}
-
-#[derive(Facet, Clone)]
-#[facet(opaque)]
-struct DotnetParam(Entry<Param>);
-
-impl std::fmt::Display for DotnetParam {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Param({})", self.0.get().name)
     }
 }
 
