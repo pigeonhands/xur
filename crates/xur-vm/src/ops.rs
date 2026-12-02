@@ -131,6 +131,37 @@ impl Interp<'_> {
 }
 
 fn int_arith(op: BinOpKind, a: IntValue, b: IntValue) -> RunResult<Value> {
+    use IntValue::*;
+    // Fast path: same-width operands do native wrapping arithmetic on the
+    // concrete Rust type, skipping the i128 widen -> promote_type -> wrap
+    // round-trip. For equal widths this is bit-for-bit identical to the slow
+    // path (which widens to i128, wraps, then narrows back to that same width).
+    macro_rules! native {
+        ($x:expr, $y:expr, $ctor:path) => {{
+            let r = match op {
+                BinOpKind::Div | BinOpKind::Rem if $y == 0 => {
+                    return Err(RuntimeError::new("attempt to divide by zero"));
+                }
+                BinOpKind::Add => $x.wrapping_add($y),
+                BinOpKind::Sub => $x.wrapping_sub($y),
+                BinOpKind::Mul => $x.wrapping_mul($y),
+                BinOpKind::Div => $x.wrapping_div($y),
+                _ => $x.wrapping_rem($y),
+            };
+            return Ok(Value::Int($ctor(r)));
+        }};
+    }
+    match (a, b) {
+        (I8(x), I8(y)) => native!(x, y, I8),
+        (I16(x), I16(y)) => native!(x, y, I16),
+        (I32(x), I32(y)) => native!(x, y, I32),
+        (I64(x), I64(y)) => native!(x, y, I64),
+        (U8(x), U8(y)) => native!(x, y, U8),
+        (U16(x), U16(y)) => native!(x, y, U16),
+        (U32(x), U32(y)) => native!(x, y, U32),
+        (U64(x), U64(y)) => native!(x, y, U64),
+        _ => {}
+    }
     let (ai, bi) = (a.to_i128(), b.to_i128());
     // Division/remainder by zero is an error; everything else wraps to the
     // result width. i128 is wide enough that wrapping only kicks in at the final
@@ -323,4 +354,55 @@ fn position(index: i64, len: usize) -> RunResult<usize> {
 
 fn out_of_range(index: IntValue, len: usize) -> RuntimeError {
     RuntimeError::new(format!("index {index} is out of range for length {len}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use xur_ast::BinOpKind::*;
+    use xur_runtime::IntValue::{self, *};
+    use xur_runtime::Value;
+
+    use super::int_arith;
+
+    /// Runs `int_arith` and unwraps the integer result.
+    fn int(op: xur_ast::BinOpKind, a: IntValue, b: IntValue) -> IntValue {
+        match int_arith(op, a, b).expect("arith ok") {
+            Value::Int(i) => i,
+            other => panic!("expected int, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn same_width_fast_path_wraps_like_native() {
+        // i64 overflow wraps exactly as Rust's wrapping_* would.
+        assert_eq!(int(Add, I64(i64::MAX), I64(1)), I64(i64::MIN));
+        assert_eq!(int(Sub, I64(i64::MIN), I64(1)), I64(i64::MAX));
+        assert_eq!(
+            int(Mul, I64(i64::MAX), I64(2)),
+            I64(i64::MAX.wrapping_mul(2))
+        );
+        // Signed div/rem overflow: MIN / -1 wraps to MIN, rem is 0.
+        assert_eq!(int(Div, I64(i64::MIN), I64(-1)), I64(i64::MIN));
+        assert_eq!(int(Rem, I64(i64::MIN), I64(-1)), I64(0));
+        // Narrow widths wrap within their own width, signed and unsigned.
+        assert_eq!(int(Add, I8(127), I8(1)), I8(-128));
+        assert_eq!(int(Mul, I8(16), I8(16)), I8(0)); // 256 -> 0
+        assert_eq!(int(Add, U8(255), U8(1)), U8(0));
+        assert_eq!(int(Sub, U8(0), U8(1)), U8(255));
+        assert_eq!(int(Rem, I32(17), I32(5)), I32(2));
+    }
+
+    #[test]
+    fn mixed_width_falls_back_to_slow_path() {
+        // Different widths skip the fast path and promote to the wider type.
+        assert_eq!(int(Add, I8(1), I64(2)), I64(3));
+        assert_eq!(int(Mul, I32(1000), I64(1000)), I64(1_000_000));
+    }
+
+    #[test]
+    fn div_and_rem_by_zero_error() {
+        assert!(int_arith(Div, I64(1), I64(0)).is_err()); // fast path
+        assert!(int_arith(Rem, I64(1), I64(0)).is_err()); // fast path
+        assert!(int_arith(Div, I8(1), I64(0)).is_err()); // slow path (mixed)
+    }
 }
