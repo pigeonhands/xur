@@ -29,7 +29,7 @@ mod hash;
 mod http;
 pub mod io;
 #[cfg(feature = "json")]
-mod json;
+pub mod json;
 mod list;
 #[cfg(feature = "log")]
 mod log;
