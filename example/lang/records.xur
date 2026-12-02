@@ -64,7 +64,7 @@ fn main() -> Result<()> {
     let p = Point { x: 3, y: 4 };
     io::println("struct     {}  (type_of = {})", p, any::type_of(p));
 
-    // struct -> record: `any::record` drops the nominal type (now untyped `_`).
+    // struct -> record: `any::record` drops the nominal type (now a `record`).
     let rec = any::record(p);
     io::println("-> record  {}  (type_of = {})", rec, any::type_of(rec));
 

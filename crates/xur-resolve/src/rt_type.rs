@@ -29,6 +29,8 @@ pub enum RtType {
     List,
     /// A map (`#{}`). Like List, only the container is checked.
     Map,
+    /// An untyped record (`@{}`). Like Map, only that it is a record is checked.
+    Record,
     /// A struct or enum defined in Xur, by its definition.
     Adt {
         def: DefId,
@@ -66,6 +68,7 @@ impl std::fmt::Display for RtType {
             Self::Ptr => f.write_str("*_"),
             Self::List => f.write_str("[_]"),
             Self::Map => f.write_str("map"),
+            Self::Record => f.write_str("record"),
             Self::Adt { name, .. } | Self::Native { name, .. } => f.write_str(name),
             Self::Fn { params, ret } => {
                 let params: Vec<_> = params.iter().map(ToString::to_string).collect();

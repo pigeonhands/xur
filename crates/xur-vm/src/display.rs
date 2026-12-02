@@ -191,7 +191,7 @@ impl Interp<'_> {
                     id: ty,
                     name: self.shared.registry.type_name(ty),
                 },
-                None => RtType::Any,
+                None => RtType::Record,
             },
             _ => RtType::Any,
         }
