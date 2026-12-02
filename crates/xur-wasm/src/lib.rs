@@ -10,8 +10,9 @@ pub mod session;
 mod std;
 pub mod vfs;
 pub mod web;
+pub mod widget;
 
 #[cfg(target_arch = "wasm32")]
 mod bindings;
 
-pub use session::{Diagnostic, Inspection, RunOutput, Session};
+pub use session::{Diagnostic, Inspection, RunOutput, Session, WidgetSchema};

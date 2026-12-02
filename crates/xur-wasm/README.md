@@ -8,7 +8,9 @@ these registered in their place:
   filesystem, which is also the loader `std::import` reads from
 - `std::time` (via `web-time`) and `std::log` (to the run's stderr)
 - `web`: builds HTML fragments (`row`, `col`, `grid`, `card`, `table`,
-  `kv`, `hexdump`, `download`, …) and collects what `web::show` renders
+  `table_values`, `kv`, `hexdump`, `download`, …), collects what `web::show` renders, and
+  sends structured events to the page with `web::emit`; input types
+  (`Slider`, `TextArea`, `Select`, `File`, …) for widgets
 
 On `wasm32` it exports a JavaScript class, `XurSession`. Everything else is
 plain Rust and tested natively. [xur.sh](https://xur.sh) is built on it.
@@ -109,6 +111,7 @@ interface RunOutput {
 	html: string[]; // each web::show(..), in order
 	diagnostics: Diagnostic[];
 	changes: { path: string; kind: 'written' | 'removed' }[];
+	events: { name: string; data: unknown }[]; // each web::emit(..), in order
 	millis: number;
 }
 
@@ -137,6 +140,9 @@ span in an editor.
 | `clear()` | remove everything |
 | `list()` | every file path |
 | `run(entry)` | compile and run `entry`'s `main`; a `RunOutput` |
+| `set_event_handler(fn)` | call `fn({ name, data })` for each `web::emit` as it happens |
+| `widget_schema(path)` | the form for a widget script's `web_widget`; a `WidgetSchema` |
+| `call_widget(path, values)` | call `web_widget` with the form's values; a `RunOutput` |
 | `tokens(path)`, `ast(path)` | the lexer's / parser's output for one file: `{ text, diagnostics }` |
 | `bytecode(entry)` | the compiled program's bytecode: `{ text, diagnostics }` |
 | `XurSession.modules()` | the std modules this build provides |
@@ -146,6 +152,80 @@ span in an editor.
 does is. Files persist across runs in the same session, so a script can
 `std::import("lib/util.xur")` a file you put earlier, or read what the last
 run wrote.
+
+### Events from scripts
+
+`web::emit(name, value)` sends structured data to the page rather than
+HTML: `value` (a struct, record, map, list or plain value) arrives as JSON.
+Each run's events are in `out.events`; to get them as they happen, during
+a long run, set a handler:
+
+```js
+session.set_event_handler(({ name, data }) => console.log(name, data));
+```
+
+```rust
+struct Progress { done: i64, of: i64 }
+web::emit("progress", Progress { done: 3, of: 10 }); // { done: 3, of: 10 }
+```
+
+### Widgets
+
+A widget is a script with a `web_widget` function that returns a
+`web::Node`. `widget_schema(path)` reads its parameters' types and describes
+a form for them; `call_widget(path, values)` calls it with what the user
+entered (an object by parameter name), and the node it returned is the last
+item of the output's `html`.
+
+```rust
+struct Person { name: str, age: u8 }
+struct Opts {
+    #[range(0, 10)]
+    #[label("How many")]
+    count: web::Slider<u8>,
+
+    #[options("table", "list")]
+    view: web::Select,
+
+    people: [Person],
+}
+fn web_widget(opts: Opts) -> web::Node {
+    web::card("people", web::table_values(opts.people))
+}
+```
+
+```ts
+interface WidgetSchema {
+	ok: boolean; // it compiles and has a web_widget
+	error: string | null;
+	params: Field[]; // one per parameter
+	diagnostics: Diagnostic[];
+}
+interface Field {
+	name: string;
+	label: string; // #[label("...")], or the name
+	placeholder?: string; // #[placeholder("...")]
+	default?: unknown; // #[default(...)]
+	input: Input;
+}
+type Input =
+	| { kind: 'int'; ty: string; min: number; max: number } // the type's range, or #[range]
+	| { kind: 'float' | 'bool' | 'str' | 'bytes' | 'map' | 'any' }
+	| { kind: 'list'; of: Input } // rows to add and remove
+	| { kind: 'tuple'; items: Input[] }
+	| { kind: 'struct'; name: string; fields: Field[] }
+	| { kind: 'enum'; name: string; variants: string[] } // unit variants
+	| { kind: 'slider'; float: boolean; min: number; max: number; step: number }
+	| { kind: 'select' | 'radio'; options: string[] } // #[options(...)]
+	| { kind: 'text_area' | 'password' | 'color' | 'date' | 'hex' | 'file' }
+	| { kind: 'unsupported'; ty: string };
+```
+
+Values are plain JSON: numbers, strings (hex for `bytes` and `web::Hex`,
+`YYYY-MM-DD` for `web::Date`, `#rrggbb` for `web::Color`), an object for a
+struct, an array for a list, a variant's name for an enum, and
+`{ name, base64 }` for a `web::File`. Each `web::` input type's `get()`
+returns the value (`web::File` also has `name()`).
 
 ### Showing `web::` output
 

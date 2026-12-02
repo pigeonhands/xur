@@ -1,9 +1,27 @@
 //! The JavaScript API: a `XurSession` class over [`Session`].
 
+use std::cell::RefCell;
+
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 use crate::session::Session;
+use crate::web::{Event, EventSink};
+
+thread_local! {
+    /// The page's `web::emit` handler (wasm is single-threaded).
+    static EVENT_HANDLER: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
+}
+
+/// Passes an event to the page's handler.
+fn send_event(event: &Event) {
+    EVENT_HANDLER.with(|handler| {
+        if let Some(handler) = &*handler.borrow() {
+            // A throwing handler mustn't stop the script.
+            let _ = handler.call1(&JsValue::NULL, &to_js(event));
+        }
+    });
+}
 
 #[wasm_bindgen(start)]
 fn start() {
@@ -74,9 +92,31 @@ impl XurSession {
         self.0.fs().lock().paths().map(str::to_owned).collect()
     }
 
+    /// Calls `handler({ name, data })` for each `web::emit` as a run makes
+    /// it (the events are also in the `RunOutput`); `undefined` stops.
+    pub fn set_event_handler(&mut self, handler: Option<js_sys::Function>) {
+        let sink = handler.is_some().then_some(send_event as EventSink);
+        EVENT_HANDLER.with(|slot| *slot.borrow_mut() = handler);
+        self.0.set_event_sink(sink);
+    }
+
     /// Runs the program rooted at `entry`; returns a `RunOutput`.
     pub fn run(&self, entry: &str) -> JsValue {
         to_js(&self.0.run(entry))
+    }
+
+    /// The form for the widget script at `path`: a `WidgetSchema`.
+    pub fn widget_schema(&self, path: &str) -> JsValue {
+        to_js(&self.0.widget_schema(path))
+    }
+
+    /// Calls the widget script's `web_widget` with `values` (an object by
+    /// parameter name); returns a `RunOutput` whose last `html` is the node
+    /// it returned.
+    pub fn call_widget(&self, path: &str, values: JsValue) -> JsValue {
+        let values: serde_json::Value =
+            serde_wasm_bindgen::from_value(values).unwrap_or(serde_json::Value::Null);
+        to_js(&self.0.call_widget(path, &values))
     }
 
     pub fn tokens(&self, path: &str) -> JsValue {

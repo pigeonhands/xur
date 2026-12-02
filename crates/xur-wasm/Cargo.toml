@@ -14,6 +14,7 @@ categories = ["wasm", "development-tools"]
 xur = { path = "../../xur", version = "0.1.8", default-features = false, features = ["wasm"] }
 facet = { version = "=0.50.0-rc.7", features = ["reflect"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 web-time = "1.1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

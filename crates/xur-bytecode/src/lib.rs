@@ -8,6 +8,7 @@ mod display;
 pub mod ir;
 mod items;
 mod lower;
+mod signature;
 mod types;
 
 pub use display::display_function;
@@ -17,6 +18,7 @@ pub use ir::{
 };
 pub use items::{ItemIndex, ItemRef};
 pub use lower::lower;
+pub use signature::{FieldSig, FnSig, ParamSig, TypeSig, VariantSig, fn_signature};
 pub use types::{rt_type, type_def, type_name};
 pub use xur_ast::{BinOpKind, UnOp};
 

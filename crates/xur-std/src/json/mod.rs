@@ -41,20 +41,31 @@ pub(crate) fn register(registry: &Registry) {
         );
 }
 
-/// For other modules (`std::http`) that parse JSON bodies.
-#[cfg(feature = "http")]
-pub(crate) fn parse_str(cx: &dyn Context, text: &str) -> RunResult<Value> {
+/// Parses JSON text into a xur value, as `std::json::parse` does: objects
+/// become records, arrays lists, and `null` becomes `None`. For hosts and
+/// other modules (`std::http`) that read JSON.
+pub fn parse_str(cx: &dyn Context, text: &str) -> RunResult<Value> {
     match serde_json::from_str::<JsonValue>(text) {
         Ok(JsonValue(value)) => Ok(fixup_nulls(cx, &value)),
         Err(e) => Err(RuntimeError::new(crate::error_text(e))),
     }
 }
 
-/// For other modules (`std::http`) that send JSON bodies.
-#[cfg(feature = "http")]
-pub(crate) fn stringify_value(cx: &mut dyn Context, value: &Value) -> RunResult<String> {
+/// A xur value as JSON text, as `std::json::stringify` does: structs and
+/// records become objects, maps objects with their keys as strings, lists
+/// and tuples arrays, `None` null. Functions, modules and other non-data
+/// values are an error. For hosts and other modules (`std::http`) that write
+/// JSON.
+pub fn stringify_value(cx: &mut dyn Context, value: &Value) -> RunResult<String> {
     let prepared = prepare_for_json(cx, value)?;
     serde_json::to_string(&JsonValue(prepared)).map_err(|e| RuntimeError::new(crate::error_text(e)))
+}
+
+/// [`stringify_value`] as a `serde_json::Value`, for hosts that pass JSON on
+/// rather than text.
+pub fn to_json(cx: &mut dyn Context, value: &Value) -> RunResult<serde_json::Value> {
+    let prepared = prepare_for_json(cx, value)?;
+    serde_json::to_value(JsonValue(prepared)).map_err(|e| RuntimeError::new(crate::error_text(e)))
 }
 
 /// `std::json::parse(text) -> Result<value, str>`
@@ -119,7 +130,45 @@ fn prepare_for_json(cx: &mut dyn Context, value: &Value) -> RunResult<Value> {
                 items.iter().map(|v| prepare_for_json(cx, v)).collect();
             Ok(Value::tuple(prepared?))
         }
+        // A map becomes an object: its keys as strings, sorted so the output
+        // doesn't depend on hashing.
+        Value::Map(map) => {
+            let mut entries = Vec::with_capacity(map.len());
+            for entry in map.iter() {
+                let key = map_key_name(cx, &entry.key().0);
+                entries.push((key, entry.value().clone()));
+            }
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut fields = Vec::with_capacity(entries.len());
+            for (key, v) in entries {
+                fields.push((Symbol::intern(&key), prepare_for_json(cx, &v)?));
+            }
+            Ok(Value::Record(Arc::new(Record::new(fields))))
+        }
         _ => Ok(value.clone()),
+    }
+}
+
+/// A map key as a JSON object key: strings as they are, numbers and bools
+/// as written, a unit enum variant by its name.
+fn map_key_name(cx: &mut dyn Context, key: &Value) -> String {
+    match key {
+        Value::Str(s) => s.to_string(),
+        Value::Unit => "()".to_owned(),
+        Value::Int(i) => i.to_i128().to_string(),
+        Value::Bool(b) => b.to_string(),
+        // A unit variant, by its last path segment (`Color::Red` -> "Red").
+        Value::Adt(adt) => cx
+            .adt_info(adt.ctor)
+            .map(|info| {
+                info.name
+                    .rsplit("::")
+                    .next()
+                    .unwrap_or(&info.name)
+                    .to_owned()
+            })
+            .unwrap_or_else(|| "?".to_owned()),
+        other => other.kind().to_owned(),
     }
 }
 
@@ -305,6 +354,42 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(s).unwrap();
         assert_eq!(parsed["a"], 1);
         assert_eq!(parsed["b"], "two");
+    }
+
+    #[test]
+    fn stringify_map_as_object() {
+        let reg = registry();
+        let mut cx = TestCx::new(&reg, crate::PRELUDE);
+        let map = Value::map(vec![
+            (Value::str("b"), Value::int(2)),
+            (Value::str("a"), Value::list(vec![Value::int(1)])),
+            (Value::int(7), Value::Bool(true)),
+        ])
+        .unwrap();
+        let result = call_stringify(&mut cx, map);
+        let json = unwrap_ok(&cx, &result);
+        assert_eq!(json, Value::str(r#"{"7":true,"a":[1],"b":2}"#));
+    }
+
+    #[test]
+    fn stringify_nested_map() {
+        let reg = registry();
+        let mut cx = TestCx::new(&reg, crate::PRELUDE);
+        let inner = Value::map(vec![(Value::str("x"), Value::int(1))]).unwrap();
+        let record = Value::Record(Arc::new(Record::new(vec![(Symbol::intern("m"), inner)])));
+        let result = call_stringify(&mut cx, record);
+        assert_eq!(unwrap_ok(&cx, &result), Value::str(r#"{"m":{"x":1}}"#));
+    }
+
+    #[test]
+    fn to_json_is_a_serde_value() {
+        let reg = registry();
+        let mut cx = TestCx::new(&reg, crate::PRELUDE);
+        let map = Value::map(vec![(Value::str("k"), Value::str("v"))]).unwrap();
+        assert_eq!(
+            to_json(&mut cx, &map).unwrap(),
+            serde_json::json!({"k": "v"})
+        );
     }
 
     #[test]

@@ -65,8 +65,11 @@ fn drive(mut partial: Builder, input: &AttrInput) -> Result<Builder, AttrError> 
             Ok(partial)
         }
         // Struct: `name = value` fills a field; a bare word sets a bool flag;
+        // plain literals fill the remaining fields in order (skipping any that
+        // can't hold the literal, and a list field takes all that are left);
         // anything else defaults (so `Option` fields become `None`).
         Type::User(UserType::Struct(st)) => {
+            let mut args = input.args.iter().peekable();
             for (i, field) in st.fields.iter().enumerate() {
                 if let Some((_, lit)) = input.pairs.iter().find(|(k, _)| k == field.name) {
                     partial = partial.begin_nth_field(i).map_err(reflect)?;
@@ -74,15 +77,48 @@ fn drive(mut partial: Builder, input: &AttrInput) -> Result<Builder, AttrError> 
                     partial = partial.end().map_err(reflect)?;
                 } else if input.words.iter().any(|w| w == field.name) {
                     partial = partial.set_nth_field::<bool>(i, true).map_err(reflect)?;
+                } else if let Def::List(list) = field.shape().def {
+                    partial = partial.begin_nth_field(i).map_err(reflect)?;
+                    partial = partial.init_list().map_err(reflect)?;
+                    while let Some(lit) = args.next_if(|lit| accepts(list.t(), lit)) {
+                        partial = partial.begin_list_item().map_err(reflect)?;
+                        partial = set_leaf(partial, lit)?;
+                        partial = partial.end().map_err(reflect)?;
+                    }
+                    partial = partial.end().map_err(reflect)?;
+                } else if let Some(lit) = args.next_if(|lit| accepts(field.shape(), lit)) {
+                    partial = partial.begin_nth_field(i).map_err(reflect)?;
+                    partial = set_leaf(partial, lit)?;
+                    partial = partial.end().map_err(reflect)?;
                 } else {
                     partial = partial.set_nth_field_to_default(i).map_err(|_| {
                         AttrError::new(format!("attribute is missing `{}`", field.name))
                     })?;
                 }
             }
+            if args.peek().is_some() {
+                return Err(AttrError::new("too many arguments"));
+            }
             Ok(partial)
         }
         _ => Err(AttrError::new("an attribute type must be a struct or enum")),
+    }
+}
+
+/// Whether a field of `shape` can hold `lit` (after unwrapping an `Option`):
+/// strings take strings, bools bools, integers integers, floats any number.
+fn accepts(shape: &facet::Shape, lit: &AttrLit) -> bool {
+    if let Def::Option(option) = shape.def {
+        return accepts(option.t(), lit);
+    }
+    let Some(scalar) = ScalarType::try_from_shape(shape) else {
+        return false;
+    };
+    match lit {
+        AttrLit::Str(_) => scalar == ScalarType::String,
+        AttrLit::Bool(_) => scalar == ScalarType::Bool,
+        AttrLit::Float(_) => matches!(scalar, ScalarType::F32 | ScalarType::F64),
+        AttrLit::Int(_) => !matches!(scalar, ScalarType::String | ScalarType::Bool),
     }
 }
 
@@ -111,6 +147,9 @@ fn set_leaf(mut partial: Builder, lit: &AttrLit) -> Result<Builder, AttrError> {
         (ScalarType::String, AttrLit::Str(s)) => partial.set(s.clone()),
         (ScalarType::F64, AttrLit::Float(f)) => partial.set(*f),
         (ScalarType::F32, AttrLit::Float(f)) => partial.set(*f as f32),
+        // A whole number for a float field: `#[range(0, 100)]` on f64 bounds.
+        (ScalarType::F64, AttrLit::Int(n)) => partial.set(*n as f64),
+        (ScalarType::F32, AttrLit::Int(n)) => partial.set(*n as f32),
         (ScalarType::U8, _) => int!(u8),
         (ScalarType::U16, _) => int!(u16),
         (ScalarType::U32, _) => int!(u32),

@@ -86,6 +86,11 @@ impl<'a> Resolver<'a> {
                     create_scoped_def(&mut self.defs, &mut self.scopes, data_def, Some(module));
                 self.node_defs.insert(item.id, def);
                 self.collect_attributes(AttrTarget::Item(def), &item.attrs);
+                if let VariantData::Struct(fields) | VariantData::Tuple(fields) = data {
+                    for (i, field) in fields.iter().enumerate() {
+                        self.collect_attributes(AttrTarget::Field(def, i as u32), &field.attrs);
+                    }
+                }
                 let res = Res::Def(DefKind::Struct, def);
                 // Tuple and unit structs also name their constructor.
                 let namespaces = match data {
@@ -351,7 +356,8 @@ impl Resolver<'_> {
 }
 
 /// Normalizes a `#[name(...)]` meta into facet-free [`AttrInput`] for the
-/// runtime parser: bare words into `words`, `k = lit` into `pairs`.
+/// runtime parser: bare words into `words`, `k = lit` into `pairs`, plain
+/// literals into `args`.
 fn attr_input(meta: &MetaItem) -> AttrInput {
     let mut input = AttrInput {
         span: Some(meta.span),
@@ -359,8 +365,12 @@ fn attr_input(meta: &MetaItem) -> AttrInput {
     };
     if let MetaItemKind::List(items) = &meta.kind {
         for inner in items {
-            let MetaItemInner::MetaItem(m) = inner else {
-                continue;
+            let m = match inner {
+                MetaItemInner::MetaItem(m) => m,
+                MetaItemInner::Lit(lit) => {
+                    input.args.push(attr_lit(lit));
+                    continue;
+                }
             };
             let Some(key) = m.path.as_ident().map(|i| i.name.to_string()) else {
                 continue;
