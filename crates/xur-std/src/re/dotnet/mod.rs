@@ -13,6 +13,7 @@
 //! }
 //! ```
 
+mod body;
 mod emitter;
 #[cfg(feature = "re-dotnet-il2cpp")]
 pub(super) mod il2cpp;
@@ -21,6 +22,7 @@ mod runtime;
 mod sig;
 mod types;
 
+pub use body::IlInstruction;
 pub use types::{
     DotnetEvent, DotnetField, DotnetMethodBody, DotnetMethodEntry, DotnetModule, DotnetParam,
     DotnetProperty, DotnetTypeDef,
@@ -262,6 +264,7 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
                 }
             }
         })
+        .named_function("method_name", &["m"], body::well_known_method_name)
         .named_function("assembly_name", &["w"], |w: WellKnownModule| {
             w.assembly_name().to_string()
         })
@@ -691,6 +694,7 @@ fn register_flags(registry: &Registry) {
 fn register_type_def_methods(dotnet: &mut ModuleBuilder<'_>) {
     dotnet
         .ty::<DotnetTypeDef>("TypeDefEntry")
+        .method("token", |t: &DotnetTypeDef| body::token(0x02, t.0.rid()))
         .method("name", |t: &DotnetTypeDef| t.0.get().name.clone())
         .method("namespace", |t: &DotnetTypeDef| t.0.get().namespace.clone())
         .method("full_name", |t: &DotnetTypeDef| t.0.get().full_name())
@@ -786,6 +790,14 @@ fn register_method_entry_methods(dotnet: &mut ModuleBuilder<'_>) {
     dotnet
         .ty::<DotnetMethodEntry>("MethodEntry")
         .method("name", |m: &DotnetMethodEntry| m.0.get().name.clone())
+        .method("token", |m: &DotnetMethodEntry| {
+            body::token(0x06, m.0.rid())
+        })
+        // Replaces the method's body (one edited from `body()`); hosts sharing the
+        // method see the new one.
+        .method("set_body", |m: &DotnetMethodEntry, b: DotnetMethodBody| {
+            m.0.get_mut().body = Some(b.0);
+        })
         .method("is_static", |m: &DotnetMethodEntry| {
             m.0.get().flags.contains(MethodFlags::Static)
         })
@@ -839,80 +851,13 @@ fn register_method_entry_methods(dotnet: &mut ModuleBuilder<'_>) {
 }
 
 fn register_method_body(dotnet: &mut ModuleBuilder<'_>) {
-    use hao::dotnet::il::{MemberToken as MT, Operand};
-
-    dotnet
-        .ty::<DotnetMethodBody>("MethodBody")
-        .method("size", |b: &DotnetMethodBody| b.0.instructions.len() as i64)
-        .method("instructions", |b: &DotnetMethodBody| -> Vec<String> {
-            b.0.instructions
-                .iter()
-                .enumerate()
-                .map(|(i, instr)| {
-                    let op = &instr.operand;
-                    let operand_str = match op {
-                        Operand::None => String::new(),
-                        Operand::Int32(v) => format!(" {v}"),
-                        Operand::Int64(v) => format!(" {v}"),
-                        Operand::Float32(v) => format!(" {v}"),
-                        Operand::Float64(v) => format!(" {v}"),
-                        Operand::Target(l) => format!(" IL_{:04x}", l.0),
-                        Operand::Switch(targets) => {
-                            let labels: Vec<String> =
-                                targets.iter().map(|l| format!("IL_{:04x}", l.0)).collect();
-                            format!(" ({})", labels.join(", "))
-                        }
-                        Operand::Local(idx) => format!(" V_{idx}"),
-                        Operand::Arg(idx) => format!(" A_{idx}"),
-                        Operand::String(s) => format!(" \"{s}\""),
-                        Operand::Sig(_) => " <sig>".into(),
-                        Operand::Token(token) => match token {
-                            MT::Method(m) => {
-                                let g = m.get();
-                                let ty = g
-                                    .declaring_type
-                                    .upgrade()
-                                    .map(|t| t.get().full_name())
-                                    .unwrap_or_default();
-                                format!(" {ty}::{}", g.name)
-                            }
-                            MT::Field(f) => {
-                                let g = f.get();
-                                let ty = g
-                                    .declaring_type
-                                    .upgrade()
-                                    .map(|t| t.get().full_name())
-                                    .unwrap_or_default();
-                                format!(" {ty}::{}", g.name)
-                            }
-                            MT::MemberRef(mr) => {
-                                let g = mr.get();
-                                let class = match &g.parent {
-                                    hao::dotnet::entries::MemberRefParent::TypeRef(tr) => {
-                                        tr.get().full_name()
-                                    }
-                                    hao::dotnet::entries::MemberRefParent::TypeDef(td) => {
-                                        td.get().full_name()
-                                    }
-                                    _ => String::new(),
-                                };
-                                format!(" {class}::{}", g.name)
-                            }
-                            MT::TypeDef(t) => format!(" {}", t.get().full_name()),
-                            MT::TypeRef(t) => format!(" {}", t.get().full_name()),
-                            MT::TypeSpec(_) => " <typespec>".into(),
-                            MT::MethodSpec(_) => " <methodspec>".into(),
-                        },
-                    };
-                    format!("IL_{i:04x}: {}{operand_str}", instr.opcode)
-                })
-                .collect()
-        });
+    body::register(dotnet);
 }
 
 fn register_field_methods(dotnet: &mut ModuleBuilder<'_>) {
     dotnet
         .ty::<DotnetField>("FieldEntry")
+        .method("token", |f: &DotnetField| body::token(0x04, f.0.rid()))
         .method("name", |f: &DotnetField| f.0.get().name.clone())
         .method("is_static", |f: &DotnetField| f.0.get().is_static())
         .method("field_type", |f: &DotnetField| -> DotnetTypeSig {

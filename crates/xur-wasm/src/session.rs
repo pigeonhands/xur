@@ -575,6 +575,62 @@ mod tests {
     }
 
     #[test]
+    fn scripts_read_and_edit_method_bodies() {
+        let s = session(&[(
+            "/main.xur",
+            r#"
+            use std::io;
+            use std::re::dotnet;
+            use std::re::dotnet::{ConsoleMethod, WellKnownModule};
+
+            fn main() -> Result<()> {
+                let sig = dotnet::sig;
+                let m = dotnet::new("Edit");
+                m.add_assembly_ref(WellKnownModule::SystemConsole);
+                let write_line = m.import_well_known_method(ConsoleMethod::WriteLineStr)?;
+                let e = dotnet::il::emitter();
+                e.ldstr("hi");
+                e.call(write_line);
+                e.ret();
+                let main = dotnet::public_static_method("Main", sig::method_static(sig::void(), []), e.finish());
+                let program = dotnet::static_class(m, "App", "Program");
+                let entry = dotnet::add_method(program, main);
+                m.add_type(program);
+
+                io::println("{}", dotnet::method_name(ConsoleMethod::WriteLineStr));
+                let body = entry.body().unwrap();
+                io::println("calls {}", body.find_calls(ConsoleMethod::WriteLineStr).len());
+
+                let first = dotnet::il::emitter();
+                first.ldstr("first");
+                first.call(write_line);
+                body.insert(0, first.finish());
+                entry.set_body(body);
+
+                let edited = entry.body().unwrap();
+                io::println("{} {}", edited.size(), edited.find_calls(ConsoleMethod::WriteLineStr).len());
+                let at = edited.at(2).unwrap();
+                io::println("{} {} {}", at.offset, at.opcode, at.operand);
+                io::println("{}", edited.instructions()[1]);
+                // Rows (and so tokens) are numbered once a module is written or loaded.
+                let back = dotnet::parse(m.write()?)?;
+                for ty in back.all_types() {
+                    for method in ty.methods() {
+                        io::println("0x{:x}", method.token());
+                    }
+                }
+                Ok(())
+            }"#,
+        )]);
+        let out = s.run("/main.xur");
+        assert!(out.ok, "{}{:?}", out.stderr, out.diagnostics);
+        assert_eq!(
+            out.stdout,
+            "System.Console::WriteLine\ncalls 1\n5 2\n10 ldstr \"hi\"\nIL_0005: call System.Console::WriteLine\n0x6000001\n"
+        );
+    }
+
+    #[test]
     fn hosts_add_modules_through_the_registry() {
         let s = session(&[(
             "/main.xur",

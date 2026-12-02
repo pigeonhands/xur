@@ -146,6 +146,12 @@ to
 and return the added method, which is the one to pass to
 .BR Module.set_entry_point() .
 .TP
+.B method_name(m: AnyWellKnownMethod) -> str
+A well\-known method's full name, such as
+.B \(dqSystem.Console::WriteLine\(dq
+for
+.BR ConsoleMethod::WriteLineStr .
+.TP
 .B name(v: WellKnownModule | WellKnown | SystemType) -> str
 The name of a well\-known value: a type's name such as
 .B \(dqUri\(dq
@@ -357,6 +363,9 @@ in (see
 .SH TYPEDEFENTRY METHODS
 A type defined in a module.
 .TP
+.B token() -> i64
+Its metadata token (0x02...), once the module has been written or loaded.
+.TP
 .B name() -> str
 The type's name, such as
 .BR \(dqProgram\(dq .
@@ -497,9 +506,20 @@ if it has no name.
 Its parameter rows.
 .TP
 .B body() -> Option<MethodBody>
-Its IL body;
+Its IL body (a copy to read or edit);
 .B None
 for abstract, extern and runtime methods.
+.TP
+.B set_body(body: MethodBody)
+Makes
+.I body
+the method's: an edited
+.B body()
+or an emitter's
+.BR finish() .
+.TP
+.B token() -> i64
+Its metadata token (0x06...), once the module has been written or loaded.
 .TP
 .B custom_attributes() -> list<CustomAttribute>
 The method's custom attributes.
@@ -510,11 +530,66 @@ The number of IL instructions (not bytes).
 .TP
 .B instructions() -> list<str>
 The instructions as text, such as
-.BR \(dqIL_0002:\ call\ System.Console::WriteLine\(dq .
-The
-.B IL_
-labels number instructions by index, not byte offset.
+.BR \(dqIL_0005:\ call\ System.Console::WriteLine\(dq ,
+labelled by byte offset.
+.TP
+.B list() -> list<Instruction>
+Every instruction as a record:
+.B index
+(its position, which
+.BR insert ,
+.B remove
+and
+.B replace
+take),
+.B offset
+(bytes),
+.BR opcode ,
+.B operand
+(text),
+.B token
+(a member or type operand's metadata token) and
+.B target
+(a branch's byte offset).
+.TP
+.B at(index: i64) -> Option<Instruction>
+The instruction at
+.IR index .
+.TP
+.B offsets() -> list<i64>
+Each instruction's byte offset, and the body's size last.
+.TP
+.B find_calls(method: AnyWellKnownMethod) -> list<i64>
+Where it calls (or
+.BR newobj s)
+a well\-known method, such as
+.BR ConsoleMethod::WriteLineStr :
+instruction indices.
+.TP
+.B insert(index: i64, other: MethodBody)
+Puts
+.IR other 's
+instructions (an emitter's
+.BR finish() )
+before
+.IR index ;
+its locals are added to this body's. Branches keep their targets.
+.TP
+.B remove(index: i64, count: i64 = 1)
+Removes instructions; branches to them go to the next one.
+.TP
+.B replace(index: i64, count: i64, other: MethodBody)
+.I count
+instructions from
+.I index
+become
+.IR other 's.
+Edits change this copy: give it back with the method's
+.BR set_body .
 .SH FIELDENTRY METHODS
+.TP
+.B token() -> i64
+Its metadata token (0x04...), once the module has been written or loaded.
 .TP
 .B name() -> str
 The field's name.
