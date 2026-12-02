@@ -642,6 +642,21 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 ```
 
+### Profiling
+
+The `profiling` feature builds an in-process CPU profiler (no `perf`/root
+needed). Set `XUR_PROFILE` to an output path; the extension picks the format —
+`.svg` (flamegraph), `.folded` (collapsed stacks), or `.json` (a self-time
+ranking plus folded stacks):
+
+```sh
+cargo build --profile profiling --features profiling
+XUR_PROFILE=flame.svg target/profiling/xur run script.xur
+```
+
+`benchmark/` compares the interpreter against CPython with saved, timestamped
+results (`benchmark/run.sh`) and generates flamegraphs (`benchmark/flamegraph.sh`).
+
 ## License
 
 Licensed under either of MIT or Apache-2.0, at your option.
