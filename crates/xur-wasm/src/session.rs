@@ -297,7 +297,9 @@ impl Session {
                     Call::Function(..) => by_name(&sig.params, values),
                     _ => Ok(values),
                 };
-                match values.and_then(|values| widget::arguments(&registry, &sig, &values)) {
+                match values
+                    .and_then(|values| widget::arguments(&registry, &self.fs, &sig, &values))
+                {
                     Ok(args) => args,
                     Err(error) => {
                         out.stderr = format!("\x1b[31mError:\x1b[0m {error}\n");
@@ -507,6 +509,69 @@ mod tests {
             session.fs().lock().put(path, src.as_bytes().to_vec());
         }
         session
+    }
+
+    #[test]
+    fn writing_into_a_missing_folder_names_it() {
+        let s = session(&[(
+            "/main.xur",
+            r#"
+            use std::{fs, io};
+            fn main() {
+                match fs::write_bytes("/out/deep/x.bin", std::bytes::from_list([1])) {
+                    Err(io::Error::DirectoryDoesNotExist(dir)) => io::println("missing {}", dir),
+                    Err(e) => io::println("other {}", e),
+                    Ok(_) => io::println("wrote"),
+                }
+                fs::create_dir_all("/out/deep").unwrap();
+                fs::write_bytes("/out/deep/x.bin", std::bytes::from_list([1])).unwrap();
+                io::println("then {}", fs::exists("/out/deep/x.bin"));
+            }
+            "#,
+        )]);
+        let out = s.run("/main.xur");
+        assert!(out.ok, "{}", out.stderr);
+        assert_eq!(out.stdout, "missing /out/deep\nthen true\n");
+    }
+
+    #[test]
+    fn a_widget_file_comes_by_path_or_as_base64() {
+        let s = session(&[(
+            "/widget/size.xur",
+            r#"
+            fn web_widget(file: web::File) -> web::Node {
+                web::text(std::fmt::format("{} {}", file.name(), file.get().len()))
+            }
+            "#,
+        )]);
+        s.fs().lock().put("/data/blob.bin", vec![1, 2, 3, 4, 5]);
+        let by_path = s.call_widget(
+            "/widget/size.xur",
+            &serde_json::json!({ "file": { "name": "blob.bin", "path": "/data/blob.bin" } }),
+        );
+        assert!(by_path.ok, "{}", by_path.stderr);
+        assert_eq!(
+            by_path.html,
+            ["<span class=\"xw-text\">blob.bin 5</span>".to_owned()]
+        );
+        let uploaded = s.call_widget(
+            "/widget/size.xur",
+            &serde_json::json!({ "file": { "name": "up.bin", "base64": "AQID" } }),
+        );
+        assert!(uploaded.ok, "{}", uploaded.stderr);
+        assert_eq!(
+            uploaded.html,
+            ["<span class=\"xw-text\">up.bin 3</span>".to_owned()]
+        );
+        let missing = s.call_widget(
+            "/widget/size.xur",
+            &serde_json::json!({ "file": { "name": "gone", "path": "/gone.bin" } }),
+        );
+        assert!(
+            !missing.ok && missing.stderr.contains("/gone.bin"),
+            "{}",
+            missing.stderr
+        );
     }
 
     #[test]

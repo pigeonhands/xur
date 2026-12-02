@@ -12,6 +12,7 @@ use xur::bytecode::{FnSig, TypeSig};
 use xur::resolve::{AttrTarget, DefId, Resolutions};
 use xur::runtime::{Registry, Value};
 
+use crate::vfs::SharedFs;
 use crate::web::{attrs, inputs};
 
 /// The function a widget script defines.
@@ -222,6 +223,13 @@ fn input(ty: &TypeSig, attrs: &Attrs, resolutions: &Resolutions) -> Input {
     }
 }
 
+/// What filling in a form's values needs: the types, and the workspace's
+/// files (for a `web::File` given by path).
+struct Cx<'a> {
+    registry: &'a Registry,
+    fs: &'a SharedFs,
+}
+
 fn native_input(name: &str, arg: Option<&TypeSig>, attrs: &Attrs) -> Input {
     match name {
         "Slider" => {
@@ -273,17 +281,24 @@ fn type_name(ty: &TypeSig) -> String {
 
 /// The values to call `web_widget` with, from the form's values: a JSON
 /// object keyed by parameter name.
-pub fn arguments(registry: &Registry, sig: &FnSig, values: &Json) -> Result<Vec<Value>, String> {
+pub fn arguments(
+    registry: &Registry,
+    fs: &SharedFs,
+    sig: &FnSig,
+    values: &Json,
+) -> Result<Vec<Value>, String> {
+    let cx = Cx { registry, fs };
+    let cx = &cx;
     sig.params
         .iter()
         .map(|param| {
             let json = values.get(&param.name).unwrap_or(&Json::Null);
-            value(registry, &param.ty, json).map_err(|error| format!("{}: {error}", param.name))
+            value(cx, &param.ty, json).map_err(|error| format!("{}: {error}", param.name))
         })
         .collect()
 }
 
-fn value(registry: &Registry, ty: &TypeSig, json: &Json) -> Result<Value, String> {
+fn value(cx: &Cx, ty: &TypeSig, json: &Json) -> Result<Value, String> {
     match ty {
         TypeSig::Int { name, min, max } => {
             let n = json
@@ -314,9 +329,7 @@ fn value(registry: &Registry, ty: &TypeSig, json: &Json) -> Result<Value, String
             let items = items
                 .iter()
                 .enumerate()
-                .map(|(i, item)| {
-                    value(registry, of, item).map_err(|e| format!("row {}: {e}", i + 1))
-                })
+                .map(|(i, item)| value(cx, of, item).map_err(|e| format!("row {}: {e}", i + 1)))
                 .collect::<Result<_, _>>()?;
             Ok(Value::list(items))
         }
@@ -325,7 +338,7 @@ fn value(registry: &Registry, ty: &TypeSig, json: &Json) -> Result<Value, String
             let items = tys
                 .iter()
                 .enumerate()
-                .map(|(i, ty)| value(registry, ty, items.get(i).unwrap_or(&Json::Null)))
+                .map(|(i, ty)| value(cx, ty, items.get(i).unwrap_or(&Json::Null)))
                 .collect::<Result<_, _>>()?;
             Ok(Value::tuple(items))
         }
@@ -334,7 +347,7 @@ fn value(registry: &Registry, ty: &TypeSig, json: &Json) -> Result<Value, String
                 .iter()
                 .map(|field| {
                     let json = json.get(&field.name).unwrap_or(&Json::Null);
-                    value(registry, &field.ty, json).map_err(|e| format!("{}: {e}", field.name))
+                    value(cx, &field.ty, json).map_err(|e| format!("{}: {e}", field.name))
                 })
                 .collect::<Result<_, _>>()?;
             Ok(Value::adt(*def, fields))
@@ -348,21 +361,17 @@ fn value(registry: &Registry, ty: &TypeSig, json: &Json) -> Result<Value, String
             Ok(Value::adt(variant.def, Vec::new()))
         }
         TypeSig::Native { name, args, .. } if name.starts_with("web::") => {
-            native(registry, short(name), args.first(), json)
+            native(cx, short(name), args.first(), json)
         }
         TypeSig::Unit => Ok(Value::Unit),
         other => Err(format!("a form can't fill in a {}", type_name(other))),
     }
 }
 
-fn native(
-    registry: &Registry,
-    name: &str,
-    arg: Option<&TypeSig>,
-    json: &Json,
-) -> Result<Value, String> {
+fn native(cx: &Cx, name: &str, arg: Option<&TypeSig>, json: &Json) -> Result<Value, String> {
+    let registry = cx.registry;
     let inner = match name {
-        "Slider" => value(registry, arg.unwrap_or(&TypeSig::Any), json)?,
+        "Slider" => value(cx, arg.unwrap_or(&TypeSig::Any), json)?,
         "Hex" => Value::bytes(hex(&string(json))?),
         "File" => {
             let name = json
@@ -370,7 +379,16 @@ fn native(
                 .and_then(Json::as_str)
                 .unwrap_or("")
                 .to_owned();
-            let data = base64(json.get("base64").and_then(Json::as_str).unwrap_or(""))?;
+            // A workspace file comes as its path (read here, in the worker,
+            // so the page doesn't copy it); an upload as base64.
+            let data = match json.get("path").and_then(Json::as_str) {
+                Some(path) => cx
+                    .fs
+                    .lock()
+                    .read(path)
+                    .map_err(|e| format!("{path}: {e}"))?,
+                None => base64(json.get("base64").and_then(Json::as_str).unwrap_or(""))?,
+            };
             return inputs::make_file(registry, name, data)
                 .ok_or_else(|| "no web::File type".into());
         }
