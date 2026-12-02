@@ -17,7 +17,7 @@ use xur::span::{SourceMap, Span};
 use xur::vm::Vm;
 
 use crate::vfs::{Change, SharedFs, normalize};
-use crate::web::Render;
+use crate::web::{Event, EventSink, Events, Render};
 
 /// A diagnostic, rendered for the console and located for the editor.
 #[derive(Clone, Debug, Serialize)]
@@ -45,6 +45,8 @@ pub struct RunOutput {
     pub diagnostics: Vec<Diagnostic>,
     /// Files the program wrote or removed.
     pub changes: Vec<Change>,
+    /// What the program sent with `web::emit`, in order.
+    pub events: Vec<Event>,
     pub millis: f64,
 }
 
@@ -81,6 +83,8 @@ impl Write for Captured {
 
 pub struct Session {
     fs: SharedFs,
+    /// Told of each `web::emit` as it happens.
+    event_sink: Option<EventSink>,
 }
 
 impl Default for Session {
@@ -90,6 +94,7 @@ impl Default for Session {
         xur::std::set_invoked_by("web");
         Self {
             fs: SharedFs::default(),
+            event_sink: None,
         }
     }
 }
@@ -99,12 +104,18 @@ impl Session {
         &self.fs
     }
 
+    /// Calls `sink` with each event a run emits, as it is emitted (they are
+    /// also in the run's output).
+    pub fn set_event_sink(&mut self, sink: Option<EventSink>) {
+        self.event_sink = sink;
+    }
+
     /// The standard library as the browser has it: xur-std without its
     /// host-OS modules, plus our replacements and `web`.
-    fn registry(&self, render: &Render) -> Arc<Registry> {
+    fn registry(&self, render: &Render, events: &Events) -> Arc<Registry> {
         let registry = xur::std::registry();
         crate::std::register(&registry, &self.fs);
-        crate::web::register(&registry, render);
+        crate::web::register(&registry, render, events);
         Arc::new(registry)
     }
 
@@ -113,7 +124,8 @@ impl Session {
         let started = Instant::now();
         let entry = normalize(entry);
         let render = Render::default();
-        let registry = self.registry(&render);
+        let events = Events::new(self.event_sink);
+        let registry = self.registry(&render, &events);
 
         let mut out = RunOutput {
             ok: false,
@@ -122,6 +134,7 @@ impl Session {
             html: Vec::new(),
             diagnostics: Vec::new(),
             changes: Vec::new(),
+            events: Vec::new(),
             millis: 0.0,
         };
 
@@ -175,6 +188,7 @@ impl Session {
             },
         }
         out.html = render.take();
+        out.events = events.take();
         out.changes = self.fs.lock().take_changes();
         out.millis = started.elapsed().as_secs_f64() * 1e3;
         out
@@ -215,7 +229,7 @@ impl Session {
     /// The bytecode of every function and constant in the root module.
     pub fn bytecode(&self, entry: &str) -> Inspection {
         let entry = normalize(entry);
-        let registry = self.registry(&Render::default());
+        let registry = self.registry(&Render::default(), &Events::default());
         let loaded = Program::load(
             Path::new(&entry),
             Box::new(self.fs.clone()),

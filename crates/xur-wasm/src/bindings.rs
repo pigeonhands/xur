@@ -1,9 +1,27 @@
 //! The JavaScript API: a `XurSession` class over [`Session`].
 
+use std::cell::RefCell;
+
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 use crate::session::Session;
+use crate::web::{Event, EventSink};
+
+thread_local! {
+    /// The page's `web::emit` handler (wasm is single-threaded).
+    static EVENT_HANDLER: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
+}
+
+/// Passes an event to the page's handler.
+fn send_event(event: &Event) {
+    EVENT_HANDLER.with(|handler| {
+        if let Some(handler) = &*handler.borrow() {
+            // A throwing handler mustn't stop the script.
+            let _ = handler.call1(&JsValue::NULL, &to_js(event));
+        }
+    });
+}
 
 #[wasm_bindgen(start)]
 fn start() {
@@ -72,6 +90,14 @@ impl XurSession {
     /// Every file path.
     pub fn list(&self) -> Vec<String> {
         self.0.fs().lock().paths().map(str::to_owned).collect()
+    }
+
+    /// Calls `handler({ name, data })` for each `web::emit` as a run makes
+    /// it (the events are also in the `RunOutput`); `undefined` stops.
+    pub fn set_event_handler(&mut self, handler: Option<js_sys::Function>) {
+        let sink = handler.is_some().then_some(send_event as EventSink);
+        EVENT_HANDLER.with(|slot| *slot.borrow_mut() = handler);
+        self.0.set_event_sink(sink);
     }
 
     /// Runs the program rooted at `entry`; returns a `RunOutput`.

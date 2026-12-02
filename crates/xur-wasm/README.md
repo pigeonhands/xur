@@ -8,7 +8,8 @@ these registered in their place:
   filesystem, which is also the loader `std::import` reads from
 - `std::time` (via `web-time`) and `std::log` (to the run's stderr)
 - `web`: builds HTML fragments (`row`, `col`, `grid`, `card`, `table`,
-  `kv`, `hexdump`, `download`, …) and collects what `web::show` renders
+  `kv`, `hexdump`, `download`, …), collects what `web::show` renders, and
+  sends structured events to the page with `web::emit`
 
 On `wasm32` it exports a JavaScript class, `XurSession`. Everything else is
 plain Rust and tested natively. [xur.sh](https://xur.sh) is built on it.
@@ -109,6 +110,7 @@ interface RunOutput {
 	html: string[]; // each web::show(..), in order
 	diagnostics: Diagnostic[];
 	changes: { path: string; kind: 'written' | 'removed' }[];
+	events: { name: string; data: unknown }[]; // each web::emit(..), in order
 	millis: number;
 }
 
@@ -137,6 +139,7 @@ span in an editor.
 | `clear()` | remove everything |
 | `list()` | every file path |
 | `run(entry)` | compile and run `entry`'s `main`; a `RunOutput` |
+| `set_event_handler(fn)` | call `fn({ name, data })` for each `web::emit` as it happens |
 | `tokens(path)`, `ast(path)` | the lexer's / parser's output for one file: `{ text, diagnostics }` |
 | `bytecode(entry)` | the compiled program's bytecode: `{ text, diagnostics }` |
 | `XurSession.modules()` | the std modules this build provides |
@@ -146,6 +149,22 @@ span in an editor.
 does is. Files persist across runs in the same session, so a script can
 `std::import("lib/util.xur")` a file you put earlier, or read what the last
 run wrote.
+
+### Events from scripts
+
+`web::emit(name, value)` sends structured data to the page rather than
+HTML: `value` (a struct, record, map, list or plain value) arrives as JSON.
+Each run's events are in `out.events`; to get them as they happen, during
+a long run, set a handler:
+
+```js
+session.set_event_handler(({ name, data }) => console.log(name, data));
+```
+
+```rust
+struct Progress { done: i64, of: i64 }
+web::emit("progress", Progress { done: 3, of: 10 }); // { done: 3, of: 10 }
+```
 
 ### Showing `web::` output
 

@@ -5,6 +5,10 @@
 //! appends a node to the run's output, which the page draws in a sandboxed
 //! frame with a stylesheet for the `xw-*` classes the helpers use.
 //!
+//! `web::emit(name, value)` sends structured data to the page instead: each
+//! event (the value as JSON) is collected in the run's output and passed to
+//! the page's event handler as it happens.
+//!
 //! ```text
 //! web::show(web::row([
 //!     web::card("DOS header", web::kv(#{"magic": "MZ", "e_lfanew": 0x80})),
@@ -57,9 +61,71 @@ impl Render {
     }
 }
 
-pub fn register(registry: &Registry, render: &Render) {
+/// Something a script sent the page with `web::emit`.
+#[derive(Clone, Debug, serde::Serialize, PartialEq)]
+pub struct Event {
+    pub name: String,
+    /// The value, as JSON.
+    pub data: serde_json::Value,
+}
+
+/// Called with each event as a script emits it (the page's live handler).
+pub type EventSink = fn(&Event);
+
+/// The events a run has emitted so far, and who to tell as they come.
+#[derive(Clone, Default)]
+pub struct Events {
+    list: Arc<Mutex<Vec<Event>>>,
+    sink: Option<EventSink>,
+}
+
+impl Events {
+    pub fn new(sink: Option<EventSink>) -> Self {
+        Self {
+            list: Arc::default(),
+            sink,
+        }
+    }
+
+    fn push(&self, event: Event) {
+        if let Some(sink) = self.sink {
+            sink(&event);
+        }
+        self.list
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(event);
+    }
+
+    pub fn take(&self) -> Vec<Event> {
+        std::mem::take(&mut self.list.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+pub fn register(registry: &Registry, render: &Render, events: &Events) {
     let mut module = registry.module("web");
     module.ty::<Node>("Node");
+
+    let e = events.clone();
+    module.raw_function_returns_xur("emit", XurType::UNIT, move |cx, args| {
+        let [Value::Str(name), value] = args else {
+            return Err(RuntimeError::new(
+                "`web::emit` takes an event name and a value (a struct, record, map, list or \
+                 plain value)",
+            ));
+        };
+        let data = xur::std::json::to_json(cx, value).map_err(|error| {
+            RuntimeError::new(format!(
+                "`web::emit`: can't send this value: {}",
+                error.message()
+            ))
+        })?;
+        e.push(Event {
+            name: name.to_string(),
+            data,
+        });
+        Ok(Value::Unit)
+    });
 
     let r = render.clone();
     module.raw_function_returns_xur("show", XurType::UNIT, move |cx, args| {
@@ -185,6 +251,50 @@ mod tests {
             shown(r#"web::show("<script>x</script>"); web::show(web::raw("<b>ok</b>"));"#),
             "&lt;script&gt;x&lt;/script&gt;<b>ok</b>"
         );
+    }
+
+    #[test]
+    fn emit_sends_values_as_json() {
+        let session = Session::default();
+        let src = r#"
+            struct Progress { done: i64, of: i64 }
+            fn main() {
+                web::emit("progress", Progress { done: 1, of: 3 });
+                web::emit("note", #{"tags": ["a", "b"], "ok": true});
+                web::emit("count", 7);
+            }"#;
+        session
+            .fs()
+            .lock()
+            .put("/main.xur", src.as_bytes().to_vec());
+        let out = session.run("/main.xur");
+        assert!(out.ok, "{}", out.stderr);
+        let events: Vec<_> = out
+            .events
+            .iter()
+            .map(|e| (e.name.as_str(), e.data.to_string()))
+            .collect();
+        assert_eq!(
+            events,
+            [
+                ("progress", r#"{"done":1,"of":3}"#.to_owned()),
+                ("note", r#"{"ok":true,"tags":["a","b"]}"#.to_owned()),
+                ("count", "7".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn emit_refuses_functions() {
+        let session = Session::default();
+        let src = "fn main() { web::emit(\"f\", main); }";
+        session
+            .fs()
+            .lock()
+            .put("/main.xur", src.as_bytes().to_vec());
+        let out = session.run("/main.xur");
+        assert!(!out.ok);
+        assert!(out.events.is_empty());
     }
 
     #[test]
