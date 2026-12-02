@@ -32,6 +32,17 @@ pub(crate) struct Interp<'s> {
     /// Registers from the last completed `run`, so `call_closure` can write
     /// back mutated captures.
     last_regs: Option<Vec<Value>>,
+    /// Freed register files, reused across calls instead of allocating a fresh
+    /// `Vec` per call. Calls form a LIFO stack on one interpreter, so this
+    /// bounds register-file allocations by recursion depth, not call count.
+    reg_pool: Vec<Vec<Value>>,
+    /// One-entry cache of the most recently looked-up lowered function, so a
+    /// hot or recursive call to the same `def` skips the `shared.code`
+    /// RwLock + HashMap each time (100% hit for self-recursion / tight loops).
+    code_cache: Option<(DefId, Arc<Function>)>,
+    /// One-entry cache of the most recent `maybe_decorated` result, to skip the
+    /// `decorated` Mutex + HashMap for a repeated `Def` of the same function.
+    decorated_cache: Option<(DefId, Value)>,
 }
 
 /// The registers of a running function.
@@ -64,6 +75,37 @@ impl<'s> Interp<'s> {
             depth: 0,
             try_trail: Vec::new(),
             last_regs: None,
+            reg_pool: Vec::new(),
+            code_cache: None,
+            decorated_cache: None,
+        }
+    }
+
+    /// The lowered code for `def`, via a one-entry cache over `shared.code`.
+    fn code(&mut self, def: DefId) -> RunResult<Arc<Function>> {
+        if let Some((cached, function)) = &self.code_cache
+            && *cached == def
+        {
+            return Ok(Arc::clone(function));
+        }
+        let function = self.shared.code(def)?;
+        self.code_cache = Some((def, Arc::clone(&function)));
+        Ok(function)
+    }
+
+    /// A register file of `len` `Unit`s, reused from the pool when possible.
+    fn take_regs(&mut self, len: usize) -> Vec<Value> {
+        let mut regs = self.reg_pool.pop().unwrap_or_default();
+        regs.clear();
+        regs.resize(len, Value::Unit);
+        regs
+    }
+
+    /// Return a finished register file to the pool for reuse.
+    fn recycle_regs(&mut self, regs: Vec<Value>) {
+        // Cap the pool so a deep one-off recursion doesn't hold memory forever.
+        if self.reg_pool.len() < 256 {
+            self.reg_pool.push(regs);
         }
     }
 
@@ -101,8 +143,12 @@ impl<'s> Interp<'s> {
         args: &[Value],
         type_args: Vec<TypeRef>,
     ) -> RunResult<Value> {
-        let function = self.shared.code(def)?;
-        self.run(&function, Vec::new(), args, type_args)
+        let function = self.code(def)?;
+        let result = self.run(&function, Vec::new(), args, type_args);
+        if let Some(regs) = self.last_regs.take() {
+            self.recycle_regs(regs);
+        }
+        result
     }
 
     pub(crate) fn call_closure(&mut self, closure: &Closure, args: &[Value]) -> RunResult<Value> {
@@ -112,11 +158,14 @@ impl<'s> Interp<'s> {
         let captures = lock(&closure.captures).clone();
         let num_captures = captures.len();
         let result = self.run(&function, captures, args, closure.type_args.clone());
-        if let Some(frame_regs) = self.last_regs.take() {
-            let mut caps = lock(&closure.captures);
-            for (i, val) in frame_regs.into_iter().enumerate().take(num_captures) {
-                caps[i] = val;
+        if let Some(mut frame_regs) = self.last_regs.take() {
+            {
+                let mut caps = lock(&closure.captures);
+                for i in 0..num_captures {
+                    caps[i] = std::mem::replace(&mut frame_regs[i], Value::Unit);
+                }
             }
+            self.recycle_regs(frame_regs);
         }
         result
     }
@@ -133,12 +182,24 @@ impl<'s> Interp<'s> {
 
     /// Returns the function value for `def`, applying decorators if present.
     fn maybe_decorated(&mut self, def: DefId) -> RunResult<Value> {
-        if let Some(value) = lock(&self.shared.decorated).get(&def) {
+        if let Some((cached, value)) = &self.decorated_cache
+            && *cached == def
+        {
             return Ok(value.clone());
         }
-        let function = self.shared.code(def)?;
+        if let Some(value) = lock(&self.shared.decorated).get(&def) {
+            self.decorated_cache = Some((def, value.clone()));
+            return Ok(value.clone());
+        }
+        let function = self.code(def)?;
         if function.decorators.is_empty() {
-            return Ok(Value::Fn(def));
+            // The common no-decorator result is just `Value::Fn(def)`; cache it
+            // (both globally and in the one-entry cache) so later `Def`s of this
+            // function skip the Mutex + lookup entirely.
+            let value = Value::Fn(def);
+            lock(&self.shared.decorated).insert(def, value.clone());
+            self.decorated_cache = Some((def, value.clone()));
+            return Ok(value);
         }
         let mut value = Value::Fn(def);
         for decorator in &function.decorators {
@@ -201,7 +262,7 @@ impl<'s> Interp<'s> {
             self.depth += 1;
             let caller_module = self.module.replace(function.module);
 
-            let mut regs = vec![Value::Unit; function.registers as usize];
+            let mut regs = self.take_regs(function.registers as usize);
             for (reg, value) in regs.iter_mut().zip(captures.into_iter().chain(owned)) {
                 *reg = value;
             }
@@ -225,7 +286,7 @@ impl<'s> Interp<'s> {
         self.depth += 1;
         let caller_module = self.module.replace(function.module);
 
-        let mut regs = vec![Value::Unit; function.registers as usize];
+        let mut regs = self.take_regs(function.registers as usize);
         for (reg, value) in regs
             .iter_mut()
             .zip(captures.into_iter().chain(args.iter().cloned()))

@@ -1325,3 +1325,20 @@ fn self_aliased_collection_ops_dont_deadlock() {
         Err(_) => panic!("a self-aliased collection op deadlocked (timed out)"),
     }
 }
+
+#[test]
+fn deep_recursion_and_captured_closures_survive_register_reuse() {
+    // Guards the register-file pool: deep recursion exercises take/recycle of
+    // register buffers on the call stack, while the closure capturing `base`
+    // must have that capture written back correctly before its frame is
+    // recycled into the pool (a stale buffer would corrupt the captured value).
+    let src = r#"
+fn fact(n: i64) -> i64 { if n <= 1 { 1 } else { n * fact(n - 1) } }
+fn main() {
+    let base = 10;
+    let add_base = |x| x + base;
+    std::io::println("{} {}", fact(12), add_base(fact(5)));
+}
+"#;
+    assert_eq!(run(src), Ok("479001600 130\n".into()));
+}
