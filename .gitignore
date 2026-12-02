@@ -1,5 +1,6 @@
 target/
 /.claude
 
-# Local benchmark harness (xur vs python), with timestamped results.
-benchmark*
+# Local benchmark results (timestamped runs + flamegraphs); the harness itself
+# is tracked.
+benchmark/results/

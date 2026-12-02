@@ -1,0 +1,14 @@
+// Tight numeric loop — stresses loop + integer arithmetic.
+// Kept modular so the running sum stays within i64 (matching Python, whose
+// ints are arbitrary-precision): this compares interpreter speed, not numerics.
+use std::io;
+
+fn main() {
+    let i = 0;
+    let sum = 0;
+    while i < 5000000 {
+        sum = (sum + i * i) % 1000000007;
+        i = i + 1;
+    }
+    io::println("sum = {}", sum);
+}
