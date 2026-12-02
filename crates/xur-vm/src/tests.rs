@@ -1387,3 +1387,26 @@ fn jit_runs_a_compiled_integer_function() {
         "poly should have run as native JIT code, not interpreted"
     );
 }
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_runs_a_compiled_loop() {
+    use std::sync::atomic::Ordering;
+    // A `while` loop of i64 arithmetic + comparison: multiple blocks, branches,
+    // no calls/div — the JIT compiles it and runs it as native code.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn sum_squares(n: i64) -> i64 {
+            let total = 0;
+            let i = 0;
+            while i < n { total = total + i * i; i = i + 1; }
+            total
+        }
+        fn main() { std::io::println(\"{}\", sum_squares(5)); }";
+    assert_eq!(run(src), Ok("30\n".into())); // 0+1+4+9+16
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "the loop should have run as native JIT code"
+    );
+}

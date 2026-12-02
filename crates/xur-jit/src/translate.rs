@@ -1,11 +1,16 @@
 //! Translating xur bytecode to Cranelift IR.
 //!
-//! The first cut is a conservative "integer kernel": a single basic block of
-//! i64 arithmetic that returns an i64, with no calls, control flow, or trapping
-//! ops (division). Anything outside it makes [`is_supported`] return false and
-//! the VM interprets the function instead. Registers proved to hold i64 live as
-//! native Cranelift variables; params are loaded from the VM's register file
-//! through a runtime helper, and the result is boxed back through another.
+//! The supported subset is an "integer kernel": functions whose registers all
+//! hold `i64` (or booleans represented as `0`/`1` i64s), built from constants,
+//! copies, integer add/sub/mul/bitwise ops, comparisons, and control flow
+//! (`goto`/`branch`/`return`) across any number of blocks. That already covers
+//! tight integer loops. Trapping ops (div/rem), shifts, calls, and anything
+//! touching heap values make [`is_supported`] return false and the VM
+//! interprets the function instead.
+//!
+//! Registers live as native Cranelift variables (the frontend builds the SSA
+//! form); params are loaded from the VM's register file through a runtime
+//! helper, and the result is boxed back through another.
 
 use cranelift::codegen::ir::UserFuncName;
 use cranelift::prelude::*;
@@ -18,24 +23,23 @@ use crate::{HELPER_REG_I64, HELPER_RETURN_INT, JitError};
 /// Whether every instruction, register and type of `function` is in the
 /// integer kernel this translator handles.
 pub(crate) fn is_supported(function: &Function) -> bool {
-    // No closures or generics in the first cut.
     if function.captures != 0 || !function.type_params.is_empty() {
         return false;
     }
-    // Every parameter must be a plain `i64` (so a register is unambiguously a
-    // native i64 and no width conversion is needed).
+    // Every parameter must be a plain `i64`, so a register is unambiguously a
+    // native i64 and no width conversion is needed.
     if (function.params as usize) != function.param_types.len()
         || !function.param_types.iter().all(|t| is_i64(t.as_ref()))
     {
         return false;
     }
-    // A single block ending in `return`, with only kernel instructions.
-    function.blocks.len() == 1
-        && matches!(function.blocks[0].term, Terminator::Return(_))
-        && function.blocks[0]
-            .insts
-            .iter()
-            .all(|inst| inst_supported(&inst.kind))
+    !function.blocks.is_empty()
+        && function.blocks.iter().all(|block| {
+            matches!(
+                block.term,
+                Terminator::Goto(_) | Terminator::Branch { .. } | Terminator::Return(_)
+            ) && block.insts.iter().all(|inst| inst_supported(&inst.kind))
+        })
 }
 
 fn is_i64(ty: Option<&RtType>) -> bool {
@@ -44,8 +48,10 @@ fn is_i64(ty: Option<&RtType>) -> bool {
 
 fn inst_supported(kind: &InstKind) -> bool {
     match kind {
+        // Int literals, plus the Unit/Bool literals that appear as dead
+        // statement results in control flow (kept as placeholder 0/1 i64s).
         InstKind::Const {
-            value: Constant::Int(_),
+            value: Constant::Int(_) | Constant::Unit | Constant::Bool(_),
             ..
         }
         | InstKind::Copy { .. } => true,
@@ -59,8 +65,9 @@ fn inst_supported(kind: &InstKind) -> bool {
             op: UnOp::Neg | UnOp::BitNot,
             ..
         } => true,
-        // Only the non-trapping, width-preserving integer ops. Div/Rem (trap on
-        // zero) and shifts (count masking) are left for a later pass.
+        // Non-trapping integer ops and comparisons. Div/Rem (trap on zero) and
+        // shifts (count masking) are left for a later pass; `And`/`Or` are not
+        // emitted as `Binary` (they lower to branches).
         InstKind::Binary { op, .. } => matches!(
             op,
             BinOpKind::Add
@@ -69,6 +76,12 @@ fn inst_supported(kind: &InstKind) -> bool {
                 | BinOpKind::BitAnd
                 | BinOpKind::BitOr
                 | BinOpKind::BitXor
+                | BinOpKind::Eq
+                | BinOpKind::Ne
+                | BinOpKind::Lt
+                | BinOpKind::Le
+                | BinOpKind::Gt
+                | BinOpKind::Ge
         ),
         _ => false,
     }
@@ -117,39 +130,71 @@ pub(crate) fn build(
 
     {
         let mut b = FunctionBuilder::new(&mut ctx.func, builder_ctx);
-        let entry = b.create_block();
-        b.switch_to_block(entry);
-        b.append_block_params_for_function_params(entry);
-        let frame_ptr = b.block_params(entry)[1];
-        let out_ptr = b.block_params(entry)[2];
-
         let reg_ref = module.declare_func_in_func(reg_id, b.func);
         let ret_ref = module.declare_func_in_func(ret_id, b.func);
 
-        // One native i64 variable per register, in register order.
+        // An entry block for the function params, plus one block per bytecode
+        // block.
+        let entry = b.create_block();
+        let blocks: Vec<Block> = (0..function.blocks.len())
+            .map(|_| b.create_block())
+            .collect();
+
+        // One native i64 variable per register.
         let vars: Vec<Variable> = (0..function.registers as usize)
             .map(|_| b.declare_var(types::I64))
             .collect();
 
-        // Load each parameter from the VM register file (captures are 0 here, so
-        // params occupy registers 0..params).
+        b.switch_to_block(entry);
+        b.append_block_params_for_function_params(entry);
+        let frame_ptr = b.block_params(entry)[1];
+        let out_ptr = b.block_params(entry)[2];
+        // Define every register up front (to 0) so a later `use_var` can never
+        // hit an undefined variable, then load the params over registers
+        // 0..params (captures are 0 here).
+        let zero = b.ins().iconst(types::I64, 0);
+        for &var in &vars {
+            b.def_var(var, zero);
+        }
         for (i, &var) in vars.iter().take(function.params as usize).enumerate() {
             let idx = b.ins().iconst(types::I32, i as i64);
             let call = b.ins().call(reg_ref, &[frame_ptr, idx]);
             let val = b.inst_results(call)[0];
             b.def_var(var, val);
         }
+        b.ins().jump(blocks[0], &[]);
 
-        let block = &function.blocks[0];
-        for inst in &block.insts {
-            translate_inst(&mut b, &inst.kind, &vars);
+        for (bytecode_block, &clir_block) in function.blocks.iter().zip(&blocks) {
+            b.switch_to_block(clir_block);
+            for inst in &bytecode_block.insts {
+                translate_inst(&mut b, &inst.kind, &vars);
+            }
+            match bytecode_block.term {
+                Terminator::Goto(target) => {
+                    b.ins().jump(blocks[target.0 as usize], &[]);
+                }
+                Terminator::Branch {
+                    cond,
+                    then,
+                    otherwise,
+                } => {
+                    let c = b.use_var(vars[cond.0 as usize]);
+                    b.ins().brif(
+                        c,
+                        blocks[then.0 as usize],
+                        &[],
+                        blocks[otherwise.0 as usize],
+                        &[],
+                    );
+                }
+                Terminator::Return(reg) => {
+                    let result = b.use_var(vars[reg.0 as usize]);
+                    b.ins().call(ret_ref, &[out_ptr, result]);
+                    b.ins().return_(&[]);
+                }
+                _ => unreachable!("is_supported restricts terminators"),
+            }
         }
-        let Terminator::Return(reg) = block.term else {
-            unreachable!("is_supported checked for a single Return block");
-        };
-        let result = b.use_var(vars[reg.0 as usize]);
-        b.ins().call(ret_ref, &[out_ptr, result]);
-        b.ins().return_(&[]);
 
         b.seal_all_blocks();
         let frontend_config = module.target_config();
@@ -161,11 +206,14 @@ pub(crate) fn build(
 
 fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable]) {
     match kind {
-        InstKind::Const {
-            dst,
-            value: Constant::Int(n),
-        } => {
-            let v = b.ins().iconst(types::I64, *n);
+        InstKind::Const { dst, value } => {
+            let n = match value {
+                Constant::Int(n) => *n,
+                Constant::Bool(x) => *x as i64,
+                // Unit is a dead placeholder here; 0 is never read as a value.
+                _ => 0,
+            };
+            let v = b.ins().iconst(types::I64, n);
             b.def_var(vars[dst.0 as usize], v);
         }
         InstKind::Copy { dst, src } => {
@@ -193,6 +241,24 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable]) {
                 BinOpKind::BitAnd => b.ins().band(l, r),
                 BinOpKind::BitOr => b.ins().bor(l, r),
                 BinOpKind::BitXor => b.ins().bxor(l, r),
+                // Comparisons produce a boolean, kept as a 0/1 i64.
+                BinOpKind::Eq
+                | BinOpKind::Ne
+                | BinOpKind::Lt
+                | BinOpKind::Le
+                | BinOpKind::Gt
+                | BinOpKind::Ge => {
+                    let cc = match op {
+                        BinOpKind::Eq => IntCC::Equal,
+                        BinOpKind::Ne => IntCC::NotEqual,
+                        BinOpKind::Lt => IntCC::SignedLessThan,
+                        BinOpKind::Le => IntCC::SignedLessThanOrEqual,
+                        BinOpKind::Gt => IntCC::SignedGreaterThan,
+                        _ => IntCC::SignedGreaterThanOrEqual,
+                    };
+                    let bit = b.ins().icmp(cc, l, r);
+                    b.ins().uextend(types::I64, bit)
+                }
                 _ => unreachable!("is_supported restricts the ops"),
             };
             b.def_var(vars[dst.0 as usize], v);

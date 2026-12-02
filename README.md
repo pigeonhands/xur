@@ -657,6 +657,25 @@ XUR_PROFILE=flame.svg target/profiling/xur run script.xur
 `benchmark/` compares the interpreter against CPython with saved, timestamped
 results (`benchmark/run.sh`) and generates flamegraphs (`benchmark/flamegraph.sh`).
 
+### JIT (experimental)
+
+The `jit` feature adds a Cranelift JIT, off by default. Functions opt in with a
+`#[jit(...)]` attribute:
+
+- `#[jit(always)]` — compile on first call,
+- `#[jit(eager)]` — compile before the function is ever called,
+- `#[jit(never)]` — never compile.
+
+```sh
+cargo build --release -p xur --features jit
+```
+
+The first cut compiles an "integer kernel" — functions of `i64` arithmetic,
+comparisons, and control flow (loops, branches) with no calls, division, or heap
+values — to native code and falls back to the interpreter for everything else.
+On a tight integer loop that's ~140× faster than interpreting (see
+`benchmark/jit/`); calls, division, and more types are planned.
+
 ## License
 
 Licensed under either of MIT or Apache-2.0, at your option.
