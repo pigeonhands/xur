@@ -665,7 +665,10 @@ mod tests {
         let schema = session(src).widget_schema("/widget/w.xur");
         assert!(!schema.ok);
         assert!(
-            schema.diagnostics.iter().any(|d| d.message.starts_with("invalid `#[range]`")),
+            schema
+                .diagnostics
+                .iter()
+                .any(|d| d.message.starts_with("invalid `#[range]`")),
             "{:?}",
             schema.diagnostics
         );
