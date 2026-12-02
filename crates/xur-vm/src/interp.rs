@@ -121,7 +121,10 @@ impl<'s> Interp<'s> {
     fn take_regs(&mut self, len: usize) -> Vec<Value> {
         let mut regs = self.reg_pool.pop().unwrap_or_default();
         regs.clear();
-        regs.resize(len, Value::Unit);
+        // `resize_with` constructs each `Unit` in place; `resize(.., Unit)`
+        // instead clones a template `Value` per slot, which profiled as a hot
+        // out-of-line `Value::clone` (the register file is refilled every call).
+        regs.resize_with(len, || Value::Unit);
         regs
     }
 
