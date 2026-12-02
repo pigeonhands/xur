@@ -77,6 +77,23 @@ fn signatures_record_shapes() {
 }
 
 #[test]
+fn a_string_named_return_type_still_produces_an_lsp_hint() {
+    // A raw sig with a string-named return (`returns("record")`) must set a
+    // return hint — otherwise the LSP can't infer the type. Previously only
+    // `.lsp(..)` and shape-typed returns did, so named ones showed nothing.
+    let registry = Registry::new();
+    registry
+        .module("m")
+        .raw_function_sig("mk", RawSig::new().returns("record"), |_cx, _args| {
+            Ok(Value::Unit)
+        });
+    assert!(matches!(
+        registry.function(fn_id(&registry, "m::mk")).return_hint,
+        Some(ReturnHint::Xur(XurType::Named("record", &[])))
+    ));
+}
+
+#[test]
 fn signatures_describe_types_without_shapes() {
     use crate::{Opt, OptionalArg, XurStr};
     let registry = Registry::new();

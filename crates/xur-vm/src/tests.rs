@@ -58,6 +58,27 @@ fn hello_world() {
 }
 
 #[test]
+fn a_record_annotation_coerces_a_struct_and_back() {
+    // `let r: record = struct` drops the nominal type into an untyped record;
+    // `let s: Struct = record` coerces it back. `type_of` proves each step:
+    // the struct is `Point`, the record is `record`, the result is `Point`.
+    let src = "
+        struct Point { x: i64, y: i64 }
+        fn main() {
+            let p = Point { x: 3, y: 4 };
+            let r: record = p;
+            std::io::println(\"{} {}\", r, std::any::type_of(r));
+            let back: Point = r;
+            std::io::println(\"{} {}\", back, std::any::type_of(back));
+        }
+    ";
+    assert_eq!(
+        run(src),
+        Ok("{ x: 3, y: 4 } record\nPoint { x: 3, y: 4 } Point\n".into())
+    );
+}
+
+#[test]
 fn eprint_goes_to_the_redirected_stderr() {
     let src = "fn main() { std::io::println(\"out\"); std::io::eprintln(\"err {}\", 1); }";
     let registry = Arc::new(xur_std::registry());

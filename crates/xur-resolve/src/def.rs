@@ -83,12 +83,15 @@ pub enum PrimTy {
     /// A map (`#{}`), backed by a shared DashMap. Like a list, only the
     /// container is type-checked; keys and values are dynamic.
     Map,
+    /// An untyped record (`@{}`). Like a map, only that it is a record is
+    /// checked; a struct assigned to it is coerced into a record by field name.
+    Record,
     /// The metatype: accepts values that are themselves types.
     Type,
 }
 
 impl PrimTy {
-    pub const ALL: [PrimTy; 17] = [
+    pub const ALL: [PrimTy; 18] = [
         Self::Bool,
         Self::Str,
         Self::Bytes,
@@ -105,6 +108,7 @@ impl PrimTy {
         Self::F32,
         Self::F64,
         Self::Map,
+        Self::Record,
         Self::Type,
     ];
 
@@ -126,6 +130,7 @@ impl PrimTy {
             Self::F32 => "f32",
             Self::F64 => "f64",
             Self::Map => "map",
+            Self::Record => "record",
             Self::Type => "type",
         }
     }

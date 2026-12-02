@@ -49,6 +49,7 @@ impl InferredTy {
                 | PrimTy::Usize => BuiltinType::Int,
                 PrimTy::F32 | PrimTy::F64 => BuiltinType::Float,
                 PrimTy::Map => BuiltinType::Map,
+                PrimTy::Record => BuiltinType::Record,
                 PrimTy::Type => return None,
             },
             Self::List(_) => BuiltinType::List,
@@ -178,7 +179,7 @@ impl InferredTy {
             }
             XurType::List(Some(ElemHint::Param(_))) | XurType::List(None) => Self::List(None),
             XurType::Map(_, _) => Self::Map,
-            XurType::Named(_, _) => Self::Infer,
+            XurType::Named(name, _) => Self::from_name(name),
             XurType::Record => Self::Record,
             XurType::Module => Self::Module,
         }
@@ -238,7 +239,7 @@ impl InferredTy {
             "record" => Self::Record,
             "()" => Self::Unit,
             "module" => Self::Module,
-            "_" => Self::Infer,
+            "_" | "any" => Self::Infer,
             _ if name.starts_with('*') => Self::Ptr(Box::new(Self::from_name(&name[1..]))),
             _ => Self::Named(name.to_string()),
         }

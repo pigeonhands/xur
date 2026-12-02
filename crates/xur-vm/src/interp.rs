@@ -447,7 +447,7 @@ impl<'s> Interp<'s> {
         Ok(())
     }
 
-    fn value_to_record(&self, value: &Value) -> RunResult<Value> {
+    pub(crate) fn value_to_record(&self, value: &Value) -> RunResult<Value> {
         match value {
             Value::Record(_) => Ok(value.clone()),
             Value::Adt(adt) => {

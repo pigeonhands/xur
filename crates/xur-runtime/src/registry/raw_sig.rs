@@ -99,6 +99,7 @@ impl Registry {
         let hint = match (sig.lsp, &sig.ret) {
             (Some(xur), _) => Some(ReturnHint::Xur(xur)),
             (None, Some(TypeDesc::Shape(shape))) => Some(ReturnHint::Shape(shape)),
+            (None, Some(TypeDesc::Name(name))) => Some(ReturnHint::Xur(XurType::Named(name, &[]))),
             (None, None) => Some(ReturnHint::Xur(XurType::UNIT)),
             _ => None,
         };

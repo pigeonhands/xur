@@ -84,16 +84,16 @@ fn main() -> Result<()> {
 
     // A layout described at runtime, e.g. from a format specification.
     let spec = [("id", u16), ("score", f32), ("alive", bool)];
-    let record = reflect::Layout::new("Record");
+    let layout = reflect::Layout::new("Record");
     for (name, ty) in spec {
-        record = record.field(name, ty);
+        layout = layout.field(name, ty);
     }
-    io::println("{}", record);
-    let buffer = std::bytes::zeroed(record.size() * 2);
+    io::println("{}", layout);
+    let buffer = std::bytes::zeroed(layout.size() * 2);
     // Any value with the right fields can be written.
-    record.write(buffer, record.size(), Score { id: 7, score: 1.5, alive: true });
+    layout.write(buffer, layout.size(), Score { id: 7, score: 1.5, alive: true });
     io::println("{}", buffer.to_hex());
-    io::println("{}", record.read(buffer, record.size())?);
+    io::println("{}", layout.read(buffer, layout.size())?);
 
     // Get a struct's layout and override its endianness at runtime.
     let le = reflect::layout::<FileHeader>();

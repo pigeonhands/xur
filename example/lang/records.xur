@@ -64,11 +64,12 @@ fn main() -> Result<()> {
     let p = Point { x: 3, y: 4 };
     io::println("struct     {}  (type_of = {})", p, any::type_of(p));
 
-    // struct -> record: `any::record` drops the nominal type (now a `record`).
-    let rec = any::record(p);
+    // struct -> record: a `record` annotation drops the nominal type, coercing
+    // the struct into an untyped record field-by-field.
+    let rec: record = p;
     io::println("-> record  {}  (type_of = {})", rec, any::type_of(rec));
 
-    // record -> struct: a type annotation coerces the record back by field name.
+    // record -> struct: a struct annotation coerces the record back by field name.
     let p2: Point = rec;
     io::println("-> struct  {}  (type_of = {})", p2, any::type_of(p2));
 

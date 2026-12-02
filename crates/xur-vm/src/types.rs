@@ -36,9 +36,11 @@ impl Interp<'_> {
         if self.has_type(value, ty) {
             return Ok(None);
         }
-        if matches!(value, Value::Record(r) if r.ty.is_none())
-            && let Some(coerced) = self.try_coerce(value, ty)?
-        {
+        // An untyped record coerces into an Adt, and any struct coerces into a
+        // record (`let r: record = p`) — both lossless field-by-field moves.
+        let coercible =
+            matches!(value, Value::Record(r) if r.ty.is_none()) || matches!(ty, RtType::Record);
+        if coercible && let Some(coerced) = self.try_coerce(value, ty)? {
             return Ok(Some(coerced));
         }
         let found = match value {
@@ -59,6 +61,15 @@ impl Interp<'_> {
     /// value → Some(value): a non-Option value assigned to an `Option`
     /// field is wrapped in `Some`.
     fn try_coerce(&self, value: &Value, ty: &RtType) -> RunResult<Option<Value>> {
+        // Adt → record: drop the nominal type, keeping the fields by name. (A
+        // value that is already a record satisfies `has_type` and never gets
+        // here, so only a struct needs converting.)
+        if matches!(ty, RtType::Record) {
+            return Ok(match value {
+                Value::Adt(_) => Some(self.value_to_record(value)?),
+                _ => None,
+            });
+        }
         let RtType::Adt { def, name } = ty else {
             return Ok(None);
         };
@@ -174,7 +185,8 @@ impl Interp<'_> {
             | (RtType::Float { .. }, Value::Float(_))
             | (RtType::Ptr, Value::Ptr(_))
             | (RtType::List, Value::List(_))
-            | (RtType::Map, Value::Map(_)) => true,
+            | (RtType::Map, Value::Map(_))
+            | (RtType::Record, Value::Record(_)) => true,
             (RtType::Int { min, max, .. }, Value::Int(i)) => {
                 let v = i.to_i128();
                 v >= *min && v <= *max

@@ -47,7 +47,8 @@ fn rt_type_or_any(resolutions: &Resolutions, ty: &Ty) -> RtType {
                 None => RtType::Unit,
             }),
         },
-        TyKind::Record | TyKind::Infer | TyKind::ImplicitSelf | TyKind::Err => RtType::Any,
+        TyKind::Record => RtType::Record,
+        TyKind::Infer | TyKind::ImplicitSelf | TyKind::Err => RtType::Any,
     }
 }
 
@@ -70,6 +71,7 @@ pub(crate) fn prim_rt_type(prim: PrimTy) -> RtType {
         PrimTy::I64 => int("i64", i64::MIN as i128, i64::MAX as i128),
         PrimTy::Isize => int("isize", i64::MIN as i128, i64::MAX as i128),
         PrimTy::Map => RtType::Map,
+        PrimTy::Record => RtType::Record,
         PrimTy::Type => RtType::Type,
     }
 }
