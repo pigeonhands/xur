@@ -45,6 +45,27 @@ impl Interp<'_> {
 
     pub(crate) fn binary(&self, op: BinOpKind, lhs: &Value, rhs: &Value) -> RunResult<Value> {
         use BinOpKind::*;
+        // Fast path: both operands are plain ints (the common case in
+        // arithmetic-heavy code). Only `Adt`s ever coerce, so this skips both
+        // `coerce_repr` calls and the general tuple match. `And`/`Or` aren't
+        // valid on ints, so they fall through to the slow path's error.
+        if let (Value::Int(a), Value::Int(b)) = (lhs, rhs) {
+            match op {
+                Add | Sub | Mul | Div | Rem => return int_arith(op, *a, *b),
+                BitAnd => return Ok(int_bitwise(*a, *b, |x, y| x & y)),
+                BitOr => return Ok(int_bitwise(*a, *b, |x, y| x | y)),
+                BitXor => return Ok(int_bitwise(*a, *b, |x, y| x ^ y)),
+                Shl => return shift_left(*a, *b),
+                Shr => return shift_right(*a, *b),
+                Eq => return Ok(Value::Bool(a == b)),
+                Ne => return Ok(Value::Bool(a != b)),
+                Lt => return Ok(Value::Bool(a.cmp(b).is_lt())),
+                Le => return Ok(Value::Bool(a.cmp(b).is_le())),
+                Gt => return Ok(Value::Bool(a.cmp(b).is_gt())),
+                Ge => return Ok(Value::Bool(a.cmp(b).is_ge())),
+                And | Or => {}
+            }
+        }
         if op == Eq {
             return Ok(Value::Bool(self.values_eq(lhs, rhs)));
         }
