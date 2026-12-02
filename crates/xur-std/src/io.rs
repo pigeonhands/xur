@@ -18,13 +18,50 @@ pub enum Error {
     InvalidInput,
     UnexpectedEof,
     Interrupted,
+    /// Writing to a file whose folder isn't there, carrying the folder
+    /// (make it first with `std::fs::create_dir_all`).
+    DirectoryDoesNotExist(String),
     /// Any other I/O error, carrying its message.
     Other(String),
+}
+
+/// What a filesystem attaches to a `std::io::Error` when the folder a file
+/// goes in doesn't exist; [`Error`] turns it into `DirectoryDoesNotExist`.
+#[derive(Debug)]
+pub struct MissingDirectory(pub String);
+
+impl std::fmt::Display for MissingDirectory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "directory {} does not exist", self.0)
+    }
+}
+
+impl std::error::Error for MissingDirectory {}
+
+/// The error for writing into `dir` when it doesn't exist.
+pub fn missing_directory(dir: impl Into<String>) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::NotFound, MissingDirectory(dir.into()))
+}
+
+/// Checks that the folder `path` goes in exists (none for a bare file name).
+pub fn parent_exists(path: &str) -> Result<(), Error> {
+    match std::path::Path::new(path).parent() {
+        Some(dir) if !dir.as_os_str().is_empty() && !dir.is_dir() => {
+            Err(Error::DirectoryDoesNotExist(dir.display().to_string()))
+        }
+        _ => Ok(()),
+    }
 }
 
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
         use std::io::ErrorKind;
+        if let Some(missing) = e
+            .get_ref()
+            .and_then(|r| r.downcast_ref::<MissingDirectory>())
+        {
+            return Error::DirectoryDoesNotExist(missing.0.clone());
+        }
         match e.kind() {
             ErrorKind::NotFound => Error::NotFound,
             ErrorKind::PermissionDenied => Error::PermissionDenied,
@@ -46,6 +83,10 @@ impl std::fmt::Display for Error {
             Error::InvalidInput => f.write_str("invalid input"),
             Error::UnexpectedEof => f.write_str("unexpected end of file"),
             Error::Interrupted => f.write_str("interrupted"),
+            Error::DirectoryDoesNotExist(dir) => write!(
+                f,
+                "directory {dir} does not exist (make it with std::fs::create_dir_all)"
+            ),
             Error::Other(m) => f.write_str(m),
         }
     }
@@ -131,5 +172,29 @@ mod tests {
         ];
         assert_eq!(cx.call(println, &args), Ok(Value::Unit));
         assert_eq!(cx.output(), "1 + 2 = {3}\n");
+    }
+}
+
+#[cfg(test)]
+mod missing_folder_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_folder_is_its_own_error() {
+        let e = Error::from(missing_directory("/out"));
+        assert!(matches!(&e, Error::DirectoryDoesNotExist(d) if d == "/out"));
+        assert!(e.to_string().contains("directory /out does not exist"));
+        // Any other not-found stays NotFound.
+        let other = std::io::Error::new(std::io::ErrorKind::NotFound, "x");
+        assert!(matches!(Error::from(other), Error::NotFound));
+
+        let dir = std::env::temp_dir().join("xur-io-missing-folder-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("x.bin");
+        assert!(matches!(
+            parent_exists(&file.to_string_lossy()),
+            Err(Error::DirectoryDoesNotExist(_))
+        ));
+        assert!(parent_exists("bare-name.txt").is_ok());
     }
 }

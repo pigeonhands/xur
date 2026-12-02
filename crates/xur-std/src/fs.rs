@@ -34,18 +34,23 @@ pub(crate) fn register(registry: &Registry) {
             "write_bytes",
             &["path", "data"],
             |path: XurStr, data: XurBytes| {
+                crate::io::parent_exists(&path)?;
                 fs::write(&*path, lock(&data.0).as_slice()).map_err(IoError::from)
             },
         )
         .named_function(
             "write",
             &["path", "contents"],
-            |path: XurStr, contents: XurStr| fs::write(&*path, &*contents).map_err(IoError::from),
+            |path: XurStr, contents: XurStr| -> Result<(), IoError> {
+                crate::io::parent_exists(&path)?;
+                fs::write(&*path, &*contents).map_err(IoError::from)
+            },
         )
         .named_function(
             "append",
             &["path", "contents"],
             |path: XurStr, contents: XurStr| -> Result<(), IoError> {
+                crate::io::parent_exists(&path)?;
                 let mut file = fs::OpenOptions::new()
                     .append(true)
                     .create(true)

@@ -58,8 +58,14 @@ is the shared, matchable error type for the I/O modules
 .RB ( std::fs ", " std::net ", " std::path ", ...),"
 so a script handles one error type across them. Variants:
 .BR NotFound ", " PermissionDenied ", " AlreadyExists ", " InvalidInput ", "
-.BR UnexpectedEof ", " Interrupted ", and " "Other(str)" " (any other error, with"
-its message). Match it as, e.g.,
+.BR UnexpectedEof ", " Interrupted ", "
+.B DirectoryDoesNotExist(str)
+(writing a file into a folder that isn't there, with the folder: make it
+first with
+.BR std::fs::create_dir_all ),
+and
+.B Other(str)
+(any other error, with its message). Match it as, e.g.,
 .BR "Err(io::Error::NotFound)" .
 .SH COLOURS
 .SS std::io::c \(em ANSI colours

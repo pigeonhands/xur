@@ -230,7 +230,9 @@ impl MemFs {
         }
         match parent(&path) {
             Some(dir) if self.is_dir(dir) => Ok(path),
-            _ => Err(not_found(parent(&path).unwrap_or("/"))),
+            _ => Err(xur::std::io::missing_directory(
+                parent(&path).unwrap_or("/"),
+            )),
         }
     }
 }
