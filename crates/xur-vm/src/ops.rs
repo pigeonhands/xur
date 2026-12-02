@@ -43,6 +43,7 @@ impl Interp<'_> {
         None
     }
 
+    #[inline]
     pub(crate) fn binary(&self, op: BinOpKind, lhs: &Value, rhs: &Value) -> RunResult<Value> {
         use BinOpKind::*;
         // Fast path: both operands are plain ints (the common case in
@@ -66,6 +67,16 @@ impl Interp<'_> {
                 And | Or => {}
             }
         }
+        self.binary_slow(op, lhs, rhs)
+    }
+
+    /// The uncommon binary cases: equality, repr-coercion, floats, strings,
+    /// lists, bytes, pointers, bools, and the type-mismatch error. Kept out of
+    /// the hot `binary` path (and marked `#[cold]`) so the integer fast path
+    /// stays small enough to inline into the dispatch loop.
+    #[cold]
+    fn binary_slow(&self, op: BinOpKind, lhs: &Value, rhs: &Value) -> RunResult<Value> {
+        use BinOpKind::*;
         if op == Eq {
             return Ok(Value::Bool(self.values_eq(lhs, rhs)));
         }
