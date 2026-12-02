@@ -8,16 +8,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde::Serialize;
 use web_time::Instant;
 use xur::ast::NodeIdGen;
-use xur::bytecode::{ItemIndex, ItemRef};
+use xur::bytecode::{ItemIndex, ItemRef, fn_signature};
 use xur::errors::{Diag, Emitter, Level};
 use xur::parser::Lexer;
 use xur::resolve::Program;
-use xur::runtime::Registry;
+use xur::runtime::{Registry, RuntimeError};
 use xur::span::{SourceMap, Span};
 use xur::vm::Vm;
 
 use crate::vfs::{Change, SharedFs, normalize};
-use crate::web::{Event, EventSink, Events, Render};
+use crate::web::{self, Event, EventSink, Events, Render};
+use crate::widget::{self, Field, WIDGET_FN};
 
 /// A diagnostic, rendered for the console and located for the editor.
 #[derive(Clone, Debug, Serialize)]
@@ -48,6 +49,18 @@ pub struct RunOutput {
     /// What the program sent with `web::emit`, in order.
     pub events: Vec<Event>,
     pub millis: f64,
+}
+
+/// The form for a widget script, from [`Session::widget_schema`].
+#[derive(Clone, Debug, Serialize)]
+pub struct WidgetSchema {
+    /// Whether it compiled and has a `web_widget` function.
+    pub ok: bool,
+    /// Why not, if not.
+    pub error: Option<String>,
+    /// One field per parameter of `web_widget`.
+    pub params: Vec<Field>,
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -121,6 +134,58 @@ impl Session {
 
     /// Compiles the program rooted at `entry` and runs its `main`.
     pub fn run(&self, entry: &str) -> RunOutput {
+        self.execute(entry, None)
+    }
+
+    /// The form for the widget script at `path`: its `web_widget` function's
+    /// parameters, as fields to fill in.
+    pub fn widget_schema(&self, path: &str) -> WidgetSchema {
+        let path = normalize(path);
+        let registry = self.registry(&Render::default(), &Events::default());
+        let loaded = Program::load(
+            Path::new(&path),
+            Box::new(self.fs.clone()),
+            Box::new(registry),
+            Some(xur::std::PRELUDE),
+        );
+        let mut schema = WidgetSchema {
+            ok: false,
+            error: None,
+            params: Vec::new(),
+            diagnostics: Vec::new(),
+        };
+        let (program, diags) = match loaded {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                schema.error = Some(format!("couldn't load `{path}`: {error}"));
+                return schema;
+            }
+        };
+        schema.diagnostics = diagnostics(&program.krate.source_map, &diags);
+        if diags.iter().any(|d| d.level == Level::Error) {
+            schema.error = Some("it doesn't compile".to_owned());
+            return schema;
+        }
+        match fn_signature(&program, &ItemIndex::new(&program), WIDGET_FN) {
+            Some(sig) => {
+                schema.ok = true;
+                schema.params = widget::schema(&sig);
+            }
+            None => schema.error = Some(format!("it has no `{WIDGET_FN}` function")),
+        }
+        schema
+    }
+
+    /// Calls the widget script's `web_widget` with `values` (the form's
+    /// values, a JSON object by parameter name). The node it returns is the
+    /// last item of the output's `html`, after anything it `web::show`ed.
+    pub fn call_widget(&self, path: &str, values: &serde_json::Value) -> RunOutput {
+        self.execute(path, Some(values))
+    }
+
+    /// Compiles the program rooted at `entry` and runs its `main`, or, with
+    /// `widget` values, calls its `web_widget` with them.
+    fn execute(&self, entry: &str, widget: Option<&serde_json::Value>) -> RunOutput {
         let started = Instant::now();
         let entry = normalize(entry);
         let render = Render::default();
@@ -160,11 +225,40 @@ impl Session {
             return out;
         }
 
+        // What to call: `main`, or the widget with the form's values.
+        let (function, args) = match widget {
+            None => ("main", Vec::new()),
+            Some(values) => {
+                let sig = fn_signature(&program, &ItemIndex::new(&program), WIDGET_FN);
+                let Some(sig) = sig else {
+                    out.stderr = format!("`{entry}` has no `{WIDGET_FN}` function\n");
+                    return out;
+                };
+                match widget::arguments(&registry, &sig, values) {
+                    Ok(args) => (WIDGET_FN, args),
+                    Err(error) => {
+                        out.stderr = format!("\x1b[31mError:\x1b[0m {error}\n");
+                        out.millis = started.elapsed().as_secs_f64() * 1e3;
+                        return out;
+                    }
+                }
+            }
+        };
+
         let (stdout, stderr) = (Captured::default(), Captured::default());
         let vm = Vm::new(program, registry, Box::new(stdout.clone()));
         vm.set_stderr(Box::new(stderr.clone()));
-        let result = vm.run_main();
+        let result = vm.call_fn(function, args).unwrap_or_else(|| {
+            Err(RuntimeError::new(format!(
+                "the program has no `{function}` function"
+            )))
+        });
         vm.flush_stdout();
+        // A widget's node goes after anything it showed.
+        let returned = match (&result, widget) {
+            (Ok(value), Some(_)) => web::returned_html(value),
+            _ => None,
+        };
 
         let program = vm.program();
         let source_map = &program.krate.source_map;
@@ -188,6 +282,7 @@ impl Session {
             },
         }
         out.html = render.take();
+        out.html.extend(returned);
         out.events = events.take();
         out.changes = self.fs.lock().take_changes();
         out.millis = started.elapsed().as_secs_f64() * 1e3;

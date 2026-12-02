@@ -17,6 +17,7 @@
 //! ```
 
 mod data;
+pub mod inputs;
 mod layout;
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -157,6 +158,18 @@ pub fn register(registry: &Registry, render: &Render, events: &Events) {
 
     layout::register(&mut module);
     data::register(&mut module);
+    inputs::register(&mut module);
+}
+
+/// The HTML for what a widget's `web_widget` returned: a node as it is,
+/// text escaped, nothing for `()`.
+pub fn returned_html(value: &Value) -> Option<String> {
+    match value {
+        Value::Unit => None,
+        Value::Native(obj) => obj.with(|n: &Node| n.0.clone()),
+        Value::Str(s) => Some(escape(s)),
+        _ => None,
+    }
 }
 
 /// Wraps `html` as a `web::Node` value.

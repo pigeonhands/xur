@@ -105,6 +105,20 @@ impl XurSession {
         to_js(&self.0.run(entry))
     }
 
+    /// The form for the widget script at `path`: a `WidgetSchema`.
+    pub fn widget_schema(&self, path: &str) -> JsValue {
+        to_js(&self.0.widget_schema(path))
+    }
+
+    /// Calls the widget script's `web_widget` with `values` (an object by
+    /// parameter name); returns a `RunOutput` whose last `html` is the node
+    /// it returned.
+    pub fn call_widget(&self, path: &str, values: JsValue) -> JsValue {
+        let values: serde_json::Value =
+            serde_wasm_bindgen::from_value(values).unwrap_or(serde_json::Value::Null);
+        to_js(&self.0.call_widget(path, &values))
+    }
+
     pub fn tokens(&self, path: &str) -> JsValue {
         to_js(&self.0.tokens(path))
     }
