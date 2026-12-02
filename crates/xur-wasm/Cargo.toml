@@ -1,6 +1,6 @@
 [package]
 name = "xur-wasm"
-version = "0.1.10"
+version = "0.1.11"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/pigeonhands/xur"
@@ -11,7 +11,7 @@ categories = ["wasm", "development-tools"]
 
 [dependencies]
 # `wasm`: every xur crate plus the xur-std features that run in the browser.
-xur = { path = "../../xur", version = "0.1.10", default-features = false, features = ["wasm"] }
+xur = { path = "../../xur", version = "0.1.11", default-features = false, features = ["wasm"] }
 facet = { version = "=0.50.0-rc.7", features = ["reflect"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -28,4 +28,4 @@ chrono = { version = "0.4", default-features = false, features = ["wasmbind", "c
 
 [dev-dependencies]
 # Tests that share a .NET module between Rust and a script.
-hao = { version = "0.0.19", features = ["reflect"] }
+hao = { version = "0.0.20", features = ["reflect"] }

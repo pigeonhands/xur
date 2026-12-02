@@ -1869,9 +1869,9 @@ dependencies = [
 
 [[package]]
 name = "hao"
-version = "0.0.19"
+version = "0.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9060f2247af003802e615597d535d586ea6e1f360925919b049340234fcf4871"
+checksum = "12adca7818d516060d31a4a01e5f7273664a7d19fa9906a5b05986307319d88c"
 dependencies = [
  "bitflags 2.13.2",
  "facet",
@@ -1898,9 +1898,9 @@ dependencies = [
 
 [[package]]
 name = "hao-godot"
-version = "0.0.15"
+version = "0.0.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7920ef1bf446b06e365b65e65afd2f64603be19c2de6cb94dc82eb8a4f11cd7e"
+checksum = "a8b5fdbdf55f8c8647bffb0f03f6219bcb23891832d72f41161e9c1e5e190ad7"
 dependencies = [
  "hao-runtime",
  "hooking",
@@ -1910,9 +1910,9 @@ dependencies = [
 
 [[package]]
 name = "hao-il2cpp"
-version = "0.0.14"
+version = "0.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b88f6d9973d9eb3774ebc6505c518b9ea501b4e7df0b6a0d35ef1874fd9f734"
+checksum = "c6afa9af175885ac6173a78e46a4f3f172c232f807f6747f0f4186658e8d542f"
 dependencies = [
  "facet",
  "hao",
@@ -1948,9 +1948,9 @@ dependencies = [
 
 [[package]]
 name = "hao-runtime"
-version = "0.0.16"
+version = "0.0.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "615ad441eb9f021f39445958cdd88ea00eb348d11e4c9a22bfc624638247e4dc"
+checksum = "b54b9c8d784d8e1965d252bfc128a8cc730f3edf4e240471d526323ad75a2a5d"
 dependencies = [
  "facet",
  "hao",
@@ -3184,9 +3184,9 @@ dependencies = [
 
 [[package]]
 name = "pewter"
-version = "0.0.12"
+version = "0.0.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8c407d4008a397dc3331fda3f7d8c0bdb868351aefcf0bad6212dbc8ae4b0e8"
+checksum = "e6246c4b6092ee048a456c0eaf913f470c00e0e322398565b1999eaf51a88170"
 dependencies = [
  "bitflags 2.13.2",
  "facet",
@@ -3348,9 +3348,9 @@ dependencies = [
 
 [[package]]
 name = "procodile"
-version = "0.3.5"
+version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8784d5b9ad4b3c6ecc123fff3cc7ad5bd44a7fc79fa39104d538e881c609e9f"
+checksum = "4eb32dc408d3f021874689471ea0beff59af7220c66aa788e6931e81908e7765"
 dependencies = [
  "facet",
  "libc",
@@ -5437,7 +5437,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xur"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "anyhow",
  "ariadne",
@@ -5461,14 +5461,14 @@ dependencies = [
 
 [[package]]
 name = "xur-ast"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "xur-span",
 ]
 
 [[package]]
 name = "xur-bytecode"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "xur-ast",
  "xur-resolve",
@@ -5478,7 +5478,7 @@ dependencies = [
 
 [[package]]
 name = "xur-errors"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "ariadne",
  "xur-span",
@@ -5486,7 +5486,7 @@ dependencies = [
 
 [[package]]
 name = "xur-jit"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "cranelift",
  "cranelift-jit",
@@ -5500,7 +5500,7 @@ dependencies = [
 
 [[package]]
 name = "xur-parser"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "strum 0.27.2",
  "thiserror 2.0.21",
@@ -5512,7 +5512,7 @@ dependencies = [
 
 [[package]]
 name = "xur-resolve"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "strum 0.27.2",
  "xur-ast",
@@ -5523,7 +5523,7 @@ dependencies = [
 
 [[package]]
 name = "xur-runtime"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "dashmap 6.2.1",
  "facet",
@@ -5536,11 +5536,11 @@ dependencies = [
 
 [[package]]
 name = "xur-span"
-version = "0.1.10"
+version = "0.1.11"
 
 [[package]]
 name = "xur-std"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "bitflags 2.13.2",
  "chrono",
@@ -5580,7 +5580,7 @@ dependencies = [
 
 [[package]]
 name = "xur-stub"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "ctor 0.4.3",
  "facet",
@@ -5606,7 +5606,7 @@ dependencies = [
 
 [[package]]
 name = "xur-vm"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "facet",
  "xur-ast",

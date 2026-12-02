@@ -19,9 +19,9 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "android_system_properties"
-version = "0.1.6"
+version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae221649c9976a6f6c56ae1facf410f3ddb33cc661c4b7b61020a912d4237fbc"
+checksum = "204ddd8b860c1ff4b89d3cef1d23180caa4d0c34d34c9c2b009bc441ffb94d0f"
 dependencies = [
  "libc",
 ]
@@ -404,9 +404,9 @@ dependencies = [
 
 [[package]]
 name = "hao"
-version = "0.0.19"
+version = "0.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9060f2247af003802e615597d535d586ea6e1f360925919b049340234fcf4871"
+checksum = "12adca7818d516060d31a4a01e5f7273664a7d19fa9906a5b05986307319d88c"
 dependencies = [
  "bitflags",
  "facet",
@@ -418,9 +418,9 @@ dependencies = [
 
 [[package]]
 name = "hao-il2cpp"
-version = "0.0.14"
+version = "0.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b88f6d9973d9eb3774ebc6505c518b9ea501b4e7df0b6a0d35ef1874fd9f734"
+checksum = "c6afa9af175885ac6173a78e46a4f3f172c232f807f6747f0f4186658e8d542f"
 dependencies = [
  "facet",
  "hao",
@@ -618,9 +618,9 @@ dependencies = [
 
 [[package]]
 name = "pewter"
-version = "0.0.12"
+version = "0.0.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8c407d4008a397dc3331fda3f7d8c0bdb868351aefcf0bad6212dbc8ae4b0e8"
+checksum = "e6246c4b6092ee048a456c0eaf913f470c00e0e322398565b1999eaf51a88170"
 dependencies = [
  "bitflags",
  "facet",
@@ -629,9 +629,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "ppv-lite86"
@@ -1224,7 +1224,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "xur"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "xur-ast",
  "xur-bytecode",
@@ -1239,14 +1239,14 @@ dependencies = [
 
 [[package]]
 name = "xur-ast"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "xur-span",
 ]
 
 [[package]]
 name = "xur-bytecode"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "xur-ast",
  "xur-resolve",
@@ -1255,7 +1255,7 @@ dependencies = [
 
 [[package]]
 name = "xur-errors"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "ariadne",
  "xur-span",
@@ -1263,7 +1263,7 @@ dependencies = [
 
 [[package]]
 name = "xur-parser"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "strum 0.27.2",
  "thiserror",
@@ -1275,7 +1275,7 @@ dependencies = [
 
 [[package]]
 name = "xur-resolve"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "strum 0.27.2",
  "xur-ast",
@@ -1286,7 +1286,7 @@ dependencies = [
 
 [[package]]
 name = "xur-runtime"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "dashmap",
  "facet",
@@ -1298,11 +1298,11 @@ dependencies = [
 
 [[package]]
 name = "xur-span"
-version = "0.1.10"
+version = "0.1.11"
 
 [[package]]
 name = "xur-std"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "bitflags",
  "chrono",
@@ -1329,7 +1329,7 @@ dependencies = [
 
 [[package]]
 name = "xur-vm"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "xur-ast",
  "xur-bytecode",
@@ -1341,7 +1341,7 @@ dependencies = [
 
 [[package]]
 name = "xur-wasm"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "chrono",
  "console_error_panic_hook",
