@@ -16,6 +16,7 @@
 //! ]));
 //! ```
 
+pub mod attrs;
 mod data;
 pub mod inputs;
 mod layout;
@@ -159,6 +160,7 @@ pub fn register(registry: &Registry, render: &Render, events: &Events) {
     layout::register(&mut module);
     data::register(&mut module);
     inputs::register(&mut module);
+    attrs::register(&mut module);
 }
 
 /// The HTML for what a widget's `web_widget` returned: a node as it is,

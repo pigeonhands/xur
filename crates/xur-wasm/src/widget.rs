@@ -8,10 +8,11 @@
 
 use serde::Serialize;
 use serde_json::Value as Json;
-use xur::bytecode::{AttrArg, AttrSig, FnSig, TypeSig};
+use xur::bytecode::{FnSig, TypeSig};
+use xur::resolve::{AttrTarget, DefId, Resolutions};
 use xur::runtime::{Registry, Value};
 
-use crate::web::inputs;
+use crate::web::{attrs, inputs};
 
 /// The function a widget script defines.
 pub const WIDGET_FN: &str = "web_widget";
@@ -92,66 +93,71 @@ pub enum Input {
     },
 }
 
-/// The form for a `web_widget` with this signature.
-pub fn schema(sig: &FnSig) -> Vec<Field> {
+/// The form for a `web_widget` with this signature, with the registered
+/// attributes on struct fields (`#[range]`, `#[label]`, ...) read from
+/// `resolutions`.
+pub fn schema(sig: &FnSig, resolutions: &Resolutions) -> Vec<Field> {
     sig.params
         .iter()
-        .map(|param| field(&param.name, &param.ty, &[]))
+        .map(|param| field(&param.name, &param.ty, &Attrs::default(), resolutions))
         .collect()
 }
 
-fn field(name: &str, ty: &TypeSig, attrs: &[AttrSig]) -> Field {
-    let attr = |n: &str| attrs.iter().find(|a| a.name == n);
-    let text = |n: &str| match attr(n)?.args.first()? {
-        AttrArg::Str(s) => Some(s.clone()),
-        _ => None,
-    };
-    Field {
-        name: name.to_owned(),
-        label: text("label").unwrap_or_else(|| name.to_owned()),
-        placeholder: text("placeholder"),
-        default: attr("default")
-            .and_then(|a| a.args.first())
-            .and_then(attr_json),
-        input: input(ty, attrs),
+/// The widget attributes on one struct field.
+#[derive(Default)]
+struct Attrs {
+    range: Option<attrs::Range>,
+    options: Option<attrs::Options>,
+    label: Option<attrs::Label>,
+    placeholder: Option<attrs::Placeholder>,
+    default: Option<attrs::Default>,
+}
+
+impl Attrs {
+    /// Those on field `index` of struct `def`.
+    fn of(resolutions: &Resolutions, def: DefId, index: usize) -> Self {
+        let target = AttrTarget::Field(def, index as u32);
+        Self {
+            range: resolutions.attribute(target, "range").cloned(),
+            options: resolutions.attribute(target, "options").cloned(),
+            label: resolutions.attribute(target, "label").cloned(),
+            placeholder: resolutions.attribute(target, "placeholder").cloned(),
+            default: resolutions.attribute(target, "default").cloned(),
+        }
+    }
+
+    fn options(&self) -> Vec<String> {
+        self.options
+            .as_ref()
+            .map(|o| o.values.clone())
+            .unwrap_or_default()
+    }
+
+    fn default_json(&self) -> Option<Json> {
+        let d = self.default.as_ref()?;
+        if let Some(text) = &d.text {
+            Some(Json::from(text.as_str()))
+        } else if let Some(n) = d.int {
+            Some(Json::from(n))
+        } else if let Some(f) = d.float {
+            Some(Json::from(f))
+        } else {
+            d.flag.map(Json::from)
+        }
     }
 }
 
-fn attr_json(arg: &AttrArg) -> Option<Json> {
-    Some(match arg {
-        AttrArg::Str(s) => Json::from(s.as_str()),
-        AttrArg::Int(n) => Json::from(*n),
-        AttrArg::Float(f) => Json::from(*f),
-        AttrArg::Bool(b) => Json::from(*b),
-        AttrArg::Word(w) => Json::from(w.as_str()),
-        _ => return None,
-    })
-}
-
-/// `#[range(min, max, step?)]` or `#[range(min, max, step = n)]`.
-fn range_attr(attrs: &[AttrSig]) -> Option<(f64, f64, Option<f64>)> {
-    let range = attrs.iter().find(|a| a.name == "range")?;
-    let step = range
-        .number(2)
-        .or_else(|| range.named("step").and_then(AttrArg::number));
-    Some((range.number(0)?, range.number(1)?, step))
-}
-
-fn options_attr(attrs: &[AttrSig]) -> Vec<String> {
-    attrs
-        .iter()
-        .find(|a| a.name == "options")
-        .map(|a| {
-            a.args
-                .iter()
-                .filter_map(|arg| match arg {
-                    AttrArg::Str(s) | AttrArg::Word(s) => Some(s.clone()),
-                    AttrArg::Int(n) => Some(n.to_string()),
-                    _ => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+fn field(name: &str, ty: &TypeSig, attrs: &Attrs, resolutions: &Resolutions) -> Field {
+    Field {
+        name: name.to_owned(),
+        label: attrs
+            .label
+            .as_ref()
+            .map_or_else(|| name.to_owned(), |l| l.text.clone()),
+        placeholder: attrs.placeholder.as_ref().map(|p| p.text.clone()),
+        default: attrs.default_json(),
+        input: input(ty, attrs, resolutions),
+    }
 }
 
 /// The last segment of a path: `Slider` for `web::Slider`.
@@ -159,11 +165,11 @@ fn short(name: &str) -> &str {
     name.rsplit("::").next().unwrap_or(name)
 }
 
-fn input(ty: &TypeSig, attrs: &[AttrSig]) -> Input {
+fn input(ty: &TypeSig, attrs: &Attrs, resolutions: &Resolutions) -> Input {
     match ty {
         TypeSig::Int { name, min, max } => {
-            let (lo, hi) = match range_attr(attrs) {
-                Some((lo, hi, _)) => (lo, hi),
+            let (lo, hi) = match &attrs.range {
+                Some(range) => (range.min, range.max),
                 None => (*min as f64, *max as f64),
             };
             Input::Int {
@@ -178,16 +184,27 @@ fn input(ty: &TypeSig, attrs: &[AttrSig]) -> Input {
         TypeSig::Bytes => Input::Bytes,
         TypeSig::Map => Input::Map,
         TypeSig::List(of) => Input::List {
-            of: Box::new(input(of, &[])),
+            of: Box::new(input(of, &Attrs::default(), resolutions)),
         },
         TypeSig::Tuple(items) => Input::Tuple {
-            items: items.iter().map(|ty| input(ty, &[])).collect(),
+            items: items
+                .iter()
+                .map(|ty| input(ty, &Attrs::default(), resolutions))
+                .collect(),
         },
-        TypeSig::Struct { name, fields, .. } => Input::Struct {
+        TypeSig::Struct { def, name, fields } => Input::Struct {
             name: name.clone(),
             fields: fields
                 .iter()
-                .map(|f| field(&f.name, &f.ty, &f.attrs))
+                .enumerate()
+                .map(|(i, f)| {
+                    field(
+                        &f.name,
+                        &f.ty,
+                        &Attrs::of(resolutions, *def, i),
+                        resolutions,
+                    )
+                })
                 .collect(),
         },
         TypeSig::Enum { name, variants, .. } if variants.iter().all(|v| v.unit) => Input::Enum {
@@ -205,12 +222,12 @@ fn input(ty: &TypeSig, attrs: &[AttrSig]) -> Input {
     }
 }
 
-fn native_input(name: &str, arg: Option<&TypeSig>, attrs: &[AttrSig]) -> Input {
+fn native_input(name: &str, arg: Option<&TypeSig>, attrs: &Attrs) -> Input {
     match name {
         "Slider" => {
             let float = matches!(arg, Some(TypeSig::Float { .. }));
-            let (min, max, step) = match (range_attr(attrs), arg) {
-                (Some(range), _) => range,
+            let (min, max, step) = match (&attrs.range, arg) {
+                (Some(range), _) => (range.min, range.max, range.step),
                 (None, Some(TypeSig::Int { min, max, .. })) if max - min <= 1000 => {
                     (*min as f64, *max as f64, None)
                 }
@@ -228,10 +245,10 @@ fn native_input(name: &str, arg: Option<&TypeSig>, attrs: &[AttrSig]) -> Input {
         "TextArea" => Input::TextArea,
         "Password" => Input::Password,
         "Select" => Input::Select {
-            options: options_attr(attrs),
+            options: attrs.options(),
         },
         "Radio" => Input::Radio {
-            options: options_attr(attrs),
+            options: attrs.options(),
         },
         "Color" => Input::Color,
         "Date" => Input::Date,
@@ -633,6 +650,24 @@ mod tests {
                 .contains("pw hex b #ff0000 2026-12-02 4d5a x.bin:3 0.25 Slow true 3 1.5"),
             "{:?}",
             out.html
+        );
+    }
+
+    #[test]
+    fn bad_attributes_are_reported() {
+        let src = r#"
+            struct Opts {
+                #[range("low", "high")]
+                n: web::Slider<u8>,
+            }
+            fn web_widget(o: Opts) -> web::Node { web::text(o.n.get()) }
+        "#;
+        let schema = session(src).widget_schema("/widget/w.xur");
+        assert!(!schema.ok);
+        assert!(
+            schema.diagnostics.iter().any(|d| d.message.starts_with("invalid `#[range]`")),
+            "{:?}",
+            schema.diagnostics
         );
     }
 

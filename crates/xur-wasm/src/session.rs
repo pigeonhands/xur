@@ -169,7 +169,7 @@ impl Session {
         match fn_signature(&program, &ItemIndex::new(&program), WIDGET_FN) {
             Some(sig) => {
                 schema.ok = true;
-                schema.params = widget::schema(&sig);
+                schema.params = widget::schema(&sig, program.resolutions());
             }
             None => schema.error = Some(format!("it has no `{WIDGET_FN}` function")),
         }
