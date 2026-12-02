@@ -213,8 +213,9 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                 })
                 .collect()
         })
-        .method(
+        .named_method(
             "at",
+            &["index"],
             |b: &DotnetMethodBody, index: i64| -> Option<IlInstruction> {
                 let offsets = instruction_offsets(&b.0.instructions);
                 usize::try_from(index)
@@ -235,8 +236,9 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                 .collect()
         })
         // Where it calls a well-known method: instruction indices.
-        .method(
+        .named_method(
             "find_calls",
+            &["method"],
             |b: &DotnetMethodBody, m: OneOf<WellKnownMethodArg>| -> Vec<i64> {
                 let m: WellKnownMethod = m.0.into();
                 b.0.instructions
@@ -249,8 +251,9 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         )
         // Puts `other`'s instructions (an emitter's `finish()`) before `index`;
         // branches into the body keep their targets.
-        .method_mut(
+        .named_method_mut(
             "insert",
+            &["index", "body"],
             |b: &mut DotnetMethodBody, index: i64, other: DotnetMethodBody| -> Result<(), String> {
                 let index = usize::try_from(index)
                     .ok()
@@ -262,8 +265,9 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             },
         )
         // Removes `count` (1) instructions from `index`; branches to them go to the next.
-        .method_mut(
+        .named_method_mut(
             "remove",
+            &["index", "count"],
             |b: &mut DotnetMethodBody, index: i64, count: OptionalArg<i64>| -> Result<(), String> {
                 let count = count.0.unwrap_or(1).max(0) as usize;
                 let index = usize::try_from(index)
@@ -277,8 +281,9 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             },
         )
         // `count` instructions from `index` become `other`'s.
-        .method_mut(
+        .named_method_mut(
             "replace",
+            &["index", "count", "body"],
             |b: &mut DotnetMethodBody,
              index: i64,
              count: i64,

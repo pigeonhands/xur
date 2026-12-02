@@ -795,9 +795,13 @@ fn register_method_entry_methods(dotnet: &mut ModuleBuilder<'_>) {
         })
         // Replaces the method's body (one edited from `body()`); hosts sharing the
         // method see the new one.
-        .method("set_body", |m: &DotnetMethodEntry, b: DotnetMethodBody| {
-            m.0.get_mut().body = Some(b.0);
-        })
+        .named_method(
+            "set_body",
+            &["body"],
+            |m: &DotnetMethodEntry, b: DotnetMethodBody| {
+                m.0.get_mut().body = Some(b.0);
+            },
+        )
         .method("is_static", |m: &DotnetMethodEntry| {
             m.0.get().flags.contains(MethodFlags::Static)
         })
