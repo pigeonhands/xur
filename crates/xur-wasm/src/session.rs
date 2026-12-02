@@ -161,13 +161,13 @@ impl Session {
         out.stderr = stderr.take();
         match result {
             Ok(_) => out.ok = true,
-            Err(error) => match error.span {
+            Err(error) => match error.span() {
                 Some(span) => out
                     .diagnostics
                     .extend(diagnostics(source_map, &[error.into_diag(span)])),
                 None => {
-                    let mut text = format!("\x1b[31mError:\x1b[0m {}\n", error.message);
-                    for note in &error.notes {
+                    let mut text = format!("\x1b[31mError:\x1b[0m {}\n", error.message());
+                    for note in error.notes() {
                         text.push_str(&format!("  {note}\n"));
                     }
                     out.stderr.push_str(&text);
