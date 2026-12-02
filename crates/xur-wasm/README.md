@@ -143,6 +143,7 @@ span in an editor.
 | `set_event_handler(fn)` | call `fn({ name, data })` for each `web::emit` as it happens |
 | `widget_schema(path)` | the form for a widget script's `web_widget`; a `WidgetSchema` |
 | `call_widget(path, values)` | call `web_widget` with the form's values; a `RunOutput` |
+| `call(path, function, value)` | call the script's `function` with `value` as its arguments (a `web::action` link); a `RunOutput` |
 | `tokens(path)`, `ast(path)` | the lexer's / parser's output for one file: `{ text, diagnostics }` |
 | `bytecode(entry)` | the compiled program's bytecode: `{ text, diagnostics }` |
 | `XurSession.modules()` | the std modules this build provides |
@@ -245,6 +246,25 @@ Values are plain JSON: numbers, strings (hex for `bytes` and `web::Hex`,
 struct, an array for a list, a variant's name for an enum, and
 `{ name, base64 }` for a `web::File`. Each `web::` input type's `get()`
 returns the value (`web::File` also has `name()`).
+
+### Action links
+
+`web::action(label, function, value)` renders a link (`a.xw-action`, with
+`data-function` and `data-value`, the value as JSON). When it's clicked,
+the page calls `session.call(path, function, value)`: the same script's
+function, with the value as its arguments (nothing, the value itself for one
+parameter, or an array or object for more). A widget can list what it found
+and let each item act on it:
+
+```rust
+fn web_widget(search: Search) -> web::Node {
+    web::list([web::action("0x820", "show", 0x820)])
+}
+
+fn show(offset: i64) {
+    web::emit("goto", #{"offset": offset});
+}
+```
 
 ### Showing `web::` output
 

@@ -94,6 +94,39 @@ impl Write for Captured {
     }
 }
 
+/// What [`Session::execute`] calls.
+#[derive(Clone, Copy)]
+enum Call<'a> {
+    Main,
+    /// The widget function, with the form's values by parameter name.
+    Widget(&'a serde_json::Value),
+    /// A function by name, with a value for its arguments.
+    Function(&'a str, &'a serde_json::Value),
+}
+
+/// A call's value as arguments by parameter name: none, the value for one
+/// parameter, or an array (in order) or object (by name) for more.
+fn by_name(
+    params: &[xur::bytecode::ParamSig],
+    value: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use serde_json::{Map, Value as Json};
+    match (params, value) {
+        ([], _) => Ok(Json::Object(Map::new())),
+        ([param], value) if !matches!(&value, Json::Object(map) if map.contains_key(&param.name)) => {
+            Ok(Json::Object(Map::from_iter([(param.name.clone(), value)])))
+        }
+        (params, Json::Array(items)) if items.len() == params.len() => Ok(Json::Object(
+            params.iter().map(|p| p.name.clone()).zip(items).collect(),
+        )),
+        (_, value @ Json::Object(_)) => Ok(value),
+        (params, _) => Err(format!(
+            "it takes {} values: give an array or an object by name",
+            params.len()
+        )),
+    }
+}
+
 pub struct Session {
     fs: SharedFs,
     /// What the current run has shown and emitted; emptied as each run starts.
@@ -145,7 +178,7 @@ impl Session {
 
     /// Compiles the program rooted at `entry` and runs its `main`.
     pub fn run(&self, entry: &str) -> RunOutput {
-        self.execute(entry, None)
+        self.execute(entry, Call::Main)
     }
 
     /// The form for the widget script at `path`: its `web_widget` function's
@@ -191,12 +224,20 @@ impl Session {
     /// values, a JSON object by parameter name). The node it returns is the
     /// last item of the output's `html`, after anything it `web::show`ed.
     pub fn call_widget(&self, path: &str, values: &serde_json::Value) -> RunOutput {
-        self.execute(path, Some(values))
+        self.execute(path, Call::Widget(values))
     }
 
-    /// Compiles the program rooted at `entry` and runs its `main`, or, with
-    /// `widget` values, calls its `web_widget` with them.
-    fn execute(&self, entry: &str, widget: Option<&serde_json::Value>) -> RunOutput {
+    /// Calls the script's function `function` with `value` (JSON) as its
+    /// arguments: nothing for none, the value itself for one, an array (one
+    /// item each) or an object (by parameter name) for more. What a
+    /// `web::action` link runs; a node it returns is shown like a widget's.
+    pub fn call(&self, path: &str, function: &str, value: &serde_json::Value) -> RunOutput {
+        self.execute(path, Call::Function(function, value))
+    }
+
+    /// Compiles the program rooted at `entry` and runs it: its `main`, its
+    /// widget function, or another function.
+    fn execute(&self, entry: &str, call: Call<'_>) -> RunOutput {
         let started = Instant::now();
         let entry = normalize(entry);
         let (render, events) = (&self.render, &self.events);
@@ -238,17 +279,26 @@ impl Session {
             return out;
         }
 
-        // What to call: `main`, or the widget with the form's values.
-        let (function, args) = match widget {
-            None => ("main", Vec::new()),
+        // What to call: `main`, or a function with the form's (or a link's) values.
+        let (function, values) = match call {
+            Call::Main => ("main", None),
+            Call::Widget(values) => (WIDGET_FN, Some(values.clone())),
+            Call::Function(name, value) => (name, Some(value.clone())),
+        };
+        let args = match values {
+            None => Vec::new(),
             Some(values) => {
-                let sig = fn_signature(&program, &ItemIndex::new(&program), WIDGET_FN);
+                let sig = fn_signature(&program, &ItemIndex::new(&program), function);
                 let Some(sig) = sig else {
-                    out.stderr = format!("`{entry}` has no `{WIDGET_FN}` function\n");
+                    out.stderr = format!("`{entry}` has no `{function}` function\n");
                     return out;
                 };
-                match widget::arguments(&registry, &sig, values) {
-                    Ok(args) => (WIDGET_FN, args),
+                let values = match call {
+                    Call::Function(..) => by_name(&sig.params, values),
+                    _ => Ok(values),
+                };
+                match values.and_then(|values| widget::arguments(&registry, &sig, &values)) {
+                    Ok(args) => args,
                     Err(error) => {
                         out.stderr = format!("\x1b[31mError:\x1b[0m {error}\n");
                         out.millis = started.elapsed().as_secs_f64() * 1e3;
@@ -267,9 +317,9 @@ impl Session {
             )))
         });
         vm.flush_stdout();
-        // A widget's node goes after anything it showed.
-        let returned = match (&result, widget) {
-            (Ok(value), Some(_)) => web::returned_html(value),
+        // A widget's (or called function's) node goes after anything it showed.
+        let returned = match (&result, call) {
+            (Ok(value), Call::Widget(_) | Call::Function(..)) => web::returned_html(value),
             _ => None,
         };
 
@@ -457,6 +507,36 @@ mod tests {
             session.fs().lock().put(path, src.as_bytes().to_vec());
         }
         session
+    }
+
+    #[test]
+    fn calls_a_function_by_name_with_a_value() {
+        let s = session(&[(
+            "/w.xur",
+            r#"
+            fn none() { std::io::println("none"); }
+            fn one(offset: i64) -> web::Node { web::text(offset + 1) }
+            fn two(a: str, b: i64) { std::io::println("{} {}", a, b); }
+            "#,
+        )]);
+        assert_eq!(
+            s.call("/w.xur", "none", &serde_json::Value::Null).stdout,
+            "none\n"
+        );
+        let one = s.call("/w.xur", "one", &serde_json::json!(41));
+        assert!(one.ok, "{}", one.stderr);
+        assert_eq!(one.html, ["<span class=\"xw-text\">42</span>".to_owned()]);
+        assert_eq!(
+            s.call("/w.xur", "two", &serde_json::json!(["x", 2])).stdout,
+            "x 2\n"
+        );
+        assert_eq!(
+            s.call("/w.xur", "two", &serde_json::json!({ "b": 3, "a": "y" }))
+                .stdout,
+            "y 3\n"
+        );
+        let missing = s.call("/w.xur", "nope", &serde_json::Value::Null);
+        assert!(!missing.ok && missing.stderr.contains("no `nope` function"));
     }
 
     #[test]

@@ -128,6 +128,14 @@ impl XurSession {
         to_js(&self.0.call_widget(path, &values))
     }
 
+    /// Calls the script's `function` with `value` as its arguments (what a
+    /// `web::action` link carries); a `RunOutput`.
+    pub fn call(&self, path: &str, function: &str, value: JsValue) -> JsValue {
+        let value: serde_json::Value =
+            serde_wasm_bindgen::from_value(value).unwrap_or(serde_json::Value::Null);
+        to_js(&self.0.call(path, function, &value))
+    }
+
     pub fn tokens(&self, path: &str) -> JsValue {
         to_js(&self.0.tokens(path))
     }

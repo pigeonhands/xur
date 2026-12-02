@@ -74,6 +74,38 @@ pub fn register(module: &mut ModuleBuilder<'_>) {
                     escape(&label)
                 ),
             )
+        })
+        // A link that, clicked, calls this script's `function` with `value`
+        // (sent as JSON): a widget's output can act on what it found.
+        .named_raw_function("action", &["label", "function", "value"], |cx, args| {
+            let (label, function, value) = match args {
+                [label, Value::Str(function)] => (label, function.to_string(), None),
+                [label, Value::Str(function), value] => (label, function.to_string(), Some(value)),
+                _ => {
+                    return Err(RuntimeError::new(
+                        "`web::action` takes a label, a function name and an optional value",
+                    ));
+                }
+            };
+            let json = match value {
+                Some(value) => xur::std::json::to_json(cx, value).map_err(|error| {
+                    RuntimeError::new(format!(
+                        "`web::action`: can't send this value: {}",
+                        error.message()
+                    ))
+                })?,
+                None => serde_json::Value::Null,
+            };
+            let label = html_of(cx, label)?;
+            node(
+                cx,
+                format!(
+                    "<a class=\"xw-action\" href=\"#\" data-function=\"{}\" data-value=\"{}\">{}</a>",
+                    escape(&function),
+                    escape(&json.to_string()),
+                    label
+                ),
+            )
         });
 }
 
@@ -239,6 +271,15 @@ mod tests {
             shown(r#"web::show(web::download("out/a b.bin"), web::download("/x", "get"));"#),
             "<a class=\"xw-download\" href=\"#\" data-path=\"/out/a b.bin\">a b.bin</a>\
              <a class=\"xw-download\" href=\"#\" data-path=\"/x\">get</a>"
+        );
+    }
+
+    #[test]
+    fn action_links_carry_the_function_and_value() {
+        assert_eq!(
+            shown(r#"web::show(web::action("go", "show", #{"offset": 32}));"#),
+            "<a class=\"xw-action\" href=\"#\" data-function=\"show\" \
+             data-value=\"{&quot;offset&quot;:32}\">go</a>"
         );
     }
 }
