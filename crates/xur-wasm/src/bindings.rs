@@ -100,6 +100,15 @@ impl XurSession {
         self.0.set_event_sink(sink);
     }
 
+    /// Sets what the page is showing, for `web::view`: `{ current?, files?,
+    /// selection? }` (the file viewed, the open files, what's selected).
+    pub fn set_view(&self, view: JsValue) -> Result<(), JsError> {
+        let view = serde_wasm_bindgen::from_value(view)
+            .map_err(|e| JsError::new(&format!("set_view: {e}")))?;
+        self.0.set_view(view);
+        Ok(())
+    }
+
     /// Runs the program rooted at `entry`; returns a `RunOutput`.
     pub fn run(&self, entry: &str) -> JsValue {
         to_js(&self.0.run(entry))

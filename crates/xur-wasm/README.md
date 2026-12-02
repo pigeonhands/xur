@@ -10,7 +10,8 @@ these registered in their place:
 - `web`: builds HTML fragments (`row`, `col`, `grid`, `card`, `table`,
   `table_values`, `kv`, `hexdump`, `download`, …), collects what `web::show` renders, and
   sends structured events to the page with `web::emit`; input types
-  (`Slider`, `TextArea`, `Select`, `File`, …) for widgets
+  (`Slider`, `TextArea`, `Select`, `File`, …) for widgets; `web::view`, what
+  the page is showing (the file viewed, the open files, the selection)
 
 On `wasm32` it exports a JavaScript class, `XurSession`. Everything else is
 plain Rust and tested natively. [xur.sh](https://xur.sh) is built on it.
@@ -141,6 +142,7 @@ span in an editor.
 | `list()` | every file path |
 | `run(entry)` | compile and run `entry`'s `main`; a `RunOutput` |
 | `set_event_handler(fn)` | call `fn({ name, data })` for each `web::emit` as it happens |
+| `set_view({ current, files, selection })` | what the page is showing, for `web::view` in later runs |
 | `widget_schema(path)` | the form for a widget script's `web_widget`; a `WidgetSchema` |
 | `call_widget(path, values)` | call `web_widget` with the form's values; a `RunOutput` |
 | `tokens(path)`, `ast(path)` | the lexer's / parser's output for one file: `{ text, diagnostics }` |
@@ -167,6 +169,25 @@ session.set_event_handler(({ name, data }) => console.log(name, data));
 ```rust
 struct Progress { done: i64, of: i64 }
 web::emit("progress", Progress { done: 3, of: 10 }); // { done: 3, of: 10 }
+```
+
+### What the page is showing
+
+A page that views files (an editor, a disassembler) tells scripts what's
+open with `set_view` before a run; scripts read it from `web::view`:
+
+```js
+session.set_view({
+	current: '/bin/app.exe', // the file being viewed
+	files: ['/bin/app.exe', '/main.xur'], // the open files
+	selection: { address: 0x140001000, end: 0x140001010 }, // any JSON, or null
+});
+```
+
+```rust
+let path = web::view::current();   // Option<str>
+let open = web::view::files();     // [str]
+let sel = web::view::selection();  // Option<record>, from the page's JSON
 ```
 
 ### Widgets

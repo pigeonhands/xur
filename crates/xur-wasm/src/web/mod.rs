@@ -9,6 +9,8 @@
 //! event (the value as JSON) is collected in the run's output and passed to
 //! the page's event handler as it happens.
 //!
+//! `web::view` tells a script what the page is showing (see [`view`]).
+//!
 //! ```text
 //! web::show(web::row([
 //!     web::card("DOS header", web::kv(#{"magic": "MZ", "e_lfanew": 0x80})),
@@ -20,6 +22,7 @@ pub mod attrs;
 mod data;
 pub mod inputs;
 mod layout;
+pub mod view;
 
 use std::sync::{Arc, Mutex, PoisonError};
 

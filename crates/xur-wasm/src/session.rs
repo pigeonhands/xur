@@ -17,6 +17,7 @@ use xur::span::{SourceMap, Span};
 use xur::vm::Vm;
 
 use crate::vfs::{Change, SharedFs, normalize};
+use crate::web::view::{SharedView, View};
 use crate::web::{self, Event, EventSink, Events, Render};
 use crate::widget::{self, Field, WIDGET_FN};
 
@@ -98,6 +99,8 @@ pub struct Session {
     fs: SharedFs,
     /// Told of each `web::emit` as it happens.
     event_sink: Option<EventSink>,
+    /// What the page is showing, for `web::view`.
+    view: SharedView,
 }
 
 impl Default for Session {
@@ -108,6 +111,7 @@ impl Default for Session {
         Self {
             fs: SharedFs::default(),
             event_sink: None,
+            view: SharedView::default(),
         }
     }
 }
@@ -123,12 +127,18 @@ impl Session {
         self.event_sink = sink;
     }
 
+    /// Sets what the page is showing, which later runs see through `web::view`.
+    pub fn set_view(&self, view: View) {
+        self.view.set(view);
+    }
+
     /// The standard library as the browser has it: xur-std without its
     /// host-OS modules, plus our replacements and `web`.
     fn registry(&self, render: &Render, events: &Events) -> Arc<Registry> {
         let registry = xur::std::registry();
         crate::std::register(&registry, &self.fs);
         crate::web::register(&registry, render, events);
+        crate::web::view::register(&registry, &self.view);
         Arc::new(registry)
     }
 
