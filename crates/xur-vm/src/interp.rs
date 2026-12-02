@@ -2,6 +2,8 @@
 
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "jit")]
+use xur_bytecode::JitPolicy;
 use xur_bytecode::{Constant, DefRef, Function, InstKind, RecordFields, Reg, Terminator, TypeArg};
 
 use crate::records::RecordArgs;
@@ -171,11 +173,61 @@ impl<'s> Interp<'s> {
         type_args: Vec<TypeRef>,
     ) -> RunResult<Value> {
         let function = self.code(def)?;
+        // JIT dispatch: an opted-in function runs its compiled code if the JIT
+        // could compile it; otherwise (and for generic calls) it interprets.
+        #[cfg(feature = "jit")]
+        if type_args.is_empty()
+            && matches!(function.jit, JitPolicy::Always | JitPolicy::Eager)
+            && let Some(compiled) = self.shared.jit_compiled(def, &function)
+        {
+            let result = self.run_compiled(&compiled, &function, args);
+            if let Some(regs) = self.last_regs.take() {
+                self.recycle_regs(regs);
+            }
+            return result;
+        }
         let result = self.run(&function, Vec::new(), args, type_args);
         if let Some(regs) = self.last_regs.take() {
             self.recycle_regs(regs);
         }
         result
+    }
+
+    /// Runs a JIT-compiled function: sets up the register file exactly as
+    /// [`Interp::run`] does, then calls the native entry point, which fills the
+    /// result slot via runtime helpers.
+    #[cfg(feature = "jit")]
+    fn run_compiled(
+        &mut self,
+        compiled: &xur_jit::CompiledFn,
+        function: &Function,
+        args: &[Value],
+    ) -> RunResult<Value> {
+        let mut regs = self.take_regs(function.registers as usize);
+        for (reg, value) in regs.iter_mut().zip(args.iter().cloned()) {
+            *reg = value;
+        }
+        let mut frame = Frame {
+            function,
+            regs,
+            type_args: Vec::new(),
+        };
+        let mut out: std::mem::MaybeUninit<RunResult<Value>> = std::mem::MaybeUninit::uninit();
+        let entry = compiled.entry();
+        // SAFETY: `entry` is JIT-compiled code with the agreed ABI: it writes a
+        // complete `RunResult<Value>` through `out` before returning, using the
+        // `Interp` and `Frame` pointers (both of which outlive this call) only
+        // through the registered runtime helpers.
+        unsafe {
+            entry(
+                std::ptr::from_mut(self).cast(),
+                std::ptr::from_mut(&mut frame).cast(),
+                out.as_mut_ptr().cast(),
+            );
+        }
+        self.last_regs = Some(frame.regs);
+        // SAFETY: the compiled code initialized `out` on every path.
+        unsafe { out.assume_init() }
     }
 
     pub(crate) fn call_closure(&mut self, closure: &Closure, args: &[Value]) -> RunResult<Value> {

@@ -5,11 +5,6 @@
 //! cached. Each thread of a program runs its own [`Interp`] over the
 //! state in [`Shared`]; the bytecode is the same a JIT would compile.
 
-// The Cranelift JIT is consumed by the call dispatch (added next); this keeps
-// the optional dependency referenced until then.
-#[cfg(feature = "jit")]
-use xur_jit as _;
-
 mod context;
 mod dispatch;
 mod display;
@@ -69,6 +64,14 @@ struct Shared {
     /// Whether to record where an error passed through `?`, shown if it
     /// reaches `main`. On by default; the runtime may turn it off.
     tracing: AtomicBool,
+    /// The Cranelift JIT, if the host supports it. `None` means the JIT is
+    /// unavailable and everything interprets.
+    #[cfg(feature = "jit")]
+    jit: Mutex<Option<xur_jit::Jit>>,
+    /// Compiled code per function: `Some` is native code, `None` means the JIT
+    /// tried and couldn't (so we don't retry and just interpret).
+    #[cfg(feature = "jit")]
+    jit_code: RwLock<HashMap<DefId, Option<Arc<xur_jit::CompiledFn>>>>,
 }
 
 impl Vm {
@@ -89,6 +92,10 @@ impl Vm {
             stderr: Mutex::new(Box::new(std::io::stderr())),
             diags: Mutex::new(Vec::new()),
             tracing: AtomicBool::new(true),
+            #[cfg(feature = "jit")]
+            jit: Mutex::new(xur_jit::Jit::new().ok()),
+            #[cfg(feature = "jit")]
+            jit_code: RwLock::new(HashMap::new()),
         };
         Self {
             shared: Arc::new(shared),
@@ -109,6 +116,8 @@ impl Vm {
     /// Runs the root module's function `name`, if it exists. Returns
     /// `None` when no such function is defined.
     pub fn run_fn(&self, name: &str) -> Option<RunResult<Value>> {
+        #[cfg(feature = "jit")]
+        self.shared.compile_eager();
         let def = {
             let program = self.shared.program();
             let resolutions = program.resolutions();
@@ -289,5 +298,56 @@ impl Shared {
         let function = Arc::new(function);
         let mut code = self.code.write().unwrap_or_else(PoisonError::into_inner);
         Ok(Arc::clone(code.entry(def).or_insert(function)))
+    }
+
+    /// Native code for `def`, compiling on first request. `None` means the JIT
+    /// is unavailable or couldn't compile this function (cached so we don't
+    /// retry); the caller interprets instead.
+    #[cfg(feature = "jit")]
+    fn jit_compiled(&self, def: DefId, function: &Function) -> Option<Arc<xur_jit::CompiledFn>> {
+        if let Some(cached) = self
+            .jit_code
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&def)
+        {
+            return cached.clone();
+        }
+        let compiled = self
+            .jit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+            .and_then(|jit| jit.compile(function).ok())
+            .map(Arc::new);
+        self.jit_code
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(def, compiled.clone());
+        compiled
+    }
+
+    /// Compiles every `#[jit(eager)]` function up front, before any code runs.
+    #[cfg(feature = "jit")]
+    fn compile_eager(&self) {
+        let eager: Vec<DefId> = {
+            let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
+            items
+                .iter()
+                .filter_map(|(def, _)| {
+                    let attrs = items.attrs(def)?;
+                    matches!(
+                        xur_bytecode::JitPolicy::from_attrs(attrs),
+                        xur_bytecode::JitPolicy::Eager
+                    )
+                    .then_some(def)
+                })
+                .collect()
+        };
+        for def in eager {
+            if let Ok(function) = self.code(def) {
+                self.jit_compiled(def, &function);
+            }
+        }
     }
 }

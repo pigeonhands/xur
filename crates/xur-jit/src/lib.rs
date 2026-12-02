@@ -30,9 +30,30 @@ pub enum JitError {
     Setup(String),
 }
 
-/// Machine code for one function. Nothing is compiled yet, so none exist.
+/// The ABI of a JIT-compiled function. The pointers are opaque (`*mut u8`)
+/// because this crate can't name the VM's types: the VM passes its `Interp`,
+/// the call `Frame`, and an out-slot for the `RunResult<Value>` (which the
+/// compiled code fills via runtime helpers before returning).
+pub type JitEntry = unsafe extern "C" fn(interp: *mut u8, frame: *mut u8, out: *mut u8);
+
+/// Machine code for one function, plus the entry point to call it. The code
+/// lives in the owning [`Jit`]'s module, so a `CompiledFn` is valid only while
+/// that `Jit` is alive.
 pub struct CompiledFn {
-    _private: (),
+    entry: JitEntry,
+}
+
+impl CompiledFn {
+    /// Wraps a raw entry point. The caller guarantees it points at code with
+    /// the [`JitEntry`] ABI that stays alive as long as this `CompiledFn`.
+    pub fn from_entry(entry: JitEntry) -> Self {
+        Self { entry }
+    }
+
+    /// The entry point to invoke this compiled function.
+    pub fn entry(&self) -> JitEntry {
+        self.entry
+    }
 }
 
 /// Compiles bytecode functions to machine code for the host.

@@ -9,7 +9,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use xur_ast::{BinOpKind, UnOp};
+use xur_ast::{Attribute, BinOpKind, MetaItemInner, MetaItemKind, UnOp};
 use xur_resolve::{DefId, ModuleIdx, NativeFnId, NativeTypeId};
 use xur_span::{Span, Symbol};
 
@@ -86,6 +86,38 @@ pub enum JitPolicy {
     Never,
     /// `#[jit(eager)]`: compile before the function is first called.
     Eager,
+}
+
+impl JitPolicy {
+    /// Reads the `#[jit(always|never|eager)]` attribute. A missing or
+    /// unrecognized word leaves the default (`Interpret`); if repeated, the
+    /// last recognized word wins.
+    pub fn from_attrs(attrs: &[Attribute]) -> Self {
+        let mut policy = JitPolicy::Interpret;
+        for attr in attrs {
+            let segments = &attr.meta.path.segments;
+            if segments.len() != 1 || segments[0].ident.name.as_str() != "jit" {
+                continue;
+            }
+            let MetaItemKind::List(items) = &attr.meta.kind else {
+                continue;
+            };
+            for item in items {
+                let MetaItemInner::MetaItem(meta) = item else {
+                    continue;
+                };
+                if let Some(word) = meta.path.as_ident().map(|i| i.name.as_str()) {
+                    policy = match word {
+                        "always" => JitPolicy::Always,
+                        "never" => JitPolicy::Never,
+                        "eager" => JitPolicy::Eager,
+                        _ => policy,
+                    };
+                }
+            }
+        }
+        policy
+    }
 }
 
 #[derive(Debug)]

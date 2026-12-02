@@ -98,11 +98,13 @@ impl ItemIndex {
         }
     }
 
-    /// The attributes on the struct or variant `def`.
+    /// The attributes on the function, struct/variant, or enum `def`.
     pub fn attrs(&self, def: DefId) -> Option<&'static [Attribute]> {
         match self.get(def)? {
-            ItemRef::Ctor { attrs, .. } => Some(attrs),
-            _ => None,
+            ItemRef::Fn { attrs, .. } | ItemRef::Ctor { attrs, .. } | ItemRef::Enum { attrs } => {
+                Some(attrs)
+            }
+            ItemRef::Const { .. } => None,
         }
     }
 

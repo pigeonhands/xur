@@ -1345,3 +1345,27 @@ fn main() {
 "#;
     assert_eq!(run(src), Ok("479001600 130\n".into()));
 }
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_always_still_produces_the_right_answer() {
+    // The JIT can't compile recursion through calls yet, so this must fall
+    // back to the interpreter and compute fib correctly.
+    let src = "
+        #[jit(always)]
+        fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+        fn main() { std::io::println(\"{}\", fib(10)); }";
+    assert_eq!(run(src), Ok("55\n".into()));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_eager_pass_runs_and_falls_back() {
+    // `#[jit(eager)]` triggers compile-before-call; with no codegen yet it
+    // caches as unsupported and the call interprets.
+    let src = "
+        #[jit(eager)]
+        fn add(a: i64, b: i64) -> i64 { a + b }
+        fn main() { std::io::println(\"{}\", add(2, 3)); }";
+    assert_eq!(run(src), Ok("5\n".into()));
+}

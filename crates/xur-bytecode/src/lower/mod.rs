@@ -61,7 +61,7 @@ pub fn lower(program: &Program, items: &ItemIndex, def: DefId) -> Option<Functio
             lowerer.ret(value, item.body.span);
             let params = item.decl.inputs.len() as u32;
             let decorators = extract_decorators(resolutions, module, attrs);
-            let jit = extract_jit_policy(attrs);
+            let jit = JitPolicy::from_attrs(attrs);
             let mut func = lowerer.finish(name, 0, params, item.body.span);
             func.decorators = decorators;
             func.jit = jit;
@@ -334,36 +334,6 @@ impl<'a> Lowerer<'a> {
             None => self.unit(span),
         }
     }
-}
-
-/// Reads the `#[jit(always|never|eager)]` attribute into a [`JitPolicy`].
-/// A missing or unrecognized word leaves the default (`Interpret`); if the
-/// attribute is repeated, the last recognized word wins.
-fn extract_jit_policy(attrs: &[Attribute]) -> JitPolicy {
-    let mut policy = JitPolicy::Interpret;
-    for attr in attrs {
-        let segments = &attr.meta.path.segments;
-        if segments.len() != 1 || segments[0].ident.name.as_str() != "jit" {
-            continue;
-        }
-        let MetaItemKind::List(items) = &attr.meta.kind else {
-            continue;
-        };
-        for item in items {
-            let MetaItemInner::MetaItem(meta) = item else {
-                continue;
-            };
-            if let Some(word) = meta.path.as_ident().map(|i| i.name.as_str()) {
-                policy = match word {
-                    "always" => JitPolicy::Always,
-                    "never" => JitPolicy::Never,
-                    "eager" => JitPolicy::Eager,
-                    _ => policy,
-                };
-            }
-        }
-    }
-    policy
 }
 
 fn extract_decorators(
