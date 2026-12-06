@@ -27,9 +27,9 @@ fn main() -> Result<()> {
 
     // Build a pipeline from configured protections and apply it in place.
     let o = obf::new()
-        .add_constants(obf::Constants { strings: true, numbers: true, arrays: false })
-        .add_control_flow(obf::ControlFlow { mode: obf::Mode::Switch });
-    o.obfuscate(module)?;
+        .add(obf::Protection::Constants(obf::Constants { strings: true, numbers: true, arrays: false }))
+        .add(obf::Protection::ControlFlow(obf::ControlFlow { mode: obf::Mode::Switch }));
+    o.obfuscate(module);
 
     // `write` applies the protections' writer hooks.
     let data = o.write(module)?;

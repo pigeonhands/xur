@@ -5,11 +5,15 @@
 //! ```text
 //! let m = std::re::dotnet::open("App.dll")?;
 //! let o = obf::new()
-//!     .add_constants(obf::Constants { strings: true, numbers: true, arrays: false })
-//!     .add_rename(obf::Rename { mode: obf::NameMode::Short, rename_public: false });
-//! o.obfuscate(m)?;
+//!     .add(obf::Protection::Constants(obf::Constants { strings: true, numbers: true, arrays: false }))
+//!     .add(obf::Protection::Rename(obf::Rename { mode: obf::NameMode::Short, rename_public: false }));
+//! o.obfuscate(m);
 //! std::fs::write("App.obf.dll", o.write(m)?)?;
 //! ```
+//!
+//! Built-in passes are the [`Protection`] enum, added with `add`. A script can
+//! also define its own pass with `add_xur_protection(name, fn(module))`, run
+//! after the built-ins.
 //!
 //! `hao_obf::Obfuscator` holds `Box<dyn Protection>` (not thread-safe), so the
 //! binding stores a thread-safe *spec* of passes and builds the real obfuscator
@@ -24,15 +28,36 @@ use hao_obf::protections::{
     controlflow::ControlFlow, reference_proxy::ReferenceProxy, rename::Rename,
     resources::Resources, typescramble::TypeScramble,
 };
-use xur_runtime::Registry;
-use xur_runtime::registry::ModuleBuilder;
+use xur_runtime::registry::{ModuleBuilder, RawSig};
+use xur_runtime::{Registry, RunResult, RuntimeError, Value, XurStr};
 
 use crate::error_text;
 
-/// One configured protection pass. Thread-safe (plain config data or a marker),
-/// unlike the `Box<dyn Protection>` the real obfuscator holds.
-#[derive(Clone)]
-enum Pass {
+fn obfuscator_of(v: &Value) -> RunResult<Obfuscator> {
+    match v {
+        Value::Native(o) => o
+            .with(|x: &Obfuscator| x.clone())
+            .ok_or_else(|| RuntimeError::new("expected an Obfuscator")),
+        _ => Err(RuntimeError::new("expected an Obfuscator")),
+    }
+}
+
+fn module_handle(v: &Value) -> RunResult<super::DotnetModule> {
+    match v {
+        Value::Native(o) => o
+            .with(|m: &super::DotnetModule| m.clone())
+            .ok_or_else(|| RuntimeError::new("expected a Module")),
+        _ => Err(RuntimeError::new("expected a Module")),
+    }
+}
+
+/// A built-in obfuscation protection to add via [`Obfuscator`]`.add`. Thread-safe
+/// (plain config data or a marker), unlike the `Box<dyn Protection>` the real
+/// obfuscator holds. Reflected, so scripts write `obf::Protection::AntiDebug` or
+/// `obf::Protection::Constants(Constants { .. })`.
+#[derive(Facet, Clone)]
+#[repr(u8)]
+pub enum Protection {
     Constants(Constants),
     Rename(Rename),
     ControlFlow(ControlFlow),
@@ -50,7 +75,10 @@ enum Pass {
 struct ObfSpec {
     all: bool,
     seed: Option<u64>,
-    passes: Vec<Pass>,
+    passes: Vec<Protection>,
+    /// Script-defined protections: `(name, callable)`. Each is called with the
+    /// module (a `Module` value) after the built-in passes run.
+    xur_passes: Vec<(String, Value)>,
 }
 
 /// An obfuscation pipeline: start from [`new`] (empty) or [`all`] (the default
@@ -69,7 +97,7 @@ fn spec(spec: ObfSpec) -> Obfuscator {
     Obfuscator(Arc::new(Mutex::new(spec)))
 }
 
-fn push(o: &Obfuscator, pass: Pass) -> Obfuscator {
+fn push(o: &Obfuscator, pass: Protection) -> Obfuscator {
     o.0.lock().unwrap().passes.push(pass);
     o.clone()
 }
@@ -86,17 +114,17 @@ fn build(s: &ObfSpec) -> hao_obf::Obfuscator {
     }
     for pass in &s.passes {
         o = match pass {
-            Pass::Constants(c) => o.add_protection(c.clone()),
-            Pass::Rename(c) => o.add_protection(c.clone()),
-            Pass::ControlFlow(c) => o.add_protection(c.clone()),
-            Pass::ReferenceProxy => o.add_protection(ReferenceProxy::default()),
-            Pass::TypeScramble => o.add_protection(TypeScramble::default()),
-            Pass::AntiDebug => o.add_protection(AntiDebug::default()),
-            Pass::AntiIlDasm => o.add_protection(AntiIlDasm::default()),
-            Pass::AntiTamper => o.add_protection(AntiTamper::default()),
-            Pass::Resources => o.add_protection(Resources::default()),
+            Protection::Constants(c) => o.add_protection(c.clone()),
+            Protection::Rename(c) => o.add_protection(c.clone()),
+            Protection::ControlFlow(c) => o.add_protection(c.clone()),
+            Protection::ReferenceProxy => o.add_protection(ReferenceProxy::default()),
+            Protection::TypeScramble => o.add_protection(TypeScramble::default()),
+            Protection::AntiDebug => o.add_protection(AntiDebug::default()),
+            Protection::AntiIlDasm => o.add_protection(AntiIlDasm::default()),
+            Protection::AntiTamper => o.add_protection(AntiTamper::default()),
+            Protection::Resources => o.add_protection(Resources::default()),
             #[cfg(feature = "re-dotnet-obf-integrity")]
-            Pass::Integrity => {
+            Protection::Integrity => {
                 o.add_protection(hao_obf::protections::integrity::Integrity::default())
             }
         };
@@ -105,10 +133,10 @@ fn build(s: &ObfSpec) -> hao_obf::Obfuscator {
 }
 
 fn submodule_of(shape: &facet::Shape) -> Option<&'static str> {
-    shape
-        .module_path
-        .filter(|p| p.starts_with("hao_obf"))
-        .map(|_| "")
+    let path = shape.module_path?;
+    // hao-obf's config types and this module's own `Protection` enum all go flat
+    // into the `obf` module.
+    (path.starts_with("hao_obf") || path.contains("::dotnet::obf")).then_some("")
 }
 
 pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
@@ -130,44 +158,41 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
 
     {
         let mut ty = obf.ty::<Obfuscator>("Obfuscator");
-        ty.named_method(
-            "add_constants",
-            &["cfg"],
-            |o: &Obfuscator, cfg: Constants| push(o, Pass::Constants(cfg)),
-        )
-        .named_method("add_rename", &["cfg"], |o: &Obfuscator, cfg: Rename| {
-            push(o, Pass::Rename(cfg))
+        ty.named_method("add", &["protection"], |o: &Obfuscator, p: Protection| {
+            push(o, p)
         })
-        .named_method(
-            "add_control_flow",
-            &["cfg"],
-            |o: &Obfuscator, cfg: ControlFlow| push(o, Pass::ControlFlow(cfg)),
-        )
-        .method("add_reference_proxy", |o: &Obfuscator| {
-            push(o, Pass::ReferenceProxy)
-        })
-        .method("add_type_scramble", |o: &Obfuscator| {
-            push(o, Pass::TypeScramble)
-        })
-        .method("add_anti_debug", |o: &Obfuscator| push(o, Pass::AntiDebug))
-        .method("add_anti_ildasm", |o: &Obfuscator| {
-            push(o, Pass::AntiIlDasm)
-        })
-        .method("add_anti_tamper", |o: &Obfuscator| {
-            push(o, Pass::AntiTamper)
-        })
-        .method("add_resources", |o: &Obfuscator| push(o, Pass::Resources))
         .named_method("with_seed", &["seed"], |o: &Obfuscator, seed: u64| {
             o.0.lock().unwrap().seed = Some(seed);
             o.clone()
         })
         .named_method(
+            "add_xur_protection",
+            &["name", "body"],
+            |o: &Obfuscator, name: XurStr, body: Value| -> Obfuscator {
+                o.0.lock()
+                    .unwrap()
+                    .xur_passes
+                    .push((name.to_string(), body));
+                o.clone()
+            },
+        )
+        .raw_method_sig(
             "obfuscate",
-            &["module"],
-            |o: &Obfuscator, module: super::DotnetModule| -> Result<(), String> {
-                let built = build(&o.0.lock().unwrap());
-                let mut m = module.0.lock().unwrap();
-                built.obfuscate(&mut m).map_err(error_text)
+            RawSig::new().param("module", "Module").returns("()"),
+            |cx, args| {
+                let [this, module] = args else {
+                    return Err(RuntimeError::new("`obfuscate` takes (module)"));
+                };
+                let spec = obfuscator_of(this)?.0.lock().unwrap().clone();
+                build(&spec)
+                    .obfuscate(&mut module_handle(module)?.0.lock().unwrap())
+                    .map_err(|e| RuntimeError::new(error_text(e)))?;
+                // Then the script-defined protections, over the (unlocked) module.
+                for (name, body) in &spec.xur_passes {
+                    cx.call(body, std::slice::from_ref(module))
+                        .map_err(|e| RuntimeError::new(format!("xur protection `{name}`: {e}")))?;
+                }
+                Ok(Value::Unit)
             },
         )
         .named_method(
@@ -179,16 +204,11 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 built.write(&m).map_err(error_text)
             },
         );
-
-        #[cfg(feature = "re-dotnet-obf-integrity")]
-        ty.method("add_integrity", |o: &Obfuscator| push(o, Pass::Integrity));
     }
 
-    crate::re::walk::register(
-        registry,
-        &mut obf,
-        hao_obf::reflect::roots(),
-        submodule_of,
-        &[],
-    );
+    // Walk from `Protection` (which reaches the config records/enums) plus hao's
+    // own roots, so scripts can construct `obf::Protection::*` and the configs.
+    let mut roots = vec![<Protection as Facet>::SHAPE];
+    roots.extend_from_slice(hao_obf::reflect::roots());
+    crate::re::walk::register(registry, &mut obf, &roots, submodule_of, &[]);
 }

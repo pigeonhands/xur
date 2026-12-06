@@ -35,7 +35,7 @@ fn main() -> Result<()> {
     io::println("deobfuscated DeobDemo.dll ({} types)", module.all_types().len());
 
     // Or pick/force a specific protector:
-    deob::new().force_confuser_ex().run(module)?;
+    deob::new().force_confuser_ex().run(module);
     io::println("forced ConfuserEx pass: ok");
     Ok(())
 }

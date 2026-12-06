@@ -37,24 +37,29 @@ Backed by
 Create a pipeline (empty, the default set, or seeded).
 .SH "Obfuscator METHODS"
 .TP
-.B add_constants(cfg: Constants) / add_rename(cfg: Rename) / add_control_flow(cfg: ControlFlow)
-Add a configured protection. Each returns the obfuscator for chaining.
-.TP
-.B add_reference_proxy() / add_type_scramble() / add_anti_debug() / add_anti_ildasm() / add_anti_tamper() / add_resources()
-Add a protection with no configuration.
-.TP
-.B add_integrity()
-Add the integrity (image\-signing) protection. Only with the
+.B add(protection: Protection) -> Obfuscator
+Add a built\-in protection.
+.B Protection
+is an enum: the configured
+.BR Constants(Constants) ", " Rename(Rename) " and " ControlFlow(ControlFlow) ,
+or a marker
+.RB ( ReferenceProxy ", " TypeScramble ", " AntiDebug ", " AntiIlDasm ", " AntiTamper ", " Resources ,
+and
+.B Integrity
+with the
 .B re\-dotnet\-obf\-integrity
-feature.
+feature). Chainable.
+.TP
+.B add_xur_protection(name: str, body: fn(Module)) -> Obfuscator
+Add a script\-defined pass; `body` is called with the module after the built\-ins.
 .TP
 .B with_seed(seed: u64) -> Obfuscator
 Set the deterministic seed.
 .TP
-.B obfuscate(module: Module) -> Result<()>
+.B obfuscate(module: Module)
 Apply the pipeline to
 .I module
-in place.
+in place (raises on error).
 .TP
 .B write(module: Module) -> bytes
 Serialize the module, applying the protections' writer hooks (prefer over

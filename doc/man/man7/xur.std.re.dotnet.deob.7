@@ -52,13 +52,17 @@ Add the ConfuserEx deobfuscator, detection\-gated. Chainable.
 Add ConfuserEx to run regardless of detection (for a sample whose marker was
 stripped).
 .TP
+.B with_xur(name: str, body: fn(Module)) -> Pipeline
+Add a script\-defined deobfuscator; `body` is called with the module after the
+built\-in pipeline. Chainable.
+.TP
 .B names() -> [str]
 The deobfuscators in the pipeline, in order.
 .TP
-.B run(module: Module) -> Result<()>
+.B run(module: Module)
 Run the pipeline over
 .I module
-in place.
+in place (raises on error).
 .SH SEE ALSO
 .BR xur.std.re.dotnet (7),
 .BR xur.std.re.dotnet.vm (7),
