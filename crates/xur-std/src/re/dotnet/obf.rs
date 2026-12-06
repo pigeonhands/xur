@@ -3,12 +3,12 @@
 //! encryption and more, as pure IL/metadata transforms.
 //!
 //! ```text
-//! let m = std::re::dotnet::open("App.dll")?;
+//! let m = std::re::dotnet::parse(std::fs::read("App.dll")?)?;
 //! let o = obf::new()
 //!     .add(obf::Protection::Constants(obf::Constants { strings: true, numbers: true, arrays: false }))
 //!     .add(obf::Protection::Rename(obf::Rename { mode: obf::NameMode::Short, rename_public: false }));
 //! o.obfuscate(m);
-//! std::fs::write("App.obf.dll", o.write(m)?)?;
+//! std::fs::write_bytes("App.obf.dll", o.write(m)?)?;
 //! ```
 //!
 //! Built-in passes are the [`Protection`] enum, added with `add`. A script can
