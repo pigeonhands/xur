@@ -3,11 +3,11 @@
 //! running the target.
 //!
 //! ```text
-//! let m = std::re::dotnet::open("Protected.dll")?;
+//! let m = std::re::dotnet::parse(std::fs::read("Protected.dll")?)?;
 //! deob::deobfuscate(m)?;                 // all built-ins, in place
 //! // or pick/force a protector:
-//! deob::new().force_confuser_ex().run(m)?;
-//! std::fs::write("Clean.dll", m.write()?)?;
+//! deob::new().force_confuser_ex().run(m);  // raises on error
+//! std::fs::write_bytes("Clean.dll", m.write()?)?;
 //! ```
 //!
 //! `hao_deob::Pipeline` holds `Box<dyn Deobfuscator>` (not thread-safe), so the

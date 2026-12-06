@@ -48,8 +48,21 @@ with an explicit step budget.
 .B is_interpretable(body: MethodBody) -> bool
 Whether the body is within the supported IL subset.
 .TP
-.B i32(n) / i64(n) / f64(x) / str(s) / null() / unknown() -> Value
-Construct an argument value.
+.B i32(n: i64) -> Value
+.TQ
+.B i64(n: i64) -> Value
+.TQ
+.B f64(x: f64) -> Value
+.TQ
+.B str(s: str) -> Value
+.TQ
+.B null() -> Value
+.TQ
+.B unknown() -> Value
+Construct an argument value: a 32\-bit integer (\fBi32\fR keeps the low 32
+bits of \fIn\fR; also for \fBbool\fR and \fBchar\fR), a 64\-bit integer, a
+float, a string, a null reference, or a value left unknown (a result that
+depends on it is unknown too).
 .TP
 .B object(ty: TypeDef) -> Value
 Begin an object argument of the given type; set fields with
@@ -57,12 +70,22 @@ Begin an object argument of the given type; set fields with
 The real object is materialized inside the call that consumes it.
 .SH "Value METHODS"
 .TP
-.B as_i32() -> i32? , as_i64() -> i64? , as_str() -> str? , as_bool() -> bool?
+.B as_i32() -> i32?
+.TQ
+.B as_i64() -> i64?
+.TQ
+.B as_str() -> str?
+.TQ
+.B as_bool() -> bool?
 The value as that type, or
 .B None
 if it isn't known to be one.
 .TP
-.B is_known() -> bool , is_null() -> bool , kind() -> str
+.B is_known() -> bool
+.TQ
+.B is_null() -> bool
+.TQ
+.B kind() -> str
 Whether the value is determined, whether it is null, and its kind
 .RB ( "i32" ", " str ", " object ", \(cm).
 .TP
