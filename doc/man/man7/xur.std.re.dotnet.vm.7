@@ -43,6 +43,11 @@ Whether the body is within the supported IL subset.
 .TP
 .B i32(n) / i64(n) / f64(x) / str(s) / null() / unknown() -> Value
 Construct an argument value.
+.TP
+.B object(ty: TypeDef) -> Value
+Begin an object argument of the given type; set fields with
+.BR Value.field .
+The real object is materialized inside the call that consumes it.
 .SH "Value METHODS"
 .TP
 .B as_i32() -> i32? , as_i64() -> i64? , as_str() -> str? , as_bool() -> bool?
@@ -53,6 +58,11 @@ if it isn't known to be one.
 .B is_known() -> bool , is_null() -> bool , kind() -> str
 Whether the value is determined, whether it is null, and its kind
 .RB ( "i32" ", " str ", " object ", \(cm).
+.TP
+.B field(name: str, value: Value) -> Value
+On an object value (from
+.BR vm::object ),
+set a field the type declares, returning the updated object.
 .SH SEE ALSO
 .BR xur.std.re.dotnet (7),
 .BR xur.std.re.dotnet.obf (7),

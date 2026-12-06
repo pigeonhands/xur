@@ -13,18 +13,29 @@
 //! binding never holds one across the VM boundary: a result is projected into an
 //! owned, thread-safe [`VmValue`], and arguments are `VmValue`s (build them with
 //! `vm::i32`/`vm::str`/… ) lifted back into a `hao_vm::Value` inside the call.
-//! Object/array results are reported by `kind` only; object arguments are a
-//! follow-up.
+//! Array results are reported by `kind` only. An object argument is built the
+//! same way: `vm::object(ty).field(name, value)` records a thread-safe spec, and
+//! the real `hao_vm` object is materialized (via `ObjectBuilder`) inside the call
+//! that consumes it.
 
 use facet::Facet;
-use hao_vm::Value;
+use hao_vm::{ObjectBuilder, Value};
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Registry, XurStr};
 
+/// A thread-safe object spec: a type and its set fields. `hao_vm::Value::Object`
+/// is `Rc`-based, so the binding never holds one across the VM boundary — it
+/// carries this spec and builds the real object inside the interpreter call.
+#[derive(Clone)]
+struct ObjSpec {
+    ty: super::DotnetTypeDef,
+    fields: Vec<(String, VmVal)>,
+}
+
 /// An owned, thread-safe projection of a `hao_vm::Value`. Known scalars and
-/// strings carry their value; everything else (arrays, objects, streams) is
-/// kept only as its [`kind`](VmValue).
-#[derive(Debug, Clone)]
+/// strings carry their value; an `Object` carries a spec to build; everything
+/// else (arrays, streams) is kept only as its [`kind`](VmValue).
+#[derive(Clone)]
 enum VmVal {
     Unknown,
     Null,
@@ -32,7 +43,8 @@ enum VmVal {
     I64(i64),
     F64(f64),
     Str(String),
-    /// A value the binding doesn't marshal (array/object/stream/…), by kind.
+    Object(ObjSpec),
+    /// A value the binding doesn't marshal (array/stream/…), by kind.
     Other(&'static str),
 }
 
@@ -51,6 +63,7 @@ impl std::fmt::Display for VmValue {
             VmVal::I64(v) => write!(f, "{v}"),
             VmVal::F64(v) => write!(f, "{v}"),
             VmVal::Str(s) => write!(f, "{s:?}"),
+            VmVal::Object(_) => f.write_str("<object>"),
             VmVal::Other(k) => write!(f, "<{k}>"),
         }
     }
@@ -68,10 +81,20 @@ fn kind_of(v: &Value) -> &'static str {
         Value::Encoding(_) => "encoding",
         Value::ElemRef(_, _) => "elem_ref",
         Value::LocalRef(_) => "local_ref",
-        Value::Stream(_) => "stream",
+        Value::Native(_) => "native",
         Value::Object(_) => "object",
         Value::FieldRef(_, _) => "field_ref",
     }
+}
+
+/// Builds a real object from a spec, or `None` if a named field isn't on the
+/// type (the consuming `field_named` would have swallowed the builder).
+fn build_object(spec: &ObjSpec) -> Option<Value> {
+    let mut b = ObjectBuilder::new(spec.ty.0.clone());
+    for (name, fv) in &spec.fields {
+        b = b.field_named(name, value_of(fv))?;
+    }
+    Some(b.build())
 }
 
 fn project(v: Value) -> VmValue {
@@ -94,6 +117,7 @@ fn value_of(vv: &VmVal) -> Value {
         VmVal::I64(n) => Value::I64(*n),
         VmVal::F64(x) => Value::F64(*x),
         VmVal::Str(s) => Value::Str(s.clone()),
+        VmVal::Object(spec) => build_object(spec).unwrap_or(Value::Unknown),
     }
 }
 
@@ -143,7 +167,13 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         VmValue(VmVal::Str(s.to_string()))
     })
     .named_function("null", &[], || -> VmValue { VmValue(VmVal::Null) })
-    .named_function("unknown", &[], || -> VmValue { VmValue(VmVal::Unknown) });
+    .named_function("unknown", &[], || -> VmValue { VmValue(VmVal::Unknown) })
+    .named_function("object", &["ty"], |ty: super::DotnetTypeDef| -> VmValue {
+        VmValue(VmVal::Object(ObjSpec {
+            ty,
+            fields: Vec::new(),
+        }))
+    });
 
     vm.ty::<VmValue>("Value")
         .method("as_i32", |v: &VmValue| -> Option<i32> {
@@ -187,8 +217,25 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 VmVal::I64(_) => "i64",
                 VmVal::F64(_) => "f64",
                 VmVal::Str(_) => "str",
+                VmVal::Object(_) => "object",
                 VmVal::Other(k) => k,
             }
             .to_owned()
-        });
+        })
+        // Set a field on an object value (from `vm::object(ty)`), returning the
+        // updated object. Built into a real object inside `run_method`/`eval`.
+        .named_method(
+            "field",
+            &["name", "value"],
+            |v: &VmValue, name: XurStr, value: VmValue| -> VmValue {
+                match &v.0 {
+                    VmVal::Object(spec) => {
+                        let mut spec = spec.clone();
+                        spec.fields.push((name.to_string(), value.0));
+                        VmValue(VmVal::Object(spec))
+                    }
+                    _ => v.clone(),
+                }
+            },
+        );
 }

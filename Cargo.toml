@@ -41,11 +41,11 @@ hao-runtime = { version = "0.0.17", features = ["reflect"] }
 hao-il2cpp-runtime = { version = "0.0.7", features = ["reflect"] }
 hao-il2cpp-unity = { version = "0.0.8", features = ["reflect"] }
 hao-godot = { version = "0.0.16", features = ["reflect"] }
-# Unpublished (dev-local via the [patch] below + the worktree path). See the
-# patch note; switch to versions when these are published.
-hao-vm = { path = "/home/samm/src/projects/hao-xur-reflect/crates/hao-vm" }
-hao-obf = { path = "/home/samm/src/projects/hao-xur-reflect/crates/hao-obf", default-features = false, features = ["reflect"] }
-hao-deob = { path = "/home/samm/src/projects/hao-xur-reflect/crates/hao-deob", features = ["reflect"] }
+# Unpublished (dev-local via path deps + the [patch] below). See the patch note;
+# switch to versions when these are published.
+hao-vm = { path = "/home/samm/src/projects/hao/crates/hao-vm" }
+hao-obf = { path = "/home/samm/src/projects/hao/crates/hao-obf", default-features = false, features = ["reflect"] }
+hao-deob = { path = "/home/samm/src/projects/hao/crates/hao-deob", features = ["reflect"] }
 rekit = { version = "0.1.0", default-features = false }
 unrealkit = { version = "0.1.0" }
 hooking = "0.8"
@@ -78,9 +78,9 @@ inherits = "release"
 debug = true
 
 # Dev-local wiring for the unpublished hao-vm/hao-obf/hao-deob crates (above): they
-# pin `hao` by path into the hao worktree, so point the published `hao` at that same
-# worktree checkout — otherwise two different `hao` crates resolve and their types
+# pin `hao` by path into the hao checkout, so point the published `hao` at that same
+# checkout — otherwise two different `hao` crates resolve and their types
 # (MethodBody, Module, …) won't match across the boundary. Remove once published.
 [patch.crates-io]
-hao = { path = "/home/samm/src/projects/hao-xur-reflect/crates/hao" }
+hao = { path = "/home/samm/src/projects/hao/crates/hao" }
 
