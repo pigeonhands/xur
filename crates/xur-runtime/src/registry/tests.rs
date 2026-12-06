@@ -296,6 +296,30 @@ fn type_shapes_carry_doc_comments() {
 }
 
 #[test]
+fn type_doc_and_variant_doc_read_facet_comments() {
+    /// A greeting mood.
+    #[derive(Facet, Clone)]
+    #[repr(u8)]
+    enum Mood {
+        /// Feeling good.
+        Happy,
+        Plain,
+    }
+    let registry = Registry::new();
+    registry.module("t").ty::<Mood>("Mood");
+    let id = registry.type_id_by_name("Mood").unwrap();
+    // Type-level and documented-variant docs come through, joined and trimmed.
+    assert_eq!(registry.type_doc(id).as_deref(), Some("A greeting mood."));
+    assert_eq!(
+        registry.variant_doc(id, "Happy").as_deref(),
+        Some("Feeling good.")
+    );
+    // Undocumented and unknown variants yield None.
+    assert_eq!(registry.variant_doc(id, "Plain"), None);
+    assert_eq!(registry.variant_doc(id, "Nope"), None);
+}
+
+#[test]
 fn dyn_values_describe_themselves() {
     use crate::desc::{Int, ListOf, T, Tuple2};
     use crate::{Dyn, Opt};

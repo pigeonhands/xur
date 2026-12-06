@@ -152,6 +152,21 @@ pub fn describe(
     }
 }
 
+/// The facet `///` doc comment for a hovered reflected type or enum variant, as
+/// Markdown prose to render below the signature (outside the code fence). `None`
+/// for non-reflected items — user-source types and free functions/methods have no
+/// facet shape to read docs from.
+pub fn doc_for(res: Res, resolutions: &Resolutions, registry: &Registry) -> Option<String> {
+    match res {
+        Res::Def(DefKind::NativeType(id), _) => registry.type_doc(id),
+        Res::Def(DefKind::NativeVariant(id), def) => {
+            let name = resolutions.defs.get(def).name;
+            registry.variant_doc(id, name.as_str())
+        }
+        _ => None,
+    }
+}
+
 /// `(a: T, b?: U, ..rest: V) -> R` for a raw function's declared signature.
 pub fn raw_signature(sig: &xur_runtime::registry::RawSig, registry: &Registry) -> String {
     let params: Vec<String> = sig

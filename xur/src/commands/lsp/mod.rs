@@ -223,11 +223,18 @@ impl LanguageServer for Backend {
             && let Some(&res) = resolutions.res.get(&name.id)
         {
             let description = hover::describe(res, resolutions, &state.items, &state.registry, sm);
+            let mut value = format!("```xur\n{description}\n```");
+            // Reflected types/variants carry facet `///` docs; render them as
+            // Markdown prose below the signature fence.
+            if let Some(doc) = hover::doc_for(res, resolutions, &state.registry) {
+                value.push_str("\n\n");
+                value.push_str(&doc);
+            }
             let (_, range) = span_to_range(sm, name.span);
             return Ok(Some(Hover {
                 contents: HoverContents::Markup(MarkupContent {
                     kind: MarkupKind::Markdown,
-                    value: format!("```xur\n{description}\n```"),
+                    value,
                 }),
                 range: Some(range),
             }));

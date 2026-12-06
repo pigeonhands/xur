@@ -363,7 +363,7 @@ fn fields_of(registry: &Registry, st: &StructType) -> Vec<DocField> {
 }
 
 /// Joins a doc comment's lines (each with its leading space) into text.
-fn doc_text(lines: &[&str]) -> Option<String> {
+pub(crate) fn doc_text(lines: &[&str]) -> Option<String> {
     let text = lines
         .iter()
         .map(|line| line.strip_prefix(' ').unwrap_or(line))

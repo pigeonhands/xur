@@ -372,6 +372,23 @@ impl Registry {
         self.read().types[id.0 as usize].shape
     }
 
+    /// The `///` documentation on the reflected type `id` was registered with
+    /// (facet `Shape.doc`), joined into prose — for LSP hover and generated docs.
+    pub fn type_doc(&self, id: NativeTypeId) -> Option<String> {
+        crate::doc::doc_text(self.type_shape(id).doc)
+    }
+
+    /// The `///` documentation on a reflected enum's `variant` (facet
+    /// `Variant.doc`), joined into prose; `None` if `id` isn't an enum, has no
+    /// such variant, or the variant is undocumented.
+    pub fn variant_doc(&self, id: NativeTypeId, variant: &str) -> Option<String> {
+        let Type::User(UserType::Enum(en)) = self.type_shape(id).ty else {
+            return None;
+        };
+        let v = en.variants.iter().find(|v| v.name == variant)?;
+        crate::doc::doc_text(v.doc)
+    }
+
     /// The native type registered under `name`, if any.
     pub fn type_id_by_name(&self, name: &str) -> Option<NativeTypeId> {
         let inner = self.read();
