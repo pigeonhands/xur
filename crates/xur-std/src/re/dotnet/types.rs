@@ -37,7 +37,7 @@ pub struct DotnetToken(pub(crate) MemberToken);
 
 impl std::fmt::Display for DotnetToken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Token")
+        write!(f, "{}", self.0.display_name())
     }
 }
 

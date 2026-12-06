@@ -42,13 +42,9 @@ use facet::{Facet, Peek};
 // `WellKnown`, `WellKnownMethod`, the flag sets and most hao types come from the
 // prelude; `SystemType` (a `well_known` sub-enum) is the only extra we name.
 use hao::dotnet::entries::well_known::SystemType;
-use hao::prelude::well_known::{
-    AppDomainMethod, ArrayListMethod, ArrayMethod, AssemblyMethod, AssemblyNameMethod,
-    ConsoleMethod, ConvertMethod, EnvironmentMethod, ExceptionMethod, GcMethod, IEnumerableMethod,
-    IEnumeratorMethod, MarshalMethod, MathMethod, MemberInfoMethod, MethodBaseMethod, ObjectMethod,
-    RuntimeHelpersMethod, RuntimeMethodHandleMethod, StringBuilderMethod, StringExtMethod,
-    StringMethod, TypeExtMethod, TypeMethod,
-};
+// The well-known method sub-enums (`ConsoleMethod`, `StringMethod`, …). A glob so
+// a newly-added group in hao's catalog needs no edit here to be nameable.
+use hao::prelude::well_known::*;
 use hao::prelude::*;
 use xur_runtime::convert::{reflect_error, to_value};
 use xur_runtime::registry::ModuleBuilder;
@@ -179,7 +175,19 @@ one_of! {
         Object(ObjectMethod),
         Type(TypeMethod),
         String(StringMethod),
+        Int32(Int32Method),
+        Enum(EnumMethod),
         StringBuilder(StringBuilderMethod),
+        AppendInterpolatedStringHandler(AppendInterpolatedStringHandlerMethod),
+        DefaultInterpolatedStringHandler(DefaultInterpolatedStringHandlerMethod),
+        Encoding(EncodingMethod),
+        Stream(StreamMethod),
+        MemoryStream(MemoryStreamMethod),
+        BitConverter(BitConverterMethod),
+        Buffer(BufferMethod),
+        File(FileMethod),
+        IEnumerableT(IEnumerableTMethod),
+        IEnumeratorT(IEnumeratorTMethod),
         Math(MathMethod),
         Convert(ConvertMethod),
         Environment(EnvironmentMethod),
@@ -212,7 +220,19 @@ impl From<WellKnownMethodArg> for WellKnownMethod {
             WellKnownMethodArg::Object(m) => m.into(),
             WellKnownMethodArg::Type(m) => m.into(),
             WellKnownMethodArg::String(m) => m.into(),
+            WellKnownMethodArg::Int32(m) => m.into(),
+            WellKnownMethodArg::Enum(m) => m.into(),
             WellKnownMethodArg::StringBuilder(m) => m.into(),
+            WellKnownMethodArg::AppendInterpolatedStringHandler(m) => m.into(),
+            WellKnownMethodArg::DefaultInterpolatedStringHandler(m) => m.into(),
+            WellKnownMethodArg::Encoding(m) => m.into(),
+            WellKnownMethodArg::Stream(m) => m.into(),
+            WellKnownMethodArg::MemoryStream(m) => m.into(),
+            WellKnownMethodArg::BitConverter(m) => m.into(),
+            WellKnownMethodArg::Buffer(m) => m.into(),
+            WellKnownMethodArg::File(m) => m.into(),
+            WellKnownMethodArg::IEnumerableT(m) => m.into(),
+            WellKnownMethodArg::IEnumeratorT(m) => m.into(),
             WellKnownMethodArg::Math(m) => m.into(),
             WellKnownMethodArg::Convert(m) => m.into(),
             WellKnownMethodArg::Environment(m) => m.into(),
@@ -529,6 +549,66 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 m.0.lock()
                     .unwrap()
                     .import_well_known_method(method.0)
+                    .map_err(error_text)
+                    .map(DotnetToken)
+            },
+        )
+        .named_method(
+            // The *instantiated* form of a well-known method: `type_args`
+            // instantiate the declaring type (parent becomes a TypeSpec, e.g.
+            // `IEnumerable<int>`), `method_args` the method itself (wrapping the
+            // result in a MethodSpec, e.g. `AppendFormatted<int>`). Either may be
+            // empty. This is the token real generic IL calls through, vs. the open
+            // form from `import_well_known_method`.
+            "import_well_known_method_generic",
+            &["method", "type_args", "method_args"],
+            |m: &DotnetModule,
+             method: OneOf<WellKnownMethodArg>,
+             type_args: Vec<DotnetTypeSig>,
+             method_args: Vec<DotnetTypeSig>|
+             -> Result<DotnetToken, String> {
+                let type_args: Vec<_> = type_args.into_iter().map(|t| t.0).collect();
+                let method_args: Vec<_> = method_args.into_iter().map(|t| t.0).collect();
+                m.0.lock()
+                    .unwrap()
+                    .import_well_known_method_generic(method.0, &type_args, &method_args)
+                    .map_err(error_text)
+                    .map(DotnetToken)
+            },
+        )
+        .named_method(
+            // `generic_type<type_args..>` as a TypeSpec, e.g. `IEnumerable<int>`.
+            // `generic_type` is the open generic type (from `corlib_type` /
+            // `import_well_known_type`); the result is the parent a call on a member
+            // of the instantiated type uses.
+            "import_generic_instance",
+            &["generic_type", "type_args"],
+            |m: &DotnetModule,
+             generic_type: DotnetTypeRef,
+             type_args: Vec<DotnetTypeSig>|
+             -> DotnetTypeRef {
+                let type_args: Vec<_> = type_args.into_iter().map(|t| t.0).collect();
+                DotnetTypeRef(
+                    m.0.lock()
+                        .unwrap()
+                        .import_generic_instance(generic_type.0, type_args),
+                )
+            },
+        )
+        .named_method(
+            // `method<type_args..>` as a MethodSpec — the operand a generic-method
+            // call uses. `method` must be a method token (from `import_method` /
+            // `import_well_known_method` / `import_method_on`).
+            "import_method_spec",
+            &["method", "type_args"],
+            |m: &DotnetModule,
+             method: DotnetToken,
+             type_args: Vec<DotnetTypeSig>|
+             -> Result<DotnetToken, String> {
+                let type_args: Vec<_> = type_args.into_iter().map(|t| t.0).collect();
+                m.0.lock()
+                    .unwrap()
+                    .import_method_spec(method.0, type_args)
                     .map_err(error_text)
                     .map(DotnetToken)
             },

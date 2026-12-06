@@ -365,6 +365,47 @@ with no assembly, type or signature to spell out.
 A reference to a well\-known type, adding a reference to the assembly it lives
 in (see
 .BR module_of() ).
+.TP
+.B import_well_known_method_generic(method: AnyWellKnownMethod, type_args: [TypeSigDef], method_args: [TypeSigDef]) -> Result<MemberToken, str>
+A well\-known method in its instantiated form \(em the token real generic IL
+calls through.
+.I type_args
+instantiate the declaring type (its parent becomes a
+.BR TypeSpec ,
+e.g.\&
+.BR IEnumerable<int> );
+.I method_args
+instantiate the method itself (wrapping it in a
+.BR MethodSpec ,
+e.g.\&
+.BR AppendFormatted<int> ).
+Either may be empty. Contrast
+.BR import_well_known_method() ,
+which imports the open form (`!0`/`!!0`), recognizable but not directly callable.
+.TP
+.B import_generic_instance(generic_type: BaseTypeRef, type_args: [TypeSigDef]) -> BaseTypeRef
+A reference to the generic instantiation
+.IR generic_type < type_args ...>,
+e.g.\&
+.BR IEnumerable<int> ,
+as a
+.BR TypeSpec .
+.I generic_type
+is the open generic type (from
+.BR corlib_type() / import_well_known_type() ).
+This is the parent a call on a member of an instantiated generic type uses.
+.TP
+.B import_method_spec(method: MemberToken, type_args: [TypeSigDef]) -> Result<MemberToken, str>
+A generic\-method instance
+.IR method < type_args ...>,
+as a
+.BR MethodSpec \(em
+the operand a generic\-method call uses.
+.I method
+must be a method token (from
+.BR import_method() ,
+.BR import_well_known_method() ,
+etc.).
 .SH TYPEDEFENTRY METHODS
 A type defined in a module.
 .TP

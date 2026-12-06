@@ -8,7 +8,7 @@
 
 use std::io;
 use std::re::dotnet;
-use std::re::dotnet::{ConsoleMethod, WellKnownModule};
+use std::re::dotnet::{ConsoleMethod, DefaultInterpolatedStringHandlerMethod, WellKnownModule};
 
 fn main() -> Result<()> {
     let sig = dotnet::sig;
@@ -82,5 +82,28 @@ fn main() -> Result<()> {
 
     io::println("\n=== C# dump ===");
     io::println("{}", loaded.to_csharp());
+
+    // Generic imports: turning open generics into the concrete TypeSpec/MethodSpec
+    // operands real IL calls through. The open form (import_well_known_method)
+    // carries `!0`/`!!0` and recognizes a call but isn't directly callable.
+    io::println("\n=== generic imports ===");
+
+    // AppendFormatted<int>: the MethodSpec C# emits for the `{x}` hole of a
+    // `$"..{x}.."` interpolation — method_args instantiate the method itself.
+    let fmt_int = module.import_well_known_method_generic(
+        DefaultInterpolatedStringHandlerMethod::AppendFormattedT, [], [sig::int32()])?;
+    io::println("method spec:   {}", fmt_int);
+
+    // The same in two explicit steps: import the open generic member, then wrap it
+    // in a MethodSpec with import_method_spec.
+    let fmt_open = module.import_well_known_method(
+        DefaultInterpolatedStringHandlerMethod::AppendFormattedT)?;
+    io::println("via spec step: {}", module.import_method_spec(fmt_open, [sig::int32()])?);
+
+    // import_generic_instance: the open IEnumerable`1 -> IEnumerable<int>, the
+    // TypeSpec a call on a member of the instantiated type uses as its parent.
+    let open = module.corlib_type("System.Collections.Generic.IEnumerable`1")?;
+    io::println("generic inst:  IEnumerable<int> (from the open {})", open.full_name());
+    let _ienum_int = module.import_generic_instance(open, [sig::int32()]);
     Ok(())
 }
