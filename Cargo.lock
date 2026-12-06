@@ -1893,7 +1893,9 @@ dependencies = [
 
 [[package]]
 name = "hao"
-version = "0.0.20"
+version = "0.0.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "895f3f260e553aa426d3e9f43e1e0c7e5448190d01d308f800ff6943a74df4cd"
 dependencies = [
  "bitflags 2.13.2",
  "facet",
@@ -1906,6 +1908,8 @@ dependencies = [
 [[package]]
 name = "hao-deob"
 version = "0.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "755a05bbbf3d1f49a978d1cde2a4354e8b5949ddc43a6b777ef40f5985305337"
 dependencies = [
  "facet",
  "hao",
@@ -1930,9 +1934,9 @@ dependencies = [
 
 [[package]]
 name = "hao-godot"
-version = "0.0.16"
+version = "0.0.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8b5fdbdf55f8c8647bffb0f03f6219bcb23891832d72f41161e9c1e5e190ad7"
+checksum = "8ba9a2cc2ea4bccc49f3abed3e56bf2d206f482aae74ef4f44754353421be4bf"
 dependencies = [
  "hao-runtime",
  "hooking",
@@ -1942,9 +1946,9 @@ dependencies = [
 
 [[package]]
 name = "hao-il2cpp"
-version = "0.0.15"
+version = "0.0.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6afa9af175885ac6173a78e46a4f3f172c232f807f6747f0f4186658e8d542f"
+checksum = "75c14e5c0820d6225c6a2c3d82119a5992df90639b595c4a974b742539cd8efc"
 dependencies = [
  "facet",
  "hao",
@@ -1981,6 +1985,8 @@ dependencies = [
 [[package]]
 name = "hao-obf"
 version = "0.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aff30a14e89126624dff0b71e854acd63750d83b2e8cba548ea012b429128efc"
 dependencies = [
  "facet",
  "hao",
@@ -1992,9 +1998,9 @@ dependencies = [
 
 [[package]]
 name = "hao-runtime"
-version = "0.0.17"
+version = "0.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b54b9c8d784d8e1965d252bfc128a8cc730f3edf4e240471d526323ad75a2a5d"
+checksum = "5c248ed2842b78f01af2dc4f597891d346cce6e062396c214fb6ea7ce1dea7cb"
 dependencies = [
  "facet",
  "hao",
@@ -2009,6 +2015,8 @@ dependencies = [
 [[package]]
 name = "hao-vm"
 version = "0.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e2715f22809498115ede86e5615ffa5200ddf05628a06bd23771fc84a6dc97dd"
 dependencies = [
  "hao",
 ]
@@ -5602,7 +5610,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xur"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "ariadne",
@@ -5626,14 +5634,14 @@ dependencies = [
 
 [[package]]
 name = "xur-ast"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "xur-span",
 ]
 
 [[package]]
 name = "xur-bytecode"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "xur-ast",
  "xur-resolve",
@@ -5643,7 +5651,7 @@ dependencies = [
 
 [[package]]
 name = "xur-errors"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "ariadne",
  "xur-span",
@@ -5651,7 +5659,7 @@ dependencies = [
 
 [[package]]
 name = "xur-jit"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "cranelift",
  "cranelift-jit",
@@ -5665,7 +5673,7 @@ dependencies = [
 
 [[package]]
 name = "xur-parser"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "strum 0.27.2",
  "thiserror 2.0.21",
@@ -5677,7 +5685,7 @@ dependencies = [
 
 [[package]]
 name = "xur-resolve"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "strum 0.27.2",
  "xur-ast",
@@ -5688,7 +5696,7 @@ dependencies = [
 
 [[package]]
 name = "xur-runtime"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "dashmap 6.2.1",
  "facet",
@@ -5701,11 +5709,11 @@ dependencies = [
 
 [[package]]
 name = "xur-span"
-version = "0.1.11"
+version = "0.1.12"
 
 [[package]]
 name = "xur-std"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "bitflags 2.13.2",
  "chrono",
@@ -5748,7 +5756,7 @@ dependencies = [
 
 [[package]]
 name = "xur-stub"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "ctor 0.4.3",
  "facet",
@@ -5774,7 +5782,7 @@ dependencies = [
 
 [[package]]
 name = "xur-vm"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "facet",
  "xur-ast",
