@@ -27,7 +27,10 @@ mem-native        = ["dep:libc", "dep:windows-sys"]
 random            = ["dep:rand"]
 hash              = ["dep:sha2", "dep:md-5", "dep:crc32fast"]
 cli               = ["dep:pico-args", "dep:inquire", "dep:comfy-table"]
-http              = ["dep:ureq"]
+# std::http, sending through a transport the host sets (wasm); `http` adds
+# ureq for native hosts.
+http-api          = ["json"]
+http              = ["http-api", "dep:ureq"]
 regex             = ["dep:regex"]
 datetime          = ["dep:chrono"]
 json              = ["dep:serde", "dep:serde_json"]

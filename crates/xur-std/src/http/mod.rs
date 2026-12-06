@@ -1,9 +1,12 @@
-use std::io::Read as _;
+//! `std::http`: HTTP requests, sent through a [`transport`] (ureq natively,
+//! the host's elsewhere).
+
+pub mod transport;
+
 use std::sync::Arc;
 
 use crate::describe::Record;
 use facet::Facet;
-use ureq::ResponseExt;
 use xur_runtime::convert::into_value;
 use xur_runtime::registry::RawSig;
 use xur_runtime::{
@@ -11,7 +14,7 @@ use xur_runtime::{
     XurBytes, XurStr, lock, one_of,
 };
 
-use crate::{error_text, result};
+use crate::result;
 
 one_of! {
     /// A request body: a string or raw bytes.
@@ -182,29 +185,14 @@ impl std::fmt::Display for Response {
     }
 }
 
-fn read_response(resp: ureq::http::Response<ureq::Body>) -> RunResult<Response> {
-    let status = resp.status().as_u16();
-    let status_text = resp.status().canonical_reason().unwrap_or("").to_string();
-    let url = resp.get_uri().to_string();
-
-    let mut headers = Vec::new();
-    for (name, value) in resp.headers() {
-        headers.push((name.to_string(), value.to_str().unwrap_or("").to_string()));
+fn read_response(resp: transport::HttpResponse) -> Response {
+    Response {
+        status: resp.status,
+        status_text: resp.status_text,
+        headers: resp.headers,
+        body: Arc::new(resp.body),
+        url: resp.url,
     }
-
-    let mut body_bytes = Vec::new();
-    resp.into_body()
-        .as_reader()
-        .read_to_end(&mut body_bytes)
-        .map_err(|e| RuntimeError::new(format!("failed to read response body: {e}")))?;
-
-    Ok(Response {
-        status,
-        status_text,
-        headers,
-        body: Arc::new(body_bytes),
-        url,
-    })
 }
 
 fn with_response<R>(value: &Value, f: impl FnOnce(&Response) -> R) -> RunResult<R> {
@@ -301,55 +289,51 @@ fn rb_send(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
 }
 
 fn execute_request(rb: &RequestBuilder) -> RunResult<Response> {
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(std::time::Duration::from_secs(
-            rb.timeout_secs.unwrap_or(30),
-        )))
-        .build();
-    let agent = ureq::Agent::new_with_config(config);
-
-    let uses_body = rb.body.is_some() || matches!(rb.method.as_str(), "POST" | "PUT" | "PATCH");
-
-    let resp = if uses_body {
-        let mut req = match rb.method.as_str() {
-            "PUT" => agent.put(&rb.url),
-            "PATCH" => agent.patch(&rb.url),
-            _ => agent.post(&rb.url),
+    let mut url = rb.url.clone();
+    for (i, (k, v)) in rb.query_params.iter().enumerate() {
+        let sep = if i == 0 && !url.contains('?') {
+            '?'
+        } else {
+            '&'
         };
-        for (k, v) in &rb.headers {
-            req = req.header(k.as_str(), v.as_str());
-        }
-        for (k, v) in &rb.query_params {
-            req = req.query(k.as_str(), v.as_str());
-        }
-        if let Some(ct) = &rb.content_type {
-            req = req.header("content-type", ct.as_str());
-        }
-        let body_data = rb.body.clone().unwrap_or_default();
-        req.send(body_data)
-    } else {
-        let mut req = match rb.method.as_str() {
-            "DELETE" => agent.delete(&rb.url),
-            "HEAD" => agent.head(&rb.url),
-            "OPTIONS" => agent.options(&rb.url),
-            _ => agent.get(&rb.url),
-        };
-        for (k, v) in &rb.headers {
-            req = req.header(k.as_str(), v.as_str());
-        }
-        for (k, v) in &rb.query_params {
-            req = req.query(k.as_str(), v.as_str());
-        }
-        req.call()
-    };
-
-    match resp {
-        Ok(resp) => read_response(resp),
-        Err(ureq::Error::StatusCode(code)) => {
-            Err(RuntimeError::new(format!("HTTP error: status {code}")))
-        }
-        Err(e) => Err(RuntimeError::new(error_text(e))),
+        url.push(sep);
+        url.push_str(&percent_encode(k));
+        url.push('=');
+        url.push_str(&percent_encode(v));
     }
+    let mut headers = rb.headers.clone();
+    if let Some(ct) = &rb.content_type {
+        headers.push(("content-type".into(), ct.clone()));
+    }
+    let uses_body = rb.body.is_some() || matches!(rb.method.as_str(), "POST" | "PUT" | "PATCH");
+    let request = transport::HttpRequest {
+        method: rb.method.clone(),
+        url,
+        headers,
+        body: uses_body.then(|| rb.body.clone().unwrap_or_default()),
+        timeout_secs: rb.timeout_secs.unwrap_or(30),
+    };
+    let resp = transport::send(&request).map_err(RuntimeError::new)?;
+    if resp.status >= 400 {
+        return Err(RuntimeError::new(format!(
+            "HTTP error: status {}",
+            resp.status
+        )));
+    }
+    Ok(read_response(resp))
+}
+
+/// `s` as a URL query component.
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 // ── Shorthand functions ────────────────────────────────────────────
@@ -469,4 +453,81 @@ fn base64_encode(data: &[u8]) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::transport::{HttpRequest, HttpResponse, HttpTransport, set_transport};
+    use super::*;
+
+    /// Answers every request with `status` and the request's URL as the
+    /// body, keeping the requests it saw.
+    struct Fake {
+        status: u16,
+        seen: Mutex<Vec<HttpRequest>>,
+    }
+
+    impl HttpTransport for Fake {
+        fn send(&self, request: &HttpRequest) -> Result<HttpResponse, String> {
+            self.seen.lock().unwrap().push(request.clone());
+            Ok(HttpResponse {
+                status: self.status,
+                status_text: "OK".into(),
+                url: request.url.clone(),
+                headers: vec![("Content-Range".into(), "bytes 0-1/2".into())],
+                body: vec![0, 0xff],
+            })
+        }
+    }
+
+    fn builder(method: &str) -> RequestBuilder {
+        RequestBuilder {
+            method: method.into(),
+            url: "https://example.test/a?x=1".into(),
+            headers: vec![("Range".into(), "bytes=0-1".into())],
+            body: None,
+            content_type: None,
+            timeout_secs: None,
+            query_params: vec![("q".into(), "a b&c".into())],
+        }
+    }
+
+    // One test: the transport is process-wide.
+    #[test]
+    fn requests_go_through_the_transport() {
+        let fake = std::sync::Arc::new(Fake {
+            status: 206,
+            seen: Mutex::new(Vec::new()),
+        });
+        set_transport(fake.clone());
+
+        let resp = execute_request(&builder("GET")).unwrap();
+        assert_eq!(resp.status, 206);
+        assert_eq!(*resp.body, vec![0, 0xff]);
+        let mut post = builder("POST");
+        post.content_type = Some("application/json".into());
+        execute_request(&post).unwrap();
+        {
+            let seen = fake.seen.lock().unwrap();
+            assert_eq!(seen[0].url, "https://example.test/a?x=1&q=a%20b%26c");
+            assert_eq!(seen[0].headers, vec![("Range".into(), "bytes=0-1".into())]);
+            assert_eq!(seen[0].body, None);
+            assert_eq!(seen[0].timeout_secs, 30);
+            assert_eq!(seen[1].body, Some(Vec::new()));
+            assert!(
+                seen[1]
+                    .headers
+                    .contains(&("content-type".into(), "application/json".into()))
+            );
+        }
+
+        set_transport(std::sync::Arc::new(Fake {
+            status: 404,
+            seen: Mutex::new(Vec::new()),
+        }));
+        let err = execute_request(&builder("GET")).err().unwrap();
+        assert!(err.to_string().contains("status 404"), "{err}");
+    }
 }

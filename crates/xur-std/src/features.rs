@@ -19,7 +19,7 @@ const MODULE_FEATURES: &[(&str, &str)] = &[
     ("std::fs", "fs"),
     ("std::gui", "gui"),
     ("std::hash", "hash"),
-    ("std::http", "http"),
+    ("std::http", "http-api"),
     ("std::json", "json"),
     ("std::log", "log"),
     ("std::net", "net"),

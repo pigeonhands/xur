@@ -104,7 +104,7 @@ re-dotnet-deob = ["std", "xur-std/re-dotnet-deob"]
 re-demangle = ["std", "xur-std/re-demangle"]
 
 # A wasm-friendly interpreter: the full pipeline plus the portable parts of the
-# standard library (no OS/GUI/HTTP, no native-only RE backends like process
+# standard library (no OS/GUI, HTTP through the host's transport, no native-only RE backends like process
 # injection or a hosted .NET runtime), and none of the CLI binary's deps.
 wasm = [
     "ast",
@@ -118,6 +118,8 @@ wasm = [
     "vm",
     "xur-std/regex",
     "xur-std/json",
+    # std::http without ureq: the host (xur-wasm) sets a transport.
+    "xur-std/http-api",
     "xur-std/hash",
     "xur-std/rust_decimal",
     "xur-std/random",

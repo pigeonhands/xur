@@ -25,8 +25,8 @@ mod fs;
 pub mod gui;
 #[cfg(feature = "hash")]
 mod hash;
-#[cfg(feature = "http")]
-mod http;
+#[cfg(feature = "http-api")]
+pub mod http;
 pub mod io;
 #[cfg(feature = "json")]
 pub mod json;
@@ -135,7 +135,7 @@ pub fn register(registry: &Registry) {
     reflect::register(registry);
     #[cfg(feature = "egui-widgets")]
     gui::register(registry);
-    #[cfg(feature = "http")]
+    #[cfg(feature = "http-api")]
     http::register(registry);
     #[cfg(feature = "json")]
     json::register(registry);
