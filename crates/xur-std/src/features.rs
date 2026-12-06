@@ -36,6 +36,7 @@ const MODULE_FEATURES: &[(&str, &str)] = &[
     ("std::re::dotnet::vm", "re-dotnet-vm"),
     ("std::re::dotnet::obf", "re-dotnet-obf"),
     ("std::re::dotnet::deob", "re-dotnet-deob"),
+    ("std::re::dotnet::nuget", "re-dotnet-nuget"),
     ("std::re::elf", "re-image"),
     ("std::re::pe", "re-image"),
     ("std::re::proc", "re-proc"),

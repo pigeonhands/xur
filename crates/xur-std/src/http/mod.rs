@@ -497,6 +497,9 @@ mod tests {
     // One test: the transport is process-wide.
     #[test]
     fn requests_go_through_the_transport() {
+        let _lock = super::transport::TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let fake = std::sync::Arc::new(Fake {
             status: 206,
             seen: Mutex::new(Vec::new()),

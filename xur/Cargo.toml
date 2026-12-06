@@ -101,6 +101,7 @@ re-dotnet-vm = ["std", "xur-std/re-dotnet-vm"]
 re-dotnet-obf = ["std", "xur-std/re-dotnet-obf"]
 re-dotnet-obf-integrity = ["std", "xur-std/re-dotnet-obf-integrity"]
 re-dotnet-deob = ["std", "xur-std/re-dotnet-deob"]
+re-dotnet-nuget = ["std", "xur-std/re-dotnet-nuget"]
 re-demangle = ["std", "xur-std/re-demangle"]
 
 # A wasm-friendly interpreter: the full pipeline plus the portable parts of the
@@ -134,5 +135,6 @@ wasm = [
     "xur-std/re-dotnet-vm",
     "xur-std/re-dotnet-obf",
     "xur-std/re-dotnet-deob",
+    "xur-std/re-dotnet-nuget",
 ]
 profiling = ["dep:pprof"]

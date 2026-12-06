@@ -1,0 +1,182 @@
+.TH XUR.STD.RE.DOTNET.NUGET 7 "2026-12-07" "xur 0.1.13" "Xur Manual"
+.SH NAME
+xur.std.re.dotnet.nuget \- .NET assemblies from NuGet, into memory
+.SH DESCRIPTION
+.B std::re::dotnet::nuget
+downloads assemblies from NuGet (nuget.org's flat container, or another
+feed) into memory. A package's zip is read with ranged requests, so only the
+one DLL asked for is downloaded; nothing is written to disk or cached. The
+bytes go to
+.BR dotnet::parse ,
+and
+.B nuget::resolve
+hands them to
+.BR Module.load_dependencies .
+.PP
+An assembly is named as a reference names it: its name and version
+.RB ( System.Runtime ", " 9.0.0.0 ),
+found in the package .NET ships it in: the .NET Framework 4.8 reference
+assemblies, netstandard, the shared framework's reference pack
+.RB ( Microsoft.NETCore.App.Ref )
+or runtime pack
+.RB ( Microsoft.NETCore.App.Runtime. <rid>),
+else the package of the same name. A package is named by its NuGet id.
+.PP
+Requests go through
+.BR std::http 's
+transport. In the browser that needs the feed to allow cross-origin reads, as
+nuget.org does.
+.SH FUNCTIONS
+.TP
+.B options() -> Fetch
+Lookup options, all defaulted: a reference assembly, the newest target
+framework, runtime id
+.BR win-x64 ,
+stable versions, nuget.org. Change them with
+.BR Fetch 's
+methods.
+.TP
+.B versions(package: str, prerelease: bool?) -> Result<[str]>
+The package's versions, newest first (prereleases only if asked).
+.TP
+.B package(id: str, version: str?, options: Fetch?) -> Result<Package>
+Package
+.I id
+(the newest stable version if none is given), its zip listing read; nothing
+is downloaded until an entry is read.
+.TP
+.B fetch(name: str, version: str, options: Fetch?) -> Result<bytes>
+Assembly
+.I name
+(as a reference names it; an empty
+.I version
+takes the newest), downloaded into memory.
+.TP
+.B fetch_assembly(name: str, version: str, options: Fetch?) -> Result<Assembly>
+As
+.BR fetch ,
+with where it came from.
+.TP
+.B candidates(name: str, version: str, options: Fetch?) -> [Candidate]
+Where
+.B fetch
+looks, in order, without any network.
+.TP
+.B resolve(name: str) -> AssemblyLoadResult
+For
+.BR Module.load_dependencies :
+the referenced assembly from NuGet (newest, a reference assembly), or
+.B Ignore
+when NuGet doesn't have it. Pass it as the function:
+.BR m.load_dependencies(nuget::resolve) .
+.TP
+.B resolve_with(name: str, options: Fetch) -> AssemblyLoadResult
+As
+.BR resolve ,
+with options:
+.BR "m.load_dependencies(|n| nuget::resolve_with(n, opts))" .
+.SH "Fetch METHODS"
+Each returns a changed copy, so they chain:
+.BR "nuget::options().implementation().tfm(\(dqnet8.0\(dq)" .
+.TP
+.B reference() -> Fetch
+.TQ
+.B implementation() -> Fetch
+.TQ
+.B kind(kind: Kind) -> Fetch
+Which kind of assembly to take.
+.TP
+.B tfm(tfm: str) -> Fetch
+A target framework to take
+.RB ( net8.0 ", " netstandard2.0 ).
+.TP
+.B rid(rid: str) -> Fetch
+The runtime id runtime-pack implementations come from.
+.TP
+.B prerelease(allow: bool) -> Fetch
+Whether prerelease package versions count.
+.TP
+.B package(id: str) -> Fetch
+.TQ
+.B package_version(version: str) -> Fetch
+Take it from this package (and version) instead.
+.TP
+.B feed(url: str) -> Fetch
+Another flat-container feed (a private one).
+.SH "Package METHODS"
+.TP
+.B id() -> str
+.TQ
+.B version() -> str
+The package and its version.
+.TP
+.B entries() -> [Entry]
+.TQ
+.B dlls() -> [Entry]
+Everything in the package, or its DLLs.
+.TP
+.B find(name: str, options: Fetch?) -> Entry?
+The entry for assembly
+.I name
+(the newest target framework, in the folders the options' kind prefers),
+without downloading it.
+.TP
+.B dll(name: str, options: Fetch?) -> Result<bytes>
+That entry, downloaded into memory.
+.SH "Entry METHODS"
+.TP
+.B name() -> str
+Its name inside the package
+.RB ( lib/net8.0/Newtonsoft.Json.dll );
+not a path on disk.
+.TP
+.B size() -> int
+.TQ
+.B kind() -> Kind
+.TQ
+.B tfm() -> str?
+.TQ
+.B rid() -> str?
+Its size, kind, target framework and runtime id.
+.TP
+.B read() -> Result<bytes>
+Downloads it into memory.
+.SH "Assembly METHODS"
+.TP
+.B data() -> bytes
+The assembly's bytes.
+.TP
+.B package() -> str
+.TQ
+.B version() -> str
+.TQ
+.B entry() -> str
+.TQ
+.B kind() -> Kind
+The package, its version, the entry and its kind.
+.SH TYPES
+.TP
+.B Kind
+.BR Reference " (" ref/ ", " build/ ":"
+declarations only, every body
+.BR "throw null" ),
+.BR Implementation " (" lib/ ", " runtimes/<rid>/lib/ "),"
+.BR Other .
+.TP
+.B Candidate
+A record:
+.BR package ,
+.B folders
+(searched in order),
+.BR major .
+.SH EXAMPLES
+.nf
+use std::re::dotnet::{self, nuget};
+let m = dotnet::parse(nuget::fetch("System.Runtime", "9.0.0.0")?)?;
+let imp = nuget::fetch("System.Runtime", "9.0.0.0", nuget::options().implementation())?;
+let json = dotnet::parse(nuget::package("Newtonsoft.Json")?.dll("Newtonsoft.Json")?)?;
+json.load_dependencies(nuget::resolve);
+.fi
+.SH SEE ALSO
+.BR xur.std.re.dotnet (7),
+.BR xur.std.http (7)

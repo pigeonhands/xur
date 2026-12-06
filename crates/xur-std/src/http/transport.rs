@@ -45,6 +45,10 @@ pub trait HttpTransport: Send + Sync {
 
 static TRANSPORT: RwLock<Option<Arc<dyn HttpTransport>>> = RwLock::new(None);
 
+/// Held by tests that set the (process-wide) transport, so they don't race.
+#[cfg(test)]
+pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Sets how requests are sent, for the whole process (a host without
 /// sockets, or a test).
 pub fn set_transport(transport: Arc<dyn HttpTransport>) {

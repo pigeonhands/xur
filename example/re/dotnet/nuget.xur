@@ -1,0 +1,45 @@
+// Assemblies from NuGet, into memory: fetch one the way a reference names
+// it, open any package and take a DLL from it, and resolve a module's
+// references from NuGet.
+//
+//     xur run example/re/dotnet/nuget.xur
+//
+// Only the DLL asked for is downloaded (ranged reads of the package's zip);
+// nothing is written to disk.
+
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::nuget;
+
+fn main() -> Result<()> {
+    // A reference assembly (declarations only), as `System.Runtime 9.0.0.0` names it.
+    let runtime = nuget::fetch_assembly("System.Runtime", "9.0.0.0")?;
+    io::println("{} {}: {} ({} bytes)", runtime.package(), runtime.version(), runtime.entry(), runtime.data().len());
+    let m = dotnet::parse(runtime.data())?;
+    io::println("  {} types", m.all_types().len());
+
+    // Its implementation, from the runtime pack.
+    let options = nuget::options().implementation();
+    let imp = nuget::fetch_assembly("System.Runtime", "9.0.0.0", options)?;
+    io::println("implementation: {} ({})", imp.entry(), imp.kind());
+
+    // Where it would look, without fetching.
+    for c in nuget::candidates("System.Runtime", "9.0.0.0") {
+        io::println("  candidate {} {}", c.package, c.folders);
+    }
+
+    // Any package: its versions, its DLLs, one of them.
+    let versions = nuget::versions("Newtonsoft.Json");
+    io::println("Newtonsoft.Json: {} versions, newest {}", versions?.len(), nuget::package("Newtonsoft.Json")?.version());
+    let pkg = nuget::package("Newtonsoft.Json", "13.0.3")?;
+    for e in pkg.dlls() {
+        io::println("  {} {} {} bytes", e.name(), e.tfm(), e.size());
+    }
+    let json = dotnet::parse(pkg.dll("Newtonsoft.Json")?)?;
+    io::println("Newtonsoft.Json: {} types", json.all_types().len());
+
+    // Resolve its references from NuGet as hao loads them.
+    json.load_dependencies(nuget::resolve);
+    io::println("dependencies loaded");
+    Ok(())
+}

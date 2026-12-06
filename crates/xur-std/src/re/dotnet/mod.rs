@@ -19,6 +19,8 @@ mod deob;
 mod emitter;
 #[cfg(feature = "re-dotnet-il2cpp")]
 pub(super) mod il2cpp;
+#[cfg(feature = "re-dotnet-nuget")]
+pub mod nuget;
 #[cfg(feature = "re-dotnet-obf")]
 mod obf;
 mod resolve;
@@ -307,6 +309,8 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
     obf::register(registry, &mut dotnet);
     #[cfg(feature = "re-dotnet-deob")]
     deob::register(registry, &mut dotnet);
+    #[cfg(feature = "re-dotnet-nuget")]
+    nuget::register(registry, &mut dotnet);
 }
 
 fn submodule_of(shape: &facet::Shape) -> Option<&'static str> {

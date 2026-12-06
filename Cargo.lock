@@ -5733,6 +5733,7 @@ dependencies = [
  "inquire",
  "libc",
  "md-5",
+ "miniz_oxide 0.8.9",
  "pewter",
  "pico-args",
  "procodile",

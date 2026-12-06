@@ -46,9 +46,11 @@ re-dotnet-obf     = ["re-dotnet", "dep:hao-obf"]
 # left out where that can't build (e.g. wasm).
 re-dotnet-obf-integrity = ["re-dotnet-obf", "hao-obf/integrity"]
 re-dotnet-deob    = ["re-dotnet", "dep:hao-deob", "dep:hao-vm"]
+# Assemblies from NuGet, into memory (std::http's transport, inflate).
+re-dotnet-nuget   = ["re-dotnet", "http-api", "dep:miniz_oxide"]
 re-demangle       = ["dep:rekit"]
 re-unreal         = []
-re                = ["re-image", "re-proc", "re-asm", "re-dotnet", "re-dotnet-il2cpp", "re-dotnet-runtime", "re-dotnet-vm", "re-dotnet-obf", "re-dotnet-deob", "re-demangle", "re-unreal"]
+re                = ["re-image", "re-proc", "re-asm", "re-dotnet", "re-dotnet-il2cpp", "re-dotnet-runtime", "re-dotnet-vm", "re-dotnet-obf", "re-dotnet-deob", "re-dotnet-nuget", "re-demangle", "re-unreal"]
 egui-widgets      = ["dep:egui", "dep:tracing"]
 gui               = ["dep:eframe", "dep:winit", "egui-widgets"]
 rust_decimal = ["dep:rust_decimal"]
@@ -70,6 +72,7 @@ hao-obf = { workspace = true, optional = true }
 hao-deob = { workspace = true, optional = true }
 iced-x86 = { workspace = true, optional = true }
 ureq = { workspace = true, optional = true }
+miniz_oxide = { version = "0.8", optional = true, features = ["with-alloc"] }
 regex = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
 eframe = { version = "0.37", optional = true, default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
