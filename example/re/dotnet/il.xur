@@ -48,7 +48,7 @@ fn main() -> Result<()> {
 
     // Program class
     let program = dotnet::static_class(module, "Hello", "Program");
-    let main_entry = dotnet::add_method(program, main);
+    let main_entry = program.add_method(main);
     module.add_type(program);
     module.set_entry_point(main_entry);
 

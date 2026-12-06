@@ -22,7 +22,7 @@ fn main() -> Result<()> {
     };
     let secret = dotnet::public_static_method("Secret", sig::method_static(sig::string(), []), body);
     let program = dotnet::static_class(module, "ObfDemo", "Program");
-    dotnet::add_method(program, secret);
+    program.add_method(secret);
     module.add_type(program);
 
     // Build a pipeline from configured protections and apply it in place.

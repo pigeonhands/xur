@@ -24,7 +24,7 @@ fn main() -> Result<()> {
     };
     let f = dotnet::public_static_method("F", sig::method_static(sig::int32(), []), body);
     let program = dotnet::static_class(module, "DeobDemo", "Program");
-    dotnet::add_method(program, f);
+    program.add_method(f);
     module.add_type(program);
 
     io::println("built-in deobfuscators: {}", deob::with_builtins().names());

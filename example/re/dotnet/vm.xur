@@ -2,41 +2,74 @@
 //
 //     xur run example/re/dotnet/vm.xur
 //
-// Builds a tiny method with the IL emitter, then interprets it with
-// `vm::run_method` to recover its result, the way you'd crack an
-// obfuscator's string/constant decoder.
+// Builds methods with the IL emitter, then interprets them with
+// `vm::run_method` to recover their results — the way you'd crack an
+// obfuscator's string/constant decoder. The second half builds an object with
+// `vm::object`, sets a field, and reads it back through an instance method.
 
 use std::io;
 use std::re::dotnet;
 use std::re::dotnet::vm;
 
-fn main() -> Result<()> {
+// Builds the demo module:
+//   static class Program { static int Answer() { return 42; } }
+//   class Counter { public int Value; public int GetValue() { return this.Value; } }
+fn build_module() -> dotnet::Module {
     let sig = dotnet::sig;
     let module = dotnet::new("VmDemo", "dll");
 
-    // int32 Answer() { return 42; }
-    let body = {
+    // static int32 Answer() { return 42; }
+    let answer_body = {
         let e = dotnet::il::emitter();
         e.ldc_i4(42);
         e.ret();
         e.finish()
     };
-    let answer = dotnet::public_static_method("Answer", sig::method_static(sig::int32(), []), body);
+    let answer = dotnet::public_static_method("Answer", sig::method_static(sig::int32(), []), answer_body);
     let program = dotnet::static_class(module, "VmDemo", "Program");
-    dotnet::add_method(program, answer);
+    program.add_method(answer);
     module.add_type(program);
 
-    // Round-trip so the method is resolvable, then evaluate it statically.
-    let loaded = dotnet::parse(module.write()?)?;
-    let method = loaded.find_method("VmDemo.Program", "Answer")?;
+    // An instance class with a field and a getter: int GetValue() => this.Value;
+    let counter = dotnet::class(module, "VmDemo", "Counter");
+    let value_field = counter.add_field("Value", sig::int32());
+    let get_body = {
+        let e = dotnet::il::emitter();
+        e.ldarg(0); // this
+        e.ldfld(value_field); // this.Value
+        e.ret();
+        e.finish()
+    };
+    let get_value = dotnet::public_method("GetValue", sig::method_instance(sig::int32(), []), get_body);
+    counter.add_method(get_value);
+    module.add_type(counter);
 
-    match method.body() {
+    module
+}
+
+fn main() -> Result<()> {
+    let module = build_module();
+
+    // `find_method` resolves against the in-memory module directly — no write/parse.
+    let answer_m = module.find_method("VmDemo.Program", "Answer")?;
+    match answer_m.body() {
         Some(b) => io::println("is_interpretable: {}", vm::is_interpretable(b)),
         None => {}
     }
-    match vm::run_method(method, []) {
+    match vm::run_method(answer_m, []) {
         Some(v) => io::println("Answer() = {}  (kind: {})", v, v.kind()),
         None => io::println("could not evaluate"),
+    }
+
+    // Build a `Counter` object with the ObjectBuilder, set its `Value` field,
+    // and call the instance method that reads it. The receiver is argument 0, so
+    // `GetValue()` sees the object we built and the field value resolves through.
+    let counter_ty = module.find_type("VmDemo.Counter")?;
+    let obj = vm::object(counter_ty).field("Value", vm::i32(1337));
+    let get_value = module.find_method("VmDemo.Counter", "GetValue")?;
+    match vm::run_method(get_value, [obj]) {
+        Some(v) => io::println("counter.GetValue() = {}  (kind: {})", v, v.kind()),
+        None => io::println("GetValue did NOT resolve"),
     }
     Ok(())
 }
