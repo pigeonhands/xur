@@ -1,0 +1,44 @@
+// Resolving a .NET module's assembly dependencies with a xur callback.
+//
+//     xur run example/re/dotnet/resolve_deps.xur
+//
+// `dotnet::open` resolves a module's dependencies from disk. For anything else — a
+// game bundle, an embedded resource, bytes already in memory, a custom search
+// scheme — `Module.load_dependencies(resolve)` hands each referenced assembly's
+// simple name to your function, which returns an `AssemblyLoadResult`:
+//   * `Loaded(module)` — link this (already-parsed) module as the dependency, or
+//   * `Ignore`         — leave the reference unresolved.
+//
+// Returning `Loaded(m)` consumes `m` (its handle is emptied). Here the dependency
+// is built in-process so the example is self-contained.
+
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::AssemblyLoadResult;
+
+fn main() -> Result<()> {
+    // A tiny dependency assembly's bytes — stand-in for ones read from disk/a bundle.
+    let dep_bytes = dotnet::new("DepAsm", "dll").write()?;
+    // Parse it into a module, as a resolver would with bytes it fetched by name.
+    let dep = dotnet::parse(dep_bytes)?;
+
+    // An app that references it.
+    let app = dotnet::new("App", "dll");
+    app.add_assembly_ref("DepAsm");
+
+    // Resolve each referenced assembly by name: hand back a module to link, or
+    // Ignore it (e.g. the core library, which this example does not supply). A real
+    // resolver would read the named assembly's bytes from a directory and parse them
+    // here, rather than use a pre-built module.
+    app.load_dependencies(|name| {
+        io::println("resolving dependency: {}", name);
+        if name == "DepAsm" {
+            AssemblyLoadResult::Loaded(dep)
+        } else {
+            AssemblyLoadResult::Ignore
+        }
+    });
+
+    io::println("dependencies resolved");
+    Ok(())
+}

@@ -21,6 +21,7 @@ mod emitter;
 pub(super) mod il2cpp;
 #[cfg(feature = "re-dotnet-obf")]
 mod obf;
+mod resolve;
 #[cfg(feature = "re-dotnet-runtime")]
 mod runtime;
 mod sig;
@@ -47,7 +48,7 @@ use hao::dotnet::entries::well_known::SystemType;
 use hao::prelude::well_known::*;
 use hao::prelude::*;
 use xur_runtime::convert::{reflect_error, to_value};
-use xur_runtime::registry::ModuleBuilder;
+use xur_runtime::registry::{ModuleBuilder, RawSig};
 use xur_runtime::{OneOf, OptionalArg, Raise, Registry, RuntimeError, Value, XurStr, one_of};
 
 use crate::error_text;
@@ -336,6 +337,13 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     dotnet.ty::<DotnetToken>("MemberToken");
     dotnet.ty::<DotnetTypeSig>("TypeSigDef");
     dotnet.ty::<DotnetMethodSig>("MethodSigDef");
+    // The `load_dependencies` callback's return enum. Registered with `shape_type`
+    // (not `ty`) so a script-constructed value (a record) converts back through
+    // `from_value`; its `Loaded(Module)` field round-trips as the native `Module`.
+    dotnet.shape_type(
+        "AssemblyLoadResult",
+        <resolve::AssemblyLoadResult as facet::Facet>::SHAPE,
+    );
     dotnet
         .ty::<DotnetTypeRef>("BaseTypeRef")
         .method("full_name", |t: &DotnetTypeRef| t.0.full_name())
@@ -431,6 +439,13 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     .resolve_type(&namespace, &name)
                     .map(DotnetTypeDef)
             },
+        )
+        .raw_method_sig(
+            "load_dependencies",
+            RawSig::new()
+                .param("resolve", "fn(str) -> AssemblyLoadResult")
+                .returns("Module"),
+            resolve::load_dependencies,
         )
         .method("runtime_version", |m: &DotnetModule| {
             m.0.lock().unwrap().runtime_version.clone()

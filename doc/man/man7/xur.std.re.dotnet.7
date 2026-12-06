@@ -33,6 +33,14 @@ They share what they point at: a
 changed through one handle is changed for all.
 Plain data reachable from them (custom attributes, constants, enums) are
 records and enums read through reflection.
+.B AssemblyLoadResult
+(variants
+.B Loaded(Module)
+and
+.BR Ignore ),
+returned by a
+.BR load_dependencies()
+callback, is likewise a reflected enum.
 .PP
 Flags come back as integers.
 For each flags set there are two functions:
@@ -283,6 +291,24 @@ Like
 .BR find_type() ,
 but also follows type forwarders into the loaded assemblies this one
 references.
+.TP
+.B load_dependencies(resolve: fn(str) -> AssemblyLoadResult) -> Module
+Resolves every referenced assembly by calling
+.I resolve
+with its simple name (e.g.\&
+.BR System.Runtime ).
+Return
+.B AssemblyLoadResult::Loaded(module)
+\(em an already-parsed module (e.g.\&
+.BR dotnet::parse(bytes) )
+\(em to link it, or
+.B AssemblyLoadResult::Ignore
+to leave the reference unresolved. A returned module is consumed (its handle is
+emptied), and a loaded dependency's own references are resolved recursively
+through the same function. Where
+.BR open()
+resolves dependencies from disk, this loads them from anywhere \(em a game
+bundle, an embedded resource, bytes in memory. Returns the module, for chaining.
 .TP
 .B find_method(ty: TypeName, name: str) -> Option<MethodEntry>
 The first method named
