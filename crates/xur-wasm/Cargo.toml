@@ -29,3 +29,10 @@ chrono = { version = "0.4", default-features = false, features = ["wasmbind", "c
 [dev-dependencies]
 # Tests that share a .NET module between Rust and a script.
 hao = { version = "0.0.20", features = ["reflect"] }
+
+# xur-wasm is excluded from the root workspace, so it needs its own copy of the
+# dev-local hao patch (see the root Cargo.toml): the unpublished hao-vm/obf/deob
+# pin `hao` by path into the worktree, so point the published `hao` there too to
+# keep a single `hao`. Remove once those crates are published.
+[patch.crates-io]
+hao = { path = "/home/samm/src/projects/hao-xur-reflect/crates/hao" }

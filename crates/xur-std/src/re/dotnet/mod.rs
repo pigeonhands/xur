@@ -14,13 +14,19 @@
 //! ```
 
 mod body;
+#[cfg(feature = "re-dotnet-deob")]
+mod deob;
 mod emitter;
 #[cfg(feature = "re-dotnet-il2cpp")]
 pub(super) mod il2cpp;
+#[cfg(feature = "re-dotnet-obf")]
+mod obf;
 #[cfg(feature = "re-dotnet-runtime")]
 mod runtime;
 mod sig;
 mod types;
+#[cfg(feature = "re-dotnet-vm")]
+mod vm;
 
 pub use body::IlInstruction;
 pub use types::{
@@ -274,6 +280,12 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
     il2cpp::register(registry, &mut dotnet);
     #[cfg(feature = "re-dotnet-runtime")]
     runtime::register(registry, &mut dotnet);
+    #[cfg(feature = "re-dotnet-vm")]
+    vm::register(registry, &mut dotnet);
+    #[cfg(feature = "re-dotnet-obf")]
+    obf::register(registry, &mut dotnet);
+    #[cfg(feature = "re-dotnet-deob")]
+    deob::register(registry, &mut dotnet);
 }
 
 fn submodule_of(shape: &facet::Shape) -> Option<&'static str> {

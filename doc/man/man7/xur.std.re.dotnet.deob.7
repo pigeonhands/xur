@@ -1,0 +1,65 @@
+.TH XUR.STD.RE.DOTNET.DEOB 7 "2026-12-06" "xur 0.1.11" "Xur Manual"
+.SH NAME
+xur.std.re.dotnet.deob \- statically deobfuscate .NET assemblies
+.SH DESCRIPTION
+.B std::re::dotnet::deob
+reverses .NET obfuscation with
+.BR hao\-deob :
+it detects a protector (currently
+.BR ConfuserEx )
+and undoes it, then runs a protector\-agnostic engine cleanup \(em all statically,
+without ever executing the target.
+.PP
+.B Pipeline
+is an ordered selection of deobfuscators: start from
+.BR deob::new ()
+(empty) or
+.BR deob::with_builtins (),
+pick protectors, then
+.B run
+it over a module in place. The one\-shot
+.B deob::deobfuscate
+runs every built\-in.
+.B Detection
+.RB ( NotDetected ", " Heuristic ", " Certain )
+is how confidently a protector claims a module.
+.PP
+.B Module
+is move\-only, so
+.BR deobfuscate "/" run
+replace the module behind its handle; on error the handle is left empty.
+.PP
+Backed by
+.BR hao\-deob .
+.SH FUNCTIONS
+.TP
+.B deobfuscate(module: Module) -> Result<()>
+Run every built\-in deobfuscator over
+.I module
+in place.
+.TP
+.B simplify_methods(module: Module)
+Run only the generic engine cleanup (inlining, control\-flow simplification).
+.TP
+.B new() -> Pipeline , with_builtins() -> Pipeline
+Create a pipeline (empty, or preloaded with every built\-in).
+.SH "Pipeline METHODS"
+.TP
+.B with_confuser_ex() -> Pipeline
+Add the ConfuserEx deobfuscator, detection\-gated. Chainable.
+.TP
+.B force_confuser_ex() -> Pipeline
+Add ConfuserEx to run regardless of detection (for a sample whose marker was
+stripped).
+.TP
+.B names() -> [str]
+The deobfuscators in the pipeline, in order.
+.TP
+.B run(module: Module) -> Result<()>
+Run the pipeline over
+.I module
+in place.
+.SH SEE ALSO
+.BR xur.std.re.dotnet (7),
+.BR xur.std.re.dotnet.vm (7),
+.BR xur.std.re.dotnet.obf (7)

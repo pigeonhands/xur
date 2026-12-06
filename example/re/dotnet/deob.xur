@@ -1,0 +1,41 @@
+// Statically deobfuscate a .NET assembly with hao-deob.
+//
+//     xur run example/re/dotnet/deob.xur
+//
+// hao-deob detects a protector (currently ConfuserEx) and undoes it, then runs
+// a generic engine cleanup — all statically, never executing the target. This
+// demo builds a plain module, so the passes are a well-behaved no-op; against a
+// real ConfuserEx sample, `deobfuscate` recovers the original.
+
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::deob;
+
+fn main() -> Result<()> {
+    let sig = dotnet::sig;
+    let module = dotnet::new("DeobDemo", "dll");
+
+    // int32 F() { return 42; }
+    let body = {
+        let e = dotnet::il::emitter();
+        e.ldc_i4(42);
+        e.ret();
+        e.finish()
+    };
+    let f = dotnet::public_static_method("F", sig::method_static(sig::int32(), []), body);
+    let program = dotnet::static_class(module, "DeobDemo", "Program");
+    dotnet::add_method(program, f);
+    module.add_type(program);
+
+    io::println("built-in deobfuscators: {}", deob::with_builtins().names());
+
+    // All built-ins, in place, then the generic engine cleanup.
+    deob::deobfuscate(module)?;
+    deob::simplify_methods(module);
+    io::println("deobfuscated DeobDemo.dll ({} types)", module.all_types().len());
+
+    // Or pick/force a specific protector:
+    deob::new().force_confuser_ex().run(module)?;
+    io::println("forced ConfuserEx pass: ok");
+    Ok(())
+}

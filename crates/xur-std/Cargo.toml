@@ -37,6 +37,12 @@ re-asm            = ["dep:iced-x86"]
 re-dotnet         = ["dep:hao"]
 re-dotnet-il2cpp  = ["re-dotnet", "dep:hao-il2cpp"]
 re-dotnet-runtime = ["re-dotnet", "dep:hao-runtime"]
+re-dotnet-vm      = ["re-dotnet", "dep:hao-vm"]
+re-dotnet-obf     = ["re-dotnet", "dep:hao-obf"]
+# The integrity protection pulls in crypto (rsa/sha2/rand); gated so it can be
+# left out where that can't build (e.g. wasm).
+re-dotnet-obf-integrity = ["re-dotnet-obf", "hao-obf/integrity"]
+re-dotnet-deob    = ["re-dotnet", "dep:hao-deob", "dep:hao-vm"]
 re-demangle       = ["dep:rekit"]
 re-unreal         = []
 re                = ["re-image", "re-proc", "re-asm", "re-dotnet", "re-dotnet-il2cpp", "re-dotnet-runtime", "re-demangle", "re-unreal"]
@@ -56,6 +62,9 @@ procodile = { workspace = true, optional = true }
 hao = { workspace = true, optional = true }
 hao-il2cpp = { workspace = true, optional = true }
 hao-runtime = { workspace = true, optional = true }
+hao-vm = { workspace = true, optional = true }
+hao-obf = { workspace = true, optional = true }
+hao-deob = { workspace = true, optional = true }
 iced-x86 = { workspace = true, optional = true }
 ureq = { workspace = true, optional = true }
 regex = { workspace = true, optional = true }

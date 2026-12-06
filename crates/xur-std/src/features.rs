@@ -33,6 +33,9 @@ const MODULE_FEATURES: &[(&str, &str)] = &[
     ("std::re::dotnet", "re-dotnet"),
     ("std::re::dotnet::il2cpp", "re-dotnet-il2cpp"),
     ("std::re::dotnet::runtime", "re-dotnet-runtime"),
+    ("std::re::dotnet::vm", "re-dotnet-vm"),
+    ("std::re::dotnet::obf", "re-dotnet-obf"),
+    ("std::re::dotnet::deob", "re-dotnet-deob"),
     ("std::re::elf", "re-image"),
     ("std::re::pe", "re-image"),
     ("std::re::proc", "re-proc"),
@@ -49,6 +52,15 @@ mod tests {
         assert_eq!(
             module_feature("std::re::dotnet::il2cpp::binary"),
             Some("re-dotnet-il2cpp")
+        );
+        assert_eq!(module_feature("std::re::dotnet::vm"), Some("re-dotnet-vm"));
+        assert_eq!(
+            module_feature("std::re::dotnet::obf"),
+            Some("re-dotnet-obf")
+        );
+        assert_eq!(
+            module_feature("std::re::dotnet::deob"),
+            Some("re-dotnet-deob")
         );
         assert_eq!(module_feature("std::fmt"), None);
         assert_eq!(module_feature("std::fsx"), None);

@@ -1,0 +1,41 @@
+// Obfuscate a .NET assembly with hao-obf.
+//
+//     xur run example/re/dotnet/obf.xur
+//
+// Builds a small assembly with a string literal, then applies string/constant
+// encryption and control-flow obfuscation and writes the protected image.
+
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::obf;
+
+fn main() -> Result<()> {
+    let sig = dotnet::sig;
+    let module = dotnet::new("ObfDemo", "dll");
+
+    // string Secret() { return "super secret"; }
+    let body = {
+        let e = dotnet::il::emitter();
+        e.ldstr("super secret");
+        e.ret();
+        e.finish()
+    };
+    let secret = dotnet::public_static_method("Secret", sig::method_static(sig::string(), []), body);
+    let program = dotnet::static_class(module, "ObfDemo", "Program");
+    dotnet::add_method(program, secret);
+    module.add_type(program);
+
+    // Build a pipeline from configured protections and apply it in place.
+    let o = obf::new()
+        .add_constants(obf::Constants { strings: true, numbers: true, arrays: false })
+        .add_control_flow(obf::ControlFlow { mode: obf::Mode::Switch });
+    o.obfuscate(module)?;
+
+    // `write` applies the protections' writer hooks.
+    let data = o.write(module)?;
+    io::println("obfuscated ObfDemo.dll: {} bytes", data.len());
+
+    // The plaintext "super secret" literal is now gone from the image.
+    io::println("{}", dotnet::parse(data)?.to_csharp());
+    Ok(())
+}

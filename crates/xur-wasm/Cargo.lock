@@ -405,8 +405,6 @@ dependencies = [
 [[package]]
 name = "hao"
 version = "0.0.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12adca7818d516060d31a4a01e5f7273664a7d19fa9906a5b05986307319d88c"
 dependencies = [
  "bitflags",
  "facet",
@@ -414,6 +412,16 @@ dependencies = [
  "strum 0.28.0",
  "thiserror",
  "uuid",
+]
+
+[[package]]
+name = "hao-deob"
+version = "0.0.1"
+dependencies = [
+ "facet",
+ "hao",
+ "hao-vm",
+ "thiserror",
 ]
 
 [[package]]
@@ -426,6 +434,22 @@ dependencies = [
  "hao",
  "pewter",
  "thiserror",
+]
+
+[[package]]
+name = "hao-obf"
+version = "0.0.1"
+dependencies = [
+ "facet",
+ "hao",
+ "thiserror",
+]
+
+[[package]]
+name = "hao-vm"
+version = "0.0.1"
+dependencies = [
+ "hao",
 ]
 
 [[package]]
@@ -1310,7 +1334,10 @@ dependencies = [
  "dashmap",
  "facet",
  "hao",
+ "hao-deob",
  "hao-il2cpp",
+ "hao-obf",
+ "hao-vm",
  "iced-x86",
  "md-5",
  "pewter",

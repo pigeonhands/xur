@@ -97,6 +97,10 @@ re-asm = ["std", "xur-std/re-asm"]
 re-dotnet = ["std", "xur-std/re-dotnet"]
 re-dotnet-il2cpp = ["std", "xur-std/re-dotnet-il2cpp"]
 re-dotnet-runtime = ["std", "xur-std/re-dotnet-runtime"]
+re-dotnet-vm = ["std", "xur-std/re-dotnet-vm"]
+re-dotnet-obf = ["std", "xur-std/re-dotnet-obf"]
+re-dotnet-obf-integrity = ["std", "xur-std/re-dotnet-obf-integrity"]
+re-dotnet-deob = ["std", "xur-std/re-dotnet-deob"]
 re-demangle = ["std", "xur-std/re-demangle"]
 
 # A wasm-friendly interpreter: the full pipeline plus the portable parts of the
@@ -123,5 +127,10 @@ wasm = [
     "xur-std/re-image",
     "xur-std/re-dotnet",
     "xur-std/re-dotnet-il2cpp",
+    # hao-vm/obf/deob: enabled by default in the browser. Integrity (crypto) is
+    # left out of wasm — enable re-dotnet-obf-integrity on native only.
+    "xur-std/re-dotnet-vm",
+    "xur-std/re-dotnet-obf",
+    "xur-std/re-dotnet-deob",
 ]
 profiling = ["dep:pprof"]

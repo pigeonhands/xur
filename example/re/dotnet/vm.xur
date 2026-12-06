@@ -1,0 +1,42 @@
+// Statically evaluate .NET IL with hao-vm — no runtime, no execution.
+//
+//     xur run example/re/dotnet/vm.xur
+//
+// Builds a tiny method with the IL emitter, then interprets it with
+// `vm::run_method` to recover its result, the way you'd crack an
+// obfuscator's string/constant decoder.
+
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::vm;
+
+fn main() -> Result<()> {
+    let sig = dotnet::sig;
+    let module = dotnet::new("VmDemo", "dll");
+
+    // int32 Answer() { return 42; }
+    let body = {
+        let e = dotnet::il::emitter();
+        e.ldc_i4(42);
+        e.ret();
+        e.finish()
+    };
+    let answer = dotnet::public_static_method("Answer", sig::method_static(sig::int32(), []), body);
+    let program = dotnet::static_class(module, "VmDemo", "Program");
+    dotnet::add_method(program, answer);
+    module.add_type(program);
+
+    // Round-trip so the method is resolvable, then evaluate it statically.
+    let loaded = dotnet::parse(module.write()?)?;
+    let method = loaded.find_method("VmDemo.Program", "Answer")?;
+
+    match method.body() {
+        Some(b) => io::println("is_interpretable: {}", vm::is_interpretable(b)),
+        None => {}
+    }
+    match vm::run_method(method, []) {
+        Some(v) => io::println("Answer() = {}  (kind: {})", v, v.kind()),
+        None => io::println("could not evaluate"),
+    }
+    Ok(())
+}

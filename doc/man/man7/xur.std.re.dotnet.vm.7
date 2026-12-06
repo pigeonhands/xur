@@ -1,0 +1,59 @@
+.TH XUR.STD.RE.DOTNET.VM 7 "2026-12-06" "xur 0.1.11" "Xur Manual"
+.SH NAME
+xur.std.re.dotnet.vm \- statically evaluate .NET IL
+.SH DESCRIPTION
+.B std::re::dotnet::vm
+interprets .NET method bodies with
+.BR hao\-vm :
+a sandboxed, bounded evaluator with no runtime (no GC, threads or real BCL), for
+cracking obfuscator string/constant decoders without executing the target.
+.PP
+.B Value
+is an evaluated result \(em a known scalar or string, or a non\-scalar reported
+by
+.BR kind() .
+Build argument values with
+.BR vm::i32 ", " vm::str
+and friends. A method is run from its
+.B MethodEntry
+(from
+.BR Module.find_method )
+or a
+.B MethodBody
+(from
+.BR MethodEntry.body ).
+.PP
+Backed by
+.BR hao\-vm .
+.SH FUNCTIONS
+.TP
+.B run_method(method: MethodEntry, args: [Value]) -> Value?
+Interpret a method from its definition (receiver, if any, is argument 0).
+.TP
+.B eval(body: MethodBody, args: [Value]) -> Value?
+Interpret a raw method body.
+.TP
+.B eval_with_budget(body: MethodBody, args: [Value], budget: usize) -> Value?
+As
+.BR eval ,
+with an explicit step budget.
+.TP
+.B is_interpretable(body: MethodBody) -> bool
+Whether the body is within the supported IL subset.
+.TP
+.B i32(n) / i64(n) / f64(x) / str(s) / null() / unknown() -> Value
+Construct an argument value.
+.SH "Value METHODS"
+.TP
+.B as_i32() -> i32? , as_i64() -> i64? , as_str() -> str? , as_bool() -> bool?
+The value as that type, or
+.B None
+if it isn't known to be one.
+.TP
+.B is_known() -> bool , is_null() -> bool , kind() -> str
+Whether the value is determined, whether it is null, and its kind
+.RB ( "i32" ", " str ", " object ", \(cm).
+.SH SEE ALSO
+.BR xur.std.re.dotnet (7),
+.BR xur.std.re.dotnet.obf (7),
+.BR xur.std.re.dotnet.deob (7)
