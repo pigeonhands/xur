@@ -6,7 +6,7 @@ use xur_runtime::{Raise, RuntimeError};
 use hao::dotnet::il::{Instruction, MethodBody, OpCode, Operand};
 use xur_runtime::RunResult;
 
-use super::{DotnetEmitter, DotnetMethodBody, DotnetToken, DotnetTypeSig};
+use super::{DotnetEmitter, DotnetField, DotnetMethodBody, DotnetToken, DotnetTypeSig};
 
 macro_rules! emit {
     ($e:expr) => {
@@ -43,6 +43,20 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             &["token"],
             |e: &DotnetEmitter, token: DotnetToken| {
                 emit!(e).newobj(token.0);
+            },
+        )
+        .named_method(
+            "ldfld",
+            &["field"],
+            |e: &DotnetEmitter, field: DotnetField| {
+                emit!(e).ldfld(field.0.clone());
+            },
+        )
+        .named_method(
+            "stfld",
+            &["field"],
+            |e: &DotnetEmitter, field: DotnetField| {
+                emit!(e).stfld(field.0.clone());
             },
         )
         .named_method("ldc_i4", &["v"], |e: &DotnetEmitter, v: i64| {

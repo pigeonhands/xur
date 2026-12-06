@@ -128,6 +128,14 @@ A new public static class (abstract and sealed, extending
 Add it to the module with
 .BR Module.add_type() .
 .TP
+.B class(module: Module, namespace: str, name: str) -> TypeDefEntry
+A new public (instance) class extending
+.BR System.Object :
+give it fields with
+.BR TypeDefEntry.add_field()
+and instance methods with
+.BR TypeDefEntry.add_method() .
+.TP
 .B public_static_method(name: str, sig: MethodSigDef, body: MethodBody) -> MethodEntry
 A new public static method with signature
 .I sig
@@ -138,13 +146,10 @@ and IL
 (from
 .BR dotnet::il ).
 .TP
-.B add_method(typedef: TypeDefEntry, method: MethodEntry) -> MethodEntry
-Add a copy of
-.I method
-to
-.I typedef
-and return the added method, which is the one to pass to
-.BR Module.set_entry_point() .
+.B public_method(name: str, sig: MethodSigDef, body: MethodBody) -> MethodEntry
+A new public instance method; pair with
+.BR sig::method_instance
+so the receiver is argument 0.
 .TP
 .B method_name(m: AnyWellKnownMethod) -> str
 A well\-known method's full name, such as
@@ -451,6 +456,20 @@ For an enum, the instance field
 .RB ( value__ )
 whose type is the enum's underlying type.
 .TP
+.B add_method(method: MethodEntry) -> MethodEntry
+Add a copy of
+.I method
+to this type and return the added method (the one to pass to
+.BR Module.set_entry_point() ).
+.TP
+.B add_field(name: str, ty: TypeSigDef) -> FieldEntry
+Add a public instance field of type
+.I ty
+(from
+.BR dotnet::sig )
+and return it (e.g. to reference from
+.BR Emitter.ldfld ).
+.TP
 .B custom_attributes() -> list<CustomAttribute>
 The type's custom attributes.
 .SH METHODENTRY METHODS
@@ -739,7 +758,7 @@ fn main() -> Result<(), str> {
     let main_sig = sig::method_static(sig::int32(), [sig::sz_array(sig::string())]);
     let program = dotnet::static_class(module, "Seven", "Program");
     let main = dotnet::public_static_method("Main", main_sig, e.finish());
-    module.set_entry_point(dotnet::add_method(program, main));
+    module.set_entry_point(program.add_method(main));
     module.add_type(program);
     fs::write_bytes("Seven.dll", module.write()?)?;
     Ok(())
@@ -770,7 +789,7 @@ fn main() -> Result<(), str> {
     let main_sig = sig::method_static(sig::int32(), [sig::sz_array(sig::string())]);
     let main = dotnet::public_static_method("Main", main_sig, body);
     let program = dotnet::static_class(module, "Hello", "Program");
-    let entry = dotnet::add_method(program, main);
+    let entry = program.add_method(main);
     module.add_type(program);
     module.set_entry_point(entry);
     module.write_to_path("Hello.dll")?;
@@ -901,6 +920,14 @@ Call it virtually.
 Create an object with the constructor
 .I token
 names.
+.TP
+.B ldfld(field: FieldEntry) -> ()
+Pop an object and push the value of its instance
+.IR field .
+.TP
+.B stfld(field: FieldEntry) -> ()
+Pop an object and a value, storing the value into instance
+.IR field .
 .TP
 .B dup() -> ()
 Duplicate the value on top of the stack.

@@ -599,11 +599,27 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     );
 
     dotnet.named_function(
-        "add_method",
-        &["typedef", "method"],
-        |typedef: DotnetTypeDef, method: DotnetMethodEntry| -> DotnetMethodEntry {
-            let m_inner = method.0.get().clone();
-            DotnetMethodEntry(TypeDef::add_method(&typedef.0, m_inner))
+        "class",
+        &["module", "namespace", "name"],
+        |module: DotnetModule, namespace: String, name: String| -> Raise<DotnetTypeDef> {
+            let base = match module.0.lock().unwrap().corlib_type("System.Object") {
+                Ok(base) => base,
+                Err(e) => return Raise(Err(RuntimeError::new(error_text(e)))),
+            };
+            let td = TypeDef::new(TypeAttributes::Public, &namespace, &name, Some(base));
+            Raise(Ok(DotnetTypeDef(Entry::new(td))))
+        },
+    );
+
+    dotnet.named_function(
+        "public_method",
+        &["name", "sig", "body"],
+        |name: String, sig: DotnetMethodSig, body: DotnetMethodBody| -> DotnetMethodEntry {
+            // Instance (no `static` flag); pair with `sig::method_instance` so the
+            // receiver is argument 0.
+            let method = Method::new(MethodFlags::Public | MethodFlags::HideBySig, &name, sig.0)
+                .with_body(body.0);
+            DotnetMethodEntry(Entry::new(method))
         },
     );
 
@@ -779,6 +795,22 @@ fn register_type_def_methods(dotnet: &mut ModuleBuilder<'_>) {
             "enum_underlying_field",
             |t: &DotnetTypeDef| -> Option<DotnetField> {
                 t.0.get().enum_underlying_field().map(DotnetField)
+            },
+        )
+        .named_method(
+            "add_method",
+            &["method"],
+            |t: &DotnetTypeDef, method: DotnetMethodEntry| -> DotnetMethodEntry {
+                let m_inner = method.0.get().clone();
+                DotnetMethodEntry(TypeDef::add_method(&t.0, m_inner))
+            },
+        )
+        .named_method(
+            "add_field",
+            &["name", "ty"],
+            |t: &DotnetTypeDef, name: String, ty: DotnetTypeSig| -> DotnetField {
+                let field = Field::new(FieldFlags::Public, &name, FieldSig { ty: ty.0 });
+                DotnetField(TypeDef::add_field(&t.0, field))
             },
         )
         .method("properties", |t: &DotnetTypeDef| -> Vec<DotnetProperty> {

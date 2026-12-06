@@ -686,7 +686,7 @@ mod tests {
                 e.ret();
                 let main = dotnet::public_static_method("Main", sig::method_static(sig::void(), []), e.finish());
                 let program = dotnet::static_class(m, "App", "Program");
-                let entry = dotnet::add_method(program, main);
+                let entry = program.add_method(main);
                 m.add_type(program);
 
                 io::println("{}", dotnet::method_name(ConsoleMethod::WriteLineStr));
