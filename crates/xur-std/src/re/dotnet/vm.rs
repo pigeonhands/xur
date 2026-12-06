@@ -136,6 +136,15 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         },
     )
     .named_function(
+        "run_method_explained",
+        &["method", "args"],
+        |method: super::DotnetMethodEntry, args: Vec<VmValue>| -> Result<VmValue, String> {
+            hao_vm::run_method_explained(&method.0, &args_to_values(args))
+                .map(project)
+                .map_err(|e| e.to_string())
+        },
+    )
+    .named_function(
         "eval",
         &["body", "args"],
         |body: super::DotnetMethodBody, args: Vec<VmValue>| -> Option<VmValue> {

@@ -30,6 +30,13 @@ Backed by
 .B run_method(method: MethodEntry, args: [Value]) -> Value?
 Interpret a method from its definition (receiver, if any, is argument 0).
 .TP
+.B run_method_explained(method: MethodEntry, args: [Value]) -> Result<Value>
+As
+.BR run_method ,
+but on failure the error says why \(em in particular naming any unmodeled BCL
+call the interpreter hit (e.g.
+.BR "unimplemented intrinsic(s): System.Object::ToString" ).
+.TP
 .B eval(body: MethodBody, args: [Value]) -> Value?
 Interpret a raw method body.
 .TP
