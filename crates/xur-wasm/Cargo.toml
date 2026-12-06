@@ -1,6 +1,6 @@
 [package]
 name = "xur-wasm"
-version = "0.1.11"
+version = "0.1.12"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/pigeonhands/xur"
@@ -11,7 +11,7 @@ categories = ["wasm", "development-tools"]
 
 [dependencies]
 # `wasm`: every xur crate plus the xur-std features that run in the browser.
-xur = { path = "../../xur", version = "0.1.11", default-features = false, features = ["wasm"] }
+xur = { path = "../../xur", version = "0.1.12", default-features = false, features = ["wasm"] }
 facet = { version = "=0.50.0-rc.7", features = ["reflect"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -28,11 +28,5 @@ chrono = { version = "0.4", default-features = false, features = ["wasmbind", "c
 
 [dev-dependencies]
 # Tests that share a .NET module between Rust and a script.
-hao = { version = "0.0.20", features = ["reflect"] }
+hao = { version = "0.0.21", features = ["reflect"] }
 
-# xur-wasm is excluded from the root workspace, so it needs its own copy of the
-# dev-local hao patch (see the root Cargo.toml): the unpublished hao-vm/obf/deob
-# pin `hao` by path into the hao checkout, so point the published `hao` there too
-# to keep a single `hao`. Remove once those crates are published.
-[patch.crates-io]
-hao = { path = "/home/samm/src/projects/hao/crates/hao" }

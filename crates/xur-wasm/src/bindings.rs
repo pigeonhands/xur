@@ -49,6 +49,9 @@ const MODULES: &[&str] = &[
     "std::re::demangle",
     "std::re::image",
     "std::re::dotnet",
+    "std::re::dotnet::vm",
+    "std::re::dotnet::obf",
+    "std::re::dotnet::deob",
     "web",
 ];
 
