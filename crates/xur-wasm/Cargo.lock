@@ -1281,7 +1281,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "xur"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "xur-ast",
  "xur-bytecode",
@@ -1296,14 +1296,14 @@ dependencies = [
 
 [[package]]
 name = "xur-ast"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "xur-span",
 ]
 
 [[package]]
 name = "xur-bytecode"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "xur-ast",
  "xur-resolve",
@@ -1312,7 +1312,7 @@ dependencies = [
 
 [[package]]
 name = "xur-errors"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "ariadne",
  "xur-span",
@@ -1320,7 +1320,7 @@ dependencies = [
 
 [[package]]
 name = "xur-parser"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "strum 0.27.2",
  "thiserror",
@@ -1332,7 +1332,7 @@ dependencies = [
 
 [[package]]
 name = "xur-resolve"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "strum 0.27.2",
  "xur-ast",
@@ -1343,7 +1343,7 @@ dependencies = [
 
 [[package]]
 name = "xur-runtime"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "dashmap",
  "facet",
@@ -1355,11 +1355,11 @@ dependencies = [
 
 [[package]]
 name = "xur-span"
-version = "0.1.12"
+version = "0.1.13"
 
 [[package]]
 name = "xur-std"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "bitflags",
  "chrono",
@@ -1390,7 +1390,7 @@ dependencies = [
 
 [[package]]
 name = "xur-vm"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "xur-ast",
  "xur-bytecode",
@@ -1402,7 +1402,7 @@ dependencies = [
 
 [[package]]
 name = "xur-wasm"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "chrono",
  "console_error_panic_hook",
