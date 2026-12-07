@@ -483,6 +483,10 @@ impl Registry {
                 let options: Vec<_> = options.iter().map(|a| self.type_desc_name(a)).collect();
                 options.join(" | ")
             }
+            TypeDesc::Fn { params, ret } => {
+                let params: Vec<_> = params.iter().map(|a| self.type_desc_name(a)).collect();
+                format!("fn({}) -> {}", params.join(", "), self.type_desc_name(ret))
+            }
             TypeDesc::Unknown => "_".into(),
         }
     }

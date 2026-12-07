@@ -15,6 +15,8 @@
 //! | other structs and enums            | records, named by a type registered for their shape |
 //! | opaque types up to 8 bytes, like bitflags | their bits, as an integer |
 
+use std::sync::Arc;
+
 use facet::{
     Def, Facet, Partial, Peek, ScalarType, Shape, ShapeLayout, StructKind, StructType, Type,
     UserType,
@@ -29,6 +31,33 @@ pub trait ConvertCx {
     fn lang(&self) -> &LangItems;
     /// The registry, for converting registered types.
     fn registry(&self) -> &Registry;
+    /// A thread-safe handle for invoking callbacks, when this context is backed by
+    /// a running interpreter. `None` for conversion contexts without one (e.g. test
+    /// harnesses), so a callback-taking argument ([`XurFn`](crate::marshal::XurFn))
+    /// fails cleanly there. Lets a typed argument capture an invoker during its own
+    /// conversion, which only sees `&dyn ConvertCx`.
+    fn call_handle(&self) -> Option<Arc<dyn CallHandle>> {
+        None
+    }
+}
+
+/// A thread-safe handle for invoking a xur callable (`Value::Fn`/closure) outside
+/// the normal execution path — the storable, `Context`-free counterpart to
+/// `Context::call`, implemented by the VM's `SharedHandle`. Being a [`ConvertCx`]
+/// too, one handle both invokes a callback and marshals its arguments and result.
+pub trait CallHandle: ConvertCx + Send + Sync {
+    /// Invokes the callable `callee` with `args`. Takes an `Arc<Self>` receiver so
+    /// the implementor (the VM's shared state) can hand itself to a fresh
+    /// interpreter — this is why `call_handle` can return the shared `Arc` directly,
+    /// with no extra wrapper allocation.
+    fn call(self: Arc<Self>, callee: &Value, args: &[Value]) -> RunResult<Value>;
+    /// The callable's declared parameter types, one per parameter (`None` where a
+    /// type was left to be inferred); `None` if `callee` isn't callable or its
+    /// types are unavailable. For callers that build arguments dynamically.
+    fn param_types(&self, callee: &Value) -> Option<Vec<Option<xur_resolve::RtType>>> {
+        let _ = callee;
+        None
+    }
 }
 
 /// Converts a Rust value to a Xur value, cloning it if it is of a

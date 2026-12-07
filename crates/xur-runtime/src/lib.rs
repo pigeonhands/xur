@@ -10,10 +10,11 @@ pub mod registry;
 mod value;
 
 pub use attrs::JitLevel;
+pub use convert::{CallHandle, ConvertCx};
 pub use error::{RunResult, RuntimeError};
 pub use marshal::{
     Describe, Dyn, FromArg, FromValue, IntoXurValue, OneOf, OneOfVariants, Opt, OptionalArg, Raise,
-    Res, TypeDesc, XurBytes, XurList, XurPtr, XurStr, desc,
+    Res, TypeDesc, XurBytes, XurCallback, XurFn, XurList, XurPtr, XurStr, desc,
 };
 pub use reflect::{AdtInfo, FieldInfo, FnInfo, TypeRef};
 pub use registry::{Context, Registry};

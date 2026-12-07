@@ -112,6 +112,19 @@ impl<'s> Interp<'s> {
         }
     }
 
+    /// Like [`new`](Self::new) but seeded with a register-file pool to reuse, so
+    /// repeated out-of-band calls share buffers (see `SharedHandle::call_closure`).
+    pub(crate) fn new_pooled(shared: &'s Arc<Shared>, pool: Vec<Vec<Value>>) -> Self {
+        let mut interp = Self::new(shared);
+        interp.reg_pool = pool;
+        interp
+    }
+
+    /// Takes back the register-file pool for a later run to reuse.
+    pub(crate) fn into_pool(self) -> Vec<Vec<Value>> {
+        self.reg_pool
+    }
+
     /// The lowered code for `def`, via a one-entry cache over `shared.code`.
     fn code(&mut self, def: DefId) -> RunResult<Arc<Function>> {
         if let Some((cached, function)) = &self.code_cache

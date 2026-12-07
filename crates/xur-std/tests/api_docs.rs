@@ -21,8 +21,6 @@ const ANY_ALLOWED: &[&str] = &[
     "std::http::RequestBuilder.json_body",
     "std::http::Response.json",
     // The `body` param is a xur callable (a pass/deobfuscator), taken as `Value`.
-    "std::re::dotnet::obf::Obfuscator.add_xur_protection",
-    "std::re::dotnet::deob::Pipeline.with_xur",
     "record",
 ];
 

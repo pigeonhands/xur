@@ -172,6 +172,10 @@ fn aliases(registry: &Registry) -> BTreeMap<String, Vec<String>> {
             TypeDesc::Generic(_, items) | TypeDesc::Union(items) | TypeDesc::Tuple(items) => {
                 items.iter().for_each(|o| visit(registry, o, out));
             }
+            TypeDesc::Fn { params, ret } => {
+                params.iter().for_each(|o| visit(registry, o, out));
+                visit(registry, ret, out);
+            }
             TypeDesc::Shape(_) | TypeDesc::Name(_) | TypeDesc::Unknown => {}
         }
     }

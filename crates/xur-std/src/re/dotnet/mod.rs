@@ -50,7 +50,7 @@ use hao::dotnet::entries::well_known::SystemType;
 use hao::prelude::well_known::*;
 use hao::prelude::*;
 use xur_runtime::convert::{reflect_error, to_value};
-use xur_runtime::registry::{ModuleBuilder, RawSig};
+use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{OneOf, OptionalArg, Raise, Registry, RuntimeError, Value, XurStr, one_of};
 
 use crate::error_text;
@@ -444,11 +444,9 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     .map(DotnetTypeDef)
             },
         )
-        .raw_method_sig(
+        .named_method(
             "load_dependencies",
-            RawSig::new()
-                .param("resolve", "fn(str) -> AssemblyLoadResult")
-                .returns("Module"),
+            &["resolve"],
             resolve::load_dependencies,
         )
         .method("runtime_version", |m: &DotnetModule| {
