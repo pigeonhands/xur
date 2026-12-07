@@ -291,6 +291,39 @@ fn signature_of_struct_params() {
 }
 
 #[test]
+fn signature_has_each_variants_fields() {
+    use crate::TypeSig;
+    let sig = signature(
+        "enum Shape { Empty, Circle(f64), Rect { w: f64, h: u8 } }
+        enum Expr { Num(i64), Add(Expr, Expr) }
+        fn draw(shape: Shape, expr: Expr) {}",
+        "draw",
+    );
+    let TypeSig::Enum { variants, .. } = &sig.params[0].ty else {
+        panic!("{:?}", sig.params[0].ty);
+    };
+    let fields: Vec<Vec<(&str, &TypeSig)>> = variants
+        .iter()
+        .map(|v| v.fields.iter().map(|f| (f.name.as_str(), &f.ty)).collect())
+        .collect();
+    assert!(fields[0].is_empty() && variants[0].unit);
+    assert_eq!(fields[1], [("0", &TypeSig::Float { name: "f64" })]);
+    assert_eq!(fields[2][0], ("w", &TypeSig::Float { name: "f64" }));
+    assert!(matches!(
+        fields[2][1],
+        ("h", TypeSig::Int { name: "u8", .. })
+    ));
+
+    // An enum inside itself stops there.
+    let TypeSig::Enum { variants, .. } = &sig.params[1].ty else {
+        panic!("{:?}", sig.params[1].ty);
+    };
+    assert!(
+        matches!(&variants[1].fields[0].ty, TypeSig::Recursive { name, .. } if name.ends_with("Expr"))
+    );
+}
+
+#[test]
 fn signature_stops_at_recursive_structs() {
     let sig = signature(
         "struct Node { value: i64, children: [Node] }

@@ -90,6 +90,9 @@ pub struct VariantSig {
     pub name: String,
     /// Whether it has no fields (`Red`, not `Rgb(u8, u8, u8)`).
     pub unit: bool,
+    /// Its fields in declaration order: named (`Rect { w, h }`) or by
+    /// position (`Circle(f64)` has `0`).
+    pub fields: Vec<FieldSig>,
 }
 
 /// The signature of the top-level function `name` in the program's root
@@ -133,7 +136,7 @@ pub fn fn_signature(program: &Program, index: &ItemIndex, name: &str) -> Option<
 struct Sigs<'a> {
     resolutions: &'a Resolutions,
     index: &'a ItemIndex,
-    /// The structs being expanded, to stop at recursive ones.
+    /// The structs and enums being expanded, to stop at recursive ones.
     seen: Vec<DefId>,
 }
 
@@ -201,21 +204,42 @@ impl Sigs<'_> {
         }
     }
 
-    fn enum_sig(&self, def: DefId) -> TypeSig {
-        let variants = self
+    fn enum_sig(&mut self, def: DefId) -> TypeSig {
+        let name = self.resolutions.def_path(def);
+        if self.seen.contains(&def) {
+            return TypeSig::Recursive { def, name };
+        }
+        self.seen.push(def);
+        let found: Vec<_> = self
             .resolutions
             .defs
             .iter()
             .filter(|(_, data)| data.kind == DefKind::Variant && data.parent == Some(def))
-            .map(|(variant, data)| VariantSig {
-                def: variant,
-                name: data.name.to_string(),
-                unit: self.index.fields(variant).is_none_or(<[_]>::is_empty),
+            .map(|(variant, data)| (variant, data.name.to_string()))
+            .collect();
+        let variants = found
+            .into_iter()
+            .map(|(variant, name)| {
+                let fields: Vec<_> = self
+                    .index
+                    .fields(variant)
+                    .unwrap_or_default()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, field)| self.field(i, field))
+                    .collect();
+                VariantSig {
+                    def: variant,
+                    name,
+                    unit: fields.is_empty(),
+                    fields,
+                }
             })
             .collect();
+        self.seen.pop();
         TypeSig::Enum {
             def,
-            name: self.resolutions.def_path(def),
+            name,
             variants,
         }
     }
