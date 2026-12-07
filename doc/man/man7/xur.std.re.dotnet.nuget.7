@@ -26,6 +26,23 @@ Requests go through
 .BR std::http 's
 transport. In the browser that needs the feed to allow cross-origin reads, as
 nuget.org does.
+.PP
+A file's
+.B Kind
+is
+.BR Reference " (" ref/ ", " build/ ":"
+declarations only, every body
+.BR "throw null" ),
+.BR Implementation " (" lib/ ", " runtimes/<rid>/lib/ ")"
+or
+.BR Other .
+A
+.B Candidate
+is a record:
+.BR package ,
+.B folders
+(searched in order),
+.BR major .
 .SH FUNCTIONS
 .TP
 .B options() -> Fetch
@@ -154,21 +171,6 @@ The assembly's bytes.
 .TQ
 .B kind() -> Kind
 The package, its version, the entry and its kind.
-.SH TYPES
-.TP
-.B Kind
-.BR Reference " (" ref/ ", " build/ ":"
-declarations only, every body
-.BR "throw null" ),
-.BR Implementation " (" lib/ ", " runtimes/<rid>/lib/ "),"
-.BR Other .
-.TP
-.B Candidate
-A record:
-.BR package ,
-.B folders
-(searched in order),
-.BR major .
 .SH EXAMPLES
 .nf
 use std::re::dotnet::{self, nuget};
