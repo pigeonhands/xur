@@ -34,7 +34,7 @@ pub struct Field {
     /// `#[default(...)]`, as the JSON value the control starts with.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<Json>,
-    /// What it's for: a Rust field's doc comment.
+    /// What it's for: its `///` doc comment (a script's or a Rust type's).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc: Option<String>,
     pub input: Input,
@@ -365,7 +365,10 @@ fn input(ty: &TypeSig, attrs: &Attrs, cx: &SchemaCx) -> Input {
             fields: fields
                 .iter()
                 .enumerate()
-                .map(|(i, f)| field(&f.name, &f.ty, &Attrs::of(cx.resolutions, *def, i), cx))
+                .map(|(i, f)| Field {
+                    doc: f.doc.clone(),
+                    ..field(&f.name, &f.ty, &Attrs::of(cx.resolutions, *def, i), cx)
+                })
                 .collect(),
         },
         TypeSig::Enum { name, variants, .. } => Input::Enum {
@@ -376,7 +379,10 @@ fn input(ty: &TypeSig, attrs: &Attrs, cx: &SchemaCx) -> Input {
                 .filter(|v| !v.unit)
                 .map(|v| (v.name.clone(), variant_settings(v, cx)))
                 .collect(),
-            docs: BTreeMap::new(),
+            docs: variants
+                .iter()
+                .filter_map(|v| Some((v.name.clone(), v.doc.clone()?)))
+                .collect(),
         },
         TypeSig::Native { name, args, .. } if name.starts_with("web::") => {
             native_input(short(name), args.first(), attrs)
@@ -431,8 +437,9 @@ fn variant_settings(variant: &xur::bytecode::VariantSig, cx: &SchemaCx) -> Input
             .fields
             .iter()
             .enumerate()
-            .map(|(i, f)| {
-                field(
+            .map(|(i, f)| Field {
+                doc: f.doc.clone(),
+                ..field(
                     &f.name,
                     &f.ty,
                     &Attrs::of(cx.resolutions, variant.def, i),
@@ -1080,6 +1087,49 @@ mod tests {
             panic!()
         };
         assert!(matches!(neg[0].input, Input::Unsupported { .. }));
+    }
+
+    #[test]
+    fn script_docs_reach_the_form() {
+        let src = r#"
+            enum Shape {
+                /// Nothing at all.
+                Empty,
+                Rect {
+                    /// Its width.
+                    w: f64,
+                    h: f64,
+                },
+            }
+            struct Opts {
+                /// What to draw.
+                shape: Shape,
+            }
+            fn web_widget(opts: Opts) -> web::Node { web::text("x") }
+        "#;
+        let schema = session(src).widget_schema("/widget/w.xur");
+        assert!(schema.ok, "{:?}", schema.error);
+        let Input::Struct { fields, .. } = &schema.params[0].input else {
+            panic!()
+        };
+        assert_eq!(fields[0].doc.as_deref(), Some("What to draw."));
+        let Input::Enum {
+            docs,
+            fields: settings,
+            ..
+        } = &fields[0].input
+        else {
+            panic!()
+        };
+        assert_eq!(
+            docs.get("Empty").map(String::as_str),
+            Some("Nothing at all.")
+        );
+        assert!(!docs.contains_key("Rect"));
+        let Some(Input::Struct { fields: rect, .. }) = settings.get("Rect") else {
+            panic!()
+        };
+        assert_eq!(rect[0].doc.as_deref(), Some("Its width."));
     }
 
     #[test]

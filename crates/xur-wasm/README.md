@@ -226,7 +226,7 @@ interface Field {
 	label: string; // #[label("...")], or the name
 	placeholder?: string; // #[placeholder("...")]
 	default?: unknown; // #[default(...)]
-	doc?: string; // a Rust field's doc comment
+	doc?: string; // the field's /// doc comment (a script's or a Rust type's)
 	input: Input;
 }
 type Input =
@@ -237,8 +237,8 @@ type Input =
 	| { kind: 'struct'; name: string; fields: Field[] }
 	// An enum's variants, a script's (`Shape { Empty, Circle(f64) }`) or a
 	// Rust one's (obf::Protection); `fields` are a data variant's settings
-	// (a struct input; positional fields are named 0, 1, ...), `docs` a Rust
-	// enum's variants' doc comments.
+	// (a struct input; positional fields are named 0, 1, ...), `docs` the
+	// variants' /// doc comments.
 	| {
 			kind: 'enum';
 			name: string;
