@@ -93,7 +93,7 @@ pub(crate) fn register(registry: &Registry) {
 /// reads, writes and scans at arbitrary addresses.
 #[cfg(feature = "mem-native")]
 fn register_native(registry: &Registry) {
-    registry.module("std::mem").ty::<Error>("Error");
+    registry.module("std::mem").ty::<Error>();
     registry
         .module("std::mem")
         .repr_enum("Protection", &[("Read", 1), ("Write", 2), ("Execute", 4)])

@@ -450,7 +450,7 @@ pub(crate) fn register(registry: &Registry) {
         );
 
         module
-            .ty::<SubscriberBuilder>("SubscriberBuilder")
+            .ty::<SubscriberBuilder>()
             .raw_method_sig(
                 "with_max_level",
                 RawSig::new()

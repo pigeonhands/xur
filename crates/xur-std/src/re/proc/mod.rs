@@ -177,7 +177,7 @@ fn register_in(registry: &Registry, proc: &mut ModuleBuilder<'_>) {
     })
     .named_function("protection_names", &["bits"], protection_names);
 
-    proc.ty::<Proc>("Process")
+    proc.ty_named::<Proc>("Process")
         .method("pid", |p: &Proc| p.0.pid())
         .method("parent_pid", |p: &Proc| p.0.parent_pid())
         .method("name", |p: &Proc| p.0.name().to_string_lossy().into_owned())
@@ -194,7 +194,7 @@ fn register_in(registry: &Registry, proc: &mut ModuleBuilder<'_>) {
             |cx, args| open_process(cx, args),
         );
 
-    proc.ty::<Handle>("Handle")
+    proc.ty::<Handle>()
         .method("pid", |h: &Handle| h.0.pid())
         .method("is_alive", |h: &Handle| h.0.is_alive())
         .method("suspend", |h: &Handle| h.0.suspend().map_err(error_text))

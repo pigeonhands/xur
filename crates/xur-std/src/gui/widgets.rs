@@ -16,7 +16,7 @@ use super::types::{EguiCtx, EguiUi, Texture, with_ctx, with_ui};
 static TEXTURES: Mutex<Option<HashMap<u64, TextureHandle>>> = Mutex::new(None);
 
 pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'_>) {
-    let mut ty = m.ty::<EguiCtx>("Ctx");
+    let mut ty = m.ty_named::<EguiCtx>("Ctx");
 
     ty.raw_method_sig(
         "window",
@@ -160,7 +160,7 @@ pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'
 }
 
 pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_>) {
-    let mut ty = m.ty::<EguiUi>("Ui");
+    let mut ty = m.ty_named::<EguiUi>("Ui");
 
     ty.named_method("label", &["text"], |wrapper: &EguiUi, text: XurStr| {
         wrapper.ui().label(&*text);

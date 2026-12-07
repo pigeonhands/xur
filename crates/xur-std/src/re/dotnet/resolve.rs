@@ -11,7 +11,7 @@ use hao::Module;
 use hao::dotnet::module::resolver::{AssemblyLoadResult as HaoLoadResult, AssemblyResolver};
 use hao::error::HaoError;
 use hao::sync::Shared;
-use xur_runtime::{Raise, RuntimeError, XurFn};
+use xur_runtime::{RuntimeError, XurFn};
 
 use crate::error_text;
 
@@ -89,26 +89,28 @@ impl AssemblyResolver for XurAssemblyResolver<'_> {
 }
 
 /// `Module.load_dependencies(resolve)` — resolve every assembly reference by calling
-/// `resolve(name)`, which returns an [`AssemblyLoadResult`]. Returns the module for
-/// chaining. A typed callback ([`XurFn`]): it carries its own invocation handle, so
-/// this needs no `Context`.
+/// `resolve(name)`, which returns an [`AssemblyLoadResult`]. On success returns the
+/// module (for chaining); on failure returns `Err` — resolving arbitrary dependencies
+/// routinely hits an empty/invalid module, which a script can handle. A typed callback
+/// ([`XurFn`]): it carries its own invocation handle, so this needs no `Context`.
 pub(super) fn load_dependencies(
     module: &super::DotnetModule,
     resolve: Resolver,
-) -> Raise<super::DotnetModule> {
+) -> Result<super::DotnetModule, String> {
     let mut resolver = XurAssemblyResolver {
         resolve: &resolve,
         cache: Vec::new(),
         error: None,
     };
     let result = module.0.lock().unwrap().load_dependencies(&mut resolver);
-    Raise(match result {
+    match result {
         Ok(()) => Ok(module.clone()),
         // A xur error in the callback wins over the hao sentinel; otherwise it is a
         // genuine hao failure (e.g. the returned module was empty/invalid).
         Err(e) => Err(resolver
             .error
             .take()
-            .unwrap_or_else(|| RuntimeError::new(error_text(e)))),
-    })
+            .map(|err| err.to_string())
+            .unwrap_or_else(|| error_text(e))),
+    }
 }

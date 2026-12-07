@@ -21,7 +21,7 @@ impl std::fmt::Display for Error {
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::regex", |module| {
-        module.ty::<Error>("Error");
+        module.ty::<Error>();
         module.named_function("new", &["pattern"], |pattern: XurStr| {
             regex::Regex::new(&pattern)
                 .map(|re| Regex(Arc::new(re)))
@@ -29,7 +29,7 @@ pub(crate) fn register(registry: &Registry) {
         });
 
         module
-            .ty::<Regex>("Regex")
+            .ty::<Regex>()
             .named_method("is_match", &["text"], |re: &Regex, text: XurStr| {
                 re.0.is_match(&text)
             })

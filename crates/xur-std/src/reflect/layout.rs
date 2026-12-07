@@ -624,7 +624,7 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
             },
         );
     module
-        .ty::<Layout>("Layout")
+        .ty::<Layout>()
         .named_function("new", &["name"], |name: String| {
             Layout(Arc::new(LayoutData::empty(name, None)))
         })

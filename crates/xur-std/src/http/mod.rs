@@ -50,7 +50,7 @@ pub(crate) fn register(registry: &Registry) {
             );
 
         module
-            .ty::<RequestBuilder>("RequestBuilder")
+            .ty::<RequestBuilder>()
             .named_method(
                 "header",
                 &["name", "value"],
@@ -114,7 +114,7 @@ pub(crate) fn register(registry: &Registry) {
             .raw_method_sig("send", RawSig::new().returns(response()), rb_send);
 
         module
-            .ty::<Response>("Response")
+            .ty::<Response>()
             .method("status", |r: &Response| r.status as i64)
             .method("status_text", |r: &Response| r.status_text.clone())
             .method("url", |r: &Response| r.url.clone())

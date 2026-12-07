@@ -400,7 +400,7 @@ mod tests {
         );
         registry
             .module("app")
-            .ty::<Counter>("Counter")
+            .ty::<Counter>()
             .named_function("new", &["n"], |n: i64| Counter { n })
             .named_method("add", &["by"], |c: &Counter, by: i64| c.n + by)
             .named_function("double", &["c"], |c: &Counter| c.n * 2);

@@ -100,7 +100,7 @@ pub struct UnixListener(Arc<std::os::unix::net::UnixListener>);
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::net", |module| {
         module
-            .ty::<TcpListener>("TcpListener")
+            .ty::<TcpListener>()
             .named_function("bind", &["address"], |address: XurStr| {
                 net::TcpListener::bind(&*address)
                     .map(|listener| TcpListener(Arc::new(listener)))
@@ -118,7 +118,7 @@ pub(crate) fn register(registry: &Registry) {
                     .map(|a| a.to_string())
                     .map_err(IoError::from)
             });
-        let mut stream = module.ty::<TcpStream>("TcpStream");
+        let mut stream = module.ty::<TcpStream>();
         TcpStream::methods(&mut stream);
         stream.named_function("connect", &["address"], |address: XurStr| {
             let socket = net::TcpStream::connect(&*address).map_err(IoError::from)?;
@@ -126,7 +126,7 @@ pub(crate) fn register(registry: &Registry) {
         });
 
         module
-            .ty::<UdpSocket>("UdpSocket")
+            .ty::<UdpSocket>()
             .named_function("bind", &["address"], |address: XurStr| {
                 net::UdpSocket::bind(&*address)
                     .map(|socket| UdpSocket(Arc::new(socket)))
@@ -166,7 +166,7 @@ fn register_unix(module: &mut ModuleBuilder<'_>) {
     use std::os::unix::net as unix;
 
     module
-        .ty::<UnixListener>("UnixListener")
+        .ty::<UnixListener>()
         .named_function("bind", &["path"], |path: XurStr| {
             unix::UnixListener::bind(&*path)
                 .map(|listener| UnixListener(Arc::new(listener)))
@@ -176,7 +176,7 @@ fn register_unix(module: &mut ModuleBuilder<'_>) {
             let (socket, _) = listener.0.accept().map_err(IoError::from)?;
             UnixStream::new(socket).map_err(IoError::from)
         });
-    let mut stream = module.ty::<UnixStream>("UnixStream");
+    let mut stream = module.ty::<UnixStream>();
     UnixStream::methods(&mut stream);
     stream.named_function("connect", &["path"], |path: XurStr| {
         let socket = unix::UnixStream::connect(&*path).map_err(IoError::from)?;

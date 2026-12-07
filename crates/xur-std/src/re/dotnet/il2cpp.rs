@@ -179,7 +179,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     // --- Game methods ---
 
     il2cpp
-        .ty::<Il2CppGame>("Game")
+        .ty_named::<Il2CppGame>("Game")
         .method("types", |g: &Il2CppGame| -> Vec<Il2CppTypeView> {
             g.0.types().map(|tv| snapshot_type(&g.0, tv)).collect()
         })
@@ -230,7 +230,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     // --- TypeView methods ---
 
     il2cpp
-        .ty::<Il2CppTypeView>("TypeView")
+        .ty_named::<Il2CppTypeView>("TypeView")
         .method("name", |tv: &Il2CppTypeView| -> String {
             let types: Vec<_> = tv.game.types().collect();
             types
@@ -357,7 +357,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     // --- FieldView / MethodView read-only accessors ---
 
     il2cpp
-        .ty::<Il2CppFieldInfo>("FieldView")
+        .ty_named::<Il2CppFieldInfo>("FieldView")
         .method("name", |f: &Il2CppFieldInfo| f.name.clone())
         .method("type_name", |f: &Il2CppFieldInfo| f.type_name.clone())
         .method("is_static", |f: &Il2CppFieldInfo| f.is_static)
@@ -366,7 +366,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         });
 
     il2cpp
-        .ty::<Il2CppMethodInfo>("MethodView")
+        .ty_named::<Il2CppMethodInfo>("MethodView")
         .method("name", |m: &Il2CppMethodInfo| m.name.clone())
         .method("return_type", |m: &Il2CppMethodInfo| m.return_type.clone())
         .method("is_static", |m: &Il2CppMethodInfo| m.is_static)

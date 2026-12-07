@@ -47,7 +47,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
 
     // --- Runtime methods ---
 
-    rt.ty::<DotnetRuntime>("Runtime")
+    rt.ty_named::<DotnetRuntime>("Runtime")
         .method("backend", |r: &DotnetRuntime| -> String {
             format!("{:?}", r.0.backend())
         })

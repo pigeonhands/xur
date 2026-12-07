@@ -287,12 +287,14 @@ impl ModuleBuilder<'_> {
         self
     }
 
-    /// Registers the type with facet shape `shape` as `name`, without its
-    /// Rust type: values of it passed to Xur become records of this type,
-    /// which written types can check and which display with its name. For
-    /// registering every type reachable from some shape, such as a
-    /// library's.
-    pub fn shape_type(&mut self, name: &str, shape: &'static Shape) -> NativeTypeId {
+    /// Registers the type with facet shape `shape` as `name`, without its Rust
+    /// type: values of it passed to Xur use the record layout but are **tagged
+    /// with this concrete type** ([`Record::ty`](crate::value::Record::ty)), so
+    /// they are nominally typechecked and display with its name — not the
+    /// untyped `record` primitive. For registering every type reachable from
+    /// some shape, such as a library's. Returns `&mut Self` so calls can be
+    /// chained; use [`shape_ty`](Self::shape_ty) when the Xur name is the type's own.
+    pub fn shape_type(&mut self, name: &str, shape: &'static Shape) -> &mut Self {
         let module = self.module;
         self.registry.with_inner(|inner| {
             let id = NativeTypeId(inner.types.len() as u32);
@@ -304,8 +306,18 @@ impl ModuleBuilder<'_> {
                 explicit_variants: None,
             });
             inner.modules[module].types.push(id);
-            id
-        })
+        });
+        self
+    }
+
+    /// Registers type `T` by its facet shape under its own type name — the
+    /// shape sibling of [`ty`](Self::ty): `ty` registers an opaque native
+    /// object (holding the Rust value, with methods), whereas this registers a
+    /// reflected record/enum (scripts construct and match it, no methods), the
+    /// common case of [`shape_type`](Self::shape_type) where the Xur name
+    /// matches the Rust type. Use `shape_type` to register under a different name.
+    pub fn shape_ty<T: Facet<'static>>(&mut self) -> &mut Self {
+        self.shape_type(T::SHAPE.type_identifier, T::SHAPE)
     }
 
     /// Registers a `#[repr(inttype)]` enum whose variants are integer
@@ -353,9 +365,18 @@ impl ModuleBuilder<'_> {
         }
     }
 
+    /// Registers the Rust type `T` as a native object under its own type name
+    /// — the common case of [`ty_named`](Self::ty_named) where the Xur name
+    /// matches the Rust type. Use `ty_named` to register under a different name.
+    pub fn ty<T: Facet<'static> + Clone + Send + 'static>(&mut self) -> TypeBuilder<'_, T> {
+        self.ty_named(T::SHAPE.type_identifier)
+    }
+
     /// Registers the Rust type `T` as `name`. Values of `T` passed to Xur
-    /// become native objects holding the Rust value.
-    pub fn ty<T: Facet<'static> + Clone + Send + 'static>(
+    /// become native objects holding the Rust value (opaque, with methods),
+    /// unlike [`shape_ty`](Self::shape_ty) which registers a transparent
+    /// reflected type. See [`ty`](Self::ty) for the auto-named shorthand.
+    pub fn ty_named<T: Facet<'static> + Clone + Send + 'static>(
         &mut self,
         name: &str,
     ) -> TypeBuilder<'_, T> {

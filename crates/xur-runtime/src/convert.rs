@@ -555,8 +555,8 @@ pub use Option::None;
         )
         .unwrap();
         let registry = Registry::new();
-        registry.module("geo").ty::<Point>("Point");
-        registry.module("geo").shape_type("Drawing", Drawing::SHAPE);
+        registry.module("geo").ty::<Point>();
+        registry.module("geo").shape_ty::<Drawing>();
         Cx(program.lang_items(), registry)
     }
 

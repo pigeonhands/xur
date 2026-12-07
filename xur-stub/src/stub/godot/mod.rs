@@ -33,7 +33,7 @@ pub(super) enum GodotError {
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::stub::godot", |m| {
-        m.shape_type("GodotError", GodotError::SHAPE);
+        m.shape_ty::<GodotError>();
 
         init::register(m);
         lifecycle::register(m);

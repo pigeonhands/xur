@@ -24,17 +24,26 @@ use std::sync::{Arc, Mutex};
 
 use facet::Facet;
 use hao_obf::protections::{
-    anti_debug::AntiDebug, anti_ildasm::AntiIlDasm, anti_tamper::AntiTamper, constants::Constants,
-    controlflow::ControlFlow, reference_proxy::ReferenceProxy, rename::Rename,
+    anti_debug::AntiDebug, anti_ildasm::AntiIlDasm, anti_tamper::AntiTamper,
+    arithmetic::Arithmetic, constant_pool::ConstantPool, constants::Constants,
+    controlflow::ControlFlow, mba::Mba, opaque::OpaquePredicates,
+    opaque_field::OpaqueFieldPredicates, reference_proxy::ReferenceProxy, rename::Rename,
     resources::Resources, typescramble::TypeScramble,
 };
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{Raise, Registry, RuntimeError, XurFn, XurStr};
+use xur_runtime::{Registry, XurFn, XurStr};
 
 use crate::error_text;
 
 /// A script-defined protection pass: `fn(module)`.
 type XurPass = XurFn<fn(super::DotnetModule)>;
+
+/// A progress subscriber installed with `Obfuscator.on_progress`: `fn(event)`,
+/// called as each protection runs. The event is hao-obf's reflected
+/// `ProgressEvent` (surfaced through the reflect walk, so scripts match its
+/// variants directly). The callback observes only — it must not touch the
+/// module being obfuscated (it is locked for the duration).
+type ObfProgress = XurFn<fn(hao_obf::pipeline::ProgressEvent)>;
 
 /// A built-in obfuscation protection to add via [`Obfuscator`]`.add`. Thread-safe
 /// (plain config data or a marker), unlike the `Box<dyn Protection>` the real
@@ -52,6 +61,19 @@ pub enum Protection {
     AntiIlDasm,
     AntiTamper,
     Resources,
+    /// Mixed Boolean-Arithmetic: replace a binary op with an equal mixed
+    /// bitwise/arithmetic expression.
+    Mba,
+    /// Integer constant mutation: each `ldc.i4` becomes an equivalent
+    /// arithmetic expression.
+    Arithmetic,
+    /// Prefix each method with an always-true opaque predicate guarding its body.
+    OpaquePredicates,
+    /// Like [`OpaquePredicates`](Self::OpaquePredicates), but the guard reads an
+    /// injected static field.
+    OpaqueFieldPredicates,
+    /// Collect integer literals into a static array accessed by index.
+    ConstantPool,
     #[cfg(feature = "re-dotnet-obf-integrity")]
     Integrity,
 }
@@ -64,6 +86,8 @@ struct ObfSpec {
     /// Script-defined protections: `(name, callback)`. Each is called with the
     /// module after the built-in passes run.
     xur_passes: Vec<(String, XurPass)>,
+    /// A progress subscriber, if installed with `on_progress`.
+    on_progress: Option<ObfProgress>,
 }
 
 /// An obfuscation pipeline: start from [`new`] (empty) or [`all`] (the default
@@ -108,6 +132,11 @@ fn build(s: &ObfSpec) -> hao_obf::Obfuscator {
             Protection::AntiIlDasm => o.add_protection(AntiIlDasm::default()),
             Protection::AntiTamper => o.add_protection(AntiTamper::default()),
             Protection::Resources => o.add_protection(Resources::default()),
+            Protection::Mba => o.add_protection(Mba),
+            Protection::Arithmetic => o.add_protection(Arithmetic),
+            Protection::OpaquePredicates => o.add_protection(OpaquePredicates),
+            Protection::OpaqueFieldPredicates => o.add_protection(OpaqueFieldPredicates),
+            Protection::ConstantPool => o.add_protection(ConstantPool),
             #[cfg(feature = "re-dotnet-obf-integrity")]
             Protection::Integrity => {
                 o.add_protection(hao_obf::protections::integrity::Integrity::default())
@@ -142,7 +171,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         });
 
     {
-        let mut ty = obf.ty::<Obfuscator>("Obfuscator");
+        let mut ty = obf.ty::<Obfuscator>();
         ty.named_method("add", &["protection"], |o: &Obfuscator, p: Protection| {
             push(o, p)
         })
@@ -162,23 +191,53 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             },
         )
         .named_method(
+            "on_progress",
+            &["body"],
+            |o: &Obfuscator, body: ObfProgress| -> Obfuscator {
+                o.0.lock().unwrap().on_progress = Some(body);
+                o.clone()
+            },
+        )
+        .named_method(
             "obfuscate",
             &["module"],
-            |o: &Obfuscator, module: super::DotnetModule| -> Raise<()> {
-                Raise((|| {
+            |o: &Obfuscator, module: super::DotnetModule| -> Result<(), String> {
+                (|| {
                     // Clone the spec so the lock is released before the passes run.
                     let spec = o.0.lock().unwrap().clone();
-                    build(&spec)
-                        .obfuscate(&mut module.0.lock().unwrap())
-                        .map_err(|e| RuntimeError::new(error_text(e)))?;
+                    let built = build(&spec);
+                    {
+                        let mut m = module.0.lock().unwrap();
+                        match &spec.on_progress {
+                            // Route through `obfuscate_with` so each event reaches
+                            // the subscriber; a callback error is stashed (the sink
+                            // can't abort mid-run) and surfaced once the run ends.
+                            Some(body) => {
+                                let mut cb_err: Option<String> = None;
+                                let mut sink = |e: &hao_obf::pipeline::ProgressEvent| {
+                                    if cb_err.is_none()
+                                        && let Err(err) = body.call(e.clone())
+                                    {
+                                        cb_err = Some(err.to_string());
+                                    }
+                                };
+                                built
+                                    .obfuscate_with(&mut m, &mut sink)
+                                    .map_err(error_text)?;
+                                if let Some(err) = cb_err {
+                                    return Err(err);
+                                }
+                            }
+                            None => built.obfuscate(&mut m).map_err(error_text)?,
+                        }
+                    }
                     // Then the script-defined protections, over the (unlocked) module.
                     for (name, body) in &spec.xur_passes {
-                        body.call(module.clone()).map_err(|e| {
-                            RuntimeError::new(format!("xur protection `{name}`: {e}"))
-                        })?;
+                        body.call(module.clone())
+                            .map_err(|e| format!("xur protection `{name}`: {e}"))?;
                     }
                     Ok(())
-                })())
+                })()
             },
         )
         .named_method(

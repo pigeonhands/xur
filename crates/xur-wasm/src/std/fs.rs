@@ -85,7 +85,7 @@ pub fn register(registry: &Registry, fs: &SharedFs) {
     let open_fs = fs.clone();
     let create_fs = fs.clone();
     module
-        .ty::<File>("File")
+        .ty::<File>()
         .named_function(
             "open",
             &["path"],

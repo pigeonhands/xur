@@ -94,7 +94,7 @@ impl std::fmt::Display for Error {
 
 pub(crate) fn register(registry: &Registry) {
     let mut m = registry.module("std::io");
-    m.ty::<Error>("Error");
+    m.ty::<Error>();
     let sig = || RawSig::new().param("format", "str").rest("args", "any");
     m.raw_function_sig("print", sig(), |cx, args| print(cx, args, ""))
         .raw_function_sig("println", sig(), |cx, args| print(cx, args, "\n"))

@@ -12,7 +12,7 @@ pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::stub::re::unity::time", |m| {
         use hao_il2cpp_unity::time;
 
-        m.shape_type("TimeError", TimeError::SHAPE);
+        m.shape_ty::<TimeError>();
 
         m.function("scale", || -> f64 { time::scale().unwrap_or(1.0) as f64 });
 

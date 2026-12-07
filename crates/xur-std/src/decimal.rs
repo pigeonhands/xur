@@ -75,9 +75,9 @@ impl XurDecimal {
 pub(crate) fn register(registry: &Registry) {
     let mut m = registry.module("std::decimal");
 
-    m.ty::<Error>("Error");
+    m.ty::<Error>();
 
-    m.ty::<XurDecimal>("Decimal")
+    m.ty_named::<XurDecimal>("Decimal")
         .method("scale", |d: &XurDecimal| -> i64 { d.0.scale() as i64 })
         .method("is_sign_negative", |d: &XurDecimal| -> bool {
             d.0.is_sign_negative()

@@ -338,18 +338,35 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     register_flags(registry);
     register_entries(registry);
 
-    dotnet.ty::<DotnetToken>("MemberToken");
-    dotnet.ty::<DotnetTypeSig>("TypeSigDef");
-    dotnet.ty::<DotnetMethodSig>("MethodSigDef");
-    // The `load_dependencies` callback's return enum. Registered with `shape_type`
-    // (not `ty`) so a script-constructed value (a record) converts back through
-    // `from_value`; its `Loaded(Module)` field round-trips as the native `Module`.
-    dotnet.shape_type(
-        "AssemblyLoadResult",
-        <resolve::AssemblyLoadResult as facet::Facet>::SHAPE,
-    );
     dotnet
-        .ty::<DotnetTypeRef>("BaseTypeRef")
+        .ty_named::<DotnetToken>("MemberToken")
+        // The member's simple name (no namespace / declaring type).
+        .method("name", |t: &DotnetToken| t.0.name())
+        // The type that declares this member, if any (none for a type token).
+        .method(
+            "declaring_type",
+            |t: &DotnetToken| -> Option<DotnetTypeRef> { t.0.declaring_type().map(DotnetTypeRef) },
+        )
+        // A method operand's declared parameter count, excluding `this`.
+        .method("param_count", |t: &DotnetToken| -> Option<i64> {
+            t.0.param_count().map(|n| n as i64)
+        })
+        // Whether the method operand is an instance method.
+        .method("has_this", |t: &DotnetToken| t.0.has_this())
+        // Whether the method operand returns a value (not `void`).
+        .method("returns_value", |t: &DotnetToken| -> Option<bool> {
+            t.0.returns_value()
+        })
+        // Whether the member is a constructor (`.ctor`).
+        .method("is_ctor", |t: &DotnetToken| t.0.is_ctor());
+    dotnet.ty_named::<DotnetTypeSig>("TypeSigDef");
+    dotnet.ty_named::<DotnetMethodSig>("MethodSigDef");
+    // The `load_dependencies` callback's return enum. Registered by shape (not
+    // `ty`) so a script-constructed value (a record) converts back through
+    // `from_value`; its `Loaded(Module)` field round-trips as the native `Module`.
+    dotnet.shape_ty::<resolve::AssemblyLoadResult>();
+    dotnet
+        .ty_named::<DotnetTypeRef>("BaseTypeRef")
         .method("full_name", |t: &DotnetTypeRef| t.0.full_name())
         .method("name", |t: &DotnetTypeRef| t.0.name())
         .method("namespace", |t: &DotnetTypeRef| t.0.namespace())
@@ -411,7 +428,7 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     // --- read-only module methods ---
 
     dotnet
-        .ty::<DotnetModule>("Module")
+        .ty_named::<DotnetModule>("Module")
         .method("name", |m: &DotnetModule| m.0.lock().unwrap().name())
         .named_method(
             "find_method",
@@ -818,7 +835,7 @@ fn register_flags(registry: &Registry) {
 
 fn register_type_def_methods(dotnet: &mut ModuleBuilder<'_>) {
     dotnet
-        .ty::<DotnetTypeDef>("TypeDefEntry")
+        .ty_named::<DotnetTypeDef>("TypeDefEntry")
         .method("token", |t: &DotnetTypeDef| body::token(0x02, t.0.rid()))
         .method("name", |t: &DotnetTypeDef| t.0.get().name.clone())
         .method("namespace", |t: &DotnetTypeDef| t.0.get().namespace.clone())
@@ -929,7 +946,7 @@ fn register_type_def_methods(dotnet: &mut ModuleBuilder<'_>) {
 
 fn register_method_entry_methods(dotnet: &mut ModuleBuilder<'_>) {
     dotnet
-        .ty::<DotnetMethodEntry>("MethodEntry")
+        .ty_named::<DotnetMethodEntry>("MethodEntry")
         .method("name", |m: &DotnetMethodEntry| m.0.get().name.clone())
         .method("token", |m: &DotnetMethodEntry| {
             body::token(0x06, m.0.rid())
@@ -1001,7 +1018,7 @@ fn register_method_body(dotnet: &mut ModuleBuilder<'_>) {
 
 fn register_field_methods(dotnet: &mut ModuleBuilder<'_>) {
     dotnet
-        .ty::<DotnetField>("FieldEntry")
+        .ty_named::<DotnetField>("FieldEntry")
         .method("token", |f: &DotnetField| body::token(0x04, f.0.rid()))
         .method("name", |f: &DotnetField| f.0.get().name.clone())
         .method("is_static", |f: &DotnetField| f.0.get().is_static())
@@ -1022,7 +1039,7 @@ fn register_field_methods(dotnet: &mut ModuleBuilder<'_>) {
 
 fn register_property_event_param(dotnet: &mut ModuleBuilder<'_>) {
     dotnet
-        .ty::<DotnetProperty>("PropertyEntry")
+        .ty_named::<DotnetProperty>("PropertyEntry")
         .method("name", |p: &DotnetProperty| p.0.get().name.clone())
         .method("flags", |p: &DotnetProperty| p.0.get().flags.bits() as i64)
         .method(
@@ -1042,7 +1059,7 @@ fn register_property_event_param(dotnet: &mut ModuleBuilder<'_>) {
         });
 
     dotnet
-        .ty::<DotnetEvent>("EventEntry")
+        .ty_named::<DotnetEvent>("EventEntry")
         .method("name", |e: &DotnetEvent| e.0.get().name.clone())
         .method("flags", |e: &DotnetEvent| e.0.get().flags.bits() as i64)
         .method("event_type", |e: &DotnetEvent| -> Option<DotnetTypeRef> {
@@ -1059,7 +1076,7 @@ fn register_property_event_param(dotnet: &mut ModuleBuilder<'_>) {
         });
 
     dotnet
-        .ty::<DotnetParam>("ParamEntry")
+        .ty_named::<DotnetParam>("ParamEntry")
         .method("name", |p: &DotnetParam| p.0.get().name.clone())
         .method("sequence", |p: &DotnetParam| p.0.get().sequence as i64)
         .method("flags", |p: &DotnetParam| p.0.get().flags.bits() as i64)

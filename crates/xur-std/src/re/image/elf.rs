@@ -15,7 +15,7 @@ use crate::re::flags::register_flags;
 use crate::re::native::{bytes_sig, open_bytes, open_path, path_sig};
 
 pub(super) fn register(elf: &mut ModuleBuilder<'_>) {
-    elf.ty::<ElfFile<'static>>("ElfFile")
+    elf.ty::<ElfFile<'static>>()
         .raw_function_sig(
             "parse",
             bytes_sig::<ElfFile<'static>>("data"),
@@ -83,7 +83,7 @@ pub(super) fn register(elf: &mut ModuleBuilder<'_>) {
 /// `elf::ImageDef`: build a shared object from scratch, and `elf::dynamic_proxy`
 /// for a forwarding `.so`. Mirrors `pe::ImageDef`.
 fn register_image_def(elf: &mut ModuleBuilder<'_>) {
-    elf.ty::<ElfImageDef>("ImageDef")
+    elf.ty_named::<ElfImageDef>("ImageDef")
         .named_function(
             "new_shared",
             &["class", "machine"],

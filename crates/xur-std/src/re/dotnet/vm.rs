@@ -184,7 +184,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         }))
     });
 
-    vm.ty::<VmValue>("Value")
+    vm.ty_named::<VmValue>("Value")
         .method("as_i32", |v: &VmValue| -> Option<i32> {
             match v.0 {
                 VmVal::I32(n) => Some(n),

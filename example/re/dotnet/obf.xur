@@ -4,6 +4,7 @@
 //
 // Builds a small assembly with a string literal, then applies string/constant
 // encryption and control-flow obfuscation and writes the protected image.
+// `on_progress` subscribes to the run's events (what each protection changed).
 
 use std::io;
 use std::re::dotnet;
@@ -28,8 +29,16 @@ fn main() -> Result<()> {
     // Build a pipeline from configured protections and apply it in place.
     let o = obf::new()
         .add(obf::Protection::Constants(obf::Constants { strings: true, numbers: true, arrays: false }))
-        .add(obf::Protection::ControlFlow(obf::ControlFlow { mode: obf::Mode::Switch }));
-    o.obfuscate(module);
+        .add(obf::Protection::ControlFlow(obf::ControlFlow { mode: obf::Mode::Switch }))
+        // Subscribe to progress events: each protection reports a count of what
+        // it changed (e.g. "literals encrypted", "methods flattened").
+        .on_progress(|e| {
+            match e {
+                obf::ProgressEvent::Report { count, detail } => io::println("  {} {}", count, detail),
+                _ => {}
+            }
+        });
+    o.obfuscate(module)?;
 
     // `write` applies the protections' writer hooks.
     let data = o.write(module)?;

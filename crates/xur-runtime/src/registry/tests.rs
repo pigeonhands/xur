@@ -28,7 +28,7 @@ fn registry() -> Registry {
         .function("describe", |name: String, n: u8| format!("{name}#{n}"));
     registry
         .module("geo")
-        .ty::<Point>("Point")
+        .ty::<Point>()
         .function("new", |x: f64, y: f64| Point { x, y })
         .method("norm", |p: &Point| p.x.hypot(p.y))
         .method_mut("scale", |p: &mut Point, k: f64| {
@@ -258,11 +258,10 @@ fn named_methods_put_self_first() {
         n: i64,
     }
     let registry = Registry::new();
-    registry.module("t").ty::<Counter>("Counter").named_method(
-        "add",
-        &["by"],
-        |c: &Counter, by: i64| c.n + by,
-    );
+    registry
+        .module("t")
+        .ty::<Counter>()
+        .named_method("add", &["by"], |c: &Counter, by: i64| c.n + by);
     registry.builtin(BuiltinType::Str).named_method(
         "repeat_n",
         &["times"],
@@ -285,7 +284,7 @@ fn type_shapes_carry_doc_comments() {
         size: i64,
     }
     let registry = Registry::new();
-    registry.module("t").ty::<Box2>("Box2");
+    registry.module("t").ty::<Box2>();
     let id = registry.type_id_by_name("Box2").unwrap();
     let shape = registry.type_shape(id);
     assert_eq!(shape.doc, [" A thing with a size."]);
@@ -306,7 +305,7 @@ fn type_doc_and_variant_doc_read_facet_comments() {
         Plain,
     }
     let registry = Registry::new();
-    registry.module("t").ty::<Mood>("Mood");
+    registry.module("t").ty::<Mood>();
     let id = registry.type_id_by_name("Mood").unwrap();
     // Type-level and documented-variant docs come through, joined and trimmed.
     assert_eq!(registry.type_doc(id).as_deref(), Some("A greeting mood."));
@@ -422,8 +421,10 @@ fn enums_only_convert_from_their_own_values() {
     }
 
     let registry = Registry::new();
-    registry.module("t").shape_type("Builder", Builder::SHAPE);
-    registry.module("t").shape_type("List", List::SHAPE);
+    registry
+        .module("t")
+        .shape_ty::<Builder>()
+        .shape_ty::<List>();
     let cx = TestCx::new(&registry, TEST_PRELUDE);
 
     let list_new = into_value(&cx, List::New).unwrap();

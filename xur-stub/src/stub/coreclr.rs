@@ -215,7 +215,7 @@ fn safe_call_native_float(ptr: usize, args: &[u64]) -> Result<f64, RuntimeError>
 pub(crate) fn register(registry: &Registry) {
     init_probe();
     registry.lazy_module("std::stub::coreclr", |m| {
-        m.ty::<Error>("Error");
+        m.ty::<Error>();
         m.function("null", || -> ManagedObject { ManagedObject(0) });
 
         m.named_function("from_address", &["addr"], |addr: i64| -> ManagedObject {
@@ -268,7 +268,7 @@ pub(crate) fn register(registry: &Registry) {
 }
 
 fn register_runtime(m: &mut ModuleBuilder<'_>) {
-    m.ty::<CoreClrRuntime>("Runtime")
+    m.ty_named::<CoreClrRuntime>("Runtime")
         .named_method(
             "method",
             &["assembly", "type_name", "method"],
@@ -334,7 +334,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
 }
 
 fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
-    m.ty::<MethodPtr>("MethodPtr")
+    m.ty::<MethodPtr>()
         .raw_method_sig("call", call_sig("i64"), |_cx, args| {
             if args.is_empty() {
                 return Err(RuntimeError::new("`call` takes at least self"));
@@ -594,7 +594,7 @@ fn call_sig(ret: impl Into<TypeDesc>) -> RawSig {
 }
 
 fn register_managed_object(m: &mut ModuleBuilder<'_>) {
-    m.ty::<ManagedObject>("ManagedObject")
+    m.ty::<ManagedObject>()
         .method("address", |o: &ManagedObject| -> i64 { o.0 as i64 })
         .method("is_null", |o: &ManagedObject| -> bool { o.0 == 0 })
         // Null-safe accessor: `Some(obj)` when the pointer is non-null, `None`
@@ -677,7 +677,7 @@ fn register_managed_object(m: &mut ModuleBuilder<'_>) {
 }
 
 fn register_captured_ref(m: &mut ModuleBuilder<'_>) {
-    m.ty::<CapturedRef>("CapturedRef")
+    m.ty::<CapturedRef>()
         .method("get", |c: &CapturedRef| -> ManagedObject {
             ManagedObject(c.0.load(Ordering::Relaxed))
         });

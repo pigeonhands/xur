@@ -52,11 +52,11 @@ pub(crate) fn register(registry: &Registry) {
             });
 
         module
-            .ty::<Instant>("Instant")
+            .ty::<Instant>()
             .method("elapsed", |i: &Instant| Duration(i.0.elapsed()));
 
         module
-            .ty::<Duration>("Duration")
+            .ty::<Duration>()
             .method("secs", |d: &Duration| d.0.as_secs() as i64)
             .method("millis", |d: &Duration| d.0.as_millis() as i64)
             .method("micros", |d: &Duration| d.0.as_micros() as i64)

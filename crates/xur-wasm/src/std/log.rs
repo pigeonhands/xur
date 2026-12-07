@@ -38,7 +38,7 @@ pub fn register(registry: &Registry) {
 
         let installed = Arc::clone(&max);
         module
-            .ty::<SubscriberBuilder>("SubscriberBuilder")
+            .ty::<SubscriberBuilder>()
             .raw_function_returns::<SubscriberBuilder>("with_max_level", |cx, args| {
                 let level = level_arg(cx, args.get(1))?;
                 xur::runtime::convert::into_value(cx, SubscriberBuilder(level))

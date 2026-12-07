@@ -316,7 +316,7 @@ fn message<R: Facet<'static>>() -> RawSig {
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::cli", |module| {
-        module.ty::<Error>("Error");
+        module.ty::<Error>();
         // Imperative arg parser
         module.raw_function_sig(
             "args",

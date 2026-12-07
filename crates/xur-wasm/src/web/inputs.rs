@@ -27,11 +27,11 @@ macro_rules! inputs {
         pub fn register(module: &mut ModuleBuilder<'_>) {
             $(
                 module
-                    .ty::<$ty>($name)
+                    .ty_named::<$ty>($name)
                     .method("get", |input: &$ty| -> Dyn<T> { Dyn::new(input.0.clone()) });
             )*
             module
-                .ty::<File>("File")
+                .ty::<File>()
                 .method("get", |file: &File| -> Dyn<T> { Dyn::new(file.data.clone()) })
                 .method("name", |file: &File| -> String { file.name.clone() });
         }

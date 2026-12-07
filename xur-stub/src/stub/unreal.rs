@@ -177,9 +177,9 @@ impl std::fmt::Display for XurUnrealFunction {
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::stub::unreal", |m| {
-        m.ty::<Error>("Error");
+        m.ty::<Error>();
         // What init returns: a handle saying the SDK is set up.
-        m.ty::<XurUnrealSdk>("UnrealSdk");
+        m.ty_named::<XurUnrealSdk>("UnrealSdk");
         // init(version: int, text_base: ptr, text_size: int) -> Result<UnrealSdk>
         let init = RawSig::new()
             .param("version", "i64")
@@ -355,7 +355,7 @@ pub(crate) fn register(registry: &Registry) {
 
         // --- UObject type ---
 
-        m.ty::<XurUnrealObject>("UObject")
+        m.ty_named::<XurUnrealObject>("UObject")
             .named_function("name", &["obj"], |obj: &XurUnrealObject| -> String {
                 let sdk = get_sdk().expect("SDK not initialized");
                 unrealkit::UObject::new(obj.0, &sdk.names).name()
@@ -448,7 +448,7 @@ pub(crate) fn register(registry: &Registry) {
 
         // --- UClass type ---
 
-        m.ty::<XurUnrealClass>("UClass")
+        m.ty_named::<XurUnrealClass>("UClass")
             .named_function("name", &["cls"], |cls: &XurUnrealClass| -> String {
                 let sdk = get_sdk().expect("SDK not initialized");
                 unrealkit::UClass::new(cls.0, &sdk.names).name()
@@ -587,7 +587,7 @@ pub(crate) fn register(registry: &Registry) {
 
         // --- UProperty type ---
 
-        m.ty::<XurUnrealProperty>("UProperty")
+        m.ty_named::<XurUnrealProperty>("UProperty")
             .named_function("name", &["prop"], |prop: &XurUnrealProperty| -> String {
                 let sdk = get_sdk().expect("SDK not initialized");
                 unrealkit::FProperty::new(prop.0, &sdk.names).name()
@@ -653,7 +653,7 @@ pub(crate) fn register(registry: &Registry) {
 
         // --- UFunction type ---
 
-        m.ty::<XurUnrealFunction>("UFunction")
+        m.ty_named::<XurUnrealFunction>("UFunction")
             .named_function("name", &["f"], |f: &XurUnrealFunction| -> String {
                 let sdk = get_sdk().expect("SDK not initialized");
                 unrealkit::UFunction::new(f.0, &sdk.names).name()

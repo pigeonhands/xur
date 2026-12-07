@@ -27,7 +27,7 @@ impl std::fmt::Display for Error {
 
 pub(crate) fn register(registry: &Registry) {
     let mut m = registry.module("std::str");
-    m.ty::<Error>("Error");
+    m.ty::<Error>();
     m.named_function("chr", &["codepoint"], |n: u32| -> Result<String, Error> {
         char::from_u32(n)
             .map(|c| c.to_string())

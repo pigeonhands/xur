@@ -10,7 +10,7 @@
 //! let m = dotnet::parse(nuget::fetch("System.Runtime", "9.0.0.0")?)?;
 //! let imp = dotnet::parse(nuget::fetch("System.Runtime", "9.0.0.0", nuget::options().implementation())?)?;
 //! let json = dotnet::parse(nuget::package("Newtonsoft.Json")?.dll("Newtonsoft.Json")?)?;
-//! app.load_dependencies(nuget::resolve);   // each reference, from NuGet
+//! app.load_dependencies(nuget::resolve)?;  // each reference, from NuGet
 //! ```
 //!
 //! Requests go through `std::http`'s transport (ureq natively, the
@@ -295,7 +295,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         );
 
     nuget
-        .ty::<Fetch>("Fetch")
+        .ty::<Fetch>()
         .method("reference", |f: &Fetch| {
             f.with(|o| o.kind = Kind::Reference)
         })
@@ -325,7 +325,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         });
 
     nuget
-        .ty::<Package>("Package")
+        .ty::<Package>()
         .method("id", |p: &Package| p.id.clone())
         .method("version", |p: &Package| p.version.clone())
         .method("entries", |p: &Package| -> Vec<Entry> {
@@ -356,7 +356,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         );
 
     nuget
-        .ty::<Entry>("Entry")
+        .ty::<Entry>()
         .method("name", |e: &Entry| e.entry.name.clone())
         .method("size", |e: &Entry| e.entry.size as i64)
         .method("kind", |e: &Entry| classify(&e.entry.name).0)
@@ -365,7 +365,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .method("read", |e: &Entry| -> Result<Vec<u8>, String> { e.read() });
 
     nuget
-        .ty::<Assembly>("Assembly")
+        .ty::<Assembly>()
         .method("data", |a: &Assembly| -> Vec<u8> { a.data.to_vec() })
         .method("package", |a: &Assembly| a.package.clone())
         .method("version", |a: &Assembly| a.version.clone())

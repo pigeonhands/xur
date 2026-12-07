@@ -105,7 +105,7 @@ impl Events {
 
 pub fn register(registry: &Registry, render: &Render, events: &Events) {
     let mut module = registry.module("web");
-    module.ty::<Node>("Node");
+    module.ty::<Node>();
 
     let e = events.clone();
     module.raw_function_returns_xur("emit", XurType::UNIT, move |cx, args| {

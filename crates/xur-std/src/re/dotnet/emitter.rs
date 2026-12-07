@@ -20,7 +20,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         DotnetEmitter(Arc::new(Mutex::new(Some(hao::dotnet::il::Emitter::new()))))
     });
 
-    il.ty::<DotnetEmitter>("Emitter")
+    il.ty_named::<DotnetEmitter>("Emitter")
         .named_method("ldstr", &["s"], |e: &DotnetEmitter, s: String| {
             emit!(e).ldstr(&s);
         })

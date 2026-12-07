@@ -36,12 +36,12 @@ pub(super) fn register(registry: &Registry, pe: &mut ModuleBuilder<'_>) {
     let pe32_plus = <OptionalHeaderWindowsSpecificFields<Pe32Plus> as Facet>::SHAPE;
     registry.converter(pe32, windows_fields::<Pe32>);
     registry.converter(pe32_plus, windows_fields::<Pe32Plus>);
-    pe.shape_type("OptionalHeaderWindowsSpecificFields32", pe32);
-    pe.shape_type("OptionalHeaderWindowsSpecificFields64", pe32_plus);
+    pe.shape_type("OptionalHeaderWindowsSpecificFields32", pe32)
+        .shape_type("OptionalHeaderWindowsSpecificFields64", pe32_plus);
 
     // pewter's own `PEFile`, holding the bytes it borrows. Its fields are
     // read through facet; only the computed tables are methods.
-    pe.ty::<PEFile<'static>>("PEFile")
+    pe.ty::<PEFile<'static>>()
         .raw_function_sig("parse", bytes_sig::<PEFile<'static>>("data"), |cx, args| {
             open_bytes(cx, args, PEFile::parse)
         })
@@ -86,7 +86,7 @@ pub(super) fn register(registry: &Registry, pe: &mut ModuleBuilder<'_>) {
 
     // An editable image. Its fields are read through facet too; the methods
     // change it or compute things facet cannot.
-    pe.ty::<PEImageDef>("ImageDef")
+    pe.ty_named::<PEImageDef>("ImageDef")
         .named_function("new_dll", &["machine"], PEImageDef::new_dll)
         .named_function("parse", &["data"], |data: Vec<u8>| {
             PEImageDef::parse(&data).map_err(error_text)

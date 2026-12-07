@@ -81,7 +81,7 @@ pub(crate) fn register(registry: &Registry) {
                 Ok(names)
             },
         )
-        .ty::<File>("File")
+        .ty::<File>()
         .named_function("open", &["path"], |path: XurStr| {
             fs::File::open(&*path).map(File::new).map_err(IoError::from)
         })

@@ -23,7 +23,7 @@ impl std::fmt::Display for Error {
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::datetime", |module| {
-        module.ty::<Error>("Error");
+        module.ty::<Error>();
         module
             .function("now", || DateTime(chrono::Local::now().fixed_offset()))
             .function("utc_now", || DateTime(chrono::Utc::now().fixed_offset()))
@@ -50,7 +50,7 @@ pub(crate) fn register(registry: &Registry) {
             );
 
         module
-            .ty::<DateTime>("DateTime")
+            .ty::<DateTime>()
             .method("year", |d: &DateTime| d.0.year() as i64)
             .method("month", |d: &DateTime| d.0.month() as i64)
             .method("day", |d: &DateTime| d.0.day() as i64)

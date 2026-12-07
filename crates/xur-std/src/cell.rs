@@ -31,7 +31,7 @@ pub(crate) fn register(registry: &Registry) {
             },
         );
         module
-            .ty::<Cell>("Cell")
+            .ty::<Cell>()
             .method("get", |cell: &Cell| -> Dyn<T> {
                 Dyn::new(cell.0.read().unwrap_or_else(|p| p.into_inner()).clone())
             })

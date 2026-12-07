@@ -28,14 +28,31 @@ fn main() -> Result<()> {
     module.add_type(program);
 
     io::println("built-in deobfuscators: {}", deob::with_builtins().names());
+    // Every recognizer that can be selected by name (with_named / force_named).
+    io::println("protectors: {}", deob::protectors());
 
     // All built-ins, in place, then the generic engine cleanup.
     deob::deobfuscate(module)?;
     deob::simplify_methods(module);
     io::println("deobfuscated DeobDemo.dll ({} types)", module.all_types().len());
 
-    // Or pick/force a specific protector:
-    deob::new().force_confuser_ex().run(module);
-    io::println("forced ConfuserEx pass: ok");
+    // Run with a progress subscription: against a real sample these report the
+    // detected protector and per-pass counts (strings decrypted / methods
+    // unflattened). Here the module is plain, so only Begin/End fire.
+    deob::with_builtins()
+        .on_progress(|e| {
+            match e {
+                deob::ProgressEvent::Detected { name, confidence } => io::println("  detected {}", name),
+                deob::ProgressEvent::StringsDecrypted { count } => io::println("  decrypted {} string(s)", count),
+                deob::ProgressEvent::MethodsUnflattened { count } => io::println("  unflattened {} method(s)", count),
+                _ => {}
+            }
+        })
+        .run(module)?;
+
+    // Or pick a specific protector by name (here forced, so it runs even when
+    // detection doesn't recognize this plain module):
+    deob::new().force_named("Xenocode").run(module)?;
+    io::println("forced Xenocode pass: ok");
     Ok(())
 }

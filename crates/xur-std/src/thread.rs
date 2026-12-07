@@ -34,7 +34,7 @@ pub(crate) fn register(registry: &Registry) {
             .named_function("sleep", &["millis"], |millis: u64| {
                 thread::sleep(Duration::from_millis(millis))
             })
-            .ty::<JoinHandle>("JoinHandle")
+            .ty::<JoinHandle>()
             .method("join", |handle: &JoinHandle| -> Raise<Dyn<T>> {
                 Raise((|| {
                     let joined = lock(&handle.0)

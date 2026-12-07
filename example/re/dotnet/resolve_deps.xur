@@ -37,7 +37,7 @@ fn main() -> Result<()> {
         } else {
             AssemblyLoadResult::Ignore
         }
-    });
+    })?;
 
     io::println("dependencies resolved");
     Ok(())

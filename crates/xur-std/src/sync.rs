@@ -23,7 +23,7 @@ pub(crate) fn register(registry: &Registry) {
                 let (sender, receiver) = mpsc::channel();
                 (Sender(sender), Receiver(Arc::new(Mutex::new(receiver))))
             })
-            .ty::<Sender>("Sender")
+            .ty::<Sender>()
             .named_method(
                 "send",
                 &["value"],
@@ -35,7 +35,7 @@ pub(crate) fn register(registry: &Registry) {
                 },
             );
         module
-            .ty::<Receiver>("Receiver")
+            .ty::<Receiver>()
             .method("recv", |receiver: &Receiver| -> Opt<Dyn<T>> {
                 Opt(lock(&receiver.0).recv().ok().map(Dyn::new))
             })

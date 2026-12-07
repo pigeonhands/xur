@@ -835,7 +835,7 @@ fn marshal_call_result(
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::stub::il2cpp", |m| {
-        m.ty::<Error>("Error");
+        m.ty::<Error>();
         m.register_macro("il2cpp_proxy", super::il2cpp_proxy::Il2CppProxyExpander);
 
         // --- loaded() ---
@@ -867,7 +867,7 @@ pub(crate) fn register(registry: &Registry) {
         });
 
         // --- Il2Cpp methods ---
-        m.ty::<XurUnitySdk>("Runtime")
+        m.ty_named::<XurUnitySdk>("Runtime")
             .raw_method_sig(
                 "class",
                 RawSig::new()
@@ -922,7 +922,7 @@ pub(crate) fn register(registry: &Registry) {
             );
 
         // --- Class methods ---
-        m.ty::<XurUnityClass>("Class")
+        m.ty_named::<XurUnityClass>("Class")
             .raw_method_sig(
                 "field",
                 RawSig::new()
@@ -1018,7 +1018,7 @@ pub(crate) fn register(registry: &Registry) {
             });
 
         // --- Field methods ---
-        m.ty::<XurUnityField>("Field")
+        m.ty_named::<XurUnityField>("Field")
             .raw_method_sig(
                 "read",
                 RawSig::new()
@@ -1081,7 +1081,7 @@ pub(crate) fn register(registry: &Registry) {
             });
 
         // --- Method methods ---
-        m.ty::<XurUnityMethod>("Method")
+        m.ty_named::<XurUnityMethod>("Method")
             .raw_method_sig("invoke", invoke_sig(), |cx, args| {
                 if args.is_empty() {
                     return Err(RuntimeError::new("`invoke` takes (object, ...args)"));
@@ -1245,7 +1245,7 @@ pub(crate) fn register(registry: &Registry) {
                 },
             );
 
-        m.ty::<XurHookContext>("HookContext")
+        m.ty_named::<XurHookContext>("HookContext")
             .raw_method_sig(
                 "arg",
                 RawSig::new()
@@ -1366,7 +1366,7 @@ pub(crate) fn register(registry: &Registry) {
                 })())
             });
 
-        m.ty::<XurVoidBlockHook>("VoidBlockHook")
+        m.ty_named::<XurVoidBlockHook>("VoidBlockHook")
             .named_method(
                 "set_blocked",
                 &["blocked"],
@@ -1379,7 +1379,7 @@ pub(crate) fn register(registry: &Registry) {
             });
 
         // --- Image methods ---
-        m.ty::<XurUnityImage>("Image")
+        m.ty_named::<XurUnityImage>("Image")
             .method("name", |i: &XurUnityImage| -> String {
                 i.image().name().to_owned()
             })
@@ -1394,7 +1394,7 @@ pub(crate) fn register(registry: &Registry) {
             });
 
         // --- Object methods ---
-        m.ty::<XurUnityObject>("Object")
+        m.ty_named::<XurUnityObject>("Object")
             .method("address", |o: &XurUnityObject| -> i64 { o.0 as i64 })
             .method("is_null", |o: &XurUnityObject| -> bool { o.0 == 0 })
             .raw_method_sig(

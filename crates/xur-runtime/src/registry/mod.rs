@@ -8,7 +8,7 @@
 //!     .function("max", |a: i64, b: i64| a.max(b));
 //! registry
 //!     .module("geo")
-//!     .ty::<Point>("Point")
+//!     .ty::<Point>()
 //!     .function("new", |x: f64, y: f64| Point { x, y }) // `Point::new(1.0, 2.0)`
 //!     .method("norm", |p: &Point| p.x.hypot(p.y)) //     `p.norm()`
 //!     .method_mut("scale", |p: &mut Point, k: f64| { p.x *= k; p.y *= k });

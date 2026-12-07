@@ -49,7 +49,7 @@ fn write_at(bytes: &mut [u8], offset: usize, raw: &[u8]) -> RunResult<()> {
 }
 
 pub(crate) fn register(registry: &Registry) {
-    registry.module("std::bytes").ty::<Error>("Error");
+    registry.module("std::bytes").ty::<Error>();
     registry
         .module("std::bytes")
         .named_function("zeroed", &["len"], |len: usize| vec![0u8; len])

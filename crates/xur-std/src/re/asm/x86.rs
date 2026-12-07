@@ -178,7 +178,7 @@ fn format_with(syntax: &str, insn: &Instruction) -> RunResult<String> {
 // ── Instruction type ────────────────────────────────────────────────
 
 fn register_insn(x86: &mut ModuleBuilder<'_>) {
-    x86.ty::<Insn>("Instruction")
+    x86.ty_named::<Insn>("Instruction")
         // ── address & size ──
         .method("ip", |insn: &Insn| insn.0.ip())
         .method("next_ip", |insn: &Insn| insn.0.next_ip())

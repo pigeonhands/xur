@@ -39,7 +39,7 @@ fn main() -> Result<()> {
     io::println("Newtonsoft.Json: {} types", json.all_types().len());
 
     // Resolve its references from NuGet as hao loads them.
-    json.load_dependencies(nuget::resolve);
+    json.load_dependencies(nuget::resolve)?;
     io::println("dependencies loaded");
     Ok(())
 }

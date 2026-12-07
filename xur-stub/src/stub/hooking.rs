@@ -99,8 +99,8 @@ fn callback_entry(
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::stub::hooking", |m| {
-        m.ty::<XurSkip>("Skip");
-        m.ty::<HookError>("HookError");
+        m.ty_named::<XurSkip>("Skip");
+        m.ty::<HookError>();
 
         m.function("Skip", || -> XurSkip { XurSkip });
 
@@ -188,7 +188,7 @@ pub(crate) fn register(registry: &Registry) {
             xur_runtime::convert::into_value(cx, XurHook(Mutex::new(hook)))
         });
 
-        let mut ty = m.ty::<XurHook>("Hook");
+        let mut ty = m.ty_named::<XurHook>("Hook");
 
         ty.method("apply", |h: &XurHook| -> Result<(), HookError> {
             let mut guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;

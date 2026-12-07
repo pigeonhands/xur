@@ -4,13 +4,14 @@
 //! tokens for entries.
 
 use facet::Facet;
-use hao::dotnet::il::{Instruction, MemberToken, Operand, instruction_offsets};
+use hao::dotnet::il::{CallKind, Const, Instruction, MemberToken, Operand, instruction_offsets};
 use hao::prelude::*;
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{OneOf, OptionalArg};
 
 use super::WellKnownMethodArg;
-use super::types::DotnetMethodBody;
+use super::types::{DotnetMethodBody, DotnetToken};
+use crate::error_text;
 
 /// One instruction of a body, as `body.at(i)` / `body.list()` give it.
 #[derive(Facet, Clone)]
@@ -26,6 +27,72 @@ pub struct IlInstruction {
     pub token: Option<i64>,
     /// A branch's target, as a byte offset.
     pub target: Option<i64>,
+    /// Whether this is a call (`call`/`callvirt`/`newobj`/`calli`).
+    pub is_call: bool,
+    /// For a call, how it dispatches: `static`/`instance`/`virtual`/`ctor`.
+    pub call_kind: Option<String>,
+    /// For a call, the number of stack arguments it consumes (receiver included
+    /// for an instance `call`/`callvirt`).
+    pub arg_count: Option<i64>,
+    /// For a literal instruction (`ldc.*`/`ldstr`/`ldnull`), the value it pushes.
+    pub const_value: Option<Const>,
+}
+
+/// One recovered argument of a call site, from `MethodBody.call_arguments`.
+/// Projected from hao's `il::CallArg` (owned — the `Compute` run becomes xur
+/// `IlInstruction`s; the `Static` literal is the reflected hao [`Const`]).
+// Variant payloads are read by scripts through the reflected Facet shape, not by
+// Rust, so the compiler's dead-code pass can't see the use.
+#[allow(dead_code)]
+#[derive(Facet, Clone)]
+#[repr(u8)]
+pub enum CallArg {
+    /// A compile-time constant (a single literal push).
+    Static(Const),
+    /// A parameter slot (`ldarg.N`); `Arg(0)` is `this` for an instance method.
+    Arg(i64),
+    /// A local slot (`ldloc.N`).
+    Local(i64),
+    /// A computed argument: the contiguous run of instructions producing it,
+    /// starting at `start` in the body.
+    Compute {
+        start: i64,
+        instructions: Vec<IlInstruction>,
+    },
+}
+
+/// Projects a hao `il::CallArg`, building owned [`IlInstruction`]s for a
+/// computed arg's producing run (its absolute indices are `start..start+len`).
+fn project_call_arg(
+    a: hao::dotnet::il::CallArg<'_>,
+    body: &hao::dotnet::il::MethodBody,
+    offsets: &[u32],
+) -> CallArg {
+    use hao::dotnet::il::CallArg as H;
+    match a {
+        H::Static(c) => CallArg::Static(c),
+        H::Arg(n) => CallArg::Arg(i64::from(n)),
+        H::Local(n) => CallArg::Local(i64::from(n)),
+        H::Compute {
+            start,
+            instructions,
+        } => CallArg::Compute {
+            start: start as i64,
+            instructions: (start..start + instructions.len())
+                .filter_map(|i| info(body, offsets, i))
+                .collect(),
+        },
+    }
+}
+
+/// The dispatch kind of a call instruction as a lowercase word.
+fn call_kind_name(k: CallKind) -> &'static str {
+    match k {
+        CallKind::Static => "static",
+        CallKind::Instance => "instance",
+        CallKind::Virtual => "virtual",
+        CallKind::Ctor => "ctor",
+    }
 }
 
 /// The metadata token of an entry: its table in the top byte, its row below.
@@ -127,6 +194,10 @@ fn info(
             Operand::Target(l) => offsets.get(l.0).map(|&o| i64::from(o)),
             _ => None,
         },
+        is_call: instr.is_call(),
+        call_kind: instr.call_kind().map(|k| call_kind_name(k).to_owned()),
+        arg_count: instr.arg_count().map(|n| n as i64),
+        const_value: instr.const_value(),
     })
 }
 
@@ -194,9 +265,12 @@ fn calls(instr: &Instruction, m: WellKnownMethod) -> bool {
 }
 
 pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
-    dotnet.ty::<IlInstruction>("Instruction");
+    // Reflected return types for the IL-analysis queries, so scripts can match
+    // their variants (like `AssemblyLoadResult`, mod.rs).
+    dotnet.shape_ty::<Const>().shape_ty::<CallArg>();
+    dotnet.ty_named::<IlInstruction>("Instruction");
     dotnet
-        .ty::<DotnetMethodBody>("MethodBody")
+        .ty_named::<DotnetMethodBody>("MethodBody")
         .method("size", |b: &DotnetMethodBody| b.0.instructions.len() as i64)
         // `IL_xxxx: opcode operand`, one line per instruction.
         .method("instructions", |b: &DotnetMethodBody| -> Vec<String> {
@@ -247,6 +321,38 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                     .filter(|(_, i)| calls(i, m))
                     .map(|(i, _)| i as i64)
                     .collect()
+            },
+        )
+        // Indices of every call site (`call`/`callvirt`/`newobj`/`calli`).
+        .method("calls", |b: &DotnetMethodBody| -> Vec<i64> {
+            b.0.calls().map(|(i, _)| i as i64).collect()
+        })
+        // The arguments of the call at `index`, recovered by walking the stack
+        // back over straight-line code: one `CallArg` per argument, in call
+        // order (receiver first for instance calls). `None` if `index` is not a
+        // call or the prefix can't be balanced.
+        .named_method(
+            "call_arguments",
+            &["index"],
+            |b: &DotnetMethodBody, index: i64| -> Option<Vec<CallArg>> {
+                let offsets = instruction_offsets(&b.0.instructions);
+                let args = b.0.call_arguments(usize::try_from(index).ok()?)?;
+                Some(
+                    args.into_iter()
+                        .map(|a| project_call_arg(a, &b.0, &offsets))
+                        .collect(),
+                )
+            },
+        )
+        // Every `ldstr` string in the body.
+        .method("string_literals", |b: &DotnetMethodBody| -> Vec<String> {
+            b.0.string_literals().map(str::to_owned).collect()
+        })
+        // Every type/field/method token the body's operands reference.
+        .method(
+            "referenced_members",
+            |b: &DotnetMethodBody| -> Vec<DotnetToken> {
+                b.0.referenced_members().cloned().map(DotnetToken).collect()
             },
         )
         // Puts `other`'s instructions (an emitter's `finish()`) before `index`;
@@ -300,6 +406,15 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                     b.0.remove(at + added.len());
                 }
                 Ok(())
+            },
+        )
+        // Recomputes and stores `max_stack` after editing — pass whether the
+        // method returns a value so a trailing value is accounted for.
+        .named_method_mut(
+            "recompute_max_stack",
+            &["returns_value"],
+            |b: &mut DotnetMethodBody, returns_value: bool| -> Result<(), String> {
+                b.0.recompute_max_stack(returns_value).map_err(error_text)
             },
         );
 }

@@ -27,8 +27,8 @@ enum ShapeEnum {
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::test::native_enum", |m| {
-        m.ty::<TyEnum>("TyEnum");
-        m.shape_type("ShapeEnum", ShapeEnum::SHAPE);
+        m.ty::<TyEnum>();
+        m.shape_ty::<ShapeEnum>();
 
         m.function("ty_alpha", || -> TyEnum { TyEnum::Alpha });
         m.named_function("ty_beta", &["s"], |s: String| -> TyEnum { TyEnum::Beta(s) });
