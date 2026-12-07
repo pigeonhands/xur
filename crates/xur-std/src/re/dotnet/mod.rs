@@ -737,6 +737,26 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         },
     );
 
+    dotnet.named_function(
+        "static_constructor",
+        &["body"],
+        |body: DotnetMethodBody| -> DotnetMethodEntry {
+            // `static void .cctor()`: the type initializer, run before the
+            // type's statics are first used.
+            let method = Method::new(
+                MethodFlags::Private
+                    | MethodFlags::Static
+                    | MethodFlags::HideBySig
+                    | MethodFlags::SpecialName
+                    | MethodFlags::RTSpecialName,
+                ".cctor",
+                MethodSig::new_static(TypeSig::VOID, Vec::new()),
+            )
+            .with_body(body.0);
+            DotnetMethodEntry(Entry::new(method))
+        },
+    );
+
     emitter::register(dotnet);
     sig::register(dotnet);
 
@@ -924,6 +944,18 @@ fn register_type_def_methods(dotnet: &mut ModuleBuilder<'_>) {
             &["name", "ty"],
             |t: &DotnetTypeDef, name: String, ty: DotnetTypeSig| -> DotnetField {
                 let field = Field::new(FieldFlags::Public, &name, FieldSig { ty: ty.0 });
+                DotnetField(TypeDef::add_field(&t.0, field))
+            },
+        )
+        .named_method(
+            "add_static_field",
+            &["name", "ty"],
+            |t: &DotnetTypeDef, name: String, ty: DotnetTypeSig| -> DotnetField {
+                let field = Field::new(
+                    FieldFlags::Public | FieldFlags::Static,
+                    &name,
+                    FieldSig { ty: ty.0 },
+                );
                 DotnetField(TypeDef::add_field(&t.0, field))
             },
         )

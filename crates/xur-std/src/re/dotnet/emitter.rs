@@ -59,6 +59,20 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                 emit!(e).stfld(field.0.clone());
             },
         )
+        .named_method(
+            "ldsfld",
+            &["field"],
+            |e: &DotnetEmitter, field: DotnetField| {
+                emit!(e).ldsfld(field.0.clone());
+            },
+        )
+        .named_method(
+            "stsfld",
+            &["field"],
+            |e: &DotnetEmitter, field: DotnetField| {
+                emit!(e).stsfld(field.0.clone());
+            },
+        )
         .named_method("ldc_i4", &["v"], |e: &DotnetEmitter, v: i64| {
             emit!(e).ldc_i4(v as i32);
         })

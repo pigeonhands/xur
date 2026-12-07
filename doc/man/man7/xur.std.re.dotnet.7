@@ -144,6 +144,12 @@ give it fields with
 and instance methods with
 .BR TypeDefEntry.add_method() .
 .TP
+.B static_constructor(body: MethodBody) -> MethodEntry
+A type initializer
+.RB ( "static void .cctor()" ),
+run before the type's statics are first used; add it with
+.BR TypeDefEntry.add_method() .
+.TP
 .B public_static_method(name: str, sig: MethodSigDef, body: MethodBody) -> MethodEntry
 A new public static method with signature
 .I sig
@@ -536,6 +542,12 @@ Add a public instance field of type
 .BR dotnet::sig )
 and return it (e.g. to reference from
 .BR Emitter.ldfld ).
+.TP
+.B add_static_field(name: str, ty: TypeSigDef) -> FieldEntry
+Add a public static field (read and written with
+.B Emitter.ldsfld
+and
+.BR stsfld ).
 .TP
 .B custom_attributes() -> list<CustomAttribute>
 The type's custom attributes.
@@ -1044,6 +1056,14 @@ Pop an object and push the value of its instance
 .TP
 .B stfld(field: FieldEntry) -> ()
 Pop an object and a value, storing the value into instance
+.IR field .
+.TP
+.B ldsfld(field: FieldEntry) -> ()
+Push the value of static
+.IR field .
+.TP
+.B stsfld(field: FieldEntry) -> ()
+Pop a value and store it into static
 .IR field .
 .TP
 .B dup() -> ()
