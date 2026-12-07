@@ -672,6 +672,56 @@ become
 .IR other 's.
 Edits change this copy: give it back with the method's
 .BR set_body .
+.TP
+.B calls() -> list<i64>
+The indices of its call instructions
+.RB ( call ", " callvirt ", " newobj ", " calli ).
+.TP
+.B call_arguments(index: i64) -> Option<list<CallArg>>
+What the call at
+.I index
+is called with, read from the IL before it (the receiver first; not a
+.BR newobj 's
+object): each a
+.B CallArg
+\(em
+.B Static(Const)
+for a literal,
+.BR Arg(n) " or " Local(n)
+for a parameter or local, or
+.B Compute { start, instructions }
+for anything else.
+.B None
+when it isn't a call, or the arguments aren't straight\-line code.
+.TP
+.B string_literals() -> list<str>
+Every
+.B ldstr
+string in it.
+.TP
+.B referenced_members() -> list<MemberToken>
+Every type, field and method its operands name.
+.TP
+.B recompute_max_stack(returns_value: bool) -> Result<(), str>
+Work out its maximum stack depth again (after an edit);
+.I returns_value
+says whether the method returns a value.
+.SH MEMBERTOKEN METHODS
+.TP
+.B name() -> str
+The member's simple name (no type or namespace); empty for a type spec.
+.TP
+.B declaring_type() -> Option<BaseTypeRef>
+The type that declares the method or field.
+.TP
+.B param_count() -> Option<i64>
+.TQ
+.B has_this() -> bool
+.TQ
+.B returns_value() -> Option<bool>
+For a method: its declared parameters (not
+.BR this ),
+whether it has a receiver, and whether it returns a value.
 .SH FIELDENTRY METHODS
 .TP
 .B token() -> i64

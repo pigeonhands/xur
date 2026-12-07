@@ -48,6 +48,8 @@ is an enum: the configured
 .BR Constants(Constants) ", " Rename(Rename) " and " ControlFlow(ControlFlow) ,
 or a marker
 .RB ( ReferenceProxy ", " TypeScramble ", " AntiDebug ", " AntiIlDasm ", " AntiTamper ", " Resources ,
+.BR Mba " (mixed boolean\-arithmetic expressions), " Arithmetic " (constant mutation), "
+.BR OpaquePredicates ", " OpaqueFieldPredicates " and " ConstantPool ,
 and
 .B Integrity
 with the
@@ -60,10 +62,25 @@ Add a script\-defined pass; `body` is called with the module after the built\-in
 .B with_seed(seed: u64) -> Obfuscator
 Set the deterministic seed.
 .TP
-.B obfuscate(module: Module)
+.B obfuscate(module: Module) -> Result<()>
 Apply the pipeline to
 .I module
-in place (raises on error).
+in place; an error from it or from a callback is the
+.BR Err .
+.TP
+.B on_progress(body: fn(ProgressEvent)) -> Obfuscator
+Call
+.I body
+with each event of a run:
+.BR Begin { protections } ,
+.BR ProtectionBegin { name } ,
+.B Report { count, detail }
+(what a protection did, e.g. 42 \(dqliterals encrypted\(dq),
+.BR Message(str) ,
+.B ProtectionEnd { name }
+and
+.BR End .
+It only observes: it mustn't change the module. Chainable.
 .TP
 .B write(module: Module) -> bytes
 Serialize the module, applying the protections' writer hooks (prefer over

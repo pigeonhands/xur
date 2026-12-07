@@ -45,6 +45,15 @@ Run only the generic engine cleanup (inlining, control\-flow simplification).
 .TQ
 .B with_builtins() -> Pipeline
 Create a pipeline (empty, or preloaded with every built\-in).
+.TP
+.B protectors() -> [str]
+The name of every built\-in deobfuscator, for
+.B with_named
+and
+.BR force_named ,
+such as
+.BR \(dqConfuserEx\(dq ", " \(dqhao\-obf\(dq ", " \(dqXenocode\(dq .
+Some only recognise their protector (a detection, nothing undone).
 .SH "Pipeline METHODS"
 .TP
 .B with_confuser_ex() -> Pipeline
@@ -54,6 +63,32 @@ Add the ConfuserEx deobfuscator, detection\-gated. Chainable.
 Add ConfuserEx to run regardless of detection (for a sample whose marker was
 stripped).
 .TP
+.B with_named(name: str) -> Pipeline
+.TQ
+.B force_named(name: str) -> Pipeline
+Add the built\-in deobfuscator called
+.I name
+(one of
+.BR protectors() ),
+detection\-gated or run regardless. Chainable.
+.TP
+.B on_progress(body: fn(ProgressEvent)) -> Pipeline
+Call
+.I body
+with each event of a run:
+.BR Begin ", " Detected { name ", " confidence }
+(a
+.B Detection
+of
+.BR Heuristic " or " Certain ),
+.BR DeobfuscateBegin { name } ,
+.BR StringsDecrypted { count } ,
+.BR MethodsUnflattened { count } ,
+.B DeobfuscateEnd { name }
+and
+.BR End .
+It only observes: it mustn't change the module. Chainable.
+.TP
 .B with_xur(name: str, body: fn(Module)) -> Pipeline
 Add a script\-defined deobfuscator; `body` is called with the module after the
 built\-in pipeline. Chainable.
@@ -61,10 +96,11 @@ built\-in pipeline. Chainable.
 .B names() -> [str]
 The deobfuscators in the pipeline, in order.
 .TP
-.B run(module: Module)
+.B run(module: Module) -> Result<()>
 Run the pipeline over
 .I module
-in place (raises on error).
+in place; an error from it or from a callback is the
+.BR Err .
 .SH SEE ALSO
 .BR xur.std.re.dotnet (7),
 .BR xur.std.re.dotnet.vm (7),
