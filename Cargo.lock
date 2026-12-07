@@ -5610,7 +5610,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xur"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "anyhow",
  "ariadne",
@@ -5634,14 +5634,14 @@ dependencies = [
 
 [[package]]
 name = "xur-ast"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "xur-span",
 ]
 
 [[package]]
 name = "xur-bytecode"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "xur-ast",
  "xur-resolve",
@@ -5651,7 +5651,7 @@ dependencies = [
 
 [[package]]
 name = "xur-errors"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "ariadne",
  "xur-span",
@@ -5659,7 +5659,7 @@ dependencies = [
 
 [[package]]
 name = "xur-jit"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "cranelift",
  "cranelift-jit",
@@ -5673,7 +5673,7 @@ dependencies = [
 
 [[package]]
 name = "xur-parser"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "strum 0.27.2",
  "thiserror 2.0.21",
@@ -5685,7 +5685,7 @@ dependencies = [
 
 [[package]]
 name = "xur-resolve"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "strum 0.27.2",
  "xur-ast",
@@ -5696,7 +5696,7 @@ dependencies = [
 
 [[package]]
 name = "xur-runtime"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "dashmap 6.2.1",
  "facet",
@@ -5709,11 +5709,11 @@ dependencies = [
 
 [[package]]
 name = "xur-span"
-version = "0.1.12"
+version = "0.1.13"
 
 [[package]]
 name = "xur-std"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "bitflags 2.13.2",
  "chrono",
@@ -5757,7 +5757,7 @@ dependencies = [
 
 [[package]]
 name = "xur-stub"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "ctor 0.4.3",
  "facet",
@@ -5783,7 +5783,7 @@ dependencies = [
 
 [[package]]
 name = "xur-vm"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "facet",
  "xur-ast",
