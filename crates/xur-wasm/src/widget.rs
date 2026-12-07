@@ -6,11 +6,15 @@
 //! tables, `web::Slider<u8>` as a slider, ...); [`arguments`] turns the
 //! form's values, as JSON, back into the values the function takes.
 
+use std::collections::BTreeMap;
+
+use facet::{ScalarType, Shape, StructKind, Type, UserType};
 use serde::Serialize;
 use serde_json::Value as Json;
 use xur::bytecode::{FnSig, TypeSig};
-use xur::resolve::{AttrTarget, DefId, Resolutions};
-use xur::runtime::{Registry, Value};
+use xur::resolve::{AttrTarget, DefId, DefKind, Resolutions};
+use xur::runtime::{Record, Registry, Value};
+use xur::span::Symbol;
 
 use crate::vfs::SharedFs;
 use crate::web::{attrs, inputs};
@@ -30,6 +34,9 @@ pub struct Field {
     /// `#[default(...)]`, as the JSON value the control starts with.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<Json>,
+    /// What it's for: a Rust field's doc comment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
     pub input: Input,
 }
 
@@ -62,10 +69,18 @@ pub enum Input {
         name: String,
         fields: Vec<Field>,
     },
-    /// One of an enum's unit variants.
+    /// One of an enum's variants: a script enum's unit variants, or any of
+    /// a Rust enum's. A variant with data has its settings in `fields` (a
+    /// struct input); its form value is `{ "variant", "fields" }`, a unit
+    /// variant's is its name.
     Enum {
         name: String,
         variants: Vec<String>,
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        fields: BTreeMap<String, Input>,
+        /// Each documented variant's doc comment.
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        docs: BTreeMap<String, String>,
     },
     Slider {
         float: bool,
@@ -101,11 +116,139 @@ pub enum Input {
 /// The form for a `web_widget` with this signature, with the registered
 /// attributes on struct fields (`#[range]`, `#[label]`, ...) read from
 /// `resolutions`.
-pub fn schema(sig: &FnSig, resolutions: &Resolutions) -> Vec<Field> {
+pub fn schema(sig: &FnSig, resolutions: &Resolutions, registry: &Registry) -> Vec<Field> {
+    let cx = SchemaCx {
+        resolutions,
+        registry,
+    };
     sig.params
         .iter()
-        .map(|param| field(&param.name, &param.ty, &Attrs::default(), resolutions))
+        .map(|param| field(&param.name, &param.ty, &Attrs::default(), &cx))
         .collect()
+}
+
+/// What building a form needs: attributes, and the native types' shapes.
+struct SchemaCx<'a> {
+    resolutions: &'a Resolutions,
+    registry: &'a Registry,
+}
+
+/// The shape of a native type registered by shape (a Rust enum or struct).
+fn native_shape(
+    resolutions: &Resolutions,
+    registry: &Registry,
+    def: DefId,
+) -> Option<&'static Shape> {
+    match resolutions.defs.get(def).kind {
+        DefKind::NativeType(id) => Some(registry.type_shape(id)),
+        _ => None,
+    }
+}
+
+/// `///` lines as one paragraph.
+fn doc(lines: &[&str]) -> Option<String> {
+    let text = lines
+        .iter()
+        .map(|l| l.trim())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The control for a value of Rust type `shape`.
+fn shape_input(shape: &'static Shape) -> Input {
+    if let Some(scalar) = ScalarType::try_from_shape(shape) {
+        return match scalar {
+            ScalarType::Bool => Input::Bool,
+            ScalarType::F32 | ScalarType::F64 => Input::Float,
+            ScalarType::Str | ScalarType::String | ScalarType::CowStr | ScalarType::Char => {
+                Input::Str
+            }
+            ScalarType::U8 => int_input("u8", 0.0, u8::MAX as f64),
+            ScalarType::U16 => int_input("u16", 0.0, u16::MAX as f64),
+            ScalarType::U32 => int_input("u32", 0.0, u32::MAX as f64),
+            ScalarType::U64 | ScalarType::USize => int_input("u64", 0.0, u64::MAX as f64),
+            ScalarType::I8 => int_input("i8", i8::MIN as f64, i8::MAX as f64),
+            ScalarType::I16 => int_input("i16", i16::MIN as f64, i16::MAX as f64),
+            ScalarType::I32 => int_input("i32", i32::MIN as f64, i32::MAX as f64),
+            ScalarType::I64 | ScalarType::ISize => {
+                int_input("i64", i64::MIN as f64, i64::MAX as f64)
+            }
+            _ => Input::Unsupported {
+                ty: shape.type_identifier.to_owned(),
+            },
+        };
+    }
+    match shape.ty {
+        Type::User(UserType::Enum(en)) => {
+            let mut fields = BTreeMap::new();
+            let mut docs = BTreeMap::new();
+            for v in en.variants {
+                if let Some(text) = doc(v.doc) {
+                    docs.insert(v.name.to_owned(), text);
+                }
+                if let Some(settings) = settings(v.data.kind, v.data.fields) {
+                    fields.insert(v.name.to_owned(), settings);
+                }
+            }
+            Input::Enum {
+                name: shape.type_identifier.to_owned(),
+                variants: en.variants.iter().map(|v| v.name.to_owned()).collect(),
+                fields,
+                docs,
+            }
+        }
+        Type::User(UserType::Struct(st)) if st.kind == StructKind::Struct => Input::Struct {
+            name: shape.type_identifier.to_owned(),
+            fields: st.fields.iter().map(shape_field).collect(),
+        },
+        _ => Input::Unsupported {
+            ty: shape.type_identifier.to_owned(),
+        },
+    }
+}
+
+fn int_input(ty: &str, min: f64, max: f64) -> Input {
+    Input::Int {
+        ty: ty.to_owned(),
+        min,
+        max,
+    }
+}
+
+fn shape_field(f: &facet::Field) -> Field {
+    Field {
+        name: f.name.to_owned(),
+        label: f.name.replace('_', " "),
+        placeholder: None,
+        default: None,
+        doc: doc(f.doc),
+        input: shape_input(f.shape()),
+    }
+}
+
+/// A variant's settings, as a struct input: its fields, or (a tuple variant
+/// around one struct, like `Constants(Constants)`) that struct's.
+fn settings(kind: StructKind, fields: &'static [facet::Field]) -> Option<Input> {
+    match (kind, fields) {
+        (_, []) => None,
+        (StructKind::Tuple | StructKind::TupleStruct, [only]) => match shape_input(only.shape()) {
+            input @ Input::Struct { .. } => Some(input),
+            other => Some(Input::Struct {
+                name: String::new(),
+                fields: vec![Field {
+                    input: other,
+                    ..shape_field(only)
+                }],
+            }),
+        },
+        _ => Some(Input::Struct {
+            name: String::new(),
+            fields: fields.iter().map(shape_field).collect(),
+        }),
+    }
 }
 
 /// The widget attributes on one struct field.
@@ -156,7 +299,22 @@ impl Attrs {
     }
 }
 
-fn field(name: &str, ty: &TypeSig, attrs: &Attrs, resolutions: &Resolutions) -> Field {
+fn field(name: &str, ty: &TypeSig, attrs: &Attrs, cx: &SchemaCx) -> Field {
+    let input = input(ty, attrs, cx);
+    // On a list of enums, `#[default("A, B")]` names the variants it starts with.
+    let default = match (&input, attrs.default_json()) {
+        (Input::List { of }, Some(Json::String(names))) if matches!(**of, Input::Enum { .. }) => {
+            Some(Json::Array(
+                names
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .map(Json::from)
+                    .collect(),
+            ))
+        }
+        (_, default) => default,
+    };
     Field {
         name: name.to_owned(),
         label: attrs
@@ -164,8 +322,9 @@ fn field(name: &str, ty: &TypeSig, attrs: &Attrs, resolutions: &Resolutions) -> 
             .as_ref()
             .map_or_else(|| name.to_owned(), |l| l.text.clone()),
         placeholder: attrs.placeholder.as_ref().map(|p| p.text.clone()),
-        default: attrs.default_json(),
-        input: input(ty, attrs, resolutions),
+        default,
+        doc: None,
+        input,
     }
 }
 
@@ -174,7 +333,7 @@ fn short(name: &str) -> &str {
     name.rsplit("::").next().unwrap_or(name)
 }
 
-fn input(ty: &TypeSig, attrs: &Attrs, resolutions: &Resolutions) -> Input {
+fn input(ty: &TypeSig, attrs: &Attrs, cx: &SchemaCx) -> Input {
     match ty {
         TypeSig::Int { name, min, max } => {
             let (lo, hi) = match &attrs.range {
@@ -193,12 +352,12 @@ fn input(ty: &TypeSig, attrs: &Attrs, resolutions: &Resolutions) -> Input {
         TypeSig::Bytes => Input::Bytes,
         TypeSig::Map => Input::Map,
         TypeSig::List(of) => Input::List {
-            of: Box::new(input(of, &Attrs::default(), resolutions)),
+            of: Box::new(input(of, &Attrs::default(), cx)),
         },
         TypeSig::Tuple(items) => Input::Tuple {
             items: items
                 .iter()
-                .map(|ty| input(ty, &Attrs::default(), resolutions))
+                .map(|ty| input(ty, &Attrs::default(), cx))
                 .collect(),
         },
         TypeSig::Struct { def, name, fields } => Input::Struct {
@@ -206,22 +365,45 @@ fn input(ty: &TypeSig, attrs: &Attrs, resolutions: &Resolutions) -> Input {
             fields: fields
                 .iter()
                 .enumerate()
-                .map(|(i, f)| {
-                    field(
-                        &f.name,
-                        &f.ty,
-                        &Attrs::of(resolutions, *def, i),
-                        resolutions,
-                    )
-                })
+                .map(|(i, f)| field(&f.name, &f.ty, &Attrs::of(cx.resolutions, *def, i), cx))
                 .collect(),
         },
         TypeSig::Enum { name, variants, .. } if variants.iter().all(|v| v.unit) => Input::Enum {
             name: name.clone(),
             variants: variants.iter().map(|v| v.name.clone()).collect(),
+            fields: BTreeMap::new(),
+            docs: BTreeMap::new(),
         },
         TypeSig::Native { name, args, .. } if name.starts_with("web::") => {
             native_input(short(name), args.first(), attrs)
+        }
+        // A Rust enum or struct registered by shape (`obf::Protection`).
+        TypeSig::Native { def, name, .. }
+            if native_shape(cx.resolutions, cx.registry, *def).is_some_and(|shape| {
+                matches!(
+                    shape.ty,
+                    Type::User(UserType::Enum(_)) | Type::User(UserType::Struct(_))
+                )
+            }) =>
+        {
+            match shape_input(native_shape(cx.resolutions, cx.registry, *def).unwrap()) {
+                Input::Enum {
+                    variants,
+                    fields,
+                    docs,
+                    ..
+                } => Input::Enum {
+                    name: name.clone(),
+                    variants,
+                    fields,
+                    docs,
+                },
+                Input::Struct { fields, .. } => Input::Struct {
+                    name: name.clone(),
+                    fields,
+                },
+                other => other,
+            }
         }
         TypeSig::Any => Input::Any,
         TypeSig::Unit
@@ -236,6 +418,7 @@ fn input(ty: &TypeSig, attrs: &Attrs, resolutions: &Resolutions) -> Input {
 struct Cx<'a> {
     registry: &'a Registry,
     fs: &'a SharedFs,
+    resolutions: &'a Resolutions,
 }
 
 fn native_input(name: &str, arg: Option<&TypeSig>, attrs: &Attrs) -> Input {
@@ -294,10 +477,15 @@ fn type_name(ty: &TypeSig) -> String {
 pub fn arguments(
     registry: &Registry,
     fs: &SharedFs,
+    resolutions: &Resolutions,
     sig: &FnSig,
     values: &Json,
 ) -> Result<Vec<Value>, String> {
-    let cx = Cx { registry, fs };
+    let cx = Cx {
+        registry,
+        fs,
+        resolutions,
+    };
     let cx = &cx;
     sig.params
         .iter()
@@ -373,8 +561,102 @@ fn value(cx: &Cx, ty: &TypeSig, json: &Json) -> Result<Value, String> {
         TypeSig::Native { name, args, .. } if name.starts_with("web::") => {
             native(cx, short(name), args.first(), json)
         }
+        TypeSig::Native { def, .. }
+            if native_shape(cx.resolutions, cx.registry, *def).is_some() =>
+        {
+            shape_value(
+                cx.registry,
+                native_shape(cx.resolutions, cx.registry, *def).unwrap(),
+                json,
+            )
+        }
         TypeSig::Unit => Ok(Value::Unit),
         other => Err(format!("a form can't fill in a {}", type_name(other))),
+    }
+}
+
+/// A form value as a value of Rust type `shape`: a scalar, or a record of
+/// the type (with its variant, for an enum), which the native function it's
+/// passed to converts. A field left out is zero.
+fn shape_value(registry: &Registry, shape: &'static Shape, json: &Json) -> Result<Value, String> {
+    if let Some(scalar) = ScalarType::try_from_shape(shape) {
+        return Ok(match scalar {
+            ScalarType::Bool => Value::Bool(json.as_bool().unwrap_or(false)),
+            ScalarType::F32 | ScalarType::F64 => Value::float(
+                json.as_f64()
+                    .or_else(|| json.as_str().and_then(|s| s.trim().parse().ok()))
+                    .unwrap_or(0.0),
+            ),
+            ScalarType::Str | ScalarType::String | ScalarType::CowStr | ScalarType::Char => {
+                Value::str(&string(json))
+            }
+            _ => Value::int(
+                json.as_i64()
+                    .or_else(|| json.as_str().and_then(|s| s.trim().parse().ok()))
+                    .unwrap_or(0),
+            ),
+        });
+    }
+    let fields_of =
+        |fields: &'static [facet::Field], json: &Json| -> Result<Vec<(Symbol, Value)>, String> {
+            fields
+                .iter()
+                .map(|f| {
+                    let json = json.get(f.name).unwrap_or(&Json::Null);
+                    let value = shape_value(registry, f.shape(), json)
+                        .map_err(|e| format!("{}: {e}", f.name))?;
+                    Ok((Symbol::intern(f.name), value))
+                })
+                .collect()
+        };
+    let record = |variant: Option<&str>, fields| {
+        Value::Record(
+            Record {
+                ty: registry.record_type_of_shape(shape),
+                variant: variant.map(Symbol::intern),
+                fields,
+            }
+            .into(),
+        )
+    };
+    match shape.ty {
+        Type::User(UserType::Enum(en)) => {
+            let (chosen, settings) = match json {
+                Json::Object(o) => (
+                    o.get("variant").map(string).unwrap_or_default(),
+                    o.get("fields").cloned().unwrap_or(Json::Null),
+                ),
+                other => (string(other), Json::Null),
+            };
+            let variant = match en.variants.iter().find(|v| v.name == chosen) {
+                Some(v) => v,
+                // Nothing chosen yet: the first variant.
+                None if chosen.is_empty() => {
+                    en.variants.first().ok_or("an enum with no variants")?
+                }
+                None => {
+                    return Err(format!(
+                        "{chosen:?} isn't one of {}'s variants",
+                        shape.type_identifier
+                    ));
+                }
+            };
+            let fields = match (variant.data.kind, variant.data.fields) {
+                // `Constants(Constants)`: the settings are the struct's fields.
+                (StructKind::Tuple | StructKind::TupleStruct, [only])
+                    if matches!(only.shape().ty, Type::User(UserType::Struct(_))) =>
+                {
+                    vec![(
+                        Symbol::intern(only.name),
+                        shape_value(registry, only.shape(), &settings)?,
+                    )]
+                }
+                (_, fields) => fields_of(fields, &settings)?,
+            };
+            Ok(record(Some(variant.name), fields))
+        }
+        Type::User(UserType::Struct(st)) => Ok(record(None, fields_of(st.fields, json)?)),
+        _ => Err(format!("a form can't fill in a {}", shape.type_identifier)),
     }
 }
 
@@ -589,6 +871,97 @@ mod tests {
             out.stderr.contains("args: value: 300 doesn't fit in a u8"),
             "{}",
             out.stderr
+        );
+    }
+
+    const PROTECTIONS: &str = r#"
+        use std::re::dotnet::obf;
+        struct Opts {
+            #[default("Constants, ControlFlow")]
+            protections: [obf::Protection],
+            mode: obf::Mode,
+        }
+        fn web_widget(opts: Opts) -> web::Node {
+            let o = obf::new();
+            let names = [];
+            for p in opts.protections {
+                o.add(p);
+                names.push(obf::name(p));
+            }
+            web::text(names.join(", "))
+        }
+    "#;
+
+    #[test]
+    fn a_list_of_rust_enums_lists_every_variant() {
+        let schema = session(PROTECTIONS).widget_schema("/widget/w.xur");
+        assert!(schema.ok, "{:?}", schema.error);
+        let Input::Struct { fields, .. } = &schema.params[0].input else {
+            panic!()
+        };
+        assert_eq!(
+            fields[0].default,
+            Some(serde_json::json!(["Constants", "ControlFlow"]))
+        );
+        let Input::List { of } = &fields[0].input else {
+            panic!("{:?}", fields[0].input)
+        };
+        let Input::Enum {
+            variants,
+            fields: settings,
+            docs,
+            ..
+        } = &**of
+        else {
+            panic!("{of:?}")
+        };
+        for v in [
+            "Constants",
+            "ControlFlow",
+            "TypeScramble",
+            "Mba",
+            "ConstantPool",
+        ] {
+            assert!(variants.iter().any(|x| x == v), "{v} in {variants:?}");
+        }
+        // Constants(Constants): its settings are the struct's fields.
+        let Some(Input::Struct {
+            fields: constants, ..
+        }) = settings.get("Constants")
+        else {
+            panic!("{settings:?}")
+        };
+        let names: Vec<_> = constants.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["strings", "numbers", "arrays"]);
+        assert_eq!(constants[0].input, Input::Bool);
+        assert!(constants[0].doc.is_some());
+        // ControlFlow { mode }: a nested enum.
+        let Some(Input::Struct { fields: cf, .. }) = settings.get("ControlFlow") else {
+            panic!()
+        };
+        assert!(matches!(&cf[0].input, Input::Enum { variants, .. } if variants.len() >= 2));
+        assert!(!settings.contains_key("Mba"));
+        assert!(docs.get("Mba").is_some_and(|d| d.contains("Boolean")));
+        // A unit-only Rust enum on its own.
+        assert!(matches!(&fields[1].input, Input::Enum { variants, .. } if variants.len() >= 2));
+    }
+
+    #[test]
+    fn rust_enum_values_reach_the_native_function() {
+        let values = serde_json::json!({ "opts": {
+            "protections": [
+                { "variant": "Constants", "fields": { "strings": true, "numbers": false, "arrays": false } },
+                { "variant": "ControlFlow", "fields": { "mode": "Switch" } },
+                "TypeScramble",
+            ],
+            "mode": "Switch",
+        }});
+        let out = session(PROTECTIONS).call_widget("/widget/w.xur", &values);
+        assert!(out.ok, "{}", out.stderr);
+        let html = out.html.last().unwrap();
+        assert!(
+            html.contains("constants, control-flow, typescramble"),
+            "{html}"
         );
     }
 

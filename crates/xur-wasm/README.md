@@ -226,6 +226,7 @@ interface Field {
 	label: string; // #[label("...")], or the name
 	placeholder?: string; // #[placeholder("...")]
 	default?: unknown; // #[default(...)]
+	doc?: string; // a Rust field's doc comment
 	input: Input;
 }
 type Input =
@@ -234,7 +235,16 @@ type Input =
 	| { kind: 'list'; of: Input } // rows to add and remove
 	| { kind: 'tuple'; items: Input[] }
 	| { kind: 'struct'; name: string; fields: Field[] }
-	| { kind: 'enum'; name: string; variants: string[] } // unit variants
+	// A script enum's unit variants, or any Rust enum's (obf::Protection);
+	// `fields` are a data variant's settings (a struct input), `docs` the
+	// variants' doc comments.
+	| {
+			kind: 'enum';
+			name: string;
+			variants: string[];
+			fields?: Record<string, Input>;
+			docs?: Record<string, string>;
+	  }
 	| { kind: 'slider'; float: boolean; min: number; max: number; step: number }
 	| { kind: 'select' | 'radio'; options: string[] } // #[options(...)]
 	| { kind: 'text_area' | 'password' | 'color' | 'date' | 'hex' }
@@ -244,12 +254,15 @@ type Input =
 
 Values are plain JSON: numbers, strings (hex for `bytes` and `web::Hex`,
 `YYYY-MM-DD` for `web::Date`, `#rrggbb` for `web::Color`), an object for a
-struct, an array for a list, a variant's name for an enum, and
+struct, an array for a list, a variant's name for an enum (or
+`{ variant, fields }` for one with data, its settings by name), and
 for a `web::File` either `{ name, path }` (a workspace file, read in the
 worker so the page needn't copy it) or `{ name, base64 }` (an upload). Each
 `web::` input type's `get()` returns the value (`web::File` also has
 `name()`). A `web::File` marked `#[current]` should start as the file
-being viewed, when there is one.
+being viewed, when there is one. On a list of enums, `#[default("A, B")]`
+names the variants it starts with, and the page shows the list as one
+checkbox per variant.
 
 ### Action links
 

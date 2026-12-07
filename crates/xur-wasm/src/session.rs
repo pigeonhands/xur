@@ -213,7 +213,7 @@ impl Session {
         match fn_signature(&program, &ItemIndex::new(&program), WIDGET_FN) {
             Some(sig) => {
                 schema.ok = true;
-                schema.params = widget::schema(&sig, program.resolutions());
+                schema.params = widget::schema(&sig, program.resolutions(), &self.registry);
             }
             None => schema.error = Some(format!("it has no `{WIDGET_FN}` function")),
         }
@@ -297,9 +297,9 @@ impl Session {
                     Call::Function(..) => by_name(&sig.params, values),
                     _ => Ok(values),
                 };
-                match values
-                    .and_then(|values| widget::arguments(&registry, &self.fs, &sig, &values))
-                {
+                match values.and_then(|values| {
+                    widget::arguments(&registry, &self.fs, program.resolutions(), &sig, &values)
+                }) {
                     Ok(args) => args,
                     Err(error) => {
                         out.stderr = format!("\x1b[31mError:\x1b[0m {error}\n");
