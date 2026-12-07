@@ -39,6 +39,12 @@ Backed by
 .TQ
 .B with_seed(seed: u64) -> Obfuscator
 Create a pipeline (empty, the default set, or seeded).
+.TP
+.B name(protection: Protection) -> str
+What a run reports
+.I protection
+as, such as
+.BR \(dqconstants\(dq ", " \(dqcontrol\-flow\(dq " or " \(dqtypescramble\(dq .
 .SH "Obfuscator METHODS"
 .TP
 .B add(protection: Protection) -> Obfuscator

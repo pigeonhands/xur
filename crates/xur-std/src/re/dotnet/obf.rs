@@ -52,14 +52,26 @@ type ObfProgress = XurFn<fn(hao_obf::pipeline::ProgressEvent)>;
 #[derive(Facet, Clone)]
 #[repr(u8)]
 pub enum Protection {
+    /// Encrypt string literals, integer constants and array initializers,
+    /// decoded at run time.
     Constants(Constants),
+    /// Rename types, methods and fields.
     Rename(Rename),
+    /// Obfuscate control flow: a `switch` dispatcher, or shuffled blocks.
     ControlFlow(ControlFlow),
+    /// Route calls through generated proxy methods.
     ReferenceProxy,
+    /// Make static methods' class-typed parameters and returns generic, each
+    /// call naming the real types.
     TypeScramble,
+    /// Exit when a debugger is attached.
     AntiDebug,
+    /// Mark the assembly so ILDasm refuses to disassemble it.
     AntiIlDasm,
+    /// Check a hash of the file when the module loads, exiting if it was
+    /// modified.
     AntiTamper,
+    /// Encrypt embedded resources, decrypted when they're read.
     Resources,
     /// Mixed Boolean-Arithmetic: replace a binary op with an equal mixed
     /// bitwise/arithmetic expression.
@@ -74,8 +86,35 @@ pub enum Protection {
     OpaqueFieldPredicates,
     /// Collect integer literals into a static array accessed by index.
     ConstantPool,
+    /// An RSA-signed integrity check of the file when the module loads.
     #[cfg(feature = "re-dotnet-obf-integrity")]
     Integrity,
+}
+
+/// The name hao-obf gives `pass`: what its run reports it as
+/// (`"constants"`, `"control-flow"`, ...).
+fn name(pass: &Protection) -> String {
+    use hao_obf::pipeline::Protection as _;
+    match pass {
+        Protection::Constants(c) => c.name().to_owned(),
+        Protection::Rename(c) => c.name().to_owned(),
+        Protection::ControlFlow(c) => c.name().to_owned(),
+        Protection::ReferenceProxy => ReferenceProxy::default().name().to_owned(),
+        Protection::TypeScramble => TypeScramble::default().name().to_owned(),
+        Protection::AntiDebug => AntiDebug::default().name().to_owned(),
+        Protection::AntiIlDasm => AntiIlDasm::default().name().to_owned(),
+        Protection::AntiTamper => AntiTamper::default().name().to_owned(),
+        Protection::Resources => Resources::default().name().to_owned(),
+        Protection::Mba => Mba.name().to_owned(),
+        Protection::Arithmetic => Arithmetic.name().to_owned(),
+        Protection::OpaquePredicates => OpaquePredicates.name().to_owned(),
+        Protection::OpaqueFieldPredicates => OpaqueFieldPredicates.name().to_owned(),
+        Protection::ConstantPool => ConstantPool.name().to_owned(),
+        #[cfg(feature = "re-dotnet-obf-integrity")]
+        Protection::Integrity => hao_obf::protections::integrity::Integrity::default()
+            .name()
+            .to_owned(),
+    }
 }
 
 #[derive(Default, Clone)]
@@ -157,6 +196,10 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     let mut obf = dotnet.submodule("obf");
 
     obf.function("new", || spec(ObfSpec::default()))
+        // What the run reports a protection as: "constants", "control-flow", ...
+        .named_function("name", &["protection"], |p: Protection| -> String {
+            name(&p)
+        })
         .function("all", || {
             spec(ObfSpec {
                 all: true,
