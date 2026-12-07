@@ -22,6 +22,12 @@ impl ConvertCx for Interp<'_> {
     fn registry(&self) -> &Registry {
         &self.shared.registry
     }
+
+    fn call_handle(&self) -> Option<std::sync::Arc<dyn xur_runtime::convert::CallHandle>> {
+        let shared = std::sync::Arc::clone(self.shared);
+        let handle: std::sync::Arc<dyn xur_runtime::convert::CallHandle> = shared;
+        Some(handle)
+    }
 }
 
 impl Context for Interp<'_> {

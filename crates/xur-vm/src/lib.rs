@@ -200,6 +200,55 @@ impl Vm {
     }
 }
 
+// `CallHandle` / `ConvertCx` live on `Shared` itself, so the shared `Arc<Shared>`
+// coerces straight to `Arc<dyn CallHandle>` with no wrapper allocation. `call` takes
+// an `Arc<Self>` receiver so it can hand the `Arc` to a fresh interpreter.
+impl xur_runtime::convert::ConvertCx for Shared {
+    fn lang(&self) -> &LangItems {
+        &self.lang
+    }
+
+    fn registry(&self) -> &Registry {
+        &self.registry
+    }
+}
+
+thread_local! {
+    /// Register files reused across callback invocations (`Shared::call`) on a
+    /// thread, so a callback invoked in a loop (e.g. `list.map`) doesn't allocate a
+    /// fresh register file each call. Separate from the main interpreter's own pool.
+    static CALL_POOL: std::cell::RefCell<Vec<Vec<Value>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl xur_runtime::convert::CallHandle for Shared {
+    fn call(self: Arc<Self>, callee: &Value, args: &[Value]) -> RunResult<Value> {
+        // Reuse a per-thread register-file pool across calls. The borrows are short
+        // (never held across the call), so a reentrant call safely takes the
+        // then-empty pool and restores its own; we keep the larger pool.
+        let pool = CALL_POOL.with(|c| std::mem::take(&mut *c.borrow_mut()));
+        let mut interp = Interp::new_pooled(&self, pool);
+        let result = interp.call_value(callee, args, Vec::new(), xur_span::Span::default());
+        let pool = interp.into_pool();
+        CALL_POOL.with(|c| {
+            let mut slot = c.borrow_mut();
+            if slot.len() < pool.len() {
+                *slot = pool;
+            }
+        });
+        result
+    }
+
+    fn param_types(&self, callee: &Value) -> Option<Vec<Option<xur_bytecode::RtType>>> {
+        let function = match callee {
+            Value::Closure(c) => Arc::clone(&c.code).downcast::<Function>().ok()?,
+            Value::Fn(def) => self.code(*def).ok()?,
+            _ => return None,
+        };
+        Some(function.param_types.clone())
+    }
+}
+
 impl xur_runtime::convert::ConvertCx for SharedHandle {
     fn lang(&self) -> &LangItems {
         &self.0.lang
@@ -208,28 +257,28 @@ impl xur_runtime::convert::ConvertCx for SharedHandle {
     fn registry(&self) -> &Registry {
         &self.0.registry
     }
+
+    fn call_handle(&self) -> Option<Arc<dyn xur_runtime::convert::CallHandle>> {
+        let shared = Arc::clone(&self.0);
+        let handle: Arc<dyn xur_runtime::convert::CallHandle> = shared;
+        Some(handle)
+    }
 }
 
 impl SharedHandle {
-    /// Calls the xur closure `callee` with `args`, using a temporary
-    /// interpreter. Safe to call from any thread.
+    /// Calls the xur closure `callee` with `args`, using a temporary interpreter.
+    /// Safe to call from any thread.
     pub fn call_closure(&self, callee: &Value, args: &[Value]) -> RunResult<Value> {
-        let mut interp = Interp::new(&self.0);
-        interp.call_value(callee, args, Vec::new(), xur_span::Span::default())
+        use xur_runtime::convert::CallHandle;
+        Arc::clone(&self.0).call(callee, args)
     }
 
-    /// The declared parameter types of a xur closure or function `callee`, one
-    /// entry per parameter (`None` where the type was left to be inferred).
-    /// General reflection — a caller can inspect these for marshalling, checking,
-    /// or display. Returns `None` for a value that is not a callable, or whose
-    /// code is unavailable.
+    /// The declared parameter types of a xur closure or function `callee`, one entry
+    /// per parameter (`None` where a type was left to be inferred); `None` for a
+    /// non-callable or whose code is unavailable.
     pub fn callee_param_types(&self, callee: &Value) -> Option<Vec<Option<xur_bytecode::RtType>>> {
-        let function = match callee {
-            Value::Closure(c) => Arc::clone(&c.code).downcast::<Function>().ok()?,
-            Value::Fn(def) => self.0.code(*def).ok()?,
-            _ => return None,
-        };
-        Some(function.param_types.clone())
+        use xur_runtime::convert::CallHandle;
+        self.0.param_types(callee)
     }
 }
 

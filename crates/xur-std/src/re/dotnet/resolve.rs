@@ -6,18 +6,12 @@
 //! that already-parsed module, or `Ignore` to leave the reference unresolved. Where
 //! `dotnet::open` resolves dependencies from disk, this lets a script resolve them
 //! from anywhere — a game bundle, an embedded resource, memory, a custom scheme.
-//!
-//! hao resolves eagerly and synchronously inside `Module::load_dependencies`, so the
-//! callback runs during this native call: the resolver borrows the live `Context`
-//! and never stores the function value past the call.
 
 use hao::Module;
 use hao::dotnet::module::resolver::{AssemblyLoadResult as HaoLoadResult, AssemblyResolver};
 use hao::error::HaoError;
 use hao::sync::Shared;
-use xur_runtime::convert::{ConvertCx, from_value};
-use xur_runtime::registry::Context;
-use xur_runtime::{RunResult, RuntimeError, Value};
+use xur_runtime::{Raise, RuntimeError, XurFn};
 
 use crate::error_text;
 
@@ -35,18 +29,19 @@ pub(crate) enum AssemblyLoadResult {
     Ignore,
 }
 
+/// The resolver callback: `fn(assembly_name: str) -> AssemblyLoadResult`.
+type Resolver = XurFn<fn(String) -> AssemblyLoadResult>;
+
 /// A [`hao`] assembly resolver that defers each lookup to a xur function. Lives only
-/// for the duration of one `load_dependencies` native call.
+/// for the duration of one `load_dependencies` call.
 struct XurAssemblyResolver<'a> {
-    cx: &'a mut dyn Context,
-    /// The script function: `fn(assembly_name: str) -> AssemblyLoadResult`.
-    callback: &'a Value,
+    resolve: &'a Resolver,
     /// Assemblies already resolved this call, so each is asked for once and shared
     /// between references to it (mirrors `PathAssemblyResolver`). Essential: a
     /// `Loaded` module is consumed, so the callback must never be asked twice.
     cache: Vec<(String, Shared<Module>)>,
-    /// The first error raised by the callback (or by converting its result), kept
-    /// so the native call can surface the real xur error rather than a hao sentinel.
+    /// The first error raised by the callback, kept so the call can surface the
+    /// real xur error rather than a hao sentinel.
     error: Option<RuntimeError>,
 }
 
@@ -70,15 +65,7 @@ impl AssemblyResolver for XurAssemblyResolver<'_> {
         }
 
         // Ask the script what to do with this reference.
-        let returned = match self.cx.call(self.callback, &[Value::str(assembly_name)]) {
-            Ok(v) => v,
-            Err(e) => {
-                self.error = Some(e);
-                return Err(aborted());
-            }
-        };
-        let conv: &dyn ConvertCx = &*self.cx;
-        let result: AssemblyLoadResult = match from_value(conv, &returned) {
+        let result = match self.resolve.call(assembly_name.to_owned()) {
             Ok(r) => r,
             Err(e) => {
                 self.error = Some(e);
@@ -101,37 +88,27 @@ impl AssemblyResolver for XurAssemblyResolver<'_> {
     }
 }
 
-fn module_of(v: &Value) -> RunResult<super::DotnetModule> {
-    match v {
-        Value::Native(o) => o
-            .with(|m: &super::DotnetModule| m.clone())
-            .ok_or_else(|| RuntimeError::new("expected a Module")),
-        _ => Err(RuntimeError::new("expected a Module")),
-    }
-}
-
 /// `Module.load_dependencies(resolve)` — resolve every assembly reference by calling
 /// `resolve(name)`, which returns an [`AssemblyLoadResult`]. Returns the module for
-/// chaining. Raw (not typed) because it needs the `Context` to invoke the callback.
-pub(super) fn load_dependencies(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
-    let [this, callback] = args else {
-        return Err(RuntimeError::new("`load_dependencies` takes (resolve)"));
-    };
-    let module = module_of(this)?;
+/// chaining. A typed callback ([`XurFn`]): it carries its own invocation handle, so
+/// this needs no `Context`.
+pub(super) fn load_dependencies(
+    module: &super::DotnetModule,
+    resolve: Resolver,
+) -> Raise<super::DotnetModule> {
     let mut resolver = XurAssemblyResolver {
-        cx,
-        callback,
+        resolve: &resolve,
         cache: Vec::new(),
         error: None,
     };
     let result = module.0.lock().unwrap().load_dependencies(&mut resolver);
-    if let Err(e) = result {
+    Raise(match result {
+        Ok(()) => Ok(module.clone()),
         // A xur error in the callback wins over the hao sentinel; otherwise it is a
         // genuine hao failure (e.g. the returned module was empty/invalid).
-        return Err(resolver
+        Err(e) => Err(resolver
             .error
             .take()
-            .unwrap_or_else(|| RuntimeError::new(error_text(e))));
-    }
-    Ok(this.clone())
+            .unwrap_or_else(|| RuntimeError::new(error_text(e)))),
+    })
 }

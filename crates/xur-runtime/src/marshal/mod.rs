@@ -5,6 +5,7 @@
 //! both traits via blanket impls, while types like `Value`, `XurList`
 //! and `XurBytes` provide their own custom conversions.
 
+mod callback;
 mod dynamic;
 mod type_desc;
 mod wrappers;
@@ -16,6 +17,7 @@ use crate::RuntimeError;
 use crate::Value;
 use crate::convert::{self, ConvertCx};
 
+pub use callback::{XurCallback, XurFn};
 pub use dynamic::{Describe, Dyn, desc};
 pub use type_desc::TypeDesc;
 pub use wrappers::{XurBytes, XurList, XurPtr, XurStr};

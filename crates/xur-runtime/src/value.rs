@@ -685,6 +685,15 @@ impl Value {
             Self::Type(_) => "type",
         }
     }
+
+    /// Whether this value can be invoked as a callback: a function, closure,
+    /// constructor, or native function.
+    pub fn is_callable(&self) -> bool {
+        matches!(
+            self,
+            Self::Fn(_) | Self::Ctor(_) | Self::NativeFn(_) | Self::Closure(_)
+        )
+    }
 }
 
 /// The kinds of built-in value that have methods, like `list.push(x)`.

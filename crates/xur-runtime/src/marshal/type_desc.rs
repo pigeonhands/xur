@@ -26,6 +26,13 @@ pub enum TypeDesc {
     Alias(&'static str, Vec<TypeDesc>),
     /// A tuple, `(A, B)`.
     Tuple(Vec<TypeDesc>),
+    /// A callback type, `fn(A, B) -> R` (a [`XurFn`](super::XurFn) argument).
+    Fn {
+        /// The parameters the callback is called with.
+        params: Vec<TypeDesc>,
+        /// What the callback returns.
+        ret: Box<TypeDesc>,
+    },
     /// Not known.
     Unknown,
 }

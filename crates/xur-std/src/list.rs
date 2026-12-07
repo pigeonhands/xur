@@ -5,15 +5,18 @@ use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
 use xur_runtime::desc::{Int, ListOf, Number, T, Tuple2, U};
-use xur_runtime::registry::{ElemHint, RawSig, XurType};
+use xur_runtime::registry::{RawSig, XurType};
 use xur_runtime::{
     BuiltinType, Dyn, IntValue, Opt, Raise, Registry, RunResult, RuntimeError, TypeDesc, Value,
-    XurList, lock, with_pair,
+    XurFn, XurList, lock, with_pair,
 };
 
-use crate::option;
-
 type List = Arc<Mutex<Vec<Value>>>;
+
+/// `fn(T, T) -> i64`, a `sort_by` comparator.
+type Comparer = XurFn<fn(Dyn<T>, Dyn<T>) -> i64>;
+/// `fn(T, T) -> T`, a `reduce` combiner.
+type Reducer = XurFn<fn(Dyn<T>, Dyn<T>) -> Dyn<T>>;
 
 pub(crate) fn register(registry: &Registry) {
     registry
@@ -92,43 +95,34 @@ pub(crate) fn register(registry: &Registry) {
                 })
                 .collect::<Result<String, String>>()
         })
-        .raw_method_sig(
+        .named_method(
             "map",
-            RawSig::new()
-                .param("f", "fn(T) -> U")
-                .returns("list<U>")
-                .lsp(XurType::LIST),
-            |cx, args| {
-            let (list, [f]) = receiver(args)? else {
-                return arity(1);
-            };
-            let items = lock(list).clone();
-            let mut result = Vec::with_capacity(items.len());
-            for item in items {
-                result.push(cx.call(f, &[item])?);
-            }
-            Ok(Value::list(result))
-        })
-        .raw_method_sig(
-            "filter",
-            RawSig::new()
-                .param("f", "fn(T) -> bool")
-                .returns("list<T>")
-                .lsp(XurType::List(Some(ElemHint::Param(0)))),
-            |cx, args| {
-                let (list, [f]) = receiver(args)? else {
-                    return arity(1);
-                };
-                let items = lock(list).clone();
-                let mut result = Vec::new();
-                for item in items {
-                    match cx.call(f, std::slice::from_ref(&item))? {
-                        Value::Bool(true) => result.push(item),
-                        Value::Bool(false) => {}
-                        _ => return Err(RuntimeError::new("filter predicate must return a bool")),
+            &["f"],
+            |list: &XurList, f: XurFn<fn(Dyn<T>) -> Dyn<U>>| -> Raise<Dyn<ListOf<U>>> {
+                Raise((|| {
+                    let items = lock(&list.0).clone();
+                    let mut result = Vec::with_capacity(items.len());
+                    for item in items {
+                        result.push(f.call(Dyn::new(item))?.0);
                     }
-                }
-                Ok(Value::list(result))
+                    Ok(Dyn::new(Value::list(result)))
+                })())
+            },
+        )
+        .named_method(
+            "filter",
+            &["f"],
+            |list: &XurList, f: XurFn<fn(Dyn<T>) -> bool>| -> Raise<Dyn<ListOf<T>>> {
+                Raise((|| {
+                    let items = lock(&list.0).clone();
+                    let mut result = Vec::new();
+                    for item in items {
+                        if f.call(Dyn::new(item.clone()))? {
+                            result.push(item);
+                        }
+                    }
+                    Ok(Dyn::new(Value::list(result)))
+                })())
             },
         )
         .raw_method_sig(
@@ -145,171 +139,128 @@ pub(crate) fn register(registry: &Registry) {
             Ok(Value::str(&parts.join(separator)))
         })
         // -- Callback-based methods ------------------------------------------
-        .raw_method_sig(
+        .named_method(
             "sort_by",
-            RawSig::new()
-                .param("compare", "fn(T, T) -> i64")
-                .returns("list<T>")
-                .lsp(XurType::LIST),
-            |cx, args| {
-            let (list, [f]) = receiver(args)? else {
-                return arity(1);
-            };
-            let mut items = lock(list).clone();
-            let failed = Cell::new(false);
-            let error: Cell<Option<RuntimeError>> = Cell::new(None);
-            items.sort_by(|a, b| {
-                if failed.get() {
-                    return std::cmp::Ordering::Equal;
-                }
-                match cx.call(f, &[a.clone(), b.clone()]) {
-                    Ok(Value::Int(n)) => {
-                        let v = n.to_i128();
-                        if v < 0 {
-                            std::cmp::Ordering::Less
-                        } else if v > 0 {
-                            std::cmp::Ordering::Greater
-                        } else {
-                            std::cmp::Ordering::Equal
+            &["compare"],
+            |list: &XurList, f: Comparer| -> Raise<Dyn<ListOf<T>>> {
+                Raise((|| {
+                    let mut items = lock(&list.0).clone();
+                    let failed = Cell::new(false);
+                    let error: Cell<Option<RuntimeError>> = Cell::new(None);
+                    items.sort_by(|a, b| {
+                        if failed.get() {
+                            return std::cmp::Ordering::Equal;
+                        }
+                        match f.call(Dyn::new(a.clone()), Dyn::new(b.clone())) {
+                            Ok(n) => n.cmp(&0),
+                            Err(e) => {
+                                failed.set(true);
+                                error.set(Some(e));
+                                std::cmp::Ordering::Equal
+                            }
+                        }
+                    });
+                    if let Some(e) = error.take() {
+                        return Err(e);
+                    }
+                    Ok(Dyn::new(Value::list(items)))
+                })())
+            },
+        )
+        .named_method(
+            "find",
+            &["f"],
+            |list: &XurList, f: XurFn<fn(Dyn<T>) -> bool>| -> Raise<Opt<Dyn<T>>> {
+                Raise((|| {
+                    let items = lock(&list.0).clone();
+                    for item in items {
+                        if f.call(Dyn::new(item.clone()))? {
+                            return Ok(Opt(Some(Dyn::new(item))));
                         }
                     }
-                    Ok(_) => {
-                        failed.set(true);
-                        error.set(Some(RuntimeError::new(
-                            "sort_by comparator must return an Int (-1, 0, or 1)",
-                        )));
-                        std::cmp::Ordering::Equal
-                    }
-                    Err(e) => {
-                        failed.set(true);
-                        error.set(Some(e));
-                        std::cmp::Ordering::Equal
-                    }
-                }
-            });
-            if let Some(e) = error.take() {
-                return Err(e);
-            }
-            Ok(Value::list(items))
-        })
-        .raw_method_sig(
-            "find",
-            RawSig::new().param("f", "fn(T) -> bool").returns("Option<T>"),
-            |cx, args| {
-            let (list, [f]) = receiver(args)? else {
-                return arity(1);
-            };
-            let items = lock(list).clone();
-            let mut found = None;
-            for item in items {
-                match cx.call(f, std::slice::from_ref(&item))? {
-                    Value::Bool(true) => {
-                        found = Some(item);
-                        break;
-                    }
-                    Value::Bool(false) => {}
-                    _ => return Err(RuntimeError::new("find predicate must return a bool")),
-                }
-            }
-            Ok(option(cx, found))
-        })
-        .raw_method_sig(
+                    Ok(Opt(None))
+                })())
+            },
+        )
+        .named_method(
             "find_index",
-            RawSig::new().param("f", "fn(T) -> bool").returns("Option<i64>"),
-            |cx, args| {
-            let (list, [f]) = receiver(args)? else {
-                return arity(1);
-            };
-            let items = lock(list).clone();
-            let mut found = None;
-            for (i, item) in items.into_iter().enumerate() {
-                match cx.call(f, std::slice::from_ref(&item))? {
-                    Value::Bool(true) => {
-                        found = Some(Value::int(i as i64));
-                        break;
+            &["f"],
+            |list: &XurList, f: XurFn<fn(Dyn<T>) -> bool>| -> Raise<Opt<i64>> {
+                Raise((|| {
+                    let items = lock(&list.0).clone();
+                    for (i, item) in items.into_iter().enumerate() {
+                        if f.call(Dyn::new(item))? {
+                            return Ok(Opt(Some(i as i64)));
+                        }
                     }
-                    Value::Bool(false) => {}
-                    _ => return Err(RuntimeError::new("find_index predicate must return a bool")),
-                }
-            }
-            Ok(option(cx, found))
-        })
-        .raw_method_sig(
+                    Ok(Opt(None))
+                })())
+            },
+        )
+        .named_method(
             "any",
-            RawSig::new()
-                .param("f", "fn(T) -> bool")
-                .returns(TypeDesc::of::<bool>()),
-            |cx, args| {
-            let (list, [f]) = receiver(args)? else {
-                return arity(1);
-            };
-            let items = lock(list).clone();
-            for item in items {
-                match cx.call(f, std::slice::from_ref(&item))? {
-                    Value::Bool(true) => return Ok(Value::Bool(true)),
-                    Value::Bool(false) => {}
-                    _ => return Err(RuntimeError::new("any predicate must return a bool")),
-                }
-            }
-            Ok(Value::Bool(false))
-        })
-        .raw_method_sig(
+            &["f"],
+            |list: &XurList, f: XurFn<fn(Dyn<T>) -> bool>| -> Raise<bool> {
+                Raise((|| {
+                    let items = lock(&list.0).clone();
+                    for item in items {
+                        if f.call(Dyn::new(item))? {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                })())
+            },
+        )
+        .named_method(
             "all",
-            RawSig::new()
-                .param("f", "fn(T) -> bool")
-                .returns(TypeDesc::of::<bool>()),
-            |cx, args| {
-            let (list, [f]) = receiver(args)? else {
-                return arity(1);
-            };
-            let items = lock(list).clone();
-            for item in items {
-                match cx.call(f, std::slice::from_ref(&item))? {
-                    Value::Bool(true) => {}
-                    Value::Bool(false) => return Ok(Value::Bool(false)),
-                    _ => return Err(RuntimeError::new("all predicate must return a bool")),
-                }
-            }
-            Ok(Value::Bool(true))
-        })
-        .raw_method_sig(
+            &["f"],
+            |list: &XurList, f: XurFn<fn(Dyn<T>) -> bool>| -> Raise<bool> {
+                Raise((|| {
+                    let items = lock(&list.0).clone();
+                    for item in items {
+                        if !f.call(Dyn::new(item))? {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                })())
+            },
+        )
+        .named_method(
             "reduce",
-            RawSig::new().param("f", "fn(T, T) -> T").returns("T"),
-            |cx, args| {
-            let (list, [f]) = receiver(args)? else {
-                return arity(1);
-            };
-            let items = lock(list).clone();
-            let mut iter = items.into_iter();
-            let Some(mut acc) = iter.next() else {
-                return Err(RuntimeError::new("reduce on an empty list"));
-            };
-            for item in iter {
-                acc = cx.call(f, &[acc, item])?;
-            }
-            Ok(acc)
-        })
-        .raw_method_sig(
+            &["f"],
+            |list: &XurList, f: Reducer| -> Raise<Dyn<T>> {
+                Raise((|| {
+                    let items = lock(&list.0).clone();
+                    let mut iter = items.into_iter();
+                    let Some(mut acc) = iter.next() else {
+                        return Err(RuntimeError::new("reduce on an empty list"));
+                    };
+                    for item in iter {
+                        acc = f.call(Dyn::new(acc), Dyn::new(item))?.0;
+                    }
+                    Ok(Dyn::new(acc))
+                })())
+            },
+        )
+        .named_method(
             "flat_map",
-            RawSig::new()
-                .param("f", "fn(T) -> list<U>")
-                .returns("list<U>")
-                .lsp(XurType::LIST),
-            |cx, args| {
-            let (list, [f]) = receiver(args)? else {
-                return arity(1);
-            };
-            let items = lock(list).clone();
-            let mut result = Vec::new();
-            for item in items {
-                let mapped = cx.call(f, &[item])?;
-                match mapped {
-                    Value::List(inner) => result.extend(lock(&inner).clone()),
-                    other => result.push(other),
-                }
-            }
-            Ok(Value::list(result))
-        })
+            &["f"],
+            |list: &XurList, f: XurFn<fn(Dyn<T>) -> Dyn<U>>| -> Raise<Dyn<ListOf<U>>> {
+                Raise((|| {
+                    let items = lock(&list.0).clone();
+                    let mut result = Vec::new();
+                    for item in items {
+                        match f.call(Dyn::new(item))?.0 {
+                            Value::List(inner) => result.extend(lock(&inner).clone()),
+                            other => result.push(other),
+                        }
+                    }
+                    Ok(Dyn::new(Value::list(result)))
+                })())
+            },
+        )
         // -- Non-callback methods --------------------------------------------
         .raw_method_sig(
             "sort",

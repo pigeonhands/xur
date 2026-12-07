@@ -28,28 +28,13 @@ use hao_obf::protections::{
     controlflow::ControlFlow, reference_proxy::ReferenceProxy, rename::Rename,
     resources::Resources, typescramble::TypeScramble,
 };
-use xur_runtime::registry::{ModuleBuilder, RawSig};
-use xur_runtime::{Registry, RunResult, RuntimeError, Value, XurStr};
+use xur_runtime::registry::ModuleBuilder;
+use xur_runtime::{Raise, Registry, RuntimeError, XurFn, XurStr};
 
 use crate::error_text;
 
-fn obfuscator_of(v: &Value) -> RunResult<Obfuscator> {
-    match v {
-        Value::Native(o) => o
-            .with(|x: &Obfuscator| x.clone())
-            .ok_or_else(|| RuntimeError::new("expected an Obfuscator")),
-        _ => Err(RuntimeError::new("expected an Obfuscator")),
-    }
-}
-
-fn module_handle(v: &Value) -> RunResult<super::DotnetModule> {
-    match v {
-        Value::Native(o) => o
-            .with(|m: &super::DotnetModule| m.clone())
-            .ok_or_else(|| RuntimeError::new("expected a Module")),
-        _ => Err(RuntimeError::new("expected a Module")),
-    }
-}
+/// A script-defined protection pass: `fn(module)`.
+type XurPass = XurFn<fn(super::DotnetModule)>;
 
 /// A built-in obfuscation protection to add via [`Obfuscator`]`.add`. Thread-safe
 /// (plain config data or a marker), unlike the `Box<dyn Protection>` the real
@@ -76,9 +61,9 @@ struct ObfSpec {
     all: bool,
     seed: Option<u64>,
     passes: Vec<Protection>,
-    /// Script-defined protections: `(name, callable)`. Each is called with the
-    /// module (a `Module` value) after the built-in passes run.
-    xur_passes: Vec<(String, Value)>,
+    /// Script-defined protections: `(name, callback)`. Each is called with the
+    /// module after the built-in passes run.
+    xur_passes: Vec<(String, XurPass)>,
 }
 
 /// An obfuscation pipeline: start from [`new`] (empty) or [`all`] (the default
@@ -168,7 +153,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .named_method(
             "add_xur_protection",
             &["name", "body"],
-            |o: &Obfuscator, name: XurStr, body: Value| -> Obfuscator {
+            |o: &Obfuscator, name: XurStr, body: XurPass| -> Obfuscator {
                 o.0.lock()
                     .unwrap()
                     .xur_passes
@@ -176,23 +161,24 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 o.clone()
             },
         )
-        .raw_method_sig(
+        .named_method(
             "obfuscate",
-            RawSig::new().param("module", "Module").returns("()"),
-            |cx, args| {
-                let [this, module] = args else {
-                    return Err(RuntimeError::new("`obfuscate` takes (module)"));
-                };
-                let spec = obfuscator_of(this)?.0.lock().unwrap().clone();
-                build(&spec)
-                    .obfuscate(&mut module_handle(module)?.0.lock().unwrap())
-                    .map_err(|e| RuntimeError::new(error_text(e)))?;
-                // Then the script-defined protections, over the (unlocked) module.
-                for (name, body) in &spec.xur_passes {
-                    cx.call(body, std::slice::from_ref(module))
-                        .map_err(|e| RuntimeError::new(format!("xur protection `{name}`: {e}")))?;
-                }
-                Ok(Value::Unit)
+            &["module"],
+            |o: &Obfuscator, module: super::DotnetModule| -> Raise<()> {
+                Raise((|| {
+                    // Clone the spec so the lock is released before the passes run.
+                    let spec = o.0.lock().unwrap().clone();
+                    build(&spec)
+                        .obfuscate(&mut module.0.lock().unwrap())
+                        .map_err(|e| RuntimeError::new(error_text(e)))?;
+                    // Then the script-defined protections, over the (unlocked) module.
+                    for (name, body) in &spec.xur_passes {
+                        body.call(module.clone()).map_err(|e| {
+                            RuntimeError::new(format!("xur protection `{name}`: {e}"))
+                        })?;
+                    }
+                    Ok(())
+                })())
             },
         )
         .named_method(

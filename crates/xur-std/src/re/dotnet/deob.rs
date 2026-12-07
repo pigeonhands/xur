@@ -19,28 +19,13 @@
 use std::sync::{Arc, Mutex};
 
 use facet::Facet;
-use xur_runtime::registry::{ModuleBuilder, RawSig};
-use xur_runtime::{Registry, RunResult, RuntimeError, Value, XurStr};
+use xur_runtime::registry::ModuleBuilder;
+use xur_runtime::{Raise, Registry, RuntimeError, XurFn, XurStr};
 
 use crate::error_text;
 
-fn pipeline_of(v: &Value) -> RunResult<Pipeline> {
-    match v {
-        Value::Native(o) => o
-            .with(|p: &Pipeline| p.clone())
-            .ok_or_else(|| RuntimeError::new("expected a Pipeline")),
-        _ => Err(RuntimeError::new("expected a Pipeline")),
-    }
-}
-
-fn module_handle(v: &Value) -> RunResult<super::DotnetModule> {
-    match v {
-        Value::Native(o) => o
-            .with(|m: &super::DotnetModule| m.clone())
-            .ok_or_else(|| RuntimeError::new("expected a Module")),
-        _ => Err(RuntimeError::new("expected a Module")),
-    }
-}
+/// A script-defined deobfuscator pass: `fn(module)`.
+type XurPass = XurFn<fn(super::DotnetModule)>;
 
 /// A deobfuscator selection. Only the built-in `ConfuserEx` protector can be
 /// named from a script; `builtins` pulls in every bundled one.
@@ -55,7 +40,7 @@ struct PipeSpec {
     entries: Vec<Entry>,
     /// Script-defined deobfuscators: `(name, callable)`, each called with the
     /// module after the built-in pipeline runs.
-    xur_passes: Vec<(String, Value)>,
+    xur_passes: Vec<(String, XurPass)>,
 }
 
 /// A deobfuscation pipeline: start from [`new`] (empty) or [`with_builtins`],
@@ -163,7 +148,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .named_method(
             "with_xur",
             &["name", "body"],
-            |p: &Pipeline, name: XurStr, body: Value| -> Pipeline {
+            |p: &Pipeline, name: XurStr, body: XurPass| -> Pipeline {
                 p.0.lock()
                     .unwrap()
                     .xur_passes
@@ -171,22 +156,21 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 p.clone()
             },
         )
-        .raw_method_sig(
+        .named_method(
             "run",
-            RawSig::new().param("module", "Module").returns("()"),
-            |cx, args| {
-                let [this, module] = args else {
-                    return Err(RuntimeError::new("`run` takes (module)"));
-                };
-                let spec = pipeline_of(this)?.0.lock().unwrap().clone();
-                let built = build(&spec);
-                in_place(&module_handle(module)?, |m| built.run(m)).map_err(RuntimeError::new)?;
-                for (name, body) in &spec.xur_passes {
-                    cx.call(body, std::slice::from_ref(module)).map_err(|e| {
-                        RuntimeError::new(format!("xur deobfuscator `{name}`: {e}"))
-                    })?;
-                }
-                Ok(Value::Unit)
+            &["module"],
+            |p: &Pipeline, module: super::DotnetModule| -> Raise<()> {
+                Raise((|| {
+                    let spec = p.0.lock().unwrap().clone();
+                    let built = build(&spec);
+                    in_place(&module, |m| built.run(m)).map_err(RuntimeError::new)?;
+                    for (name, body) in &spec.xur_passes {
+                        body.call(module.clone()).map_err(|e| {
+                            RuntimeError::new(format!("xur deobfuscator `{name}`: {e}"))
+                        })?;
+                    }
+                    Ok(())
+                })())
             },
         );
 
