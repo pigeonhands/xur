@@ -235,9 +235,10 @@ type Input =
 	| { kind: 'list'; of: Input } // rows to add and remove
 	| { kind: 'tuple'; items: Input[] }
 	| { kind: 'struct'; name: string; fields: Field[] }
-	// A script enum's unit variants, or any Rust enum's (obf::Protection);
-	// `fields` are a data variant's settings (a struct input), `docs` the
-	// variants' doc comments.
+	// An enum's variants, a script's (`Shape { Empty, Circle(f64) }`) or a
+	// Rust one's (obf::Protection); `fields` are a data variant's settings
+	// (a struct input; positional fields are named 0, 1, ...), `docs` a Rust
+	// enum's variants' doc comments.
 	| {
 			kind: 'enum';
 			name: string;

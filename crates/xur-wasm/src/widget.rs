@@ -368,10 +368,14 @@ fn input(ty: &TypeSig, attrs: &Attrs, cx: &SchemaCx) -> Input {
                 .map(|(i, f)| field(&f.name, &f.ty, &Attrs::of(cx.resolutions, *def, i), cx))
                 .collect(),
         },
-        TypeSig::Enum { name, variants, .. } if variants.iter().all(|v| v.unit) => Input::Enum {
+        TypeSig::Enum { name, variants, .. } => Input::Enum {
             name: name.clone(),
             variants: variants.iter().map(|v| v.name.clone()).collect(),
-            fields: BTreeMap::new(),
+            fields: variants
+                .iter()
+                .filter(|v| !v.unit)
+                .map(|v| (v.name.clone(), variant_settings(v, cx)))
+                .collect(),
             docs: BTreeMap::new(),
         },
         TypeSig::Native { name, args, .. } if name.starts_with("web::") => {
@@ -406,10 +410,36 @@ fn input(ty: &TypeSig, attrs: &Attrs, cx: &SchemaCx) -> Input {
             }
         }
         TypeSig::Any => Input::Any,
-        TypeSig::Unit
-        | TypeSig::Enum { .. }
-        | TypeSig::Native { .. }
-        | TypeSig::Recursive { .. } => Input::Unsupported { ty: type_name(ty) },
+        TypeSig::Unit | TypeSig::Native { .. } | TypeSig::Recursive { .. } => {
+            Input::Unsupported { ty: type_name(ty) }
+        }
+    }
+}
+
+/// A script enum variant's settings, as a struct input: its fields, or (one
+/// positional field holding a struct, `Circle(Point)`) that struct's.
+fn variant_settings(variant: &xur::bytecode::VariantSig, cx: &SchemaCx) -> Input {
+    if let [only] = variant.fields.as_slice()
+        && only.name == "0"
+        && let TypeSig::Struct { .. } = &only.ty
+    {
+        return input(&only.ty, &Attrs::default(), cx);
+    }
+    Input::Struct {
+        name: String::new(),
+        fields: variant
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                field(
+                    &f.name,
+                    &f.ty,
+                    &Attrs::of(cx.resolutions, variant.def, i),
+                    cx,
+                )
+            })
+            .collect(),
     }
 }
 
@@ -551,12 +581,32 @@ fn value(cx: &Cx, ty: &TypeSig, json: &Json) -> Result<Value, String> {
             Ok(Value::adt(*def, fields))
         }
         TypeSig::Enum { variants, name, .. } => {
-            let chosen = string(json);
+            // A variant's name, or `{ variant, fields }` for one with data.
+            let (chosen, settings) = match json {
+                Json::Object(o) => (
+                    o.get("variant").map(string).unwrap_or_default(),
+                    o.get("fields").cloned().unwrap_or(Json::Null),
+                ),
+                other => (string(other), Json::Null),
+            };
             let variant = variants
                 .iter()
-                .find(|v| v.name == chosen && v.unit)
+                .find(|v| v.name == chosen)
                 .ok_or_else(|| format!("{chosen:?} isn't one of {name}'s variants"))?;
-            Ok(Value::adt(variant.def, Vec::new()))
+            let fields = match variant.fields.as_slice() {
+                // `Circle(Point)`: the settings are the struct's fields.
+                [only] if only.name == "0" && matches!(only.ty, TypeSig::Struct { .. }) => {
+                    vec![value(cx, &only.ty, &settings).map_err(|e| format!("{chosen}: {e}"))?]
+                }
+                fields => fields
+                    .iter()
+                    .map(|f| {
+                        let json = settings.get(&f.name).unwrap_or(&Json::Null);
+                        value(cx, &f.ty, json).map_err(|e| format!("{chosen}.{}: {e}", f.name))
+                    })
+                    .collect::<Result<_, _>>()?,
+            };
+            Ok(Value::adt(variant.def, fields))
         }
         TypeSig::Native { name, args, .. } if name.starts_with("web::") => {
             native(cx, short(name), args.first(), json)
@@ -963,6 +1013,90 @@ mod tests {
             html.contains("constants, control-flow, typescramble"),
             "{html}"
         );
+    }
+
+    const SHAPES: &str = r#"
+        use std::fmt;
+        struct Point { x: f64, y: f64 }
+        enum Shape { Empty, Circle(f64), Rect { w: f64, h: f64 }, At(Point) }
+        enum Expr { Num(i64), Neg(Expr) }
+        struct Opts {
+            shape: Shape,
+            shapes: [Shape],
+            expr: Expr,
+        }
+        fn area(s: Shape) -> str {
+            match s {
+                Shape::Empty => "empty",
+                Shape::Circle(r) => fmt::format("circle {}", r * r * 3.0),
+                Shape::Rect { w, h } => fmt::format("rect {}", w * h),
+                Shape::At(p) => fmt::format("at {},{}", p.x, p.y),
+            }
+        }
+        fn web_widget(opts: Opts) -> web::Node {
+            let all = [area(opts.shape)];
+            for s in opts.shapes {
+                all.push(area(s));
+            }
+            web::text(all.join("; "))
+        }
+    "#;
+
+    #[test]
+    fn script_enums_with_data_have_their_fields() {
+        let schema = session(SHAPES).widget_schema("/widget/w.xur");
+        assert!(schema.ok, "{:?}", schema.error);
+        let Input::Struct { fields, .. } = &schema.params[0].input else {
+            panic!()
+        };
+        let Input::Enum {
+            variants,
+            fields: settings,
+            ..
+        } = &fields[0].input
+        else {
+            panic!("{:?}", fields[0].input)
+        };
+        assert_eq!(variants, &["Empty", "Circle", "Rect", "At"]);
+        assert!(!settings.contains_key("Empty"));
+        let field_names = |v: &str| match settings.get(v) {
+            Some(Input::Struct { fields, .. }) => {
+                fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>()
+            }
+            other => panic!("{v}: {other:?}"),
+        };
+        assert_eq!(field_names("Circle"), ["0"]);
+        assert_eq!(field_names("Rect"), ["w", "h"]);
+        // At(Point): the struct's own fields.
+        assert_eq!(field_names("At"), ["x", "y"]);
+        assert!(
+            matches!(&fields[1].input, Input::List { of } if matches!(**of, Input::Enum { .. }))
+        );
+        // Expr inside itself can't be filled in; the rest of it can.
+        let Input::Enum { fields: expr, .. } = &fields[2].input else {
+            panic!("{:?}", fields[2].input)
+        };
+        let Some(Input::Struct { fields: neg, .. }) = expr.get("Neg") else {
+            panic!()
+        };
+        assert!(matches!(neg[0].input, Input::Unsupported { .. }));
+    }
+
+    #[test]
+    fn script_enum_values_reach_the_widget() {
+        let values = serde_json::json!({ "opts": {
+            "shape": { "variant": "Rect", "fields": { "w": 2, "h": 3 } },
+            "shapes": [
+                "Empty",
+                { "variant": "Circle", "fields": { "0": 1 } },
+                { "variant": "At", "fields": { "x": 1, "y": 2 } },
+            ],
+            "expr": { "variant": "Num", "fields": { "0": 4 } },
+        }});
+        let out = session(SHAPES).call_widget("/widget/w.xur", &values);
+        assert!(out.ok, "{}", out.stderr);
+        let html = out.html.last().unwrap();
+        assert!(html.contains("rect 6; empty; circle 3; at 1,2"), "{html}");
     }
 
     #[test]
