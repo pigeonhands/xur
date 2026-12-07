@@ -9,7 +9,7 @@
 
 use xur_ast::{FieldDef, FnRetTy, PatKind, Ty, TyKind};
 use xur_resolve::{DefId, DefKind, Namespace, PrimTy, Program, Res, Resolutions};
-use xur_span::Symbol;
+use xur_span::{SourceMap, Span, Symbol};
 
 use crate::ItemIndex;
 
@@ -82,6 +82,8 @@ pub struct FieldSig {
     /// The field's name, or its position for a tuple struct.
     pub name: String,
     pub ty: TypeSig,
+    /// Its `///` doc comment, if it has one.
+    pub doc: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -93,6 +95,8 @@ pub struct VariantSig {
     /// Its fields in declaration order: named (`Rect { w, h }`) or by
     /// position (`Circle(f64)` has `0`).
     pub fields: Vec<FieldSig>,
+    /// Its `///` doc comment, if it has one.
+    pub doc: Option<String>,
 }
 
 /// The signature of the top-level function `name` in the program's root
@@ -111,6 +115,7 @@ pub fn fn_signature(program: &Program, index: &ItemIndex, name: &str) -> Option<
     let sigs = Sigs {
         resolutions,
         index,
+        source_map: &program.krate.source_map,
         seen: Vec::new(),
     };
     let mut sigs = sigs;
@@ -136,6 +141,8 @@ pub fn fn_signature(program: &Program, index: &ItemIndex, name: &str) -> Option<
 struct Sigs<'a> {
     resolutions: &'a Resolutions,
     index: &'a ItemIndex,
+    /// The source, for doc comments (the AST doesn't keep them).
+    source_map: &'a SourceMap,
     /// The structs and enums being expanded, to stop at recursive ones.
     seen: Vec<DefId>,
 }
@@ -201,6 +208,7 @@ impl Sigs<'_> {
                 .map(|ident| ident.name.to_string())
                 .unwrap_or_else(|| i.to_string()),
             ty: self.ty(&field.ty),
+            doc: doc_above(self.source_map, field.span),
         }
     }
 
@@ -215,11 +223,11 @@ impl Sigs<'_> {
             .defs
             .iter()
             .filter(|(_, data)| data.kind == DefKind::Variant && data.parent == Some(def))
-            .map(|(variant, data)| (variant, data.name.to_string()))
+            .map(|(variant, data)| (variant, data.name.to_string(), data.span))
             .collect();
         let variants = found
             .into_iter()
-            .map(|(variant, name)| {
+            .map(|(variant, name, span)| {
                 let fields: Vec<_> = self
                     .index
                     .fields(variant)
@@ -233,6 +241,7 @@ impl Sigs<'_> {
                     name,
                     unit: fields.is_empty(),
                     fields,
+                    doc: span.and_then(|span| doc_above(self.source_map, span)),
                 }
             })
             .collect();
@@ -243,6 +252,37 @@ impl Sigs<'_> {
             variants,
         }
     }
+}
+
+/// The `///` comment written on the lines just above the line of `span`
+/// (attributes between them are skipped), as one paragraph.
+fn doc_above(source_map: &SourceMap, span: Span) -> Option<String> {
+    let file = source_map.lookup_file(span.start);
+    let at = span.start.checked_sub(file.start)?;
+    let before = file.src.get(..at)?;
+    // The text before the item on its own line, then the lines above it.
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    if !before[line_start..].trim().is_empty() {
+        // Not the first thing on its line (`A, /// doc` isn't how docs go).
+        let prefix = before[line_start..].trim();
+        if !prefix.starts_with("#[") && !prefix.starts_with("pub") {
+            return None;
+        }
+    }
+    let mut lines = Vec::new();
+    for line in before[..line_start].lines().rev() {
+        let line = line.trim();
+        if let Some(text) = line.strip_prefix("///") {
+            lines.push(text.strip_prefix(' ').unwrap_or(text).trim_end());
+        } else if line.starts_with("#[") {
+            continue;
+        } else {
+            break;
+        }
+    }
+    lines.reverse();
+    let text = lines.join(" ").trim().to_owned();
+    (!text.is_empty()).then_some(text)
 }
 
 fn prim_sig(prim: PrimTy) -> TypeSig {

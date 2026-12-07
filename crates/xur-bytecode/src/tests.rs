@@ -324,6 +324,57 @@ fn signature_has_each_variants_fields() {
 }
 
 #[test]
+fn signature_has_variant_and_field_docs() {
+    let sig = signature(
+        "struct Opts {
+            /// How many, at most.
+            #[range(0, 10)]
+            count: u8,
+            plain: str,
+        }
+        enum Shape {
+            /// Nothing at all.
+            Empty,
+            /// A circle,
+            /// by its radius.
+            Circle(f64),
+            Rect {
+                /// Its width.
+                w: f64,
+                h: f64,
+            },
+        }
+        enum Inline { A, B }
+        fn draw(opts: Opts, shape: Shape, inline: Inline) {}",
+        "draw",
+    );
+    let crate::TypeSig::Struct { fields, .. } = &sig.params[0].ty else {
+        panic!()
+    };
+    assert_eq!(fields[0].doc.as_deref(), Some("How many, at most."));
+    assert_eq!(fields[1].doc, None);
+    let crate::TypeSig::Enum { variants, .. } = &sig.params[1].ty else {
+        panic!()
+    };
+    let docs: Vec<_> = variants.iter().map(|v| v.doc.as_deref()).collect();
+    assert_eq!(
+        docs,
+        [
+            Some("Nothing at all."),
+            Some("A circle, by its radius."),
+            None
+        ]
+    );
+    assert_eq!(variants[2].fields[0].doc.as_deref(), Some("Its width."));
+    assert_eq!(variants[2].fields[1].doc, None);
+    // On one line with others, a variant has no doc.
+    let crate::TypeSig::Enum { variants, .. } = &sig.params[2].ty else {
+        panic!()
+    };
+    assert!(variants.iter().all(|v| v.doc.is_none()));
+}
+
+#[test]
 fn signature_stops_at_recursive_structs() {
     let sig = signature(
         "struct Node { value: i64, children: [Node] }
