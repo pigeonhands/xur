@@ -6,6 +6,8 @@
 // `vm::run_method` to recover their results — the way you'd crack an
 // obfuscator's string/constant decoder. The second half builds an object with
 // `vm::object`, sets a field, and reads it back through an instance method.
+// The last part passes a byte array, gives the method a file to read, and runs
+// a type's static constructor first, with `vm::run_method_with` and its options.
 
 use std::io;
 use std::re::dotnet;
@@ -14,7 +16,7 @@ use std::re::dotnet::vm;
 // Builds the demo module:
 //   static class Program { static int Answer() { return 42; } }
 //   class Counter { public int Value; public int GetValue() { return this.Value; } }
-fn build_module() -> dotnet::Module {
+fn build_module() -> Result<dotnet::Module> {
     let sig = dotnet::sig;
     let module = dotnet::new("VmDemo", "dll");
 
@@ -44,11 +46,42 @@ fn build_module() -> dotnet::Module {
     counter.add_method(get_value);
     module.add_type(counter);
 
-    module
+    // static class Data {
+    //     static int Seed;
+    //     static Data() { Seed = 7; }
+    //     static int[] Echo(int[] data) => data;
+    //     static byte[] Key() => File.ReadAllBytes("key.bin");
+    //     static int Seeded() => Seed;
+    // }
+    let data = dotnet::static_class(module, "VmDemo", "Data");
+    let seed = data.add_static_field("Seed", sig::int32());
+    let init = dotnet::il::emitter();
+    init.ldc_i4(7);
+    init.stsfld(seed);
+    init.ret();
+    data.add_method(dotnet::static_constructor(init.finish()));
+    let int_array = sig::sz_array(sig::int32());
+    let echo = dotnet::il::emitter();
+    echo.ldarg(0);
+    echo.ret();
+    data.add_method(dotnet::public_static_method("Echo", sig::method_static(int_array, [int_array]), echo.finish()));
+    let read_all = module.import_well_known_method(dotnet::FileMethod::ReadAllBytes)?;
+    let key = dotnet::il::emitter();
+    key.ldstr("key.bin");
+    key.call(read_all);
+    key.ret();
+    data.add_method(dotnet::public_static_method("Key", sig::method_static(int_array, []), key.finish()));
+    let seeded = dotnet::il::emitter();
+    seeded.ldsfld(seed);
+    seeded.ret();
+    data.add_method(dotnet::public_static_method("Seeded", sig::method_static(sig::int32(), []), seeded.finish()));
+    module.add_type(data);
+
+    Ok(module)
 }
 
 fn main() -> Result<()> {
-    let module = build_module();
+    let module = build_module()?;
 
     // `find_method` resolves against the in-memory module directly — no write/parse.
     let answer_m = module.find_method("VmDemo.Program", "Answer")?;
@@ -71,5 +104,28 @@ fn main() -> Result<()> {
         Some(v) => io::println("counter.GetValue() = {}  (kind: {})", v, v.kind()),
         None => io::println("GetValue did NOT resolve"),
     }
+
+    // A byte array in, and back out.
+    let echo = module.find_method("VmDemo.Data", "Echo")?;
+    let back = vm::run_method_explained(echo, [vm::bytes(b"\xde\xad\xbe\xef")])?;
+    io::println("Echo(de ad be ef) = {}  (as_bytes: {})", back, back.as_bytes().is_some());
+
+    // A file it reads: given, or read by a callback. Nothing else is readable.
+    let key = module.find_method("VmDemo.Data", "Key")?;
+    let given = vm::run_method_with(key, [], vm::options().file("key.bin", b"\x01\x02\x03"))?;
+    io::println("Key() with key.bin given = {}", given);
+    let asked = vm::run_method_with(key, [], vm::options().reader(|path| {
+        io::println("  it asked for {}", path);
+        Some(b"\x2a")
+    }))?;
+    io::println("Key() through a reader = {}", asked);
+
+    // The type's static constructor, run first: Seed = 7.
+    let seeded = module.find_method("VmDemo.Data", "Seeded")?;
+    match vm::run_method_with(seeded, [], vm::options()) {
+        Ok(v) => io::println("Seeded() alone = {}", v),
+        Err(e) => io::println("Seeded() alone: {}", e),
+    }
+    io::println("Seeded() after the static constructor = {}", vm::run_method_with(seeded, [], vm::options().cctor(true))?);
     Ok(())
 }

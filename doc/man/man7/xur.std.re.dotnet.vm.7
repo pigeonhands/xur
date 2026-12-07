@@ -37,6 +37,21 @@ but on failure the error says why \(em in particular naming any unmodeled BCL
 call the interpreter hit (e.g.
 .BR "unimplemented intrinsic(s): System.Object::ToString" ).
 .TP
+.B run_method_with(method: MethodEntry, args: [Value], options: Options) -> Result<Value>
+As
+.BR run_method_explained ,
+with
+.IR options :
+the files the method may read, whether its type's static constructor runs
+first, and the step budget.
+.TP
+.B options() -> Options
+Settings for
+.BR run_method_with ,
+chained (see
+.BR "Options METHODS" ).
+With none set, nothing is readable and no static constructor runs.
+.TP
 .B eval(body: MethodBody, args: [Value]) -> Value?
 Interpret a raw method body.
 .TP
@@ -64,6 +79,13 @@ bits of \fIn\fR; also for \fBbool\fR and \fBchar\fR), a 64\-bit integer, a
 float, a string, a null reference, or a value left unknown (a result that
 depends on it is unknown too).
 .TP
+.B bytes(data: bytes) -> Value
+.TQ
+.B array(items: [Value]) -> Value
+An array argument: a
+.B byte[]
+from bytes, or any array from its elements.
+.TP
 .B object(ty: TypeDef) -> Value
 Begin an object argument of the given type; set fields with
 .BR Value.field .
@@ -89,10 +111,46 @@ if it isn't known to be one.
 Whether the value is determined, whether it is null, and its kind
 .RB ( "i32" ", " str ", " object ", \(cm).
 .TP
+.B as_bytes() -> bytes?
+.TQ
+.B items() -> [Value]?
+An array result as bytes (when each element is a known byte), or its
+elements (the first 65536).
+.TP
 .B field(name: str, value: Value) -> Value
 On an object value (from
 .BR vm::object ),
 set a field the type declares, returning the updated object.
+.SH "Options METHODS"
+.TP
+.B file(path: str, data: bytes) -> Options
+A file the method may read, by the path it asks for (as it passes it to
+.BR File.ReadAllBytes ,
+say).
+.TP
+.B reader(read: fn(str) -> bytes?) -> Options
+Reads any other file the method asks for:
+.I read
+is called with the path, and returns its bytes or
+.B None
+(unreadable).
+.B fs::read
+in it reads the disk, or the browser's workspace in the lab.
+.TP
+.B cctor(run: bool) -> Options
+Run the method's type's static constructor first, the statics it sets kept
+for the run.
+.TP
+.B budget(steps: usize) -> Options
+The instructions a run may execute before it gives up.
+.SH EXAMPLES
+.nf
+use std::re::dotnet::vm;
+let key = module.find_method("App.Data", "Key")?;
+let opts = vm::options().file("key.bin", b"\\x01\\x02").cctor(true);
+let v = vm::run_method_with(key, [vm::bytes(b"\\xde\\xad")], opts)?;
+match v.as_bytes() { Some(b) => io::println("{}", v), None => {} }
+.fi
 .SH SEE ALSO
 .BR xur.std.re.dotnet (7),
 .BR xur.std.re.dotnet.obf (7),

@@ -907,6 +907,29 @@ fn re_image_examples_run() {
     );
 }
 
+// The .NET IL interpreter: scalars, an object receiver, a byte array in and
+// out, a file given and one read through a callback, and a static constructor.
+#[test]
+fn re_dotnet_vm_example_runs() {
+    assert_eq!(
+        run_files(&[(
+            "example/re/dotnet/vm.xur",
+            include_str!("../../../example/re/dotnet/vm.xur"),
+        )]),
+        Ok("is_interpretable: true
+Answer() = 42  (kind: i32)
+counter.GetValue() = 1337  (kind: i32)
+Echo(de ad be ef) = [de ad be ef]  (as_bytes: true)
+Key() with key.bin given = [01 02 03]
+  it asked for key.bin
+Key() through a reader = [2a]
+Seeded() alone: could not fold a concrete value
+Seeded() after the static constructor = 7
+"
+        .into())
+    );
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn re_proc_examples_run() {

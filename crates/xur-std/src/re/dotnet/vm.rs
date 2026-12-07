@@ -13,15 +13,28 @@
 //! binding never holds one across the VM boundary: a result is projected into an
 //! owned, thread-safe [`VmValue`], and arguments are `VmValue`s (build them with
 //! `vm::i32`/`vm::str`/… ) lifted back into a `hao_vm::Value` inside the call.
-//! Array results are reported by `kind` only. An object argument is built the
+//! An array (a `byte[]`, say) is passed with `vm::bytes`/`vm::array` and comes
+//! back with its elements (`as_bytes`, `items`). An object argument is built the
 //! same way: `vm::object(ty).field(name, value)` records a thread-safe spec, and
 //! the real `hao_vm` object is materialized (via `ObjectBuilder`) inside the call
 //! that consumes it.
+//!
+//! `vm::run_method_with` takes [`Options`]: files the method may read (given, or
+//! read by a script callback; nothing else is readable), running the type's
+//! static constructor first, and the step budget.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use facet::Facet;
-use hao_vm::{ObjectBuilder, Value};
+use hao_vm::{FileIo, ObjectBuilder, StaticStore, Value, VmOptions};
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{Registry, XurStr};
+use xur_runtime::{Registry, XurFn, XurStr};
+
+/// How many array elements a result keeps (the rest are left out).
+const MAX_ITEMS: usize = 1 << 16;
 
 /// A thread-safe object spec: a type and its set fields. `hao_vm::Value::Object`
 /// is `Rc`-based, so the binding never holds one across the VM boundary — it
@@ -44,6 +57,8 @@ enum VmVal {
     F64(f64),
     Str(String),
     Object(ObjSpec),
+    /// An array's elements (a result's first [`MAX_ITEMS`]).
+    Array(Vec<VmVal>),
     /// A value the binding doesn't marshal (array/stream/…), by kind.
     Other(&'static str),
 }
@@ -64,6 +79,25 @@ impl std::fmt::Display for VmValue {
             VmVal::F64(v) => write!(f, "{v}"),
             VmVal::Str(s) => write!(f, "{s:?}"),
             VmVal::Object(_) => f.write_str("<object>"),
+            VmVal::Array(items) => match bytes_of(items) {
+                Some(bytes) => {
+                    f.write_str("[")?;
+                    for (i, b) in bytes.iter().enumerate() {
+                        write!(f, "{}{b:02x}", if i > 0 { " " } else { "" })?;
+                    }
+                    f.write_str("]")
+                }
+                None => {
+                    f.write_str("[")?;
+                    for (i, item) in items.iter().enumerate() {
+                        if i > 0 {
+                            f.write_str(", ")?;
+                        }
+                        write!(f, "{}", VmValue(item.clone()))?;
+                    }
+                    f.write_str("]")
+                }
+            },
             VmVal::Other(k) => write!(f, "<{k}>"),
         }
     }
@@ -97,16 +131,43 @@ fn build_object(spec: &ObjSpec) -> Option<Value> {
     Some(b.build())
 }
 
+/// An array's elements as bytes, if each is a known integer that fits one.
+fn bytes_of(items: &[VmVal]) -> Option<Vec<u8>> {
+    items
+        .iter()
+        .map(|v| match v {
+            VmVal::I32(n) => u8::try_from(*n)
+                .ok()
+                .or_else(|| i8::try_from(*n).ok().map(|b| b as u8)),
+            VmVal::I64(n) => u8::try_from(*n).ok(),
+            _ => None,
+        })
+        .collect()
+}
+
 fn project(v: Value) -> VmValue {
-    VmValue(match v {
+    VmValue(project_val(v))
+}
+
+fn project_val(v: Value) -> VmVal {
+    match v {
         Value::Unknown => VmVal::Unknown,
         Value::Null => VmVal::Null,
         Value::I32(n) => VmVal::I32(n),
         Value::I64(n) => VmVal::I64(n),
         Value::F64(x) => VmVal::F64(x),
         Value::Str(s) => VmVal::Str(s),
+        Value::Array(items) => VmVal::Array(
+            items
+                .borrow()
+                .iter()
+                .take(MAX_ITEMS)
+                .cloned()
+                .map(project_val)
+                .collect(),
+        ),
         ref other => VmVal::Other(kind_of(other)),
-    })
+    }
 }
 
 fn value_of(vv: &VmVal) -> Value {
@@ -118,7 +179,89 @@ fn value_of(vv: &VmVal) -> Value {
         VmVal::F64(x) => Value::F64(*x),
         VmVal::Str(s) => Value::Str(s.clone()),
         VmVal::Object(spec) => build_object(spec).unwrap_or(Value::Unknown),
+        VmVal::Array(items) => {
+            Value::Array(Rc::new(RefCell::new(items.iter().map(value_of).collect())))
+        }
     }
+}
+
+/// A script callback that reads a file the method asks for: `fn(path) -> bytes?`.
+type Reader = XurFn<fn(String) -> Option<Vec<u8>>>;
+
+/// What [`Options`] holds.
+#[derive(Clone, Default)]
+struct RunSpec {
+    files: HashMap<String, Vec<u8>>,
+    reader: Option<Reader>,
+    cctor: bool,
+    budget: Option<usize>,
+}
+
+/// Settings for `vm::run_method_with`, built with `vm::options()` and chained.
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+pub struct Options(Arc<Mutex<RunSpec>>);
+
+/// File reads for a run: the files given, then the reader; a reader's error
+/// is kept and reported when the run ends.
+struct Files<'a> {
+    spec: &'a RunSpec,
+    error: RefCell<Option<String>>,
+}
+
+impl FileIo for Files<'_> {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        if let Some(data) = self.spec.files.get(path) {
+            return Some(data.clone());
+        }
+        let reader = self.spec.reader.as_ref()?;
+        match reader.call(path.to_owned()) {
+            Ok(data) => data,
+            Err(e) => {
+                self.error.borrow_mut().get_or_insert(e.to_string());
+                None
+            }
+        }
+    }
+}
+
+/// Runs `method` with `args` and `spec`: its type's static constructor first
+/// if asked (sharing the statics), then the method, explained on failure.
+fn run_with(
+    method: &super::DotnetMethodEntry,
+    args: Vec<VmValue>,
+    spec: &RunSpec,
+) -> Result<VmValue, String> {
+    let io = Files {
+        spec,
+        error: RefCell::new(None),
+    };
+    let mut options = VmOptions {
+        io: Some(&io),
+        ..VmOptions::default()
+    };
+    if let Some(budget) = spec.budget {
+        options.budget = budget;
+    }
+    let mut statics = StaticStore::new();
+    if spec.cctor {
+        let init = method.0.get().declaring_type.upgrade().and_then(|ty| {
+            ty.get()
+                .methods
+                .iter()
+                .find(|m| m.get().is_cctor())
+                .cloned()
+        });
+        if let Some(init) = init {
+            hao_vm::run_method_with_options(&init, &[], &mut statics, options);
+        }
+    }
+    let result =
+        hao_vm::run_method_explained_with(&method.0, &args_to_values(args), &mut statics, options);
+    if let Some(e) = io.error.into_inner() {
+        return Err(format!("reading a file: {e}"));
+    }
+    result.map(project).map_err(|e| e.to_string())
 }
 
 fn args_to_values(args: Vec<VmValue>) -> Vec<Value> {
@@ -144,6 +287,28 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 .map_err(|e| e.to_string())
         },
     )
+    .named_function(
+        "run_method_with",
+        &["method", "args", "options"],
+        |method: super::DotnetMethodEntry,
+         args: Vec<VmValue>,
+         options: Options|
+         -> Result<VmValue, String> {
+            let spec = options.0.lock().unwrap().clone();
+            run_with(&method, args, &spec)
+        },
+    )
+    .function("options", || {
+        Options(Arc::new(Mutex::new(RunSpec::default())))
+    })
+    .named_function("bytes", &["data"], |data: Vec<u8>| -> VmValue {
+        VmValue(VmVal::Array(
+            data.into_iter().map(|b| VmVal::I32(b as i32)).collect(),
+        ))
+    })
+    .named_function("array", &["items"], |items: Vec<VmValue>| -> VmValue {
+        VmValue(VmVal::Array(items.into_iter().map(|v| v.0).collect()))
+    })
     .named_function(
         "eval",
         &["body", "args"],
@@ -227,9 +392,22 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 VmVal::F64(_) => "f64",
                 VmVal::Str(_) => "str",
                 VmVal::Object(_) => "object",
+                VmVal::Array(_) => "array",
                 VmVal::Other(k) => k,
             }
             .to_owned()
+        })
+        .method("as_bytes", |v: &VmValue| -> Option<Vec<u8>> {
+            match &v.0 {
+                VmVal::Array(items) => bytes_of(items),
+                _ => None,
+            }
+        })
+        .method("items", |v: &VmValue| -> Option<Vec<VmValue>> {
+            match &v.0 {
+                VmVal::Array(items) => Some(items.iter().cloned().map(VmValue).collect()),
+                _ => None,
+            }
         })
         // Set a field on an object value (from `vm::object(ty)`), returning the
         // updated object. Built into a real object inside `run_method`/`eval`.
@@ -245,6 +423,40 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     }
                     _ => v.clone(),
                 }
+            },
+        );
+
+    vm.ty_named::<Options>("Options")
+        // A file the method may read, by the path it asks for.
+        .named_method(
+            "file",
+            &["path", "data"],
+            |o: &Options, path: XurStr, data: Vec<u8>| -> Options {
+                o.0.lock().unwrap().files.insert(path.to_string(), data);
+                o.clone()
+            },
+        )
+        // Reads any other file it asks for: `fn(path) -> bytes?` (none: unreadable).
+        .named_method(
+            "reader",
+            &["read"],
+            |o: &Options, read: Reader| -> Options {
+                o.0.lock().unwrap().reader = Some(read);
+                o.clone()
+            },
+        )
+        // Runs the method's type's static constructor first.
+        .named_method("cctor", &["run"], |o: &Options, run: bool| -> Options {
+            o.0.lock().unwrap().cctor = run;
+            o.clone()
+        })
+        // The instruction budget.
+        .named_method(
+            "budget",
+            &["steps"],
+            |o: &Options, steps: usize| -> Options {
+                o.0.lock().unwrap().budget = Some(steps);
+                o.clone()
             },
         );
 }
