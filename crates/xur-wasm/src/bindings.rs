@@ -41,6 +41,7 @@ const MODULES: &[&str] = &[
     "std::reflect",
     "std::regex",
     "std::json",
+    "std::http (CORS)",
     "std::hash",
     "std::decimal",
     "std::random",
@@ -52,6 +53,7 @@ const MODULES: &[&str] = &[
     "std::re::dotnet::vm",
     "std::re::dotnet::obf",
     "std::re::dotnet::deob",
+    "std::re::dotnet::nuget",
     "web",
 ];
 
@@ -77,6 +79,7 @@ impl XurSession {
 impl XurSession {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Self {
+        crate::http::install();
         Self(Session::default())
     }
 

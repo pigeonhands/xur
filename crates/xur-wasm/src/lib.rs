@@ -6,6 +6,8 @@
 //! `std::log`, and the `web` module for rendering HTML. The wasm-bindgen
 //! API is in `bindings`; everything else is plain Rust and tested natively.
 
+#[cfg(target_arch = "wasm32")]
+mod http;
 pub mod session;
 mod std;
 pub mod vfs;
