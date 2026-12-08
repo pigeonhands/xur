@@ -57,9 +57,13 @@ pub enum Input {
     Bytes,
     /// A map from strings to values, edited as JSON.
     Map,
-    /// Rows that can be added and removed, each an `of`.
+    /// Rows that can be added and removed, each an `of`. A list of enums is
+    /// `ordered` by `#[ordered]`: its variants are in that order, and a
+    /// variant ticked goes in its place rather than last.
     List {
         of: Box<Input>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        ordered: bool,
     },
     Tuple {
         items: Vec<Input>,
@@ -256,6 +260,7 @@ fn settings(kind: StructKind, fields: &'static [facet::Field]) -> Option<Input> 
 struct Attrs {
     range: Option<attrs::Range>,
     options: Option<attrs::Options>,
+    ordered: Option<attrs::Ordered>,
     label: Option<attrs::Label>,
     placeholder: Option<attrs::Placeholder>,
     default: Option<attrs::Default>,
@@ -269,6 +274,7 @@ impl Attrs {
         Self {
             range: resolutions.attribute(target, "range").cloned(),
             options: resolutions.attribute(target, "options").cloned(),
+            ordered: resolutions.attribute(target, "ordered").cloned(),
             label: resolutions.attribute(target, "label").cloned(),
             placeholder: resolutions.attribute(target, "placeholder").cloned(),
             default: resolutions.attribute(target, "default").cloned(),
@@ -302,16 +308,20 @@ impl Attrs {
 fn field(name: &str, ty: &TypeSig, attrs: &Attrs, cx: &SchemaCx) -> Field {
     let input = input(ty, attrs, cx);
     // On a list of enums, `#[default("A, B")]` names the variants it starts with.
+    // With `#[ordered]`, in that order.
     let default = match (&input, attrs.default_json()) {
-        (Input::List { of }, Some(Json::String(names))) if matches!(**of, Input::Enum { .. }) => {
-            Some(Json::Array(
-                names
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|n| !n.is_empty())
-                    .map(Json::from)
-                    .collect(),
-            ))
+        (Input::List { of, .. }, Some(Json::String(names)))
+            if matches!(**of, Input::Enum { .. }) =>
+        {
+            let mut names: Vec<&str> = names
+                .split(',')
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .collect();
+            if let Some(order) = &attrs.ordered {
+                names.sort_by_key(|n| rank(&order.values, n));
+            }
+            Some(Json::Array(names.into_iter().map(Json::from).collect()))
         }
         (_, default) => default,
     };
@@ -326,6 +336,12 @@ fn field(name: &str, ty: &TypeSig, attrs: &Attrs, cx: &SchemaCx) -> Field {
         doc: None,
         input,
     }
+}
+
+/// Where `name` goes in an `#[ordered]` list: its place there, or after
+/// every name it lists (a stable sort keeps the rest in their own order).
+fn rank(order: &[String], name: &str) -> usize {
+    order.iter().position(|o| o == name).unwrap_or(order.len())
 }
 
 /// The last segment of a path: `Slider` for `web::Slider`.
@@ -351,9 +367,20 @@ fn input(ty: &TypeSig, attrs: &Attrs, cx: &SchemaCx) -> Input {
         TypeSig::Str => Input::Str,
         TypeSig::Bytes => Input::Bytes,
         TypeSig::Map => Input::Map,
-        TypeSig::List(of) => Input::List {
-            of: Box::new(input(of, &Attrs::default(), cx)),
-        },
+        TypeSig::List(of) => {
+            let mut of = input(of, &Attrs::default(), cx);
+            let ordered = match (&mut of, &attrs.ordered) {
+                (Input::Enum { variants, .. }, Some(order)) => {
+                    variants.sort_by_key(|v| rank(&order.values, v));
+                    true
+                }
+                _ => false,
+            };
+            Input::List {
+                of: Box::new(of),
+                ordered,
+            }
+        }
         TypeSig::Tuple(items) => Input::Tuple {
             items: items
                 .iter()
@@ -886,7 +913,7 @@ mod tests {
         );
         assert_eq!(fields[1].placeholder.as_deref(), Some("say something"));
         assert_eq!(fields[1].input, Input::Str);
-        let Input::List { of } = &fields[2].input else {
+        let Input::List { of, .. } = &fields[2].input else {
             panic!()
         };
         let Input::Struct { fields: item, .. } = &**of else {
@@ -960,7 +987,7 @@ mod tests {
             fields[0].default,
             Some(serde_json::json!(["Constants", "ControlFlow"]))
         );
-        let Input::List { of } = &fields[0].input else {
+        let Input::List { of, .. } = &fields[0].input else {
             panic!("{:?}", fields[0].input)
         };
         let Input::Enum {
@@ -1050,6 +1077,56 @@ mod tests {
     "#;
 
     #[test]
+    fn ordered_lists_of_enums_follow_their_order() {
+        let src = r#"
+            use std::re::dotnet::obf;
+            enum Pass { A, B, C, D }
+            struct Opts {
+                #[ordered("C", "A", "Nope")]
+                #[default("A, D, C")]
+                passes: [Pass],
+                #[ordered("ControlFlow", "Constants")]
+                #[default("Constants, ControlFlow")]
+                protections: [obf::Protection],
+                plain: [Pass],
+            }
+            fn web_widget(opts: Opts) -> web::Node { web::text("x") }
+        "#;
+        let schema = session(src).widget_schema("/widget/w.xur");
+        assert!(schema.ok, "{:?}", schema.error);
+        let Input::Struct { fields, .. } = &schema.params[0].input else {
+            panic!()
+        };
+        let variants = |f: &Field| match &f.input {
+            Input::List { of, ordered } => match &**of {
+                Input::Enum { variants, .. } => (variants.clone(), *ordered),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        // Those it names first, in its order (an unknown name is skipped);
+        // the rest after, in their own.
+        assert_eq!(
+            variants(&fields[0]),
+            (vec!["C".into(), "A".into(), "B".into(), "D".into()], true)
+        );
+        assert_eq!(fields[0].default, Some(serde_json::json!(["C", "A", "D"])));
+        let (protections, ordered) = variants(&fields[1]);
+        assert!(ordered);
+        assert_eq!(protections[..2], ["ControlFlow", "Constants"]);
+        assert!(protections.len() > 2);
+        assert_eq!(
+            fields[1].default,
+            Some(serde_json::json!(["ControlFlow", "Constants"]))
+        );
+        // Without it, as declared.
+        assert_eq!(
+            variants(&fields[2]),
+            (vec!["A".into(), "B".into(), "C".into(), "D".into()], false)
+        );
+    }
+
+    #[test]
     fn script_enums_with_data_have_their_fields() {
         let schema = session(SHAPES).widget_schema("/widget/w.xur");
         assert!(schema.ok, "{:?}", schema.error);
@@ -1077,7 +1154,7 @@ mod tests {
         // At(Point): the struct's own fields.
         assert_eq!(field_names("At"), ["x", "y"]);
         assert!(
-            matches!(&fields[1].input, Input::List { of } if matches!(**of, Input::Enum { .. }))
+            matches!(&fields[1].input, Input::List { of, .. } if matches!(**of, Input::Enum { .. }))
         );
         // Expr inside itself can't be filled in; the rest of it can.
         let Input::Enum { fields: expr, .. } = &fields[2].input else {

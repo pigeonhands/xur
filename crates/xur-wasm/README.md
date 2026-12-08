@@ -232,7 +232,7 @@ interface Field {
 type Input =
 	| { kind: 'int'; ty: string; min: number; max: number } // the type's range, or #[range]
 	| { kind: 'float' | 'bool' | 'str' | 'bytes' | 'map' | 'any' }
-	| { kind: 'list'; of: Input } // rows to add and remove
+	| { kind: 'list'; of: Input; ordered?: true } // rows to add and remove; ordered: #[ordered(...)]
 	| { kind: 'tuple'; items: Input[] }
 	| { kind: 'struct'; name: string; fields: Field[] }
 	// An enum's variants, a script's (`Shape { Empty, Circle(f64) }`) or a
@@ -263,7 +263,10 @@ worker so the page needn't copy it) or `{ name, base64 }` (an upload). Each
 `name()`). A `web::File` marked `#[current]` should start as the file
 being viewed, when there is one. On a list of enums, `#[default("A, B")]`
 names the variants it starts with, and the page shows the list as one
-checkbox per variant.
+checkbox per variant. `#[ordered("A", "B")]` on one puts its variants (and
+the default) in that order, those it doesn't name after; the list is then
+`ordered`, and the page should put a variant ticked in its place rather than
+last.
 
 ### Action links
 
