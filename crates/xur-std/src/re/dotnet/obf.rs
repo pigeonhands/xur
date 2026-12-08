@@ -172,7 +172,9 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                                         cb_err = Some(err.to_string());
                                     }
                                 };
-                                built.obfuscate_with(&mut m, &mut sink).map_err(error_text)?;
+                                built
+                                    .obfuscate_with(&mut m, &mut sink)
+                                    .map_err(error_text)?;
                                 if let Some(err) = cb_err {
                                     return Err(err);
                                 }
