@@ -28,6 +28,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+mod step;
+
 use facet::Facet;
 use hao_vm::{FileIo, ObjectBuilder, StaticStore, Value, VmOptions};
 use xur_runtime::registry::ModuleBuilder;
@@ -195,6 +197,8 @@ struct RunSpec {
     reader: Option<Reader>,
     cctor: bool,
     budget: Option<usize>,
+    /// Called before each instruction (see [`step`]).
+    on_step: Option<step::StepFn>,
 }
 
 /// Settings for `vm::run_method_with`, built with `vm::options()` and chained.
@@ -256,8 +260,20 @@ fn run_with(
             hao_vm::run_method_with_options(&init, &[], &mut statics, options);
         }
     }
+    // The static constructor runs as it is; `on_step` sees the method's run.
+    let stepper = spec.on_step.as_ref().map(|on_step| step::Stepper {
+        on_step,
+        error: RefCell::new(None),
+    });
+    let options = VmOptions {
+        debug: stepper.as_ref().map(|s| s as &dyn hao_vm::DebugHook),
+        ..options
+    };
     let result =
         hao_vm::run_method_explained_with(&method.0, &args_to_values(args), &mut statics, options);
+    if let Some(e) = stepper.and_then(|s| s.error.into_inner()) {
+        return Err(format!("on_step: {e}"));
+    }
     if let Some(e) = io.error.into_inner() {
         return Err(format!("reading a file: {e}"));
     }
@@ -426,6 +442,8 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             },
         );
 
+    step::register(&mut vm);
+
     vm.ty_named::<Options>("Options")
         // A file the method may read, by the path it asks for.
         .named_method(
@@ -450,6 +468,16 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             o.0.lock().unwrap().cctor = run;
             o.clone()
         })
+        // Calls `f` with the frame before every instruction the run executes
+        // (into calls too): it can read and change the frame, jump, or stop.
+        .named_method(
+            "on_step",
+            &["f"],
+            |o: &Options, f: step::StepFn| -> Options {
+                o.0.lock().unwrap().on_step = Some(f);
+                o.clone()
+            },
+        )
         // The instruction budget.
         .named_method(
             "budget",

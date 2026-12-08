@@ -930,6 +930,36 @@ Seeded() after the static constructor = 7
     );
 }
 
+// Stepping through a run: a trace into a call, a changed value, a stop.
+#[test]
+fn re_dotnet_vm_debug_example_runs() {
+    assert_eq!(
+        run_files(&[(
+            "example/re/dotnet/vm_debug.xur",
+            include_str!("../../../example/re/dotnet/vm_debug.xur"),
+        )]),
+        Ok("Area(3, 4), step by step:
+  IL_0 ldarg.0  stack []
+  IL_1 ldarg.1  stack [3]
+  IL_2 mul  stack [3, 4]
+  IL_3 stloc.0  stack [12]
+  IL_4 ldloc.0  stack []
+  IL_5 ldc.i4.2  stack [12]
+  IL_6 call VmDebug.Shapes::Square  stack [12, 2]
+    IL_0 ldarg.0  stack []
+    IL_1 ldarg.0  stack [2]
+    IL_2 mul  stack [2, 2]
+    IL_3 ret  stack [4]
+  IL_11 add  stack [12, 4]
+  IL_12 ret  stack [16]
+= 16
+with a = 100: 104
+after 4 instructions: stopped by the debugger
+"
+        .into())
+    );
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn re_proc_examples_run() {

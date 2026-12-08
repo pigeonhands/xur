@@ -1,0 +1,90 @@
+// Step through a method in hao-vm, from a script.
+//
+//     xur run example/re/dotnet/vm_debug.xur
+//
+// vm::options().on_step(f) calls `f` before every instruction a run executes
+// (into calls too) with the frame: where the run is (method, call depth,
+// instruction) and what it holds (arguments, locals, stack). `f` can change
+// those, jump to another instruction, or stop the run. Here: a trace, a
+// breakpoint that changes a value, and a run stopped part way.
+
+use std::{fmt, io};
+use std::re::dotnet;
+use std::re::dotnet::vm;
+
+// static class Shapes {
+//     static int Square(int x) => x * x;
+//     static int Area(int w, int h) { int a = w * h; return a + Square(2); }
+// }
+fn build() -> Result<dotnet::Module> {
+    let sig = dotnet::sig;
+    let module = dotnet::new("VmDebug", "dll");
+    let shapes = dotnet::static_class(module, "VmDebug", "Shapes");
+
+    let sq = dotnet::il::emitter();
+    sq.ldarg(0);
+    sq.ldarg(0);
+    sq.op("mul");
+    sq.ret();
+    let square = shapes.add_method(dotnet::public_static_method(
+        "Square",
+        sig::method_static(sig::int32(), [sig::int32()]),
+        sq.finish(),
+    ));
+
+    let e = dotnet::il::emitter();
+    let a = e.declare_local(sig::int32());
+    e.ldarg(0);
+    e.ldarg(1);
+    e.op("mul");
+    e.stloc(a);
+    e.ldloc(a);
+    e.ldc_i4(2);
+    e.call(square.member_token());
+    e.op("add");
+    e.ret();
+    shapes.add_method(dotnet::public_static_method(
+        "Area",
+        sig::method_static(sig::int32(), [sig::int32(), sig::int32()]),
+        e.finish(),
+    ));
+    module.add_type(shapes);
+    Ok(module)
+}
+
+fn main() -> Result<()> {
+    let module = build()?;
+    let area = module.find_method("VmDebug.Shapes", "Area")?;
+
+    // A trace: each instruction, indented by call depth, with the stack
+    // before it runs.
+    io::println("Area(3, 4), step by step:");
+    let value = vm::run_method_with(area, [vm::i32(3), vm::i32(4)], vm::options().on_step(|f| {
+        let insn = if f.operand() == "" { f.opcode() } else { fmt::format("{} {}", f.opcode(), f.operand()) };
+        io::println("  {}IL_{} {}  stack {}", "  ".repeat(f.depth()), f.offset(), insn, f.stack());
+    }))?;
+    io::println("= {}", value);
+
+    // A breakpoint: when Area is about to store `a`, make it 100 instead of
+    // 12, so it returns 100 + Square(2).
+    let changed = vm::run_method_with(area, [vm::i32(3), vm::i32(4)], vm::options().on_step(|f| {
+        if f.method().ends_with("::Area") && f.opcode() == "stloc.0" {
+            f.set_stack(0, vm::i32(100));
+        }
+    }))?;
+    io::println("with a = 100: {}", changed);
+
+    // Stopped after four instructions: the run ends, saying why.
+    let seen = [];
+    let stopped = vm::run_method_with(area, [vm::i32(3), vm::i32(4)], vm::options().on_step(|f| {
+        seen.push(f.index());
+        if seen.len() == 4 {
+            f.stop();
+        }
+    }));
+    match stopped {
+        Ok(v) => io::println("ran to the end: {}", v),
+        Err(e) => io::println("after {} instructions: {}", seen.len(), e),
+    }
+    Ok(())
+}

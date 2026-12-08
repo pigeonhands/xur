@@ -143,6 +143,59 @@ for the run.
 .TP
 .B budget(steps: usize) -> Options
 The instructions a run may execute before it gives up.
+.TP
+.B on_step(f: fn(Frame)) -> Options
+Call
+.I f
+before every instruction the run executes (into calls too) with its
+.BR Frame :
+where the run is and what it holds.
+.I f
+can change those, jump, or stop the run; its changes apply when it returns.
+A stopped run's error is
+.BR "stopped by the debugger" ;
+an error in
+.I f
+stops the run too, and is the run's error.
+.SH "Frame METHODS"
+.TP
+.B method() -> str
+.TQ
+.B depth() -> i64
+.TQ
+.B index() -> i64
+.TQ
+.B offset() -> i64
+.TQ
+.B opcode() -> str
+.TQ
+.B operand() -> str
+The method
+.RB ( Ns.Type::Method ),
+how deep in calls (0 for the method the run started with), the instruction's
+index in its body and IL offset, and its opcode and operand as text.
+.TP
+.B args() -> [Value]
+.TQ
+.B locals() -> [Value]
+.TQ
+.B stack() -> [Value]
+The frame's arguments (the receiver first), locals, and stack (bottom first).
+.TP
+.B set_arg(index: usize, value: Value)
+.TQ
+.B set_local(index: usize, value: Value)
+.TQ
+.B set_stack(index: usize, value: Value)
+Change an argument, local or stack slot.
+.TP
+.B jump(index: usize)
+Go to instruction
+.I index
+next, instead of running this one.
+.TP
+.B stop()
+End the run.
 .SH EXAMPLES
 .nf
 use std::re::dotnet::vm;
@@ -150,6 +203,13 @@ let key = module.find_method("App.Data", "Key")?;
 let opts = vm::options().file("key.bin", b"\\x01\\x02").cctor(true);
 let v = vm::run_method_with(key, [vm::bytes(b"\\xde\\xad")], opts)?;
 match v.as_bytes() { Some(b) => io::println("{}", v), None => {} }
+
+// A trace, and a breakpoint that changes a value.
+let traced = vm::options().on_step(|f| {
+    io::println("IL_{} {} {}  stack {}", f.offset(), f.opcode(), f.operand(), f.stack());
+    if f.opcode() == "stloc.0" { f.set_stack(0, vm::i32(100)); }
+});
+vm::run_method_with(method, [vm::i32(3)], traced)?;
 .fi
 .SH SEE ALSO
 .BR xur.std.re.dotnet (7),

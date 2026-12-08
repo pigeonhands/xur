@@ -155,7 +155,7 @@ fn label(offsets: &[u32], index: usize) -> String {
 }
 
 /// The operand of `instr` as text, branch targets as byte offsets.
-fn operand_text(op: &Operand, offsets: &[u32]) -> String {
+pub(super) fn operand_text(op: &Operand, offsets: &[u32]) -> String {
     match op {
         Operand::None => String::new(),
         Operand::Int32(v) => v.to_string(),
