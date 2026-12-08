@@ -588,6 +588,13 @@ Whether it is an instance constructor
 Whether it is a static constructor
 .RB ( .cctor ).
 .TP
+.B member_token() -> MemberToken
+The method as an instruction operand, to
+.B call
+it (or
+.BR newobj )
+from code being built in the same module.
+.TP
 .B params() -> list<str>
 The names of its parameter rows.
 .TP
@@ -1057,6 +1064,10 @@ Pop an object and push the value of its instance
 .B stfld(field: FieldEntry) -> ()
 Pop an object and a value, storing the value into instance
 .IR field .
+.TP
+.B op(name: str) -> Result<(), str>
+Any opcode without an operand, by its ILAsm name:
+.BR \(dqmul\(dq ", " \(dqadd\(dq ", " \(dqconv.i8\(dq .
 .TP
 .B ldsfld(field: FieldEntry) -> ()
 Push the value of static

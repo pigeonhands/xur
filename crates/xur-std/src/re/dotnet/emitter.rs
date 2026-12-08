@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{Raise, RuntimeError};
+use xur_runtime::{Raise, RuntimeError, XurStr};
 
 use hao::dotnet::il::{Instruction, MethodBody, OpCode, Operand};
 use xur_runtime::RunResult;
@@ -71,6 +71,27 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             &["field"],
             |e: &DotnetEmitter, field: DotnetField| {
                 emit!(e).stsfld(field.0.clone());
+            },
+        )
+        // Any opcode without an operand, by its ILAsm name: `op("mul")`,
+        // `op("conv.i8")`, `op("add")`.
+        .named_method(
+            "op",
+            &["name"],
+            |e: &DotnetEmitter, name: XurStr| -> Result<(), String> {
+                let want = name.trim().to_ascii_lowercase();
+                let op = (0..=0xFFu16)
+                    .chain(0xFE00..=0xFEFF)
+                    .filter_map(OpCode::from_repr)
+                    .find(|op| op.name() == want)
+                    .ok_or_else(|| format!("unknown opcode `{}`", name.trim()))?;
+                if op.operand_type() != hao::dotnet::il::OperandType::None {
+                    return Err(format!(
+                        "`{want}` takes an operand: use its own method (ldarg, ldc_i4, call, ...)"
+                    ));
+                }
+                emit!(e).op(op);
+                Ok(())
             },
         )
         .named_method("ldc_i4", &["v"], |e: &DotnetEmitter, v: i64| {

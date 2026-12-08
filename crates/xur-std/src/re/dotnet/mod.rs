@@ -1022,6 +1022,11 @@ fn register_method_entry_methods(dotnet: &mut ModuleBuilder<'_>) {
         })
         .method("is_ctor", |m: &DotnetMethodEntry| m.0.get().is_ctor())
         .method("is_cctor", |m: &DotnetMethodEntry| m.0.get().is_cctor())
+        // The method as an instruction operand (`call` / `newobj` take it):
+        // for calling a method of the module being built.
+        .method("member_token", |m: &DotnetMethodEntry| {
+            DotnetToken(MemberToken::Method(m.0.clone()))
+        })
         .named_method(
             "param_name",
             &["index"],
