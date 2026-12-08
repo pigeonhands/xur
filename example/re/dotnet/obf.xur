@@ -2,9 +2,10 @@
 //
 //     xur run example/re/dotnet/obf.xur
 //
-// Builds a small assembly with a string literal, then applies string/constant
-// encryption and control-flow obfuscation and writes the protected image.
-// `on_progress` subscribes to the run's events (what each protection changed).
+// Builds a small assembly with a string literal and an int method, then applies
+// string/constant encryption, control-flow obfuscation and VM virtualization,
+// and writes the protected image. `on_progress` subscribes to the run's events
+// (what each protection changed).
 
 use std::io;
 use std::re::dotnet;
@@ -24,12 +25,30 @@ fn main() -> Result<()> {
     let secret = dotnet::public_static_method("Secret", sig::method_static(sig::string(), []), body);
     let program = dotnet::static_class(module, "ObfDemo", "Program");
     program.add_method(secret);
+
+    // int Echo(int x) { return x; } — an int(int) method the VM protection can
+    // virtualize (v1 covers call-free 32-bit integer methods).
+    let echo_body = {
+        let e = dotnet::il::emitter();
+        e.ldarg(0);
+        e.ret();
+        e.finish()
+    };
+    let echo = dotnet::public_static_method("Echo", sig::method_static(sig::int32(), [sig::int32()]), echo_body);
+    program.add_method(echo);
     module.add_type(program);
 
     // Build a pipeline from configured protections and apply it in place.
     let o = obf::new()
         .add(obf::Protection::Constants(obf::Constants { strings: true, numbers: true, arrays: false }))
         .add(obf::Protection::ControlFlow(obf::ControlFlow { mode: obf::Mode::Switch }))
+        // Virtualize eligible int methods (here, Echo) into VM bytecode + interpreter.
+        // Every variant carries its pass's config now — even config-less passes
+        // like Vm take their (empty) struct.
+        .add(obf::Protection::Vm(obf::Vm {}))
+        // Genericize method signature types. TypeScramble is configurable: choose
+        // how aggressive it is via `level`.
+        .add(obf::Protection::TypeScramble(obf::TypeScramble { level: obf::Aggression::Moderate }))
         // Subscribe to progress events: each protection reports a count of what
         // it changed (e.g. "literals encrypted", "methods flattened").
         .on_progress(|e| {
