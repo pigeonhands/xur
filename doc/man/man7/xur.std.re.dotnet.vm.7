@@ -61,7 +61,16 @@ As
 with an explicit step budget.
 .TP
 .B is_interpretable(body: MethodBody) -> bool
-Whether the body is within the supported IL subset.
+Whether the body is within the IL subset
+.B eval
+runs (no static fields).
+.TP
+.B is_interpretable_with_statics(body: MethodBody) -> bool
+Whether the body is within the IL subset
+.B run_method
+runs: as
+.BR is_interpretable ,
+with static fields read and written.
 .TP
 .B i32(n: i64) -> Value
 .TQ
@@ -138,8 +147,12 @@ is called with the path, and returns its bytes or
 in it reads the disk, or the browser's workspace in the lab.
 .TP
 .B cctor(run: bool) -> Options
-Run the method's type's static constructor first, the statics it sets kept
-for the run.
+Run static constructors as .NET does: a type's runs on its first use in the
+run (a static field of it read or written, a method of it run; the method's
+own type first), once, the statics it sets kept for the run.
+.B on_step
+sees them as calls. Off (the default), every static reads as unknown until
+the run writes it.
 .TP
 .B budget(steps: usize) -> Options
 The instructions a run may execute before it gives up.

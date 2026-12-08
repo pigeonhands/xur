@@ -923,6 +923,7 @@ Echo(de ad be ef) = [de ad be ef]  (as_bytes: true)
 Key() with key.bin given = [01 02 03]
   it asked for key.bin
 Key() through a reader = [2a]
+Seeded: is_interpretable false, with statics true
 Seeded() alone: could not fold a concrete value
 Seeded() after the static constructor = 7
 "

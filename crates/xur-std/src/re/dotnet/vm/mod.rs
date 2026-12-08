@@ -229,8 +229,8 @@ impl FileIo for Files<'_> {
     }
 }
 
-/// Runs `method` with `args` and `spec`: its type's static constructor first
-/// if asked (sharing the statics), then the method, explained on failure.
+/// Runs `method` with `args` and `spec` (static constructors run on first use
+/// if asked), explained on failure.
 fn run_with(
     method: &super::DotnetMethodEntry,
     args: Vec<VmValue>,
@@ -247,20 +247,10 @@ fn run_with(
     if let Some(budget) = spec.budget {
         options.budget = budget;
     }
+    // Static constructors run as .NET runs them, on a type's first use (the
+    // method's own type first); `on_step` sees them as calls.
+    options.init_types = spec.cctor;
     let mut statics = StaticStore::new();
-    if spec.cctor {
-        let init = method.0.get().declaring_type.upgrade().and_then(|ty| {
-            ty.get()
-                .methods
-                .iter()
-                .find(|m| m.get().is_cctor())
-                .cloned()
-        });
-        if let Some(init) = init {
-            hao_vm::run_method_with_options(&init, &[], &mut statics, options);
-        }
-    }
-    // The static constructor runs as it is; `on_step` sees the method's run.
     let stepper = spec.on_step.as_ref().map(|on_step| step::Stepper {
         on_step,
         error: RefCell::new(None),
@@ -343,6 +333,11 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         "is_interpretable",
         &["body"],
         |body: super::DotnetMethodBody| -> bool { hao_vm::is_interpretable(&body.0) },
+    )
+    .named_function(
+        "is_interpretable_with_statics",
+        &["body"],
+        |body: super::DotnetMethodBody| -> bool { hao_vm::is_interpretable_with_statics(&body.0) },
     )
     .named_function("i32", &["n"], |n: i64| -> VmValue {
         VmValue(VmVal::I32(n as i32))
@@ -463,7 +458,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 o.clone()
             },
         )
-        // Runs the method's type's static constructor first.
+        // Runs static constructors on a type's first use, as .NET does.
         .named_method("cctor", &["run"], |o: &Options, run: bool| -> Options {
             o.0.lock().unwrap().cctor = run;
             o.clone()

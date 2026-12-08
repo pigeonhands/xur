@@ -120,8 +120,14 @@ fn main() -> Result<()> {
     }))?;
     io::println("Key() through a reader = {}", asked);
 
-    // The type's static constructor, run first: Seed = 7.
+    // The type's static constructor (Seed = 7), run as .NET runs it: on the
+    // type's first use. Seeded reads a static, so `eval` can't run its body
+    // alone; run_method can.
     let seeded = module.find_method("VmDemo.Data", "Seeded")?;
+    match seeded.body() {
+        Some(b) => io::println("Seeded: is_interpretable {}, with statics {}", vm::is_interpretable(b), vm::is_interpretable_with_statics(b)),
+        None => {}
+    }
     match vm::run_method_with(seeded, [], vm::options()) {
         Ok(v) => io::println("Seeded() alone = {}", v),
         Err(e) => io::println("Seeded() alone: {}", e),
