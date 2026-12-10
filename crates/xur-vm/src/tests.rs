@@ -49,6 +49,69 @@ fn run(src: &str) -> Result<String, String> {
     run_files(&[("main.xur", src)])
 }
 
+/// A fresh VM over an empty root module, for driving the REPL engine
+/// (`ingest`/`promote`/`eval_def`) line by line.
+fn repl_vm() -> Vm {
+    let registry = Arc::new(xur_std::registry());
+    let loader = MemoryFileLoader::new([("<repl>", "")]);
+    let (program, diags) = Program::load(
+        Path::new("<repl>"),
+        Box::new(loader),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:?}");
+    Vm::new(program, registry, Box::new(Output::default()))
+}
+
+#[test]
+fn repl_engine_persists_shadows_and_isolates_errors() {
+    let vm = repl_vm();
+
+    // A binding, promoted so later lines see it unqualified.
+    let (m1, d1) = vm.ingest("<repl:1>", "const x = 5;");
+    assert!(d1.is_empty(), "{d1:?}");
+    vm.promote(m1);
+
+    // Reads the earlier binding from a *different* module (prelude promotion).
+    let (m2, d2) = vm.ingest("<repl:2>", "const y = x + 1;");
+    assert!(d2.is_empty(), "{d2:?}");
+    vm.promote(m2);
+    let y = vm.module_value(m2, "y").expect("y defined");
+    assert_eq!(vm.display(&vm.eval_def(y).unwrap()), "6");
+
+    // A function definition, then a call using the earlier binding.
+    let (m3, d3) = vm.ingest("<repl:3>", "fn double(n: i64) -> i64 { n * 2 }");
+    assert!(d3.is_empty(), "{d3:?}");
+    vm.promote(m3);
+    let (m4, d4) = vm.ingest("<repl:4>", "const dd = double(x);");
+    assert!(d4.is_empty(), "{d4:?}");
+    let dd = vm.module_value(m4, "dd").expect("dd defined");
+    assert_eq!(vm.display(&vm.eval_def(dd).unwrap()), "10");
+
+    // Shadowing: rebinding x overwrites it for later lines; cached `y` (=6) and
+    // `dd` (=10) stay as they were because values don't recompute.
+    let (m5, d5) = vm.ingest("<repl:5>", "const x = 9;");
+    assert!(d5.is_empty(), "{d5:?}");
+    vm.promote(m5);
+    let (m6, d6) = vm.ingest("<repl:6>", "const z = x;");
+    assert!(d6.is_empty(), "{d6:?}");
+    let z = vm.module_value(m6, "z").expect("z defined");
+    assert_eq!(vm.display(&vm.eval_def(z).unwrap()), "9");
+
+    // A line with a resolve error is reported and leaves the session usable.
+    let (_m7, d7) = vm.ingest("<repl:7>", "const bad = no_such_name;");
+    assert!(
+        !d7.is_empty(),
+        "expected a resolve error for an undefined name"
+    );
+    let (m8, d8) = vm.ingest("<repl:8>", "const ok = x;");
+    assert!(d8.is_empty(), "{d8:?}");
+    let ok = vm.module_value(m8, "ok").expect("ok defined");
+    assert_eq!(vm.display(&vm.eval_def(ok).unwrap()), "9");
+}
+
 #[test]
 fn hello_world() {
     assert_eq!(

@@ -37,6 +37,7 @@ pub fn run(command: Command) -> Result<()> {
                 }
             }
         }
+        Command::Repl => crate::repl::run(),
         Command::Lsp => lsp::run(),
         Command::Debug(command) => debug::run(command),
         Command::Stub(command) => stub::run(command),

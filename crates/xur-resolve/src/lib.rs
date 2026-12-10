@@ -56,7 +56,7 @@ pub use program::Program;
 pub use rt_type::{FloatKind, IntKind, RtType};
 
 use imports::Import;
-use scope::{Scope, Vis};
+use scope::{Binding, Scope, Vis};
 
 /// The results of name resolution, keyed by AST node.
 #[derive(Debug)]
@@ -227,6 +227,32 @@ impl Resolutions {
                 .then(|| (data.name.as_str() == name).then_some(id))
                 .flatten()
         })
+    }
+
+    /// Make every top-level binding declared in module `from` visible
+    /// everywhere by copying it into the prelude scope `prelude` as public.
+    /// Used by the REPL so a later entry sees an earlier entry's definitions
+    /// unqualified; re-binding a name overwrites the earlier one (shadowing).
+    pub fn promote_to_prelude(&mut self, from: DefId, prelude: DefId) {
+        for ns in [Namespace::Type, Namespace::Value] {
+            let entries: Vec<(Symbol, Binding)> = match self.scopes.get(&from) {
+                Some(scope) => scope.iter(ns).collect(),
+                None => continue,
+            };
+            let Some(prelude_scope) = self.scopes.get_mut(&prelude) else {
+                continue;
+            };
+            for (name, binding) in entries {
+                prelude_scope.replace(
+                    ns,
+                    name,
+                    Binding {
+                        vis: Vis::Public,
+                        ..binding
+                    },
+                );
+            }
+        }
     }
 
     /// Every function of the struct, enum or native type `ty`, in the order
