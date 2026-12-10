@@ -8,7 +8,7 @@ exclude = ["crates/xur-wasm"]
 default-members = ["xur"]
 
 [workspace.package]
-version = "0.1.13"
+version = "0.1.14"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/pigeonhands/xur"
@@ -35,15 +35,15 @@ facet = { version = "=0.50.0-rc.7", features = ["reflect"] }
 pewter = { version = "0.0.13", features = ["reflect"] }
 procodile = { version = "0.3.6", default-features = false, features = ["reflect", "inject"] }
 bitflags = "2.13"
-hao = { version = "0.0.22", features = ["reflect"] }
-hao-il2cpp = { version = "0.0.17", features = ["reflect"] }
-hao-runtime = { version = "0.0.19", features = ["reflect"] }
-hao-il2cpp-runtime = { version = "0.0.7", features = ["reflect"] }
-hao-il2cpp-unity = { version = "0.0.8", features = ["reflect"] }
-hao-godot = { version = "0.0.18", features = ["reflect"] }
-hao-vm = { version = "0.0.2" }
-hao-obf = { version = "0.0.2", default-features = false, features = ["reflect"] }
-hao-deob = { version = "0.0.2", features = ["reflect"] }
+hao = { version = "0.0.23", features = ["reflect"] }
+hao-il2cpp = { version = "0.0.18", features = ["reflect"] }
+hao-runtime = { version = "0.0.20", features = ["reflect"] }
+hao-il2cpp-runtime = { version = "0.0.8", features = ["reflect"] }
+hao-il2cpp-unity = { version = "0.0.9", features = ["reflect"] }
+hao-godot = { version = "0.0.19", features = ["reflect"] }
+hao-vm = { version = "0.0.3" }
+hao-obf = { version = "0.0.3", default-features = false, features = ["reflect"] }
+hao-deob = { version = "0.0.3", features = ["reflect"] }
 rekit = { version = "0.1.0", default-features = false }
 unrealkit = { version = "0.1.0" }
 hooking = "0.8"
@@ -74,5 +74,4 @@ cranelift-module = "0.137"
 [profile.profiling]
 inherits = "release"
 debug = true
-
 
