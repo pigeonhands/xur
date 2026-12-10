@@ -1,8 +1,11 @@
 //! Executing bytecode.
 
+use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
 
-use xur_bytecode::{Constant, DefRef, Function, InstKind, RecordFields, Reg, Terminator, TypeArg};
+use xur_bytecode::{
+    Constant, DefRef, Function, InstKind, RecordFields, Reg, RtType, Terminator, TypeArg,
+};
 #[cfg(feature = "jit")]
 use xur_runtime::JitLevel;
 
@@ -11,7 +14,7 @@ use xur_resolve::{DefId, DefKind, ModuleIdx, Res};
 use xur_runtime::{
     Closure, Range, Record, RunResult, RuntimeError, TypeRef, Value, ValueIter, lock,
 };
-use xur_span::Span;
+use xur_span::{Span, Symbol};
 
 use crate::Shared;
 
@@ -23,6 +26,16 @@ pub(crate) static JIT_RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 /// How deeply calls may nest before the program is stopped, rather than
 /// overflowing the interpreter's own stack.
 const MAX_DEPTH: usize = 10_000;
+
+/// A cached named-field layout for one struct/variant: its `DefId` and its
+/// fields as a `&'static` slice (`None` = a positional/tuple ctor, indexed by
+/// number instead). `&'static` because module ASTs live for the process.
+type FieldLayout = (DefId, Option<&'static [xur_ast::FieldDef]>);
+
+/// A cached set of declared field types for one struct/variant: its `DefId`
+/// and one resolved type per field in declaration order (`None` where the
+/// field's type is absent or non-concrete, i.e. not checked on assignment).
+type FieldTypes = (DefId, Box<[Option<RtType>]>);
 
 /// One thread's interpreter.
 pub(crate) struct Interp<'s> {
@@ -50,6 +63,19 @@ pub(crate) struct Interp<'s> {
     /// One-entry cache of the most recent `maybe_decorated` result, to skip the
     /// `decorated` Mutex + HashMap for a repeated `Def` of the same function.
     decorated_cache: Option<(DefId, Value)>,
+    /// One-entry cache of the most recent struct/variant's named fields, so
+    /// repeated field access to the same type skips the `shared.items` RwLock +
+    /// HashMap (100% hit for a tight loop over one struct). The slice is
+    /// `&'static` because module ASTs live for the process, so no allocation or
+    /// `Arc` is needed. `Some((ctor, None))` records a positional/tuple ctor;
+    /// the outer `None` is an empty cache. A `Cell` so the `&self` `set_field`
+    /// path can update it too.
+    field_cache: Cell<Option<FieldLayout>>,
+    /// One-entry cache of the most recent struct/variant's declared field
+    /// types, so repeated `p.field = v` on the same type skips re-deriving the
+    /// type + the `items`/`program` locks (see `Shared::field_types`). A
+    /// `RefCell` because `RtType` is not `Copy`.
+    field_type_cache: RefCell<Option<FieldTypes>>,
 }
 
 /// The registers of a running function.
@@ -81,6 +107,16 @@ impl Frame<'_> {
         }
     }
 
+    /// A mutable reference to a register's value, for mutating it in place
+    /// (e.g. `Arc::make_mut` on a struct being field-assigned).
+    #[inline]
+    fn get_mut(&mut self, reg: Reg) -> &mut Value {
+        let idx = reg.0 as usize;
+        debug_assert!(idx < self.regs.len(), "register r{idx} out of range");
+        // SAFETY: see `get`.
+        unsafe { self.regs.get_unchecked_mut(idx) }
+    }
+
     fn values(&self, regs: &[Reg]) -> Vec<Value> {
         regs.iter().map(|&reg| self.get(reg).clone()).collect()
     }
@@ -109,6 +145,8 @@ impl<'s> Interp<'s> {
             reg_pool: Vec::new(),
             code_cache: None,
             decorated_cache: None,
+            field_cache: Cell::new(None),
+            field_type_cache: RefCell::new(None),
         }
     }
 
@@ -135,6 +173,80 @@ impl<'s> Interp<'s> {
         let function = self.shared.code(def)?;
         self.code_cache = Some((def, Arc::clone(&function)));
         Ok(function)
+    }
+
+    /// The named fields of struct/variant `ctor` as a borrowed `'static` slice,
+    /// via a one-entry cache over `shared.items`. `None` means `ctor` has
+    /// positional (tuple) fields — index it by number instead. Allocates
+    /// nothing (unlike [`Shared::field_names`]); callers scan the slice.
+    pub(crate) fn named_fields_cached(&self, ctor: DefId) -> Option<&'static [xur_ast::FieldDef]> {
+        if let Some((cached, fields)) = self.field_cache.get()
+            && cached == ctor
+        {
+            return fields;
+        }
+        let fields = self.shared.named_fields_static(ctor);
+        self.field_cache.set(Some((ctor, fields)));
+        fields
+    }
+
+    /// Coerce `value` to the declared type of field `index` of `ctor` (as a
+    /// struct literal checks its fields), via a one-entry per-ctor cache of the
+    /// field types so repeated writes skip re-deriving the type and re-taking
+    /// the `items`/`program` locks. Returns the value unchanged when the field
+    /// has no concrete declared type.
+    pub(crate) fn coerce_field(&self, ctor: DefId, index: usize, value: Value) -> RunResult<Value> {
+        let stale = match &*self.field_type_cache.borrow() {
+            Some((cached, _)) => *cached != ctor,
+            None => true,
+        };
+        if stale {
+            let types = self.shared.field_types(ctor);
+            *self.field_type_cache.borrow_mut() = Some((ctor, types));
+        }
+        let cache = self.field_type_cache.borrow();
+        let types = &cache.as_ref().expect("cache just filled").1;
+        match types.get(index) {
+            Some(Some(ty)) => Ok(self.strict_check_type(&value, ty)?.unwrap_or(value)),
+            _ => Ok(value),
+        }
+    }
+
+    /// `reg.field = value`, mutating the struct in place in its register when it
+    /// is uniquely owned — `Arc::make_mut` deep-clones the `Adt` only when it is
+    /// shared (e.g. after `let q = p`), so value semantics are preserved. The
+    /// lowerer emits `dst == base` (this path) only when the assignment target
+    /// is a local; any non-struct value falls back to the copying `set_field`.
+    fn set_field_in_place(
+        &self,
+        frame: &mut Frame<'_>,
+        reg: Reg,
+        field: Symbol,
+        value: Value,
+    ) -> RunResult<()> {
+        // Resolve ctor + index under a short shared borrow of the register.
+        let resolved = if let Value::Adt(adt) = frame.get(reg) {
+            self.adt_field_index(adt.ctor, field, adt.fields.len())
+                .map(|index| (adt.ctor, index))
+                .ok_or(())
+        } else {
+            Err(())
+        };
+        let (ctor, index) = match resolved {
+            Ok(ci) => ci,
+            // Not a struct, or no such field: the copying path produces the
+            // right value (for a record/tuple) or the right error.
+            Err(()) => {
+                let updated = self.set_field(frame.get(reg), field, value)?;
+                frame.set(reg, updated);
+                return Ok(());
+            }
+        };
+        let value = self.coerce_field(ctor, index, value)?;
+        if let Value::Adt(adt) = frame.get_mut(reg) {
+            Arc::make_mut(adt).fields[index] = value;
+        }
+        Ok(())
     }
 
     /// A register file of `len` `Unit`s, reused from the pool when possible.
@@ -697,8 +809,15 @@ impl<'s> Interp<'s> {
                 field,
                 value,
             } => {
-                let value = self.set_field(frame.get(*base), *field, frame.get(*value).clone())?;
-                frame.set(*dst, value);
+                let new = frame.get(*value).clone();
+                if dst == base {
+                    // Assigning to a local's field (lowering guarantees dst ==
+                    // base here): mutate the struct in place.
+                    self.set_field_in_place(frame, *base, *field, new)?;
+                } else {
+                    let updated = self.set_field(frame.get(*base), *field, new)?;
+                    frame.set(*dst, updated);
+                }
             }
             InstKind::Index { dst, base, index } => {
                 let value = crate::ops::index(frame.get(*base), frame.get(*index))?;

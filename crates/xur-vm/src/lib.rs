@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGua
 
 use xur_bytecode::{Function, ItemIndex};
 use xur_errors::Diag;
-use xur_resolve::{DefId, DefKind, LangItems, Namespace, Program, Res};
+use xur_resolve::{DefId, DefKind, LangItems, ModuleIdx, Namespace, Program, Res};
 use xur_runtime::{Registry, RunResult, RuntimeError, Value, lock};
 use xur_span::Symbol;
 
@@ -176,6 +176,78 @@ impl Vm {
     pub fn program(&self) -> RwLockReadGuard<'_, Program> {
         self.shared.program()
     }
+
+    /// Appends REPL source `src` as a new module named `name` and resolves it,
+    /// returning the new module and diagnostics (empty on success). Uses the
+    /// same live-growth path as `std::import`; evaluates nothing.
+    pub fn ingest(&self, name: &str, src: &str) -> (ModuleIdx, Vec<Diag>) {
+        let (module, diags) = self.shared.program_mut().import_source(name, src);
+        {
+            let program = self.shared.program();
+            self.shared
+                .items
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .update(&program);
+        }
+        (module, diags)
+    }
+
+    /// Promotes a module's top-level definitions into the prelude, so later
+    /// `ingest`ed modules see them unqualified (REPL globals / shadowing).
+    pub fn promote(&self, module: ModuleIdx) {
+        self.shared.program_mut().promote_to_prelude(module);
+    }
+
+    /// The value-namespace definition `name` declared at the top of `module`
+    /// (a `const` or `fn`), if any — the entry a REPL line was wrapped in.
+    pub fn module_value(&self, module: ModuleIdx, name: &str) -> Option<DefId> {
+        let program = self.shared.program();
+        let resolutions = program.resolutions();
+        let module_def = *resolutions.module_defs.get(module.0)?;
+        match resolutions.lookup(module_def, Namespace::Value, Symbol::intern(name)) {
+            Some(Res::Def(DefKind::Const | DefKind::Fn, def)) => Some(def),
+            _ => None,
+        }
+    }
+
+    /// Evaluates the constant `def` (a REPL entry) and returns its value.
+    pub fn eval_def(&self, def: DefId) -> RunResult<Value> {
+        Interp::new(&self.shared).constant(def)
+    }
+
+    /// Renders `value` the way `print`/the REPL shows it (struct field names,
+    /// enum variants, etc. — not the terse `Debug`).
+    pub fn display(&self, value: &Value) -> String {
+        Interp::new(&self.shared).display_value(value)
+    }
+
+    /// Names visible unqualified at the REPL prompt: everything in the prelude
+    /// scope (built-ins plus the session's promoted definitions) and the
+    /// top-level module names (`std`, …). Sorted and de-duplicated, for
+    /// tab-completion.
+    pub fn completions(&self) -> Vec<String> {
+        let program = self.shared.program();
+        let resolutions = program.resolutions();
+        let prelude = resolutions.module_defs[program.krate.prelude.0];
+        let mut names: Vec<String> = Vec::new();
+        for ns in [Namespace::Type, Namespace::Value] {
+            names.extend(
+                resolutions
+                    .scope_entries(prelude, ns)
+                    .into_iter()
+                    .map(|(name, _)| name.as_str().to_string()),
+            );
+        }
+        names.extend(
+            resolutions
+                .root_modules()
+                .map(|(name, _)| name.as_str().to_string()),
+        );
+        names.sort();
+        names.dedup();
+        names
+    }
 }
 
 /// An opaque handle for calling xur closures from outside the normal
@@ -303,6 +375,33 @@ impl Shared {
                 .map(|i| i.name)
                 .collect(),
         )
+    }
+
+    /// The named fields of `ctor` as a borrowed `'static` slice (module ASTs
+    /// live for the process, so the slice outlives any lock guard), or `None`
+    /// if `ctor` has positional (tuple) fields. Allocates nothing, unlike
+    /// [`Self::field_names`]; the caller scans the slice for the one it wants.
+    fn named_fields_static(&self, ctor: DefId) -> Option<&'static [xur_ast::FieldDef]> {
+        let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
+        items.named_fields(ctor)
+    }
+
+    /// The declared types of `ctor`'s fields, in declaration order, each
+    /// resolved once (`None` where a field's type is absent or non-concrete).
+    /// Like [`Self::field_type`] but for the whole struct at once, so the
+    /// interpreter can cache it per ctor and stop re-deriving + re-locking on
+    /// every field write. Takes the `items` + `program` locks once.
+    fn field_types(&self, ctor: DefId) -> Box<[Option<xur_bytecode::RtType>]> {
+        let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(fields) = items.fields(ctor) else {
+            return Box::new([]);
+        };
+        let program = self.program();
+        let resolutions = program.resolutions();
+        fields
+            .iter()
+            .map(|field| xur_bytecode::rt_type(resolutions, &field.ty))
+            .collect()
     }
 
     fn tracing(&self) -> bool {

@@ -1,0 +1,26 @@
+// Struct field-access benchmark — stresses Field get/set on a Xur struct
+// (`Value::Adt`), not arithmetic. Each iteration reads three named fields and
+// writes one, so the hot path is the interpreter's name->index field
+// resolution (`Context::field` / `field_slot`), exactly what we're optimizing.
+//
+// Kept modular so the running sum stays within i64 (matching Python, whose ints
+// are arbitrary-precision): this compares field-access speed, not numerics.
+use std::io;
+
+struct Point {
+    x: i64,
+    y: i64,
+    z: i64,
+}
+
+fn main() {
+    let p = Point { x: 0, y: 7, z: 13 };
+    let i = 0;
+    let sum = 0;
+    while i < 5000000 {
+        sum = (sum + p.x + p.y + p.z) % 1000000007;
+        p.x = p.x + 1;
+        i = i + 1;
+    }
+    io::println("sum = {}", sum);
+}

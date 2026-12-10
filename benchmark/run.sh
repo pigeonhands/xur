@@ -48,7 +48,7 @@ min_seconds() {
     echo "$best"
 }
 
-cases=(fib loop)
+cases=(fib loop fields)
 json="results/$stamp.json"
 hist="results/history.csv"
 [[ -f "$hist" ]] || echo "timestamp,commit,case,xur_ms,python_ms,ratio" >"$hist"

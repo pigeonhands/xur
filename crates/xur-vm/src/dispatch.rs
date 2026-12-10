@@ -6,6 +6,13 @@ use xur_span::{Span, Symbol};
 
 use crate::interp::Interp;
 
+/// The declaration-order index of the named field `field` in `fields`.
+fn field_index(fields: &[xur_ast::FieldDef], field: Symbol) -> Option<usize> {
+    fields
+        .iter()
+        .position(|f| f.ident.map(|i| i.name) == Some(field))
+}
+
 impl Interp<'_> {
     pub(crate) fn call_value(
         &mut self,
@@ -156,15 +163,27 @@ impl Interp<'_> {
             Value::NativeEnum(ne) => ne.field(field).cloned().ok_or_else(missing),
             Value::Record(record) => record.field(field).cloned().ok_or_else(missing),
             Value::Tuple(items) => numbered(items, field).ok_or_else(missing),
-            Value::Adt(adt) => match self.shared.field_names(adt.ctor) {
-                Some(names) => names
-                    .iter()
-                    .position(|&name| name == field)
-                    .map(|index| adt.fields[index].clone())
-                    .ok_or_else(missing),
-                None => numbered(&adt.fields, field).ok_or_else(missing),
-            },
+            Value::Adt(adt) => self
+                .adt_field_index(adt.ctor, field, adt.fields.len())
+                .map(|index| adt.fields[index].clone())
+                .ok_or_else(missing),
             _ => Err(missing()),
+        }
+    }
+
+    /// The declaration-order index of `field` on an `Adt` with constructor
+    /// `ctor` (`nfields` is the instance's field count, for positional/tuple
+    /// ctors indexed by number). Named fields resolve through the per-`Interp`
+    /// layout cache, so this neither locks nor allocates on a repeat.
+    pub(crate) fn adt_field_index(
+        &self,
+        ctor: DefId,
+        field: Symbol,
+        nfields: usize,
+    ) -> Option<usize> {
+        match self.named_fields_cached(ctor) {
+            Some(fields) => field_index(fields, field),
+            None => field.as_str().parse().ok().filter(|&i| i < nfields),
         }
     }
 
@@ -200,23 +219,10 @@ impl Interp<'_> {
             }
             _ => return Err(missing()),
         };
-        let index = match self.shared.field_names(adt.ctor) {
-            Some(names) => names.iter().position(|&name| name == field),
-            None => field
-                .as_str()
-                .parse()
-                .ok()
-                .filter(|&i| i < adt.fields.len()),
-        }
-        .ok_or_else(missing)?;
-        let value = if let Some(ty) = self.shared.field_type(adt.ctor, index) {
-            match self.strict_check_type(&value, &ty)? {
-                Some(coerced) => coerced,
-                None => value,
-            }
-        } else {
-            value
-        };
+        let index = self
+            .adt_field_index(adt.ctor, field, adt.fields.len())
+            .ok_or_else(missing)?;
+        let value = self.coerce_field(adt.ctor, index, value)?;
         let mut fields = adt.fields.clone();
         fields[index] = value;
         Ok(Value::adt(adt.ctor, fields))

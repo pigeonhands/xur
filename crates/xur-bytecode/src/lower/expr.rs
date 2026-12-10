@@ -540,6 +540,19 @@ impl Lowerer<'_> {
         self.unit(span)
     }
 
+    /// If `expr` is a path to an in-scope local, the register that holds it —
+    /// the place an assignment can write into directly.
+    fn local_place(&self, expr: &Expr) -> Option<Reg> {
+        if let ExprKind::Path(path) = &expr.kind
+            && let Some(Res::Local(binding)) = self.resolutions.res.get(&path.id).copied()
+            && let Some(&reg) = self.locals.get(&binding)
+        {
+            Some(reg)
+        } else {
+            None
+        }
+    }
+
     /// Stores `value` in `place`: a local variable, a field of a place, or
     /// an element of a list or bytes.
     fn assign_to(&mut self, place: &Expr, value: Reg, span: Span) {
@@ -553,21 +566,37 @@ impl Lowerer<'_> {
                     self.error("only local variables can be assigned to", place.span);
                 }
             },
-            // Structs are values: update a copy and store that back.
+            // Structs are values: update a copy and store that back. When the
+            // receiver is a local, write in place (dst == base) so the VM can
+            // mutate its `Arc<Adt>` without copying the whole struct; otherwise
+            // (nested fields, temporaries) build a modified copy and store it
+            // back through `assign_to`.
             ExprKind::Field(base, field) => {
-                let current = self.expr(base);
-                let dst = self.new_reg();
                 let field = field.name;
-                self.emit(
-                    InstKind::SetField {
-                        dst,
-                        base: current,
-                        field,
-                        value,
-                    },
-                    span,
-                );
-                self.assign_to(base, dst, span);
+                if let Some(local) = self.local_place(base) {
+                    self.emit(
+                        InstKind::SetField {
+                            dst: local,
+                            base: local,
+                            field,
+                            value,
+                        },
+                        span,
+                    );
+                } else {
+                    let current = self.expr(base);
+                    let dst = self.new_reg();
+                    self.emit(
+                        InstKind::SetField {
+                            dst,
+                            base: current,
+                            field,
+                            value,
+                        },
+                        span,
+                    );
+                    self.assign_to(base, dst, span);
+                }
             }
             // Lists and bytes are shared, so they change in place.
             ExprKind::Index(base, index) => {
