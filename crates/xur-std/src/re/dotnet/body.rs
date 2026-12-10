@@ -86,7 +86,7 @@ fn project_call_arg(
 }
 
 /// The dispatch kind of a call instruction as a lowercase word.
-fn call_kind_name(k: CallKind) -> &'static str {
+pub(crate) fn call_kind_name(k: CallKind) -> &'static str {
     match k {
         CallKind::Static => "static",
         CallKind::Instance => "instance",
@@ -261,7 +261,8 @@ fn calls(instr: &Instruction, m: WellKnownMethod) -> bool {
         }
         _ => return false,
     };
-    name == m.method_name() && sig.is_none_or(|n| n == m.param_count())
+    // hao's `param_count()` is `i32`; the local arity is a `usize` length.
+    name == m.method_name() && sig.is_none_or(|n| n == m.param_count() as usize)
 }
 
 pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {

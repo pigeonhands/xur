@@ -150,6 +150,14 @@ A type initializer
 run before the type's statics are first used; add it with
 .BR TypeDefEntry.add_method() .
 .TP
+.B constructor(params: [TypeSigDef], body: MethodBody) -> MethodEntry
+An instance constructor
+.RB ( "public void .ctor(<params>)" );
+only the parameter types are given (return is always void, the receiver implicit).
+Pair with
+.BR sig::method_instance
+and open the body with a base\-constructor call.
+.TP
 .B public_static_method(name: str, sig: MethodSigDef, body: MethodBody) -> MethodEntry
 A new public static method with signature
 .I sig
@@ -170,6 +178,14 @@ A well\-known method's full name, such as
 .B \(dqSystem.Console::WriteLine\(dq
 for
 .BR ConsoleMethod::WriteLineStr .
+.TP
+.B well_known_call_kind(m: AnyWellKnownMethod) -> str
+The method's dispatch kind as a lowercase word:
+.BR static ,
+.BR instance ,
+.B virtual
+or
+.BR ctor .
 .TP
 .B name(v: WellKnownModule | WellKnown | SystemType) -> str
 The name of a well\-known value: a type's name such as
@@ -398,6 +414,27 @@ A reference to a well\-known type, adding a reference to the assembly it lives
 in (see
 .BR module_of() ).
 .TP
+.B import_nested_type(enclosing: BaseTypeRef, nested_name: str) -> Result<BaseTypeRef, str>
+A reference to a nested type by name inside an already\-imported enclosing type
+reference (from
+.BR corlib_type() / import_well_known_type() ).
+.TP
+.B well_known_method_sig(method: AnyWellKnownMethod) -> Result<MethodSigDef, str>
+The resolved signature of a well\-known method, its named/generic signature types
+resolved against this module (what the instantiated/generic import form needs).
+.TP
+.B emit_well_known_call(emitter: Emitter, method: AnyWellKnownMethod) -> Result<(), str>
+Import
+.I method
+and emit the matching call against
+.IR emitter :
+.BR call ,
+.B callvirt
+or
+.B newobj
+chosen automatically. Arguments (and the receiver, for an instance call) must
+already be on the stack.
+.TP
 .B import_well_known_method_generic(method: AnyWellKnownMethod, type_args: [TypeSigDef], method_args: [TypeSigDef]) -> Result<MemberToken, str>
 A well\-known method in its instantiated form \(em the token real generic IL
 calls through.
@@ -588,6 +625,14 @@ Whether it is an instance constructor
 Whether it is a static constructor
 .RB ( .cctor ).
 .TP
+.B special_name() -> str?
+The runtime\-special meaning of the method name, if any:
+.B \(dq.ctor\(dq
+or
+.BR \(dq.cctor\(dq ;
+.B none
+for an ordinary method.
+.TP
 .B member_token() -> MemberToken
 The method as an instruction operand, to
 .B call
@@ -751,6 +796,11 @@ The field's name.
 .TP
 .B is_static() -> bool
 Whether it is static.
+.TP
+.B special_name() -> str?
+.B \(dqvalue__\(dq
+for an enum's underlying\-value backing field, else
+.BR none .
 .TP
 .B field_type() -> TypeSigDef
 The field's type.

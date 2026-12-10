@@ -45,6 +45,9 @@ use facet::{Facet, Peek};
 // `WellKnown`, `WellKnownMethod`, the flag sets and most hao types come from the
 // prelude; `SystemType` (a `well_known` sub-enum) is the only extra we name.
 use hao::dotnet::entries::well_known::SystemType;
+// The one-step import+emit extension trait for registry methods (brings
+// `.emit_call` into scope for `WellKnownMethod`).
+use hao::dotnet::il::EmitCall;
 // The well-known method sub-enums (`ConsoleMethod`, `StringMethod`, …). A glob so
 // a newly-added group in hao's catalog needs no edit here to be nameable.
 use hao::prelude::well_known::*;
@@ -210,6 +213,8 @@ one_of! {
         ArrayList(ArrayListMethod),
         IEnumerable(IEnumerableMethod),
         IEnumerator(IEnumeratorMethod),
+        ListT(ListTMethod),
+        FieldInfo(FieldInfoMethod),
     }
 }
 
@@ -255,6 +260,8 @@ impl From<WellKnownMethodArg> for WellKnownMethod {
             WellKnownMethodArg::ArrayList(m) => m.into(),
             WellKnownMethodArg::IEnumerable(m) => m.into(),
             WellKnownMethodArg::IEnumerator(m) => m.into(),
+            WellKnownMethodArg::ListT(m) => m.into(),
+            WellKnownMethodArg::FieldInfo(m) => m.into(),
         }
     }
 }
@@ -287,10 +294,7 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
                     s.to_string()
                 }
                 WellKnownAny::Type(w) => w.type_name().to_string(),
-                WellKnownAny::System(t) => {
-                    let s: &'static str = (&t).into();
-                    s.to_string()
-                }
+                WellKnownAny::System(t) => t.metadata_name().to_string(),
             }
         })
         .named_function("method_name", &["m"], body::well_known_method_name)
@@ -674,6 +678,58 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             },
         )
         .named_method(
+            // Reference a nested type by name inside an already-imported enclosing
+            // type reference (from `corlib_type` / `import_well_known_type`).
+            "import_nested_type",
+            &["enclosing", "nested_name"],
+            |m: &DotnetModule,
+             enclosing: DotnetTypeRef,
+             nested_name: String|
+             -> Result<DotnetTypeRef, String> {
+                m.0.lock()
+                    .unwrap()
+                    .import_nested_type(enclosing.0, &nested_name)
+                    .map_err(error_text)
+                    .map(DotnetTypeRef)
+            },
+        )
+        .named_method(
+            // The resolved `MethodSig` of a well-known method, with named/generic
+            // signature types resolved against this module (what the generic import
+            // form needs).
+            "well_known_method_sig",
+            &["method"],
+            |m: &DotnetModule,
+             method: OneOf<WellKnownMethodArg>|
+             -> Result<DotnetMethodSig, String> {
+                let mut module = m.0.lock().unwrap();
+                WellKnownMethod::from(method.0)
+                    .method_sig(&mut module)
+                    .map_err(error_text)
+                    .map(DotnetMethodSig)
+            },
+        )
+        .named_method(
+            // Import a well-known method and emit its call against `emitter` in one
+            // step — `call`/`callvirt`/`newobj` is chosen automatically. Arguments
+            // (and the receiver, for an instance call) must already be on the stack.
+            "emit_well_known_call",
+            &["emitter", "method"],
+            |m: &DotnetModule,
+             emitter: DotnetEmitter,
+             method: OneOf<WellKnownMethodArg>|
+             -> Result<(), String> {
+                let mut module = m.0.lock().unwrap();
+                let mut guard = emitter.0.lock().unwrap();
+                let e = guard
+                    .as_mut()
+                    .ok_or_else(|| "emitter already finished".to_string())?;
+                WellKnownMethod::from(method.0)
+                    .emit_call(&mut module, e)
+                    .map_err(error_text)
+            },
+        )
+        .named_method(
             "add_type",
             &["typedef"],
             |m: &DotnetModule, typedef: DotnetTypeDef| {
@@ -754,6 +810,27 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             )
             .with_body(body.0);
             DotnetMethodEntry(Entry::new(method))
+        },
+    );
+
+    dotnet.named_function(
+        "constructor",
+        &["params", "body"],
+        |params: Vec<DotnetTypeSig>, body: DotnetMethodBody| -> DotnetMethodEntry {
+            // `public instance void .ctor(<params>)`: only the parameter types are
+            // given (return is always void, receiver implicit). Pair with
+            // `sig::method_instance` and open the body with a base-constructor call.
+            let params = params.into_iter().map(|t| t.0).collect();
+            let method = Method::new_ctor(params).with_body(body.0);
+            DotnetMethodEntry(Entry::new(method))
+        },
+    );
+
+    dotnet.named_function(
+        "well_known_call_kind",
+        &["method"],
+        |method: OneOf<WellKnownMethodArg>| -> String {
+            body::call_kind_name(WellKnownMethod::from(method.0).default_call_kind()).to_string()
         },
     );
 
@@ -1022,6 +1099,11 @@ fn register_method_entry_methods(dotnet: &mut ModuleBuilder<'_>) {
         })
         .method("is_ctor", |m: &DotnetMethodEntry| m.0.get().is_ctor())
         .method("is_cctor", |m: &DotnetMethodEntry| m.0.get().is_cctor())
+        // The runtime-special meaning of the method name, if any: `".ctor"` or
+        // `".cctor"`; `none` for an ordinary method.
+        .method("special_name", |m: &DotnetMethodEntry| -> Option<String> {
+            m.0.get().special_name().map(|n| n.as_str().to_string())
+        })
         // The method as an instruction operand (`call` / `newobj` take it):
         // for calling a method of the module being built.
         .method("member_token", |m: &DotnetMethodEntry| {
@@ -1059,6 +1141,10 @@ fn register_field_methods(dotnet: &mut ModuleBuilder<'_>) {
         .method("token", |f: &DotnetField| body::token(0x04, f.0.rid()))
         .method("name", |f: &DotnetField| f.0.get().name.clone())
         .method("is_static", |f: &DotnetField| f.0.get().is_static())
+        // `"value__"` for an enum's underlying-value backing field, else `none`.
+        .method("special_name", |f: &DotnetField| -> Option<String> {
+            f.0.get().special_name().map(|n| n.as_str().to_string())
+        })
         .method("field_type", |f: &DotnetField| -> DotnetTypeSig {
             DotnetTypeSig(f.0.get().signature.ty.clone())
         })

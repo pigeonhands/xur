@@ -1,0 +1,74 @@
+// One-step well-known emit helpers, constructors, and method special names.
+//
+//     xur run example/re/dotnet/emit.xur
+//
+// `module.emit_well_known_call(emitter, method)` imports a BCL method and emits
+// the matching call / callvirt / newobj in one step — no separate import token to
+// thread through. Alongside it:
+//   - `well_known_method_sig(method)` resolves a method's signature against the
+//     module (what the generic import form needs),
+//   - `well_known_call_kind(method)` reports its dispatch kind,
+//   - `constructor(params, body)` builds an instance `.ctor`,
+//   - `method.special_name()` reads `.ctor` / `.cctor` back off a method.
+//
+// The `List<T>` and `FieldInfo` method groups below are new to hao's catalog and
+// are now reachable from Xur too.
+
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::{ConsoleMethod, FieldInfoMethod, ListTMethod};
+
+fn main() -> Result<()> {
+    let sig = dotnet::sig;
+    let module = dotnet::new("Emit", "console");
+
+    // Inspect well-known methods without importing them. `well_known_method_sig`
+    // resolves the signature against the module; `well_known_call_kind` gives the
+    // dispatch kind, including for the newly-added catalog groups.
+    module.well_known_method_sig(ConsoleMethod::WriteLineStr)?;
+    io::println("Console.WriteLine(string) dispatch:  {}",
+        dotnet::well_known_call_kind(ConsoleMethod::WriteLineStr));
+    io::println("List<T>.Add dispatch:                {}",
+        dotnet::well_known_call_kind(ListTMethod::Add));
+    io::println("FieldInfo.GetFieldFromHandle dispatch: {}",
+        dotnet::well_known_call_kind(FieldInfoMethod::GetFieldFromHandle));
+
+    // Main(): emit the Console.WriteLine call in one step — no `import_well_known_method`
+    // + `call(token)` dance.
+    let body = {
+        let e = dotnet::il::emitter();
+        e.ldstr("Hello from the one-step emitter!");
+        module.emit_well_known_call(e, ConsoleMethod::WriteLineStr)?;
+        e.ret();
+        e.finish()
+    };
+    let main = dotnet::public_static_method("Main", sig::method_static(sig::void(), []), body);
+
+    // A parameterless instance constructor. (A real ctor opens by calling its base
+    // constructor; kept minimal here to focus on the API.)
+    let ctor_body = {
+        let e = dotnet::il::emitter();
+        e.ret();
+        e.finish()
+    };
+    let ctor = dotnet::constructor([], ctor_body);
+
+    let program = dotnet::static_class(module, "Emit", "Program");
+    program.add_method(ctor);
+    let main_entry = program.add_method(main);
+    module.add_type(program);
+    module.set_entry_point(main_entry);
+
+    // Round-trip, then read each method's special name back off the metadata.
+    let loaded = dotnet::parse(module.write()?)?;
+    io::println("\n=== methods (with special_name) ===");
+    for ty in loaded.all_types() {
+        for m in ty.methods() {
+            match m.special_name() {
+                Some(name) => io::println("  {} -> special name \"{}\"", m.name(), name),
+                None => io::println("  {} -> (ordinary method)", m.name()),
+            }
+        }
+    }
+    Ok(())
+}

@@ -62,6 +62,7 @@ struct Il2CppFieldInfo {
     name: String,
     type_name: String,
     is_static: bool,
+    special_name: Option<String>,
     constant: Option<ConstantValue>,
 }
 
@@ -120,6 +121,7 @@ fn snapshot_field(view: FieldView<'_>) -> Il2CppFieldInfo {
         name: view.name().to_owned(),
         type_name: view.type_name(),
         is_static: view.is_static(),
+        special_name: view.special_name().map(|n| n.as_str().to_string()),
         constant: view.constant(),
     }
 }
@@ -361,6 +363,10 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .method("name", |f: &Il2CppFieldInfo| f.name.clone())
         .method("type_name", |f: &Il2CppFieldInfo| f.type_name.clone())
         .method("is_static", |f: &Il2CppFieldInfo| f.is_static)
+        // `"value__"` for an enum's underlying-value backing field, else `none`.
+        .method("special_name", |f: &Il2CppFieldInfo| -> Option<String> {
+            f.special_name.clone()
+        })
         .method("constant", |f: &Il2CppFieldInfo| -> Option<ConstantValue> {
             f.constant.clone()
         });
