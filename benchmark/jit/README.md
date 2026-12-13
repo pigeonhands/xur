@@ -17,14 +17,17 @@ Build `xur` with the `jit` feature and run them:
 
 Both halves of each pair print the same result; only the time differs.
 
-## Result (this machine)
+## Result (this machine, release built with thin LTO)
 
 | case   | iters/arg | JIT (native) | interpreter | speedup |
 |--------|-----------|-------------:|------------:|--------:|
-| `loop` | 200M      |       ~0.2 s |      ~27 s  | **~140×** |
-| `mod`  | 200M      |       ~2.2 s |      ~25 s  | **~11×**  |
-| `fib`  | fib(35)   |       ~0.25 s|      ~7.5 s | **~30×**  |
-| `float`| 200M      |       ~0.6 s |      ~26 s  | **~43×**  |
+| `loop` | 200M      |       ~0.2 s |      ~17 s  | **~86×**  |
+| `mod`  | 200M      |       ~2.2 s |      ~20 s  | **~9×**   |
+| `fib`  | fib(35)   |       ~0.14 s|      ~6 s   | **~42×**  |
+| `float`| 200M      |       ~0.6 s |      ~26 s  | **~44×**  |
+
+(The multipliers dropped a little from earlier because enabling LTO made the
+*interpreter* baseline faster; the native JIT times are unchanged.)
 
 The `loop` case compiles fully to native code: the dispatch loop, register
 moves, and i64 arithmetic all disappear. `mod` wins less because integer `%`
