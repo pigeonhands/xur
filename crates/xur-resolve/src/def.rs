@@ -13,6 +13,22 @@ use xur_span::{Span, Symbol};
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DefId(u32);
 
+impl DefId {
+    /// The raw index of this definition. Pairs with [`DefId::from_u32`] so a
+    /// `DefId` can be carried through an opaque boundary (e.g. embedded as a
+    /// Cranelift immediate by the JIT and rebuilt in a runtime helper).
+    pub fn as_u32(self) -> u32 {
+        self.0
+    }
+
+    /// Rebuilds a `DefId` from a raw index previously returned by
+    /// [`DefId::as_u32`]. The caller is responsible for the index being one the
+    /// resolver actually created.
+    pub fn from_u32(index: u32) -> Self {
+        Self(index)
+    }
+}
+
 impl fmt::Debug for DefId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "DefId({})", self.0)

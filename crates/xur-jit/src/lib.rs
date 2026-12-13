@@ -31,6 +31,12 @@ pub const HELPER_RAISE: &str = "xur_jit_raise";
 /// Like [`HELPER_RAISE`] but appends `": {n}"` to the message, for errors that
 /// quote a runtime value (e.g. a bad shift amount). `fn(out, ptr, len, n)`.
 pub const HELPER_RAISE_INT: &str = "xur_jit_raise_int";
+/// Calls the Xur function with the given `DefId` index and `n` i64 args (from a
+/// contiguous slot), reusing the VM's own dispatch. Returns 1 and writes the
+/// integer result to `*result` on success; returns 0 and writes the error to
+/// `*out` on failure (the compiled code then returns immediately).
+/// `fn(interp, def, args, n, result, out) -> ok`.
+pub const HELPER_CALL: &str = "xur_jit_call";
 
 #[derive(Debug, Error)]
 pub enum JitError {

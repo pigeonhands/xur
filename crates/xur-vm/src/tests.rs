@@ -1519,8 +1519,8 @@ fn main() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_always_still_produces_the_right_answer() {
-    // The JIT can't compile recursion through calls yet, so this must fall
-    // back to the interpreter and compute fib correctly.
+    // `#[jit(always)]` must never change a program's result. (fib is now
+    // compiled, including the recursion; this pins the value regardless.)
     let src = "
         #[jit(always)]
         fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
@@ -1631,6 +1631,67 @@ fn jit_compiled_divide_by_zero_raises() {
         fn div(a: i64, b: i64) -> i64 { a / b }
         fn main() { std::io::println(\"{}\", div(1, 0)); }";
     assert_eq!(run(src), Err("attempt to divide by zero".into()));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_compiles_a_direct_call() {
+    use std::sync::atomic::Ordering;
+    // One compiled function calls another; the call runs through the trampoline
+    // rather than falling back to the interpreter.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn square(x: i64) -> i64 { x * x }
+        #[jit(always)]
+        fn sum_squares(a: i64, b: i64) -> i64 { square(a) + square(b) }
+        fn main() { std::io::println(\"{}\", sum_squares(3, 4)); }";
+    assert_eq!(run(src), Ok("25\n".into())); // 9 + 16
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "sum_squares/square should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_runs_compiled_recursion() {
+    use std::sync::atomic::Ordering;
+    // Recursive fib: each level re-enters `run_compiled` through the call
+    // helper, so this is native all the way down and matches the interpreter.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+        fn main() { std::io::println(\"{}\", fib(20)); }";
+    assert_eq!(run(src), Ok("6765\n".into())); // fib(20)
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "fib should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_deep_recursion_raises_instead_of_crashing() {
+    // Infinite recursion in a compiled function must hit the depth guard and
+    // raise, not overflow the real stack. Run on a program-sized stack (as a
+    // real `xur` run would) so the guard, not the OS, is what stops it.
+    let handle = std::thread::Builder::new()
+        .stack_size(crate::THREAD_STACK_SIZE)
+        .spawn(|| {
+            let src = "
+                #[jit(always)]
+                fn boom(n: i64) -> i64 { boom(n + 1) }
+                fn main() { std::io::println(\"{}\", boom(0)); }";
+            run(src)
+        })
+        .unwrap();
+    let result = handle.join().unwrap();
+    assert!(
+        matches!(&result, Err(e) if e.contains("nested more than")),
+        "expected a depth-limit error, got {result:?}"
+    );
 }
 
 #[test]

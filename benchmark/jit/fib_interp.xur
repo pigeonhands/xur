@@ -1,0 +1,9 @@
+// The same recursive Fibonacci as `fib_jit.xur` but without `#[jit(always)]`,
+// so it runs in the interpreter — the baseline for the call-heavy comparison.
+fn fib(n: i64) -> i64 {
+    if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+fn main() {
+    std::io::println("{}", fib(35));
+}

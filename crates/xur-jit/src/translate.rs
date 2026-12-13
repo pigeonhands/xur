@@ -15,15 +15,19 @@
 //! form); params are loaded from the VM's register file through a runtime
 //! helper, and the result is boxed back through another.
 
+use std::collections::HashMap;
+
 use cranelift::codegen::ir::{FuncRef, UserFuncName};
 use cranelift::prelude::*;
 use cranelift_jit::JITModule;
 use cranelift_module::{Linkage, Module};
 use xur_bytecode::{
-    BinOpKind, Constant, Function, InstKind, IntKind, PrimTy, RtType, Terminator, UnOp,
+    BinOpKind, Constant, DefRef, Function, InstKind, IntKind, PrimTy, Reg, RtType, Terminator, UnOp,
 };
 
-use crate::{HELPER_RAISE, HELPER_RAISE_INT, HELPER_REG_I64, HELPER_RETURN_INT, JitError};
+use crate::{
+    HELPER_CALL, HELPER_RAISE, HELPER_RAISE_INT, HELPER_REG_I64, HELPER_RETURN_INT, JitError,
+};
 
 /// The error message the interpreter (`xur-vm` `ops.rs`) raises for `x / 0`.
 const DIV_BY_ZERO_MSG: &str = "attempt to divide by zero";
@@ -32,18 +36,26 @@ const DIV_BY_ZERO_MSG: &str = "attempt to divide by zero";
 const BAD_SHIFT_MSG: &str = "invalid shift amount";
 
 /// The runtime helpers and slots `translate_inst` needs to emit a guarded op
-/// (one that may raise). All fields are `Copy` so the context threads cheaply.
+/// (one that may raise) or a call. All fields are `Copy` so the context threads
+/// cheaply (the `handles` reference is a shared borrow, which is `Copy`).
 #[derive(Clone, Copy)]
-struct InstCtx {
+struct InstCtx<'a> {
     /// `fn(out, ptr, len)` — raise `RuntimeError::new(msg)`.
     raise: FuncRef,
     /// `fn(out, ptr, len, n)` — raise `RuntimeError::new("{msg}: {n}")`.
     raise_int: FuncRef,
+    /// `fn(interp, def, args, n, result, out) -> ok` — call a Xur function.
+    call: FuncRef,
     /// The compiled function's `out` slot (a `RunResult<Value>`), filled by a
-    /// raise helper on the error path before the early `return`.
+    /// raise helper (or the call helper) on the error path before `return`.
     out_ptr: Value,
+    /// The opaque `*mut Interp` the entry received, forwarded to the call helper.
+    interp_ptr: Value,
     /// The host pointer width, used to emit message pointers/lengths as consts.
     ptr_ty: Type,
+    /// Maps a function-handle register to the `DefId` index it was loaded with,
+    /// so a `Call` through it resolves to a static callee (see [`call_handles`]).
+    handles: &'a HashMap<u32, u32>,
 }
 
 /// Whether every instruction, register and type of `function` is in the
@@ -66,6 +78,105 @@ pub(crate) fn is_supported(function: &Function) -> bool {
                 Terminator::Goto(_) | Terminator::Branch { .. } | Terminator::Return(_)
             ) && block.insts.iter().all(|inst| inst_supported(&inst.kind))
         })
+        // `Def`/`Call` are only supported in the restricted shape `call_handles`
+        // validates (direct calls to statically-known functions, no captures).
+        && call_handles(function).is_some()
+}
+
+/// If `function` uses `Def`/`Call` only in a shape the JIT can compile, returns
+/// the map from each function-handle register to its callee's `DefId` index;
+/// otherwise `None`. Supported shape: every `Def` loads a plain function
+/// (`DefRef::Fn`), each such register is written only by that `Def` and read
+/// only as a `Call` callee (never as an i64 value or argument), and every
+/// `Call` is non-generic with a statically-known callee. Assumes every
+/// instruction already passed [`inst_supported`], so only kernel variants + the
+/// now-allowed `Def`/`Call` appear.
+fn call_handles(function: &Function) -> Option<HashMap<u32, u32>> {
+    // Collect handle registers from `Def { Fn }`; any other `Def` is a non-i64
+    // value we can't model, and a register loaded with two different functions
+    // is ambiguous.
+    let mut handles: HashMap<u32, u32> = HashMap::new();
+    for block in &function.blocks {
+        for inst in &block.insts {
+            if let InstKind::Def { dst, def } = &inst.kind {
+                match def {
+                    DefRef::Fn(d) => {
+                        let idx = d.as_u32();
+                        if handles.insert(dst.0, idx).is_some_and(|prev| prev != idx) {
+                            return None;
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+        }
+    }
+    let is_handle = |r: &Reg| handles.contains_key(&r.0);
+    // A handle register must never be written by anything but its `Def`, nor
+    // read as an i64 value — only as a `Call` callee.
+    for block in &function.blocks {
+        for inst in &block.insts {
+            match &inst.kind {
+                InstKind::Def { .. } => {}
+                InstKind::Call {
+                    dst,
+                    callee,
+                    args,
+                    type_args,
+                } => {
+                    if !type_args.is_empty() || !is_handle(callee) {
+                        return None;
+                    }
+                    if is_handle(dst) || args.iter().any(is_handle) {
+                        return None;
+                    }
+                }
+                InstKind::Const { dst, .. } => {
+                    if is_handle(dst) {
+                        return None;
+                    }
+                }
+                InstKind::Copy { dst, src } => {
+                    if is_handle(dst) || is_handle(src) {
+                        return None;
+                    }
+                }
+                InstKind::CheckType { value, .. } => {
+                    if is_handle(value) {
+                        return None;
+                    }
+                }
+                InstKind::Unary { dst, src, .. } => {
+                    if is_handle(dst) || is_handle(src) {
+                        return None;
+                    }
+                }
+                InstKind::Binary { dst, lhs, rhs, .. } => {
+                    if is_handle(dst) || is_handle(lhs) || is_handle(rhs) {
+                        return None;
+                    }
+                }
+                // `inst_supported` already rejected any other variant.
+                _ => return None,
+            }
+        }
+        match &block.term {
+            Terminator::Goto(_) => {}
+            Terminator::Branch { cond, .. } => {
+                if is_handle(cond) {
+                    return None;
+                }
+            }
+            Terminator::Return(r) => {
+                if is_handle(r) {
+                    return None;
+                }
+            }
+            // `is_supported` already rejected any other terminator.
+            _ => return None,
+        }
+    }
+    Some(handles)
 }
 
 fn is_i64(ty: Option<&RtType>) -> bool {
@@ -114,6 +225,12 @@ fn inst_supported(kind: &InstKind) -> bool {
                 | BinOpKind::Gt
                 | BinOpKind::Ge
         ),
+        // Loading a plain function handle and calling it directly. The full
+        // validity of the handle/callee shape is checked by `call_handles`.
+        InstKind::Def {
+            def: DefRef::Fn(_), ..
+        } => true,
+        InstKind::Call { type_args, .. } => type_args.is_empty(),
         _ => false,
     }
 }
@@ -175,6 +292,23 @@ pub(crate) fn build(
         .declare_function(HELPER_RAISE_INT, Linkage::Import, &raise_int_sig)
         .map_err(|e| JitError::Setup(e.to_string()))?;
 
+    // Call helper: `fn(interp, def, args_ptr, n, result_ptr, out) -> ok`.
+    let mut call_sig = module.make_signature();
+    call_sig.params.push(AbiParam::new(ptr)); // interp
+    call_sig.params.push(AbiParam::new(types::I32)); // def index
+    call_sig.params.push(AbiParam::new(ptr)); // args ptr
+    call_sig.params.push(AbiParam::new(types::I32)); // arg count
+    call_sig.params.push(AbiParam::new(ptr)); // result (i64) ptr
+    call_sig.params.push(AbiParam::new(ptr)); // out slot
+    call_sig.returns.push(AbiParam::new(types::I8)); // ok flag
+    let call_id = module
+        .declare_function(HELPER_CALL, Linkage::Import, &call_sig)
+        .map_err(|e| JitError::Setup(e.to_string()))?;
+
+    // The call shape was validated by `is_supported`; recompute the handle map
+    // for lowering. (Empty for a call-free function.)
+    let handles = call_handles(function).unwrap_or_default();
+
     ctx.func.signature = sig;
     ctx.func.name = UserFuncName::user(0, func_id.as_u32());
 
@@ -184,6 +318,7 @@ pub(crate) fn build(
         let ret_ref = module.declare_func_in_func(ret_id, b.func);
         let raise_ref = module.declare_func_in_func(raise_id, b.func);
         let raise_int_ref = module.declare_func_in_func(raise_int_id, b.func);
+        let call_ref = module.declare_func_in_func(call_id, b.func);
 
         // An entry block for the function params, plus one block per bytecode
         // block.
@@ -199,6 +334,7 @@ pub(crate) fn build(
 
         b.switch_to_block(entry);
         b.append_block_params_for_function_params(entry);
+        let interp_ptr = b.block_params(entry)[0];
         let frame_ptr = b.block_params(entry)[1];
         let out_ptr = b.block_params(entry)[2];
         // Define every register up front (to 0) so a later `use_var` can never
@@ -219,8 +355,11 @@ pub(crate) fn build(
         let inst_ctx = InstCtx {
             raise: raise_ref,
             raise_int: raise_int_ref,
+            call: call_ref,
             out_ptr,
+            interp_ptr,
             ptr_ty: ptr,
+            handles: &handles,
         };
         for (bytecode_block, &clir_block) in function.blocks.iter().zip(&blocks) {
             b.switch_to_block(clir_block);
@@ -262,8 +401,14 @@ pub(crate) fn build(
     Ok(func_id)
 }
 
-fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], ctx: InstCtx) {
+fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], ctx: InstCtx<'_>) {
     match kind {
+        // Loading a function handle is a no-op: the handle register is never
+        // read as an i64 (only used as a `Call` callee, resolved statically).
+        InstKind::Def { .. } => {}
+        InstKind::Call {
+            dst, callee, args, ..
+        } => emit_call(b, ctx, vars, *dst, *callee, args),
         InstKind::Const { dst, value } => {
             let n = match value {
                 Constant::Int(n) => *n,
@@ -335,7 +480,7 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
 /// and returns the quotient/remainder value.
 fn emit_div_rem(
     b: &mut FunctionBuilder,
-    ctx: InstCtx,
+    ctx: InstCtx<'_>,
     op: BinOpKind,
     lhs: Value,
     rhs: Value,
@@ -373,7 +518,7 @@ fn emit_div_rem(
 /// otherwise the count is masked modulo 64 (which Cranelift's shift ops do).
 fn emit_shift(
     b: &mut FunctionBuilder,
-    ctx: InstCtx,
+    ctx: InstCtx<'_>,
     op: BinOpKind,
     lhs: Value,
     count: Value,
@@ -400,15 +545,74 @@ fn emit_shift(
 
 /// Emits a call to the raise helper with `msg` (a `&'static str` whose bytes
 /// live in this crate's rodata, so its address stays valid for the process).
-fn emit_raise(b: &mut FunctionBuilder, ctx: InstCtx, msg: &'static str) {
+fn emit_raise(b: &mut FunctionBuilder, ctx: InstCtx<'_>, msg: &'static str) {
     let ptr = b.ins().iconst(ctx.ptr_ty, msg.as_ptr() as usize as i64);
     let len = b.ins().iconst(ctx.ptr_ty, msg.len() as i64);
     b.ins().call(ctx.raise, &[ctx.out_ptr, ptr, len]);
 }
 
 /// Like [`emit_raise`], but the helper appends `": {n}"` to the message.
-fn emit_raise_int(b: &mut FunctionBuilder, ctx: InstCtx, msg: &'static str, n: Value) {
+fn emit_raise_int(b: &mut FunctionBuilder, ctx: InstCtx<'_>, msg: &'static str, n: Value) {
     let ptr = b.ins().iconst(ctx.ptr_ty, msg.as_ptr() as usize as i64);
     let len = b.ins().iconst(ctx.ptr_ty, msg.len() as i64);
     b.ins().call(ctx.raise_int, &[ctx.out_ptr, ptr, len, n]);
+}
+
+/// Emits a direct call to a statically-known Xur function. The argument
+/// registers are spilled to a stack slot and passed to the call helper (which
+/// reuses the VM's dispatch); on success the i64 result is loaded into `dst`,
+/// and on an error/raise the helper has filled `out`, so the function returns
+/// immediately.
+fn emit_call(
+    b: &mut FunctionBuilder,
+    ctx: InstCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    callee: Reg,
+    args: &[Reg],
+) {
+    let def = ctx.handles[&callee.0];
+    // A slot for the argument i64s (at least 8 bytes so a zero-arg call still
+    // has a valid, if unread, pointer), plus a one-i64 slot for the result.
+    let args_bytes = (args.len().max(1) * 8) as u32;
+    let args_slot = b.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        args_bytes,
+        3,
+    ));
+    for (i, arg) in args.iter().enumerate() {
+        let v = b.use_var(vars[arg.0 as usize]);
+        b.ins()
+            .stack_store(ctx.ptr_ty, v, args_slot, (i * 8) as i32);
+    }
+    let result_slot =
+        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let args_addr = b.ins().stack_addr(ctx.ptr_ty, args_slot, 0);
+    let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
+    let def_v = b.ins().iconst(types::I32, def as i64);
+    let n_v = b.ins().iconst(types::I32, args.len() as i64);
+
+    let call = b.ins().call(
+        ctx.call,
+        &[
+            ctx.interp_ptr,
+            def_v,
+            args_addr,
+            n_v,
+            result_addr,
+            ctx.out_ptr,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+
+    // The helper already wrote the error into `out`; just return.
+    b.switch_to_block(bail);
+    b.ins().return_(&[]);
+
+    b.switch_to_block(cont);
+    let result = b.ins().stack_load(ctx.ptr_ty, types::I64, result_slot, 0);
+    b.def_var(vars[dst.0 as usize], result);
 }

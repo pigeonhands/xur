@@ -338,6 +338,16 @@ impl<'s> Interp<'s> {
     ) -> RunResult<Value> {
         #[cfg(test)]
         JIT_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // Compiled functions can now call (and recurse) via the `jit_call`
+        // helper, which re-enters here per level, so bound nesting exactly as
+        // `run` does. Without this, deep native recursion would overflow the
+        // real stack instead of raising the "nested too deep" error.
+        if self.depth >= MAX_DEPTH {
+            return Err(RuntimeError::new(format!(
+                "calls nested more than {MAX_DEPTH} deep; is there infinite recursion?"
+            )));
+        }
+        self.depth += 1;
         let mut regs = self.take_regs(function.registers as usize);
         for (reg, value) in regs.iter_mut().zip(args.iter().cloned()) {
             *reg = value;
@@ -361,6 +371,7 @@ impl<'s> Interp<'s> {
             );
         }
         self.last_regs = Some(frame.regs);
+        self.depth -= 1;
         // SAFETY: the compiled code initialized `out` on every path.
         unsafe { out.assume_init() }
     }
@@ -1156,8 +1167,10 @@ fn constant_to_value(c: &Constant) -> Value {
 /// registered with Cranelift by the `HELPER_*` names in `xur_jit`.
 #[cfg(feature = "jit")]
 pub(crate) mod jit_abi {
-    use super::Frame;
+    use super::{Frame, Interp};
+    use xur_resolve::DefId;
     use xur_runtime::{RunResult, RuntimeError, Value};
+    use xur_span::Span;
 
     /// Reads register `reg` of the frame as an i64. The JIT only emits this for
     /// registers its analysis proved hold an i64; a non-int (which shouldn't
@@ -1208,6 +1221,56 @@ pub(crate) mod jit_abi {
         };
     }
 
+    /// Calls the Xur function `def` with `n` i64 arguments, reusing the normal
+    /// VM dispatch (so decorators, the depth guard, and JIT re-entry all apply).
+    /// Returns 1 and writes the integer result to `*result` on success; returns
+    /// 0 and writes the error to `*out` (the caller then returns immediately).
+    extern "C" fn call(
+        interp: *mut u8,
+        def: u32,
+        args: *const i64,
+        n: u32,
+        result: *mut i64,
+        out: *mut u8,
+    ) -> u8 {
+        // SAFETY: `interp` is the live `*mut Interp` the VM passed for this
+        // compiled call; it is not otherwise borrowed during the call.
+        let interp = unsafe { &mut *(interp as *mut Interp) };
+        // SAFETY: `args` points at `n` contiguous i64s in the caller's stack
+        // slot (see the JIT's `Call` lowering).
+        let args: Vec<Value> = (0..n as usize)
+            .map(|i| Value::int(unsafe { *args.add(i) }))
+            .collect();
+        let def = DefId::from_u32(def);
+        // `maybe_decorated` + `call_value` reproduce a bytecode `Def` + `Call`
+        // exactly (including decorators), so this matches the interpreter.
+        let outcome = match interp.maybe_decorated(def) {
+            Ok(callee) => interp.call_value(&callee, &args, Vec::new(), Span::default()),
+            Err(e) => Err(e),
+        };
+        match outcome {
+            Ok(Value::Int(iv)) => {
+                // SAFETY: `result` is the caller's i64 result slot.
+                unsafe { *result = iv.to_i64().unwrap_or(0) };
+                1
+            }
+            Ok(_) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe {
+                    (out as *mut RunResult<Value>).write(Err(RuntimeError::new(
+                        "jit call expected an integer result",
+                    )));
+                };
+                0
+            }
+            Err(e) => {
+                // SAFETY: as above.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
+        }
+    }
+
     /// The runtime helpers available to compiled code, by name and address.
     pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         vec![
@@ -1215,6 +1278,7 @@ pub(crate) mod jit_abi {
             (xur_jit::HELPER_RETURN_INT, return_int as *const u8),
             (xur_jit::HELPER_RAISE, raise as *const u8),
             (xur_jit::HELPER_RAISE_INT, raise_int as *const u8),
+            (xur_jit::HELPER_CALL, call as *const u8),
         ]
     }
 }
