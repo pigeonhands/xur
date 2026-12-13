@@ -11,10 +11,12 @@
 //! function and pulls in the transitive set of compilable functions it calls
 //! directly (via a [`FnSource`]), so calls between them become direct native
 //! calls with no VM re-entry. A call to a function that isn't compilable falls
-//! back to the runtime trampoline. See [`translate`] for the two-entry
-//! (wrapper + inner) codegen and the runtime-helper ABI (`HELPER_*`).
+//! back to the runtime trampoline. See [`analysis`] for the kernel/type check
+//! and [`codegen`] for the two-entry (wrapper + inner) codegen and the
+//! runtime-helper ABI (`HELPER_*`).
 
-mod translate;
+mod analysis;
+mod codegen;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -164,9 +166,9 @@ impl Jit {
 
         // Analyse each member once (its structural/type check already passed in
         // `collect_group`, so this is `Some`).
-        let analyses: Vec<translate::Analysis> = members
+        let analyses: Vec<analysis::Analysis> = members
             .iter()
-            .map(|(_, f)| translate::analyze(f).expect("collect_group kept only supported fns"))
+            .map(|(_, f)| analysis::analyze(f).expect("collect_group kept only supported fns"))
             .collect();
 
         // Declare every member's inner + wrapper up front, so a member's inner
@@ -177,14 +179,14 @@ impl Jit {
             let unique = self.next_func;
             self.next_func += 1;
             let (inner_id, wrapper_id) =
-                translate::declare_member(&mut self.module, *def, unique, analysis)?;
+                codegen::declare_member(&mut self.module, *def, unique, analysis)?;
             inner_ids.insert(*def, inner_id);
             wrapper_ids.insert(*def, wrapper_id);
         }
 
         // Define each member's inner, then its wrapper.
         for ((def, function), analysis) in members.iter().zip(&analyses) {
-            translate::build_inner(
+            codegen::build_inner(
                 function,
                 inner_ids[def],
                 &inner_ids,
@@ -193,7 +195,7 @@ impl Jit {
                 &mut self.builder_ctx,
                 &mut self.module,
             )?;
-            translate::build_wrapper(
+            codegen::build_wrapper(
                 inner_ids[def],
                 wrapper_ids[def],
                 analysis,
@@ -239,13 +241,13 @@ fn collect_group(entry: u32, source: &dyn FnSource) -> Result<Vec<u32>, JitError
             }
             continue;
         };
-        if !translate::is_supported(&function) {
+        if !analysis::is_supported(&function) {
             if def == entry {
                 return Err(JitError::Unsupported(function.name.clone()));
             }
             continue;
         }
-        for callee in translate::direct_callees(&function) {
+        for callee in analysis::direct_callees(&function) {
             if !seen.contains(&callee) {
                 work.push(callee);
             }
