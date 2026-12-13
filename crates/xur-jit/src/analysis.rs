@@ -115,7 +115,10 @@ pub(crate) fn analyze(function: &Function) -> Option<Analysis> {
     for block in &function.blocks {
         if !matches!(
             block.term,
-            Terminator::Goto(_) | Terminator::Branch { .. } | Terminator::Return(_)
+            Terminator::Goto(_)
+                | Terminator::Branch { .. }
+                | Terminator::BranchCmp { .. }
+                | Terminator::Return(_)
         ) {
             return None;
         }
@@ -162,6 +165,13 @@ pub(crate) fn analyze(function: &Function) -> Option<Analysis> {
                 }
                 _ => {}
             }
+        }
+        // A fused compare-branch is a comparison: its operands must share a
+        // native type (f64 comparisons are always in the kernel).
+        if let Terminator::BranchCmp { lhs, rhs, .. } = &block.term
+            && types[lhs.0 as usize] != types[rhs.0 as usize]
+        {
+            return None;
         }
     }
     // First float cut: a function that touches f64 must not call (keeps the

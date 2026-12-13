@@ -357,6 +357,16 @@ pub enum Terminator {
         then: BlockId,
         otherwise: BlockId,
     },
+    /// A comparison folded into the branch: evaluates `lhs <op> rhs` (one of the
+    /// six comparison operators) and branches on the boolean, without
+    /// materialising it in a register. `if a < b` / `while i < n` lower to this.
+    BranchCmp {
+        lhs: Reg,
+        op: BinOpKind,
+        rhs: Reg,
+        then: BlockId,
+        otherwise: BlockId,
+    },
     Return(Reg),
     /// Returns `value` as a `?` early-return. Like [`Return`](Self::Return),
     /// but the VM, when tracing is on, records the `?` location so an error

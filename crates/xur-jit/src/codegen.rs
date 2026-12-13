@@ -301,6 +301,30 @@ pub(crate) fn build_inner(
                         &[],
                     );
                 }
+                Terminator::BranchCmp {
+                    lhs,
+                    op,
+                    rhs,
+                    then,
+                    otherwise,
+                } => {
+                    // Reuse the comparison lowering (incl. the f64 NaN-raise),
+                    // then branch on the 0/1 i64 it produces.
+                    let l = b.use_var(vars[lhs.0 as usize]);
+                    let r = b.use_var(vars[rhs.0 as usize]);
+                    let c = if ctx.ty(lhs) == NativeTy::F64 {
+                        emit_float_binary(&mut b, ctx, op, l, r)
+                    } else {
+                        emit_int_binary(&mut b, ctx, op, l, r)
+                    };
+                    b.ins().brif(
+                        c,
+                        bytecode_blocks[then.0 as usize],
+                        &[],
+                        bytecode_blocks[otherwise.0 as usize],
+                        &[],
+                    );
+                }
                 Terminator::Return(reg) => {
                     let result = b.use_var(vars[reg.0 as usize]);
                     b.ins().call(exit_ref, &[interp]);

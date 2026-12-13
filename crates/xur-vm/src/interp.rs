@@ -649,6 +649,29 @@ impl<'s> Interp<'s> {
                         return Err(RuntimeError::new(message).at(span));
                     }
                 },
+                Terminator::BranchCmp {
+                    lhs,
+                    op,
+                    rhs,
+                    then,
+                    otherwise,
+                } => {
+                    // The comparison, evaluated inline, without a boolean
+                    // register. Reuses `binary` so the result (and a float
+                    // NaN-compare raise) matches the general path exactly.
+                    let result = self
+                        .binary(*op, frame.get(*lhs), frame.get(*rhs))
+                        .map_err(|error| error.at(span))?;
+                    match result {
+                        Value::Bool(true) => *then,
+                        Value::Bool(false) => *otherwise,
+                        other => {
+                            let message =
+                                format!("expected a bool condition, found {}", other.kind());
+                            return Err(RuntimeError::new(message).at(span));
+                        }
+                    }
+                }
                 Terminator::Return(value) => return Ok(frame.take(*value)),
                 Terminator::TryReturn(value) => {
                     self.record_try(span);

@@ -792,18 +792,50 @@ impl Lowerer<'_> {
         is_refutable && is_try
     }
 
+    /// Lowers `cond` and branches to `then`/`otherwise`. A comparison is folded
+    /// into a `BranchCmp` terminator — no intermediate boolean register — while
+    /// anything else lowers to a boolean value and a plain `Branch`.
+    fn branch_on(&mut self, cond: &Expr, then: BlockId, otherwise: BlockId, span: Span) {
+        if let ExprKind::Binary(op, lhs, rhs) = &cond.kind
+            && matches!(
+                op.kind,
+                BinOpKind::Eq
+                    | BinOpKind::Ne
+                    | BinOpKind::Lt
+                    | BinOpKind::Le
+                    | BinOpKind::Gt
+                    | BinOpKind::Ge
+            )
+        {
+            let lhs = self.expr(lhs);
+            let rhs = self.expr(rhs);
+            self.terminate(
+                Terminator::BranchCmp {
+                    lhs,
+                    op: op.kind,
+                    rhs,
+                    then,
+                    otherwise,
+                },
+                span,
+            );
+        } else {
+            let cond = self.expr(cond);
+            self.terminate(
+                Terminator::Branch {
+                    cond,
+                    then,
+                    otherwise,
+                },
+                span,
+            );
+        }
+    }
+
     fn if_(&mut self, cond: &Expr, then: &AstBlock, otherwise: Option<&Expr>, span: Span) -> Reg {
-        let cond = self.expr(cond);
         let result = self.new_reg();
         let (then_block, else_block, join) = (self.new_block(), self.new_block(), self.new_block());
-        self.terminate(
-            Terminator::Branch {
-                cond,
-                then: then_block,
-                otherwise: else_block,
-            },
-            span,
-        );
+        self.branch_on(cond, then_block, else_block, span);
         self.switch_to(then_block);
         let value = self.block_value(then);
         self.emit(
@@ -889,15 +921,7 @@ impl Lowerer<'_> {
         let (head, body_block, exit) = (self.new_block(), self.new_block(), self.new_block());
         self.terminate(Terminator::Goto(head), span);
         self.switch_to(head);
-        let cond = self.expr(cond);
-        self.terminate(
-            Terminator::Branch {
-                cond,
-                then: body_block,
-                otherwise: exit,
-            },
-            span,
-        );
+        self.branch_on(cond, body_block, exit, span);
         self.switch_to(body_block);
         self.loop_body(body, head, exit, span);
         self.switch_to(exit);
