@@ -2,17 +2,20 @@
 //!
 //! The supported subset is an "integer kernel": functions whose registers all
 //! hold `i64` (or booleans represented as `0`/`1` i64s), built from constants,
-//! copies, integer add/sub/mul/bitwise ops, comparisons, and control flow
-//! (`goto`/`branch`/`return`) across any number of blocks. That already covers
-//! tight integer loops. Trapping ops (div/rem), shifts, calls, and anything
-//! touching heap values make [`is_supported`] return false and the VM
-//! interprets the function instead.
+//! copies, integer arithmetic (add/sub/mul/div/rem), bitwise ops, shifts,
+//! comparisons, and control flow (`goto`/`branch`/`return`) across any number
+//! of blocks. That already covers tight integer loops. The trapping ops (div
+//! and rem, which raise on a zero divisor) and shifts (which raise on an
+//! out-of-range count) emit a guard that calls a runtime raise helper and
+//! returns early, exactly reproducing the interpreter's errors. Calls, floats,
+//! and anything touching heap values make [`is_supported`] return false and the
+//! VM interprets the function instead.
 //!
 //! Registers live as native Cranelift variables (the frontend builds the SSA
 //! form); params are loaded from the VM's register file through a runtime
 //! helper, and the result is boxed back through another.
 
-use cranelift::codegen::ir::UserFuncName;
+use cranelift::codegen::ir::{FuncRef, UserFuncName};
 use cranelift::prelude::*;
 use cranelift_jit::JITModule;
 use cranelift_module::{Linkage, Module};
@@ -20,7 +23,28 @@ use xur_bytecode::{
     BinOpKind, Constant, Function, InstKind, IntKind, PrimTy, RtType, Terminator, UnOp,
 };
 
-use crate::{HELPER_REG_I64, HELPER_RETURN_INT, JitError};
+use crate::{HELPER_RAISE, HELPER_RAISE_INT, HELPER_REG_I64, HELPER_RETURN_INT, JitError};
+
+/// The error message the interpreter (`xur-vm` `ops.rs`) raises for `x / 0`.
+const DIV_BY_ZERO_MSG: &str = "attempt to divide by zero";
+/// The prefix of the interpreter's out-of-range shift error; the raise helper
+/// appends `": {count}"`, reproducing `"invalid shift amount: {b}"`.
+const BAD_SHIFT_MSG: &str = "invalid shift amount";
+
+/// The runtime helpers and slots `translate_inst` needs to emit a guarded op
+/// (one that may raise). All fields are `Copy` so the context threads cheaply.
+#[derive(Clone, Copy)]
+struct InstCtx {
+    /// `fn(out, ptr, len)` — raise `RuntimeError::new(msg)`.
+    raise: FuncRef,
+    /// `fn(out, ptr, len, n)` — raise `RuntimeError::new("{msg}: {n}")`.
+    raise_int: FuncRef,
+    /// The compiled function's `out` slot (a `RunResult<Value>`), filled by a
+    /// raise helper on the error path before the early `return`.
+    out_ptr: Value,
+    /// The host pointer width, used to emit message pointers/lengths as consts.
+    ptr_ty: Type,
+}
 
 /// Whether every instruction, register and type of `function` is in the
 /// integer kernel this translator handles.
@@ -67,17 +91,22 @@ fn inst_supported(kind: &InstKind) -> bool {
             op: UnOp::Neg | UnOp::BitNot,
             ..
         } => true,
-        // Non-trapping integer ops and comparisons. Div/Rem (trap on zero) and
-        // shifts (count masking) are left for a later pass; `And`/`Or` are not
-        // emitted as `Binary` (they lower to branches).
+        // Integer arithmetic, bitwise ops, shifts, and comparisons. Div/Rem
+        // raise on a zero divisor and Shl/Shr on an out-of-range count, both via
+        // a guard (see `translate_inst`). `And`/`Or` are not emitted as `Binary`
+        // (they lower to branches).
         InstKind::Binary { op, .. } => matches!(
             op,
             BinOpKind::Add
                 | BinOpKind::Sub
                 | BinOpKind::Mul
+                | BinOpKind::Div
+                | BinOpKind::Rem
                 | BinOpKind::BitAnd
                 | BinOpKind::BitOr
                 | BinOpKind::BitXor
+                | BinOpKind::Shl
+                | BinOpKind::Shr
                 | BinOpKind::Eq
                 | BinOpKind::Ne
                 | BinOpKind::Lt
@@ -127,6 +156,25 @@ pub(crate) fn build(
         .declare_function(HELPER_RETURN_INT, Linkage::Import, &ret_sig)
         .map_err(|e| JitError::Setup(e.to_string()))?;
 
+    // Raise helpers: `fn(out, msg_ptr, msg_len)` and the `_int` variant with a
+    // trailing `i64`. The message pointer/length are pointer-width.
+    let mut raise_sig = module.make_signature();
+    raise_sig.params.push(AbiParam::new(ptr)); // out
+    raise_sig.params.push(AbiParam::new(ptr)); // msg ptr
+    raise_sig.params.push(AbiParam::new(ptr)); // msg len (usize)
+    let raise_id = module
+        .declare_function(HELPER_RAISE, Linkage::Import, &raise_sig)
+        .map_err(|e| JitError::Setup(e.to_string()))?;
+
+    let mut raise_int_sig = module.make_signature();
+    raise_int_sig.params.push(AbiParam::new(ptr)); // out
+    raise_int_sig.params.push(AbiParam::new(ptr)); // msg ptr
+    raise_int_sig.params.push(AbiParam::new(ptr)); // msg len (usize)
+    raise_int_sig.params.push(AbiParam::new(types::I64)); // trailing value
+    let raise_int_id = module
+        .declare_function(HELPER_RAISE_INT, Linkage::Import, &raise_int_sig)
+        .map_err(|e| JitError::Setup(e.to_string()))?;
+
     ctx.func.signature = sig;
     ctx.func.name = UserFuncName::user(0, func_id.as_u32());
 
@@ -134,6 +182,8 @@ pub(crate) fn build(
         let mut b = FunctionBuilder::new(&mut ctx.func, builder_ctx);
         let reg_ref = module.declare_func_in_func(reg_id, b.func);
         let ret_ref = module.declare_func_in_func(ret_id, b.func);
+        let raise_ref = module.declare_func_in_func(raise_id, b.func);
+        let raise_int_ref = module.declare_func_in_func(raise_int_id, b.func);
 
         // An entry block for the function params, plus one block per bytecode
         // block.
@@ -166,10 +216,16 @@ pub(crate) fn build(
         }
         b.ins().jump(blocks[0], &[]);
 
+        let inst_ctx = InstCtx {
+            raise: raise_ref,
+            raise_int: raise_int_ref,
+            out_ptr,
+            ptr_ty: ptr,
+        };
         for (bytecode_block, &clir_block) in function.blocks.iter().zip(&blocks) {
             b.switch_to_block(clir_block);
             for inst in &bytecode_block.insts {
-                translate_inst(&mut b, &inst.kind, &vars);
+                translate_inst(&mut b, &inst.kind, &vars, inst_ctx);
             }
             match bytecode_block.term {
                 Terminator::Goto(target) => {
@@ -206,7 +262,7 @@ pub(crate) fn build(
     Ok(func_id)
 }
 
-fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable]) {
+fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], ctx: InstCtx) {
     match kind {
         InstKind::Const { dst, value } => {
             let n = match value {
@@ -243,6 +299,10 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable]) {
                 BinOpKind::BitAnd => b.ins().band(l, r),
                 BinOpKind::BitOr => b.ins().bor(l, r),
                 BinOpKind::BitXor => b.ins().bxor(l, r),
+                // Trapping/validating ops: a guard raises exactly as the
+                // interpreter does, then the arithmetic runs on the safe path.
+                BinOpKind::Div | BinOpKind::Rem => emit_div_rem(b, ctx, *op, l, r),
+                BinOpKind::Shl | BinOpKind::Shr => emit_shift(b, ctx, *op, l, r),
                 // Comparisons produce a boolean, kept as a 0/1 i64.
                 BinOpKind::Eq
                 | BinOpKind::Ne
@@ -267,4 +327,88 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable]) {
         }
         _ => unreachable!("is_supported restricts the instructions"),
     }
+}
+
+/// Emits integer division or remainder with the interpreter's semantics: a zero
+/// divisor raises "attempt to divide by zero"; `i64::MIN / -1` (and `% -1`)
+/// wrap instead of trapping. Leaves the builder positioned on the result block
+/// and returns the quotient/remainder value.
+fn emit_div_rem(
+    b: &mut FunctionBuilder,
+    ctx: InstCtx,
+    op: BinOpKind,
+    lhs: Value,
+    rhs: Value,
+) -> Value {
+    // Guard the zero divisor (Cranelift's sdiv/srem trap on it).
+    let zero = b.ins().iconst(types::I64, 0);
+    let is_zero = b.ins().icmp(IntCC::Equal, rhs, zero);
+    let raise_block = b.create_block();
+    let cont = b.create_block();
+    b.ins().brif(is_zero, raise_block, &[], cont, &[]);
+
+    b.switch_to_block(raise_block);
+    emit_raise(b, ctx, DIV_BY_ZERO_MSG);
+    b.ins().return_(&[]);
+
+    b.switch_to_block(cont);
+    // sdiv/srem also trap on `i64::MIN / -1`, but the interpreter wraps it
+    // (`MIN / -1 == MIN`, `MIN % -1 == 0`). Dividing by 1 in exactly that case
+    // reproduces both results without trapping.
+    let min = b.ins().iconst(types::I64, i64::MIN);
+    let neg1 = b.ins().iconst(types::I64, -1);
+    let lhs_is_min = b.ins().icmp(IntCC::Equal, lhs, min);
+    let rhs_is_neg1 = b.ins().icmp(IntCC::Equal, rhs, neg1);
+    let overflow = b.ins().band(lhs_is_min, rhs_is_neg1);
+    let one = b.ins().iconst(types::I64, 1);
+    let divisor = b.ins().select(overflow, one, rhs);
+    match op {
+        BinOpKind::Div => b.ins().sdiv(lhs, divisor),
+        _ => b.ins().srem(lhs, divisor),
+    }
+}
+
+/// Emits a left or (arithmetic) right shift with the interpreter's semantics: a
+/// count that doesn't fit in `u32` raises "invalid shift amount: {count}";
+/// otherwise the count is masked modulo 64 (which Cranelift's shift ops do).
+fn emit_shift(
+    b: &mut FunctionBuilder,
+    ctx: InstCtx,
+    op: BinOpKind,
+    lhs: Value,
+    count: Value,
+) -> Value {
+    // `IntValue::to_u32` rejects a negative or too-large count; as an unsigned
+    // comparison, both cases are `count > u32::MAX`.
+    let max_u32 = b.ins().iconst(types::I64, 0xFFFF_FFFF);
+    let bad = b.ins().icmp(IntCC::UnsignedGreaterThan, count, max_u32);
+    let raise_block = b.create_block();
+    let cont = b.create_block();
+    b.ins().brif(bad, raise_block, &[], cont, &[]);
+
+    b.switch_to_block(raise_block);
+    emit_raise_int(b, ctx, BAD_SHIFT_MSG, count);
+    b.ins().return_(&[]);
+
+    b.switch_to_block(cont);
+    match op {
+        BinOpKind::Shl => b.ins().ishl(lhs, count),
+        // Signed (arithmetic) right shift: i64 is signed, so `>>` sign-extends.
+        _ => b.ins().sshr(lhs, count),
+    }
+}
+
+/// Emits a call to the raise helper with `msg` (a `&'static str` whose bytes
+/// live in this crate's rodata, so its address stays valid for the process).
+fn emit_raise(b: &mut FunctionBuilder, ctx: InstCtx, msg: &'static str) {
+    let ptr = b.ins().iconst(ctx.ptr_ty, msg.as_ptr() as usize as i64);
+    let len = b.ins().iconst(ctx.ptr_ty, msg.len() as i64);
+    b.ins().call(ctx.raise, &[ctx.out_ptr, ptr, len]);
+}
+
+/// Like [`emit_raise`], but the helper appends `": {n}"` to the message.
+fn emit_raise_int(b: &mut FunctionBuilder, ctx: InstCtx, msg: &'static str, n: Value) {
+    let ptr = b.ins().iconst(ctx.ptr_ty, msg.as_ptr() as usize as i64);
+    let len = b.ins().iconst(ctx.ptr_ty, msg.len() as i64);
+    b.ins().call(ctx.raise_int, &[ctx.out_ptr, ptr, len, n]);
 }

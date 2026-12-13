@@ -1,0 +1,18 @@
+// A tight i64 loop using `%` (and `*`, `+`) — the modular arithmetic keeps the
+// running sum bounded. `#[jit(always)]` compiles it to native code; the `%`
+// now lowers to a guarded native `srem` instead of falling back to the
+// interpreter. Bit-for-bit identical to `mod_interp.xur`.
+#[jit(always)]
+fn compute(n: i64) -> i64 {
+    let sum = 0;
+    let i = 0;
+    while i < n {
+        sum = (sum + i * i) % 1000000007;
+        i = i + 1;
+    }
+    sum
+}
+
+fn main() {
+    std::io::println("{}", compute(200000000));
+}

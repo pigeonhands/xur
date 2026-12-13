@@ -1157,7 +1157,7 @@ fn constant_to_value(c: &Constant) -> Value {
 #[cfg(feature = "jit")]
 pub(crate) mod jit_abi {
     use super::Frame;
-    use xur_runtime::{RunResult, Value};
+    use xur_runtime::{RunResult, RuntimeError, Value};
 
     /// Reads register `reg` of the frame as an i64. The JIT only emits this for
     /// registers its analysis proved hold an i64; a non-int (which shouldn't
@@ -1179,11 +1179,42 @@ pub(crate) mod jit_abi {
         unsafe { (out as *mut RunResult<Value>).write(Ok(Value::int(v))) };
     }
 
+    /// Reconstructs the `&str` the compiled code passed as `(ptr, len)`.
+    ///
+    /// # Safety
+    /// `ptr`/`len` must describe a live, valid-UTF-8 byte range. The JIT only
+    /// emits `&'static str` literals from its own rodata, so this holds.
+    unsafe fn message<'a>(ptr: *const u8, len: usize) -> &'a str {
+        // SAFETY: guaranteed by the caller (the JIT passes a `&'static str`).
+        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr, len)) }
+    }
+
+    /// Writes `Err(RuntimeError::new(msg))` into the result slot. `msg` is a
+    /// `(ptr, len)` pair into the JIT's rodata (see [`message`]).
+    extern "C" fn raise(out: *mut u8, ptr: *const u8, len: usize) {
+        // SAFETY: `out` is the uninitialized result slot; the compiled code
+        // returns immediately after this, so it is initialized exactly once.
+        let msg = unsafe { message(ptr, len) };
+        unsafe { (out as *mut RunResult<Value>).write(Err(RuntimeError::new(msg))) };
+    }
+
+    /// Like [`raise`] but appends `": {n}"`, reproducing messages that quote a
+    /// runtime value (e.g. `"invalid shift amount: {n}"`).
+    extern "C" fn raise_int(out: *mut u8, ptr: *const u8, len: usize, n: i64) {
+        // SAFETY: as in `raise`.
+        let msg = unsafe { message(ptr, len) };
+        unsafe {
+            (out as *mut RunResult<Value>).write(Err(RuntimeError::new(format!("{msg}: {n}"))));
+        };
+    }
+
     /// The runtime helpers available to compiled code, by name and address.
     pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         vec![
             (xur_jit::HELPER_REG_I64, reg_i64 as *const u8),
             (xur_jit::HELPER_RETURN_INT, return_int as *const u8),
+            (xur_jit::HELPER_RAISE, raise as *const u8),
+            (xur_jit::HELPER_RAISE_INT, raise_int as *const u8),
         ]
     }
 }

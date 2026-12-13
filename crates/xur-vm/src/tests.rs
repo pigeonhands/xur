@@ -1581,6 +1581,58 @@ fn jit_runs_a_compiled_loop() {
     );
 }
 
+#[cfg(feature = "jit")]
+#[test]
+fn jit_runs_compiled_division_and_shifts() {
+    use std::sync::atomic::Ordering;
+    // div, rem, and both shifts in one compiled function.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn mix(a: i64, b: i64) -> i64 { (a / b) + (a % b) + (a << 1) + (a >> 1) }
+        fn main() { std::io::println(\"{}\", mix(17, 5)); }";
+    // 17/5=3, 17%5=2, 17<<1=34, 17>>1=8 => 47. Matches the interpreter.
+    assert_eq!(run(src), Ok("47\n".into()));
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "mix should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_runs_a_compiled_modular_loop() {
+    use std::sync::atomic::Ordering;
+    // The `%` in the loop body is what `benchmark/cases/loop.xur` needs; it now
+    // compiles rather than falling back.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn modsum(n: i64) -> i64 {
+            let sum = 0;
+            let i = 0;
+            while i < n { sum = (sum + i * i) % 1000000007; i = i + 1; }
+            sum
+        }
+        fn main() { std::io::println(\"{}\", modsum(100)); }";
+    assert_eq!(run(src), Ok("328350\n".into())); // sum of i*i for i in 0..100
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "the modular loop should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_compiled_divide_by_zero_raises() {
+    // The compiled zero-guard reproduces the interpreter's error exactly.
+    let src = "
+        #[jit(always)]
+        fn div(a: i64, b: i64) -> i64 { a / b }
+        fn main() { std::io::println(\"{}\", div(1, 0)); }";
+    assert_eq!(run(src), Err("attempt to divide by zero".into()));
+}
+
 #[test]
 fn a_registered_attribute_parses_and_is_queryable() {
     use facet::Facet;

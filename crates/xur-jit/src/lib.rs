@@ -23,6 +23,14 @@ use xur_bytecode::Function;
 pub const HELPER_REG_I64: &str = "xur_jit_reg_i64";
 /// Writes `Ok(Value::int(v))` into the result slot. `fn(out, v)`.
 pub const HELPER_RETURN_INT: &str = "xur_jit_return_int";
+/// Writes `Err(RuntimeError::new(msg))` into the result slot, where `msg` is a
+/// `&str` passed as a `(ptr, len)` pair. `fn(out, ptr, len)`. The message is a
+/// `&'static str` in this crate's rodata, so its address stays valid; passing
+/// it as data keeps one raise helper instead of a symbol per error.
+pub const HELPER_RAISE: &str = "xur_jit_raise";
+/// Like [`HELPER_RAISE`] but appends `": {n}"` to the message, for errors that
+/// quote a runtime value (e.g. a bad shift amount). `fn(out, ptr, len, n)`.
+pub const HELPER_RAISE_INT: &str = "xur_jit_raise_int";
 
 #[derive(Debug, Error)]
 pub enum JitError {
@@ -169,11 +177,18 @@ mod tests {
     extern "C" fn test_return_int(out: *mut u8, v: i64) {
         unsafe { *(out as *mut i64) = v }
     }
+    // Raise helpers aren't exercised by these arithmetic tests (the error path
+    // is proven against a real `RunResult` in `xur-vm`); they only need to exist
+    // as symbols so a function containing div/rem/shift links.
+    extern "C" fn test_raise(_out: *mut u8, _ptr: *const u8, _len: usize) {}
+    extern "C" fn test_raise_int(_out: *mut u8, _ptr: *const u8, _len: usize, _n: i64) {}
 
     fn jit() -> Jit {
         Jit::new(&[
             (HELPER_REG_I64, test_reg_i64 as *const u8),
             (HELPER_RETURN_INT, test_return_int as *const u8),
+            (HELPER_RAISE, test_raise as *const u8),
+            (HELPER_RAISE_INT, test_raise_int as *const u8),
         ])
         .expect("the host is supported by Cranelift")
     }
@@ -238,6 +253,52 @@ mod tests {
             Reg(2),
         );
         assert_eq!(run(&mut jit, &add, vec![i64::MAX, 1, 0]), i64::MIN);
+    }
+
+    /// `fn(a, b) -> a <op> b` over registers 0,1 → 2.
+    fn binop_fn(op: xur_bytecode::BinOpKind) -> Function {
+        int_fn(
+            2,
+            3,
+            vec![InstKind::Binary {
+                dst: Reg(2),
+                op,
+                lhs: Reg(0),
+                rhs: Reg(1),
+            }],
+            Reg(2),
+        )
+    }
+
+    #[test]
+    fn compiles_division_and_remainder() {
+        use xur_bytecode::BinOpKind::{Div, Rem};
+        let mut jit = jit();
+        let div = binop_fn(Div);
+        let rem = binop_fn(Rem);
+        assert_eq!(run(&mut jit, &div, vec![17, 5, 0]), 3);
+        assert_eq!(run(&mut jit, &rem, vec![17, 5, 0]), 2);
+        assert_eq!(run(&mut jit, &div, vec![-17, 5, 0]), -3); // truncates toward zero
+        assert_eq!(run(&mut jit, &rem, vec![-17, 5, 0]), -2);
+        // `i64::MIN / -1` wraps to `i64::MIN` (and `% -1` to 0) rather than
+        // trapping, matching the interpreter.
+        assert_eq!(run(&mut jit, &div, vec![i64::MIN, -1, 0]), i64::MIN);
+        assert_eq!(run(&mut jit, &rem, vec![i64::MIN, -1, 0]), 0);
+    }
+
+    #[test]
+    fn compiles_shifts_with_count_masking() {
+        use xur_bytecode::BinOpKind::{Shl, Shr};
+        let mut jit = jit();
+        let shl = binop_fn(Shl);
+        let shr = binop_fn(Shr);
+        assert_eq!(run(&mut jit, &shl, vec![1, 4, 0]), 16);
+        // The count is masked modulo 64: `1 << 64` is `1 << 0`.
+        assert_eq!(run(&mut jit, &shl, vec![1, 64, 0]), 1);
+        assert_eq!(run(&mut jit, &shl, vec![1, 65, 0]), 2);
+        // `>>` is arithmetic for signed i64 (sign-extends).
+        assert_eq!(run(&mut jit, &shr, vec![-8, 1, 0]), -4);
+        assert_eq!(run(&mut jit, &shr, vec![256, 2, 0]), 64);
     }
 
     #[test]

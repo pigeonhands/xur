@@ -1,0 +1,15 @@
+// The same modular loop as `mod_jit.xur` but without `#[jit(always)]`, so it
+// runs in the interpreter — the baseline the JIT is compared against.
+fn compute(n: i64) -> i64 {
+    let sum = 0;
+    let i = 0;
+    while i < n {
+        sum = (sum + i * i) % 1000000007;
+        i = i + 1;
+    }
+    sum
+}
+
+fn main() {
+    std::io::println("{}", compute(200000000));
+}
