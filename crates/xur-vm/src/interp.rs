@@ -754,21 +754,7 @@ impl<'s> Interp<'s> {
             } => {
                 let callee = frame.get(*callee).clone();
                 let args = frame.values(args);
-                let type_args = type_args
-                    .iter()
-                    .map(|arg| match arg {
-                        TypeArg::Named { name, def } => TypeRef {
-                            name: name.clone(),
-                            def: *def,
-                        },
-                        TypeArg::Param(index) => frame
-                            .type_args
-                            .get(*index as usize)
-                            .cloned()
-                            .unwrap_or_else(|| TypeRef::named("_")),
-                        TypeArg::Record => TypeRef::record(),
-                    })
-                    .collect();
+                let type_args = resolve_type_args(frame, type_args);
                 let value = self.call_value(&callee, &args, type_args, span)?;
                 frame.set(*dst, value);
             }
@@ -783,21 +769,7 @@ impl<'s> Interp<'s> {
                 // `maybe_decorated` + `call_value`) so decorators and generic
                 // type-args behave exactly as the general call.
                 let args = frame.values(args);
-                let type_args = type_args
-                    .iter()
-                    .map(|arg| match arg {
-                        TypeArg::Named { name, def } => TypeRef {
-                            name: name.clone(),
-                            def: *def,
-                        },
-                        TypeArg::Param(index) => frame
-                            .type_args
-                            .get(*index as usize)
-                            .cloned()
-                            .unwrap_or_else(|| TypeRef::named("_")),
-                        TypeArg::Record => TypeRef::record(),
-                    })
-                    .collect();
+                let type_args = resolve_type_args(frame, type_args);
                 let callee = self.maybe_decorated(*def)?;
                 let value = self.call_value(&callee, &args, type_args, span)?;
                 frame.set(*dst, value);
@@ -1206,6 +1178,30 @@ fn constant_to_value(c: &Constant) -> Value {
         Constant::Str(s) => Value::Str(Arc::clone(s)),
         Constant::Bytes(b) => Value::bytes(b.to_vec()),
     }
+}
+
+/// Resolves a call's bytecode type-arguments to runtime [`TypeRef`]s. The empty
+/// case — every non-generic call, i.e. almost all of them — returns without
+/// touching the iterator machinery or allocating.
+fn resolve_type_args(frame: &Frame, type_args: &[TypeArg]) -> Vec<TypeRef> {
+    if type_args.is_empty() {
+        return Vec::new();
+    }
+    type_args
+        .iter()
+        .map(|arg| match arg {
+            TypeArg::Named { name, def } => TypeRef {
+                name: name.clone(),
+                def: *def,
+            },
+            TypeArg::Param(index) => frame
+                .type_args
+                .get(*index as usize)
+                .cloned()
+                .unwrap_or_else(|| TypeRef::named("_")),
+            TypeArg::Record => TypeRef::record(),
+        })
+        .collect()
 }
 
 /// Runtime helpers the JIT-compiled code calls back into. Their addresses are
