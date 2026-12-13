@@ -33,13 +33,77 @@ use cranelift::prelude::*;
 use cranelift_jit::JITModule;
 use cranelift_module::{FuncId, Linkage, Module};
 use xur_bytecode::{
-    BinOpKind, Constant, DefRef, Function, InstKind, IntKind, PrimTy, Reg, RtType, Terminator, UnOp,
+    BinOpKind, Constant, DefRef, FloatKind, Function, InstKind, IntKind, PrimTy, Reg, RtType,
+    Terminator, UnOp,
 };
 
 use crate::{
-    HELPER_CALL, HELPER_ENTER, HELPER_EXIT, HELPER_RAISE, HELPER_RAISE_INT, HELPER_REG_I64,
-    HELPER_RETURN_INT, JitError,
+    HELPER_CALL, HELPER_ENTER, HELPER_EXIT, HELPER_RAISE, HELPER_RAISE_INT, HELPER_REG_F64,
+    HELPER_REG_I64, HELPER_RETURN_FLOAT, HELPER_RETURN_INT, JitError,
 };
+
+/// The native representation of a register: a 64-bit integer (also booleans,
+/// as `0`/`1`) or a 64-bit float. xur has no implicit int/float coercion, so a
+/// register's type is fixed and every operation's operands share it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NativeTy {
+    I64,
+    F64,
+}
+
+impl NativeTy {
+    fn clif(self) -> Type {
+        match self {
+            NativeTy::I64 => types::I64,
+            NativeTy::F64 => types::F64,
+        }
+    }
+}
+
+/// The native type of an `RtType` the kernel can hold, or `None` for anything
+/// else (narrower ints, `f32`, strings, heap types — all unsupported).
+fn native_ty(ty: &RtType) -> Option<NativeTy> {
+    match ty {
+        RtType::Prim(PrimTy::Int(IntKind::I64)) => Some(NativeTy::I64),
+        RtType::Prim(PrimTy::Float(FloatKind::F64)) => Some(NativeTy::F64),
+        // Booleans live as 0/1 i64s (comparison results already do).
+        RtType::Prim(PrimTy::Bool) => Some(NativeTy::I64),
+        _ => None,
+    }
+}
+
+fn is_comparison(op: BinOpKind) -> bool {
+    matches!(
+        op,
+        BinOpKind::Eq
+            | BinOpKind::Ne
+            | BinOpKind::Lt
+            | BinOpKind::Le
+            | BinOpKind::Gt
+            | BinOpKind::Ge
+    )
+}
+
+/// Whether `op` is valid on `f64` operands in the kernel. Float `%` needs a
+/// libcall (no native Cranelift `frem`) and bitwise/shift ops aren't defined on
+/// floats, so those fall back to the interpreter.
+fn float_binop_ok(op: BinOpKind) -> bool {
+    matches!(
+        op,
+        BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul | BinOpKind::Div
+    ) || is_comparison(op)
+}
+
+/// The result of analysing a function for compilation, produced once by
+/// [`analyze`] and reused by the builders: the native type of every register,
+/// the parameter and return native types (for the inner signature), and the
+/// call-handle map (handle register -> callee `DefId` index).
+pub(crate) struct Analysis {
+    types: Vec<NativeTy>,
+    params: Vec<NativeTy>,
+    ret: NativeTy,
+    handles: HashMap<u32, u32>,
+}
 
 /// The error message the interpreter (`xur-vm` `ops.rs`) raises for `x / 0`.
 const DIV_BY_ZERO_MSG: &str = "attempt to divide by zero";
@@ -47,29 +111,189 @@ const DIV_BY_ZERO_MSG: &str = "attempt to divide by zero";
 /// appends `": {count}"`, reproducing `"invalid shift amount: {b}"`.
 const BAD_SHIFT_MSG: &str = "invalid shift amount";
 
-/// Whether `function` is in the local integer kernel: all-i64 params, kernel
-/// instructions and terminators, and a well-formed `Def`/`Call` shape. This is
-/// a per-function check; whether a given `Call` becomes a direct native call or
-/// a trampoline is decided per call site at build time (by group membership).
+/// Whether the JIT can compile `function` (see [`analyze`]). This is a
+/// per-function check; whether a given `Call` becomes a direct native call or a
+/// trampoline is decided per call site at build time (by group membership).
 pub(crate) fn is_supported(function: &Function) -> bool {
+    analyze(function).is_some()
+}
+
+/// The native types of a function's parameters (from their declared types) and
+/// its return value (from the first `Return`). Assumes `types` is from
+/// [`register_types`] for the same function.
+fn signature_types_from(function: &Function, types: &[NativeTy]) -> (Vec<NativeTy>, NativeTy) {
+    let params = function
+        .param_types
+        .iter()
+        .map(|t| t.as_ref().and_then(native_ty).unwrap_or(NativeTy::I64))
+        .collect();
+    (params, return_native_ty(function, types))
+}
+
+/// Analyses `function` for compilation, or returns `None` if it isn't in the
+/// kernel. Checks the structural shape (kernel instructions/terminators, the
+/// `Def`/`Call` handle shape), infers every register's native type, and
+/// enforces the type-level rules: operands of a binary op share a type, `f64`
+/// only appears in the ops it supports, and — in this first float cut — a
+/// function that uses `f64` must be call-free.
+pub(crate) fn analyze(function: &Function) -> Option<Analysis> {
     if function.captures != 0 || !function.type_params.is_empty() {
-        return false;
+        return None;
     }
-    // Every parameter must be a plain `i64`, so a register is unambiguously a
-    // native i64 and no width conversion is needed.
-    if (function.params as usize) != function.param_types.len()
-        || !function.param_types.iter().all(|t| is_i64(t.as_ref()))
-    {
-        return false;
+    if (function.params as usize) != function.param_types.len() {
+        return None;
     }
-    !function.blocks.is_empty()
-        && function.blocks.iter().all(|block| {
-            matches!(
-                block.term,
-                Terminator::Goto(_) | Terminator::Branch { .. } | Terminator::Return(_)
-            ) && block.insts.iter().all(|inst| inst_supported(&inst.kind))
-        })
-        && call_handles(function).is_some()
+    // Every parameter must have a native type (i64 or f64).
+    for ty in &function.param_types {
+        native_ty(ty.as_ref()?)?;
+    }
+    if function.blocks.is_empty() {
+        return None;
+    }
+    for block in &function.blocks {
+        if !matches!(
+            block.term,
+            Terminator::Goto(_) | Terminator::Branch { .. } | Terminator::Return(_)
+        ) {
+            return None;
+        }
+        if !block.insts.iter().all(|inst| inst_supported(&inst.kind)) {
+            return None;
+        }
+    }
+    let handles = call_handles(function)?;
+    let types = register_types(function)?;
+
+    // Type-level checks over every operation.
+    let mut has_call = false;
+    let mut has_float = types.contains(&NativeTy::F64);
+    for block in &function.blocks {
+        for inst in &block.insts {
+            match &inst.kind {
+                InstKind::Call { .. } => has_call = true,
+                InstKind::Binary { op, lhs, rhs, .. } => {
+                    // Binary operands must share a native type (no mixing).
+                    let (lt, rt) = (types[lhs.0 as usize], types[rhs.0 as usize]);
+                    if lt != rt {
+                        return None;
+                    }
+                    if lt == NativeTy::F64 {
+                        has_float = true;
+                        if !float_binop_ok(*op) {
+                            return None;
+                        }
+                    }
+                }
+                InstKind::Unary { op, src, .. } => {
+                    // `~`/`!` are int-only; `-` works on either.
+                    if matches!(op, UnOp::BitNot | UnOp::Not)
+                        && types[src.0 as usize] != NativeTy::I64
+                    {
+                        return None;
+                    }
+                }
+                InstKind::CheckType { value, ty, .. } => {
+                    // A no-op only if the target matches the register's native
+                    // type; otherwise it's a real coercion we don't model.
+                    if native_ty(ty) != Some(types[value.0 as usize]) {
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // First float cut: a function that touches f64 must not call (keeps the
+    // call ABI integer-only). Pure-i64 functions may call freely.
+    if has_float && has_call {
+        return None;
+    }
+    let (params, ret) = signature_types_from(function, &types);
+    Some(Analysis {
+        types,
+        params,
+        ret,
+        handles,
+    })
+}
+
+/// Infers the native type of every register by fixpoint from the seeds (params
+/// and constants) through copies and arithmetic. Returns `None` if a register
+/// is used with two conflicting types (invalid code the JIT won't touch). Dead
+/// registers that never receive a type default to `i64` (their type is unused).
+fn register_types(function: &Function) -> Option<Vec<NativeTy>> {
+    let n = function.registers as usize;
+    let mut types: Vec<Option<NativeTy>> = vec![None; n];
+    // Seed the parameters from their declared types.
+    for (i, ty) in function.param_types.iter().enumerate() {
+        types[i] = Some(native_ty(ty.as_ref()?)?);
+    }
+    let set = |types: &mut [Option<NativeTy>], reg: usize, ty: NativeTy, changed: &mut bool| {
+        match types[reg] {
+            Some(existing) if existing != ty => false, // conflict
+            Some(_) => true,
+            None => {
+                types[reg] = Some(ty);
+                *changed = true;
+                true
+            }
+        }
+    };
+    loop {
+        let mut changed = false;
+        for block in &function.blocks {
+            for inst in &block.insts {
+                let (reg, ty) = match &inst.kind {
+                    InstKind::Const { dst, value } => {
+                        let ty = match value {
+                            Constant::Float(_) => NativeTy::F64,
+                            Constant::Int(_) | Constant::Bool(_) | Constant::Unit => NativeTy::I64,
+                            _ => return None,
+                        };
+                        (dst.0 as usize, Some(ty))
+                    }
+                    InstKind::Copy { dst, src } => (dst.0 as usize, types[src.0 as usize]),
+                    InstKind::Unary { dst, op, src } => {
+                        let ty = match op {
+                            UnOp::BitNot | UnOp::Not => Some(NativeTy::I64),
+                            UnOp::Neg => types[src.0 as usize],
+                        };
+                        (dst.0 as usize, ty)
+                    }
+                    InstKind::Binary { dst, op, lhs, rhs } => {
+                        let ty = if is_comparison(*op) {
+                            Some(NativeTy::I64) // a boolean 0/1
+                        } else {
+                            types[lhs.0 as usize].or(types[rhs.0 as usize])
+                        };
+                        (dst.0 as usize, ty)
+                    }
+                    // This cut: calls return i64 (a function that uses f64 is
+                    // rejected if it calls, so a call result is always i64).
+                    InstKind::Call { dst, .. } => (dst.0 as usize, Some(NativeTy::I64)),
+                    // `Def` loads a function handle (never read as a value) and
+                    // `CheckType` has no destination.
+                    InstKind::Def { .. } | InstKind::CheckType { .. } => continue,
+                    _ => continue,
+                };
+                if let Some(ty) = ty
+                    && !set(&mut types, reg, ty, &mut changed)
+                {
+                    return None;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // Dead registers (never typed) are never read as values; default them.
+    Some(
+        types
+            .into_iter()
+            .map(|t| t.unwrap_or(NativeTy::I64))
+            .collect(),
+    )
 }
 
 /// The `DefId` indices this (supported) function calls directly, via a
@@ -87,25 +311,19 @@ pub(crate) fn direct_callees(function: &Function) -> Vec<u32> {
     }
 }
 
-fn is_i64(ty: Option<&RtType>) -> bool {
-    matches!(ty, Some(RtType::Prim(PrimTy::Int(IntKind::I64))))
-}
-
 fn inst_supported(kind: &InstKind) -> bool {
     match kind {
-        // Int literals, plus the Unit/Bool literals that appear as dead
-        // statement results in control flow (kept as placeholder 0/1 i64s).
+        // Int, float, bool, and (dead) unit literals. Str/Bytes are rejected.
         InstKind::Const {
-            value: Constant::Int(_) | Constant::Unit | Constant::Bool(_),
+            value: Constant::Int(_) | Constant::Float(_) | Constant::Unit | Constant::Bool(_),
             ..
         }
         | InstKind::Copy { .. } => true,
-        // A `check` of the already-known i64 type is a no-op for us.
-        InstKind::CheckType {
-            ty: RtType::Prim(PrimTy::Int(IntKind::I64)),
-            coerce: false,
-            ..
-        } => true,
+        // A `check` against a native type (i64/f64) is a no-op when it matches
+        // the register's inferred type (verified in `analyze`); a real coercion
+        // (e.g. `n as f64`) has a non-native or mismatched target and is
+        // rejected, so the function falls back.
+        InstKind::CheckType { ty, .. } => native_ty(ty).is_some(),
         InstKind::Unary {
             op: UnOp::Neg | UnOp::BitNot,
             ..
@@ -238,17 +456,28 @@ fn call_handles(function: &Function) -> Option<HashMap<u32, u32>> {
     Some(handles)
 }
 
-/// Declares the inner and wrapper functions for group member `def` (with
-/// `nparams` parameters), returning `(inner_id, wrapper_id)`. `unique` keeps the
-/// symbol names distinct. Call this for every group member before defining any,
-/// so a member's `build_inner` can reference the others' inner ids.
+/// The native type the function returns, taken from its first `Return` (all
+/// returns share the function's return type). `i64` if it never returns.
+fn return_native_ty(function: &Function, types: &[NativeTy]) -> NativeTy {
+    for block in &function.blocks {
+        if let Terminator::Return(reg) = block.term {
+            return types[reg.0 as usize];
+        }
+    }
+    NativeTy::I64
+}
+
+/// Declares the inner and wrapper functions for group member `def`, returning
+/// `(inner_id, wrapper_id)`. `unique` keeps the symbol names distinct. Call this
+/// for every group member before defining any, so a member's `build_inner` can
+/// reference the others' inner ids.
 pub(crate) fn declare_member(
     module: &mut JITModule,
     def: u32,
     unique: u32,
-    nparams: u32,
+    analysis: &Analysis,
 ) -> Result<(FuncId, FuncId), JitError> {
-    let inner_sig = inner_signature(module, nparams);
+    let inner_sig = inner_signature(module, &analysis.params, analysis.ret);
     let inner_id = module
         .declare_function(
             &format!("xur_inner_{def}_{unique}"),
@@ -273,18 +502,19 @@ pub(crate) fn declare_member(
     Ok((inner_id, wrapper_id))
 }
 
-/// The signature of an inner function with `nparams` i64 parameters:
-/// `fn(interp: ptr, err_out: ptr, a0..aN: i64) -> (ok: i8, value: i64)`.
-fn inner_signature(module: &JITModule, nparams: u32) -> Signature {
+/// The signature of an inner function: `fn(interp: ptr, err_out: ptr, a0..aN) ->
+/// (ok: i8, value)`, where each `aK` and `value` are i64 or f64 per the native
+/// types.
+fn inner_signature(module: &JITModule, params: &[NativeTy], ret: NativeTy) -> Signature {
     let ptr = module.target_config().pointer_type();
     let mut sig = module.make_signature();
     sig.params.push(AbiParam::new(ptr)); // interp
     sig.params.push(AbiParam::new(ptr)); // err_out
-    for _ in 0..nparams {
-        sig.params.push(AbiParam::new(types::I64));
+    for &p in params {
+        sig.params.push(AbiParam::new(p.clif()));
     }
     sig.returns.push(AbiParam::new(types::I8)); // ok
-    sig.returns.push(AbiParam::new(types::I64)); // value
+    sig.returns.push(AbiParam::new(ret.clif())); // value
     sig
 }
 
@@ -317,8 +547,27 @@ struct InnerCtx<'a> {
     inner_refs: &'a HashMap<u32, FuncRef>,
     /// Handle register -> callee `DefId` index (from [`call_handles`]).
     handles: &'a HashMap<u32, u32>,
+    /// Each register's native type (i64 or f64), for picking int vs float ops.
+    types: &'a [NativeTy],
+    /// The function's return native type, so the error tail returns a `value`
+    /// of the signature's type (its bits are ignored, but the type must match).
+    ret_ty: NativeTy,
     /// The host pointer width, for emitting message pointers/lengths as consts.
     ptr_ty: Type,
+}
+
+impl InnerCtx<'_> {
+    fn ty(&self, reg: Reg) -> NativeTy {
+        self.types[reg.0 as usize]
+    }
+}
+
+/// A zero constant of the given native type.
+fn typed_zero(b: &mut FunctionBuilder, ty: NativeTy) -> Value {
+    match ty {
+        NativeTy::I64 => b.ins().iconst(types::I64, 0),
+        NativeTy::F64 => b.ins().f64const(0.0),
+    }
 }
 
 /// Builds the inner function of `function` into `ctx.func` and defines it in
@@ -328,12 +577,15 @@ pub(crate) fn build_inner(
     function: &Function,
     inner_id: FuncId,
     group_inner_ids: &HashMap<u32, FuncId>,
+    analysis: &Analysis,
     ctx: &mut cranelift::codegen::Context,
     builder_ctx: &mut FunctionBuilderContext,
     module: &mut JITModule,
 ) -> Result<(), JitError> {
     let ptr = module.target_config().pointer_type();
-    let handles = call_handles(function).unwrap_or_default();
+    let handles = &analysis.handles;
+    let reg_types = &analysis.types;
+    let ret_ty = analysis.ret;
 
     // Helper signatures (imported symbols).
     let mut enter_sig = module.make_signature();
@@ -369,7 +621,7 @@ pub(crate) fn build_inner(
     call_sig.returns.push(AbiParam::new(types::I8));
     let call_id = declare_import(module, HELPER_CALL, &call_sig)?;
 
-    ctx.func.signature = inner_signature(module, function.params);
+    ctx.func.signature = inner_signature(module, &analysis.params, ret_ty);
     ctx.func.name = UserFuncName::user(0, inner_id.as_u32());
 
     {
@@ -394,19 +646,25 @@ pub(crate) fn build_inner(
         let bytecode_blocks: Vec<Block> = (0..function.blocks.len())
             .map(|_| b.create_block())
             .collect();
-        let vars: Vec<Variable> = (0..function.registers as usize)
-            .map(|_| b.declare_var(types::I64))
-            .collect();
+        // One Cranelift variable per register, typed per the inference.
+        let vars: Vec<Variable> = reg_types.iter().map(|t| b.declare_var(t.clif())).collect();
 
         b.switch_to_block(entry);
         b.append_block_params_for_function_params(entry);
         let interp = b.block_params(entry)[0];
         let err_out = b.block_params(entry)[1];
-        // Define every register up front (to 0), then the params from the
-        // argument block params (which follow interp + err_out).
-        let zero = b.ins().iconst(types::I64, 0);
-        for &var in &vars {
-            b.def_var(var, zero);
+        // Define every register up front (to a typed zero), then the params from
+        // the argument block params (which follow interp + err_out).
+        let izero = b.ins().iconst(types::I64, 0);
+        let fzero = b.ins().f64const(0.0);
+        for (&var, t) in vars.iter().zip(reg_types) {
+            b.def_var(
+                var,
+                match t {
+                    NativeTy::I64 => izero,
+                    NativeTy::F64 => fzero,
+                },
+            );
         }
         // The argument block params follow interp + err_out; copy them out
         // before the mutating `def_var` loop.
@@ -427,7 +685,7 @@ pub(crate) fn build_inner(
 
         b.switch_to_block(overflow);
         let z_ok = b.ins().iconst(types::I8, 0);
-        let z_val = b.ins().iconst(types::I64, 0);
+        let z_val = typed_zero(&mut b, ret_ty);
         b.ins().return_(&[z_ok, z_val]);
 
         b.switch_to_block(start);
@@ -441,7 +699,9 @@ pub(crate) fn build_inner(
             raise_int: raise_int_ref,
             call: call_ref,
             inner_refs: &inner_refs,
-            handles: &handles,
+            handles,
+            types: reg_types,
+            ret_ty,
             ptr_ty: ptr,
         };
         for (bytecode_block, &clir_block) in function.blocks.iter().zip(&bytecode_blocks) {
@@ -493,38 +753,55 @@ pub(crate) fn build_inner(
 /// ABI) that loads parameters from the call frame, invokes `inner_id`, and boxes
 /// the result (or leaves the error in `out`). Defines it under `wrapper_id`.
 pub(crate) fn build_wrapper(
-    function: &Function,
     inner_id: FuncId,
     wrapper_id: FuncId,
+    analysis: &Analysis,
     ctx: &mut cranelift::codegen::Context,
     builder_ctx: &mut FunctionBuilderContext,
     module: &mut JITModule,
 ) -> Result<(), JitError> {
     let ptr = module.target_config().pointer_type();
+    let param_tys = &analysis.params;
+    let ret_ty = analysis.ret;
 
     let mut sig = module.make_signature();
     sig.params.push(AbiParam::new(ptr)); // interp
     sig.params.push(AbiParam::new(ptr)); // frame
     sig.params.push(AbiParam::new(ptr)); // out
 
-    let mut reg_sig = module.make_signature();
-    reg_sig.params.push(AbiParam::new(ptr)); // frame
-    reg_sig.params.push(AbiParam::new(types::I32)); // register index
-    reg_sig.returns.push(AbiParam::new(types::I64));
-    let reg_id = declare_import(module, HELPER_REG_I64, &reg_sig)?;
+    // Register readers: one for each native type (frame holds dynamic Values).
+    let mut reg_i64_sig = module.make_signature();
+    reg_i64_sig.params.push(AbiParam::new(ptr)); // frame
+    reg_i64_sig.params.push(AbiParam::new(types::I32)); // register index
+    reg_i64_sig.returns.push(AbiParam::new(types::I64));
+    let reg_i64_id = declare_import(module, HELPER_REG_I64, &reg_i64_sig)?;
 
-    let mut ret_sig = module.make_signature();
-    ret_sig.params.push(AbiParam::new(ptr)); // out
-    ret_sig.params.push(AbiParam::new(types::I64)); // value
-    let ret_id = declare_import(module, HELPER_RETURN_INT, &ret_sig)?;
+    let mut reg_f64_sig = module.make_signature();
+    reg_f64_sig.params.push(AbiParam::new(ptr));
+    reg_f64_sig.params.push(AbiParam::new(types::I32));
+    reg_f64_sig.returns.push(AbiParam::new(types::F64));
+    let reg_f64_id = declare_import(module, HELPER_REG_F64, &reg_f64_sig)?;
+
+    // Result boxers: `Value::int` or `Value::float` per the return type.
+    let mut ret_int_sig = module.make_signature();
+    ret_int_sig.params.push(AbiParam::new(ptr)); // out
+    ret_int_sig.params.push(AbiParam::new(types::I64)); // value
+    let ret_int_id = declare_import(module, HELPER_RETURN_INT, &ret_int_sig)?;
+
+    let mut ret_float_sig = module.make_signature();
+    ret_float_sig.params.push(AbiParam::new(ptr));
+    ret_float_sig.params.push(AbiParam::new(types::F64));
+    let ret_float_id = declare_import(module, HELPER_RETURN_FLOAT, &ret_float_sig)?;
 
     ctx.func.signature = sig;
     ctx.func.name = UserFuncName::user(0, wrapper_id.as_u32());
 
     {
         let mut b = FunctionBuilder::new(&mut ctx.func, builder_ctx);
-        let reg_ref = module.declare_func_in_func(reg_id, b.func);
-        let ret_ref = module.declare_func_in_func(ret_id, b.func);
+        let reg_i64_ref = module.declare_func_in_func(reg_i64_id, b.func);
+        let reg_f64_ref = module.declare_func_in_func(reg_f64_id, b.func);
+        let ret_int_ref = module.declare_func_in_func(ret_int_id, b.func);
+        let ret_float_ref = module.declare_func_in_func(ret_float_id, b.func);
         let inner_ref = module.declare_func_in_func(inner_id, b.func);
 
         let entry = b.create_block();
@@ -534,16 +811,25 @@ pub(crate) fn build_wrapper(
         let frame = b.block_params(entry)[1];
         let out = b.block_params(entry)[2];
 
-        // The inner function's err_out is this wrapper's out slot.
+        // The inner function's err_out is this wrapper's out slot. Read each
+        // parameter from the frame with the reader for its native type.
         let mut args = vec![interp, out];
-        for i in 0..function.params as usize {
+        for (i, pty) in param_tys.iter().enumerate() {
             let idx = b.ins().iconst(types::I32, i as i64);
-            let call = b.ins().call(reg_ref, &[frame, idx]);
+            let reader = match pty {
+                NativeTy::I64 => reg_i64_ref,
+                NativeTy::F64 => reg_f64_ref,
+            };
+            let call = b.ins().call(reader, &[frame, idx]);
             args.push(b.inst_results(call)[0]);
         }
         let call = b.ins().call(inner_ref, &args);
         let ok = b.inst_results(call)[0];
         let value = b.inst_results(call)[1];
+        let ret_ref = match ret_ty {
+            NativeTy::I64 => ret_int_ref,
+            NativeTy::F64 => ret_float_ref,
+        };
 
         let ok_block = b.create_block();
         let err_block = b.create_block();
@@ -578,24 +864,25 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
             dst, callee, args, ..
         } => emit_call(b, ctx, vars, *dst, *callee, args),
         InstKind::Const { dst, value } => {
-            let n = match value {
-                Constant::Int(n) => *n,
-                Constant::Bool(x) => *x as i64,
+            let v = match value {
+                Constant::Float(f) => b.ins().f64const(*f),
+                Constant::Int(n) => b.ins().iconst(types::I64, *n),
+                Constant::Bool(x) => b.ins().iconst(types::I64, *x as i64),
                 // Unit is a dead placeholder here; 0 is never read as a value.
-                _ => 0,
+                _ => b.ins().iconst(types::I64, 0),
             };
-            let v = b.ins().iconst(types::I64, n);
             b.def_var(vars[dst.0 as usize], v);
         }
         InstKind::Copy { dst, src } => {
             let v = b.use_var(vars[src.0 as usize]);
             b.def_var(vars[dst.0 as usize], v);
         }
-        // A `check` on an i64 register is a no-op natively.
+        // A `check` against a register's own native type is a no-op natively.
         InstKind::CheckType { .. } => {}
         InstKind::Unary { dst, op, src } => {
             let s = b.use_var(vars[src.0 as usize]);
             let v = match op {
+                UnOp::Neg if ctx.ty(*src) == NativeTy::F64 => b.ins().fneg(s),
                 UnOp::Neg => b.ins().ineg(s),
                 UnOp::BitNot => b.ins().bnot(s),
                 UnOp::Not => unreachable!("Not is not in the integer kernel"),
@@ -605,41 +892,126 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
         InstKind::Binary { dst, op, lhs, rhs } => {
             let l = b.use_var(vars[lhs.0 as usize]);
             let r = b.use_var(vars[rhs.0 as usize]);
-            let v = match op {
-                BinOpKind::Add => b.ins().iadd(l, r),
-                BinOpKind::Sub => b.ins().isub(l, r),
-                BinOpKind::Mul => b.ins().imul(l, r),
-                BinOpKind::BitAnd => b.ins().band(l, r),
-                BinOpKind::BitOr => b.ins().bor(l, r),
-                BinOpKind::BitXor => b.ins().bxor(l, r),
-                // Trapping/validating ops: a guard raises exactly as the
-                // interpreter does, then the arithmetic runs on the safe path.
-                BinOpKind::Div | BinOpKind::Rem => emit_div_rem(b, ctx, *op, l, r),
-                BinOpKind::Shl | BinOpKind::Shr => emit_shift(b, ctx, *op, l, r),
-                // Comparisons produce a boolean, kept as a 0/1 i64.
-                BinOpKind::Eq
-                | BinOpKind::Ne
-                | BinOpKind::Lt
-                | BinOpKind::Le
-                | BinOpKind::Gt
-                | BinOpKind::Ge => {
-                    let cc = match op {
-                        BinOpKind::Eq => IntCC::Equal,
-                        BinOpKind::Ne => IntCC::NotEqual,
-                        BinOpKind::Lt => IntCC::SignedLessThan,
-                        BinOpKind::Le => IntCC::SignedLessThanOrEqual,
-                        BinOpKind::Gt => IntCC::SignedGreaterThan,
-                        _ => IntCC::SignedGreaterThanOrEqual,
-                    };
-                    let bit = b.ins().icmp(cc, l, r);
-                    b.ins().uextend(types::I64, bit)
-                }
-                _ => unreachable!("is_supported restricts the ops"),
+            let v = if ctx.ty(*lhs) == NativeTy::F64 {
+                emit_float_binary(b, ctx, *op, l, r)
+            } else {
+                emit_int_binary(b, ctx, *op, l, r)
             };
             b.def_var(vars[dst.0 as usize], v);
         }
         _ => unreachable!("is_supported restricts the instructions"),
     }
+}
+
+/// Emits an integer binary op into an i64 result (comparisons give a 0/1 i64).
+fn emit_int_binary(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    op: BinOpKind,
+    l: Value,
+    r: Value,
+) -> Value {
+    match op {
+        BinOpKind::Add => b.ins().iadd(l, r),
+        BinOpKind::Sub => b.ins().isub(l, r),
+        BinOpKind::Mul => b.ins().imul(l, r),
+        BinOpKind::BitAnd => b.ins().band(l, r),
+        BinOpKind::BitOr => b.ins().bor(l, r),
+        BinOpKind::BitXor => b.ins().bxor(l, r),
+        // Trapping/validating ops: a guard raises exactly as the interpreter
+        // does, then the arithmetic runs on the safe path.
+        BinOpKind::Div | BinOpKind::Rem => emit_div_rem(b, ctx, op, l, r),
+        BinOpKind::Shl | BinOpKind::Shr => emit_shift(b, ctx, op, l, r),
+        BinOpKind::Eq
+        | BinOpKind::Ne
+        | BinOpKind::Lt
+        | BinOpKind::Le
+        | BinOpKind::Gt
+        | BinOpKind::Ge => {
+            let cc = match op {
+                BinOpKind::Eq => IntCC::Equal,
+                BinOpKind::Ne => IntCC::NotEqual,
+                BinOpKind::Lt => IntCC::SignedLessThan,
+                BinOpKind::Le => IntCC::SignedLessThanOrEqual,
+                BinOpKind::Gt => IntCC::SignedGreaterThan,
+                _ => IntCC::SignedGreaterThanOrEqual,
+            };
+            let bit = b.ins().icmp(cc, l, r);
+            b.ins().uextend(types::I64, bit)
+        }
+        _ => unreachable!("is_supported restricts the ops"),
+    }
+}
+
+/// Emits an f64 binary op. Arithmetic (add/sub/mul/div) is IEEE and never traps.
+/// `==`/`!=` follow IEEE (NaN compares unequal). The ordered comparisons match
+/// the interpreter, which *raises* on a NaN operand rather than returning false,
+/// so they guard the unordered case. The boolean result is a 0/1 i64.
+fn emit_float_binary(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    op: BinOpKind,
+    l: Value,
+    r: Value,
+) -> Value {
+    match op {
+        BinOpKind::Add => b.ins().fadd(l, r),
+        BinOpKind::Sub => b.ins().fsub(l, r),
+        BinOpKind::Mul => b.ins().fmul(l, r),
+        BinOpKind::Div => b.ins().fdiv(l, r),
+        BinOpKind::Eq => {
+            let bit = b.ins().fcmp(FloatCC::Equal, l, r);
+            b.ins().uextend(types::I64, bit)
+        }
+        BinOpKind::Ne => {
+            let bit = b.ins().fcmp(FloatCC::NotEqual, l, r);
+            b.ins().uextend(types::I64, bit)
+        }
+        BinOpKind::Lt | BinOpKind::Le | BinOpKind::Gt | BinOpKind::Ge => {
+            emit_float_ordered(b, ctx, op, l, r)
+        }
+        _ => unreachable!("float ops are restricted by analyze"),
+    }
+}
+
+/// The error the interpreter raises when an ordered comparison hits a NaN.
+fn float_cmp_msg(op: BinOpKind) -> &'static str {
+    match op {
+        BinOpKind::Lt => "cannot apply `<` to float and float",
+        BinOpKind::Le => "cannot apply `<=` to float and float",
+        BinOpKind::Gt => "cannot apply `>` to float and float",
+        _ => "cannot apply `>=` to float and float",
+    }
+}
+
+/// Emits an ordered float comparison with the interpreter's NaN behaviour: if
+/// either operand is NaN (the operands are *unordered*), raise; otherwise the
+/// 0/1 i64 result of the comparison.
+fn emit_float_ordered(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    op: BinOpKind,
+    l: Value,
+    r: Value,
+) -> Value {
+    let unordered = b.ins().fcmp(FloatCC::Unordered, l, r);
+    let raise_block = b.create_block();
+    let cont = b.create_block();
+    b.ins().brif(unordered, raise_block, &[], cont, &[]);
+
+    b.switch_to_block(raise_block);
+    emit_raise(b, ctx, float_cmp_msg(op));
+    emit_error_return(b, ctx);
+
+    b.switch_to_block(cont);
+    let cc = match op {
+        BinOpKind::Lt => FloatCC::LessThan,
+        BinOpKind::Le => FloatCC::LessThanOrEqual,
+        BinOpKind::Gt => FloatCC::GreaterThan,
+        _ => FloatCC::GreaterThanOrEqual,
+    };
+    let bit = b.ins().fcmp(cc, l, r);
+    b.ins().uextend(types::I64, bit)
 }
 
 /// Emits a call. An in-group callee is a direct native call to its inner entry
@@ -775,11 +1147,12 @@ fn emit_shift(
 }
 
 /// Emits the error-propagation tail: decrement the depth counter and return
-/// `(ok = 0, value = 0)`. The error itself is already in `err_out`.
+/// `(ok = 0, value = <typed zero>)`. The error itself is already in `err_out`;
+/// the value is unused by callers but must match the signature's return type.
 fn emit_error_return(b: &mut FunctionBuilder, ctx: InnerCtx<'_>) {
     b.ins().call(ctx.exit, &[ctx.interp]);
     let ok = b.ins().iconst(types::I8, 0);
-    let value = b.ins().iconst(types::I64, 0);
+    let value = typed_zero(b, ctx.ret_ty);
     b.ins().return_(&[ok, value]);
 }
 

@@ -1177,11 +1177,28 @@ pub(crate) mod jit_abi {
         }
     }
 
+    /// Reads register `reg` of the frame as an f64. The JIT only emits this for
+    /// registers its analysis proved hold an f64; a non-float reads as 0.0.
+    extern "C" fn reg_f64(frame: *mut u8, reg: u32) -> f64 {
+        // SAFETY: as in `reg_i64`.
+        let frame = unsafe { &*(frame as *const Frame) };
+        match &frame.regs[reg as usize] {
+            Value::Float(f) => f.as_f64(),
+            _ => 0.0,
+        }
+    }
+
     /// Writes `Ok(Value::int(v))` into the uninitialized result slot.
     extern "C" fn return_int(out: *mut u8, v: i64) {
         // SAFETY: `out` is the uninitialized `RunResult<Value>` slot the VM set
         // up in `run_compiled`; the compiled code initializes it exactly once.
         unsafe { (out as *mut RunResult<Value>).write(Ok(Value::int(v))) };
+    }
+
+    /// Writes `Ok(Value::float(v))` into the uninitialized result slot.
+    extern "C" fn return_float(out: *mut u8, v: f64) {
+        // SAFETY: as in `return_int`.
+        unsafe { (out as *mut RunResult<Value>).write(Ok(Value::float(v))) };
     }
 
     /// Reconstructs the `&str` the compiled code passed as `(ptr, len)`.
@@ -1299,7 +1316,9 @@ pub(crate) mod jit_abi {
     pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         vec![
             (xur_jit::HELPER_REG_I64, reg_i64 as *const u8),
+            (xur_jit::HELPER_REG_F64, reg_f64 as *const u8),
             (xur_jit::HELPER_RETURN_INT, return_int as *const u8),
+            (xur_jit::HELPER_RETURN_FLOAT, return_float as *const u8),
             (xur_jit::HELPER_RAISE, raise as *const u8),
             (xur_jit::HELPER_RAISE_INT, raise_int as *const u8),
             (xur_jit::HELPER_CALL, call as *const u8),

@@ -1,0 +1,15 @@
+// The same f64 loop as `float_jit.xur` but without `#[jit(always)]`, so it
+// runs in the interpreter — the baseline for the float comparison.
+fn compute(n: i64) -> f64 {
+    let acc = 1.0;
+    let i = 0;
+    while i < n {
+        acc = acc * 1.0000000001 + 0.5;
+        i = i + 1;
+    }
+    acc
+}
+
+fn main() {
+    std::io::println("{}", compute(200000000));
+}

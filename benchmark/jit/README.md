@@ -13,16 +13,18 @@ Build `xur` with the `jit` feature and run them:
 - `mod_{jit,interp}.xur` — the same loop with `%` (modular arithmetic), which
   compiles to a guarded native `srem` instead of falling back.
 - `fib_{jit,interp}.xur` — recursive Fibonacci: a *call-bound* workload.
+- `float_{jit,interp}.xur` — a tight f64 loop (native SSE arithmetic).
 
 Both halves of each pair print the same result; only the time differs.
 
 ## Result (this machine)
 
-| case  | iters/arg | JIT (native) | interpreter | speedup |
-|-------|-----------|-------------:|------------:|--------:|
-| `loop`| 200M      |       ~0.2 s |      ~27 s  | **~140×** |
-| `mod` | 200M      |       ~2.2 s |      ~25 s  | **~11×**  |
-| `fib` | fib(35)   |       ~0.25 s|      ~7.5 s | **~30×**  |
+| case   | iters/arg | JIT (native) | interpreter | speedup |
+|--------|-----------|-------------:|------------:|--------:|
+| `loop` | 200M      |       ~0.2 s |      ~27 s  | **~140×** |
+| `mod`  | 200M      |       ~2.2 s |      ~25 s  | **~11×**  |
+| `fib`  | fib(35)   |       ~0.25 s|      ~7.5 s | **~30×**  |
+| `float`| 200M      |       ~0.6 s |      ~26 s  | **~43×**  |
 
 The `loop` case compiles fully to native code: the dispatch loop, register
 moves, and i64 arithmetic all disappear. `mod` wins less because integer `%`
@@ -38,5 +40,7 @@ guard. A call *out* of the compiled group (to a function the JIT can't handle)
 still falls back to the runtime trampoline.
 
 The JIT now compiles integer arithmetic (`+ - * / %`), bitwise ops, shifts,
-comparisons, control flow, and direct calls to statically-known functions
-(self- and mutual recursion included). Floats and heap values still interpret.
+comparisons, control flow, direct calls to statically-known functions (self-
+and mutual recursion included), and `f64` arithmetic/comparisons (an i64 and an
+f64 register may coexist in one function). Currently a function that uses `f64`
+must be call-free; float `%`, `f32`, and heap values still interpret.

@@ -27,8 +27,12 @@ use xur_bytecode::Function;
 
 /// Reads a register of the call frame as an `i64`. `fn(frame, reg) -> i64`.
 pub const HELPER_REG_I64: &str = "xur_jit_reg_i64";
+/// Reads a register of the call frame as an `f64`. `fn(frame, reg) -> f64`.
+pub const HELPER_REG_F64: &str = "xur_jit_reg_f64";
 /// Writes `Ok(Value::int(v))` into the result slot. `fn(out, v)`.
 pub const HELPER_RETURN_INT: &str = "xur_jit_return_int";
+/// Writes `Ok(Value::float(v))` into the result slot. `fn(out, v)`.
+pub const HELPER_RETURN_FLOAT: &str = "xur_jit_return_float";
 /// Writes `Err(RuntimeError::new(msg))` into the result slot, where `msg` is a
 /// `&str` passed as a `(ptr, len)` pair. `fn(out, ptr, len)`. The message is a
 /// `&'static str` in this crate's rodata, so its address stays valid; passing
@@ -158,33 +162,41 @@ impl Jit {
             })
             .collect();
 
+        // Analyse each member once (its structural/type check already passed in
+        // `collect_group`, so this is `Some`).
+        let analyses: Vec<translate::Analysis> = members
+            .iter()
+            .map(|(_, f)| translate::analyze(f).expect("collect_group kept only supported fns"))
+            .collect();
+
         // Declare every member's inner + wrapper up front, so a member's inner
         // can reference the others' inner ids for direct calls.
         let mut inner_ids: HashMap<u32, cranelift_module::FuncId> = HashMap::new();
         let mut wrapper_ids: HashMap<u32, cranelift_module::FuncId> = HashMap::new();
-        for (def, function) in &members {
+        for ((def, _), analysis) in members.iter().zip(&analyses) {
             let unique = self.next_func;
             self.next_func += 1;
             let (inner_id, wrapper_id) =
-                translate::declare_member(&mut self.module, *def, unique, function.params)?;
+                translate::declare_member(&mut self.module, *def, unique, analysis)?;
             inner_ids.insert(*def, inner_id);
             wrapper_ids.insert(*def, wrapper_id);
         }
 
         // Define each member's inner, then its wrapper.
-        for (def, function) in &members {
+        for ((def, function), analysis) in members.iter().zip(&analyses) {
             translate::build_inner(
                 function,
                 inner_ids[def],
                 &inner_ids,
+                analysis,
                 &mut self.ctx,
                 &mut self.builder_ctx,
                 &mut self.module,
             )?;
             translate::build_wrapper(
-                function,
                 inner_ids[def],
                 wrapper_ids[def],
+                analysis,
                 &mut self.ctx,
                 &mut self.builder_ctx,
                 &mut self.module,

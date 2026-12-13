@@ -1713,6 +1713,79 @@ fn jit_calls_an_uncompilable_callee_through_the_trampoline() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_runs_compiled_float_arithmetic() {
+    use std::sync::atomic::Ordering;
+    // A pure-f64 polynomial: f64 consts, mul, add — all native, matching the
+    // interpreter bit-for-bit.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn poly(x: f64) -> f64 { x * x + 2.0 * x + 1.0 }
+        fn main() { std::io::println(\"{}\", poly(3.0)); }";
+    assert_eq!(run(src), Ok("16\n".into())); // 9 + 6 + 1
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "poly should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_runs_a_mixed_int_float_loop() {
+    use std::sync::atomic::Ordering;
+    // An i64 loop counter alongside an f64 accumulator — the two register types
+    // coexist (xur never mixes them in one op), and the function is call-free.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn fsum(n: i64) -> f64 {
+            let s = 0.0;
+            let i = 0;
+            while i < n { s = s + 2.0; i = i + 1; }
+            s
+        }
+        fn main() { std::io::println(\"{}\", fsum(5)); }";
+    assert_eq!(run(src), Ok("10\n".into())); // 2.0 * 5
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "fsum should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_float_ordered_comparison_matches_normal_and_nan() {
+    // A non-NaN ordered comparison works natively...
+    let ok = "
+        #[jit(always)]
+        fn lt(a: f64, b: f64) -> i64 { if a < b { 1 } else { 0 } }
+        fn main() { std::io::println(\"{}\", lt(1.5, 2.5)); }";
+    assert_eq!(run(ok), Ok("1\n".into()));
+    // ...and a NaN operand raises, exactly as the interpreter does.
+    let nan = "
+        #[jit(always)]
+        fn lt(a: f64, b: f64) -> i64 { if a < b { 1 } else { 0 } }
+        fn main() { let z = 0.0; std::io::println(\"{}\", lt(z / z, 1.0)); }";
+    assert_eq!(run(nan), Err("cannot apply `<` to float and float".into()));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_float_function_with_a_call_falls_back_correctly() {
+    // `uses` touches f64 *and* calls, so it isn't compiled (this float cut);
+    // it interprets, while the leaf `helper` compiles. The result is correct
+    // either way.
+    let src = "
+        #[jit(always)]
+        fn helper(x: f64) -> f64 { x + 1.0 }
+        #[jit(always)]
+        fn uses(x: f64) -> f64 { helper(x) * 2.0 }
+        fn main() { std::io::println(\"{}\", uses(3.0)); }";
+    assert_eq!(run(src), Ok("8\n".into())); // (3+1) * 2
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_deep_recursion_raises_instead_of_crashing() {
     // Infinite recursion in a compiled function must hit the depth guard and
     // raise, not overflow the real stack. Run on a program-sized stack (as a
