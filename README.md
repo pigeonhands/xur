@@ -11,7 +11,8 @@ syntax and direct access to native tooling through
 > **Status:** early development. Programs are parsed, have their names
 > resolved across modules, compiled to bytecode and interpreted. A language
 > server provides diagnostics, completions, go-to-definition, hover, inlay
-> hints and find-references. A static type checker and a JIT are future work.
+> hints and find-references. An opt-in Cranelift JIT compiles hot numeric and
+> recursive functions to native code; a static type checker is future work.
 
 ## What it looks like
 
@@ -569,7 +570,7 @@ source ─▶ lexer ─▶ parser ─▶ AST ─▶ name resolution ─▶ bytec
 ```
 
 The bytecode is a control-flow graph of basic blocks over virtual
-registers, shaped like Cranelift's IR so that a JIT can later compile the
+registers, shaped like Cranelift's IR so that the opt-in JIT compiles the
 same code the interpreter runs; see [ARCHITECTURE.md](ARCHITECTURE.md) for
 the whole journey. `xur debug` shows each stage:
 
@@ -630,7 +631,7 @@ Manpages are in [`doc/man/`](doc/man): `xur(1)` for the CLI and
 | [![crates.io](https://img.shields.io/crates/v/xur-bytecode)](https://crates.io/crates/xur-bytecode) | [`xur-bytecode`](crates/xur-bytecode) | Register-based bytecode IR and lowering |
 | [![crates.io](https://img.shields.io/crates/v/xur-runtime)](https://crates.io/crates/xur-runtime) | [`xur-runtime`](crates/xur-runtime) | Values, native registry and facet conversions |
 | [![crates.io](https://img.shields.io/crates/v/xur-vm)](https://crates.io/crates/xur-vm) | [`xur-vm`](crates/xur-vm) | Bytecode interpreter |
-| [![crates.io](https://img.shields.io/crates/v/xur-jit)](https://crates.io/crates/xur-jit) | [`xur-jit`](crates/xur-jit) | Cranelift JIT (not yet implemented) |
+| [![crates.io](https://img.shields.io/crates/v/xur-jit)](https://crates.io/crates/xur-jit) | [`xur-jit`](crates/xur-jit) | Cranelift JIT (opt-in `jit` feature) |
 | [![crates.io](https://img.shields.io/crates/v/xur-std)](https://crates.io/crates/xur-std) | [`xur-std`](crates/xur-std) | Standard library, prelude and native modules |
 | [![crates.io](https://img.shields.io/crates/v/xur-wasm)](https://crates.io/crates/xur-wasm) | [`xur-wasm`](crates/xur-wasm) | Xur in the browser: wasm-bindgen session, in-memory fs, `web` rendering |
 
@@ -670,11 +671,13 @@ The `jit` feature adds a Cranelift JIT, off by default. Functions opt in with a
 cargo build --release -p xur --features jit
 ```
 
-The first cut compiles an "integer kernel" — functions of `i64` arithmetic,
-comparisons, and control flow (loops, branches) with no calls, division, or heap
-values — to native code and falls back to the interpreter for everything else.
-On a tight integer loop that's ~140× faster than interpreting (see
-`benchmark/jit/`); calls, division, and more types are planned.
+The JIT compiles a numeric kernel to native code and falls back to the
+interpreter for everything else: integer arithmetic (`+ - * / %`), bitwise ops
+and shifts, `f64` arithmetic and comparisons, control flow (loops, branches),
+and direct calls to statically-known functions — including self- and mutual
+recursion, compiled as direct native calls. On a tight integer loop that's
+~100×+ faster than interpreting, and recursive `fib` runs native too (see
+`benchmark/jit/`). Float `%`, `f32`, closures, and heap values still interpret.
 
 ## License
 
