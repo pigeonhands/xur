@@ -75,6 +75,27 @@ fn inst_text(kind: &InstKind, resolutions: &Resolutions) -> String {
             };
             format!("{dst:?} = call {callee:?}{type_args}({})", regs(args))
         }
+        InstKind::CallStatic {
+            dst,
+            def,
+            args,
+            type_args,
+        } => {
+            let type_args = if type_args.is_empty() {
+                String::new()
+            } else {
+                let args: Vec<_> = type_args
+                    .iter()
+                    .map(|arg| match arg {
+                        TypeArg::Named { name, .. } => name.clone(),
+                        TypeArg::Param(i) => format!("T{i}"),
+                        TypeArg::Record => "@".to_owned(),
+                    })
+                    .collect();
+                format!("::<{}>", args.join(", "))
+            };
+            format!("{dst:?} = call {}{type_args}({})", path(*def), regs(args))
+        }
         InstKind::MethodCall {
             dst,
             receiver,

@@ -1,17 +1,15 @@
 //! Deciding whether a function is in the JIT's kernel and what native type
 //! every register holds.
 //!
-//! [`analyze`] runs the structural checks (kernel instructions/terminators and
-//! the `Def`/`Call` handle shape), infers each register's [`NativeTy`] by
-//! fixpoint, and enforces the type-level rules. Its [`Analysis`] result is
-//! reused by the code generator (`codegen`), so nothing there re-derives types.
-
-use std::collections::HashMap;
+//! [`analyze`] runs the structural checks (kernel instructions/terminators),
+//! infers each register's [`NativeTy`] by fixpoint, and enforces the type-level
+//! rules. Direct calls arrive as `CallStatic` (the callee is a `DefId`), so no
+//! handle-register inference is needed. Its [`Analysis`] result is reused by the
+//! code generator (`codegen`), so nothing there re-derives types.
 
 use cranelift::prelude::*;
 use xur_bytecode::{
-    BinOpKind, Constant, DefRef, FloatKind, Function, InstKind, IntKind, PrimTy, Reg, RtType,
-    Terminator, UnOp,
+    BinOpKind, Constant, FloatKind, Function, InstKind, IntKind, PrimTy, RtType, Terminator, UnOp,
 };
 
 /// The native representation of a register: a 64-bit integer (also booleans,
@@ -68,13 +66,11 @@ fn float_binop_ok(op: BinOpKind) -> bool {
 
 /// The result of analysing a function for compilation, produced once by
 /// [`analyze`] and reused by the builders: the native type of every register,
-/// the parameter and return native types (for the inner signature), and the
-/// call-handle map (handle register -> callee `DefId` index).
+/// and the parameter and return native types (for the inner signature).
 pub(crate) struct Analysis {
     pub(crate) types: Vec<NativeTy>,
     pub(crate) params: Vec<NativeTy>,
     pub(crate) ret: NativeTy,
-    pub(crate) handles: HashMap<u32, u32>,
 }
 
 /// Whether the JIT can compile `function` (see [`analyze`]). This is a
@@ -97,11 +93,11 @@ fn signature_types_from(function: &Function, types: &[NativeTy]) -> (Vec<NativeT
 }
 
 /// Analyses `function` for compilation, or returns `None` if it isn't in the
-/// kernel. Checks the structural shape (kernel instructions/terminators, the
-/// `Def`/`Call` handle shape), infers every register's native type, and
-/// enforces the type-level rules: operands of a binary op share a type, `f64`
-/// only appears in the ops it supports, and — in this first float cut — a
-/// function that uses `f64` must be call-free.
+/// kernel. Checks the structural shape (kernel instructions/terminators),
+/// infers every register's native type, and enforces the type-level rules:
+/// operands of a binary op share a type, `f64` only appears in the ops it
+/// supports, and — in this first float cut — a function that uses `f64` must be
+/// call-free.
 pub(crate) fn analyze(function: &Function) -> Option<Analysis> {
     if function.captures != 0 || !function.type_params.is_empty() {
         return None;
@@ -127,7 +123,6 @@ pub(crate) fn analyze(function: &Function) -> Option<Analysis> {
             return None;
         }
     }
-    let handles = call_handles(function)?;
     let types = register_types(function)?;
 
     // Type-level checks over every operation.
@@ -136,7 +131,7 @@ pub(crate) fn analyze(function: &Function) -> Option<Analysis> {
     for block in &function.blocks {
         for inst in &block.insts {
             match &inst.kind {
-                InstKind::Call { .. } => has_call = true,
+                InstKind::CallStatic { .. } => has_call = true,
                 InstKind::Binary { op, lhs, rhs, .. } => {
                     // Binary operands must share a native type (no mixing).
                     let (lt, rt) = (types[lhs.0 as usize], types[rhs.0 as usize]);
@@ -175,12 +170,7 @@ pub(crate) fn analyze(function: &Function) -> Option<Analysis> {
         return None;
     }
     let (params, ret) = signature_types_from(function, &types);
-    Some(Analysis {
-        types,
-        params,
-        ret,
-        handles,
-    })
+    Some(Analysis { types, params, ret })
 }
 
 /// Infers the native type of every register by fixpoint from the seeds (params
@@ -236,10 +226,9 @@ fn register_types(function: &Function) -> Option<Vec<NativeTy>> {
                     }
                     // This cut: calls return i64 (a function that uses f64 is
                     // rejected if it calls, so a call result is always i64).
-                    InstKind::Call { dst, .. } => (dst.0 as usize, Some(NativeTy::I64)),
-                    // `Def` loads a function handle (never read as a value) and
+                    InstKind::CallStatic { dst, .. } => (dst.0 as usize, Some(NativeTy::I64)),
                     // `CheckType` has no destination.
-                    InstKind::Def { .. } | InstKind::CheckType { .. } => continue,
+                    InstKind::CheckType { .. } => continue,
                     _ => continue,
                 };
                 if let Some(ty) = ty
@@ -262,19 +251,22 @@ fn register_types(function: &Function) -> Option<Vec<NativeTy>> {
     )
 }
 
-/// The `DefId` indices this (supported) function calls directly, via a
-/// `Def { Fn }` loaded into a handle register. Empty if `function` makes no
-/// calls; used to grow the compile group. Assumes [`is_supported`] held.
+/// The `DefId` indices this function calls directly (each `CallStatic` names
+/// its callee). Empty if `function` makes no calls; used to grow the compile
+/// group. Assumes [`is_supported`] held.
 pub(crate) fn direct_callees(function: &Function) -> Vec<u32> {
-    match call_handles(function) {
-        Some(handles) => {
-            let mut callees: Vec<u32> = handles.values().copied().collect();
-            callees.sort_unstable();
-            callees.dedup();
-            callees
-        }
-        None => Vec::new(),
-    }
+    let mut callees: Vec<u32> = function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.insts)
+        .filter_map(|inst| match &inst.kind {
+            InstKind::CallStatic { def, .. } => Some(def.as_u32()),
+            _ => None,
+        })
+        .collect();
+    callees.sort_unstable();
+    callees.dedup();
+    callees
 }
 
 fn inst_supported(kind: &InstKind) -> bool {
@@ -317,109 +309,14 @@ fn inst_supported(kind: &InstKind) -> bool {
                 | BinOpKind::Gt
                 | BinOpKind::Ge
         ),
-        // Loading a plain function handle and calling it directly. The full
-        // validity of the handle/callee shape is checked by `call_handles`.
-        InstKind::Def {
-            def: DefRef::Fn(_), ..
-        } => true,
-        InstKind::Call { type_args, .. } => type_args.is_empty(),
+        // A direct call to a statically-known function. The callee `DefId` is
+        // explicit, so there is no handle analysis; a non-generic call is
+        // compilable (whether it becomes a native call or a trampoline is a
+        // group-membership decision in `codegen`). `Def`/`Call` (a function used
+        // as a value, or an indirect call) fall back to the interpreter.
+        InstKind::CallStatic { type_args, .. } => type_args.is_empty(),
         _ => false,
     }
-}
-
-/// If `function` uses `Def`/`Call` only in a shape the JIT can compile, returns
-/// the map from each function-handle register to its callee's `DefId` index;
-/// otherwise `None`. Supported shape: every `Def` loads a plain function
-/// (`DefRef::Fn`), each such register is written only by that `Def` and read
-/// only as a `Call` callee (never as an i64 value or argument), and every
-/// `Call` is non-generic with a statically-known callee. Assumes every
-/// instruction already passed [`inst_supported`].
-fn call_handles(function: &Function) -> Option<HashMap<u32, u32>> {
-    // Collect handle registers from `Def { Fn }`; any other `Def` is a non-i64
-    // value we can't model, and a register loaded with two different functions
-    // is ambiguous.
-    let mut handles: HashMap<u32, u32> = HashMap::new();
-    for block in &function.blocks {
-        for inst in &block.insts {
-            if let InstKind::Def { dst, def } = &inst.kind {
-                match def {
-                    DefRef::Fn(d) => {
-                        let idx = d.as_u32();
-                        if handles.insert(dst.0, idx).is_some_and(|prev| prev != idx) {
-                            return None;
-                        }
-                    }
-                    _ => return None,
-                }
-            }
-        }
-    }
-    let is_handle = |r: &Reg| handles.contains_key(&r.0);
-    // A handle register must never be written by anything but its `Def`, nor
-    // read as an i64 value — only as a `Call` callee.
-    for block in &function.blocks {
-        for inst in &block.insts {
-            match &inst.kind {
-                InstKind::Def { .. } => {}
-                InstKind::Call {
-                    dst,
-                    callee,
-                    args,
-                    type_args,
-                } => {
-                    if !type_args.is_empty() || !is_handle(callee) {
-                        return None;
-                    }
-                    if is_handle(dst) || args.iter().any(is_handle) {
-                        return None;
-                    }
-                }
-                InstKind::Const { dst, .. } => {
-                    if is_handle(dst) {
-                        return None;
-                    }
-                }
-                InstKind::Copy { dst, src } => {
-                    if is_handle(dst) || is_handle(src) {
-                        return None;
-                    }
-                }
-                InstKind::CheckType { value, .. } => {
-                    if is_handle(value) {
-                        return None;
-                    }
-                }
-                InstKind::Unary { dst, src, .. } => {
-                    if is_handle(dst) || is_handle(src) {
-                        return None;
-                    }
-                }
-                InstKind::Binary { dst, lhs, rhs, .. } => {
-                    if is_handle(dst) || is_handle(lhs) || is_handle(rhs) {
-                        return None;
-                    }
-                }
-                // `inst_supported` already rejected any other variant.
-                _ => return None,
-            }
-        }
-        match &block.term {
-            Terminator::Goto(_) => {}
-            Terminator::Branch { cond, .. } => {
-                if is_handle(cond) {
-                    return None;
-                }
-            }
-            Terminator::Return(r) => {
-                if is_handle(r) {
-                    return None;
-                }
-            }
-            // `is_supported` already rejected any other terminator.
-            _ => return None,
-        }
-    }
-    Some(handles)
 }
 
 /// The native type the function returns, taken from its first `Return` (all

@@ -172,6 +172,17 @@ pub enum InstKind {
         args: Vec<Reg>,
         type_args: Vec<TypeArg>,
     },
+    /// A direct call to a statically-known function (the common case: `f(x)`
+    /// where `f` resolves to a function definition). Fuses the `Def`+`Call`
+    /// pair the general form would use — the callee is named by `DefId`, so no
+    /// function `Value` is materialised. Dispatched exactly as `Def`+`Call`
+    /// (honouring decorators and generic `type_args`).
+    CallStatic {
+        dst: Reg,
+        def: DefId,
+        args: Vec<Reg>,
+        type_args: Vec<TypeArg>,
+    },
     /// `receiver.method(args)`, dispatched on the receiver at runtime.
     MethodCall {
         dst: Reg,

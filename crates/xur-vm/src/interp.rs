@@ -749,6 +749,36 @@ impl<'s> Interp<'s> {
                 let value = self.call_value(&callee, &args, type_args, span)?;
                 frame.set(*dst, value);
             }
+            InstKind::CallStatic {
+                dst,
+                def,
+                args,
+                type_args,
+            } => {
+                // Fused `Def`+`Call`: the callee is a known `DefId`, so no
+                // function value is materialised. Dispatch is identical (via
+                // `maybe_decorated` + `call_value`) so decorators and generic
+                // type-args behave exactly as the general call.
+                let args = frame.values(args);
+                let type_args = type_args
+                    .iter()
+                    .map(|arg| match arg {
+                        TypeArg::Named { name, def } => TypeRef {
+                            name: name.clone(),
+                            def: *def,
+                        },
+                        TypeArg::Param(index) => frame
+                            .type_args
+                            .get(*index as usize)
+                            .cloned()
+                            .unwrap_or_else(|| TypeRef::named("_")),
+                        TypeArg::Record => TypeRef::record(),
+                    })
+                    .collect();
+                let callee = self.maybe_decorated(*def)?;
+                let value = self.call_value(&callee, &args, type_args, span)?;
+                frame.set(*dst, value);
+            }
             InstKind::TyParamCall {
                 dst,
                 type_param,

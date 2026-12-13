@@ -455,6 +455,25 @@ impl Lowerer<'_> {
         {
             type_args.push(hint);
         }
+        // Direct call to a statically-known function: emit the fused
+        // `CallStatic` instead of materialising the function value (`Def`) and
+        // calling it indirectly. The callee is named by `DefId`.
+        if let ExprKind::Path(path) = &callee.kind
+            && let Some(&Res::Def(DefKind::Fn, def)) = self.resolutions.res.get(&path.id)
+        {
+            let args = self.exprs(args);
+            let dst = self.new_reg();
+            self.emit(
+                InstKind::CallStatic {
+                    dst,
+                    def,
+                    args,
+                    type_args,
+                },
+                span,
+            );
+            return dst;
+        }
         let callee = self.expr(callee);
         let args = self.exprs(args);
         let dst = self.new_reg();

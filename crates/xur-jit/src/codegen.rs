@@ -119,8 +119,6 @@ struct InnerCtx<'a> {
     call: FuncRef,
     /// In-group callees' inner entries, by `DefId` index (direct native calls).
     inner_refs: &'a HashMap<u32, FuncRef>,
-    /// Handle register -> callee `DefId` index (from `call_handles`).
-    handles: &'a HashMap<u32, u32>,
     /// Each register's native type (i64 or f64), for picking int vs float ops.
     types: &'a [NativeTy],
     /// The function's return native type, so the error tail returns a `value`
@@ -157,7 +155,6 @@ pub(crate) fn build_inner(
     module: &mut JITModule,
 ) -> Result<(), JitError> {
     let ptr = module.target_config().pointer_type();
-    let handles = &analysis.handles;
     let reg_types = &analysis.types;
     let ret_ty = analysis.ret;
 
@@ -206,13 +203,17 @@ pub(crate) fn build_inner(
         let raise_int_ref = module.declare_func_in_func(raise_int_id, b.func);
         let call_ref = module.declare_func_in_func(call_id, b.func);
 
-        // Direct-call targets: an inner `FuncRef` for each in-group callee.
+        // Direct-call targets: an inner `FuncRef` for each in-group callee this
+        // function calls (a `CallStatic` whose callee is a compiled member).
         let mut inner_refs: HashMap<u32, FuncRef> = HashMap::new();
-        for &callee in handles.values() {
-            if let Some(&cid) = group_inner_ids.get(&callee) {
-                inner_refs
-                    .entry(callee)
-                    .or_insert_with(|| module.declare_func_in_func(cid, b.func));
+        for inst in function.blocks.iter().flat_map(|block| &block.insts) {
+            if let InstKind::CallStatic { def, .. } = &inst.kind {
+                let callee = def.as_u32();
+                if let Some(&cid) = group_inner_ids.get(&callee) {
+                    inner_refs
+                        .entry(callee)
+                        .or_insert_with(|| module.declare_func_in_func(cid, b.func));
+                }
             }
         }
 
@@ -273,7 +274,6 @@ pub(crate) fn build_inner(
             raise_int: raise_int_ref,
             call: call_ref,
             inner_refs: &inner_refs,
-            handles,
             types: reg_types,
             ret_ty,
             ptr_ty: ptr,
@@ -431,12 +431,9 @@ pub(crate) fn build_wrapper(
 
 fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], ctx: InnerCtx<'_>) {
     match kind {
-        // Loading a function handle is a no-op: the handle register is never
-        // read as an i64 (only used as a `Call` callee, resolved statically).
-        InstKind::Def { .. } => {}
-        InstKind::Call {
-            dst, callee, args, ..
-        } => emit_call(b, ctx, vars, *dst, *callee, args),
+        InstKind::CallStatic { dst, def, args, .. } => {
+            emit_call(b, ctx, vars, *dst, def.as_u32(), args)
+        }
         InstKind::Const { dst, value } => {
             let v = match value {
                 Constant::Float(f) => b.ins().f64const(*f),
@@ -597,10 +594,9 @@ fn emit_call(
     ctx: InnerCtx<'_>,
     vars: &[Variable],
     dst: Reg,
-    callee: Reg,
+    callee_def: u32,
     args: &[Reg],
 ) {
-    let callee_def = ctx.handles[&callee.0];
     let (ok, value) = if let Some(&inner_ref) = ctx.inner_refs.get(&callee_def) {
         // Direct native call: pass interp + err_out + the argument registers.
         let mut call_args = vec![ctx.interp, ctx.err_out];
