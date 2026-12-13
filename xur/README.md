@@ -43,6 +43,8 @@ behind a feature of that name:
 | --- | --- |
 | `cli` *(default)* | The command-line binary: every member crate, the binary-only dependencies, and `xur-std`'s full default feature set. |
 | `wasm` | A wasm-friendly interpreter: the full pipeline plus the portable `xur-std` modules (`regex`, `json`, `hash`, `rust_decimal`, `random`, `datetime`, `re-asm`, `re-demangle`, `re-image`, `re-dotnet`) with `xur-std`'s defaults off, and none of the OS/GUI/HTTP, native RE backends, or CLI deps. |
+| `jit` | The opt-in Cranelift JIT (pulls in `xur-vm/jit` + cranelift). Functions marked `#[jit(...)]` compile to native code; off by default (heavy dependency). |
+| `profiling` | An in-process CPU profiler (`pprof`); set `XUR_PROFILE=<path>` to write a flamegraph/self-time report for a run. |
 | `ast`, `bytecode`, `errors`, `parser`, `resolve`, `runtime`, `span`, `std`, `vm` | Re-export just that one member crate. |
 
 `xur-std`'s own features pass through this crate (each also enables `std`): `os`,
