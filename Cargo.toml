@@ -68,9 +68,18 @@ cranelift-native = "0.137"
 cranelift-jit = "0.137"
 cranelift-module = "0.137"
 
+# The interpreter's hot path crosses crate boundaries (xur-vm -> xur-runtime
+# `Value`/`IntValue` ops, xur-bytecode), so link-time optimization — which lets
+# those calls inline — is a large, code-free win. `codegen-units = 1` trades
+# build parallelism for better cross-function optimization. (Not `panic =
+# "abort"`: the VM unwinds panics across its worker threads.)
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
 # Like release, but with debug info so a sampling profiler (pprof, via the
-# `profiling` feature) can symbolicate the flamegraph. Normal `--release`
-# builds are unaffected; profile with `cargo build --profile profiling`.
+# `profiling` feature) can symbolicate the flamegraph. Inherits the release LTO
+# settings so flamegraphs reflect the real release build.
 [profile.profiling]
 inherits = "release"
 debug = true
