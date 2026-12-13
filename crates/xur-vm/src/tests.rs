@@ -1673,6 +1673,46 @@ fn jit_runs_compiled_recursion() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_compiles_mutual_recursion() {
+    use std::sync::atomic::Ordering;
+    // `is_even`/`is_odd` call each other; both are compiled into one group, so
+    // the cross-calls are direct native calls (not trampolines).
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn is_even(n: i64) -> i64 { if n == 0 { 1 } else { is_odd(n - 1) } }
+        #[jit(always)]
+        fn is_odd(n: i64) -> i64 { if n == 0 { 0 } else { is_even(n - 1) } }
+        fn main() { std::io::println(\"{} {}\", is_even(100), is_odd(100)); }";
+    assert_eq!(run(src), Ok("1 0\n".into())); // 100 is even
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "is_even/is_odd should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_calls_an_uncompilable_callee_through_the_trampoline() {
+    use std::sync::atomic::Ordering;
+    // `describe` has a string constant, so it isn't compilable and stays out of
+    // the group; `compute`'s call to it falls back to the trampoline (VM
+    // dispatch), while `compute` itself still runs native. Result must be right.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        fn describe(n: i64) -> i64 { let s = \"ignored\"; n * 2 }
+        #[jit(always)]
+        fn compute(n: i64) -> i64 { describe(n) + 1 }
+        fn main() { std::io::println(\"{}\", compute(5)); }";
+    assert_eq!(run(src), Ok("11\n".into())); // describe(5)=10, +1
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "compute should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_deep_recursion_raises_instead_of_crashing() {
     // Infinite recursion in a compiled function must hit the depth guard and
     // raise, not overflow the real stack. Run on a program-sized stack (as a

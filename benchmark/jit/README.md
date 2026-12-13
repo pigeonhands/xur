@@ -22,25 +22,21 @@ Both halves of each pair print the same result; only the time differs.
 |-------|-----------|-------------:|------------:|--------:|
 | `loop`| 200M      |       ~0.2 s |      ~27 s  | **~140×** |
 | `mod` | 200M      |       ~2.2 s |      ~25 s  | **~11×**  |
-| `fib` | fib(35)   |       ~6.3 s |      ~6.6 s | ~1× (see below) |
+| `fib` | fib(35)   |       ~0.25 s|      ~7.5 s | **~30×**  |
 
 The `loop` case compiles fully to native code: the dispatch loop, register
 moves, and i64 arithmetic all disappear. `mod` wins less because integer `%`
 is intrinsically expensive (a native `srem` plus the zero/overflow guards that
 reproduce the interpreter's semantics), but it is still a large win.
 
-`fib` is ~flat, and that is the honest, expected result of how calls compile
-today: a compiled `Call` goes through a **trampoline** that re-enters the VM's
-own dispatch (`call_fn`) per call — marshalling the arguments, setting up a
-frame, and checking the depth guard. For a call-bound function like `fib`,
-that per-call overhead is nearly all of the cost, and the native body only
-replaces the handful of arithmetic instructions between calls. So compiling
-calls is about **coverage** — functions that *contain* calls now compile at
-all, instead of the whole function falling back — not yet about call speed.
-The win for call-bound code needs native-to-native direct calls (a Cranelift
-`call` to the compiled callee with arguments kept in registers, no VM
-re-entry), which is the next step.
+`fib` is call-bound, and it is now fast because calls between compiled
+functions are **direct native calls**: the JIT compiles the whole group of
+mutually-reachable compilable functions together, so a call is a plain
+Cranelift `call` to the callee — arguments in registers, result in a register,
+no VM re-entry. The only per-call overhead left is a cheap recursion-depth
+guard. A call *out* of the compiled group (to a function the JIT can't handle)
+still falls back to the runtime trampoline.
 
 The JIT now compiles integer arithmetic (`+ - * / %`), bitwise ops, shifts,
 comparisons, control flow, and direct calls to statically-known functions
-(including recursion). Floats and heap values still interpret.
+(self- and mutual recursion included). Floats and heap values still interpret.

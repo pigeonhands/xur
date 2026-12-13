@@ -2,16 +2,22 @@
 //!
 //! The bytecode was designed for this: a [`Function`] is already a control-flow
 //! graph of basic blocks over virtual registers, which is how Cranelift's IR is
-//! shaped. The first cut compiles an "integer kernel" — single-block i64
-//! arithmetic (see [`translate`]) — and reports [`JitError::Unsupported`] for
-//! everything else, so the VM interprets whatever the JIT can't handle yet.
+//! shaped. It compiles an "integer kernel" — all-i64 functions of arithmetic,
+//! comparisons, control flow, and **direct calls** — and reports
+//! [`JitError::Unsupported`] for everything else, so the VM interprets whatever
+//! the JIT can't handle.
 //!
-//! Registers hold dynamically typed values, so compiled code calls back into
-//! the runtime through helpers whose addresses the VM registers by name (the
-//! `HELPER_*` constants). It reads parameters from, and writes its result
-//! through, those helpers; only the arithmetic itself runs as native code.
+//! Compilation is **group-wide**: [`Jit::compile_group`] starts from an entry
+//! function and pulls in the transitive set of compilable functions it calls
+//! directly (via a [`FnSource`]), so calls between them become direct native
+//! calls with no VM re-entry. A call to a function that isn't compilable falls
+//! back to the runtime trampoline. See [`translate`] for the two-entry
+//! (wrapper + inner) codegen and the runtime-helper ABI (`HELPER_*`).
 
 mod translate;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use cranelift::prelude::*;
 use cranelift_jit::{JITBuilder, JITModule};
@@ -32,11 +38,24 @@ pub const HELPER_RAISE: &str = "xur_jit_raise";
 /// quote a runtime value (e.g. a bad shift amount). `fn(out, ptr, len, n)`.
 pub const HELPER_RAISE_INT: &str = "xur_jit_raise_int";
 /// Calls the Xur function with the given `DefId` index and `n` i64 args (from a
-/// contiguous slot), reusing the VM's own dispatch. Returns 1 and writes the
-/// integer result to `*result` on success; returns 0 and writes the error to
-/// `*out` on failure (the compiled code then returns immediately).
+/// contiguous slot), reusing the VM's own dispatch. For callees that aren't in
+/// the compiled group. Returns 1 and writes the integer result to `*result` on
+/// success; returns 0 and writes the error to `*out` on failure.
 /// `fn(interp, def, args, n, result, out) -> ok`.
 pub const HELPER_CALL: &str = "xur_jit_call";
+/// Enters a compiled activation: bumps the recursion-depth counter, or (on
+/// overflow) writes the "nested too deep" error to `err_out` and returns 0.
+/// `fn(interp, err_out) -> ok`.
+pub const HELPER_ENTER: &str = "xur_jit_enter";
+/// Leaves a compiled activation: drops the recursion-depth counter. `fn(interp)`.
+pub const HELPER_EXIT: &str = "xur_jit_exit";
+
+/// Supplies the bytecode of functions the JIT may pull into a compile group, by
+/// their `DefId` index. `None` means a call to that function must go through the
+/// trampoline (it is native, `#[jit(never)]`, missing, or otherwise off-limits).
+pub trait FnSource {
+    fn get(&self, def: u32) -> Option<Arc<Function>>;
+}
 
 #[derive(Debug, Error)]
 pub enum JitError {
@@ -110,33 +129,118 @@ impl Jit {
         })
     }
 
-    /// Compiles `function`, or reports that it isn't in the supported kernel.
-    pub fn compile(&mut self, function: &Function) -> Result<CompiledFn, JitError> {
-        if !translate::is_supported(function) {
-            return Err(JitError::Unsupported(function.name.clone()));
+    /// Compiles the group of functions reachable from `entry` through direct
+    /// calls, as far as they stay in the supported kernel, and returns a
+    /// [`CompiledFn`] (the uniform wrapper entry) for each. Calls between group
+    /// members are direct native calls; a call out of the group falls back to
+    /// the trampoline. Reports [`JitError::Unsupported`] if `entry` itself isn't
+    /// compilable (so the VM caches that and interprets it).
+    ///
+    /// The returned entries all live in this `Jit`'s module and are valid only
+    /// while it is alive; the VM should cache every one (so a later call to any
+    /// group member reuses it rather than recompiling).
+    pub fn compile_group(
+        &mut self,
+        entry: u32,
+        source: &dyn FnSource,
+    ) -> Result<Vec<(u32, CompiledFn)>, JitError> {
+        let group = collect_group(entry, source)?;
+        // Hold the bodies for the whole compile (the source borrow ends here).
+        let members: Vec<(u32, Arc<Function>)> = group
+            .iter()
+            .map(|&def| {
+                (
+                    def,
+                    source
+                        .get(def)
+                        .expect("collect_group kept only fetchable fns"),
+                )
+            })
+            .collect();
+
+        // Declare every member's inner + wrapper up front, so a member's inner
+        // can reference the others' inner ids for direct calls.
+        let mut inner_ids: HashMap<u32, cranelift_module::FuncId> = HashMap::new();
+        let mut wrapper_ids: HashMap<u32, cranelift_module::FuncId> = HashMap::new();
+        for (def, function) in &members {
+            let unique = self.next_func;
+            self.next_func += 1;
+            let (inner_id, wrapper_id) =
+                translate::declare_member(&mut self.module, *def, unique, function.params)?;
+            inner_ids.insert(*def, inner_id);
+            wrapper_ids.insert(*def, wrapper_id);
         }
-        let unique = self.next_func;
-        self.next_func += 1;
-        let func_id = translate::build(
-            function,
-            &mut self.ctx,
-            &mut self.builder_ctx,
-            &mut self.module,
-            unique,
-        )?;
-        self.module
-            .define_function(func_id, &mut self.ctx)
-            .map_err(|e| JitError::Setup(e.to_string()))?;
-        self.module.clear_context(&mut self.ctx);
+
+        // Define each member's inner, then its wrapper.
+        for (def, function) in &members {
+            translate::build_inner(
+                function,
+                inner_ids[def],
+                &inner_ids,
+                &mut self.ctx,
+                &mut self.builder_ctx,
+                &mut self.module,
+            )?;
+            translate::build_wrapper(
+                function,
+                inner_ids[def],
+                wrapper_ids[def],
+                &mut self.ctx,
+                &mut self.builder_ctx,
+                &mut self.module,
+            )?;
+        }
+
         self.module
             .finalize_definitions()
             .map_err(|e| JitError::Setup(e.to_string()))?;
-        let code = self.module.get_finalized_function(func_id);
-        // SAFETY: `code` points at a finalized function compiled with the
-        // `JitEntry` ABI; it stays valid while `self.module` lives.
-        let entry = unsafe { std::mem::transmute::<*const u8, JitEntry>(code) };
-        Ok(CompiledFn::from_entry(entry))
+
+        let compiled = members
+            .iter()
+            .map(|(def, _)| {
+                let code = self.module.get_finalized_function(wrapper_ids[def]);
+                // SAFETY: `code` points at a finalized wrapper compiled with the
+                // `JitEntry` ABI; it stays valid while `self.module` lives.
+                let entry = unsafe { std::mem::transmute::<*const u8, JitEntry>(code) };
+                (*def, CompiledFn::from_entry(entry))
+            })
+            .collect();
+        Ok(compiled)
     }
+}
+
+/// Collects the compile group: `entry` plus the transitive set of functions it
+/// reaches through direct calls that are themselves compilable. A callee that
+/// can't be fetched or isn't in the kernel is left out (its call sites use the
+/// trampoline). Errors only if `entry` itself isn't compilable.
+fn collect_group(entry: u32, source: &dyn FnSource) -> Result<Vec<u32>, JitError> {
+    let mut group = Vec::new();
+    let mut seen = HashSet::new();
+    let mut work = vec![entry];
+    while let Some(def) = work.pop() {
+        if !seen.insert(def) {
+            continue;
+        }
+        let Some(function) = source.get(def) else {
+            if def == entry {
+                return Err(JitError::Unsupported(format!("function #{entry}")));
+            }
+            continue;
+        };
+        if !translate::is_supported(&function) {
+            if def == entry {
+                return Err(JitError::Unsupported(function.name.clone()));
+            }
+            continue;
+        }
+        for callee in translate::direct_callees(&function) {
+            if !seen.contains(&callee) {
+                work.push(callee);
+            }
+        }
+        group.push(def);
+    }
+    Ok(group)
 }
 
 #[cfg(test)]
@@ -148,11 +252,19 @@ mod tests {
         RtType::Prim(PrimTy::Int(IntKind::I64))
     }
 
+    /// Serves a fixed set of functions by `DefId` index to `compile_group`.
+    struct TestFns(HashMap<u32, Arc<Function>>);
+    impl FnSource for TestFns {
+        fn get(&self, def: u32) -> Option<Arc<Function>> {
+            self.0.get(&def).cloned()
+        }
+    }
+
     /// A `Function` with `params` i64 params, `registers` registers, and one
     /// block of `insts` returning `ret`.
-    fn int_fn(params: u32, registers: u32, insts: Vec<InstKind>, ret: Reg) -> Function {
+    fn int_fn(params: u32, registers: u32, insts: Vec<InstKind>, ret: Reg) -> Arc<Function> {
         let span = xur_span::Span::default();
-        Function {
+        Arc::new(Function {
             name: "test".to_owned(),
             module: xur_resolve::ModuleIdx(0),
             captures: 0,
@@ -173,21 +285,26 @@ mod tests {
             }],
             closures: Vec::new(),
             span,
-        }
+        })
     }
 
     // Test helpers mimicking the VM's ABI over a plain `[i64]` register array.
+    // The wrapper reads params from the "frame" and writes the result to "out".
     extern "C" fn test_reg_i64(frame: *mut u8, reg: u32) -> i64 {
         unsafe { *(frame as *const i64).add(reg as usize) }
     }
     extern "C" fn test_return_int(out: *mut u8, v: i64) {
         unsafe { *(out as *mut i64) = v }
     }
-    // Raise helpers aren't exercised by these arithmetic tests (the error path
-    // is proven against a real `RunResult` in `xur-vm`); they only need to exist
-    // as symbols so a function containing div/rem/shift links.
+    // These arithmetic tests never hit the error path (proven against a real
+    // `RunResult` in `xur-vm`) and pass a null interp, so the raise/enter/exit
+    // stubs must not touch their pointers; `enter` returns 1 so the body runs.
     extern "C" fn test_raise(_out: *mut u8, _ptr: *const u8, _len: usize) {}
     extern "C" fn test_raise_int(_out: *mut u8, _ptr: *const u8, _len: usize, _n: i64) {}
+    extern "C" fn test_enter(_interp: *mut u8, _err_out: *mut u8) -> u8 {
+        1
+    }
+    extern "C" fn test_exit(_interp: *mut u8) {}
 
     fn jit() -> Jit {
         Jit::new(&[
@@ -195,14 +312,23 @@ mod tests {
             (HELPER_RETURN_INT, test_return_int as *const u8),
             (HELPER_RAISE, test_raise as *const u8),
             (HELPER_RAISE_INT, test_raise_int as *const u8),
+            (HELPER_ENTER, test_enter as *const u8),
+            (HELPER_EXIT, test_exit as *const u8),
         ])
         .expect("the host is supported by Cranelift")
     }
 
-    /// Compiles `function` and runs it over `regs`, returning what it returned.
-    fn run(jit: &mut Jit, function: &Function, mut regs: Vec<i64>) -> i64 {
-        let compiled = jit.compile(function).expect("compiles");
-        let entry = compiled.entry();
+    /// Compiles `function` (as a one-member group, def index 0) and runs it over
+    /// `regs`, returning what it returned.
+    fn run(jit: &mut Jit, function: &Arc<Function>, mut regs: Vec<i64>) -> i64 {
+        let source = TestFns(HashMap::from([(0u32, Arc::clone(function))]));
+        let compiled = jit.compile_group(0, &source).expect("compiles");
+        let entry = compiled
+            .into_iter()
+            .find(|(def, _)| *def == 0)
+            .expect("the entry is compiled")
+            .1
+            .entry();
         let mut out: i64 = 0;
         // SAFETY: the test helpers match the ABI; `regs`/`out` outlive the call.
         unsafe {
@@ -262,7 +388,7 @@ mod tests {
     }
 
     /// `fn(a, b) -> a <op> b` over registers 0,1 → 2.
-    fn binop_fn(op: xur_bytecode::BinOpKind) -> Function {
+    fn binop_fn(op: xur_bytecode::BinOpKind) -> Arc<Function> {
         int_fn(
             2,
             3,
@@ -310,7 +436,7 @@ mod tests {
     #[test]
     fn an_empty_function_is_unsupported() {
         let mut jit = Jit::new(&[]).expect("the host is supported by Cranelift");
-        let function = Function {
+        let function = Arc::new(Function {
             name: "f".to_owned(),
             module: xur_resolve::ModuleIdx(0),
             captures: 0,
@@ -327,9 +453,10 @@ mod tests {
             blocks: Vec::new(),
             closures: Vec::new(),
             span: xur_span::Span::default(),
-        };
+        });
+        let source = TestFns(HashMap::from([(0u32, function)]));
         assert_eq!(
-            jit.compile(&function).err().map(|e| e.to_string()),
+            jit.compile_group(0, &source).err().map(|e| e.to_string()),
             Some("the JIT can't compile `f` yet".to_owned())
         );
     }

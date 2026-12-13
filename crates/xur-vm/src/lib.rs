@@ -456,11 +456,13 @@ impl Shared {
         Ok(Arc::clone(code.entry(def).or_insert(function)))
     }
 
-    /// Native code for `def`, compiling on first request. `None` means the JIT
-    /// is unavailable or couldn't compile this function (cached so we don't
-    /// retry); the caller interprets instead.
+    /// Native code for `def`, compiling on first request. Compiles the whole
+    /// group of directly-reachable compilable functions at once (so calls
+    /// between them are direct native calls) and caches a [`CompiledFn`] for
+    /// every member. `None` means the JIT is unavailable or `def` itself isn't
+    /// compilable (cached so we don't retry); the caller interprets instead.
     #[cfg(feature = "jit")]
-    fn jit_compiled(&self, def: DefId, function: &Function) -> Option<Arc<xur_jit::CompiledFn>> {
+    fn jit_compiled(&self, def: DefId) -> Option<Arc<xur_jit::CompiledFn>> {
         if let Some(cached) = self
             .jit_code
             .read()
@@ -469,18 +471,39 @@ impl Shared {
         {
             return cached.clone();
         }
-        let compiled = self
-            .jit
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
-            .and_then(|jit| jit.compile(function).ok())
-            .map(Arc::new);
-        self.jit_code
+        // Compile the group under the jit lock; the source fetches callee bodies
+        // from `self` (a different lock) as the group is discovered.
+        let outcome = {
+            let source = JitFns(self);
+            let mut jit = self.jit.lock().unwrap_or_else(PoisonError::into_inner);
+            jit.as_mut()
+                .map(|jit| jit.compile_group(def.as_u32(), &source))
+        };
+        let mut cache = self
+            .jit_code
             .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(def, compiled.clone());
-        compiled
+            .unwrap_or_else(PoisonError::into_inner);
+        match outcome {
+            Some(Ok(members)) => {
+                // Cache every compiled member; return the entry's.
+                let mut entry = None;
+                for (member_def, compiled) in members {
+                    let compiled = Arc::new(compiled);
+                    let member_def = DefId::from_u32(member_def);
+                    if member_def == def {
+                        entry = Some(Arc::clone(&compiled));
+                    }
+                    cache.insert(member_def, Some(compiled));
+                }
+                entry
+            }
+            // Entry unsupported, or the JIT isn't available: remember so we
+            // don't retry, and interpret.
+            Some(Err(_)) | None => {
+                cache.insert(def, None);
+                None
+            }
+        }
     }
 
     /// Compiles every `#[jit(eager)]` function up front, before any code runs.
@@ -500,11 +523,26 @@ impl Shared {
             items.iter().map(|(def, _)| def).collect()
         };
         for def in candidates {
-            if self.jit_level(def) == Some(xur_runtime::JitLevel::Eager)
-                && let Ok(function) = self.code(def)
-            {
-                self.jit_compiled(def, &function);
+            if self.jit_level(def) == Some(xur_runtime::JitLevel::Eager) {
+                self.jit_compiled(def);
             }
         }
+    }
+}
+
+/// Supplies callee bodies to the JIT when it builds a compile group. A
+/// `#[jit(never)]` function is withheld (its calls stay on the trampoline); so
+/// is anything without Xur bytecode (native functions, missing defs).
+#[cfg(feature = "jit")]
+struct JitFns<'a>(&'a Shared);
+
+#[cfg(feature = "jit")]
+impl xur_jit::FnSource for JitFns<'_> {
+    fn get(&self, def: u32) -> Option<Arc<Function>> {
+        let def = DefId::from_u32(def);
+        if self.0.jit_level(def) == Some(xur_runtime::JitLevel::Never) {
+            return None;
+        }
+        self.0.code(def).ok()
     }
 }

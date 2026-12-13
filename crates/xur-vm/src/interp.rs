@@ -311,7 +311,7 @@ impl<'s> Interp<'s> {
                 self.shared.jit_level(def),
                 Some(JitLevel::Always | JitLevel::Eager)
             )
-            && let Some(compiled) = self.shared.jit_compiled(def, &function)
+            && let Some(compiled) = self.shared.jit_compiled(def)
         {
             let result = self.run_compiled(&compiled, &function, args);
             if let Some(regs) = self.last_regs.take() {
@@ -338,16 +338,9 @@ impl<'s> Interp<'s> {
     ) -> RunResult<Value> {
         #[cfg(test)]
         JIT_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        // Compiled functions can now call (and recurse) via the `jit_call`
-        // helper, which re-enters here per level, so bound nesting exactly as
-        // `run` does. Without this, deep native recursion would overflow the
-        // real stack instead of raising the "nested too deep" error.
-        if self.depth >= MAX_DEPTH {
-            return Err(RuntimeError::new(format!(
-                "calls nested more than {MAX_DEPTH} deep; is there infinite recursion?"
-            )));
-        }
-        self.depth += 1;
+        // The recursion-depth guard lives in the compiled code itself (the
+        // `xur_jit_enter`/`exit` helpers around each inner function), so it
+        // covers native-to-native recursion too; `run_compiled` doesn't guard.
         let mut regs = self.take_regs(function.registers as usize);
         for (reg, value) in regs.iter_mut().zip(args.iter().cloned()) {
             *reg = value;
@@ -371,7 +364,6 @@ impl<'s> Interp<'s> {
             );
         }
         self.last_regs = Some(frame.regs);
-        self.depth -= 1;
         // SAFETY: the compiled code initialized `out` on every path.
         unsafe { out.assume_init() }
     }
@@ -1271,6 +1263,38 @@ pub(crate) mod jit_abi {
         }
     }
 
+    /// Enters a compiled activation: bumps the recursion-depth counter, or (on
+    /// overflow) writes the "nested too deep" error to `err_out` and returns 0
+    /// without bumping (so no matching [`exit`] is owed). This is the sole depth
+    /// guard for compiled code, including native-to-native recursion.
+    extern "C" fn enter(interp: *mut u8, err_out: *mut u8) -> u8 {
+        // SAFETY: the VM passes a live `*mut Interp`, not otherwise borrowed
+        // during the compiled call.
+        let interp = unsafe { &mut *(interp as *mut Interp) };
+        if interp.depth >= super::MAX_DEPTH {
+            // SAFETY: `err_out` is the result slot; the compiled code returns at
+            // once after a 0, so it is written exactly once.
+            unsafe {
+                (err_out as *mut RunResult<Value>).write(Err(RuntimeError::new(format!(
+                    "calls nested more than {} deep; is there infinite recursion?",
+                    super::MAX_DEPTH
+                ))));
+            };
+            0
+        } else {
+            interp.depth += 1;
+            1
+        }
+    }
+
+    /// Leaves a compiled activation: drops the recursion-depth counter. Called
+    /// on every return path of an inner function that successfully [`enter`]ed.
+    extern "C" fn exit(interp: *mut u8) {
+        // SAFETY: as in `enter`.
+        let interp = unsafe { &mut *(interp as *mut Interp) };
+        interp.depth -= 1;
+    }
+
     /// The runtime helpers available to compiled code, by name and address.
     pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         vec![
@@ -1279,6 +1303,8 @@ pub(crate) mod jit_abi {
             (xur_jit::HELPER_RAISE, raise as *const u8),
             (xur_jit::HELPER_RAISE_INT, raise_int as *const u8),
             (xur_jit::HELPER_CALL, call as *const u8),
+            (xur_jit::HELPER_ENTER, enter as *const u8),
+            (xur_jit::HELPER_EXIT, exit as *const u8),
         ]
     }
 }
