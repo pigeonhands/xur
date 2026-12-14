@@ -1991,6 +1991,66 @@ fn jit_for_range_with_break_and_continue() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_runs_compiled_narrow_int_arithmetic() {
+    use std::sync::atomic::Ordering;
+    // u32 multiply wraps at 2^32, matching the interpreter.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn f(a: u32, b: u32) -> u32 { a * b }
+        fn main() { std::io::println(\"{}\", f(100000, 100000)); }";
+    // 100000 * 100000 = 10_000_000_000 -> wraps mod 2^32 = 1410065408
+    assert_eq!(run(src), Ok("1410065408\n".into()));
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "f should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_narrow_signed_vs_unsigned() {
+    // u8 comparison is unsigned: 200 > 100.
+    let gt = "#[jit(always)] fn f(a: u8, b: u8) -> i64 { if a > b { 1 } else { 0 } } \
+              fn main() { std::io::println(\"{}\", f(200, 100)); }";
+    assert_eq!(run(gt), Ok("1\n".into()));
+    // i8 `>>` is arithmetic (sign-extends): -8 >> 1 = -4.
+    let sar = "#[jit(always)] fn f(x: i8, n: i8) -> i8 { x >> n } \
+               fn main() { std::io::println(\"{}\", f(-8, 1)); }";
+    assert_eq!(run(sar), Ok("-4\n".into()));
+    // u8 `>>` is logical: 200 >> 1 = 100.
+    let shr = "#[jit(always)] fn f(x: u8, n: u8) -> u8 { x >> n } \
+               fn main() { std::io::println(\"{}\", f(200, 1)); }";
+    assert_eq!(run(shr), Ok("100\n".into()));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_usize_round_trips() {
+    use std::sync::atomic::Ordering;
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn f(n: usize) -> usize { n + 1 }
+        fn main() { std::io::println(\"{}\", f(41)); }";
+    assert_eq!(run(src), Ok("42\n".into()));
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "f should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_narrow_int_divide_by_zero_raises() {
+    // The zero-divisor guard works at narrow width too.
+    let src = "#[jit(always)] fn f(a: u8, b: u8) -> u8 { a / b } \
+               fn main() { std::io::println(\"{}\", f(10, 0)); }";
+    assert_eq!(run(src), Err("attempt to divide by zero".into()));
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_for_over_a_list_falls_back() {
     // Iterating a list isn't a native integer range, so the function isn't
     // compiled; it interprets and still computes correctly.

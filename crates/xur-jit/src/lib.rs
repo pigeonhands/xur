@@ -28,11 +28,15 @@ use cranelift_module::{Module, default_libcall_names};
 use thiserror::Error;
 use xur_bytecode::Function;
 
-/// Reads a register of the call frame as an `i64`. `fn(frame, reg) -> i64`.
+/// Reads a register's integer as its raw `i64` bit pattern (the value for `i64`
+/// and narrower, the low 64 bits for `u64`/`usize`); the compiled code narrows
+/// it to the parameter's width. `fn(frame, reg) -> i64`.
 pub const HELPER_REG_I64: &str = "xur_jit_reg_i64";
 /// Reads a register of the call frame as an `f64`. `fn(frame, reg) -> f64`.
 pub const HELPER_REG_F64: &str = "xur_jit_reg_f64";
-/// Writes `Ok(Value::int(v))` into the result slot. `fn(out, v)`.
+/// Writes `Ok(Value::Int(..))` into the result slot, built from `bits` (the
+/// result sign/zero-extended to i64) at `byte_width` ∈ {1,2,4,8} and `signed`.
+/// `fn(out, bits, byte_width, signed)`.
 pub const HELPER_RETURN_INT: &str = "xur_jit_return_int";
 /// Writes `Ok(Value::float(v))` into the result slot. `fn(out, v)`.
 pub const HELPER_RETURN_FLOAT: &str = "xur_jit_return_float";
@@ -44,13 +48,14 @@ pub const HELPER_RAISE: &str = "xur_jit_raise";
 /// Like [`HELPER_RAISE`] but appends `": {n}"` to the message, for errors that
 /// quote a runtime value (e.g. a bad shift amount). `fn(out, ptr, len, n)`.
 pub const HELPER_RAISE_INT: &str = "xur_jit_raise_int";
-/// Calls the Xur function with the given `DefId` index and `n` args (from a
-/// contiguous slot of 8-byte cells), reusing the VM's own dispatch. For callees
-/// that aren't in the compiled group. `arg_float_mask` has bit `i` set when arg
-/// `i` is an `f64` (its cell holds the IEEE bits); `result_is_float` is 1 when
-/// the caller expects an `f64` result. Returns 1 and writes the result bits to
-/// `*result` on success; returns 0 and writes the error to `*out` on failure.
-/// `fn(interp, def, args, n, arg_float_mask, result, result_is_float, out) -> ok`.
+/// Calls the Xur function with the given `DefId` index and `n` args, reusing
+/// the VM's own dispatch, for callees not in the compiled group. Each `args`
+/// cell is an 8-byte value — an integer sign/zero-extended to i64, or an f64 as
+/// its IEEE bits — and `kinds[i]` is arg `i`'s native kind tag (see
+/// `NativeTy::tag`), so the right `Value` is rebuilt; `result_kind` is the kind
+/// the caller expects back. Returns 1 and writes the result's bits to `*result`
+/// on success; returns 0 and writes the error to `*out` on failure.
+/// `fn(interp, def, args, n, kinds, result, result_kind, out) -> ok`.
 pub const HELPER_CALL: &str = "xur_jit_call";
 /// Rounds an `f64` half away from zero (Rust `f64::round`, which the `Float`
 /// builtin uses). A helper because Cranelift's `nearest` rounds half to even.
@@ -320,8 +325,8 @@ mod tests {
     extern "C" fn test_reg_i64(frame: *mut u8, reg: u32) -> i64 {
         unsafe { *(frame as *const i64).add(reg as usize) }
     }
-    extern "C" fn test_return_int(out: *mut u8, v: i64) {
-        unsafe { *(out as *mut i64) = v }
+    extern "C" fn test_return_int(out: *mut u8, bits: i64, _byte_width: u32, _signed: u8) {
+        unsafe { *(out as *mut i64) = bits }
     }
     // These arithmetic tests never hit the error path (proven against a real
     // `RunResult` in `xur-vm`) and pass a null interp, so the raise/enter/exit

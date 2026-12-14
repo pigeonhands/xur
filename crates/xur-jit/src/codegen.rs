@@ -116,9 +116,9 @@ struct InnerCtx<'a> {
     raise: FuncRef,
     /// `fn(out, ptr, len, n)` — raise `RuntimeError::new("{msg}: {n}")`.
     raise_int: FuncRef,
-    /// `fn(interp, def, args, n, arg_float_mask, result, result_is_float, out)
-    /// -> ok` — the call trampoline, for callees that aren't in the compiled
-    /// group. The mask/flag carry which args and the result are f64.
+    /// `fn(interp, def, args, n, kinds, result, result_kind, out) -> ok` — the
+    /// call trampoline, for callees that aren't in the compiled group. `kinds`
+    /// and `result_kind` carry each arg's and the result's native kind tag.
     call: FuncRef,
     /// `fn(f64) -> f64` — round half away from zero (Rust `f64::round`), for the
     /// `round` intrinsic; Cranelift's `nearest` rounds half to even instead.
@@ -148,11 +148,24 @@ impl InnerCtx<'_> {
     }
 }
 
+/// Sign/zero-extends a native integer value to i64 (per `ty`'s signedness), for
+/// the call/return ABI where integer bits cross as a full i64. A 64-bit value
+/// passes through unchanged.
+fn extend_to_i64(b: &mut FunctionBuilder, v: Value, ty: NativeTy) -> Value {
+    if ty.bits() >= 64 {
+        v
+    } else if ty.is_signed() {
+        b.ins().sextend(types::I64, v)
+    } else {
+        b.ins().uextend(types::I64, v)
+    }
+}
+
 /// A zero constant of the given native type.
 fn typed_zero(b: &mut FunctionBuilder, ty: NativeTy) -> Value {
     match ty {
-        NativeTy::I64 => b.ins().iconst(types::I64, 0),
         NativeTy::F64 => b.ins().f64const(0.0),
+        _ => b.ins().iconst(ty.clif(), 0), // any integer width
     }
 }
 
@@ -199,11 +212,11 @@ pub(crate) fn build_inner(
     let mut call_sig = module.make_signature();
     call_sig.params.push(AbiParam::new(ptr)); // interp
     call_sig.params.push(AbiParam::new(types::I32)); // def
-    call_sig.params.push(AbiParam::new(ptr)); // args ptr
+    call_sig.params.push(AbiParam::new(ptr)); // args ptr (i64 cells, extended)
     call_sig.params.push(AbiParam::new(types::I32)); // n
-    call_sig.params.push(AbiParam::new(types::I64)); // arg float mask (bit i set => arg i is f64)
+    call_sig.params.push(AbiParam::new(ptr)); // kinds ptr (one u32 tag per arg)
     call_sig.params.push(AbiParam::new(ptr)); // result ptr
-    call_sig.params.push(AbiParam::new(types::I8)); // result is f64
+    call_sig.params.push(AbiParam::new(types::I32)); // result kind tag
     call_sig.params.push(AbiParam::new(ptr)); // err_out
     call_sig.returns.push(AbiParam::new(types::I8));
     let call_id = declare_import(module, HELPER_CALL, &call_sig)?;
@@ -275,22 +288,17 @@ pub(crate) fn build_inner(
         b.append_block_params_for_function_params(entry);
         let interp = b.block_params(entry)[0];
         let err_out = b.block_params(entry)[1];
-        // Define every register up front (to a typed zero), then the params from
-        // the argument block params (which follow interp + err_out).
+        // Define every register up front (to a typed zero of its own width),
+        // then the params from the argument block params (which follow interp +
+        // err_out).
         let izero = b.ins().iconst(types::I64, 0);
-        let fzero = b.ins().f64const(0.0);
-        for (&var, t) in vars.iter().zip(reg_types) {
-            b.def_var(
-                var,
-                match t {
-                    NativeTy::I64 => izero,
-                    NativeTy::F64 => fzero,
-                },
-            );
+        for (&var, &t) in vars.iter().zip(reg_types) {
+            let z = typed_zero(&mut b, t);
+            b.def_var(var, z);
         }
-        // Initialise the loop counters too (the `Range` site overwrites them
-        // before the loop runs; this just keeps every variable defined on the
-        // entry path).
+        // Initialise the loop counters too (all i64; the `Range` site overwrites
+        // them before the loop runs — this just keeps every variable defined on
+        // the entry path).
         for &(current, end_var, exhausted) in loop_state.values() {
             b.def_var(current, izero);
             b.def_var(end_var, izero);
@@ -373,10 +381,10 @@ pub(crate) fn build_inner(
                     // then branch on the 0/1 i64 it produces.
                     let l = b.use_var(vars[lhs.0 as usize]);
                     let r = b.use_var(vars[rhs.0 as usize]);
-                    let c = if ctx.ty(lhs) == NativeTy::F64 {
+                    let c = if ctx.ty(lhs).is_float() {
                         emit_float_binary(&mut b, ctx, op, l, r)
                     } else {
-                        emit_int_binary(&mut b, ctx, op, l, r)
+                        emit_int_binary(&mut b, ctx, op, l, r, ctx.ty(lhs))
                     };
                     b.ins().brif(
                         c,
@@ -459,10 +467,12 @@ pub(crate) fn build_wrapper(
     reg_f64_sig.returns.push(AbiParam::new(types::F64));
     let reg_f64_id = declare_import(module, HELPER_REG_F64, &reg_f64_sig)?;
 
-    // Result boxers: `Value::int` or `Value::float` per the return type.
+    // Result boxers: an integer (bits + byte width + signedness) or an f64.
     let mut ret_int_sig = module.make_signature();
     ret_int_sig.params.push(AbiParam::new(ptr)); // out
-    ret_int_sig.params.push(AbiParam::new(types::I64)); // value
+    ret_int_sig.params.push(AbiParam::new(types::I64)); // value bits (extended)
+    ret_int_sig.params.push(AbiParam::new(types::I32)); // byte width
+    ret_int_sig.params.push(AbiParam::new(types::I8)); // signed
     let ret_int_id = declare_import(module, HELPER_RETURN_INT, &ret_int_sig)?;
 
     let mut ret_float_sig = module.make_signature();
@@ -489,31 +499,44 @@ pub(crate) fn build_wrapper(
         let out = b.block_params(entry)[2];
 
         // The inner function's err_out is this wrapper's out slot. Read each
-        // parameter from the frame with the reader for its native type.
+        // parameter from the frame and narrow it to the parameter's width (the
+        // readers return a full i64 / f64).
         let mut args = vec![interp, out];
         for (i, pty) in param_tys.iter().enumerate() {
             let idx = b.ins().iconst(types::I32, i as i64);
-            let reader = match pty {
-                NativeTy::I64 => reg_i64_ref,
-                NativeTy::F64 => reg_f64_ref,
+            let arg = if pty.is_float() {
+                let call = b.ins().call(reg_f64_ref, &[frame, idx]);
+                b.inst_results(call)[0]
+            } else {
+                let call = b.ins().call(reg_i64_ref, &[frame, idx]);
+                let raw = b.inst_results(call)[0];
+                if pty.bits() < 64 {
+                    b.ins().ireduce(pty.clif(), raw)
+                } else {
+                    raw
+                }
             };
-            let call = b.ins().call(reader, &[frame, idx]);
-            args.push(b.inst_results(call)[0]);
+            args.push(arg);
         }
         let call = b.ins().call(inner_ref, &args);
         let ok = b.inst_results(call)[0];
         let value = b.inst_results(call)[1];
-        let ret_ref = match ret_ty {
-            NativeTy::I64 => ret_int_ref,
-            NativeTy::F64 => ret_float_ref,
-        };
 
         let ok_block = b.create_block();
         let err_block = b.create_block();
         b.ins().brif(ok, ok_block, &[], err_block, &[]);
 
+        // Box the inner result: an f64 directly, or an integer extended to i64
+        // (per its signedness) with its byte width + signedness for `IntValue`.
         b.switch_to_block(ok_block);
-        b.ins().call(ret_ref, &[out, value]);
+        if ret_ty.is_float() {
+            b.ins().call(ret_float_ref, &[out, value]);
+        } else {
+            let bits = extend_to_i64(&mut b, value, ret_ty);
+            let bw = b.ins().iconst(types::I32, ret_ty.byte_width() as i64);
+            let signed = b.ins().iconst(types::I8, ret_ty.is_signed() as i64);
+            b.ins().call(ret_int_ref, &[out, bits, bw, signed]);
+        }
         b.ins().return_(&[]);
 
         // The inner function already wrote the error into `out`.
@@ -585,7 +608,7 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
         InstKind::Unary { dst, op, src } => {
             let s = b.use_var(vars[src.0 as usize]);
             let v = match op {
-                UnOp::Neg if ctx.ty(*src) == NativeTy::F64 => b.ins().fneg(s),
+                UnOp::Neg if ctx.ty(*src).is_float() => b.ins().fneg(s),
                 UnOp::Neg => b.ins().ineg(s),
                 UnOp::BitNot => b.ins().bnot(s),
                 UnOp::Not => unreachable!("Not is not in the integer kernel"),
@@ -595,10 +618,10 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
         InstKind::Binary { dst, op, lhs, rhs } => {
             let l = b.use_var(vars[lhs.0 as usize]);
             let r = b.use_var(vars[rhs.0 as usize]);
-            let v = if ctx.ty(*lhs) == NativeTy::F64 {
+            let v = if ctx.ty(*lhs).is_float() {
                 emit_float_binary(b, ctx, *op, l, r)
             } else {
-                emit_int_binary(b, ctx, *op, l, r)
+                emit_int_binary(b, ctx, *op, l, r, ctx.ty(*lhs))
             };
             b.def_var(vars[dst.0 as usize], v);
         }
@@ -683,14 +706,19 @@ fn emit_numeric_intrinsic(
     }
 }
 
-/// Emits an integer binary op into an i64 result (comparisons give a 0/1 i64).
+/// Emits an integer binary op at the operands' native width `ty`. Arithmetic
+/// and bitwise ops wrap at that width (Cranelift's ops on `I8`/`I16`/… do), and
+/// signedness (`ty.is_signed()`) picks `sdiv`/`udiv`, `sshr`/`ushr`, and signed
+/// vs unsigned comparisons. A comparison yields a 0/1 i64.
 fn emit_int_binary(
     b: &mut FunctionBuilder,
     ctx: InnerCtx<'_>,
     op: BinOpKind,
     l: Value,
     r: Value,
+    ty: NativeTy,
 ) -> Value {
+    let signed = ty.is_signed();
     match op {
         BinOpKind::Add => b.ins().iadd(l, r),
         BinOpKind::Sub => b.ins().isub(l, r),
@@ -700,26 +728,40 @@ fn emit_int_binary(
         BinOpKind::BitXor => b.ins().bxor(l, r),
         // Trapping/validating ops: a guard raises exactly as the interpreter
         // does, then the arithmetic runs on the safe path.
-        BinOpKind::Div | BinOpKind::Rem => emit_div_rem(b, ctx, op, l, r),
-        BinOpKind::Shl | BinOpKind::Shr => emit_shift(b, ctx, op, l, r),
+        BinOpKind::Div | BinOpKind::Rem => emit_div_rem(b, ctx, op, l, r, ty),
+        BinOpKind::Shl | BinOpKind::Shr => emit_shift(b, ctx, op, l, r, ty),
         BinOpKind::Eq
         | BinOpKind::Ne
         | BinOpKind::Lt
         | BinOpKind::Le
         | BinOpKind::Gt
         | BinOpKind::Ge => {
-            let cc = match op {
-                BinOpKind::Eq => IntCC::Equal,
-                BinOpKind::Ne => IntCC::NotEqual,
-                BinOpKind::Lt => IntCC::SignedLessThan,
-                BinOpKind::Le => IntCC::SignedLessThanOrEqual,
-                BinOpKind::Gt => IntCC::SignedGreaterThan,
-                _ => IntCC::SignedGreaterThanOrEqual,
+            let cc = match (op, signed) {
+                (BinOpKind::Eq, _) => IntCC::Equal,
+                (BinOpKind::Ne, _) => IntCC::NotEqual,
+                (BinOpKind::Lt, true) => IntCC::SignedLessThan,
+                (BinOpKind::Lt, false) => IntCC::UnsignedLessThan,
+                (BinOpKind::Le, true) => IntCC::SignedLessThanOrEqual,
+                (BinOpKind::Le, false) => IntCC::UnsignedLessThanOrEqual,
+                (BinOpKind::Gt, true) => IntCC::SignedGreaterThan,
+                (BinOpKind::Gt, false) => IntCC::UnsignedGreaterThan,
+                (_, true) => IntCC::SignedGreaterThanOrEqual,
+                (_, false) => IntCC::UnsignedGreaterThanOrEqual,
             };
             let bit = b.ins().icmp(cc, l, r);
             b.ins().uextend(types::I64, bit)
         }
         _ => unreachable!("is_supported restricts the ops"),
+    }
+}
+
+/// The signed minimum value of an integer width (`bits` ∈ {8,16,32,64}), as the
+/// i64 immediate for an `iconst` of that width.
+fn signed_min(bits: u8) -> i64 {
+    if bits >= 64 {
+        i64::MIN
+    } else {
+        -(1i64 << (bits - 1))
     }
 }
 
@@ -821,37 +863,45 @@ fn emit_call(
         let call = b.ins().call(inner_ref, &call_args);
         (b.inst_results(call)[0], b.inst_results(call)[1])
     } else {
-        // Trampoline: spill the arguments to a stack slot and hand the callee's
-        // DefId to the runtime, which reuses the VM's dispatch. Each slot holds
-        // the arg's native bits (an f64 stores its IEEE bits); a bitmask tells
-        // the helper which args are f64 so it rebuilds the right `Value`, and
-        // the result is read back at the callee's return type.
-        let args_bytes = (args.len().max(1) * 8) as u32;
+        // Trampoline for an out-of-group callee: spill each argument into an
+        // 8-byte cell (an integer sign/zero-extended to i64, an f64 as its IEEE
+        // bits) with a parallel array of native kind tags, so the runtime
+        // rebuilds the right `Value`. The result comes back the same way and is
+        // narrowed to the dst's width.
+        let n = args.len();
         let args_slot = b.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
-            args_bytes,
+            (n.max(1) * 8) as u32,
             3,
         ));
-        let mut arg_float_mask: u64 = 0;
+        let kinds_slot = b.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            (n.max(1) * 4) as u32,
+            2,
+        ));
         for (i, arg) in args.iter().enumerate() {
+            let arg_ty = ctx.ty(*arg);
             let v = b.use_var(vars[arg.0 as usize]);
-            if ctx.ty(*arg) == NativeTy::F64 {
-                arg_float_mask |= 1 << i;
-            }
+            let cell = if arg_ty.is_float() {
+                v
+            } else {
+                extend_to_i64(b, v, arg_ty)
+            };
             b.ins()
-                .stack_store(ctx.ptr_ty, v, args_slot, (i * 8) as i32);
+                .stack_store(ctx.ptr_ty, cell, args_slot, (i * 8) as i32);
+            let tag = b.ins().iconst(types::I32, arg_ty.tag() as i64);
+            b.ins()
+                .stack_store(ctx.ptr_ty, tag, kinds_slot, (i * 4) as i32);
         }
         let result_slot =
             b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
         let args_addr = b.ins().stack_addr(ctx.ptr_ty, args_slot, 0);
+        let kinds_addr = b.ins().stack_addr(ctx.ptr_ty, kinds_slot, 0);
         let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
         let def_v = b.ins().iconst(types::I32, callee_def as i64);
-        let n_v = b.ins().iconst(types::I32, args.len() as i64);
-        let mask_v = b.ins().iconst(types::I64, arg_float_mask as i64);
+        let n_v = b.ins().iconst(types::I32, n as i64);
         let result_ty = ctx.ty(dst);
-        let rif_v = b
-            .ins()
-            .iconst(types::I8, (result_ty == NativeTy::F64) as i64);
+        let rk_v = b.ins().iconst(types::I32, result_ty.tag() as i64);
         let call = b.ins().call(
             ctx.call,
             &[
@@ -859,16 +909,24 @@ fn emit_call(
                 def_v,
                 args_addr,
                 n_v,
-                mask_v,
+                kinds_addr,
                 result_addr,
-                rif_v,
+                rk_v,
                 ctx.err_out,
             ],
         );
         let ok = b.inst_results(call)[0];
-        let value = b
-            .ins()
-            .stack_load(ctx.ptr_ty, result_ty.clif(), result_slot, 0);
+        let value = if result_ty.is_float() {
+            b.ins()
+                .stack_load(ctx.ptr_ty, result_ty.clif(), result_slot, 0)
+        } else {
+            let raw = b.ins().stack_load(ctx.ptr_ty, types::I64, result_slot, 0);
+            if result_ty.bits() < 64 {
+                b.ins().ireduce(result_ty.clif(), raw)
+            } else {
+                raw
+            }
+        };
         (ok, value)
     };
 
@@ -885,19 +943,22 @@ fn emit_call(
     b.def_var(vars[dst.0 as usize], value);
 }
 
-/// Emits integer division or remainder with the interpreter's semantics: a zero
-/// divisor raises "attempt to divide by zero"; `i64::MIN / -1` (and `% -1`)
-/// wrap instead of trapping. Leaves the builder positioned on the result block
-/// and returns the quotient/remainder value.
+/// Emits integer division or remainder at width `ty` with the interpreter's
+/// semantics: a zero divisor raises "attempt to divide by zero"; for signed
+/// division `MIN / -1` (and `% -1`) wrap instead of trapping (`MIN / -1 == MIN`,
+/// `MIN % -1 == 0`). Unsigned division uses `udiv`/`urem` and has no such
+/// overflow case.
 fn emit_div_rem(
     b: &mut FunctionBuilder,
     ctx: InnerCtx<'_>,
     op: BinOpKind,
     lhs: Value,
     rhs: Value,
+    ty: NativeTy,
 ) -> Value {
-    // Guard the zero divisor (Cranelift's sdiv/srem trap on it).
-    let zero = b.ins().iconst(types::I64, 0);
+    let clif = ty.clif();
+    // Guard the zero divisor (Cranelift's div/rem trap on it), at the op width.
+    let zero = b.ins().iconst(clif, 0);
     let is_zero = b.ins().icmp(IntCC::Equal, rhs, zero);
     let raise_block = b.create_block();
     let cont = b.create_block();
@@ -908,15 +969,20 @@ fn emit_div_rem(
     emit_error_return(b, ctx);
 
     b.switch_to_block(cont);
-    // sdiv/srem also trap on `i64::MIN / -1`, but the interpreter wraps it
-    // (`MIN / -1 == MIN`, `MIN % -1 == 0`). Dividing by 1 in exactly that case
-    // reproduces both results without trapping.
-    let min = b.ins().iconst(types::I64, i64::MIN);
-    let neg1 = b.ins().iconst(types::I64, -1);
+    if !ty.is_signed() {
+        return match op {
+            BinOpKind::Div => b.ins().udiv(lhs, rhs),
+            _ => b.ins().urem(lhs, rhs),
+        };
+    }
+    // Signed `sdiv`/`srem` also trap on `MIN / -1`; dividing by 1 in exactly
+    // that case reproduces the interpreter's wrap without trapping.
+    let min = b.ins().iconst(clif, signed_min(ty.bits()));
+    let neg1 = b.ins().iconst(clif, -1);
     let lhs_is_min = b.ins().icmp(IntCC::Equal, lhs, min);
     let rhs_is_neg1 = b.ins().icmp(IntCC::Equal, rhs, neg1);
     let overflow = b.ins().band(lhs_is_min, rhs_is_neg1);
-    let one = b.ins().iconst(types::I64, 1);
+    let one = b.ins().iconst(clif, 1);
     let divisor = b.ins().select(overflow, one, rhs);
     match op {
         BinOpKind::Div => b.ins().sdiv(lhs, divisor),
@@ -924,33 +990,44 @@ fn emit_div_rem(
     }
 }
 
-/// Emits a left or (arithmetic) right shift with the interpreter's semantics: a
-/// count that doesn't fit in `u32` raises "invalid shift amount: {count}";
-/// otherwise the count is masked modulo 64 (which Cranelift's shift ops do).
+/// Emits a left or right shift at width `ty` with the interpreter's semantics: a
+/// count that doesn't fit in `u32` (negative or too large) raises "invalid
+/// shift amount: {count}"; otherwise the count is masked modulo the operand's
+/// bit width (which Cranelift's shift ops do, matching Rust's `wrapping_shl`).
+/// `>>` is arithmetic (`sshr`) for signed types, logical (`ushr`) for unsigned.
 fn emit_shift(
     b: &mut FunctionBuilder,
     ctx: InnerCtx<'_>,
     op: BinOpKind,
     lhs: Value,
     count: Value,
+    ty: NativeTy,
 ) -> Value {
-    // `IntValue::to_u32` rejects a negative or too-large count; as an unsigned
-    // comparison, both cases are `count > u32::MAX`.
+    // Extend the count to i64 (per its signedness) so the `> u32::MAX` guard —
+    // which, as an unsigned compare, also catches negatives — matches
+    // `IntValue::to_u32` for every width.
+    let count_i64 = if ty.bits() >= 64 {
+        count
+    } else if ty.is_signed() {
+        b.ins().sextend(types::I64, count)
+    } else {
+        b.ins().uextend(types::I64, count)
+    };
     let max_u32 = b.ins().iconst(types::I64, 0xFFFF_FFFF);
-    let bad = b.ins().icmp(IntCC::UnsignedGreaterThan, count, max_u32);
+    let bad = b.ins().icmp(IntCC::UnsignedGreaterThan, count_i64, max_u32);
     let raise_block = b.create_block();
     let cont = b.create_block();
     b.ins().brif(bad, raise_block, &[], cont, &[]);
 
     b.switch_to_block(raise_block);
-    emit_raise_int(b, ctx, BAD_SHIFT_MSG, count);
+    emit_raise_int(b, ctx, BAD_SHIFT_MSG, count_i64);
     emit_error_return(b, ctx);
 
     b.switch_to_block(cont);
     match op {
         BinOpKind::Shl => b.ins().ishl(lhs, count),
-        // Signed (arithmetic) right shift: i64 is signed, so `>>` sign-extends.
-        _ => b.ins().sshr(lhs, count),
+        _ if ty.is_signed() => b.ins().sshr(lhs, count),
+        _ => b.ins().ushr(lhs, count),
     }
 }
 

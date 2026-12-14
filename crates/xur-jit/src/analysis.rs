@@ -15,20 +15,75 @@ use xur_bytecode::{
 use crate::FnSource;
 use crate::loops::{RangeLoops, recognize_range_loops};
 
-/// The native representation of a register: a 64-bit integer (also booleans,
-/// as `0`/`1`) or a 64-bit float. xur has no implicit int/float coercion, so a
-/// register's type is fixed and every operation's operands share it.
+/// The native representation of a register: an integer of a given width and
+/// signedness (booleans live as a signed 64-bit `0`/`1`), or a 32-/64-bit
+/// float. xur has no implicit int/float coercion, so a register's type is
+/// fixed and the operands of an operation share it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum NativeTy {
+    I8,
+    I16,
+    I32,
     I64,
+    U8,
+    U16,
+    U32,
+    U64,
     F64,
 }
 
 impl NativeTy {
+    /// The Cranelift type a register of this native type lives in.
     pub(crate) fn clif(self) -> Type {
         match self {
-            NativeTy::I64 => types::I64,
+            NativeTy::I8 | NativeTy::U8 => types::I8,
+            NativeTy::I16 | NativeTy::U16 => types::I16,
+            NativeTy::I32 | NativeTy::U32 => types::I32,
+            NativeTy::I64 | NativeTy::U64 => types::I64,
             NativeTy::F64 => types::F64,
+        }
+    }
+
+    pub(crate) fn is_float(self) -> bool {
+        matches!(self, NativeTy::F64)
+    }
+
+    /// Whether an integer type is signed (meaningless for floats; returns true).
+    pub(crate) fn is_signed(self) -> bool {
+        !matches!(
+            self,
+            NativeTy::U8 | NativeTy::U16 | NativeTy::U32 | NativeTy::U64
+        )
+    }
+
+    /// The width in bits (8/16/32/64 for ints; 32/64 for floats).
+    pub(crate) fn bits(self) -> u8 {
+        match self {
+            NativeTy::I8 | NativeTy::U8 => 8,
+            NativeTy::I16 | NativeTy::U16 => 16,
+            NativeTy::I32 | NativeTy::U32 => 32,
+            NativeTy::I64 | NativeTy::U64 | NativeTy::F64 => 64,
+        }
+    }
+
+    /// The width in bytes (for `IntValue::wrap`).
+    pub(crate) fn byte_width(self) -> u8 {
+        self.bits() / 8
+    }
+
+    /// A stable tag for the runtime call trampoline's per-arg/result ABI (see
+    /// `xur_jit_call`). Must stay in sync with the decode in `interp.rs`.
+    pub(crate) fn tag(self) -> u32 {
+        match self {
+            NativeTy::I8 => 0,
+            NativeTy::I16 => 1,
+            NativeTy::I32 => 2,
+            NativeTy::I64 => 3,
+            NativeTy::U8 => 4,
+            NativeTy::U16 => 5,
+            NativeTy::U32 => 6,
+            NativeTy::U64 => 7,
+            NativeTy::F64 => 8,
         }
     }
 }
@@ -36,9 +91,26 @@ impl NativeTy {
 /// The native type of an `RtType` the kernel can hold, or `None` for anything
 /// else (narrower ints, `f32`, strings, heap types — all unsupported).
 fn native_ty(ty: &RtType) -> Option<NativeTy> {
+    let int = |k: IntKind| match k {
+        IntKind::I8 => NativeTy::I8,
+        IntKind::I16 => NativeTy::I16,
+        IntKind::I32 => NativeTy::I32,
+        // `isize`/`usize` are the host pointer width (64-bit; the JIT only runs
+        // on the host). Their exact kind isn't preserved — width-8 results box
+        // as I64/U64, which matches the interpreter's own arithmetic (its
+        // `int_arith` fast path has no isize/usize arms, so they fall to
+        // `wrap(.., 8)` = I64/U64).
+        IntKind::I64 | IntKind::Isize => NativeTy::I64,
+        IntKind::U8 => NativeTy::U8,
+        IntKind::U16 => NativeTy::U16,
+        IntKind::U32 => NativeTy::U32,
+        IntKind::U64 | IntKind::Usize => NativeTy::U64,
+    };
     match ty {
-        RtType::Prim(PrimTy::Int(IntKind::I64)) => Some(NativeTy::I64),
+        RtType::Prim(PrimTy::Int(k)) => Some(int(*k)),
         RtType::Prim(PrimTy::Float(FloatKind::F64)) => Some(NativeTy::F64),
+        // `f32` still interprets (added in a later step).
+        RtType::Prim(PrimTy::Float(FloatKind::F32)) => None,
         // Booleans live as 0/1 i64s (comparison results already do).
         RtType::Prim(PrimTy::Bool) => Some(NativeTy::I64),
         _ => None,
@@ -195,15 +267,13 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                     if lt != rt {
                         return None;
                     }
-                    if lt == NativeTy::F64 && !float_binop_ok(*op) {
+                    if lt.is_float() && !float_binop_ok(*op) {
                         return None;
                     }
                 }
                 InstKind::Unary { op, src, .. } => {
                     // `~`/`!` are int-only; `-` works on either.
-                    if matches!(op, UnOp::BitNot | UnOp::Not)
-                        && types[src.0 as usize] != NativeTy::I64
-                    {
+                    if matches!(op, UnOp::BitNot | UnOp::Not) && types[src.0 as usize].is_float() {
                         return None;
                     }
                 }
@@ -283,8 +353,10 @@ fn register_types(function: &Function, source: &dyn FnSource) -> Option<Vec<Nati
                     InstKind::Copy { dst, src } => (dst.0 as usize, types[src.0 as usize]),
                     InstKind::Unary { dst, op, src } => {
                         let ty = match op {
-                            UnOp::BitNot | UnOp::Not => Some(NativeTy::I64),
-                            UnOp::Neg => types[src.0 as usize],
+                            // `!` is logical (a bool, as i64); `~`/`-` keep the
+                            // operand's width.
+                            UnOp::Not => Some(NativeTy::I64),
+                            UnOp::BitNot | UnOp::Neg => types[src.0 as usize],
                         };
                         (dst.0 as usize, ty)
                     }

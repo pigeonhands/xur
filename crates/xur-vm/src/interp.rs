@@ -1235,15 +1235,16 @@ pub(crate) mod jit_abi {
     use xur_runtime::{RunResult, RuntimeError, Value};
     use xur_span::Span;
 
-    /// Reads register `reg` of the frame as an i64. The JIT only emits this for
-    /// registers its analysis proved hold an i64; a non-int (which shouldn't
+    /// Reads register `reg`'s integer as its raw `i64` bit pattern — the value
+    /// for `i64` and narrower, the low 64 bits for `u64`/`usize`. The compiled
+    /// code narrows it to the parameter's width. A non-int (which shouldn't
     /// occur) reads as 0.
     extern "C" fn reg_i64(frame: *mut u8, reg: u32) -> i64 {
         // SAFETY: the VM passes a live `*mut Frame` for the duration of the
         // compiled call; this only reads it.
         let frame = unsafe { &*(frame as *const Frame) };
         match &frame.regs[reg as usize] {
-            Value::Int(int) => int.to_i64().unwrap_or(0),
+            Value::Int(int) => int.to_i128() as i64,
             _ => 0,
         }
     }
@@ -1259,11 +1260,21 @@ pub(crate) mod jit_abi {
         }
     }
 
-    /// Writes `Ok(Value::int(v))` into the uninitialized result slot.
-    extern "C" fn return_int(out: *mut u8, v: i64) {
+    /// Writes `Ok(Value::Int(..))` of the given width and signedness into the
+    /// uninitialized result slot. `bits` is the inner result sign/zero-extended
+    /// to i64; `byte_width` ∈ {1,2,4,8} and `signed` pick the `IntValue` variant
+    /// (via `IntValue::wrap` — so width-8 `usize`/`isize` box as `U64`/`I64`,
+    /// matching the interpreter's own arithmetic).
+    extern "C" fn return_int(out: *mut u8, bits: i64, byte_width: u32, signed: u8) {
+        let value = if signed != 0 {
+            bits as i128
+        } else {
+            (bits as u64) as i128
+        };
+        let iv = xur_runtime::IntValue::wrap(value, signed != 0, byte_width as u8);
         // SAFETY: `out` is the uninitialized `RunResult<Value>` slot the VM set
         // up in `run_compiled`; the compiled code initializes it exactly once.
-        unsafe { (out as *mut RunResult<Value>).write(Ok(Value::int(v))) };
+        unsafe { (out as *mut RunResult<Value>).write(Ok(Value::Int(iv))) };
     }
 
     /// Writes `Ok(Value::float(v))` into the uninitialized result slot.
@@ -1301,37 +1312,60 @@ pub(crate) mod jit_abi {
         };
     }
 
+    /// The `(signed, byte_width)` an integer argument/result kind tag names, or
+    /// `None` for the float tag. Must match `NativeTy::tag` in xur-jit.
+    fn jit_int_kind(tag: u32) -> Option<(bool, u8)> {
+        match tag {
+            0 => Some((true, 1)),
+            1 => Some((true, 2)),
+            2 => Some((true, 4)),
+            3 => Some((true, 8)),
+            4 => Some((false, 1)),
+            5 => Some((false, 2)),
+            6 => Some((false, 4)),
+            7 => Some((false, 8)),
+            _ => None, // 8 = f64
+        }
+    }
+
     /// Calls the Xur function `def` with `n` arguments, reusing the normal VM
     /// dispatch (so decorators, the depth guard, and JIT re-entry all apply).
-    /// Each argument cell holds i64 bits, reinterpreted as an `f64` when its bit
-    /// in `arg_float_mask` is set; `result_is_float` says whether the caller
-    /// expects an `f64` result. Returns 1 and writes the result bits to
-    /// `*result` on success; returns 0 and writes the error to `*out` (the
-    /// caller then returns immediately).
+    /// Each argument cell holds the value extended to 8 bytes (an int sign/
+    /// zero-extended to i64, an f64 as its IEEE bits); `kinds[i]` is arg `i`'s
+    /// native kind tag (see `NativeTy::tag`), so the right `Value` is rebuilt.
+    /// `result_kind` is the kind the caller expects back. Returns 1 and writes
+    /// the result's bits to `*result` on success; returns 0 and writes the error
+    /// to `*out` (the caller then returns immediately).
     #[allow(clippy::too_many_arguments)]
     extern "C" fn call(
         interp: *mut u8,
         def: u32,
         args: *const i64,
         n: u32,
-        arg_float_mask: u64,
+        kinds: *const u32,
         result: *mut i64,
-        result_is_float: u8,
+        result_kind: u32,
         out: *mut u8,
     ) -> u8 {
         // SAFETY: `interp` is the live `*mut Interp` the VM passed for this
         // compiled call; it is not otherwise borrowed during the call.
         let interp = unsafe { &mut *(interp as *mut Interp) };
-        // SAFETY: `args` points at `n` contiguous 8-byte cells in the caller's
-        // stack slot (see the JIT's `Call` lowering); an f64 arg is stored as
-        // its IEEE bits, flagged in `arg_float_mask`.
+        // SAFETY: `args`/`kinds` point at `n` contiguous cells in the caller's
+        // stack slots (see the JIT's `Call` lowering).
         let args: Vec<Value> = (0..n as usize)
             .map(|i| {
                 let raw = unsafe { *args.add(i) };
-                if (arg_float_mask >> i) & 1 == 1 {
-                    Value::float(f64::from_bits(raw as u64))
-                } else {
-                    Value::int(raw)
+                let tag = unsafe { *kinds.add(i) };
+                match jit_int_kind(tag) {
+                    Some((signed, byte_width)) => {
+                        let value = if signed {
+                            raw as i128
+                        } else {
+                            (raw as u64) as i128
+                        };
+                        Value::Int(xur_runtime::IntValue::wrap(value, signed, byte_width))
+                    }
+                    None => Value::float(f64::from_bits(raw as u64)),
                 }
             })
             .collect();
@@ -1342,23 +1376,25 @@ pub(crate) mod jit_abi {
             Ok(callee) => interp.call_value(&callee, &args, Vec::new(), Span::default()),
             Err(e) => Err(e),
         };
+        let result_is_float = jit_int_kind(result_kind).is_none();
         match outcome {
-            Ok(Value::Int(iv)) if result_is_float == 0 => {
-                // SAFETY: `result` is the caller's result slot.
-                unsafe { *result = iv.to_i64().unwrap_or(0) };
+            Ok(Value::Int(iv)) if !result_is_float => {
+                // SAFETY: `result` is the caller's result slot; the caller
+                // narrows the i64 bits to the result width.
+                unsafe { *result = iv.to_i128() as i64 };
                 1
             }
-            Ok(Value::Float(fv)) if result_is_float != 0 => {
+            Ok(Value::Float(fv)) if result_is_float => {
                 // SAFETY: as above; the f64 is written as its IEEE bits, which
                 // the caller reads back with an f64 stack load.
                 unsafe { *result = fv.as_f64().to_bits() as i64 };
                 1
             }
             Ok(_) => {
-                let expected = if result_is_float == 0 {
-                    "an integer"
-                } else {
+                let expected = if result_is_float {
                     "a float"
+                } else {
+                    "an integer"
                 };
                 // SAFETY: `out` is the caller's result slot; it returns at once.
                 unsafe {
