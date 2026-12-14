@@ -658,6 +658,26 @@ XUR_PROFILE=flame.svg target/profiling/xur run script.xur
 `benchmark/` compares the interpreter against CPython with saved, timestamped
 results (`benchmark/run.sh`) and generates flamegraphs (`benchmark/flamegraph.sh`).
 
+### PGO (optimized release build)
+
+Release builds already use thin LTO. For a further, profile-guided step — the
+other half of what makes distro CPython fast — `benchmark/pgo-build.sh` builds
+an instrumented `xur`, runs a representative workload (the benchmark cases plus
+every standalone `example/lang` script, for broad coverage), and rebuilds with
+the collected profile:
+
+```sh
+rustup component add llvm-tools-preview   # once, for llvm-profdata
+./benchmark/pgo-build.sh                  # -> an optimized target/release/xur
+./benchmark/run.sh                        # measure it
+```
+
+On a recursive-`fib` (call-bound) workload this roughly halves the gap to
+CPython (~4.1× → ~2.3×), while the tight-loop and field cases stay about the
+same. PGO optimises whatever it profiles, so retune the workload in the script
+for your own hot paths. The result is **not** reproduced by a plain
+`cargo build --release` — re-run the script to refresh it.
+
 ### JIT (experimental)
 
 The `jit` feature adds a Cranelift JIT, off by default. Functions opt in with a
