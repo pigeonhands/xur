@@ -18,6 +18,8 @@ Build `xur` with the `jit` feature and run them:
   helper: the per-iteration call is a direct native call passing/returning f64.
 - `conv_{jit,interp}.xur` — int↔float conversions and float intrinsics
   (`to_float`/`sqrt`): native `fcvt`/`sqrt` instead of per-call method dispatch.
+- `fmod_{jit,interp}.xur` — a loop using float `%` (a native helper call, since
+  Cranelift has no `frem`).
 
 Both halves of each pair print the same result; only the time differs.
 
@@ -31,6 +33,7 @@ Both halves of each pair print the same result; only the time differs.
 | `float`| 200M      |       ~0.6 s |      ~26 s  | **~44×**  |
 | `float_call`| 200M |       ~1.1 s |      ~51 s  | **~46×**  |
 | `conv` | 50M       |       ~0.1 s |      ~49 s  | **~450×** |
+| `fmod` | 50M       |       ~1.0 s |      ~28 s  | **~28×**  |
 
 (The multipliers dropped a little from earlier because enabling LTO made the
 *interpreter* baseline faster; the native JIT times are unchanged.)
@@ -57,4 +60,5 @@ so a float-using function may call and be called. The numeric-conversion and
 float intrinsic methods also compile: `i64::to_float`, `f64::to_int` (the
 int↔float casts, matching Rust's `as`), and `f64`'s `sqrt`/`floor`/`ceil`/
 `round`/`abs` (`round` via a helper, to match the interpreter's half-away-from-
-zero rounding). Float `%`, `f32`, and heap values still interpret.
+zero rounding), and float `%` (a helper, since Cranelift has no `frem`). `f32`,
+narrower integer types, and heap values still interpret.

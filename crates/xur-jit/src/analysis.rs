@@ -56,13 +56,13 @@ fn is_comparison(op: BinOpKind) -> bool {
     )
 }
 
-/// Whether `op` is valid on `f64` operands in the kernel. Float `%` needs a
-/// libcall (no native Cranelift `frem`) and bitwise/shift ops aren't defined on
-/// floats, so those fall back to the interpreter.
+/// Whether `op` is valid on `f64` operands in the kernel. Float `%` lowers to a
+/// helper (there is no native Cranelift `frem`); bitwise/shift ops aren't
+/// defined on floats, so those fall back to the interpreter.
 fn float_binop_ok(op: BinOpKind) -> bool {
     matches!(
         op,
-        BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul | BinOpKind::Div
+        BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul | BinOpKind::Div | BinOpKind::Rem
     ) || is_comparison(op)
 }
 

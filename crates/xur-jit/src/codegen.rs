@@ -31,8 +31,9 @@ use xur_bytecode::{BinOpKind, Constant, Function, InstKind, Reg, Terminator, UnO
 
 use crate::analysis::{Analysis, NativeTy};
 use crate::{
-    HELPER_CALL, HELPER_ENTER, HELPER_EXIT, HELPER_FROUND, HELPER_RAISE, HELPER_RAISE_INT,
-    HELPER_REG_F64, HELPER_REG_I64, HELPER_RETURN_FLOAT, HELPER_RETURN_INT, JitError,
+    HELPER_CALL, HELPER_ENTER, HELPER_EXIT, HELPER_FREM, HELPER_FROUND, HELPER_RAISE,
+    HELPER_RAISE_INT, HELPER_REG_F64, HELPER_REG_I64, HELPER_RETURN_FLOAT, HELPER_RETURN_INT,
+    JitError,
 };
 
 /// The error message the interpreter (`xur-vm` `ops.rs`) raises for `x / 0`.
@@ -121,6 +122,9 @@ struct InnerCtx<'a> {
     /// `fn(f64) -> f64` — round half away from zero (Rust `f64::round`), for the
     /// `round` intrinsic; Cranelift's `nearest` rounds half to even instead.
     fround: FuncRef,
+    /// `fn(f64, f64) -> f64` — the float remainder `a % b`; Cranelift has no
+    /// native `frem`.
+    frem: FuncRef,
     /// In-group callees' inner entries, by `DefId` index (direct native calls).
     inner_refs: &'a HashMap<u32, FuncRef>,
     /// Each register's native type (i64 or f64), for picking int vs float ops.
@@ -203,6 +207,12 @@ pub(crate) fn build_inner(
     fround_sig.returns.push(AbiParam::new(types::F64));
     let fround_id = declare_import(module, HELPER_FROUND, &fround_sig)?;
 
+    let mut frem_sig = module.make_signature();
+    frem_sig.params.push(AbiParam::new(types::F64));
+    frem_sig.params.push(AbiParam::new(types::F64));
+    frem_sig.returns.push(AbiParam::new(types::F64));
+    let frem_id = declare_import(module, HELPER_FREM, &frem_sig)?;
+
     ctx.func.signature = inner_signature(module, &analysis.params, ret_ty);
     ctx.func.name = UserFuncName::user(0, inner_id.as_u32());
 
@@ -214,6 +224,7 @@ pub(crate) fn build_inner(
         let raise_int_ref = module.declare_func_in_func(raise_int_id, b.func);
         let call_ref = module.declare_func_in_func(call_id, b.func);
         let fround_ref = module.declare_func_in_func(fround_id, b.func);
+        let frem_ref = module.declare_func_in_func(frem_id, b.func);
 
         // Direct-call targets: an inner `FuncRef` for each in-group callee this
         // function calls (a `CallStatic` whose callee is a compiled member).
@@ -286,6 +297,7 @@ pub(crate) fn build_inner(
             raise_int: raise_int_ref,
             call: call_ref,
             fround: fround_ref,
+            frem: frem_ref,
             inner_refs: &inner_refs,
             types: reg_types,
             ret_ty,
@@ -606,6 +618,12 @@ fn emit_float_binary(
         BinOpKind::Sub => b.ins().fsub(l, r),
         BinOpKind::Mul => b.ins().fmul(l, r),
         BinOpKind::Div => b.ins().fdiv(l, r),
+        // No native `frem`; the helper is plain Rust `%` (so `% 0.0` is NaN,
+        // matching the interpreter — no zero guard).
+        BinOpKind::Rem => {
+            let call = b.ins().call(ctx.frem, &[l, r]);
+            b.inst_results(call)[0]
+        }
         BinOpKind::Eq => {
             let bit = b.ins().fcmp(FloatCC::Equal, l, r);
             b.ins().uextend(types::I64, bit)

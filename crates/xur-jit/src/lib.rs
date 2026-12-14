@@ -55,6 +55,10 @@ pub const HELPER_CALL: &str = "xur_jit_call";
 /// builtin uses). A helper because Cranelift's `nearest` rounds half to even.
 /// `fn(f64) -> f64`.
 pub const HELPER_FROUND: &str = "xur_jit_fround";
+/// The floating-point remainder `a % b` (Rust `f64::rem`, matching the
+/// interpreter: `% 0.0` is `NaN`, no raise). A helper because Cranelift has no
+/// native `frem`. `fn(f64, f64) -> f64`.
+pub const HELPER_FREM: &str = "xur_jit_frem";
 /// Enters a compiled activation: bumps the recursion-depth counter, or (on
 /// overflow) writes the "nested too deep" error to `err_out` and returns 0.
 /// `fn(interp, err_out) -> ok`.

@@ -1383,6 +1383,13 @@ pub(crate) mod jit_abi {
         x.round()
     }
 
+    /// The float remainder `a % b`, matching the interpreter's `%` on floats
+    /// (`% 0.0` is NaN, no raise). Cranelift has no native `frem`, so the JIT
+    /// emits a call to this.
+    extern "C" fn frem(a: f64, b: f64) -> f64 {
+        a % b
+    }
+
     /// Enters a compiled activation: bumps the recursion-depth counter, or (on
     /// overflow) writes the "nested too deep" error to `err_out` and returns 0
     /// without bumping (so no matching [`exit`] is owed). This is the sole depth
@@ -1426,6 +1433,7 @@ pub(crate) mod jit_abi {
             (xur_jit::HELPER_RAISE_INT, raise_int as *const u8),
             (xur_jit::HELPER_CALL, call as *const u8),
             (xur_jit::HELPER_FROUND, fround as *const u8),
+            (xur_jit::HELPER_FREM, frem as *const u8),
             (xur_jit::HELPER_ENTER, enter as *const u8),
             (xur_jit::HELPER_EXIT, exit as *const u8),
         ]

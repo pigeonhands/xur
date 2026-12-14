@@ -1907,6 +1907,29 @@ fn jit_int_abs_falls_back_and_is_correct() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_runs_compiled_float_remainder() {
+    use std::sync::atomic::Ordering;
+    // Float `%` compiles to a helper (no native frem). The result takes the
+    // sign of the dividend (Rust `%`), and `% 0.0` is NaN — not a raise, unlike
+    // integer `% 0`.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let prog = |a: &str, b: &str| {
+        format!(
+            "#[jit(always)] fn f(a: f64, b: f64) -> f64 {{ a % b }} \
+             fn main() {{ std::io::println(\"{{}}\", f({a}, {b})); }}"
+        )
+    };
+    assert_eq!(run(&prog("5.5", "2.0")), Ok("1.5\n".into()));
+    assert_eq!(run(&prog("0.0 - 5.5", "2.0")), Ok("-1.5\n".into()));
+    assert!(run(&prog("5.5", "0.0")).is_ok()); // NaN, not an error
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "f should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_deep_recursion_raises_instead_of_crashing() {
     // Infinite recursion in a compiled function must hit the depth guard and
     // raise, not overflow the real stack. Run on a program-sized stack (as a

@@ -1,0 +1,17 @@
+// A tight loop using float `%`, which `#[jit(always)]` lowers to a native
+// helper call (Cranelift has no `frem` instruction). Bit-for-bit identical to
+// `fmod_interp.xur`.
+#[jit(always)]
+fn compute(n: i64) -> f64 {
+    let acc = 0.0;
+    let i = 0;
+    while i < n {
+        acc = acc + i.to_float() % 7.0;
+        i = i + 1;
+    }
+    acc
+}
+
+fn main() {
+    std::io::println("{}", compute(50000000));
+}
