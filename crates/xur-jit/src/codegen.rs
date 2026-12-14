@@ -31,8 +31,8 @@ use xur_bytecode::{BinOpKind, Constant, Function, InstKind, Reg, Terminator, UnO
 
 use crate::analysis::{Analysis, NativeTy};
 use crate::{
-    HELPER_CALL, HELPER_ENTER, HELPER_EXIT, HELPER_RAISE, HELPER_RAISE_INT, HELPER_REG_F64,
-    HELPER_REG_I64, HELPER_RETURN_FLOAT, HELPER_RETURN_INT, JitError,
+    HELPER_CALL, HELPER_ENTER, HELPER_EXIT, HELPER_FROUND, HELPER_RAISE, HELPER_RAISE_INT,
+    HELPER_REG_F64, HELPER_REG_I64, HELPER_RETURN_FLOAT, HELPER_RETURN_INT, JitError,
 };
 
 /// The error message the interpreter (`xur-vm` `ops.rs`) raises for `x / 0`.
@@ -118,6 +118,9 @@ struct InnerCtx<'a> {
     /// -> ok` — the call trampoline, for callees that aren't in the compiled
     /// group. The mask/flag carry which args and the result are f64.
     call: FuncRef,
+    /// `fn(f64) -> f64` — round half away from zero (Rust `f64::round`), for the
+    /// `round` intrinsic; Cranelift's `nearest` rounds half to even instead.
+    fround: FuncRef,
     /// In-group callees' inner entries, by `DefId` index (direct native calls).
     inner_refs: &'a HashMap<u32, FuncRef>,
     /// Each register's native type (i64 or f64), for picking int vs float ops.
@@ -195,6 +198,11 @@ pub(crate) fn build_inner(
     call_sig.returns.push(AbiParam::new(types::I8));
     let call_id = declare_import(module, HELPER_CALL, &call_sig)?;
 
+    let mut fround_sig = module.make_signature();
+    fround_sig.params.push(AbiParam::new(types::F64));
+    fround_sig.returns.push(AbiParam::new(types::F64));
+    let fround_id = declare_import(module, HELPER_FROUND, &fround_sig)?;
+
     ctx.func.signature = inner_signature(module, &analysis.params, ret_ty);
     ctx.func.name = UserFuncName::user(0, inner_id.as_u32());
 
@@ -205,6 +213,7 @@ pub(crate) fn build_inner(
         let raise_ref = module.declare_func_in_func(raise_id, b.func);
         let raise_int_ref = module.declare_func_in_func(raise_int_id, b.func);
         let call_ref = module.declare_func_in_func(call_id, b.func);
+        let fround_ref = module.declare_func_in_func(fround_id, b.func);
 
         // Direct-call targets: an inner `FuncRef` for each in-group callee this
         // function calls (a `CallStatic` whose callee is a compiled member).
@@ -276,6 +285,7 @@ pub(crate) fn build_inner(
             raise: raise_ref,
             raise_int: raise_int_ref,
             call: call_ref,
+            fround: fround_ref,
             inner_refs: &inner_refs,
             types: reg_types,
             ret_ty,
@@ -475,6 +485,19 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
             let v = b.use_var(vars[src.0 as usize]);
             b.def_var(vars[dst.0 as usize], v);
         }
+        // A zero-arg numeric intrinsic on a native receiver (`x.to_float()`,
+        // `x.sqrt()`, …); analysis restricts which (receiver, method) pairs
+        // reach here.
+        InstKind::MethodCall {
+            dst,
+            receiver,
+            method,
+            ..
+        } => {
+            let x = b.use_var(vars[receiver.0 as usize]);
+            let v = emit_numeric_intrinsic(b, ctx, method.as_str(), x);
+            b.def_var(vars[dst.0 as usize], v);
+        }
         // A `check` against a register's own native type is a no-op natively.
         InstKind::CheckType { .. } => {}
         InstKind::Unary { dst, op, src } => {
@@ -498,6 +521,32 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
             b.def_var(vars[dst.0 as usize], v);
         }
         _ => unreachable!("is_supported restricts the instructions"),
+    }
+}
+
+/// Emits a zero-arg numeric intrinsic method on the native receiver `x`. The
+/// conversions match Rust's `as` (the interpreter's semantics): `to_int` is
+/// saturating with `NaN -> 0` (`fcvt_to_sint_sat`), `to_float` is exact for the
+/// i64 range. `round` calls a helper because Cranelift's `nearest` rounds half
+/// to even while the `Float::round` builtin rounds half away from zero.
+fn emit_numeric_intrinsic(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    method: &str,
+    x: Value,
+) -> Value {
+    match method {
+        "to_float" => b.ins().fcvt_from_sint(types::F64, x),
+        "to_int" => b.ins().fcvt_to_sint_sat(types::I64, x),
+        "floor" => b.ins().floor(x),
+        "ceil" => b.ins().ceil(x),
+        "abs" => b.ins().fabs(x),
+        "sqrt" => b.ins().sqrt(x),
+        "round" => {
+            let call = b.ins().call(ctx.fround, &[x]);
+            b.inst_results(call)[0]
+        }
+        _ => unreachable!("analysis restricts intrinsics"),
     }
 }
 

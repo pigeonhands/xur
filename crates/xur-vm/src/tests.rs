@@ -1820,6 +1820,91 @@ fn jit_example_float_compose_runs() {
     assert_eq!(run(src), Ok("25\n".into()));
 }
 
+#[test]
+fn jit_example_conversions_runs() {
+    let src = include_str!("../../../example/jit/conversions.xur");
+    assert_eq!(run(src), Ok("5\n1250\n".into()));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_runs_numeric_intrinsics() {
+    use std::sync::atomic::Ordering;
+    // `to_float` + the native float ops, all compiled.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn go(n: i64, x: f64) -> f64 {
+            n.to_float() + x.sqrt() + x.floor() + x.ceil() + x.abs()
+        }
+        fn main() { let neg = 0.0 - 4.0; std::io::println(\"{}\", go(2, 9.0) + neg.abs()); }";
+    // 2 + 3 + 9 + 9 + 9 (+ |-4| = 4) = 36
+    assert_eq!(run(src), Ok("36\n".into()));
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "go should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_float_to_int_matches_rust_as() {
+    // `to_int` is Rust `x as i64`: truncate toward zero, saturate out of range,
+    // NaN -> 0 (Cranelift `fcvt_to_sint_sat`).
+    let prog = |v: &str| {
+        format!(
+            "#[jit(always)] fn f(x: f64) -> i64 {{ x.to_int() }} \
+             fn main() {{ std::io::println(\"{{}}\", f({v})); }}"
+        )
+    };
+    assert_eq!(run(&prog("3.9")), Ok("3\n".into()));
+    assert_eq!(run(&prog("-3.9")), Ok("-3\n".into()));
+    // 1e20 > i64::MAX, so `to_int` saturates (xur has no exponent literals).
+    assert_eq!(
+        run(&prog("100000000000000000000.0")),
+        Ok(format!("{}\n", i64::MAX))
+    );
+    assert_eq!(
+        run(&prog("0.0 - 100000000000000000000.0")),
+        Ok(format!("{}\n", i64::MIN))
+    );
+    let nan = "#[jit(always)] fn f(x: f64) -> i64 { x.to_int() } \
+               fn main() { let z = 0.0; std::io::println(\"{}\", f(z / z)); }";
+    assert_eq!(run(nan), Ok("0\n".into()));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_float_round_is_half_away_from_zero() {
+    // Matches the `Float::round` builtin (Rust `f64::round`), NOT Cranelift's
+    // `nearest` (which rounds half to even: 2.5 -> 2).
+    let prog = |v: &str| {
+        format!(
+            "#[jit(always)] fn f(x: f64) -> f64 {{ x.round() }} \
+             fn main() {{ std::io::println(\"{{}}\", f({v})); }}"
+        )
+    };
+    assert_eq!(run(&prog("2.5")), Ok("3\n".into()));
+    assert_eq!(run(&prog("3.5")), Ok("4\n".into()));
+    assert_eq!(run(&prog("-2.5")), Ok("-3\n".into()));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_int_abs_falls_back_and_is_correct() {
+    // `Int::abs` raises on overflow, so it's deliberately NOT a kernel
+    // intrinsic: the function falls back to the interpreter. (Were it wrongly
+    // accepted, codegen would emit `fabs` on an i64 and the compile would fail,
+    // still falling back — so this asserts the result, which must be correct
+    // either way. The analysis-level rejection is covered by a unit test. The
+    // global `JIT_RUNS` counter can't prove non-execution under parallel tests.)
+    let src = "
+        #[jit(always)]
+        fn f(n: i64) -> i64 { n.abs() }
+        fn main() { let neg = 0 - 5; std::io::println(\"{}\", f(neg)); }";
+    assert_eq!(run(src), Ok("5\n".into()));
+}
+
 #[cfg(feature = "jit")]
 #[test]
 fn jit_deep_recursion_raises_instead_of_crashing() {

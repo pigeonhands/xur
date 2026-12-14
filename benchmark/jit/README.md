@@ -16,6 +16,8 @@ Build `xur` with the `jit` feature and run them:
 - `float_{jit,interp}.xur` — a tight f64 loop (native SSE arithmetic).
 - `float_call_{jit,interp}.xur` — a tight f64 loop whose body *calls* an f64
   helper: the per-iteration call is a direct native call passing/returning f64.
+- `conv_{jit,interp}.xur` — int↔float conversions and float intrinsics
+  (`to_float`/`sqrt`): native `fcvt`/`sqrt` instead of per-call method dispatch.
 
 Both halves of each pair print the same result; only the time differs.
 
@@ -28,6 +30,7 @@ Both halves of each pair print the same result; only the time differs.
 | `fib`  | fib(35)   |       ~0.14 s|      ~6 s   | **~42×**  |
 | `float`| 200M      |       ~0.6 s |      ~26 s  | **~44×**  |
 | `float_call`| 200M |       ~1.1 s |      ~51 s  | **~46×**  |
+| `conv` | 50M       |       ~0.1 s |      ~49 s  | **~450×** |
 
 (The multipliers dropped a little from earlier because enabling LTO made the
 *interpreter* baseline faster; the native JIT times are unchanged.)
@@ -50,5 +53,8 @@ comparisons, control flow, direct calls to statically-known functions (self-
 and mutual recursion included), and `f64` arithmetic/comparisons (an i64 and an
 f64 register may coexist in one function). `f64` values now cross calls — both
 as arguments and as results, through direct native calls and the trampoline —
-so a float-using function may call and be called. Float `%`, `f32`, and heap
-values still interpret.
+so a float-using function may call and be called. The numeric-conversion and
+float intrinsic methods also compile: `i64::to_float`, `f64::to_int` (the
+int↔float casts, matching Rust's `as`), and `f64`'s `sqrt`/`floor`/`ceil`/
+`round`/`abs` (`round` via a helper, to match the interpreter's half-away-from-
+zero rounding). Float `%`, `f32`, and heap values still interpret.

@@ -66,6 +66,31 @@ fn float_binop_ok(op: BinOpKind) -> bool {
     ) || is_comparison(op)
 }
 
+/// The native result type of a supported zero-argument numeric intrinsic method
+/// on a native receiver, or `None` if the kernel doesn't handle that pair. A
+/// method call on a primitive `i64`/`f64` always resolves to the std `Int`/
+/// `Float` builtin (primitive method dispatch can't be shadowed), so matching on
+/// the receiver's native type plus the name is sound. `Int::abs` is excluded —
+/// it raises on `i64::MIN`, so it isn't in this cut.
+fn numeric_intrinsic(recv: NativeTy, method: &str) -> Option<NativeTy> {
+    match (recv, method) {
+        (NativeTy::I64, "to_float") => Some(NativeTy::F64),
+        (NativeTy::F64, "to_int") => Some(NativeTy::I64),
+        (NativeTy::F64, "floor" | "ceil" | "round" | "abs" | "sqrt") => Some(NativeTy::F64),
+        _ => None,
+    }
+}
+
+/// Whether `method` names a numeric intrinsic for *some* receiver. Used by the
+/// structural gate (before register types are known); the receiver-specific
+/// validity is enforced in [`register_types`] once inference types the receiver.
+fn is_intrinsic_name(method: &str) -> bool {
+    matches!(
+        method,
+        "to_float" | "to_int" | "floor" | "ceil" | "round" | "abs" | "sqrt"
+    )
+}
+
 /// The result of analysing a function for compilation, produced once by
 /// [`analyze`] and reused by the builders: the native type of every register,
 /// and the parameter and return native types (for the inner signature).
@@ -245,6 +270,22 @@ fn register_types(function: &Function, source: &dyn FnSource) -> Option<Vec<Nati
                     InstKind::CallStatic { dst, def, .. } => {
                         (dst.0 as usize, Some(call_result_ty(def.as_u32(), source)?))
                     }
+                    // A numeric intrinsic's result type follows the receiver's
+                    // native type. Revisit on a later pass if the receiver isn't
+                    // typed yet; an unsupported pair (e.g. `i64::abs`) makes the
+                    // function uncompilable.
+                    InstKind::MethodCall {
+                        dst,
+                        receiver,
+                        method,
+                        ..
+                    } => match types[receiver.0 as usize] {
+                        None => continue,
+                        Some(recv) => (
+                            dst.0 as usize,
+                            Some(numeric_intrinsic(recv, method.as_str())?),
+                        ),
+                    },
                     // `CheckType` has no destination.
                     InstKind::CheckType { .. } => continue,
                     _ => continue,
@@ -333,6 +374,14 @@ fn inst_supported(kind: &InstKind) -> bool {
         // group-membership decision in `codegen`). `Def`/`Call` (a function used
         // as a value, or an indirect call) fall back to the interpreter.
         InstKind::CallStatic { type_args, .. } => type_args.is_empty(),
+        // A zero-arg numeric intrinsic (`x.to_float()`, `x.sqrt()`, …). A method
+        // on a primitive always resolves to the std builtin, so the name gates
+        // it here and the (receiver type, method) pair is validated once the
+        // receiver's native type is inferred (`register_types`). Any other
+        // method, or one with arguments, falls back.
+        InstKind::MethodCall { method, args, .. } => {
+            args.is_empty() && is_intrinsic_name(method.as_str())
+        }
         _ => false,
     }
 }

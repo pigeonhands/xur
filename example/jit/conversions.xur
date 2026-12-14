@@ -1,0 +1,22 @@
+// Numeric conversions and float math run natively under the JIT. The
+// int<->float conversions are the std methods `to_float` and `to_int` (matching
+// Rust's `as`: `to_int` truncates toward zero and saturates, NaN -> 0), and
+// `sqrt`/`floor`/`ceil`/`round`/`abs` lower to native float instructions.
+// (`round` rounds half away from zero, like the interpreter.) The same code
+// runs in the interpreter without the `jit` feature, with identical results.
+
+#[jit(always)]
+fn hypot(a: f64, b: f64) -> f64 {
+    (a * a + b * b).sqrt()
+}
+
+// Dollars to whole cents: multiply, round to the nearest cent, convert to int.
+#[jit(always)]
+fn to_cents(dollars: f64) -> i64 {
+    (dollars * 100.0).round().to_int()
+}
+
+fn main() {
+    std::io::println("{}", hypot(3.0, 4.0)); // 5
+    std::io::println("{}", to_cents(12.5)); // 1250
+}

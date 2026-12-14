@@ -1376,6 +1376,13 @@ pub(crate) mod jit_abi {
         }
     }
 
+    /// Rounds `x` half away from zero, matching the `Float::round` builtin
+    /// (Rust `f64::round`). Cranelift's `nearest` rounds half to even, so the
+    /// JIT emits a call to this for `x.round()`.
+    extern "C" fn fround(x: f64) -> f64 {
+        x.round()
+    }
+
     /// Enters a compiled activation: bumps the recursion-depth counter, or (on
     /// overflow) writes the "nested too deep" error to `err_out` and returns 0
     /// without bumping (so no matching [`exit`] is owed). This is the sole depth
@@ -1418,6 +1425,7 @@ pub(crate) mod jit_abi {
             (xur_jit::HELPER_RAISE, raise as *const u8),
             (xur_jit::HELPER_RAISE_INT, raise_int as *const u8),
             (xur_jit::HELPER_CALL, call as *const u8),
+            (xur_jit::HELPER_FROUND, fround as *const u8),
             (xur_jit::HELPER_ENTER, enter as *const u8),
             (xur_jit::HELPER_EXIT, exit as *const u8),
         ]

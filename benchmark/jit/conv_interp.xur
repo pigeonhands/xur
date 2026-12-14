@@ -1,0 +1,16 @@
+// The same conversion + sqrt loop as `conv_jit.xur` but without
+// `#[jit(always)]`, so it runs in the interpreter — the baseline for the
+// numeric-intrinsic comparison.
+fn compute(n: i64) -> f64 {
+    let acc = 0.0;
+    let i = 0;
+    while i < n {
+        acc = acc + i.to_float().sqrt();
+        i = i + 1;
+    }
+    acc
+}
+
+fn main() {
+    std::io::println("{}", compute(50000000));
+}

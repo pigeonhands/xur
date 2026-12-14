@@ -51,6 +51,10 @@ pub const HELPER_RAISE_INT: &str = "xur_jit_raise_int";
 /// `*result` on success; returns 0 and writes the error to `*out` on failure.
 /// `fn(interp, def, args, n, arg_float_mask, result, result_is_float, out) -> ok`.
 pub const HELPER_CALL: &str = "xur_jit_call";
+/// Rounds an `f64` half away from zero (Rust `f64::round`, which the `Float`
+/// builtin uses). A helper because Cranelift's `nearest` rounds half to even.
+/// `fn(f64) -> f64`.
+pub const HELPER_FROUND: &str = "xur_jit_fround";
 /// Enters a compiled activation: bumps the recursion-depth counter, or (on
 /// overflow) writes the "nested too deep" error to `err_out` and returns 0.
 /// `fn(interp, err_out) -> ok`.
@@ -449,6 +453,28 @@ mod tests {
         // `>>` is arithmetic for signed i64 (sign-extends).
         assert_eq!(run(&mut jit, &shr, vec![-8, 1, 0]), -4);
         assert_eq!(run(&mut jit, &shr, vec![256, 2, 0]), 64);
+    }
+
+    #[test]
+    fn an_int_abs_intrinsic_is_unsupported() {
+        // `i64::abs` raises on overflow, so it is not a kernel intrinsic: a
+        // `MethodCall` to it makes the function uncompilable (it falls back).
+        // `f64` intrinsics (to_float/sqrt/…) are covered by the xur-vm e2e
+        // tests, which can exercise the real f64 ABI.
+        let mut jit = jit();
+        let f = int_fn(
+            1,
+            2,
+            vec![InstKind::MethodCall {
+                dst: Reg(1),
+                receiver: Reg(0),
+                method: xur_span::Symbol::intern("abs"),
+                args: Vec::new(),
+            }],
+            Reg(1),
+        );
+        let source = TestFns(HashMap::from([(0u32, f)]));
+        assert!(jit.compile_group(0, &source).is_err());
     }
 
     #[test]

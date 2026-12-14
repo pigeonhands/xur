@@ -1,0 +1,18 @@
+// Conversion + float-intrinsic throughput: each iteration converts the i64
+// counter to f64 and takes a square root. `#[jit(always)]` lowers `to_float`
+// and `sqrt` to native instructions (no method dispatch, no boxing).
+// Bit-for-bit identical to `conv_interp.xur`.
+#[jit(always)]
+fn compute(n: i64) -> f64 {
+    let acc = 0.0;
+    let i = 0;
+    while i < n {
+        acc = acc + i.to_float().sqrt();
+        i = i + 1;
+    }
+    acc
+}
+
+fn main() {
+    std::io::println("{}", compute(50000000));
+}
