@@ -726,6 +726,59 @@ impl<'s> Interp<'s> {
                 let value = frame.get(*src).clone();
                 frame.set(*dst, value);
             }
+            InstKind::Binary { dst, op, lhs, rhs } => {
+                let value = self.binary(*op, frame.get(*lhs), frame.get(*rhs))?;
+                frame.set(*dst, value);
+            }
+            InstKind::CallStatic {
+                dst,
+                def,
+                args,
+                type_args,
+            } => {
+                // Fused `Def`+`Call`: the callee is a known `DefId`, so no
+                // function value is materialised. Dispatch is identical (via
+                // `maybe_decorated` + `call_value`) so decorators and generic
+                // type-args behave exactly as the general call.
+                let args = frame.values(args);
+                let type_args = resolve_type_args(frame, type_args);
+                let callee = self.maybe_decorated(*def)?;
+                let value = self.call_value(&callee, &args, type_args, span)?;
+                frame.set(*dst, value);
+            }
+            InstKind::Field { dst, base, field } => {
+                let value = self.field(frame.get(*base), *field)?;
+                frame.set(*dst, value);
+            }
+            InstKind::SetField {
+                dst,
+                base,
+                field,
+                value,
+            } => {
+                let new = frame.get(*value).clone();
+                if dst == base {
+                    // Assigning to a local's field (lowering guarantees dst ==
+                    // base here): mutate the struct in place.
+                    self.set_field_in_place(frame, *base, *field, new)?;
+                } else {
+                    let updated = self.set_field(frame.get(*base), *field, new)?;
+                    frame.set(*dst, updated);
+                }
+            }
+            _ => return self.exec_cold(frame, inst, span),
+        }
+        Ok(())
+    }
+
+    /// The cold instruction handlers — every kind the hot inner loops don't
+    /// touch. Kept out-of-line (`#[cold]`/`#[inline(never)]`) so the hot `exec`
+    /// (and the `run_frame` loop it inlines into) stays a tight dispatch over
+    /// the few hot kinds instead of a ~300-line match that bloats the loop.
+    #[cold]
+    #[inline(never)]
+    fn exec_cold(&mut self, frame: &mut Frame<'_>, inst: &InstKind, span: Span) -> RunResult<()> {
+        match inst {
             InstKind::Def { dst, def } => {
                 let value = match *def {
                     DefRef::Fn(def) => self.maybe_decorated(def)?,
@@ -742,10 +795,6 @@ impl<'s> Interp<'s> {
                 let value = crate::ops::unary(*op, coerced.as_ref().unwrap_or(operand))?;
                 frame.set(*dst, value);
             }
-            InstKind::Binary { dst, op, lhs, rhs } => {
-                let value = self.binary(*op, frame.get(*lhs), frame.get(*rhs))?;
-                frame.set(*dst, value);
-            }
             InstKind::Call {
                 dst,
                 callee,
@@ -755,22 +804,6 @@ impl<'s> Interp<'s> {
                 let callee = frame.get(*callee).clone();
                 let args = frame.values(args);
                 let type_args = resolve_type_args(frame, type_args);
-                let value = self.call_value(&callee, &args, type_args, span)?;
-                frame.set(*dst, value);
-            }
-            InstKind::CallStatic {
-                dst,
-                def,
-                args,
-                type_args,
-            } => {
-                // Fused `Def`+`Call`: the callee is a known `DefId`, so no
-                // function value is materialised. Dispatch is identical (via
-                // `maybe_decorated` + `call_value`) so decorators and generic
-                // type-args behave exactly as the general call.
-                let args = frame.values(args);
-                let type_args = resolve_type_args(frame, type_args);
-                let callee = self.maybe_decorated(*def)?;
                 let value = self.call_value(&callee, &args, type_args, span)?;
                 frame.set(*dst, value);
             }
@@ -826,26 +859,6 @@ impl<'s> Interp<'s> {
                 let args = frame.values(args);
                 let value = self.call_method(receiver, *method, &args, span)?;
                 frame.set(*dst, value);
-            }
-            InstKind::Field { dst, base, field } => {
-                let value = self.field(frame.get(*base), *field)?;
-                frame.set(*dst, value);
-            }
-            InstKind::SetField {
-                dst,
-                base,
-                field,
-                value,
-            } => {
-                let new = frame.get(*value).clone();
-                if dst == base {
-                    // Assigning to a local's field (lowering guarantees dst ==
-                    // base here): mutate the struct in place.
-                    self.set_field_in_place(frame, *base, *field, new)?;
-                } else {
-                    let updated = self.set_field(frame.get(*base), *field, new)?;
-                    frame.set(*dst, updated);
-                }
             }
             InstKind::Index { dst, base, index } => {
                 let value = crate::ops::index(frame.get(*base), frame.get(*index))?;
@@ -1043,6 +1056,15 @@ impl<'s> Interp<'s> {
                 frame.set(*dst, Value::Int((*addr).into()));
             }
             InstKind::Error { message } => return Err(RuntimeError::new(message.clone())),
+            // The hot kinds are handled inline by `exec` and never delegate here.
+            InstKind::Const { .. }
+            | InstKind::Copy { .. }
+            | InstKind::Binary { .. }
+            | InstKind::CallStatic { .. }
+            | InstKind::Field { .. }
+            | InstKind::SetField { .. } => {
+                unreachable!("hot instruction kinds are handled by `exec`")
+            }
         }
         Ok(())
     }
