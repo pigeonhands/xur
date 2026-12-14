@@ -12,6 +12,8 @@ use xur_bytecode::{
     BinOpKind, Constant, FloatKind, Function, InstKind, IntKind, PrimTy, RtType, Terminator, UnOp,
 };
 
+use crate::FnSource;
+
 /// The native representation of a register: a 64-bit integer (also booleans,
 /// as `0`/`1`) or a 64-bit float. xur has no implicit int/float coercion, so a
 /// register's type is fixed and every operation's operands share it.
@@ -76,8 +78,22 @@ pub(crate) struct Analysis {
 /// Whether the JIT can compile `function` (see [`analyze`]). This is a
 /// per-function check; whether a given `Call` becomes a direct native call or a
 /// trampoline is decided per call site at build time (by group membership).
-pub(crate) fn is_supported(function: &Function) -> bool {
-    analyze(function).is_some()
+pub(crate) fn is_supported(function: &Function, source: &dyn FnSource) -> bool {
+    analyze(function, source).is_some()
+}
+
+/// The native type a `CallStatic` to `def` yields. A fetchable callee is typed
+/// by its **declared** return type (so an `f64`-returning callee gives an `f64`
+/// result); an absent or non-native declared return means the caller can't type
+/// the result, so it isn't compilable. A non-fetchable callee (native /
+/// `#[jit(never)]` / missing) goes through the trampoline, whose result is taken
+/// as `i64` unless the caller's own inference says otherwise — so default to
+/// `i64` here (the common case) and let a mismatch surface at runtime.
+fn call_result_ty(def: u32, source: &dyn FnSource) -> Option<NativeTy> {
+    match source.get(def) {
+        None => Some(NativeTy::I64),
+        Some(callee) => callee.ret_type.as_ref().and_then(native_ty),
+    }
 }
 
 /// The native types of a function's parameters (from their declared types) and
@@ -98,7 +114,7 @@ fn signature_types_from(function: &Function, types: &[NativeTy]) -> (Vec<NativeT
 /// operands of a binary op share a type, `f64` only appears in the ops it
 /// supports, and — in this first float cut — a function that uses `f64` must be
 /// call-free.
-pub(crate) fn analyze(function: &Function) -> Option<Analysis> {
+pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Analysis> {
     if function.captures != 0 || !function.type_params.is_empty() {
         return None;
     }
@@ -126,7 +142,7 @@ pub(crate) fn analyze(function: &Function) -> Option<Analysis> {
             return None;
         }
     }
-    let types = register_types(function)?;
+    let types = register_types(function, source)?;
 
     // Type-level checks over every operation.
     let mut has_call = false;
@@ -187,7 +203,7 @@ pub(crate) fn analyze(function: &Function) -> Option<Analysis> {
 /// and constants) through copies and arithmetic. Returns `None` if a register
 /// is used with two conflicting types (invalid code the JIT won't touch). Dead
 /// registers that never receive a type default to `i64` (their type is unused).
-fn register_types(function: &Function) -> Option<Vec<NativeTy>> {
+fn register_types(function: &Function, source: &dyn FnSource) -> Option<Vec<NativeTy>> {
     let n = function.registers as usize;
     let mut types: Vec<Option<NativeTy>> = vec![None; n];
     // Seed the parameters from their declared types.
@@ -234,9 +250,12 @@ fn register_types(function: &Function) -> Option<Vec<NativeTy>> {
                         };
                         (dst.0 as usize, ty)
                     }
-                    // This cut: calls return i64 (a function that uses f64 is
-                    // rejected if it calls, so a call result is always i64).
-                    InstKind::CallStatic { dst, .. } => (dst.0 as usize, Some(NativeTy::I64)),
+                    // A call's result takes the callee's return native type; a
+                    // callee whose declared return isn't native makes this
+                    // function uncompilable (the result can't live in a register).
+                    InstKind::CallStatic { dst, def, .. } => {
+                        (dst.0 as usize, Some(call_result_ty(def.as_u32(), source)?))
+                    }
                     // `CheckType` has no destination.
                     InstKind::CheckType { .. } => continue,
                     _ => continue,

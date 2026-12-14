@@ -168,7 +168,9 @@ impl Jit {
         // `collect_group`, so this is `Some`).
         let analyses: Vec<analysis::Analysis> = members
             .iter()
-            .map(|(_, f)| analysis::analyze(f).expect("collect_group kept only supported fns"))
+            .map(|(_, f)| {
+                analysis::analyze(f, source).expect("collect_group kept only supported fns")
+            })
             .collect();
 
         // Declare every member's inner + wrapper up front, so a member's inner
@@ -241,7 +243,7 @@ fn collect_group(entry: u32, source: &dyn FnSource) -> Result<Vec<u32>, JitError
             }
             continue;
         };
-        if !analysis::is_supported(&function) {
+        if !analysis::is_supported(&function, source) {
             if def == entry {
                 return Err(JitError::Unsupported(function.name.clone()));
             }
