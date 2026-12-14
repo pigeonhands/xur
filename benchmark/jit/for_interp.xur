@@ -1,0 +1,14 @@
+// The same integer-range `for` loop as `for_jit.xur` but without
+// `#[jit(always)]`, so it runs in the interpreter (a heap range iterator and a
+// `Next` per step) — the baseline for the for-loop comparison.
+fn compute(n: i64) -> i64 {
+    let acc = 0;
+    for i in 0..n {
+        acc = acc + i * (i & 7);
+    }
+    acc
+}
+
+fn main() {
+    std::io::println("{}", compute(200000000));
+}

@@ -1,0 +1,15 @@
+// A `for` loop over an integer range, which `#[jit(always)]` folds into a
+// native counted loop — the iterator never becomes a heap object, and the body
+// is native i64 arithmetic. Bit-for-bit identical to `for_interp.xur`.
+#[jit(always)]
+fn compute(n: i64) -> i64 {
+    let acc = 0;
+    for i in 0..n {
+        acc = acc + i * (i & 7);
+    }
+    acc
+}
+
+fn main() {
+    std::io::println("{}", compute(200000000));
+}

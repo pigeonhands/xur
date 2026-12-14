@@ -20,6 +20,8 @@ Build `xur` with the `jit` feature and run them:
   (`to_float`/`sqrt`): native `fcvt`/`sqrt` instead of per-call method dispatch.
 - `fmod_{jit,interp}.xur` — a loop using float `%` (a native helper call, since
   Cranelift has no `frem`).
+- `for_{jit,interp}.xur` — a `for i in 0..n` loop, folded into a native counted
+  loop (no heap range iterator, no `Next` per step).
 
 Both halves of each pair print the same result; only the time differs.
 
@@ -34,6 +36,7 @@ Both halves of each pair print the same result; only the time differs.
 | `float_call`| 200M |       ~1.1 s |      ~51 s  | **~46×**  |
 | `conv` | 50M       |       ~0.1 s |      ~49 s  | **~450×** |
 | `fmod` | 50M       |       ~1.0 s |      ~28 s  | **~28×**  |
+| `for`  | 200M      |       ~0.2 s |      ~15 s  | **~77×**  |
 
 (The multipliers dropped a little from earlier because enabling LTO made the
 *interpreter* baseline faster; the native JIT times are unchanged.)
@@ -60,5 +63,9 @@ so a float-using function may call and be called. The numeric-conversion and
 float intrinsic methods also compile: `i64::to_float`, `f64::to_int` (the
 int↔float casts, matching Rust's `as`), and `f64`'s `sqrt`/`floor`/`ceil`/
 `round`/`abs` (`round` via a helper, to match the interpreter's half-away-from-
-zero rounding), and float `%` (a helper, since Cranelift has no `frem`). `f32`,
-narrower integer types, and heap values still interpret.
+zero rounding), and float `%` (a helper, since Cranelift has no `frem`). An
+integer-range `for` loop (`for i in a..b` / `a..=b`) compiles too: the range
+iterator is folded into a native i64 counter rather than a heap iterator, so
+there is no per-step `Next`/boxing (`break`/`continue` work, being plain jumps).
+`f32`, narrower integer types, and heap values (incl. list/string iteration)
+still interpret.

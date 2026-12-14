@@ -1,0 +1,18 @@
+// A `for` loop over an integer range compiles to a native counted loop under
+// the JIT: the range iterator is folded into a machine register rather than
+// becoming a heap object advanced one `Value` at a time. (`break`/`continue`
+// work too — they're ordinary jumps.) Without the `jit` feature the same code
+// runs in the interpreter, with the identical result.
+
+#[jit(always)]
+fn triangular(n: i64) -> i64 {
+    let total = 0;
+    for i in 1..=n {
+        total = total + i;
+    }
+    total
+}
+
+fn main() {
+    std::io::println("{}", triangular(100)); // 1 + 2 + ... + 100 = 5050
+}

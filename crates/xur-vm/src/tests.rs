@@ -1826,6 +1826,12 @@ fn jit_example_conversions_runs() {
     assert_eq!(run(src), Ok("5\n1250\n".into()));
 }
 
+#[test]
+fn jit_example_range_sum_runs() {
+    let src = include_str!("../../../example/jit/range_sum.xur");
+    assert_eq!(run(src), Ok("5050\n".into()));
+}
+
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_numeric_intrinsics() {
@@ -1926,6 +1932,73 @@ fn jit_runs_compiled_float_remainder() {
         crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
         "f should have run as native JIT code"
     );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_runs_a_compiled_for_range_loop() {
+    use std::sync::atomic::Ordering;
+    // `for i in 0..n` folds the heap iterator into a native counter.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn sum(n: i64) -> i64 {
+            let s = 0;
+            for i in 0..n { s = s + i; }
+            s
+        }
+        fn main() { std::io::println(\"{}\", sum(100)); }";
+    assert_eq!(run(src), Ok("4950\n".into())); // 0 + 1 + ... + 99
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "sum should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_for_range_inclusive_and_empty() {
+    // Inclusive `0..=n` yields n too; empty and reversed ranges yield nothing.
+    let incl = "#[jit(always)] fn f(n: i64) -> i64 { let s = 0; for i in 0..=n { s = s + i; } s } \
+                fn main() { std::io::println(\"{}\", f(5)); }";
+    assert_eq!(run(incl), Ok("15\n".into())); // 0+1+2+3+4+5
+    let empty = "#[jit(always)] fn f() -> i64 { let s = 0; for i in 5..5 { s = s + i; } s } \
+                 fn main() { std::io::println(\"{}\", f()); }";
+    assert_eq!(run(empty), Ok("0\n".into()));
+    let reversed = "#[jit(always)] fn f() -> i64 { let s = 0; for i in 5..3 { s = s + i; } s } \
+                    fn main() { std::io::println(\"{}\", f()); }";
+    assert_eq!(run(reversed), Ok("0\n".into()));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_for_range_with_break_and_continue() {
+    // `break`/`continue` are plain jumps, so they compile inside a native loop.
+    let src = "
+        #[jit(always)]
+        fn f(n: i64) -> i64 {
+            let s = 0;
+            for i in 0..n {
+                if i == 3 { continue; }
+                if i == 7 { break; }
+                s = s + i;
+            }
+            s
+        }
+        fn main() { std::io::println(\"{}\", f(100)); }";
+    assert_eq!(run(src), Ok("18\n".into())); // 0+1+2 + 4+5+6 (skip 3, stop at 7)
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_for_over_a_list_falls_back() {
+    // Iterating a list isn't a native integer range, so the function isn't
+    // compiled; it interprets and still computes correctly.
+    let src = "
+        #[jit(always)]
+        fn f() -> i64 { let s = 0; for x in [10, 20, 30] { s = s + x; } s }
+        fn main() { std::io::println(\"{}\", f()); }";
+    assert_eq!(run(src), Ok("60\n".into()));
 }
 
 #[cfg(feature = "jit")]

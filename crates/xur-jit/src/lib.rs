@@ -17,6 +17,7 @@
 
 mod analysis;
 mod codegen;
+mod loops;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

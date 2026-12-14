@@ -30,6 +30,7 @@ use cranelift_module::{FuncId, Linkage, Module};
 use xur_bytecode::{BinOpKind, Constant, Function, InstKind, Reg, Terminator, UnOp};
 
 use crate::analysis::{Analysis, NativeTy};
+use crate::loops::RangeLoops;
 use crate::{
     HELPER_CALL, HELPER_ENTER, HELPER_EXIT, HELPER_FREM, HELPER_FROUND, HELPER_RAISE,
     HELPER_RAISE_INT, HELPER_REG_F64, HELPER_REG_I64, HELPER_RETURN_FLOAT, HELPER_RETURN_INT,
@@ -127,6 +128,11 @@ struct InnerCtx<'a> {
     frem: FuncRef,
     /// In-group callees' inner entries, by `DefId` index (direct native calls).
     inner_refs: &'a HashMap<u32, FuncRef>,
+    /// The recognised integer-range `for` loops (folded into native counters).
+    range_loops: &'a RangeLoops,
+    /// Each range loop's native `(current, end, exhausted)` i64 variables, by
+    /// its `iter` register index.
+    loop_state: &'a HashMap<u32, (Variable, Variable, Variable)>,
     /// Each register's native type (i64 or f64), for picking int vs float ops.
     types: &'a [NativeTy],
     /// The function's return native type, so the error tail returns a `value`
@@ -246,6 +252,24 @@ pub(crate) fn build_inner(
             .collect();
         // One Cranelift variable per register, typed per the inference.
         let vars: Vec<Variable> = reg_types.iter().map(|t| b.declare_var(t.clif())).collect();
+        // Native state for each recognised integer-range loop: a `current`
+        // counter, its `end` bound, and an `exhausted` flag (for `a..=b` to stop
+        // at i64::MAX without wrapping), all i64. Keyed by the `iter` register.
+        let loop_state: HashMap<u32, (Variable, Variable, Variable)> = analysis
+            .range_loops
+            .by_iter
+            .keys()
+            .map(|&iter| {
+                (
+                    iter,
+                    (
+                        b.declare_var(types::I64),
+                        b.declare_var(types::I64),
+                        b.declare_var(types::I64),
+                    ),
+                )
+            })
+            .collect();
 
         b.switch_to_block(entry);
         b.append_block_params_for_function_params(entry);
@@ -263,6 +287,14 @@ pub(crate) fn build_inner(
                     NativeTy::F64 => fzero,
                 },
             );
+        }
+        // Initialise the loop counters too (the `Range` site overwrites them
+        // before the loop runs; this just keeps every variable defined on the
+        // entry path).
+        for &(current, end_var, exhausted) in loop_state.values() {
+            b.def_var(current, izero);
+            b.def_var(end_var, izero);
+            b.def_var(exhausted, izero);
         }
         // The argument block params follow interp + err_out; copy them out
         // before the mutating `def_var` loop.
@@ -299,11 +331,15 @@ pub(crate) fn build_inner(
             fround: fround_ref,
             frem: frem_ref,
             inner_refs: &inner_refs,
+            range_loops: &analysis.range_loops,
+            loop_state: &loop_state,
             types: reg_types,
             ret_ty,
             ptr_ty: ptr,
         };
-        for (bytecode_block, &clir_block) in function.blocks.iter().zip(&bytecode_blocks) {
+        for (bi, (bytecode_block, &clir_block)) in
+            function.blocks.iter().zip(&bytecode_blocks).enumerate()
+        {
             b.switch_to_block(clir_block);
             for inst in &bytecode_block.insts {
                 translate_inst(&mut b, &inst.kind, &vars, ctx);
@@ -355,6 +391,24 @@ pub(crate) fn build_inner(
                     b.ins().call(exit_ref, &[interp]);
                     let ok = b.ins().iconst(types::I8, 1);
                     b.ins().return_(&[ok, result]);
+                }
+                // A recognised integer-range `for` loop: advance the native
+                // counter and branch to the body (with the next item) or done.
+                Terminator::Next {
+                    iter,
+                    item,
+                    body,
+                    done,
+                } if ctx.range_loops.next_blocks.contains(&bi) => {
+                    emit_range_next(
+                        &mut b,
+                        ctx,
+                        &vars,
+                        iter,
+                        item,
+                        bytecode_blocks[body.0 as usize],
+                        bytecode_blocks[done.0 as usize],
+                    );
                 }
                 _ => unreachable!("is_supported restricts terminators"),
             }
@@ -512,6 +566,22 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
         }
         // A `check` against a register's own native type is a no-op natively.
         InstKind::CheckType { .. } => {}
+        // A recognised integer-range loop: seed its native counter/bound here
+        // (the `Range`'s dst maps to the loop). The following `IterStart` and
+        // the `Next` terminator complete the loop; the heap iterator is folded
+        // away. Analysis guarantees these only reach here when recognised.
+        InstKind::Range { dst, .. } => {
+            let iter = ctx.range_loops.iterable_to_iter[&dst.0];
+            let lp = &ctx.range_loops.by_iter[&iter];
+            let (current, end_var, exhausted) = ctx.loop_state[&iter];
+            let s = b.use_var(vars[lp.start.0 as usize]);
+            let e = b.use_var(vars[lp.end.0 as usize]);
+            let zero = b.ins().iconst(types::I64, 0);
+            b.def_var(current, s);
+            b.def_var(end_var, e);
+            b.def_var(exhausted, zero);
+        }
+        InstKind::IterStart { .. } => {} // folded into the range counter
         InstKind::Unary { dst, op, src } => {
             let s = b.use_var(vars[src.0 as usize]);
             let v = match op {
@@ -534,6 +604,57 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
         }
         _ => unreachable!("is_supported restricts the instructions"),
     }
+}
+
+/// Lowers a recognised integer-range loop's `Next` to a counted-loop
+/// test-and-advance over the native counter, matching the interpreter's
+/// `(start..end)` / `(start..=end)` iteration (step +1, i64 items). The
+/// inclusive case keeps an `exhausted` flag so `a..=i64::MAX` stops without the
+/// counter wrapping past `i64::MAX`.
+fn emit_range_next(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    iter: Reg,
+    item: Reg,
+    body: cranelift::prelude::Block,
+    done: cranelift::prelude::Block,
+) {
+    let (current, end_var, exhausted) = ctx.loop_state[&iter.0];
+    let inclusive = ctx.range_loops.by_iter[&iter.0].inclusive;
+    let cur = b.use_var(current);
+    let end = b.use_var(end_var);
+
+    let cont = if inclusive {
+        let le = b.ins().icmp(IntCC::SignedLessThanOrEqual, cur, end);
+        let exh = b.use_var(exhausted);
+        let zero = b.ins().iconst(types::I64, 0);
+        let not_exhausted = b.ins().icmp(IntCC::Equal, exh, zero);
+        b.ins().band(le, not_exhausted)
+    } else {
+        b.ins().icmp(IntCC::SignedLessThan, cur, end)
+    };
+    let yield_block = b.create_block();
+    b.ins().brif(cont, yield_block, &[], done, &[]);
+
+    b.switch_to_block(yield_block);
+    b.def_var(vars[item.0 as usize], cur);
+    let one = b.ins().iconst(types::I64, 1);
+    if inclusive {
+        // At the top of the range, stop advancing (so `..=i64::MAX` doesn't
+        // wrap); set `exhausted` so the next check fails. Otherwise step by 1.
+        let at_end = b.ins().icmp(IntCC::Equal, cur, end);
+        let next = b.ins().iadd(cur, one);
+        let new_cur = b.ins().select(at_end, cur, next);
+        b.def_var(current, new_cur);
+        let exh = b.use_var(exhausted);
+        let new_exhausted = b.ins().select(at_end, one, exh);
+        b.def_var(exhausted, new_exhausted);
+    } else {
+        let next = b.ins().iadd(cur, one);
+        b.def_var(current, next);
+    }
+    b.ins().jump(body, &[]);
 }
 
 /// Emits a zero-arg numeric intrinsic method on the native receiver `x`. The

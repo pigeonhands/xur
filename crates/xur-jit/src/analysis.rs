@@ -13,6 +13,7 @@ use xur_bytecode::{
 };
 
 use crate::FnSource;
+use crate::loops::{RangeLoops, recognize_range_loops};
 
 /// The native representation of a register: a 64-bit integer (also booleans,
 /// as `0`/`1`) or a 64-bit float. xur has no implicit int/float coercion, so a
@@ -98,6 +99,9 @@ pub(crate) struct Analysis {
     pub(crate) types: Vec<NativeTy>,
     pub(crate) params: Vec<NativeTy>,
     pub(crate) ret: NativeTy,
+    /// The integer-range `for` loops folded into native counters (see
+    /// [`crate::loops`]); empty for a function with none.
+    pub(crate) range_loops: RangeLoops,
 }
 
 /// Whether the JIT can compile `function` (see [`analyze`]). This is a
@@ -153,18 +157,30 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
     if function.blocks.is_empty() {
         return None;
     }
-    for block in &function.blocks {
-        if !matches!(
+    // Fold integer-range `for` loops into native counters. The recognised
+    // `Range`/`IterStart` instructions and `Next` terminators are then allowed
+    // (and skipped by the per-instruction check); any that aren't part of a
+    // clean recognised loop fail the checks below, so the function falls back.
+    let range_loops = recognize_range_loops(function);
+    for (bi, block) in function.blocks.iter().enumerate() {
+        let term_ok = matches!(
             block.term,
             Terminator::Goto(_)
                 | Terminator::Branch { .. }
                 | Terminator::BranchCmp { .. }
                 | Terminator::Return(_)
-        ) {
+        ) || (matches!(block.term, Terminator::Next { .. })
+            && range_loops.next_blocks.contains(&bi));
+        if !term_ok {
             return None;
         }
-        if !block.insts.iter().all(|inst| inst_supported(&inst.kind)) {
-            return None;
+        for (ii, inst) in block.insts.iter().enumerate() {
+            if range_loops.consumed.contains(&(bi, ii)) {
+                continue; // a folded `Range`/`IterStart`
+            }
+            if !inst_supported(&inst.kind) {
+                return None;
+            }
         }
     }
     let types = register_types(function, source)?;
@@ -209,8 +225,24 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
             return None;
         }
     }
+    // Each recognised loop's bounds and item must be i64 (a range iterates
+    // integers; a float range would raise at runtime, so leave it to the
+    // interpreter).
+    for lp in range_loops.by_iter.values() {
+        if types[lp.start.0 as usize] != NativeTy::I64
+            || types[lp.end.0 as usize] != NativeTy::I64
+            || types[lp.item.0 as usize] != NativeTy::I64
+        {
+            return None;
+        }
+    }
     let (params, ret) = signature_types_from(function, &types);
-    Some(Analysis { types, params, ret })
+    Some(Analysis {
+        types,
+        params,
+        ret,
+        range_loops,
+    })
 }
 
 /// Infers the native type of every register by fixpoint from the seeds (params
