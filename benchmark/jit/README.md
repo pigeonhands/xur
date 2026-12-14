@@ -14,6 +14,8 @@ Build `xur` with the `jit` feature and run them:
   compiles to a guarded native `srem` instead of falling back.
 - `fib_{jit,interp}.xur` — recursive Fibonacci: a *call-bound* workload.
 - `float_{jit,interp}.xur` — a tight f64 loop (native SSE arithmetic).
+- `float_call_{jit,interp}.xur` — a tight f64 loop whose body *calls* an f64
+  helper: the per-iteration call is a direct native call passing/returning f64.
 
 Both halves of each pair print the same result; only the time differs.
 
@@ -25,6 +27,7 @@ Both halves of each pair print the same result; only the time differs.
 | `mod`  | 200M      |       ~2.2 s |      ~20 s  | **~9×**   |
 | `fib`  | fib(35)   |       ~0.14 s|      ~6 s   | **~42×**  |
 | `float`| 200M      |       ~0.6 s |      ~26 s  | **~44×**  |
+| `float_call`| 200M |       ~1.1 s |      ~51 s  | **~46×**  |
 
 (The multipliers dropped a little from earlier because enabling LTO made the
 *interpreter* baseline faster; the native JIT times are unchanged.)
@@ -45,5 +48,7 @@ still falls back to the runtime trampoline.
 The JIT now compiles integer arithmetic (`+ - * / %`), bitwise ops, shifts,
 comparisons, control flow, direct calls to statically-known functions (self-
 and mutual recursion included), and `f64` arithmetic/comparisons (an i64 and an
-f64 register may coexist in one function). Currently a function that uses `f64`
-must be call-free; float `%`, `f32`, and heap values still interpret.
+f64 register may coexist in one function). `f64` values now cross calls — both
+as arguments and as results, through direct native calls and the trampoline —
+so a float-using function may call and be called. Float `%`, `f32`, and heap
+values still interpret.

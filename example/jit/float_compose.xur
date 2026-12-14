@@ -1,0 +1,23 @@
+// Functions marked `#[jit(always)]` are compiled to native machine code with
+// Cranelift (when `xur` is built with the `jit` feature). The JIT handles
+// integer and f64 arithmetic, comparisons, control flow, and direct calls
+// between compiled functions — so numeric helpers can be *composed* and the
+// whole group still runs fully native, f64 values crossing the calls in
+// registers. Without the `jit` feature the same code runs in the interpreter;
+// the result is identical either way.
+
+#[jit(always)]
+fn square(x: f64) -> f64 {
+    x * x
+}
+
+// Calls `square` twice — a direct native call passing and returning f64.
+#[jit(always)]
+fn hypot_sq(a: f64, b: f64) -> f64 {
+    square(a) + square(b)
+}
+
+fn main() {
+    // 3² + 4² = 25
+    std::io::println("{}", hypot_sq(3.0, 4.0));
+}

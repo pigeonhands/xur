@@ -114,8 +114,9 @@ struct InnerCtx<'a> {
     raise: FuncRef,
     /// `fn(out, ptr, len, n)` — raise `RuntimeError::new("{msg}: {n}")`.
     raise_int: FuncRef,
-    /// `fn(interp, def, args, n, result, out) -> ok` — the call trampoline, for
-    /// callees that aren't in the compiled group.
+    /// `fn(interp, def, args, n, arg_float_mask, result, result_is_float, out)
+    /// -> ok` — the call trampoline, for callees that aren't in the compiled
+    /// group. The mask/flag carry which args and the result are f64.
     call: FuncRef,
     /// In-group callees' inner entries, by `DefId` index (direct native calls).
     inner_refs: &'a HashMap<u32, FuncRef>,
@@ -187,7 +188,9 @@ pub(crate) fn build_inner(
     call_sig.params.push(AbiParam::new(types::I32)); // def
     call_sig.params.push(AbiParam::new(ptr)); // args ptr
     call_sig.params.push(AbiParam::new(types::I32)); // n
+    call_sig.params.push(AbiParam::new(types::I64)); // arg float mask (bit i set => arg i is f64)
     call_sig.params.push(AbiParam::new(ptr)); // result ptr
+    call_sig.params.push(AbiParam::new(types::I8)); // result is f64
     call_sig.params.push(AbiParam::new(ptr)); // err_out
     call_sig.returns.push(AbiParam::new(types::I8));
     let call_id = declare_import(module, HELPER_CALL, &call_sig)?;
@@ -631,15 +634,22 @@ fn emit_call(
         (b.inst_results(call)[0], b.inst_results(call)[1])
     } else {
         // Trampoline: spill the arguments to a stack slot and hand the callee's
-        // DefId to the runtime, which reuses the VM's dispatch.
+        // DefId to the runtime, which reuses the VM's dispatch. Each slot holds
+        // the arg's native bits (an f64 stores its IEEE bits); a bitmask tells
+        // the helper which args are f64 so it rebuilds the right `Value`, and
+        // the result is read back at the callee's return type.
         let args_bytes = (args.len().max(1) * 8) as u32;
         let args_slot = b.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
             args_bytes,
             3,
         ));
+        let mut arg_float_mask: u64 = 0;
         for (i, arg) in args.iter().enumerate() {
             let v = b.use_var(vars[arg.0 as usize]);
+            if ctx.ty(*arg) == NativeTy::F64 {
+                arg_float_mask |= 1 << i;
+            }
             b.ins()
                 .stack_store(ctx.ptr_ty, v, args_slot, (i * 8) as i32);
         }
@@ -649,12 +659,28 @@ fn emit_call(
         let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
         let def_v = b.ins().iconst(types::I32, callee_def as i64);
         let n_v = b.ins().iconst(types::I32, args.len() as i64);
+        let mask_v = b.ins().iconst(types::I64, arg_float_mask as i64);
+        let result_ty = ctx.ty(dst);
+        let rif_v = b
+            .ins()
+            .iconst(types::I8, (result_ty == NativeTy::F64) as i64);
         let call = b.ins().call(
             ctx.call,
-            &[ctx.interp, def_v, args_addr, n_v, result_addr, ctx.err_out],
+            &[
+                ctx.interp,
+                def_v,
+                args_addr,
+                n_v,
+                mask_v,
+                result_addr,
+                rif_v,
+                ctx.err_out,
+            ],
         );
         let ok = b.inst_results(call)[0];
-        let value = b.ins().stack_load(ctx.ptr_ty, types::I64, result_slot, 0);
+        let value = b
+            .ins()
+            .stack_load(ctx.ptr_ty, result_ty.clif(), result_slot, 0);
         (ok, value)
     };
 

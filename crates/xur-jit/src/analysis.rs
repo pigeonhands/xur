@@ -111,9 +111,9 @@ fn signature_types_from(function: &Function, types: &[NativeTy]) -> (Vec<NativeT
 /// Analyses `function` for compilation, or returns `None` if it isn't in the
 /// kernel. Checks the structural shape (kernel instructions/terminators),
 /// infers every register's native type, and enforces the type-level rules:
-/// operands of a binary op share a type, `f64` only appears in the ops it
-/// supports, and — in this first float cut — a function that uses `f64` must be
-/// call-free.
+/// operands of a binary op share a type, and `f64` only appears in the ops it
+/// supports. `f64` values may cross calls (args and results), so a float-using
+/// function may call and be called.
 pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Analysis> {
     if function.captures != 0 || !function.type_params.is_empty() {
         return None;
@@ -145,23 +145,17 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
     let types = register_types(function, source)?;
 
     // Type-level checks over every operation.
-    let mut has_call = false;
-    let mut has_float = types.contains(&NativeTy::F64);
     for block in &function.blocks {
         for inst in &block.insts {
             match &inst.kind {
-                InstKind::CallStatic { .. } => has_call = true,
                 InstKind::Binary { op, lhs, rhs, .. } => {
                     // Binary operands must share a native type (no mixing).
                     let (lt, rt) = (types[lhs.0 as usize], types[rhs.0 as usize]);
                     if lt != rt {
                         return None;
                     }
-                    if lt == NativeTy::F64 {
-                        has_float = true;
-                        if !float_binop_ok(*op) {
-                            return None;
-                        }
+                    if lt == NativeTy::F64 && !float_binop_ok(*op) {
+                        return None;
                     }
                 }
                 InstKind::Unary { op, src, .. } => {
@@ -189,11 +183,6 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
         {
             return None;
         }
-    }
-    // First float cut: a function that touches f64 must not call (keeps the
-    // call ABI integer-only). Pure-i64 functions may call freely.
-    if has_float && has_call {
-        return None;
     }
     let (params, ret) = signature_types_from(function, &types);
     Some(Analysis { types, params, ret })

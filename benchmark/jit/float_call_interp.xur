@@ -1,0 +1,20 @@
+// The same f64 loop-with-a-call as `float_call_jit.xur` but without
+// `#[jit(always)]`, so it runs in the interpreter — the baseline for the
+// float-call comparison.
+fn step(acc: f64, k: f64) -> f64 {
+    acc * k + 0.5
+}
+
+fn compute(n: i64) -> f64 {
+    let acc = 1.0;
+    let i = 0;
+    while i < n {
+        acc = step(acc, 1.0000000001);
+        i = i + 1;
+    }
+    acc
+}
+
+fn main() {
+    std::io::println("{}", compute(200000000));
+}

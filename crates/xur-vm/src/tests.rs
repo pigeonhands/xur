@@ -1771,10 +1771,12 @@ fn jit_float_ordered_comparison_matches_normal_and_nan() {
 
 #[cfg(feature = "jit")]
 #[test]
-fn jit_float_function_with_a_call_falls_back_correctly() {
-    // `uses` touches f64 *and* calls, so it isn't compiled (this float cut);
-    // it interprets, while the leaf `helper` compiles. The result is correct
-    // either way.
+fn jit_compiles_a_float_function_that_calls() {
+    use std::sync::atomic::Ordering;
+    // `uses` touches f64 *and* calls `helper`; both compile and the call is a
+    // direct native call passing/returning f64. (The old "float + call" cut
+    // used to force this to interpret.)
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn helper(x: f64) -> f64 { x + 1.0 }
@@ -1782,6 +1784,40 @@ fn jit_float_function_with_a_call_falls_back_correctly() {
         fn uses(x: f64) -> f64 { helper(x) * 2.0 }
         fn main() { std::io::println(\"{}\", uses(3.0)); }";
     assert_eq!(run(src), Ok("8\n".into())); // (3+1) * 2
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "uses should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_float_result_through_the_trampoline() {
+    use std::sync::atomic::Ordering;
+    // `describe` uses a string constant, so it isn't in the kernel and is
+    // reached through the trampoline — but it returns f64, so the trampoline
+    // carries the f64 result back into the compiled `uses`.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn describe(x: f64) -> f64 { let s = \"hi\"; x + 1.0 }
+        #[jit(always)]
+        fn uses(x: f64) -> f64 { describe(x) * 2.0 }
+        fn main() { std::io::println(\"{}\", uses(3.0)); }";
+    assert_eq!(run(src), Ok("8\n".into())); // (3+1) * 2
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "uses should have run as native JIT code (describe via trampoline)"
+    );
+}
+
+#[test]
+fn jit_example_float_compose_runs() {
+    // The `example/jit` script runs correctly whether or not the `jit` feature
+    // is enabled (the attribute is a no-op without it); the other tests prove
+    // the native path. This keeps the shipped example valid.
+    let src = include_str!("../../../example/jit/float_compose.xur");
+    assert_eq!(run(src), Ok("25\n".into()));
 }
 
 #[cfg(feature = "jit")]

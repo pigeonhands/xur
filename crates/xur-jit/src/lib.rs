@@ -43,11 +43,13 @@ pub const HELPER_RAISE: &str = "xur_jit_raise";
 /// Like [`HELPER_RAISE`] but appends `": {n}"` to the message, for errors that
 /// quote a runtime value (e.g. a bad shift amount). `fn(out, ptr, len, n)`.
 pub const HELPER_RAISE_INT: &str = "xur_jit_raise_int";
-/// Calls the Xur function with the given `DefId` index and `n` i64 args (from a
-/// contiguous slot), reusing the VM's own dispatch. For callees that aren't in
-/// the compiled group. Returns 1 and writes the integer result to `*result` on
-/// success; returns 0 and writes the error to `*out` on failure.
-/// `fn(interp, def, args, n, result, out) -> ok`.
+/// Calls the Xur function with the given `DefId` index and `n` args (from a
+/// contiguous slot of 8-byte cells), reusing the VM's own dispatch. For callees
+/// that aren't in the compiled group. `arg_float_mask` has bit `i` set when arg
+/// `i` is an `f64` (its cell holds the IEEE bits); `result_is_float` is 1 when
+/// the caller expects an `f64` result. Returns 1 and writes the result bits to
+/// `*result` on success; returns 0 and writes the error to `*out` on failure.
+/// `fn(interp, def, args, n, arg_float_mask, result, result_is_float, out) -> ok`.
 pub const HELPER_CALL: &str = "xur_jit_call";
 /// Enters a compiled activation: bumps the recursion-depth counter, or (on
 /// overflow) writes the "nested too deep" error to `err_out` and returns 0.

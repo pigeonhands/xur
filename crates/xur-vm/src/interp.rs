@@ -1301,25 +1301,39 @@ pub(crate) mod jit_abi {
         };
     }
 
-    /// Calls the Xur function `def` with `n` i64 arguments, reusing the normal
-    /// VM dispatch (so decorators, the depth guard, and JIT re-entry all apply).
-    /// Returns 1 and writes the integer result to `*result` on success; returns
-    /// 0 and writes the error to `*out` (the caller then returns immediately).
+    /// Calls the Xur function `def` with `n` arguments, reusing the normal VM
+    /// dispatch (so decorators, the depth guard, and JIT re-entry all apply).
+    /// Each argument cell holds i64 bits, reinterpreted as an `f64` when its bit
+    /// in `arg_float_mask` is set; `result_is_float` says whether the caller
+    /// expects an `f64` result. Returns 1 and writes the result bits to
+    /// `*result` on success; returns 0 and writes the error to `*out` (the
+    /// caller then returns immediately).
+    #[allow(clippy::too_many_arguments)]
     extern "C" fn call(
         interp: *mut u8,
         def: u32,
         args: *const i64,
         n: u32,
+        arg_float_mask: u64,
         result: *mut i64,
+        result_is_float: u8,
         out: *mut u8,
     ) -> u8 {
         // SAFETY: `interp` is the live `*mut Interp` the VM passed for this
         // compiled call; it is not otherwise borrowed during the call.
         let interp = unsafe { &mut *(interp as *mut Interp) };
-        // SAFETY: `args` points at `n` contiguous i64s in the caller's stack
-        // slot (see the JIT's `Call` lowering).
+        // SAFETY: `args` points at `n` contiguous 8-byte cells in the caller's
+        // stack slot (see the JIT's `Call` lowering); an f64 arg is stored as
+        // its IEEE bits, flagged in `arg_float_mask`.
         let args: Vec<Value> = (0..n as usize)
-            .map(|i| Value::int(unsafe { *args.add(i) }))
+            .map(|i| {
+                let raw = unsafe { *args.add(i) };
+                if (arg_float_mask >> i) & 1 == 1 {
+                    Value::float(f64::from_bits(raw as u64))
+                } else {
+                    Value::int(raw)
+                }
+            })
             .collect();
         let def = DefId::from_u32(def);
         // `maybe_decorated` + `call_value` reproduce a bytecode `Def` + `Call`
@@ -1329,17 +1343,28 @@ pub(crate) mod jit_abi {
             Err(e) => Err(e),
         };
         match outcome {
-            Ok(Value::Int(iv)) => {
-                // SAFETY: `result` is the caller's i64 result slot.
+            Ok(Value::Int(iv)) if result_is_float == 0 => {
+                // SAFETY: `result` is the caller's result slot.
                 unsafe { *result = iv.to_i64().unwrap_or(0) };
                 1
             }
+            Ok(Value::Float(fv)) if result_is_float != 0 => {
+                // SAFETY: as above; the f64 is written as its IEEE bits, which
+                // the caller reads back with an f64 stack load.
+                unsafe { *result = fv.as_f64().to_bits() as i64 };
+                1
+            }
             Ok(_) => {
+                let expected = if result_is_float == 0 {
+                    "an integer"
+                } else {
+                    "a float"
+                };
                 // SAFETY: `out` is the caller's result slot; it returns at once.
                 unsafe {
-                    (out as *mut RunResult<Value>).write(Err(RuntimeError::new(
-                        "jit call expected an integer result",
-                    )));
+                    (out as *mut RunResult<Value>).write(Err(RuntimeError::new(format!(
+                        "jit call expected {expected} result"
+                    ))));
                 };
                 0
             }
