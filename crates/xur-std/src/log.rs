@@ -80,10 +80,10 @@ fn native(like: &Value, builder: SubscriberBuilder) -> RunResult<Value> {
     let Value::Native(object) = like else {
         return Err(RuntimeError::new("expected a `SubscriberBuilder`"));
     };
-    Ok(Value::Native(Arc::new(NativeObject::new(
+    Ok(Value::native(NativeObject::new(
         object.ty,
         Box::new(builder),
-    ))))
+    )))
 }
 
 fn builder_arg(args: &[Value]) -> RunResult<SubscriberBuilder> {

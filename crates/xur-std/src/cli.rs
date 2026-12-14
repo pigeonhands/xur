@@ -1,7 +1,7 @@
 //! `std::cli`: argument parsing (pico-args) and interactive prompts (inquire).
 
 use std::ffi::OsString;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use facet::Facet;
 use xur_runtime::convert::into_value;
@@ -263,7 +263,7 @@ fn parse_spec(cx: &dyn xur_runtime::Context, args: &[Value]) -> RunResult<Value>
 
     fields.push((Symbol::intern("rest"), Value::list(Vec::new())));
 
-    Ok(result(cx, Ok(Value::Record(Arc::new(Record::new(fields))))))
+    Ok(result(cx, Ok(Value::record(Record::new(fields)))))
 }
 
 // ---------------------------------------------------------------------------

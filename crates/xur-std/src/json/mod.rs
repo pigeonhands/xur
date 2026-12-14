@@ -3,8 +3,6 @@
 mod de;
 mod ser;
 
-use std::sync::Arc;
-
 use xur_runtime::registry::RawSig;
 use xur_runtime::{Context, Record, Registry, RunResult, RuntimeError, Value, lock};
 use xur_span::Symbol;
@@ -102,7 +100,7 @@ fn prepare_for_json(cx: &mut dyn Context, value: &Value) -> RunResult<Value> {
                     let val = adt.fields.get(i).cloned().unwrap_or(Value::Unit);
                     fields.push((name, prepare_for_json(cx, &val)?));
                 }
-                Ok(Value::Record(Arc::new(Record::new(fields))))
+                Ok(Value::record(Record::new(fields)))
             } else {
                 // No field info (e.g. None, Ok, Err) — keep as Adt.
                 Ok(value.clone())
@@ -119,11 +117,11 @@ fn prepare_for_json(cx: &mut dyn Context, value: &Value) -> RunResult<Value> {
             for (name, v) in &record.fields {
                 fields.push((*name, prepare_for_json(cx, v)?));
             }
-            Ok(Value::Record(Arc::new(Record {
+            Ok(Value::record(Record {
                 ty: record.ty,
                 variant: record.variant,
                 fields,
-            })))
+            }))
         }
         Value::Tuple(items) => {
             let prepared: RunResult<Vec<_>> =
@@ -143,7 +141,7 @@ fn prepare_for_json(cx: &mut dyn Context, value: &Value) -> RunResult<Value> {
             for (key, v) in entries {
                 fields.push((Symbol::intern(&key), prepare_for_json(cx, &v)?));
             }
-            Ok(Value::Record(Arc::new(Record::new(fields))))
+            Ok(Value::record(Record::new(fields)))
         }
         _ => Ok(value.clone()),
     }
@@ -376,7 +374,7 @@ mod tests {
         let reg = registry();
         let mut cx = TestCx::new(&reg, crate::PRELUDE);
         let inner = Value::map(vec![(Value::str("x"), Value::int(1))]).unwrap();
-        let record = Value::Record(Arc::new(Record::new(vec![(Symbol::intern("m"), inner)])));
+        let record = Value::record(Record::new(vec![(Symbol::intern("m"), inner)]));
         let result = call_stringify(&mut cx, record);
         assert_eq!(unwrap_ok(&cx, &result), Value::str(r#"{"m":{"x":1}}"#));
     }

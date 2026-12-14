@@ -28,7 +28,7 @@ impl IntoXurValue for XurList {
         TypeDesc::Name("list")
     }
     fn into_xur_value(self, _cx: &dyn ConvertCx) -> RunResult<Value> {
-        Ok(Value::List(self.0))
+        Ok(Value::list_shared(self.0))
     }
 }
 
@@ -59,7 +59,7 @@ impl IntoXurValue for XurStr {
         TypeDesc::Name("str")
     }
     fn into_xur_value(self, _cx: &dyn ConvertCx) -> RunResult<Value> {
-        Ok(Value::Str(self.0))
+        Ok(Value::str_shared(self.0))
     }
 }
 
@@ -83,7 +83,7 @@ impl IntoXurValue for XurBytes {
         TypeDesc::Name("bytes")
     }
     fn into_xur_value(self, _cx: &dyn ConvertCx) -> RunResult<Value> {
-        Ok(Value::Bytes(self.0))
+        Ok(Value::bytes_shared(self.0))
     }
 }
 

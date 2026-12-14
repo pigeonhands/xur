@@ -209,7 +209,7 @@ impl Interp<'_> {
                     fields,
                     ..Record::clone(record)
                 };
-                return Ok(Value::Record(record.into()));
+                return Ok(Value::record(record));
             }
             Value::Tuple(items) => {
                 let index: usize = field.as_str().parse().map_err(|_| missing())?;

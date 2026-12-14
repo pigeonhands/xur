@@ -2,7 +2,6 @@
 //! becomes a `Value` tree without knowing the target type.
 
 use std::fmt;
-use std::sync::Arc;
 
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 
@@ -74,7 +73,7 @@ impl<'de> Visitor<'de> for JsonVisitor {
         while let Some((key, JsonValue(value))) = map.next_entry::<String, JsonValue>()? {
             fields.push((Symbol::intern(&key), value));
         }
-        Ok(JsonValue(Value::Record(Arc::new(Record::new(fields)))))
+        Ok(JsonValue(Value::record(Record::new(fields))))
     }
 }
 

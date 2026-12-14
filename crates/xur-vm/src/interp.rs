@@ -581,7 +581,7 @@ impl<'s> Interp<'s> {
             Value::Adt(adt) => {
                 let names = self.shared.field_names(adt.ctor).unwrap_or_default();
                 let fields: Vec<_> = names.into_iter().zip(adt.fields.iter().cloned()).collect();
-                Ok(Value::Record(Arc::new(Record::new(fields))))
+                Ok(Value::record(Record::new(fields)))
             }
             _ => Err(RuntimeError::new(format!(
                 "cannot coerce {} to a record",
@@ -715,7 +715,7 @@ impl<'s> Interp<'s> {
                     Constant::Bool(b) => Value::Bool(*b),
                     Constant::Int(i) => Value::int(*i),
                     Constant::Float(f) => Value::float(*f),
-                    Constant::Str(s) => Value::Str(Arc::clone(s)),
+                    Constant::Str(s) => Value::str_shared(Arc::clone(s)),
                     // Each evaluation makes a new buffer, so changing one
                     // doesn't change the literal.
                     Constant::Bytes(bytes) => Value::bytes(bytes.to_vec()),
@@ -784,7 +784,7 @@ impl<'s> Interp<'s> {
                 let args = frame.values(args);
                 let value = if type_arg.is_some_and(|t| t.is_record()) {
                     if method.as_str() == "new" {
-                        Value::Record(Arc::new(Record::new(Vec::new())))
+                        Value::record(Record::new(Vec::new()))
                     } else {
                         return Err(RuntimeError::new(format!(
                             "cannot call `{method}` on `@` (record mode only supports `new`)",
@@ -901,7 +901,7 @@ impl<'s> Interp<'s> {
                     end: bound(end)?,
                     inclusive: *inclusive,
                 };
-                frame.set(*dst, Value::Range(Box::new(range)));
+                frame.set(*dst, Value::range(range));
             }
             InstKind::Closure {
                 dst,
@@ -914,7 +914,7 @@ impl<'s> Interp<'s> {
                     captures: Mutex::new(frame.values(captures)),
                     type_args: frame.type_args.clone(),
                 };
-                frame.set(*dst, Value::Closure(Arc::new(closure)));
+                frame.set(*dst, Value::closure(closure));
             }
             InstKind::IsCtor { dst, value, ctor } => {
                 let is = matches!(frame.get(*value), Value::Adt(adt) if adt.ctor == *ctor);
@@ -925,7 +925,7 @@ impl<'s> Interp<'s> {
                     .iter()
                     .map(|(name, reg)| (*name, frame.get(*reg).clone()))
                     .collect();
-                frame.set(*dst, Value::Record(Arc::new(Record::new(fields))));
+                frame.set(*dst, Value::record(Record::new(fields)));
             }
             InstKind::Record {
                 dst,
@@ -1021,10 +1021,10 @@ impl<'s> Interp<'s> {
             }
             InstKind::IterStart { dst, iterable } => {
                 let iter = iterate(frame.get(*iterable))?;
-                frame.set(*dst, Value::Iterator(iter));
+                frame.set(*dst, Value::iterator(iter));
             }
             InstKind::TypeLiteral { dst, ty } => {
-                frame.set(*dst, Value::Type(Box::new(ty.clone())));
+                frame.set(*dst, Value::ty(ty.clone()));
             }
             InstKind::IsTryUnwrap { dst, inner, value } => {
                 let (is, unwrapped) = self.is_try_unwrap(frame.get(*value))?;
@@ -1175,7 +1175,7 @@ fn constant_to_value(c: &Constant) -> Value {
         Constant::Bool(b) => Value::Bool(*b),
         Constant::Int(i) => Value::int(*i),
         Constant::Float(f) => Value::float(*f),
-        Constant::Str(s) => Value::Str(Arc::clone(s)),
+        Constant::Str(s) => Value::str_shared(Arc::clone(s)),
         Constant::Bytes(b) => Value::bytes(b.to_vec()),
     }
 }

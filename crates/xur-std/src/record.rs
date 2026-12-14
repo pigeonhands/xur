@@ -1,7 +1,5 @@
 //! Methods of records (named-field values from native types or layouts).
 
-use std::sync::Arc;
-
 use xur_runtime::registry::{RawSig, XurType};
 use xur_runtime::{BuiltinType, Record, Registry, RunResult, RuntimeError, Value};
 use xur_span::Symbol;
@@ -45,10 +43,10 @@ pub(crate) fn register(registry: &Registry) {
                 } else {
                     fields.push((s, value.clone()));
                 }
-                Ok(Value::Record(Arc::new(Record {
+                Ok(Value::record(Record {
                     fields,
                     ..Record::clone(record)
-                })))
+                }))
             },
         )
         .raw_method_sig(
@@ -88,10 +86,10 @@ pub(crate) fn register(registry: &Registry) {
                 } else {
                     fields.push((s, value.clone()));
                 }
-                Ok(Value::Record(Arc::new(Record {
+                Ok(Value::record(Record {
                     fields,
                     ..Record::clone(record)
-                })))
+                }))
             },
         )
         .raw_method_sig(

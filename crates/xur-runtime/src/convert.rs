@@ -76,16 +76,13 @@ pub fn into_value<T: Facet<'static> + Send + 'static>(
         Some(ty) if is_enum_shape(T::SHAPE) => {
             let (variant, fields) = peek_enum_fields(cx, Peek::new(&value))?;
             let object = NativeObject::new(ty, Box::new(value));
-            Ok(Value::NativeEnum(
-                crate::value::NativeEnum {
-                    object: object.into(),
-                    variant,
-                    fields,
-                }
-                .into(),
-            ))
+            Ok(Value::native_enum(crate::value::NativeEnum {
+                object: object.into(),
+                variant,
+                fields,
+            }))
         }
-        Some(ty) => Ok(Value::Native(NativeObject::new(ty, Box::new(value)).into())),
+        Some(ty) => Ok(Value::native(NativeObject::new(ty, Box::new(value)))),
         None => to_value(cx, &value),
     }
 }
@@ -109,19 +106,16 @@ pub fn peek_to_value(cx: &dyn ConvertCx, peek: Peek<'_, 'static>) -> RunResult<V
             let object = registry
                 .object_from_peek(ty, peek)
                 .ok_or_else(|| unsupported(shape))?;
-            return Ok(Value::NativeEnum(
-                crate::value::NativeEnum {
-                    object: object.into(),
-                    variant,
-                    fields,
-                }
-                .into(),
-            ));
+            return Ok(Value::native_enum(crate::value::NativeEnum {
+                object: object.into(),
+                variant,
+                fields,
+            }));
         }
         let object = registry
             .object_from_peek(ty, peek)
             .ok_or_else(|| unsupported(shape))?;
-        return Ok(Value::Native(object.into()));
+        return Ok(Value::native(object));
     }
     if let Some(convert) = registry.converter_of(shape) {
         return convert(cx, peek);
@@ -172,14 +166,11 @@ pub fn peek_to_value(cx: &dyn ConvertCx, peek: Peek<'_, 'static>) -> RunResult<V
             .map(|field| Symbol::intern(field.name))
             .zip(values)
             .collect();
-        Value::Record(
-            Record {
-                ty,
-                variant: variant.map(Symbol::intern),
-                fields,
-            }
-            .into(),
-        )
+        Value::record(Record {
+            ty,
+            variant: variant.map(Symbol::intern),
+            fields,
+        })
     };
     match shape.ty {
         Type::User(UserType::Struct(StructType { kind, fields, .. })) => {

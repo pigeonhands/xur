@@ -631,12 +631,26 @@ impl Value {
         Self::Float(FloatValue::F64(v))
     }
 
+    /// A string value, allocating a new backing store from `s`.
     pub fn str(s: &str) -> Self {
         Self::Str(s.into())
     }
 
+    /// A string value sharing an existing `Arc<str>` (no realloc) — so sites
+    /// that already hold the shared string funnel through here rather than
+    /// naming the `Str` representation directly.
+    pub fn str_shared(s: Arc<str>) -> Self {
+        Self::Str(s)
+    }
+
     pub fn list(items: Vec<Value>) -> Self {
         Self::List(Arc::new(Mutex::new(items)))
+    }
+
+    /// A list that shares an existing backing store (e.g. aliasing another list
+    /// value), rather than wrapping a fresh `Vec`.
+    pub fn list_shared(items: Arc<Mutex<Vec<Value>>>) -> Self {
+        Self::List(items)
     }
 
     /// A map of `entries`, or an error if a key can't be a map key.
@@ -662,6 +676,62 @@ impl Value {
 
     pub fn adt(ctor: DefId, fields: Vec<Value>) -> Self {
         Self::Adt(Arc::new(Adt { ctor, fields }))
+    }
+
+    /// A byte buffer sharing an existing backing store (cf. [`Value::bytes`]).
+    pub fn bytes_shared(bytes: Arc<Mutex<Vec<u8>>>) -> Self {
+        Self::Bytes(bytes)
+    }
+
+    /// A tuple sharing an existing backing store (cf. [`Value::tuple`], which
+    /// takes a `Vec` and collapses the empty case to `Unit`).
+    pub fn tuple_shared(items: Arc<[Value]>) -> Self {
+        Self::Tuple(items)
+    }
+
+    /// A map sharing an existing backing store (cf. [`Value::map`]).
+    pub fn map_shared(entries: Arc<DashMap<MapKey, Value>>) -> Self {
+        Self::Map(entries)
+    }
+
+    /// An ADT value from an already-built `Adt` (shared or freshly boxed here).
+    pub fn adt_of(adt: impl Into<Arc<Adt>>) -> Self {
+        Self::Adt(adt.into())
+    }
+
+    /// A record value from a `Record` (boxed here) or an existing `Arc<Record>`.
+    pub fn record(record: impl Into<Arc<Record>>) -> Self {
+        Self::Record(record.into())
+    }
+
+    /// A native (registered Rust) object.
+    pub fn native(object: impl Into<Arc<NativeObject>>) -> Self {
+        Self::Native(object.into())
+    }
+
+    /// A native (registered Rust) enum value.
+    pub fn native_enum(value: impl Into<Arc<NativeEnum>>) -> Self {
+        Self::NativeEnum(value.into())
+    }
+
+    /// A closure value.
+    pub fn closure(closure: impl Into<Arc<Closure>>) -> Self {
+        Self::Closure(closure.into())
+    }
+
+    /// An iterator value.
+    pub fn iterator(iter: impl Into<Arc<ValueIter>>) -> Self {
+        Self::Iterator(iter.into())
+    }
+
+    /// A range value (boxed to keep `Value` small).
+    pub fn range(range: Range) -> Self {
+        Self::Range(Box::new(range))
+    }
+
+    /// A type-as-value (boxed to keep `Value` small).
+    pub fn ty(ty: RtType) -> Self {
+        Self::Type(Box::new(ty))
     }
 
     /// How the kind of value is named in error messages.

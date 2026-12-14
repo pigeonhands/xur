@@ -72,13 +72,10 @@ impl Interp<'_> {
                 return error(format!("`{name}` has no named fields; use `{name}(...)`"));
             }
         };
-        Ok(Value::Record(
-            Record {
-                ty: Some(ty),
-                variant,
-                fields: ctor.fields.into_iter().zip(values).collect(),
-            }
-            .into(),
-        ))
+        Ok(Value::record(Record {
+            ty: Some(ty),
+            variant,
+            fields: ctor.fields.into_iter().zip(values).collect(),
+        }))
     }
 }

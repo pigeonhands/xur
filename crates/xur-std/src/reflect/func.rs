@@ -77,7 +77,7 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
                 .param_types
                 .iter()
                 .map(|t| match t {
-                    Some(ty) => Value::adt(lang.some, vec![Value::Type(Box::new(ty.clone()))]),
+                    Some(ty) => Value::adt(lang.some, vec![Value::ty(ty.clone())]),
                     None => Value::adt(lang.none, Vec::new()),
                 })
                 .collect();
@@ -96,7 +96,7 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
             })?;
             let lang = cx.lang();
             match info.return_type {
-                Some(ty) => Ok(Value::adt(lang.some, vec![Value::Type(Box::new(ty))])),
+                Some(ty) => Ok(Value::adt(lang.some, vec![Value::ty(ty)])),
                 None => Ok(Value::adt(lang.none, Vec::new())),
             }
         },

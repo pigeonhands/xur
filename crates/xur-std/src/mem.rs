@@ -1,7 +1,5 @@
 //! `std::mem`: sizes, alignment and byte-level conversion of structs.
 
-use std::sync::Arc;
-
 #[cfg(feature = "mem-native")]
 use facet::Facet;
 use xur_runtime::registry::RawSig;
@@ -449,5 +447,5 @@ fn struct_to_bytes(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     let layout = layout_of_def(cx, adt.ctor, 0)?;
     let mut buffer = vec![0; layout.byte_size()];
     layout.write(cx, &mut buffer, 0, value)?;
-    Ok(Value::Bytes(Arc::new(buffer.into())))
+    Ok(Value::bytes(buffer))
 }

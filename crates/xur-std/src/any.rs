@@ -1,7 +1,5 @@
 //! `std::any`: reflection.
 
-use std::sync::Arc;
-
 use xur_runtime::registry::RawSig;
 use xur_runtime::{Context, Record, Registry, RunResult, RuntimeError, TypeDesc, Value};
 use xur_span::Symbol;
@@ -46,7 +44,7 @@ pub(crate) fn register(registry: &Registry) {
 /// int/float width — e.g. `any::type_of(byte) == u8`.
 fn type_of(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     match args {
-        [value] => Ok(Value::Type(Box::new(cx.type_of(value)))),
+        [value] => Ok(Value::ty(cx.type_of(value))),
         _ => Err(RuntimeError::new(
             "`type_of` takes one argument: `type_of(v)`",
         )),
@@ -119,7 +117,7 @@ fn to_record(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
                         (name, val)
                     })
                     .collect();
-                Ok(Value::Record(Arc::new(Record::new(fields))))
+                Ok(Value::record(Record::new(fields)))
             }
             _ => Err(RuntimeError::new(format!(
                 "cannot convert {} to a record",

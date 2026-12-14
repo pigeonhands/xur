@@ -288,7 +288,7 @@ impl Layout {
                 })
             }
             Kind::Bool => Value::Bool(raw[0] != 0),
-            Kind::Bytes(_) => Value::Bytes(Arc::new(raw.to_vec().into())),
+            Kind::Bytes(_) => Value::bytes(raw.to_vec()),
             Kind::Struct(layout) => layout.read(data, at)?,
         })
     }
@@ -381,7 +381,7 @@ impl Layout {
             .map(|field| {
                 let entries = [
                     ("name", Value::str(&field.name)),
-                    ("ty", Value::Type(Box::new(field.kind.to_rt_type()))),
+                    ("ty", Value::ty(field.kind.to_rt_type())),
                     ("offset", Value::int(field.offset as i64)),
                     ("size", Value::int(field.kind.size() as i64)),
                 ];
@@ -814,7 +814,7 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
                 let layout = layout_arg(args)?;
                 let mut buffer = vec![0; layout.0.size];
                 layout.write(cx, &mut buffer, 0, value)?;
-                Ok(Value::Bytes(Arc::new(buffer.into())))
+                Ok(Value::bytes(buffer))
             },
         );
 }
@@ -877,8 +877,8 @@ fn native(like: &Value, layout: Layout) -> RunResult<Value> {
     let Value::Native(object) = like else {
         return Err(RuntimeError::new("expected a `Layout`"));
     };
-    Ok(Value::Native(Arc::new(xur_runtime::NativeObject::new(
+    Ok(Value::native(xur_runtime::NativeObject::new(
         object.ty,
         Box::new(layout),
-    ))))
+    )))
 }

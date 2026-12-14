@@ -706,7 +706,7 @@ impl Registry {
             .type_of_shape(T::SHAPE)
             .ok_or_else(|| RuntimeError::new(format!("`{}` is not a registered type", T::SHAPE)))?;
         let object = NativeObject::borrowing(ty, Box::new(value), keep_alive);
-        Ok(Value::Native(object.into()))
+        Ok(Value::native(object))
     }
 
     /// A native object holding a clone of the registered value behind `peek`.
