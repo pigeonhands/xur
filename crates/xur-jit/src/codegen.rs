@@ -446,13 +446,32 @@ pub(crate) fn build_inner(
                     );
                 }
                 Terminator::Return(reg) => {
-                    // The result is native in B2a (a heap return falls back),
-                    // so drop every live owned-heap slot before leaving.
-                    let result = b.use_var(vars[reg.0 as usize]);
-                    emit_drop_values(&mut b, ctx);
-                    b.ins().call(ctx.helper(Helper::Exit), &[interp]);
-                    let ok = b.ins().iconst(types::I8, 1);
-                    b.ins().return_(&[ok, result]);
+                    if ret_ty.is_heap() {
+                        // A heap return: the two-entry ABI can't move an owned
+                        // `Value` out through the i64 result register, so clone
+                        // it straight into the result slot (`err_out`, which is
+                        // the wrapper's `out`); the wrapper then skips boxing.
+                        // `vars[reg]` is the returned register's live `Value`
+                        // pointer — an owned spill slot or a borrowed param — so
+                        // a clone is correct for both, and `drop_values` still
+                        // drops the owned slots (we only took a clone).
+                        let value_ptr = b.use_var(vars[reg.0 as usize]);
+                        b.ins()
+                            .call(ctx.helper(Helper::ReturnValue), &[err_out, value_ptr]);
+                        emit_drop_values(&mut b, ctx);
+                        b.ins().call(ctx.helper(Helper::Exit), &[interp]);
+                        let ok = b.ins().iconst(types::I8, 1);
+                        let dummy = typed_zero(&mut b, ret_ty);
+                        b.ins().return_(&[ok, dummy]);
+                    } else {
+                        // A native result: return it through the value register
+                        // after dropping every live owned-heap slot.
+                        let result = b.use_var(vars[reg.0 as usize]);
+                        emit_drop_values(&mut b, ctx);
+                        b.ins().call(ctx.helper(Helper::Exit), &[interp]);
+                        let ok = b.ins().iconst(types::I8, 1);
+                        b.ins().return_(&[ok, result]);
+                    }
                 }
                 // A recognised integer-range `for` loop: advance the native
                 // counter and branch to the body (with the next item) or done.
@@ -571,7 +590,11 @@ pub(crate) fn build_wrapper(
         // Box the inner result: an f64 directly, or an integer extended to i64
         // (per its signedness) with its byte width + signedness for `IntValue`.
         b.switch_to_block(ok_block);
-        if ret_ty == NativeTy::Bool {
+        if ret_ty.is_heap() {
+            // A heap return: the inner already wrote the cloned `Value` into the
+            // result slot (which is this wrapper's `out`), so there is nothing
+            // to box here.
+        } else if ret_ty == NativeTy::Bool {
             b.ins().call(helpers.get(Helper::ReturnBool), &[out, value]);
         } else if ret_ty == NativeTy::F32 {
             b.ins().call(ret_f32_ref, &[out, value]);

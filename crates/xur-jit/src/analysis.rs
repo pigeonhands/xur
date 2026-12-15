@@ -387,11 +387,15 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
         }
     }
     let (params, ret) = signature_types_from(function, &types);
-    // A heap *return* would need to move an owned `Value` out through the
-    // two-entry ABI; not handled yet (B2b).
-    if ret.is_heap() {
-        return None;
-    }
+    // A heap *return* (`-> str`) is compiled: the inner clones the returned
+    // register's `Value` into the result slot (which is the wrapper's `out`,
+    // passed in as the inner's `err_out`) and the wrapper skips its boxing step
+    // (see codegen). The returned register is a heap register, so the
+    // heap-register check below guarantees it is an owned slot or a borrowed
+    // param — either way a valid `*const Value` to clone. This is sound *only*
+    // because a function with a heap `CallStatic` dst still bails (see the final
+    // check), so a heap-returning function is never the target of an in-group
+    // direct call that would mishandle its result as an `i64`.
 
     // Classify every heap register and give each *owned* one a spill slot.
     // Owned = produced by a heap-result method call, a string literal, or a

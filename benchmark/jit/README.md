@@ -97,9 +97,18 @@ compiled. An owned heap result lives in a native spill area of `Value` slots and
 is dropped automatically on every exit (including a raise); the JIT only moves
 pointers, with every `Value` clone/drop done by a VM helper (so it's memory-safe
 under AddressSanitizer). A heap `Copy` (a `let` binding) clones, so each owned
-value is independent. Heap *returns* (a function returning a `str`/list), heap
-operators (`a + b` on strings), and `Index`/`Field` on heap values still
-interpret.
+value is independent.
+
+**Heap returns** compile as well: a function returning a `str`/list (`fn
+shout(s: str) -> str { s.to_upper() }`) is compiled, so a `-> str` signature no
+longer forces the whole body to interpret. The two-entry ABI can't move an owned
+`Value` out through its native result register, so the compiled code clones the
+returned value straight into the VM's result slot (reusing the slot the wrapper
+already passes in) and still drops every owned heap temporary on the way out.
+This is pure coverage, not speed — a returning function is one more VM-boxed
+`Value` either way — but it keeps any native work in such a function compiled
+rather than bailing wholesale. Heap operators (`a + b` on strings) and
+`Index`/`Field` on heap values still interpret.
 
 ## Adaptive auto-JIT
 

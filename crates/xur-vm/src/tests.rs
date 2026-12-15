@@ -1968,6 +1968,53 @@ fn jit_heap_result_raise_matches_interpreter() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_runs_compiled_heap_returns() {
+    use std::sync::atomic::Ordering;
+    // A function that *returns* a heap `Value` (`-> str`) is compiled: the inner
+    // clones the returned register into the result slot and the wrapper skips
+    // boxing. Covers an owned-slot return (`to_upper()` / a chain), a
+    // borrowed-param return (`s`), and a string-literal return.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn shout(s: str) -> str { s.to_upper() }
+        #[jit(always)]
+        fn echo(s: str) -> str { s }
+        #[jit(always)]
+        fn trimmed(s: str) -> str { s.trim() }
+        #[jit(always)]
+        fn chain(s: str) -> str { s.to_upper().trim() }
+        #[jit(always)]
+        fn greeting() -> str { \"hi\" }
+        fn main() {
+            std::io::println(\"{} {} [{}] [{}] {}\",
+                shout(\"hi\"), echo(\"ok\"), trimmed(\"  x  \"), chain(\"  hi  \"), greeting());
+        }";
+    assert_eq!(run(src), Ok("HI ok [x] [HI] hi\n".into()));
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "the heap-returning functions should run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_heap_return_raise_matches_interpreter() {
+    // A heap-returning function that raises *before* its return, with a live
+    // owned-heap temporary (`u`): the raise exit path must drop it (no leak, no
+    // double free — the returned-value clone never happened) and surface the
+    // interpreter's exact error.
+    let min = "#[jit(always)]
+        fn f(s: str, d: i64) -> str { let u = s.to_upper(); let n = 10 / d; u }
+        fn main() { std::io::println(\"{}\", f(\"hello\", 0)); }";
+    let jit_err = run(min).unwrap_err();
+    let interp = "fn f(s: str, d: i64) -> str { let u = s.to_upper(); let n = 10 / d; u }
+        fn main() { std::io::println(\"{}\", f(\"hello\", 0)); }";
+    assert_eq!(Err(jit_err), run(interp));
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_method_raise_matches_interpreter() {
     // `Int::abs` dispatches through the method trampoline (it isn't an inline
     // intrinsic because it raises on `i64::MIN`). A normal value computes

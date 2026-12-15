@@ -42,6 +42,11 @@ pub enum Helper {
     ReturnF32,
     /// Boxes a bool result (`v != 0`). `(out, v)`.
     ReturnBool,
+    /// Writes a heap result: clones the `Value` at `*value_ptr` into the result
+    /// slot as `Ok(..)`. `value_ptr` is the returned register's live `Value` (an
+    /// owned spill slot or a borrowed frame param — a clone is right for both,
+    /// and an owned slot is still dropped on the way out). `(out, value_ptr)`.
+    ReturnValue,
     /// Raises `RuntimeError::new(msg)` from a `(ptr, len)`. `(out, ptr, len)`.
     Raise,
     /// Like [`Raise`](Self::Raise) but appends `": {n}"`. `(out, ptr, len, n)`.
@@ -87,7 +92,7 @@ pub enum Helper {
 impl Helper {
     /// Every helper, for declaring them all up front. In variant-declaration
     /// order, so `self as usize` indexes it (relied on by codegen's cache).
-    pub const ALL: [Helper; 19] = [
+    pub const ALL: [Helper; 20] = [
         Helper::RegI64,
         Helper::RegF64,
         Helper::RegValuePtr,
@@ -95,6 +100,7 @@ impl Helper {
         Helper::ReturnFloat,
         Helper::ReturnF32,
         Helper::ReturnBool,
+        Helper::ReturnValue,
         Helper::Raise,
         Helper::RaiseInt,
         Helper::Call,
@@ -119,6 +125,7 @@ impl Helper {
             Helper::ReturnFloat => "xur_jit_return_float",
             Helper::ReturnF32 => "xur_jit_return_f32",
             Helper::ReturnBool => "xur_jit_return_bool",
+            Helper::ReturnValue => "xur_jit_return_value",
             Helper::Raise => "xur_jit_raise",
             Helper::RaiseInt => "xur_jit_raise_int",
             Helper::Call => "xur_jit_call",
@@ -143,6 +150,7 @@ impl Helper {
             Helper::ReturnFloat => &[Ptr, F64],
             Helper::ReturnF32 => &[Ptr, F32],
             Helper::ReturnBool => &[Ptr, I64],
+            Helper::ReturnValue => &[Ptr, Ptr],
             Helper::Raise => &[Ptr, Ptr, Ptr],
             Helper::RaiseInt => &[Ptr, Ptr, Ptr, I64],
             Helper::Call => &[Ptr, I32, Ptr, I32, Ptr, Ptr, I32, Ptr],
@@ -171,6 +179,7 @@ impl Helper {
             | Helper::ReturnFloat
             | Helper::ReturnF32
             | Helper::ReturnBool
+            | Helper::ReturnValue
             | Helper::Raise
             | Helper::RaiseInt
             | Helper::NewStr

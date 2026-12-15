@@ -1376,6 +1376,21 @@ pub(crate) mod jit_abi {
         unsafe { (out as *mut RunResult<Value>).write(Ok(Value::Bool(v != 0))) };
     }
 
+    /// Writes a heap result — `Ok((*value_ptr).clone())` — into the result slot,
+    /// for a function that returns a heap `Value` (`-> str`). `value_ptr` is the
+    /// returned register's live `Value`: an owned spill slot or a borrowed frame
+    /// param, so a clone is correct for both (the owned slot, if any, is still
+    /// dropped by [`drop_values`] on the same exit path — this only took a copy).
+    ///
+    /// # Safety
+    /// `value_ptr` points at a live, initialised `Value`; `out` is the
+    /// uninitialised result slot, written exactly once (the compiled code returns
+    /// immediately after).
+    extern "C" fn return_value(out: *mut u8, value_ptr: *const u8) {
+        let value = unsafe { (*(value_ptr as *const Value)).clone() };
+        unsafe { (out as *mut RunResult<Value>).write(Ok(value)) };
+    }
+
     /// Reconstructs the `&str` the compiled code passed as `(ptr, len)`.
     ///
     /// # Safety
@@ -1749,6 +1764,7 @@ pub(crate) mod jit_abi {
             (Helper::ReturnFloat.name(), return_float as *const u8),
             (Helper::ReturnF32.name(), return_f32 as *const u8),
             (Helper::ReturnBool.name(), return_bool as *const u8),
+            (Helper::ReturnValue.name(), return_value as *const u8),
             (Helper::Raise.name(), raise as *const u8),
             (Helper::RaiseInt.name(), raise_int as *const u8),
             (Helper::Call.name(), call as *const u8),

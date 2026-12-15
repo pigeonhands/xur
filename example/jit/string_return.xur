@@ -1,0 +1,40 @@
+// Functions that RETURN a heap value (`-> str`) compile under the JIT. The
+// two-entry codegen can't move an owned `Value` out through its native result
+// register, so the compiled code clones the returned string straight into the
+// VM's result slot and still drops every owned heap temporary on the way out.
+// This works whether the returned value is an owned temporary (a method result
+// or a chain), a borrowed parameter returned unchanged, or a string literal.
+// Without the `jit` feature the same code runs in the interpreter, identically.
+
+#[jit(always)]
+fn shout(s: str) -> str {
+    // An owned heap result (to_upper()) returned directly.
+    s.to_upper()
+}
+
+#[jit(always)]
+fn normalize(s: str) -> str {
+    // A chain of owned heap temporaries; the last one is returned, the earlier
+    // one is dropped on exit.
+    s.trim().to_lower()
+}
+
+#[jit(always)]
+fn echo(s: str) -> str {
+    // A borrowed parameter returned unchanged — cloned into the result slot,
+    // never owned or dropped by the compiled code.
+    s
+}
+
+#[jit(always)]
+fn banner() -> str {
+    // A string literal is itself an owned heap temporary.
+    "xur"
+}
+
+fn main() {
+    std::io::println("{}", shout("hello"));        // HELLO
+    std::io::println("[{}]", normalize("  HI  ")); // [hi]
+    std::io::println("{}", echo("unchanged"));     // unchanged
+    std::io::println("{}", banner());              // xur
+}
