@@ -116,6 +116,18 @@ pub enum Helper {
     /// of `*mask` set. `(interp, sym, base, slot, mask, bit, out) -> ok`.
     #[strum(serialize = "xur_jit_field_heap")]
     FieldHeap,
+    /// An index read `base[index]`, dispatched to the VM's `index`. The two
+    /// operands are marshalled as trampoline cells (the base first, the index
+    /// second) exactly like a method call's args, so any index type — an int, a
+    /// range, a map key — rebuilds VM-side. Native result.
+    /// `(args, kinds, n, result, result_kind, out) -> ok`.
+    #[strum(serialize = "xur_jit_index")]
+    Index,
+    /// Like [`Index`](Self::Index) but for an *owned heap* result (a list/string
+    /// element, a slice): stored into spill slot `*slot` with bit `bit` of
+    /// `*mask` set. `(args, kinds, n, slot, mask, bit, out) -> ok`.
+    #[strum(serialize = "xur_jit_index_heap")]
+    IndexHeap,
     /// Builds an owned `Value::str` from an interned `Symbol` id into spill slot
     /// `*slot` (dropping any live prior value) and sets bit `bit` of `*mask`.
     /// `(slot, mask, bit, sym)`.
@@ -172,6 +184,8 @@ impl Helper {
             Helper::BinaryHeap => &[Ptr, I32, Ptr, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::Field => &[Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::FieldHeap => &[Ptr, I32, Ptr, Ptr, Ptr, I32, Ptr],
+            Helper::Index => &[Ptr, Ptr, I32, Ptr, I32, Ptr],
+            Helper::IndexHeap => &[Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::NewStr => &[Ptr, Ptr, I32, I32],
             Helper::CloneSlot => &[Ptr, Ptr, I32, Ptr],
             Helper::DropValues => &[Ptr, Ptr],
@@ -195,6 +209,8 @@ impl Helper {
             | Helper::BinaryHeap
             | Helper::Field
             | Helper::FieldHeap
+            | Helper::Index
+            | Helper::IndexHeap
             | Helper::Enter => Some(AbiTy::I8),
             Helper::ReturnInt
             | Helper::ReturnFloat

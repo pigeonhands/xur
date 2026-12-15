@@ -33,6 +33,9 @@ Build `xur` with the `jit` feature and run them:
 - `field_{jit,interp}.xur` — a loop reading numeric struct fields (each a
   `Field` dispatched to the VM) and summing them with native arithmetic:
   measures whether the surrounding native work offsets the per-read FFI cost.
+- `index_{jit,interp}.xur` — the same shape but reading list elements by index
+  (each an `Index` dispatched to the VM, operands marshalled as trampoline
+  cells).
 
 Both halves of each pair print the same result; only the time differs.
 
@@ -53,6 +56,7 @@ Both halves of each pair print the same result; only the time differs.
 | `cast`  | 50M      |       ~0.6 s |      ~8.0 s | **~14×**  |
 | `concat`| 5M       |       ~2.2 s |      ~2.2 s | **~1.0×** |
 | `field` | 50M      |       ~7.2 s |      ~8.4 s | **~1.2×** |
+| `index` | 50M      |       ~7.8 s |      ~7.8 s | **~1.0×** |
 
 (The multipliers dropped a little from earlier because enabling LTO made the
 *interpreter* baseline faster; the native JIT times are unchanged.)
@@ -149,8 +153,16 @@ field is an owned heap result (kept in the spill area, dropped like a heap
 method result) that can chain into a method. Each read still crosses the FFI
 boundary, so `field` is a coverage win — it keeps functions that touch struct
 fields compiled instead of bailing wholesale, rather than speeding the read
-itself. `Index`, `SetField`/`SetIndex` writes and `List`/`Map`/`Bytes` literals
-still interpret.
+itself. **Index reads** compile the same way: `base[index]` on a heap collection is an
+`Index` instruction whose two operands are marshalled as trampoline cells (like
+a method call's arguments) and dispatched to the VM's indexing operator, which
+rebuilds them — so an integer element or a map key works without special-casing
+the index type. A scalar element is a native result; a heap element (a nested
+collection, a string) is an owned heap result. Like `field` it is a coverage
+win (the read itself still crosses the FFI boundary). A *range-slice* index such
+as `s[1..3]` still falls back, because constructing the range is not yet a
+compiled instruction; `SetField`/`SetIndex` writes and `List`/`Map`/`Bytes`
+literals still interpret.
 
 ## Adaptive auto-JIT
 

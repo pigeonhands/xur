@@ -728,6 +728,14 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
                 emit_field_native(b, ctx, vars, *dst, *base, *field);
             }
         }
+        InstKind::Index { dst, base, index } => {
+            if ctx.heap.and_then(|h| h.slots[dst.0 as usize]).is_some() {
+                // The element is itself a heap value: land it in the dst's slot.
+                emit_index_heap(b, ctx, vars, *dst, *base, *index);
+            } else {
+                emit_index_native(b, ctx, vars, *dst, *base, *index);
+            }
+        }
         // A `check` against a register's own native type is a no-op natively.
         InstKind::CheckType { .. } => {}
         // A recognised integer-range loop: seed its native counter/bound here
@@ -1455,6 +1463,83 @@ fn emit_field_heap(
             ctx.interp,
             sym_v,
             base_ptr,
+            slot_ptr,
+            heap.mask,
+            bit_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    // No `def_var`: the slot holds the value and the variable points at the slot.
+}
+
+/// Emits an index read `base[index]` with a *native* result, dispatched to the
+/// VM's `index`. The two operands are marshalled as trampoline cells (base cell
+/// 0, index cell 1) exactly like a method call's args, so the VM rebuilds any
+/// index type; a raise (out of range, …) propagates like a call.
+fn emit_index_native(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    base: Reg,
+    index: Reg,
+) {
+    let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, &[base, index]);
+    let result_slot =
+        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
+    let n_v = b.ins().iconst(types::I32, 2);
+    let result_ty = ctx.ty(dst);
+    let rk_v = b.ins().iconst(types::I32, result_ty.tag() as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::Index),
+        &[args_addr, kinds_addr, n_v, result_addr, rk_v, ctx.err_out],
+    );
+    let ok = b.inst_results(call)[0];
+    let value = read_native_result(b, ctx, result_slot, result_ty);
+
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    b.def_var(vars[dst.0 as usize], value);
+}
+
+/// Emits an index read whose result is an *owned heap* `Value` (a list/string
+/// element, a slice): like [`emit_index_native`] but the owned clone lands in
+/// `dst`'s spill slot, mirroring [`emit_method_heap`]. A raise leaves the slot's
+/// bit clear.
+fn emit_index_heap(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    base: Reg,
+    index: Reg,
+) {
+    let heap = ctx
+        .heap
+        .expect("a heap-result index implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("a heap index dst is an owned slot");
+    let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, &[base, index]);
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let n_v = b.ins().iconst(types::I32, 2);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::IndexHeap),
+        &[
+            args_addr,
+            kinds_addr,
+            n_v,
             slot_ptr,
             heap.mask,
             bit_v,

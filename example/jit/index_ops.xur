@@ -1,0 +1,38 @@
+// Index reads compile under the JIT. `base[index]` is an `Index` instruction;
+// when `base` is a heap collection (a list, bytes, tuple or map) and the index
+// is a value the trampoline can marshal (an integer, a map key), the JIT
+// dispatches the read to the VM's indexing operator instead of bailing the
+// whole function. The VM rebuilds both operands, so the index type is open.
+// A scalar element (a list of ints) is a native result; a heap element (a list
+// of strings) is an owned heap result that can chain into a method.
+//
+// A range-slice index such as `s[1..3]` still falls back, because constructing
+// the range is not yet a compiled instruction.
+//
+// Without the `jit` feature the same code runs in the interpreter, identically.
+
+#[jit(always)]
+fn element(xs: [i64], i: i64) -> i64 {
+    // A native (integer) element, feeding native arithmetic.
+    xs[i] * 2
+}
+
+#[jit(always)]
+fn word(xs: [str], i: i64) -> str {
+    // A heap (string) element — an owned result.
+    xs[i]
+}
+
+#[jit(always)]
+fn word_len(xs: [str], i: i64) -> i64 {
+    // A heap element chained into a method call.
+    xs[i].len()
+}
+
+fn main() {
+    let xs = [10, 20, 30];
+    let ws = ["ant", "bee", "cat"];
+    std::io::println("{}", element(xs, 2));  // 60
+    std::io::println("{}", word(ws, 1));     // bee
+    std::io::println("{}", word_len(ws, 2)); // 3
+}

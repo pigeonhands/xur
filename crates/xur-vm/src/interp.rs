@@ -1802,6 +1802,59 @@ pub(crate) mod jit_abi {
         }
     }
 
+    /// An index read `base[index]`, dispatched to `ops::index` (which produces
+    /// the exact out-of-range / wrong-key error). The two operands are passed as
+    /// trampoline cells — `base` at cell 0, `index` at cell 1 — and rebuilt into
+    /// `Value`s, so any index type works. Result and raise as in [`binary`].
+    extern "C" fn index(
+        args: *const i64,
+        kinds: *const u32,
+        n: u32,
+        result: *mut i64,
+        result_kind: u32,
+        out: *mut u8,
+    ) -> u8 {
+        // SAFETY: `args`/`kinds` point at `n` (== 2) valid cells, a heap cell at
+        // a live `*const Value`, as the JIT's marshalling guarantees.
+        let vals = unsafe { rebuild_args(args, kinds, n) };
+        match crate::ops::index(&vals[0], &vals[1]) {
+            Ok(value) => write_native_result(result, result_kind, value, out),
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
+        }
+    }
+
+    /// Like [`index`] but for an *owned heap* result (a list/string element, a
+    /// slice): the owned clone is stored into spill slot `*slot` (bit `bit` of
+    /// `*mask` set), as in [`method_call_heap`]. A raise leaves the bit clear.
+    extern "C" fn index_heap(
+        args: *const i64,
+        kinds: *const u32,
+        n: u32,
+        slot: *mut u8,
+        mask: *mut u64,
+        bit: u32,
+        out: *mut u8,
+    ) -> u8 {
+        // SAFETY: as in `index`.
+        let vals = unsafe { rebuild_args(args, kinds, n) };
+        match crate::ops::index(&vals[0], &vals[1]) {
+            Ok(value) => {
+                // SAFETY: the JIT passes an owned slot + its mask.
+                unsafe { jit_store_slot(slot, mask, bit, value) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: as in `index`.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
+        }
+    }
+
     /// Builds an owned `Value::str` from an interned `Symbol` id into owned-heap
     /// spill slot `*slot`, setting bit `bit` of `*mask`.
     extern "C" fn new_str(slot: *mut u8, mask: *mut u64, bit: u32, sym: u32) {
@@ -1914,6 +1967,8 @@ pub(crate) mod jit_abi {
             (Helper::BinaryHeap.name(), binary_heap as *const u8),
             (Helper::Field.name(), field as *const u8),
             (Helper::FieldHeap.name(), field_heap as *const u8),
+            (Helper::Index.name(), index as *const u8),
+            (Helper::IndexHeap.name(), index_heap as *const u8),
             (Helper::NewStr.name(), new_str as *const u8),
             (Helper::CloneSlot.name(), clone_slot as *const u8),
             (Helper::DropValues.name(), drop_values as *const u8),

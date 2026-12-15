@@ -315,7 +315,9 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
     for block in &function.blocks {
         for inst in &block.insts {
             let producer_dst = match &inst.kind {
-                InstKind::MethodCall { dst, .. } | InstKind::Field { dst, .. } => Some(dst),
+                InstKind::MethodCall { dst, .. }
+                | InstKind::Field { dst, .. }
+                | InstKind::Index { dst, .. } => Some(dst),
                 _ => None,
             };
             if let Some(dst) = producer_dst
@@ -394,6 +396,14 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                         return None;
                     }
                 }
+                InstKind::Index { base, .. } => {
+                    // Like `Field`: the base must be a heap collection. The index
+                    // operand can be any type the trampoline marshals (an int, a
+                    // range, a heap map key), so it needs no constraint here.
+                    if !types[base.0 as usize].is_heap() {
+                        return None;
+                    }
+                }
                 InstKind::CheckType { value, ty, .. } => {
                     if casts.contains_key(&value.0) {
                         // A recognised `as` cast: the checked conversion is
@@ -459,6 +469,9 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 // A heap-result field read (a field that is a string/struct):
                 // `Interp::field` returns an owned clone.
                 InstKind::Field { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
+                // A heap-result index read (a list/string element, a slice):
+                // the VM's `index` returns an owned clone.
+                InstKind::Index { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
                 InstKind::Const {
                     dst,
                     value: Constant::Str(_),
@@ -781,6 +794,10 @@ fn inst_supported(kind: &InstKind) -> bool {
         // `analyze` requires `base` to be heap (you can't take a field of a
         // native scalar); the result types by use like a method result.
         InstKind::Field { .. } => true,
+        // An index read `base[index]`, dispatched to the VM's `index` (operands
+        // marshalled as trampoline cells). Like `Field`, `analyze` requires a
+        // heap `base`; the result types by use.
+        InstKind::Index { .. } => true,
         _ => false,
     }
 }

@@ -1,0 +1,17 @@
+// A tight loop reading list elements by index (a `Index` dispatched to the VM,
+// operands marshalled as trampoline cells) and summing them with native
+// arithmetic. Measures whether the surrounding native work offsets the per-read
+// FFI + marshalling cost.
+#[jit(always)]
+fn compute(n: i64) -> i64 {
+    let xs = [3, 7];
+    let total = 0;
+    let i = 0;
+    while i < n {
+        total = total + xs[0] + xs[1];
+        i = i + 1;
+    }
+    total
+}
+
+fn main() { std::io::println("{}", compute(50000000)); }

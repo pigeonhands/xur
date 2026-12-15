@@ -2212,6 +2212,68 @@ fn jit_field_read_in_a_loop() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_runs_compiled_index_reads() {
+    use std::sync::atomic::Ordering;
+    // An index read (by a native integer) dispatches to the VM's `index`: a
+    // `[i64]` element is a native result, a `[str]` element an owned heap
+    // result. (A range-slice index drags in an unsupported `Range` construction,
+    // so those functions still fall back — not exercised here.)
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn nth(xs: [i64], i: i64) -> i64 { xs[i] }
+        #[jit(always)]
+        fn word(xs: [str], i: i64) -> str { xs[i] }
+        fn main() {
+            let xs = [10, 20, 30];
+            let ws = [\"a\", \"bb\", \"ccc\"];
+            std::io::println(\"{} {} {}\", nth(xs, 0), nth(xs, 2), word(ws, 1));
+        }";
+    assert_eq!(run(src), Ok("10 30 bb\n".into()));
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "the index-reading functions should run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_index_out_of_range_matches_interpreter() {
+    // An out-of-range index dispatches to the VM, which raises its exact error.
+    let jit = "#[jit(always)] fn nth(xs: [i64], i: i64) -> i64 { xs[i] }
+        fn main() { let xs = [1, 2]; std::io::println(\"{}\", nth(xs, 9)); }";
+    let interp = "fn nth(xs: [i64], i: i64) -> i64 { xs[i] }
+        fn main() { let xs = [1, 2]; std::io::println(\"{}\", nth(xs, 9)); }";
+    assert!(run(jit).is_err());
+    assert_eq!(run(jit), run(interp));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_index_heap_element_in_a_loop() {
+    use std::sync::atomic::Ordering;
+    // A heap element (a `[str]` element) read every iteration reuses one spill
+    // slot; the store drops the previous value and the final one drops on
+    // return.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "#[jit(always)]
+        fn count(xs: [str], k: i64) -> i64 {
+            let total = 0;
+            let i = 0;
+            while i < k {
+                let piece = xs[0];
+                total = total + piece.len();
+                i = i + 1;
+            }
+            total
+        }
+        fn main() { let xs = [\"abcd\", \"e\"]; std::io::println(\"{}\", count(xs, 1000)); }";
+    assert_eq!(run(src), Ok("4000\n".into())); // 1000 * len("abcd")
+    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_heap_concat_in_a_loop() {
     use std::sync::atomic::Ordering;
     // An owned heap value produced by `+` every iteration reuses one spill slot,
