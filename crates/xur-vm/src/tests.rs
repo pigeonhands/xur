@@ -2455,6 +2455,76 @@ fn jit_runs_compiled_bytes_literals() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_runs_compiled_dynamic_calls() {
+    use std::sync::atomic::Ordering;
+    // A dynamic call `callee(args)` — the callee is a fn value (a parameter) or
+    // a local closure. The caller stays JIT'd; the callee runs via the VM's
+    // `call_value`. Covers a native result, a nested call, a local closure, and
+    // a heap result.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn apply(f: fn(i64) -> i64, x: i64) -> i64 { f(x) }
+        #[jit(always)]
+        fn twice(f: fn(i64) -> i64, x: i64) -> i64 { f(f(x)) }
+        #[jit(always)]
+        fn local() -> i64 { let g = |x| x + 10; g(5) }
+        #[jit(always)]
+        fn tag(f: fn(str) -> str, s: str) -> str { f(s) }
+        fn inc(n: i64) -> i64 { n + 1 }
+        fn shout(s: str) -> str { s + \"!\" }
+        fn main() {
+            std::io::println(\"{} {} {} {}\",
+                apply(inc, 41), twice(inc, 10), local(), tag(shout, \"hi\"));
+        }";
+    assert_eq!(run(src), Ok("42 12 15 hi!\n".into()));
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "the dynamic-call functions should run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_dynamic_call_raise_matches_interpreter() {
+    // When the callee raises (here a runtime divide-by-zero), the dynamic-call
+    // trampoline propagates the error exactly as the interpreter does. The
+    // attribute stays on the first line so the two sources share line numbers.
+    let jit = "#[jit(always)] fn apply(f: fn(i64) -> i64, x: i64) -> i64 { f(x) }
+        fn boom(n: i64) -> i64 { n / (n - n) }
+        fn main() { std::io::println(\"{}\", apply(boom, 1)); }";
+    let interp = "fn apply(f: fn(i64) -> i64, x: i64) -> i64 { f(x) }
+        fn boom(n: i64) -> i64 { n / (n - n) }
+        fn main() { std::io::println(\"{}\", apply(boom, 1)); }";
+    assert!(run(jit).is_err());
+    assert_eq!(run(jit), run(interp));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_dynamic_call_in_a_loop() {
+    use std::sync::atomic::Ordering;
+    // A fn value called every iteration; the native i64 result accumulates.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "#[jit(always)]
+        fn sum_apply(f: fn(i64) -> i64, n: i64) -> i64 {
+            let total = 0;
+            let i = 0;
+            while i < n {
+                total = total + f(i);
+                i = i + 1;
+            }
+            total
+        }
+        fn dbl(n: i64) -> i64 { n * 2 }
+        fn main() { std::io::println(\"{}\", sum_apply(dbl, 1000)); }";
+    // sum of 2*i for i in 0..1000 = 2 * (999*1000/2) = 999000.
+    assert_eq!(run(src), Ok("999000\n".into()));
+    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_runs_compiled_range_slices() {
     use std::sync::atomic::Ordering;
     // A range used as a slice bound (`s[a..b]`) builds a `Value::range` into an

@@ -1,0 +1,44 @@
+// Dynamic calls compile under the JIT. A call whose callee is a *value* — a
+// function passed as a parameter, or a local closure — is a `Call` instruction
+// (as opposed to `f(x)` naming a known function, which is a direct `CallStatic`).
+// The JIT marshals the callee and arguments as trampoline cells and the VM's
+// `call_value` dispatches (closure / fn / constructor / native). The callee's
+// body runs via the VM; the *calling* function stays compiled, and an error the
+// callee raises propagates exactly as in the interpreter.
+//
+// Without the `jit` feature the same code runs in the interpreter, identically.
+
+fn inc(n: i64) -> i64 {
+    n + 1
+}
+
+#[jit(always)]
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 {
+    // `f` is a function value — this is a dynamic call.
+    f(x)
+}
+
+#[jit(always)]
+fn fold(f: fn(i64) -> i64, n: i64) -> i64 {
+    // The fn value is called every iteration, inside compiled native code.
+    let total = 0;
+    let i = 0;
+    while i < n {
+        total = total + f(i);
+        i = i + 1;
+    }
+    total
+}
+
+#[jit(always)]
+fn via_closure() -> i64 {
+    // A local closure, called directly.
+    let g = |x| x * x;
+    g(9)
+}
+
+fn main() {
+    std::io::println("{}", apply(inc, 41));      // 42
+    std::io::println("{}", fold(inc, 5));         // (0+1)+(1+1)+...+(4+1) = 15
+    std::io::println("{}", via_closure());        // 81
+}

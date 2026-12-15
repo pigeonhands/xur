@@ -774,6 +774,16 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
                 emit_method(b, ctx, vars, *dst, *receiver, *method, args);
             }
         }
+        InstKind::Call {
+            dst, callee, args, ..
+        } => {
+            if ctx.heap.and_then(|h| h.slots[dst.0 as usize]).is_some() {
+                // The result is an owned heap value: land it in the dst's slot.
+                emit_dynamic_call_heap(b, ctx, vars, *dst, *callee, args);
+            } else {
+                emit_dynamic_call(b, ctx, vars, *dst, *callee, args);
+            }
+        }
         InstKind::Field { dst, base, field } => {
             if ctx.heap.and_then(|h| h.slots[dst.0 as usize]).is_some() {
                 // The field is itself a heap value: land it in the dst's slot.
@@ -1373,6 +1383,96 @@ fn emit_method_heap(
         &[
             ctx.interp,
             sym_v,
+            args_addr,
+            kinds_addr,
+            n_v,
+            slot_ptr,
+            heap.mask,
+            bit_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    // No `def_var`: the slot holds the value and the variable already points at
+    // the slot.
+}
+
+/// A dynamic call `callee(args)` with a native result. The callee is marshalled
+/// as the first trampoline cell, the arguments after; the VM's `call_value`
+/// dispatches. Result and raise as in [`emit_method`].
+fn emit_dynamic_call(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    callee: Reg,
+    args: &[Reg],
+) {
+    let mut cells = Vec::with_capacity(1 + args.len());
+    cells.push(callee);
+    cells.extend_from_slice(args);
+    let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, &cells);
+    let result_slot =
+        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
+    let n_v = b.ins().iconst(types::I32, cells.len() as i64);
+    let result_ty = ctx.ty(dst);
+    let rk_v = b.ins().iconst(types::I32, result_ty.tag() as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::CallDynamic),
+        &[
+            ctx.interp,
+            args_addr,
+            kinds_addr,
+            n_v,
+            result_addr,
+            rk_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let value = read_native_result(b, ctx, result_slot, result_ty);
+
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    b.def_var(vars[dst.0 as usize], value);
+}
+
+/// Like [`emit_dynamic_call`] but the result is an owned heap value, landing in `dst`'s
+/// spill slot (as in [`emit_method_heap`]).
+fn emit_dynamic_call_heap(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    callee: Reg,
+    args: &[Reg],
+) {
+    let heap = ctx
+        .heap
+        .expect("a heap-result dynamic call implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("a heap dynamic-call dst is an owned slot");
+    let mut cells = Vec::with_capacity(1 + args.len());
+    cells.push(callee);
+    cells.extend_from_slice(args);
+    let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, &cells);
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let n_v = b.ins().iconst(types::I32, cells.len() as i64);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::CallDynamicHeap),
+        &[
+            ctx.interp,
             args_addr,
             kinds_addr,
             n_v,

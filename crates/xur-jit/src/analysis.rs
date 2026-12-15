@@ -316,6 +316,7 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
         for inst in &block.insts {
             let producer_dst = match &inst.kind {
                 InstKind::MethodCall { dst, .. }
+                | InstKind::Call { dst, .. }
                 | InstKind::Field { dst, .. }
                 | InstKind::Index { dst, .. } => Some(dst),
                 // A non-loop range is a `Value::range`; a folded loop range's
@@ -425,6 +426,12 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                         return None;
                     }
                 }
+                InstKind::Call { callee, .. } => {
+                    // The callee is a closure/fn value — a heap value.
+                    if !types[callee.0 as usize].is_heap() {
+                        return None;
+                    }
+                }
                 InstKind::Range {
                     dst, start, end, ..
                 } if !range_loops.iterable_to_iter.contains_key(&dst.0) => {
@@ -496,6 +503,8 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
         for inst in &block.insts {
             let owned_dst = match &inst.kind {
                 InstKind::MethodCall { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
+                // A dynamic call whose result is a heap value.
+                InstKind::Call { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
                 InstKind::Copy { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
                 // A heap-result binary operator (string/list `+` concatenation).
                 InstKind::Binary { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
@@ -865,6 +874,9 @@ fn inst_supported(kind: &InstKind) -> bool {
         // own slot, so a mutated heap param is promoted to a clone-initialised
         // slot at entry (correct, since struct params are by-value).
         InstKind::SetField { .. } => true,
+        // A dynamic call `callee(args)` (the callee is a closure/fn value). The
+        // JIT compiles only non-generic functions, so a generic call falls back.
+        InstKind::Call { type_args, .. } => type_args.is_empty(),
         // A range used as a value (a slice bound like `s[1..3]`). A folded loop
         // range is consumed before this check, so this only reaches a non-loop
         // range; its bounds must be native integers (checked in `analyze`).

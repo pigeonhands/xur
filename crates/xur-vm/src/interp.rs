@@ -1683,6 +1683,76 @@ pub(crate) mod jit_abi {
         }
     }
 
+    /// Splits the marshalled cells into the callee (first) and its arguments,
+    /// then dispatches via `Interp::call_value` (closure/fn/ctor/native). The
+    /// JIT only compiles non-generic functions, so the call's type arguments are
+    /// empty.
+    unsafe fn do_dynamic_call(
+        interp: &mut Interp,
+        args: *const i64,
+        kinds: *const u32,
+        n: u32,
+    ) -> RunResult<Value> {
+        let values = unsafe { rebuild_args(args, kinds, n) };
+        let Some((callee, call_args)) = values.split_first() else {
+            // Every dynamic call marshals its callee first, so this is unreachable.
+            return Err(RuntimeError::new("jit dynamic call with no callee"));
+        };
+        interp.call_value(&callee.clone(), call_args, Vec::new(), Span::default())
+    }
+
+    /// The trampoline for a dynamic call `callee(args)` with a native result.
+    /// Result and raise are handled exactly as [`method_call`].
+    extern "C" fn call_dynamic(
+        interp: *mut u8,
+        args: *const i64,
+        kinds: *const u32,
+        n: u32,
+        result: *mut i64,
+        result_kind: u32,
+        out: *mut u8,
+    ) -> u8 {
+        // SAFETY: as in `method_call`.
+        let interp = unsafe { &mut *(interp as *mut Interp) };
+        match unsafe { do_dynamic_call(interp, args, kinds, n) } {
+            Ok(value) => write_native_result(result, result_kind, value, out),
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
+        }
+    }
+
+    /// Like [`call_dynamic`] but the result is an owned heap value, moved into
+    /// spill slot `*slot` (bit `bit` of `*mask` set), as [`method_call_heap`].
+    #[allow(clippy::too_many_arguments)]
+    extern "C" fn call_dynamic_heap(
+        interp: *mut u8,
+        args: *const i64,
+        kinds: *const u32,
+        n: u32,
+        slot: *mut u8,
+        mask: *mut u64,
+        bit: u32,
+        out: *mut u8,
+    ) -> u8 {
+        // SAFETY: as in `method_call_heap`.
+        let interp = unsafe { &mut *(interp as *mut Interp) };
+        match unsafe { do_dynamic_call(interp, args, kinds, n) } {
+            Ok(value) => {
+                // SAFETY: the JIT passes an owned slot + its mask (see `emit_call_heap`).
+                unsafe { jit_store_slot(slot, mask, bit, value) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: as in `method_call_heap`.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
+        }
+    }
+
     /// A binary operator on heap operands (string/list `+`, a heap comparison,
     /// …), dispatched to `Interp::binary` — which also produces the exact error
     /// for an unsupported combo. `op` is the operator's `BinOpKind` discriminant
@@ -2136,6 +2206,11 @@ pub(crate) mod jit_abi {
             (Helper::RaiseCast.name(), raise_cast as *const u8),
             (Helper::Call.name(), call as *const u8),
             (Helper::MethodCall.name(), method_call as *const u8),
+            (Helper::CallDynamic.name(), call_dynamic as *const u8),
+            (
+                Helper::CallDynamicHeap.name(),
+                call_dynamic_heap as *const u8,
+            ),
             (Helper::MethodCallHeap.name(), method_call_heap as *const u8),
             (Helper::Binary.name(), binary as *const u8),
             (Helper::BinaryHeap.name(), binary_heap as *const u8),

@@ -1,0 +1,16 @@
+// A tight loop calling a function value each iteration. The dynamic dispatch
+// (marshal the callee + arg, re-enter the VM) happens every iteration; this
+// measures that trampoline cost against the interpreter doing the same call.
+fn dbl(n: i64) -> i64 { n * 2 }
+#[jit(always)]
+fn work(f: fn(i64) -> i64, n: i64) -> i64 {
+    let total = 0;
+    let i = 0;
+    while i < n {
+        total = total + f(i);
+        i = i + 1;
+    }
+    total
+}
+
+fn main() { std::io::println("{}", work(dbl, 20000000)); }

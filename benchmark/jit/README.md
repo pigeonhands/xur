@@ -59,6 +59,7 @@ Both halves of each pair print the same result; only the time differs.
 | `index` | 50M      |       ~7.8 s |      ~7.8 s | **~1.0×** |
 | `closure`| 2M      |       ~0.1 s |      ~0.1 s | **~1.0×** |
 | `slice` | 5M       |       ~1.8 s |      ~1.9 s | **~1.1×** |
+| `dyncall`| 20M     |       ~1.9 s |      ~4.0 s | **~2.2×** |
 
 (The multipliers dropped a little from earlier because enabling LTO made the
 *interpreter* baseline faster; the native JIT times are unchanged.)
@@ -191,9 +192,18 @@ type arguments are always empty). The body itself runs interpreted when the
 closure is later invoked — e.g. inside a method it is passed to — so a
 closure-bound benchmark like `closure` is ~1.0×; the win is that a hot function
 which *builds* a closure (a common `xs.filter(|x| ..)` shape) no longer bails
-wholesale. With closures and range slices, heap-value construction is broadly
-covered under the JIT; the main operation that still falls back is calling a
-closure or function value directly (a dynamic call).
+wholesale.
+
+A **dynamic call** — one whose callee is a value (a function passed as a
+parameter, or a local closure called directly, as opposed to `f(x)` naming a
+known function) — compiles too: the callee and arguments are marshalled as
+trampoline cells and the VM's `call_value` dispatches, with the result and any
+raised error handled exactly as for a method call. Unlike the construction
+operations above, this one shows a real speedup when it sits in a hot loop
+(`dyncall` ~2.2×): the loop's counter, accumulator and branch run native while
+only the call itself crosses into the VM, so the per-iteration bytecode-dispatch
+cost the interpreter pays is gone. With this, both building and *calling*
+function values stay compiled.
 
 ## Adaptive auto-JIT
 

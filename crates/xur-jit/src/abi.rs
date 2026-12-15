@@ -175,6 +175,17 @@ pub enum Helper {
     /// `(start, has_start, end, has_end, inclusive, slot, mask, bit)`.
     #[strum(serialize = "xur_jit_build_range")]
     BuildRange,
+    /// A dynamic call `callee(args)` with a native result. The callee is the
+    /// first marshalled cell, the arguments follow; the VM's `call_value`
+    /// dispatches (closure/fn/ctor/native). Result and raise as [`MethodCall`].
+    /// `(interp, args, kinds, n, result, result_kind, out)`.
+    #[strum(serialize = "xur_jit_call_dynamic")]
+    CallDynamic,
+    /// Like [`CallDynamic`] but the result is an owned heap value, moved into
+    /// spill slot `*slot` (bit `bit` of `*mask` set), as [`MethodCallHeap`].
+    /// `(interp, args, kinds, n, slot, mask, bit, out)`.
+    #[strum(serialize = "xur_jit_call_dynamic_heap")]
+    CallDynamicHeap,
     /// Clones the `Value` at `*src` into owned spill slot `*slot` (dropping any
     /// live prior value) and sets bit `bit` of `*mask`. Lowers a `Copy` of a
     /// heap register, so each owned register holds an independent value (no
@@ -222,6 +233,8 @@ impl Helper {
             Helper::Call => &[Ptr, I32, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::MethodCall => &[Ptr, I32, Ptr, Ptr, I32, Ptr, I32, Ptr],
             Helper::MethodCallHeap => &[Ptr, I32, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
+            Helper::CallDynamic => &[Ptr, Ptr, Ptr, I32, Ptr, I32, Ptr],
+            Helper::CallDynamicHeap => &[Ptr, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::Binary => &[Ptr, I32, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::BinaryHeap => &[Ptr, I32, Ptr, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::Field => &[Ptr, I32, Ptr, Ptr, I32, Ptr],
@@ -253,6 +266,8 @@ impl Helper {
             Helper::Call
             | Helper::MethodCall
             | Helper::MethodCallHeap
+            | Helper::CallDynamic
+            | Helper::CallDynamicHeap
             | Helper::Binary
             | Helper::BinaryHeap
             | Helper::Field
