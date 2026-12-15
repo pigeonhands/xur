@@ -1473,19 +1473,22 @@ pub(crate) mod jit_abi {
 
     /// The runtime helpers available to compiled code, by name and address.
     pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
+        use xur_jit::Helper;
+        // Each helper's name comes from its `Helper` variant (shared with the
+        // JIT's import declarations); the body must match the variant's ABI.
         vec![
-            (xur_jit::HELPER_REG_I64, reg_i64 as *const u8),
-            (xur_jit::HELPER_REG_F64, reg_f64 as *const u8),
-            (xur_jit::HELPER_RETURN_INT, return_int as *const u8),
-            (xur_jit::HELPER_RETURN_FLOAT, return_float as *const u8),
-            (xur_jit::HELPER_RETURN_F32, return_f32 as *const u8),
-            (xur_jit::HELPER_RAISE, raise as *const u8),
-            (xur_jit::HELPER_RAISE_INT, raise_int as *const u8),
-            (xur_jit::HELPER_CALL, call as *const u8),
-            (xur_jit::HELPER_FROUND, fround as *const u8),
-            (xur_jit::HELPER_FREM, frem as *const u8),
-            (xur_jit::HELPER_ENTER, enter as *const u8),
-            (xur_jit::HELPER_EXIT, exit as *const u8),
+            (Helper::RegI64.name(), reg_i64 as *const u8),
+            (Helper::RegF64.name(), reg_f64 as *const u8),
+            (Helper::ReturnInt.name(), return_int as *const u8),
+            (Helper::ReturnFloat.name(), return_float as *const u8),
+            (Helper::ReturnF32.name(), return_f32 as *const u8),
+            (Helper::Raise.name(), raise as *const u8),
+            (Helper::RaiseInt.name(), raise_int as *const u8),
+            (Helper::Call.name(), call as *const u8),
+            (Helper::Fround.name(), fround as *const u8),
+            (Helper::Frem.name(), frem as *const u8),
+            (Helper::Enter.name(), enter as *const u8),
+            (Helper::Exit.name(), exit as *const u8),
         ]
     }
 }

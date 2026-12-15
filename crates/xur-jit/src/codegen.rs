@@ -29,13 +29,10 @@ use cranelift_jit::JITModule;
 use cranelift_module::{FuncId, Linkage, Module};
 use xur_bytecode::{BinOpKind, Constant, Function, InstKind, Reg, Terminator, UnOp};
 
+use crate::JitError;
+use crate::abi::{AbiTy, Helper};
 use crate::analysis::{Analysis, NativeTy};
 use crate::loops::RangeLoops;
-use crate::{
-    HELPER_CALL, HELPER_ENTER, HELPER_EXIT, HELPER_FREM, HELPER_FROUND, HELPER_RAISE,
-    HELPER_RAISE_INT, HELPER_REG_F64, HELPER_REG_I64, HELPER_RETURN_F32, HELPER_RETURN_FLOAT,
-    HELPER_RETURN_INT, JitError,
-};
 
 /// The error message the interpreter (`xur-vm` `ops.rs`) raises for `x / 0`.
 const DIV_BY_ZERO_MSG: &str = "attempt to divide by zero";
@@ -94,11 +91,61 @@ fn inner_signature(module: &JITModule, params: &[NativeTy], ret: NativeTy) -> Si
     sig
 }
 
-/// Declares an imported helper by name/signature, returning its id.
-fn declare_import(module: &mut JITModule, name: &str, sig: &Signature) -> Result<FuncId, JitError> {
-    module
-        .declare_function(name, Linkage::Import, sig)
-        .map_err(|e| JitError::Setup(e.to_string()))
+/// The Cranelift type for an ABI type, resolving `Ptr` to the host width.
+fn abi_clif(ty: AbiTy, ptr: Type) -> Type {
+    match ty {
+        AbiTy::Ptr => ptr,
+        AbiTy::I8 => types::I8,
+        AbiTy::I32 => types::I32,
+        AbiTy::I64 => types::I64,
+        AbiTy::F32 => types::F32,
+        AbiTy::F64 => types::F64,
+    }
+}
+
+/// The Cranelift signature of a runtime helper, from its [`Helper`] ABI shape.
+fn helper_signature(helper: Helper, module: &JITModule) -> Signature {
+    let ptr = module.target_config().pointer_type();
+    let mut sig = module.make_signature();
+    for &p in helper.params() {
+        sig.params.push(AbiParam::new(abi_clif(p, ptr)));
+    }
+    if let Some(r) = helper.ret() {
+        sig.returns.push(AbiParam::new(abi_clif(r, ptr)));
+    }
+    sig
+}
+
+/// An imported [`FuncRef`] for every runtime [`Helper`], in one function. One
+/// `declare` call replaces the per-helper signature/import boilerplate; a
+/// helper that a given function never calls is simply never referenced.
+#[derive(Clone, Copy)]
+struct HelperRefs([FuncRef; Helper::ALL.len()]);
+
+impl HelperRefs {
+    /// Declares (and imports into `func`) every helper. Harmless to declare one
+    /// the function won't call — an unreferenced import emits nothing.
+    fn declare(
+        module: &mut JITModule,
+        func: &mut cranelift::codegen::ir::Function,
+    ) -> Result<Self, JitError> {
+        let mut refs = Vec::with_capacity(Helper::ALL.len());
+        for &helper in &Helper::ALL {
+            let sig = helper_signature(helper, module);
+            let id = module
+                .declare_function(helper.name(), Linkage::Import, &sig)
+                .map_err(|e| JitError::Setup(e.to_string()))?;
+            refs.push(module.declare_func_in_func(id, func));
+        }
+        Ok(HelperRefs(
+            refs.try_into().expect("one ref per Helper::ALL"),
+        ))
+    }
+
+    /// The imported ref for `helper` (indexed by its `ALL` position).
+    fn get(self, helper: Helper) -> FuncRef {
+        self.0[helper as usize]
+    }
 }
 
 /// The helper refs and threaded pointers an inner function's instructions need.
@@ -110,22 +157,8 @@ struct InnerCtx<'a> {
     /// The top-level `RunResult<Value>` slot; threaded unchanged into every
     /// nested call and written by a raise.
     err_out: Value,
-    /// `fn(interp)` — decrement the depth counter before returning.
-    exit: FuncRef,
-    /// `fn(out, ptr, len)` — raise `RuntimeError::new(msg)`.
-    raise: FuncRef,
-    /// `fn(out, ptr, len, n)` — raise `RuntimeError::new("{msg}: {n}")`.
-    raise_int: FuncRef,
-    /// `fn(interp, def, args, n, kinds, result, result_kind, out) -> ok` — the
-    /// call trampoline, for callees that aren't in the compiled group. `kinds`
-    /// and `result_kind` carry each arg's and the result's native kind tag.
-    call: FuncRef,
-    /// `fn(f64) -> f64` — round half away from zero (Rust `f64::round`), for the
-    /// `round` intrinsic; Cranelift's `nearest` rounds half to even instead.
-    fround: FuncRef,
-    /// `fn(f64, f64) -> f64` — the float remainder `a % b`; Cranelift has no
-    /// native `frem`.
-    frem: FuncRef,
+    /// The imported runtime helpers (exit/raise/call/frem/…); see [`Helper`].
+    helpers: HelperRefs,
     /// In-group callees' inner entries, by `DefId` index (direct native calls).
     inner_refs: &'a HashMap<u32, FuncRef>,
     /// The recognised integer-range `for` loops (folded into native counters).
@@ -145,6 +178,11 @@ struct InnerCtx<'a> {
 impl InnerCtx<'_> {
     fn ty(&self, reg: Reg) -> NativeTy {
         self.types[reg.0 as usize]
+    }
+
+    /// The imported ref for a runtime helper.
+    fn helper(&self, helper: Helper) -> FuncRef {
+        self.helpers.get(helper)
     }
 }
 
@@ -186,65 +224,12 @@ pub(crate) fn build_inner(
     let reg_types = &analysis.types;
     let ret_ty = analysis.ret;
 
-    // Helper signatures (imported symbols).
-    let mut enter_sig = module.make_signature();
-    enter_sig.params.push(AbiParam::new(ptr)); // interp
-    enter_sig.params.push(AbiParam::new(ptr)); // err_out
-    enter_sig.returns.push(AbiParam::new(types::I8));
-    let enter_id = declare_import(module, HELPER_ENTER, &enter_sig)?;
-
-    let mut exit_sig = module.make_signature();
-    exit_sig.params.push(AbiParam::new(ptr)); // interp
-    let exit_id = declare_import(module, HELPER_EXIT, &exit_sig)?;
-
-    let mut raise_sig = module.make_signature();
-    raise_sig.params.push(AbiParam::new(ptr)); // out
-    raise_sig.params.push(AbiParam::new(ptr)); // msg ptr
-    raise_sig.params.push(AbiParam::new(ptr)); // msg len
-    let raise_id = declare_import(module, HELPER_RAISE, &raise_sig)?;
-
-    let mut raise_int_sig = module.make_signature();
-    raise_int_sig.params.push(AbiParam::new(ptr));
-    raise_int_sig.params.push(AbiParam::new(ptr));
-    raise_int_sig.params.push(AbiParam::new(ptr));
-    raise_int_sig.params.push(AbiParam::new(types::I64));
-    let raise_int_id = declare_import(module, HELPER_RAISE_INT, &raise_int_sig)?;
-
-    let mut call_sig = module.make_signature();
-    call_sig.params.push(AbiParam::new(ptr)); // interp
-    call_sig.params.push(AbiParam::new(types::I32)); // def
-    call_sig.params.push(AbiParam::new(ptr)); // args ptr (i64 cells, extended)
-    call_sig.params.push(AbiParam::new(types::I32)); // n
-    call_sig.params.push(AbiParam::new(ptr)); // kinds ptr (one u32 tag per arg)
-    call_sig.params.push(AbiParam::new(ptr)); // result ptr
-    call_sig.params.push(AbiParam::new(types::I32)); // result kind tag
-    call_sig.params.push(AbiParam::new(ptr)); // err_out
-    call_sig.returns.push(AbiParam::new(types::I8));
-    let call_id = declare_import(module, HELPER_CALL, &call_sig)?;
-
-    let mut fround_sig = module.make_signature();
-    fround_sig.params.push(AbiParam::new(types::F64));
-    fround_sig.returns.push(AbiParam::new(types::F64));
-    let fround_id = declare_import(module, HELPER_FROUND, &fround_sig)?;
-
-    let mut frem_sig = module.make_signature();
-    frem_sig.params.push(AbiParam::new(types::F64));
-    frem_sig.params.push(AbiParam::new(types::F64));
-    frem_sig.returns.push(AbiParam::new(types::F64));
-    let frem_id = declare_import(module, HELPER_FREM, &frem_sig)?;
-
     ctx.func.signature = inner_signature(module, &analysis.params, ret_ty);
     ctx.func.name = UserFuncName::user(0, inner_id.as_u32());
 
     {
         let mut b = FunctionBuilder::new(&mut ctx.func, builder_ctx);
-        let enter_ref = module.declare_func_in_func(enter_id, b.func);
-        let exit_ref = module.declare_func_in_func(exit_id, b.func);
-        let raise_ref = module.declare_func_in_func(raise_id, b.func);
-        let raise_int_ref = module.declare_func_in_func(raise_int_id, b.func);
-        let call_ref = module.declare_func_in_func(call_id, b.func);
-        let fround_ref = module.declare_func_in_func(fround_id, b.func);
-        let frem_ref = module.declare_func_in_func(frem_id, b.func);
+        let helpers = HelperRefs::declare(module, b.func)?;
 
         // Direct-call targets: an inner `FuncRef` for each in-group callee this
         // function calls (a `CallStatic` whose callee is a compiled member).
@@ -316,7 +301,7 @@ pub(crate) fn build_inner(
         // Depth guard: `enter` increments the counter, or (on overflow) writes
         // the "nested too deep" error to err_out and returns 0, in which case we
         // bail without a matching `exit`.
-        let enter_call = b.ins().call(enter_ref, &[interp, err_out]);
+        let enter_call = b.ins().call(helpers.get(Helper::Enter), &[interp, err_out]);
         let ok = b.inst_results(enter_call)[0];
         let start = b.create_block();
         let overflow = b.create_block();
@@ -333,12 +318,7 @@ pub(crate) fn build_inner(
         let ctx = InnerCtx {
             interp,
             err_out,
-            exit: exit_ref,
-            raise: raise_ref,
-            raise_int: raise_int_ref,
-            call: call_ref,
-            fround: fround_ref,
-            frem: frem_ref,
+            helpers,
             inner_refs: &inner_refs,
             range_loops: &analysis.range_loops,
             loop_state: &loop_state,
@@ -397,7 +377,7 @@ pub(crate) fn build_inner(
                 }
                 Terminator::Return(reg) => {
                     let result = b.use_var(vars[reg.0 as usize]);
-                    b.ins().call(exit_ref, &[interp]);
+                    b.ins().call(ctx.helper(Helper::Exit), &[interp]);
                     let ok = b.ins().iconst(types::I8, 1);
                     b.ins().return_(&[ok, result]);
                 }
@@ -455,47 +435,17 @@ pub(crate) fn build_wrapper(
     sig.params.push(AbiParam::new(ptr)); // frame
     sig.params.push(AbiParam::new(ptr)); // out
 
-    // Register readers: one for each native type (frame holds dynamic Values).
-    let mut reg_i64_sig = module.make_signature();
-    reg_i64_sig.params.push(AbiParam::new(ptr)); // frame
-    reg_i64_sig.params.push(AbiParam::new(types::I32)); // register index
-    reg_i64_sig.returns.push(AbiParam::new(types::I64));
-    let reg_i64_id = declare_import(module, HELPER_REG_I64, &reg_i64_sig)?;
-
-    let mut reg_f64_sig = module.make_signature();
-    reg_f64_sig.params.push(AbiParam::new(ptr));
-    reg_f64_sig.params.push(AbiParam::new(types::I32));
-    reg_f64_sig.returns.push(AbiParam::new(types::F64));
-    let reg_f64_id = declare_import(module, HELPER_REG_F64, &reg_f64_sig)?;
-
-    // Result boxers: an integer (bits + byte width + signedness) or an f64.
-    let mut ret_int_sig = module.make_signature();
-    ret_int_sig.params.push(AbiParam::new(ptr)); // out
-    ret_int_sig.params.push(AbiParam::new(types::I64)); // value bits (extended)
-    ret_int_sig.params.push(AbiParam::new(types::I32)); // byte width
-    ret_int_sig.params.push(AbiParam::new(types::I8)); // signed
-    let ret_int_id = declare_import(module, HELPER_RETURN_INT, &ret_int_sig)?;
-
-    let mut ret_float_sig = module.make_signature();
-    ret_float_sig.params.push(AbiParam::new(ptr));
-    ret_float_sig.params.push(AbiParam::new(types::F64));
-    let ret_float_id = declare_import(module, HELPER_RETURN_FLOAT, &ret_float_sig)?;
-
-    let mut ret_f32_sig = module.make_signature();
-    ret_f32_sig.params.push(AbiParam::new(ptr));
-    ret_f32_sig.params.push(AbiParam::new(types::F32));
-    let ret_f32_id = declare_import(module, HELPER_RETURN_F32, &ret_f32_sig)?;
-
     ctx.func.signature = sig;
     ctx.func.name = UserFuncName::user(0, wrapper_id.as_u32());
 
     {
         let mut b = FunctionBuilder::new(&mut ctx.func, builder_ctx);
-        let reg_i64_ref = module.declare_func_in_func(reg_i64_id, b.func);
-        let reg_f64_ref = module.declare_func_in_func(reg_f64_id, b.func);
-        let ret_int_ref = module.declare_func_in_func(ret_int_id, b.func);
-        let ret_float_ref = module.declare_func_in_func(ret_float_id, b.func);
-        let ret_f32_ref = module.declare_func_in_func(ret_f32_id, b.func);
+        let helpers = HelperRefs::declare(module, b.func)?;
+        let reg_i64_ref = helpers.get(Helper::RegI64);
+        let reg_f64_ref = helpers.get(Helper::RegF64);
+        let ret_int_ref = helpers.get(Helper::ReturnInt);
+        let ret_float_ref = helpers.get(Helper::ReturnFloat);
+        let ret_f32_ref = helpers.get(Helper::ReturnF32);
         let inner_ref = module.declare_func_in_func(inner_id, b.func);
 
         let entry = b.create_block();
@@ -713,7 +663,7 @@ fn emit_numeric_intrinsic(
         "abs" => b.ins().fabs(x),
         "sqrt" => b.ins().sqrt(x),
         "round" => {
-            let call = b.ins().call(ctx.fround, &[x]);
+            let call = b.ins().call(ctx.helper(Helper::Fround), &[x]);
             b.inst_results(call)[0]
         }
         _ => unreachable!("analysis restricts intrinsics"),
@@ -798,7 +748,7 @@ fn emit_float_binary(
         // No native `frem`; the helper is plain Rust `%` (so `% 0.0` is NaN,
         // matching the interpreter — no zero guard).
         BinOpKind::Rem => {
-            let call = b.ins().call(ctx.frem, &[l, r]);
+            let call = b.ins().call(ctx.helper(Helper::Frem), &[l, r]);
             b.inst_results(call)[0]
         }
         BinOpKind::Eq => {
@@ -919,7 +869,7 @@ fn emit_call(
         let result_ty = ctx.ty(dst);
         let rk_v = b.ins().iconst(types::I32, result_ty.tag() as i64);
         let call = b.ins().call(
-            ctx.call,
+            ctx.helper(Helper::Call),
             &[
                 ctx.interp,
                 def_v,
@@ -1056,7 +1006,7 @@ fn emit_shift(
 /// `(ok = 0, value = <typed zero>)`. The error itself is already in `err_out`;
 /// the value is unused by callers but must match the signature's return type.
 fn emit_error_return(b: &mut FunctionBuilder, ctx: InnerCtx<'_>) {
-    b.ins().call(ctx.exit, &[ctx.interp]);
+    b.ins().call(ctx.helper(Helper::Exit), &[ctx.interp]);
     let ok = b.ins().iconst(types::I8, 0);
     let value = typed_zero(b, ctx.ret_ty);
     b.ins().return_(&[ok, value]);
@@ -1067,12 +1017,14 @@ fn emit_error_return(b: &mut FunctionBuilder, ctx: InnerCtx<'_>) {
 fn emit_raise(b: &mut FunctionBuilder, ctx: InnerCtx<'_>, msg: &'static str) {
     let ptr = b.ins().iconst(ctx.ptr_ty, msg.as_ptr() as usize as i64);
     let len = b.ins().iconst(ctx.ptr_ty, msg.len() as i64);
-    b.ins().call(ctx.raise, &[ctx.err_out, ptr, len]);
+    b.ins()
+        .call(ctx.helper(Helper::Raise), &[ctx.err_out, ptr, len]);
 }
 
 /// Like [`emit_raise`], but the helper appends `": {n}"` to the message.
 fn emit_raise_int(b: &mut FunctionBuilder, ctx: InnerCtx<'_>, msg: &'static str, n: Value) {
     let ptr = b.ins().iconst(ctx.ptr_ty, msg.as_ptr() as usize as i64);
     let len = b.ins().iconst(ctx.ptr_ty, msg.len() as i64);
-    b.ins().call(ctx.raise_int, &[ctx.err_out, ptr, len, n]);
+    b.ins()
+        .call(ctx.helper(Helper::RaiseInt), &[ctx.err_out, ptr, len, n]);
 }

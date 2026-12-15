@@ -13,8 +13,9 @@
 //! calls with no VM re-entry. A call to a function that isn't compilable falls
 //! back to the runtime trampoline. See [`analysis`] for the kernel/type check
 //! and [`codegen`] for the two-entry (wrapper + inner) codegen and the
-//! runtime-helper ABI (`HELPER_*`).
+//! runtime-helper ABI ([`Helper`]).
 
+mod abi;
 mod analysis;
 mod codegen;
 mod loops;
@@ -28,52 +29,7 @@ use cranelift_module::{Module, default_libcall_names};
 use thiserror::Error;
 use xur_bytecode::Function;
 
-/// Reads a register's integer as its raw `i64` bit pattern (the value for `i64`
-/// and narrower, the low 64 bits for `u64`/`usize`); the compiled code narrows
-/// it to the parameter's width. `fn(frame, reg) -> i64`.
-pub const HELPER_REG_I64: &str = "xur_jit_reg_i64";
-/// Reads a register of the call frame as an `f64`. `fn(frame, reg) -> f64`.
-pub const HELPER_REG_F64: &str = "xur_jit_reg_f64";
-/// Writes `Ok(Value::Int(..))` into the result slot, built from `bits` (the
-/// result sign/zero-extended to i64) at `byte_width` ∈ {1,2,4,8} and `signed`.
-/// `fn(out, bits, byte_width, signed)`.
-pub const HELPER_RETURN_INT: &str = "xur_jit_return_int";
-/// Writes `Ok(Value::float(v))` (an f64) into the result slot. `fn(out, v)`.
-pub const HELPER_RETURN_FLOAT: &str = "xur_jit_return_float";
-/// Writes `Ok(Value::Float(FloatValue::F32(v)))` into the result slot.
-/// `fn(out, v)`.
-pub const HELPER_RETURN_F32: &str = "xur_jit_return_f32";
-/// Writes `Err(RuntimeError::new(msg))` into the result slot, where `msg` is a
-/// `&str` passed as a `(ptr, len)` pair. `fn(out, ptr, len)`. The message is a
-/// `&'static str` in this crate's rodata, so its address stays valid; passing
-/// it as data keeps one raise helper instead of a symbol per error.
-pub const HELPER_RAISE: &str = "xur_jit_raise";
-/// Like [`HELPER_RAISE`] but appends `": {n}"` to the message, for errors that
-/// quote a runtime value (e.g. a bad shift amount). `fn(out, ptr, len, n)`.
-pub const HELPER_RAISE_INT: &str = "xur_jit_raise_int";
-/// Calls the Xur function with the given `DefId` index and `n` args, reusing
-/// the VM's own dispatch, for callees not in the compiled group. Each `args`
-/// cell is an 8-byte value — an integer sign/zero-extended to i64, or an f64 as
-/// its IEEE bits — and `kinds[i]` is arg `i`'s native kind tag (see
-/// `NativeTy::tag`), so the right `Value` is rebuilt; `result_kind` is the kind
-/// the caller expects back. Returns 1 and writes the result's bits to `*result`
-/// on success; returns 0 and writes the error to `*out` on failure.
-/// `fn(interp, def, args, n, kinds, result, result_kind, out) -> ok`.
-pub const HELPER_CALL: &str = "xur_jit_call";
-/// Rounds an `f64` half away from zero (Rust `f64::round`, which the `Float`
-/// builtin uses). A helper because Cranelift's `nearest` rounds half to even.
-/// `fn(f64) -> f64`.
-pub const HELPER_FROUND: &str = "xur_jit_fround";
-/// The floating-point remainder `a % b` (Rust `f64::rem`, matching the
-/// interpreter: `% 0.0` is `NaN`, no raise). A helper because Cranelift has no
-/// native `frem`. `fn(f64, f64) -> f64`.
-pub const HELPER_FREM: &str = "xur_jit_frem";
-/// Enters a compiled activation: bumps the recursion-depth counter, or (on
-/// overflow) writes the "nested too deep" error to `err_out` and returns 0.
-/// `fn(interp, err_out) -> ok`.
-pub const HELPER_ENTER: &str = "xur_jit_enter";
-/// Leaves a compiled activation: drops the recursion-depth counter. `fn(interp)`.
-pub const HELPER_EXIT: &str = "xur_jit_exit";
+pub use abi::{AbiTy, Helper};
 
 /// Supplies the bytecode of functions the JIT may pull into a compile group, by
 /// their `DefId` index. `None` means a call to that function must go through the
@@ -127,7 +83,7 @@ pub struct Jit {
 
 impl Jit {
     /// Prepares to compile for the host. `symbols` are the runtime helpers the
-    /// compiled code calls, by the `HELPER_*` names, with their addresses.
+    /// compiled code calls, by their [`Helper::name`]s, with their addresses.
     pub fn new(symbols: &[(&str, *const u8)]) -> Result<Self, JitError> {
         let mut flags = settings::builder();
         flags
@@ -343,12 +299,12 @@ mod tests {
 
     fn jit() -> Jit {
         Jit::new(&[
-            (HELPER_REG_I64, test_reg_i64 as *const u8),
-            (HELPER_RETURN_INT, test_return_int as *const u8),
-            (HELPER_RAISE, test_raise as *const u8),
-            (HELPER_RAISE_INT, test_raise_int as *const u8),
-            (HELPER_ENTER, test_enter as *const u8),
-            (HELPER_EXIT, test_exit as *const u8),
+            (Helper::RegI64.name(), test_reg_i64 as *const u8),
+            (Helper::ReturnInt.name(), test_return_int as *const u8),
+            (Helper::Raise.name(), test_raise as *const u8),
+            (Helper::RaiseInt.name(), test_raise_int as *const u8),
+            (Helper::Enter.name(), test_enter as *const u8),
+            (Helper::Exit.name(), test_exit as *const u8),
         ])
         .expect("the host is supported by Cranelift")
     }
