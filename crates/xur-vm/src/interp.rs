@@ -76,6 +76,18 @@ pub(crate) struct Interp<'s> {
     /// type + the `items`/`program` locks (see `Shared::field_types`). A
     /// `RefCell` because `RtType` is not `Copy`.
     field_type_cache: RefCell<Option<FieldTypes>>,
+    /// One-entry cache of the terminal JIT decision for the most recent `def`
+    /// (mirrors `code_cache`): `Some(c)` runs native, `None` interprets. A
+    /// still-counting function is not cached here. Lets a hot or recursive call
+    /// to the same function skip the `Shared` locks in [`Self::jit_decide`].
+    #[cfg(feature = "jit")]
+    jit_cache: Option<(DefId, Option<Arc<xur_jit::CompiledFn>>)>,
+    /// Per-function call counts for functions that have no `#[jit]` attribute,
+    /// until one gets hot and is compiled (adaptive JIT). Per-`Interp`, so no
+    /// lock on the counting path; a terminal decision moves to `jit_cache` +
+    /// the shared `jit_code`.
+    #[cfg(feature = "jit")]
+    jit_counts: std::collections::HashMap<DefId, u32>,
 }
 
 /// The registers of a running function.
@@ -147,6 +159,10 @@ impl<'s> Interp<'s> {
             decorated_cache: None,
             field_cache: Cell::new(None),
             field_type_cache: RefCell::new(None),
+            #[cfg(feature = "jit")]
+            jit_cache: None,
+            #[cfg(feature = "jit")]
+            jit_counts: std::collections::HashMap::new(),
         }
     }
 
@@ -307,11 +323,7 @@ impl<'s> Interp<'s> {
         // could compile it; otherwise (and for generic calls) it interprets.
         #[cfg(feature = "jit")]
         if type_args.is_empty()
-            && matches!(
-                self.shared.jit_level(def),
-                Some(JitLevel::Always | JitLevel::Eager)
-            )
-            && let Some(compiled) = self.shared.jit_compiled(def)
+            && let Some(compiled) = self.jit_decide(def)
         {
             let result = self.run_compiled(&compiled, &function, args);
             if let Some(regs) = self.last_regs.take() {
@@ -324,6 +336,71 @@ impl<'s> Interp<'s> {
             self.recycle_regs(regs);
         }
         result
+    }
+
+    /// Decides whether to run `def` as compiled code, driving adaptive JIT.
+    ///
+    /// `Some(compiled)` runs native; `None` interprets. A hot or recursive call
+    /// hits the one-entry `jit_cache`. An un-annotated function is counted and
+    /// compiled once it crosses the hotness threshold; `#[jit(always|eager)]`
+    /// compiles immediately, while `#[jit(never)]` and `XUR_JIT=off` never
+    /// auto-compile.
+    #[cfg(feature = "jit")]
+    fn jit_decide(&mut self, def: DefId) -> Option<Arc<xur_jit::CompiledFn>> {
+        /// Calls after which an un-annotated function is compiled.
+        const HOTNESS_THRESHOLD: u32 = 100;
+
+        // 1. One-entry terminal-decision cache: the fast path for tight loops
+        //    and recursion (no shared locks, no counting).
+        if let Some((cached, decision)) = &self.jit_cache
+            && *cached == def
+        {
+            return decision.clone();
+        }
+        // 2. Already counting this function: bump the count, and compile only
+        //    once it gets hot. Purely local until then.
+        let counting_hot = self.jit_counts.get_mut(&def).map(|count| {
+            *count += 1;
+            *count >= HOTNESS_THRESHOLD
+        });
+        match counting_hot {
+            Some(false) => return None, // still warming up; interpret
+            Some(true) => {
+                self.jit_counts.remove(&def);
+                let compiled = self.shared.jit_compiled(def);
+                self.jit_cache = Some((def, compiled.clone()));
+                return compiled;
+            }
+            None => {} // not counting yet — first time seen this run
+        }
+        // 3. First encounter. A decision already in the shared table (e.g. the
+        //    function was compiled as part of another's group) wins; otherwise
+        //    the `#[jit]` attribute decides, or adaptive counting begins.
+        if let Some(decided) = self.shared.jit_decided(def) {
+            self.jit_cache = Some((def, decided.clone()));
+            return decided;
+        }
+        match self.shared.jit_level(def) {
+            Some(JitLevel::Always | JitLevel::Eager) => {
+                let compiled = self.shared.jit_compiled(def);
+                self.jit_cache = Some((def, compiled.clone()));
+                compiled
+            }
+            Some(JitLevel::Never) => {
+                self.shared.jit_mark_interpret(def);
+                self.jit_cache = Some((def, None));
+                None
+            }
+            None if self.shared.adaptive_jit => {
+                self.jit_counts.insert(def, 1); // this call interprets
+                None
+            }
+            None => {
+                self.shared.jit_mark_interpret(def);
+                self.jit_cache = Some((def, None));
+                None
+            }
+        }
     }
 
     /// Runs a JIT-compiled function: sets up the register file exactly as
@@ -1245,6 +1322,7 @@ pub(crate) mod jit_abi {
         let frame = unsafe { &*(frame as *const Frame) };
         match &frame.regs[reg as usize] {
             Value::Int(int) => int.to_i128() as i64,
+            Value::Bool(b) => *b as i64,
             _ => 0,
         }
     }
@@ -1289,6 +1367,13 @@ pub(crate) mod jit_abi {
         unsafe {
             (out as *mut RunResult<Value>).write(Ok(Value::Float(xur_runtime::FloatValue::F32(v))));
         };
+    }
+
+    /// Writes `Ok(Value::Bool(v != 0))` into the result slot (the JIT holds a
+    /// bool as a 0/1 i64, but it must box as `Value::Bool`).
+    extern "C" fn return_bool(out: *mut u8, v: i64) {
+        // SAFETY: as in `return_int`.
+        unsafe { (out as *mut RunResult<Value>).write(Ok(Value::Bool(v != 0))) };
     }
 
     /// Reconstructs the `&str` the compiled code passed as `(ptr, len)`.
@@ -1373,11 +1458,12 @@ pub(crate) mod jit_abi {
                         };
                         Value::Int(xur_runtime::IntValue::wrap(value, signed, byte_width))
                     }
-                    // Tag 8 = f32 (passed as its f64 widening), 9 = f64.
+                    // Tag 8 = f32 (passed as its f64 widening), 9 = f64, 10 = bool.
                     None if tag == 8 => Value::Float(xur_runtime::FloatValue::F32(f64::from_bits(
                         raw as u64,
                     )
                         as f32)),
+                    None if tag == 10 => Value::Bool(raw != 0),
                     None => Value::float(f64::from_bits(raw as u64)),
                 }
             })
@@ -1389,9 +1475,10 @@ pub(crate) mod jit_abi {
             Ok(callee) => interp.call_value(&callee, &args, Vec::new(), Span::default()),
             Err(e) => Err(e),
         };
-        let result_is_float = jit_int_kind(result_kind).is_none();
+        let result_is_float = matches!(result_kind, 8 | 9);
+        let result_is_bool = result_kind == 10;
         match outcome {
-            Ok(Value::Int(iv)) if !result_is_float => {
+            Ok(Value::Int(iv)) if !result_is_float && !result_is_bool => {
                 // SAFETY: `result` is the caller's result slot; the caller
                 // narrows the i64 bits to the result width.
                 unsafe { *result = iv.to_i128() as i64 };
@@ -1403,9 +1490,16 @@ pub(crate) mod jit_abi {
                 unsafe { *result = fv.as_f64().to_bits() as i64 };
                 1
             }
+            Ok(Value::Bool(b)) if result_is_bool => {
+                // SAFETY: as above; the caller reads it back as a 0/1 i64.
+                unsafe { *result = b as i64 };
+                1
+            }
             Ok(_) => {
                 let expected = if result_is_float {
                     "a float"
+                } else if result_is_bool {
+                    "a bool"
                 } else {
                     "an integer"
                 };
@@ -1482,6 +1576,7 @@ pub(crate) mod jit_abi {
             (Helper::ReturnInt.name(), return_int as *const u8),
             (Helper::ReturnFloat.name(), return_float as *const u8),
             (Helper::ReturnF32.name(), return_f32 as *const u8),
+            (Helper::ReturnBool.name(), return_bool as *const u8),
             (Helper::Raise.name(), raise as *const u8),
             (Helper::RaiseInt.name(), raise_int as *const u8),
             (Helper::Call.name(), call as *const u8),

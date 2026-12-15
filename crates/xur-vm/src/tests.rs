@@ -2048,6 +2048,54 @@ fn jit_usize_round_trips() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_bool_returning_function_boxes_a_bool() {
+    use std::sync::atomic::Ordering;
+    // A `-> bool` function must box its result as `Value::Bool`, not an int, so
+    // the caller can use it as a condition. (Regression: the JIT held a bool as
+    // a 0/1 i64 and used to box it as an integer, which broke `if is_prime(n)`.)
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn is_even(n: i64) -> bool { n % 2 == 0 }
+        fn main() {
+            let s = \"\";
+            let i = 0;
+            while i < 4 { s = s + (if is_even(i) { \"e\" } else { \"o\" }); i = i + 1; }
+            std::io::println(\"{}\", s);
+        }";
+    assert_eq!(run(src), Ok("eoeo\n".into()));
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "is_even should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_adaptive_compiles_a_hot_unannotated_function() {
+    use std::sync::atomic::Ordering;
+    // No `#[jit]` attribute: calling it many times should auto-compile it. The
+    // ~400 native runs dwarf the handful other parallel tests add, so a large
+    // `JIT_RUNS` delta reliably means *this* function went native.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        fn hot(n: i64) -> i64 { n * n + 1 }
+        fn main() {
+            let acc = 0;
+            let i = 0;
+            while i < 500 { acc = acc + hot(i); i = i + 1; }
+            std::io::println(\"{}\", acc);
+        }";
+    // sum i*i+1 for i in 0..499 = 41541750 + 500
+    assert_eq!(run(src), Ok("41542250\n".into()));
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) - before >= 300,
+        "a function called 500x with no #[jit] should auto-compile and run native"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_runs_compiled_f32_arithmetic() {
     use std::sync::atomic::Ordering;
     // All-f32 arithmetic (a float literal would be f64, mixing types and

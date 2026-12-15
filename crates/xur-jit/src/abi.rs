@@ -37,6 +37,8 @@ pub enum Helper {
     ReturnFloat,
     /// Boxes an f32 result. `(out, v)`.
     ReturnF32,
+    /// Boxes a bool result (`v != 0`). `(out, v)`.
+    ReturnBool,
     /// Raises `RuntimeError::new(msg)` from a `(ptr, len)`. `(out, ptr, len)`.
     Raise,
     /// Like [`Raise`](Self::Raise) but appends `": {n}"`. `(out, ptr, len, n)`.
@@ -57,12 +59,13 @@ pub enum Helper {
 impl Helper {
     /// Every helper, for declaring them all up front. In variant-declaration
     /// order, so `self as usize` indexes it (relied on by codegen's cache).
-    pub const ALL: [Helper; 12] = [
+    pub const ALL: [Helper; 13] = [
         Helper::RegI64,
         Helper::RegF64,
         Helper::ReturnInt,
         Helper::ReturnFloat,
         Helper::ReturnF32,
+        Helper::ReturnBool,
         Helper::Raise,
         Helper::RaiseInt,
         Helper::Call,
@@ -80,6 +83,7 @@ impl Helper {
             Helper::ReturnInt => "xur_jit_return_int",
             Helper::ReturnFloat => "xur_jit_return_float",
             Helper::ReturnF32 => "xur_jit_return_f32",
+            Helper::ReturnBool => "xur_jit_return_bool",
             Helper::Raise => "xur_jit_raise",
             Helper::RaiseInt => "xur_jit_raise_int",
             Helper::Call => "xur_jit_call",
@@ -98,6 +102,7 @@ impl Helper {
             Helper::ReturnInt => &[Ptr, I64, I32, I8],
             Helper::ReturnFloat => &[Ptr, F64],
             Helper::ReturnF32 => &[Ptr, F32],
+            Helper::ReturnBool => &[Ptr, I64],
             Helper::Raise => &[Ptr, Ptr, Ptr],
             Helper::RaiseInt => &[Ptr, Ptr, Ptr, I64],
             Helper::Call => &[Ptr, I32, Ptr, I32, Ptr, Ptr, I32, Ptr],
@@ -117,6 +122,7 @@ impl Helper {
             Helper::ReturnInt
             | Helper::ReturnFloat
             | Helper::ReturnF32
+            | Helper::ReturnBool
             | Helper::Raise
             | Helper::RaiseInt
             | Helper::Exit => None,

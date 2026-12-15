@@ -491,7 +491,9 @@ pub(crate) fn build_wrapper(
         // Box the inner result: an f64 directly, or an integer extended to i64
         // (per its signedness) with its byte width + signedness for `IntValue`.
         b.switch_to_block(ok_block);
-        if ret_ty == NativeTy::F32 {
+        if ret_ty == NativeTy::Bool {
+            b.ins().call(helpers.get(Helper::ReturnBool), &[out, value]);
+        } else if ret_ty == NativeTy::F32 {
             b.ins().call(ret_f32_ref, &[out, value]);
         } else if ret_ty.is_float() {
             b.ins().call(ret_float_ref, &[out, value]);

@@ -31,6 +31,10 @@ pub(crate) enum NativeTy {
     U64,
     F32,
     F64,
+    /// A boolean. Held as a 0/1 `i64` in registers (so branches and comparisons
+    /// need no special handling), but boxed/unboxed as `Value::Bool` at the VM
+    /// boundary — distinct from `I64` only there.
+    Bool,
 }
 
 impl NativeTy {
@@ -40,7 +44,7 @@ impl NativeTy {
             NativeTy::I8 | NativeTy::U8 => types::I8,
             NativeTy::I16 | NativeTy::U16 => types::I16,
             NativeTy::I32 | NativeTy::U32 => types::I32,
-            NativeTy::I64 | NativeTy::U64 => types::I64,
+            NativeTy::I64 | NativeTy::U64 | NativeTy::Bool => types::I64,
             NativeTy::F32 => types::F32,
             NativeTy::F64 => types::F64,
         }
@@ -64,7 +68,7 @@ impl NativeTy {
             NativeTy::I8 | NativeTy::U8 => 8,
             NativeTy::I16 | NativeTy::U16 => 16,
             NativeTy::I32 | NativeTy::U32 | NativeTy::F32 => 32,
-            NativeTy::I64 | NativeTy::U64 | NativeTy::F64 => 64,
+            NativeTy::I64 | NativeTy::U64 | NativeTy::F64 | NativeTy::Bool => 64,
         }
     }
 
@@ -87,6 +91,7 @@ impl NativeTy {
             NativeTy::U64 => 7,
             NativeTy::F32 => 8,
             NativeTy::F64 => 9,
+            NativeTy::Bool => 10,
         }
     }
 }
@@ -113,8 +118,9 @@ fn native_ty(ty: &RtType) -> Option<NativeTy> {
         RtType::Prim(PrimTy::Int(k)) => Some(int(*k)),
         RtType::Prim(PrimTy::Float(FloatKind::F64)) => Some(NativeTy::F64),
         RtType::Prim(PrimTy::Float(FloatKind::F32)) => Some(NativeTy::F32),
-        // Booleans live as 0/1 i64s (comparison results already do).
-        RtType::Prim(PrimTy::Bool) => Some(NativeTy::I64),
+        // A boolean is a 0/1 i64 in registers but its own native type, so it
+        // boxes/unboxes as `Value::Bool` at the VM boundary.
+        RtType::Prim(PrimTy::Bool) => Some(NativeTy::Bool),
         _ => None,
     }
 }
@@ -352,7 +358,8 @@ fn register_types(function: &Function, source: &dyn FnSource) -> Option<Vec<Nati
                     InstKind::Const { dst, value } => {
                         let ty = match value {
                             Constant::Float(_) => NativeTy::F64,
-                            Constant::Int(_) | Constant::Bool(_) | Constant::Unit => NativeTy::I64,
+                            Constant::Bool(_) => NativeTy::Bool,
+                            Constant::Int(_) | Constant::Unit => NativeTy::I64,
                             _ => return None,
                         };
                         (dst.0 as usize, Some(ty))
@@ -360,16 +367,16 @@ fn register_types(function: &Function, source: &dyn FnSource) -> Option<Vec<Nati
                     InstKind::Copy { dst, src } => (dst.0 as usize, types[src.0 as usize]),
                     InstKind::Unary { dst, op, src } => {
                         let ty = match op {
-                            // `!` is logical (a bool, as i64); `~`/`-` keep the
-                            // operand's width.
-                            UnOp::Not => Some(NativeTy::I64),
+                            // `!` is a logical negation (a bool); `~`/`-` keep
+                            // the operand's width.
+                            UnOp::Not => Some(NativeTy::Bool),
                             UnOp::BitNot | UnOp::Neg => types[src.0 as usize],
                         };
                         (dst.0 as usize, ty)
                     }
                     InstKind::Binary { dst, op, lhs, rhs } => {
                         let ty = if is_comparison(*op) {
-                            Some(NativeTy::I64) // a boolean 0/1
+                            Some(NativeTy::Bool) // a 0/1 boolean
                         } else {
                             types[lhs.0 as usize].or(types[rhs.0 as usize])
                         };

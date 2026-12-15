@@ -4,6 +4,10 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 XUR=../../target/release/xur
+# Measure explicit `#[jit(...)]` vs the interpreter: turn OFF adaptive auto-JIT
+# so the `_interp` baselines (e.g. recursive `fib`) stay interpreted instead of
+# compiling themselves once hot. `#[jit(always)]` still compiles regardless.
+export XUR_JIT=off
 TIMEFORMAT='%3U user  %3R real'
 for case in loop_jit loop_interp mod_jit mod_interp fib_jit fib_interp float_jit float_interp float_call_jit float_call_interp conv_jit conv_interp fmod_jit fmod_interp for_jit for_interp; do
     echo "=== $case ==="

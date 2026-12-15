@@ -67,5 +67,22 @@ zero rounding), and float `%` (a helper, since Cranelift has no `frem`). An
 integer-range `for` loop (`for i in a..b` / `a..=b`) compiles too: the range
 iterator is folded into a native i64 counter rather than a heap iterator, so
 there is no per-step `Next`/boxing (`break`/`continue` work, being plain jumps).
-`f32`, narrower integer types, and heap values (incl. list/string iteration)
-still interpret.
+Narrower integer types (`i8`..`u64`, `usize`/`isize`), `f32`, and `bool` all
+compile (each boxed/unboxed at its own type at the VM boundary). Heap values
+(strings, lists, structs — including list/string iteration and most methods on
+them) still interpret.
+
+## Adaptive auto-JIT
+
+A function with no `#[jit]` attribute is now **auto-compiled once it gets hot**
+(called past a threshold), so hot code speeds up without annotating every
+function; `#[jit(always)]` still forces compilation up front, `#[jit(never)]`
+opts out. This only happens in a `jit`-enabled build, and `XUR_JIT=off` turns
+the auto-detection off entirely (explicit `#[jit]` is unaffected) — which this
+script sets, so the measurements above stay a clean explicit-JIT-vs-interpreter
+comparison.
+
+The detection is free for code that stays interpreted: a 40M-call loop over a
+non-compilable function measured ~17.35 s with it on vs ~17.39 s with
+`XUR_JIT=off` (within noise; the per-call decision sits behind a one-entry
+cache). A hot *compilable* function instead auto-compiles and runs native.

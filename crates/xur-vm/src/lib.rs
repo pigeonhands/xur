@@ -72,6 +72,11 @@ struct Shared {
     /// tried and couldn't (so we don't retry and just interpret).
     #[cfg(feature = "jit")]
     jit_code: RwLock<HashMap<DefId, Option<Arc<xur_jit::CompiledFn>>>>,
+    /// Whether a function with no `#[jit]` attribute is auto-compiled once it
+    /// becomes hot (see [`Interp::jit_decide`]). On unless `XUR_JIT=off`;
+    /// explicit `#[jit(always|eager|never)]` is unaffected either way.
+    #[cfg(feature = "jit")]
+    adaptive_jit: bool,
 }
 
 impl Vm {
@@ -96,6 +101,8 @@ impl Vm {
             jit: Mutex::new(xur_jit::Jit::new(&crate::interp::jit_abi::symbols()).ok()),
             #[cfg(feature = "jit")]
             jit_code: RwLock::new(HashMap::new()),
+            #[cfg(feature = "jit")]
+            adaptive_jit: std::env::var("XUR_JIT").as_deref() != Ok("off"),
         };
         Self {
             shared: Arc::new(shared),
@@ -504,6 +511,27 @@ impl Shared {
                 None
             }
         }
+    }
+
+    /// The terminal JIT decision already cached for `def`: `Some(Some(c))` = run
+    /// native, `Some(None)` = interpret (decided un-compilable); `None` = not yet
+    /// decided (still counting / not seen).
+    #[cfg(feature = "jit")]
+    fn jit_decided(&self, def: DefId) -> Option<Option<Arc<xur_jit::CompiledFn>>> {
+        self.jit_code
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&def)
+            .cloned()
+    }
+
+    /// Records that `def` won't be JIT-compiled, so it interprets from now on.
+    #[cfg(feature = "jit")]
+    fn jit_mark_interpret(&self, def: DefId) {
+        self.jit_code
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(def, None);
     }
 
     /// Compiles every `#[jit(eager)]` function up front, before any code runs.
