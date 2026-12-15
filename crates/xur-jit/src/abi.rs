@@ -140,6 +140,15 @@ pub enum Helper {
     /// raises. `(coll, args, kinds, n, slot, mask, bit, out) -> ok`.
     #[strum(serialize = "xur_jit_build_collection")]
     BuildCollection,
+    /// A field assignment `base.field = value`, via `Interp::set_field` (which
+    /// returns the *updated* struct, leaving `base` untouched). `sym` is the
+    /// field's `Symbol` id; `base` is a borrowed `*const Value`; `value` is one
+    /// marshalled cell. The updated struct is stored into owned-heap spill slot
+    /// `*slot` (bit `bit` of `*mask` set) — the same slot as `base` when
+    /// `dst == base`, so the store drops the old struct. A no-such-field error
+    /// raises. `(interp, sym, base, val_args, val_kinds, slot, mask, bit, out)`.
+    #[strum(serialize = "xur_jit_set_field")]
+    SetField,
     /// Builds an owned `Value::str` from an interned `Symbol` id into spill slot
     /// `*slot` (dropping any live prior value) and sets bit `bit` of `*mask`.
     /// `(slot, mask, bit, sym)`.
@@ -200,6 +209,7 @@ impl Helper {
             Helper::IndexHeap => &[Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::SetIndex => &[Ptr, Ptr, I32, Ptr],
             Helper::BuildCollection => &[I32, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
+            Helper::SetField => &[Ptr, I32, Ptr, Ptr, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::NewStr => &[Ptr, Ptr, I32, I32],
             Helper::CloneSlot => &[Ptr, Ptr, I32, Ptr],
             Helper::DropValues => &[Ptr, Ptr],
@@ -227,6 +237,7 @@ impl Helper {
             | Helper::IndexHeap
             | Helper::SetIndex
             | Helper::BuildCollection
+            | Helper::SetField
             | Helper::Enter => Some(AbiTy::I8),
             Helper::ReturnInt
             | Helper::ReturnFloat

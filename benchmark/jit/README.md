@@ -163,10 +163,13 @@ win (the read itself still crosses the FFI boundary). An index *assignment* `bas
 dispatched to the VM; the collection mutates through its shared `Arc`, so no
 result crosses back). **Collection literals** — a list `[..]`, a tuple, a map
 `#{..}` — also compile: the element registers are marshalled as trampoline
-cells and the VM builds the owned heap value into the spill area. A *range-slice*
-index such as `s[1..3]` still falls back, because constructing the range is not
-yet a compiled instruction; `SetField` writes and `bytes` literals still
-interpret.
+cells and the VM builds the owned heap value into the spill area. A field *assignment* `base.field = value` compiles too (a `SetField` via the
+VM's setter, which returns the updated struct; the result lands in the dst's
+slot). Because structs are by-value, a mutated struct *parameter* is promoted to
+a slot that is clone-initialised from the incoming value at entry, so the
+function mutates its own copy and the caller's struct is untouched. A
+*range-slice* index such as `s[1..3]` still falls back, because constructing the
+range is not yet a compiled instruction, and `bytes` literals still interpret.
 
 ## Adaptive auto-JIT
 

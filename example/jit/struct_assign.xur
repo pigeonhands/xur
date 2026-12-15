@@ -1,0 +1,36 @@
+// Field assignment compiles under the JIT. `base.field = value` is a
+// `SetField` instruction; the JIT dispatches it to the VM's field setter, which
+// returns the updated struct, and stores that into the function's spill area.
+//
+// Structs are by-value in Xur: mutating a struct *parameter* changes only the
+// function's own copy, so the JIT promotes a mutated parameter to a spill slot
+// that is clone-initialised from the incoming value at entry. The caller's
+// struct is untouched — exactly as the interpreter behaves (the `jit`-less
+// build runs this identically).
+
+struct Point { x: i64 y: i64 }
+struct Named { label: str n: i64 }
+
+#[jit(always)]
+fn shift(p: Point, dx: i64, dy: i64) -> i64 {
+    // In-place mutation of a struct parameter (dst == base).
+    p.x = p.x + dx;
+    p.y = p.y + dy;
+    p.x + p.y
+}
+
+#[jit(always)]
+fn rename(nm: Named, to: str) -> str {
+    // Assigning a heap (string) field value.
+    nm.label = to;
+    nm.label
+}
+
+fn main() {
+    let p = Point { x: 1, y: 2 };
+    std::io::println("{}", shift(p, 10, 20)); // 33
+    std::io::println("{}", p.x);              // 1 — caller's struct is unchanged
+
+    let nm = Named { label: "old", n: 7 };
+    std::io::println("{}", rename(nm, "new")); // new
+}

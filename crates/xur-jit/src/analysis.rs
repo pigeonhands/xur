@@ -411,6 +411,13 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                         return None;
                     }
                 }
+                InstKind::SetField { base, .. } => {
+                    // The base must be a heap struct; the value is any marshalled
+                    // type.
+                    if !types[base.0 as usize].is_heap() {
+                        return None;
+                    }
+                }
                 InstKind::CheckType { value, ty, .. } => {
                     if casts.contains_key(&value.0) {
                         // A recognised `as` cast: the checked conversion is
@@ -483,6 +490,10 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 InstKind::List { dst, .. }
                 | InstKind::Tuple { dst, .. }
                 | InstKind::Map { dst, .. } => Some(dst.0),
+                // A field assignment stores the updated struct into dst's slot;
+                // when dst == base this promotes a mutated struct (a param gets
+                // a clone-initialised slot at entry).
+                InstKind::SetField { dst, .. } => Some(dst.0),
                 InstKind::Const {
                     dst,
                     value: Constant::Str(_),
@@ -666,6 +677,8 @@ fn register_types(
                     InstKind::List { dst, .. }
                     | InstKind::Tuple { dst, .. }
                     | InstKind::Map { dst, .. } => unify!(dst.0 as usize, NativeTy::Heap),
+                    // A field assignment produces the updated struct (heap).
+                    InstKind::SetField { dst, .. } => unify!(dst.0 as usize, NativeTy::Heap),
                     InstKind::CheckType { .. } => {}
                     _ => {}
                 }
@@ -821,6 +834,12 @@ fn inst_supported(kind: &InstKind) -> bool {
         // are marshalled as trampoline cells and the VM builds the owned heap
         // value into the dst's spill slot.
         InstKind::List { .. } | InstKind::Tuple { .. } | InstKind::Map { .. } => true,
+        // A field assignment `base.field = value`, via the VM's `set_field`
+        // (which returns the updated struct — it does not mutate `base`). The
+        // result lands in the dst's owned slot; when dst == base, that is base's
+        // own slot, so a mutated heap param is promoted to a clone-initialised
+        // slot at entry (correct, since struct params are by-value).
+        InstKind::SetField { .. } => true,
         _ => false,
     }
 }

@@ -386,6 +386,27 @@ pub(crate) fn build_inner(
         b.ins().return_(&[z_ok, z_val]);
 
         b.switch_to_block(start);
+        // A heap param that is mutated in place (a `SetField` with dst == base)
+        // is promoted to an owned slot; materialise it by cloning the incoming
+        // param value into its slot here (after the depth guard, so the overflow
+        // path's empty-mask invariant holds). Struct params are by-value, so the
+        // compiled function mutating its own copy matches the interpreter.
+        if let Some(hs) = &heap {
+            for (reg, slot) in analysis.heap_slots.iter().enumerate() {
+                if reg < nparams
+                    && let Some(slot) = slot
+                {
+                    let slot_ptr = b
+                        .ins()
+                        .iadd_imm_u(hs.base, (slot * layout.value_size) as i64);
+                    let bit = b.ins().iconst(types::I32, *slot as i64);
+                    b.ins().call(
+                        helpers.get(Helper::CloneSlot),
+                        &[slot_ptr, hs.mask, bit, params[reg]],
+                    );
+                }
+            }
+        }
         b.ins().jump(bytecode_blocks[0], &[]);
 
         let ctx = InnerCtx {
@@ -739,6 +760,12 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
         InstKind::SetIndex { base, index, value } => {
             emit_set_index(b, ctx, vars, *base, *index, *value);
         }
+        InstKind::SetField {
+            dst,
+            base,
+            field,
+            value,
+        } => emit_set_field(b, ctx, vars, *dst, *base, *field, *value),
         // Collection literals: `coll` selects the kind (0 list, 1 tuple, 2 map);
         // a map's `entries` are interleaved keys and values.
         InstKind::List { dst, items } => emit_build_collection(b, ctx, vars, *dst, 0, items),
@@ -1589,6 +1616,55 @@ fn emit_set_index(
     b.switch_to_block(bail);
     emit_error_return(b, ctx);
     b.switch_to_block(cont);
+}
+
+/// Emits a field assignment `base.field = value`, via `Interp::set_field`
+/// (which returns the updated struct without mutating `base`). `base` crosses as
+/// a borrowed `*const Value` and `value` as one marshalled cell; the updated
+/// struct is stored into `dst`'s owned slot. When `dst == base` that is base's
+/// own slot, so the store drops the old struct — and because `set_field` has
+/// already produced the independent updated value before the store runs, the
+/// read-then-overwrite of the same slot is sound. A raise leaves the bit clear.
+fn emit_set_field(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    base: Reg,
+    field: Symbol,
+    value: Reg,
+) {
+    let heap = ctx
+        .heap
+        .expect("a field assignment implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("a field-assignment dst is an owned slot");
+    let (val_args, val_kinds) = marshal_trampoline_args(b, ctx, vars, &[value]);
+    let base_ptr = b.use_var(vars[base.0 as usize]);
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let sym_v = b.ins().iconst(types::I32, field.as_u32() as i64);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::SetField),
+        &[
+            ctx.interp,
+            sym_v,
+            base_ptr,
+            val_args,
+            val_kinds,
+            slot_ptr,
+            heap.mask,
+            bit_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    // No `def_var`: the slot holds the value and the variable points at the slot.
 }
 
 /// Emits a collection literal — a list, tuple or map, selected by `coll` (0, 1,

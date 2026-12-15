@@ -1918,6 +1918,49 @@ pub(crate) mod jit_abi {
         }
     }
 
+    /// A field assignment `base.field = value`, via `Interp::set_field` — which
+    /// returns the *updated* struct (leaving `base` untouched) and raises the
+    /// exact no-such-field error. `base` is a borrowed `*const Value`; `value`
+    /// is one trampoline cell. The updated struct is stored into spill slot
+    /// `*slot` (bit `bit` of `*mask` set), which is base's own slot when
+    /// dst == base — so the store drops the old struct, after `set_field` has
+    /// already produced the independent new one.
+    #[allow(clippy::too_many_arguments)]
+    extern "C" fn set_field(
+        interp: *mut u8,
+        sym: u32,
+        base: *const u8,
+        val_args: *const i64,
+        val_kinds: *const u32,
+        slot: *mut u8,
+        mask: *mut u64,
+        bit: u32,
+        out: *mut u8,
+    ) -> u8 {
+        // SAFETY: `interp` is the live `*mut Interp` (`set_field` takes `&self`);
+        // `base` is a live borrowed `*const Value`; `val_args`/`val_kinds` point
+        // at one valid cell, as the JIT's marshalling guarantees.
+        let interp = unsafe { &*(interp as *const Interp) };
+        let base = unsafe { &*(base as *const Value) };
+        let value = unsafe { rebuild_args(val_args, val_kinds, 1) }
+            .pop()
+            .expect("one value cell");
+        match interp.set_field(base, xur_span::Symbol::from_u32(sym), value) {
+            Ok(updated) => {
+                // SAFETY: the JIT passes an owned slot + its mask. `set_field`
+                // has returned, so the `&base` borrow is over before any drop of
+                // the (possibly same) slot.
+                unsafe { jit_store_slot(slot, mask, bit, updated) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
+        }
+    }
+
     /// Builds an owned `Value::str` from an interned `Symbol` id into owned-heap
     /// spill slot `*slot`, setting bit `bit` of `*mask`.
     extern "C" fn new_str(slot: *mut u8, mask: *mut u64, bit: u32, sym: u32) {
@@ -2037,6 +2080,7 @@ pub(crate) mod jit_abi {
                 Helper::BuildCollection.name(),
                 build_collection as *const u8,
             ),
+            (Helper::SetField.name(), set_field as *const u8),
             (Helper::NewStr.name(), new_str as *const u8),
             (Helper::CloneSlot.name(), clone_slot as *const u8),
             (Helper::DropValues.name(), drop_values as *const u8),
