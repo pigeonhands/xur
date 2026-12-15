@@ -192,6 +192,14 @@ pub(crate) struct Analysis {
     /// The integer-range `for` loops folded into native counters (see
     /// [`crate::loops`]); empty for a function with none.
     pub(crate) range_loops: RangeLoops,
+    /// Spill-slot index for each register that holds an *owned* heap `Value`
+    /// (produced by a heap-result method call or a string literal); `None` for a
+    /// register that is native or a *borrowed* heap value (a param). Owned slots
+    /// live in a native spill area and are dropped on every exit (see codegen).
+    pub(crate) heap_slots: Vec<Option<u32>>,
+    /// How many owned-heap spill slots the function needs (`<= 64`; the liveness
+    /// mask is a `u64`).
+    pub(crate) n_heap_slots: u32,
 }
 
 /// Whether the JIT can compile `function` (see [`analyze`]). This is a
@@ -275,21 +283,47 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
     }
     let inferred = register_types(function, source)?;
 
-    // B1: a method call's result must type to a native value. A heap result (or
-    // an unused/untypeable one, left as `None`) isn't handled yet — fall back.
+    // A method call's result register that inference couldn't pin to a native
+    // type is an *owned heap value*: it's used only as a receiver/arg (no native
+    // use to type it), or it's dead. Mark such registers `Heap`, then propagate
+    // `Heap` across `Copy`s (a `let u = <heap expr>` lowers to a copy whose
+    // source is the untyped method result) to a fixpoint. Everything still
+    // untyped is dead native state; default it to `i64`.
+    let mut resolved = inferred;
     for block in &function.blocks {
         for inst in &block.insts {
-            if let InstKind::MethodCall { dst, .. } = &inst.kind {
-                match inferred[dst.0 as usize] {
-                    Some(t) if !t.is_heap() => {}
-                    _ => return None,
-                }
+            if let InstKind::MethodCall { dst, .. } = &inst.kind
+                && resolved[dst.0 as usize].is_none()
+            {
+                resolved[dst.0 as usize] = Some(NativeTy::Heap);
             }
         }
     }
-    // Everything else untyped is dead; default it. Heap registers (always a
-    // borrowed `*const Value` in B1) are fine as method receivers/args.
-    let types: Vec<NativeTy> = inferred
+    loop {
+        let mut changed = false;
+        for block in &function.blocks {
+            for inst in &block.insts {
+                if let InstKind::Copy { dst, src } = &inst.kind {
+                    let (d, s) = (dst.0 as usize, src.0 as usize);
+                    match (resolved[d], resolved[s]) {
+                        (Some(NativeTy::Heap), None) => {
+                            resolved[s] = Some(NativeTy::Heap);
+                            changed = true;
+                        }
+                        (None, Some(NativeTy::Heap)) => {
+                            resolved[d] = Some(NativeTy::Heap);
+                            changed = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let types: Vec<NativeTy> = resolved
         .iter()
         .map(|t| t.unwrap_or(NativeTy::I64))
         .collect();
@@ -353,15 +387,61 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
         }
     }
     let (params, ret) = signature_types_from(function, &types);
-    // A heap return would need owned-heap boxing (B2); not handled in B1.
+    // A heap *return* would need to move an owned `Value` out through the
+    // two-entry ABI; not handled yet (B2b).
     if ret.is_heap() {
         return None;
     }
+
+    // Classify every heap register and give each *owned* one a spill slot.
+    // Owned = produced by a heap-result method call, a string literal, or a
+    // `Copy` of another heap value (a `let` binding — the copy clones, so each
+    // owned register holds an independent `Value`). Owned slots live in the
+    // native spill area and are dropped on exit. A heap *param* is borrowed (a
+    // `*const Value` into the frame) and gets no slot. Any other heap register
+    // (e.g. a heap value returned by a call, or a field access) is a producer we
+    // don't handle — fall back below.
+    let mut heap_slots: Vec<Option<u32>> = vec![None; types.len()];
+    let mut n_heap_slots: u32 = 0;
+    for block in &function.blocks {
+        for inst in &block.insts {
+            let owned_dst = match &inst.kind {
+                InstKind::MethodCall { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
+                InstKind::Copy { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
+                InstKind::Const {
+                    dst,
+                    value: Constant::Str(_),
+                } => Some(dst.0),
+                _ => None,
+            };
+            if let Some(d) = owned_dst
+                && heap_slots[d as usize].is_none()
+            {
+                heap_slots[d as usize] = Some(n_heap_slots);
+                n_heap_slots += 1;
+            }
+        }
+    }
+    // The liveness mask is a `u64`.
+    if n_heap_slots > 64 {
+        return None;
+    }
+    // Every heap register must now be a param (borrowed) or an owned slot; a
+    // `Copy`-produced one was already rejected above, so anything else is an
+    // unhandled producer.
+    for (r, t) in types.iter().enumerate() {
+        if t.is_heap() && r >= function.params as usize && heap_slots[r].is_none() {
+            return None;
+        }
+    }
+
     Some(Analysis {
         types,
         params,
         ret,
         range_loops,
+        heap_slots,
+        n_heap_slots,
     })
 }
 
@@ -429,6 +509,8 @@ fn register_types(function: &Function, source: &dyn FnSource) -> Option<Vec<Opti
                             Constant::Float(_) => NativeTy::F64,
                             Constant::Bool(_) => NativeTy::Bool,
                             Constant::Int(_) | Constant::Unit => NativeTy::I64,
+                            // A string literal is an owned heap value.
+                            Constant::Str(_) => NativeTy::Heap,
                             _ => return None,
                         };
                         unify!(dst.0 as usize, ty);
@@ -522,9 +604,16 @@ pub(crate) fn direct_callees(function: &Function) -> Vec<u32> {
 
 fn inst_supported(kind: &InstKind) -> bool {
     match kind {
-        // Int, float, bool, and (dead) unit literals. Str/Bytes are rejected.
+        // Int, float, bool, and (dead) unit literals, plus string literals (an
+        // owned heap `Value`, interned to a `Symbol` at build time). Bytes are
+        // still rejected.
         InstKind::Const {
-            value: Constant::Int(_) | Constant::Float(_) | Constant::Unit | Constant::Bool(_),
+            value:
+                Constant::Int(_)
+                | Constant::Float(_)
+                | Constant::Unit
+                | Constant::Bool(_)
+                | Constant::Str(_),
             ..
         }
         | InstKind::Copy { .. } => true,

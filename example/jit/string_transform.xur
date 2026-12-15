@@ -1,0 +1,23 @@
+// Heap-RESULT methods compile under the JIT. `trim()`/`to_lower()`/`to_upper()`
+// return owned heap strings; the JIT keeps each in a native spill area, chains
+// them, and drops them automatically on every exit (including a raise). A string
+// literal argument is an owned heap temporary too. The final native result (a
+// length or a bool) crosses back as usual. Without the `jit` feature the same
+// code runs in the interpreter, with identical results.
+
+#[jit(always)]
+fn normalized_len(s: str) -> i64 {
+    // trim() -> to_lower() -> len(): two owned heap temporaries, then an i64.
+    s.trim().to_lower().len()
+}
+
+#[jit(always)]
+fn mentions_hello(s: str) -> bool {
+    s.to_upper().contains("HELLO")
+}
+
+fn main() {
+    std::io::println("{}", normalized_len("  HELLO  ")); // "hello" -> 5
+    std::io::println("{}", mentions_hello("hello world")); // true
+    std::io::println("{}", mentions_hello("bye")); // false
+}

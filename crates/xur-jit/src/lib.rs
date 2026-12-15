@@ -79,12 +79,22 @@ pub struct Jit {
     builder_ctx: FunctionBuilderContext,
     /// Makes each compiled function's symbol name unique.
     next_func: u32,
+    /// `size_of::<Value>()` / `align_of::<Value>()` as the VM reports them, for
+    /// sizing the owned-heap spill area (the JIT can't name the VM's `Value`).
+    value_size: u32,
+    value_align: u32,
 }
 
 impl Jit {
     /// Prepares to compile for the host. `symbols` are the runtime helpers the
     /// compiled code calls, by their [`Helper::name`]s, with their addresses.
-    pub fn new(symbols: &[(&str, *const u8)]) -> Result<Self, JitError> {
+    /// `value_size`/`value_align` are the VM's `Value` layout (`size_of`/
+    /// `align_of`), used to size the owned-heap spill area.
+    pub fn new(
+        symbols: &[(&str, *const u8)],
+        value_size: usize,
+        value_align: usize,
+    ) -> Result<Self, JitError> {
         let mut flags = settings::builder();
         flags
             .set("use_colocated_libcalls", "false")
@@ -107,6 +117,8 @@ impl Jit {
             ctx,
             builder_ctx: FunctionBuilderContext::new(),
             next_func: 0,
+            value_size: value_size as u32,
+            value_align: value_align as u32,
         })
     }
 
@@ -168,6 +180,10 @@ impl Jit {
                 inner_ids[def],
                 &inner_ids,
                 analysis,
+                codegen::HeapLayout {
+                    value_size: self.value_size,
+                    value_align: self.value_align,
+                },
                 &mut self.ctx,
                 &mut self.builder_ctx,
                 &mut self.module,
@@ -314,15 +330,21 @@ mod tests {
     }
 
     fn jit() -> Jit {
-        Jit::new(&[
-            (Helper::RegI64.name(), test_reg_i64 as *const u8),
-            (Helper::ReturnInt.name(), test_return_int as *const u8),
-            (Helper::Raise.name(), test_raise as *const u8),
-            (Helper::RaiseInt.name(), test_raise_int as *const u8),
-            (Helper::Enter.name(), test_enter as *const u8),
-            (Helper::Exit.name(), test_exit as *const u8),
-            (Helper::MethodCall.name(), test_method_call as *const u8),
-        ])
+        Jit::new(
+            &[
+                (Helper::RegI64.name(), test_reg_i64 as *const u8),
+                (Helper::ReturnInt.name(), test_return_int as *const u8),
+                (Helper::Raise.name(), test_raise as *const u8),
+                (Helper::RaiseInt.name(), test_raise_int as *const u8),
+                (Helper::Enter.name(), test_enter as *const u8),
+                (Helper::Exit.name(), test_exit as *const u8),
+                (Helper::MethodCall.name(), test_method_call as *const u8),
+            ],
+            // The compile-only tests here never produce owned heap values, so the
+            // spill layout is unused; any plausible size/align works.
+            16,
+            8,
+        )
         .expect("the host is supported by Cranelift")
     }
 
@@ -467,7 +489,7 @@ mod tests {
 
     #[test]
     fn an_empty_function_is_unsupported() {
-        let mut jit = Jit::new(&[]).expect("the host is supported by Cranelift");
+        let mut jit = Jit::new(&[], 16, 8).expect("the host is supported by Cranelift");
         let function = Arc::new(Function {
             name: "f".to_owned(),
             module: xur_resolve::ModuleIdx(0),

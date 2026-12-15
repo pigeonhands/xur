@@ -151,6 +151,31 @@ impl HelperRefs {
 
 /// The helper refs and threaded pointers an inner function's instructions need.
 /// All fields are `Copy` (the map borrows are shared references).
+/// The VM's `Value` memory layout, for sizing the owned-heap spill area. The
+/// JIT can't name `Value` (no runtime dependency), so the VM passes this in.
+#[derive(Clone, Copy)]
+pub struct HeapLayout {
+    pub value_size: u32,
+    pub value_align: u32,
+}
+
+/// The owned-heap spill area of a compiled function: a native stack region of
+/// `Value`-sized slots plus a `u64` liveness mask. Every unsafe `Value`
+/// write/drop happens in a VM helper; the JIT only passes these pointers and a
+/// slot's bit index. `None` on [`InnerCtx`] means the function holds no owned
+/// heap values.
+#[derive(Clone, Copy)]
+struct HeapSpill<'a> {
+    /// Base of the spill area; owned slot `i` is at `base + i * value_size`.
+    base: Value,
+    /// Pointer to the `u64` liveness mask (bit `i` set ⇒ slot `i` holds a live
+    /// `Value` to drop).
+    mask: Value,
+    /// Each register's owned-heap slot index (`None` = native or a borrowed
+    /// heap param); from [`Analysis::heap_slots`](crate::analysis::Analysis).
+    slots: &'a [Option<u32>],
+}
+
 #[derive(Clone, Copy)]
 struct InnerCtx<'a> {
     /// The `*mut Interp`, forwarded to the call/exit helpers and nested calls.
@@ -174,6 +199,8 @@ struct InnerCtx<'a> {
     ret_ty: NativeTy,
     /// The host pointer width, for emitting message pointers/lengths as consts.
     ptr_ty: Type,
+    /// The owned-heap spill area, if the function holds any owned heap values.
+    heap: Option<HeapSpill<'a>>,
 }
 
 impl InnerCtx<'_> {
@@ -212,11 +239,13 @@ fn typed_zero(b: &mut FunctionBuilder, ty: NativeTy) -> Value {
 /// Builds the inner function of `function` into `ctx.func` and defines it in
 /// `module` under `inner_id`. `group_inner_ids` maps each in-group callee's
 /// `DefId` index to its inner `FuncId` (for direct calls).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_inner(
     function: &Function,
     inner_id: FuncId,
     group_inner_ids: &HashMap<u32, FuncId>,
     analysis: &Analysis,
+    layout: HeapLayout,
     ctx: &mut cranelift::codegen::Context,
     builder_ctx: &mut FunctionBuilderContext,
     module: &mut JITModule,
@@ -299,6 +328,45 @@ pub(crate) fn build_inner(
             b.def_var(var, arg);
         }
 
+        // Owned-heap spill area: a native region of `Value`-sized slots plus a
+        // `u64` liveness mask, empty on entry. Every owned heap value the
+        // function produces lives here and is dropped on every exit; the JIT
+        // only ever hands the base/mask/slot-index to VM helpers, so it never
+        // constructs, clones, or drops a `Value` itself.
+        let heap = if analysis.n_heap_slots > 0 {
+            let spill_slot = b.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                analysis.n_heap_slots * layout.value_size,
+                layout.value_align.trailing_zeros() as u8,
+            ));
+            let mask_slot =
+                b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+            let base = b.ins().stack_addr(ptr, spill_slot, 0);
+            let mask = b.ins().stack_addr(ptr, mask_slot, 0);
+            // Clear the mask before the depth guard — the overflow path below
+            // returns without dropping, relying on the mask being empty.
+            let zero64 = b.ins().iconst(types::I64, 0);
+            b.ins().stack_store(ptr, zero64, mask_slot, 0);
+            // Point each owned-heap register's variable at its (constant) slot
+            // address; the producing helper fills the slot's contents later, and
+            // a use of the register as a receiver/arg passes this pointer.
+            for (reg, slot) in analysis.heap_slots.iter().enumerate() {
+                if let Some(slot) = slot {
+                    let slot_ptr =
+                        b.ins()
+                            .stack_addr(ptr, spill_slot, (slot * layout.value_size) as i32);
+                    b.def_var(vars[reg], slot_ptr);
+                }
+            }
+            Some(HeapSpill {
+                base,
+                mask,
+                slots: &analysis.heap_slots,
+            })
+        } else {
+            None
+        };
+
         // Depth guard: `enter` increments the counter, or (on overflow) writes
         // the "nested too deep" error to err_out and returns 0, in which case we
         // bail without a matching `exit`.
@@ -326,6 +394,7 @@ pub(crate) fn build_inner(
             types: reg_types,
             ret_ty,
             ptr_ty: ptr,
+            heap,
         };
         for (bi, (bytecode_block, &clir_block)) in
             function.blocks.iter().zip(&bytecode_blocks).enumerate()
@@ -377,7 +446,10 @@ pub(crate) fn build_inner(
                     );
                 }
                 Terminator::Return(reg) => {
+                    // The result is native in B2a (a heap return falls back),
+                    // so drop every live owned-heap slot before leaving.
                     let result = b.use_var(vars[reg.0 as usize]);
+                    emit_drop_values(&mut b, ctx);
                     b.ins().call(ctx.helper(Helper::Exit), &[interp]);
                     let ok = b.ins().iconst(types::I8, 1);
                     b.ins().return_(&[ok, result]);
@@ -534,19 +606,55 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
         InstKind::CallStatic { dst, def, args, .. } => {
             emit_call(b, ctx, vars, *dst, def.as_u32(), args)
         }
-        InstKind::Const { dst, value } => {
-            let v = match value {
-                Constant::Float(f) => b.ins().f64const(*f),
-                Constant::Int(n) => b.ins().iconst(types::I64, *n),
-                Constant::Bool(x) => b.ins().iconst(types::I64, *x as i64),
-                // Unit is a dead placeholder here; 0 is never read as a value.
-                _ => b.ins().iconst(types::I64, 0),
-            };
-            b.def_var(vars[dst.0 as usize], v);
-        }
+        InstKind::Const { dst, value } => match value {
+            // A string literal is an owned heap value: build it into this
+            // register's spill slot (interned to a `Symbol`, so its bytes are
+            // `'static` — the bytecode's `Arc<str>` may not outlive the code).
+            Constant::Str(s) => {
+                let heap = ctx
+                    .heap
+                    .expect("a Str const implies an owned-heap spill area");
+                let bit = heap.slots[dst.0 as usize].expect("a Str const dst is an owned slot");
+                let slot_ptr = b.use_var(vars[dst.0 as usize]);
+                let sym_v = b
+                    .ins()
+                    .iconst(types::I32, Symbol::intern(s).as_u32() as i64);
+                let bit_v = b.ins().iconst(types::I32, bit as i64);
+                b.ins().call(
+                    ctx.helper(Helper::NewStr),
+                    &[slot_ptr, heap.mask, bit_v, sym_v],
+                );
+            }
+            _ => {
+                let v = match value {
+                    Constant::Float(f) => b.ins().f64const(*f),
+                    Constant::Int(n) => b.ins().iconst(types::I64, *n),
+                    Constant::Bool(x) => b.ins().iconst(types::I64, *x as i64),
+                    // Unit is a dead placeholder here; 0 is never read as a value.
+                    _ => b.ins().iconst(types::I64, 0),
+                };
+                b.def_var(vars[dst.0 as usize], v);
+            }
+        },
         InstKind::Copy { dst, src } => {
-            let v = b.use_var(vars[src.0 as usize]);
-            b.def_var(vars[dst.0 as usize], v);
+            if ctx.ty(*dst).is_heap() {
+                // A heap `Copy` (a `let` binding of a heap value) clones into the
+                // dst's own spill slot, so each owned register is independent.
+                let heap = ctx
+                    .heap
+                    .expect("a heap Copy implies an owned-heap spill area");
+                let bit = heap.slots[dst.0 as usize].expect("a heap Copy dst is an owned slot");
+                let dst_ptr = b.use_var(vars[dst.0 as usize]);
+                let src_ptr = b.use_var(vars[src.0 as usize]);
+                let bit_v = b.ins().iconst(types::I32, bit as i64);
+                b.ins().call(
+                    ctx.helper(Helper::CloneSlot),
+                    &[dst_ptr, heap.mask, bit_v, src_ptr],
+                );
+            } else {
+                let v = b.use_var(vars[src.0 as usize]);
+                b.def_var(vars[dst.0 as usize], v);
+            }
         }
         // A method call: a zero-arg numeric intrinsic on a native receiver
         // (`x.to_float()`, `x.sqrt()`, …) lowers to a native instruction; every
@@ -557,7 +665,11 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
             method,
             args,
         } => {
-            if args.is_empty()
+            if ctx.heap.and_then(|h| h.slots[dst.0 as usize]).is_some() {
+                // The result is an owned heap value: dispatch it into the dst's
+                // spill slot. (A heap result is never a numeric intrinsic.)
+                emit_method_heap(b, ctx, vars, *dst, *receiver, *method, args);
+            } else if args.is_empty()
                 && crate::analysis::numeric_intrinsic(ctx.ty(*receiver), method.as_str()).is_some()
             {
                 let x = b.use_var(vars[receiver.0 as usize]);
@@ -1004,6 +1116,60 @@ fn emit_method(
     b.def_var(vars[dst.0 as usize], value);
 }
 
+/// Emits a method call whose result is an *owned* heap `Value` (`s.to_upper()`,
+/// `s.trim()`, …). Like [`emit_method`] but the VM stores the result into `dst`'s
+/// spill slot (setting its liveness bit) instead of a native result cell; `dst`'s
+/// variable already holds the slot's address (set in `build_inner`), so a later
+/// use of `dst` as a receiver/arg passes that pointer. A raise propagates like a
+/// call — and because the slot's bit is set only on success, a raising call
+/// leaves nothing extra to drop.
+#[allow(clippy::too_many_arguments)]
+fn emit_method_heap(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    receiver: Reg,
+    method: Symbol,
+    args: &[Reg],
+) {
+    let heap = ctx
+        .heap
+        .expect("a heap-result method call implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("a heap method dst is an owned slot");
+    let mut cells = Vec::with_capacity(1 + args.len());
+    cells.push(receiver);
+    cells.extend_from_slice(args);
+    let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, &cells);
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let sym_v = b.ins().iconst(types::I32, method.as_u32() as i64);
+    let n_v = b.ins().iconst(types::I32, cells.len() as i64);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::MethodCallHeap),
+        &[
+            ctx.interp,
+            sym_v,
+            args_addr,
+            kinds_addr,
+            n_v,
+            slot_ptr,
+            heap.mask,
+            bit_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    // No `def_var`: the slot holds the value and the variable already points at
+    // the slot.
+}
+
 /// Emits integer division or remainder at width `ty` with the interpreter's
 /// semantics: a zero divisor raises "attempt to divide by zero"; for signed
 /// division `MIN / -1` (and `% -1`) wrap instead of trapping (`MIN / -1 == MIN`,
@@ -1096,10 +1262,23 @@ fn emit_shift(
 /// `(ok = 0, value = <typed zero>)`. The error itself is already in `err_out`;
 /// the value is unused by callers but must match the signature's return type.
 fn emit_error_return(b: &mut FunctionBuilder, ctx: InnerCtx<'_>) {
+    // A raise is an exit too: drop every live owned-heap slot first. The slot of
+    // a method call that is itself raising never had its bit set, so it isn't
+    // among them (no double drop).
+    emit_drop_values(b, ctx);
     b.ins().call(ctx.helper(Helper::Exit), &[ctx.interp]);
     let ok = b.ins().iconst(types::I8, 0);
     let value = typed_zero(b, ctx.ret_ty);
     b.ins().return_(&[ok, value]);
+}
+
+/// Drops every live owned-heap spill slot (and clears the mask) on an exit path.
+/// A no-op when the function holds no owned heap values.
+fn emit_drop_values(b: &mut FunctionBuilder, ctx: InnerCtx<'_>) {
+    if let Some(heap) = ctx.heap {
+        b.ins()
+            .call(ctx.helper(Helper::DropValues), &[heap.base, heap.mask]);
+    }
 }
 
 /// Emits a call to the raise helper with `msg` (a `&'static str` whose bytes

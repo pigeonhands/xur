@@ -56,6 +56,24 @@ pub enum Helper {
     /// `*const Value`). `(interp, sym, args, kinds, n, result, result_kind,
     /// out) -> ok`.
     MethodCall,
+    /// Like [`MethodCall`](Self::MethodCall) but for a method whose result is an
+    /// *owned* heap `Value`: it is stored into spill slot `*slot` (dropping any
+    /// live prior value there) and bit `bit` of `*mask` is set, rather than
+    /// written to a native result cell. `(interp, sym, args, kinds, n, slot,
+    /// mask, bit, out) -> ok`.
+    MethodCallHeap,
+    /// Builds an owned `Value::str` from an interned `Symbol` id into spill slot
+    /// `*slot` (dropping any live prior value) and sets bit `bit` of `*mask`.
+    /// `(slot, mask, bit, sym)`.
+    NewStr,
+    /// Clones the `Value` at `*src` into owned spill slot `*slot` (dropping any
+    /// live prior value) and sets bit `bit` of `*mask`. Lowers a `Copy` of a
+    /// heap register, so each owned register holds an independent value (no
+    /// aliasing). `(slot, mask, bit, src)`.
+    CloneSlot,
+    /// Drops every live owned-heap spill slot and clears the mask, on a
+    /// function exit path (return / raise). `(spill_base, mask)`.
+    DropValues,
     /// Rounds half away from zero (`f64::round`). `(x) -> x`.
     Fround,
     /// The float remainder `a % b`. `(a, b) -> r`.
@@ -69,7 +87,7 @@ pub enum Helper {
 impl Helper {
     /// Every helper, for declaring them all up front. In variant-declaration
     /// order, so `self as usize` indexes it (relied on by codegen's cache).
-    pub const ALL: [Helper; 15] = [
+    pub const ALL: [Helper; 19] = [
         Helper::RegI64,
         Helper::RegF64,
         Helper::RegValuePtr,
@@ -81,6 +99,10 @@ impl Helper {
         Helper::RaiseInt,
         Helper::Call,
         Helper::MethodCall,
+        Helper::MethodCallHeap,
+        Helper::NewStr,
+        Helper::CloneSlot,
+        Helper::DropValues,
         Helper::Fround,
         Helper::Frem,
         Helper::Enter,
@@ -101,6 +123,10 @@ impl Helper {
             Helper::RaiseInt => "xur_jit_raise_int",
             Helper::Call => "xur_jit_call",
             Helper::MethodCall => "xur_jit_method_call",
+            Helper::MethodCallHeap => "xur_jit_method_call_heap",
+            Helper::NewStr => "xur_jit_new_str",
+            Helper::CloneSlot => "xur_jit_clone_slot",
+            Helper::DropValues => "xur_jit_drop_values",
             Helper::Fround => "xur_jit_fround",
             Helper::Frem => "xur_jit_frem",
             Helper::Enter => "xur_jit_enter",
@@ -121,6 +147,10 @@ impl Helper {
             Helper::RaiseInt => &[Ptr, Ptr, Ptr, I64],
             Helper::Call => &[Ptr, I32, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::MethodCall => &[Ptr, I32, Ptr, Ptr, I32, Ptr, I32, Ptr],
+            Helper::MethodCallHeap => &[Ptr, I32, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
+            Helper::NewStr => &[Ptr, Ptr, I32, I32],
+            Helper::CloneSlot => &[Ptr, Ptr, I32, Ptr],
+            Helper::DropValues => &[Ptr, Ptr],
             Helper::Fround => &[F64],
             Helper::Frem => &[F64, F64],
             Helper::Enter => &[Ptr, Ptr],
@@ -134,13 +164,18 @@ impl Helper {
             Helper::RegI64 => Some(AbiTy::I64),
             Helper::RegF64 | Helper::Fround | Helper::Frem => Some(AbiTy::F64),
             Helper::RegValuePtr => Some(AbiTy::Ptr),
-            Helper::Call | Helper::MethodCall | Helper::Enter => Some(AbiTy::I8),
+            Helper::Call | Helper::MethodCall | Helper::MethodCallHeap | Helper::Enter => {
+                Some(AbiTy::I8)
+            }
             Helper::ReturnInt
             | Helper::ReturnFloat
             | Helper::ReturnF32
             | Helper::ReturnBool
             | Helper::Raise
             | Helper::RaiseInt
+            | Helper::NewStr
+            | Helper::CloneSlot
+            | Helper::DropValues
             | Helper::Exit => None,
         }
     }

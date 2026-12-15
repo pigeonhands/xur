@@ -98,7 +98,14 @@ impl Vm {
             diags: Mutex::new(Vec::new()),
             tracing: AtomicBool::new(true),
             #[cfg(feature = "jit")]
-            jit: Mutex::new(xur_jit::Jit::new(&crate::interp::jit_abi::symbols()).ok()),
+            jit: Mutex::new(
+                xur_jit::Jit::new(
+                    &crate::interp::jit_abi::symbols(),
+                    std::mem::size_of::<xur_runtime::Value>(),
+                    std::mem::align_of::<xur_runtime::Value>(),
+                )
+                .ok(),
+            ),
             #[cfg(feature = "jit")]
             jit_code: RwLock::new(HashMap::new()),
             #[cfg(feature = "jit")]

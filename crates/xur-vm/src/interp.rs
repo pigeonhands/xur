@@ -1548,9 +1548,51 @@ pub(crate) mod jit_abi {
         }
     }
 
-    /// Dispatches `recv.<name>(args)` through the VM's method dispatch, for a
-    /// method the JIT doesn't inline. Arg cell 0 is the receiver; the rest are
-    /// the method arguments. Result and raise are handled exactly as [`call`].
+    /// Dispatches `recv.<name>(args)` through the VM's method dispatch (the
+    /// method name is its interned `Symbol` id, re-resolved O(1)). Arg cell 0 is
+    /// the receiver; the rest are the method arguments.
+    ///
+    /// # Safety
+    /// `args`/`kinds` point at `n` valid cells, any heap cell at a live
+    /// `*const Value` (as the JIT's lowering guarantees).
+    unsafe fn do_method_call(
+        interp: &mut Interp,
+        sym: u32,
+        args: *const i64,
+        kinds: *const u32,
+        n: u32,
+    ) -> RunResult<Value> {
+        let method = xur_span::Symbol::from_u32(sym);
+        let values = unsafe { rebuild_args(args, kinds, n) };
+        let Some((recv, method_args)) = values.split_first() else {
+            // Every method call has a receiver, so this is unreachable.
+            return Err(RuntimeError::new("jit method call with no receiver"));
+        };
+        interp.call_method(recv.clone(), method, method_args, Span::default())
+    }
+
+    /// Stores `value` into owned-heap spill slot `*slot`, dropping any live
+    /// prior value there, and sets bit `bit` of `*mask`. All the kernel's
+    /// `Value` construction/drop happens here and in [`drop_values`], never in
+    /// the compiled code.
+    ///
+    /// # Safety
+    /// `slot` points at a `Value`-sized, `Value`-aligned cell and `mask` at the
+    /// function's live `u64`; if bit `bit` of `*mask` is set, `*slot` holds an
+    /// initialised `Value`.
+    unsafe fn jit_store_slot(slot: *mut u8, mask: *mut u64, bit: u32, value: Value) {
+        let slot = slot as *mut Value;
+        let bitmask = 1u64 << bit;
+        let m = unsafe { *mask };
+        if m & bitmask != 0 {
+            unsafe { std::ptr::drop_in_place(slot) };
+        }
+        unsafe { std::ptr::write(slot, value) };
+        unsafe { *mask = m | bitmask };
+    }
+
+    /// The method trampoline for a method the JIT doesn't inline, with a native
+    /// result. Result and raise are handled exactly as [`call`].
     #[allow(clippy::too_many_arguments)]
     extern "C" fn method_call(
         interp: *mut u8,
@@ -1564,27 +1606,88 @@ pub(crate) mod jit_abi {
     ) -> u8 {
         // SAFETY: as in `call`.
         let interp = unsafe { &mut *(interp as *mut Interp) };
-        // The JIT passes the method name's interned `Symbol` id, which it read
-        // from the bytecode (see `emit_method`), so this re-resolves it O(1).
-        let method = xur_span::Symbol::from_u32(sym);
-        // SAFETY: as in `call`; cell 0 is the receiver.
-        let values = unsafe { rebuild_args(args, kinds, n) };
-        let Some((recv, method_args)) = values.split_first() else {
-            // Every method call has a receiver, so this is unreachable.
-            unsafe {
-                (out as *mut RunResult<Value>)
-                    .write(Err(RuntimeError::new("jit method call with no receiver")));
-            };
-            return 0;
-        };
-        match interp.call_method(recv.clone(), method, method_args, Span::default()) {
+        match unsafe { do_method_call(interp, sym, args, kinds, n) } {
             Ok(value) => write_native_result(result, result_kind, value, out),
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
+        }
+    }
+
+    /// Like [`method_call`] but the result is an *owned* heap `Value`: on success
+    /// it is moved into spill slot `*slot` (bit `bit` of `*mask` set), not a
+    /// native cell. A raise propagates as usual and leaves the slot's bit clear,
+    /// so the exit-path drop never touches it.
+    #[allow(clippy::too_many_arguments)]
+    extern "C" fn method_call_heap(
+        interp: *mut u8,
+        sym: u32,
+        args: *const i64,
+        kinds: *const u32,
+        n: u32,
+        slot: *mut u8,
+        mask: *mut u64,
+        bit: u32,
+        out: *mut u8,
+    ) -> u8 {
+        // SAFETY: as in `call`.
+        let interp = unsafe { &mut *(interp as *mut Interp) };
+        match unsafe { do_method_call(interp, sym, args, kinds, n) } {
+            Ok(value) => {
+                // SAFETY: the JIT passes an owned slot + its mask (see `emit_method_heap`).
+                unsafe { jit_store_slot(slot, mask, bit, value) };
+                1
+            }
             Err(e) => {
                 // SAFETY: as in `call`.
                 unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
                 0
             }
         }
+    }
+
+    /// Builds an owned `Value::str` from an interned `Symbol` id into owned-heap
+    /// spill slot `*slot`, setting bit `bit` of `*mask`.
+    extern "C" fn new_str(slot: *mut u8, mask: *mut u64, bit: u32, sym: u32) {
+        let s = xur_span::Symbol::from_u32(sym).as_str();
+        // SAFETY: the JIT passes an owned slot + its mask (see the `Const::Str` lowering).
+        unsafe { jit_store_slot(slot, mask, bit, Value::str(s)) };
+    }
+
+    /// Clones the `Value` at `*src` into owned-heap spill slot `*slot` (bit `bit`
+    /// of `*mask` set). Lowers a heap `Copy`, so each owned register holds an
+    /// independent value.
+    ///
+    /// # Safety
+    /// `src` points at a live `Value` (a frame register or another live slot);
+    /// `slot`/`mask` as in [`jit_store_slot`].
+    extern "C" fn clone_slot(slot: *mut u8, mask: *mut u64, bit: u32, src: *const u8) {
+        let value = unsafe { (*(src as *const Value)).clone() };
+        unsafe { jit_store_slot(slot, mask, bit, value) };
+    }
+
+    /// Drops every live owned-heap spill slot and clears the mask, on a
+    /// function exit path (return or raise).
+    ///
+    /// # Safety
+    /// `spill_base` is the function's spill area and `mask` its live `u64`; each
+    /// set bit `i` means slot `i` (at `spill_base + i * size_of::<Value>()`)
+    /// holds an initialised `Value`.
+    extern "C" fn drop_values(spill_base: *mut u8, mask: *mut u64) {
+        let m = unsafe { *mask };
+        if m == 0 {
+            return;
+        }
+        let size = std::mem::size_of::<Value>();
+        for i in 0..64usize {
+            if m & (1u64 << i) != 0 {
+                let slot = unsafe { spill_base.add(i * size) } as *mut Value;
+                unsafe { std::ptr::drop_in_place(slot) };
+            }
+        }
+        unsafe { *mask = 0 };
     }
 
     /// Rounds `x` half away from zero, matching the `Float::round` builtin
@@ -1650,6 +1753,10 @@ pub(crate) mod jit_abi {
             (Helper::RaiseInt.name(), raise_int as *const u8),
             (Helper::Call.name(), call as *const u8),
             (Helper::MethodCall.name(), method_call as *const u8),
+            (Helper::MethodCallHeap.name(), method_call_heap as *const u8),
+            (Helper::NewStr.name(), new_str as *const u8),
+            (Helper::CloneSlot.name(), clone_slot as *const u8),
+            (Helper::DropValues.name(), drop_values as *const u8),
             (Helper::Fround.name(), fround as *const u8),
             (Helper::Frem.name(), frem as *const u8),
             (Helper::Enter.name(), enter as *const u8),

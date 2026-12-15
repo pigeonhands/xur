@@ -1902,6 +1902,72 @@ fn jit_runs_native_receiver_methods() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_runs_compiled_heap_result_chain() {
+    use std::sync::atomic::Ordering;
+    // Owned heap results and chaining: `to_upper()`/`trim()` return owned heap
+    // temporaries (in the spill area), consumed by a further method; a string
+    // literal is an owned heap temp too. All compiled, native (int/bool) final
+    // results.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn upper_len(s: str) -> i64 { s.to_upper().len() }
+        #[jit(always)]
+        fn shouts(s: str) -> bool { s.to_upper().contains(\"HELLO\") }
+        #[jit(always)]
+        fn trimmed(s: str) -> i64 { s.trim().len() }
+        fn main() {
+            std::io::println(\"{} {} {} {}\",
+                upper_len(\"hello\"), shouts(\"hello world\"), shouts(\"bye\"), trimmed(\"  hi  \"));
+        }";
+    assert_eq!(run(src), Ok("5 true false 2\n".into()));
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "the heap-chain functions should run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_heap_temp_reassigned_in_a_loop() {
+    use std::sync::atomic::Ordering;
+    // An owned heap temporary reassigned every iteration reuses one spill slot,
+    // so the store must drop the previous value (no leak, no double free), and
+    // the final live value is dropped on the normal return.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn acc(s: str, n: i64) -> i64 {
+            let total = 0;
+            let i = 0;
+            while i < n {
+                let u = s.to_upper();
+                total = total + u.len();
+                i = i + 1;
+            }
+            total
+        }
+        fn main() { std::io::println(\"{}\", acc(\"abc\", 1000)); }";
+    assert_eq!(run(src), Ok("3000\n".into())); // 1000 * len("ABC")
+    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_heap_result_raise_matches_interpreter() {
+    // A live owned-heap temporary (`u`) exists when the function raises; the
+    // raise exit path must drop it and surface the interpreter's exact error.
+    let min = "#[jit(always)]
+        fn f(s: str, d: i64) -> i64 { let u = s.to_upper(); u.len() / d }
+        fn main() { std::io::println(\"{}\", f(\"hello\", 0)); }";
+    let jit_err = run(min).unwrap_err();
+    let interp = "fn f(s: str, d: i64) -> i64 { let u = s.to_upper(); u.len() / d }
+        fn main() { std::io::println(\"{}\", f(\"hello\", 0)); }";
+    assert_eq!(Err(jit_err), run(interp));
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_method_raise_matches_interpreter() {
     // `Int::abs` dispatches through the method trampoline (it isn't an inline
     // intrinsic because it raises on `i64::MIN`). A normal value computes
