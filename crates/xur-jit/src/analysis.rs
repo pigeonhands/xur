@@ -479,6 +479,10 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 // A heap-result index read (a list/string element, a slice):
                 // the VM's `index` returns an owned clone.
                 InstKind::Index { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
+                // A collection literal is a freshly-built owned heap value.
+                InstKind::List { dst, .. }
+                | InstKind::Tuple { dst, .. }
+                | InstKind::Map { dst, .. } => Some(dst.0),
                 InstKind::Const {
                     dst,
                     value: Constant::Str(_),
@@ -658,6 +662,10 @@ fn register_types(
                             unify!(dst.0 as usize, result);
                         }
                     }
+                    // A collection literal is always an owned heap value.
+                    InstKind::List { dst, .. }
+                    | InstKind::Tuple { dst, .. }
+                    | InstKind::Map { dst, .. } => unify!(dst.0 as usize, NativeTy::Heap),
                     InstKind::CheckType { .. } => {}
                     _ => {}
                 }
@@ -809,6 +817,10 @@ fn inst_supported(kind: &InstKind) -> bool {
         // `set_index`. `analyze` requires a heap `base` (the mutation goes
         // through its shared `Arc`); it produces no result.
         InstKind::SetIndex { .. } => true,
+        // A collection literal (`[..]`, a tuple, `#{..}`): the item registers
+        // are marshalled as trampoline cells and the VM builds the owned heap
+        // value into the dst's spill slot.
+        InstKind::List { .. } | InstKind::Tuple { .. } | InstKind::Map { .. } => true,
         _ => false,
     }
 }

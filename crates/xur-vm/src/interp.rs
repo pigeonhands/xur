@@ -1874,6 +1874,50 @@ pub(crate) mod jit_abi {
         }
     }
 
+    /// Builds a collection literal — `coll` selects list (0), tuple (1) or map
+    /// (2) — from `n` item cells into owned-heap spill slot `*slot` (bit `bit` of
+    /// `*mask` set). A map's cells are interleaved keys and values; a bad map key
+    /// raises as in [`binary`].
+    #[allow(clippy::too_many_arguments)]
+    extern "C" fn build_collection(
+        coll: u32,
+        args: *const i64,
+        kinds: *const u32,
+        n: u32,
+        slot: *mut u8,
+        mask: *mut u64,
+        bit: u32,
+        out: *mut u8,
+    ) -> u8 {
+        // SAFETY: `args`/`kinds` point at `n` valid cells, a heap cell at a live
+        // `*const Value`, as the JIT's marshalling guarantees.
+        let items = unsafe { rebuild_args(args, kinds, n) };
+        let built = match coll {
+            0 => Ok(Value::list(items)),
+            1 => Ok(Value::tuple(items)),
+            // A map: the cells are interleaved keys and values.
+            _ => {
+                let pairs: Vec<(Value, Value)> = items
+                    .chunks(2)
+                    .map(|chunk| (chunk[0].clone(), chunk[1].clone()))
+                    .collect();
+                Value::map(pairs)
+            }
+        };
+        match built {
+            Ok(value) => {
+                // SAFETY: the JIT passes an owned slot + its mask.
+                unsafe { jit_store_slot(slot, mask, bit, value) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
+        }
+    }
+
     /// Builds an owned `Value::str` from an interned `Symbol` id into owned-heap
     /// spill slot `*slot`, setting bit `bit` of `*mask`.
     extern "C" fn new_str(slot: *mut u8, mask: *mut u64, bit: u32, sym: u32) {
@@ -1989,6 +2033,10 @@ pub(crate) mod jit_abi {
             (Helper::Index.name(), index as *const u8),
             (Helper::IndexHeap.name(), index_heap as *const u8),
             (Helper::SetIndex.name(), set_index as *const u8),
+            (
+                Helper::BuildCollection.name(),
+                build_collection as *const u8,
+            ),
             (Helper::NewStr.name(), new_str as *const u8),
             (Helper::CloneSlot.name(), clone_slot as *const u8),
             (Helper::DropValues.name(), drop_values as *const u8),

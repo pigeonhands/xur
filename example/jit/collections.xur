@@ -1,0 +1,39 @@
+// Collection literals compile under the JIT. A list `[..]`, a tuple and a map
+// `#{..}` are `List`/`Tuple`/`Map` instructions; the JIT marshals the element
+// registers as trampoline cells and the VM builds the owned heap value into the
+// function's spill area (dropped automatically, like any owned heap result).
+// The elements can be native (integers) or heap (strings, nested collections).
+//
+// Without the `jit` feature the same code runs in the interpreter, identically.
+
+#[jit(always)]
+fn triple(a: i64, b: i64) -> [i64] {
+    // A list literal whose elements are computed natively.
+    [a, b, a + b]
+}
+
+#[jit(always)]
+fn words() -> [str] {
+    // A list of heap (string) elements.
+    ["ant", "bee", "cat"]
+}
+
+#[jit(always)]
+fn scores(alice: i64, bob: i64) -> map {
+    // A map literal — keys and values marshalled as interleaved cells.
+    let m = #{ "alice": alice, "bob": bob };
+    m
+}
+
+#[jit(always)]
+fn nothing() -> [i64] {
+    // An empty literal is fine (zero item cells).
+    []
+}
+
+fn main() {
+    std::io::println("{}", triple(3, 4));   // [3, 4, 7]
+    std::io::println("{}", words());        // ["ant", "bee", "cat"]
+    std::io::println("{}", scores(10, 20)); // #{...}
+    std::io::println("{}", nothing());      // []
+}

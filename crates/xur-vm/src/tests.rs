@@ -2308,6 +2308,72 @@ fn jit_index_assignment_out_of_range_matches_interpreter() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_runs_compiled_collection_literals() {
+    use std::sync::atomic::Ordering;
+    // List/tuple/map literals build an owned heap value from marshalled item
+    // cells (a nested heap element — a `[str]` — included), dispatched to the
+    // VM's constructors.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn mklist(a: i64, b: i64) -> [i64] { [a, b, a + b] }
+        #[jit(always)]
+        fn mkwords() -> [str] { [\"x\", \"y\"] }
+        #[jit(always)]
+        fn mkmap(v: i64) -> map { let m = #{ \"a\": v }; m } // single entry: stable display
+        #[jit(always)]
+        fn mkempty() -> [i64] { [] }
+        fn main() {
+            std::io::println(\"{} {} {} {}\", mklist(3, 4), mkwords(), mkmap(1), mkempty());
+        }";
+    assert_eq!(
+        run(src),
+        Ok("[3, 4, 7] [\"x\", \"y\"] #{\"a\": 1} []\n".into())
+    );
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "the literal-building functions should run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_map_literal_bad_key_matches_interpreter() {
+    // A map literal with an unhashable (float) key raises; the VM builds it, so
+    // the JIT must surface the exact same error.
+    let jit = "#[jit(always)] fn f() -> map { let m = #{ 1.5: 1 }; m }
+        fn main() { std::io::println(\"{}\", f()); }";
+    let interp = "fn f() -> map { let m = #{ 1.5: 1 }; m }
+        fn main() { std::io::println(\"{}\", f()); }";
+    assert!(run(jit).is_err());
+    assert_eq!(run(jit), run(interp));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_list_literal_in_a_loop() {
+    use std::sync::atomic::Ordering;
+    // A list literal built every iteration reuses one spill slot; the store
+    // drops the previous list and the final one drops on return.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "#[jit(always)]
+        fn total(k: i64) -> i64 {
+            let sum = 0;
+            let i = 0;
+            while i < k {
+                let xs = [i, i + 1, i + 2];
+                sum = sum + xs.len();
+                i = i + 1;
+            }
+            sum
+        }
+        fn main() { std::io::println(\"{}\", total(1000)); }";
+    assert_eq!(run(src), Ok("3000\n".into())); // 1000 * len == 3
+    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_heap_concat_in_a_loop() {
     use std::sync::atomic::Ordering;
     // An owned heap value produced by `+` every iteration reuses one spill slot,

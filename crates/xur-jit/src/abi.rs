@@ -134,6 +134,12 @@ pub enum Helper {
     /// produced. `(args, kinds, n, out) -> ok`.
     #[strum(serialize = "xur_jit_set_index")]
     SetIndex,
+    /// A collection literal (`coll` selects list / tuple / map) built from `n`
+    /// item cells into owned-heap spill slot `*slot` (bit `bit` of `*mask` set).
+    /// For a map the cells are interleaved keys and values. A map with a bad key
+    /// raises. `(coll, args, kinds, n, slot, mask, bit, out) -> ok`.
+    #[strum(serialize = "xur_jit_build_collection")]
+    BuildCollection,
     /// Builds an owned `Value::str` from an interned `Symbol` id into spill slot
     /// `*slot` (dropping any live prior value) and sets bit `bit` of `*mask`.
     /// `(slot, mask, bit, sym)`.
@@ -193,6 +199,7 @@ impl Helper {
             Helper::Index => &[Ptr, Ptr, I32, Ptr, I32, Ptr],
             Helper::IndexHeap => &[Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::SetIndex => &[Ptr, Ptr, I32, Ptr],
+            Helper::BuildCollection => &[I32, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::NewStr => &[Ptr, Ptr, I32, I32],
             Helper::CloneSlot => &[Ptr, Ptr, I32, Ptr],
             Helper::DropValues => &[Ptr, Ptr],
@@ -219,6 +226,7 @@ impl Helper {
             | Helper::Index
             | Helper::IndexHeap
             | Helper::SetIndex
+            | Helper::BuildCollection
             | Helper::Enter => Some(AbiTy::I8),
             Helper::ReturnInt
             | Helper::ReturnFloat

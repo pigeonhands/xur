@@ -161,9 +161,12 @@ the index type. A scalar element is a native result; a heap element (a nested
 collection, a string) is an owned heap result. Like `field` it is a coverage
 win (the read itself still crosses the FFI boundary). An index *assignment* `base[index] = value` compiles too (a `SetIndex`
 dispatched to the VM; the collection mutates through its shared `Arc`, so no
-result crosses back). A *range-slice* index such as `s[1..3]` still falls back,
-because constructing the range is not yet a compiled instruction; `SetField`
-writes and `List`/`Map`/`Bytes` literals still interpret.
+result crosses back). **Collection literals** — a list `[..]`, a tuple, a map
+`#{..}` — also compile: the element registers are marshalled as trampoline
+cells and the VM builds the owned heap value into the spill area. A *range-slice*
+index such as `s[1..3]` still falls back, because constructing the range is not
+yet a compiled instruction; `SetField` writes and `bytes` literals still
+interpret.
 
 ## Adaptive auto-JIT
 

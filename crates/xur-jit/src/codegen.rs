@@ -739,6 +739,11 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
         InstKind::SetIndex { base, index, value } => {
             emit_set_index(b, ctx, vars, *base, *index, *value);
         }
+        // Collection literals: `coll` selects the kind (0 list, 1 tuple, 2 map);
+        // a map's `entries` are interleaved keys and values.
+        InstKind::List { dst, items } => emit_build_collection(b, ctx, vars, *dst, 0, items),
+        InstKind::Tuple { dst, items } => emit_build_collection(b, ctx, vars, *dst, 1, items),
+        InstKind::Map { dst, entries } => emit_build_collection(b, ctx, vars, *dst, 2, entries),
         // A `check` against a register's own native type is a no-op natively.
         InstKind::CheckType { .. } => {}
         // A recognised integer-range loop: seed its native counter/bound here
@@ -1584,6 +1589,50 @@ fn emit_set_index(
     b.switch_to_block(bail);
     emit_error_return(b, ctx);
     b.switch_to_block(cont);
+}
+
+/// Emits a collection literal — a list, tuple or map, selected by `coll` (0, 1,
+/// 2) — by marshalling its `items` as trampoline cells and having the VM build
+/// the owned heap value into `dst`'s spill slot (a map's items are interleaved
+/// keys and values). A raise (a map with a bad key) leaves the slot's bit clear.
+fn emit_build_collection(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    coll: i64,
+    items: &[Reg],
+) {
+    let heap = ctx
+        .heap
+        .expect("a collection literal implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("a collection literal dst is an owned slot");
+    let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, items);
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let coll_v = b.ins().iconst(types::I32, coll);
+    let n_v = b.ins().iconst(types::I32, items.len() as i64);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::BuildCollection),
+        &[
+            coll_v,
+            args_addr,
+            kinds_addr,
+            n_v,
+            slot_ptr,
+            heap.mask,
+            bit_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    // No `def_var`: the slot holds the value and the variable points at the slot.
 }
 
 /// Emits integer division or remainder at width `ty` with the interpreter's
