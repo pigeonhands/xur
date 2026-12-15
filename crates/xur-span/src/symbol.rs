@@ -25,6 +25,21 @@ impl Symbol {
     pub fn as_str(self) -> &'static str {
         interner().strings[self.0 as usize]
     }
+
+    /// The symbol's raw interned index. Pair with [`Symbol::from_u32`] to carry a
+    /// symbol across an FFI boundary (e.g. the JIT) without re-interning.
+    pub fn as_u32(self) -> u32 {
+        self.0
+    }
+
+    /// Reconstructs a symbol from a raw index produced by [`Symbol::as_u32`].
+    ///
+    /// The index must be one a live `Symbol` returned from `as_u32` (every
+    /// interned symbol's index stays valid for the process lifetime); any other
+    /// value will mis-resolve or panic in [`Symbol::as_str`].
+    pub fn from_u32(raw: u32) -> Self {
+        Symbol(raw)
+    }
 }
 
 impl fmt::Debug for Symbol {
