@@ -60,6 +60,7 @@ Both halves of each pair print the same result; only the time differs.
 | `closure`| 2M      |       ~0.1 s |      ~0.1 s | **~1.0×** |
 | `slice` | 5M       |       ~1.8 s |      ~1.9 s | **~1.1×** |
 | `dyncall`| 20M     |       ~1.9 s |      ~4.0 s | **~2.2×** |
+| `forc`  | 20M      |       ~1.6 s |      ~1.5 s | **~1.0×** |
 
 (The multipliers dropped a little from earlier because enabling LTO made the
 *interpreter* baseline faster; the native JIT times are unchanged.)
@@ -204,6 +205,18 @@ operations above, this one shows a real speedup when it sits in a hot loop
 only the call itself crosses into the VM, so the per-iteration bytecode-dispatch
 cost the interpreter pays is gone. With this, both building and *calling*
 function values stay compiled.
+
+A **`for` loop over a collection** — `for x in xs`, as opposed to the integer
+range `for i in a..b` that folds into a native counter — compiles too: the
+iterator is built once into the spill area and each `Next` advances it, binding
+the item natively (iterating `[i64]`/`bytes`) or into an owned slot (iterating
+`[str]` or a `str`'s characters). Nested loops hold several iterators at once,
+and iterating a non-iterable raises as the interpreter does. The per-item
+advance goes through the VM's boxed iterator (a `dyn` iterator behind a mutex,
+boxing each element), which is the same cost both ways — so a loop with a
+trivial body is iterator-bound (`forc` ~1.0×); the compile win shows up when the
+loop *body* carries real native work. This closes the last common "whole
+function bails" trigger for everyday loop code.
 
 ## Adaptive auto-JIT
 

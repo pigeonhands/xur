@@ -529,6 +529,24 @@ pub(crate) fn build_inner(
                         bytecode_blocks[done.0 as usize],
                     );
                 }
+                Terminator::Next {
+                    iter,
+                    item,
+                    body,
+                    done,
+                } => {
+                    // A collection loop: advance the heap iterator held in
+                    // `iter`'s slot, binding the next item (native or heap).
+                    emit_collection_next(
+                        &mut b,
+                        ctx,
+                        &vars,
+                        iter,
+                        item,
+                        bytecode_blocks[body.0 as usize],
+                        bytecode_blocks[done.0 as usize],
+                    );
+                }
                 _ => unreachable!("is_supported restricts terminators"),
             }
         }
@@ -846,7 +864,14 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
                 emit_build_range(b, ctx, vars, *dst, *start, *end, *inclusive);
             }
         }
-        InstKind::IterStart { .. } => {} // folded into the range counter
+        InstKind::IterStart { dst, iterable } => {
+            if ctx.range_loops.by_iter.contains_key(&dst.0) {
+                // Folded into the range counter: the `Range` seeded it.
+            } else {
+                // A collection iterator: build a `Value::iterator` into the slot.
+                emit_iter_start(b, ctx, vars, *dst, *iterable);
+            }
+        }
         InstKind::Unary { dst, op, src } => {
             let s = b.use_var(vars[src.0 as usize]);
             let v = match op {
@@ -933,6 +958,80 @@ fn emit_range_next(
         b.def_var(current, next);
     }
     b.ins().jump(body, &[]);
+}
+
+/// Builds an iterator for a collection `for` loop into `dst`'s owned slot, from
+/// the (borrowed) `iterable`. Fallible — iterating a non-iterable raises.
+fn emit_iter_start(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    iterable: Reg,
+) {
+    let heap = ctx
+        .heap
+        .expect("a collection loop implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("the iterator dst is an owned slot");
+    let iterable_ptr = b.use_var(vars[iterable.0 as usize]);
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::IterStart),
+        &[iterable_ptr, slot_ptr, heap.mask, bit_v, ctx.err_out],
+    );
+    let ok = b.inst_results(call)[0];
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    // No `def_var`: the slot holds the iterator and the variable points at it.
+}
+
+/// Advances a collection loop's iterator (held in `iter`'s slot), binding the
+/// next item to `item` and branching to `body`, or to `done` when exhausted.
+/// The item is marshalled per its native type (a heap item lands in its slot).
+fn emit_collection_next(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    iter: Reg,
+    item: Reg,
+    body: cranelift::prelude::Block,
+    done: cranelift::prelude::Block,
+) {
+    let iter_ptr = b.use_var(vars[iter.0 as usize]);
+    if let Some(bit) = ctx.heap.and_then(|h| h.slots[item.0 as usize]) {
+        // A heap item: the helper stores it into the item's own slot.
+        let heap = ctx
+            .heap
+            .expect("a heap item implies an owned-heap spill area");
+        let slot_ptr = b.use_var(vars[item.0 as usize]);
+        let bit_v = b.ins().iconst(types::I32, bit as i64);
+        let call = b.ins().call(
+            ctx.helper(Helper::IterNextHeap),
+            &[iter_ptr, slot_ptr, heap.mask, bit_v],
+        );
+        let has = b.inst_results(call)[0];
+        b.ins().brif(has, body, &[], done, &[]);
+    } else {
+        // A native item: the helper writes its bits to a result cell.
+        let item_ty = ctx.ty(item);
+        let result_slot =
+            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+        let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
+        let rk_v = b.ins().iconst(types::I32, item_ty.tag() as i64);
+        let call = b
+            .ins()
+            .call(ctx.helper(Helper::IterNext), &[iter_ptr, result_addr, rk_v]);
+        let has = b.inst_results(call)[0];
+        // Bind the item before branching; on the `done` path it is unread.
+        let value = read_native_result(b, ctx, result_slot, item_ty);
+        b.def_var(vars[item.0 as usize], value);
+        b.ins().brif(has, body, &[], done, &[]);
+    }
 }
 
 /// Emits a zero-arg numeric intrinsic method on the native receiver `x`. The

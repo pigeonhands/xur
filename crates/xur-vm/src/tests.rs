@@ -2455,6 +2455,71 @@ fn jit_runs_compiled_bytes_literals() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_runs_compiled_collection_loops() {
+    use std::sync::atomic::Ordering;
+    // A `for x in <collection>` (not an integer range) builds a heap iterator
+    // into an owned slot; each `Next` advances it, binding the item (native or
+    // heap). Covers a native item (sum of ints), a heap item (string concat),
+    // an unused heap item (char count), and a native item from bytes.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn sum(xs: [i64]) -> i64 { let t = 0; for x in xs { t = t + x; } t }
+        #[jit(always)]
+        fn joined(xs: [str]) -> str { let o = \"\"; for s in xs { o = o + s; } o }
+        #[jit(always)]
+        fn nchars(s: str) -> i64 { let n = 0; for _c in s { n = n + 1; } n }
+        #[jit(always)]
+        fn sumb(b: bytes) -> i64 { let t = 0; for x in b { t = t + x; } t }
+        fn main() {
+            std::io::println(\"{} {} {} {}\",
+                sum([1, 2, 3, 4, 5]), joined([\"a\", \"b\", \"c\"]),
+                nchars(\"hello\"), sumb(b\"\\x01\\x02\\x03\"));
+        }";
+    assert_eq!(run(src), Ok("15 abc 5 6\n".into()));
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "the collection-loop functions should run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_nested_collection_loops() {
+    use std::sync::atomic::Ordering;
+    // Two iterators live at once (an outer and an inner), each in its own slot.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "#[jit(always)]
+        fn pairs(xs: [i64], ys: [i64]) -> i64 {
+            let total = 0;
+            for x in xs {
+                for y in ys {
+                    total = total + x * y;
+                }
+            }
+            total
+        }
+        fn main() { std::io::println(\"{}\", pairs([1, 2, 3], [10, 20])); }";
+    // (1+2+3) * (10+20) = 6 * 30 = 180.
+    assert_eq!(run(src), Ok("180\n".into()));
+    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_collection_loop_non_iterable_matches_interpreter() {
+    // Iterating a non-iterable raises the same error as the interpreter. The
+    // attribute stays on the first line so the sources share line numbers.
+    let jit = "#[jit(always)] fn f(n: i64) -> i64 { let t = 0; for x in n { t = t + x; } t }
+        fn main() { std::io::println(\"{}\", f(5)); }";
+    let interp = "fn f(n: i64) -> i64 { let t = 0; for x in n { t = t + x; } t }
+        fn main() { std::io::println(\"{}\", f(5)); }";
+    assert!(run(jit).is_err());
+    assert_eq!(run(jit), run(interp));
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_runs_compiled_dynamic_calls() {
     use std::sync::atomic::Ordering;
     // A dynamic call `callee(args)` — the callee is a fn value (a parameter) or

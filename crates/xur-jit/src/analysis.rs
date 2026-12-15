@@ -282,14 +282,16 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
     // clean recognised loop fail the checks below, so the function falls back.
     let range_loops = recognize_range_loops(function);
     for (bi, block) in function.blocks.iter().enumerate() {
+        // A `Next` is allowed either as a folded range loop or as a general
+        // collection loop (the `iter`'s type is checked below).
         let term_ok = matches!(
             block.term,
             Terminator::Goto(_)
                 | Terminator::Branch { .. }
                 | Terminator::BranchCmp { .. }
                 | Terminator::Return(_)
-        ) || (matches!(block.term, Terminator::Next { .. })
-            && range_loops.next_blocks.contains(&bi));
+                | Terminator::Next { .. }
+        );
         if !term_ok {
             return None;
         }
@@ -326,6 +328,11 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 {
                     Some(dst)
                 }
+                // A collection iterator (non-folded `IterStart`) is a
+                // `Value::iterator` — always a heap value.
+                InstKind::IterStart { dst, .. } if !range_loops.by_iter.contains_key(&dst.0) => {
+                    Some(dst)
+                }
                 _ => None,
             };
             if let Some(dst) = producer_dst
@@ -333,6 +340,15 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
             {
                 resolved[dst.0 as usize] = Some(NativeTy::Heap);
             }
+        }
+        // A collection loop binds its `item` in the `Next` terminator. If no use
+        // pinned a native type, default it to `Heap` — sound for any element
+        // (a native element would have been pinned by its uses).
+        if let Terminator::Next { iter, item, .. } = &block.term
+            && !range_loops.by_iter.contains_key(&iter.0)
+            && resolved[item.0 as usize].is_none()
+        {
+            resolved[item.0 as usize] = Some(NativeTy::Heap);
         }
     }
     loop {
@@ -432,6 +448,14 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                         return None;
                     }
                 }
+                InstKind::IterStart { dst, iterable }
+                    if !range_loops.by_iter.contains_key(&dst.0) =>
+                {
+                    // A collection iterator's source must be a heap value.
+                    if !types[iterable.0 as usize].is_heap() {
+                        return None;
+                    }
+                }
                 InstKind::Range {
                     dst, start, end, ..
                 } if !range_loops.iterable_to_iter.contains_key(&dst.0) => {
@@ -463,6 +487,13 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
         // native type (f64 comparisons are always in the kernel).
         if let Terminator::BranchCmp { lhs, rhs, .. } = &block.term
             && types[lhs.0 as usize] != types[rhs.0 as usize]
+        {
+            return None;
+        }
+        // A collection loop's `iter` must be a heap `Value::iterator`.
+        if let Terminator::Next { iter, .. } = &block.term
+            && !range_loops.by_iter.contains_key(&iter.0)
+            && !types[iter.0 as usize].is_heap()
         {
             return None;
         }
@@ -523,6 +554,9 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 // A non-loop range is a freshly-built `Value::range`; a folded
                 // loop range's dst is a native counter (not heap), so excluded.
                 InstKind::Range { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
+                // A collection iterator is a freshly-built `Value::iterator`
+                // held across the loop; a folded range iterator is not heap.
+                InstKind::IterStart { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
                 // A field assignment stores the updated struct into dst's slot;
                 // when dst == base this promotes a mutated struct (a param gets
                 // a clone-initialised slot at entry).
@@ -539,6 +573,16 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 heap_slots[d as usize] = Some(n_heap_slots);
                 n_heap_slots += 1;
             }
+        }
+        // A collection loop's `item`, when it is a heap value, is owned: the
+        // `Next` helper stores each element into its slot (dropping the prior).
+        if let Terminator::Next { iter, item, .. } = &block.term
+            && !range_loops.by_iter.contains_key(&iter.0)
+            && types[item.0 as usize].is_heap()
+            && heap_slots[item.0 as usize].is_none()
+        {
+            heap_slots[item.0 as usize] = Some(n_heap_slots);
+            n_heap_slots += 1;
         }
     }
     // The liveness mask is a `u64`.
@@ -874,6 +918,10 @@ fn inst_supported(kind: &InstKind) -> bool {
         // own slot, so a mutated heap param is promoted to a clone-initialised
         // slot at entry (correct, since struct params are by-value).
         InstKind::SetField { .. } => true,
+        // Starting a collection iterator (a non-range `for` loop). A folded
+        // range `IterStart` is consumed before this check, so this only reaches
+        // a collection loop; its iterable must be heap (checked in `analyze`).
+        InstKind::IterStart { .. } => true,
         // A dynamic call `callee(args)` (the callee is a closure/fn value). The
         // JIT compiles only non-generic functions, so a generic call falls back.
         InstKind::Call { type_args, .. } => type_args.is_empty(),

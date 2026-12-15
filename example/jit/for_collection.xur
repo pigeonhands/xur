@@ -1,0 +1,48 @@
+// `for` loops over a collection compile under the JIT. An integer-range loop
+// (`for i in 0..n`) is folded into a native counter; a loop over a *collection*
+// instead builds a heap iterator once (held in the function's spill area) and
+// advances it each iteration via the `Next` terminator. The loop variable is
+// bound per iteration — as a native value (iterating `[i64]` or `bytes`) or as
+// an owned heap value (iterating `[str]` or the characters of a `str`). The
+// surrounding loop body stays compiled, so a hot `for x in xs { .. }` no longer
+// bails the whole function. Iterating a non-iterable raises as in the interpreter.
+//
+// Without the `jit` feature the same code runs in the interpreter, identically.
+
+#[jit(always)]
+fn sum(xs: [i64]) -> i64 {
+    // A native item.
+    let total = 0;
+    for x in xs {
+        total = total + x;
+    }
+    total
+}
+
+#[jit(always)]
+fn joined(parts: [str]) -> str {
+    // A heap item (each element is an owned string).
+    let out = "";
+    for part in parts {
+        out = out + part;
+    }
+    out
+}
+
+#[jit(always)]
+fn grid(xs: [i64], ys: [i64]) -> i64 {
+    // Two iterators live at once (nested loops).
+    let total = 0;
+    for x in xs {
+        for y in ys {
+            total = total + x * y;
+        }
+    }
+    total
+}
+
+fn main() {
+    std::io::println("{}", sum([1, 2, 3, 4, 5]));          // 15
+    std::io::println("{}", joined(["a", "b", "c"]));        // abc
+    std::io::println("{}", grid([1, 2, 3], [10, 20]));      // 180
+}

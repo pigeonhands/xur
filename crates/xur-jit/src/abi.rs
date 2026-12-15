@@ -186,6 +186,22 @@ pub enum Helper {
     /// `(interp, args, kinds, n, slot, mask, bit, out)`.
     #[strum(serialize = "xur_jit_call_dynamic_heap")]
     CallDynamicHeap,
+    /// Starts iterating a collection (a non-range `for` loop): builds a
+    /// `Value::iterator` from `*iterable` into spill slot `*slot` (bit `bit` of
+    /// `*mask` set). Fallible — iterating a non-iterable raises.
+    /// `(iterable, slot, mask, bit, out)`.
+    #[strum(serialize = "xur_jit_iter_start")]
+    IterStart,
+    /// Advances an iterator for a native-typed item: returns 1 and writes the
+    /// item's bits to `*result` (per `result_kind`) if there is a next value, 0
+    /// if the iterator is exhausted. Infallible. `(iter, result, result_kind)`.
+    #[strum(serialize = "xur_jit_iter_next")]
+    IterNext,
+    /// Like [`IterNext`] but the item is an owned heap value: on a next value it
+    /// is stored into spill slot `*slot` (bit `bit` of `*mask` set) and returns
+    /// 1, else returns 0 leaving the slot untouched. `(iter, slot, mask, bit)`.
+    #[strum(serialize = "xur_jit_iter_next_heap")]
+    IterNextHeap,
     /// Clones the `Value` at `*src` into owned spill slot `*slot` (dropping any
     /// live prior value) and sets bit `bit` of `*mask`. Lowers a `Copy` of a
     /// heap register, so each owned register holds an independent value (no
@@ -235,6 +251,9 @@ impl Helper {
             Helper::MethodCallHeap => &[Ptr, I32, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::CallDynamic => &[Ptr, Ptr, Ptr, I32, Ptr, I32, Ptr],
             Helper::CallDynamicHeap => &[Ptr, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
+            Helper::IterStart => &[Ptr, Ptr, Ptr, I32, Ptr],
+            Helper::IterNext => &[Ptr, Ptr, I32],
+            Helper::IterNextHeap => &[Ptr, Ptr, Ptr, I32],
             Helper::Binary => &[Ptr, I32, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::BinaryHeap => &[Ptr, I32, Ptr, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::Field => &[Ptr, I32, Ptr, Ptr, I32, Ptr],
@@ -268,6 +287,9 @@ impl Helper {
             | Helper::MethodCallHeap
             | Helper::CallDynamic
             | Helper::CallDynamicHeap
+            | Helper::IterStart
+            | Helper::IterNext
+            | Helper::IterNextHeap
             | Helper::Binary
             | Helper::BinaryHeap
             | Helper::Field
