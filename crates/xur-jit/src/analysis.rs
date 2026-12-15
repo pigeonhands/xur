@@ -7,9 +7,12 @@
 //! handle-register inference is needed. Its [`Analysis`] result is reused by the
 //! code generator (`codegen`), so nothing there re-derives types.
 
+use std::collections::HashMap;
+
 use cranelift::prelude::*;
 use xur_bytecode::{
-    BinOpKind, Constant, FloatKind, Function, InstKind, IntKind, PrimTy, RtType, Terminator, UnOp,
+    BinOpKind, Constant, FloatKind, Function, InstKind, IntKind, PrimTy, Reg, RtType, Terminator,
+    UnOp,
 };
 
 use crate::FnSource;
@@ -107,26 +110,48 @@ impl NativeTy {
     }
 }
 
-/// The native type of an `RtType` the kernel can hold, or `None` for anything
-/// else (narrower ints, `f32`, strings, heap types — all unsupported).
-fn native_ty(ty: &RtType) -> Option<NativeTy> {
-    let int = |k: IntKind| match k {
+/// A stable tag for an integer kind, carried to the VM's `raise_cast` helper so
+/// it can name the exact target type in an out-of-range `as` error (keeping
+/// `isize`/`usize` distinct from `i64`/`u64`, which the register's collapsed
+/// [`NativeTy`] does not). Must match `int_kind_from_tag` in the VM's `jit_abi`.
+pub(crate) fn int_kind_tag(k: IntKind) -> u32 {
+    match k {
+        IntKind::I8 => 0,
+        IntKind::I16 => 1,
+        IntKind::I32 => 2,
+        IntKind::I64 => 3,
+        IntKind::Isize => 4,
+        IntKind::U8 => 5,
+        IntKind::U16 => 6,
+        IntKind::U32 => 7,
+        IntKind::U64 => 8,
+        IntKind::Usize => 9,
+    }
+}
+
+/// The native type of an integer kind. `isize`/`usize` are the host pointer
+/// width (64-bit; the JIT only runs on the host); their exact kind isn't
+/// preserved in the register — width-8 results box as I64/U64, which matches the
+/// interpreter's own arithmetic (its `int_arith` fast path has no isize/usize
+/// arms, so they fall to `wrap(.., 8)` = I64/U64).
+pub(crate) fn int_native_ty(k: IntKind) -> NativeTy {
+    match k {
         IntKind::I8 => NativeTy::I8,
         IntKind::I16 => NativeTy::I16,
         IntKind::I32 => NativeTy::I32,
-        // `isize`/`usize` are the host pointer width (64-bit; the JIT only runs
-        // on the host). Their exact kind isn't preserved — width-8 results box
-        // as I64/U64, which matches the interpreter's own arithmetic (its
-        // `int_arith` fast path has no isize/usize arms, so they fall to
-        // `wrap(.., 8)` = I64/U64).
         IntKind::I64 | IntKind::Isize => NativeTy::I64,
         IntKind::U8 => NativeTy::U8,
         IntKind::U16 => NativeTy::U16,
         IntKind::U32 => NativeTy::U32,
         IntKind::U64 | IntKind::Usize => NativeTy::U64,
-    };
+    }
+}
+
+/// The native type of an `RtType` the kernel can hold, or `None` for anything
+/// else (strings, heap types, raw pointers — all unsupported).
+fn native_ty(ty: &RtType) -> Option<NativeTy> {
     match ty {
-        RtType::Prim(PrimTy::Int(k)) => Some(int(*k)),
+        RtType::Prim(PrimTy::Int(k)) => Some(int_native_ty(*k)),
         RtType::Prim(PrimTy::Float(FloatKind::F64)) => Some(NativeTy::F64),
         RtType::Prim(PrimTy::Float(FloatKind::F32)) => Some(NativeTy::F32),
         // A boolean is a 0/1 i64 in registers but its own native type, so it
@@ -182,6 +207,16 @@ pub(crate) fn numeric_intrinsic(recv: NativeTy, method: &str) -> Option<NativeTy
     }
 }
 
+/// A recognised `as` cast: the register `src` whose value is converted to the
+/// integer kind `target`, landing in the `Copy`'s (fresh) dst register. See
+/// [`find_casts`]; the dst is pinned to `target`'s native type and the `Copy`
+/// is lowered as a checked conversion.
+#[derive(Clone, Copy)]
+pub(crate) struct Cast {
+    pub(crate) src: Reg,
+    pub(crate) target: IntKind,
+}
+
 /// The result of analysing a function for compilation, produced once by
 /// [`analyze`] and reused by the builders: the native type of every register,
 /// and the parameter and return native types (for the inner signature).
@@ -200,6 +235,10 @@ pub(crate) struct Analysis {
     /// How many owned-heap spill slots the function needs (`<= 64`; the liveness
     /// mask is a `u64`).
     pub(crate) n_heap_slots: u32,
+    /// Recognised int→int `as` casts, keyed by the (fresh) dst register they
+    /// land in. The dst is typed as the cast's target and its defining `Copy` is
+    /// lowered as a checked conversion (see [`find_casts`] and codegen).
+    pub(crate) casts: HashMap<u32, Cast>,
 }
 
 /// Whether the JIT can compile `function` (see [`analyze`]). This is a
@@ -281,7 +320,8 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
             }
         }
     }
-    let inferred = register_types(function, source)?;
+    let casts = find_casts(function);
+    let inferred = register_types(function, source, &casts)?;
 
     // A method call's result register that inference couldn't pin to a native
     // type is an *owned heap value*: it's used only as a receiver/arg (no native
@@ -358,9 +398,14 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                     }
                 }
                 InstKind::CheckType { value, ty, .. } => {
-                    // A no-op only if the target matches the register's native
-                    // type; otherwise it's a real coercion we don't model.
-                    if native_ty(ty) != Some(types[value.0 as usize]) {
+                    if casts.contains_key(&value.0) {
+                        // A recognised `as` cast: the checked conversion is
+                        // emitted at the preceding `Copy`, so this is a no-op.
+                        // The target width may differ from the source's.
+                    } else if native_ty(ty) != Some(types[value.0 as usize]) {
+                        // Otherwise a `check` is a no-op only if the target
+                        // matches the register's native type; a real coercion we
+                        // don't model falls back.
                         return None;
                     }
                 }
@@ -439,6 +484,17 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
         }
     }
 
+    // Every recognised cast must convert *from* a native integer. A non-integer
+    // source (an `f64 as i32` float→int cast, or a `bool`/heap source) isn't a
+    // checked int retag — xur's `as` raises on it, so leave it to the
+    // interpreter by bailing the whole function.
+    for cast in casts.values() {
+        let src = types[cast.src.0 as usize];
+        if src.is_float() || src.is_heap() || src == NativeTy::Bool {
+            return None;
+        }
+    }
+
     Some(Analysis {
         types,
         params,
@@ -446,6 +502,7 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
         range_loops,
         heap_slots,
         n_heap_slots,
+        casts,
     })
 }
 
@@ -458,7 +515,11 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
 /// pinned by how the result is used. Returns `None` on a type conflict; a
 /// register that never gets a type stays `None` (dead, or — for a method result
 /// — a heap/unused result the caller [`analyze`] then rejects).
-fn register_types(function: &Function, source: &dyn FnSource) -> Option<Vec<Option<NativeTy>>> {
+fn register_types(
+    function: &Function,
+    source: &dyn FnSource,
+    casts: &HashMap<u32, Cast>,
+) -> Option<Vec<Option<NativeTy>>> {
     let n = function.registers as usize;
     let mut types: Vec<Option<NativeTy>> = vec![None; n];
     for (i, ty) in function.param_types.iter().enumerate() {
@@ -519,7 +580,18 @@ fn register_types(function: &Function, source: &dyn FnSource) -> Option<Vec<Opti
                         };
                         unify!(dst.0 as usize, ty);
                     }
-                    InstKind::Copy { dst, src } => equate!(dst.0 as usize, src.0 as usize),
+                    InstKind::Copy { dst, src } => {
+                        if let Some(cast) = casts.get(&dst.0) {
+                            // The dst of an `as` cast: pin it to the cast's
+                            // target integer type. Do NOT equate it with `src`
+                            // — the two differ in width/sign, and the `Copy` is
+                            // lowered as a checked conversion, not a move. `src`
+                            // is typed by whatever produced it.
+                            unify!(dst.0 as usize, int_native_ty(cast.target));
+                        } else {
+                            equate!(dst.0 as usize, src.0 as usize);
+                        }
+                    }
                     InstKind::Unary { dst, op, src } => match op {
                         // `!` is a logical negation (a bool); `~`/`-` keep the
                         // operand's width (so the two registers share a type).
@@ -586,6 +658,44 @@ fn register_types(function: &Function, source: &dyn FnSource) -> Option<Vec<Opti
         }
     }
     Some(types)
+}
+
+/// Recognises the `as` cast pattern: a `CheckType { value, ty: int, .. }`
+/// immediately preceded in the same block by a `Copy { dst: value, src }` (the
+/// exact lowering of `x as T` — `crates/xur-bytecode/src/lower/expr.rs`). Keyed
+/// by the dst register. The dst is fresh in that lowering, so pinning it to the
+/// target integer type (rather than the source's) is sound: it is never read at
+/// the source type. A non-int target (an int→float cast) is left unrecognised,
+/// so the function falls back and the interpreter raises `as`'s own error.
+fn find_casts(function: &Function) -> HashMap<u32, Cast> {
+    let mut casts = HashMap::new();
+    for block in &function.blocks {
+        for (i, inst) in block.insts.iter().enumerate() {
+            let InstKind::CheckType {
+                value,
+                ty: RtType::Prim(PrimTy::Int(target)),
+                ..
+            } = &inst.kind
+            else {
+                continue;
+            };
+            if i == 0 {
+                continue;
+            }
+            if let InstKind::Copy { dst, src } = &block.insts[i - 1].kind
+                && dst.0 == value.0
+            {
+                casts.insert(
+                    value.0,
+                    Cast {
+                        src: *src,
+                        target: *target,
+                    },
+                );
+            }
+        }
+    }
+    casts
 }
 
 /// The `DefId` indices this function calls directly (each `CallStatic` names

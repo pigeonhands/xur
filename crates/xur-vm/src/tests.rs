@@ -2015,6 +2015,93 @@ fn jit_heap_return_raise_matches_interpreter() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_runs_compiled_int_casts() {
+    use std::sync::atomic::Ordering;
+    // An `as` between integer widths compiles to a checked native conversion:
+    // narrowing (`i64 as i32`), a narrow→widen round trip (`(n as u8) as i64`),
+    // and casts inside a loop. In-range values round-trip exactly.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn narrow(n: i64) -> i32 { n as i32 }
+        #[jit(always)]
+        fn roundtrip(n: i64) -> i64 { (n as u8) as i64 }
+        #[jit(always)]
+        fn sum_bytes(n: i64) -> i64 {
+            let total = 0;
+            let i = 0;
+            while i < n {
+                total = total + ((i % 256) as u8) as i64;
+                i = i + 1;
+            }
+            total
+        }
+        fn main() {
+            std::io::println(\"{} {} {}\", narrow(300), roundtrip(70), sum_bytes(10));
+        }";
+    assert_eq!(run(src), Ok("300 70 45\n".into())); // sum 0..9 = 45
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "the cast functions should run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_cast_out_of_range_matches_interpreter() {
+    // An out-of-range `as` raises the interpreter's exact error from native
+    // code — including the distinct `isize`/`usize` type names.
+    let cast = |decorate: &str, val: &str, ty: &str| {
+        format!(
+            "{decorate} fn f() -> {ty} {{ let n: i64 = {val}; n as {ty} }}
+             fn main() {{ std::io::println(\"{{}}\", f()); }}"
+        )
+    };
+    for (val, ty) in [
+        ("300", "u8"),
+        ("256", "u8"),
+        ("0 - 1", "u64"),
+        ("0 - 1", "usize"),
+        ("0 - 200", "i8"),
+    ] {
+        let jit = run(&cast("#[jit(always)]", val, ty));
+        assert!(jit.is_err(), "{val} as {ty} should raise");
+        assert_eq!(jit, run(&cast("", val, ty)), "{val} as {ty}");
+    }
+
+    // A `u64` source larger than `i64::MAX` (built by arithmetic, since the
+    // literal wouldn't fit): the i128 range check is what catches it — a 64-bit
+    // check would wrap it to a negative and wrongly accept the cast.
+    let huge = |decorate: &str, ty: &str| {
+        format!(
+            "{decorate} fn f() -> {ty} {{
+                 let big: u64 = 9223372036854775807 as u64; let n: u64 = big + big; n as {ty}
+             }}
+             fn main() {{ std::io::println(\"{{}}\", f()); }}"
+        )
+    };
+    for ty in ["i64", "u8"] {
+        let jit = run(&huge("#[jit(always)]", ty));
+        assert!(jit.is_err(), "huge u64 as {ty} should raise");
+        assert_eq!(jit, run(&huge("", ty)), "huge u64 as {ty}");
+    }
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_int_to_float_cast_falls_back() {
+    // `n as f64` is not a converter in xur — it raises. The JIT must bail on it
+    // (not compile a bogus conversion) and let the interpreter produce the error.
+    let jit = "#[jit(always)] fn f(n: i64) -> f64 { n as f64 }
+        fn main() { std::io::println(\"{}\", f(5)); }";
+    let interp = "fn f(n: i64) -> f64 { n as f64 }
+        fn main() { std::io::println(\"{}\", f(5)); }";
+    assert!(run(jit).is_err());
+    assert_eq!(run(jit), run(interp));
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_method_raise_matches_interpreter() {
     // `Int::abs` dispatches through the method trampoline (it isn't an inline
     // intrinsic because it raises on `i64::MIN`). A normal value computes

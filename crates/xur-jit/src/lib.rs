@@ -308,6 +308,7 @@ mod tests {
     // stubs must not touch their pointers; `enter` returns 1 so the body runs.
     extern "C" fn test_raise(_out: *mut u8, _ptr: *const u8, _len: usize) {}
     extern "C" fn test_raise_int(_out: *mut u8, _ptr: *const u8, _len: usize, _n: i64) {}
+    extern "C" fn test_raise_cast(_out: *mut u8, _tag: u32, _n: i64, _signed: u8) {}
     extern "C" fn test_enter(_interp: *mut u8, _err_out: *mut u8) -> u8 {
         1
     }
@@ -336,6 +337,7 @@ mod tests {
                 (Helper::ReturnInt.name(), test_return_int as *const u8),
                 (Helper::Raise.name(), test_raise as *const u8),
                 (Helper::RaiseInt.name(), test_raise_int as *const u8),
+                (Helper::RaiseCast.name(), test_raise_cast as *const u8),
                 (Helper::Enter.name(), test_enter as *const u8),
                 (Helper::Exit.name(), test_exit as *const u8),
                 (Helper::MethodCall.name(), test_method_call as *const u8),
@@ -482,6 +484,34 @@ mod tests {
                 args: Vec::new(),
             }],
             Reg(1),
+        );
+        let source = TestFns(HashMap::from([(0u32, f)]));
+        assert!(jit.compile_group(0, &source).is_ok());
+    }
+
+    #[test]
+    fn an_int_cast_compiles() {
+        // `x as u8` lowers to `Copy(dst, x); CheckType(dst, u8, coerce)`; the
+        // pair compiles to a checked native conversion. Here the cast dst is a
+        // dead temporary (the function still returns its i64 param), so the
+        // function's i64 return type doesn't conflict with the u8 cast dst.
+        // Execution + the out-of-range raise are covered by the xur-vm e2e tests.
+        let mut jit = jit();
+        let f = int_fn(
+            1,
+            2,
+            vec![
+                InstKind::Copy {
+                    dst: Reg(1),
+                    src: Reg(0),
+                },
+                InstKind::CheckType {
+                    value: Reg(1),
+                    ty: RtType::Prim(PrimTy::Int(IntKind::U8)),
+                    coerce: true,
+                },
+            ],
+            Reg(0),
         );
         let source = TestFns(HashMap::from([(0u32, f)]));
         assert!(jit.compile_group(0, &source).is_ok());

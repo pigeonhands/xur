@@ -1,0 +1,39 @@
+// The `as` cast between integer widths compiles to a checked native conversion
+// under the JIT. In xur `as` is a *checked* assertion, not C-style truncation:
+// an out-of-range value raises (`300 as u8` fails), so the compiled code
+// range-checks each cast and reproduces the interpreter's exact error. This is
+// the piece that makes narrow integers usable in JIT code at all — an integer
+// literal is `i64`, so almost any narrow-int expression needs an `as`.
+// Without the `jit` feature the same code runs in the interpreter, identically.
+
+#[jit(always)]
+fn low_byte(n: i64) -> u8 {
+    // Narrowing: raises if `n` is outside 0..=255.
+    n as u8
+}
+
+#[jit(always)]
+fn widen(b: u8) -> i64 {
+    // Widening always fits.
+    b as i64
+}
+
+#[jit(always)]
+fn checksum(n: i64) -> i64 {
+    // A loop that casts every iteration (narrow then widen): a u8 running sum
+    // folded back to i64, each step a native checked conversion.
+    let total = 0;
+    let i = 0;
+    while i < n {
+        let b = (i % 256) as u8;
+        total = total + (b as i64);
+        i = i + 1;
+    }
+    total
+}
+
+fn main() {
+    std::io::println("{}", low_byte(200));  // 200
+    std::io::println("{}", widen(255 as u8)); // 255
+    std::io::println("{}", checksum(10));    // 0+1+...+9 = 45
+}

@@ -51,6 +51,12 @@ pub enum Helper {
     Raise,
     /// Like [`Raise`](Self::Raise) but appends `": {n}"`. `(out, ptr, len, n)`.
     RaiseInt,
+    /// Raises an out-of-range `as` cast error, `` expected `{ty}`, found {n} ``,
+    /// built VM-side. `target_tag` names the target integer kind (see
+    /// `analysis::int_kind_tag`, keeping isize/usize distinct); `n` is the source
+    /// value's bits, printed as signed iff `src_signed` != 0 — reproducing the
+    /// source `IntValue`'s own decimal. `(out, target_tag, n, src_signed)`.
+    RaiseCast,
     /// The call trampoline for an out-of-group callee.
     /// `(interp, def, args, n, kinds, result, result_kind, out) -> ok`.
     Call,
@@ -92,7 +98,7 @@ pub enum Helper {
 impl Helper {
     /// Every helper, for declaring them all up front. In variant-declaration
     /// order, so `self as usize` indexes it (relied on by codegen's cache).
-    pub const ALL: [Helper; 20] = [
+    pub const ALL: [Helper; 21] = [
         Helper::RegI64,
         Helper::RegF64,
         Helper::RegValuePtr,
@@ -103,6 +109,7 @@ impl Helper {
         Helper::ReturnValue,
         Helper::Raise,
         Helper::RaiseInt,
+        Helper::RaiseCast,
         Helper::Call,
         Helper::MethodCall,
         Helper::MethodCallHeap,
@@ -128,6 +135,7 @@ impl Helper {
             Helper::ReturnValue => "xur_jit_return_value",
             Helper::Raise => "xur_jit_raise",
             Helper::RaiseInt => "xur_jit_raise_int",
+            Helper::RaiseCast => "xur_jit_raise_cast",
             Helper::Call => "xur_jit_call",
             Helper::MethodCall => "xur_jit_method_call",
             Helper::MethodCallHeap => "xur_jit_method_call_heap",
@@ -153,6 +161,7 @@ impl Helper {
             Helper::ReturnValue => &[Ptr, Ptr],
             Helper::Raise => &[Ptr, Ptr, Ptr],
             Helper::RaiseInt => &[Ptr, Ptr, Ptr, I64],
+            Helper::RaiseCast => &[Ptr, I32, I64, I8],
             Helper::Call => &[Ptr, I32, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::MethodCall => &[Ptr, I32, Ptr, Ptr, I32, Ptr, I32, Ptr],
             Helper::MethodCallHeap => &[Ptr, I32, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
@@ -182,6 +191,7 @@ impl Helper {
             | Helper::ReturnValue
             | Helper::Raise
             | Helper::RaiseInt
+            | Helper::RaiseCast
             | Helper::NewStr
             | Helper::CloneSlot
             | Helper::DropValues

@@ -25,6 +25,9 @@ Build `xur` with the `jit` feature and run them:
 - `strlen_{jit,interp}.xur` — a loop calling a *string method* (`s.len()`, a
   heap-receiver method dispatched through the VM) each iteration: a method-bound
   workload, the opposite extreme from `loop`.
+- `cast_{jit,interp}.xur` — a loop doing an integer `as` cast each iteration
+  (`(i % 256) as u8`, then `as i64`): the cast compiles to a checked native
+  conversion rather than forcing a fallback.
 
 Both halves of each pair print the same result; only the time differs.
 
@@ -42,6 +45,7 @@ Both halves of each pair print the same result; only the time differs.
 | `for`  | 200M      |       ~0.2 s |      ~15 s  | **~77×**  |
 | `strlen`| 20M      |       ~5.3 s |      ~6.0 s | **~1.1×** |
 | `chain` | 5M       |       ~4.4 s |      ~4.2 s | **~1.0×** |
+| `cast`  | 50M      |       ~0.6 s |      ~8.0 s | **~14×**  |
 
 (The multipliers dropped a little from earlier because enabling LTO made the
 *interpreter* baseline faster; the native JIT times are unchanged.)
@@ -79,7 +83,18 @@ integer-range `for` loop (`for i in a..b` / `a..=b`) compiles too: the range
 iterator is folded into a native i64 counter rather than a heap iterator, so
 there is no per-step `Next`/boxing (`break`/`continue` work, being plain jumps).
 Narrower integer types (`i8`..`u64`, `usize`/`isize`), `f32`, and `bool` all
-compile (each boxed/unboxed at its own type at the VM boundary).
+compile (each boxed/unboxed at its own type at the VM boundary). The **int→int
+`as` cast** compiles too, which is what makes narrow integers actually usable:
+an integer literal is `i64`, so almost any narrow-int expression (`i + 1`, an
+explicit cast) needs an `as`, and previously any width-changing `as` forced the
+whole function to interpret. In xur `as` is a *checked* assertion rather than
+C-style truncation, so the compiled cast range-checks the value and reproduces
+the interpreter's exact `` expected `T`, found N `` raise when it doesn't fit
+(the check runs in `i128` so it is exact even at the `u64`/`i64` boundary). As
+`cast` shows (~14×), a narrow-int loop is now fully native. Int↔float `as`
+(which xur raises on — it is not a numeric converter) still falls back to the
+interpreter, and a typed binding (`let x: u8 = …`) that isn't written with `as`
+can still bail.
 
 **Method calls on heap receivers** (strings, lists, structs — `s.len()`,
 `s.contains(t)`, …) and non-inlined numeric methods (`n.min(m)`, `n.pow(k)`)

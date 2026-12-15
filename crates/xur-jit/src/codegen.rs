@@ -32,7 +32,7 @@ use xur_span::Symbol;
 
 use crate::JitError;
 use crate::abi::{AbiTy, Helper};
-use crate::analysis::{Analysis, NativeTy};
+use crate::analysis::{Analysis, Cast, NativeTy, int_kind_tag};
 use crate::loops::RangeLoops;
 
 /// The error message the interpreter (`xur-vm` `ops.rs`) raises for `x / 0`.
@@ -201,6 +201,10 @@ struct InnerCtx<'a> {
     ptr_ty: Type,
     /// The owned-heap spill area, if the function holds any owned heap values.
     heap: Option<HeapSpill<'a>>,
+    /// Recognised int→int `as` casts, keyed by the dst register they land in
+    /// (from [`Analysis::casts`](crate::analysis::Analysis)). The `Copy` that
+    /// defines such a dst is lowered as a checked conversion.
+    casts: &'a HashMap<u32, Cast>,
 }
 
 impl InnerCtx<'_> {
@@ -395,6 +399,7 @@ pub(crate) fn build_inner(
             ret_ty,
             ptr_ty: ptr,
             heap,
+            casts: &analysis.casts,
         };
         for (bi, (bytecode_block, &clir_block)) in
             function.blocks.iter().zip(&bytecode_blocks).enumerate()
@@ -660,7 +665,14 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
             }
         },
         InstKind::Copy { dst, src } => {
-            if ctx.ty(*dst).is_heap() {
+            if let Some(cast) = ctx.casts.get(&dst.0) {
+                // The dst of an `as` cast (this `Copy` is immediately followed by
+                // its `CheckType`): lower the pair as one checked int→int
+                // conversion. `cast.src == *src`; read it, range-check, convert.
+                let src_val = b.use_var(vars[cast.src.0 as usize]);
+                let converted = emit_int_cast(b, ctx, src_val, ctx.ty(cast.src), cast.target);
+                b.def_var(vars[dst.0 as usize], converted);
+            } else if ctx.ty(*dst).is_heap() {
                 // A heap `Copy` (a `let` binding of a heap value) clones into the
                 // dst's own spill slot, so each owned register is independent.
                 let heap = ctx
@@ -819,6 +831,76 @@ fn emit_numeric_intrinsic(
         }
         _ => unreachable!("analysis restricts intrinsics"),
     }
+}
+
+/// Builds an `i128` constant from an arbitrary `i128` value (Cranelift's
+/// `iconst` only takes i64 immediates, so split into low/high 64-bit halves and
+/// recombine). Used for the cast range-check bounds, which include `u64::MAX`
+/// (outside the i64 range).
+fn i128_const(b: &mut FunctionBuilder, v: i128) -> Value {
+    let lo = b.ins().iconst(types::I64, (v as u128 as u64) as i64);
+    let hi = b
+        .ins()
+        .iconst(types::I64, ((v as u128 >> 64) as u64) as i64);
+    b.ins().iconcat(lo, hi)
+}
+
+/// Emits an `as` cast of the native integer `src` (type `src_ty`) to integer
+/// kind `target`, reproducing `IntValue::as_type`'s checked semantics: the value
+/// is range-checked against the target's range and, if it doesn't fit, the
+/// function raises the interpreter's exact `` expected `{target}`, found {src} ``
+/// error. The check runs in `i128` (which strictly contains every native int
+/// range, so it is exact even at the `u64`/`i64` boundary); an in-range value is
+/// `ireduce`d to the target width. Returns the converted value, held in the
+/// target's native clif type.
+fn emit_int_cast(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    src: Value,
+    src_ty: NativeTy,
+    target: xur_bytecode::IntKind,
+) -> Value {
+    let tgt = crate::analysis::int_native_ty(target);
+    // The target's inclusive range as `i128` bounds.
+    let bits = tgt.bits();
+    let (lo, hi): (i128, i128) = if tgt.is_signed() {
+        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+    } else {
+        (0, (1i128 << bits) - 1)
+    };
+    let lo_v = i128_const(b, lo);
+    let hi_v = i128_const(b, hi);
+    // The source value widened to `i128` (exact, per the source's signedness).
+    let v128 = if src_ty.is_signed() {
+        b.ins().sextend(types::I128, src)
+    } else {
+        b.ins().uextend(types::I128, src)
+    };
+    let ge = b.ins().icmp(IntCC::SignedGreaterThanOrEqual, v128, lo_v);
+    let le = b.ins().icmp(IntCC::SignedLessThanOrEqual, v128, hi_v);
+    let in_range = b.ins().band(ge, le);
+
+    let raise_block = b.create_block();
+    let cont = b.create_block();
+    b.ins().brif(in_range, cont, &[], raise_block, &[]);
+
+    // Out of range: raise `` expected `{target}`, found {src} ``. The VM builds
+    // the message from the target kind tag and the source value (printed per the
+    // source's signedness, matching the interpreter's `IntValue` Display).
+    b.switch_to_block(raise_block);
+    let tag = b.ins().iconst(types::I32, int_kind_tag(target) as i64);
+    let src_bits = extend_to_i64(b, src, src_ty);
+    let signed = b.ins().iconst(types::I8, src_ty.is_signed() as i64);
+    b.ins().call(
+        ctx.helper(Helper::RaiseCast),
+        &[ctx.err_out, tag, src_bits, signed],
+    );
+    emit_error_return(b, ctx);
+
+    b.switch_to_block(cont);
+    // In range: the low `bits` of the i128 are exactly the value in the target
+    // width.
+    b.ins().ireduce(tgt.clif(), v128)
 }
 
 /// Emits an integer binary op at the operands' native width `ty`. Arithmetic

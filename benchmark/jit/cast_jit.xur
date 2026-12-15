@@ -1,0 +1,20 @@
+// A tight loop doing an integer `as` cast each iteration — the JIT compiles the
+// cast to a checked native conversion. In-range values, so the result matches
+// the interpreter bit-for-bit. (Narrow-int loops aren't writable without `as`,
+// since an integer literal is `i64`; this is why the `as` cast is what unlocks
+// them.)
+#[jit(always)]
+fn compute(n: i64) -> i64 {
+    let total = 0;
+    let i = 0;
+    while i < n {
+        let b = (i % 256) as u8;
+        total = total + (b as i64);
+        i = i + 1;
+    }
+    total
+}
+
+fn main() {
+    std::io::println("{}", compute(50000000));
+}
