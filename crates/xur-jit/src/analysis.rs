@@ -111,24 +111,6 @@ impl NativeTy {
 }
 
 /// A stable tag for an integer kind, carried to the VM's `raise_cast` helper so
-/// it can name the exact target type in an out-of-range `as` error (keeping
-/// `isize`/`usize` distinct from `i64`/`u64`, which the register's collapsed
-/// [`NativeTy`] does not). Must match `int_kind_from_tag` in the VM's `jit_abi`.
-pub(crate) fn int_kind_tag(k: IntKind) -> u32 {
-    match k {
-        IntKind::I8 => 0,
-        IntKind::I16 => 1,
-        IntKind::I32 => 2,
-        IntKind::I64 => 3,
-        IntKind::Isize => 4,
-        IntKind::U8 => 5,
-        IntKind::U16 => 6,
-        IntKind::U32 => 7,
-        IntKind::U64 => 8,
-        IntKind::Usize => 9,
-    }
-}
-
 /// The native type of an integer kind. `isize`/`usize` are the host pointer
 /// width (64-bit; the JIT only runs on the host); their exact kind isn't
 /// preserved in the register — width-8 results box as I64/U64, which matches the

@@ -115,8 +115,22 @@ impl FloatKind {
 /// `isize`. The single source of truth for an int type's name and value range
 /// (what `RtType::Int` and `IntValue` both key off), so comparing two int types
 /// is an enum comparison rather than a string compare.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::IntoStaticStr, strum::EnumString)]
+// `#[repr(u32)]` + `strum::FromRepr` let the JIT carry a cast's target kind to
+// the VM as the discriminant (`k as u32` / `IntKind::from_repr`) with no
+// hand-written tag table on either side; see xur-jit.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    strum::IntoStaticStr,
+    strum::EnumString,
+    strum::FromRepr,
+)]
 #[strum(serialize_all = "lowercase")]
+#[repr(u32)]
 pub enum IntKind {
     I8,
     I16,

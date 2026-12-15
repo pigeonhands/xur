@@ -33,7 +33,7 @@ use xur_span::Symbol;
 
 use crate::JitError;
 use crate::abi::{AbiTy, Helper};
-use crate::analysis::{Analysis, Cast, NativeTy, int_kind_tag};
+use crate::analysis::{Analysis, Cast, NativeTy};
 use crate::loops::RangeLoops;
 
 /// The error message the interpreter (`xur-vm` `ops.rs`) raises for `x / 0`.
@@ -907,7 +907,7 @@ fn emit_int_cast(
     // the message from the target kind tag and the source value (printed per the
     // source's signedness, matching the interpreter's `IntValue` Display).
     b.switch_to_block(raise_block);
-    let tag = b.ins().iconst(types::I32, int_kind_tag(target) as i64);
+    let tag = b.ins().iconst(types::I32, target as u32 as i64);
     let src_bits = extend_to_i64(b, src, src_ty);
     let signed = b.ins().iconst(types::I8, src_ty.is_signed() as i64);
     b.ins().call(

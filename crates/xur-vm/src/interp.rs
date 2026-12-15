@@ -1420,32 +1420,14 @@ pub(crate) mod jit_abi {
         };
     }
 
-    /// The `IntKind` a cast target tag names. Must match `int_kind_tag` in
-    /// xur-jit's `analysis` (kept distinct for `isize`/`usize`, so an
-    /// out-of-range cast names the exact target type).
-    fn int_kind_from_tag(tag: u32) -> xur_bytecode::IntKind {
-        use xur_bytecode::IntKind::*;
-        match tag {
-            0 => I8,
-            1 => I16,
-            2 => I32,
-            3 => I64,
-            4 => Isize,
-            5 => U8,
-            6 => U16,
-            7 => U32,
-            8 => U64,
-            _ => Usize, // 9
-        }
-    }
-
     /// Raises the exact out-of-range `as` error the interpreter produces,
-    /// `` expected `{target}`, found {n} ``. `target_tag` names the target
-    /// integer kind (see [`int_kind_from_tag`]); `n` is the source value's bits,
-    /// printed signed iff `src_signed != 0` — reproducing the source
-    /// `IntValue`'s own decimal.
+    /// `` expected `{target}`, found {n} ``. `target_tag` is the target kind's
+    /// `IntKind` discriminant (`IntKind::from_repr`, kept distinct for
+    /// `isize`/`usize` so the message names the exact target); `n` is the source
+    /// value's bits, printed signed iff `src_signed != 0` — reproducing the
+    /// source `IntValue`'s own decimal.
     extern "C" fn raise_cast(out: *mut u8, target_tag: u32, n: i64, src_signed: u8) {
-        let target = int_kind_from_tag(target_tag);
+        let target = xur_bytecode::IntKind::from_repr(target_tag).expect("a valid cast target tag");
         let found: i128 = if src_signed != 0 {
             n as i128
         } else {

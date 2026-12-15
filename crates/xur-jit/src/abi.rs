@@ -68,8 +68,8 @@ pub enum Helper {
     #[strum(serialize = "xur_jit_raise_int")]
     RaiseInt,
     /// Raises an out-of-range `as` cast error, `` expected `{ty}`, found {n} ``,
-    /// built VM-side. `target_tag` names the target integer kind (see
-    /// `analysis::int_kind_tag`, keeping isize/usize distinct); `n` is the source
+    /// built VM-side. `target_tag` is the target kind's `IntKind` discriminant
+    /// (`IntKind::from_repr`, keeping isize/usize distinct); `n` is the source
     /// value's bits, printed as signed iff `src_signed` != 0 — reproducing the
     /// source `IntValue`'s own decimal. `(out, target_tag, n, src_signed)`.
     #[strum(serialize = "xur_jit_raise_cast")]
