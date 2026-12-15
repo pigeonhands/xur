@@ -8,7 +8,11 @@ pub struct BinOp {
     pub span: Span,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// `#[repr(u32)]` + `strum::FromRepr` let the JIT cross a binary operator to the
+// VM as its discriminant (`op as u32` / `BinOpKind::from_repr`) with no
+// hand-written tag table on either side; see xur-jit's `jit_abi`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::FromRepr)]
+#[repr(u32)]
 pub enum BinOpKind {
     Add,
     Sub,

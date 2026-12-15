@@ -1,0 +1,18 @@
+// A tight loop concatenating strings with `+` (a heap operator dispatched to
+// the VM). Like the chain/strlen demos it is allocation/dispatch-bound, so the
+// win is coverage rather than raw speed; the result matches the interpreter.
+
+fn compute(n: i64) -> i64 {
+    let total = 0;
+    let i = 0;
+    while i < n {
+        let joined = "item-" + "x";
+        total = total + joined.len();
+        i = i + 1;
+    }
+    total
+}
+
+fn main() {
+    std::io::println("{}", compute(5000000));
+}

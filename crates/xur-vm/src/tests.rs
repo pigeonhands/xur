@@ -2102,6 +2102,84 @@ fn jit_int_to_float_cast_falls_back() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_runs_compiled_heap_operators() {
+    use std::sync::atomic::Ordering;
+    // Binary operators on heap operands dispatch to the VM: string `+`
+    // (an owned heap result), a chain through a method, and comparisons
+    // (a native bool result).
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn cat(a: str, b: str) -> str { a + b }
+        #[jit(always)]
+        fn cat_len(a: str, b: str) -> i64 { (a + b).len() }
+        #[jit(always)]
+        fn less(a: str, b: str) -> bool { a < b }
+        fn main() {
+            std::io::println(\"{} {} {}\", cat(\"foo\", \"bar\"), cat_len(\"foo\", \"bar\"), less(\"apple\", \"banana\"));
+        }";
+    assert_eq!(run(src), Ok("foobar 6 true\n".into()));
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "the heap-operator functions should run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_heap_comparison_compares_contents_not_pointers() {
+    // Regression: a heap `==`/`<` in a branch condition (`if a == b`) must
+    // compare the string *contents*, not the operand register pointers. The two
+    // arguments here are distinct heap objects with equal content, so a pointer
+    // comparison would wrongly return false.
+    let src = "#[jit(always)]
+        fn eq(a: str, b: str) -> bool { if a == b { true } else { false } }
+        fn main() {
+            let built = \"a\".to_upper().to_lower() + \"b\"; // a distinct \"ab\"
+            std::io::println(\"{} {}\", eq(\"ab\", built), eq(\"hi\", \"bye\"));
+        }";
+    assert_eq!(run(src), Ok("true false\n".into()));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_heap_binary_raise_matches_interpreter() {
+    // An unsupported heap operator (`str - str`) dispatches to the VM, which
+    // raises its exact error; the JIT must surface it identically.
+    let jit = "#[jit(always)] fn f(a: str, b: str) -> str { a - b }
+        fn main() { std::io::println(\"{}\", f(\"x\", \"y\")); }";
+    let interp = "fn f(a: str, b: str) -> str { a - b }
+        fn main() { std::io::println(\"{}\", f(\"x\", \"y\")); }";
+    assert!(run(jit).is_err());
+    assert_eq!(run(jit), run(interp));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_heap_concat_in_a_loop() {
+    use std::sync::atomic::Ordering;
+    // An owned heap value produced by `+` every iteration reuses one spill slot,
+    // so the store must drop the previous value (no leak / double free), and the
+    // final live value is dropped on return.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "#[jit(always)]
+        fn repeat_len(s: str, n: i64) -> i64 {
+            let total = 0;
+            let i = 0;
+            while i < n {
+                let joined = s + \"!\";
+                total = total + joined.len();
+                i = i + 1;
+            }
+            total
+        }
+        fn main() { std::io::println(\"{}\", repeat_len(\"hi\", 1000)); }";
+    assert_eq!(run(src), Ok("3000\n".into())); // 1000 * len("hi!")
+    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_method_raise_matches_interpreter() {
     // `Int::abs` dispatches through the method trampoline (it isn't an inline
     // intrinsic because it raises on `i64::MIN`). A normal value computes

@@ -28,6 +28,8 @@ Build `xur` with the `jit` feature and run them:
 - `cast_{jit,interp}.xur` — a loop doing an integer `as` cast each iteration
   (`(i % 256) as u8`, then `as i64`): the cast compiles to a checked native
   conversion rather than forcing a fallback.
+- `concat_{jit,interp}.xur` — a loop concatenating strings with `+` (a heap
+  operator dispatched to the VM): allocation-bound, so coverage not speed.
 
 Both halves of each pair print the same result; only the time differs.
 
@@ -46,6 +48,7 @@ Both halves of each pair print the same result; only the time differs.
 | `strlen`| 20M      |       ~5.3 s |      ~6.0 s | **~1.1×** |
 | `chain` | 5M       |       ~4.4 s |      ~4.2 s | **~1.0×** |
 | `cast`  | 50M      |       ~0.6 s |      ~8.0 s | **~14×**  |
+| `concat`| 5M       |       ~2.2 s |      ~2.2 s | **~1.0×** |
 
 (The multipliers dropped a little from earlier because enabling LTO made the
 *interpreter* baseline faster; the native JIT times are unchanged.)
@@ -122,8 +125,19 @@ returned value straight into the VM's result slot (reusing the slot the wrapper
 already passes in) and still drops every owned heap temporary on the way out.
 This is pure coverage, not speed — a returning function is one more VM-boxed
 `Value` either way — but it keeps any native work in such a function compiled
-rather than bailing wholesale. Heap operators (`a + b` on strings) and
-`Index`/`Field` on heap values still interpret.
+rather than bailing wholesale.
+
+**Heap operators** compile as well: a `Binary` with heap operands — string/list
+`+` concatenation, or a heap comparison (`==`, `<`, …) — is dispatched to the
+VM's operator (which also raises the exact error for an unsupported combo like
+`str - str`). A concatenation produces an owned heap result (kept in the spill
+area and dropped like a heap method result); a comparison produces a native
+bool. This also fixed a latent bug: a heap comparison used as a *branch
+condition* (`if s1 == s2`) previously compiled to a native integer compare of
+the operand register pointers — comparing identities, not contents — and now
+dispatches correctly. As `concat` shows (~1.0×) it is allocation-bound, so the
+value is coverage plus that correctness fix. `Index`/`Field` on heap values and
+`List`/`Map`/`Bytes` literals still interpret.
 
 ## Adaptive auto-JIT
 

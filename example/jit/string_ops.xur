@@ -1,0 +1,34 @@
+// Binary operators on heap values compile under the JIT. A string `+` (or a
+// list/bytes `+`) is a `Binary` instruction with heap operands; the JIT
+// dispatches it to the VM's operator, so string concatenation and heap
+// comparisons (`==`, `<`, …) stay compiled instead of forcing a fallback.
+//
+// Concatenation produces an owned heap value (kept in the spill area and
+// dropped automatically, like a heap method result); a comparison produces a
+// native bool. A heap comparison in a branch condition (`if a == b`) compares
+// the values' *contents* via the VM — not the operand pointers. Without the
+// `jit` feature the same code runs in the interpreter, identically.
+
+#[jit(always)]
+fn join(first: str, last: str) -> str {
+    // Owned heap results, chained: `first + " " + last`.
+    first + " " + last
+}
+
+#[jit(always)]
+fn same(a: str, b: str) -> bool {
+    // A heap `==` in a condition — content comparison, dispatched to the VM.
+    if a == b { true } else { false }
+}
+
+#[jit(always)]
+fn ordered(a: str, b: str) -> bool {
+    a < b
+}
+
+fn main() {
+    std::io::println("{}", join("Ada", "Lovelace")); // Ada Lovelace
+    std::io::println("{}", same("ab", "a" + "b"));    // true (distinct objects, equal content)
+    std::io::println("{}", same("hi", "bye"));        // false
+    std::io::println("{}", ordered("apple", "banana")); // true
+}

@@ -1700,6 +1700,69 @@ pub(crate) mod jit_abi {
         }
     }
 
+    /// A binary operator on heap operands (string/list `+`, a heap comparison,
+    /// …), dispatched to `Interp::binary` — which also produces the exact error
+    /// for an unsupported combo. `op` is the operator's `BinOpKind` discriminant
+    /// (`BinOpKind::from_repr`); `lhs`/`rhs` are borrowed `*const Value`. Result
+    /// and raise are handled as in [`call`].
+    #[allow(clippy::too_many_arguments)]
+    extern "C" fn binary(
+        interp: *mut u8,
+        op: u32,
+        lhs: *const u8,
+        rhs: *const u8,
+        result: *mut i64,
+        result_kind: u32,
+        out: *mut u8,
+    ) -> u8 {
+        // SAFETY: `interp` is the live `*mut Interp`; `binary` only needs `&self`.
+        let interp = unsafe { &*(interp as *const Interp) };
+        let op = xur_bytecode::BinOpKind::from_repr(op).expect("a valid binop tag from the JIT");
+        // SAFETY: `lhs`/`rhs` are live borrowed `*const Value` (the JIT passes a
+        // heap register's slot address or frame pointer).
+        let (l, r) = unsafe { (&*(lhs as *const Value), &*(rhs as *const Value)) };
+        match interp.binary(op, l, r) {
+            Ok(value) => write_native_result(result, result_kind, value, out),
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
+        }
+    }
+
+    /// Like [`binary`] but for an *owned heap* result (string/list `+`
+    /// concatenation): the result is stored into spill slot `*slot` (bit `bit` of
+    /// `*mask` set), as in [`method_call_heap`]. A raise leaves the bit clear.
+    #[allow(clippy::too_many_arguments)]
+    extern "C" fn binary_heap(
+        interp: *mut u8,
+        op: u32,
+        lhs: *const u8,
+        rhs: *const u8,
+        slot: *mut u8,
+        mask: *mut u64,
+        bit: u32,
+        out: *mut u8,
+    ) -> u8 {
+        // SAFETY: as in `binary`.
+        let interp = unsafe { &*(interp as *const Interp) };
+        let op = xur_bytecode::BinOpKind::from_repr(op).expect("a valid binop tag from the JIT");
+        let (l, r) = unsafe { (&*(lhs as *const Value), &*(rhs as *const Value)) };
+        match interp.binary(op, l, r) {
+            Ok(value) => {
+                // SAFETY: the JIT passes an owned slot + its mask.
+                unsafe { jit_store_slot(slot, mask, bit, value) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: as in `binary`.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
+        }
+    }
+
     /// Builds an owned `Value::str` from an interned `Symbol` id into owned-heap
     /// spill slot `*slot`, setting bit `bit` of `*mask`.
     extern "C" fn new_str(slot: *mut u8, mask: *mut u64, bit: u32, sym: u32) {
@@ -1808,6 +1871,8 @@ pub(crate) mod jit_abi {
             (Helper::Call.name(), call as *const u8),
             (Helper::MethodCall.name(), method_call as *const u8),
             (Helper::MethodCallHeap.name(), method_call_heap as *const u8),
+            (Helper::Binary.name(), binary as *const u8),
+            (Helper::BinaryHeap.name(), binary_heap as *const u8),
             (Helper::NewStr.name(), new_str as *const u8),
             (Helper::CloneSlot.name(), clone_slot as *const u8),
             (Helper::DropValues.name(), drop_values as *const u8),

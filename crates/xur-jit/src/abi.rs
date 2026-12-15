@@ -93,6 +93,18 @@ pub enum Helper {
     /// mask, bit, out) -> ok`.
     #[strum(serialize = "xur_jit_method_call_heap")]
     MethodCallHeap,
+    /// A binary operator on heap operands, dispatched to `Interp::binary` (string
+    /// `+`, a heap comparison, …), with a *native* result (a bool, …). `op` is
+    /// the operator tag (see `analysis::binop_tag`); `lhs`/`rhs` are borrowed
+    /// `*const Value`. `(interp, op, lhs, rhs, result, result_kind, out) -> ok`.
+    #[strum(serialize = "xur_jit_binary")]
+    Binary,
+    /// Like [`Binary`](Self::Binary) but for an *owned heap* result (string/list
+    /// `+` concatenation): stored into spill slot `*slot` (dropping any live
+    /// prior value) with bit `bit` of `*mask` set. `(interp, op, lhs, rhs, slot,
+    /// mask, bit, out) -> ok`.
+    #[strum(serialize = "xur_jit_binary_heap")]
+    BinaryHeap,
     /// Builds an owned `Value::str` from an interned `Symbol` id into spill slot
     /// `*slot` (dropping any live prior value) and sets bit `bit` of `*mask`.
     /// `(slot, mask, bit, sym)`.
@@ -145,6 +157,8 @@ impl Helper {
             Helper::Call => &[Ptr, I32, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::MethodCall => &[Ptr, I32, Ptr, Ptr, I32, Ptr, I32, Ptr],
             Helper::MethodCallHeap => &[Ptr, I32, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
+            Helper::Binary => &[Ptr, I32, Ptr, Ptr, Ptr, I32, Ptr],
+            Helper::BinaryHeap => &[Ptr, I32, Ptr, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::NewStr => &[Ptr, Ptr, I32, I32],
             Helper::CloneSlot => &[Ptr, Ptr, I32, Ptr],
             Helper::DropValues => &[Ptr, Ptr],
@@ -161,9 +175,12 @@ impl Helper {
             Helper::RegI64 => Some(AbiTy::I64),
             Helper::RegF64 | Helper::Fround | Helper::Frem => Some(AbiTy::F64),
             Helper::RegValuePtr => Some(AbiTy::Ptr),
-            Helper::Call | Helper::MethodCall | Helper::MethodCallHeap | Helper::Enter => {
-                Some(AbiTy::I8)
-            }
+            Helper::Call
+            | Helper::MethodCall
+            | Helper::MethodCallHeap
+            | Helper::Binary
+            | Helper::BinaryHeap
+            | Helper::Enter => Some(AbiTy::I8),
             Helper::ReturnInt
             | Helper::ReturnFloat
             | Helper::ReturnF32

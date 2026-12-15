@@ -378,9 +378,12 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                     if lt != rt {
                         return None;
                     }
-                    // Heap operators (e.g. string `+`) aren't compiled.
+                    // A heap operator (string/list `+`, a heap comparison, …)
+                    // dispatches to the VM's `binary` (which also raises the
+                    // exact error for an unsupported combo), so any op is fine;
+                    // the float checks below don't apply.
                     if lt.is_heap() {
-                        return None;
+                        continue;
                     }
                     if lt.is_float() && !float_binop_ok(*op) {
                         return None;
@@ -457,6 +460,8 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
             let owned_dst = match &inst.kind {
                 InstKind::MethodCall { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
                 InstKind::Copy { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
+                // A heap-result binary operator (string/list `+` concatenation).
+                InstKind::Binary { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
                 InstKind::Const {
                     dst,
                     value: Constant::Str(_),

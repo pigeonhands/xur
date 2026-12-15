@@ -434,13 +434,19 @@ pub(crate) fn build_inner(
                     otherwise,
                 } => {
                     // Reuse the comparison lowering (incl. the f64 NaN-raise),
-                    // then branch on the 0/1 i64 it produces.
-                    let l = b.use_var(vars[lhs.0 as usize]);
-                    let r = b.use_var(vars[rhs.0 as usize]);
-                    let c = if ctx.ty(lhs).is_float() {
-                        emit_float_binary(&mut b, ctx, op, l, r)
+                    // then branch on the 0/1 i64 it produces. A heap comparison
+                    // (`if s1 == s2`) dispatches to the VM — comparing the
+                    // register pointers as ints would be wrong.
+                    let c = if ctx.ty(lhs).is_heap() {
+                        emit_binary_heap_native(&mut b, ctx, &vars, op, lhs, rhs, NativeTy::Bool)
                     } else {
-                        emit_int_binary(&mut b, ctx, op, l, r, ctx.ty(lhs))
+                        let l = b.use_var(vars[lhs.0 as usize]);
+                        let r = b.use_var(vars[rhs.0 as usize]);
+                        if ctx.ty(lhs).is_float() {
+                            emit_float_binary(&mut b, ctx, op, l, r)
+                        } else {
+                            emit_int_binary(&mut b, ctx, op, l, r, ctx.ty(lhs))
+                        }
                     };
                     b.ins().brif(
                         c,
@@ -743,14 +749,27 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
             b.def_var(vars[dst.0 as usize], v);
         }
         InstKind::Binary { dst, op, lhs, rhs } => {
-            let l = b.use_var(vars[lhs.0 as usize]);
-            let r = b.use_var(vars[rhs.0 as usize]);
-            let v = if ctx.ty(*lhs).is_float() {
-                emit_float_binary(b, ctx, *op, l, r)
+            if ctx.ty(*lhs).is_heap() {
+                // A heap operator (string/list `+`, a heap comparison, …): the
+                // operands are borrowed `*const Value`, the op dispatches to the
+                // VM. An owned-heap result (concat) lands in `dst`'s spill slot;
+                // a native result (a comparison → bool) in `dst`'s register.
+                if ctx.ty(*dst).is_heap() {
+                    emit_binary_heap_owned(b, ctx, vars, *dst, *op, *lhs, *rhs);
+                } else {
+                    let v = emit_binary_heap_native(b, ctx, vars, *op, *lhs, *rhs, ctx.ty(*dst));
+                    b.def_var(vars[dst.0 as usize], v);
+                }
             } else {
-                emit_int_binary(b, ctx, *op, l, r, ctx.ty(*lhs))
-            };
-            b.def_var(vars[dst.0 as usize], v);
+                let l = b.use_var(vars[lhs.0 as usize]);
+                let r = b.use_var(vars[rhs.0 as usize]);
+                let v = if ctx.ty(*lhs).is_float() {
+                    emit_float_binary(b, ctx, *op, l, r)
+                } else {
+                    emit_int_binary(b, ctx, *op, l, r, ctx.ty(*lhs))
+                };
+                b.def_var(vars[dst.0 as usize], v);
+            }
         }
         _ => unreachable!("is_supported restricts the instructions"),
     }
@@ -1273,6 +1292,97 @@ fn emit_method_heap(
     b.switch_to_block(cont);
     // No `def_var`: the slot holds the value and the variable already points at
     // the slot.
+}
+
+/// Emits a heap binary operator (`lhs <op> rhs` where both operands are heap)
+/// with a *native* result — a comparison's bool, say — dispatched to the VM's
+/// `Interp::binary`. The operands cross as borrowed `*const Value` (each heap
+/// register's variable is a slot address or a frame pointer); the op crosses as
+/// its `BinOpKind` discriminant. Returns the native result value; a raise (an
+/// unsupported combo, e.g. `str - str`) propagates like a call.
+fn emit_binary_heap_native(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    op: BinOpKind,
+    lhs: Reg,
+    rhs: Reg,
+    result_ty: NativeTy,
+) -> Value {
+    let lhs_ptr = b.use_var(vars[lhs.0 as usize]);
+    let rhs_ptr = b.use_var(vars[rhs.0 as usize]);
+    let result_slot =
+        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
+    let op_v = b.ins().iconst(types::I32, op as u32 as i64);
+    let rk_v = b.ins().iconst(types::I32, result_ty.tag() as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::Binary),
+        &[
+            ctx.interp,
+            op_v,
+            lhs_ptr,
+            rhs_ptr,
+            result_addr,
+            rk_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let value = read_native_result(b, ctx, result_slot, result_ty);
+
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    value
+}
+
+/// Emits a heap binary operator whose result is an *owned heap* `Value` (string/
+/// list `+` concatenation): like [`emit_binary_heap_native`] but the VM stores
+/// the result into `dst`'s spill slot (setting its liveness bit), mirroring
+/// [`emit_method_heap`]. A raise leaves the slot's bit clear.
+fn emit_binary_heap_owned(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    op: BinOpKind,
+    lhs: Reg,
+    rhs: Reg,
+) {
+    let heap = ctx
+        .heap
+        .expect("a heap-result binary implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("a heap binary dst is an owned slot");
+    let lhs_ptr = b.use_var(vars[lhs.0 as usize]);
+    let rhs_ptr = b.use_var(vars[rhs.0 as usize]);
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let op_v = b.ins().iconst(types::I32, op as u32 as i64);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::BinaryHeap),
+        &[
+            ctx.interp,
+            op_v,
+            lhs_ptr,
+            rhs_ptr,
+            slot_ptr,
+            heap.mask,
+            bit_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    // No `def_var`: the slot holds the value and the variable points at the slot.
 }
 
 /// Emits integer division or remainder at width `ty` with the interpreter's

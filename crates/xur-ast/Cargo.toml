@@ -11,4 +11,5 @@ name = "xur_ast"
 path = "src/lib.rs"
 
 [dependencies]
+strum.workspace = true
 xur-span.workspace = true

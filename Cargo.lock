@@ -5846,6 +5846,7 @@ dependencies = [
 name = "xur-ast"
 version = "0.1.14"
 dependencies = [
+ "strum 0.27.2",
  "xur-span",
 ]
 
