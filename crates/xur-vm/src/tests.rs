@@ -2156,6 +2156,62 @@ fn jit_heap_binary_raise_matches_interpreter() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_runs_compiled_field_reads() {
+    use std::sync::atomic::Ordering;
+    // A field read dispatches to `Interp::field`: a numeric field is a native
+    // result, a string field an owned heap result (and can chain into a method).
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        struct Point { x: i64 y: i64 }
+        struct Named { label: str n: i64 }
+        #[jit(always)]
+        fn sum(p: Point) -> i64 { p.x + p.y }
+        #[jit(always)]
+        fn label(nm: Named) -> str { nm.label }
+        #[jit(always)]
+        fn label_len(nm: Named) -> i64 { nm.label.len() }
+        fn main() {
+            let p = Point { x: 10, y: 32 };
+            let nm = Named { label: \"hello\", n: 7 };
+            std::io::println(\"{} {} {}\", sum(p), label(nm), label_len(nm));
+        }";
+    assert_eq!(run(src), Ok("42 hello 5\n".into()));
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "the field-reading functions should run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_field_read_in_a_loop() {
+    use std::sync::atomic::Ordering;
+    // A heap field read every iteration reuses one spill slot (the owned clone's
+    // store drops the previous value); the final live value drops on return.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        struct Named { label: str n: i64 }
+        #[jit(always)]
+        fn total(nm: Named, k: i64) -> i64 {
+            let total = 0;
+            let i = 0;
+            while i < k {
+                let s = nm.label;
+                total = total + s.len();
+                i = i + 1;
+            }
+            total
+        }
+        fn main() {
+            let nm = Named { label: \"abcd\", n: 0 };
+            std::io::println(\"{}\", total(nm, 1000));
+        }";
+    assert_eq!(run(src), Ok("4000\n".into())); // 1000 * len("abcd")
+    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_heap_concat_in_a_loop() {
     use std::sync::atomic::Ordering;
     // An owned heap value produced by `+` every iteration reuses one spill slot,

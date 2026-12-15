@@ -30,6 +30,9 @@ Build `xur` with the `jit` feature and run them:
   conversion rather than forcing a fallback.
 - `concat_{jit,interp}.xur` — a loop concatenating strings with `+` (a heap
   operator dispatched to the VM): allocation-bound, so coverage not speed.
+- `field_{jit,interp}.xur` — a loop reading numeric struct fields (each a
+  `Field` dispatched to the VM) and summing them with native arithmetic:
+  measures whether the surrounding native work offsets the per-read FFI cost.
 
 Both halves of each pair print the same result; only the time differs.
 
@@ -49,6 +52,7 @@ Both halves of each pair print the same result; only the time differs.
 | `chain` | 5M       |       ~4.4 s |      ~4.2 s | **~1.0×** |
 | `cast`  | 50M      |       ~0.6 s |      ~8.0 s | **~14×**  |
 | `concat`| 5M       |       ~2.2 s |      ~2.2 s | **~1.0×** |
+| `field` | 50M      |       ~7.2 s |      ~8.4 s | **~1.2×** |
 
 (The multipliers dropped a little from earlier because enabling LTO made the
 *interpreter* baseline faster; the native JIT times are unchanged.)
@@ -136,8 +140,17 @@ bool. This also fixed a latent bug: a heap comparison used as a *branch
 condition* (`if s1 == s2`) previously compiled to a native integer compare of
 the operand register pointers — comparing identities, not contents — and now
 dispatches correctly. As `concat` shows (~1.0×) it is allocation-bound, so the
-value is coverage plus that correctness fix. `Index`/`Field` on heap values and
-`List`/`Map`/`Bytes` literals still interpret.
+value is coverage plus that correctness fix.
+
+**Field reads** compile too: `base.field` on a heap value (a struct, tuple, …)
+is a `Field` instruction dispatched to the VM's field accessor. A numeric field
+is a native result that feeds straight into native arithmetic; a string/struct
+field is an owned heap result (kept in the spill area, dropped like a heap
+method result) that can chain into a method. Each read still crosses the FFI
+boundary, so `field` is a coverage win — it keeps functions that touch struct
+fields compiled instead of bailing wholesale, rather than speeding the read
+itself. `Index`, `SetField`/`SetIndex` writes and `List`/`Map`/`Bytes` literals
+still interpret.
 
 ## Adaptive auto-JIT
 

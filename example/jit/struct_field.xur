@@ -1,0 +1,38 @@
+// Field reads compile under the JIT. `base.field` is a `Field` instruction;
+// when `base` is a heap value (a struct, here `Point`/`Named`) the JIT
+// dispatches the read to the VM's field accessor instead of bailing the whole
+// function. A numeric field is a native result (and feeds straight into native
+// arithmetic); a string/struct field is an owned heap result (kept in the
+// spill area and dropped automatically, like a heap method result), and can
+// chain into a method such as `.len()`.
+//
+// Without the `jit` feature the same code runs in the interpreter, identically.
+
+struct Point { x: i64 y: i64 }
+struct Named { label: str n: i64 }
+
+#[jit(always)]
+fn manhattan(p: Point) -> i64 {
+    // Native field reads feeding native arithmetic.
+    p.x + p.y
+}
+
+#[jit(always)]
+fn greeting(nm: Named) -> str {
+    // A heap (string) field read — an owned result.
+    nm.label
+}
+
+#[jit(always)]
+fn label_len(nm: Named) -> i64 {
+    // A heap field read chained into a method call.
+    nm.label.len()
+}
+
+fn main() {
+    let p = Point { x: 10, y: 32 };
+    let nm = Named { label: "hello", n: 7 };
+    std::io::println("{}", manhattan(p));  // 42
+    std::io::println("{}", greeting(nm));  // hello
+    std::io::println("{}", label_len(nm)); // 5
+}

@@ -1,0 +1,17 @@
+// A tight loop reading numeric struct fields (a `Field` dispatched to the VM)
+// and summing them with native arithmetic. Each read crosses the FFI boundary,
+// so this measures whether the surrounding native work offsets that cost.
+struct Point { x: i64 y: i64 }
+#[jit(always)]
+fn compute(n: i64) -> i64 {
+    let p = Point { x: 3, y: 7 };
+    let total = 0;
+    let i = 0;
+    while i < n {
+        total = total + p.x + p.y;
+        i = i + 1;
+    }
+    total
+}
+
+fn main() { std::io::println("{}", compute(50000000)); }

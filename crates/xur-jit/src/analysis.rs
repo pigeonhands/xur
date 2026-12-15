@@ -314,7 +314,11 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
     let mut resolved = inferred;
     for block in &function.blocks {
         for inst in &block.insts {
-            if let InstKind::MethodCall { dst, .. } = &inst.kind
+            let producer_dst = match &inst.kind {
+                InstKind::MethodCall { dst, .. } | InstKind::Field { dst, .. } => Some(dst),
+                _ => None,
+            };
+            if let Some(dst) = producer_dst
                 && resolved[dst.0 as usize].is_none()
             {
                 resolved[dst.0 as usize] = Some(NativeTy::Heap);
@@ -382,6 +386,14 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                         return None;
                     }
                 }
+                InstKind::Field { base, .. } => {
+                    // A field read dispatches to the VM with `base` as a borrowed
+                    // `*const Value`; a native scalar has no `*const Value` to
+                    // pass (and no fields), so bail unless `base` is heap.
+                    if !types[base.0 as usize].is_heap() {
+                        return None;
+                    }
+                }
                 InstKind::CheckType { value, ty, .. } => {
                     if casts.contains_key(&value.0) {
                         // A recognised `as` cast: the checked conversion is
@@ -444,6 +456,9 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 InstKind::Copy { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
                 // A heap-result binary operator (string/list `+` concatenation).
                 InstKind::Binary { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
+                // A heap-result field read (a field that is a string/struct):
+                // `Interp::field` returns an owned clone.
+                InstKind::Field { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
                 InstKind::Const {
                     dst,
                     value: Constant::Str(_),
@@ -762,6 +777,10 @@ fn inst_supported(kind: &InstKind) -> bool {
         // type checks in `analyze`; `is_intrinsic_name`/`numeric_intrinsic` only
         // pick the fast inline path.
         InstKind::MethodCall { .. } => true,
+        // A field/tuple-element read `base.field`, dispatched to `Interp::field`.
+        // `analyze` requires `base` to be heap (you can't take a field of a
+        // native scalar); the result types by use like a method result.
+        InstKind::Field { .. } => true,
         _ => false,
     }
 }

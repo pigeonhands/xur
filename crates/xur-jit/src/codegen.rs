@@ -720,6 +720,14 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
                 emit_method(b, ctx, vars, *dst, *receiver, *method, args);
             }
         }
+        InstKind::Field { dst, base, field } => {
+            if ctx.heap.and_then(|h| h.slots[dst.0 as usize]).is_some() {
+                // The field is itself a heap value: land it in the dst's slot.
+                emit_field_heap(b, ctx, vars, *dst, *base, *field);
+            } else {
+                emit_field_native(b, ctx, vars, *dst, *base, *field);
+            }
+        }
         // A `check` against a register's own native type is a no-op natively.
         InstKind::CheckType { .. } => {}
         // A recognised integer-range loop: seed its native counter/bound here
@@ -1369,6 +1377,84 @@ fn emit_binary_heap_owned(
             op_v,
             lhs_ptr,
             rhs_ptr,
+            slot_ptr,
+            heap.mask,
+            bit_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    // No `def_var`: the slot holds the value and the variable points at the slot.
+}
+
+/// Emits a field/tuple-element read `base.field` with a *native* result (a
+/// numeric or bool field), dispatched to `Interp::field`. `base` crosses as a
+/// borrowed `*const Value` (its heap register is a slot address or frame
+/// pointer); the field name crosses as its interned `Symbol` id. Returns the
+/// native result; a raise (no such field, …) propagates like a call.
+fn emit_field_native(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    base: Reg,
+    field: Symbol,
+) {
+    let base_ptr = b.use_var(vars[base.0 as usize]);
+    let result_slot =
+        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
+    let sym_v = b.ins().iconst(types::I32, field.as_u32() as i64);
+    let result_ty = ctx.ty(dst);
+    let rk_v = b.ins().iconst(types::I32, result_ty.tag() as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::Field),
+        &[ctx.interp, sym_v, base_ptr, result_addr, rk_v, ctx.err_out],
+    );
+    let ok = b.inst_results(call)[0];
+    let value = read_native_result(b, ctx, result_slot, result_ty);
+
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    b.def_var(vars[dst.0 as usize], value);
+}
+
+/// Emits a field read whose result is itself an *owned heap* `Value` (a string
+/// or struct field): like [`emit_field_native`] but the VM stores the owned
+/// clone into `dst`'s spill slot, mirroring [`emit_method_heap`]. A raise leaves
+/// the slot's bit clear.
+fn emit_field_heap(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    base: Reg,
+    field: Symbol,
+) {
+    let heap = ctx
+        .heap
+        .expect("a heap-result field implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("a heap field dst is an owned slot");
+    let base_ptr = b.use_var(vars[base.0 as usize]);
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let sym_v = b.ins().iconst(types::I32, field.as_u32() as i64);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::FieldHeap),
+        &[
+            ctx.interp,
+            sym_v,
+            base_ptr,
             slot_ptr,
             heap.mask,
             bit_v,

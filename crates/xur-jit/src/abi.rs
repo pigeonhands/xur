@@ -105,6 +105,17 @@ pub enum Helper {
     /// mask, bit, out) -> ok`.
     #[strum(serialize = "xur_jit_binary_heap")]
     BinaryHeap,
+    /// A field/tuple-element read `base.field`, dispatched to `Interp::field`,
+    /// with a *native* result. `sym` is the field name's interned `Symbol` id;
+    /// `base` is a borrowed `*const Value`. `(interp, sym, base, result,
+    /// result_kind, out) -> ok`.
+    #[strum(serialize = "xur_jit_field")]
+    Field,
+    /// Like [`Field`](Self::Field) but for an *owned heap* result (a field that
+    /// is itself a string/struct): stored into spill slot `*slot` with bit `bit`
+    /// of `*mask` set. `(interp, sym, base, slot, mask, bit, out) -> ok`.
+    #[strum(serialize = "xur_jit_field_heap")]
+    FieldHeap,
     /// Builds an owned `Value::str` from an interned `Symbol` id into spill slot
     /// `*slot` (dropping any live prior value) and sets bit `bit` of `*mask`.
     /// `(slot, mask, bit, sym)`.
@@ -159,6 +170,8 @@ impl Helper {
             Helper::MethodCallHeap => &[Ptr, I32, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::Binary => &[Ptr, I32, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::BinaryHeap => &[Ptr, I32, Ptr, Ptr, Ptr, Ptr, I32, Ptr],
+            Helper::Field => &[Ptr, I32, Ptr, Ptr, I32, Ptr],
+            Helper::FieldHeap => &[Ptr, I32, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::NewStr => &[Ptr, Ptr, I32, I32],
             Helper::CloneSlot => &[Ptr, Ptr, I32, Ptr],
             Helper::DropValues => &[Ptr, Ptr],
@@ -180,6 +193,8 @@ impl Helper {
             | Helper::MethodCallHeap
             | Helper::Binary
             | Helper::BinaryHeap
+            | Helper::Field
+            | Helper::FieldHeap
             | Helper::Enter => Some(AbiTy::I8),
             Helper::ReturnInt
             | Helper::ReturnFloat

@@ -1745,6 +1745,63 @@ pub(crate) mod jit_abi {
         }
     }
 
+    /// A field/tuple-element read `base.field`, dispatched to `Interp::field` —
+    /// which produces the exact error for an unknown field. `sym` is the field
+    /// name's interned `Symbol` id; `base` is a borrowed `*const Value`. Result
+    /// and raise are handled as in [`binary`].
+    extern "C" fn field(
+        interp: *mut u8,
+        sym: u32,
+        base: *const u8,
+        result: *mut i64,
+        result_kind: u32,
+        out: *mut u8,
+    ) -> u8 {
+        // SAFETY: `interp` is the live `*mut Interp`; `Interp::field` takes
+        // `&mut self`, and `base` is a live borrowed `*const Value` into the
+        // frame or spill area — disjoint from the interpreter's own state.
+        let interp = unsafe { &mut *(interp as *mut Interp) };
+        let base = unsafe { &*(base as *const Value) };
+        match interp.field(base, xur_span::Symbol::from_u32(sym)) {
+            Ok(value) => write_native_result(result, result_kind, value, out),
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
+        }
+    }
+
+    /// Like [`field`] but for an *owned heap* result (a string/struct field):
+    /// the owned clone is stored into spill slot `*slot` (bit `bit` of `*mask`
+    /// set), as in [`method_call_heap`]. A raise leaves the bit clear.
+    #[allow(clippy::too_many_arguments)]
+    extern "C" fn field_heap(
+        interp: *mut u8,
+        sym: u32,
+        base: *const u8,
+        slot: *mut u8,
+        mask: *mut u64,
+        bit: u32,
+        out: *mut u8,
+    ) -> u8 {
+        // SAFETY: as in `field`.
+        let interp = unsafe { &mut *(interp as *mut Interp) };
+        let base = unsafe { &*(base as *const Value) };
+        match interp.field(base, xur_span::Symbol::from_u32(sym)) {
+            Ok(value) => {
+                // SAFETY: the JIT passes an owned slot + its mask.
+                unsafe { jit_store_slot(slot, mask, bit, value) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: as in `field`.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
+        }
+    }
+
     /// Builds an owned `Value::str` from an interned `Symbol` id into owned-heap
     /// spill slot `*slot`, setting bit `bit` of `*mask`.
     extern "C" fn new_str(slot: *mut u8, mask: *mut u64, bit: u32, sym: u32) {
@@ -1855,6 +1912,8 @@ pub(crate) mod jit_abi {
             (Helper::MethodCallHeap.name(), method_call_heap as *const u8),
             (Helper::Binary.name(), binary as *const u8),
             (Helper::BinaryHeap.name(), binary_heap as *const u8),
+            (Helper::Field.name(), field as *const u8),
+            (Helper::FieldHeap.name(), field_heap as *const u8),
             (Helper::NewStr.name(), new_str as *const u8),
             (Helper::CloneSlot.name(), clone_slot as *const u8),
             (Helper::DropValues.name(), drop_values as *const u8),
