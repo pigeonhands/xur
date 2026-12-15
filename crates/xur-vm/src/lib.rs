@@ -450,7 +450,7 @@ impl Shared {
     }
 
     /// The bytecode of the function or constant `def`, lowered on first use.
-    fn code(&self, def: DefId) -> RunResult<Arc<Function>> {
+    pub(crate) fn code(&self, def: DefId) -> RunResult<Arc<Function>> {
         if let Some(function) = self
             .code
             .read()

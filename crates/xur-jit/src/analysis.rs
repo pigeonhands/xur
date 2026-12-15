@@ -490,6 +490,8 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 InstKind::List { dst, .. }
                 | InstKind::Tuple { dst, .. }
                 | InstKind::Map { dst, .. } => Some(dst.0),
+                // A closure is a freshly-built owned heap value.
+                InstKind::Closure { dst, .. } => Some(dst.0),
                 // A field assignment stores the updated struct into dst's slot;
                 // when dst == base this promotes a mutated struct (a param gets
                 // a clone-initialised slot at entry).
@@ -676,6 +678,7 @@ fn register_types(
                     InstKind::List { dst, .. }
                     | InstKind::Tuple { dst, .. }
                     | InstKind::Map { dst, .. } => unify!(dst.0 as usize, NativeTy::Heap),
+                    InstKind::Closure { dst, .. } => unify!(dst.0 as usize, NativeTy::Heap),
                     // A field assignment produces the updated struct (heap).
                     InstKind::SetField { dst, .. } => unify!(dst.0 as usize, NativeTy::Heap),
                     InstKind::CheckType { .. } => {}
@@ -840,6 +843,12 @@ fn inst_supported(kind: &InstKind) -> bool {
         // own slot, so a mutated heap param is promoted to a clone-initialised
         // slot at entry (correct, since struct params are by-value).
         InstKind::SetField { .. } => true,
+        // A closure literal (`|..| ..`): the captured registers are marshalled
+        // as trampoline cells and the VM builds the owned `Value::closure` into
+        // the dst's spill slot, resolving the body from the current function's
+        // `closures[idx]`. The closure's body itself runs interpreted when
+        // later called (e.g. inside a method it is passed to).
+        InstKind::Closure { .. } => true,
         _ => false,
     }
 }

@@ -176,6 +176,7 @@ impl Jit {
         // Define each member's inner, then its wrapper.
         for ((def, function), analysis) in members.iter().zip(&analyses) {
             codegen::build_inner(
+                *def,
                 function,
                 inner_ids[def],
                 &inner_ids,

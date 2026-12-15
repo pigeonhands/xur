@@ -2455,6 +2455,55 @@ fn jit_runs_compiled_bytes_literals() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_runs_compiled_closures() {
+    use std::sync::atomic::Ordering;
+    // A closure is an owned heap value: its captures are marshalled as
+    // trampoline cells and the VM builds a `Value::closure` from the current
+    // function's `closures[idx]`. Passed to a method (here `filter`), the body
+    // runs interpreted — but building the closure stays native.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn evens(xs: [i64]) -> [i64] { xs.filter(|x| x % 2 == 0) }
+        #[jit(always)]
+        fn above(xs: [i64], t: i64) -> [i64] { xs.filter(|x| x > t) }
+        fn main() {
+            std::io::println(\"{}\", evens([1, 2, 3, 4, 5, 6]));
+            std::io::println(\"{}\", above([1, 5, 2, 9, 3], 3));
+        }";
+    assert_eq!(run(src), Ok("[2, 4, 6]\n[5, 9]\n".into()));
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "the closure-building functions should run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_closure_built_in_a_loop() {
+    use std::sync::atomic::Ordering;
+    // A closure built every iteration reuses one spill slot; the store drops the
+    // previous value and the final one drops on return. The capture (`hi`)
+    // changes each iteration, so each closure sees its own captured value.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "#[jit(always)]
+        fn count_below(xs: [i64], k: i64) -> i64 {
+            let total = 0;
+            let hi = 0;
+            while hi < k {
+                total = total + xs.filter(|x| x < hi).len();
+                hi = hi + 1;
+            }
+            total
+        }
+        fn main() { std::io::println(\"{}\", count_below([0, 1, 2], 3)); }";
+    // hi=0 → 0 below; hi=1 → {0}=1; hi=2 → {0,1}=2. Total 3.
+    assert_eq!(run(src), Ok("3\n".into()));
+    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_bytes_literal_in_a_loop() {
     use std::sync::atomic::Ordering;
     // A bytes literal built every iteration reuses one spill slot; the store

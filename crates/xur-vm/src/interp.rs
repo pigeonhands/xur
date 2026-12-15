@@ -1308,8 +1308,9 @@ fn resolve_type_args(frame: &Frame, type_args: &[TypeArg]) -> Vec<TypeRef> {
 #[cfg(feature = "jit")]
 pub(crate) mod jit_abi {
     use super::{Frame, Interp};
+    use std::sync::{Arc, Mutex};
     use xur_resolve::DefId;
-    use xur_runtime::{RunResult, RuntimeError, Value};
+    use xur_runtime::{Closure, RunResult, RuntimeError, Value};
     use xur_span::Span;
 
     /// Reads register `reg`'s integer as its raw `i64` bit pattern — the value
@@ -1979,6 +1980,40 @@ pub(crate) mod jit_abi {
         unsafe { jit_store_slot(slot, mask, bit, Value::bytes(bytes)) };
     }
 
+    /// Builds an owned `Value::closure` for `closures[idx]` of the function
+    /// `def` (its body is already cached — the JIT is running it), capturing the
+    /// `n` marshalled values, into owned-heap spill slot `*slot`. The JIT only
+    /// compiles non-generic functions, so the closure's type arguments are empty.
+    #[allow(clippy::too_many_arguments)]
+    extern "C" fn closure(
+        interp: *mut u8,
+        def: u32,
+        idx: u32,
+        cap_args: *const i64,
+        cap_kinds: *const u32,
+        n: u32,
+        slot: *mut u8,
+        mask: *mut u64,
+        bit: u32,
+    ) {
+        // SAFETY: `interp` is the live `*mut Interp`; the capture cells are valid
+        // as the JIT's marshalling guarantees.
+        let interp = unsafe { &*(interp as *const Interp) };
+        let function = interp
+            .shared
+            .code(DefId::from_u32(def))
+            .expect("the running function's body is cached");
+        let code = Arc::clone(&function.closures[idx as usize]);
+        let captures = unsafe { rebuild_args(cap_args, cap_kinds, n) };
+        let closure = Closure {
+            code,
+            captures: Mutex::new(captures),
+            type_args: Vec::new(),
+        };
+        // SAFETY: the JIT passes an owned slot + its mask.
+        unsafe { jit_store_slot(slot, mask, bit, Value::closure(closure)) };
+    }
+
     /// Clones the `Value` at `*src` into owned-heap spill slot `*slot` (bit `bit`
     /// of `*mask` set). Lowers a heap `Copy`, so each owned register holds an
     /// independent value.
@@ -2093,6 +2128,7 @@ pub(crate) mod jit_abi {
             (Helper::SetField.name(), set_field as *const u8),
             (Helper::NewStr.name(), new_str as *const u8),
             (Helper::NewBytes.name(), new_bytes as *const u8),
+            (Helper::Closure.name(), closure as *const u8),
             (Helper::CloneSlot.name(), clone_slot as *const u8),
             (Helper::DropValues.name(), drop_values as *const u8),
             (Helper::Fround.name(), fround as *const u8),

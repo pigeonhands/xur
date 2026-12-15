@@ -205,6 +205,10 @@ struct InnerCtx<'a> {
     /// (from [`Analysis::casts`](crate::analysis::Analysis)). The `Copy` that
     /// defines such a dst is lowered as a checked conversion.
     casts: &'a HashMap<u32, Cast>,
+    /// This function's own `DefId` index. A `Closure` resolves its code from
+    /// this function's `closures[idx]` at runtime (via the VM's code cache), so
+    /// the helper is given `def` rather than a borrowed pointer into the body.
+    def: u32,
 }
 
 impl InnerCtx<'_> {
@@ -245,6 +249,7 @@ fn typed_zero(b: &mut FunctionBuilder, ty: NativeTy) -> Value {
 /// `DefId` index to its inner `FuncId` (for direct calls).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_inner(
+    def: u32,
     function: &Function,
     inner_id: FuncId,
     group_inner_ids: &HashMap<u32, FuncId>,
@@ -421,6 +426,7 @@ pub(crate) fn build_inner(
             ptr_ty: ptr,
             heap,
             casts: &analysis.casts,
+            def,
         };
         for (bi, (bytecode_block, &clir_block)) in
             function.blocks.iter().zip(&bytecode_blocks).enumerate()
@@ -798,6 +804,11 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
         InstKind::List { dst, items } => emit_build_collection(b, ctx, vars, *dst, 0, items),
         InstKind::Tuple { dst, items } => emit_build_collection(b, ctx, vars, *dst, 1, items),
         InstKind::Map { dst, entries } => emit_build_collection(b, ctx, vars, *dst, 2, entries),
+        InstKind::Closure {
+            dst,
+            function,
+            captures,
+        } => emit_closure(b, ctx, vars, *dst, *function, captures),
         // A `check` against a register's own native type is a no-op natively.
         InstKind::CheckType { .. } => {}
         // A recognised integer-range loop: seed its native counter/bound here
@@ -1735,6 +1746,37 @@ fn emit_build_collection(
     b.switch_to_block(bail);
     emit_error_return(b, ctx);
     b.switch_to_block(cont);
+    // No `def_var`: the slot holds the value and the variable points at the slot.
+}
+
+/// Builds a closure value into `dst`'s owned slot. The captured registers are
+/// marshalled as trampoline cells; the VM resolves `closures[function]` of the
+/// current function (by this inner's `def`) and builds the owned
+/// `Value::closure`. Infallible, so there is no bail path.
+fn emit_closure(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    function: u32,
+    captures: &[Reg],
+) {
+    let heap = ctx
+        .heap
+        .expect("a closure implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("a closure dst is an owned slot");
+    let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, captures);
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let def_v = b.ins().iconst(types::I32, ctx.def as i64);
+    let idx_v = b.ins().iconst(types::I32, function as i64);
+    let n_v = b.ins().iconst(types::I32, captures.len() as i64);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    b.ins().call(
+        ctx.helper(Helper::Closure),
+        &[
+            ctx.interp, def_v, idx_v, args_addr, kinds_addr, n_v, slot_ptr, heap.mask, bit_v,
+        ],
+    );
     // No `def_var`: the slot holds the value and the variable points at the slot.
 }
 

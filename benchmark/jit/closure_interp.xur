@@ -1,0 +1,15 @@
+// A tight loop that builds a closure each iteration and passes it to `filter`.
+// Building the closure (marshalling its capture, constructing the owned value)
+// is native under the JIT; the closure body runs interpreted inside `filter`,
+// so this measures the closure-construction overhead, not the body.
+fn work(n: i64) -> i64 {
+    let total = 0;
+    let i = 0;
+    while i < n {
+        total = total + [1, 2, 3, 4].filter(|x| x > i % 4).len();
+        i = i + 1;
+    }
+    total
+}
+
+fn main() { std::io::println("{}", work(2000000)); }

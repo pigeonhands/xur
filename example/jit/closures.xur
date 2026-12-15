@@ -1,0 +1,26 @@
+// Closures compile under the JIT. A `|..| ..` literal is a `Closure` that
+// captures the current values of the registers it closes over. The JIT
+// marshals those captures as trampoline cells and the VM builds an owned
+// `closure` value into the function's spill area, resolving the body from the
+// compiled function's own `closures[idx]`. The closure's body runs interpreted
+// when it is later invoked (here, inside `filter`) — only *building* it stays
+// native, so a hot function that builds closures no longer bails wholesale.
+//
+// Without the `jit` feature the same code runs in the interpreter, identically.
+
+#[jit(always)]
+fn evens(xs: [i64]) -> [i64] {
+    // A non-capturing closure.
+    xs.filter(|x| x % 2 == 0)
+}
+
+#[jit(always)]
+fn above(xs: [i64], threshold: i64) -> [i64] {
+    // A capturing closure — `threshold` is captured by value.
+    xs.filter(|x| x > threshold)
+}
+
+fn main() {
+    std::io::println("{}", evens([1, 2, 3, 4, 5, 6])); // [2, 4, 6]
+    std::io::println("{}", above([1, 5, 2, 9, 3], 3));  // [5, 9]
+}

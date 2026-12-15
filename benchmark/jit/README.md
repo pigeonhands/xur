@@ -57,6 +57,7 @@ Both halves of each pair print the same result; only the time differs.
 | `concat`| 5M       |       ~2.2 s |      ~2.2 s | **~1.0×** |
 | `field` | 50M      |       ~7.2 s |      ~8.4 s | **~1.2×** |
 | `index` | 50M      |       ~7.8 s |      ~7.8 s | **~1.0×** |
+| `closure`| 2M      |       ~0.1 s |      ~0.1 s | **~1.0×** |
 
 (The multipliers dropped a little from earlier because enabling LTO made the
 *interpreter* baseline faster; the native JIT times are unchanged.)
@@ -174,9 +175,17 @@ range is not yet a compiled instruction.
 **`bytes` literals** compile too: unlike a string literal (interned to a global
 symbol), a `b"..."` literal's bytes are emitted as immediate stores into a stack
 buffer the VM copies into an owned `bytes` value — so no pointer into the
-bytecode's storage is held. With list/tuple/map and bytes literals all
-compiling, heap-value *construction* is broadly covered; the main remaining heap
-operation that still interprets is a closure passed to a method.
+bytecode's storage is held.
+
+**Closures** compile as well. A `|..| ..` literal is built natively: its
+captures are marshalled as trampoline cells and the VM constructs an owned
+`closure` value, resolving the body from the compiled function's own
+`closures[idx]` (the JIT only compiles non-generic functions, so the closure's
+type arguments are always empty). The body itself runs interpreted when the
+closure is later invoked — e.g. inside a method it is passed to — so a
+closure-bound benchmark like `closure` is ~1.0×; the win is that a hot function
+which *builds* a closure (a common `xs.filter(|x| ..)` shape) no longer bails
+wholesale. With this, heap-value construction is broadly covered under the JIT.
 
 ## Adaptive auto-JIT
 
