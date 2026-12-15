@@ -22,6 +22,9 @@ Build `xur` with the `jit` feature and run them:
   Cranelift has no `frem`).
 - `for_{jit,interp}.xur` — a `for i in 0..n` loop, folded into a native counted
   loop (no heap range iterator, no `Next` per step).
+- `strlen_{jit,interp}.xur` — a loop calling a *string method* (`s.len()`, a
+  heap-receiver method dispatched through the VM) each iteration: a method-bound
+  workload, the opposite extreme from `loop`.
 
 Both halves of each pair print the same result; only the time differs.
 
@@ -37,6 +40,7 @@ Both halves of each pair print the same result; only the time differs.
 | `conv` | 50M       |       ~0.1 s |      ~49 s  | **~450×** |
 | `fmod` | 50M       |       ~1.0 s |      ~28 s  | **~28×**  |
 | `for`  | 200M      |       ~0.2 s |      ~15 s  | **~77×**  |
+| `strlen`| 20M      |       ~5.3 s |      ~6.0 s | **~1.1×** |
 
 (The multipliers dropped a little from earlier because enabling LTO made the
 *interpreter* baseline faster; the native JIT times are unchanged.)
@@ -68,9 +72,19 @@ integer-range `for` loop (`for i in a..b` / `a..=b`) compiles too: the range
 iterator is folded into a native i64 counter rather than a heap iterator, so
 there is no per-step `Next`/boxing (`break`/`continue` work, being plain jumps).
 Narrower integer types (`i8`..`u64`, `usize`/`isize`), `f32`, and `bool` all
-compile (each boxed/unboxed at its own type at the VM boundary). Heap values
-(strings, lists, structs — including list/string iteration and most methods on
-them) still interpret.
+compile (each boxed/unboxed at its own type at the VM boundary).
+
+**Method calls on heap receivers** (strings, lists, structs — `s.len()`,
+`s.contains(t)`, …) and non-inlined numeric methods (`n.min(m)`, `n.pow(k)`)
+now compile too: the receiver and any heap arguments are borrowed from the live
+frame and the call dispatches through the VM's method dispatch, while the
+surrounding control flow and the native (int/float/bool) result stay compiled.
+The result register's type is inferred from how it is used. As `strlen` shows,
+a loop that is *mostly* method calls wins only slightly (each call is a VM
+round-trip); the value is coverage — a function stops falling back wholesale —
+plus keeping interspersed native work native. Heap *results* (a method that
+returns a string/list), heap operators (`a + b` on strings), and `Index`/`Field`
+on heap values still interpret.
 
 ## Adaptive auto-JIT
 
