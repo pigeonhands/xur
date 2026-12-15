@@ -2455,6 +2455,76 @@ fn jit_runs_compiled_bytes_literals() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_runs_compiled_range_slices() {
+    use std::sync::atomic::Ordering;
+    // A range used as a slice bound (`s[a..b]`) builds a `Value::range` into an
+    // owned slot; the existing `Index` helper slices. Covers a string, a list,
+    // open-ended and inclusive bounds, and dynamic (register) bounds.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn s_mid(s: str) -> str { s[1..3] }
+        #[jit(always)]
+        fn l_from(xs: [i64]) -> [i64] { xs[2..] }
+        #[jit(always)]
+        fn l_incl(xs: [i64]) -> [i64] { xs[1..=3] }
+        #[jit(always)]
+        fn l_dyn(xs: [i64], a: i64, b: i64) -> [i64] { xs[a..b] }
+        fn main() {
+            std::io::println(\"{} {} {} {}\",
+                s_mid(\"hello\"),
+                l_from([10, 20, 30, 40, 50]),
+                l_incl([10, 20, 30, 40, 50]),
+                l_dyn([10, 20, 30, 40, 50], 1, 4));
+        }";
+    assert_eq!(
+        run(src),
+        Ok("el [30, 40, 50] [20, 30, 40] [20, 30, 40]\n".into())
+    );
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "the range-slice functions should run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_range_slice_out_of_range_matches_interpreter() {
+    // An out-of-range slice raises the same error as the interpreter (the bound
+    // check lives in `ops::index`/`slice`, which both paths call).
+    let jit = "#[jit(always)]
+        fn f(xs: [i64]) -> [i64] { xs[1..9] }
+        fn main() { std::io::println(\"{}\", f([1, 2, 3])); }";
+    let interp = "fn f(xs: [i64]) -> [i64] { xs[1..9] }
+        fn main() { std::io::println(\"{}\", f([1, 2, 3])); }";
+    assert_eq!(run(jit), run(interp));
+    assert!(run(jit).is_err());
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_range_slice_in_a_loop() {
+    use std::sync::atomic::Ordering;
+    // A slice built every iteration reuses one range slot and one list slot;
+    // each store drops the previous value and the last drops on return.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "#[jit(always)]
+        fn sum_tails(xs: [i64], n: i64) -> i64 {
+            let total = 0;
+            let i = 0;
+            while i < n {
+                total = total + xs[1..3].len();
+                i = i + 1;
+            }
+            total
+        }
+        fn main() { std::io::println(\"{}\", sum_tails([10, 20, 30, 40], 1000)); }";
+    assert_eq!(run(src), Ok("2000\n".into())); // 1000 * 2
+    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_runs_compiled_closures() {
     use std::sync::atomic::Ordering;
     // A closure is an owned heap value: its captures are marshalled as

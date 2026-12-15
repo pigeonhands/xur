@@ -815,16 +815,26 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
         // (the `Range`'s dst maps to the loop). The following `IterStart` and
         // the `Next` terminator complete the loop; the heap iterator is folded
         // away. Analysis guarantees these only reach here when recognised.
-        InstKind::Range { dst, .. } => {
-            let iter = ctx.range_loops.iterable_to_iter[&dst.0];
-            let lp = &ctx.range_loops.by_iter[&iter];
-            let (current, end_var, exhausted) = ctx.loop_state[&iter];
-            let s = b.use_var(vars[lp.start.0 as usize]);
-            let e = b.use_var(vars[lp.end.0 as usize]);
-            let zero = b.ins().iconst(types::I64, 0);
-            b.def_var(current, s);
-            b.def_var(end_var, e);
-            b.def_var(exhausted, zero);
+        InstKind::Range {
+            dst,
+            start,
+            end,
+            inclusive,
+        } => {
+            if ctx.range_loops.iterable_to_iter.contains_key(&dst.0) {
+                let iter = ctx.range_loops.iterable_to_iter[&dst.0];
+                let lp = &ctx.range_loops.by_iter[&iter];
+                let (current, end_var, exhausted) = ctx.loop_state[&iter];
+                let s = b.use_var(vars[lp.start.0 as usize]);
+                let e = b.use_var(vars[lp.end.0 as usize]);
+                let zero = b.ins().iconst(types::I64, 0);
+                b.def_var(current, s);
+                b.def_var(end_var, e);
+                b.def_var(exhausted, zero);
+            } else {
+                // A range used as a value (a slice bound): build `Value::range`.
+                emit_build_range(b, ctx, vars, *dst, *start, *end, *inclusive);
+            }
         }
         InstKind::IterStart { .. } => {} // folded into the range counter
         InstKind::Unary { dst, op, src } => {
@@ -1775,6 +1785,47 @@ fn emit_closure(
         ctx.helper(Helper::Closure),
         &[
             ctx.interp, def_v, idx_v, args_addr, kinds_addr, n_v, slot_ptr, heap.mask, bit_v,
+        ],
+    );
+    // No `def_var`: the slot holds the value and the variable points at the slot.
+}
+
+/// Builds a range value (a slice bound like `s[1..3]`) into `dst`'s owned slot.
+/// Each present bound is widened to i64 and passed with a non-zero `has` flag;
+/// an absent bound passes 0 with a zero flag. Infallible — the VM's `Range`
+/// holds `Option<i64>`, which these native integers satisfy.
+fn emit_build_range(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    start: Option<Reg>,
+    end: Option<Reg>,
+    inclusive: bool,
+) {
+    let heap = ctx
+        .heap
+        .expect("a range value implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("a range value dst is an owned slot");
+    let mut bound = |reg: Option<Reg>| -> (Value, Value) {
+        match reg {
+            Some(r) => {
+                let raw = b.use_var(vars[r.0 as usize]);
+                let v = extend_to_i64(b, raw, ctx.ty(r));
+                (v, b.ins().iconst(types::I32, 1))
+            }
+            None => (b.ins().iconst(types::I64, 0), b.ins().iconst(types::I32, 0)),
+        }
+    };
+    let (start_v, has_start) = bound(start);
+    let (end_v, has_end) = bound(end);
+    let inc_v = b.ins().iconst(types::I32, inclusive as i64);
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    b.ins().call(
+        ctx.helper(Helper::BuildRange),
+        &[
+            start_v, has_start, end_v, has_end, inc_v, slot_ptr, heap.mask, bit_v,
         ],
     );
     // No `def_var`: the slot holds the value and the variable points at the slot.

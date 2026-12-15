@@ -168,6 +168,13 @@ pub enum Helper {
     /// `(interp, def, idx, cap_args, cap_kinds, n, slot, mask, bit)`.
     #[strum(serialize = "xur_jit_closure")]
     Closure,
+    /// Builds an owned `Value::range` (a slice bound, not a folded loop range)
+    /// into spill slot `*slot` (dropping any live prior value) and sets bit
+    /// `bit` of `*mask`. A bound is present when its `has_*` flag is non-zero.
+    /// The bounds are native i64, so this is infallible.
+    /// `(start, has_start, end, has_end, inclusive, slot, mask, bit)`.
+    #[strum(serialize = "xur_jit_build_range")]
+    BuildRange,
     /// Clones the `Value` at `*src` into owned spill slot `*slot` (dropping any
     /// live prior value) and sets bit `bit` of `*mask`. Lowers a `Copy` of a
     /// heap register, so each owned register holds an independent value (no
@@ -227,6 +234,7 @@ impl Helper {
             Helper::NewStr => &[Ptr, Ptr, I32, I32],
             Helper::NewBytes => &[Ptr, Ptr, I32, Ptr, I32],
             Helper::Closure => &[Ptr, I32, I32, Ptr, Ptr, I32, Ptr, Ptr, I32],
+            Helper::BuildRange => &[I64, I32, I64, I32, I32, Ptr, Ptr, I32],
             Helper::CloneSlot => &[Ptr, Ptr, I32, Ptr],
             Helper::DropValues => &[Ptr, Ptr],
             Helper::Fround => &[F64],
@@ -266,6 +274,7 @@ impl Helper {
             | Helper::NewStr
             | Helper::NewBytes
             | Helper::Closure
+            | Helper::BuildRange
             | Helper::CloneSlot
             | Helper::DropValues
             | Helper::Exit => None,

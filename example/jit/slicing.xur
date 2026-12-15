@@ -1,0 +1,31 @@
+// Range slicing compiles under the JIT. A slice bound like `xs[1..3]` is a
+// `Range` instruction used as a value (as opposed to the `Range` of a `for`
+// loop, which is folded into a native counter). The JIT builds a `Value::range`
+// into the function's spill area from its native i64 bounds, then the existing
+// index path slices — so a string, list, tuple or bytes slice stays compiled.
+// Open-ended (`xs[2..]`, `xs[..2]`), inclusive (`xs[1..=3]`) and dynamic bounds
+// all work; an out-of-range slice raises exactly as the interpreter does.
+//
+// Without the `jit` feature the same code runs in the interpreter, identically.
+
+#[jit(always)]
+fn middle(s: str) -> str {
+    s[1..3]
+}
+
+#[jit(always)]
+fn tail(xs: [i64]) -> [i64] {
+    xs[2..]
+}
+
+#[jit(always)]
+fn window(xs: [i64], a: i64, b: i64) -> [i64] {
+    // Dynamic bounds from registers.
+    xs[a..b]
+}
+
+fn main() {
+    std::io::println("{}", middle("hello"));                 // el
+    std::io::println("{}", tail([10, 20, 30, 40, 50]));       // [30, 40, 50]
+    std::io::println("{}", window([10, 20, 30, 40, 50], 1, 4)); // [20, 30, 40]
+}

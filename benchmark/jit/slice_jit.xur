@@ -1,0 +1,16 @@
+// A tight loop slicing a list each iteration. Building the range value and the
+// sliced list are native under the JIT; this measures that construction cost
+// against the interpreter doing the same slice.
+#[jit(always)]
+fn work(n: i64) -> i64 {
+    let xs = [10, 20, 30, 40, 50, 60, 70, 80];
+    let total = 0;
+    let i = 0;
+    while i < n {
+        total = total + xs[1..5].len();
+        i = i + 1;
+    }
+    total
+}
+
+fn main() { std::io::println("{}", work(5000000)); }

@@ -2014,6 +2014,29 @@ pub(crate) mod jit_abi {
         unsafe { jit_store_slot(slot, mask, bit, Value::closure(closure)) };
     }
 
+    /// Builds an owned `Value::range` (a slice bound) into owned-heap spill slot
+    /// `*slot`. A bound is present when its `has_*` flag is non-zero; the bounds
+    /// are already native i64, so this cannot fail.
+    #[allow(clippy::too_many_arguments)]
+    extern "C" fn build_range(
+        start: i64,
+        has_start: u32,
+        end: i64,
+        has_end: u32,
+        inclusive: u32,
+        slot: *mut u8,
+        mask: *mut u64,
+        bit: u32,
+    ) {
+        let range = xur_runtime::Range {
+            start: (has_start != 0).then_some(start),
+            end: (has_end != 0).then_some(end),
+            inclusive: inclusive != 0,
+        };
+        // SAFETY: the JIT passes an owned slot + its mask.
+        unsafe { jit_store_slot(slot, mask, bit, Value::range(range)) };
+    }
+
     /// Clones the `Value` at `*src` into owned-heap spill slot `*slot` (bit `bit`
     /// of `*mask` set). Lowers a heap `Copy`, so each owned register holds an
     /// independent value.
@@ -2129,6 +2152,7 @@ pub(crate) mod jit_abi {
             (Helper::NewStr.name(), new_str as *const u8),
             (Helper::NewBytes.name(), new_bytes as *const u8),
             (Helper::Closure.name(), closure as *const u8),
+            (Helper::BuildRange.name(), build_range as *const u8),
             (Helper::CloneSlot.name(), clone_slot as *const u8),
             (Helper::DropValues.name(), drop_values as *const u8),
             (Helper::Fround.name(), fround as *const u8),

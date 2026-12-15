@@ -58,6 +58,7 @@ Both halves of each pair print the same result; only the time differs.
 | `field` | 50M      |       ~7.2 s |      ~8.4 s | **~1.2×** |
 | `index` | 50M      |       ~7.8 s |      ~7.8 s | **~1.0×** |
 | `closure`| 2M      |       ~0.1 s |      ~0.1 s | **~1.0×** |
+| `slice` | 5M       |       ~1.8 s |      ~1.9 s | **~1.1×** |
 
 (The multipliers dropped a little from earlier because enabling LTO made the
 *interpreter* baseline faster; the native JIT times are unchanged.)
@@ -168,9 +169,14 @@ cells and the VM builds the owned heap value into the spill area. A field *assig
 VM's setter, which returns the updated struct; the result lands in the dst's
 slot). Because structs are by-value, a mutated struct *parameter* is promoted to
 a slot that is clone-initialised from the incoming value at entry, so the
-function mutates its own copy and the caller's struct is untouched. A
-*range-slice* index such as `s[1..3]` still falls back, because constructing the
-range is not yet a compiled instruction.
+function mutates its own copy and the caller's struct is untouched.
+
+A **range-slice** index such as `s[1..3]` compiles: a range used as a value (not
+the folded `Range` of a `for` loop) builds a `Value::range` from its native i64
+bounds into the spill area, and the existing index path slices it. Open-ended
+(`xs[2..]`, `xs[..2]`), inclusive (`xs[1..=3]`) and dynamic bounds all work, and
+an out-of-range slice raises exactly as the interpreter does. It is
+allocation-bound (`slice` ~1.1×).
 
 **`bytes` literals** compile too: unlike a string literal (interned to a global
 symbol), a `b"..."` literal's bytes are emitted as immediate stores into a stack
@@ -185,7 +191,9 @@ type arguments are always empty). The body itself runs interpreted when the
 closure is later invoked — e.g. inside a method it is passed to — so a
 closure-bound benchmark like `closure` is ~1.0×; the win is that a hot function
 which *builds* a closure (a common `xs.filter(|x| ..)` shape) no longer bails
-wholesale. With this, heap-value construction is broadly covered under the JIT.
+wholesale. With closures and range slices, heap-value construction is broadly
+covered under the JIT; the main operation that still falls back is calling a
+closure or function value directly (a dynamic call).
 
 ## Adaptive auto-JIT
 

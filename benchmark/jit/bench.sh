@@ -9,7 +9,7 @@ XUR=../../target/release/xur
 # compiling themselves once hot. `#[jit(always)]` still compiles regardless.
 export XUR_JIT=off
 TIMEFORMAT='%3U user  %3R real'
-for case in loop_jit loop_interp mod_jit mod_interp fib_jit fib_interp float_jit float_interp float_call_jit float_call_interp conv_jit conv_interp fmod_jit fmod_interp for_jit for_interp strlen_jit strlen_interp chain_jit chain_interp cast_jit cast_interp concat_jit concat_interp field_jit field_interp index_jit index_interp closure_jit closure_interp; do
+for case in loop_jit loop_interp mod_jit mod_interp fib_jit fib_interp float_jit float_interp float_call_jit float_call_interp conv_jit conv_interp fmod_jit fmod_interp for_jit for_interp strlen_jit strlen_interp chain_jit chain_interp cast_jit cast_interp concat_jit concat_interp field_jit field_interp index_jit index_interp closure_jit closure_interp slice_jit slice_interp; do
     echo "=== $case ==="
     { time "$XUR" run "$case.xur"; } 2>&1
 done

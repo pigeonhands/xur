@@ -318,6 +318,13 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 InstKind::MethodCall { dst, .. }
                 | InstKind::Field { dst, .. }
                 | InstKind::Index { dst, .. } => Some(dst),
+                // A non-loop range is a `Value::range`; a folded loop range's
+                // dst is a native counter, not a heap value, so exclude it.
+                InstKind::Range { dst, .. }
+                    if !range_loops.iterable_to_iter.contains_key(&dst.0) =>
+                {
+                    Some(dst)
+                }
                 _ => None,
             };
             if let Some(dst) = producer_dst
@@ -418,6 +425,18 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                         return None;
                     }
                 }
+                InstKind::Range {
+                    dst, start, end, ..
+                } if !range_loops.iterable_to_iter.contains_key(&dst.0) => {
+                    // A non-loop range's bounds (if present) must be native
+                    // integers — the VM's `Range` holds `Option<i64>`.
+                    for bound in [start, end].into_iter().flatten() {
+                        let t = types[bound.0 as usize];
+                        if t.is_heap() || t.is_float() {
+                            return None;
+                        }
+                    }
+                }
                 InstKind::CheckType { value, ty, .. } => {
                     if casts.contains_key(&value.0) {
                         // A recognised `as` cast: the checked conversion is
@@ -492,6 +511,9 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 | InstKind::Map { dst, .. } => Some(dst.0),
                 // A closure is a freshly-built owned heap value.
                 InstKind::Closure { dst, .. } => Some(dst.0),
+                // A non-loop range is a freshly-built `Value::range`; a folded
+                // loop range's dst is a native counter (not heap), so excluded.
+                InstKind::Range { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
                 // A field assignment stores the updated struct into dst's slot;
                 // when dst == base this promotes a mutated struct (a param gets
                 // a clone-initialised slot at entry).
@@ -843,6 +865,10 @@ fn inst_supported(kind: &InstKind) -> bool {
         // own slot, so a mutated heap param is promoted to a clone-initialised
         // slot at entry (correct, since struct params are by-value).
         InstKind::SetField { .. } => true,
+        // A range used as a value (a slice bound like `s[1..3]`). A folded loop
+        // range is consumed before this check, so this only reaches a non-loop
+        // range; its bounds must be native integers (checked in `analyze`).
+        InstKind::Range { .. } => true,
         // A closure literal (`|..| ..`): the captured registers are marshalled
         // as trampoline cells and the VM builds the owned `Value::closure` into
         // the dst's spill slot, resolving the body from the current function's
