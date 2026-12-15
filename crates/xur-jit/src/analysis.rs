@@ -404,6 +404,13 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                         return None;
                     }
                 }
+                InstKind::SetIndex { base, .. } => {
+                    // The base must be a heap collection; index and value are any
+                    // marshalled type.
+                    if !types[base.0 as usize].is_heap() {
+                        return None;
+                    }
+                }
                 InstKind::CheckType { value, ty, .. } => {
                     if casts.contains_key(&value.0) {
                         // A recognised `as` cast: the checked conversion is
@@ -798,6 +805,10 @@ fn inst_supported(kind: &InstKind) -> bool {
         // marshalled as trampoline cells). Like `Field`, `analyze` requires a
         // heap `base`; the result types by use.
         InstKind::Index { .. } => true,
+        // An index assignment `base[index] = value`, dispatched to the VM's
+        // `set_index`. `analyze` requires a heap `base` (the mutation goes
+        // through its shared `Arc`); it produces no result.
+        InstKind::SetIndex { .. } => true,
         _ => false,
     }
 }

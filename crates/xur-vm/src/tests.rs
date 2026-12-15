@@ -2274,6 +2274,40 @@ fn jit_index_heap_element_in_a_loop() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_runs_compiled_index_assignment() {
+    use std::sync::atomic::Ordering;
+    // `xs[i] = v` dispatches to the VM's `set_index`; the list mutates through
+    // its shared `Arc`, so the change is visible to the caller afterwards.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn setit(xs: [i64], i: i64, v: i64) { xs[i] = v }
+        fn main() {
+            let xs = [1, 2, 3];
+            setit(xs, 1, 99);
+            std::io::println(\"{} {} {}\", xs[0], xs[1], xs[2]);
+        }";
+    assert_eq!(run(src), Ok("1 99 3\n".into()));
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "the index-assigning function should run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_index_assignment_out_of_range_matches_interpreter() {
+    // An out-of-range assignment dispatches to the VM, which raises its error.
+    let jit = "#[jit(always)] fn setit(xs: [i64], i: i64, v: i64) { xs[i] = v }
+        fn main() { let xs = [1, 2]; setit(xs, 9, 0); }";
+    let interp = "fn setit(xs: [i64], i: i64, v: i64) { xs[i] = v }
+        fn main() { let xs = [1, 2]; setit(xs, 9, 0); }";
+    assert!(run(jit).is_err());
+    assert_eq!(run(jit), run(interp));
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_heap_concat_in_a_loop() {
     use std::sync::atomic::Ordering;
     // An owned heap value produced by `+` every iteration reuses one spill slot,

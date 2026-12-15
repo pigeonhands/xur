@@ -128,6 +128,12 @@ pub enum Helper {
     /// `*mask` set. `(args, kinds, n, slot, mask, bit, out) -> ok`.
     #[strum(serialize = "xur_jit_index_heap")]
     IndexHeap,
+    /// An index assignment `base[index] = value`, dispatched to the VM's
+    /// `set_index`. The three operands are marshalled as trampoline cells (base,
+    /// index, value); the base mutates through its shared `Arc`, so no result is
+    /// produced. `(args, kinds, n, out) -> ok`.
+    #[strum(serialize = "xur_jit_set_index")]
+    SetIndex,
     /// Builds an owned `Value::str` from an interned `Symbol` id into spill slot
     /// `*slot` (dropping any live prior value) and sets bit `bit` of `*mask`.
     /// `(slot, mask, bit, sym)`.
@@ -186,6 +192,7 @@ impl Helper {
             Helper::FieldHeap => &[Ptr, I32, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::Index => &[Ptr, Ptr, I32, Ptr, I32, Ptr],
             Helper::IndexHeap => &[Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
+            Helper::SetIndex => &[Ptr, Ptr, I32, Ptr],
             Helper::NewStr => &[Ptr, Ptr, I32, I32],
             Helper::CloneSlot => &[Ptr, Ptr, I32, Ptr],
             Helper::DropValues => &[Ptr, Ptr],
@@ -211,6 +218,7 @@ impl Helper {
             | Helper::FieldHeap
             | Helper::Index
             | Helper::IndexHeap
+            | Helper::SetIndex
             | Helper::Enter => Some(AbiTy::I8),
             Helper::ReturnInt
             | Helper::ReturnFloat

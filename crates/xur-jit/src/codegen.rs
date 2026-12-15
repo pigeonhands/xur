@@ -736,6 +736,9 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
                 emit_index_native(b, ctx, vars, *dst, *base, *index);
             }
         }
+        InstKind::SetIndex { base, index, value } => {
+            emit_set_index(b, ctx, vars, *base, *index, *value);
+        }
         // A `check` against a register's own native type is a no-op natively.
         InstKind::CheckType { .. } => {}
         // A recognised integer-range loop: seed its native counter/bound here
@@ -1554,6 +1557,33 @@ fn emit_index_heap(
     emit_error_return(b, ctx);
     b.switch_to_block(cont);
     // No `def_var`: the slot holds the value and the variable points at the slot.
+}
+
+/// Emits an index assignment `base[index] = value`, dispatched to the VM's
+/// `set_index`. The three operands are marshalled as trampoline cells; the base
+/// mutates through its shared `Arc`, so there is no result. A raise (an
+/// out-of-range or immutable base) propagates like a call.
+fn emit_set_index(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    base: Reg,
+    index: Reg,
+    value: Reg,
+) {
+    let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, &[base, index, value]);
+    let n_v = b.ins().iconst(types::I32, 3);
+    let call = b.ins().call(
+        ctx.helper(Helper::SetIndex),
+        &[args_addr, kinds_addr, n_v, ctx.err_out],
+    );
+    let ok = b.inst_results(call)[0];
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
 }
 
 /// Emits integer division or remainder at width `ty` with the interpreter's

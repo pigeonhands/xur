@@ -1,0 +1,35 @@
+// Index assignment compiles under the JIT. `base[index] = value` is a
+// `SetIndex` instruction; when `base` is a heap collection (a list, bytes or
+// map) the JIT marshals the three operands as trampoline cells and dispatches
+// the write to the VM's indexing operator instead of bailing the whole
+// function. The collection mutates through its shared `Arc`, so the change is
+// visible to the caller — exactly as in the interpreter, which the `jit`-less
+// build runs identically.
+
+#[jit(always)]
+fn fill(xs: [i64], n: i64) {
+    // A loop of native-indexed assignments, each dispatched to the VM.
+    let i = 0;
+    while i < n {
+        xs[i] = i * i;
+        i = i + 1;
+    }
+}
+
+#[jit(always)]
+fn swap_first_two(xs: [i64]) {
+    let a = xs[0];
+    let b = xs[1];
+    xs[0] = b;
+    xs[1] = a;
+}
+
+fn main() {
+    let xs = [0, 0, 0, 0, 0];
+    fill(xs, 5);
+    std::io::println("{}", xs); // [0, 1, 4, 9, 16]
+
+    let pair = [10, 20, 30];
+    swap_first_two(pair);
+    std::io::println("{}", pair); // [20, 10, 30]
+}

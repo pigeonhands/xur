@@ -1855,6 +1855,25 @@ pub(crate) mod jit_abi {
         }
     }
 
+    /// An index assignment `base[index] = value`, dispatched to `ops::set_index`
+    /// (which produces the exact out-of-range / immutable-base error). The three
+    /// operands are passed as trampoline cells — base, index, value — and the
+    /// base mutates through its shared `Arc`, so there is no result; a raise is
+    /// handled as in [`binary`].
+    extern "C" fn set_index(args: *const i64, kinds: *const u32, n: u32, out: *mut u8) -> u8 {
+        // SAFETY: `args`/`kinds` point at `n` (== 3) valid cells, a heap cell at
+        // a live `*const Value`, as the JIT's marshalling guarantees.
+        let vals = unsafe { rebuild_args(args, kinds, n) };
+        match crate::ops::set_index(&vals[0], &vals[1], vals[2].clone()) {
+            Ok(()) => 1,
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
+        }
+    }
+
     /// Builds an owned `Value::str` from an interned `Symbol` id into owned-heap
     /// spill slot `*slot`, setting bit `bit` of `*mask`.
     extern "C" fn new_str(slot: *mut u8, mask: *mut u64, bit: u32, sym: u32) {
@@ -1969,6 +1988,7 @@ pub(crate) mod jit_abi {
             (Helper::FieldHeap.name(), field_heap as *const u8),
             (Helper::Index.name(), index as *const u8),
             (Helper::IndexHeap.name(), index_heap as *const u8),
+            (Helper::SetIndex.name(), set_index as *const u8),
             (Helper::NewStr.name(), new_str as *const u8),
             (Helper::CloneSlot.name(), clone_slot as *const u8),
             (Helper::DropValues.name(), drop_values as *const u8),
