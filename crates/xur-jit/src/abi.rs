@@ -22,43 +22,61 @@ pub enum AbiTy {
     F64,
 }
 
-/// A runtime helper the compiled code calls. The `HELPER`-name strings and the
-/// hand-written Cranelift signatures that used to be scattered through codegen
-/// live here as `name`/`params`/`ret`.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// A runtime helper the compiled code calls. Each variant owns, in one place,
+/// both its symbol name — the VM registers it under the same string (see the
+/// VM's `jit_abi::symbols`) — via `#[strum(serialize = …)]`, and its C ABI
+/// shape (`params`/`ret`), from which codegen derives the Cranelift signature.
+/// `strum` derives the all-variants iteration (`EnumIter`), the count
+/// (`EnumCount`, which sizes codegen's `FuncRef` cache), and the name lookup
+/// (`IntoStaticStr`), so there is no hand-maintained variant list to keep in
+/// sync. (The VM's `extern "C"` bodies must still match the shape by hand —
+/// that is inherent to an FFI boundary.)
+#[derive(Clone, Copy, PartialEq, Eq, strum::EnumCount, strum::EnumIter, strum::IntoStaticStr)]
 pub enum Helper {
     /// Reads a frame register's integer as raw i64 bits. `(frame, reg) -> i64`.
+    #[strum(serialize = "xur_jit_reg_i64")]
     RegI64,
     /// Reads a frame register as an f64. `(frame, reg) -> f64`.
+    #[strum(serialize = "xur_jit_reg_f64")]
     RegF64,
     /// Returns a borrowed pointer to a frame register's `Value` (for a heap
     /// receiver/arg the kernel passes opaquely). `(frame, reg) -> *const Value`.
+    #[strum(serialize = "xur_jit_reg_value_ptr")]
     RegValuePtr,
     /// Boxes an integer result. `(out, bits, byte_width, signed)`.
+    #[strum(serialize = "xur_jit_return_int")]
     ReturnInt,
     /// Boxes an f64 result. `(out, v)`.
+    #[strum(serialize = "xur_jit_return_float")]
     ReturnFloat,
     /// Boxes an f32 result. `(out, v)`.
+    #[strum(serialize = "xur_jit_return_f32")]
     ReturnF32,
     /// Boxes a bool result (`v != 0`). `(out, v)`.
+    #[strum(serialize = "xur_jit_return_bool")]
     ReturnBool,
     /// Writes a heap result: clones the `Value` at `*value_ptr` into the result
     /// slot as `Ok(..)`. `value_ptr` is the returned register's live `Value` (an
     /// owned spill slot or a borrowed frame param — a clone is right for both,
     /// and an owned slot is still dropped on the way out). `(out, value_ptr)`.
+    #[strum(serialize = "xur_jit_return_value")]
     ReturnValue,
     /// Raises `RuntimeError::new(msg)` from a `(ptr, len)`. `(out, ptr, len)`.
+    #[strum(serialize = "xur_jit_raise")]
     Raise,
     /// Like [`Raise`](Self::Raise) but appends `": {n}"`. `(out, ptr, len, n)`.
+    #[strum(serialize = "xur_jit_raise_int")]
     RaiseInt,
     /// Raises an out-of-range `as` cast error, `` expected `{ty}`, found {n} ``,
     /// built VM-side. `target_tag` names the target integer kind (see
     /// `analysis::int_kind_tag`, keeping isize/usize distinct); `n` is the source
     /// value's bits, printed as signed iff `src_signed` != 0 — reproducing the
     /// source `IntValue`'s own decimal. `(out, target_tag, n, src_signed)`.
+    #[strum(serialize = "xur_jit_raise_cast")]
     RaiseCast,
     /// The call trampoline for an out-of-group callee.
     /// `(interp, def, args, n, kinds, result, result_kind, out) -> ok`.
+    #[strum(serialize = "xur_jit_call")]
     Call,
     /// The method-call trampoline: dispatches `recv.<method>(args)` through the
     /// VM. `sym` is the method name's interned `Symbol` id (`Symbol::as_u32`), so
@@ -66,87 +84,49 @@ pub enum Helper {
     /// receiver; `kinds` tags each cell (a heap cell holds a borrowed
     /// `*const Value`). `(interp, sym, args, kinds, n, result, result_kind,
     /// out) -> ok`.
+    #[strum(serialize = "xur_jit_method_call")]
     MethodCall,
     /// Like [`MethodCall`](Self::MethodCall) but for a method whose result is an
     /// *owned* heap `Value`: it is stored into spill slot `*slot` (dropping any
     /// live prior value there) and bit `bit` of `*mask` is set, rather than
     /// written to a native result cell. `(interp, sym, args, kinds, n, slot,
     /// mask, bit, out) -> ok`.
+    #[strum(serialize = "xur_jit_method_call_heap")]
     MethodCallHeap,
     /// Builds an owned `Value::str` from an interned `Symbol` id into spill slot
     /// `*slot` (dropping any live prior value) and sets bit `bit` of `*mask`.
     /// `(slot, mask, bit, sym)`.
+    #[strum(serialize = "xur_jit_new_str")]
     NewStr,
     /// Clones the `Value` at `*src` into owned spill slot `*slot` (dropping any
     /// live prior value) and sets bit `bit` of `*mask`. Lowers a `Copy` of a
     /// heap register, so each owned register holds an independent value (no
     /// aliasing). `(slot, mask, bit, src)`.
+    #[strum(serialize = "xur_jit_clone_slot")]
     CloneSlot,
     /// Drops every live owned-heap spill slot and clears the mask, on a
     /// function exit path (return / raise). `(spill_base, mask)`.
+    #[strum(serialize = "xur_jit_drop_values")]
     DropValues,
     /// Rounds half away from zero (`f64::round`). `(x) -> x`.
+    #[strum(serialize = "xur_jit_fround")]
     Fround,
     /// The float remainder `a % b`. `(a, b) -> r`.
+    #[strum(serialize = "xur_jit_frem")]
     Frem,
     /// Enters a compiled activation (depth guard). `(interp, err_out) -> ok`.
+    #[strum(serialize = "xur_jit_enter")]
     Enter,
     /// Leaves a compiled activation. `(interp)`.
+    #[strum(serialize = "xur_jit_exit")]
     Exit,
 }
 
 impl Helper {
-    /// Every helper, for declaring them all up front. In variant-declaration
-    /// order, so `self as usize` indexes it (relied on by codegen's cache).
-    pub const ALL: [Helper; 21] = [
-        Helper::RegI64,
-        Helper::RegF64,
-        Helper::RegValuePtr,
-        Helper::ReturnInt,
-        Helper::ReturnFloat,
-        Helper::ReturnF32,
-        Helper::ReturnBool,
-        Helper::ReturnValue,
-        Helper::Raise,
-        Helper::RaiseInt,
-        Helper::RaiseCast,
-        Helper::Call,
-        Helper::MethodCall,
-        Helper::MethodCallHeap,
-        Helper::NewStr,
-        Helper::CloneSlot,
-        Helper::DropValues,
-        Helper::Fround,
-        Helper::Frem,
-        Helper::Enter,
-        Helper::Exit,
-    ];
-
-    /// The symbol name the VM registers this helper under.
+    /// The symbol name the VM registers this helper under (the `#[strum]`
+    /// serialization above).
     pub fn name(self) -> &'static str {
-        match self {
-            Helper::RegI64 => "xur_jit_reg_i64",
-            Helper::RegF64 => "xur_jit_reg_f64",
-            Helper::RegValuePtr => "xur_jit_reg_value_ptr",
-            Helper::ReturnInt => "xur_jit_return_int",
-            Helper::ReturnFloat => "xur_jit_return_float",
-            Helper::ReturnF32 => "xur_jit_return_f32",
-            Helper::ReturnBool => "xur_jit_return_bool",
-            Helper::ReturnValue => "xur_jit_return_value",
-            Helper::Raise => "xur_jit_raise",
-            Helper::RaiseInt => "xur_jit_raise_int",
-            Helper::RaiseCast => "xur_jit_raise_cast",
-            Helper::Call => "xur_jit_call",
-            Helper::MethodCall => "xur_jit_method_call",
-            Helper::MethodCallHeap => "xur_jit_method_call_heap",
-            Helper::NewStr => "xur_jit_new_str",
-            Helper::CloneSlot => "xur_jit_clone_slot",
-            Helper::DropValues => "xur_jit_drop_values",
-            Helper::Fround => "xur_jit_fround",
-            Helper::Frem => "xur_jit_frem",
-            Helper::Enter => "xur_jit_enter",
-            Helper::Exit => "xur_jit_exit",
-        }
+        self.into()
     }
 
     /// The helper's parameter types, in order.

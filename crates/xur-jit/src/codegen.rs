@@ -27,6 +27,7 @@ use cranelift::codegen::ir::{FuncRef, UserFuncName};
 use cranelift::prelude::*;
 use cranelift_jit::JITModule;
 use cranelift_module::{FuncId, Linkage, Module};
+use strum::{EnumCount, IntoEnumIterator};
 use xur_bytecode::{BinOpKind, Constant, Function, InstKind, Reg, Terminator, UnOp};
 use xur_span::Symbol;
 
@@ -121,7 +122,7 @@ fn helper_signature(helper: Helper, module: &JITModule) -> Signature {
 /// `declare` call replaces the per-helper signature/import boilerplate; a
 /// helper that a given function never calls is simply never referenced.
 #[derive(Clone, Copy)]
-struct HelperRefs([FuncRef; Helper::ALL.len()]);
+struct HelperRefs([FuncRef; Helper::COUNT]);
 
 impl HelperRefs {
     /// Declares (and imports into `func`) every helper. Harmless to declare one
@@ -130,20 +131,19 @@ impl HelperRefs {
         module: &mut JITModule,
         func: &mut cranelift::codegen::ir::Function,
     ) -> Result<Self, JitError> {
-        let mut refs = Vec::with_capacity(Helper::ALL.len());
-        for &helper in &Helper::ALL {
+        let mut refs = Vec::with_capacity(Helper::COUNT);
+        for helper in Helper::iter() {
             let sig = helper_signature(helper, module);
             let id = module
                 .declare_function(helper.name(), Linkage::Import, &sig)
                 .map_err(|e| JitError::Setup(e.to_string()))?;
             refs.push(module.declare_func_in_func(id, func));
         }
-        Ok(HelperRefs(
-            refs.try_into().expect("one ref per Helper::ALL"),
-        ))
+        Ok(HelperRefs(refs.try_into().expect("one ref per Helper")))
     }
 
-    /// The imported ref for `helper` (indexed by its `ALL` position).
+    /// The imported ref for `helper`, indexed by its declaration order (which
+    /// `Helper::iter` yields, and which `helper as usize` matches).
     fn get(self, helper: Helper) -> FuncRef {
         self.0[helper as usize]
     }
