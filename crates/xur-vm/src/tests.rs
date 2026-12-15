@@ -1860,6 +1860,67 @@ fn jit_runs_numeric_intrinsics() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_runs_compiled_heap_method_calls() {
+    use std::sync::atomic::Ordering;
+    // A heap receiver (`s`) and heap arg (`needle`) passed to method dispatch
+    // through the VM, with native (bool/int) results — all compiled. The result
+    // types are inferred from use (`contains` -> the `if` condition -> bool;
+    // `len` -> the i64 return).
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn describe(s: str, needle: str) -> i64 {
+            if s.contains(needle) { s.len() } else { 0 }
+        }
+        fn main() {
+            std::io::println(\"{} {}\", describe(\"hello\", \"ell\"), describe(\"hi\", \"zz\"));
+        }";
+    assert_eq!(run(src), Ok("5 0\n".into()));
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "describe should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_runs_native_receiver_methods() {
+    use std::sync::atomic::Ordering;
+    // `i64::min`/`max` aren't inline intrinsics, so they dispatch through the
+    // same method trampoline (native receiver, native args/result).
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn f(a: i64, b: i64) -> i64 { a.min(b) + a.max(b) }
+        fn main() { std::io::println(\"{}\", f(3, 8)); }";
+    assert_eq!(run(src), Ok("11\n".into())); // 3 + 8
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "f should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_method_raise_matches_interpreter() {
+    // `Int::abs` dispatches through the method trampoline (it isn't an inline
+    // intrinsic because it raises on `i64::MIN`). A normal value computes
+    // natively; `i64::MIN` must raise with the interpreter's exact error.
+    let ok = "#[jit(always)] fn f(n: i64) -> i64 { n.abs() } fn main() { std::io::println(\"{}\", f(0 - 5)); }";
+    assert_eq!(run(ok), Ok("5\n".into()));
+
+    let min = "#[jit(always)]
+        fn f(n: i64) -> i64 { n.abs() }
+        fn main() { std::io::println(\"{}\", f(-9223372036854775807 - 1)); }";
+    let jit_err = run(min).unwrap_err();
+    // The same source, interpreted, must raise the identical message.
+    let interp = "fn f(n: i64) -> i64 { n.abs() }
+        fn main() { std::io::println(\"{}\", f(-9223372036854775807 - 1)); }";
+    assert_eq!(Err(jit_err), run(interp));
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_float_to_int_matches_rust_as() {
     // `to_int` is Rust `x as i64`: truncate toward zero, saturate out of range,
     // NaN -> 0 (Cranelift `fcvt_to_sint_sat`).

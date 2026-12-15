@@ -35,6 +35,12 @@ pub(crate) enum NativeTy {
     /// need no special handling), but boxed/unboxed as `Value::Bool` at the VM
     /// boundary — distinct from `I64` only there.
     Bool,
+    /// An opaque heap `Value` (string, list, struct, …) the kernel never
+    /// inspects natively. In increment B1 it is always a `*const Value`
+    /// **borrowed** from the live call frame; its only use is as the receiver or
+    /// an argument of a method call, which the VM dispatches. Held as a pointer
+    /// (`i64`, host pointer width).
+    Heap,
 }
 
 impl NativeTy {
@@ -44,10 +50,14 @@ impl NativeTy {
             NativeTy::I8 | NativeTy::U8 => types::I8,
             NativeTy::I16 | NativeTy::U16 => types::I16,
             NativeTy::I32 | NativeTy::U32 => types::I32,
-            NativeTy::I64 | NativeTy::U64 | NativeTy::Bool => types::I64,
+            NativeTy::I64 | NativeTy::U64 | NativeTy::Bool | NativeTy::Heap => types::I64,
             NativeTy::F32 => types::F32,
             NativeTy::F64 => types::F64,
         }
+    }
+
+    pub(crate) fn is_heap(self) -> bool {
+        matches!(self, NativeTy::Heap)
     }
 
     pub(crate) fn is_float(self) -> bool {
@@ -68,7 +78,7 @@ impl NativeTy {
             NativeTy::I8 | NativeTy::U8 => 8,
             NativeTy::I16 | NativeTy::U16 => 16,
             NativeTy::I32 | NativeTy::U32 | NativeTy::F32 => 32,
-            NativeTy::I64 | NativeTy::U64 | NativeTy::F64 | NativeTy::Bool => 64,
+            NativeTy::I64 | NativeTy::U64 | NativeTy::F64 | NativeTy::Bool | NativeTy::Heap => 64,
         }
     }
 
@@ -92,6 +102,7 @@ impl NativeTy {
             NativeTy::F32 => 8,
             NativeTy::F64 => 9,
             NativeTy::Bool => 10,
+            NativeTy::Heap => 11,
         }
     }
 }
@@ -121,7 +132,16 @@ fn native_ty(ty: &RtType) -> Option<NativeTy> {
         // A boolean is a 0/1 i64 in registers but its own native type, so it
         // boxes/unboxes as `Value::Bool` at the VM boundary.
         RtType::Prim(PrimTy::Bool) => Some(NativeTy::Bool),
-        _ => None,
+        // Heap values: the kernel holds them opaquely (as a borrowed pointer in
+        // B1) and only passes them to method-call dispatch.
+        RtType::Prim(PrimTy::Str | PrimTy::Bytes | PrimTy::Map | PrimTy::Record | PrimTy::Type)
+        | RtType::Tuple(_)
+        | RtType::List
+        | RtType::Adt { .. }
+        | RtType::Native { .. }
+        | RtType::Fn { .. } => Some(NativeTy::Heap),
+        // `*T` raw pointers, `_`/type params (`Any`), and `unit` aren't handled.
+        RtType::Ptr | RtType::Any | RtType::Unit => None,
     }
 }
 
@@ -153,23 +173,13 @@ fn float_binop_ok(op: BinOpKind) -> bool {
 /// `Float` builtin (primitive method dispatch can't be shadowed), so matching on
 /// the receiver's native type plus the name is sound. `Int::abs` is excluded —
 /// it raises on `i64::MIN`, so it isn't in this cut.
-fn numeric_intrinsic(recv: NativeTy, method: &str) -> Option<NativeTy> {
+pub(crate) fn numeric_intrinsic(recv: NativeTy, method: &str) -> Option<NativeTy> {
     match (recv, method) {
         (NativeTy::I64, "to_float") => Some(NativeTy::F64),
         (NativeTy::F64, "to_int") => Some(NativeTy::I64),
         (NativeTy::F64, "floor" | "ceil" | "round" | "abs" | "sqrt") => Some(NativeTy::F64),
         _ => None,
     }
-}
-
-/// Whether `method` names a numeric intrinsic for *some* receiver. Used by the
-/// structural gate (before register types are known); the receiver-specific
-/// validity is enforced in [`register_types`] once inference types the receiver.
-fn is_intrinsic_name(method: &str) -> bool {
-    matches!(
-        method,
-        "to_float" | "to_int" | "floor" | "ceil" | "round" | "abs" | "sqrt"
-    )
 }
 
 /// The result of analysing a function for compilation, produced once by
@@ -263,7 +273,26 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
             }
         }
     }
-    let types = register_types(function, source)?;
+    let inferred = register_types(function, source)?;
+
+    // B1: a method call's result must type to a native value. A heap result (or
+    // an unused/untypeable one, left as `None`) isn't handled yet — fall back.
+    for block in &function.blocks {
+        for inst in &block.insts {
+            if let InstKind::MethodCall { dst, .. } = &inst.kind {
+                match inferred[dst.0 as usize] {
+                    Some(t) if !t.is_heap() => {}
+                    _ => return None,
+                }
+            }
+        }
+    }
+    // Everything else untyped is dead; default it. Heap registers (always a
+    // borrowed `*const Value` in B1) are fine as method receivers/args.
+    let types: Vec<NativeTy> = inferred
+        .iter()
+        .map(|t| t.unwrap_or(NativeTy::I64))
+        .collect();
 
     // Type-level checks over every operation.
     for block in &function.blocks {
@@ -273,6 +302,10 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                     // Binary operands must share a native type (no mixing).
                     let (lt, rt) = (types[lhs.0 as usize], types[rhs.0 as usize]);
                     if lt != rt {
+                        return None;
+                    }
+                    // Heap operators (e.g. string `+`) aren't compiled.
+                    if lt.is_heap() {
                         return None;
                     }
                     if lt.is_float() && !float_binop_ok(*op) {
@@ -320,6 +353,10 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
         }
     }
     let (params, ret) = signature_types_from(function, &types);
+    // A heap return would need owned-heap boxing (B2); not handled in B1.
+    if ret.is_heap() {
+        return None;
+    }
     Some(Analysis {
         types,
         params,
@@ -328,33 +365,65 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
     })
 }
 
-/// Infers the native type of every register by fixpoint from the seeds (params
-/// and constants) through copies and arithmetic. Returns `None` if a register
-/// is used with two conflicting types (invalid code the JIT won't touch). Dead
-/// registers that never receive a type default to `i64` (their type is unused).
-fn register_types(function: &Function, source: &dyn FnSource) -> Option<Vec<NativeTy>> {
+/// Infers each register's native type by a bidirectional fixpoint. Types flow
+/// forward from the seeds (params, constants, call results) and *backward* from
+/// uses — a binary op's operands share a type, a `Return`ed register is the
+/// function's return type, a branch condition is a `bool`, a call argument is
+/// the callee's parameter type. The backward flow is what types a general
+/// method call's result (whose type the JIT otherwise doesn't know): it is
+/// pinned by how the result is used. Returns `None` on a type conflict; a
+/// register that never gets a type stays `None` (dead, or — for a method result
+/// — a heap/unused result the caller [`analyze`] then rejects).
+fn register_types(function: &Function, source: &dyn FnSource) -> Option<Vec<Option<NativeTy>>> {
     let n = function.registers as usize;
     let mut types: Vec<Option<NativeTy>> = vec![None; n];
-    // Seed the parameters from their declared types.
     for (i, ty) in function.param_types.iter().enumerate() {
         types[i] = Some(native_ty(ty.as_ref()?)?);
     }
-    let set = |types: &mut [Option<NativeTy>], reg: usize, ty: NativeTy, changed: &mut bool| {
-        match types[reg] {
-            Some(existing) if existing != ty => false, // conflict
-            Some(_) => true,
-            None => {
-                types[reg] = Some(ty);
-                *changed = true;
-                true
-            }
-        }
+    let ret_native = function.ret_type.as_ref().and_then(native_ty);
+
+    // The declared native param types of a callee, for typing a call's args.
+    let param_native = |def: u32, i: usize| -> Option<NativeTy> {
+        source
+            .get(def)?
+            .param_types
+            .get(i)?
+            .as_ref()
+            .and_then(native_ty)
     };
+
     loop {
         let mut changed = false;
+        // Set `types[reg] = ty`, or signal a conflict. Written as a closure so
+        // each call can early-return `None` from `register_types` on conflict.
+        macro_rules! unify {
+            ($reg:expr, $ty:expr) => {{
+                let (reg, ty) = ($reg, $ty);
+                match types[reg] {
+                    Some(existing) if existing != ty => return None,
+                    Some(_) => {}
+                    None => {
+                        types[reg] = Some(ty);
+                        changed = true;
+                    }
+                }
+            }};
+        }
+        // Propagate a known type between two registers that must share one.
+        macro_rules! equate {
+            ($a:expr, $b:expr) => {{
+                let (a, b) = ($a, $b);
+                if let Some(t) = types[a] {
+                    unify!(b, t);
+                }
+                if let Some(t) = types[b] {
+                    unify!(a, t);
+                }
+            }};
+        }
         for block in &function.blocks {
             for inst in &block.insts {
-                let (reg, ty) = match &inst.kind {
+                match &inst.kind {
                     InstKind::Const { dst, value } => {
                         let ty = match value {
                             Constant::Float(_) => NativeTy::F64,
@@ -362,70 +431,75 @@ fn register_types(function: &Function, source: &dyn FnSource) -> Option<Vec<Nati
                             Constant::Int(_) | Constant::Unit => NativeTy::I64,
                             _ => return None,
                         };
-                        (dst.0 as usize, Some(ty))
+                        unify!(dst.0 as usize, ty);
                     }
-                    InstKind::Copy { dst, src } => (dst.0 as usize, types[src.0 as usize]),
-                    InstKind::Unary { dst, op, src } => {
-                        let ty = match op {
-                            // `!` is a logical negation (a bool); `~`/`-` keep
-                            // the operand's width.
-                            UnOp::Not => Some(NativeTy::Bool),
-                            UnOp::BitNot | UnOp::Neg => types[src.0 as usize],
-                        };
-                        (dst.0 as usize, ty)
-                    }
+                    InstKind::Copy { dst, src } => equate!(dst.0 as usize, src.0 as usize),
+                    InstKind::Unary { dst, op, src } => match op {
+                        // `!` is a logical negation (a bool); `~`/`-` keep the
+                        // operand's width (so the two registers share a type).
+                        UnOp::Not => unify!(dst.0 as usize, NativeTy::Bool),
+                        UnOp::BitNot | UnOp::Neg => equate!(dst.0 as usize, src.0 as usize),
+                    },
                     InstKind::Binary { dst, op, lhs, rhs } => {
-                        let ty = if is_comparison(*op) {
-                            Some(NativeTy::Bool) // a 0/1 boolean
+                        // Operands always share a type.
+                        equate!(lhs.0 as usize, rhs.0 as usize);
+                        if is_comparison(*op) {
+                            unify!(dst.0 as usize, NativeTy::Bool);
                         } else {
-                            types[lhs.0 as usize].or(types[rhs.0 as usize])
-                        };
-                        (dst.0 as usize, ty)
+                            // Arithmetic/bitwise: result shares the operand type.
+                            equate!(dst.0 as usize, lhs.0 as usize);
+                            equate!(dst.0 as usize, rhs.0 as usize);
+                        }
                     }
-                    // A call's result takes the callee's return native type; a
-                    // callee whose declared return isn't native makes this
-                    // function uncompilable (the result can't live in a register).
-                    InstKind::CallStatic { dst, def, .. } => {
-                        (dst.0 as usize, Some(call_result_ty(def.as_u32(), source)?))
+                    // A call's result takes the callee's declared return native
+                    // type; its args take the callee's param types.
+                    InstKind::CallStatic { dst, def, args, .. } => {
+                        unify!(dst.0 as usize, call_result_ty(def.as_u32(), source)?);
+                        for (i, arg) in args.iter().enumerate() {
+                            if let Some(t) = param_native(def.as_u32(), i) {
+                                unify!(arg.0 as usize, t);
+                            }
+                        }
                     }
-                    // A numeric intrinsic's result type follows the receiver's
-                    // native type. Revisit on a later pass if the receiver isn't
-                    // typed yet; an unsupported pair (e.g. `i64::abs`) makes the
-                    // function uncompilable.
+                    // A numeric intrinsic (`to_float`/`sqrt`/…) has a known
+                    // result type. Any other method dispatches through the VM;
+                    // its result type is pinned by how the result is used (the
+                    // backward rules above), not known here.
                     InstKind::MethodCall {
                         dst,
                         receiver,
                         method,
-                        ..
-                    } => match types[receiver.0 as usize] {
-                        None => continue,
-                        Some(recv) => (
-                            dst.0 as usize,
-                            Some(numeric_intrinsic(recv, method.as_str())?),
-                        ),
-                    },
-                    // `CheckType` has no destination.
-                    InstKind::CheckType { .. } => continue,
-                    _ => continue,
-                };
-                if let Some(ty) = ty
-                    && !set(&mut types, reg, ty, &mut changed)
-                {
-                    return None;
+                        args,
+                    } => {
+                        if args.is_empty()
+                            && let Some(recv) = types[receiver.0 as usize]
+                            && let Some(result) = numeric_intrinsic(recv, method.as_str())
+                        {
+                            unify!(dst.0 as usize, result);
+                        }
+                    }
+                    InstKind::CheckType { .. } => {}
+                    _ => {}
                 }
+            }
+            match &block.term {
+                Terminator::Return(reg) => {
+                    if let Some(rt) = ret_native {
+                        unify!(reg.0 as usize, rt);
+                    }
+                }
+                Terminator::Branch { cond, .. } => unify!(cond.0 as usize, NativeTy::Bool),
+                Terminator::BranchCmp { lhs, rhs, .. } => {
+                    equate!(lhs.0 as usize, rhs.0 as usize)
+                }
+                _ => {}
             }
         }
         if !changed {
             break;
         }
     }
-    // Dead registers (never typed) are never read as values; default them.
-    Some(
-        types
-            .into_iter()
-            .map(|t| t.unwrap_or(NativeTy::I64))
-            .collect(),
-    )
+    Some(types)
 }
 
 /// The `DefId` indices this function calls directly (each `CallStatic` names
@@ -492,14 +566,12 @@ fn inst_supported(kind: &InstKind) -> bool {
         // group-membership decision in `codegen`). `Def`/`Call` (a function used
         // as a value, or an indirect call) fall back to the interpreter.
         InstKind::CallStatic { type_args, .. } => type_args.is_empty(),
-        // A zero-arg numeric intrinsic (`x.to_float()`, `x.sqrt()`, …). A method
-        // on a primitive always resolves to the std builtin, so the name gates
-        // it here and the (receiver type, method) pair is validated once the
-        // receiver's native type is inferred (`register_types`). Any other
-        // method, or one with arguments, falls back.
-        InstKind::MethodCall { method, args, .. } => {
-            args.is_empty() && is_intrinsic_name(method.as_str())
-        }
+        // Any method call: a numeric intrinsic (`x.to_float()`, …) lowers inline,
+        // every other method dispatches through the VM trampoline. Whether the
+        // receiver/args/result actually type to native (B1) is decided by the
+        // type checks in `analyze`; `is_intrinsic_name`/`numeric_intrinsic` only
+        // pick the fast inline path.
+        InstKind::MethodCall { .. } => true,
         _ => false,
     }
 }

@@ -28,6 +28,7 @@ use cranelift::prelude::*;
 use cranelift_jit::JITModule;
 use cranelift_module::{FuncId, Linkage, Module};
 use xur_bytecode::{BinOpKind, Constant, Function, InstKind, Reg, Terminator, UnOp};
+use xur_span::Symbol;
 
 use crate::JitError;
 use crate::abi::{AbiTy, Helper};
@@ -461,7 +462,14 @@ pub(crate) fn build_wrapper(
         let mut args = vec![interp, out];
         for (i, pty) in param_tys.iter().enumerate() {
             let idx = b.ins().iconst(types::I32, i as i64);
-            let arg = if pty.is_float() {
+            let arg = if pty.is_heap() {
+                // A borrowed `*const Value` into the live frame (B1 never owns a
+                // heap value natively).
+                let call = b
+                    .ins()
+                    .call(helpers.get(Helper::RegValuePtr), &[frame, idx]);
+                b.inst_results(call)[0]
+            } else if pty.is_float() {
                 let call = b.ins().call(reg_f64_ref, &[frame, idx]);
                 let f = b.inst_results(call)[0];
                 if *pty == NativeTy::F32 {
@@ -540,18 +548,24 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
             let v = b.use_var(vars[src.0 as usize]);
             b.def_var(vars[dst.0 as usize], v);
         }
-        // A zero-arg numeric intrinsic on a native receiver (`x.to_float()`,
-        // `x.sqrt()`, …); analysis restricts which (receiver, method) pairs
-        // reach here.
+        // A method call: a zero-arg numeric intrinsic on a native receiver
+        // (`x.to_float()`, `x.sqrt()`, …) lowers to a native instruction; every
+        // other method dispatches through the VM trampoline.
         InstKind::MethodCall {
             dst,
             receiver,
             method,
-            ..
+            args,
         } => {
-            let x = b.use_var(vars[receiver.0 as usize]);
-            let v = emit_numeric_intrinsic(b, ctx, method.as_str(), x);
-            b.def_var(vars[dst.0 as usize], v);
+            if args.is_empty()
+                && crate::analysis::numeric_intrinsic(ctx.ty(*receiver), method.as_str()).is_some()
+            {
+                let x = b.use_var(vars[receiver.0 as usize]);
+                let v = emit_numeric_intrinsic(b, ctx, method.as_str(), x);
+                b.def_var(vars[dst.0 as usize], v);
+            } else {
+                emit_method(b, ctx, vars, *dst, *receiver, *method, args);
+            }
         }
         // A `check` against a register's own native type is a no-op natively.
         InstKind::CheckType { .. } => {}
@@ -829,45 +843,14 @@ fn emit_call(
         let call = b.ins().call(inner_ref, &call_args);
         (b.inst_results(call)[0], b.inst_results(call)[1])
     } else {
-        // Trampoline for an out-of-group callee: spill each argument into an
-        // 8-byte cell (an integer sign/zero-extended to i64, an f64 as its IEEE
-        // bits) with a parallel array of native kind tags, so the runtime
-        // rebuilds the right `Value`. The result comes back the same way and is
-        // narrowed to the dst's width.
-        let n = args.len();
-        let args_slot = b.create_sized_stack_slot(StackSlotData::new(
-            StackSlotKind::ExplicitSlot,
-            (n.max(1) * 8) as u32,
-            3,
-        ));
-        let kinds_slot = b.create_sized_stack_slot(StackSlotData::new(
-            StackSlotKind::ExplicitSlot,
-            (n.max(1) * 4) as u32,
-            2,
-        ));
-        for (i, arg) in args.iter().enumerate() {
-            let arg_ty = ctx.ty(*arg);
-            let v = b.use_var(vars[arg.0 as usize]);
-            let cell = if arg_ty == NativeTy::F32 {
-                b.ins().fpromote(types::F64, v) // store f32 as its f64 widening
-            } else if arg_ty.is_float() {
-                v
-            } else {
-                extend_to_i64(b, v, arg_ty)
-            };
-            b.ins()
-                .stack_store(ctx.ptr_ty, cell, args_slot, (i * 8) as i32);
-            let tag = b.ins().iconst(types::I32, arg_ty.tag() as i64);
-            b.ins()
-                .stack_store(ctx.ptr_ty, tag, kinds_slot, (i * 4) as i32);
-        }
+        // Trampoline for an out-of-group callee: marshal the args into cells +
+        // kind tags, hand the callee's DefId to the runtime, read the result.
+        let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, args);
         let result_slot =
             b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-        let args_addr = b.ins().stack_addr(ctx.ptr_ty, args_slot, 0);
-        let kinds_addr = b.ins().stack_addr(ctx.ptr_ty, kinds_slot, 0);
         let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
         let def_v = b.ins().iconst(types::I32, callee_def as i64);
-        let n_v = b.ins().iconst(types::I32, n as i64);
+        let n_v = b.ins().iconst(types::I32, args.len() as i64);
         let result_ty = ctx.ty(dst);
         let rk_v = b.ins().iconst(types::I32, result_ty.tag() as i64);
         let call = b.ins().call(
@@ -884,22 +867,7 @@ fn emit_call(
             ],
         );
         let ok = b.inst_results(call)[0];
-        let value = if result_ty.is_float() {
-            // The helper wrote an f64 (an f32 result as its f64 widening).
-            let f = b.ins().stack_load(ctx.ptr_ty, types::F64, result_slot, 0);
-            if result_ty == NativeTy::F32 {
-                b.ins().fdemote(types::F32, f)
-            } else {
-                f
-            }
-        } else {
-            let raw = b.ins().stack_load(ctx.ptr_ty, types::I64, result_slot, 0);
-            if result_ty.bits() < 64 {
-                b.ins().ireduce(result_ty.clif(), raw)
-            } else {
-                raw
-            }
-        };
+        let value = read_native_result(b, ctx, result_slot, result_ty);
         (ok, value)
     };
 
@@ -912,6 +880,126 @@ fn emit_call(
     b.switch_to_block(bail);
     emit_error_return(b, ctx);
 
+    b.switch_to_block(cont);
+    b.def_var(vars[dst.0 as usize], value);
+}
+
+/// Spills `args` into a stack slot of 8-byte cells plus a parallel `u32`
+/// kind-tag slot, for a trampoline (function- or method-) call. An `f32` stores
+/// its `f64` widening, an integer sign/zero-extends to i64, and a heap value
+/// stores its borrowed `*const Value` pointer (already a pointer-width int).
+/// Returns `(args_addr, kinds_addr)`.
+fn marshal_trampoline_args(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    args: &[Reg],
+) -> (Value, Value) {
+    let n = args.len();
+    let args_slot = b.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        (n.max(1) * 8) as u32,
+        3,
+    ));
+    let kinds_slot = b.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        (n.max(1) * 4) as u32,
+        2,
+    ));
+    for (i, arg) in args.iter().enumerate() {
+        let arg_ty = ctx.ty(*arg);
+        let v = b.use_var(vars[arg.0 as usize]);
+        let cell = if arg_ty == NativeTy::F32 {
+            b.ins().fpromote(types::F64, v)
+        } else if arg_ty.is_float() || arg_ty.is_heap() {
+            v
+        } else {
+            extend_to_i64(b, v, arg_ty)
+        };
+        b.ins()
+            .stack_store(ctx.ptr_ty, cell, args_slot, (i * 8) as i32);
+        let tag = b.ins().iconst(types::I32, arg_ty.tag() as i64);
+        b.ins()
+            .stack_store(ctx.ptr_ty, tag, kinds_slot, (i * 4) as i32);
+    }
+    (
+        b.ins().stack_addr(ctx.ptr_ty, args_slot, 0),
+        b.ins().stack_addr(ctx.ptr_ty, kinds_slot, 0),
+    )
+}
+
+/// Reads a trampoline call's native result from its slot, narrowing to the
+/// destination's width (`f32` via `fdemote`, a sub-64-bit int via `ireduce`).
+fn read_native_result(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    result_slot: cranelift::codegen::ir::StackSlot,
+    result_ty: NativeTy,
+) -> Value {
+    if result_ty.is_float() {
+        let f = b.ins().stack_load(ctx.ptr_ty, types::F64, result_slot, 0);
+        if result_ty == NativeTy::F32 {
+            b.ins().fdemote(types::F32, f)
+        } else {
+            f
+        }
+    } else {
+        let raw = b.ins().stack_load(ctx.ptr_ty, types::I64, result_slot, 0);
+        if result_ty.bits() < 64 {
+            b.ins().ireduce(result_ty.clif(), raw)
+        } else {
+            raw
+        }
+    }
+}
+
+/// Emits a method call `receiver.<method>(args)` dispatched through the VM
+/// trampoline (every method but an inline numeric intrinsic lands here). The
+/// receiver is marshalled as cell 0; the method name crosses as its interned
+/// `Symbol` id (an immediate `u32`), which the VM re-resolves O(1). The result
+/// is native in B1 (heap results fall back in `analyze`). A raise propagates
+/// like a call.
+fn emit_method(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    receiver: Reg,
+    method: Symbol,
+    args: &[Reg],
+) {
+    let mut cells = Vec::with_capacity(1 + args.len());
+    cells.push(receiver);
+    cells.extend_from_slice(args);
+    let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, &cells);
+    let result_slot =
+        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
+    let sym_v = b.ins().iconst(types::I32, method.as_u32() as i64);
+    let n_v = b.ins().iconst(types::I32, cells.len() as i64);
+    let result_ty = ctx.ty(dst);
+    let rk_v = b.ins().iconst(types::I32, result_ty.tag() as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::MethodCall),
+        &[
+            ctx.interp,
+            sym_v,
+            args_addr,
+            kinds_addr,
+            n_v,
+            result_addr,
+            rk_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let value = read_native_result(b, ctx, result_slot, result_ty);
+
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
     b.switch_to_block(cont);
     b.def_var(vars[dst.0 as usize], value);
 }

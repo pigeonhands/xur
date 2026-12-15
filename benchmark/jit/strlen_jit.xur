@@ -1,0 +1,18 @@
+// A loop that calls a string method (`len`, a heap-receiver method dispatched
+// through the VM) each iteration, with the loop and arithmetic compiled. The
+// win over the interpreter is modest -- every method call is a VM round-trip --
+// but the interspersed native work stays native. Result matches the interpreter.
+#[jit(always)]
+fn total_len(s: str, n: i64) -> i64 {
+    let acc = 0;
+    let i = 0;
+    while i < n {
+        acc = acc + s.len();
+        i = i + 1;
+    }
+    acc
+}
+
+fn main() {
+    std::io::println("{}", total_len("benchmark", 20000000));
+}

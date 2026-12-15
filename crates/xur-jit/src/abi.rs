@@ -31,6 +31,9 @@ pub enum Helper {
     RegI64,
     /// Reads a frame register as an f64. `(frame, reg) -> f64`.
     RegF64,
+    /// Returns a borrowed pointer to a frame register's `Value` (for a heap
+    /// receiver/arg the kernel passes opaquely). `(frame, reg) -> *const Value`.
+    RegValuePtr,
     /// Boxes an integer result. `(out, bits, byte_width, signed)`.
     ReturnInt,
     /// Boxes an f64 result. `(out, v)`.
@@ -46,6 +49,13 @@ pub enum Helper {
     /// The call trampoline for an out-of-group callee.
     /// `(interp, def, args, n, kinds, result, result_kind, out) -> ok`.
     Call,
+    /// The method-call trampoline: dispatches `recv.<method>(args)` through the
+    /// VM. `sym` is the method name's interned `Symbol` id (`Symbol::as_u32`), so
+    /// no string crosses and the VM re-resolves it O(1). Arg cell 0 is the
+    /// receiver; `kinds` tags each cell (a heap cell holds a borrowed
+    /// `*const Value`). `(interp, sym, args, kinds, n, result, result_kind,
+    /// out) -> ok`.
+    MethodCall,
     /// Rounds half away from zero (`f64::round`). `(x) -> x`.
     Fround,
     /// The float remainder `a % b`. `(a, b) -> r`.
@@ -59,9 +69,10 @@ pub enum Helper {
 impl Helper {
     /// Every helper, for declaring them all up front. In variant-declaration
     /// order, so `self as usize` indexes it (relied on by codegen's cache).
-    pub const ALL: [Helper; 13] = [
+    pub const ALL: [Helper; 15] = [
         Helper::RegI64,
         Helper::RegF64,
+        Helper::RegValuePtr,
         Helper::ReturnInt,
         Helper::ReturnFloat,
         Helper::ReturnF32,
@@ -69,6 +80,7 @@ impl Helper {
         Helper::Raise,
         Helper::RaiseInt,
         Helper::Call,
+        Helper::MethodCall,
         Helper::Fround,
         Helper::Frem,
         Helper::Enter,
@@ -80,6 +92,7 @@ impl Helper {
         match self {
             Helper::RegI64 => "xur_jit_reg_i64",
             Helper::RegF64 => "xur_jit_reg_f64",
+            Helper::RegValuePtr => "xur_jit_reg_value_ptr",
             Helper::ReturnInt => "xur_jit_return_int",
             Helper::ReturnFloat => "xur_jit_return_float",
             Helper::ReturnF32 => "xur_jit_return_f32",
@@ -87,6 +100,7 @@ impl Helper {
             Helper::Raise => "xur_jit_raise",
             Helper::RaiseInt => "xur_jit_raise_int",
             Helper::Call => "xur_jit_call",
+            Helper::MethodCall => "xur_jit_method_call",
             Helper::Fround => "xur_jit_fround",
             Helper::Frem => "xur_jit_frem",
             Helper::Enter => "xur_jit_enter",
@@ -98,7 +112,7 @@ impl Helper {
     pub fn params(self) -> &'static [AbiTy] {
         use AbiTy::*;
         match self {
-            Helper::RegI64 | Helper::RegF64 => &[Ptr, I32],
+            Helper::RegI64 | Helper::RegF64 | Helper::RegValuePtr => &[Ptr, I32],
             Helper::ReturnInt => &[Ptr, I64, I32, I8],
             Helper::ReturnFloat => &[Ptr, F64],
             Helper::ReturnF32 => &[Ptr, F32],
@@ -106,6 +120,7 @@ impl Helper {
             Helper::Raise => &[Ptr, Ptr, Ptr],
             Helper::RaiseInt => &[Ptr, Ptr, Ptr, I64],
             Helper::Call => &[Ptr, I32, Ptr, I32, Ptr, Ptr, I32, Ptr],
+            Helper::MethodCall => &[Ptr, I32, Ptr, Ptr, I32, Ptr, I32, Ptr],
             Helper::Fround => &[F64],
             Helper::Frem => &[F64, F64],
             Helper::Enter => &[Ptr, Ptr],
@@ -118,7 +133,8 @@ impl Helper {
         match self {
             Helper::RegI64 => Some(AbiTy::I64),
             Helper::RegF64 | Helper::Fround | Helper::Frem => Some(AbiTy::F64),
-            Helper::Call | Helper::Enter => Some(AbiTy::I8),
+            Helper::RegValuePtr => Some(AbiTy::Ptr),
+            Helper::Call | Helper::MethodCall | Helper::Enter => Some(AbiTy::I8),
             Helper::ReturnInt
             | Helper::ReturnFloat
             | Helper::ReturnF32

@@ -1,0 +1,23 @@
+// Method calls on heap receivers (here, strings) compile under the JIT. The JIT
+// doesn't need to understand heap types: the receiver and any heap arguments are
+// borrowed from the live frame and dispatched through the VM's method dispatch,
+// while the surrounding control flow and the native (int/bool) results stay
+// compiled. The result register's type is inferred from how it is used -- here
+// `.len()` feeds an `i64` comparison and the return, `.contains(..)` feeds an
+// `if`. The same code runs in the interpreter without the `jit` feature.
+
+#[jit(always)]
+fn longest(a: str, b: str) -> i64 {
+    if a.len() > b.len() { a.len() } else { b.len() }
+}
+
+#[jit(always)]
+fn mentions(text: str, name: str) -> bool {
+    text.contains(name)
+}
+
+fn main() {
+    std::io::println("{}", longest("hello", "hi")); // 5
+    std::io::println("{}", mentions("hello world", "world")); // true
+    std::io::println("{}", mentions("hello world", "xyz")); // false
+}

@@ -1417,8 +1417,94 @@ pub(crate) mod jit_abi {
             5 => Some((false, 2)),
             6 => Some((false, 4)),
             7 => Some((false, 8)),
-            _ => None, // 8 = f64
+            _ => None, // 8/9 = f32/f64, 10 = bool, 11 = heap
         }
+    }
+
+    /// Rebuilds a `Value` from a trampoline arg cell + its kind tag (see
+    /// `NativeTy::tag`). A heap cell (tag 11) holds a `*const Value` borrowed
+    /// from the live frame, which we clone.
+    ///
+    /// # Safety
+    /// A heap cell's `raw` must be a live `*const Value` (the JIT emits tag 11
+    /// only for a register typed `Heap`, borrowed from the frame).
+    unsafe fn rebuild_value(raw: i64, tag: u32) -> Value {
+        match jit_int_kind(tag) {
+            Some((signed, byte_width)) => {
+                let value = if signed {
+                    raw as i128
+                } else {
+                    (raw as u64) as i128
+                };
+                Value::Int(xur_runtime::IntValue::wrap(value, signed, byte_width))
+            }
+            None if tag == 8 => Value::Float(xur_runtime::FloatValue::F32(
+                f64::from_bits(raw as u64) as f32,
+            )),
+            None if tag == 10 => Value::Bool(raw != 0),
+            // SAFETY: the caller guarantees a live borrowed `*const Value`.
+            None if tag == 11 => unsafe { (*(raw as usize as *const Value)).clone() },
+            None => Value::float(f64::from_bits(raw as u64)), // tag 9
+        }
+    }
+
+    /// Rebuilds the `n` argument `Value`s of a trampoline call.
+    ///
+    /// # Safety
+    /// `args`/`kinds` must point at `n` valid cells, heap cells at live
+    /// `*const Value`s (the JIT's lowering guarantees this).
+    unsafe fn rebuild_args(args: *const i64, kinds: *const u32, n: u32) -> Vec<Value> {
+        (0..n as usize)
+            .map(|i| unsafe { rebuild_value(*args.add(i), *kinds.add(i)) })
+            .collect()
+    }
+
+    /// Writes a trampoline call's successful result to `*result` per
+    /// `result_kind`, or a type-mismatch error to `*out`; returns the `ok` flag.
+    fn write_native_result(result: *mut i64, result_kind: u32, value: Value, out: *mut u8) -> u8 {
+        let is_float = matches!(result_kind, 8 | 9);
+        let is_bool = result_kind == 10;
+        match value {
+            Value::Int(iv) if !is_float && !is_bool => {
+                // SAFETY: `result` is the caller's result slot; it narrows the
+                // i64 bits to the result width.
+                unsafe { *result = iv.to_i128() as i64 };
+                1
+            }
+            Value::Float(fv) if is_float => {
+                unsafe { *result = fv.as_f64().to_bits() as i64 };
+                1
+            }
+            Value::Bool(b) if is_bool => {
+                unsafe { *result = b as i64 };
+                1
+            }
+            _ => {
+                let expected = if is_float {
+                    "a float"
+                } else if is_bool {
+                    "a bool"
+                } else {
+                    "an integer"
+                };
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe {
+                    (out as *mut RunResult<Value>).write(Err(RuntimeError::new(format!(
+                        "jit call expected {expected} result"
+                    ))));
+                };
+                0
+            }
+        }
+    }
+
+    /// A borrowed `*const Value` for frame register `reg`, for a heap receiver/
+    /// arg the compiled code forwards opaquely. Valid while the frame lives (the
+    /// whole compiled call); the compiled code only hands it to helpers.
+    extern "C" fn reg_value_ptr(frame: *mut u8, reg: u32) -> *const Value {
+        // SAFETY: as in `reg_i64`.
+        let frame = unsafe { &*(frame as *const Frame) };
+        &frame.regs[reg as usize]
     }
 
     /// Calls the Xur function `def` with `n` arguments, reusing the normal VM
@@ -1443,31 +1529,8 @@ pub(crate) mod jit_abi {
         // SAFETY: `interp` is the live `*mut Interp` the VM passed for this
         // compiled call; it is not otherwise borrowed during the call.
         let interp = unsafe { &mut *(interp as *mut Interp) };
-        // SAFETY: `args`/`kinds` point at `n` contiguous cells in the caller's
-        // stack slots (see the JIT's `Call` lowering).
-        let args: Vec<Value> = (0..n as usize)
-            .map(|i| {
-                let raw = unsafe { *args.add(i) };
-                let tag = unsafe { *kinds.add(i) };
-                match jit_int_kind(tag) {
-                    Some((signed, byte_width)) => {
-                        let value = if signed {
-                            raw as i128
-                        } else {
-                            (raw as u64) as i128
-                        };
-                        Value::Int(xur_runtime::IntValue::wrap(value, signed, byte_width))
-                    }
-                    // Tag 8 = f32 (passed as its f64 widening), 9 = f64, 10 = bool.
-                    None if tag == 8 => Value::Float(xur_runtime::FloatValue::F32(f64::from_bits(
-                        raw as u64,
-                    )
-                        as f32)),
-                    None if tag == 10 => Value::Bool(raw != 0),
-                    None => Value::float(f64::from_bits(raw as u64)),
-                }
-            })
-            .collect();
+        // SAFETY: `args`/`kinds` point at `n` cells (see the JIT's `Call` lowering).
+        let args = unsafe { rebuild_args(args, kinds, n) };
         let def = DefId::from_u32(def);
         // `maybe_decorated` + `call_value` reproduce a bytecode `Def` + `Call`
         // exactly (including decorators), so this matches the interpreter.
@@ -1475,44 +1538,49 @@ pub(crate) mod jit_abi {
             Ok(callee) => interp.call_value(&callee, &args, Vec::new(), Span::default()),
             Err(e) => Err(e),
         };
-        let result_is_float = matches!(result_kind, 8 | 9);
-        let result_is_bool = result_kind == 10;
         match outcome {
-            Ok(Value::Int(iv)) if !result_is_float && !result_is_bool => {
-                // SAFETY: `result` is the caller's result slot; the caller
-                // narrows the i64 bits to the result width.
-                unsafe { *result = iv.to_i128() as i64 };
-                1
-            }
-            Ok(Value::Float(fv)) if result_is_float => {
-                // SAFETY: as above; the f64 is written as its IEEE bits, which
-                // the caller reads back with an f64 stack load.
-                unsafe { *result = fv.as_f64().to_bits() as i64 };
-                1
-            }
-            Ok(Value::Bool(b)) if result_is_bool => {
-                // SAFETY: as above; the caller reads it back as a 0/1 i64.
-                unsafe { *result = b as i64 };
-                1
-            }
-            Ok(_) => {
-                let expected = if result_is_float {
-                    "a float"
-                } else if result_is_bool {
-                    "a bool"
-                } else {
-                    "an integer"
-                };
-                // SAFETY: `out` is the caller's result slot; it returns at once.
-                unsafe {
-                    (out as *mut RunResult<Value>).write(Err(RuntimeError::new(format!(
-                        "jit call expected {expected} result"
-                    ))));
-                };
+            Ok(value) => write_native_result(result, result_kind, value, out),
+            // SAFETY: `out` is the caller's result slot; it returns at once.
+            Err(e) => {
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
                 0
             }
+        }
+    }
+
+    /// Dispatches `recv.<name>(args)` through the VM's method dispatch, for a
+    /// method the JIT doesn't inline. Arg cell 0 is the receiver; the rest are
+    /// the method arguments. Result and raise are handled exactly as [`call`].
+    #[allow(clippy::too_many_arguments)]
+    extern "C" fn method_call(
+        interp: *mut u8,
+        sym: u32,
+        args: *const i64,
+        kinds: *const u32,
+        n: u32,
+        result: *mut i64,
+        result_kind: u32,
+        out: *mut u8,
+    ) -> u8 {
+        // SAFETY: as in `call`.
+        let interp = unsafe { &mut *(interp as *mut Interp) };
+        // The JIT passes the method name's interned `Symbol` id, which it read
+        // from the bytecode (see `emit_method`), so this re-resolves it O(1).
+        let method = xur_span::Symbol::from_u32(sym);
+        // SAFETY: as in `call`; cell 0 is the receiver.
+        let values = unsafe { rebuild_args(args, kinds, n) };
+        let Some((recv, method_args)) = values.split_first() else {
+            // Every method call has a receiver, so this is unreachable.
+            unsafe {
+                (out as *mut RunResult<Value>)
+                    .write(Err(RuntimeError::new("jit method call with no receiver")));
+            };
+            return 0;
+        };
+        match interp.call_method(recv.clone(), method, method_args, Span::default()) {
+            Ok(value) => write_native_result(result, result_kind, value, out),
             Err(e) => {
-                // SAFETY: as above.
+                // SAFETY: as in `call`.
                 unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
                 0
             }
@@ -1573,6 +1641,7 @@ pub(crate) mod jit_abi {
         vec![
             (Helper::RegI64.name(), reg_i64 as *const u8),
             (Helper::RegF64.name(), reg_f64 as *const u8),
+            (Helper::RegValuePtr.name(), reg_value_ptr as *const u8),
             (Helper::ReturnInt.name(), return_int as *const u8),
             (Helper::ReturnFloat.name(), return_float as *const u8),
             (Helper::ReturnF32.name(), return_f32 as *const u8),
@@ -1580,6 +1649,7 @@ pub(crate) mod jit_abi {
             (Helper::Raise.name(), raise as *const u8),
             (Helper::RaiseInt.name(), raise_int as *const u8),
             (Helper::Call.name(), call as *const u8),
+            (Helper::MethodCall.name(), method_call as *const u8),
             (Helper::Fround.name(), fround as *const u8),
             (Helper::Frem.name(), frem as *const u8),
             (Helper::Enter.name(), enter as *const u8),

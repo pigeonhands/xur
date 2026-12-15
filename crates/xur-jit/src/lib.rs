@@ -296,6 +296,22 @@ mod tests {
         1
     }
     extern "C" fn test_exit(_interp: *mut u8) {}
+    // A stub so a compiled method trampoline links; the compile-only tests here
+    // never invoke it (real dispatch is exercised by the xur-vm e2e tests).
+    #[allow(clippy::too_many_arguments)]
+    extern "C" fn test_method_call(
+        _interp: *mut u8,
+        _sym: u32,
+        _args: *const i64,
+        _kinds: *const u32,
+        _n: u32,
+        result: *mut i64,
+        _result_kind: u32,
+        _out: *mut u8,
+    ) -> u8 {
+        unsafe { *result = 0 };
+        1
+    }
 
     fn jit() -> Jit {
         Jit::new(&[
@@ -305,6 +321,7 @@ mod tests {
             (Helper::RaiseInt.name(), test_raise_int as *const u8),
             (Helper::Enter.name(), test_enter as *const u8),
             (Helper::Exit.name(), test_exit as *const u8),
+            (Helper::MethodCall.name(), test_method_call as *const u8),
         ])
         .expect("the host is supported by Cranelift")
     }
@@ -425,11 +442,13 @@ mod tests {
     }
 
     #[test]
-    fn an_int_abs_intrinsic_is_unsupported() {
-        // `i64::abs` raises on overflow, so it is not a kernel intrinsic: a
-        // `MethodCall` to it makes the function uncompilable (it falls back).
-        // `f64` intrinsics (to_float/sqrt/…) are covered by the xur-vm e2e
-        // tests, which can exercise the real f64 ABI.
+    fn an_int_abs_method_compiles_through_the_trampoline() {
+        // `i64::abs` isn't a kernel *inline* intrinsic (it raises on overflow),
+        // but it still compiles: a `MethodCall` with a native result dispatches
+        // through the VM method trampoline, which reproduces the raise. The
+        // result register is typed `i64` here by the `Return`. Execution (incl.
+        // the `i64::MIN` raise) is covered by the xur-vm e2e tests, which wire up
+        // the real trampoline ABI.
         let mut jit = jit();
         let f = int_fn(
             1,
@@ -443,7 +462,7 @@ mod tests {
             Reg(1),
         );
         let source = TestFns(HashMap::from([(0u32, f)]));
-        assert!(jit.compile_group(0, &source).is_err());
+        assert!(jit.compile_group(0, &source).is_ok());
     }
 
     #[test]
