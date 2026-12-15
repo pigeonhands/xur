@@ -1,0 +1,13 @@
+// `f32` arithmetic compiles to native single-precision instructions under the
+// JIT. Note that a float literal is `f64`, so an f32 expression that mixes one
+// in (`x * 2.0`) falls back to the interpreter — keep f32 work among f32 values
+// (parameters, as here). Without the `jit` feature the result is identical.
+
+#[jit(always)]
+fn dot(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    ax * bx + ay * by
+}
+
+fn main() {
+    std::io::println("{}", dot(1.0, 2.0, 3.0, 4.0)); // 1*3 + 2*4 = 11
+}

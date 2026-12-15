@@ -33,8 +33,8 @@ use crate::analysis::{Analysis, NativeTy};
 use crate::loops::RangeLoops;
 use crate::{
     HELPER_CALL, HELPER_ENTER, HELPER_EXIT, HELPER_FREM, HELPER_FROUND, HELPER_RAISE,
-    HELPER_RAISE_INT, HELPER_REG_F64, HELPER_REG_I64, HELPER_RETURN_FLOAT, HELPER_RETURN_INT,
-    JitError,
+    HELPER_RAISE_INT, HELPER_REG_F64, HELPER_REG_I64, HELPER_RETURN_F32, HELPER_RETURN_FLOAT,
+    HELPER_RETURN_INT, JitError,
 };
 
 /// The error message the interpreter (`xur-vm` `ops.rs`) raises for `x / 0`.
@@ -165,6 +165,7 @@ fn extend_to_i64(b: &mut FunctionBuilder, v: Value, ty: NativeTy) -> Value {
 fn typed_zero(b: &mut FunctionBuilder, ty: NativeTy) -> Value {
     match ty {
         NativeTy::F64 => b.ins().f64const(0.0),
+        NativeTy::F32 => b.ins().f32const(0.0),
         _ => b.ins().iconst(ty.clif(), 0), // any integer width
     }
 }
@@ -480,6 +481,11 @@ pub(crate) fn build_wrapper(
     ret_float_sig.params.push(AbiParam::new(types::F64));
     let ret_float_id = declare_import(module, HELPER_RETURN_FLOAT, &ret_float_sig)?;
 
+    let mut ret_f32_sig = module.make_signature();
+    ret_f32_sig.params.push(AbiParam::new(ptr));
+    ret_f32_sig.params.push(AbiParam::new(types::F32));
+    let ret_f32_id = declare_import(module, HELPER_RETURN_F32, &ret_f32_sig)?;
+
     ctx.func.signature = sig;
     ctx.func.name = UserFuncName::user(0, wrapper_id.as_u32());
 
@@ -489,6 +495,7 @@ pub(crate) fn build_wrapper(
         let reg_f64_ref = module.declare_func_in_func(reg_f64_id, b.func);
         let ret_int_ref = module.declare_func_in_func(ret_int_id, b.func);
         let ret_float_ref = module.declare_func_in_func(ret_float_id, b.func);
+        let ret_f32_ref = module.declare_func_in_func(ret_f32_id, b.func);
         let inner_ref = module.declare_func_in_func(inner_id, b.func);
 
         let entry = b.create_block();
@@ -506,7 +513,12 @@ pub(crate) fn build_wrapper(
             let idx = b.ins().iconst(types::I32, i as i64);
             let arg = if pty.is_float() {
                 let call = b.ins().call(reg_f64_ref, &[frame, idx]);
-                b.inst_results(call)[0]
+                let f = b.inst_results(call)[0];
+                if *pty == NativeTy::F32 {
+                    b.ins().fdemote(types::F32, f)
+                } else {
+                    f
+                }
             } else {
                 let call = b.ins().call(reg_i64_ref, &[frame, idx]);
                 let raw = b.inst_results(call)[0];
@@ -529,7 +541,9 @@ pub(crate) fn build_wrapper(
         // Box the inner result: an f64 directly, or an integer extended to i64
         // (per its signedness) with its byte width + signedness for `IntValue`.
         b.switch_to_block(ok_block);
-        if ret_ty.is_float() {
+        if ret_ty == NativeTy::F32 {
+            b.ins().call(ret_f32_ref, &[out, value]);
+        } else if ret_ty.is_float() {
             b.ins().call(ret_float_ref, &[out, value]);
         } else {
             let bits = extend_to_i64(&mut b, value, ret_ty);
@@ -882,7 +896,9 @@ fn emit_call(
         for (i, arg) in args.iter().enumerate() {
             let arg_ty = ctx.ty(*arg);
             let v = b.use_var(vars[arg.0 as usize]);
-            let cell = if arg_ty.is_float() {
+            let cell = if arg_ty == NativeTy::F32 {
+                b.ins().fpromote(types::F64, v) // store f32 as its f64 widening
+            } else if arg_ty.is_float() {
                 v
             } else {
                 extend_to_i64(b, v, arg_ty)
@@ -917,8 +933,13 @@ fn emit_call(
         );
         let ok = b.inst_results(call)[0];
         let value = if result_ty.is_float() {
-            b.ins()
-                .stack_load(ctx.ptr_ty, result_ty.clif(), result_slot, 0)
+            // The helper wrote an f64 (an f32 result as its f64 widening).
+            let f = b.ins().stack_load(ctx.ptr_ty, types::F64, result_slot, 0);
+            if result_ty == NativeTy::F32 {
+                b.ins().fdemote(types::F32, f)
+            } else {
+                f
+            }
         } else {
             let raw = b.ins().stack_load(ctx.ptr_ty, types::I64, result_slot, 0);
             if result_ty.bits() < 64 {

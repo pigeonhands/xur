@@ -38,8 +38,11 @@ pub const HELPER_REG_F64: &str = "xur_jit_reg_f64";
 /// result sign/zero-extended to i64) at `byte_width` ∈ {1,2,4,8} and `signed`.
 /// `fn(out, bits, byte_width, signed)`.
 pub const HELPER_RETURN_INT: &str = "xur_jit_return_int";
-/// Writes `Ok(Value::float(v))` into the result slot. `fn(out, v)`.
+/// Writes `Ok(Value::float(v))` (an f64) into the result slot. `fn(out, v)`.
 pub const HELPER_RETURN_FLOAT: &str = "xur_jit_return_float";
+/// Writes `Ok(Value::Float(FloatValue::F32(v)))` into the result slot.
+/// `fn(out, v)`.
+pub const HELPER_RETURN_F32: &str = "xur_jit_return_f32";
 /// Writes `Err(RuntimeError::new(msg))` into the result slot, where `msg` is a
 /// `&str` passed as a `(ptr, len)` pair. `fn(out, ptr, len)`. The message is a
 /// `&'static str` in this crate's rodata, so its address stays valid; passing

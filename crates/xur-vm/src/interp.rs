@@ -1283,6 +1283,14 @@ pub(crate) mod jit_abi {
         unsafe { (out as *mut RunResult<Value>).write(Ok(Value::float(v))) };
     }
 
+    /// Writes `Ok(Value::Float(FloatValue::F32(v)))` into the result slot.
+    extern "C" fn return_f32(out: *mut u8, v: f32) {
+        // SAFETY: as in `return_int`.
+        unsafe {
+            (out as *mut RunResult<Value>).write(Ok(Value::Float(xur_runtime::FloatValue::F32(v))));
+        };
+    }
+
     /// Reconstructs the `&str` the compiled code passed as `(ptr, len)`.
     ///
     /// # Safety
@@ -1365,6 +1373,11 @@ pub(crate) mod jit_abi {
                         };
                         Value::Int(xur_runtime::IntValue::wrap(value, signed, byte_width))
                     }
+                    // Tag 8 = f32 (passed as its f64 widening), 9 = f64.
+                    None if tag == 8 => Value::Float(xur_runtime::FloatValue::F32(f64::from_bits(
+                        raw as u64,
+                    )
+                        as f32)),
                     None => Value::float(f64::from_bits(raw as u64)),
                 }
             })
@@ -1465,6 +1478,7 @@ pub(crate) mod jit_abi {
             (xur_jit::HELPER_REG_F64, reg_f64 as *const u8),
             (xur_jit::HELPER_RETURN_INT, return_int as *const u8),
             (xur_jit::HELPER_RETURN_FLOAT, return_float as *const u8),
+            (xur_jit::HELPER_RETURN_F32, return_f32 as *const u8),
             (xur_jit::HELPER_RAISE, raise as *const u8),
             (xur_jit::HELPER_RAISE_INT, raise_int as *const u8),
             (xur_jit::HELPER_CALL, call as *const u8),

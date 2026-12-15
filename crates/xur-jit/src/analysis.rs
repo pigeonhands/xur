@@ -29,6 +29,7 @@ pub(crate) enum NativeTy {
     U16,
     U32,
     U64,
+    F32,
     F64,
 }
 
@@ -40,12 +41,13 @@ impl NativeTy {
             NativeTy::I16 | NativeTy::U16 => types::I16,
             NativeTy::I32 | NativeTy::U32 => types::I32,
             NativeTy::I64 | NativeTy::U64 => types::I64,
+            NativeTy::F32 => types::F32,
             NativeTy::F64 => types::F64,
         }
     }
 
     pub(crate) fn is_float(self) -> bool {
-        matches!(self, NativeTy::F64)
+        matches!(self, NativeTy::F32 | NativeTy::F64)
     }
 
     /// Whether an integer type is signed (meaningless for floats; returns true).
@@ -61,7 +63,7 @@ impl NativeTy {
         match self {
             NativeTy::I8 | NativeTy::U8 => 8,
             NativeTy::I16 | NativeTy::U16 => 16,
-            NativeTy::I32 | NativeTy::U32 => 32,
+            NativeTy::I32 | NativeTy::U32 | NativeTy::F32 => 32,
             NativeTy::I64 | NativeTy::U64 | NativeTy::F64 => 64,
         }
     }
@@ -83,7 +85,8 @@ impl NativeTy {
             NativeTy::U16 => 5,
             NativeTy::U32 => 6,
             NativeTy::U64 => 7,
-            NativeTy::F64 => 8,
+            NativeTy::F32 => 8,
+            NativeTy::F64 => 9,
         }
     }
 }
@@ -109,8 +112,7 @@ fn native_ty(ty: &RtType) -> Option<NativeTy> {
     match ty {
         RtType::Prim(PrimTy::Int(k)) => Some(int(*k)),
         RtType::Prim(PrimTy::Float(FloatKind::F64)) => Some(NativeTy::F64),
-        // `f32` still interprets (added in a later step).
-        RtType::Prim(PrimTy::Float(FloatKind::F32)) => None,
+        RtType::Prim(PrimTy::Float(FloatKind::F32)) => Some(NativeTy::F32),
         // Booleans live as 0/1 i64s (comparison results already do).
         RtType::Prim(PrimTy::Bool) => Some(NativeTy::I64),
         _ => None,
@@ -268,6 +270,11 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                         return None;
                     }
                     if lt.is_float() && !float_binop_ok(*op) {
+                        return None;
+                    }
+                    // Float `%` uses an f64 helper; f32 `%` would need f32
+                    // rounding, so it falls back for now.
+                    if lt == NativeTy::F32 && *op == BinOpKind::Rem {
                         return None;
                     }
                 }

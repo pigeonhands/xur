@@ -1832,6 +1832,12 @@ fn jit_example_range_sum_runs() {
     assert_eq!(run(src), Ok("5050\n".into()));
 }
 
+#[test]
+fn jit_example_f32_dot_runs() {
+    let src = include_str!("../../../example/jit/f32_dot.xur");
+    assert_eq!(run(src), Ok("11\n".into()));
+}
+
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_numeric_intrinsics() {
@@ -2034,6 +2040,24 @@ fn jit_usize_round_trips() {
         fn f(n: usize) -> usize { n + 1 }
         fn main() { std::io::println(\"{}\", f(41)); }";
     assert_eq!(run(src), Ok("42\n".into()));
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "f should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_runs_compiled_f32_arithmetic() {
+    use std::sync::atomic::Ordering;
+    // All-f32 arithmetic (a float literal would be f64, mixing types and
+    // falling back, so the body uses only the f32 parameters).
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn f(a: f32, b: f32) -> f32 { a * b + a }
+        fn main() { std::io::println(\"{}\", f(2.0, 3.0)); }";
+    assert_eq!(run(src), Ok("8\n".into())); // 2*3 + 2
     assert!(
         crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
         "f should have run as native JIT code"
