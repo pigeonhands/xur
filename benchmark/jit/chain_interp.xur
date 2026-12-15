@@ -1,0 +1,19 @@
+// A loop whose body chains heap-RESULT string methods (to_upper -> trim ->
+// len): each iteration builds owned heap temporaries (in the spill area, dropped
+// automatically) while the loop and arithmetic stay native. As with `strlen`
+// the win is modest — the methods are VM round-trips — but the function compiles
+// instead of falling back wholesale. Result matches the interpreter.
+
+fn total(s: str, n: i64) -> i64 {
+    let acc = 0;
+    let i = 0;
+    while i < n {
+        acc = acc + s.to_upper().trim().len();
+        i = i + 1;
+    }
+    acc
+}
+
+fn main() {
+    std::io::println("{}", total("  hello  ", 5000000));
+}

@@ -41,9 +41,16 @@ Both halves of each pair print the same result; only the time differs.
 | `fmod` | 50M       |       ~1.0 s |      ~28 s  | **~28×**  |
 | `for`  | 200M      |       ~0.2 s |      ~15 s  | **~77×**  |
 | `strlen`| 20M      |       ~5.3 s |      ~6.0 s | **~1.1×** |
+| `chain` | 5M       |       ~4.4 s |      ~4.2 s | **~1.0×** |
 
 (The multipliers dropped a little from earlier because enabling LTO made the
 *interpreter* baseline faster; the native JIT times are unchanged.)
+
+`strlen` and `chain` are the method-bound extreme and barely move (`chain` even
+breaks even): each string method is a VM round-trip, and `chain`'s owned heap
+results add a `Value` clone/drop per step. They're here to show the JIT now
+*compiles* such code rather than bailing — the gain is everywhere these calls
+sit next to native work, not in a loop that is nothing but calls.
 
 The `loop` case compiles fully to native code: the dispatch loop, register
 moves, and i64 arithmetic all disappear. `mod` wins less because integer `%`
@@ -82,9 +89,17 @@ surrounding control flow and the native (int/float/bool) result stay compiled.
 The result register's type is inferred from how it is used. As `strlen` shows,
 a loop that is *mostly* method calls wins only slightly (each call is a VM
 round-trip); the value is coverage — a function stops falling back wholesale —
-plus keeping interspersed native work native. Heap *results* (a method that
-returns a string/list), heap operators (`a + b` on strings), and `Index`/`Field`
-on heap values still interpret.
+plus keeping interspersed native work native.
+
+Heap *results* compile too, so **method chains** (`s.to_upper().trim().len()`),
+string literals (`s.contains("x")`), and heap temporaries in loops stay
+compiled. An owned heap result lives in a native spill area of `Value` slots and
+is dropped automatically on every exit (including a raise); the JIT only moves
+pointers, with every `Value` clone/drop done by a VM helper (so it's memory-safe
+under AddressSanitizer). A heap `Copy` (a `let` binding) clones, so each owned
+value is independent. Heap *returns* (a function returning a `str`/list), heap
+operators (`a + b` on strings), and `Index`/`Field` on heap values still
+interpret.
 
 ## Adaptive auto-JIT
 
