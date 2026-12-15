@@ -680,6 +680,33 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
                     &[slot_ptr, heap.mask, bit_v, sym_v],
                 );
             }
+            // A bytes literal is an owned heap value. Its bytes are compile-time
+            // constants, so emit them as immediate stores into a stack buffer and
+            // have the VM copy them out — no pointer into the bytecode's `Arc`
+            // (which may not outlive the code), no rodata data object.
+            Constant::Bytes(bytes) => {
+                let heap = ctx
+                    .heap
+                    .expect("a Bytes const implies an owned-heap spill area");
+                let bit = heap.slots[dst.0 as usize].expect("a Bytes const dst is an owned slot");
+                let slot_ptr = b.use_var(vars[dst.0 as usize]);
+                let buf = b.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    bytes.len().max(1) as u32,
+                    0,
+                ));
+                for (i, &byte) in bytes.iter().enumerate() {
+                    let v = b.ins().iconst(types::I8, byte as i64);
+                    b.ins().stack_store(ctx.ptr_ty, v, buf, i as i32);
+                }
+                let buf_ptr = b.ins().stack_addr(ctx.ptr_ty, buf, 0);
+                let bit_v = b.ins().iconst(types::I32, bit as i64);
+                let len_v = b.ins().iconst(types::I32, bytes.len() as i64);
+                b.ins().call(
+                    ctx.helper(Helper::NewBytes),
+                    &[slot_ptr, heap.mask, bit_v, buf_ptr, len_v],
+                );
+            }
             _ => {
                 let v = match value {
                     Constant::Float(f) => b.ins().f64const(*f),

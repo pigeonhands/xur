@@ -1,0 +1,30 @@
+// Bytes literals compile under the JIT. A `b"..."` literal is a `Const` holding
+// the raw bytes; unlike a string literal (interned to a global symbol), the
+// JIT emits the bytes as immediate stores into a stack buffer and has the VM
+// copy them into an owned `bytes` value in the function's spill area — so no
+// pointer into the bytecode's storage is held, and non-printable bytes work.
+//
+// Without the `jit` feature the same code runs in the interpreter, identically.
+
+#[jit(always)]
+fn greeting() -> bytes {
+    b"hello"
+}
+
+#[jit(always)]
+fn magic() -> bytes {
+    // Non-printable bytes are fine — they are compile-time constants.
+    b"\x7fELF\x00"
+}
+
+#[jit(always)]
+fn size() -> i64 {
+    // A bytes literal chained into a method.
+    b"\x00\x01\x02\x03".len()
+}
+
+fn main() {
+    std::io::println("{}", greeting()); // b"hello"
+    std::io::println("{}", magic());    // b"\x7fELF\x00"
+    std::io::println("{}", size());     // 4
+}

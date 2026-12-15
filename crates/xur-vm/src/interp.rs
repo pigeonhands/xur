@@ -1969,6 +1969,16 @@ pub(crate) mod jit_abi {
         unsafe { jit_store_slot(slot, mask, bit, Value::str(s)) };
     }
 
+    /// Builds an owned `Value::bytes` by copying `len` bytes from `*src` (a stack
+    /// buffer the JIT filled with the literal's bytes) into owned-heap spill slot
+    /// `*slot`, setting bit `bit` of `*mask`.
+    extern "C" fn new_bytes(slot: *mut u8, mask: *mut u64, bit: u32, src: *const u8, len: u32) {
+        // SAFETY: `src` points at `len` valid bytes (the JIT's stack buffer).
+        let bytes = unsafe { std::slice::from_raw_parts(src, len as usize) }.to_vec();
+        // SAFETY: the JIT passes an owned slot + its mask (see `Const::Bytes`).
+        unsafe { jit_store_slot(slot, mask, bit, Value::bytes(bytes)) };
+    }
+
     /// Clones the `Value` at `*src` into owned-heap spill slot `*slot` (bit `bit`
     /// of `*mask` set). Lowers a heap `Copy`, so each owned register holds an
     /// independent value.
@@ -2082,6 +2092,7 @@ pub(crate) mod jit_abi {
             ),
             (Helper::SetField.name(), set_field as *const u8),
             (Helper::NewStr.name(), new_str as *const u8),
+            (Helper::NewBytes.name(), new_bytes as *const u8),
             (Helper::CloneSlot.name(), clone_slot as *const u8),
             (Helper::DropValues.name(), drop_values as *const u8),
             (Helper::Fround.name(), fround as *const u8),

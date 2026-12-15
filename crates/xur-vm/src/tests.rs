@@ -2430,6 +2430,54 @@ fn jit_field_assignment_in_a_loop() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_runs_compiled_bytes_literals() {
+    use std::sync::atomic::Ordering;
+    // A bytes literal is an owned heap value built by emitting its bytes as
+    // immediate stores into a stack buffer the VM copies out (including
+    // non-printable bytes and the empty literal).
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "
+        #[jit(always)]
+        fn lit() -> bytes { b\"hi\" }
+        #[jit(always)]
+        fn blen() -> i64 { b\"abc\\x00\\xff\".len() }
+        #[jit(always)]
+        fn empty() -> bytes { b\"\" }
+        fn main() {
+            std::io::println(\"{} {} {}\", lit(), blen(), empty());
+        }";
+    assert_eq!(run(src), Ok("b\"hi\" 5 b\"\"\n".into()));
+    assert!(
+        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        "the bytes-literal functions should run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_bytes_literal_in_a_loop() {
+    use std::sync::atomic::Ordering;
+    // A bytes literal built every iteration reuses one spill slot; the store
+    // drops the previous value and the final one drops on return.
+    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    let src = "#[jit(always)]
+        fn total(k: i64) -> i64 {
+            let sum = 0;
+            let i = 0;
+            while i < k {
+                let b = b\"abcd\";
+                sum = sum + b.len();
+                i = i + 1;
+            }
+            sum
+        }
+        fn main() { std::io::println(\"{}\", total(1000)); }";
+    assert_eq!(run(src), Ok("4000\n".into())); // 1000 * 4
+    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_heap_concat_in_a_loop() {
     use std::sync::atomic::Ordering;
     // An owned heap value produced by `+` every iteration reuses one spill slot,

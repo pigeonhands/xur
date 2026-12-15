@@ -496,7 +496,7 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 InstKind::SetField { dst, .. } => Some(dst.0),
                 InstKind::Const {
                     dst,
-                    value: Constant::Str(_),
+                    value: Constant::Str(_) | Constant::Bytes(_),
                 } => Some(dst.0),
                 _ => None,
             };
@@ -611,9 +611,8 @@ fn register_types(
                             Constant::Float(_) => NativeTy::F64,
                             Constant::Bool(_) => NativeTy::Bool,
                             Constant::Int(_) | Constant::Unit => NativeTy::I64,
-                            // A string literal is an owned heap value.
-                            Constant::Str(_) => NativeTy::Heap,
-                            _ => return None,
+                            // String and bytes literals are owned heap values.
+                            Constant::Str(_) | Constant::Bytes(_) => NativeTy::Heap,
                         };
                         unify!(dst.0 as usize, ty);
                     }
@@ -761,16 +760,17 @@ pub(crate) fn direct_callees(function: &Function) -> Vec<u32> {
 
 fn inst_supported(kind: &InstKind) -> bool {
     match kind {
-        // Int, float, bool, and (dead) unit literals, plus string literals (an
-        // owned heap `Value`, interned to a `Symbol` at build time). Bytes are
-        // still rejected.
+        // Int, float, bool and (dead) unit literals, plus string and bytes
+        // literals (owned heap `Value`s: a string interned to a `Symbol`, a
+        // bytes literal emitted as immediate stores into a stack buffer).
         InstKind::Const {
             value:
                 Constant::Int(_)
                 | Constant::Float(_)
                 | Constant::Unit
                 | Constant::Bool(_)
-                | Constant::Str(_),
+                | Constant::Str(_)
+                | Constant::Bytes(_),
             ..
         }
         | InstKind::Copy { .. } => true,

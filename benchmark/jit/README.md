@@ -169,7 +169,14 @@ slot). Because structs are by-value, a mutated struct *parameter* is promoted to
 a slot that is clone-initialised from the incoming value at entry, so the
 function mutates its own copy and the caller's struct is untouched. A
 *range-slice* index such as `s[1..3]` still falls back, because constructing the
-range is not yet a compiled instruction, and `bytes` literals still interpret.
+range is not yet a compiled instruction.
+
+**`bytes` literals** compile too: unlike a string literal (interned to a global
+symbol), a `b"..."` literal's bytes are emitted as immediate stores into a stack
+buffer the VM copies into an owned `bytes` value — so no pointer into the
+bytecode's storage is held. With list/tuple/map and bytes literals all
+compiling, heap-value *construction* is broadly covered; the main remaining heap
+operation that still interprets is a closure passed to a method.
 
 ## Adaptive auto-JIT
 

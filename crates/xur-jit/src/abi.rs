@@ -154,6 +154,12 @@ pub enum Helper {
     /// `(slot, mask, bit, sym)`.
     #[strum(serialize = "xur_jit_new_str")]
     NewStr,
+    /// Builds an owned `Value::bytes` by copying `len` bytes from `*src` (a stack
+    /// buffer the JIT fills with the literal's immediate bytes, so no program
+    /// `Arc` is borrowed) into spill slot `*slot` (dropping any live prior value)
+    /// and sets bit `bit` of `*mask`. `(slot, mask, bit, src, len)`.
+    #[strum(serialize = "xur_jit_new_bytes")]
+    NewBytes,
     /// Clones the `Value` at `*src` into owned spill slot `*slot` (dropping any
     /// live prior value) and sets bit `bit` of `*mask`. Lowers a `Copy` of a
     /// heap register, so each owned register holds an independent value (no
@@ -211,6 +217,7 @@ impl Helper {
             Helper::BuildCollection => &[I32, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::SetField => &[Ptr, I32, Ptr, Ptr, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::NewStr => &[Ptr, Ptr, I32, I32],
+            Helper::NewBytes => &[Ptr, Ptr, I32, Ptr, I32],
             Helper::CloneSlot => &[Ptr, Ptr, I32, Ptr],
             Helper::DropValues => &[Ptr, Ptr],
             Helper::Fround => &[F64],
@@ -248,6 +255,7 @@ impl Helper {
             | Helper::RaiseInt
             | Helper::RaiseCast
             | Helper::NewStr
+            | Helper::NewBytes
             | Helper::CloneSlot
             | Helper::DropValues
             | Helper::Exit => None,
