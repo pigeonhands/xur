@@ -54,6 +54,9 @@ struct ObfSpec {
     xur_passes: Vec<(String, XurPass)>,
     /// A progress subscriber, if installed with `on_progress`.
     on_progress: Option<ObfProgress>,
+    /// The report of the last `obfuscate` run (recorded name changes), for
+    /// `report`/`symbols_map`. `None` until the pipeline has run.
+    report: Option<hao_obf::Report>,
 }
 
 /// An obfuscation pipeline: start from [`new`] (empty) or [`all`] (the default
@@ -191,36 +194,36 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     // Clone the spec so the lock is released before the passes run.
                     let spec = o.0.lock().unwrap().clone();
                     let built = build(&spec);
-                    {
+                    let report = {
                         let mut m = module.0.lock().unwrap();
-                        match &spec.on_progress {
-                            // Route through `obfuscate_with` so each event reaches
-                            // the subscriber; a callback error is stashed (the sink
-                            // can't abort mid-run) and surfaced once the run ends.
-                            Some(body) => {
-                                let mut cb_err: Option<String> = None;
-                                let mut sink = |e: &hao_obf::pipeline::ProgressEvent| {
-                                    if cb_err.is_none()
-                                        && let Err(err) = body.call(e.clone())
-                                    {
-                                        cb_err = Some(err.to_string());
-                                    }
-                                };
-                                built
-                                    .obfuscate_with(&mut m, &mut sink)
-                                    .map_err(error_text)?;
-                                if let Some(err) = cb_err {
-                                    return Err(err);
-                                }
+                        // Always route through `obfuscate_with` (so the Report is
+                        // captured); with no subscriber the sink is a no-op. A
+                        // subscriber error is stashed — the sink can't abort
+                        // mid-run — and surfaced once the run ends.
+                        let mut cb_err: Option<String> = None;
+                        let mut sink = |e: &hao_obf::pipeline::ProgressEvent| {
+                            if let Some(body) = &spec.on_progress
+                                && cb_err.is_none()
+                                && let Err(err) = body.call(e.clone())
+                            {
+                                cb_err = Some(err.to_string());
                             }
-                            None => built.obfuscate(&mut m).map_err(error_text)?,
+                        };
+                        let report = built
+                            .obfuscate_with(&mut m, &mut sink)
+                            .map_err(error_text)?;
+                        if let Some(err) = cb_err {
+                            return Err(err);
                         }
-                    }
+                        report
+                    };
                     // Then the script-defined protections, over the (unlocked) module.
                     for (name, body) in &spec.xur_passes {
                         body.call(module.clone())
                             .map_err(|e| format!("xur protection `{name}`: {e}"))?;
                     }
+                    // Record the run's report for `report`/`symbols_map`.
+                    o.0.lock().unwrap().report = Some(report);
                     Ok(())
                 })()
             },
@@ -233,7 +236,23 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 let m = module.0.lock().unwrap();
                 built.write(&m).map_err(error_text)
             },
-        );
+        )
+        // The report of the last `obfuscate` run: the recorded name changes
+        // (`report.symbols`, each with `.old`/`.new`). Empty before a run.
+        .method("report", |o: &Obfuscator| -> hao_obf::Report {
+            o.0.lock().unwrap().report.clone().unwrap_or_default()
+        })
+        // The rename map of the last run as `old\tnew` lines (the contents of a
+        // `symbols.map` file), for a later `deob::rename_back`. Empty before a
+        // run or when nothing was renamed.
+        .method("symbols_map", |o: &Obfuscator| -> String {
+            o.0.lock()
+                .unwrap()
+                .report
+                .as_ref()
+                .map(|r| r.symbols_map())
+                .unwrap_or_default()
+        });
     }
 
     // hao-obf's reflected config records/enums (Constants, Rename, ControlFlow,

@@ -104,6 +104,26 @@ It only observes: it mustn't change the module. Chainable.
 .B write(module: Module) -> bytes
 Serialize the module, applying the protections' writer hooks (prefer over
 .BR Module.write ).
+.TP
+.B report() -> Report
+The report of the last
+.B obfuscate
+run:
+.B report.symbols
+is the recorded name changes, each with
+.B .old
+and
+.BR .new .
+Empty before a run.
+.TP
+.B symbols_map() -> str
+The last run's rename map as
+.B old\etnew
+lines (the contents of a
+.B symbols.map
+file), to feed a later
+.BR deob::rename_back .
+Empty before a run or when nothing was renamed.
 .SH SEE ALSO
 .BR xur.std.re.dotnet (7),
 .BR xur.std.re.dotnet.vm (7),
