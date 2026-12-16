@@ -82,6 +82,18 @@ impl std::fmt::Display for DotnetTypeDef {
 #[facet(opaque)]
 pub struct DotnetMethodEntry(pub(crate) Entry<Method>);
 
+/// A reference to another module/native library (`ModuleRef`), e.g. the scope
+/// of a P/Invoke import.
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+pub struct DotnetModuleRef(pub(crate) Entry<ModuleRef>);
+
+impl std::fmt::Display for DotnetModuleRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ModuleRef({})", self.0.get().name)
+    }
+}
+
 impl std::fmt::Display for DotnetMethodEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Method({})", self.0.get().name)

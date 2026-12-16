@@ -1,4 +1,4 @@
-.TH XUR.STD.RE.DOTNET.VM 7 "2026-12-06" "xur 0.1.11" "Xur Manual"
+.TH XUR.STD.RE.DOTNET.VM 7 "2026-12-16" "xur 0.1.14" "Xur Manual"
 .SH NAME
 xur.std.re.dotnet.vm \- statically evaluate .NET IL
 .SH DESCRIPTION
@@ -170,6 +170,52 @@ A stopped run's error is
 an error in
 .I f
 stops the run too, and is the run's error.
+.TP
+.B pinvoke(f: fn(ExternCall) -> Outcome) -> Options
+Call
+.I f
+for every P/Invoke
+.RB ( extern )
+method the run reaches, with the intercepted
+.BR ExternCall .
+.I f
+returns
+.B vm::extern_value(v)
+to supply a result,
+.B vm::extern_unknown()
+to leave the call unmodeled (the value becomes unknown, as without a hook),
+or
+.B vm::extern_bail()
+to abort the run. The VM never links or calls native code itself; this is how
+an embedder resolves native calls (e.g. to crack a decoder that P/Invokes into
+the OS). An error in
+.I f
+stops the run and is its error.
+.SH "ExternCall METHODS"
+.TP
+.B library() -> str
+.TQ
+.B entry_point() -> str
+The native library the import names (e.g.
+.BR kernel32.dll )
+and the imported symbol (the
+.B DllImport
+entry point).
+.TP
+.B args() -> [Value]
+The call's arguments, already folded to
+.B Value
+by the run.
+.SH "Outcome CONSTRUCTORS"
+.TP
+.B extern_value(value: Value) -> Outcome
+.TQ
+.B extern_unknown() -> Outcome
+.TQ
+.B extern_bail() -> Outcome
+A hook's result: supply
+.IR value ,
+leave the call unmodeled, or abort the run.
 .SH "Frame METHODS"
 .TP
 .B method() -> str
@@ -223,6 +269,13 @@ let traced = vm::options().on_step(|f| {
     if f.opcode() == "stloc.0" { f.set_stack(0, vm::i32(100)); }
 });
 vm::run_method_with(method, [vm::i32(3)], traced)?;
+
+// Intercept a P/Invoke: answer GetTickCount with a canned value.
+let hooked = vm::options().pinvoke(|call| {
+    if call.entry_point() == "GetTickCount" { vm::extern_value(vm::i32(42)) }
+    else { vm::extern_unknown() }
+});
+vm::run_method_with(caller, [], hooked)?;
 .fi
 .SH SEE ALSO
 .BR xur.std.re.dotnet (7),

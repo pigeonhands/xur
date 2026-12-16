@@ -1,0 +1,73 @@
+// Intercept a P/Invoke (native) call in hao-vm, from a script.
+//
+//     xur run example/re/dotnet/vm_pinvoke.xur
+//
+// vm::options().pinvoke(f) calls `f` for every extern/P-Invoke method a run
+// reaches, with the library, entry point and already-folded arguments. `f`
+// returns vm::extern_value(v) to supply a result, vm::extern_unknown() to
+// leave the call unmodeled, or vm::extern_bail() to abort the run. The VM
+// never links or calls native code itself — this is how an embedder resolves
+// `extern` calls (e.g. to crack a decoder that P/Invokes into the OS).
+
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::vm;
+
+// static class Clock {
+//     [DllImport("kernel32.dll")] static extern int GetTickCount();
+//     static int Caller() => GetTickCount() + 1;
+// }
+fn build() -> Result<dotnet::Module> {
+    let sig = dotnet::sig;
+    let module = dotnet::new("VmPinvoke", "dll");
+    let clock = dotnet::static_class(module, "VmPinvoke", "Clock");
+
+    // A P/Invoke import, scoped to a native library reference.
+    let kernel32 = module.add_module_ref("kernel32.dll");
+    let tick = clock.add_method(dotnet::pinvoke_method(
+        "GetTickCount",
+        sig::method_static(sig::int32(), []),
+        kernel32,
+        "GetTickCount",
+    ));
+
+    // int Caller() => GetTickCount() + 1;
+    let e = dotnet::il::emitter();
+    e.call(tick.member_token());
+    e.ldc_i4(1);
+    e.op("add");
+    e.ret();
+    clock.add_method(dotnet::public_static_method(
+        "Caller",
+        sig::method_static(sig::int32(), []),
+        e.finish(),
+    ));
+    module.add_type(clock);
+    Ok(module)
+}
+
+fn main() -> Result<()> {
+    let module = build()?;
+    let caller = module.find_method("VmPinvoke.Clock", "Caller")?;
+
+    // Without a hook the native call can't be modeled, so the run gives up.
+    match vm::run_method(caller, []) {
+        Some(v) => io::println("no hook: unexpectedly got {}", v),
+        None => io::println("no hook: the P/Invoke call can't be modeled"),
+    }
+
+    // A hook that answers GetTickCount with a canned value: Caller then
+    // returns 42 + 1 = 43.
+    let value = vm::run_method_with(caller, [], vm::options().pinvoke(|call| {
+        io::println("  intercepted {}!{}  ({} arg(s))",
+            call.library(), call.entry_point(), call.args().len());
+        if call.entry_point() == "GetTickCount" {
+            vm::extern_value(vm::i32(42))
+        } else {
+            vm::extern_unknown()
+        }
+    }))?;
+    io::println("with the hook: GetTickCount() + 1 = {}", value);
+
+    Ok(())
+}

@@ -28,6 +28,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+mod pinvoke;
 mod step;
 
 use facet::Facet;
@@ -199,6 +200,8 @@ struct RunSpec {
     budget: Option<usize>,
     /// Called before each instruction (see [`step`]).
     on_step: Option<step::StepFn>,
+    /// Called for each P/Invoke call the run reaches (see [`pinvoke`]).
+    pinvoke: Option<pinvoke::PinvokeFn>,
 }
 
 /// Settings for `vm::run_method_with`, built with `vm::options()` and chained.
@@ -259,10 +262,18 @@ fn run_with(
         error: RefCell::new(None),
     });
     options.host.debug = stepper.as_ref().map(|s| s as &dyn hao_vm::DebugHook);
+    let pinvoke = spec.pinvoke.as_ref().map(|hook| pinvoke::Pinvoke {
+        hook,
+        error: RefCell::new(None),
+    });
+    options.host.pinvoke = pinvoke.as_ref().map(|p| p as &dyn hao_vm::ExternHandler);
     let result =
         hao_vm::run_method_explained_with(&method.0, &args_to_values(args), &mut statics, options);
     if let Some(e) = stepper.and_then(|s| s.error.into_inner()) {
         return Err(format!("on_step: {e}"));
+    }
+    if let Some(e) = pinvoke.and_then(|p| p.error.into_inner()) {
+        return Err(format!("pinvoke: {e}"));
     }
     if let Some(e) = io.error.into_inner() {
         return Err(format!("reading a file: {e}"));
@@ -438,6 +449,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         );
 
     step::register(&mut vm);
+    pinvoke::register(&mut vm);
 
     vm.ty_named::<Options>("Options")
         // A file the method may read, by the path it asks for.
@@ -479,6 +491,17 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             &["steps"],
             |o: &Options, steps: usize| -> Options {
                 o.0.lock().unwrap().budget = Some(steps);
+                o.clone()
+            },
+        )
+        // Intercept P/Invoke (native) calls: `f(call) -> Outcome` where `call`
+        // gives the library, entry point and folded args, and the result is
+        // `vm::extern_value(v)`, `vm::extern_unknown()` or `vm::extern_bail()`.
+        .named_method(
+            "pinvoke",
+            &["f"],
+            |o: &Options, f: pinvoke::PinvokeFn| -> Options {
+                o.0.lock().unwrap().pinvoke = Some(f);
                 o.clone()
             },
         );

@@ -33,8 +33,8 @@ mod vm;
 
 pub use body::IlInstruction;
 pub use types::{
-    DotnetEvent, DotnetField, DotnetMethodBody, DotnetMethodEntry, DotnetModule, DotnetParam,
-    DotnetProperty, DotnetTypeDef,
+    DotnetEvent, DotnetField, DotnetMethodBody, DotnetMethodEntry, DotnetModule, DotnetModuleRef,
+    DotnetParam, DotnetProperty, DotnetTypeDef,
 };
 
 use std::borrow::Cow;
@@ -365,6 +365,7 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .method("is_ctor", |t: &DotnetToken| t.0.is_ctor());
     dotnet.ty_named::<DotnetTypeSig>("TypeSigDef");
     dotnet.ty_named::<DotnetMethodSig>("MethodSigDef");
+    dotnet.ty_named::<DotnetModuleRef>("ModuleRefEntry");
     // The `load_dependencies` callback's return enum. Registered by shape (not
     // `ty`) so a script-constructed value (a record) converts back through
     // `from_value`; its `Loaded(Module)` field round-trips as the native `Module`.
@@ -742,6 +743,15 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             |m: &DotnetModule, method: DotnetMethodEntry| {
                 m.0.lock().unwrap().entry_point = Some(method.0);
             },
+        )
+        // Add (or reuse) a reference to a native library, e.g. "kernel32.dll",
+        // for use as the scope of a P/Invoke import (see `pinvoke_method`).
+        .named_method(
+            "add_module_ref",
+            &["name"],
+            |m: &DotnetModule, name: String| -> DotnetModuleRef {
+                DotnetModuleRef(m.0.lock().unwrap().add_module_ref(name))
+            },
         );
 
     // --- type/method construction ---
@@ -764,6 +774,28 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         &["name", "sig", "body"],
         |name: String, sig: DotnetMethodSig, body: DotnetMethodBody| -> DotnetMethodEntry {
             let method = Method::public_static(&name, sig.0).with_body(body.0);
+            DotnetMethodEntry(Entry::new(method))
+        },
+    );
+
+    dotnet.named_function(
+        "pinvoke_method",
+        &["name", "sig", "scope", "import_name"],
+        |name: String,
+         sig: DotnetMethodSig,
+         scope: DotnetModuleRef,
+         import_name: String|
+         -> DotnetMethodEntry {
+            // A `static extern` P/Invoke import: no body, resolved at runtime
+            // against `scope` (a module ref from `module.add_module_ref`). A VM
+            // run resolves it through an `options().pinvoke` hook instead.
+            let method = Method::new_pinvoke(
+                &name,
+                sig.0,
+                scope.0,
+                &import_name,
+                PInvokeMapFlags::empty(),
+            );
             DotnetMethodEntry(Entry::new(method))
         },
     );
