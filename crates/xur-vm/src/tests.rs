@@ -1042,6 +1042,24 @@ OnMissing::Bail: could not fold a concrete value
     );
 }
 
+// The run report: unmodeled calls, a tripped limit, a disabled opcode.
+#[test]
+fn re_dotnet_vm_report_example_runs() {
+    assert_eq!(
+        run_files(&[(
+            "example/re/dotnet/vm_report.xur",
+            include_str!("../../../example/re/dotnet/vm_report.xur"),
+        )]),
+        Ok("Greet() folded to Some(Value::I32(7))
+  but its report flags: [\"System.Console::WriteLine\"]
+  (steps 4, stopped false)
+budget(1) tripped the step limit (after 2 steps)
+the run stopped on a disabled `add`
+"
+        .into())
+    );
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn re_proc_examples_run() {

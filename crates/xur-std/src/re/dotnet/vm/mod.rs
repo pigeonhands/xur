@@ -31,7 +31,9 @@ mod pinvoke;
 mod step;
 
 use facet::Facet;
-use hao_vm::{FileIo, Host, ObjectBuilder, OnMissing, StaticStore, Value, VmOptions};
+use hao_vm::{
+    FileIo, Host, Limit, ObjectBuilder, OnMissing, StaticStore, Value, VmOptions, VmReport,
+};
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Registry, XurFn, XurStr};
 
@@ -212,11 +214,14 @@ impl FileIo for Files<'_> {
 
 /// Runs `method` with `args` and `spec` (static constructors run on first use
 /// if asked), explained on failure.
-fn run_with(
-    method: &super::DotnetMethodEntry,
-    args: Vec<VmValue>,
+/// Builds the `VmOptions` from `spec` (files, limits, policy, and the transient
+/// `!Send` hooks), runs `call` inside them, then surfaces any script-callback
+/// error stashed during the run (override_op / on_step / pinvoke / a file read)
+/// as the `Err`. Shared by every `run_*_with` entry point.
+fn build_and_run<R>(
     spec: &RunSpec,
-) -> Result<VmValue, String> {
+    call: impl FnOnce(&mut StaticStore, VmOptions) -> R,
+) -> Result<R, String> {
     let io = Files {
         spec,
         error: RefCell::new(None),
@@ -263,8 +268,7 @@ fn run_with(
         .as_ref()
         .map(|m| machine::build(m, Rc::clone(&machine_error)));
     options.vm = machine.as_ref();
-    let result =
-        hao_vm::run_method_explained_with(&method.0, &args_to_values(args), &mut statics, options);
+    let out = call(&mut statics, options);
     if let Some(e) = machine_error.borrow_mut().take() {
         return Err(format!("override_op: {e}"));
     }
@@ -277,7 +281,35 @@ fn run_with(
     if let Some(e) = io.error.into_inner() {
         return Err(format!("reading a file: {e}"));
     }
+    Ok(out)
+}
+
+fn run_with(
+    method: &super::DotnetMethodEntry,
+    args: Vec<VmValue>,
+    spec: &RunSpec,
+) -> Result<VmValue, String> {
+    let vals = args_to_values(args);
+    let result = build_and_run(spec, |statics, options| {
+        hao_vm::run_method_explained_with(&method.0, &vals, statics, options)
+    })?;
     result.map(project).map_err(|e| e.to_string())
+}
+
+/// Runs `method` and returns the run report (why it did or did not fold),
+/// whatever the outcome; `Err` only when the method can't be interpreted at all.
+fn run_report_with(
+    method: &super::DotnetMethodEntry,
+    args: Vec<VmValue>,
+    spec: &RunSpec,
+) -> Result<VmReport, String> {
+    let vals = args_to_values(args);
+    let reported = build_and_run(spec, |statics, options| {
+        hao_vm::run_method_reported_with(&method.0, &vals, statics, options)
+    })?;
+    reported
+        .map(|(_, report)| report)
+        .map_err(|e| e.to_string())
 }
 
 fn args_to_values(args: Vec<VmValue>) -> Vec<Value> {
@@ -312,6 +344,21 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
          -> Result<VmValue, String> {
             let spec = options.0.lock().unwrap().clone();
             run_with(&method, args, &spec)
+        },
+    )
+    // The run's diagnostics (why it did or did not fold): a `Report` with
+    // `unmodeled_calls`, `stopped`, `steps`, `limit_hit` and `missing`. Useful
+    // when `run_method_with` returns `None`/an error and you want to know why —
+    // the first unmodeled call is usually the next thing to model.
+    .named_function(
+        "run_method_report",
+        &["method", "args", "options"],
+        |method: super::DotnetMethodEntry,
+         args: Vec<VmValue>,
+         options: Options|
+         -> Result<VmReport, String> {
+            let spec = options.0.lock().unwrap().clone();
+            run_report_with(&method, args, &spec)
         },
     )
     .function("options", || {
@@ -380,6 +427,12 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     // The missing-capability policy is a reflected enum (`vm::OnMissing::Error` /
     // `::Bail`), matched on and passed to `Options.on_missing` — no policy string.
     vm.shape_ty::<OnMissing>();
+
+    // `run_method_report` returns a reflected `Report`: the run diagnostics
+    // (`unmodeled_calls`, `stopped`, `steps`, `limit_hit`, `missing`), read by
+    // field. `Limit` is the reflected enum its `limit_hit` carries.
+    vm.shape_ty::<Limit>();
+    vm.shape_type("Report", <VmReport as Facet>::SHAPE);
 
     step::register(&mut vm);
     pinvoke::register(&mut vm);

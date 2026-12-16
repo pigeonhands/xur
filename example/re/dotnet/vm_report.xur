@@ -1,0 +1,84 @@
+// Ask the VM why a run did or did not fold: vm::run_method_report.
+//
+//     xur run example/re/dotnet/vm_report.xur
+//
+// run_method_with gives you the value (or an error); run_method_report gives a
+// Report with the diagnostics behind it, whatever the outcome:
+//   .unmodeled_calls  BCL/intrinsic methods the interpreter doesn't model, in
+//                     the order hit — the first is usually the next to implement
+//   .stopped          a debugger (on_step) stopped the run
+//   .steps            instructions executed (checked against .budget)
+//   .limit_hit        Some(Limit::Steps | CallDepth | ArrayLen) if a bound tripped
+//   .missing          Some(OpCode) if a disabled opcode (a machine) halted it
+// Report, Limit and OpCode are reflected: read fields and match variants.
+
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::vm;
+use std::re::dotnet::ConsoleMethod;
+
+// static class Work {
+//   static int Greet() { Console.WriteLine("..."); return 7; }  // WriteLine unmodeled
+//   static int Add(int a, int b) => a + b;
+// }
+fn build() -> Result<dotnet::Module> {
+    let sig = dotnet::sig;
+    let module = dotnet::new("VmReport", "dll");
+    let work = dotnet::static_class(module, "VmReport", "Work");
+
+    let g = dotnet::il::emitter();
+    g.ldstr("a side effect the VM can't model");
+    module.emit_well_known_call(g, ConsoleMethod::WriteLineStr)?;
+    g.ldc_i4(7);
+    g.ret();
+    work.add_method(dotnet::public_static_method(
+        "Greet",
+        sig::method_static(sig::int32(), []),
+        g.finish(),
+    ));
+
+    let a = dotnet::il::emitter();
+    a.ldarg(0);
+    a.ldarg(1);
+    a.op("add");
+    a.ret();
+    work.add_method(dotnet::public_static_method(
+        "Add",
+        sig::method_static(sig::int32(), [sig::int32(), sig::int32()]),
+        a.finish(),
+    ));
+
+    module.add_type(work);
+    Ok(module)
+}
+
+fn main() -> Result<()> {
+    let module = build()?;
+    let greet = module.find_method("VmReport.Work", "Greet")?;
+    let add = module.find_method("VmReport.Work", "Add")?;
+
+    // Greet folds to 7, but calls Console.WriteLine — which the VM doesn't model.
+    // The value hides that; the report names the call you'd implement next.
+    let r = vm::run_method_report(greet, [], vm::options())?;
+    io::println("Greet() folded to {}", vm::run_method(greet, []));
+    io::println("  but its report flags: {}", r.unmodeled_calls);
+    io::println("  (steps {}, stopped {})", r.steps, r.stopped);
+
+    // A tight budget trips a resource limit; the report says which one.
+    let r = vm::run_method_report(add, [vm::Value::I32(2), vm::Value::I32(3)], vm::options().budget(1))?;
+    match r.limit_hit {
+        Some(vm::Limit::Steps) => io::println("budget(1) tripped the step limit (after {} steps)", r.steps),
+        other => io::println("limit_hit = {}", other),
+    }
+
+    // A disabled opcode halts the run; the report names the opcode.
+    let locked = vm::options().machine(vm::machine().disable(dotnet::OpCode::Add))
+        .on_missing(vm::OnMissing::Bail);
+    let r = vm::run_method_report(add, [vm::Value::I32(2), vm::Value::I32(3)], locked)?;
+    match r.missing {
+        Some(dotnet::OpCode::Add) => io::println("the run stopped on a disabled `add`"),
+        other => io::println("missing = {}", other),
+    }
+
+    Ok(())
+}

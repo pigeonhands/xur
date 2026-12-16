@@ -46,6 +46,16 @@ with
 the files the method may read, whether its type's static constructor runs
 first, and the step budget.
 .TP
+.B run_method_report(method: MethodEntry, args: [Value], options: Options) -> Result<Report>
+Runs the method and returns the run
+.B Report
+(see below) \(em the diagnostics behind the outcome, whatever it was \(em instead
+of the folded value. Use it when a run returns
+.B None
+or an error and you want to know why: the unmodeled calls it hit, the limit it
+tripped, the opcode it was missing. The error is only for a method that can't be
+interpreted at all.
+.TP
 .B options() -> Options
 Settings for
 .BR run_method_with ,
@@ -147,6 +157,28 @@ is a reflected enum \(em the policy passed to
 .B OnMissing::Bail\fR    quiet "couldn't fold"
 .fi
 .RE
+.SH "Report"
+.B Report
+(from
+.BR run_method_report )
+is a reflected record of a run's diagnostics; read its fields:
+.PP
+.RS
+.nf
+.B unmodeled_calls: [str]\fR   BCL/intrinsic calls not modeled, in order
+.B stopped: bool\fR            a debugger stopped the run
+.B steps: usize\fR             instructions executed (vs the budget)
+.B limit_hit: Limit?\fR        a bound that tripped, or None
+.B missing: OpCode?\fR         a disabled opcode that halted it, or None
+.fi
+.RE
+.PP
+The first
+.B unmodeled_calls
+entry is usually the next thing to model.
+.B Limit
+is a reflected enum \(em
+.BR Limit::Steps ", " Limit::CallDepth " or " Limit::ArrayLen .
 .SH "Options METHODS"
 .TP
 .B file(path: str, data: bytes) -> Options
@@ -402,6 +434,11 @@ vm::run_method_with(add, [vm::Value::I32(5), vm::Value::I32(3)], vm::options().m
 let bounded = vm::options().budget(100000).call_depth(32).array_len(4096);
 let locked = vm::options().machine(vm::machine().disable(dotnet::OpCode::Add))
     .on_missing(vm::OnMissing::Bail);   // reaching `add` is a quiet non-fold
+
+// Why didn't it fold? Ask for the report and read its fields.
+let r = vm::run_method_report(decode, [], vm::options())?;
+io::println("unmodeled: {}", r.unmodeled_calls);   // the next thing to model
+match r.missing { Some(op) => io::println("stopped on {}", op), None => {} }
 .fi
 .SH SEE ALSO
 .BR xur.std.re.dotnet (7),
