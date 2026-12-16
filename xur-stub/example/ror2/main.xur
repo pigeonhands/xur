@@ -33,20 +33,12 @@ fn ctor() {
 }
 
 fn stub_main() {
-    log::info("RoR2 trainer starting — attaching to Mono...");
-
-    let rt = match mono::attach() {
-        Ok(r) => r,
-        Err(e) => {
-            log::info("mono::attach failed: {}", e);
-            return;
-        }
-    };
-    log::info("RoR2 trainer: attached to Mono.");
+    log::info("RoR2 trainer starting.");
 
     let visible = true;
     let f1_down = false;
     let state = proxies::UiState::new();
+    let rt: Option<mono::Runtime> = None;
     let trainer: Option<proxies::Trainer> = None;
     let init_error: Option<str> = None;
 
@@ -54,11 +46,26 @@ fn stub_main() {
         let f1 = ctx.key("f1");
         if f1 && !f1_down { visible = !visible; }
         f1_down = f1;
-        if !visible { return; }
+
+        // Attach / resolve / apply cheats run every frame regardless of menu
+        // visibility, so a persistent cheat (godmode) keeps working with the
+        // overlay hidden. Only the window draw below is gated on `visible`.
+
+        // The stub loads with UnityPlayer.dll — long before the Mono VM exists.
+        // The present hook only fires once the game is rendering, so attach and
+        // resolve lazily here on the first frame (retrying attach each frame
+        // until Mono is up).
+        if rt.is_none() {
+            match mono::attach() {
+                Ok(r) => { rt = Some(r); log::info("attached to Mono."); }
+                Err(_) => { return; }
+            }
+        }
+        let runtime = rt.unwrap();
 
         // Resolve the method pointers once (JIT-compiles the targets).
         if trainer.is_none() && init_error.is_none() {
-            match proxies::Trainer::init(rt) {
+            match proxies::Trainer::init(runtime) {
                 Ok(t) => { trainer = Some(t); }
                 Err(e) => {
                     log::info("trainer init error: {}", e);
@@ -88,6 +95,8 @@ fn stub_main() {
                 None => {}
             }
         }
+
+        if !visible { return; }
 
         ctx.window_sized("RoR2 Trainer", 320.0, |win| {
             match init_error {
