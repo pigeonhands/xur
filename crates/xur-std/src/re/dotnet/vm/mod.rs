@@ -28,6 +28,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+mod machine;
 mod pinvoke;
 mod step;
 
@@ -202,6 +203,8 @@ struct RunSpec {
     on_step: Option<step::StepFn>,
     /// Called for each P/Invoke call the run reaches (see [`pinvoke`]).
     pinvoke: Option<pinvoke::PinvokeFn>,
+    /// Per-opcode overrides/disables for the run (see [`machine`]).
+    machine: Option<machine::MachineSpec>,
 }
 
 /// Settings for `vm::run_method_with`, built with `vm::options()` and chained.
@@ -267,8 +270,20 @@ fn run_with(
         error: RefCell::new(None),
     });
     options.host.pinvoke = pinvoke.as_ref().map(|p| p as &dyn hao_vm::ExternHandler);
+    // The opcode layer (override_op/disable), built transiently: the `Vm` and
+    // its `!Send` override closures live only for this run. A closure's script
+    // error is stashed in `machine_error` and surfaces after the run.
+    let machine_error = Rc::new(RefCell::new(None));
+    let machine = spec
+        .machine
+        .as_ref()
+        .map(|m| machine::build(m, Rc::clone(&machine_error)));
+    options.vm = machine.as_ref();
     let result =
         hao_vm::run_method_explained_with(&method.0, &args_to_values(args), &mut statics, options);
+    if let Some(e) = machine_error.borrow_mut().take() {
+        return Err(format!("override_op: {e}"));
+    }
     if let Some(e) = stepper.and_then(|s| s.error.into_inner()) {
         return Err(format!("on_step: {e}"));
     }
@@ -450,6 +465,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
 
     step::register(&mut vm);
     pinvoke::register(&mut vm);
+    machine::register(&mut vm);
 
     vm.ty_named::<Options>("Options")
         // A file the method may read, by the path it asks for.
@@ -502,6 +518,16 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             &["f"],
             |o: &Options, f: pinvoke::PinvokeFn| -> Options {
                 o.0.lock().unwrap().pinvoke = Some(f);
+                o.clone()
+            },
+        )
+        // Run with a configured opcode set (`vm::machine()` / `vm::sandbox()`
+        // with `override_op` / `disable`).
+        .named_method(
+            "machine",
+            &["machine"],
+            |o: &Options, m: machine::Machine| -> Options {
+                o.0.lock().unwrap().machine = Some(m.spec());
                 o.clone()
             },
         );

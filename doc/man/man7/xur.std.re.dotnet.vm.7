@@ -52,6 +52,21 @@ chained (see
 .BR "Options METHODS" ).
 With none set, nothing is readable and no static constructor runs.
 .TP
+.B machine() -> Machine
+.TQ
+.B sandbox() -> Machine
+A configurable opcode set for a run (attach with
+.BR Options.machine ):
+.B machine()
+starts with every opcode,
+.B sandbox()
+with almost none. Chain
+.B override_op
+/
+.B disable
+(see
+.BR "Machine METHODS" ).
+.TP
 .B eval(body: MethodBody, args: [Value]) -> Value?
 Interpret a raw method body.
 .TP
@@ -191,6 +206,14 @@ an embedder resolves native calls (e.g. to crack a decoder that P/Invokes into
 the OS). An error in
 .I f
 stops the run and is its error.
+.TP
+.B machine(m: Machine) -> Options
+Run with a configured opcode set
+.RB ( vm::machine() " / " vm::sandbox() ,
+with
+.B override_op
+/
+.BR disable ).
 .SH "ExternCall METHODS"
 .TP
 .B library() -> str
@@ -216,6 +239,70 @@ by the run.
 A hook's result: supply
 .IR value ,
 leave the call unmodeled, or abort the run.
+.SH "Machine METHODS"
+.TP
+.B override_op(opcode: OpCode, f: fn(Op) -> OpStep) -> Machine
+Replace an opcode (a
+.B dotnet::OpCode
+value, e.g.
+.BR OpCode::Add )
+with
+.IR f ,
+which reads and edits the instruction's state through its
+.B Op
+and returns an
+.BR OpStep .
+.TP
+.B disable(opcode: OpCode) -> Machine
+Remove an opcode: a method that uses it bails (a sandbox tool).
+.SH "Op METHODS"
+.TP
+.B opcode() -> str
+.TQ
+.B operand() -> str
+.TQ
+.B depth() -> i64
+.TQ
+.B pc() -> i64
+The opcode's mnemonic and operand text, how deep in calls (0 at the top), and
+this instruction's index in its body.
+.TP
+.B args() -> [Value]
+.TQ
+.B locals() -> [Value]
+.TQ
+.B stack() -> [Value]
+The arguments, locals, and evaluation stack (bottom first); the stack is a
+working copy the edits below act on.
+.TP
+.B pop() -> Value
+.TQ
+.B peek() -> Value
+.TQ
+.B push(value: Value)
+Pop the top of the stack, read it without removing it (both
+.B unknown
+if empty), or push a value.
+.TP
+.B set_arg(index: usize, value: Value)
+.TQ
+.B set_local(index: usize, value: Value)
+Change an argument or local.
+.TP
+.B advance() -> OpStep
+.TQ
+.B jump(index: usize) -> OpStep
+.TQ
+.B ret(value: Value) -> OpStep
+.TQ
+.B bail() -> OpStep
+.TQ
+.B default() -> OpStep
+The override's result: fall through (keeping its stack edits), jump to an
+instruction index, return
+.IR value ,
+abandon the run, or run the built\-in semantics for this opcode (ignoring the
+edits \(em a decorator that observes then delegates).
 .SH "Frame METHODS"
 .TP
 .B method() -> str
@@ -276,6 +363,15 @@ let hooked = vm::options().pinvoke(|call| {
     else { vm::extern_unknown() }
 });
 vm::run_method_with(caller, [], hooked)?;
+
+// Override an opcode: make `add` subtract, then delegate elsewhere.
+let m = vm::machine().override_op(dotnet::OpCode::Add, |op| {
+    let b = op.pop().as_i32().unwrap();
+    let a = op.pop().as_i32().unwrap();
+    op.push(vm::i32(a - b));
+    op.advance()
+});
+vm::run_method_with(add, [vm::i32(5), vm::i32(3)], vm::options().machine(m))?;  // 2
 .fi
 .SH SEE ALSO
 .BR xur.std.re.dotnet (7),

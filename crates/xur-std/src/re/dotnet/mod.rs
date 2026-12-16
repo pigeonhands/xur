@@ -366,6 +366,9 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     dotnet.ty_named::<DotnetTypeSig>("TypeSigDef");
     dotnet.ty_named::<DotnetMethodSig>("MethodSigDef");
     dotnet.ty_named::<DotnetModuleRef>("ModuleRefEntry");
+    // The IL opcode enum, reflected from hao so `vm::machine().override_op`/
+    // `disable` take `dotnet::OpCode::Add` rather than a string.
+    dotnet.shape_ty::<hao::dotnet::il::OpCode>();
     // The `load_dependencies` callback's return enum. Registered by shape (not
     // `ty`) so a script-constructed value (a record) converts back through
     // `from_value`; its `Loaded(Module)` field round-trips as the native `Module`.

@@ -1,0 +1,76 @@
+// Override and disable individual IL opcodes in hao-vm, from a script.
+//
+//     xur run example/re/dotnet/vm_opcode.xur
+//
+// vm::machine() (or vm::sandbox(), which starts with almost nothing) builds a
+// configurable opcode set. machine.override_op(opcode, f) replaces an opcode
+// with f(op), where `op` reads/edits the evaluation stack and returns an OpStep:
+//   - op.advance()  fall through, keeping the stack edits the override made
+//   - op.default()  run the built-in semantics (ignoring the override's edits)
+//   - op.jump(i) / op.ret(v) / op.bail()
+// machine.disable(opcode) removes an opcode, so a method that needs it bails.
+// Opcodes are the reflected `dotnet::OpCode` enum (no stringly-typed names).
+// Attach a machine to a run with vm::options().machine(m).
+
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::vm;
+
+// static class Math { static int Add(int a, int b) => a + b; }
+fn build() -> Result<dotnet::Module> {
+    let sig = dotnet::sig;
+    let module = dotnet::new("VmOpcode", "dll");
+    let math = dotnet::static_class(module, "VmOpcode", "Math");
+
+    let e = dotnet::il::emitter();
+    e.ldarg(0);
+    e.ldarg(1);
+    e.op("add");
+    e.ret();
+    math.add_method(dotnet::public_static_method(
+        "Add",
+        sig::method_static(sig::int32(), [sig::int32(), sig::int32()]),
+        e.finish(),
+    ));
+    module.add_type(math);
+    Ok(module)
+}
+
+fn main() -> Result<()> {
+    let module = build()?;
+    let add = module.find_method("VmOpcode.Math", "Add")?;
+
+    // Plain run (no machine): 5 + 3 = 8.
+    let plain = vm::run_method_with(add, [vm::i32(5), vm::i32(3)], vm::options())?;
+    io::println("Add(5, 3) = {}", plain);
+
+    // Replace `add` with a subtraction: pop b, pop a, push a - b, advance.
+    let subtract = vm::machine().override_op(dotnet::OpCode::Add, |op| {
+        let b = op.pop().as_i32().unwrap();
+        let a = op.pop().as_i32().unwrap();
+        op.push(vm::i32(a - b));
+        op.advance()
+    });
+    let flipped = vm::run_method_with(add, [vm::i32(5), vm::i32(3)], vm::options().machine(subtract))?;
+    io::println("add overridden to subtract: {}", flipped);
+
+    // Decorator: count every `add`, then delegate to the built-in — the result
+    // is unchanged (8), and the override still observed the opcode.
+    let seen = [];
+    let counting = vm::machine().override_op(dotnet::OpCode::Add, |op| {
+        seen.push(op.opcode());
+        op.default()
+    });
+    let same = vm::run_method_with(add, [vm::i32(5), vm::i32(3)], vm::options().machine(counting))?;
+    io::println("decorated: {} (ran {} add(s))", same, seen.len());
+
+    // Disable `add`: the method needs it, so the run bails. (sandbox() would
+    // lack most opcodes; machine() keeps the full set so only `add` is gone.)
+    let locked = vm::machine().disable(dotnet::OpCode::Add);
+    match vm::run_method_with(add, [vm::i32(5), vm::i32(3)], vm::options().machine(locked)) {
+        Ok(v) => io::println("unexpectedly ran: {}", v),
+        Err(e) => io::println("add disabled: {}", e),
+    }
+
+    Ok(())
+}
