@@ -448,6 +448,12 @@ mod tests {
             "sts2/discover.xur",
             include_str!("../example/sts2/discover.xur"),
         );
+        // RoR2 is a Mono game: discovery reads its managed assemblies via
+        // `std::re::dotnet` (no live stub module), like the sts2 discover above.
+        compile(
+            "ror2_discover.xur",
+            include_str!("../example/ror2_discover.xur"),
+        );
     }
 
     #[test]

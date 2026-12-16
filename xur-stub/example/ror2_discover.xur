@@ -1,0 +1,87 @@
+// Risk of Rain 2 class discovery — reads the game's managed assemblies
+// offline to find class names, fields, and methods for building a trainer.
+//
+// RoR2 is a Unity *Mono* game (not IL2CPP), so there is no GameAssembly /
+// global-metadata; the game logic is plain .NET IL in Assembly-CSharp.dll and
+// RoR2.dll. `std::re::dotnet::open` reads them directly from disk — no game
+// launch needed, and it works the same on the Windows build under Linux.
+//
+//     xur run xur-stub/example/ror2_discover.xur
+//
+// Field *offsets* are a runtime property of Mono's layout, so the trainer
+// resolves them at runtime with `mono::Runtime.field_offset(...)`; this script
+// is for discovering the names and shapes to feed that.
+
+use std::fmt;
+use std::io;
+use std::re::dotnet;
+
+const MANAGED: str =
+    "/games/SteamLibrary/steamapps/common/Risk of Rain 2/Risk of Rain 2_Data/Managed/";
+
+// The trainer targets, as fully-qualified type names. Each is looked up in
+// every opened module (RoR2 splits its code across a few assemblies).
+const TARGETS: [str] = [
+    "RoR2.HealthComponent",
+    "RoR2.CharacterBody",
+    "RoR2.CharacterMaster",
+    "RoR2.Inventory",
+    "RoR2.PlayerCharacterMasterController",
+    "RoR2.TeamComponent",
+];
+
+fn dump(module: dotnet::Module, full_name: str) -> bool {
+    let ty = match module.find_type(full_name) {
+        Some(t) => t,
+        None => return false,
+    };
+    io::println(fmt::format("=== {} (in {}) ===", ty.full_name(), module.name()));
+    match ty.base_type() {
+        Some(b) => io::println(fmt::format("  base: {}", b.full_name())),
+        None => {}
+    }
+    io::println("  fields:");
+    for f in ty.fields() {
+        let tag = if f.is_static() { " (static)" } else { "" };
+        io::println(fmt::format("    {}: {}{}", f.name(), f.field_type(), tag));
+    }
+    io::println("  methods:");
+    for m in ty.methods() {
+        let tag = if m.is_static() { " (static)" } else { "" };
+        io::println(fmt::format("    {}({}) -> {}{}",
+            m.name(), m.params().join(", "), m.return_type(), tag));
+    }
+    io::println("");
+    true
+}
+
+fn open_opt(path: str) -> Option<dotnet::Module> {
+    match dotnet::open(path) {
+        Ok(m) => Some(m),
+        Err(e) => {
+            io::println(fmt::format("could not open {}: {}", path, e));
+            None
+        }
+    }
+}
+
+fn main() {
+    let modules = [];
+    match open_opt(MANAGED + "Assembly-CSharp.dll") { Some(m) => modules.push(m), None => {} }
+    match open_opt(MANAGED + "RoR2.dll") { Some(m) => modules.push(m), None => {} }
+    if modules.len() == 0 {
+        io::println("no assemblies opened — check the MANAGED path");
+        return;
+    }
+
+    for target in TARGETS {
+        let found = false;
+        for m in modules {
+            if dump(m, target) { found = true; }
+        }
+        if !found {
+            io::println(fmt::format("NOT FOUND in any module: {}", target));
+            io::println("");
+        }
+    }
+}
