@@ -120,6 +120,46 @@ fn method_turbofish_carries_structured_type() {
 }
 
 #[test]
+fn turbofish_on_associated_call_carries_type_args_either_way() {
+    use crate::ir::{InstKind, TypeArg};
+
+    // An associated call's turbofish must reach the call's `type_args` whether
+    // it is written on the function (`Type::f::<T>()`) or, Rust-style, on the
+    // type (`Type::<T>::f()`) — so a native associated function reads it via
+    // `Context::type_args()`. This is what mono-unity's `Field::<f32>::new` and
+    // the `Field::new::<f32>` spelling both rely on; `Cell` is the std analogue.
+    let first_type_arg = |src: &str| {
+        lower_fn(src, "f")
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .find_map(|inst| match &inst.kind {
+                InstKind::Call { type_args, .. } | InstKind::CallStatic { type_args, .. }
+                    if !type_args.is_empty() =>
+                {
+                    Some(type_args.clone())
+                }
+                _ => None,
+            })
+            .map(|args| match &args[0] {
+                TypeArg::Named { name, .. } => name.clone(),
+                other => panic!("expected a named type argument, got {other:?}"),
+            })
+    };
+
+    // Turbofish on the type (the form `Field::<f32>::new` uses).
+    assert_eq!(
+        first_type_arg("fn f() { std::cell::Cell::<bool>::new(true); }").as_deref(),
+        Some("bool"),
+    );
+    // Turbofish on the function still works unchanged.
+    assert_eq!(
+        first_type_arg("fn f() { std::cell::Cell::new::<bool>(true); }").as_deref(),
+        Some("bool"),
+    );
+}
+
+#[test]
 fn arithmetic() {
     insta_like(
         &listing("fn add(a: i64, b: i64) -> i64 { a + b * 2 }", "add"),
