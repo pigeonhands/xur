@@ -6,6 +6,20 @@ use std::fmt;
 
 const proxies = std::import("./proxies.xur");
 
+// Human label for a tier group (used on its "Add all" button).
+fn group_label(g: proxies::ItemGroup) -> str {
+    match g {
+        proxies::ItemGroup::Owned => "Owned",
+        proxies::ItemGroup::Common => "Common",
+        proxies::ItemGroup::Uncommon => "Uncommon",
+        proxies::ItemGroup::Legendary => "Legendary",
+        proxies::ItemGroup::Boss => "Boss",
+        proxies::ItemGroup::Lunar => "Lunar",
+        proxies::ItemGroup::Void => "Void",
+        proxies::ItemGroup::Other => "Other",
+    }
+}
+
 // Draw the trainer window body. `master` is the local player's CharacterMaster
 // (None when not in a run) and `health` its HealthComponent (None if no body).
 pub fn draw(
@@ -16,7 +30,6 @@ pub fn draw(
     health: Option<mono::Object>,
 ) {
     ui.heading("RoR2 Trainer");
-    ui.separator();
 
     let m = match master {
         Some(m) => m,
@@ -26,28 +39,195 @@ pub fn draw(
         }
     };
 
-    // Status.
+    // Status line.
     match health {
         Some(h) => {
             let hp = trainer.combined_health(h).to_int();
             let max = trainer.full_combined_health(h).to_int();
-            ui.small(fmt::format("HP: {}/{}", hp, max));
+            ui.small(fmt::format("HP: {}/{}   Money: ${}", hp, max, trainer.money(m)));
         }
-        None => { ui.small("HP: (no body yet)"); }
+        None => { ui.small(fmt::format("HP: (no body)   Money: ${}", trainer.money(m))); }
     }
-    ui.small(fmt::format("Money: ${}", trainer.money(m)));
+
+    // Top-level tabs.
+    let tab = state.tab();
+    ui.horizontal(|row| {
+        if row.selectable(tab == proxies::Tab::Combat, "Combat") { state.set_tab(proxies::Tab::Combat); }
+        if row.selectable(tab == proxies::Tab::Stats, "Stats") { state.set_tab(proxies::Tab::Stats); }
+        if row.selectable(tab == proxies::Tab::Items, "Items") { state.set_tab(proxies::Tab::Items); }
+    });
     ui.separator();
 
-    // Godmode (re-applied every frame by the main loop while enabled).
-    let new_god = ui.checkbox(state.godmode(), "Godmode");
-    state.set_godmode(new_god);
-    ui.separator();
+    match state.tab() {
+        proxies::Tab::Combat => draw_combat(ui, state),
+        proxies::Tab::Stats => draw_stats(ui, trainer, state, m),
+        proxies::Tab::Items => draw_items(ui, trainer, state, m),
+    }
+}
 
+// Combat cheats. These toggles are re-applied every frame by the main loop (the
+// per-frame ones) or acted on by hooks (cooldowns, godmode, transformations).
+fn draw_combat(ui: gui::Ui, state: proxies::UiState) {
+    state.set_godmode(ui.checkbox(state.godmode(), "Godmode"));
+    state.set_no_cooldowns(ui.checkbox(state.no_cooldowns(), "No skill cooldowns"));
+    state.set_no_transform(ui.checkbox(state.no_transform(), "Disable transformations (e.g. Heretic)"));
+    state.set_fast_attacks(ui.checkbox(state.fast_attacks(), "Fast attacks (skip animations)"));
+    if state.fast_attacks() {
+        state.set_attack_speed(ui.slider_float("Attack speed", state.attack_speed(), 1.0, 30.0));
+    }
+    state.set_autoshoot(ui.checkbox(state.autoshoot(), "Autoshoot (fire primary every tick)"));
+    state.set_infinite_range(ui.checkbox(state.infinite_range(), "Infinite attack range (hitscan + auto-aim)"));
+    state.set_full_aim_fov(ui.checkbox(state.full_aim_fov(), "Full aim FOV (auto-aim targets any direction)"));
+    state.set_quiet_firing(ui.checkbox(state.quiet_firing(), "Quiet firing (mute your shots + muzzle flash)"));
+    ui.separator();
+    // Camera zoom-out via field of view (higher = see more around you).
+    state.set_zoom_out(ui.checkbox(state.zoom_out(), "Zoom out camera"));
+    if state.zoom_out() {
+        state.set_camera_fov(ui.slider_float("Camera FOV", state.camera_fov(), 60.0, 140.0));
+    }
+    ui.separator();
+    // Global game speed. 1.0 = normal (and hands control back to the game, so the
+    // pause menu still works); drag away from 1.0 to slow down or speed up.
+    state.set_timescale(ui.slider_float("Game speed (timescale)", state.timescale(), 0.1, 20.0));
+    if ui.button("Reset speed") { state.set_timescale(1.0); }
+}
+
+fn draw_stats(ui: gui::Ui, trainer: proxies::Trainer, state: proxies::UiState, master: mono::Object) {
     // Money.
-    let amount = ui.slider_int("Amount", state.money_amount(), 0, 99999);
+    let amount = ui.slider_int("Money", state.money_amount(), 0, 99999);
     state.set_money_amount(amount);
     ui.horizontal(|row| {
-        if row.button("Set money") { trainer.set_money(m, amount); }
-        if row.button("Give money") { trainer.give_money(m, amount); }
+        if row.button("Set money") { trainer.set_money(master, amount); }
+        if row.button("Give money") { trainer.give_money(master, amount); }
+    });
+    ui.separator();
+    // Player level (XP). Setting it writes the team experience for that level.
+    ui.small(fmt::format("Current level: {}", trainer.team_level(master)));
+    let lvl = ui.slider_int("Level", state.level_amount(), 1, 99);
+    state.set_level_amount(lvl);
+    ui.horizontal(|row| {
+        if row.button("Set level") { trainer.set_level(master, lvl); }
+    });
+}
+
+// Item panel: an Owned sub-tab plus one per tier group, each with its own
+// "Add all". Grants are queued to the main thread (see Trainer::queue_give).
+// Icons are wired in once the texture-readback path lands (None = blank cell).
+fn draw_items(
+    ui: gui::Ui,
+    trainer: proxies::Trainer,
+    state: proxies::UiState,
+    master: mono::Object,
+) {
+    if !state.catalog_built() {
+        ui.small("catalog loading…");
+        return;
+    }
+    let inv = match trainer.inventory_of(master) {
+        Some(x) => x,
+        None => { ui.small("no inventory yet"); return; }
+    };
+    let catalog = state.catalog();
+
+    let amount = ui.slider_int("Count", state.item_amount(), 1, 100);
+    state.set_item_amount(amount);
+
+    // Tier sub-tabs (one row — the window is wide enough to fit them).
+    let g = state.item_group();
+    ui.horizontal(|row| {
+        if row.selectable(g == proxies::ItemGroup::Owned, "Owned") { state.set_item_group(proxies::ItemGroup::Owned); }
+        if row.selectable(g == proxies::ItemGroup::Common, "Common") { state.set_item_group(proxies::ItemGroup::Common); }
+        if row.selectable(g == proxies::ItemGroup::Uncommon, "Uncommon") { state.set_item_group(proxies::ItemGroup::Uncommon); }
+        if row.selectable(g == proxies::ItemGroup::Legendary, "Legendary") { state.set_item_group(proxies::ItemGroup::Legendary); }
+        if row.selectable(g == proxies::ItemGroup::Boss, "Boss") { state.set_item_group(proxies::ItemGroup::Boss); }
+        if row.selectable(g == proxies::ItemGroup::Lunar, "Lunar") { state.set_item_group(proxies::ItemGroup::Lunar); }
+        if row.selectable(g == proxies::ItemGroup::Void, "Void") { state.set_item_group(proxies::ItemGroup::Void); }
+        if row.selectable(g == proxies::ItemGroup::Other, "Other") { state.set_item_group(proxies::ItemGroup::Other); }
+    });
+    ui.separator();
+
+    let sel = state.item_group();
+    if sel == proxies::ItemGroup::Owned {
+        draw_owned(ui, trainer, state, inv, catalog);
+    } else {
+        draw_group(ui, trainer, state, inv, catalog, sel);
+    }
+}
+
+// Everything the player currently holds, across all tiers, with +/x controls.
+fn draw_owned(
+    ui: gui::Ui,
+    trainer: proxies::Trainer,
+    state: proxies::UiState,
+    inv: mono::Object,
+    catalog: [proxies::ItemEntry],
+) {
+    let owned = [];
+    for entry in catalog {
+        if trainer.item_count(inv, entry.index) > 0 { owned.push(entry); }
+    }
+    if owned.len() == 0 { ui.small("no items yet"); return; }
+    ui.horizontal(|row| {
+        if row.button("Remove all") { trainer.queue_remove_all(state); }
+    });
+    ui.scroll(240.0, |scroll| {
+        scroll.grid("items_owned", 4, |grid| {
+            for entry in owned {
+                let count = trainer.item_count(inv, entry.index);
+                match state.icon(entry.index) {
+                    Some(id) => { grid.image(id, 32.0, 32.0); }
+                    None => { grid.label(""); }
+                }
+                grid.label(fmt::format("{} x{}", entry.name, count));
+                if grid.button("+") { trainer.queue_give(entry.index, state.item_amount()); }
+                if grid.button("x") { trainer.queue_remove(entry.index); }
+                grid.end_row();
+            }
+        });
+    });
+}
+
+// One tier group: an "Add all (<tier>)" button, a search filter, and the grid.
+fn draw_group(
+    ui: gui::Ui,
+    trainer: proxies::Trainer,
+    state: proxies::UiState,
+    inv: mono::Object,
+    catalog: [proxies::ItemEntry],
+    group: proxies::ItemGroup,
+) {
+    let items = [];
+    for entry in catalog {
+        if proxies::group_of(entry.tier) == group { items.push(entry); }
+    }
+
+    ui.horizontal(|row| {
+        if row.button(fmt::format("Add all ({})", group_label(group))) {
+            trainer.queue_give_group(state, group);
+        }
+    });
+    let new_search = ui.text_edit(state.item_search());
+    state.set_item_search(new_search);
+    let query = new_search.to_lower();
+
+    if items.len() == 0 { ui.small("(no items in this tier)"); return; }
+    ui.scroll(240.0, |scroll| {
+        scroll.grid("items_group", 3, |grid| {
+            for entry in items {
+                if query != "" && !entry.name.to_lower().contains(query) { continue; }
+                let have = trainer.item_count(inv, entry.index);
+                match state.icon(entry.index) {
+                    Some(id) => { grid.image(id, 32.0, 32.0); }
+                    None => { grid.label(""); }
+                }
+                if have > 0 {
+                    grid.label(fmt::format("{} x{}", entry.name, have));
+                } else {
+                    grid.label(entry.name);
+                }
+                if grid.button("+") { trainer.queue_give(entry.index, state.item_amount()); }
+                grid.end_row();
+            }
+        });
     });
 }

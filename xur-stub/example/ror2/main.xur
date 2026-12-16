@@ -66,7 +66,11 @@ fn stub_main() {
         // Resolve the method pointers once (JIT-compiles the targets).
         if trainer.is_none() && init_error.is_none() {
             match proxies::Trainer::init(runtime) {
-                Ok(t) => { trainer = Some(t); }
+                Ok(t) => {
+                    // Install all hooks once (no-cooldown, drain pump, godmode).
+                    t.install_hooks(state);
+                    trainer = Some(t);
+                }
                 Err(e) => {
                     log::info("trainer init error: {}", e);
                     init_error = Some(e);
@@ -79,16 +83,47 @@ fn stub_main() {
             None => { return; }
         };
 
+        // Enumerate the item catalog once, as soon as ItemCatalog is populated
+        // (it fills during startup, so this may not be ready at the main menu).
+        if !state.catalog_built() && t.catalog_size() > 0 {
+            let first = !state.catalog_logged();
+            let c = t.build_catalog(first);
+            // Retry on empty: ItemCatalog reports a count before SetItemDefs has
+            // assigned indices/tiers, so build_catalog returns empty until it's
+            // actually ready. Only mark "logged"/"built" on a real snapshot, so
+            // the one-shot diagnostics fire on the ready catalog, not an early
+            // not-ready attempt.
+            if c.len() > 0 {
+                state.set_catalog_logged(true);
+                state.set_catalog(c);
+                state.set_catalog_built(true);
+                // Seed the icon-load queue with every item index; load_icons
+                // below drains it a few per frame.
+                let q = [];
+                for e in c { q.push(e.index); }
+                state.set_icon_queue(q);
+            }
+        }
+
+        // Decode + upload a few item icons per frame (no-op once drained).
+        t.load_icons(ctx, state);
+
         // Walk master -> body -> health each frame (objects are recreated on
         // stage change / death, so a cached reference goes stale).
         let master = t.local_master();
-        let health = match master {
-            Some(m) => t.local_health(m),
+        let body = match master {
+            Some(m) => t.body_of(m),
+            None => None,
+        };
+        let health = match body {
+            Some(b) => t.health_of(b),
             None => None,
         };
 
-        // Re-apply godmode every frame while enabled: the HealthComponent is
-        // reallocated each new body, and the flag is reset on respawn.
+        // Godmode is re-applied every frame while enabled: the HealthComponent
+        // is reallocated each new body and the flag resets on respawn. (No skill
+        // cooldowns is a one-time DeductStock hook installed above, gated on its
+        // own toggle, so it needs no per-frame work here.)
         if state.godmode() {
             match health {
                 Some(h) => { t.apply_godmode(h); }
@@ -96,9 +131,31 @@ fn stub_main() {
             }
         }
 
+        // Fast attacks (skip animations): re-apply each frame, since the body's
+        // attack speed is recomputed on stat changes and reset on respawn.
+        if state.fast_attacks() {
+            match body {
+                Some(b) => { t.apply_fast_attacks(b, state.attack_speed()); }
+                None => {}
+            }
+        }
+
+        // Timescale override: while the slider is off 1.0, hold the chosen scale
+        // every frame (so the game's own slow-mo effects can't fight it). When
+        // it returns to 1.0, restore normal speed ONCE and then stop touching it,
+        // so the pause menu (which sets timeScale 0) keeps working.
+        let ts = state.timescale();
+        if ts != 1.0 {
+            t.set_time_scale(ts);
+            state.set_ts_overriding(true);
+        } else if state.ts_overriding() {
+            t.set_time_scale(1.0);
+            state.set_ts_overriding(false);
+        }
+
         if !visible { return; }
 
-        ctx.window_sized("RoR2 Trainer", 320.0, |win| {
+        ctx.window_sized("RoR2 Trainer", 680.0, |win| {
             match init_error {
                 Some(msg) => {
                     win.colored_label(255, 80, 80, "init error:");

@@ -13,27 +13,181 @@
 use std::stub::mono;
 use std::stub::mono::mono_proxy;
 use std::cell;
+use std::gui;
+use std::log;
+use std::fmt;
+use std::bytes;
 
 // ---------------------------------------------------------------------------
 // UI state
 // ---------------------------------------------------------------------------
 
+// Top-level trainer tabs.
+pub enum Tab { Combat, Stats, Items }
+
+// Item sub-tabs: Owned plus one per tier group (so Lunar — the Heresy set that
+// transforms you into the Heretic — is isolated from the commons, and each tab
+// gets its own "Add all").
+pub enum ItemGroup { Owned, Common, Uncommon, Legendary, Boss, Lunar, Void, Other }
+
+// Map an RoR2 ItemTier value (from ItemDef.get_tier()) to a display group.
+// Values: Tier1=0 Tier2=1 Tier3=2 Lunar=3 Boss=4 NoTier=5 Void{1,2,3,Boss}=6..9,
+// FoodTier=10 Cursed=11 Page=12 Hex=13 AssignedAtRuntime=1000.
+pub fn group_of(tier: i64) -> ItemGroup {
+    if tier == 0 { ItemGroup::Common }
+    else if tier == 1 { ItemGroup::Uncommon }
+    else if tier == 2 { ItemGroup::Legendary }
+    else if tier == 3 { ItemGroup::Lunar }
+    else if tier == 4 { ItemGroup::Boss }
+    else if tier >= 6 && tier <= 9 { ItemGroup::Void }
+    else { ItemGroup::Other }
+}
+
+// One catalogued item. `index` is its canonical ItemIndex (ItemDef.itemIndex),
+// the argument to GiveItem/GetItemCount. `tier` is the canonical ItemTier (via
+// get_tier()), used to group the list. Icons live in a separate index->Texture
+// map on UiState (filled in a few per frame by the readback pass).
+pub struct ItemEntry {
+    index: i32   // enumeration position: the GetItemDef arg for display + icon
+    name: str    // localized display name
+    tier: i64
+}
+
+// A decoded icon ready to upload: RGBA8, top-down, width*height*4 bytes.
+struct IconData {
+    width: i32
+    height: i32
+    data: bytes
+}
+
+// Unity textures are stored bottom-up; egui wants the first row at the top, so
+// reverse the rows. `src` is width*height*4 RGBA bytes.
+fn flip_rows(src: bytes, width: i64, height: i64) -> bytes {
+    let stride = width * 4;
+    let out = bytes::zeroed(0);
+    let y = height - 1;
+    while y >= 0 {
+        let start = y * stride;
+        match src.slice(start, start + stride) {
+            Ok(row) => { out.extend(row); }
+            Err(_) => {}
+        }
+        y = y - 1;
+    }
+    out
+}
+
 pub struct UiState {
+    tab: cell::Cell<Tab>
     godmode: cell::Cell<bool>
+    no_cooldowns: cell::Cell<bool>
+    fast_attacks: cell::Cell<bool>
+    no_transform: cell::Cell<bool>
+    autoshoot: cell::Cell<bool>
+    infinite_range: cell::Cell<bool>
+    full_aim_fov: cell::Cell<bool>
+    quiet_firing: cell::Cell<bool>
+    zoom_out: cell::Cell<bool>
+    camera_fov: cell::Cell<f64>
+    timescale: cell::Cell<f64>
+    ts_overriding: cell::Cell<bool>
+    // The local player's GameObject address, refreshed each sim step by the
+    // pump hook; lets the per-bullet range hook check ownership in O(1).
+    player_go: cell::Cell<i64>
+    attack_speed: cell::Cell<f64>
     money_amount: cell::Cell<i32>
+    level_amount: cell::Cell<i32>
+    item_group: cell::Cell<ItemGroup>
+    item_search: cell::Cell<str>
+    item_amount: cell::Cell<i32>
+    catalog: cell::Cell<[ItemEntry]>
+    catalog_built: cell::Cell<bool>
+    catalog_logged: cell::Cell<bool>
+    icons: map
+    icon_queue: cell::Cell<[i32]>
 }
 
 impl UiState {
     pub fn new() -> UiState {
         UiState {
+            tab: cell::new(Tab::Combat),
             godmode: cell::new(false),
+            no_cooldowns: cell::new(false),
+            fast_attacks: cell::new(false),
+            no_transform: cell::new(false),
+            autoshoot: cell::new(false),
+            infinite_range: cell::new(false),
+            full_aim_fov: cell::new(false),
+            quiet_firing: cell::new(false),
+            zoom_out: cell::new(false),
+            camera_fov: cell::new(90.0),
+            timescale: cell::new(1.0),
+            ts_overriding: cell::new(false),
+            player_go: cell::new(0),
+            attack_speed: cell::new(6.0),
             money_amount: cell::new(10000),
+            level_amount: cell::new(20),
+            item_group: cell::new(ItemGroup::Owned),
+            item_search: cell::new(""),
+            item_amount: cell::new(1),
+            catalog: cell::new([]),
+            catalog_built: cell::new(false),
+            catalog_logged: cell::new(false),
+            icons: #{},
+            icon_queue: cell::new([]),
         }
     }
+    pub fn tab(self) -> Tab { self.tab.get() }
+    pub fn set_tab(self, v: Tab) { self.tab.set(v); }
     pub fn godmode(self) -> bool { self.godmode.get() }
     pub fn set_godmode(self, v: bool) { self.godmode.set(v); }
+    pub fn no_cooldowns(self) -> bool { self.no_cooldowns.get() }
+    pub fn set_no_cooldowns(self, v: bool) { self.no_cooldowns.set(v); }
+    pub fn fast_attacks(self) -> bool { self.fast_attacks.get() }
+    pub fn set_fast_attacks(self, v: bool) { self.fast_attacks.set(v); }
+    pub fn autoshoot(self) -> bool { self.autoshoot.get() }
+    pub fn set_autoshoot(self, v: bool) { self.autoshoot.set(v); }
+    pub fn infinite_range(self) -> bool { self.infinite_range.get() }
+    pub fn set_infinite_range(self, v: bool) { self.infinite_range.set(v); }
+    pub fn full_aim_fov(self) -> bool { self.full_aim_fov.get() }
+    pub fn set_full_aim_fov(self, v: bool) { self.full_aim_fov.set(v); }
+    pub fn quiet_firing(self) -> bool { self.quiet_firing.get() }
+    pub fn set_quiet_firing(self, v: bool) { self.quiet_firing.set(v); }
+    pub fn zoom_out(self) -> bool { self.zoom_out.get() }
+    pub fn set_zoom_out(self, v: bool) { self.zoom_out.set(v); }
+    pub fn camera_fov(self) -> f64 { self.camera_fov.get() }
+    pub fn set_camera_fov(self, v: f64) { self.camera_fov.set(v); }
+    pub fn timescale(self) -> f64 { self.timescale.get() }
+    pub fn set_timescale(self, v: f64) { self.timescale.set(v); }
+    pub fn ts_overriding(self) -> bool { self.ts_overriding.get() }
+    pub fn set_ts_overriding(self, v: bool) { self.ts_overriding.set(v); }
+    pub fn player_go(self) -> i64 { self.player_go.get() }
+    pub fn set_player_go(self, v: i64) { self.player_go.set(v); }
+    pub fn no_transform(self) -> bool { self.no_transform.get() }
+    pub fn set_no_transform(self, v: bool) { self.no_transform.set(v); }
+    pub fn attack_speed(self) -> f64 { self.attack_speed.get() }
+    pub fn set_attack_speed(self, v: f64) { self.attack_speed.set(v); }
     pub fn money_amount(self) -> i32 { self.money_amount.get() }
     pub fn set_money_amount(self, v: i32) { self.money_amount.set(v); }
+    pub fn level_amount(self) -> i32 { self.level_amount.get() }
+    pub fn set_level_amount(self, v: i32) { self.level_amount.set(v); }
+    pub fn item_group(self) -> ItemGroup { self.item_group.get() }
+    pub fn set_item_group(self, v: ItemGroup) { self.item_group.set(v); }
+    pub fn item_search(self) -> str { self.item_search.get() }
+    pub fn set_item_search(self, v: str) { self.item_search.set(v); }
+    pub fn item_amount(self) -> i32 { self.item_amount.get() }
+    pub fn set_item_amount(self, v: i32) { self.item_amount.set(v); }
+    pub fn catalog(self) -> [ItemEntry] { self.catalog.get() }
+    pub fn set_catalog(self, v: [ItemEntry]) { self.catalog.set(v); }
+    pub fn catalog_built(self) -> bool { self.catalog_built.get() }
+    pub fn set_catalog_built(self, v: bool) { self.catalog_built.set(v); }
+    pub fn catalog_logged(self) -> bool { self.catalog_logged.get() }
+    pub fn set_catalog_logged(self, v: bool) { self.catalog_logged.set(v); }
+    // Icons: keyed by the item's (stringified) ItemIndex.
+    pub fn icon(self, index: i32) -> Option<gui::Texture> { self.icons.get(fmt::format("{}", index)) }
+    pub fn set_icon(self, index: i32, tex: gui::Texture) { self.icons.insert(fmt::format("{}", index), tex); }
+    pub fn icon_queue(self) -> [i32] { self.icon_queue.get() }
+    pub fn set_icon_queue(self, v: [i32]) { self.icon_queue.set(v); }
 }
 
 // ---------------------------------------------------------------------------
@@ -58,12 +212,307 @@ struct Master {
     give_money: mono::MethodPtr
     #[mono_method(name="GetBody", params=0)]
     get_body: mono::MethodPtr
+    #[mono_method(name="get_inventory", params=0)]
+    get_inventory: mono::MethodPtr
+    #[mono_method(name="get_teamIndex", params=0)]
+    get_team_index: mono::MethodPtr
+    // Body swap, incl. the Heresy set -> HereticBody. Hooked (both overloads) to
+    // cancel a transformation into the lethal Heretic. arg0 is the body name.
+    #[mono_method(name="TransformBody", params=1)]
+    transform_body: mono::MethodPtr
+    #[mono_method(name="TransformBody", params=2)]
+    transform_body2: mono::MethodPtr
+}
+
+// Player XP/level lives on the team, not the master: level is derived from team
+// experience, so setting XP to GetExperienceForLevel(n) makes level n stick.
+#[mono_proxy(asm="RoR2", ns="RoR2", class="TeamManager")]
+struct TeamMgr {
+    #[mono_method(name="get_instance", params=0)]
+    get_instance: mono::MethodPtr
+    #[mono_method(name="GetExperienceForLevel", params=1)]
+    get_experience_for_level: mono::MethodPtr
+    #[mono_method(name="SetTeamExperience", params=2)]
+    set_team_experience: mono::MethodPtr
+    #[mono_method(name="GetTeamLevel", params=1)]
+    get_team_level: mono::MethodPtr
+}
+
+// Item catalog (all static). GetItemDef(pos) returns the def at array position
+// `pos`. NOTE: ItemCatalog sorts itemDefs alphabetically and assigns ItemIndex =
+// sorted position, but the enumerated instances can be bundle duplicates with an
+// unset (-1) index — so the real ItemIndex for GiveItem must be resolved per def
+// (FindItemIndex(name) / get_itemIndex), not assumed equal to `pos`.
+#[mono_proxy(asm="RoR2", ns="RoR2", class="ItemCatalog")]
+struct ItemCat {
+    #[mono_method(name="get_itemCount", params=0)]
+    get_item_count: mono::MethodPtr
+    #[mono_method(name="GetItemDef", params=1)]
+    get_item_def: mono::MethodPtr
+    // name (ordinal) -> ItemIndex via the itemNameToIndex dictionary; -1 if absent.
+    #[mono_method(name="FindItemIndex", params=1)]
+    find_item_index: mono::MethodPtr
+}
+
+// Inventory item ops. GiveItem/GetItemCount each have an (ItemIndex, ...)
+// overload declared before their (ItemDef, ...) one; Mono resolution is
+// name+argc only, so a 2-arg/1-arg resolve lands on the ItemIndex overload.
+// Removing an item is GiveItem with a negative count.
+#[mono_proxy(asm="RoR2", ns="RoR2", class="Inventory")]
+struct Inv {
+    #[mono_method(name="GiveItem", params=2)]
+    give_item: mono::MethodPtr
+    #[mono_method(name="GetItemCount", params=1)]
+    get_item_count: mono::MethodPtr
+    // GiveItemString(itemString, count): FindItemIndex(name) + GiveItemPermanent.
+    // Grants by the game's own name->index map, so it can't desync from display.
+    // Server-gated (NetworkServer.active) — fine for a single-player host.
+    #[mono_method(name="GiveItemString", params=2)]
+    give_item_string: mono::MethodPtr
+}
+
+// UnityEngine.Object.get_name gives an ItemDef's asset name (ItemDef derives
+// from ScriptableObject -> Object), used as the searchable list label.
+#[mono_proxy(asm="UnityEngine.CoreModule", ns="UnityEngine", class="Object")]
+struct UObj {
+    #[mono_method(name="get_name", params=0)]
+    get_name: mono::MethodPtr
+}
+
+// ItemDef.get_inDroppableTier() is true only for items in a real, droppable
+// tier (white/green/red/boss/lunar/void). The catalog otherwise also contains
+// internal/hidden NoTier defs (display stand-ins, removed items) that crash the
+// game when force-granted, so we enumerate only droppable items.
+#[mono_proxy(asm="RoR2", ns="RoR2", class="ItemDef")]
+struct ItemDefP {
+    #[mono_method(name="get_inDroppableTier", params=0)]
+    in_droppable_tier: mono::MethodPtr
+    // Canonical tier: prefers the live ItemTierDef, falls back to deprecatedTier
+    // only when unlinked (this is what chests/drop tables resolve through).
+    #[mono_method(name="get_tier", params=0)]
+    get_tier: mono::MethodPtr
+    // get_itemIndex self-heals a -1 (_itemIndex) via FindItemIndex(name).
+    #[mono_method(name="get_itemIndex", params=0)]
+    get_item_index: mono::MethodPtr
+    // `hidden` is set on the def itself at catalog init (unlike the tier, which
+    // links to ItemTierCatalog later), so it's a reliable early filter.
+    #[mono_field="hidden"]
+    hidden_off: i64
+    // nameToken is the localization token ("ITEM_SYRINGE_NAME"); Language
+    // resolves it to the in-game display name ("Soldier's Syringe").
+    #[mono_field="nameToken"]
+    name_token_off: i64
+    // The item's UI sprite, read back to RGBA for the overlay icon grid.
+    #[mono_field="pickupIconSprite"]
+    icon_off: i64
+}
+
+// Unity texture plumbing for icon readback. Isolated in IconKit (resolved
+// optionally) so a missing Unity method never breaks the whole trainer.
+#[mono_proxy(asm="UnityEngine.CoreModule", ns="UnityEngine", class="Sprite")]
+struct SpriteP {
+    #[mono_method(name="get_texture", params=0)]
+    get_texture: mono::MethodPtr
+}
+
+#[mono_proxy(asm="UnityEngine.CoreModule", ns="UnityEngine", class="Texture2D")]
+struct Tex2D {
+    #[mono_method(name="get_isReadable", params=0)]
+    is_readable: mono::MethodPtr
+    // GetPixels32() (the 0-arg overload) -> Color32[] in RGBA byte order,
+    // regardless of the texture's on-GPU format.
+    #[mono_method(name="GetPixels32", params=0)]
+    get_pixels32: mono::MethodPtr
+}
+
+// width/height are declared on the Texture base class, not Texture2D.
+#[mono_proxy(asm="UnityEngine.CoreModule", ns="UnityEngine", class="Texture")]
+struct TexBase {
+    #[mono_method(name="get_width", params=0)]
+    get_width: mono::MethodPtr
+    #[mono_method(name="get_height", params=0)]
+    get_height: mono::MethodPtr
+}
+
+struct IconKit {
+    sprite: SpriteP
+    tex2d: Tex2D
+    texbase: TexBase
+}
+
+impl IconKit {
+    pub fn from_runtime(rt: mono::Runtime) -> Result<IconKit> {
+        Ok(IconKit {
+            sprite: SpriteP::from_runtime(rt)?,
+            tex2d: Tex2D::from_runtime(rt)?,
+            texbase: TexBase::from_runtime(rt)?,
+        })
+    }
+}
+
+// Localization: GetString(token) resolves a token String to the player's
+// display string. Static.
+#[mono_proxy(asm="RoR2", ns="RoR2", class="Language")]
+struct Lang {
+    #[mono_method(name="GetString", params=1)]
+    get_string: mono::MethodPtr
+}
+
+// DamageInfo fields, read in the godmode hook to log what hit the player.
+#[mono_proxy(asm="RoR2", ns="RoR2", class="DamageInfo")]
+struct DmgInfo {
+    #[mono_field="damage"]
+    damage_off: i64
+    #[mono_field="damageType"]
+    damage_type_off: i64
+    #[mono_field="attacker"]
+    attacker_off: i64
+}
+
+// Run.FixedUpdate runs once per simulation step on the main thread; hooked as
+// the dispatch pump so queued grants drain every frame (not just on skill use).
+#[mono_proxy(asm="RoR2", ns="RoR2", class="Run")]
+struct RunTick {
+    #[mono_method(name="FixedUpdate", params=0)]
+    fixed_update: mono::MethodPtr
+}
+
+// PrepareTransformation() runs when a body gains a complete transformation set
+// (e.g. the four Heresy lunar items -> The Heretic). Hooked to no-op when the
+// "disable transformations" toggle is on. Global namespace (no RoR2. prefix).
+#[mono_proxy(asm="RoR2", ns="", class="HereticInitialStateHelper")]
+struct HereticHelper {
+    #[mono_method(name="PrepareTransformation", params=0)]
+    prepare: mono::MethodPtr
 }
 
 #[mono_proxy(asm="RoR2", ns="RoR2", class="CharacterBody")]
 struct Body {
     #[mono_method(name="get_healthComponent", params=0)]
     get_health: mono::MethodPtr
+    #[mono_method(name="get_isPlayerControlled", params=0)]
+    get_is_player_controlled: mono::MethodPtr
+    #[mono_method(name="get_skillLocator", params=0)]
+    get_skill_locator: mono::MethodPtr
+    // Attack speed is a float (R4) stat. baseAttackSpeed feeds RecalculateStats;
+    // the backing field is the computed value BaseState.OnEnter reads to scale
+    // skill-state durations. Both are written via write_f32 (set_attackSpeed
+    // takes a float arg, which the call path can't marshal yet).
+    #[mono_field="baseAttackSpeed"]
+    base_attack_speed_off: i64
+    #[mono_field="<attackSpeed>k__BackingField"]
+    attack_speed_off: i64
+}
+
+// No skill cooldowns, done as a hook. ExecuteIfReady() is `if CanExecute() then
+// OnExecute()`, a direct call to GenericSkill.CanExecute — the single gate that
+// checks stock, the cooldown clock, interrupt priority, etc. Forcing CanExecute
+// to return true (for player skills, while the toggle is on) makes every ability
+// fire regardless of charges or cooldown, independent of how the per-skill
+// SkillDef.OnExecute spends stock (it is NOT GenericSkill.DeductStock, which is
+// why hooking that did nothing). The hook is installed once; Mono compiles the
+// method body at resolve time and never re-tiers it, so it stays valid.
+//
+// (The visual cooldown sweep, driven by the float rechargeStopwatch, still
+// animates — the integer hook ABI can't touch it — but abilities fire anyway.)
+#[mono_proxy(asm="RoR2", ns="RoR2", class="GenericSkill")]
+struct Skill {
+    #[mono_method(name="CanExecute", params=0)]
+    can_execute: mono::MethodPtr
+    #[mono_method(name="get_characterBody", params=0)]
+    get_character_body: mono::MethodPtr
+    // ExecuteIfReady() = `if CanExecute() then OnExecute()`. Called each sim step
+    // for autoshoot; with no-cooldowns on, CanExecute is always true so it fires.
+    #[mono_method(name="ExecuteIfReady", params=0)]
+    execute_if_ready: mono::MethodPtr
+}
+
+// SkillLocator holds the body's four skill slots. `primary` is the shoot button;
+// read it as an object field (a GenericSkill reference) to drive autoshoot.
+#[mono_proxy(asm="RoR2", ns="RoR2", class="SkillLocator")]
+struct SkillLoc {
+    #[mono_field="primary"]
+    primary_off: i64
+}
+
+// UnityEngine.Time.timeScale is a static float property with no backing field we
+// can poke (the engine owns it), so set_timeScale must be CALLED with a float
+// argument — hence call_void_f, which routes the value through xmm. get_timeScale
+// returns the current scale (call_float reads xmm0).
+#[mono_proxy(asm="UnityEngine.CoreModule", ns="UnityEngine", class="Time")]
+struct TimeP {
+    #[mono_method(name="set_timeScale", params=1)]
+    set_time_scale: mono::MethodPtr
+    #[mono_method(name="get_timeScale", params=0)]
+    get_time_scale: mono::MethodPtr
+}
+
+// UnityEngine.Component.gameObject — resolved on its declaring type (like
+// Object.get_name) so we can compare a CharacterBody's GameObject to a bullet's
+// `owner` and buff only the player's shots.
+#[mono_proxy(asm="UnityEngine.CoreModule", ns="UnityEngine", class="Component")]
+struct Comp {
+    #[mono_method(name="get_gameObject", params=0)]
+    get_game_object: mono::MethodPtr
+}
+
+// Hitscan attacks (Commando, MUL-T, Bandit, Captain, many enemies) go through
+// BulletAttack.Fire(). _maxDistance caps the trace length; hooking Fire and
+// raising it (only when `owner` is the player's GameObject) gives the player's
+// bullets effectively unlimited range without touching enemies.
+#[mono_proxy(asm="RoR2", ns="RoR2", class="BulletAttack")]
+struct BulletAtk {
+    #[mono_method(name="Fire", params=0)]
+    fire: mono::MethodPtr
+    #[mono_field="owner"]
+    owner_off: i64
+    #[mono_field="_maxDistance"]
+    max_distance_off: i64
+}
+
+// Firing feedback. Both are static and take the emitting GameObject as their
+// SECOND argument (the firer's body object = our cached player GameObject), so
+// hooking them and skipping when that matches the player mutes just the player's
+// own shots. PlaySound plays the gunshot SFX; SimpleMuzzleFlash is the muzzle
+// flash effect. Suppressing both quiets autoshoot without silencing the world.
+#[mono_proxy(asm="RoR2", ns="RoR2", class="Util")]
+struct UtilP {
+    #[mono_method(name="PlaySound", params=2)]
+    play_sound: mono::MethodPtr
+}
+
+#[mono_proxy(asm="RoR2", ns="RoR2", class="EffectManager")]
+struct EffectMgr {
+    #[mono_method(name="SimpleMuzzleFlash", params=4)]
+    simple_muzzle_flash: mono::MethodPtr
+}
+
+// Huntress (and other auto-aim survivors) pick a target each tick via a cone:
+// maxTrackingDistance (how far) and maxTrackingAngle (how wide, degrees from the
+// aim axis). Her glaive is a tracking projectile, not a BulletAttack, so the
+// hitscan range hook never touched it. Widening these on FixedUpdate gives
+// unlimited lock-on range and a full 360 aim. HuntressTracker only exists on the
+// player's Huntress body, so the hook is inherently player-scoped.
+#[mono_proxy(asm="RoR2", ns="RoR2", class="HuntressTracker")]
+struct Huntress {
+    #[mono_method(name="FixedUpdate", params=0)]
+    fixed_update: mono::MethodPtr
+    #[mono_field="maxTrackingDistance"]
+    max_distance_off: i64
+    #[mono_field="maxTrackingAngle"]
+    max_angle_off: i64
+    #[mono_field="maxPriorityTargetAngle"]
+    max_priority_angle_off: i64
+}
+
+// Camera zoom via field of view. baseFov is the base lens FOV; writing it in
+// EarlyUpdate (before the per-frame FOV blend) widens the view = "zoom out".
+#[mono_proxy(asm="RoR2", ns="RoR2", class="CameraRigController")]
+struct CameraRig {
+    #[mono_method(name="EarlyUpdate", params=0)]
+    early_update: mono::MethodPtr
+    #[mono_field="baseFov"]
+    base_fov_off: i64
 }
 
 #[mono_proxy(asm="RoR2", ns="RoR2", class="HealthComponent")]
@@ -74,6 +523,17 @@ struct Health {
     get_combined: mono::MethodPtr
     #[mono_method(name="get_fullCombinedHealth", params=0)]
     get_full_combined: mono::MethodPtr
+    // Hooked (not called) for robust godmode: skip all damage/death to the
+    // player's HealthComponent. TakeDamage is the normal path; Suicide is the
+    // out-of-bounds / environmental path ("The Planet") that bypasses the flag.
+    #[mono_method(name="TakeDamage", params=1)]
+    take_damage: mono::MethodPtr
+    #[mono_method(name="Suicide", params=3)]
+    suicide: mono::MethodPtr
+    // HealthComponent.body -> CharacterBody, to tell the player apart from NPCs
+    // inside the damage hooks (so only the player is made invincible).
+    #[mono_field="body"]
+    body_off: i64
 }
 
 // BCL collection internals (mscorlib). get_instances() returns a
@@ -107,19 +567,65 @@ pub struct Trainer {
     master: Master
     body: Body
     health: Health
+    skill: Skill
+    skillloc: SkillLoc
+    timep: TimeP
+    comp: Comp
+    bullet: BulletAtk
+    util: UtilP
+    effect: EffectMgr
+    huntress: Huntress
+    camerarig: CameraRig
+    itemcat: ItemCat
+    itemdef: ItemDefP
+    inv: Inv
+    uobj: UObj
+    lang: Lang
+    dmginfo: DmgInfo
+    runtick: RunTick
+    heretic: HereticHelper
+    team: TeamMgr
     rocoll: RoColl
     list: MonoList
+    // Optional: None when the Unity texture API didn't resolve (icons disabled,
+    // trainer otherwise fine).
+    icons: Option<IconKit>
 }
 
 impl Trainer {
     pub fn init(rt: mono::Runtime) -> Result<Trainer> {
+        // Icons are best-effort: if the Unity texture API doesn't resolve, the
+        // trainer still works, just without pictures.
+        let icons = match IconKit::from_runtime(rt) {
+            Ok(k) => Some(k),
+            Err(e) => { log::info("ror2: icons disabled ({})", e); None }
+        };
         Ok(Trainer {
             pcmc: Pcmc::from_runtime(rt)?,
             master: Master::from_runtime(rt)?,
             body: Body::from_runtime(rt)?,
             health: Health::from_runtime(rt)?,
+            skill: Skill::from_runtime(rt)?,
+            skillloc: SkillLoc::from_runtime(rt)?,
+            timep: TimeP::from_runtime(rt)?,
+            comp: Comp::from_runtime(rt)?,
+            bullet: BulletAtk::from_runtime(rt)?,
+            util: UtilP::from_runtime(rt)?,
+            effect: EffectMgr::from_runtime(rt)?,
+            huntress: Huntress::from_runtime(rt)?,
+            camerarig: CameraRig::from_runtime(rt)?,
+            itemcat: ItemCat::from_runtime(rt)?,
+            itemdef: ItemDefP::from_runtime(rt)?,
+            inv: Inv::from_runtime(rt)?,
+            uobj: UObj::from_runtime(rt)?,
+            lang: Lang::from_runtime(rt)?,
+            dmginfo: DmgInfo::from_runtime(rt)?,
+            runtick: RunTick::from_runtime(rt)?,
+            heretic: HereticHelper::from_runtime(rt)?,
+            team: TeamMgr::from_runtime(rt)?,
             rocoll: RoColl::from_runtime(rt)?,
             list: MonoList::from_runtime(rt)?,
+            icons: icons,
         })
     }
 
@@ -150,26 +656,238 @@ impl Trainer {
         self.pcmc.get_master.call_ptr(pcmc).non_null()
     }
 
-    // The local player's HealthComponent (master -> body -> health), or None.
-    pub fn local_health(self, master: mono::Object) -> Option<mono::Object> {
-        let body = self.body_of(master);
-        match body {
-            Some(b) => {
-                let hc = self.body.get_health.call_ptr(b);
-                hc.non_null()
-            }
-            None => None,
-        }
-    }
-
     pub fn body_of(self, master: mono::Object) -> Option<mono::Object> {
         self.master.get_body.call_ptr(master).non_null()
+    }
+
+    // The local player's live CharacterBody, or None when not in a run / dead.
+    pub fn local_body(self) -> Option<mono::Object> {
+        self.body_of(self.local_master()?)
+    }
+
+    // The HealthComponent of a CharacterBody, or None.
+    pub fn health_of(self, body: mono::Object) -> Option<mono::Object> {
+        self.body.get_health.call_ptr(body).non_null()
     }
 
     // --- cheats ---
 
     pub fn apply_godmode(self, health: mono::Object) {
         self.health.set_god_mode.call(health, true);
+    }
+
+    // Raise the player's attack speed so skill-state durations (duration =
+    // baseDuration / attackSpeedStat) collapse and ability animations play
+    // near-instantly. Writes the computed backing field (immediate, for the
+    // next state) and baseAttackSpeed (so RecalculateStats keeps producing it).
+    // Both are R4 float fields, set via write_f32. Call each frame while on.
+    pub fn apply_fast_attacks(self, body: mono::Object, speed: f64) {
+        let _ = body.write_f32(self.body.attack_speed_off, speed);
+        let _ = body.write_f32(self.body.base_attack_speed_off, speed);
+    }
+
+    // Global simulation speed. get_timeScale reads the live value (call_float
+    // off xmm0); set_timeScale takes a float arg, routed through xmm by
+    // call_void_f (the integer call path can't pass a float).
+    pub fn time_scale(self) -> f64 {
+        self.timep.get_time_scale.call_float()
+    }
+
+    pub fn set_time_scale(self, value: f64) {
+        self.timep.set_time_scale.call_void_f(value);
+    }
+
+    // Is this HealthComponent the local player's? (Used in the damage hooks so
+    // only the player is made invincible, never enemies.)
+    fn hc_is_player(self, hc: mono::Object) -> bool {
+        let b = hc.deref(self.health.body_off);
+        if b.is_null() { return false; }
+        self.body.get_is_player_controlled.call(b) != 0
+    }
+
+    // Is the TransformBody target the Heretic? name_addr is the managed body-name
+    // String passed to CharacterMaster.TransformBody (e.g. "HereticBody").
+    fn is_heretic_body(self, name_addr: i64) -> bool {
+        if name_addr == 0 { return false; }
+        let s = mono::from_address(name_addr);
+        match s.read_string() {
+            Ok(name) => name.contains("Heretic"),
+            Err(_) => false,
+        }
+    }
+
+    // Install every hook once. Mono compiles each method body at resolve time
+    // and never re-tiers it, so a single install stays valid for the process.
+    pub fn install_hooks(self, state: UiState) {
+        let skill = self.skill;
+        let body = self.body;
+        let skloc = self.skillloc;
+        let comp = self.comp;
+        let bullet = self.bullet;
+        let util = self.util;
+        let effect = self.effect;
+        let huntress = self.huntress;
+        let camerarig = self.camerarig;
+        let me = self;
+        let dmg = self.dmginfo;
+
+        // (1) No skill cooldowns: CanExecute() gates every cast; forcing it true
+        // (for player skills, while the toggle is on) makes abilities always
+        // fire, independent of how SkillDef.OnExecute spends stock. The native
+        // hook hands registers as i64, so we wrap `this` (rdi) ourselves.
+        self.skill.can_execute.hook(|sk_addr: i64| -> Option<i64> {
+            if !state.no_cooldowns() { return None; }
+            let sk = mono::from_address(sk_addr);
+            let cb = skill.get_character_body.call_ptr(sk);
+            if cb.is_null() { return None; }
+            if body.get_is_player_controlled.call(cb) != 0 { Some(1) } else { None }
+        });
+
+        // (2) Main-thread pump: Run.FixedUpdate runs every simulation step on
+        // the main thread, so draining here applies queued item grants reliably
+        // (not just when a skill is evaluated).
+        self.runtick.fixed_update.hook(|_run: i64| -> Option<i64> {
+            mono::drain();
+            // Resolve the local body once per step: cache its GameObject (so the
+            // per-bullet range hook can check ownership cheaply) and drive
+            // autoshoot. ExecuteIfReady self-gates on CanExecute (which
+            // no-cooldowns can force true), so autoshoot respects readiness
+            // unless that's also on.
+            match me.local_body() {
+                Some(cb) => {
+                    let go = comp.get_game_object.call_ptr(cb);
+                    state.set_player_go(go.address());
+                    if state.autoshoot() {
+                        let sl = body.get_skill_locator.call_ptr(cb);
+                        if !sl.is_null() {
+                            let prim = sl.deref(skloc.primary_off);
+                            if !prim.is_null() { skill.execute_if_ready.call(prim); }
+                        }
+                    }
+                }
+                None => { state.set_player_go(0); }
+            }
+            None
+        });
+
+        // Infinite attack range: BulletAttack.Fire() traces up to _maxDistance.
+        // Raise it for the player's own shots (owner == cached player GameObject)
+        // just before the body runs, so hitscan weapons reach across the map
+        // without extending every enemy's range too.
+        self.bullet.fire.hook(|ba_addr: i64| -> Option<i64> {
+            if !state.infinite_range() { return None; }
+            let pg = state.player_go();
+            if pg == 0 { return None; }
+            let ba = mono::from_address(ba_addr);
+            let owner = ba.deref(bullet.owner_off);
+            if !owner.is_null() && owner.address() == pg {
+                let _ = ba.write_f32(bullet.max_distance_off, 99999.0);
+            }
+            None
+        });
+
+        // Quiet firing: suppress the player's own gunshot SFX and muzzle flash.
+        // Both are static RoR2 calls whose 2nd argument is the emitting
+        // GameObject; skipping them when that is the cached player GameObject
+        // silences the player's shots without touching the rest of the world.
+        self.util.play_sound.hook(|_snd: i64, go_addr: i64| -> Option<i64> {
+            if state.quiet_firing() && go_addr != 0 && go_addr == state.player_go() {
+                Some(0)
+            } else {
+                None
+            }
+        });
+        self.effect.simple_muzzle_flash.hook(|_prefab: i64, go_addr: i64| -> Option<i64> {
+            if state.quiet_firing() && go_addr != 0 && go_addr == state.player_go() {
+                Some(0)
+            } else {
+                None
+            }
+        });
+
+        // Auto-aim range + FOV (Huntress and kin). Before the tracker searches,
+        // widen its cone: infinite_range -> unlimited lock-on distance;
+        // full_aim_fov -> 180 deg so it targets enemies in any direction, not
+        // just ahead. Only the player's survivor body has this component.
+        self.huntress.fixed_update.hook(|ht_addr: i64| -> Option<i64> {
+            let ht = mono::from_address(ht_addr);
+            if state.infinite_range() {
+                let _ = ht.write_f32(huntress.max_distance_off, 99999.0);
+            }
+            if state.full_aim_fov() {
+                let _ = ht.write_f32(huntress.max_angle_off, 180.0);
+                let _ = ht.write_f32(huntress.max_priority_angle_off, 180.0);
+            }
+            None
+        });
+
+        // Cancel a transformation into the Heretic (the lethal Heresy set): skip
+        // TransformBody when the target body is the Heretic. Both overloads route
+        // here; arg0 (rsi) is the body-name string.
+        self.master.transform_body.hook(|_this: i64, name_addr: i64| -> Option<i64> {
+            if state.no_transform() && me.is_heretic_body(name_addr) {
+                log::info("ror2: blocked TransformBody to the Heretic");
+                Some(0)
+            } else {
+                None
+            }
+        });
+        self.master.transform_body2.hook(|_this: i64, name_addr: i64| -> Option<i64> {
+            if state.no_transform() && me.is_heretic_body(name_addr) {
+                log::info("ror2: blocked TransformBody to the Heretic");
+                Some(0)
+            } else {
+                None
+            }
+        });
+
+        // Camera zoom-out: overwrite baseFov on the rig each EarlyUpdate (before
+        // the per-frame FOV blend) with the chosen field of view.
+        self.camerarig.early_update.hook(|rig_addr: i64| -> Option<i64> {
+            if state.zoom_out() {
+                let rig = mono::from_address(rig_addr);
+                let _ = rig.write_f32(camerarig.base_fov_off, state.camera_fov());
+            }
+            None
+        });
+
+        // (3) Godmode via the real damage path: skip TakeDamage for the player's
+        // HealthComponent, and log what hit us so environmental / "The Planet"
+        // deaths are identifiable. `this` is rdi, the DamageInfo is rsi.
+        self.health.take_damage.hook(|hc_addr: i64, di_addr: i64| -> Option<i64> {
+            if !state.godmode() { return None; }
+            let hc = mono::from_address(hc_addr);
+            if !me.hc_is_player(hc) { return None; }
+            let di = mono::from_address(di_addr);
+            let amount = match di.read_f32(dmg.damage_off) { Ok(v) => v, Err(_) => 0.0 };
+            let dtype = match di.read_i32(dmg.damage_type_off) { Ok(v) => v, Err(_) => -1 };
+            let atk = di.deref(dmg.attacker_off);
+            log::info("ror2 godmode: blocked TakeDamage amount={} type={} attacker_null={}",
+                amount, dtype, atk.is_null());
+            Some(0)
+        });
+
+        // (4) Godmode for the out-of-bounds / environmental path that bypasses
+        // TakeDamage entirely (this is what "The Planet" uses).
+        self.health.suicide.hook(|hc_addr: i64| -> Option<i64> {
+            if !state.godmode() { return None; }
+            let hc = mono::from_address(hc_addr);
+            if !me.hc_is_player(hc) { return None; }
+            log::info("ror2 godmode: blocked Suicide (environmental)");
+            Some(0)
+        });
+
+        // (5) Disable transformations: skip PrepareTransformation so completing
+        // a transformation set (e.g. the four Heresy items -> The Heretic, with
+        // its lethal negative regen) no longer changes your body.
+        self.heretic.prepare.hook(|_h: i64| -> Option<i64> {
+            if state.no_transform() {
+                log::info("ror2: blocked a body transformation");
+                Some(0)
+            } else {
+                None
+            }
+        });
     }
 
     pub fn money(self, master: mono::Object) -> i64 {
@@ -182,6 +900,300 @@ impl Trainer {
 
     pub fn give_money(self, master: mono::Object, amount: i32) {
         self.master.give_money.call(master, amount);
+    }
+
+    // The player team's current level (derived from team experience), or 0.
+    pub fn team_level(self, master: mono::Object) -> i64 {
+        let tm = self.team.get_instance.call_ptr();
+        if tm.is_null() { return 0; }
+        let team = self.master.get_team_index.call(master);
+        self.team.get_team_level.call(tm, team)
+    }
+
+    // Set the player team's level by setting its XP to the amount that level
+    // needs (level is recomputed from experience, so this sticks). Static
+    // GetExperienceForLevel(level); instance SetTeamExperience(team, xp).
+    pub fn set_level(self, master: mono::Object, level: i64) {
+        let tm = self.team.get_instance.call_ptr();
+        if tm.is_null() { return; }
+        let team = self.master.get_team_index.call(master);
+        let xp = self.team.get_experience_for_level.call(level);
+        self.team.set_team_experience.call(tm, team, xp);
+    }
+
+    // --- items ---
+
+    // The local player's Inventory (held by the CharacterMaster), or None.
+    pub fn inventory_of(self, master: mono::Object) -> Option<mono::Object> {
+        self.master.get_inventory.call_ptr(master).non_null()
+    }
+
+    // Number of catalogued items; 0 before ItemCatalog finishes initialising.
+    pub fn catalog_size(self) -> i64 {
+        self.itemcat.get_item_count.call()
+    }
+
+    // Enumerate every item once into a cached list. Static calls (no `this`):
+    // get_itemCount()/GetItemDef(i). Call lazily once catalog_size() > 0. Skips
+    // `hidden` defs (internal/display stand-ins) that crash when force-granted.
+    // With `verbose`, logs the first few items + a summary for diagnosis.
+    pub fn build_catalog(self, verbose: bool) -> [ItemEntry] {
+        let out = [];
+        let count = self.itemcat.get_item_count.call();
+
+        // Readiness gate. ItemCatalog reports a non-zero count as soon as its
+        // def array exists, but it assigns each def's ItemIndex, the name->index
+        // map, AND each def's tier together later, in SetItemDefs. Snapshotting
+        // before that runs captures stale tiers (get_tier falls back to the
+        // deprecated tier -> everything groups as "Common") and unresolved
+        // indices. A real FindItemIndex for item 0 means SetItemDefs has
+        // finished, so every def's tier is now valid; until then, return empty
+        // and let the caller retry next frame.
+        if count > 0 {
+            let first = self.itemcat.get_item_def.call_ptr(0);
+            if first.is_null() { return out; }
+            let nm = self.uobj.get_name.call_ptr(first);
+            if nm.is_null() { return out; }
+            if self.itemcat.find_item_index.call(nm) < 0 {
+                return out;
+            }
+        }
+
+        let i = 0;
+        let logged = 0;
+        while i < count {
+            let def = self.itemcat.get_item_def.call_ptr(i);
+            if !def.is_null() {
+                // Localized in-game name via Language.GetString(nameToken),
+                // falling back to the asset name if the token is missing/unloaded.
+                let asset = self.uobj.get_name.call_string(def);
+                let token = def.deref(self.itemdef.name_token_off);
+                let display = if token.is_null() {
+                    asset
+                } else {
+                    let s = self.lang.get_string.call_string(token);
+                    if s == "" { asset } else { s }
+                };
+                let hidden = match def.read_u8(self.itemdef.hidden_off) {
+                    Ok(v) => v != 0,
+                    Err(_) => false,
+                };
+                // An unlocalized name is still a raw token ("ITEM_X_NAME"):
+                // these are cut/disabled ItemCatalog entries, not real items.
+                let junk = display.contains("_NAME");
+                let tier = self.itemdef.get_tier.call(def);
+                if verbose && logged < 8 {
+                    // DIAGNOSTIC (icons): can this item's icon texture be read
+                    // back on the CPU? GetPixels32 needs a Read/Write-enabled
+                    // texture; if not, blank icons are expected (a GPU blit is
+                    // the fallback). Index resolution is logged at grant time.
+                    match self.icons {
+                        Some(kit) => {
+                            let sprite = def.deref(self.itemdef.icon_off);
+                            if sprite.is_null() { log::info("ror2 icon '{}': sprite null", asset); }
+                            else {
+                                let tex = kit.sprite.get_texture.call_ptr(sprite);
+                                if tex.is_null() { log::info("ror2 icon '{}': texture null", asset); }
+                                else {
+                                    let rd = kit.tex2d.is_readable.call(tex);
+                                    let w = kit.texbase.get_width.call(tex);
+                                    let h = kit.texbase.get_height.call(tex);
+                                    log::info("ror2 icon '{}': readable={} {}x{}", asset, rd, w, h);
+                                }
+                            }
+                        }
+                        None => { log::info("ror2 icon: IconKit unavailable"); }
+                    }
+                    logged = logged + 1;
+                }
+                if !hidden && !junk {
+                    // `index` is the enumeration position = the GetItemDef arg,
+                    // used for display and icon lookup. Grants resolve the real
+                    // ItemIndex by name at action time (see give_item), since
+                    // ItemDef._itemIndex reads -1 on the enumerated defs.
+                    out.push(ItemEntry { index: i as i32, name: display, tier: tier });
+                }
+            }
+            i = i + 1;
+        }
+        if verbose {
+            log::info("ror2 catalog: count={} listed={}", count, out.len());
+        }
+        out
+    }
+
+    // All item actions key off the DISPLAY position: resolve the live ItemDef
+    // with GetItemDef(pos), take its managed name String, and let the game map
+    // the name to its real ItemIndex (GiveItemString / FindItemIndex). This is
+    // the game's own give-by-name path, so a grant can never land on a different
+    // item than the one shown — regardless of what ItemCatalog's internal index
+    // layout is. (ItemDef._itemIndex reads -1 on the enumerated defs, so we must
+    // not use the enumeration position as the ItemIndex directly.)
+
+    // The game's ItemIndex for the def shown at `index`, or -1 if unresolved.
+    fn real_index(self, index: i32) -> i64 {
+        let def = self.itemcat.get_item_def.call_ptr(index);
+        if def.is_null() { return -1; }
+        let name_obj = self.uobj.get_name.call_ptr(def);
+        if name_obj.is_null() { return -1; }
+        self.itemcat.find_item_index.call(name_obj)
+    }
+
+    pub fn item_count(self, inventory: mono::Object, index: i32) -> i64 {
+        let ri = self.real_index(index);
+        if ri < 0 { 0 } else { self.inv.get_item_count.call(inventory, ri) }
+    }
+
+    pub fn give_item(self, inventory: mono::Object, index: i32, count: i32) {
+        let def = self.itemcat.get_item_def.call_ptr(index);
+        if def.is_null() { return; }
+        let name_obj = self.uobj.get_name.call_ptr(def);
+        if name_obj.is_null() { return; }
+        // Decisive diagnostic: does the game resolve this name at grant time
+        // (in a live run), when the early catalog build saw every index as -1?
+        let asset = self.uobj.get_name.call_string(def);
+        let ri = self.itemcat.find_item_index.call(name_obj);
+        log::info("ror2 give: pos={} asset='{}' findIdx(in-run)={} count={}", index, asset, ri, count);
+        self.inv.give_item_string.call(inventory, name_obj, count);
+    }
+
+    // Remove the whole stack: GiveItemString with the negated current count.
+    pub fn remove_item(self, inventory: mono::Object, index: i32) {
+        let c = self.item_count(inventory, index);
+        if c > 0 {
+            let def = self.itemcat.get_item_def.call_ptr(index);
+            if def.is_null() { return; }
+            let name_obj = self.uobj.get_name.call_ptr(def);
+            if name_obj.is_null() { return; }
+            self.inv.give_item_string.call(inventory, name_obj, -c);
+        }
+    }
+
+    // The local player's Inventory via the master, or None.
+    pub fn local_inventory(self) -> Option<mono::Object> {
+        let m = self.local_master()?;
+        self.inventory_of(m)
+    }
+
+    // --- item grants (dispatched to the main thread) ---
+    //
+    // GiveItem fires OnInventoryChanged -> CharacterModel.UpdateItemDisplay,
+    // which synchronously loads the item's display prefab through Addressables
+    // (WaitForCompletion). That pump is only safe on Unity's main thread; from
+    // the overlay's render thread it recurses into a stack overflow. So grants
+    // are queued with mono::dispatch and run when the CanExecute hook (which
+    // fires on the main thread) calls mono::drain. Each closure re-resolves the
+    // inventory, since the GC can move it between frames.
+
+    pub fn queue_give(self, index: i32, count: i32) {
+        mono::dispatch(|| {
+            match self.local_inventory() {
+                Some(iv) => { self.give_item(iv, index, count); }
+                None => {}
+            }
+        });
+    }
+
+    pub fn queue_remove(self, index: i32) {
+        mono::dispatch(|| {
+            match self.local_inventory() {
+                Some(iv) => { self.remove_item(iv, index); }
+                None => {}
+            }
+        });
+    }
+
+    // Give every item in one tier group. The index list and amount are computed
+    // NOW, on the render thread, and captured as plain values — the dispatched
+    // closure reads no UiState cells (those aren't safe to touch off the render
+    // thread). Grouping by tier keeps e.g. the Heresy set out of a "commons"
+    // grant, so bulk-adding a tier can't accidentally trigger a transformation.
+    pub fn queue_give_group(self, state: UiState, group: ItemGroup) {
+        let amount = state.item_amount();
+        let indices = [];
+        for entry in state.catalog() {
+            if group_of(entry.tier) == group { indices.push(entry.index); }
+        }
+        mono::dispatch(|| {
+            match self.local_inventory() {
+                Some(iv) => { for idx in indices { self.give_item(iv, idx, amount); } }
+                None => {}
+            }
+        });
+    }
+
+    // Remove every catalogued item (a no-op per index the player doesn't hold).
+    pub fn queue_remove_all(self, state: UiState) {
+        let indices = [];
+        for entry in state.catalog() { indices.push(entry.index); }
+        mono::dispatch(|| {
+            match self.local_inventory() {
+                Some(iv) => { for idx in indices { self.remove_item(iv, idx); } }
+                None => {}
+            }
+        });
+    }
+
+    // --- icons ---
+
+    // Decode one item's icon to top-down RGBA via Unity's readable-texture path.
+    // None if there's no kit/sprite/texture, or the texture isn't CPU-readable
+    // (GetPixels32 only works on textures with Read/Write enabled). The def is
+    // re-resolved by index each call, so it's safe across frames (no stale GC
+    // pointer) and spreads the readback cost over the upload budget.
+    fn read_icon_rgba(self, kit: IconKit, index: i32) -> Option<IconData> {
+        let def = self.itemcat.get_item_def.call_ptr(index);
+        if def.is_null() { return None; }
+        let sprite = def.deref(self.itemdef.icon_off);
+        if sprite.is_null() { return None; }
+        let tex = kit.sprite.get_texture.call_ptr(sprite);
+        if tex.is_null() { return None; }
+        if kit.tex2d.is_readable.call(tex) == 0 { return None; }
+        let w = kit.texbase.get_width.call(tex);
+        let h = kit.texbase.get_height.call(tex);
+        if w <= 0 || h <= 0 || w * h > 262144 { return None; }
+        let colors = kit.tex2d.get_pixels32.call_ptr(tex);
+        if colors.is_null() { return None; }
+        // Color32[] is RGBA bytes; the managed-array payload starts at the usual
+        // array data offset, one 4-byte element per pixel.
+        let raw = match colors.read_bytes(ARRAY_DATA_OFFSET, w * h * 4) {
+            Ok(b) => b,
+            Err(_) => return None,
+        };
+        Some(IconData { width: w as i32, height: h as i32, data: flip_rows(raw, w, h) })
+    }
+
+    // Upload up to a few queued icons per frame (each is a GPU submit, so spread
+    // them to avoid a hitch). Call every frame with the egui context; no-op once
+    // the queue drains or if icons are unavailable.
+    pub fn load_icons(self, ctx: gui::Ctx, state: UiState) {
+        let kit = match self.icons {
+            Some(k) => k,
+            None => { return; }
+        };
+        let queue = state.icon_queue();
+        if queue.len() == 0 { return; }
+        let budget = 6;
+        let done = 0;
+        let remaining = [];
+        for index in queue {
+            if done >= budget {
+                remaining.push(index);
+            } else {
+                match self.read_icon_rgba(kit, index) {
+                    Some(icon) => {
+                        let name = fmt::format("item_{}", index);
+                        match ctx.load_texture_rgba(name, icon.width, icon.height, icon.data) {
+                            Ok(tex) => { state.set_icon(index, tex); }
+                            Err(_) => {}
+                        }
+                    }
+                    None => {}
+                }
+                done = done + 1;
+            }
+        }
+        state.set_icon_queue(remaining);
     }
 
     pub fn combined_health(self, health: mono::Object) -> f64 {
