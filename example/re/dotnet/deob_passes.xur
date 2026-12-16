@@ -1,0 +1,65 @@
+// Fine-grained hao-deob control: typed protectors, engine-pass selection, the
+// individual module passes, and restoring names from a symbols.map.
+//
+//     xur run example/re/dotnet/deob_passes.xur
+//
+// This builds a plain module with deliberately "obfuscated" names (type `a`,
+// method `b`), so the simplification passes are well-behaved no-ops and the
+// interesting, verifiable step is `rename_back`. Against a real sample the same
+// calls undo the protection.
+
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::deob;
+
+fn main() -> Result<()> {
+    let sig = dotnet::sig;
+    let module = dotnet::new("DeobPasses", "dll");
+
+    // namespace `App`, type `a`, method `b` — as if a renamer had shortened
+    // `App.Program` / `Run`.
+    let body = {
+        let e = dotnet::il::emitter();
+        e.ldc_i4(42);
+        e.ret();
+        e.finish()
+    };
+    let b = dotnet::public_static_method("b", sig::method_static(sig::int32(), []), body);
+    let a = dotnet::static_class(module, "App", "a");
+    a.add_method(b);
+    module.add_type(a);
+
+    // The engine's simplification passes, and the subset a pipeline will run
+    // after selection. `only_passes` narrows to named passes; `without_pass`
+    // drops one; `max_rounds` caps the fixpoint.
+    io::println("engine passes: {}", deob::engine_passes());
+    let pipe = deob::new().only_passes(deob::engine_passes()).without_pass("cleanup");
+    io::println("selected passes: {}", pipe.pass_names());
+
+    // Typed protectors (each `with_*` runs only if detection recognizes it;
+    // `force_*` runs unconditionally). `recognizers` names identify-only ones.
+    io::println("recognizers: {}", deob::recognizers());
+    io::println(
+        "pipeline protectors: {}",
+        deob::new().with_hao_obf().with_agile_net().with_babel().names(),
+    );
+
+    // Individual module passes — targeted cleanup without a full pipeline. On
+    // this plain module they report nothing to do, but the API is the same.
+    io::println("loader stub? {}", deob::is_loader_stub(module));
+    io::println("unreachable types removed: {}", deob::remove_unreachable_types(module));
+    io::println("forwarders inlined: {}", deob::inline_forwarders(module));
+    io::println("constants decrypted: {}", deob::decrypt_constants(module));
+    deob::simplify_methods_with(module, ["prune-locals"]);
+
+    // Restore original names from a symbols.map (the `original<TAB>generated`
+    // text an `obf::Obfuscator.symbols_map()` emits). `a` -> `App.Program`,
+    // `b` -> `Run`.
+    let before = module.all_types().map(|t| t.full_name());
+    let symbols = "App.Program\ta\nRun\tb";
+    let renamed = deob::rename_back(module, symbols);
+    let after = module.all_types().map(|t| t.full_name());
+    io::println("renamed {} symbol(s): {} -> {}", renamed, before, after);
+
+    Ok(())
+}

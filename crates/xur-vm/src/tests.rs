@@ -1129,6 +1129,21 @@ fn re_dotnet_obf_passes_example_runs() {
     );
 }
 
+// Deob pass selection, typed protectors, module passes, and rename_back.
+#[test]
+fn re_dotnet_deob_passes_example_runs() {
+    let out = run_files(&[(
+        "example/re/dotnet/deob_passes.xur",
+        include_str!("../../../example/re/dotnet/deob_passes.xur"),
+    )])
+    .expect("deob_passes example runs");
+    // `without_pass("cleanup")` drops one of the five engine passes.
+    assert!(out.contains(r#"selected passes: ["inline", "mba", "cflow", "prune-locals"]"#));
+    // rename_back restores both the type (`a` -> `App.Program`) and method.
+    assert!(out.contains("renamed 2 symbol(s)"));
+    assert!(out.contains("App.Program"));
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn re_proc_examples_run() {

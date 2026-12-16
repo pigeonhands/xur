@@ -54,6 +54,54 @@ and
 such as
 .BR \(dqConfuserEx\(dq ", " \(dqhao\-obf\(dq ", " \(dqXenocode\(dq .
 Some only recognise their protector (a detection, nothing undone).
+.TP
+.B engine_passes() -> [str]
+The names of the engine simplification passes
+.RB ( \(dqinline\(dq ", " \(dqmba\(dq ", " \(dqcflow\(dq ", " \(dqcleanup\(dq ", " \(dqprune\-locals\(dq ),
+for
+.BR only_passes ", " without_pass " and " simplify_methods_with .
+.TP
+.B recognizers() -> [str]
+The identify\-only protectors (name a protection without undoing it).
+.TP
+.B simplify_methods_with(module: Module, passes: [str])
+Run only the named engine passes over
+.IR module 's
+method bodies.
+.TP
+.B unpack(module: Module) -> Result<bool>
+.TQ
+.B unpack_all(module: Module) -> Result<int>
+.TQ
+.B is_loader_stub(module: Module) -> bool
+Compressor unpacking: inflate a packed payload
+.RB ( unpack ,
+once;
+.BR unpack_all ,
+to a fixpoint), or test whether
+.I module
+is a loader stub.
+.TP
+.B remove_unreachable_types(module: Module) -> int
+Prune types nothing references; returns the count removed.
+.TP
+.B inline_forwarders(module: Module) -> int
+Inline proxy/forwarder methods; returns the count inlined.
+.TP
+.B decrypt_constants(module: Module) -> int
+Statically decrypt encrypted strings/constants; returns the count decrypted.
+.TP
+.B devirtualize(module: Module) -> Result<int>
+Reverse hao\-obf's VM protection (recover virtualized method bodies).
+.TP
+.B rename_back(module: Module, map: str) -> int
+Restore original names from a
+.I symbols.map
+\(em the
+.RI original \(ti TAB \(ti generated
+text an
+.B obf::Obfuscator.symbols_map()
+emits. Returns the count renamed.
 .SH "Pipeline METHODS"
 .TP
 .B with_confuser_ex() -> Pipeline
@@ -62,6 +110,41 @@ Add the ConfuserEx deobfuscator, detection\-gated. Chainable.
 .B force_confuser_ex() -> Pipeline
 Add ConfuserEx to run regardless of detection (for a sample whose marker was
 stripped).
+.TP
+.B with_hao_obf() -> Pipeline
+.TQ
+.B force_hao_obf() -> Pipeline
+.TQ
+.B with_agile_net() -> Pipeline
+.TQ
+.B force_agile_net() -> Pipeline
+.TQ
+.B with_babel() -> Pipeline
+.TQ
+.B force_babel() -> Pipeline
+The other typed protectors (hao\-obf, Agile.NET, Babel), detection\-gated
+.RB ( with_* )
+or run regardless
+.RB ( force_* ).
+Chainable.
+.TP
+.B only_passes(passes: [str]) -> Pipeline
+Restrict the engine to exactly these simplification passes (by name, from
+.BR engine_passes ());
+unknown names are ignored. Chainable.
+.TP
+.B without_pass(name: str) -> Pipeline
+Drop one engine pass by name (applied after
+.BR only_passes ).
+Chainable.
+.TP
+.B max_rounds(rounds: int) -> Pipeline
+Cap the simplification fixpoint at
+.I rounds
+iterations. Chainable.
+.TP
+.B pass_names() -> [str]
+The engine passes this pipeline will run, after selection.
 .TP
 .B with_named(name: str) -> Pipeline
 .TQ
