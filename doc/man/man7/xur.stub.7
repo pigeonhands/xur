@@ -1,4 +1,4 @@
-.TH XUR.STUB 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
+.TH XUR.STUB 7 "2026-12-16" "xur 0.1.14" "Xur Manual"
 .SH NAME
 xur.stub \- running Xur scripts inside another process
 .SH SYNOPSIS
@@ -80,11 +80,22 @@ if set: a
 file, or a directory. If it names neither, the stub logs an error and
 runs nothing.
 .IP 2. 4
+Otherwise, a file named
+.B xur\-script
+beside the host executable
+.RI ( "<host exe dir>" /xur\-script ).
+Its trimmed contents are a path \(em absolute, or relative to that
+directory \(em to the
+.B .xur
+file or directory to run. This points an injected stub at a script
+elsewhere (e.g. a repository checkout) without setting an environment
+variable, which is awkward to pass through a game launcher.
+.IP 3. 4
 Otherwise, a directory named
 .B xur
 beside the host executable
 .RI ( "<host exe dir>" /xur/ ).
-If there is none, the stub logs that and runs nothing.
+If none of these exist, the stub logs that and runs nothing.
 .PP
 For a directory, if it has a
 .B main.xur
@@ -220,10 +231,17 @@ How to load the stub into a program at launch on Linux.
 .B /tmp/xur-stub.log
 The stub's log.
 .TP
-.IB "<host exe dir>" /xur/
-Where scripts are looked for when
+.IB "<host exe dir>" /xur\-script
+A pointer file read when
 .B XUR_STUB_PATH
-isn't set.
+isn't set: its contents are a path to the script or directory to run.
+.TP
+.IB "<host exe dir>" /xur/
+Where scripts are looked for when neither
+.B XUR_STUB_PATH
+nor a
+.B xur\-script
+file is present.
 .SH EXAMPLES
 A script that hooks early and then runs alongside the host:
 .PP
@@ -250,6 +268,16 @@ Run it at launch, or inject it into a running process:
 .nf
 XUR_STUB_PATH=mod.xur LD_PRELOAD=target/release/libxur_stub.so ./game
 xur stub inject \-\-name game mod.xur
+.fi
+.PP
+For a proxy\-loaded stub (a Windows game under Proton, say), a
+.B xur\-script
+file beside the game avoids passing an environment variable through the
+launcher \(em point it at a checkout:
+.PP
+.nf
+# in the game directory, next to winhttp.dll / xur_stub.dll
+echo 'Z:\\home\\me\\src\\xur\\xur-stub\\example\\ror2\\main.xur' > xur-script
 .fi
 .SH SEE ALSO
 .BR xur (1),

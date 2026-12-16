@@ -68,9 +68,9 @@ pub enum StubCommand {
     /// Generate a proxy library that a game loads in place of a real library it
     /// depends on: it forwards the real library's exports to a renamed copy and
     /// imports the stub so the OS loader auto-loads it (DLL/.so proxying). The
-    /// stub's ctor then runs a `.xur` script (via `XUR_STUB_PATH` or a `xur/`
-    /// directory beside the game). The real library may be a PE `.dll` or an ELF
-    /// `.so`; the output matches its format.
+    /// stub's ctor then runs a `.xur` script (via `XUR_STUB_PATH`, a `xur-script`
+    /// pointer file, or a `xur/` directory beside the game). The real library
+    /// may be a PE `.dll` or an ELF `.so`; the output matches its format.
     GenerateProxy {
         /// The real library to proxy. Its exports are forwarded/re-exported and
         /// its format/machine determine the generated proxy.
@@ -98,8 +98,8 @@ pub enum StubCommand {
     /// Edit a game's own ELF library in place to add a `DT_NEEDED` on the stub,
     /// so the OS loader auto-loads it when the game loads that library — no proxy
     /// file needed (ELF only; like `patchelf --add-needed`). The stub's ctor then
-    /// runs a `.xur` script (via `XUR_STUB_PATH` or a `xur/` directory beside the
-    /// game).
+    /// runs a `.xur` script (via `XUR_STUB_PATH`, a `xur-script` pointer file, or
+    /// a `xur/` directory beside the game).
     AddNeeded {
         /// The game's ELF library (or executable) to edit.
         real: PathBuf,

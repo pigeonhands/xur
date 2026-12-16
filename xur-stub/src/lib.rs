@@ -169,9 +169,10 @@ fn init() {
     log(format_args!("init"));
 
     // Only auto-run scripts when a source is configured here: the LD_PRELOAD
-    // path, via XUR_STUB_PATH or an `xur` dir next to the host. When injected
-    // at attach-time there is no source — the script is handed over later
-    // through xur_stub_run — so return promptly and let the host keep running.
+    // path, via XUR_STUB_PATH, a `xur-script` pointer file, or an `xur` dir
+    // next to the host. When injected at attach-time there is no source — the
+    // script is handed over later through xur_stub_run — so return promptly
+    // and let the host keep running.
     let dir = match script_dir() {
         Ok(d) => d,
         Err(e) => {
@@ -343,21 +344,53 @@ fn run_main(script: &Script) -> Result<(), String> {
 fn script_dir() -> Result<PathBuf, String> {
     if let Ok(path) = std::env::var("XUR_STUB_PATH") {
         let p = PathBuf::from(path);
-        if p.is_dir() {
-            return Ok(p);
-        }
-        if p.is_file() {
+        if p.is_dir() || p.is_file() {
             return Ok(p);
         }
         return Err(format!("XUR_STUB_PATH={}: not found", p.display()));
     }
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let dir = exe.parent().ok_or("cannot determine exe directory")?;
+    resolve_from_dir(dir)
+}
+
+/// Resolve the script source from the stub's own directory, without consulting
+/// `XUR_STUB_PATH`. In order:
+///
+/// 1. A `xur-script` pointer file — its (trimmed) contents is a path to the
+///    real script or directory, absolute or relative to `dir`. This lets an
+///    injected stub run a script elsewhere (e.g. a repo checkout) without
+///    setting an environment variable, which is awkward through a launcher.
+/// 2. A `xur/` directory next to the stub.
+fn resolve_from_dir(dir: &Path) -> Result<PathBuf, String> {
+    let pointer = dir.join("xur-script");
+    if pointer.is_file() {
+        let contents = std::fs::read_to_string(&pointer)
+            .map_err(|e| format!("reading {}: {e}", pointer.display()))?;
+        let target = contents.trim();
+        if target.is_empty() {
+            return Err(format!("{}: empty pointer file", pointer.display()));
+        }
+        let p = PathBuf::from(target);
+        let p = if p.is_absolute() { p } else { dir.join(p) };
+        if p.is_dir() || p.is_file() {
+            return Ok(p);
+        }
+        return Err(format!(
+            "{} points at {}: not found",
+            pointer.display(),
+            p.display()
+        ));
+    }
+
     let xur_dir = dir.join("xur");
     if xur_dir.is_dir() {
         Ok(xur_dir)
     } else {
-        Err(format!("no scripts: {} does not exist", xur_dir.display()))
+        Err(format!(
+            "no scripts: set XUR_STUB_PATH, add a `xur-script` file, or create {}",
+            xur_dir.display()
+        ))
     }
 }
 
@@ -393,13 +426,62 @@ fn make_registry() -> Arc<Registry> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     use xur_resolve::Program;
     use xur_span::MemoryFileLoader;
 
-    use super::make_registry;
+    use super::{make_registry, resolve_from_dir};
+
+    // A fresh, empty temp directory unique to this test call, nested under one
+    // per-process parent so all test scratch dirs live in a single place.
+    fn unique_tmp() -> PathBuf {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir()
+            .join(format!("xur-stub-test-{}", std::process::id()))
+            .join(n.to_string());
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn resolve_from_dir_cases() {
+        let dir = unique_tmp();
+
+        // Nothing configured -> error naming the options.
+        let err = resolve_from_dir(&dir).unwrap_err();
+        assert!(err.contains("xur-script"), "{err}");
+
+        // A `xur/` directory next to the stub is used as a fallback.
+        let xur_dir = dir.join("xur");
+        std::fs::create_dir_all(&xur_dir).unwrap();
+        assert_eq!(resolve_from_dir(&dir).unwrap(), xur_dir);
+
+        // A `xur-script` pointer file takes precedence and can point elsewhere.
+        let target = dir.join("elsewhere");
+        std::fs::create_dir_all(&target).unwrap();
+        let pointer = dir.join("xur-script");
+        std::fs::write(&pointer, format!("{}\n", target.display())).unwrap();
+        assert_eq!(resolve_from_dir(&dir).unwrap(), target);
+
+        // Relative pointer resolves against the stub's directory, and may name
+        // a file directly.
+        std::fs::write(target.join("main.xur"), "fn main() {}").unwrap();
+        std::fs::write(&pointer, "elsewhere/main.xur").unwrap();
+        assert_eq!(resolve_from_dir(&dir).unwrap(), target.join("main.xur"));
+
+        // Empty pointer, and a pointer at a missing path, both error.
+        std::fs::write(&pointer, "   \n").unwrap();
+        assert!(resolve_from_dir(&dir).unwrap_err().contains("empty"));
+        std::fs::write(&pointer, "/no/such/path/here").unwrap();
+        assert!(resolve_from_dir(&dir).unwrap_err().contains("not found"));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn compile(name: &str, src: &str) {
         compile_files(&[(name, src)]);
