@@ -1,0 +1,104 @@
+// Risk of Rain 2 trainer — Unity *Mono* game mod with an in-game egui overlay.
+//
+// RoR2 is a Mono (not IL2CPP) Unity game, so this uses std::stub::mono to drive
+// the embedded Mono runtime and std::stub::overlay::egui for the overlay (the
+// present-hook overlay, which renders over D3D11/Vulkan/OpenGL). Press F1 to
+// toggle the menu: godmode and money.
+//
+// RoR2 is Windows-only (runs via Proton). Inject the Windows stub with a
+// generated proxy DLL:
+//
+//     cargo build --release -p xur-stub --target x86_64-pc-windows-gnu
+//     xur stub generate-proxy --dll winhttp \
+//         target/x86_64-pc-windows-gnu/release/xur_stub.dll
+//     # copy the generated winhttp.dll + xur_stub.dll into the RoR2 folder, then
+//     # Steam > Risk of Rain 2 > Properties > Launch options:
+//     XUR_STUB_PATH=Z:\path\to\xur-stub\example\ror2\main.xur %command%
+//
+// A native-Linux Mono game can instead use LD_PRELOAD=target/release/libxur_stub.so.
+
+use std::stub::mono;
+use std::stub::overlay::egui;
+use std::log;
+use std::fmt;
+
+const proxies = std::import("./proxies.xur");
+const draw = std::import("./ui.xur");
+
+fn ctor() {
+    log::subscriber().to_file("/tmp/ror2-trainer.log").truncate()
+        .with_max_level(log::Level::Debug).init();
+    egui::init();
+    egui::set_scale(0.75);
+}
+
+fn stub_main() {
+    log::info("RoR2 trainer starting — attaching to Mono...");
+
+    let rt = match mono::attach() {
+        Ok(r) => r,
+        Err(e) => {
+            log::info("mono::attach failed: {}", e);
+            return;
+        }
+    };
+    log::info("RoR2 trainer: attached to Mono.");
+
+    let visible = true;
+    let f1_down = false;
+    let state = proxies::UiState::new();
+    let trainer: Option<proxies::Trainer> = None;
+    let init_error: Option<str> = None;
+
+    egui::run(|ctx| {
+        let f1 = ctx.key("f1");
+        if f1 && !f1_down { visible = !visible; }
+        f1_down = f1;
+        if !visible { return; }
+
+        // Resolve the method pointers once (JIT-compiles the targets).
+        if trainer.is_none() && init_error.is_none() {
+            match proxies::Trainer::init(rt) {
+                Ok(t) => { trainer = Some(t); }
+                Err(e) => {
+                    log::info("trainer init error: {}", e);
+                    init_error = Some(e);
+                }
+            }
+        }
+
+        let t = match trainer {
+            Some(t) => t,
+            None => { return; }
+        };
+
+        // Walk master -> body -> health each frame (objects are recreated on
+        // stage change / death, so a cached reference goes stale).
+        let master = t.local_master();
+        let health = match master {
+            Some(m) => t.local_health(m),
+            None => None,
+        };
+
+        // Re-apply godmode every frame while enabled: the HealthComponent is
+        // reallocated each new body, and the flag is reset on respawn.
+        if state.godmode() {
+            match health {
+                Some(h) => { t.apply_godmode(h); }
+                None => {}
+            }
+        }
+
+        ctx.window_sized("RoR2 Trainer", 320.0, |win| {
+            match init_error {
+                Some(msg) => {
+                    win.colored_label(255, 80, 80, "init error:");
+                    win.small(msg);
+                    return;
+                }
+                None => {}
+            }
+            draw::draw(win, t, state, master, health);
+        });
+    });
+}

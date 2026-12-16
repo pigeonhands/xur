@@ -1,0 +1,157 @@
+// Risk of Rain 2 — Mono proxy structs and trainer state.
+//
+// RoR2's gameplay types live in RoR2.dll (assembly name "RoR2"). Each proxy
+// resolves its methods once via #[mono_proxy] (generating `from_runtime`), then
+// the trainer calls them against live objects reached from the local player.
+//
+// Object graph used by the trainer:
+//   PlayerCharacterMasterController.get_instances()  (static) -> ReadOnlyCollection
+//     -> [pcmc].get_master()        -> CharacterMaster  (money, inventory)
+//            .GetBody()             -> CharacterBody
+//              .get_healthComponent -> HealthComponent  (godmode)
+
+use std::stub::mono;
+use std::stub::mono::mono_proxy;
+use std::cell;
+
+// ---------------------------------------------------------------------------
+// UI state
+// ---------------------------------------------------------------------------
+
+pub struct UiState {
+    godmode: cell::Cell<bool>
+    money_amount: cell::Cell<i32>
+}
+
+impl UiState {
+    pub fn new() -> UiState {
+        UiState {
+            godmode: cell::new(false),
+            money_amount: cell::new(10000),
+        }
+    }
+    pub fn godmode(self) -> bool { self.godmode.get() }
+    pub fn set_godmode(self, v: bool) { self.godmode.set(v); }
+    pub fn money_amount(self) -> i32 { self.money_amount.get() }
+    pub fn set_money_amount(self, v: i32) { self.money_amount.set(v); }
+}
+
+// ---------------------------------------------------------------------------
+// Mono proxies (methods resolved once in `from_runtime`)
+// ---------------------------------------------------------------------------
+
+#[mono_proxy(asm="RoR2", ns="RoR2", class="PlayerCharacterMasterController")]
+struct Pcmc {
+    #[mono_method(name="get_instances", params=0)]
+    get_instances: mono::MethodPtr
+    #[mono_method(name="get_master", params=0)]
+    get_master: mono::MethodPtr
+}
+
+#[mono_proxy(asm="RoR2", ns="RoR2", class="CharacterMaster")]
+struct Master {
+    #[mono_method(name="get_money", params=0)]
+    get_money: mono::MethodPtr
+    #[mono_method(name="set_money", params=1)]
+    set_money: mono::MethodPtr
+    #[mono_method(name="GiveMoney", params=1)]
+    give_money: mono::MethodPtr
+    #[mono_method(name="GetBody", params=0)]
+    get_body: mono::MethodPtr
+}
+
+#[mono_proxy(asm="RoR2", ns="RoR2", class="CharacterBody")]
+struct Body {
+    #[mono_method(name="get_healthComponent", params=0)]
+    get_health: mono::MethodPtr
+}
+
+#[mono_proxy(asm="RoR2", ns="RoR2", class="HealthComponent")]
+struct Health {
+    #[mono_method(name="set_godMode", params=1)]
+    set_god_mode: mono::MethodPtr
+    #[mono_method(name="get_combinedHealth", params=0)]
+    get_combined: mono::MethodPtr
+    #[mono_method(name="get_fullCombinedHealth", params=0)]
+    get_full_combined: mono::MethodPtr
+}
+
+// ---------------------------------------------------------------------------
+// The resolved trainer
+// ---------------------------------------------------------------------------
+
+pub struct Trainer {
+    pcmc: Pcmc
+    master: Master
+    body: Body
+    health: Health
+}
+
+impl Trainer {
+    pub fn init(rt: mono::Runtime) -> Result<Trainer> {
+        Ok(Trainer {
+            pcmc: Pcmc::from_runtime(rt)?,
+            master: Master::from_runtime(rt)?,
+            body: Body::from_runtime(rt)?,
+            health: Health::from_runtime(rt)?,
+        })
+    }
+
+    // The local player's CharacterMaster, or None when not in a run. The first
+    // PlayerCharacterMasterController instance is the local player in a solo run.
+    pub fn local_master(self) -> Option<mono::Object> {
+        let instances = self.pcmc.get_instances.call_ptr();
+        if instances.is_null() { return None; }
+        let list = match mono::enumerate(instances) {
+            Ok(l) => l,
+            Err(_) => return None,
+        };
+        for pcmc in list {
+            let master = self.pcmc.get_master.call_ptr(pcmc);
+            if !master.is_null() { return Some(master); }
+        }
+        None
+    }
+
+    // The local player's HealthComponent (master -> body -> health), or None.
+    pub fn local_health(self, master: mono::Object) -> Option<mono::Object> {
+        let body = self.body_of(master);
+        match body {
+            Some(b) => {
+                let hc = self.body.get_health.call_ptr(b);
+                hc.non_null()
+            }
+            None => None,
+        }
+    }
+
+    pub fn body_of(self, master: mono::Object) -> Option<mono::Object> {
+        self.master.get_body.call_ptr(master).non_null()
+    }
+
+    // --- cheats ---
+
+    pub fn apply_godmode(self, health: mono::Object) {
+        self.health.set_god_mode.call(health, true);
+    }
+
+    pub fn money(self, master: mono::Object) -> i64 {
+        self.master.get_money.call(master)
+    }
+
+    pub fn set_money(self, master: mono::Object, amount: i32) {
+        self.master.set_money.call(master, amount);
+    }
+
+    pub fn give_money(self, master: mono::Object, amount: i32) {
+        self.master.give_money.call(master, amount);
+    }
+
+    pub fn combined_health(self, health: mono::Object) -> f64 {
+        self.health.get_combined.call_float(health)
+    }
+
+    pub fn full_combined_health(self, health: mono::Object) -> f64 {
+        self.health.get_full_combined.call_float(health)
+    }
+}

@@ -1,0 +1,53 @@
+// Risk of Rain 2 trainer — overlay UI.
+
+use std::gui;
+use std::stub::mono;
+use std::fmt;
+
+const proxies = std::import("./proxies.xur");
+
+// Draw the trainer window body. `master` is the local player's CharacterMaster
+// (None when not in a run) and `health` its HealthComponent (None if no body).
+pub fn draw(
+    ui: gui::Ui,
+    trainer: proxies::Trainer,
+    state: proxies::UiState,
+    master: Option<mono::Object>,
+    health: Option<mono::Object>,
+) {
+    ui.heading("RoR2 Trainer");
+    ui.separator();
+
+    let m = match master {
+        Some(m) => m,
+        None => {
+            ui.small("not in a run (start one)");
+            return;
+        }
+    };
+
+    // Status.
+    match health {
+        Some(h) => {
+            let hp = trainer.combined_health(h) as i64;
+            let max = trainer.full_combined_health(h) as i64;
+            ui.small(fmt::format("HP: {}/{}", hp, max));
+        }
+        None => { ui.small("HP: (no body yet)"); }
+    }
+    ui.small(fmt::format("Money: ${}", trainer.money(m)));
+    ui.separator();
+
+    // Godmode (re-applied every frame by the main loop while enabled).
+    let new_god = ui.checkbox(state.godmode(), "Godmode");
+    state.set_godmode(new_god);
+    ui.separator();
+
+    // Money.
+    let amount = ui.slider_int("Amount", state.money_amount(), 0, 99999);
+    state.set_money_amount(amount);
+    ui.horizontal(|row| {
+        if row.button("Set money") { trainer.set_money(m, amount); }
+        if row.button("Give money") { trainer.give_money(m, amount); }
+    });
+}

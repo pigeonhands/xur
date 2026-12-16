@@ -472,6 +472,19 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(feature = "mono", feature = "overlay"))]
+    fn ror2_trainer_compiles() {
+        compile_files(&[
+            ("ror2/main.xur", include_str!("../example/ror2/main.xur")),
+            (
+                "ror2/proxies.xur",
+                include_str!("../example/ror2/proxies.xur"),
+            ),
+            ("ror2/ui.xur", include_str!("../example/ror2/ui.xur")),
+        ]);
+    }
+
+    #[test]
     #[cfg(feature = "egui")]
     fn egui_examples_compile() {
         compile(
