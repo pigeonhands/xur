@@ -5956,6 +5956,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "strum 0.27.2",
  "tracing",
  "tracing-subscriber",
  "ureq",

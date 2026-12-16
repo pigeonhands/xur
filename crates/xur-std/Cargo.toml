@@ -94,6 +94,7 @@ serde_json = { workspace = true, optional = true }
 comfy-table = { workspace = true, optional = true }
 pico-args = { workspace = true, optional = true }
 inquire = { workspace = true, optional = true }
+strum = { workspace = true, features = ["derive"] }
 
 # libc is only used in cfg(unix) code; windows-sys backs the cfg(windows) memory
 # primitives in mem.rs (VirtualAlloc/VirtualProtect/VirtualFree).
