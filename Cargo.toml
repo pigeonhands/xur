@@ -44,6 +44,7 @@ hao-godot = { version = "0.0.19", features = ["reflect"] }
 hao-vm = { version = "0.0.3" }
 hao-obf = { version = "0.0.3", default-features = false, features = ["reflect"] }
 hao-deob = { version = "0.0.3", features = ["reflect"] }
+native = { version = "0.1" }
 rekit = { version = "0.1.0", default-features = false }
 unrealkit = { version = "0.1.0" }
 hooking = "0.8"
@@ -98,3 +99,4 @@ hao-godot = { path = "../hao-xur-apis/crates/hao-godot" }
 hao-vm = { path = "../hao-xur-apis/crates/hao-vm" }
 hao-obf = { path = "../hao-xur-apis/crates/hao-obf" }
 hao-deob = { path = "../hao-xur-apis/crates/hao-deob" }
+native = { path = "../native" }

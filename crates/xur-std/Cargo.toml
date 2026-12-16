@@ -14,7 +14,7 @@ path = "src/lib.rs"
 default = ["os", "cli", "http", "regex", "datetime", "json", "re", "gui", "random", "hash", "rust_decimal"]
 # Modules that talk to the host OS. Embedders without one (or that provide
 # their own versions) turn these off and register replacements.
-os                = ["fs", "process", "env", "net", "thread", "time", "log", "ptr", "mem-native"]
+os                = ["fs", "process", "env", "net", "thread", "time", "log", "ptr", "mem-native", "native"]
 fs                = []
 process           = []
 env               = []
@@ -24,6 +24,8 @@ time              = []
 log               = ["dep:tracing", "dep:tracing-subscriber"]
 ptr               = []
 mem-native        = ["dep:libc", "dep:windows-sys"]
+# std::native — call functions in a native shared library (dlopen/LoadLibrary).
+native            = ["dep:native", "native/reflect"]
 random            = ["dep:rand"]
 hash              = ["dep:sha2", "dep:md-5", "dep:crc32fast"]
 cli               = ["dep:pico-args", "dep:inquire", "dep:comfy-table"]
@@ -70,6 +72,7 @@ hao-runtime = { workspace = true, optional = true }
 hao-vm = { workspace = true, optional = true }
 hao-obf = { workspace = true, optional = true }
 hao-deob = { workspace = true, optional = true }
+native = { workspace = true, optional = true }
 iced-x86 = { workspace = true, optional = true }
 ureq = { workspace = true, optional = true }
 miniz_oxide = { version = "0.8", optional = true, features = ["with-alloc"] }

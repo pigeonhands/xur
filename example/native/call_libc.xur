@@ -1,0 +1,54 @@
+// Call functions in a native shared library from a script, with std::native.
+//
+//     xur run example/native/call_libc.xur
+//
+// native::open loads a library; Library.function(name) starts a runtime
+// signature builder — arg/ret take native::Type values (a reflected enum:
+// native::Type::I32, ::F64, ::Pointer, ...), conv/variadic tune the ABI — and
+// build() resolves the symbol into a callable Function. Function.call marshals
+// the arguments by that signature (a xur str becomes a C string for the call).
+
+use std::env;
+use std::io;
+use std::native;
+
+fn main() -> Result<()> {
+    // The library name is Linux-specific, so skip gracefully elsewhere.
+    match env::os() {
+        env::Os::Linux => {}
+        other => {
+            io::println("native/call_libc is linux-only; skipping on {}", other);
+            return Ok(());
+        }
+    }
+
+    let libc = native::open("libc.so.6")?;
+
+    // size_t strlen(const char *s): a pointer in, an unsigned word out. The
+    // string argument is marshalled to a NUL-terminated C buffer for the call.
+    let strlen = libc.function("strlen")?
+        .arg(native::Type::Pointer)
+        .ret(native::Type::U64)
+        .build()?;
+    io::println("strlen(\"hello\") = {}", strlen.call("hello"));
+
+    // int abs(int x).
+    let abs = libc.function("abs")?
+        .arg(native::Type::I32)
+        .ret(native::Type::I32)
+        .build()?;
+    io::println("abs(-42) = {}", abs.call(-42));
+    io::println("  abs has signature {}", abs.signature());
+
+    // int toupper(int c): ASCII 'a' (97) -> 'A' (65).
+    let toupper = libc.function("toupper")?
+        .arg(native::Type::I32)
+        .ret(native::Type::I32)
+        .build()?;
+    io::println("toupper('a') = {}", toupper.call(97));
+
+    // A raw symbol address (nonzero once resolved).
+    io::println("strlen resolves to an address: {}", libc.symbol("strlen")? != 0);
+
+    Ok(())
+}

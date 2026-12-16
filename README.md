@@ -259,6 +259,7 @@ modules are lazy: they are only built if a program uses them.
 | `std::hash`    | `crc32`, `sha256`, `sha256_bytes`, `md5`                                 |
 | `std::mem`     | `size_of::<T>()`, `align_of::<T>()`, `from_bytes::<T>()`, `to_bytes`, `alloc_page`, `protect`, `free_page` |
 | `std::ptr`     | `null`, `from_int`, `to_int`, `offset`, pointer arithmetic               |
+| `std::native`  | `open` a shared library and `call` its functions with a runtime signature (`Type`/`CallConv`) |
 | `std::reflect` | `fields`, `get`, `set`, `methods`, `call`, `variants`; `layout::<T>()`, `Layout` |
 | `std::any`     | `type_name::<T>()`, `type_name_val()`                                    |
 | `std::cli`     | argument parsing (`parse`), prompts (`prompt`, `confirm`, `select`, `password`, `editor`), `table` |
@@ -295,6 +296,7 @@ enabled by default.
 | `log` | `std::log` | tracing, tracing-subscriber |
 | `ptr` | `std::ptr` | |
 | `mem-native` | raw memory in `std::mem` (`alloc_page`, `protect`, `read_bytes`, `write_bytes`, `free_page`, `scan`) | libc / windows-sys |
+| `native` | `std::native` — call native shared-library functions | native |
 | `os` | all of the above | |
 | `cli` | `std::cli` | pico-args, inquire, comfy-table |
 | `http` | `std::http` | ureq |

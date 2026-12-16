@@ -2894,6 +2894,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "native"
+version = "0.1.1"
+dependencies = [
+ "facet",
+ "stubbing",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ndk"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4426,6 +4435,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "stubbing"
+version = "0.1.1"
+dependencies = [
+ "iced-x86",
+ "libc",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5943,6 +5962,7 @@ dependencies = [
  "libc",
  "md-5",
  "miniz_oxide 0.8.9",
+ "native",
  "pewter",
  "pico-args",
  "procodile",

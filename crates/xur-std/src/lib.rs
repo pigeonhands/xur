@@ -36,6 +36,8 @@ mod log;
 mod map;
 mod math;
 mod mem;
+#[cfg(feature = "native")]
+mod native;
 mod native_enum_test;
 #[cfg(feature = "net")]
 mod net;
@@ -142,6 +144,8 @@ pub fn register(registry: &Registry) {
     re::register(registry);
     math::register(registry);
     mem::register(registry);
+    #[cfg(feature = "native")]
+    native::register(registry);
     native_enum_test::register(registry);
     list::register(registry);
     #[cfg(feature = "log")]

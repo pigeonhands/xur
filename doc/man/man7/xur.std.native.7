@@ -1,0 +1,148 @@
+.TH XUR.STD.NATIVE 7 "2026-12-16" "xur 0.1.14" "Xur Manual"
+.SH NAME
+xur.std.native \- call functions in a native shared library
+.SH SYNOPSIS
+.nf
+use std::native;
+
+let libc = native::open("libc.so.6")?;
+let strlen = libc.function("strlen")?
+    .arg(native::Type::Pointer)
+    .ret(native::Type::U64)
+    .build()?;
+io::println("{}", strlen.call("hello"));   // 5
+.fi
+.SH DESCRIPTION
+.B std::native
+loads a native shared library
+.RB ( .so / .dll / .dylib )
+and calls its functions with a signature chosen at runtime, via the
+.B native
+crate's ctypes\-style FFI. Open a library, describe a function's signature with a
+.BR Builder ,
+.B build
+it into a
+.BR Function ,
+and
+.BR call " it."
+.PP
+.B Type
+and
+.B CallConv
+are reflected enums \(em
+.BR native::Type::I32 ", " native::Type::Pointer ", " native::CallConv::SysV64 " \(em"
+matched and passed by value, not named by string.
+.PP
+Calling is FFI: a
+.B str
+argument is marshalled to a NUL\-terminated C buffer that lives only for the
+call. Declaring a wrong signature is unsound, as in any FFI.
+.SH FUNCTIONS
+.TP
+.B open(path: str) -> Result<Library>
+Load (dlopen) the library at
+.IR path .
+Running a library's initializers can do anything, so this is the trusted entry.
+.TP
+.B loaded(path: str) -> Result<Library>
+The library if it is already loaded, without loading it.
+.TP
+.B current() -> Result<Library>
+The main program itself.
+.SH "Library METHODS"
+.TP
+.B function(name: str) -> Result<Builder>
+Resolve the symbol
+.I name
+and start a signature builder for it;
+.B Err
+if the symbol is missing.
+.TP
+.B symbol(name: str) -> Result<u64>
+The raw address of a symbol.
+.SH "Builder METHODS"
+.TP
+.B arg(ty: Type) -> Builder
+.TQ
+.B args(types: [Type]) -> Builder
+Append one argument type, or several.
+.TP
+.B ret(ty: Type) -> Builder
+Set the return type (default
+.BR Type::Void ).
+.TP
+.B conv(conv: CallConv) -> Builder
+Set the calling convention (default: the platform's C ABI).
+.TP
+.B variadic() -> Builder
+Mark the function variadic; the args set so far are the fixed prefix, and extra
+arguments are passed with
+.BR call_variadic .
+.TP
+.B build() -> Result<Function>
+Freeze the signature into a callable
+.BR Function ;
+.B Err
+on an invalid signature.
+.SH "Function METHODS"
+.TP
+.B call(args...) -> value
+Call the function. Arguments are marshalled by the fixed signature: a
+.B str
+becomes a C string, an
+.B int
+the declared integer/pointer width, a
+.B float
+an
+.BR f32 / f64 ,
+.B bytes
+a pointer, and
+.B ()
+void. The return is marshalled back (an integer/pointer to
+.BR int ,
+a float to
+.BR float ,
+void to
+.BR () ).
+.TP
+.B call_variadic(args...) -> value
+As
+.BR call ,
+for a function built
+.BR variadic :
+the fixed prefix follows the signature, the rest are passed by their own type.
+.TP
+.B signature() -> str
+.TQ
+.B address() -> u64
+The signature as text, and the function's code address.
+.SH Type
+.B Type
+is a reflected enum of C types:
+.PP
+.RS
+.nf
+.B Type::Void
+.B Type::I8  Type::U8  Type::I16  Type::U16
+.B Type::I32 Type::U32 Type::I64  Type::U64
+.B Type::F32 Type::F64
+.B Type::Pointer
+.B Type::Struct(..)\fR   (a struct passed by value)
+.fi
+.RE
+.SH CallConv
+.B CallConv
+is a reflected enum of calling conventions (e.g.
+.BR CallConv::SysV64 ", " CallConv::Win64 ,
+and the C
+.BR cdecl / stdcall
+family), for
+.BR Builder.conv .
+.SH EXAMPLES
+See
+.B example/native/call_libc.xur
+in the xur source tree.
+.SH SEE ALSO
+.BR xur.std (7),
+.BR xur.std.mem (7),
+.BR xur.std.ptr (7)

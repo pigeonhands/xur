@@ -1078,6 +1078,19 @@ FirstResByte() with resources = Value::I32(42)
     );
 }
 
+// std::native calls real libc on Linux and self-skips elsewhere, so just assert
+// it runs — enough to catch a binding/marshalling regression.
+#[test]
+fn native_call_libc_example_runs() {
+    assert!(
+        run_files(&[(
+            "example/native/call_libc.xur",
+            include_str!("../../../example/native/call_libc.xur"),
+        )])
+        .is_ok()
+    );
+}
+
 // Obfuscation output is non-deterministic (random renames), so just assert the
 // example runs — enough to catch hao-obf API drift (a new config field, say).
 #[test]
