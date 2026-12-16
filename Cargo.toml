@@ -86,17 +86,17 @@ inherits = "release"
 debug = true
 
 
-# Dev-local patch: build against the hao worktree (new VM/obf/deob APIs that
-# aren't published yet). Temporary — a later full release re-pins to published
-# versions. See memory `feedback-dev-patch-not-a-blocker`.
+# Dev-local patch: build against the hao checkout (new VM/obf/deob APIs that
+# aren't published yet, now merged to hao master). Temporary — a later full
+# release re-pins to published versions. See memory `feedback-dev-patch-not-a-blocker`.
 [patch.crates-io]
-hao = { path = "../hao-xur-apis/crates/hao" }
-hao-il2cpp = { path = "../hao-xur-apis/crates/hao-il2cpp" }
-hao-runtime = { path = "../hao-xur-apis/crates/hao-runtime" }
-hao-il2cpp-runtime = { path = "../hao-xur-apis/crates/hao-il2cpp-runtime" }
-hao-il2cpp-unity = { path = "../hao-xur-apis/crates/hao-il2cpp-unity" }
-hao-godot = { path = "../hao-xur-apis/crates/hao-godot" }
-hao-vm = { path = "../hao-xur-apis/crates/hao-vm" }
-hao-obf = { path = "../hao-xur-apis/crates/hao-obf" }
-hao-deob = { path = "../hao-xur-apis/crates/hao-deob" }
+hao = { path = "../hao/crates/hao" }
+hao-il2cpp = { path = "../hao/crates/hao-il2cpp" }
+hao-runtime = { path = "../hao/crates/hao-runtime" }
+hao-il2cpp-runtime = { path = "../hao/crates/hao-il2cpp-runtime" }
+hao-il2cpp-unity = { path = "../hao/crates/hao-il2cpp-unity" }
+hao-godot = { path = "../hao/crates/hao-godot" }
+hao-vm = { path = "../hao/crates/hao-vm" }
+hao-obf = { path = "../hao/crates/hao-obf" }
+hao-deob = { path = "../hao/crates/hao-deob" }
 native = { path = "../native" }
