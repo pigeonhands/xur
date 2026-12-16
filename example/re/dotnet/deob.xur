@@ -38,13 +38,13 @@ fn main() -> Result<()> {
 
     // Run with a progress subscription: against a real sample these report the
     // detected protector and per-pass counts (strings decrypted / methods
-    // unflattened). Here the module is plain, so only Begin/End fire.
+    // devirtualized). Here the module is plain, so only Begin/End fire.
     deob::with_builtins()
         .on_progress(|e| {
             match e {
                 deob::ProgressEvent::Detected { name, confidence } => io::println("  detected {}", name),
                 deob::ProgressEvent::StringsDecrypted { count } => io::println("  decrypted {} string(s)", count),
-                deob::ProgressEvent::MethodsUnflattened { count } => io::println("  unflattened {} method(s)", count),
+                deob::ProgressEvent::MethodsDevirtualized { count } => io::println("  devirtualized {} method(s)", count),
                 _ => {}
             }
         })

@@ -58,20 +58,15 @@ struct PipeSpec {
     builtins: bool,
     entries: Vec<Entry>,
     /// Named built-in deobfuscators to add: `(name, forced)`. Selected from
-    /// `hao_deob::builtins()` by name (e.g. "Xenocode", "Phoenix Protector",
-    /// "Dotfuscator", "ConfuserEx") — see [`protectors`].
+    /// `hao_deob::pipeline::builtins()` by name (e.g. "Xenocode", "Babel",
+    /// "Agile.NET", "ConfuserEx") — see [`protectors`].
     named: Vec<(String, bool)>,
     /// Script-defined deobfuscators: `(name, callable)`, each called with the
     /// module after the built-in pipeline runs.
     xur_passes: Vec<(String, XurPass)>,
     /// A progress subscriber, if installed with `on_progress`.
     on_progress: Option<DeobProgress>,
-    /// If set, restrict the engine to exactly these simplification passes (by
-    /// name, from [`engine_passes`]); `None` keeps the default set.
-    only_passes: Option<Vec<String>>,
-    /// Engine passes to drop from the set (applied after `only_passes`).
-    without_passes: Vec<String>,
-    /// Fixpoint cap: stop after this many simplification rounds.
+    /// Fixpoint cap: stop after this many pipeline re-run rounds.
     max_rounds: Option<u32>,
 }
 
@@ -136,27 +131,20 @@ fn build(s: &PipeSpec) -> hao_deob::Pipeline {
             };
         }
     }
-    // Engine-pass selection: `only_passes` narrows the set to the named passes,
-    // then `without_pass` drops any by name, then `max_rounds` caps the fixpoint.
-    if let Some(only) = &s.only_passes {
-        p = p.only_passes(passes_named(only));
-    }
-    for name in &s.without_passes {
-        p = p.without_pass(name);
-    }
+    // `max_rounds` caps the pipeline's detect→deobfuscate→cleanup re-run loop.
     if let Some(rounds) = s.max_rounds {
         p = p.max_rounds(rounds);
     }
     p
 }
 
-/// The engine passes whose names are in `names`, as boxed trait objects (for
-/// `only_passes`/`simplify_methods_with`). Unknown names are silently ignored —
-/// the caller can check against [`engine_passes`].
-fn passes_named(names: &[String]) -> Vec<Box<dyn hao_deob::Pass>> {
-    hao_deob::engine_passes()
+/// The default block-cleanup leaves whose names are in `names`, as boxed
+/// deobfuscators (for [`simplify_methods_with`]). Unknown names are silently
+/// ignored — the caller can check against [`engine_passes`].
+fn leaves_named(names: &[String]) -> Vec<Box<dyn hao_deob::Deobfuscator>> {
+    hao_deob::default_block_leaves()
         .into_iter()
-        .filter(|pass| names.iter().any(|n| n == pass.name()))
+        .filter(|leaf| names.iter().any(|n| n == leaf.name()))
         .collect()
 }
 
@@ -199,7 +187,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         "simplify_methods",
         &["module"],
         |module: super::DotnetModule| {
-            hao_deob::pipeline::simplify_methods(&module.0.lock().unwrap());
+            hao_deob::simplify_methods(&module.0.lock().unwrap());
         },
     )
     .function("new", || pipeline(PipeSpec::default()))
@@ -217,31 +205,28 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             .map(|d| d.name().to_string())
             .collect()
     })
-    // The names of the engine simplification passes, for `only_passes`/
-    // `without_pass`/`simplify_methods_with`.
+    // The names of the default block-cleanup leaves (the per-method engine
+    // passes `simplify_methods` runs), for `simplify_methods_with`.
     .function("engine_passes", || -> Vec<String> {
-        hao_deob::engine_passes()
+        hao_deob::default_block_leaves()
             .iter()
-            .map(|pass| pass.name().to_string())
+            .map(|leaf| leaf.name().to_string())
             .collect()
     })
     // Identify-only protectors (name a protection without undoing it).
     .function("recognizers", || -> Vec<String> {
-        hao_deob::protectors::recognisers::recognizers()
+        hao_deob::deobfuscators::protectors::recognisers::recognizers()
             .iter()
             .map(|d| d.name().to_string())
             .collect()
     })
-    // Run only the named engine passes over a module's method bodies (a subset
-    // of `simplify_methods`). Returns whether anything changed.
+    // Run only the named block-cleanup leaves over a module's method bodies (a
+    // subset of `simplify_methods`). Returns whether anything changed.
     .named_function(
         "simplify_methods_with",
         &["module", "passes"],
         |module: super::DotnetModule, passes: Vec<String>| -> bool {
-            hao_deob::pipeline::simplify_methods_with(
-                &module.0.lock().unwrap(),
-                &passes_named(&passes),
-            )
+            hao_deob::simplify_methods_over(&module.0.lock().unwrap(), &leaves_named(&passes))
         },
     )
     // Individual module-wide passes, for targeted cleanup without a full
@@ -250,15 +235,14 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         "unpack",
         &["module"],
         |module: super::DotnetModule| -> Result<bool, String> {
-            hao_deob::engine::passes::compressor::unpack(&mut module.0.lock().unwrap())
-                .map_err(error_text)
+            hao_deob::engine::compressor::unpack(&mut module.0.lock().unwrap()).map_err(error_text)
         },
     )
     .named_function(
         "unpack_all",
         &["module"],
         |module: super::DotnetModule| -> Result<usize, String> {
-            hao_deob::engine::passes::compressor::unpack_all(&mut module.0.lock().unwrap())
+            hao_deob::engine::compressor::unpack_all(&mut module.0.lock().unwrap())
                 .map_err(error_text)
         },
     )
@@ -266,7 +250,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         "is_loader_stub",
         &["module"],
         |module: super::DotnetModule| -> bool {
-            hao_deob::engine::passes::compressor::is_loader_stub(&module.0.lock().unwrap())
+            hao_deob::engine::compressor::is_loader_stub(&module.0.lock().unwrap())
         },
     )
     .named_function(
@@ -280,22 +264,21 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         "inline_forwarders",
         &["module"],
         |module: super::DotnetModule| -> usize {
-            hao_deob::engine::passes::proxies::inline_forwarders(&module.0.lock().unwrap())
+            hao_deob::engine::proxies::inline_forwarders(&module.0.lock().unwrap())
         },
     )
     .named_function(
         "decrypt_constants",
         &["module"],
         |module: super::DotnetModule| -> usize {
-            hao_deob::engine::passes::constants::decrypt(&module.0.lock().unwrap())
+            hao_deob::engine::constants::decrypt(&module.0.lock().unwrap())
         },
     )
     .named_function(
         "devirtualize",
         &["module"],
         |module: super::DotnetModule| -> Result<usize, String> {
-            hao_deob::engine::passes::vm::devirtualize(&mut module.0.lock().unwrap())
-                .map_err(error_text)
+            hao_deob::engine::vm::devirtualize(&mut module.0.lock().unwrap()).map_err(error_text)
         },
     )
     // Restore original names from a `symbols.map` (the `old\tnew` text an
@@ -343,26 +326,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 .map(str::to_owned)
                 .collect()
         })
-        // Restrict the engine to exactly these simplification passes (by name,
-        // from `deob::engine_passes()`); unknown names are ignored.
-        .named_method(
-            "only_passes",
-            &["passes"],
-            |p: &Pipeline, passes: Vec<String>| -> Pipeline {
-                p.0.lock().unwrap().only_passes = Some(passes);
-                p.clone()
-            },
-        )
-        // Drop one engine pass by name (applied after `only_passes`).
-        .named_method(
-            "without_pass",
-            &["name"],
-            |p: &Pipeline, name: XurStr| -> Pipeline {
-                p.0.lock().unwrap().without_passes.push(name.to_string());
-                p.clone()
-            },
-        )
-        // Cap the simplification fixpoint at `rounds` iterations.
+        // Cap the pipeline re-run loop at `rounds` iterations.
         .named_method(
             "max_rounds",
             &["rounds"],
@@ -371,13 +335,6 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 p.clone()
             },
         )
-        // The engine passes this pipeline will run, after selection.
-        .method("pass_names", |p: &Pipeline| -> Vec<String> {
-            build(&p.0.lock().unwrap())
-                .pass_names()
-                .map(str::to_owned)
-                .collect()
-        })
         // Add a built-in deobfuscator by name (from `deob::protectors()`).
         .named_method(
             "with_named",
@@ -422,7 +379,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             |p: &Pipeline, module: super::DotnetModule| -> Result<(), String> {
                 (|| {
                     let spec = p.0.lock().unwrap().clone();
-                    let built = build(&spec);
+                    let mut built = build(&spec);
                     // A progress-callback error is stashed (the sink can't abort
                     // mid-run) and surfaced once the run ends.
                     let mut cb_err: Option<String> = None;

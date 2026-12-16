@@ -1,4 +1,4 @@
-// Fine-grained hao-deob control: typed protectors, engine-pass selection, the
+// Fine-grained hao-deob control: typed protectors, the engine passes, the
 // individual module passes, and restoring names from a symbols.map.
 //
 //     xur run example/re/dotnet/deob_passes.xur
@@ -29,12 +29,11 @@ fn main() -> Result<()> {
     a.add_method(b);
     module.add_type(a);
 
-    // The engine's simplification passes, and the subset a pipeline will run
-    // after selection. `only_passes` narrows to named passes; `without_pass`
-    // drops one; `max_rounds` caps the fixpoint.
+    // The engine's per-method block-cleanup passes, and a pipeline whose re-run
+    // loop is capped with `max_rounds`.
     io::println("engine passes: {}", deob::engine_passes());
-    let pipe = deob::new().only_passes(deob::engine_passes()).without_pass("cleanup");
-    io::println("selected passes: {}", pipe.pass_names());
+    let pipe = deob::with_builtins().max_rounds(4);
+    io::println("pipeline deobfuscators: {}", pipe.names());
 
     // Typed protectors (each `with_*` runs only if detection recognizes it;
     // `force_*` runs unconditionally). `recognizers` names identify-only ones.

@@ -1,4 +1,4 @@
-.TH XUR.STD.RE.DOTNET.DEOB 7 "2026-12-06" "xur 0.1.11" "Xur Manual"
+.TH XUR.STD.RE.DOTNET.DEOB 7 "2026-12-16" "xur 0.1.11" "Xur Manual"
 .SH NAME
 xur.std.re.dotnet.deob \- statically deobfuscate .NET assemblies
 .SH DESCRIPTION
@@ -56,18 +56,20 @@ such as
 Some only recognise their protector (a detection, nothing undone).
 .TP
 .B engine_passes() -> [str]
-The names of the engine simplification passes
-.RB ( \(dqinline\(dq ", " \(dqmba\(dq ", " \(dqcflow\(dq ", " \(dqcleanup\(dq ", " \(dqprune\-locals\(dq ),
+The names of the default block\-cleanup leaves \(em the per\-method engine passes
+.B simplify_methods
+runs
+.RB ( \(dqinline\(dq ", " \(dqmba\(dq ", " \(dqunflatten\(dq ", " \(dqcflow\(dq ", " \(dqcleanup\(dq ", " \(dqprune\-locals\(dq ),
 for
-.BR only_passes ", " without_pass " and " simplify_methods_with .
+.BR simplify_methods_with .
 .TP
 .B recognizers() -> [str]
 The identify\-only protectors (name a protection without undoing it).
 .TP
-.B simplify_methods_with(module: Module, passes: [str])
-Run only the named engine passes over
+.B simplify_methods_with(module: Module, passes: [str]) -> bool
+Run only the named block\-cleanup leaves over
 .IR module 's
-method bodies.
+method bodies; returns whether anything changed.
 .TP
 .B unpack(module: Module) -> Result<bool>
 .TQ
@@ -128,23 +130,10 @@ or run regardless
 .RB ( force_* ).
 Chainable.
 .TP
-.B only_passes(passes: [str]) -> Pipeline
-Restrict the engine to exactly these simplification passes (by name, from
-.BR engine_passes ());
-unknown names are ignored. Chainable.
-.TP
-.B without_pass(name: str) -> Pipeline
-Drop one engine pass by name (applied after
-.BR only_passes ).
-Chainable.
-.TP
 .B max_rounds(rounds: int) -> Pipeline
-Cap the simplification fixpoint at
+Cap the pipeline's detect\(->deobfuscate\(->cleanup re\-run loop at
 .I rounds
 iterations. Chainable.
-.TP
-.B pass_names() -> [str]
-The engine passes this pipeline will run, after selection.
 .TP
 .B with_named(name: str) -> Pipeline
 .TQ
@@ -159,14 +148,15 @@ detection\-gated or run regardless. Chainable.
 Call
 .I body
 with each event of a run:
-.BR Begin ", " Detected { name ", " confidence }
+.BR Begin { deobfuscators } ", " Detected { name ", " confidence }
 (a
 .B Detection
 of
 .BR Heuristic " or " Certain ),
 .BR DeobfuscateBegin { name } ,
+.BR AssemblyUnpacked { layers } ,
 .BR StringsDecrypted { count } ,
-.BR MethodsUnflattened { count } ,
+.BR MethodsDevirtualized { count } ,
 .B DeobfuscateEnd { name }
 and
 .BR End .
