@@ -1,11 +1,14 @@
-//! `mono::field::<T>(object, offset)` — a generic, typed view of a managed
-//! field, so scripts read and write it as
+//! A generic, typed view of a managed field, so scripts read and write it as
 //!
 //! ```text
-//! let hp = mono::field::<f32>(body, max_health_off);
+//! let hp = Field::<f32>::new(body, max_health_off);  // or mono::field::<f32>(..)
 //! hp.set(9999.0);        // instead of body.write_f32(max_health_off, 9999.0)
 //! let cur = hp.get();    // a f32, type-checked, no hand-picked width
 //! ```
+//!
+//! Construct one either way: the associated `Field::<T>::new(object, offset)`
+//! (the Rust spelling) or the freestanding `mono::field::<T>(object, offset)`.
+//! Both share one builder.
 //!
 //! Modeled on [`std::cell::Cell<T>`](../../../../xur_std/cell/index.html): one
 //! opaque [`Field`] type carries the element type as a type argument at the Xur
@@ -17,7 +20,7 @@
 
 use facet::Facet;
 use xur_runtime::registry::{ModuleBuilder, RawSig};
-use xur_runtime::{BuiltinType, NativeObject, RuntimeError, Value};
+use xur_runtime::{BuiltinType, Context, NativeObject, RunResult, RuntimeError, Value};
 
 use super::MonoObject;
 use super::managed::Error;
@@ -161,53 +164,67 @@ impl Field {
 
 /// Registers `mono::field` and the `Field<T>` type with its `get`/`set`/
 /// `offset`/`address` methods.
+/// Builds a `Field<T>` from `(object, offset)`, taking the width `T` from the
+/// turbofish (`cx.type_args()`) — a `Field` has no value argument to infer it
+/// from, unlike `cell::new`. Shared by the freestanding `mono::field` and the
+/// associated `Field::new`, so `field::<f32>(o, n)` and `Field::<f32>::new(o, n)`
+/// construct identically.
+fn make_field(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
+    let kind = cx
+        .type_args()
+        .first()
+        .and_then(|t| Kind::from_name(&t.name))
+        .ok_or_else(|| {
+            RuntimeError::new(
+                "`Field` needs a concrete element type, e.g. `field::<f32>(obj, off)` or `Field::<f32>::new(obj, off)`",
+            )
+        })?;
+    let [object, offset] = args else {
+        return Err(RuntimeError::new("`Field::new` takes (object, offset)"));
+    };
+    let Value::Native(object) = object else {
+        return Err(RuntimeError::new(
+            "`Field::new`'s first argument must be an Object",
+        ));
+    };
+    let base = object
+        .with(|o: &MonoObject| o.0)
+        .ok_or_else(|| RuntimeError::new("`Field::new` expected an Object"))?;
+    let offset = match offset {
+        Value::Int(i) => i
+            .to_i64()
+            .ok_or_else(|| RuntimeError::new("offset out of range"))?,
+        _ => {
+            return Err(RuntimeError::new(
+                "`Field::new`'s offset must be an integer",
+            ));
+        }
+    };
+    let field = Field {
+        object: base,
+        offset,
+        kind,
+    };
+    let ty = cx
+        .registry()
+        .type_of_shape(Field::SHAPE)
+        .ok_or_else(|| RuntimeError::new("Field type not registered"))?;
+    let native = NativeObject::with_type_args(ty, Box::new(field), vec![kind.builtin()]);
+    Ok(Value::Native(native.into()))
+}
+
 pub(super) fn register_field(m: &mut ModuleBuilder<'_>) {
-    m.raw_function_sig(
-        "field",
+    let field_sig = || {
         RawSig::new()
             .param("object", "Object")
             .param("offset", "i64")
-            .returns("Field<T>"),
-        |cx, args| {
-            let kind = cx
-                .type_args()
-                .first()
-                .and_then(|t| Kind::from_name(&t.name))
-                .ok_or_else(|| {
-                    RuntimeError::new(
-                        "`mono::field` needs a concrete element type, e.g. `field::<f32>(obj, off)`",
-                    )
-                })?;
-            let [object, offset] = args else {
-                return Err(RuntimeError::new("`mono::field` takes (object, offset)"));
-            };
-            let Value::Native(object) = object else {
-                return Err(RuntimeError::new("`mono::field`'s first argument must be an Object"));
-            };
-            let base = object
-                .with(|o: &MonoObject| o.0)
-                .ok_or_else(|| RuntimeError::new("`mono::field` expected an Object"))?;
-            let offset = match offset {
-                Value::Int(i) => i
-                    .to_i64()
-                    .ok_or_else(|| RuntimeError::new("offset out of range"))?,
-                _ => return Err(RuntimeError::new("`mono::field`'s offset must be an integer")),
-            };
-            let field = Field {
-                object: base,
-                offset,
-                kind,
-            };
-            let ty = cx
-                .registry()
-                .type_of_shape(Field::SHAPE)
-                .ok_or_else(|| RuntimeError::new("Field type not registered"))?;
-            let native = NativeObject::with_type_args(ty, Box::new(field), vec![kind.builtin()]);
-            Ok(Value::Native(native.into()))
-        },
-    );
+            .returns("Field<T>")
+    };
+    m.raw_function_sig("field", field_sig(), make_field);
 
     m.ty_named::<Field>("Field")
+        // `Field::<T>::new(object, offset)`, the same as `mono::field`.
+        .raw_function_sig("new", field_sig(), make_field)
         .method("offset", |f: &Field| -> i64 { f.offset })
         .method("address", |f: &Field| -> i64 { f.addr() as i64 })
         // `get`/`set` are raw so they can return the width-correct value
