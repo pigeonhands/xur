@@ -70,7 +70,7 @@ is an enum: the configured
 .BR Constants(Constants) ", " Rename(Rename) " and " ControlFlow(ControlFlow) ,
 or a marker
 .RB ( ReferenceProxy ", " TypeScramble ", " AntiDebug ", " AntiIlDasm ", " AntiTamper ", " Resources ,
-.BR Mba " (mixed boolean\-arithmetic expressions), " Arithmetic " (constant mutation), "
+.BR Mba " (mixed boolean\-arithmetic expressions), " InterleavedMba ", " Arithmetic " (constant mutation), "
 .BR OpaquePredicates ", " OpaqueFieldPredicates " and " ConstantPool ,
 and
 .B Integrity
@@ -86,6 +86,17 @@ selects (see
 \(em e.g. apply the heavy
 .B Vm
 virtualization to a few hand\-picked methods. Chainable.
+.TP
+.B remove(protection: Protection) -> Obfuscator
+Drop every protection of the same kind as
+.I protection
+(its config is ignored). Reaches passes added with
+.BR add / add_for
+and the
+.B all()
+preset alike, so
+.B all().remove(..)
+subtracts one default. Chainable.
 .TP
 .B add_xur_protection(name: str, body: fn(Module)) -> Obfuscator
 Add a script\-defined pass; `body` is called with the module after the built\-ins.

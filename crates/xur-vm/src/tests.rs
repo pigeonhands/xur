@@ -1117,6 +1117,18 @@ fn re_dotnet_obf_scope_example_runs() {
     );
 }
 
+// Composing the pass set: all()/new(), remove(), and the InterleavedMba variant.
+#[test]
+fn re_dotnet_obf_passes_example_runs() {
+    assert!(
+        run_files(&[(
+            "example/re/dotnet/obf_passes.xur",
+            include_str!("../../../example/re/dotnet/obf_passes.xur"),
+        )])
+        .is_ok()
+    );
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn re_proc_examples_run() {

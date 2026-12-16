@@ -78,7 +78,6 @@ impl std::fmt::Display for Scope {
 
 #[derive(Default, Clone)]
 struct ObfSpec {
-    all: bool,
     seed: Option<u64>,
     /// Write an obfuscation marker attribute (see `with_marker`).
     marker: Option<bool>,
@@ -163,11 +162,9 @@ fn hao_scope(kind: &ScopeKind, pred_err: &Arc<Mutex<Option<String>>>) -> hao_obf
 /// `BuiltinProtection` is itself a `Protection`, so it is added directly.
 /// `pred_err` receives any error raised by a scoped `Matching` predicate.
 fn build(s: &ObfSpec, pred_err: &Arc<Mutex<Option<String>>>) -> hao_obf::Obfuscator {
-    let mut o = if s.all {
-        hao_obf::Obfuscator::all()
-    } else {
-        hao_obf::Obfuscator::new()
-    };
+    // `all()` is expanded into explicit `passes` (see the `all` function), so the
+    // obfuscator always starts empty here and every pass is visible to `remove`.
+    let mut o = hao_obf::Obfuscator::new();
     if let Some(seed) = s.seed {
         o = o.with_seed(seed);
     }
@@ -206,9 +203,11 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             use hao_obf::pipeline::Protection as _;
             p.name().to_owned()
         })
+        // The recommended default-on set, as explicit passes (so `remove` can
+        // subtract from it).
         .function("all", || {
             spec(ObfSpec {
-                all: true,
+                passes: BuiltinProtection::default_set(),
                 ..Default::default()
             })
         })
@@ -244,6 +243,23 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             &["protection", "scope"],
             |o: &Obfuscator, p: BuiltinProtection, scope: Scope| -> Obfuscator {
                 o.0.lock().unwrap().scoped.push((p, scope.0));
+                o.clone()
+            },
+        )
+        // Drop every protection of the same kind as `protection` (its config is
+        // ignored, matching hao's `remove_protection::<T>()`). Works on passes
+        // added with `add`/`add_for` and on an `all()` preset alike, since `all`
+        // is expanded into explicit passes — e.g. `all().remove(...)` to subtract
+        // one default.
+        .named_method(
+            "remove",
+            &["protection"],
+            |o: &Obfuscator, p: BuiltinProtection| -> Obfuscator {
+                let kind = std::mem::discriminant(&p);
+                let mut s = o.0.lock().unwrap();
+                s.passes.retain(|x| std::mem::discriminant(x) != kind);
+                s.scoped.retain(|(x, _)| std::mem::discriminant(x) != kind);
+                drop(s);
                 o.clone()
             },
         )

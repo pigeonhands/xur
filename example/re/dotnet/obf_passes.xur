@@ -1,0 +1,58 @@
+// Compose the obfuscation pass set: start from all(), subtract, and add.
+//
+//     xur run example/re/dotnet/obf_passes.xur
+//
+// obf::all() is the recommended default-on set; obf::new() is empty. `remove`
+// drops every protection of a kind (its config is ignored), from passes you
+// added or from the all() preset alike. `add` appends one — including
+// InterleavedMba, which all() applies and is now nameable on its own.
+
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::obf;
+
+// A Rename config spelled once (remove ignores the config, but add needs one).
+fn rename() -> obf::Protection {
+    obf::Protection::Rename(obf::Rename {
+        mode: obf::NameMode::Short, rename_public: true, reuse: false, rename_params: false,
+    })
+}
+
+fn build_demo() -> dotnet::Module {
+    let sig = dotnet::sig;
+    let module = dotnet::new("PassDemo", "dll");
+    let program = dotnet::static_class(module, "PassDemo", "Program");
+    let body = { let e = dotnet::il::emitter(); e.ldarg(0); e.ret(); e.finish() };
+    program.add_method(dotnet::public_static_method(
+        "Echo", sig::method_static(sig::int32(), [sig::int32()]), body));
+    module.add_type(program);
+    module
+}
+
+fn renamed_count(o: obf::Obfuscator) -> Result<i64> {
+    o.obfuscate(build_demo())?;
+    Ok(o.report().symbols.len())
+}
+
+fn main() -> Result<()> {
+    // A Rename pass renames symbols...
+    let with = renamed_count(obf::new().add(rename()))?;
+    io::println("new() + Rename:         {} renamed symbol(s)", with);
+
+    // ...and remove() drops it from the same pipeline, so none are renamed.
+    let without = renamed_count(obf::new().add(rename()).remove(rename()))?;
+    io::println("  then .remove(Rename): {} renamed symbol(s)", without);
+
+    // remove() reaches the all() preset too — `all` is expanded into explicit
+    // passes, so a default can be subtracted. (The default Rename keeps public
+    // names, so the count stays 0 here; the point is the pass is gone.)
+    let trimmed = renamed_count(obf::all().remove(rename()))?;
+    io::println("all().remove(Rename):   {} renamed symbol(s)", trimmed);
+
+    // InterleavedMba is applied by all() and is now nameable on its own.
+    obf::new()
+        .add(obf::Protection::InterleavedMba(obf::InterleavedMba {}))
+        .obfuscate(build_demo())?;
+    io::println("InterleavedMba alone:   ok");
+    Ok(())
+}
