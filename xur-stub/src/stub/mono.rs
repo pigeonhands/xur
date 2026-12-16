@@ -1,0 +1,462 @@
+//! `std::stub::mono` — Unity (embedded Mono) runtime types for calling and
+//! hooking managed methods from xur scripts.
+//!
+//! The sibling of [`super::coreclr`] for games that embed **Mono** rather than
+//! CoreCLR (most Unity games that aren't IL2CPP — e.g. Risk of Rain 2). It
+//! reuses the backend-agnostic machinery in [`super::managed`] and adds the
+//! Mono-specific attach plus field-offset resolution.
+//!
+//! ```text
+//! use std::stub::mono;
+//!
+//! let rt = mono::attach()?;                       // attach to the game's Mono
+//! let hp = rt.field_offset("Assembly-CSharp", "RoR2.HealthComponent", "health")?;
+//! let take_damage = rt.find_method("Assembly-CSharp", "RoR2.HealthComponent", "TakeDamage", 2)?;
+//! ```
+
+use facet::Facet;
+
+use xur_runtime::convert::into_value;
+use xur_runtime::registry::{Context, ModuleBuilder, RawSig};
+use xur_runtime::{OptionalArg, Raise, Registry, RuntimeError, TypeDesc, Value, XurStr};
+
+use hao_runtime::{MonoOptions, Runtime};
+
+use super::managed::{
+    self, Error, ObjAddr, PtrVal, RUNTIME, call_sig, extract_ptr, marshal_int_args,
+    read_managed_string,
+};
+use super::native_hook::{self, classify_params};
+
+/// The embedded-Mono library names to try when a script calls `attach()` with
+/// no explicit path. Opening by bare name returns the instance Unity already
+/// loaded into the process rather than a fresh copy. `bdwgc` is the
+/// Boehm-GC build Unity ships; `sgen` covers the generational-GC variant.
+const MONO_LIBRARY_NAMES: &[&str] = &[
+    "libmonobdwgc-2.0.so",
+    "libmonosgen-2.0.so",
+    "mono-2.0-bdwgc.dll",
+    "mono-2.0-sgen.dll",
+];
+
+// ---------------------------------------------------------------------------
+// Opaque wrappers (Mono-named; logic delegates to `managed`)
+// ---------------------------------------------------------------------------
+
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+struct MonoRuntime;
+
+impl std::fmt::Display for MonoRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Runtime")
+    }
+}
+
+#[derive(Facet, Clone, Copy)]
+#[facet(opaque)]
+struct MonoMethodPtr(usize);
+
+unsafe impl Send for MonoMethodPtr {}
+unsafe impl Sync for MonoMethodPtr {}
+
+impl PtrVal for MonoMethodPtr {
+    fn ptr(&self) -> usize {
+        self.0
+    }
+}
+
+impl std::fmt::Display for MonoMethodPtr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "MethodPtr(0x{:x})", self.0)
+    }
+}
+
+#[derive(Facet, Clone, Copy)]
+#[facet(opaque)]
+struct MonoObject(usize);
+
+unsafe impl Send for MonoObject {}
+unsafe impl Sync for MonoObject {}
+
+impl ObjAddr for MonoObject {
+    fn addr(&self) -> usize {
+        self.0
+    }
+}
+
+impl std::fmt::Display for MonoObject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0 == 0 {
+            write!(f, "Object(null)")
+        } else {
+            write!(f, "Object(0x{:x})", self.0)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Attach
+// ---------------------------------------------------------------------------
+
+/// Attaches to the Mono runtime already running in this process (set the shared
+/// [`RUNTIME`]), returning the handle. `library` optionally overrides which Mono
+/// shared library to bind — by default the common Unity names are tried in turn
+/// (opening by bare name returns the already-loaded instance).
+fn attach(library: Option<String>) -> Result<MonoRuntime, Error> {
+    if RUNTIME.get().is_some() {
+        return Ok(MonoRuntime);
+    }
+    let candidates: Vec<String> = match library {
+        Some(lib) => vec![lib],
+        None => MONO_LIBRARY_NAMES.iter().map(|s| s.to_string()).collect(),
+    };
+    let mut last_err = Error::Clr("no Mono library candidate attached".to_string());
+    for name in candidates {
+        let options = MonoOptions {
+            library: Some(name.into()),
+            ..Default::default()
+        };
+        match Runtime::mono_attach(&options) {
+            Ok(rt) => {
+                // Another module may have raced us; keep whichever landed first.
+                RUNTIME.set(rt).ok();
+                return Ok(MonoRuntime);
+            }
+            Err(e) => last_err = Error::Clr(e.to_string()),
+        }
+    }
+    Err(last_err)
+}
+
+// ---------------------------------------------------------------------------
+// Registration
+// ---------------------------------------------------------------------------
+
+pub(crate) fn register(registry: &Registry) {
+    managed::init_probe();
+    registry.lazy_module("std::stub::mono", |m| {
+        m.ty::<Error>();
+
+        m.named_function(
+            "attach",
+            &["library"],
+            |library: OptionalArg<XurStr>| -> Result<MonoRuntime, Error> {
+                attach(library.0.map(|s| s.to_string()))
+            },
+        );
+
+        m.function("null", || -> MonoObject { MonoObject(0) });
+        m.named_function("from_address", &["addr"], |addr: i64| -> MonoObject {
+            MonoObject(addr as usize)
+        });
+
+        // Materializes any managed `IEnumerable` into the addresses of its
+        // elements by driving the enumerator through Mono's embedding API.
+        m.named_function(
+            "enumerate",
+            &["obj"],
+            |obj: MonoObject| -> Result<Vec<MonoObject>, Error> {
+                if obj.0 == 0 {
+                    return Ok(Vec::new());
+                }
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+                let items = rt.enumerate(obj.0).map_err(|e| Error::Clr(e.to_string()))?;
+                Ok(items.into_iter().map(MonoObject).collect())
+            },
+        );
+        m.named_function("warm_enumerate", &[], || -> Result<(), Error> {
+            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            rt.warm_enumerate().map_err(|e| Error::Clr(e.to_string()))
+        });
+
+        register_runtime(m);
+        register_method_ptr(m);
+        register_object(m);
+    });
+}
+
+fn register_runtime(m: &mut ModuleBuilder<'_>) {
+    m.ty_named::<MonoRuntime>("Runtime")
+        .named_method(
+            "method",
+            &["assembly", "type_name", "method"],
+            |_this: &MonoRuntime,
+             assembly: XurStr,
+             type_name: XurStr,
+             method: XurStr|
+             -> Result<MonoMethodPtr, Error> {
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+                rt.method_pointer_from_loaded(&assembly, &type_name, &method)
+                    .map(|ptr| MonoMethodPtr(ptr as usize))
+                    .map_err(|e| Error::Clr(e.to_string()))
+            },
+        )
+        .named_method(
+            "find_method",
+            &["assembly", "type_name", "method", "param_count"],
+            |_this: &MonoRuntime,
+             assembly: XurStr,
+             type_name: XurStr,
+             method: XurStr,
+             param_count: i64|
+             -> Result<MonoMethodPtr, Error> {
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+                let pc = i32::try_from(param_count)
+                    .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
+                rt.find_method_from_loaded(&assembly, &type_name, &method, pc)
+                    .map(|ptr| MonoMethodPtr(ptr as usize))
+                    .map_err(|e| Error::Clr(e.to_string()))
+            },
+        )
+        // The byte offset of an instance field within a type, for reading or
+        // writing it on an object with `obj.read_i32(off)` / `obj.write_i32(off, v)`.
+        .named_method(
+            "field_offset",
+            &["assembly", "type_name", "field"],
+            |_this: &MonoRuntime,
+             assembly: XurStr,
+             type_name: XurStr,
+             field: XurStr|
+             -> Result<i64, Error> {
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+                rt.field_offset(&assembly, &type_name, &field)
+                    .map(|off| off as i64)
+                    .map_err(|e| Error::Clr(e.to_string()))
+            },
+        )
+        .named_method(
+            "load_assembly",
+            &["path"],
+            |_this: &MonoRuntime, path: XurStr| -> Result<(), Error> {
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+                rt.load_assembly(&*path)
+                    .map_err(|e| Error::Clr(e.to_string()))
+            },
+        )
+        .named_method(
+            "type_names",
+            &["assembly"],
+            |_this: &MonoRuntime, assembly: XurStr| -> Result<Vec<String>, Error> {
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+                rt.type_names(&assembly)
+                    .map_err(|e| Error::Clr(e.to_string()))
+            },
+        )
+        .named_method(
+            "method_names",
+            &["assembly", "type_name"],
+            |_this: &MonoRuntime,
+             assembly: XurStr,
+             type_name: XurStr|
+             -> Result<Vec<String>, Error> {
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+                rt.method_names(&assembly, &type_name)
+                    .map_err(|e| Error::Clr(e.to_string()))
+            },
+        );
+}
+
+fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
+    m.ty_named::<MonoMethodPtr>("MethodPtr")
+        .raw_method_sig("call", call_sig("i64"), |_cx, args| {
+            if args.is_empty() {
+                return Err(RuntimeError::new("`call` takes at least self"));
+            }
+            let ptr = extract_ptr::<MonoMethodPtr>(&args[0])?;
+            let call_args = marshal_int_args::<MonoObject>(&args[1..])?;
+            #[cfg(target_arch = "x86_64")]
+            {
+                let result = managed::safe_call_native(ptr.0, &call_args)?;
+                Ok(Value::int(result as i64))
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            Err(RuntimeError::new("call only supported on x86_64"))
+        })
+        .raw_method_sig(
+            "call_ptr",
+            call_sig(TypeDesc::of::<MonoObject>()),
+            |cx, args| {
+                if args.is_empty() {
+                    return Err(RuntimeError::new("`call_ptr` takes at least self"));
+                }
+                let ptr = extract_ptr::<MonoMethodPtr>(&args[0])?;
+                let call_args = marshal_int_args::<MonoObject>(&args[1..])?;
+                #[cfg(target_arch = "x86_64")]
+                {
+                    let result = managed::safe_call_native(ptr.0, &call_args)?;
+                    into_value(cx, MonoObject(result as usize))
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                Err(RuntimeError::new("call_ptr only supported on x86_64"))
+            },
+        )
+        .raw_method_sig("call_float", call_sig("f64"), |_cx, args| {
+            if args.is_empty() {
+                return Err(RuntimeError::new("`call_float` takes at least self"));
+            }
+            let ptr = extract_ptr::<MonoMethodPtr>(&args[0])?;
+            let call_args = marshal_int_args::<MonoObject>(&args[1..])?;
+            #[cfg(target_arch = "x86_64")]
+            {
+                let result = managed::safe_call_native_float(ptr.0, &call_args)?;
+                Ok(Value::float(result))
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            Err(RuntimeError::new("call_float only supported on x86_64"))
+        })
+        .raw_method_sig("call_string", call_sig("str"), |_cx, args| {
+            if args.is_empty() {
+                return Err(RuntimeError::new("`call_string` takes at least self"));
+            }
+            let ptr = extract_ptr::<MonoMethodPtr>(&args[0])?;
+            let call_args = marshal_int_args::<MonoObject>(&args[1..])?;
+            #[cfg(target_arch = "x86_64")]
+            {
+                let result = managed::safe_call_native(ptr.0, &call_args)?;
+                let s = read_managed_string(result as usize)
+                    .map_err(|e| RuntimeError::new(format!("call_string: {e}")))?;
+                Ok(Value::str(&s))
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            Err(RuntimeError::new("call_string only supported on x86_64"))
+        })
+        // Overrides the method's RETURN value: the callback returns `Some(v)` to
+        // force the result (and skip the body) or `None` to run it unchanged.
+        .raw_method_sig(
+            "hook",
+            RawSig::new().param("callback", "fn(..) -> Option<i64>"),
+            |cx, args| install_hook(cx, args, false),
+        )
+        // Rewrites ARGUMENTS and lets the original run: the callback gets the
+        // integer argument registers `[rdi, rsi, rdx, rcx, r8, r9]` and returns
+        // the (possibly modified) list, written back before the body runs.
+        .raw_method_sig(
+            "hook_args",
+            RawSig::new().param("callback", "fn(..) -> (..)"),
+            |cx, args| install_hook(cx, args, true),
+        )
+        .method("address", |p: &MonoMethodPtr| -> i64 { p.0 as i64 })
+        .method("looks_jitted", |p: &MonoMethodPtr| -> bool {
+            if p.0 == 0 {
+                return false;
+            }
+            let b = unsafe { *(p.0 as *const u8) };
+            !matches!(b, 0xe9 | 0xeb | 0xe8 | 0xff | 0xcc)
+        })
+        .named_method(
+            "read_bytes",
+            &["count"],
+            |p: &MonoMethodPtr, count: i64| -> Result<Vec<u8>, Error> {
+                if p.0 == 0 {
+                    return Err(Error::NullPointer);
+                }
+                let n = count.max(0) as usize;
+                Ok(unsafe { std::slice::from_raw_parts(p.0 as *const u8, n).to_vec() })
+            },
+        );
+}
+
+/// Installs a return-override (`rewrite_args = false`) or argument-rewriting
+/// (`true`) native hook on the method pointer in `args[0]`, shared by `hook`
+/// and `hook_args` (mirrors the CoreCLR binding).
+fn install_hook(
+    cx: &mut dyn Context,
+    args: &[Value],
+    rewrite_args: bool,
+) -> Result<Value, RuntimeError> {
+    let [this, callback] = args else {
+        return Err(RuntimeError::new("hook takes a callback closure"));
+    };
+    let ptr = extract_ptr::<MonoMethodPtr>(this)?;
+    let callback = callback.clone();
+
+    let handle: Box<xur_vm::SharedHandle> = cx
+        .shared_handle()
+        .and_then(|h| h.downcast().ok())
+        .ok_or_else(|| RuntimeError::new("hook requires VM support"))?;
+    let handle = *handle;
+    let arg_kinds = classify_params(&handle, &callback);
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        let entry = if rewrite_args {
+            native_hook::HookEntry::RewriteArgs {
+                closure: callback,
+                handle,
+                arg_kinds,
+            }
+        } else {
+            native_hook::HookEntry::Callback {
+                closure: callback,
+                handle,
+                arg_kinds,
+            }
+        };
+        let mut hook = native_hook::install(ptr.0 as *mut u8, entry)
+            .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
+        unsafe { hook.apply_hook() }
+            .map_err(|e| RuntimeError::new(format!("apply hook failed: {e:?}")))?;
+        std::mem::forget(hook);
+        Ok(Value::Unit)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = (ptr, callback, handle, arg_kinds, rewrite_args);
+        Err(RuntimeError::new("hook only supported on x86_64"))
+    }
+}
+
+fn register_object(m: &mut ModuleBuilder<'_>) {
+    m.ty_named::<MonoObject>("Object")
+        .method("address", |o: &MonoObject| -> i64 { o.0 as i64 })
+        .method("is_null", |o: &MonoObject| -> bool { o.0 == 0 })
+        .method("non_null", |o: &MonoObject| -> Option<MonoObject> {
+            if o.0 == 0 { None } else { Some(*o) }
+        })
+        .named_method(
+            "read_i64",
+            &["offset"],
+            |o: &MonoObject, offset: i64| -> Result<i64, Error> {
+                managed::read_i64_at(o.0, offset)
+            },
+        )
+        .named_method(
+            "deref",
+            &["offset"],
+            |o: &MonoObject, offset: i64| -> Raise<MonoObject> {
+                Raise(managed::deref_at(o.0, offset).map(MonoObject))
+            },
+        )
+        .named_method(
+            "read_u8",
+            &["offset"],
+            |o: &MonoObject, offset: i64| -> Result<i64, Error> {
+                managed::read_u8_at(o.0, offset)
+            },
+        )
+        .named_method(
+            "read_i32",
+            &["offset"],
+            |o: &MonoObject, offset: i64| -> Result<i64, Error> {
+                managed::read_i32_at(o.0, offset)
+            },
+        )
+        .named_method(
+            "write_i32",
+            &["offset", "value"],
+            |o: &MonoObject, offset: i64, value: i64| -> Result<(), Error> {
+                managed::write_i32_at(o.0, offset, value)
+            },
+        )
+        .method("read_string", |o: &MonoObject| -> Result<String, Error> {
+            read_managed_string(o.0).map_err(Error::Memory)
+        })
+        .named_method(
+            "read_bytes",
+            &["offset", "count"],
+            |o: &MonoObject, offset: i64, count: i64| -> Result<Vec<u8>, Error> {
+                managed::read_bytes_at(o.0, offset, count)
+            },
+        );
+}

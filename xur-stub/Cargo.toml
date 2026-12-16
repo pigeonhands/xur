@@ -44,9 +44,12 @@ procodile = { version = "0.3.4" }
 # Start the stub when it's loaded (the #[ctor] initializer). Off for xur-doc,
 # which links the stub as a library to document its modules.
 init = ["dep:ctor"]
-default = ["init", "il2cpp-runtime", "il2cpp-unity", "godot", "hooking", "unreal", "egui", "overlay", "xur-http", "xur-regex", "xur-datetime", "xur-json", "xur-re", "xur-gui", "xur-random", "xur-hash", "xur-decimal"]
+default = ["init", "il2cpp-runtime", "il2cpp-unity", "godot", "mono", "hooking", "unreal", "egui", "overlay", "xur-http", "xur-regex", "xur-datetime", "xur-json", "xur-re", "xur-gui", "xur-random", "xur-hash", "xur-decimal"]
 hooking = ["dep:hooking", "xur-re-asm"]
 hao-runtime = ["dep:hao-runtime", "hooking"]
+# Embedded-Mono runtime binding (`std::stub::mono`), for Unity games that use
+# Mono rather than IL2CPP (e.g. Risk of Rain 2).
+mono = ["dep:hao-runtime", "hao-runtime/mono", "hooking"]
 il2cpp-runtime = ["dep:hao-il2cpp-runtime", "dep:libloading", "hooking"]
 il2cpp-unity = ["dep:hao-il2cpp-unity", "il2cpp-runtime"]
 godot = ["dep:hao-godot", "hao-runtime"]

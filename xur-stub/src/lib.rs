@@ -460,6 +460,12 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "mono")]
+    fn mono_examples_compile() {
+        compile("mono_hello.xur", include_str!("../example/mono_hello.xur"));
+    }
+
+    #[test]
     #[cfg(feature = "egui")]
     fn egui_examples_compile() {
         compile(

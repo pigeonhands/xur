@@ -1,0 +1,57 @@
+// Minimal std::stub::mono example — attach to a Unity (embedded Mono) game
+// and probe its managed metadata. Unlike IL2CPP (std::stub::il2cpp) or
+// CoreCLR/Godot (std::stub::coreclr), this drives the embedded Mono runtime
+// that most non-IL2CPP Unity games use (e.g. Risk of Rain 2).
+//
+//     cargo build --release -p xur-stub
+//     # Steam > <game> > Properties > Launch options (a native-Linux Mono game):
+//     XUR_STUB_PATH=xur-stub/example/mono_hello.xur \
+//         LD_PRELOAD=target/release/libxur_stub.so %command%
+//
+// For a Windows game under Proton, inject xur_stub.dll via a generated proxy
+// DLL instead (see `xur stub generate-proxy`).
+
+use std::stub::mono;
+use std::log;
+
+fn ctor() {
+    log::subscriber().to_file("/tmp/mono-hello.log").truncate()
+        .with_max_level(log::Level::Debug).init();
+}
+
+fn stub_main() {
+    log::info("mono_hello: attaching to the embedded Mono runtime...");
+
+    let rt = match mono::attach() {
+        Ok(r) => r,
+        Err(e) => {
+            log::info("mono::attach failed: {} (is this a Mono game?)", e);
+            return;
+        }
+    };
+    log::info("mono_hello: attached.");
+
+    // The game's own assembly is already loaded, so it resolves by name.
+    // List the first handful of its types as a sanity check.
+    match rt.type_names("Assembly-CSharp") {
+        Ok(types) => {
+            log::info("Assembly-CSharp has {} types; first few:", types.len());
+            let shown = 0;
+            for name in types {
+                if shown >= 10 { break; }
+                log::info("  {}", name);
+                shown = shown + 1;
+            }
+        }
+        Err(e) => { log::info("type_names(Assembly-CSharp) failed: {}", e); }
+    }
+
+    // Resolve a field offset by name — no static layout guessing. (Adjust the
+    // type/field to one that exists in your game.)
+    match rt.field_offset("Assembly-CSharp", "RoR2.HealthComponent", "health") {
+        Ok(off) => { log::info("RoR2.HealthComponent.health is at offset {}", off); }
+        Err(e) => { log::info("field_offset lookup failed: {}", e); }
+    }
+
+    log::info("mono_hello: done.");
+}

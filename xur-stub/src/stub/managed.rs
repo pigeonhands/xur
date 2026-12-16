@@ -13,8 +13,8 @@
 
 use std::sync::OnceLock;
 
-use xur_runtime::{RuntimeError, TypeDesc, Value};
 use xur_runtime::registry::RawSig;
+use xur_runtime::{RuntimeError, TypeDesc, Value};
 
 /// The attached managed runtime (CoreCLR or Mono). A process hosts one managed
 /// runtime, so a single cell serves both frontends; whichever attaches first
@@ -39,6 +39,7 @@ pub(crate) fn init_probe() {
 #[cfg(not(unix))]
 pub(crate) fn init_probe() {}
 
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn probe_readable(addr: usize, len: usize) -> bool {
     if addr < 0x1000 {
         return false;

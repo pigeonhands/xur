@@ -1,0 +1,285 @@
+.TH XUR.STD.STUB.MONO 7 "2026-12-16" "xur 0.1.14" "Xur Manual"
+.SH NAME
+xur.std.stub.mono \- interact with a live Unity (embedded Mono) game
+.SH SYNOPSIS
+.B use std::stub::mono;
+.SH DESCRIPTION
+.B std::stub::mono
+provides runtime access to a Unity game's managed methods and objects
+from inside the injected process, for games that embed
+.B Mono
+rather than IL2CPP (e.g. Risk of Rain 2). It is the Mono sibling of
+.BR std::stub::coreclr :
+the same shape \(em a Runtime handle that resolves methods, a MethodPtr you
+call or hook, and an Object you read and write by offset \(em but it attaches
+to the game's embedded Mono runtime and can resolve field offsets by name.
+.PP
+Unlike CoreCLR (attached by an engine module such as
+.BR std::stub::godot ),
+Mono is attached directly with
+.B mono::attach()
+from the mod's entry point. The game's own assemblies (e.g.
+.BR Assembly-CSharp )
+are already loaded, so they resolve by name without a path.
+.SH FUNCTIONS
+.TP
+.B attach(library: str?) -> Result<Runtime, Error>
+Attach to the Mono runtime already running in this process and return its
+Runtime handle (stored globally; later calls return the same handle). With no
+.IR library ,
+the common Unity Mono library names
+.RB ( libmonobdwgc-2.0.so ", " libmonosgen-2.0.so ,
+.BR mono-2.0-bdwgc.dll ", " mono-2.0-sgen.dll )
+are tried in turn \(em opening by bare name returns the instance Unity already
+loaded. Pass an explicit path or name to override.
+.TP
+.B null() -> Object
+A null managed object reference.
+.TP
+.B from_address(addr: i64) -> Object
+Wrap a raw memory address as an Object. No validation is performed; the
+address is trusted.
+.TP
+.B enumerate(obj: Object) -> Result<list<Object>, Error>
+Materialize any managed
+.B System.Collections.IEnumerable
+into a list of its elements by driving the enumerator through Mono's embedding
+API. Reads collections whose layout pointer math cannot \(em lazy iterators,
+LINQ chains, dictionary views \(em not just arrays and
+.BR List<T> .
+Each element address is live only until the next GC (Mono's SGen is a moving
+collector), so read what you need before iterating further. Returns an empty
+list for a null argument.
+.TP
+.B warm_enumerate() -> Result<(), Error>
+Resolve and cache the enumerator helper methods so
+.B enumerate()
+does no per-call corlib lookups. Optional; idempotent.
+.SH ERRORS
+Fallible functions and methods return
+.BR mono::Error :
+.B NotInitialized
+(no runtime attached yet),
+.B NullPointer
+(a null MethodPtr),
+.B Unsupported
+(not x86_64),
+.B Clr(message)
+(a Mono operation failed) or
+.B Memory(message)
+(an unreadable address).
+.SH RUNTIME METHODS
+The Runtime handle is returned by
+.BR mono::attach() .
+.TP
+.B method(assembly: str, type_name: str, method: str) -> Result<MethodPtr, Error>
+Resolve a managed method by assembly name, fully qualified type name, and
+method name, and JIT-compile it to a native code pointer. The assembly may be
+one the game already loaded (resolved by name) or one loaded with
+.BR load_assembly() .
+Matches any overload arity; use
+.B find_method()
+to disambiguate.
+.TP
+.B find_method(assembly: str, type_name: str, method: str, param_count: i64) -> Result<MethodPtr, Error>
+Like
+.B method()
+but selects the overload with
+.I param_count
+parameters. Use this when a type has several methods with the same name.
+.TP
+.B field_offset(assembly: str, type_name: str, field: str) -> Result<i64, Error>
+The byte offset of an instance
+.I field
+within
+.IR type_name ,
+resolved from Mono's own class layout \(em no static guessing. Read or write
+the field on an object with
+.BR obj.read_i32(off) " / " obj.write_i32(off, v) .
+.TP
+.B load_assembly(path: str) -> Result<(), Error>
+Load a managed assembly from a file path into the runtime. Rarely needed for
+the game's own assemblies, which resolve by name once loaded.
+.TP
+.B type_names(assembly: str) -> Result<list<str>, Error>
+List all type names in a loaded assembly.
+.TP
+.B method_names(assembly: str, type_name: str) -> Result<list<str>, Error>
+List all method names on a type in a loaded assembly.
+.SH METHODPTR METHODS
+A MethodPtr is the native code pointer to a JIT-compiled managed method.
+Calling and hooking use the System V AMD64 ABI and are only supported on
+x86_64.
+.TP
+.B call(...args?: i64 | bool | f64 | Object | Decimal | ()) -> i64
+Call the method and return the raw integer result. Arguments are marshalled to
+integer registers (see ARGUMENT MARSHALLING).
+.TP
+.B call_ptr(...args?: i64 | bool | f64 | Object | Decimal | ()) -> Object
+Call the method and wrap the result as an Object. Use this when the method
+returns a managed reference.
+.TP
+.B call_float(...args?: i64 | bool | f64 | Object | Decimal | ()) -> f64
+Call the method and return the floating-point result from XMM0.
+.TP
+.B call_string(...args?: i64 | bool | f64 | Object | Decimal | ()) -> str
+Call the method and read the returned reference as a managed string.
+.TP
+.B address() -> i64
+The raw native code address of the method.
+.TP
+.B looks_jitted() -> bool
+Whether the code at this address looks like a real compiled body rather than a
+jump/call stub (its first byte isn't a
+.BR jmp ", " call ", or " int3 ).
+False for a null pointer. Mono compiles on resolution, so this is normally
+true after
+.BR method() .
+.TP
+.B hook(callback: fn(..) -> Option<i64>) -> ()
+Hook the method. The callback's declared parameters are marshalled from the
+call's arguments by their Xur types (an
+.B f32
+or
+.B f64
+from the next SSE register, a
+.B coreclr::ManagedObject
+from the next integer register, a
+.B decimal::Decimal
+from the next two integer registers, anything else as an
+.B i64
+from the next integer register). The callback returns
+.B None
+to run the original, or
+.B Some(value)
+to skip it and return
+.I value
+instead.
+.TP
+.B hook_args(callback: fn(..) -> (..)) -> ()
+Like
+.BR hook() ,
+but the callback returns the (possibly modified) arguments \(em a tuple with
+one entry per parameter \(em which are written back before the original runs.
+Use this to rewrite a call's arguments (e.g. zero a damage amount) while
+letting the method run and return a valid result.
+.TP
+.B read_bytes(count: i64) -> Result<bytes, Error>
+.I count
+raw bytes at the method address.
+.SH OBJECT METHODS
+An Object is a reference to a live managed object in the game's Mono heap.
+Field access uses offsets from
+.BR Runtime.field_offset() .
+.PP
+.B Mono object layout:
+at offset +0 is the MonoVTable pointer and +8 a synchronisation word (a 16-byte
+.B MonoObject
+header on 64-bit); instance fields follow. Prefer
+.B field_offset()
+over hardcoded offsets.
+.PP
+.B Mono string layout:
++16 length (int32), +20 UTF-16 characters.
+.TP
+.B address() -> i64
+The raw memory address.
+.TP
+.B is_null() -> bool
+Whether this is a null reference.
+.TP
+.B non_null() -> Option<Object>
+.B Some(self)
+when non-null,
+.B None
+otherwise \(em a compiler-checked alternative to a null sentinel.
+.TP
+.B read_i64(offset: i64) -> Result<i64, Error>
+Read a 64-bit integer at the given byte offset.
+.TP
+.B read_i32(offset: i64) -> Result<i64, Error>
+Read a 32-bit integer at the given byte offset (sign-extended).
+.TP
+.B write_i32(offset: i64, value: i64) -> Result<(), Error>
+Write the low 32 bits of
+.I value
+at the given byte offset.
+.TP
+.B read_u8(offset: i64) -> Result<i64, Error>
+Read a single unsigned byte at the given byte offset.
+.TP
+.B deref(offset: i64) -> Object
+Read a pointer at the given byte offset and return it as an Object \(em the way
+to follow reference fields. The result may be null (check
+.BR is_null() );
+only unreadable memory raises, so calls chain.
+.TP
+.B read_string() -> Result<str, Error>
+Read this object as a managed string (+16 = length, +20 = UTF-16 chars).
+.TP
+.B read_bytes(offset: i64, count: i64) -> Result<bytes, Error>
+Read
+.I count
+raw bytes starting at the given offset.
+.SH ARGUMENT MARSHALLING
+.BR call() ,
+.BR call_ptr() ,
+.B call_float()
+and
+.B call_string()
+pass every argument in integer registers (System V AMD64): an
+.B i64
+as is; a
+.B bool
+as 0 or 1; an
+.B f64
+cast to an integer (truncated); an
+.B Object
+as its address (checked readable first); a
+.B Decimal
+as the two 64-bit halves of a
+.BR System.Decimal ;
+and
+.B ()
+as 0. Mono JIT-compiled method pointers take the managed calling convention,
+so static methods take no implicit
+.I this
+and instance methods take the object as the first argument.
+.SH MEMORY SAFETY
+All pointer reads are validated before access using a
+.B /dev/null
+write probe; stale references return an error rather than crashing. Mono's SGen
+GC can relocate objects between reads, so refresh long-lived Object values each
+frame.
+.SH EXAMPLES
+.SS Attaching and pinning a field (godmode)
+.nf
+use std::stub::mono;
+
+fn stub_main() {
+    let rt = mono::attach().unwrap();
+
+    // Resolve the health field offset once.
+    let hp_off = rt.field_offset("Assembly-CSharp", "RoR2.HealthComponent", "health").unwrap();
+
+    // Each frame, with the player's HealthComponent object in `hc`:
+    // hc.write_i32(hp_off, 999).unwrap();
+}
+.fi
+.SS Calling a method
+.nf
+let take_damage = rt.find_method(
+    "Assembly-CSharp", "RoR2.HealthComponent", "TakeDamage", 2).unwrap();
+// take_damage.call(hc, info);   // instance call: object first
+.fi
+.SS Hooking to skip damage
+.nf
+let take_damage = rt.find_method(
+    "Assembly-CSharp", "RoR2.HealthComponent", "TakeDamage", 2).unwrap();
+take_damage.hook(|_this| Some(0));   // return without taking damage
+.fi
+.SH SEE ALSO
+.BR xur.stub (7),
+.BR xur.std.stub.coreclr (7),
+.BR xur.std.stub.il2cpp (7),
+.BR xur.std.stub.hooking (7)
