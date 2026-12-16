@@ -68,6 +68,19 @@ Add a script\-defined pass; `body` is called with the module after the built\-in
 .B with_seed(seed: u64) -> Obfuscator
 Set the deterministic seed.
 .TP
+.B with_marker(enabled: bool) -> Obfuscator
+Stamp an obfuscation marker attribute on the output.
+.TP
+.B with_unsorted_tables() -> Obfuscator
+.TQ
+.B with_decoy_stream() -> Obfuscator
+Write\-time metadata tricks applied by
+.BR write :
+leave the metadata tables unsorted, and add a decoy
+.B #Strings
+heap. Both trip naive parsers \(em and strict loaders (including this library's),
+so an image written with them may not re\-parse.
+.TP
 .B obfuscate(module: Module) -> Result<()>
 Apply the pipeline to
 .I module

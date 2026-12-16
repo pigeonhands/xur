@@ -1078,6 +1078,19 @@ FirstResByte() with resources = Value::I32(42)
     );
 }
 
+// Obfuscation output is non-deterministic (random renames), so just assert the
+// example runs — enough to catch hao-obf API drift (a new config field, say).
+#[test]
+fn re_dotnet_obf_example_runs() {
+    assert!(
+        run_files(&[(
+            "example/re/dotnet/obf.xur",
+            include_str!("../../../example/re/dotnet/obf.xur"),
+        )])
+        .is_ok()
+    );
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn re_proc_examples_run() {

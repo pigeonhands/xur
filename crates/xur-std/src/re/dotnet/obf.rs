@@ -43,6 +43,11 @@ type ObfProgress = XurFn<fn(hao_obf::pipeline::ProgressEvent)>;
 struct ObfSpec {
     all: bool,
     seed: Option<u64>,
+    /// Write an obfuscation marker attribute (see `with_marker`).
+    marker: Option<bool>,
+    /// Write-time metadata tricks: leave tables unsorted / add a decoy `#Strings`.
+    unsorted_tables: bool,
+    decoy_stream: bool,
     passes: Vec<BuiltinProtection>,
     /// Script-defined protections: `(name, callback)`. Each is called with the
     /// module after the built-in passes run.
@@ -82,6 +87,15 @@ fn build(s: &ObfSpec) -> hao_obf::Obfuscator {
     };
     if let Some(seed) = s.seed {
         o = o.with_seed(seed);
+    }
+    if let Some(marker) = s.marker {
+        o = o.with_marker(marker);
+    }
+    if s.unsorted_tables {
+        o = o.with_unsorted_tables();
+    }
+    if s.decoy_stream {
+        o = o.with_decoy_stream();
     }
     for pass in &s.passes {
         o = o.add_protection(pass.clone());
@@ -128,6 +142,26 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         )
         .named_method("with_seed", &["seed"], |o: &Obfuscator, seed: u64| {
             o.0.lock().unwrap().seed = Some(seed);
+            o.clone()
+        })
+        // Write an obfuscation marker attribute on the output (so a later tool —
+        // or a deobfuscator — can tell the assembly was processed).
+        .named_method(
+            "with_marker",
+            &["enabled"],
+            |o: &Obfuscator, enabled: bool| -> Obfuscator {
+                o.0.lock().unwrap().marker = Some(enabled);
+                o.clone()
+            },
+        )
+        // Write-time metadata tricks that trip naive parsers: leave the metadata
+        // tables unsorted, and add a decoy `#Strings` heap.
+        .method("with_unsorted_tables", |o: &Obfuscator| -> Obfuscator {
+            o.0.lock().unwrap().unsorted_tables = true;
+            o.clone()
+        })
+        .method("with_decoy_stream", |o: &Obfuscator| -> Obfuscator {
+            o.0.lock().unwrap().decoy_stream = true;
             o.clone()
         })
         .named_method(
