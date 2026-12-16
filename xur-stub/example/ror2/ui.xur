@@ -29,8 +29,8 @@ pub fn draw(
     // Status.
     match health {
         Some(h) => {
-            let hp = trainer.combined_health(h) as i64;
-            let max = trainer.full_combined_health(h) as i64;
+            let hp = trainer.combined_health(h).to_int();
+            let max = trainer.full_combined_health(h).to_int();
             ui.small(fmt::format("HP: {}/{}", hp, max));
         }
         None => { ui.small("HP: (no body yet)"); }

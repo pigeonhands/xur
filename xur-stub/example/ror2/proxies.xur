@@ -76,6 +76,28 @@ struct Health {
     get_full_combined: mono::MethodPtr
 }
 
+// BCL collection internals (mscorlib). get_instances() returns a
+// ReadOnlyCollection whose `list` field is the backing List; enumerate() mis-
+// drives the read-only wrapper and yields nothing, so we walk the list's
+// `_items` array (`_size` elements) by hand instead.
+#[mono_proxy(asm="mscorlib", ns="System.Collections.ObjectModel", class="ReadOnlyCollection`1")]
+struct RoColl {
+    #[mono_field="list"]
+    list_off: i64
+}
+
+#[mono_proxy(asm="mscorlib", ns="System.Collections.Generic", class="List`1")]
+struct MonoList {
+    #[mono_field="_items"]
+    items_off: i64
+    #[mono_field="_size"]
+    size_off: i64
+}
+
+// Mono array elements begin after the header on 64-bit: MonoObject (16) +
+// bounds* (8) + max_length (8) = 32 bytes.
+const ARRAY_DATA_OFFSET = 32;
+
 // ---------------------------------------------------------------------------
 // The resolved trainer
 // ---------------------------------------------------------------------------
@@ -85,6 +107,8 @@ pub struct Trainer {
     master: Master
     body: Body
     health: Health
+    rocoll: RoColl
+    list: MonoList
 }
 
 impl Trainer {
@@ -94,23 +118,36 @@ impl Trainer {
             master: Master::from_runtime(rt)?,
             body: Body::from_runtime(rt)?,
             health: Health::from_runtime(rt)?,
+            rocoll: RoColl::from_runtime(rt)?,
+            list: MonoList::from_runtime(rt)?,
         })
     }
 
-    // The local player's CharacterMaster, or None when not in a run. The first
-    // PlayerCharacterMasterController instance is the local player in a solo run.
-    pub fn local_master(self) -> Option<mono::Object> {
-        let instances = self.pcmc.get_instances.call_ptr();
-        if instances.is_null() { return None; }
-        let list = match mono::enumerate(instances) {
-            Ok(l) => l,
+    // The backing List<PlayerCharacterMasterController> behind get_instances()'s
+    // ReadOnlyCollection, or None when empty / not in a run. Returns (list, size).
+    fn instances_list(self) -> Option<mono::Object> {
+        let roc = self.pcmc.get_instances.call_ptr();
+        if roc.is_null() { return None; }
+        roc.deref(self.rocoll.list_off).non_null()
+    }
+
+    // The first PlayerCharacterMasterController (the local player in a solo run).
+    fn first_pcmc(self) -> Option<mono::Object> {
+        let list = self.instances_list()?;
+        let size = match list.read_i32(self.list.size_off) {
+            Ok(s) => s,
             Err(_) => return None,
         };
-        for pcmc in list {
-            let master = self.pcmc.get_master.call_ptr(pcmc);
-            if !master.is_null() { return Some(master); }
-        }
-        None
+        if size <= 0 { return None; }
+        let items = list.deref(self.list.items_off);
+        if items.is_null() { return None; }
+        items.deref(ARRAY_DATA_OFFSET).non_null()
+    }
+
+    // The local player's CharacterMaster, or None when not in a run.
+    pub fn local_master(self) -> Option<mono::Object> {
+        let pcmc = self.first_pcmc()?;
+        self.pcmc.get_master.call_ptr(pcmc).non_null()
     }
 
     // The local player's HealthComponent (master -> body -> health), or None.
