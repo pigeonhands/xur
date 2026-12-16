@@ -10,6 +10,18 @@
 //! (the Rust spelling) or the freestanding `mono::field::<T>(object, offset)`.
 //! Both share one builder.
 //!
+//! A [`FieldOf<T>`](FieldOf) is the *object-independent* half: a class field's
+//! byte offset and width, resolved once (e.g. from `Runtime.field_offset`) and
+//! reused across every instance. Bind it to a live object to get a `Field<T>`:
+//!
+//! ```text
+//! let attack_speed = mono::field_of::<f32>(off);   // resolved once, per class
+//! attack_speed.bind(body).set(9.0);                // per instance; body varies
+//! ```
+//!
+//! This is what `#[mono_field]` proxy entries become, so scripts never pick a
+//! raw width or call `write_f32(off, …)` by hand.
+//!
 //! Modeled on [`std::cell::Cell<T>`](../../../../xur_std/cell/index.html): one
 //! opaque [`Field`] type carries the element type as a type argument at the Xur
 //! level (so the type is written `Field<f32>`), while the precise width lives in
@@ -162,57 +174,121 @@ impl Field {
     }
 }
 
-/// Registers `mono::field` and the `Field<T>` type with its `get`/`set`/
-/// `offset`/`address` methods.
+/// A typed field offset not yet bound to an object: the byte offset and width
+/// of a class field, resolved once (e.g. via `Runtime.field_offset`). Combine it
+/// with a live object through `.bind(object)` to get a [`Field`]. Build one with
+/// `mono::field_of::<T>(offset)` or `FieldOf::<T>::new(offset)`. Mirrors the
+/// class-level/instance-level split of hao-mono-unity's `FieldOf<T>`.
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+pub(super) struct FieldOf {
+    offset: i64,
+    kind: Kind,
+}
+
+/// The element width from the call's turbofish (`cx.type_args()`), e.g. `f32`.
+fn kind_from_turbofish(cx: &dyn Context) -> RunResult<Kind> {
+    cx.type_args()
+        .first()
+        .and_then(|t| Kind::from_name(&t.name))
+        .ok_or_else(|| {
+            RuntimeError::new(
+                "needs a concrete element type, e.g. `field::<f32>(obj, off)` or `Field::<f32>::new(obj, off)`",
+            )
+        })
+}
+
+/// The base address of a managed object (`Object`) value.
+fn object_base(value: &Value) -> RunResult<usize> {
+    let Value::Native(object) = value else {
+        return Err(RuntimeError::new("expected an Object"));
+    };
+    object
+        .with(|o: &MonoObject| o.0)
+        .ok_or_else(|| RuntimeError::new("expected an Object"))
+}
+
+/// An `i64` argument named `what`, for error messages.
+fn int_arg(value: &Value, what: &str) -> RunResult<i64> {
+    match value {
+        Value::Int(i) => i
+            .to_i64()
+            .ok_or_else(|| RuntimeError::new(format!("{what} out of range"))),
+        _ => Err(RuntimeError::new(format!("{what} must be an integer"))),
+    }
+}
+
+impl FieldOf {
+    /// Binds this resolved offset+width to a live object base — the core of the
+    /// native `bind`, shared so it is unit-testable without a `Context`.
+    fn bind_at(&self, base: usize) -> Field {
+        Field {
+            object: base,
+            offset: self.offset,
+            kind: self.kind,
+        }
+    }
+}
+
+/// Boxes a bound [`Field`] as a `Field<T>` Xur value, tagged with its width.
+fn field_value(cx: &mut dyn Context, field: Field) -> RunResult<Value> {
+    let kind = field.kind;
+    let ty = cx
+        .registry()
+        .type_of_shape(Field::SHAPE)
+        .ok_or_else(|| RuntimeError::new("Field type not registered"))?;
+    Ok(Value::Native(
+        NativeObject::with_type_args(ty, Box::new(field), vec![kind.builtin()]).into(),
+    ))
+}
+
 /// Builds a `Field<T>` from `(object, offset)`, taking the width `T` from the
 /// turbofish (`cx.type_args()`) — a `Field` has no value argument to infer it
 /// from, unlike `cell::new`. Shared by the freestanding `mono::field` and the
 /// associated `Field::new`, so `field::<f32>(o, n)` and `Field::<f32>::new(o, n)`
 /// construct identically.
 fn make_field(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
-    let kind = cx
-        .type_args()
-        .first()
-        .and_then(|t| Kind::from_name(&t.name))
-        .ok_or_else(|| {
-            RuntimeError::new(
-                "`Field` needs a concrete element type, e.g. `field::<f32>(obj, off)` or `Field::<f32>::new(obj, off)`",
-            )
-        })?;
+    let kind = kind_from_turbofish(cx)?;
     let [object, offset] = args else {
         return Err(RuntimeError::new("`Field::new` takes (object, offset)"));
     };
-    let Value::Native(object) = object else {
-        return Err(RuntimeError::new(
-            "`Field::new`'s first argument must be an Object",
-        ));
-    };
-    let base = object
-        .with(|o: &MonoObject| o.0)
-        .ok_or_else(|| RuntimeError::new("`Field::new` expected an Object"))?;
-    let offset = match offset {
-        Value::Int(i) => i
-            .to_i64()
-            .ok_or_else(|| RuntimeError::new("offset out of range"))?,
-        _ => {
-            return Err(RuntimeError::new(
-                "`Field::new`'s offset must be an integer",
-            ));
-        }
-    };
-    let field = Field {
-        object: base,
-        offset,
-        kind,
-    };
-    let ty = cx
-        .registry()
-        .type_of_shape(Field::SHAPE)
-        .ok_or_else(|| RuntimeError::new("Field type not registered"))?;
-    let native = NativeObject::with_type_args(ty, Box::new(field), vec![kind.builtin()]);
-    Ok(Value::Native(native.into()))
+    let base = object_base(object)?;
+    let offset = int_arg(offset, "offset")?;
+    field_value(
+        cx,
+        Field {
+            object: base,
+            offset,
+            kind,
+        },
+    )
 }
 
+/// Boxes a [`FieldOf`] as a `FieldOf<T>` Xur value, tagged with its width.
+fn field_of_value(cx: &mut dyn Context, offset: i64, kind: Kind) -> RunResult<Value> {
+    let field_of = FieldOf { offset, kind };
+    let ty = cx
+        .registry()
+        .type_of_shape(FieldOf::SHAPE)
+        .ok_or_else(|| RuntimeError::new("FieldOf type not registered"))?;
+    Ok(Value::Native(
+        NativeObject::with_type_args(ty, Box::new(field_of), vec![kind.builtin()]).into(),
+    ))
+}
+
+/// Builds a `FieldOf<T>` from an offset; width from the turbofish. Shared by the
+/// freestanding `mono::field_of` and the associated `FieldOf::new`.
+fn make_field_of(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
+    let kind = kind_from_turbofish(cx)?;
+    let [offset] = args else {
+        return Err(RuntimeError::new("`FieldOf::new` takes (offset)"));
+    };
+    let offset = int_arg(offset, "offset")?;
+    field_of_value(cx, offset, kind)
+}
+
+/// Registers `mono::field` + the `Field<T>` type (`get`/`set`/`offset`/`address`)
+/// and `mono::field_of` + the `FieldOf<T>` type (`offset`/`bind`).
 pub(super) fn register_field(m: &mut ModuleBuilder<'_>) {
     let field_sig = || {
         RawSig::new()
@@ -221,6 +297,29 @@ pub(super) fn register_field(m: &mut ModuleBuilder<'_>) {
             .returns("Field<T>")
     };
     m.raw_function_sig("field", field_sig(), make_field);
+
+    let field_of_sig = || RawSig::new().param("offset", "i64").returns("FieldOf<T>");
+    m.raw_function_sig("field_of", field_of_sig(), make_field_of);
+    m.ty_named::<FieldOf>("FieldOf")
+        // `FieldOf::<T>::new(offset)`, the same as `mono::field_of`.
+        .raw_function_sig("new", field_of_sig(), make_field_of)
+        .method("offset", |f: &FieldOf| -> i64 { f.offset })
+        // `bind` combines the resolved offset with a live object to yield a
+        // `Field<T>`; the width comes from the `FieldOf`, not a turbofish.
+        .raw_method_sig(
+            "bind",
+            RawSig::new().param("object", "Object").returns("Field<T>"),
+            |cx, args| {
+                let [Value::Native(field_of), object] = args else {
+                    return Err(RuntimeError::new("`bind` takes one argument (the object)"));
+                };
+                let field_of = field_of
+                    .with(|f: &FieldOf| f.clone())
+                    .ok_or_else(|| RuntimeError::new("expected a `FieldOf`"))?;
+                let base = object_base(object)?;
+                field_value(cx, field_of.bind_at(base))
+            },
+        );
 
     m.ty_named::<Field>("Field")
         // `Field::<T>::new(object, offset)`, the same as `mono::field`.
@@ -302,6 +401,23 @@ mod tests {
         assert_eq!(ok(b.read_value()), Value::Bool(true));
         ok(b.write_value(&Value::Bool(false)));
         assert_eq!(ok(b.read_value()), Value::Bool(false));
+    }
+
+    #[test]
+    fn field_of_binds_its_offset_and_width_to_an_object() {
+        let buf = [0u8; 32];
+        // A class-level offset+width, resolved once, bound to a live object.
+        let attack_speed = FieldOf {
+            offset: 8,
+            kind: Kind::F32,
+        };
+        let bound = attack_speed.bind_at(buf.as_ptr() as usize);
+        ok(bound.write_value(&Value::float(2.5)));
+        assert_eq!(ok(bound.read_value()), Value::float(2.5));
+        // The same `FieldOf` binds to another object independently.
+        let other = [0u8; 32];
+        let bound2 = attack_speed.bind_at(other.as_ptr() as usize);
+        assert_eq!(ok(bound2.read_value()), Value::float(0.0));
     }
 
     #[test]
