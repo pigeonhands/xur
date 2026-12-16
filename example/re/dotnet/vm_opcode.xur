@@ -41,17 +41,17 @@ fn main() -> Result<()> {
     let add = module.find_method("VmOpcode.Math", "Add")?;
 
     // Plain run (no machine): 5 + 3 = 8.
-    let plain = vm::run_method_with(add, [vm::i32(5), vm::i32(3)], vm::options())?;
+    let plain = vm::run_method_with(add, [vm::Value::I32(5), vm::Value::I32(3)], vm::options())?;
     io::println("Add(5, 3) = {}", plain);
 
     // Replace `add` with a subtraction: pop b, pop a, push a - b, advance.
     let subtract = vm::machine().override_op(dotnet::OpCode::Add, |op| {
-        let b = op.pop().as_i32().unwrap();
-        let a = op.pop().as_i32().unwrap();
-        op.push(vm::i32(a - b));
+        let b = match op.pop() { vm::Value::I32(n) => n, _ => 0 };
+        let a = match op.pop() { vm::Value::I32(n) => n, _ => 0 };
+        op.push(vm::Value::I32(a - b));
         op.advance()
     });
-    let flipped = vm::run_method_with(add, [vm::i32(5), vm::i32(3)], vm::options().machine(subtract))?;
+    let flipped = vm::run_method_with(add, [vm::Value::I32(5), vm::Value::I32(3)], vm::options().machine(subtract))?;
     io::println("add overridden to subtract: {}", flipped);
 
     // Decorator: count every `add`, then delegate to the built-in — the result
@@ -61,13 +61,13 @@ fn main() -> Result<()> {
         seen.push(op.opcode());
         op.default()
     });
-    let same = vm::run_method_with(add, [vm::i32(5), vm::i32(3)], vm::options().machine(counting))?;
+    let same = vm::run_method_with(add, [vm::Value::I32(5), vm::Value::I32(3)], vm::options().machine(counting))?;
     io::println("decorated: {} (ran {} add(s))", same, seen.len());
 
     // Disable `add`: the method needs it, so the run bails. (sandbox() would
     // lack most opcodes; machine() keeps the full set so only `add` is gone.)
     let locked = vm::machine().disable(dotnet::OpCode::Add);
-    match vm::run_method_with(add, [vm::i32(5), vm::i32(3)], vm::options().machine(locked)) {
+    match vm::run_method_with(add, [vm::Value::I32(5), vm::Value::I32(3)], vm::options().machine(locked)) {
         Ok(v) => io::println("unexpectedly ran: {}", v),
         Err(e) => io::println("add disabled: {}", e),
     }

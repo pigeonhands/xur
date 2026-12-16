@@ -980,15 +980,15 @@ fn re_dotnet_vm_example_runs() {
             include_str!("../../../example/re/dotnet/vm.xur"),
         )]),
         Ok("is_interpretable: true
-Answer() = 42  (kind: i32)
-counter.GetValue() = 1337  (kind: i32)
-Echo(de ad be ef) = [de ad be ef]  (as_bytes: true)
-Key() with key.bin given = [01 02 03]
+Answer() = 42
+counter.GetValue() = 1337
+Echo(de ad be ef) round-trips 4 bytes
+Key() with key.bin given = 3 bytes
   it asked for key.bin
-Key() through a reader = [2a]
+Key() through a reader = 1 bytes
 Seeded: is_interpretable false, with statics true
 Seeded() alone: could not fold a concrete value
-Seeded() after the static constructor = 7
+Seeded() after the static constructor = Value::I32(7)
 "
         .into())
     );
@@ -1004,20 +1004,20 @@ fn re_dotnet_vm_debug_example_runs() {
         )]),
         Ok("Area(3, 4), step by step:
   IL_0 ldarg.0  stack []
-  IL_1 ldarg.1  stack [3]
-  IL_2 mul  stack [3, 4]
-  IL_3 stloc.0  stack [12]
+  IL_1 ldarg.1  stack [Value::I32(3)]
+  IL_2 mul  stack [Value::I32(3), Value::I32(4)]
+  IL_3 stloc.0  stack [Value::I32(12)]
   IL_4 ldloc.0  stack []
-  IL_5 ldc.i4.2  stack [12]
-  IL_6 call VmDebug.Shapes::Square  stack [12, 2]
+  IL_5 ldc.i4.2  stack [Value::I32(12)]
+  IL_6 call VmDebug.Shapes::Square  stack [Value::I32(12), Value::I32(2)]
     IL_0 ldarg.0  stack []
-    IL_1 ldarg.0  stack [2]
-    IL_2 mul  stack [2, 2]
-    IL_3 ret  stack [4]
-  IL_11 add  stack [12, 4]
-  IL_12 ret  stack [16]
-= 16
-with a = 100: 104
+    IL_1 ldarg.0  stack [Value::I32(2)]
+    IL_2 mul  stack [Value::I32(2), Value::I32(2)]
+    IL_3 ret  stack [Value::I32(4)]
+  IL_11 add  stack [Value::I32(12), Value::I32(4)]
+  IL_12 ret  stack [Value::I32(16)]
+= Value::I32(16)
+with a = 100: Value::I32(104)
 after 4 instructions: stopped by the debugger
 "
         .into())

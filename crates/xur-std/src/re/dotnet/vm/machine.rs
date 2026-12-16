@@ -23,7 +23,7 @@ use hao_vm::{Ctx, Emulator, Step, Vm, builtin_step};
 use xur_runtime::XurFn;
 use xur_runtime::registry::ModuleBuilder;
 
-use super::{VmVal, VmValue, project_val, value_of};
+use super::{VmValue, project, value_of};
 
 /// A script callback that runs one opcode: `fn(Op) -> OpStep`.
 pub(super) type OverrideFn = XurFn<fn(Op) -> OpStep>;
@@ -58,11 +58,11 @@ struct OpState {
     operand: String,
     depth: i64,
     pc: i64,
-    args: Vec<VmVal>,
-    locals: Vec<VmVal>,
-    stack: Vec<VmVal>,
-    set_args: Vec<(usize, VmVal)>,
-    set_locals: Vec<(usize, VmVal)>,
+    args: Vec<VmValue>,
+    locals: Vec<VmValue>,
+    stack: Vec<VmValue>,
+    set_args: Vec<(usize, VmValue)>,
+    set_locals: Vec<(usize, VmValue)>,
 }
 
 /// The instruction an override is running, as its closure sees it.
@@ -74,7 +74,7 @@ pub struct Op(Arc<Mutex<OpState>>);
 enum StepKind {
     Advance,
     Jump(usize),
-    Return(VmVal),
+    Return(VmValue),
     Bail,
     Default,
 }
@@ -126,9 +126,9 @@ fn run_override(
         operand: super::super::body::operand_text(&insn.operand, &offsets),
         depth: ctx.depth as i64,
         pc: ctx.pc as i64,
-        args: emu.args().iter().cloned().map(project_val).collect(),
-        locals: emu.locals().iter().cloned().map(project_val).collect(),
-        stack: emu.stack.iter().cloned().map(project_val).collect(),
+        args: emu.args().iter().cloned().map(project).collect(),
+        locals: emu.locals().iter().cloned().map(project).collect(),
+        stack: emu.stack.iter().cloned().map(project).collect(),
         set_args: Vec::new(),
         set_locals: Vec::new(),
     };
@@ -162,8 +162,8 @@ fn run_override(
     }
 }
 
-fn values(list: &[VmVal]) -> Vec<VmValue> {
-    list.iter().cloned().map(VmValue).collect()
+fn values(list: &[VmValue]) -> Vec<VmValue> {
+    list.to_vec()
 }
 
 pub(super) fn register(vm: &mut ModuleBuilder<'_>) {
@@ -211,34 +211,32 @@ pub(super) fn register(vm: &mut ModuleBuilder<'_>) {
         .method("stack", |o: &Op| values(&o.0.lock().unwrap().stack))
         // Pop the top of the stack (`unknown` if empty).
         .method("pop", |o: &Op| -> VmValue {
-            VmValue(o.0.lock().unwrap().stack.pop().unwrap_or(VmVal::Unknown))
+            o.0.lock().unwrap().stack.pop().unwrap_or(VmValue::Unknown)
         })
         // The top of the stack without removing it (`unknown` if empty).
         .method("peek", |o: &Op| -> VmValue {
-            VmValue(
-                o.0.lock()
-                    .unwrap()
-                    .stack
-                    .last()
-                    .cloned()
-                    .unwrap_or(VmVal::Unknown),
-            )
+            o.0.lock()
+                .unwrap()
+                .stack
+                .last()
+                .cloned()
+                .unwrap_or(VmValue::Unknown)
         })
         .named_method("push", &["value"], |o: &Op, v: VmValue| {
-            o.0.lock().unwrap().stack.push(v.0);
+            o.0.lock().unwrap().stack.push(v);
         })
         .named_method(
             "set_arg",
             &["index", "value"],
             |o: &Op, i: usize, v: VmValue| {
-                o.0.lock().unwrap().set_args.push((i, v.0));
+                o.0.lock().unwrap().set_args.push((i, v));
             },
         )
         .named_method(
             "set_local",
             &["index", "value"],
             |o: &Op, i: usize, v: VmValue| {
-                o.0.lock().unwrap().set_locals.push((i, v.0));
+                o.0.lock().unwrap().set_locals.push((i, v));
             },
         )
         // Fall through to the next instruction.
@@ -249,7 +247,7 @@ pub(super) fn register(vm: &mut ModuleBuilder<'_>) {
         })
         // Return `value` from the method.
         .named_method("ret", &["value"], |_o: &Op, v: VmValue| {
-            OpStep(StepKind::Return(v.0))
+            OpStep(StepKind::Return(v))
         })
         // Abandon the run.
         .method("bail", |_o: &Op| OpStep(StepKind::Bail))

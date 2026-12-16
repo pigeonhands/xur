@@ -18,7 +18,7 @@ use hao_vm::{ExternHandler, ExternOutcome};
 use xur_runtime::XurFn;
 use xur_runtime::registry::ModuleBuilder;
 
-use super::{VmVal, VmValue, project_val, value_of};
+use super::{VmValue, project, value_of};
 
 /// A script callback for native calls: `fn(ExternCall) -> Outcome`.
 pub(super) type PinvokeFn = XurFn<fn(ExternCall) -> Outcome>;
@@ -27,7 +27,7 @@ pub(super) type PinvokeFn = XurFn<fn(ExternCall) -> Outcome>;
 struct ExternCallState {
     library: String,
     entry_point: String,
-    args: Vec<VmVal>,
+    args: Vec<VmValue>,
 }
 
 /// A resolved P/Invoke call site, as the hook sees it: read-only.
@@ -37,7 +37,7 @@ pub struct ExternCall(Arc<ExternCallState>);
 
 #[derive(Clone)]
 enum OutcomeKind {
-    Value(VmVal),
+    Value(VmValue),
     Unknown,
     Bail,
 }
@@ -63,7 +63,7 @@ impl ExternHandler for Pinvoke<'_> {
         let projected = ExternCall(Arc::new(ExternCallState {
             library: call.library.to_owned(),
             entry_point: call.entry_point.to_owned(),
-            args: call.args.iter().cloned().map(project_val).collect(),
+            args: call.args.iter().cloned().map(project).collect(),
         }));
         match self.hook.call(projected) {
             Ok(outcome) => match outcome.0 {
@@ -82,7 +82,7 @@ impl ExternHandler for Pinvoke<'_> {
 pub(super) fn register(vm: &mut ModuleBuilder<'_>) {
     // Outcome constructors.
     vm.named_function("extern_value", &["value"], |value: VmValue| -> Outcome {
-        Outcome(OutcomeKind::Value(value.0))
+        Outcome(OutcomeKind::Value(value))
     })
     .function("extern_unknown", || -> Outcome {
         Outcome(OutcomeKind::Unknown)
@@ -95,9 +95,7 @@ pub(super) fn register(vm: &mut ModuleBuilder<'_>) {
         // The native entry point, e.g. "GetTickCount".
         .method("entry_point", |c: &ExternCall| c.0.entry_point.clone())
         // The call arguments, already folded (an unfoldable one is `unknown`).
-        .method("args", |c: &ExternCall| {
-            c.0.args.iter().cloned().map(VmValue).collect::<Vec<_>>()
-        });
+        .method("args", |c: &ExternCall| c.0.args.to_vec());
 
     vm.ty_named::<Outcome>("Outcome");
 }

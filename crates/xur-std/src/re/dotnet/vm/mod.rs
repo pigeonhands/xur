@@ -5,19 +5,17 @@
 //! ```text
 //! let m = std::re::dotnet::open("Protected.dll")?;
 //! let decode = m.find_method("Decoder", "Get")?;
-//! let v = vm::run_method(decode, [vm::i32(1337)]);   // Option<Value>
-//! match v { Some(v) => io::println("{}", v.as_str()), None => {} }
+//! let v = vm::run_method(decode, [vm::Value::I32(1337)]);   // Option<Value>
+//! match v { Some(vm::Value::Str(s)) => io::println("{}", s), _ => {} }
 //! ```
 //!
 //! `hao_vm::Value` is interpreter-local (`Rc`-based, single-threaded), so the
-//! binding never holds one across the VM boundary: a result is projected into an
-//! owned, thread-safe [`VmValue`], and arguments are `VmValue`s (build them with
-//! `vm::i32`/`vm::str`/… ) lifted back into a `hao_vm::Value` inside the call.
-//! An array (a `byte[]`, say) is passed with `vm::bytes`/`vm::array` and comes
-//! back with its elements (`as_bytes`, `items`). An object argument is built the
-//! same way: `vm::object(ty).field(name, value)` records a thread-safe spec, and
-//! the real `hao_vm` object is materialized (via `ObjectBuilder`) inside the call
-//! that consumes it.
+//! binding never holds one across the VM boundary: it projects into [`VmValue`],
+//! an owned, thread-safe reflected enum scripts build (`vm::Value::I32(5)`) and
+//! `match` on. An array (a `byte[]`, say) is a `Value::Array`; `vm::bytes` builds
+//! one from raw bytes and `vm::as_bytes` reads it back. An object argument is
+//! built with `vm::object(ty, [(name, value), …])`, and the real `hao_vm` object
+//! is materialized (via `ObjectBuilder`) inside the call that consumes it.
 //!
 //! `vm::run_method_with` takes [`Options`]: files the method may read (given, or
 //! read by a script callback; nothing else is readable), running the type's
@@ -43,68 +41,38 @@ const MAX_ITEMS: usize = 1 << 16;
 /// A thread-safe object spec: a type and its set fields. `hao_vm::Value::Object`
 /// is `Rc`-based, so the binding never holds one across the VM boundary — it
 /// carries this spec and builds the real object inside the interpreter call.
-#[derive(Clone)]
-struct ObjSpec {
+/// Opaque (like a `VmValue::Object` payload): scripts build it with `vm::object`
+/// rather than constructing it directly.
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+pub struct ObjSpec {
     ty: super::DotnetTypeDef,
-    fields: Vec<(String, VmVal)>,
+    fields: Vec<(String, VmValue)>,
 }
 
-/// An owned, thread-safe projection of a `hao_vm::Value`. Known scalars and
-/// strings carry their value; an `Object` carries a spec to build; everything
-/// else (arrays, streams) is kept only as its [`kind`](VmValue).
-#[derive(Clone)]
-enum VmVal {
+/// A statically-evaluated IL value, as scripts see it: a reflected enum they
+/// construct (`vm::Value::I32(5)`) and `match` on. An owned, thread-safe
+/// projection of a `hao_vm::Value` (which is `Rc`-based and interpreter-local,
+/// so never held across the boundary). `Object` carries a spec built inside the
+/// call; `Other` is a value the binding doesn't marshal (a stream, say), by kind.
+#[derive(Facet, Clone)]
+#[repr(u8)]
+// Script-facing data: some payloads are read only through reflection (`match`),
+// never by Rust (e.g. `Other`'s kind string).
+#[allow(dead_code)]
+pub enum VmValue {
     Unknown,
     Null,
     I32(i32),
     I64(i64),
     F64(f64),
     Str(String),
-    Object(ObjSpec),
     /// An array's elements (a result's first [`MAX_ITEMS`]).
-    Array(Vec<VmVal>),
-    /// A value the binding doesn't marshal (array/stream/…), by kind.
-    Other(&'static str),
-}
-
-/// A statically-evaluated IL value: a known scalar/string, `null`/`unknown`, or
-/// a non-scalar reported by [`kind`](VmValue).
-#[derive(Facet, Clone)]
-#[facet(opaque)]
-pub struct VmValue(VmVal);
-
-impl std::fmt::Display for VmValue {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.0 {
-            VmVal::Unknown => f.write_str("<unknown>"),
-            VmVal::Null => f.write_str("null"),
-            VmVal::I32(v) => write!(f, "{v}"),
-            VmVal::I64(v) => write!(f, "{v}"),
-            VmVal::F64(v) => write!(f, "{v}"),
-            VmVal::Str(s) => write!(f, "{s:?}"),
-            VmVal::Object(_) => f.write_str("<object>"),
-            VmVal::Array(items) => match bytes_of(items) {
-                Some(bytes) => {
-                    f.write_str("[")?;
-                    for (i, b) in bytes.iter().enumerate() {
-                        write!(f, "{}{b:02x}", if i > 0 { " " } else { "" })?;
-                    }
-                    f.write_str("]")
-                }
-                None => {
-                    f.write_str("[")?;
-                    for (i, item) in items.iter().enumerate() {
-                        if i > 0 {
-                            f.write_str(", ")?;
-                        }
-                        write!(f, "{}", VmValue(item.clone()))?;
-                    }
-                    f.write_str("]")
-                }
-            },
-            VmVal::Other(k) => write!(f, "<{k}>"),
-        }
-    }
+    Array(Vec<VmValue>),
+    /// An object argument built with `vm::object`.
+    Object(ObjSpec),
+    /// A value the binding doesn't marshal (stream/ref/…), named by kind.
+    Other(String),
 }
 
 fn kind_of(v: &Value) -> &'static str {
@@ -136,54 +104,53 @@ fn build_object(spec: &ObjSpec) -> Option<Value> {
 }
 
 /// An array's elements as bytes, if each is a known integer that fits one.
-fn bytes_of(items: &[VmVal]) -> Option<Vec<u8>> {
+fn bytes_of(items: &[VmValue]) -> Option<Vec<u8>> {
     items
         .iter()
         .map(|v| match v {
-            VmVal::I32(n) => u8::try_from(*n)
+            VmValue::I32(n) => u8::try_from(*n)
                 .ok()
                 .or_else(|| i8::try_from(*n).ok().map(|b| b as u8)),
-            VmVal::I64(n) => u8::try_from(*n).ok(),
+            VmValue::I64(n) => u8::try_from(*n).ok(),
             _ => None,
         })
         .collect()
 }
 
+/// Projects a `hao_vm::Value` (interpreter-local) into the owned, thread-safe
+/// script [`VmValue`] enum.
 fn project(v: Value) -> VmValue {
-    VmValue(project_val(v))
-}
-
-fn project_val(v: Value) -> VmVal {
     match v {
-        Value::Unknown => VmVal::Unknown,
-        Value::Null => VmVal::Null,
-        Value::I32(n) => VmVal::I32(n),
-        Value::I64(n) => VmVal::I64(n),
-        Value::F64(x, _) => VmVal::F64(x),
-        Value::Str(s) => VmVal::Str(s),
-        Value::Array(items) => VmVal::Array(
+        Value::Unknown => VmValue::Unknown,
+        Value::Null => VmValue::Null,
+        Value::I32(n) => VmValue::I32(n),
+        Value::I64(n) => VmValue::I64(n),
+        Value::F64(x, _) => VmValue::F64(x),
+        Value::Str(s) => VmValue::Str(s),
+        Value::Array(items) => VmValue::Array(
             items
                 .borrow()
                 .iter()
                 .take(MAX_ITEMS)
                 .cloned()
-                .map(project_val)
+                .map(project)
                 .collect(),
         ),
-        ref other => VmVal::Other(kind_of(other)),
+        ref other => VmValue::Other(kind_of(other).to_owned()),
     }
 }
 
-fn value_of(vv: &VmVal) -> Value {
+/// Lifts a script [`VmValue`] back into a `hao_vm::Value` for a call.
+fn value_of(vv: &VmValue) -> Value {
     match vv {
-        VmVal::Unknown | VmVal::Other(_) => Value::Unknown,
-        VmVal::Null => Value::Null,
-        VmVal::I32(n) => Value::I32(*n),
-        VmVal::I64(n) => Value::I64(*n),
-        VmVal::F64(x) => Value::F64(*x, hao_vm::value::FloatWidth::R8),
-        VmVal::Str(s) => Value::Str(s.clone()),
-        VmVal::Object(spec) => build_object(spec).unwrap_or(Value::Unknown),
-        VmVal::Array(items) => {
+        VmValue::Unknown | VmValue::Other(_) => Value::Unknown,
+        VmValue::Null => Value::Null,
+        VmValue::I32(n) => Value::I32(*n),
+        VmValue::I64(n) => Value::I64(*n),
+        VmValue::F64(x) => Value::F64(*x, hao_vm::value::FloatWidth::R8),
+        VmValue::Str(s) => Value::Str(s.clone()),
+        VmValue::Object(spec) => build_object(spec).unwrap_or(Value::Unknown),
+        VmValue::Array(items) => {
             Value::Array(Rc::new(RefCell::new(items.iter().map(value_of).collect())))
         }
     }
@@ -297,7 +264,7 @@ fn run_with(
 }
 
 fn args_to_values(args: Vec<VmValue>) -> Vec<Value> {
-    args.iter().map(|v| value_of(&v.0)).collect()
+    args.iter().map(value_of).collect()
 }
 
 pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
@@ -333,13 +300,10 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     .function("options", || {
         Options(Arc::new(Mutex::new(RunSpec::default())))
     })
+    // A `byte[]` argument from raw bytes — the array elements are `Value::I32`s,
+    // so this is just shorthand for `Value::Array([Value::I32(..), ...])`.
     .named_function("bytes", &["data"], |data: Vec<u8>| -> VmValue {
-        VmValue(VmVal::Array(
-            data.into_iter().map(|b| VmVal::I32(b as i32)).collect(),
-        ))
-    })
-    .named_function("array", &["items"], |items: Vec<VmValue>| -> VmValue {
-        VmValue(VmVal::Array(items.into_iter().map(|v| v.0).collect()))
+        VmValue::Array(data.into_iter().map(|b| VmValue::I32(b as i32)).collect())
     })
     .named_function(
         "eval",
@@ -365,103 +329,36 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         &["body"],
         |body: super::DotnetMethodBody| -> bool { hao_vm::is_interpretable_with_statics(&body.0) },
     )
-    .named_function("i32", &["n"], |n: i64| -> VmValue {
-        VmValue(VmVal::I32(n as i32))
-    })
-    .named_function("i64", &["n"], |n: i64| -> VmValue {
-        VmValue(VmVal::I64(n))
-    })
-    .named_function("f64", &["x"], |x: f64| -> VmValue {
-        VmValue(VmVal::F64(x))
-    })
-    .named_function("str", &["s"], |s: XurStr| -> VmValue {
-        VmValue(VmVal::Str(s.to_string()))
-    })
-    .named_function("null", &[], || -> VmValue { VmValue(VmVal::Null) })
-    .named_function("unknown", &[], || -> VmValue { VmValue(VmVal::Unknown) })
-    .named_function("object", &["ty"], |ty: super::DotnetTypeDef| -> VmValue {
-        VmValue(VmVal::Object(ObjSpec {
-            ty,
-            fields: Vec::new(),
-        }))
-    });
+    // An object argument of the given type with its fields set. The real object
+    // is materialized (via `ObjectBuilder`) inside the call that consumes it.
+    .named_function(
+        "object",
+        &["ty", "fields"],
+        |ty: super::DotnetTypeDef, fields: Vec<(String, VmValue)>| -> VmValue {
+            VmValue::Object(ObjSpec { ty, fields })
+        },
+    )
+    // The bytes of a `byte[]` (or int[]) `Value::Array`, if every element is a
+    // known integer that fits a byte; the inverse of `vm::bytes`.
+    .named_function(
+        "as_bytes",
+        &["value"],
+        |value: VmValue| -> Option<Vec<u8>> {
+            match &value {
+                VmValue::Array(items) => bytes_of(items),
+                _ => None,
+            }
+        },
+    );
 
-    vm.ty_named::<VmValue>("Value")
-        .method("as_i32", |v: &VmValue| -> Option<i32> {
-            match v.0 {
-                VmVal::I32(n) => Some(n),
-                VmVal::I64(n) => i32::try_from(n).ok(),
-                _ => None,
-            }
-        })
-        .method("as_i64", |v: &VmValue| -> Option<i64> {
-            match v.0 {
-                VmVal::I32(n) => Some(n as i64),
-                VmVal::I64(n) => Some(n),
-                _ => None,
-            }
-        })
-        .method("as_str", |v: &VmValue| -> Option<String> {
-            match &v.0 {
-                VmVal::Str(s) => Some(s.clone()),
-                _ => None,
-            }
-        })
-        .method("as_bool", |v: &VmValue| -> Option<bool> {
-            match v.0 {
-                VmVal::I32(n) => Some(n != 0),
-                VmVal::I64(n) => Some(n != 0),
-                _ => None,
-            }
-        })
-        .method("is_known", |v: &VmValue| -> bool {
-            !matches!(v.0, VmVal::Unknown)
-        })
-        .method("is_null", |v: &VmValue| -> bool {
-            matches!(v.0, VmVal::Null)
-        })
-        .method("kind", |v: &VmValue| -> String {
-            match &v.0 {
-                VmVal::Unknown => "unknown",
-                VmVal::Null => "null",
-                VmVal::I32(_) => "i32",
-                VmVal::I64(_) => "i64",
-                VmVal::F64(_) => "f64",
-                VmVal::Str(_) => "str",
-                VmVal::Object(_) => "object",
-                VmVal::Array(_) => "array",
-                VmVal::Other(k) => k,
-            }
-            .to_owned()
-        })
-        .method("as_bytes", |v: &VmValue| -> Option<Vec<u8>> {
-            match &v.0 {
-                VmVal::Array(items) => bytes_of(items),
-                _ => None,
-            }
-        })
-        .method("items", |v: &VmValue| -> Option<Vec<VmValue>> {
-            match &v.0 {
-                VmVal::Array(items) => Some(items.iter().cloned().map(VmValue).collect()),
-                _ => None,
-            }
-        })
-        // Set a field on an object value (from `vm::object(ty)`), returning the
-        // updated object. Built into a real object inside `run_method`/`eval`.
-        .named_method(
-            "field",
-            &["name", "value"],
-            |v: &VmValue, name: XurStr, value: VmValue| -> VmValue {
-                match &v.0 {
-                    VmVal::Object(spec) => {
-                        let mut spec = spec.clone();
-                        spec.fields.push((name.to_string(), value.0));
-                        VmValue(VmVal::Object(spec))
-                    }
-                    _ => v.clone(),
-                }
-            },
-        );
+    // The opaque `Object` payload must be a registered native type to round-trip
+    // as a `Value` (like `AssemblyLoadResult::Loaded(Module)`); scripts never name
+    // it — they build an object with `vm::object`.
+    vm.ty_named::<ObjSpec>("ObjectSpec");
+    // `Value` is a reflected enum: scripts construct `vm::Value::I32(5)` /
+    // `::Str("x")` / `::Array([..])` and `match` on results directly (no
+    // per-kind constructor or accessor functions).
+    vm.shape_type("Value", <VmValue as Facet>::SHAPE);
 
     step::register(&mut vm);
     pinvoke::register(&mut vm);

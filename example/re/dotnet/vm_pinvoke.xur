@@ -62,7 +62,7 @@ fn main() -> Result<()> {
         io::println("  intercepted {}!{}  ({} arg(s))",
             call.library(), call.entry_point(), call.args().len());
         if call.entry_point() == "GetTickCount" {
-            vm::extern_value(vm::i32(42))
+            vm::extern_value(vm::Value::I32(42))
         } else {
             vm::extern_unknown()
         }

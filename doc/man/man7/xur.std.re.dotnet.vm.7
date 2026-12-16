@@ -9,12 +9,13 @@ a sandboxed, bounded evaluator with no runtime (no GC, threads or real BCL), for
 cracking obfuscator string/constant decoders without executing the target.
 .PP
 .B Value
-is an evaluated result \(em a known scalar or string, or a non\-scalar reported
-by
-.BR kind() .
-Build argument values with
-.BR vm::i32 ", " vm::str
-and friends. A method is run from its
+is a reflected enum (see
+.BR Value below )
+\(em an evaluated result or an argument, built directly
+.RB ( vm::Value::I32(5) )
+and
+.B match
+ed on. A method is run from its
 .B MethodEntry
 (from
 .BR Module.find_method )
@@ -87,64 +88,54 @@ runs: as
 .BR is_interpretable ,
 with static fields read and written.
 .TP
-.B i32(n: i64) -> Value
-.TQ
-.B i64(n: i64) -> Value
-.TQ
-.B f64(x: f64) -> Value
-.TQ
-.B str(s: str) -> Value
-.TQ
-.B null() -> Value
-.TQ
-.B unknown() -> Value
-Construct an argument value: a 32\-bit integer (\fBi32\fR keeps the low 32
-bits of \fIn\fR; also for \fBbool\fR and \fBchar\fR), a 64\-bit integer, a
-float, a string, a null reference, or a value left unknown (a result that
-depends on it is unknown too).
-.TP
 .B bytes(data: bytes) -> Value
-.TQ
-.B array(items: [Value]) -> Value
-An array argument: a
+A
 .B byte[]
-from bytes, or any array from its elements.
+argument from raw bytes \(em shorthand for a
+.B Value::Array
+of
+.B Value::I32
+elements.
 .TP
-.B object(ty: TypeDef) -> Value
-Begin an object argument of the given type; set fields with
-.BR Value.field .
-The real object is materialized inside the call that consumes it.
-.SH "Value METHODS"
+.B as_bytes(value: Value) -> bytes?
+The bytes of a
+.B Value::Array
+whose elements are all known integers that fit a byte, or
+.BR None :
+the inverse of
+.BR bytes .
 .TP
-.B as_i32() -> i32?
-.TQ
-.B as_i64() -> i64?
-.TQ
-.B as_str() -> str?
-.TQ
-.B as_bool() -> bool?
-The value as that type, or
-.B None
-if it isn't known to be one.
-.TP
-.B is_known() -> bool
-.TQ
-.B is_null() -> bool
-.TQ
-.B kind() -> str
-Whether the value is determined, whether it is null, and its kind
-.RB ( "i32" ", " str ", " object ", \(cm).
-.TP
-.B as_bytes() -> bytes?
-.TQ
-.B items() -> [Value]?
-An array result as bytes (when each element is a known byte), or its
-elements (the first 65536).
-.TP
-.B field(name: str, value: Value) -> Value
-On an object value (from
-.BR vm::object ),
-set a field the type declares, returning the updated object.
+.B object(ty: TypeDef, fields: [(str, Value)]) -> Value
+An object argument of the given type with its fields set. The real object is
+materialized inside the call that consumes it.
+.SH "Value"
+.B Value
+is a reflected enum \(em construct it directly and
+.B match
+on a result:
+.PP
+.RS
+.nf
+.B Value::Unknown
+.B Value::Null
+.B Value::I32(i32)
+.B Value::I64(i64)
+.B Value::F64(f64)
+.B Value::Str(str)
+.B Value::Array([Value])
+.B Value::Object(..)\fR  (from \fBvm::object\fR)
+.B Value::Other(str)\fR   (a value the binding doesn't marshal, named by kind)
+.fi
+.RE
+.PP
+.B I32
+keeps the low 32 bits (use it for
+.B bool
+and
+.B char
+too);
+.B Unknown
+is a value the run couldn't fold (a result depending on it is unknown too).
 .SH "Options METHODS"
 .TP
 .B file(path: str, data: bytes) -> Options
@@ -348,30 +339,30 @@ use std::re::dotnet::vm;
 let key = module.find_method("App.Data", "Key")?;
 let opts = vm::options().file("key.bin", b"\\x01\\x02").cctor(true);
 let v = vm::run_method_with(key, [vm::bytes(b"\\xde\\xad")], opts)?;
-match v.as_bytes() { Some(b) => io::println("{}", v), None => {} }
+match vm::as_bytes(v) { Some(b) => io::println("{} bytes", b.len()), None => {} }
 
 // A trace, and a breakpoint that changes a value.
 let traced = vm::options().on_step(|f| {
     io::println("IL_{} {} {}  stack {}", f.offset(), f.opcode(), f.operand(), f.stack());
-    if f.opcode() == "stloc.0" { f.set_stack(0, vm::i32(100)); }
+    if f.opcode() == "stloc.0" { f.set_stack(0, vm::Value::I32(100)); }
 });
-vm::run_method_with(method, [vm::i32(3)], traced)?;
+vm::run_method_with(method, [vm::Value::I32(3)], traced)?;
 
 // Intercept a P/Invoke: answer GetTickCount with a canned value.
 let hooked = vm::options().pinvoke(|call| {
-    if call.entry_point() == "GetTickCount" { vm::extern_value(vm::i32(42)) }
+    if call.entry_point() == "GetTickCount" { vm::extern_value(vm::Value::I32(42)) }
     else { vm::extern_unknown() }
 });
 vm::run_method_with(caller, [], hooked)?;
 
 // Override an opcode: make `add` subtract, then delegate elsewhere.
 let m = vm::machine().override_op(dotnet::OpCode::Add, |op| {
-    let b = op.pop().as_i32().unwrap();
-    let a = op.pop().as_i32().unwrap();
-    op.push(vm::i32(a - b));
+    let b = match op.pop() { vm::Value::I32(n) => n, _ => 0 };
+    let a = match op.pop() { vm::Value::I32(n) => n, _ => 0 };
+    op.push(vm::Value::I32(a - b));
     op.advance()
 });
-vm::run_method_with(add, [vm::i32(5), vm::i32(3)], vm::options().machine(m))?;  // 2
+vm::run_method_with(add, [vm::Value::I32(5), vm::Value::I32(3)], vm::options().machine(m))?;  // 2
 .fi
 .SH SEE ALSO
 .BR xur.std.re.dotnet (7),

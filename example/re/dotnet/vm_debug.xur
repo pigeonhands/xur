@@ -59,7 +59,7 @@ fn main() -> Result<()> {
     // A trace: each instruction, indented by call depth, with the stack
     // before it runs.
     io::println("Area(3, 4), step by step:");
-    let value = vm::run_method_with(area, [vm::i32(3), vm::i32(4)], vm::options().on_step(|f| {
+    let value = vm::run_method_with(area, [vm::Value::I32(3), vm::Value::I32(4)], vm::options().on_step(|f| {
         let insn = if f.operand() == "" { f.opcode() } else { fmt::format("{} {}", f.opcode(), f.operand()) };
         io::println("  {}IL_{} {}  stack {}", "  ".repeat(f.depth()), f.offset(), insn, f.stack());
     }))?;
@@ -67,16 +67,16 @@ fn main() -> Result<()> {
 
     // A breakpoint: when Area is about to store `a`, make it 100 instead of
     // 12, so it returns 100 + Square(2).
-    let changed = vm::run_method_with(area, [vm::i32(3), vm::i32(4)], vm::options().on_step(|f| {
+    let changed = vm::run_method_with(area, [vm::Value::I32(3), vm::Value::I32(4)], vm::options().on_step(|f| {
         if f.method().ends_with("::Area") && f.opcode() == "stloc.0" {
-            f.set_stack(0, vm::i32(100));
+            f.set_stack(0, vm::Value::I32(100));
         }
     }))?;
     io::println("with a = 100: {}", changed);
 
     // Stopped after four instructions: the run ends, saying why.
     let seen = [];
-    let stopped = vm::run_method_with(area, [vm::i32(3), vm::i32(4)], vm::options().on_step(|f| {
+    let stopped = vm::run_method_with(area, [vm::Value::I32(3), vm::Value::I32(4)], vm::options().on_step(|f| {
         seen.push(f.index());
         if seen.len() == 4 {
             f.stop();

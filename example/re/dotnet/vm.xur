@@ -89,8 +89,10 @@ fn main() -> Result<()> {
         Some(b) => io::println("is_interpretable: {}", vm::is_interpretable(b)),
         None => {}
     }
+    // `run_method` gives back a `vm::Value` — match on it directly.
     match vm::run_method(answer_m, []) {
-        Some(v) => io::println("Answer() = {}  (kind: {})", v, v.kind()),
+        Some(vm::Value::I32(n)) => io::println("Answer() = {}", n),
+        Some(v) => io::println("Answer() = {}", v),
         None => io::println("could not evaluate"),
     }
 
@@ -98,27 +100,39 @@ fn main() -> Result<()> {
     // and call the instance method that reads it. The receiver is argument 0, so
     // `GetValue()` sees the object we built and the field value resolves through.
     let counter_ty = module.find_type("VmDemo.Counter")?;
-    let obj = vm::object(counter_ty).field("Value", vm::i32(1337));
+    // `object` takes the type and its fields as data: [(name, value), ...].
+    let obj = vm::object(counter_ty, [("Value", vm::Value::I32(1337))]);
     let get_value = module.find_method("VmDemo.Counter", "GetValue")?;
     match vm::run_method(get_value, [obj]) {
-        Some(v) => io::println("counter.GetValue() = {}  (kind: {})", v, v.kind()),
+        Some(vm::Value::I32(n)) => io::println("counter.GetValue() = {}", n),
+        Some(v) => io::println("counter.GetValue() = {}", v),
         None => io::println("GetValue did NOT resolve"),
     }
 
     // A byte array in, and back out.
     let echo = module.find_method("VmDemo.Data", "Echo")?;
     let back = vm::run_method_explained(echo, [vm::bytes(b"\xde\xad\xbe\xef")])?;
-    io::println("Echo(de ad be ef) = {}  (as_bytes: {})", back, back.as_bytes().is_some());
+    // `vm::as_bytes` pulls the bytes out of a `Value::Array` of integers.
+    match vm::as_bytes(back) {
+        Some(b) => io::println("Echo(de ad be ef) round-trips {} bytes", b.len()),
+        None => io::println("Echo did not return a byte array"),
+    }
 
     // A file it reads: given, or read by a callback. Nothing else is readable.
     let key = module.find_method("VmDemo.Data", "Key")?;
     let given = vm::run_method_with(key, [], vm::options().file("key.bin", b"\x01\x02\x03"))?;
-    io::println("Key() with key.bin given = {}", given);
+    match vm::as_bytes(given) {
+        Some(b) => io::println("Key() with key.bin given = {} bytes", b.len()),
+        None => {}
+    }
     let asked = vm::run_method_with(key, [], vm::options().reader(|path| {
         io::println("  it asked for {}", path);
         Some(b"\x2a")
     }))?;
-    io::println("Key() through a reader = {}", asked);
+    match vm::as_bytes(asked) {
+        Some(b) => io::println("Key() through a reader = {} bytes", b.len()),
+        None => {}
+    }
 
     // The type's static constructor (Seed = 7), run as .NET runs it: on the
     // type's first use. Seeded reads a static, so `eval` can't run its body

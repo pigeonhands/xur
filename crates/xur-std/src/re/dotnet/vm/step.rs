@@ -14,7 +14,7 @@ use hao_vm::{DebugAction, DebugHook};
 use xur_runtime::XurFn;
 use xur_runtime::registry::ModuleBuilder;
 
-use super::{VmVal, VmValue, project_val, value_of};
+use super::{VmValue, project, value_of};
 
 /// A script callback that sees each instruction: `fn(frame)`.
 pub(super) type StepFn = XurFn<fn(Frame)>;
@@ -28,12 +28,12 @@ struct FrameState {
     offset: i64,
     opcode: String,
     operand: String,
-    args: Vec<VmVal>,
-    locals: Vec<VmVal>,
-    stack: Vec<VmVal>,
-    set_args: Vec<(usize, VmVal)>,
-    set_locals: Vec<(usize, VmVal)>,
-    set_stack: Vec<(usize, VmVal)>,
+    args: Vec<VmValue>,
+    locals: Vec<VmValue>,
+    stack: Vec<VmValue>,
+    set_args: Vec<(usize, VmValue)>,
+    set_locals: Vec<(usize, VmValue)>,
+    set_stack: Vec<(usize, VmValue)>,
     jump: Option<usize>,
     stop: bool,
 }
@@ -70,15 +70,9 @@ impl DebugHook for Stepper<'_> {
             offset: i64::from(offsets.get(frame.pc).copied().unwrap_or(0)),
             opcode: insn.opcode.to_string(),
             operand: super::super::body::operand_text(&insn.operand, &offsets),
-            args: frame.emu.args().iter().cloned().map(project_val).collect(),
-            locals: frame
-                .emu
-                .locals()
-                .iter()
-                .cloned()
-                .map(project_val)
-                .collect(),
-            stack: frame.emu.stack.iter().cloned().map(project_val).collect(),
+            args: frame.emu.args().iter().cloned().map(project).collect(),
+            locals: frame.emu.locals().iter().cloned().map(project).collect(),
+            stack: frame.emu.stack.iter().cloned().map(project).collect(),
             ..FrameState::default()
         };
         let shared = Frame(Arc::new(Mutex::new(state)));
@@ -108,8 +102,8 @@ impl DebugHook for Stepper<'_> {
     }
 }
 
-fn values(list: &[VmVal]) -> Vec<VmValue> {
-    list.iter().cloned().map(VmValue).collect()
+fn values(list: &[VmValue]) -> Vec<VmValue> {
+    list.to_vec()
 }
 
 pub(super) fn register(vm: &mut ModuleBuilder<'_>) {
@@ -132,21 +126,21 @@ pub(super) fn register(vm: &mut ModuleBuilder<'_>) {
             "set_arg",
             &["index", "value"],
             |f: &Frame, i: usize, v: VmValue| {
-                f.0.lock().unwrap().set_args.push((i, v.0));
+                f.0.lock().unwrap().set_args.push((i, v));
             },
         )
         .named_method(
             "set_local",
             &["index", "value"],
             |f: &Frame, i: usize, v: VmValue| {
-                f.0.lock().unwrap().set_locals.push((i, v.0));
+                f.0.lock().unwrap().set_locals.push((i, v));
             },
         )
         .named_method(
             "set_stack",
             &["index", "value"],
             |f: &Frame, i: usize, v: VmValue| {
-                f.0.lock().unwrap().set_stack.push((i, v.0));
+                f.0.lock().unwrap().set_stack.push((i, v));
             },
         )
         // Go to instruction `index` next (instead of running this one).
