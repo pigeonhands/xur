@@ -14,9 +14,15 @@
 //!
 //! `methods` lists a type's own methods, not `to_bytes` and `byte_size`,
 //! which every struct has (see [`layout`]).
+//!
+//! [`walk`] is the Rust-only counterpart: given a library's facet shapes it
+//! registers each reachable struct and enum as a Xur type in a chosen module
+//! (used to expose a runtime's reflected types). It knows about no particular
+//! library, so it is a generic registration utility, not reverse engineering.
 
 pub(crate) mod func;
 pub(crate) mod layout;
+pub mod walk;
 
 use xur_runtime::registry::{RawSig, XurType};
 use xur_runtime::{Context, Registry, RunResult, RuntimeError, TypeDesc, Value};

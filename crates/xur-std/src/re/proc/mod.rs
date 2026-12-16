@@ -115,7 +115,7 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
     // procodile's remaining types become records in `std::re::proc`. Region,
     // Module and Address are converted by hand (opaque, or a bare address).
     let skip = [Region::SHAPE, Module::SHAPE, Address::SHAPE];
-    super::walk::register(
+    crate::reflect::walk::register(
         registry,
         &mut proc,
         procodile::reflect::roots(),

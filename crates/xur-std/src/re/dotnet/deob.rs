@@ -452,7 +452,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         );
 
     // hao-deob's reflected roots: Detection and the run's ProgressEvent.
-    crate::re::walk::register(
+    crate::reflect::walk::register(
         registry,
         &mut deob,
         hao_deob::reflect::roots(),

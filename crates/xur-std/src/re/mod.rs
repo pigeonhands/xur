@@ -5,10 +5,11 @@
 //! (`AnyImage` at `std::re`, the `pe` and `elf` submodules), procodile for
 //! running processes ([`proc`], at `std::re::proc`), and iced-x86 for x86
 //! disassembly and assembly ([`asm::x86`]), and hao for .NET assemblies
-//! ([`dotnet`], at `std::re::dotnet`). The generic pieces are the shape
-//! [`walk`] that registers a library's types from its facet shapes, the
+//! ([`dotnet`], at `std::re::dotnet`). The generic pieces are the
 //! [`native`] helpers for values that borrow their bytes, and the
-//! bit[`flags`] helper.
+//! bit[`flags`] helper. (The facet-shape registration helper that was here
+//! lives at [`crate::reflect::walk`] — it registers a runtime's reflected
+//! types, which is not reverse engineering.)
 //!
 //! ```text
 //! let image = std::re::AnyImage::open("game.dll").unwrap();
@@ -38,7 +39,6 @@ mod image;
 mod native;
 #[cfg(feature = "re-proc")]
 mod proc;
-pub mod walk;
 
 use xur_runtime::Registry;
 

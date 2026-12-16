@@ -275,7 +275,7 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
     register_in(registry, &mut dotnet);
 
     let skip = [hao::Module::SHAPE];
-    super::walk::register(
+    crate::reflect::walk::register(
         registry,
         &mut dotnet,
         hao::reflect::roots(),

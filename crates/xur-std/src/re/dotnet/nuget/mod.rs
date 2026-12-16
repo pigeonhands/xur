@@ -372,7 +372,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .method("entry", |a: &Assembly| a.entry.clone())
         .method("kind", |a: &Assembly| a.kind);
 
-    crate::re::walk::register(
+    crate::reflect::walk::register(
         registry,
         &mut nuget,
         &[<Kind as Facet>::SHAPE, <Candidate as Facet>::SHAPE],

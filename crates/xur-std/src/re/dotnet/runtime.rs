@@ -191,7 +191,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
 
     // Walk the reflected config/descriptor types (Backend, CoreClrOptions, etc.)
     let skip = [];
-    crate::re::walk::register(
+    crate::reflect::walk::register(
         registry,
         &mut rt,
         &hao_runtime::reflect::roots(),

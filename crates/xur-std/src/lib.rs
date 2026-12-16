@@ -51,7 +51,7 @@ mod ptr;
 mod random;
 pub mod re;
 mod record;
-mod reflect;
+pub mod reflect;
 #[cfg(feature = "regex")]
 mod regex;
 mod str;

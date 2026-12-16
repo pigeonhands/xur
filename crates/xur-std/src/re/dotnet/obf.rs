@@ -418,7 +418,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     // registered by hand as `Protection` (its own name), so scripts write
     // `obf::Protection::*`; the walk is told to skip it and surfaces the rest.
     obf.shape_type("Protection", <BuiltinProtection as Facet>::SHAPE);
-    crate::re::walk::register(
+    crate::reflect::walk::register(
         registry,
         &mut obf,
         hao_obf::reflect::roots(),

@@ -398,7 +398,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         <MethodView as Facet>::SHAPE,
         <ParameterView as Facet>::SHAPE,
     ];
-    crate::re::walk::register(
+    crate::reflect::walk::register(
         registry,
         &mut il2cpp,
         hao_il2cpp::reflect::roots(),

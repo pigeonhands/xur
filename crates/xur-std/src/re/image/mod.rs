@@ -13,7 +13,7 @@ use pewter::image::{AnyImage, ElfImage, PeImage};
 use xur_runtime::Registry;
 use xur_runtime::registry::ModuleBuilder;
 
-use super::walk;
+use crate::reflect::walk;
 
 pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
     any::register(re);
