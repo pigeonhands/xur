@@ -507,7 +507,7 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 let (namespace, name) = ty.0.parts();
                 m.0.lock()
                     .unwrap()
-                    .find_type(&namespace, &name)
+                    .find_type((namespace.as_str(), name.as_str()))
                     .map(DotnetTypeDef)
             },
         )

@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex};
 mod step;
 
 use facet::Facet;
-use hao_vm::{FileIo, ObjectBuilder, StaticStore, Value, VmOptions};
+use hao_vm::{FileIo, Host, ObjectBuilder, StaticStore, Value, VmOptions};
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Registry, XurFn, XurStr};
 
@@ -111,7 +111,7 @@ fn kind_of(v: &Value) -> &'static str {
         Value::Null => "null",
         Value::I32(_) => "i32",
         Value::I64(_) => "i64",
-        Value::F64(_) => "f64",
+        Value::F64(_, _) => "f64",
         Value::Str(_) => "str",
         Value::Array(_) => "array",
         Value::Encoding(_) => "encoding",
@@ -157,7 +157,7 @@ fn project_val(v: Value) -> VmVal {
         Value::Null => VmVal::Null,
         Value::I32(n) => VmVal::I32(n),
         Value::I64(n) => VmVal::I64(n),
-        Value::F64(x) => VmVal::F64(x),
+        Value::F64(x, _) => VmVal::F64(x),
         Value::Str(s) => VmVal::Str(s),
         Value::Array(items) => VmVal::Array(
             items
@@ -178,7 +178,7 @@ fn value_of(vv: &VmVal) -> Value {
         VmVal::Null => Value::Null,
         VmVal::I32(n) => Value::I32(*n),
         VmVal::I64(n) => Value::I64(*n),
-        VmVal::F64(x) => Value::F64(*x),
+        VmVal::F64(x) => Value::F64(*x, hao_vm::value::FloatWidth::R8),
         VmVal::Str(s) => Value::Str(s.clone()),
         VmVal::Object(spec) => build_object(spec).unwrap_or(Value::Unknown),
         VmVal::Array(items) => {
@@ -241,11 +241,14 @@ fn run_with(
         error: RefCell::new(None),
     };
     let mut options = VmOptions {
-        io: Some(&io),
+        host: Host {
+            io: Some(&io),
+            ..Host::default()
+        },
         ..VmOptions::default()
     };
     if let Some(budget) = spec.budget {
-        options.budget = budget;
+        options.limits.steps = budget;
     }
     // Static constructors run as .NET runs them, on a type's first use (the
     // method's own type first); `on_step` sees them as calls.
@@ -255,10 +258,7 @@ fn run_with(
         on_step,
         error: RefCell::new(None),
     });
-    let options = VmOptions {
-        debug: stepper.as_ref().map(|s| s as &dyn hao_vm::DebugHook),
-        ..options
-    };
+    options.host.debug = stepper.as_ref().map(|s| s as &dyn hao_vm::DebugHook);
     let result =
         hao_vm::run_method_explained_with(&method.0, &args_to_values(args), &mut statics, options);
     if let Some(e) = stepper.and_then(|s| s.error.into_inner()) {
