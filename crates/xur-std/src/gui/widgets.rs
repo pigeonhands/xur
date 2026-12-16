@@ -8,12 +8,23 @@ use egui::{
     TextureId, TextureOptions, Vec2, Window,
 };
 use xur_runtime::convert::into_value;
-use xur_runtime::registry::{ModuleBuilder, RawSig};
+use xur_runtime::registry::{Context, ModuleBuilder, RawSig};
 use xur_runtime::{Registry, RuntimeError, Value, XurStr};
 
 use super::types::{EguiCtx, EguiUi, Texture, with_ctx, with_ui};
 
 static TEXTURES: Mutex<Option<HashMap<u64, TextureHandle>>> = Mutex::new(None);
+
+/// A widget-callback error with its source location appended, so logs point at
+/// the offending line (e.g. `expected i64, found float (at main.xur:42:9)`)
+/// instead of just the bare message. Falls back to the message when the error
+/// carries no span.
+fn located(cx: &dyn Context, e: &RuntimeError) -> String {
+    match e.span() {
+        Some(span) => format!("{} (at {})", e.message(), cx.describe_span(span)),
+        None => e.message().to_owned(),
+    }
+}
 
 pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'_>) {
     let mut ty = m.ty_named::<EguiCtx>("Ctx");
@@ -51,8 +62,9 @@ pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'
                         match cx.call(&body, &[ui_val]) {
                             Ok(val) => ret = Some(val),
                             Err(e) => {
-                                tracing::error!("{}", e.message());
-                                ui.colored_label(Color32::RED, format!("error: {}", e.message()));
+                                let msg = located(cx, &e);
+                                tracing::error!("{msg}");
+                                ui.colored_label(Color32::RED, format!("error: {msg}"));
                             }
                         }
                     });
@@ -97,8 +109,9 @@ pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'
                         match cx.call(&body, &[ui_val]) {
                             Ok(val) => ret = Some(val),
                             Err(e) => {
-                                tracing::error!("{}", e.message());
-                                ui.colored_label(Color32::RED, format!("error: {}", e.message()));
+                                let msg = located(cx, &e);
+                                tracing::error!("{msg}");
+                                ui.colored_label(Color32::RED, format!("error: {msg}"));
                             }
                         }
                     });
@@ -259,7 +272,7 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
                     match cx.call(&body, &[inner]) {
                         Ok(val) => ret = val,
                         Err(e) => {
-                            tracing::error!("gui callback error: {}", e.message());
+                            tracing::error!("gui callback error: {}", located(cx, &e));
                         }
                     }
                 });
@@ -289,7 +302,7 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
                     match cx.call(&body, &[inner]) {
                         Ok(val) => ret = val,
                         Err(e) => {
-                            tracing::error!("gui callback error: {}", e.message());
+                            tracing::error!("gui callback error: {}", located(cx, &e));
                         }
                     }
                 });
@@ -326,7 +339,7 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
                     match cx.call(&body, &[inner]) {
                         Ok(val) => ret = Some(val),
                         Err(e) => {
-                            tracing::error!("gui callback error: {}", e.message());
+                            tracing::error!("gui callback error: {}", located(cx, &e));
                         }
                     }
                 });
@@ -364,7 +377,7 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
                     match cx.call(&body, &[inner]) {
                         Ok(val) => ret = val,
                         Err(e) => {
-                            tracing::error!("gui callback error: {}", e.message());
+                            tracing::error!("gui callback error: {}", located(cx, &e));
                         }
                     }
                 });
@@ -420,7 +433,7 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
                     let inner = into_value(cx, EguiUi::from_ui(inner_ui)).expect("EguiUi registered");
                     match cx.call(&body_fn, &[inner]) {
                         Ok(val) => ret = val,
-                        Err(e) => { tracing::error!("gui callback error: {}", e.message()); }
+                        Err(e) => { tracing::error!("gui callback error: {}", located(cx, &e)); }
                     }
                 });
                 Ok(ret)
@@ -460,7 +473,7 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
                         match cx.call(&body, &[inner]) {
                             Ok(val) => ret = val,
                             Err(e) => {
-                                tracing::error!("gui callback error: {}", e.message());
+                                tracing::error!("gui callback error: {}", located(cx, &e));
                             }
                         }
                     });
