@@ -6,16 +6,10 @@ mod godot;
 pub(crate) mod hooking;
 #[cfg(feature = "il2cpp-runtime")]
 pub(crate) mod il2cpp;
-#[cfg(feature = "il2cpp-runtime")]
-mod il2cpp_proxy;
-#[cfg(feature = "il2cpp-runtime")]
-mod il2cpp_runtime;
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 mod managed;
 #[cfg(feature = "mono")]
 mod mono;
-#[cfg(feature = "mono")]
-mod mono_proxy;
 #[cfg(feature = "hooking")]
 mod native_hook;
 #[cfg(feature = "overlay")]
@@ -73,8 +67,6 @@ pub fn register(registry: &Registry) {
     mono::register(registry);
     #[cfg(feature = "il2cpp-runtime")]
     il2cpp::register(registry);
-    #[cfg(feature = "il2cpp-runtime")]
-    il2cpp_runtime::register(registry);
     #[cfg(feature = "godot")]
     godot::register(registry);
     #[cfg(feature = "unreal")]

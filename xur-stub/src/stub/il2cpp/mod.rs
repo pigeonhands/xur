@@ -13,6 +13,9 @@
 use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
 
+mod proxy;
+mod runtime;
+
 use facet::Facet;
 use hao_il2cpp_runtime::{self as rt, Il2Cpp};
 use xur_runtime::convert::{ConvertCx, into_value};
@@ -834,9 +837,12 @@ fn marshal_call_result(
 // ---------------------------------------------------------------------------
 
 pub(crate) fn register(registry: &Registry) {
+    // The reflected-runtime types module (`std::stub::il2cpp_runtime`) is a
+    // submodule of this one, so register it here rather than from `stub::`.
+    runtime::register(registry);
     registry.lazy_module("std::stub::il2cpp", |m| {
         m.ty::<Error>();
-        m.register_macro("il2cpp_proxy", super::il2cpp_proxy::Il2CppProxyExpander);
+        m.register_macro("il2cpp_proxy", proxy::Il2CppProxyExpander);
 
         // --- loaded() ---
         m.raw_function_sig(

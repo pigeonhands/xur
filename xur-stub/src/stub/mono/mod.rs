@@ -16,6 +16,8 @@
 
 use facet::Facet;
 
+mod proxy;
+
 use xur_runtime::convert::into_value;
 use xur_runtime::registry::{Context, ModuleBuilder, RawSig};
 use xur_runtime::{OptionalArg, Raise, Registry, RuntimeError, TypeDesc, Value, XurStr};
@@ -141,7 +143,7 @@ pub(crate) fn register(registry: &Registry) {
         // `#[mono_proxy]` / `#[mono_field]` / `#[mono_method]` — resolve a
         // struct's fields to offsets and methods to pointers in a generated
         // `from_runtime` constructor.
-        m.register_macro("mono_proxy", super::mono_proxy::MonoProxyExpander);
+        m.register_macro("mono_proxy", proxy::MonoProxyExpander);
 
         m.named_function(
             "attach",
