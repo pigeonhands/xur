@@ -31,7 +31,7 @@ mod pinvoke;
 mod step;
 
 use facet::Facet;
-use hao_vm::{FileIo, Host, ObjectBuilder, StaticStore, Value, VmOptions};
+use hao_vm::{FileIo, Host, ObjectBuilder, OnMissing, StaticStore, Value, VmOptions};
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Registry, XurFn, XurStr};
 
@@ -166,6 +166,14 @@ struct RunSpec {
     reader: Option<Reader>,
     cctor: bool,
     budget: Option<usize>,
+    /// Max nested in-module call depth before the run bails (runaway recursion).
+    call_depth: Option<usize>,
+    /// Largest `newarr` length still modeled as a real array (memory-exhaustion
+    /// vector); a larger known length bails.
+    array_len: Option<i32>,
+    /// What a run with a configured `machine` does when it reaches a disabled
+    /// opcode: `Error` (loud, the default) or `Bail` (quiet "couldn't fold").
+    on_missing: Option<OnMissing>,
     /// Called before each instruction (see [`step`]).
     on_step: Option<step::StepFn>,
     /// Called for each P/Invoke call the run reaches (see [`pinvoke`]).
@@ -222,6 +230,15 @@ fn run_with(
     };
     if let Some(budget) = spec.budget {
         options.limits.steps = budget;
+    }
+    if let Some(depth) = spec.call_depth {
+        options.limits.call_depth = depth;
+    }
+    if let Some(len) = spec.array_len {
+        options.limits.array_len = len;
+    }
+    if let Some(policy) = spec.on_missing {
+        options.on_missing = policy;
     }
     // Static constructors run as .NET runs them, on a type's first use (the
     // method's own type first); `on_step` sees them as calls.
@@ -360,6 +377,10 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     // per-kind constructor or accessor functions).
     vm.shape_type("Value", <VmValue as Facet>::SHAPE);
 
+    // The missing-capability policy is a reflected enum (`vm::OnMissing::Error` /
+    // `::Bail`), matched on and passed to `Options.on_missing` — no policy string.
+    vm.shape_ty::<OnMissing>();
+
     step::register(&mut vm);
     pinvoke::register(&mut vm);
     machine::register(&mut vm);
@@ -398,12 +419,38 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 o.clone()
             },
         )
-        // The instruction budget.
+        // The instruction budget: total instructions (across nested calls)
+        // before a run bails — the bound on a non-terminating loop.
         .named_method(
             "budget",
             &["steps"],
             |o: &Options, steps: usize| -> Options {
                 o.0.lock().unwrap().budget = Some(steps);
+                o.clone()
+            },
+        )
+        // Max nested in-module call depth before the run bails (runaway recursion).
+        .named_method(
+            "call_depth",
+            &["depth"],
+            |o: &Options, depth: usize| -> Options {
+                o.0.lock().unwrap().call_depth = Some(depth);
+                o.clone()
+            },
+        )
+        // Largest `newarr` length still modeled as a real array; a larger known
+        // length bails rather than allocating (a memory-exhaustion vector).
+        .named_method("array_len", &["len"], |o: &Options, len: i32| -> Options {
+            o.0.lock().unwrap().array_len = Some(len);
+            o.clone()
+        })
+        // Policy for a disabled opcode (needs a `machine`): `vm::OnMissing::Error`
+        // (loud, the default) or `vm::OnMissing::Bail` (quiet "couldn't fold").
+        .named_method(
+            "on_missing",
+            &["policy"],
+            |o: &Options, policy: OnMissing| -> Options {
+                o.0.lock().unwrap().on_missing = Some(policy);
                 o.clone()
             },
         )

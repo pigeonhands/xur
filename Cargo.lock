@@ -2143,6 +2143,7 @@ dependencies = [
 name = "hao-vm"
 version = "0.0.3"
 dependencies = [
+ "facet",
  "flate2",
  "hao",
  "md-5",

@@ -1024,6 +1024,24 @@ after 4 instructions: stopped by the debugger
     );
 }
 
+// Bounds (step budget) and the missing-capability policy (Error vs Bail).
+#[test]
+fn re_dotnet_vm_limits_example_runs() {
+    assert_eq!(
+        run_files(&[(
+            "example/re/dotnet/vm_limits.xur",
+            include_str!("../../../example/re/dotnet/vm_limits.xur"),
+        )]),
+        Ok("Sum() with a generous budget = Value::I32(100)
+Sum() with budget(50): exceeded the step budget
+bounded run of Add(2, 3) = Value::I32(5)
+OnMissing::Error: opcode `add` is not enabled in this VM
+OnMissing::Bail: could not fold a concrete value
+"
+        .into())
+    );
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn re_proc_examples_run() {

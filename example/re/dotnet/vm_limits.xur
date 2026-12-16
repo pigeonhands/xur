@@ -1,0 +1,101 @@
+// Bound and police a VM run: step/depth/array limits for untrusted input, and
+// the missing-capability policy for a disabled opcode.
+//
+//     xur run example/re/dotnet/vm_limits.xur
+//
+// Obfuscated input can loop forever, recurse without end, or allocate a huge
+// array to exhaust the host. vm::options() carries three bounds against that:
+//   .budget(steps)      total instructions (across nested calls) before a bail
+//   .call_depth(depth)  nested in-module call depth (runaway recursion)
+//   .array_len(len)     largest modeled `newarr` length (memory blowup)
+// Separately, when a machine (see vm_opcode) disables an opcode, on_missing
+// decides how reaching it is reported: vm::OnMissing::Error (loud, the default)
+// or vm::OnMissing::Bail (quiet "couldn't fold") — a reflected enum, not a string.
+
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::vm;
+
+// static class Work {
+//   static int Sum() { int acc = 0; for (100) acc += 1; return acc; }   // 202 insns
+//   static int Add(int a, int b) => a + b;
+// }
+fn build() -> Result<dotnet::Module> {
+    let sig = dotnet::sig;
+    let module = dotnet::new("VmLimits", "dll");
+    let work = dotnet::static_class(module, "VmLimits", "Work");
+
+    // Sum: a long straight-line computation (acc = 0, then +1 a hundred times).
+    // With no loop opcodes in the emitter this stands in for a costly run.
+    let e = dotnet::il::emitter();
+    e.ldc_i4(0);
+    for _ in 0..100 {
+        e.ldc_i4(1);
+        e.op("add");
+    }
+    e.ret();
+    work.add_method(dotnet::public_static_method(
+        "Sum",
+        sig::method_static(sig::int32(), []),
+        e.finish(),
+    ));
+
+    // Add: for the on_missing demo (we disable `add`, which it needs).
+    let a = dotnet::il::emitter();
+    a.ldarg(0);
+    a.ldarg(1);
+    a.op("add");
+    a.ret();
+    work.add_method(dotnet::public_static_method(
+        "Add",
+        sig::method_static(sig::int32(), [sig::int32(), sig::int32()]),
+        a.finish(),
+    ));
+
+    module.add_type(work);
+    Ok(module)
+}
+
+fn main() -> Result<()> {
+    let module = build()?;
+    let sum = module.find_method("VmLimits.Work", "Sum")?;
+    let add = module.find_method("VmLimits.Work", "Add")?;
+
+    // Enough budget: the 202-instruction Sum folds to 100.
+    let ok = vm::run_method_with(sum, [], vm::options().budget(1000))?;
+    io::println("Sum() with a generous budget = {}", ok);
+
+    // A tight budget stops it mid-run — the same bound that halts a hostile,
+    // non-terminating loop instead of hanging the host.
+    match vm::run_method_with(sum, [], vm::options().budget(50)) {
+        Ok(v) => io::println("unexpectedly folded: {}", v),
+        Err(e) => io::println("Sum() with budget(50): {}", e),
+    }
+
+    // call_depth and array_len bound recursion and allocation the same way; set
+    // them for untrusted input even when a given run doesn't reach them.
+    let bounded = vm::options().budget(100000).call_depth(32).array_len(4096);
+    let r = vm::run_method_with(add, [vm::Value::I32(2), vm::Value::I32(3)], bounded)?;
+    io::println("bounded run of Add(2, 3) = {}", r);
+
+    // on_missing: disable `add`, which Add needs. The default Error policy fails
+    // the run loudly, naming the opcode — it catches a misconfigured machine.
+    let args = [vm::Value::I32(2), vm::Value::I32(3)];
+    let loud = vm::options().machine(vm::machine().disable(dotnet::OpCode::Add))
+        .on_missing(vm::OnMissing::Error);
+    match vm::run_method_with(add, args, loud) {
+        Ok(v) => io::println("unexpectedly ran: {}", v),
+        Err(e) => io::println("OnMissing::Error: {}", e),
+    }
+
+    // The Bail policy treats the same disabled opcode as an ordinary non-fold —
+    // the choice when reaching an unregistered opcode is expected.
+    let quiet = vm::options().machine(vm::machine().disable(dotnet::OpCode::Add))
+        .on_missing(vm::OnMissing::Bail);
+    match vm::run_method_with(add, args, quiet) {
+        Ok(v) => io::println("unexpectedly ran: {}", v),
+        Err(e) => io::println("OnMissing::Bail: {}", e),
+    }
+
+    Ok(())
+}

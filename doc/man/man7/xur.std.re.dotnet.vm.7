@@ -136,6 +136,17 @@ and
 too);
 .B Unknown
 is a value the run couldn't fold (a result depending on it is unknown too).
+.SH "OnMissing"
+.B OnMissing
+is a reflected enum \(em the policy passed to
+.BR Options.on_missing :
+.PP
+.RS
+.nf
+.B OnMissing::Error\fR   loud; the default
+.B OnMissing::Bail\fR    quiet "couldn't fold"
+.fi
+.RE
 .SH "Options METHODS"
 .TP
 .B file(path: str, data: bytes) -> Options
@@ -161,7 +172,30 @@ sees them as calls. Off (the default), every static reads as unknown until
 the run writes it.
 .TP
 .B budget(steps: usize) -> Options
-The instructions a run may execute before it gives up.
+The instructions a run may execute (across nested calls) before it gives up \(em
+the bound on a non\-terminating loop in hostile input.
+.TP
+.B call_depth(depth: usize) -> Options
+.TQ
+.B array_len(len: i32) -> Options
+The other two resource bounds: the deepest nested in\-module call before the run
+bails (runaway recursion), and the largest
+.B newarr
+length still modeled as a real array (a larger known length bails rather than
+allocating \(em a memory\-exhaustion vector). Set them for untrusted input.
+.TP
+.B on_missing(policy: OnMissing) -> Options
+How a run with a configured
+.B machine
+reports reaching a
+.B disable
+d opcode:
+.B vm::OnMissing::Error
+(loud \(em a
+.B MissingCapability
+error naming the opcode, the default) or
+.B vm::OnMissing::Bail
+(a quiet "couldn't fold"). Ignored without a machine.
 .TP
 .B on_step(f: fn(Frame)) -> Options
 Call
@@ -363,6 +397,11 @@ let m = vm::machine().override_op(dotnet::OpCode::Add, |op| {
     op.advance()
 });
 vm::run_method_with(add, [vm::Value::I32(5), vm::Value::I32(3)], vm::options().machine(m))?;  // 2
+
+// Bound an untrusted run, and pick the policy for a disabled opcode.
+let bounded = vm::options().budget(100000).call_depth(32).array_len(4096);
+let locked = vm::options().machine(vm::machine().disable(dotnet::OpCode::Add))
+    .on_missing(vm::OnMissing::Bail);   // reaching `add` is a quiet non-fold
 .fi
 .SH SEE ALSO
 .BR xur.std.re.dotnet (7),

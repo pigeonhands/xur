@@ -40,7 +40,7 @@ re-asm            = ["dep:iced-x86"]
 re-dotnet         = ["dep:hao"]
 re-dotnet-il2cpp  = ["re-dotnet", "dep:hao-il2cpp"]
 re-dotnet-runtime = ["re-dotnet", "dep:hao-runtime"]
-re-dotnet-vm      = ["re-dotnet", "dep:hao-vm"]
+re-dotnet-vm      = ["re-dotnet", "dep:hao-vm", "hao-vm/reflect"]
 re-dotnet-obf     = ["re-dotnet", "dep:hao-obf"]
 # The integrity protection pulls in crypto (rsa/sha2/rand); gated so it can be
 # left out where that can't build (e.g. wasm).
