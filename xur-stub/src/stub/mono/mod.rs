@@ -137,7 +137,6 @@ fn attach(library: Option<String>) -> Result<MonoRuntime, Error> {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn register(registry: &Registry) {
-    managed::init_probe();
     registry.lazy_module("std::stub::mono", |m| {
         m.ty::<Error>();
 

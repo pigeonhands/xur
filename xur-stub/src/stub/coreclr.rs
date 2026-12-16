@@ -114,7 +114,6 @@ impl std::fmt::Display for CapturedRef {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn register(registry: &Registry) {
-    managed::init_probe();
     registry.lazy_module("std::stub::coreclr", |m| {
         m.ty::<Error>();
         m.function("null", || -> ManagedObject { ManagedObject(0) });

@@ -1,15 +1,13 @@
-//! Backend-agnostic machinery shared by the managed-runtime bindings
+//! xur-specific glue over the backend-agnostic managed-runtime bindings
 //! (`std::stub::coreclr` and `std::stub::mono`).
 //!
-//! Both bindings expose the same shape — a `Runtime` handle that resolves
-//! methods, a `MethodPtr` you can call or hook, and a managed `Object` you can
-//! read/write by offset — but they attach to different runtimes and name their
-//! types in their own modules. The logic that does not differ by backend lives
-//! here: the shared `RUNTIME` handle, pointer validation, argument marshalling,
-//! native calls, the managed `System.String` decode (which only differs by
-//! object layout, chosen from the live backend), and small raw read/write
-//! helpers. Each frontend owns thin, distinctly-named types whose method
-//! closures delegate here (see [`ObjAddr`] / [`PtrVal`]).
+//! The reusable machinery — the readability probe, address reads/writes, the
+//! typed [`Field`](hao_runtime::memory::Field), and the `System.String` decode
+//! — now lives in [`hao_runtime::memory`]. What stays here is the part that is
+//! genuinely xur-specific: the shared `RUNTIME` handle, argument marshalling
+//! from script [`Value`]s, native-call trampolines, and the script-facing
+//! [`Error`]. The raw read/write helpers below are thin adapters that delegate
+//! to `hao_runtime::memory` and widen to xur's `i64`/`f64` script types.
 
 use std::sync::OnceLock;
 
@@ -21,50 +19,19 @@ use xur_runtime::{RuntimeError, TypeDesc, Value};
 /// (`godot::init` for CoreCLR, `mono::attach` for Mono) sets it.
 pub(crate) static RUNTIME: OnceLock<hao_runtime::Runtime> = OnceLock::new();
 
-// ---------------------------------------------------------------------------
-// Memory probe — validate pointers before dereferencing
-// ---------------------------------------------------------------------------
-
-#[cfg(unix)]
-static PROBE_FD: OnceLock<i32> = OnceLock::new();
-
-#[cfg(unix)]
-pub(crate) fn init_probe() {
-    let fd = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY) };
-    if fd >= 0 {
-        PROBE_FD.set(fd).ok();
-    }
+/// The backend of the attached runtime, defaulting to CoreCLR layout when none
+/// is attached yet (only reached by string decode, which needs a layout).
+fn backend() -> hao_runtime::Backend {
+    RUNTIME
+        .get()
+        .map(|r| r.backend())
+        .unwrap_or(hao_runtime::Backend::CoreClr)
 }
 
-#[cfg(not(unix))]
-pub(crate) fn init_probe() {}
-
-// On non-unix the `/dev/null` write-probe is compiled out, leaving only the
-// low-address guard; the trailing `true` then reads as a `needless_bool`.
-#[cfg_attr(not(unix), allow(unused_variables, clippy::needless_bool))]
-fn probe_readable(addr: usize, len: usize) -> bool {
-    if addr < 0x1000 {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        if let Some(&fd) = PROBE_FD.get() {
-            return unsafe { libc::write(fd, addr as *const libc::c_void, len) } == len as isize;
-        }
-    }
-    true
-}
-
-/// Validates that `len` bytes at `addr` are readable, returning a descriptive
-/// error otherwise (a null pointer, or a stale/unmapped address).
-pub(crate) fn check_readable(addr: usize, len: usize) -> Result<(), String> {
-    if addr == 0 {
-        return Err("null pointer".into());
-    }
-    if !probe_readable(addr, len) {
-        return Err(format!("stale reference at 0x{addr:x} ({len} bytes)"));
-    }
-    Ok(())
+/// Adapts a [`hao_runtime::Error`] from the memory layer to the script-facing
+/// [`Error::Memory`].
+fn to_mem(e: hao_runtime::Error) -> Error {
+    Error::Memory(e.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -140,7 +107,7 @@ pub(crate) fn marshal_int_args<O: ObjAddr + facet::Facet<'static>>(
                 }
                 let addr = n.with(|o: &O| o.addr() as u64).unwrap_or(0);
                 if addr != 0 {
-                    check_readable(addr as usize, 8)
+                    hao_runtime::memory::check_readable(addr as usize, 8)
                         .map_err(|e| RuntimeError::new(format!("call arg: {e}")))?;
                 }
                 out.push(addr);
@@ -221,92 +188,53 @@ pub(crate) fn extract_ptr<P: PtrVal + facet::Facet<'static>>(
 }
 
 // ---------------------------------------------------------------------------
-// Managed string decode (layout chosen from the live backend)
+// Address read/write — thin adapters over `hao_runtime::memory`
 // ---------------------------------------------------------------------------
 
-/// Reads a managed `System.String` at `addr` into a Rust `String`. The object
-/// layout is picked from the attached backend: CoreCLR stores
-/// `[MethodTable:8][length:i32][UTF-16…]`; Mono stores a 16-byte `MonoObject`
-/// header then `[length:i32][UTF-16…]`.
+/// Reads a managed `System.String`, choosing its layout from the live backend.
 pub(crate) fn read_managed_string(addr: usize) -> Result<String, String> {
-    if addr == 0 {
-        return Err("read_string on null".into());
-    }
-    let is_mono = matches!(
-        RUNTIME.get().map(|r| r.backend()),
-        Some(hao_runtime::Backend::Mono)
-    );
-    let (len_off, chars_off) = if is_mono { (16, 20) } else { (8, 12) };
-    check_readable(addr + len_off, 4)?;
-    let len = unsafe { std::ptr::read_unaligned((addr + len_off) as *const i32) };
-    if len <= 0 || len > 1_000_000 {
-        return Ok(String::new());
-    }
-    let chars_addr = addr + chars_off;
-    let byte_len = len as usize * 2;
-    check_readable(chars_addr, byte_len)?;
-    let slice = unsafe { std::slice::from_raw_parts(chars_addr as *const u16, len as usize) };
-    Ok(String::from_utf16_lossy(slice))
+    hao_runtime::memory::read_managed_string(addr, backend()).map_err(|e| e.to_string())
 }
-
-// ---------------------------------------------------------------------------
-// Raw offset read/write helpers (backend-agnostic)
-// ---------------------------------------------------------------------------
 
 pub(crate) fn read_i64_at(base: usize, offset: i64) -> Result<i64, Error> {
     let addr = (base as isize + offset as isize) as usize;
-    check_readable(addr, 8).map_err(Error::Memory)?;
-    Ok(unsafe { std::ptr::read_unaligned(addr as *const i64) })
+    hao_runtime::memory::read_at::<i64>(addr).map_err(to_mem)
 }
 
 pub(crate) fn read_i32_at(base: usize, offset: i64) -> Result<i64, Error> {
     let addr = (base as isize + offset as isize) as usize;
-    check_readable(addr, 4).map_err(Error::Memory)?;
-    Ok(unsafe { std::ptr::read_unaligned(addr as *const i32) } as i64)
+    Ok(hao_runtime::memory::read_at::<i32>(addr).map_err(to_mem)? as i64)
 }
 
 pub(crate) fn read_u8_at(base: usize, offset: i64) -> Result<i64, Error> {
     let addr = (base as isize + offset as isize) as usize;
-    check_readable(addr, 1).map_err(Error::Memory)?;
-    Ok(unsafe { std::ptr::read(addr as *const u8) } as i64)
+    Ok(hao_runtime::memory::read_at::<u8>(addr).map_err(to_mem)? as i64)
 }
 
 pub(crate) fn write_i32_at(base: usize, offset: i64, value: i64) -> Result<(), Error> {
     let addr = (base as isize + offset as isize) as usize;
-    check_readable(addr, 4).map_err(Error::Memory)?;
-    unsafe { std::ptr::write(addr as *mut i32, value as i32) };
-    Ok(())
+    hao_runtime::memory::write_at::<i32>(addr, value as i32).map_err(to_mem)
 }
 
-/// Reads a 32-bit IEEE-754 float field, widened to `f64` for the script side
-/// (xur's float type). Unity/Mono `R4` fields (`float`) are 4 bytes.
+/// Reads a 32-bit IEEE-754 float field, widened to `f64` for the script side.
 pub(crate) fn read_f32_at(base: usize, offset: i64) -> Result<f64, Error> {
     let addr = (base as isize + offset as isize) as usize;
-    check_readable(addr, 4).map_err(Error::Memory)?;
-    let bits = unsafe { std::ptr::read_unaligned(addr as *const u32) };
-    Ok(f32::from_bits(bits) as f64)
+    Ok(hao_runtime::memory::read_at::<f32>(addr).map_err(to_mem)? as f64)
 }
 
-/// Writes an `f64` into a 32-bit float field (narrowing to `f32`). Pairs with
-/// [`read_f32_at`] for Unity/Mono `R4` fields the integer path can't touch.
+/// Writes an `f64` into a 32-bit float field (narrowing to `f32`).
 pub(crate) fn write_f32_at(base: usize, offset: i64, value: f64) -> Result<(), Error> {
     let addr = (base as isize + offset as isize) as usize;
-    check_readable(addr, 4).map_err(Error::Memory)?;
-    unsafe { std::ptr::write(addr as *mut f32, value as f32) };
-    Ok(())
+    hao_runtime::memory::write_at::<f32>(addr, value as f32).map_err(to_mem)
 }
 
 /// Reads a pointer at `base + offset`. Returns the raw `usize` so the caller can
 /// wrap it in its own object type.
 pub(crate) fn deref_at(base: usize, offset: i64) -> Result<usize, RuntimeError> {
-    let addr = (base as isize + offset as isize) as usize;
-    check_readable(addr, 8).map_err(|e| RuntimeError::new(format!("deref: {e}")))?;
-    Ok(unsafe { std::ptr::read_unaligned(addr as *const usize) })
+    hao_runtime::memory::deref_at(base, offset)
+        .map_err(|e| RuntimeError::new(format!("deref: {e}")))
 }
 
 pub(crate) fn read_bytes_at(base: usize, offset: i64, count: i64) -> Result<Vec<u8>, Error> {
-    let n = count.max(0) as usize;
-    let addr = (base as isize + offset as isize) as usize;
-    check_readable(addr, n.max(1)).map_err(Error::Memory)?;
-    Ok(unsafe { std::slice::from_raw_parts(addr as *const u8, n).to_vec() })
+    hao_runtime::memory::read_bytes_at(base, offset, count.max(0) as usize).map_err(to_mem)
 }
