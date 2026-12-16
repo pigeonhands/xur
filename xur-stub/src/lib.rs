@@ -181,37 +181,44 @@ fn init() {
         }
     };
 
-    // Compile on a big-stack thread, but block until ctor() functions
-    // have run — they must complete before the game's main() starts
-    // (e.g. to install Il2Cpp hooks via egui::init()).
-    let (scripts_tx, scripts_rx) = std::sync::mpsc::sync_channel::<Vec<Script>>(1);
+    spawn_pipeline("xur-stub", dir);
+}
 
-    thread::Builder::new()
-        .name("xur-stub".into())
+/// Compile every script under `path`, run their `ctor()`s, then launch their
+/// `main()`s — all on one big-stack background thread. Returns immediately and
+/// never blocks the caller.
+///
+/// Blocking the caller is forbidden: `init` runs as the LD_PRELOAD startup
+/// constructor and, on Windows, as the stub's DllMain holding the loader lock —
+/// waiting there deadlocks the loader, since the thread we spawn can't start
+/// (its DLL_THREAD_ATTACH needs that same lock) until we return, hanging the
+/// game mid-load. Consequently `ctor()` is not guaranteed to finish before the
+/// game's `main()`; that ordering can't be provided on Windows anyway, so no
+/// cross-platform payload should rely on it. A payload that must act before a
+/// specific game call should hook that call rather than depend on constructor
+/// timing — `ctor()` runs a moment after we return, long before an overlay's
+/// first present, which is early enough in practice.
+fn spawn_pipeline(thread_name: &'static str, path: PathBuf) {
+    let spawned = thread::Builder::new()
+        .name(thread_name.to_owned())
         .stack_size(STACK_SIZE)
         .spawn(move || {
-            let scripts = match compile_scripts_from(&dir) {
+            let scripts = match compile_scripts_from(&path) {
                 Ok(s) => {
                     log(format_args!("compiled {} script(s)", s.len()));
                     s
                 }
                 Err(e) => {
                     log(format_args!("{e}"));
-                    scripts_tx.send(Vec::new()).ok();
                     return;
                 }
             };
-
             run_ctors(&scripts);
-            scripts_tx.send(scripts).ok();
-        })
-        .expect("xur-stub: failed to spawn init thread");
-
-    let scripts = scripts_rx.recv().unwrap_or_default();
-
-    // Run main() on background threads — these can block forever (e.g.
-    // egui overlays) without preventing the game from starting.
-    spawn_mains(scripts);
+            spawn_mains(scripts);
+        });
+    if let Err(e) = spawned {
+        log(format_args!("failed to spawn {thread_name} thread: {e}"));
+    }
 }
 
 /// Injection entry point, called via procodile's `execute_remote_detached`
@@ -237,25 +244,8 @@ pub unsafe extern "C" fn xur_stub_run(arg: *mut c_void) -> *mut c_void {
         }
     };
 
-    thread::Builder::new()
-        .name("xur-inject".into())
-        .stack_size(STACK_SIZE)
-        .spawn(move || {
-            log(format_args!("inject: running {}", path.display()));
-            let scripts = match compile_scripts_from(&path) {
-                Ok(s) => {
-                    log(format_args!("compiled {} script(s)", s.len()));
-                    s
-                }
-                Err(e) => {
-                    log(format_args!("inject: {e}"));
-                    return;
-                }
-            };
-            run_ctors(&scripts);
-            spawn_mains(scripts);
-        })
-        .ok();
+    log(format_args!("inject: running {}", path.display()));
+    spawn_pipeline("xur-inject", path);
 
     std::ptr::null_mut()
 }

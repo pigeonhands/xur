@@ -39,7 +39,9 @@ pub(crate) fn init_probe() {
 #[cfg(not(unix))]
 pub(crate) fn init_probe() {}
 
-#[cfg_attr(not(unix), allow(unused_variables))]
+// On non-unix the `/dev/null` write-probe is compiled out, leaving only the
+// low-address guard; the trailing `true` then reads as a `needless_bool`.
+#[cfg_attr(not(unix), allow(unused_variables, clippy::needless_bool))]
 fn probe_readable(addr: usize, len: usize) -> bool {
     if addr < 0x1000 {
         return false;
