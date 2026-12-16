@@ -506,6 +506,24 @@ fn unix_sockets() {
     assert_eq!(output, Ok("over unix\n".into()));
 }
 
+// A native generic type can be constructed by its freestanding builder or by an
+// associated `Type::new`, with the turbofish on the type (`Cell::<T>::new`, the
+// Rust spelling) or on the function (`Cell::new::<T>`). All three resolve, lower,
+// and dispatch to the same native builder, and `set`/`get` round-trip — the
+// end-to-end form of the `Field::<f32>::new` support mono-unity relies on.
+#[test]
+fn cell_associated_new_matches_the_freestanding_builder() {
+    let src = "
+        fn main() {
+            let a = std::cell::new(1);
+            let b = std::cell::Cell::<i64>::new(2);
+            let c = std::cell::Cell::new::<i64>(3);
+            b.set(b.get() + 20);
+            std::io::println(\"{} {} {}\", a.get(), b.get(), c.get());
+        }";
+    assert_eq!(run(src), Ok("1 22 3\n".into()));
+}
+
 #[test]
 fn the_channels_example_counts_primes() {
     let output = run_files(&[(

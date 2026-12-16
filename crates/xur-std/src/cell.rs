@@ -5,33 +5,44 @@ use std::sync::{Arc, RwLock};
 use facet::Facet;
 use xur_runtime::desc::T;
 use xur_runtime::registry::RawSig;
-use xur_runtime::{Dyn, NativeObject, Registry, RuntimeError, Value};
+use xur_runtime::{Context, Dyn, NativeObject, Registry, RunResult, RuntimeError, Value};
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
 pub struct Cell(Arc<RwLock<Value>>);
+
+/// Builds a `Cell<T>` from one argument, taking `T` from the value's type.
+/// Shared by the freestanding `cell::new` and the associated `Cell::new`, so
+/// both construct identically.
+fn make_cell(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
+    let [value] = args else {
+        return Err(RuntimeError::new("`Cell::new` takes one argument"));
+    };
+    let ty = cx
+        .registry()
+        .type_of_shape(Cell::SHAPE)
+        .ok_or_else(|| RuntimeError::new("Cell type not registered"))?;
+    let type_args = value.builtin_type().into_iter().collect();
+    let cell = Cell(Arc::new(RwLock::new(value.clone())));
+    let obj = NativeObject::with_type_args(ty, Box::new(cell), type_args);
+    Ok(Value::Native(obj.into()))
+}
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::cell", |module| {
         module.raw_function_sig(
             "new",
             RawSig::new().param("value", "T").returns("Cell<T>"),
-            |cx, args| {
-                let [value] = args else {
-                    return Err(RuntimeError::new("`cell::new` takes one argument"));
-                };
-                let ty = cx
-                    .registry()
-                    .type_of_shape(Cell::SHAPE)
-                    .ok_or_else(|| RuntimeError::new("Cell type not registered"))?;
-                let type_args = value.builtin_type().into_iter().collect();
-                let cell = Cell(Arc::new(RwLock::new(value.clone())));
-                let obj = NativeObject::with_type_args(ty, Box::new(cell), type_args);
-                Ok(Value::Native(obj.into()))
-            },
+            make_cell,
         );
         module
             .ty::<Cell>()
+            // `Cell::<T>::new(value)`, the same as the freestanding `cell::new`.
+            .raw_function_sig(
+                "new",
+                RawSig::new().param("value", "T").returns("Cell<T>"),
+                make_cell,
+            )
             .method("get", |cell: &Cell| -> Dyn<T> {
                 Dyn::new(cell.0.read().unwrap_or_else(|p| p.into_inner()).clone())
             })
