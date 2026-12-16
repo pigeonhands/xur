@@ -5,6 +5,11 @@
 //! for resolving, calling, and hooking .NET methods. The runtime is attached
 //! by an engine-specific module (e.g. `std::stub::godot`).
 //!
+//! The backend-agnostic machinery (the shared `RUNTIME` handle, pointer
+//! validation, argument marshalling, native calls, managed-string decode) lives
+//! in [`super::managed`]; this module owns the CoreCLR-named types and wires
+//! their methods to those helpers.
+//!
 //! ```text
 //! use std::stub::godot;
 //! use std::stub::coreclr;
@@ -14,7 +19,6 @@
 //! let val = method.call(obj);
 //! ```
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use facet::Facet;
@@ -23,84 +27,16 @@ use xur_runtime::convert::into_value;
 use xur_runtime::registry::{ModuleBuilder, RawSig};
 use xur_runtime::{Raise, Registry, RuntimeError, TypeDesc, Value, XurStr};
 
+use super::managed::{
+    self, Error, ObjAddr, PtrVal, call_sig, extract_ptr, marshal_int_args, read_managed_string,
+};
 use super::native_hook::{self, classify_params};
 
-pub(crate) static RUNTIME: OnceLock<hao_runtime::Runtime> = OnceLock::new();
+// Re-exported for `godot::init`, which attaches CoreCLR and returns the handle.
+pub(crate) use super::managed::RUNTIME;
 
 // ---------------------------------------------------------------------------
-// Game-thread dispatch — managed calls must run on the CLR-registered thread
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Memory probe — validate pointers before dereferencing
-// ---------------------------------------------------------------------------
-
-#[cfg(unix)]
-static PROBE_FD: OnceLock<i32> = OnceLock::new();
-
-#[cfg(unix)]
-fn init_probe() {
-    let fd = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY) };
-    if fd >= 0 {
-        PROBE_FD.set(fd).ok();
-    }
-}
-
-#[cfg(not(unix))]
-fn init_probe() {}
-
-fn probe_readable(addr: usize, len: usize) -> bool {
-    if addr < 0x1000 {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        if let Some(&fd) = PROBE_FD.get() {
-            return unsafe { libc::write(fd, addr as *const libc::c_void, len) } == len as isize;
-        }
-    }
-    true
-}
-
-/// A recoverable CoreCLR error. Match it as `Err(coreclr::Error::NotInitialized)`.
-#[derive(Clone, facet::Facet)]
-#[repr(C)]
-pub enum Error {
-    /// The CoreCLR runtime was not initialized.
-    NotInitialized,
-    /// A null MethodPtr, or a JIT resolution that returned null.
-    NullPointer,
-    /// An operation is only supported on x86_64.
-    Unsupported,
-    /// An underlying CoreCLR operation failed, with its message.
-    Clr(String),
-    /// A memory access failed (unreadable address), with its message.
-    Memory(String),
-}
-
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Error::NotInitialized => f.write_str("CoreCLR runtime not initialized"),
-            Error::NullPointer => f.write_str("null pointer"),
-            Error::Unsupported => f.write_str("only supported on x86_64"),
-            Error::Clr(m) | Error::Memory(m) => f.write_str(m),
-        }
-    }
-}
-
-fn check_readable(addr: usize, len: usize) -> Result<(), String> {
-    if addr == 0 {
-        return Err("null pointer".into());
-    }
-    if !probe_readable(addr, len) {
-        return Err(format!("stale reference at 0x{addr:x} ({len} bytes)"));
-    }
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// Opaque wrappers
+// Opaque wrappers (CoreCLR-named; logic delegates to `managed`)
 // ---------------------------------------------------------------------------
 
 #[derive(Facet, Clone)]
@@ -120,6 +56,12 @@ struct MethodPtr(usize);
 unsafe impl Send for MethodPtr {}
 unsafe impl Sync for MethodPtr {}
 
+impl PtrVal for MethodPtr {
+    fn ptr(&self) -> usize {
+        self.0
+    }
+}
+
 impl std::fmt::Display for MethodPtr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "MethodPtr(0x{:x})", self.0)
@@ -132,6 +74,12 @@ pub(crate) struct ManagedObject(pub(crate) usize);
 
 unsafe impl Send for ManagedObject {}
 unsafe impl Sync for ManagedObject {}
+
+impl ObjAddr for ManagedObject {
+    fn addr(&self) -> usize {
+        self.0
+    }
+}
 
 impl std::fmt::Display for ManagedObject {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -162,58 +110,11 @@ impl std::fmt::Display for CapturedRef {
 }
 
 // ---------------------------------------------------------------------------
-// Calling helpers
-// ---------------------------------------------------------------------------
-
-fn marshal_int_args(args: &[Value]) -> Result<Vec<u64>, RuntimeError> {
-    let mut out = Vec::with_capacity(args.len());
-    for v in args {
-        match v {
-            Value::Int(i) => out.push(i.to_i128() as u64),
-            Value::Bool(b) => out.push(*b as u64),
-            Value::Float(f) => out.push(f.as_f64() as u64),
-            Value::Native(n) => {
-                #[cfg(feature = "xur-decimal")]
-                if let Some(regs) = n.with(|d: &xur_std::decimal::XurDecimal| d.to_dotnet_regs()) {
-                    out.extend_from_slice(&regs);
-                    continue;
-                }
-                let addr = n.with(|o: &ManagedObject| o.0 as u64).unwrap_or(0);
-                if addr != 0 {
-                    check_readable(addr as usize, 8)
-                        .map_err(|e| RuntimeError::new(format!("call arg: {e}")))?;
-                }
-                out.push(addr);
-            }
-            Value::Unit => out.push(0),
-            _ => return Err(RuntimeError::new("unsupported argument type for call")),
-        }
-    }
-    Ok(out)
-}
-
-#[cfg(target_arch = "x86_64")]
-use hao_runtime::jit::{call_native, call_native_float};
-
-#[cfg(target_arch = "x86_64")]
-fn safe_call_native(ptr: usize, args: &[u64]) -> Result<u64, RuntimeError> {
-    // TODO: route through rt.invoke() once the SuppressGCTransition calli
-    // is confirmed working.  Currently the [UnmanagedCallersOnly] trampoline
-    // triggers SIGABRT on unregistered threads.
-    Ok(unsafe { call_native(ptr, args) })
-}
-
-#[cfg(target_arch = "x86_64")]
-fn safe_call_native_float(ptr: usize, args: &[u64]) -> Result<f64, RuntimeError> {
-    Ok(unsafe { call_native_float(ptr, args) })
-}
-
-// ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
 
 pub(crate) fn register(registry: &Registry) {
-    init_probe();
+    managed::init_probe();
     registry.lazy_module("std::stub::coreclr", |m| {
         m.ty::<Error>();
         m.function("null", || -> ManagedObject { ManagedObject(0) });
@@ -339,11 +240,11 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             if args.is_empty() {
                 return Err(RuntimeError::new("`call` takes at least self"));
             }
-            let ptr = extract_ptr(&args[0])?;
-            let call_args = marshal_int_args(&args[1..])?;
+            let ptr = extract_ptr::<MethodPtr>(&args[0])?;
+            let call_args = marshal_int_args::<ManagedObject>(&args[1..])?;
             #[cfg(target_arch = "x86_64")]
             {
-                let result = safe_call_native(ptr.0, &call_args)?;
+                let result = managed::safe_call_native(ptr.0, &call_args)?;
                 Ok(Value::int(result as i64))
             }
             #[cfg(not(target_arch = "x86_64"))]
@@ -356,11 +257,11 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 if args.is_empty() {
                     return Err(RuntimeError::new("`call_ptr` takes at least self"));
                 }
-                let ptr = extract_ptr(&args[0])?;
-                let call_args = marshal_int_args(&args[1..])?;
+                let ptr = extract_ptr::<MethodPtr>(&args[0])?;
+                let call_args = marshal_int_args::<ManagedObject>(&args[1..])?;
                 #[cfg(target_arch = "x86_64")]
                 {
-                    let result = safe_call_native(ptr.0, &call_args)?;
+                    let result = managed::safe_call_native(ptr.0, &call_args)?;
                     into_value(cx, ManagedObject(result as usize))
                 }
                 #[cfg(not(target_arch = "x86_64"))]
@@ -371,11 +272,11 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             if args.is_empty() {
                 return Err(RuntimeError::new("`call_float` takes at least self"));
             }
-            let ptr = extract_ptr(&args[0])?;
-            let call_args = marshal_int_args(&args[1..])?;
+            let ptr = extract_ptr::<MethodPtr>(&args[0])?;
+            let call_args = marshal_int_args::<ManagedObject>(&args[1..])?;
             #[cfg(target_arch = "x86_64")]
             {
-                let result = safe_call_native_float(ptr.0, &call_args)?;
+                let result = managed::safe_call_native_float(ptr.0, &call_args)?;
                 Ok(Value::float(result))
             }
             #[cfg(not(target_arch = "x86_64"))]
@@ -409,7 +310,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 let [this, callback] = args else {
                     return Err(RuntimeError::new("`hook` takes a callback closure"));
                 };
-                let ptr = extract_ptr(this)?;
+                let ptr = extract_ptr::<MethodPtr>(this)?;
                 let callback = callback.clone();
 
                 let handle: Box<xur_vm::SharedHandle> = cx
@@ -453,7 +354,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 let [this, callback] = args else {
                     return Err(RuntimeError::new("`hook_args` takes a callback closure"));
                 };
-                let ptr = extract_ptr(this)?;
+                let ptr = extract_ptr::<MethodPtr>(this)?;
                 let callback = callback.clone();
 
                 let handle: Box<xur_vm::SharedHandle> = cx
@@ -549,12 +450,12 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             if args.is_empty() {
                 return Err(RuntimeError::new("`call_string` takes at least self"));
             }
-            let ptr = extract_ptr(&args[0])?;
-            let call_args = marshal_int_args(&args[1..])?;
+            let ptr = extract_ptr::<MethodPtr>(&args[0])?;
+            let call_args = marshal_int_args::<ManagedObject>(&args[1..])?;
             #[cfg(target_arch = "x86_64")]
             {
-                let result = safe_call_native(ptr.0, &call_args)?;
-                let s = read_clr_string(result as usize)
+                let result = managed::safe_call_native(ptr.0, &call_args)?;
+                let s = read_managed_string(result as usize)
                     .map_err(|e| RuntimeError::new(format!("call_string: {e}")))?;
                 Ok(Value::str(&s))
             }
@@ -585,14 +486,6 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
         );
 }
 
-/// A `MethodPtr` call: its arguments, each passed as a 64-bit integer (see
-/// `marshal_int_args`), and what the result is read as.
-fn call_sig(ret: impl Into<TypeDesc>) -> RawSig {
-    RawSig::new()
-        .rest("args", "i64 | bool | f64 | ManagedObject | Decimal | ()")
-        .returns(ret)
-}
-
 fn register_managed_object(m: &mut ModuleBuilder<'_>) {
     m.ty::<ManagedObject>()
         .method("address", |o: &ManagedObject| -> i64 { o.0 as i64 })
@@ -608,9 +501,7 @@ fn register_managed_object(m: &mut ModuleBuilder<'_>) {
             "read_i64",
             &["offset"],
             |o: &ManagedObject, offset: i64| -> Result<i64, Error> {
-                let addr = (o.0 as isize + offset as isize) as usize;
-                check_readable(addr, 8).map_err(Error::Memory)?;
-                Ok(unsafe { std::ptr::read_unaligned(addr as *const i64) })
+                managed::read_i64_at(o.0, offset)
             },
         )
         // Bare `ManagedObject` via `Raise`, not `Result`: pointer-chasing reads a
@@ -621,57 +512,41 @@ fn register_managed_object(m: &mut ModuleBuilder<'_>) {
             "deref",
             &["offset"],
             |o: &ManagedObject, offset: i64| -> Raise<ManagedObject> {
-                Raise((|| {
-                    let addr = (o.0 as isize + offset as isize) as usize;
-                    check_readable(addr, 8)
-                        .map_err(|e| RuntimeError::new(format!("deref: {e}")))?;
-                    let val = unsafe { std::ptr::read_unaligned(addr as *const usize) };
-                    Ok(ManagedObject(val))
-                })())
+                Raise(managed::deref_at(o.0, offset).map(ManagedObject))
             },
         )
         .named_method(
             "read_u8",
             &["offset"],
             |o: &ManagedObject, offset: i64| -> Result<i64, Error> {
-                let addr = (o.0 as isize + offset as isize) as usize;
-                check_readable(addr, 1).map_err(Error::Memory)?;
-                Ok(unsafe { std::ptr::read(addr as *const u8) } as i64)
+                managed::read_u8_at(o.0, offset)
             },
         )
         .named_method(
             "read_i32",
             &["offset"],
             |o: &ManagedObject, offset: i64| -> Result<i64, Error> {
-                let addr = (o.0 as isize + offset as isize) as usize;
-                check_readable(addr, 4).map_err(Error::Memory)?;
-                Ok(unsafe { std::ptr::read_unaligned(addr as *const i32) } as i64)
+                managed::read_i32_at(o.0, offset)
             },
         )
         .named_method(
             "write_i32",
             &["offset", "value"],
             |o: &ManagedObject, offset: i64, value: i64| -> Result<(), Error> {
-                let addr = (o.0 as isize + offset as isize) as usize;
-                check_readable(addr, 4).map_err(Error::Memory)?;
-                unsafe { std::ptr::write(addr as *mut i32, value as i32) };
-                Ok(())
+                managed::write_i32_at(o.0, offset, value)
             },
         )
         .method(
             "read_string",
             |o: &ManagedObject| -> Result<String, Error> {
-                read_clr_string(o.0).map_err(Error::Memory)
+                read_managed_string(o.0).map_err(Error::Memory)
             },
         )
         .named_method(
             "read_bytes",
             &["offset", "count"],
             |o: &ManagedObject, offset: i64, count: i64| -> Result<Vec<u8>, Error> {
-                let n = count.max(0) as usize;
-                let addr = (o.0 as isize + offset as isize) as usize;
-                check_readable(addr, n.max(1)).map_err(Error::Memory)?;
-                Ok(unsafe { std::slice::from_raw_parts(addr as *const u8, n).to_vec() })
+                managed::read_bytes_at(o.0, offset, count)
             },
         );
 }
@@ -683,36 +558,8 @@ fn register_captured_ref(m: &mut ModuleBuilder<'_>) {
         });
 }
 
-// ---------------------------------------------------------------------------
-// Extractors
-// ---------------------------------------------------------------------------
-
-/// Reads a CoreCLR System.String object: `[MethodTable:8][length:i32][UTF-16 chars...]`
+/// Reads a managed `System.String` at `addr`. Kept under this name for callers
+/// (e.g. `godot::scene`) that import it; delegates to the backend-aware decode.
 pub(crate) fn read_clr_string(addr: usize) -> Result<String, String> {
-    if addr == 0 {
-        return Err("read_string on null".into());
-    }
-    check_readable(addr + 8, 4)?;
-    let len = unsafe { std::ptr::read_unaligned((addr + 8) as *const i32) };
-    if len <= 0 || len > 1_000_000 {
-        return Ok(String::new());
-    }
-    let chars_addr = addr + 12;
-    let byte_len = len as usize * 2;
-    check_readable(chars_addr, byte_len)?;
-    let slice = unsafe { std::slice::from_raw_parts(chars_addr as *const u16, len as usize) };
-    Ok(String::from_utf16_lossy(slice))
-}
-
-fn extract_ptr(val: &Value) -> Result<MethodPtr, RuntimeError> {
-    let Value::Native(obj) = val else {
-        return Err(RuntimeError::new("expected a MethodPtr"));
-    };
-    let ptr = obj
-        .with(|p: &MethodPtr| *p)
-        .ok_or_else(|| RuntimeError::new("expected a MethodPtr"))?;
-    if ptr.0 == 0 {
-        return Err(RuntimeError::new("null MethodPtr"));
-    }
-    Ok(ptr)
+    read_managed_string(addr)
 }

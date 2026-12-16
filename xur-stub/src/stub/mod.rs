@@ -1,5 +1,7 @@
 #[cfg(feature = "hao-runtime")]
 mod coreclr;
+#[cfg(feature = "hao-runtime")]
+mod managed;
 #[cfg(feature = "godot")]
 mod godot;
 #[cfg(feature = "hooking")]
