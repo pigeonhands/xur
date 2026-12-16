@@ -543,6 +543,46 @@ mod tests {
         compile("mono_hello.xur", include_str!("../example/mono_hello.xur"));
     }
 
+    // `#[mono_proxy]` with both field forms: a typed `FieldOf<T>` (gaining a
+    // bound view with a `Field<T>`) and a raw `i64` offset. Checks the macro
+    // expansion resolves — the typed `cb.max_health.set(..)` path and the raw
+    // `.deref(..)` path both type-check.
+    #[test]
+    #[cfg(feature = "mono")]
+    fn mono_proxy_typed_fields_expand_and_resolve() {
+        compile(
+            "mono_typed_proxy.xur",
+            r#"
+use std::stub::mono;
+use std::stub::mono::mono_proxy;
+
+#[mono_proxy(asm="RoR2", ns="RoR2", class="CharacterBody")]
+struct Body {
+    #[mono_field="maxHealth"]
+    max_health: mono::FieldOf<f32>
+    #[mono_field="level"]
+    level: mono::FieldOf<i32>
+    #[mono_field="master"]
+    master_off: i64
+}
+
+fn tweak(rt: mono::Runtime, obj: mono::Object) -> Result<()> {
+    let body = Body::from_runtime(rt)?;
+    // Bound view: one bind, then typed get/set across fields.
+    let cb = body.bind(obj);
+    cb.max_health.set(cb.max_health.get() + 100.0);
+    cb.level.set(99);
+    // Per-field bind also works, and the raw offset drives `deref`.
+    let _ = body.max_health.bind(obj).get();
+    let _ = obj.deref(body.master_off);
+    Ok(())
+}
+
+fn main() {}
+"#,
+        );
+    }
+
     #[test]
     #[cfg(all(feature = "mono", feature = "overlay"))]
     fn ror2_trainer_compiles() {
