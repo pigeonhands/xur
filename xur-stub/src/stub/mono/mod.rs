@@ -16,6 +16,7 @@
 
 use facet::Facet;
 
+mod dispatch;
 mod proxy;
 
 use xur_runtime::convert::into_value;
@@ -144,6 +145,10 @@ pub(crate) fn register(registry: &Registry) {
         // struct's fields to offsets and methods to pointers in a generated
         // `from_runtime` constructor.
         m.register_macro("mono_proxy", proxy::MonoProxyExpander);
+
+        // Main-thread dispatch: `dispatch(cb)` enqueues, `drain()` runs the
+        // queue from a main-thread hook (see the module docs).
+        dispatch::register(m);
 
         m.named_function(
             "attach",
@@ -328,6 +333,41 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             #[cfg(not(target_arch = "x86_64"))]
             Err(RuntimeError::new("call_string only supported on x86_64"))
         })
+        // Calls a void method whose LAST argument is a float, placing it in the
+        // SSE register the C ABI expects (the integer `call`/`call_ptr` paths
+        // truncate a float into a GPR, which no float-taking method accepts).
+        // Preceding arguments (e.g. a `this` receiver) marshal as integers.
+        // Used for property setters like `Time.set_timeScale(float)`.
+        .raw_method_sig(
+            "call_void_f",
+            RawSig::new().rest("args", "i64 | bool | f64 | ManagedObject | ()"),
+            |_cx, args| {
+                if args.len() < 2 {
+                    return Err(RuntimeError::new(
+                        "`call_void_f` takes self and at least the float value",
+                    ));
+                }
+                let ptr = extract_ptr::<MonoMethodPtr>(&args[0])?;
+                let last = args.len() - 1;
+                let Value::Float(fv) = &args[last] else {
+                    return Err(RuntimeError::new(
+                        "`call_void_f`: the last argument must be the float value",
+                    ));
+                };
+                let value = fv.as_f64() as f32;
+                #[cfg(target_arch = "x86_64")]
+                {
+                    let int_args = marshal_int_args::<MonoObject>(&args[1..last])?;
+                    managed::safe_call_native_void_f32(ptr.0, &int_args, value)?;
+                    Ok(Value::Unit)
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                {
+                    let _ = value;
+                    Err(RuntimeError::new("call_void_f only supported on x86_64"))
+                }
+            },
+        )
         // Overrides the method's RETURN value: the callback returns `Some(v)` to
         // force the result (and skip the body) or `None` to run it unchanged.
         .raw_method_sig(
@@ -454,6 +494,20 @@ fn register_object(m: &mut ModuleBuilder<'_>) {
             &["offset", "value"],
             |o: &MonoObject, offset: i64, value: i64| -> Result<(), Error> {
                 managed::write_i32_at(o.0, offset, value)
+            },
+        )
+        .named_method(
+            "read_f32",
+            &["offset"],
+            |o: &MonoObject, offset: i64| -> Result<f64, Error> {
+                managed::read_f32_at(o.0, offset)
+            },
+        )
+        .named_method(
+            "write_f32",
+            &["offset", "value"],
+            |o: &MonoObject, offset: i64, value: f64| -> Result<(), Error> {
+                managed::write_f32_at(o.0, offset, value)
             },
         )
         .method("read_string", |o: &MonoObject| -> Result<String, Error> {

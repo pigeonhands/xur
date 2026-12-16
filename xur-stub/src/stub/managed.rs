@@ -165,6 +165,36 @@ pub(crate) fn safe_call_native_float(ptr: usize, args: &[u64]) -> Result<f64, Ru
     Ok(unsafe { call_native_float(ptr, args) })
 }
 
+/// Calls a void method whose arguments are `int_args` (integer/pointer slots,
+/// e.g. a leading `this`) followed by a single trailing `f32` placed in the
+/// first SSE register — the shape of a float property setter such as
+/// `set_timeScale(float)` or `set_attackSpeed(float)`. The integer-only
+/// [`call_native`] trampolines route everything through GPRs and so cannot pass
+/// a float argument at all; the typed [`CallArgs`] tuples give `f32` its proper
+/// xmm register.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn safe_call_native_void_f32(
+    ptr: usize,
+    int_args: &[u64],
+    value: f32,
+) -> Result<(), RuntimeError> {
+    use hao_runtime::CallArgs;
+    unsafe {
+        match int_args.len() {
+            0 => (value,).call::<()>(ptr),
+            1 => (int_args[0], value).call::<()>(ptr),
+            2 => (int_args[0], int_args[1], value).call::<()>(ptr),
+            3 => (int_args[0], int_args[1], int_args[2], value).call::<()>(ptr),
+            _ => {
+                return Err(RuntimeError::new(
+                    "call_void_f: at most 3 leading integer arguments are supported",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A `MethodPtr` call signature: its arguments, each passed as a 64-bit integer
 /// (see [`marshal_int_args`]), and what the result is read as.
 pub(crate) fn call_sig(ret: impl Into<TypeDesc>) -> RawSig {
@@ -245,6 +275,24 @@ pub(crate) fn write_i32_at(base: usize, offset: i64, value: i64) -> Result<(), E
     let addr = (base as isize + offset as isize) as usize;
     check_readable(addr, 4).map_err(Error::Memory)?;
     unsafe { std::ptr::write(addr as *mut i32, value as i32) };
+    Ok(())
+}
+
+/// Reads a 32-bit IEEE-754 float field, widened to `f64` for the script side
+/// (xur's float type). Unity/Mono `R4` fields (`float`) are 4 bytes.
+pub(crate) fn read_f32_at(base: usize, offset: i64) -> Result<f64, Error> {
+    let addr = (base as isize + offset as isize) as usize;
+    check_readable(addr, 4).map_err(Error::Memory)?;
+    let bits = unsafe { std::ptr::read_unaligned(addr as *const u32) };
+    Ok(f32::from_bits(bits) as f64)
+}
+
+/// Writes an `f64` into a 32-bit float field (narrowing to `f32`). Pairs with
+/// [`read_f32_at`] for Unity/Mono `R4` fields the integer path can't touch.
+pub(crate) fn write_f32_at(base: usize, offset: i64, value: f64) -> Result<(), Error> {
+    let addr = (base as isize + offset as isize) as usize;
+    check_readable(addr, 4).map_err(Error::Memory)?;
+    unsafe { std::ptr::write(addr as *mut f32, value as f32) };
     Ok(())
 }
 

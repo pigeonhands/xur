@@ -55,6 +55,27 @@ list for a null argument.
 Resolve and cache the enumerator helper methods so
 .B enumerate()
 does no per-call corlib lookups. Optional; idempotent.
+.TP
+.B dispatch(callback: fn())
+Queue
+.I callback
+to run later on whichever thread next calls
+.BR drain() .
+Use it for managed work that must run on the engine's main thread but is
+triggered from the overlay's render thread \(em notably anything that makes
+Unity instantiate objects or load assets (e.g.
+.BR Inventory.GiveItem ,
+which synchronously pumps an Addressables load and crashes off-thread).
+.TP
+.B drain()
+Run every callback queued by
+.B dispatch
+so far, on the calling thread, then clear the queue. Call it from a point known
+to run on the main thread \(em typically a hook on a per-frame engine method
+(the RoR2 trainer drains from its
+.B GenericSkill.CanExecute
+hook). A callback that enqueues more work is deferred to the next
+.BR drain() .
 .SH ERRORS
 Fallible functions and methods return
 .BR mono::Error :
@@ -124,6 +145,21 @@ Call the method and return the floating-point result from XMM0.
 .TP
 .B call_string(...args?: i64 | bool | f64 | Object | Decimal | ()) -> str
 Call the method and read the returned reference as a managed string.
+.TP
+.B call_void_f(...args?: i64 | bool | Object | (), value: f64) -> ()
+Call a void method whose
+.B last
+argument is a floating-point value, placing that value in the SSE register the
+C ABI expects (the integer
+.BR call() / call_ptr()
+paths route every argument through a general-purpose register and so cannot pass
+a float at all). Any arguments before the value \(em such as a
+.B this
+receiver \(em are marshalled as integers. Intended for float property setters,
+e.g.\&
+.B UnityEngine.Time.set_timeScale(float)
+or
+.BR CharacterBody.set_attackSpeed(float) .
 .TP
 .B address() -> i64
 The raw native code address of the method.
@@ -205,6 +241,22 @@ Write the low 32 bits of
 .I value
 at the given byte offset.
 .TP
+.B read_f32(offset: i64) -> Result<f64, Error>
+Read a 32-bit IEEE-754 float (a Unity/Mono
+.B R4
+field) at the given byte offset, widened to
+.BR f64 .
+.TP
+.B write_f32(offset: i64, value: f64) -> Result<(), Error>
+Write
+.I value
+(narrowed to
+.BR f32 )
+into a 32-bit float field at the given byte offset. The way to set a float stat
+\(em e.g. a CharacterBody's
+.B baseAttackSpeed
+\(em when its setter takes a float argument the call path can't marshal yet.
+.TP
 .B read_u8(offset: i64) -> Result<i64, Error>
 Read a single unsigned byte at the given byte offset.
 .TP
@@ -267,6 +319,13 @@ fn stub_main() {
     // hc.write_i32(hp_off, 999).unwrap();
 }
 .fi
+.SS Setting a float stat
+.nf
+// A float (R4) field whose setter takes a float argument the call path
+// can't marshal yet \(em write the field directly instead.
+let as_off = rt.field_offset("RoR2", "RoR2.CharacterBody", "baseAttackSpeed").unwrap();
+// body.write_f32(as_off, 6.0).unwrap();   // 6x attack speed
+.fi
 .SS Calling a method
 .nf
 let take_damage = rt.find_method(
@@ -325,7 +384,7 @@ The field stores a
 resolved as
 .BR rt.find_method(asm,\ type,\ "N",\ P) .
 Call it with
-.BR .call() " / " .call_ptr() " / " .call_float() ,
+.BR .call() " / " .call_ptr() " / " .call_float() " / " .call_void_f() ,
 or install a detour with
 .BR .hook() .
 .PP
