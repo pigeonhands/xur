@@ -777,6 +777,8 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
             receiver,
             method,
             args,
+            // Empty here: `is_supported` sends a turbofish method to the interpreter.
+            type_args: _,
         } => {
             if ctx.heap.and_then(|h| h.slots[dst.0 as usize]).is_some() {
                 // The result is an owned heap value: dispatch it into the dst's

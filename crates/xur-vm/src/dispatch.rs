@@ -79,6 +79,7 @@ impl Interp<'_> {
         receiver: Value,
         method: Symbol,
         args: &[Value],
+        type_args: Vec<TypeRef>,
         span: Span,
     ) -> RunResult<Value> {
         if let Value::Module(module) = receiver {
@@ -88,7 +89,7 @@ impl Interp<'_> {
                 _ => {}
             }
             let member = self.module_member(module, method)?;
-            return self.call_value(&member, args, Vec::new(), span);
+            return self.call_value(&member, args, type_args, span);
         }
         let function = match &receiver {
             Value::Adt(adt) => self.adt_method(adt.ctor, method).or_else(|| {
@@ -124,7 +125,7 @@ impl Interp<'_> {
         let mut full = Vec::with_capacity(1 + args.len());
         full.push(receiver);
         full.extend_from_slice(args);
-        self.call_value(&function, &full, Vec::new(), span)
+        self.call_value(&function, &full, type_args, span)
     }
 
     /// The `impl` function `method` of the struct or enum `ctor` belongs to.

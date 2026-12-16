@@ -133,7 +133,14 @@ impl Context for Interp<'_> {
     }
 
     fn call_method(&mut self, receiver: Value, name: &str, args: &[Value]) -> RunResult<Value> {
-        Interp::call_method(self, receiver, Symbol::intern(name), args, Span::default())
+        Interp::call_method(
+            self,
+            receiver,
+            Symbol::intern(name),
+            args,
+            Vec::new(),
+            Span::default(),
+        )
     }
 
     fn try_cast(&self, value: &Value, target: DefId) -> RunResult<Value> {

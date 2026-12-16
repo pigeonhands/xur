@@ -741,6 +741,7 @@ fn register_types(
                         receiver,
                         method,
                         args,
+                        type_args: _,
                     } => {
                         if args.is_empty()
                             && let Some(recv) = types[receiver.0 as usize]
@@ -894,8 +895,10 @@ fn inst_supported(kind: &InstKind) -> bool {
         // every other method dispatches through the VM trampoline. Whether the
         // receiver/args/result actually type to native (B1) is decided by the
         // type checks in `analyze`; `is_intrinsic_name`/`numeric_intrinsic` only
-        // pick the fast inline path.
-        InstKind::MethodCall { .. } => true,
+        // pick the fast inline path. A turbofish method (`x.m::<T>()`) needs its
+        // type args to reach the VM, which the trampoline doesn't carry, so fall
+        // back to the interpreter — as `CallStatic` does above.
+        InstKind::MethodCall { type_args, .. } => type_args.is_empty(),
         // A field/tuple-element read `base.field`, dispatched to `Interp::field`.
         // `analyze` requires `base` to be heap (you can't take a field of a
         // native scalar); the result types by use like a method result.

@@ -483,6 +483,7 @@ mod tests {
                 receiver: Reg(0),
                 method: xur_span::Symbol::intern("abs"),
                 args: Vec::new(),
+                type_args: Vec::new(),
             }],
             Reg(1),
         );

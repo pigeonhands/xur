@@ -194,6 +194,9 @@ pub enum InstKind {
         receiver: Reg,
         method: Symbol,
         args: Vec<Reg>,
+        /// Turbofish type arguments on the method (`x.m::<T>()`), carried so a
+        /// native method can read them via `Context::type_args()`. Usually empty.
+        type_args: Vec<TypeArg>,
     },
     /// `base.field`: a named field of a struct or native value, an element
     /// of a tuple by number, or a module's member.

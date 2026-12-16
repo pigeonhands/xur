@@ -37,6 +37,23 @@ fn regs(regs: &[Reg]) -> String {
     regs.join(", ")
 }
 
+/// A turbofish `::<T, ..>` suffix for a call, or the empty string when there are
+/// no type arguments.
+fn turbofish(type_args: &[TypeArg]) -> String {
+    if type_args.is_empty() {
+        return String::new();
+    }
+    let args: Vec<_> = type_args
+        .iter()
+        .map(|arg| match arg {
+            TypeArg::Named { name, .. } => name.clone(),
+            TypeArg::Param(i) => format!("T{i}"),
+            TypeArg::Record => "@".to_owned(),
+        })
+        .collect();
+    format!("::<{}>", args.join(", "))
+}
+
 fn inst_text(kind: &InstKind, resolutions: &Resolutions) -> String {
     let path = |def| resolutions.def_path(def);
     match kind {
@@ -60,20 +77,11 @@ fn inst_text(kind: &InstKind, resolutions: &Resolutions) -> String {
             args,
             type_args,
         } => {
-            let type_args = if type_args.is_empty() {
-                String::new()
-            } else {
-                let args: Vec<_> = type_args
-                    .iter()
-                    .map(|arg| match arg {
-                        TypeArg::Named { name, .. } => name.clone(),
-                        TypeArg::Param(i) => format!("T{i}"),
-                        TypeArg::Record => "@".to_owned(),
-                    })
-                    .collect();
-                format!("::<{}>", args.join(", "))
-            };
-            format!("{dst:?} = call {callee:?}{type_args}({})", regs(args))
+            format!(
+                "{dst:?} = call {callee:?}{}({})",
+                turbofish(type_args),
+                regs(args)
+            )
         }
         InstKind::CallStatic {
             dst,
@@ -81,28 +89,25 @@ fn inst_text(kind: &InstKind, resolutions: &Resolutions) -> String {
             args,
             type_args,
         } => {
-            let type_args = if type_args.is_empty() {
-                String::new()
-            } else {
-                let args: Vec<_> = type_args
-                    .iter()
-                    .map(|arg| match arg {
-                        TypeArg::Named { name, .. } => name.clone(),
-                        TypeArg::Param(i) => format!("T{i}"),
-                        TypeArg::Record => "@".to_owned(),
-                    })
-                    .collect();
-                format!("::<{}>", args.join(", "))
-            };
-            format!("{dst:?} = call {}{type_args}({})", path(*def), regs(args))
+            format!(
+                "{dst:?} = call {}{}({})",
+                path(*def),
+                turbofish(type_args),
+                regs(args)
+            )
         }
         InstKind::MethodCall {
             dst,
             receiver,
             method,
             args,
+            type_args,
         } => {
-            format!("{dst:?} = {receiver:?}.{method}({})", regs(args))
+            format!(
+                "{dst:?} = {receiver:?}.{method}{}({})",
+                turbofish(type_args),
+                regs(args)
+            )
         }
         InstKind::Field { dst, base, field } => format!("{dst:?} = {base:?}.{field}"),
         InstKind::SetField {

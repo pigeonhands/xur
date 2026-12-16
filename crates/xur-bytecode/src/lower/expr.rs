@@ -117,12 +117,19 @@ impl Lowerer<'_> {
                 let args = self.exprs(&call.args);
                 let dst = self.new_reg();
                 let method = call.seg.ident.name;
+                let type_args = call
+                    .seg
+                    .args
+                    .as_ref()
+                    .map(|a| self.type_args(a))
+                    .unwrap_or_default();
                 self.emit(
                     InstKind::MethodCall {
                         dst,
                         receiver,
                         method,
                         args,
+                        type_args,
                     },
                     span,
                 );

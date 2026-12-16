@@ -934,10 +934,12 @@ impl<'s> Interp<'s> {
                 receiver,
                 method,
                 args,
+                type_args,
             } => {
                 let receiver = frame.get(*receiver).clone();
                 let args = frame.values(args);
-                let value = self.call_method(receiver, *method, &args, span)?;
+                let type_args = resolve_type_args(frame, type_args);
+                let value = self.call_method(receiver, *method, &args, type_args, span)?;
                 frame.set(*dst, value);
             }
             InstKind::Index { dst, base, index } => {
@@ -1607,7 +1609,15 @@ pub(crate) mod jit_abi {
             // Every method call has a receiver, so this is unreachable.
             return Err(RuntimeError::new("jit method call with no receiver"));
         };
-        interp.call_method(recv.clone(), method, method_args, Span::default())
+        // A turbofish method isn't JIT-compiled (see `is_supported`), so no type
+        // args reach this trampoline.
+        interp.call_method(
+            recv.clone(),
+            method,
+            method_args,
+            Vec::new(),
+            Span::default(),
+        )
     }
 
     /// Stores `value` into owned-heap spill slot `*slot`, dropping any live

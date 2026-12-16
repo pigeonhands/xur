@@ -88,6 +88,38 @@ fn turbofish_carries_structured_function_type() {
 }
 
 #[test]
+fn method_turbofish_carries_structured_type() {
+    use crate::ir::{InstKind, TypeArg};
+    use xur_resolve::RtType;
+
+    // A turbofish on a *method* (`x.m::<fn(..) -> ..>()`) must reach the
+    // `MethodCall` with its structure intact, so a native method can read it via
+    // `Context::type_args()` — the same guarantee free/associated calls have.
+    let function = lower_fn("fn f(x: str) { x.parse::<fn(i32) -> str>(); }", "f");
+    let type_args = function
+        .blocks
+        .iter()
+        .flat_map(|b| &b.insts)
+        .find_map(|inst| match &inst.kind {
+            InstKind::MethodCall { type_args, .. } if !type_args.is_empty() => {
+                Some(type_args.clone())
+            }
+            _ => None,
+        })
+        .expect("a method call carrying a type argument");
+
+    let TypeArg::Named { ty, .. } = &type_args[0] else {
+        panic!("expected a named type argument, got {:?}", type_args[0]);
+    };
+    let RtType::Fn { params, ret } = ty else {
+        panic!("expected a structured fn type, got {ty:?}");
+    };
+    assert_eq!(params.len(), 1);
+    assert!(matches!(params[0], RtType::Prim(_)));
+    assert!(matches!(**ret, RtType::Prim(_)));
+}
+
+#[test]
 fn arithmetic() {
     insta_like(
         &listing("fn add(a: i64, b: i64) -> i64 { a + b * 2 }", "add"),
