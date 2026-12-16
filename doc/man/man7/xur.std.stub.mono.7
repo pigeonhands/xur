@@ -259,8 +259,9 @@ use std::stub::mono;
 fn stub_main() {
     let rt = mono::attach().unwrap();
 
-    // Resolve the health field offset once.
-    let hp_off = rt.field_offset("Assembly-CSharp", "RoR2.HealthComponent", "health").unwrap();
+    // Resolve the health field offset once. (RoR2 gameplay types live in
+    // RoR2.dll, i.e. assembly "RoR2", not Assembly-CSharp.)
+    let hp_off = rt.field_offset("RoR2", "RoR2.HealthComponent", "health").unwrap();
 
     // Each frame, with the player's HealthComponent object in `hc`:
     // hc.write_i32(hp_off, 999).unwrap();
@@ -269,14 +270,99 @@ fn stub_main() {
 .SS Calling a method
 .nf
 let take_damage = rt.find_method(
-    "Assembly-CSharp", "RoR2.HealthComponent", "TakeDamage", 2).unwrap();
+    "RoR2", "RoR2.HealthComponent", "TakeDamage", 2).unwrap();
 // take_damage.call(hc, info);   // instance call: object first
 .fi
 .SS Hooking to skip damage
 .nf
 let take_damage = rt.find_method(
-    "Assembly-CSharp", "RoR2.HealthComponent", "TakeDamage", 2).unwrap();
+    "RoR2", "RoR2.HealthComponent", "TakeDamage", 2).unwrap();
 take_damage.hook(|_this| Some(0));   // return without taking damage
+.fi
+.SH MONO PROXY MACROS
+The
+.B #[mono_proxy]
+attribute macro generates a
+.B from_runtime
+constructor for a struct that maps to a Mono class, resolving each annotated
+field to a field offset or a method pointer once up front. It parallels
+.BR #[il2cpp_proxy] " (see " xur.std.stub.il2cpp (7)),
+adapted to the Mono binding's offset-based object access.
+.SS Struct Attributes
+.TP
+.B #[mono_proxy(asm="A", ns="N", class="C")]
+Marks a struct as a proxy for the Mono class
+.I C
+in namespace
+.I N
+of assembly
+.IR A .
+The
+.I ns
+argument defaults to "" if omitted (the type name passed to the runtime is
+.IR N.C ,
+or just
+.I C
+when
+.I ns
+is empty). Generates
+.BR from_runtime(rt) .
+.SS Field Attributes
+.TP
+.B #[mono_field="name"]
+The field stores the byte offset (an
+.BR i64 )
+of the instance field
+.IR name ,
+resolved as
+.BR rt.field_offset(asm,\ type,\ "name") .
+Read or write it with the Object offset methods, e.g.
+.BR obj.write_i32(off,\ v) .
+.TP
+.B #[mono_method(name="N", params=P)]
+The field stores a
+.B mono::MethodPtr
+resolved as
+.BR rt.find_method(asm,\ type,\ "N",\ P) .
+Call it with
+.BR .call() " / " .call_ptr() " / " .call_float() ,
+or install a detour with
+.BR .hook() .
+.PP
+Unlike
+.BR #[il2cpp_proxy] ,
+no hook auto-wiring is generated on an impl block: call
+.B .hook(...)
+on a method field directly. A struct field with no proxy attribute is
+initialized with
+.BR Type::default() .
+.SS Scoped Import
+The macro lives in the
+.B std::stub::mono
+module and must be imported before use, like any symbol:
+.PP
+.nf
+use std::stub::mono::mono_proxy;
+.fi
+.SS Example
+.nf
+use std::stub::mono;
+use std::stub::mono::mono_proxy;
+
+#[mono_proxy(asm="RoR2", ns="RoR2", class="HealthComponent")]
+struct Health {
+    #[mono_field="health"]
+    health_off: i64
+    #[mono_method(name="set_godMode", params=1)]
+    set_god_mode: mono::MethodPtr
+}
+
+fn stub_main() {
+    let rt = mono::attach().unwrap();
+    let hp = Health::from_runtime(rt).unwrap();
+    // with the player's HealthComponent object in `hc`:
+    // hp.set_god_mode.call(hc, true);
+}
 .fi
 .SH SEE ALSO
 .BR xur.stub (7),

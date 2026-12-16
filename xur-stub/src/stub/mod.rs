@@ -12,6 +12,8 @@ mod il2cpp_proxy;
 mod managed;
 #[cfg(feature = "mono")]
 mod mono;
+#[cfg(feature = "mono")]
+mod mono_proxy;
 #[cfg(feature = "hooking")]
 mod native_hook;
 #[cfg(feature = "overlay")]

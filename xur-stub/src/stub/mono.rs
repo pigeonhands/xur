@@ -138,6 +138,11 @@ pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::stub::mono", |m| {
         m.ty::<Error>();
 
+        // `#[mono_proxy]` / `#[mono_field]` / `#[mono_method]` — resolve a
+        // struct's fields to offsets and methods to pointers in a generated
+        // `from_runtime` constructor.
+        m.register_macro("mono_proxy", super::mono_proxy::MonoProxyExpander);
+
         m.named_function(
             "attach",
             &["library"],
