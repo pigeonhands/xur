@@ -40,6 +40,24 @@ pub(crate) fn register(registry: &Registry) {
         dispatch::register(m);
         scene::register(m);
         image::register(m);
+
+        // The reflected hao_runtime/godot types, registered into this same
+        // module (previously a separate `std::stub::re::godot`).
+        let registry = m.registry();
+        xur_std::reflect::walk::register(
+            registry,
+            m,
+            &hao_godot::reflect::roots(),
+            |shape| {
+                let path = shape.module_path?;
+                if path.starts_with("hao_runtime") {
+                    Some("")
+                } else {
+                    None
+                }
+            },
+            &[],
+        );
     });
 }
 

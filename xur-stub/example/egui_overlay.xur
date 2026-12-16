@@ -11,7 +11,7 @@ use std::fmt;
 use std::xur;
 use std::log;
 use std::stub::unity::egui;
-use std::stub::re::unity::time;
+use std::stub::unity::time;
 
 fn ctor() {
     log::subscriber().to_file("/tmp/egui_overlay.log").with_max_level(log::Level::Debug).init();

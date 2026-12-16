@@ -9,7 +9,7 @@ enum TimeError {
 }
 
 pub(crate) fn register(registry: &Registry) {
-    registry.lazy_module("std::stub::re::unity::time", |m| {
+    registry.lazy_module("std::stub::unity::time", |m| {
         use hao_il2cpp_unity::time;
 
         m.shape_ty::<TimeError>();

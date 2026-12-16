@@ -520,13 +520,12 @@ the payload. The stub adds extra modules for game engines:
 
 | Module | Feature flag | Contents |
 | ------ | ------------ | -------- |
-| `std::stub::re::unity` | `il2cpp-unity` | Unity Il2Cpp type trees and method hooks |
-| `std::stub::re::unity::time` | `il2cpp-unity` | `scale`, `set_scale`, `delta`, `frame_count` |
+| `std::stub::unity` | `il2cpp-unity` | Unity Il2Cpp type trees and method hooks |
+| `std::stub::unity::time` | `il2cpp-unity` | `scale`, `set_scale`, `delta`, `frame_count` |
 | `std::stub::unity::egui` | `egui` | egui rendering inside a Unity game |
-| `std::stub::re::il2cpp_runtime` | `il2cpp-runtime` | Il2Cpp runtime reflection (static) |
+| `std::stub::il2cpp_runtime` | `il2cpp-runtime` | Il2Cpp runtime reflection (static) |
 | `std::stub::il2cpp` | `il2cpp-runtime` | live Il2Cpp class/field/method access (read/write fields, invoke methods) |
-| `std::stub::re::godot` | `godot` | Godot engine reflection (static) |
-| `std::stub::godot` | `godot` | live Godot node/object access |
+| `std::stub::godot` | `godot` | live Godot node/object access + engine reflection |
 | `std::stub::coreclr` | `hao-runtime` | CoreCLR/.NET runtime reflection and method hooks |
 | `std::stub::overlay::egui` | `overlay` | egui overlay rendering (hao-egui-overlay) |
 | `std::stub::hooking` | `hooking` | inline function hooking (a xur function or address as the detour) |

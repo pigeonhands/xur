@@ -8,6 +8,8 @@ pub(crate) mod hooking;
 pub(crate) mod il2cpp;
 #[cfg(feature = "il2cpp-runtime")]
 mod il2cpp_proxy;
+#[cfg(feature = "il2cpp-runtime")]
+mod il2cpp_runtime;
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 mod managed;
 #[cfg(feature = "mono")]
@@ -18,10 +20,7 @@ mod mono_proxy;
 mod native_hook;
 #[cfg(feature = "overlay")]
 mod overlay;
-mod re;
-#[cfg(feature = "il2cpp-unity")]
-mod time;
-#[cfg(feature = "egui")]
+#[cfg(any(feature = "egui", feature = "il2cpp-unity"))]
 mod unity;
 #[cfg(feature = "unreal")]
 mod unreal;
@@ -55,20 +54,17 @@ pub const MODULE_FEATURES: &[(&str, &str)] = &[
     ("std::stub::godot", "godot"),
     ("std::stub::hooking", "hooking"),
     ("std::stub::il2cpp", "il2cpp-runtime"),
+    ("std::stub::il2cpp_runtime", "il2cpp-runtime"),
     ("std::stub::mono", "mono"),
     ("std::stub::overlay", "overlay"),
-    ("std::stub::re::godot", "godot"),
-    ("std::stub::re::il2cpp_runtime", "il2cpp-runtime"),
-    ("std::stub::re::unity", "il2cpp-unity"),
+    ("std::stub::unity", "il2cpp-unity"),
     ("std::stub::unity::egui", "egui"),
+    ("std::stub::unity::time", "il2cpp-unity"),
     ("std::stub::unreal", "unreal"),
 ];
 
 /// Registers the stub-only `std::stub` modules in `registry`.
 pub fn register(registry: &Registry) {
-    re::register(registry);
-    #[cfg(feature = "il2cpp-unity")]
-    time::register(registry);
     #[cfg(feature = "hooking")]
     hooking::register(registry);
     #[cfg(feature = "hao-runtime")]
@@ -77,12 +73,14 @@ pub fn register(registry: &Registry) {
     mono::register(registry);
     #[cfg(feature = "il2cpp-runtime")]
     il2cpp::register(registry);
+    #[cfg(feature = "il2cpp-runtime")]
+    il2cpp_runtime::register(registry);
     #[cfg(feature = "godot")]
     godot::register(registry);
     #[cfg(feature = "unreal")]
     unreal::register(registry);
-    #[cfg(feature = "egui")]
-    unity::egui::register(registry);
+    #[cfg(any(feature = "egui", feature = "il2cpp-unity"))]
+    unity::register(registry);
     #[cfg(feature = "overlay")]
     overlay::register(registry);
 }

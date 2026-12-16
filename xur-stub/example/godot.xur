@@ -12,7 +12,7 @@
 use std::io;
 use std::fmt;
 use std::re::proc;
-use std::stub::re::godot;
+use std::stub::godot;
 use std::log;
 
 fn ctor() {
@@ -33,7 +33,7 @@ fn main() -> Result<()> {
         }
     }
 
-    // std::stub::re::godot exposes the hao-godot reflection roots.
+    // std::stub::godot exposes the hao-godot reflection roots.
     // In a real game, the runtime types would be available here after
     // CoreCLR has initialized.
     io::println("[godot] godot reflection module loaded");
