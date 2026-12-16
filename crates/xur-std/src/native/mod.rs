@@ -5,18 +5,24 @@
 //! ```text
 //! use std::native;
 //! let libc = native::open("libc.so.6")?;
-//! let pow = libc.function("pow")
-//!     .arg(native::Type::F64)
-//!     .arg(native::Type::F64)
-//!     .ret(native::Type::F64)
+//!
+//! // typed: the signature is the turbofish, mapped to native types for you
+//! let strlen = libc.bind::<fn(str) -> u64>("strlen");
+//! io::println("strlen = {}", strlen.call("hello"));      // 5
+//!
+//! // dynamic: the signature is built at runtime from native::Type values
+//! let pow = libc.function("pow")?
+//!     .arg(native::Type::F64).arg(native::Type::F64).ret(native::Type::F64)
 //!     .build()?;
 //! io::println("pow(2, 10) = {}", pow.call(2.0, 10.0));   // 1024.0
 //! ```
 //!
-//! A library is opened with [`open`] (and friends); a `Function` is described
-//! with a runtime [builder](Builder) — `arg`/`ret`/`conv`/`variadic` — then
-//! `build`. `Type` and `CallConv` are reflected enums (`native::Type::I32`,
-//! `native::CallConv::SysV64`), matched and passed by value.
+//! A library is opened with [`open`] (and friends). A `Function` is described
+//! either by [`bind`](Lib)'s `fn(..) -> ..` turbofish (each type mapped to a
+//! native type automatically) or with a runtime [builder](Builder) —
+//! `arg`/`ret`/`conv`/`variadic` — then `build`. `Type` and `CallConv` are
+//! reflected enums (`native::Type::I32`, `native::CallConv::SysV64`), matched
+//! and passed by value.
 //!
 //! The native crate's handle types (`Library`/`Function`/`FunctionBuilder`) are
 //! thread-safe (`Arc`-backed, `Clone`), so they are wrapped in thin opaque xur
@@ -29,6 +35,7 @@ use std::os::raw::c_void;
 use std::sync::{Arc, Mutex};
 
 use facet::Facet;
+use xur_resolve::RtType;
 use xur_runtime::registry::RawSig;
 use xur_runtime::{Context, FloatValue, IntValue, Registry, RunResult, RuntimeError, Value};
 
@@ -172,6 +179,54 @@ fn from_native(v: ffi::Value) -> Value {
     }
 }
 
+/// Clones the `Lib` out of a receiver value (first arg of a raw method).
+fn lib_of(v: &Value) -> Option<ffi::Library> {
+    match v {
+        Value::Native(o) => o.with::<Lib, _>(|l| l.0.clone()),
+        _ => None,
+    }
+}
+
+/// Maps a xur [`RtType`] (from a `bind::<fn(..) -> ..>` turbofish) to the native
+/// C [`Type`](ffi::Type) it marshals as, mirroring [`to_native`]/[`from_native`]
+/// (a `str`/`bytes`/`*T` is passed as a pointer, a `bool` as an `i32`).
+fn rt_to_native_type(ty: &RtType) -> Result<ffi::Type, RuntimeError> {
+    use xur_resolve::{FloatKind, IntKind, PrimTy};
+    Ok(match ty {
+        RtType::Unit => ffi::Type::Void,
+        RtType::Ptr => ffi::Type::Pointer,
+        RtType::Prim(p) => match p {
+            PrimTy::Bool => ffi::Type::I32,
+            PrimTy::Str | PrimTy::Bytes => ffi::Type::Pointer,
+            PrimTy::Int(k) => match k {
+                IntKind::I8 => ffi::Type::I8,
+                IntKind::I16 => ffi::Type::I16,
+                IntKind::I32 => ffi::Type::I32,
+                IntKind::I64 => ffi::Type::I64,
+                IntKind::Isize => ffi::Type::isize(),
+                IntKind::U8 => ffi::Type::U8,
+                IntKind::U16 => ffi::Type::U16,
+                IntKind::U32 => ffi::Type::U32,
+                IntKind::U64 => ffi::Type::U64,
+                IntKind::Usize => ffi::Type::usize(),
+            },
+            PrimTy::Float(FloatKind::F32) => ffi::Type::F32,
+            PrimTy::Float(FloatKind::F64) => ffi::Type::F64,
+            PrimTy::Map | PrimTy::Record | PrimTy::Type => {
+                return Err(RuntimeError::new(format!(
+                    "`{}` has no native-FFI representation",
+                    p.name()
+                )));
+            }
+        },
+        other => {
+            return Err(RuntimeError::new(format!(
+                "`{other:?}` has no native-FFI representation (use a scalar, str, bytes or *T)"
+            )));
+        }
+    })
+}
+
 /// Shared body of `call` / `call_variadic`: marshal the trailing args against
 /// the function's fixed parameter types and invoke it.
 fn do_call(args: &[Value], variadic: bool) -> RunResult<Value> {
@@ -231,7 +286,44 @@ pub(crate) fn register(registry: &Registry) {
 
     {
         let mut lib = m.ty::<Lib>();
-        lib.named_method(
+        // Typed form: the signature is the `fn(..) -> ..` turbofish, read from
+        // `cx.type_args()` (carried through structured since the turbofish-types
+        // change). Each param/return `RtType` maps to a native `Type`, so the
+        // call site needs no `.arg()`/`.ret()` chain. Raw, because it needs the
+        // `Context` for the type args; raises on a missing symbol or a type with
+        // no FFI representation.
+        lib.raw_method_sig(
+            "bind",
+            RawSig::new().param("name", "str").returns("Func"),
+            |cx: &mut dyn Context, args: &[Value]| -> RunResult<Value> {
+                let lib = lib_of(&args[0])
+                    .ok_or_else(|| RuntimeError::new("the receiver is not a native Library"))?;
+                let Some(Value::Str(name)) = args.get(1) else {
+                    return Err(RuntimeError::new("bind(name): `name` must be a string"));
+                };
+                let (params, ret) = cx
+                    .type_args()
+                    .first()
+                    .and_then(|t| t.fn_signature())
+                    .ok_or_else(|| {
+                        RuntimeError::new(
+                            "bind::<fn(A, ..) -> R>(name): needs a function-type turbofish",
+                        )
+                    })?;
+                let mut fb = lib
+                    .function(&**name)
+                    .map_err(|e| RuntimeError::new(e.to_string()))?;
+                for p in params {
+                    fb = fb.arg(rt_to_native_type(p)?);
+                }
+                let func = fb
+                    .ret(rt_to_native_type(ret)?)
+                    .build()
+                    .map_err(|e| RuntimeError::new(e.to_string()))?;
+                xur_runtime::convert::into_value(cx, Func(func))
+            },
+        )
+        .named_method(
             "function",
             &["name"],
             |l: &Lib, name: xur_runtime::XurStr| -> Result<Builder, String> {

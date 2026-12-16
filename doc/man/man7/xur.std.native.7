@@ -6,25 +6,37 @@ xur.std.native \- call functions in a native shared library
 use std::native;
 
 let libc = native::open("libc.so.6")?;
-let strlen = libc.function("strlen")?
-    .arg(native::Type::Pointer)
-    .ret(native::Type::U64)
-    .build()?;
+
+// typed: the signature is the turbofish
+let strlen = libc.bind::<fn(str) -> u64>("strlen");
 io::println("{}", strlen.call("hello"));   // 5
+
+// dynamic: the signature is built at runtime
+let pow = libc.function("pow")?
+    .arg(native::Type::F64).arg(native::Type::F64).ret(native::Type::F64)
+    .build()?;
+io::println("{}", pow.call(2.0, 10.0));    // 1024
 .fi
 .SH DESCRIPTION
 .B std::native
 loads a native shared library
 .RB ( .so / .dll / .dylib )
-and calls its functions with a signature chosen at runtime, via the
+and calls its functions, via the
 .B native
-crate's ctypes\-style FFI. Open a library, describe a function's signature with a
-.BR Builder ,
-.B build
-it into a
-.BR Function ,
-and
-.BR call " it."
+crate's ctypes\-style FFI. There are two ways to describe a function's
+signature, both yielding the same callable
+.BR Function :
+.BR bind ,
+whose turbofish
+.B fn(A, ..) -> R
+is the signature (each type maps to a native type automatically); and
+.BR function ,
+a runtime
+.BR Builder
+.RB ( arg / ret / conv / variadic / build )
+for a signature not known at author time. Then
+.B call
+it.
 .PP
 .B Type
 and
@@ -51,12 +63,22 @@ The library if it is already loaded, without loading it.
 The main program itself.
 .SH "Library METHODS"
 .TP
+.B bind::<fn(A, ..) -> R>(name: str) -> Function
+Resolve
+.I name
+with the signature given in the turbofish, mapping each parameter and the
+return type to its native C type (a
+.B str
+passes as a pointer). The one-liner form; raises if the symbol is missing or a
+type has no FFI representation.
+.TP
 .B function(name: str) -> Result<Builder>
 Resolve the symbol
 .I name
-and start a signature builder for it;
+and start a runtime signature builder for it;
 .B Err
-if the symbol is missing.
+if the symbol is missing. The dynamic form, when the signature isn't known at
+author time.
 .TP
 .B symbol(name: str) -> Result<u64>
 The raw address of a symbol.

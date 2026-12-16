@@ -2,11 +2,18 @@
 //
 //     xur run example/native/call_libc.xur
 //
-// native::open loads a library; Library.function(name) starts a runtime
-// signature builder — arg/ret take native::Type values (a reflected enum:
-// native::Type::I32, ::F64, ::Pointer, ...), conv/variadic tune the ABI — and
-// build() resolves the symbol into a callable Function. Function.call marshals
-// the arguments by that signature (a xur str becomes a C string for the call).
+// native::open loads a library. There are two ways to describe a function's
+// signature, both yielding the same callable Function:
+//
+//   * bind::<fn(A, ..) -> R>(name) — the signature IS the turbofish; each type
+//     maps to a native C type automatically (a str passes as a C-string
+//     pointer). The one-liner form.
+//   * function(name).arg(..).ret(..).build() — the signature is chosen at
+//     runtime from native::Type values (a reflected enum: native::Type::I32,
+//     ::F64, ::Pointer, ...); conv/variadic tune the ABI. The dynamic form.
+//
+// Function.call then marshals the arguments by that signature and the return
+// value back.
 
 use std::env;
 use std::io;
@@ -24,21 +31,19 @@ fn main() -> Result<()> {
 
     let libc = native::open("libc.so.6")?;
 
-    // size_t strlen(const char *s): a pointer in, an unsigned word out. The
-    // string argument is marshalled to a NUL-terminated C buffer for the call.
-    let strlen = libc.function("strlen")?
-        .arg(native::Type::Pointer)
-        .ret(native::Type::U64)
-        .build()?;
+    // --- typed form: the signature is the turbofish ---
+
+    // size_t strlen(const char *s): the `str` maps to a C-string pointer, the
+    // `u64` return to an unsigned word.
+    let strlen = libc.bind::<fn(str) -> u64>("strlen");
     io::println("strlen(\"hello\") = {}", strlen.call("hello"));
 
     // int abs(int x).
-    let abs = libc.function("abs")?
-        .arg(native::Type::I32)
-        .ret(native::Type::I32)
-        .build()?;
+    let abs = libc.bind::<fn(i32) -> i32>("abs");
     io::println("abs(-42) = {}", abs.call(-42));
     io::println("  abs has signature {}", abs.signature());
+
+    // --- dynamic form: the signature is built at runtime ---
 
     // int toupper(int c): ASCII 'a' (97) -> 'A' (65).
     let toupper = libc.function("toupper")?
