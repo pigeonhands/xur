@@ -195,6 +195,23 @@ is called with the path, and returns its bytes or
 .B fs::read
 in it reads the disk, or the browser's workspace in the lab.
 .TP
+.B resources(read: fn(str) -> bytes?) -> Options
+Resolves an embedded resource
+.RB ( Assembly.GetManifestResourceStream )
+by name, the same shape as
+.BR reader :
+.I read
+returns the resource's bytes or
+.B None
+(it folds to unknown). Lets a decrypter that reads a key or blob from a manifest
+resource fold to a concrete value.
+.TP
+.B processor_count(n: i32) -> Options
+The value
+.B Environment.ProcessorCount
+folds to (with none it is unknown), so a predicate keyed on it collapses to a
+constant.
+.TP
 .B cctor(run: bool) -> Options
 Run static constructors as .NET does: a type's runs on its first use in the
 run (a static field of it read or written, a method of it run; the method's

@@ -32,7 +32,8 @@ mod step;
 
 use facet::Facet;
 use hao_vm::{
-    FileIo, Host, Limit, ObjectBuilder, OnMissing, StaticStore, Value, VmOptions, VmReport,
+    EnvProvider, FileIo, Host, Limit, ObjectBuilder, OnMissing, ResourceProvider, StaticStore,
+    Value, VmOptions, VmReport,
 };
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Registry, XurFn, XurStr};
@@ -166,6 +167,11 @@ type Reader = XurFn<fn(String) -> Option<Vec<u8>>>;
 struct RunSpec {
     files: HashMap<String, Vec<u8>>,
     reader: Option<Reader>,
+    /// Resolves an embedded resource by name: `fn(name) -> bytes?` (for
+    /// `Assembly.GetManifestResourceStream`); same shape as `reader`.
+    resources: Option<Reader>,
+    /// The value `Environment.ProcessorCount` folds to.
+    processor_count: Option<i32>,
     cctor: bool,
     budget: Option<usize>,
     /// Max nested in-module call depth before the run bails (runaway recursion).
@@ -212,8 +218,37 @@ impl FileIo for Files<'_> {
     }
 }
 
-/// Runs `method` with `args` and `spec` (static constructors run on first use
-/// if asked), explained on failure.
+/// Embedded-resource reads for a run (`Assembly.GetManifestResourceStream`),
+/// resolved by the `resources` callback; its error is kept and reported when the
+/// run ends.
+struct Resources<'a> {
+    reader: &'a Reader,
+    error: RefCell<Option<String>>,
+}
+
+impl ResourceProvider for Resources<'_> {
+    fn resource(&self, name: &str) -> Option<Vec<u8>> {
+        match self.reader.call(name.to_owned()) {
+            Ok(data) => data,
+            Err(e) => {
+                self.error.borrow_mut().get_or_insert(e.to_string());
+                None
+            }
+        }
+    }
+}
+
+/// The environment values a run folds (currently `Environment.ProcessorCount`).
+struct Env {
+    processor_count: i32,
+}
+
+impl EnvProvider for Env {
+    fn processor_count(&self) -> i32 {
+        self.processor_count
+    }
+}
+
 /// Builds the `VmOptions` from `spec` (files, limits, policy, and the transient
 /// `!Send` hooks), runs `call` inside them, then surfaces any script-callback
 /// error stashed during the run (override_op / on_step / pinvoke / a file read)
@@ -259,6 +294,15 @@ fn build_and_run<R>(
         error: RefCell::new(None),
     });
     options.host.pinvoke = pinvoke.as_ref().map(|p| p as &dyn hao_vm::ExternHandler);
+    let resources = spec.resources.as_ref().map(|reader| Resources {
+        reader,
+        error: RefCell::new(None),
+    });
+    options.host.resources = resources.as_ref().map(|r| r as &dyn ResourceProvider);
+    let env = spec
+        .processor_count
+        .map(|processor_count| Env { processor_count });
+    options.host.env = env.as_ref().map(|e| e as &dyn EnvProvider);
     // The opcode layer (override_op/disable), built transiently: the `Vm` and
     // its `!Send` override closures live only for this run. A closure's script
     // error is stashed in `machine_error` and surfaces after the run.
@@ -280,6 +324,9 @@ fn build_and_run<R>(
     }
     if let Some(e) = io.error.into_inner() {
         return Err(format!("reading a file: {e}"));
+    }
+    if let Some(e) = resources.and_then(|r| r.error.into_inner()) {
+        return Err(format!("reading a resource: {e}"));
     }
     Ok(out)
 }
@@ -454,6 +501,27 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             &["read"],
             |o: &Options, read: Reader| -> Options {
                 o.0.lock().unwrap().reader = Some(read);
+                o.clone()
+            },
+        )
+        // Resolves an embedded resource (`Assembly.GetManifestResourceStream`) by
+        // name: `fn(name) -> bytes?` (none: it folds to unknown). Lets a decrypter
+        // that reads a key/blob from a manifest resource fold to a concrete value.
+        .named_method(
+            "resources",
+            &["read"],
+            |o: &Options, read: Reader| -> Options {
+                o.0.lock().unwrap().resources = Some(read);
+                o.clone()
+            },
+        )
+        // The value `Environment.ProcessorCount` folds to (none: unknown) — so a
+        // predicate keyed on it collapses to a constant.
+        .named_method(
+            "processor_count",
+            &["n"],
+            |o: &Options, n: i32| -> Options {
+                o.0.lock().unwrap().processor_count = Some(n);
                 o.clone()
             },
         )

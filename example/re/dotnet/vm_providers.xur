@@ -1,0 +1,74 @@
+// Supply the environment values a run would otherwise have to guess, so an
+// environment-keyed decoder folds to a concrete value.
+//
+//     xur run example/re/dotnet/vm_providers.xur
+//
+// With no provider these BCL reads degrade to unknown (the result depending on
+// them is unknown too). Supply one and the run folds:
+//   vm::options().processor_count(n)   Environment.ProcessorCount -> n
+//   vm::options().resources(fn)        Assembly.GetManifestResourceStream(name),
+//                                      fn(name) -> bytes? (like options().reader)
+// A decrypter keyed on ProcessorCount, or one that reads a key from a manifest
+// resource, collapses to a constant you can then lift out.
+
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::vm;
+use std::re::dotnet::{AssemblyMethod, EnvironmentMethod, StreamMethod};
+
+// static class Work {
+//   static int Cores() => Environment.ProcessorCount;
+//   static int FirstResByte() => <asm>.GetManifestResourceStream("blob").ReadByte();
+// }
+fn build() -> Result<dotnet::Module> {
+    let sig = dotnet::sig;
+    let module = dotnet::new("VmProviders", "dll");
+    let work = dotnet::static_class(module, "VmProviders", "Work");
+
+    let c = dotnet::il::emitter();
+    module.emit_well_known_call(c, EnvironmentMethod::GetProcessorCount)?;
+    c.ret();
+    work.add_method(dotnet::public_static_method(
+        "Cores",
+        sig::method_static(sig::int32(), []),
+        c.finish(),
+    ));
+
+    // The receiver assembly is ignored by the interpreter, so ldnull stands in.
+    let r = dotnet::il::emitter();
+    r.ldnull();
+    r.ldstr("blob");
+    module.emit_well_known_call(r, AssemblyMethod::GetManifestResourceStream)?;
+    module.emit_well_known_call(r, StreamMethod::ReadByte)?;
+    r.ret();
+    work.add_method(dotnet::public_static_method(
+        "FirstResByte",
+        sig::method_static(sig::int32(), []),
+        r.finish(),
+    ));
+
+    module.add_type(work);
+    Ok(module)
+}
+
+fn main() -> Result<()> {
+    let module = build()?;
+    let cores = module.find_method("VmProviders.Work", "Cores")?;
+    let first = module.find_method("VmProviders.Work", "FirstResByte")?;
+
+    // Environment.ProcessorCount: unknown without a value, folds with one.
+    io::println("Cores() with no provider = {}", vm::run_method(cores, []));
+    let r = vm::run_method_with(cores, [], vm::options().processor_count(8))?;
+    io::println("Cores() with processor_count(8) = {}", r);
+
+    // A manifest resource: resolved by the resources callback, read a byte.
+    io::println("FirstResByte() with no provider = {}", vm::run_method(first, []));
+    let opts = vm::options().resources(|name| {
+        io::println("  the run asked for resource {}", name);
+        Some(b"\x2a\x01")
+    });
+    let r = vm::run_method_with(first, [], opts)?;
+    io::println("FirstResByte() with resources = {}", r);
+
+    Ok(())
+}

@@ -1060,6 +1060,24 @@ the run stopped on a disabled `add`
     );
 }
 
+// Environment providers: ProcessorCount and a manifest resource.
+#[test]
+fn re_dotnet_vm_providers_example_runs() {
+    assert_eq!(
+        run_files(&[(
+            "example/re/dotnet/vm_providers.xur",
+            include_str!("../../../example/re/dotnet/vm_providers.xur"),
+        )]),
+        Ok("Cores() with no provider = None
+Cores() with processor_count(8) = Value::I32(8)
+FirstResByte() with no provider = None
+  the run asked for resource blob
+FirstResByte() with resources = Value::I32(42)
+"
+        .into())
+    );
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn re_proc_examples_run() {
