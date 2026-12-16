@@ -1,0 +1,52 @@
+// Apply an obfuscation protection to only *some* methods, with a Scope.
+//
+//     xur run example/re/dotnet/obf_scope.xur
+//
+// Obfuscator.add_for(protection, scope) runs a protection against just the
+// methods a Scope selects — useful for a heavy pass like VM virtualization that
+// you only want on a few hand-picked methods. A scope is scope_all(),
+// scope_named(name), or scope_matching(fn(method) -> bool), where `method` is a
+// MethodInfo { name, type_name, is_public, is_static }.
+
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::obf;
+
+fn main() -> Result<()> {
+    let sig = dotnet::sig;
+    let module = dotnet::new("ScopeDemo", "dll");
+    let program = dotnet::static_class(module, "ScopeDemo", "Program");
+
+    // Two int(int) methods the VM protection could virtualize. We virtualize
+    // only `Hot` and leave `Cold` as plain IL.
+    for name in ["Hot", "Cold"] {
+        let body = {
+            let e = dotnet::il::emitter();
+            e.ldarg(0);
+            e.ret();
+            e.finish()
+        };
+        program.add_method(dotnet::public_static_method(
+            name, sig::method_static(sig::int32(), [sig::int32()]), body));
+    }
+    module.add_type(program);
+
+    // Virtualize only methods named "Hot" (a predicate scope). The predicate is
+    // called once per method with its MethodInfo.
+    let o = obf::new()
+        .add_for(
+            obf::Protection::Vm(obf::Vm {}),
+            obf::scope_matching(|m| m.name == "Hot"))
+        // The count reported here shows the scope worked: 1 method, not 2.
+        .on_progress(|e| {
+            match e {
+                obf::ProgressEvent::Report { count, detail } => io::println("  {} {}", count, detail),
+                _ => {}
+            }
+        });
+    o.obfuscate(module)?;
+
+    // Only Hot virtualizes; Cold still returns its argument as plain IL.
+    io::println("{}", dotnet::parse(o.write(module)?)?.to_csharp());
+    Ok(())
+}

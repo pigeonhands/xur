@@ -1104,6 +1104,19 @@ fn re_dotnet_obf_example_runs() {
     );
 }
 
+// Scoped protection (add_for + scope_matching): the predicate runs per method,
+// so this catches a regression in the Scope/MethodInfo projection too.
+#[test]
+fn re_dotnet_obf_scope_example_runs() {
+    assert!(
+        run_files(&[(
+            "example/re/dotnet/obf_scope.xur",
+            include_str!("../../../example/re/dotnet/obf_scope.xur"),
+        )])
+        .is_ok()
+    );
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn re_proc_examples_run() {

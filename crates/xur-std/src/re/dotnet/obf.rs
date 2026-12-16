@@ -39,6 +39,43 @@ type XurPass = XurFn<fn(super::DotnetModule)>;
 /// module being obfuscated (it is locked for the duration).
 type ObfProgress = XurFn<fn(hao_obf::pipeline::ProgressEvent)>;
 
+/// A method, as seen by a [`scope_matching`] predicate — a flat projection of
+/// hao's `Entry<Method>` (which is `!Send` and can't cross the boundary).
+#[derive(Facet, Clone)]
+struct MethodInfo {
+    /// The simple method name.
+    name: String,
+    /// The declaring type's full name (`Namespace.Type`), empty if detached.
+    type_name: String,
+    is_public: bool,
+    is_static: bool,
+}
+
+/// A method-selection predicate for [`Obfuscator::add_for`]: which methods a
+/// scoped protection applies to. Built with [`scope_all`]/[`scope_named`]/
+/// [`scope_matching`]; the real hao `Scope` is built from this inside the run.
+#[derive(Clone)]
+enum ScopeKind {
+    All,
+    Named(String),
+    Matching(XurFn<fn(MethodInfo) -> bool>),
+}
+
+/// The script-facing scope value (opaque; see [`ScopeKind`]).
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+pub struct Scope(ScopeKind);
+
+impl std::fmt::Display for Scope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            ScopeKind::All => f.write_str("Scope::all"),
+            ScopeKind::Named(n) => write!(f, "Scope::named({n})"),
+            ScopeKind::Matching(_) => f.write_str("Scope::matching"),
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 struct ObfSpec {
     all: bool,
@@ -49,6 +86,9 @@ struct ObfSpec {
     unsorted_tables: bool,
     decoy_stream: bool,
     passes: Vec<BuiltinProtection>,
+    /// Scoped protections: each runs only against the methods its `ScopeKind`
+    /// selects (see `add_for`).
+    scoped: Vec<(BuiltinProtection, ScopeKind)>,
     /// Script-defined protections: `(name, callback)`. Each is called with the
     /// module after the built-in passes run.
     xur_passes: Vec<(String, XurPass)>,
@@ -80,9 +120,49 @@ fn push(o: &Obfuscator, pass: BuiltinProtection) -> Obfuscator {
     o.clone()
 }
 
+/// Builds the real hao `Scope` from a `ScopeKind`. A `Matching` predicate calls
+/// the script with each method projected to a [`MethodInfo`]; a callback error
+/// is stashed in `pred_err` (the predicate must return a `bool`) and surfaced
+/// after the run, with the method treated as non-matching meanwhile.
+fn hao_scope(kind: &ScopeKind, pred_err: &Arc<Mutex<Option<String>>>) -> hao_obf::pipeline::Scope {
+    use hao_obf::pipeline::Scope;
+    match kind {
+        ScopeKind::All => Scope::all(),
+        ScopeKind::Named(name) => Scope::named(name.clone()),
+        ScopeKind::Matching(body) => {
+            let body = body.clone();
+            let pred_err = pred_err.clone();
+            Scope::matching(move |m| {
+                let method = m.get();
+                let info = MethodInfo {
+                    name: method.name.clone(),
+                    type_name: method
+                        .declaring_type
+                        .upgrade()
+                        .map(|t| t.get().full_name())
+                        .unwrap_or_default(),
+                    is_public: method.is_public(),
+                    is_static: method.is_static(),
+                };
+                match body.call(info) {
+                    Ok(matched) => matched,
+                    Err(e) => {
+                        let mut slot = pred_err.lock().unwrap();
+                        if slot.is_none() {
+                            *slot = Some(e.to_string());
+                        }
+                        false
+                    }
+                }
+            })
+        }
+    }
+}
+
 /// Builds the real `hao_obf::Obfuscator` from the thread-safe spec. Each
 /// `BuiltinProtection` is itself a `Protection`, so it is added directly.
-fn build(s: &ObfSpec) -> hao_obf::Obfuscator {
+/// `pred_err` receives any error raised by a scoped `Matching` predicate.
+fn build(s: &ObfSpec, pred_err: &Arc<Mutex<Option<String>>>) -> hao_obf::Obfuscator {
     let mut o = if s.all {
         hao_obf::Obfuscator::all()
     } else {
@@ -102,6 +182,9 @@ fn build(s: &ObfSpec) -> hao_obf::Obfuscator {
     }
     for pass in &s.passes {
         o = o.add_protection(pass.clone());
+    }
+    for (pass, kind) in &s.scoped {
+        o = o.add_protection_for(pass.clone(), hao_scope(kind, pred_err));
     }
     o
 }
@@ -134,7 +217,17 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 seed: Some(seed),
                 ..Default::default()
             })
-        });
+        })
+        // Scopes for `Obfuscator.add_for` — which methods a protection targets.
+        .function("scope_all", || Scope(ScopeKind::All))
+        .named_function("scope_named", &["name"], |name: XurStr| {
+            Scope(ScopeKind::Named(name.to_string()))
+        })
+        .named_function(
+            "scope_matching",
+            &["predicate"],
+            |predicate: XurFn<fn(MethodInfo) -> bool>| Scope(ScopeKind::Matching(predicate)),
+        );
 
     {
         let mut ty = obf.ty::<Obfuscator>();
@@ -142,6 +235,17 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "add",
             &["protection"],
             |o: &Obfuscator, p: BuiltinProtection| push(o, p),
+        )
+        // Add a protection that runs only against the methods a `Scope` selects
+        // (see `scope_all`/`scope_named`/`scope_matching`) — e.g. apply the heavy
+        // VM virtualization to a few hand-picked methods instead of everything.
+        .named_method(
+            "add_for",
+            &["protection", "scope"],
+            |o: &Obfuscator, p: BuiltinProtection, scope: Scope| -> Obfuscator {
+                o.0.lock().unwrap().scoped.push((p, scope.0));
+                o.clone()
+            },
         )
         .named_method("with_seed", &["seed"], |o: &Obfuscator, seed: u64| {
             o.0.lock().unwrap().seed = Some(seed);
@@ -193,7 +297,10 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 (|| {
                     // Clone the spec so the lock is released before the passes run.
                     let spec = o.0.lock().unwrap().clone();
-                    let built = build(&spec);
+                    // A scoped `Matching` predicate can't abort hao mid-run, so its
+                    // error is stashed here and surfaced once the run ends.
+                    let pred_err = Arc::new(Mutex::new(None));
+                    let built = build(&spec, &pred_err);
                     let report = {
                         let mut m = module.0.lock().unwrap();
                         // Always route through `obfuscate_with` (so the Report is
@@ -217,6 +324,10 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                         }
                         report
                     };
+                    // A scope predicate that raised aborts the whole operation.
+                    if let Some(err) = pred_err.lock().unwrap().take() {
+                        return Err(format!("scope predicate: {err}"));
+                    }
                     // Then the script-defined protections, over the (unlocked) module.
                     for (name, body) in &spec.xur_passes {
                         body.call(module.clone())
@@ -232,7 +343,10 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "write",
             &["module"],
             |o: &Obfuscator, module: super::DotnetModule| -> Result<Vec<u8>, String> {
-                let built = build(&o.0.lock().unwrap());
+                // `write` only runs the protections' write-time hooks, never a
+                // scope predicate, so the error stash here stays unused.
+                let pred_err = Arc::new(Mutex::new(None));
+                let built = build(&o.0.lock().unwrap(), &pred_err);
                 let m = module.0.lock().unwrap();
                 built.write(&m).map_err(error_text)
             },
@@ -254,6 +368,11 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 .unwrap_or_default()
         });
     }
+
+    // A `Scope` is opaque (it may hold a script predicate); `MethodInfo` is the
+    // reflected record a `scope_matching` predicate receives.
+    obf.ty::<Scope>();
+    obf.shape_ty::<MethodInfo>();
 
     // hao-obf's reflected config records/enums (Constants, Rename, ControlFlow,
     // Mode, NameMode, ProgressEvent, BuiltinProtection). `BuiltinProtection` is

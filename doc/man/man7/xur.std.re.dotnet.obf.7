@@ -45,6 +45,22 @@ What a run reports
 .I protection
 as, such as
 .BR \(dqconstants\(dq ", " \(dqcontrol\-flow\(dq " or " \(dqtypescramble\(dq .
+.TP
+.B scope_all() -> Scope
+.TQ
+.B scope_named(name: str) -> Scope
+.TQ
+.B scope_matching(predicate: fn(MethodInfo) -> bool) -> Scope
+A method selection for
+.BR add_for :
+every method, only those whose simple name equals
+.IR name ,
+or only those for which
+.I predicate
+returns true. The predicate is called once per method with a
+.B MethodInfo
+.RB ( name ", " type_name ", " is_public ", " is_static );
+an error it raises aborts the run.
 .SH "Obfuscator METHODS"
 .TP
 .B add(protection: Protection) -> Obfuscator
@@ -61,6 +77,15 @@ and
 with the
 .B re\-dotnet\-obf\-integrity
 feature). Chainable.
+.TP
+.B add_for(protection: Protection, scope: Scope) -> Obfuscator
+Add a protection that runs only against the methods
+.I scope
+selects (see
+.BR scope_all / scope_named / scope_matching )
+\(em e.g. apply the heavy
+.B Vm
+virtualization to a few hand\-picked methods. Chainable.
 .TP
 .B add_xur_protection(name: str, body: fn(Module)) -> Obfuscator
 Add a script\-defined pass; `body` is called with the module after the built\-ins.
