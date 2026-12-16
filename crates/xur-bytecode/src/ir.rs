@@ -129,9 +129,14 @@ pub enum RecordFields {
 /// A type argument of a call, as in `type_name::<T>()`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeArg {
-    /// A type known when the code was lowered: its name, and the struct,
-    /// enum or native type it is, if any.
-    Named { name: String, def: Option<DefId> },
+    /// A type known when the code was lowered: its name, the struct, enum or
+    /// native type it is (if any), and the full structured type (`fn(..) ->
+    /// ..`, tuples, `*T`, …) so native code can inspect a turbofish argument.
+    Named {
+        name: String,
+        def: Option<DefId>,
+        ty: RtType,
+    },
     /// The caller's type parameter with this index.
     Param(u32),
     /// `@`: record mode — values are coerced to records, and `T::new()`

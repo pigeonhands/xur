@@ -13,6 +13,10 @@ pub struct TypeRef {
     pub name: String,
     /// The struct, enum or native type it names, if any.
     pub def: Option<DefId>,
+    /// The full structured type when known — e.g. a turbofish `fn(A) -> B`,
+    /// a tuple or `*T`. `None` for a `TypeRef` built without structural
+    /// information (such as one inferred from a runtime value).
+    pub ty: Option<RtType>,
 }
 
 impl TypeRef {
@@ -21,6 +25,7 @@ impl TypeRef {
         Self {
             name: name.into(),
             def: None,
+            ty: None,
         }
     }
 
@@ -30,11 +35,27 @@ impl TypeRef {
         Self {
             name: "@".to_owned(),
             def: None,
+            ty: None,
         }
     }
 
     pub fn is_record(&self) -> bool {
         self.name == "@" && self.def.is_none()
+    }
+
+    /// The full structured type, if it was carried through (e.g. from a
+    /// turbofish type argument).
+    pub fn structured(&self) -> Option<&RtType> {
+        self.ty.as_ref()
+    }
+
+    /// If this names a function type `fn(A, B) -> C`, its parameter types
+    /// and return type.
+    pub fn fn_signature(&self) -> Option<(&[RtType], &RtType)> {
+        match &self.ty {
+            Some(RtType::Fn { params, ret }) => Some((params, ret)),
+            _ => None,
+        }
     }
 }
 

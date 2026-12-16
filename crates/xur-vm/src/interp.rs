@@ -683,6 +683,7 @@ impl<'s> Interp<'s> {
                 Some(TypeRef {
                     name: name.to_string(),
                     def: Some(def),
+                    ty: None,
                 })
             }
             Value::Native(object) => {
@@ -690,6 +691,7 @@ impl<'s> Interp<'s> {
                 Some(TypeRef {
                     name: name.to_owned(),
                     def: None,
+                    ty: None,
                 })
             }
             Value::NativeEnum(ne) => {
@@ -697,6 +699,7 @@ impl<'s> Interp<'s> {
                 Some(TypeRef {
                     name: name.to_owned(),
                     def: None,
+                    ty: None,
                 })
             }
             _ => None,
@@ -1289,9 +1292,10 @@ fn resolve_type_args(frame: &Frame, type_args: &[TypeArg]) -> Vec<TypeRef> {
     type_args
         .iter()
         .map(|arg| match arg {
-            TypeArg::Named { name, def } => TypeRef {
+            TypeArg::Named { name, def, ty } => TypeRef {
                 name: name.clone(),
                 def: *def,
+                ty: Some(ty.clone()),
             },
             TypeArg::Param(index) => frame
                 .type_args

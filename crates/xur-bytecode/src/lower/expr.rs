@@ -513,6 +513,7 @@ impl Lowerer<'_> {
         TypeArg::Named {
             name: crate::type_name(self.resolutions, ty),
             def: crate::type_def(self.resolutions, ty),
+            ty: self.rt_type(ty).unwrap_or(RtType::Any),
         }
     }
 

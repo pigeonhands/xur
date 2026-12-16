@@ -29,6 +29,64 @@ fn listing(src: &str, name: &str) -> String {
     display_function(&function, resolutions)
 }
 
+/// Lowers function `name` in `src` to its bytecode `Function`.
+fn lower_fn(src: &str, name: &str) -> crate::ir::Function {
+    let loader = MemoryFileLoader::new([("main.xur", src)]);
+    let (program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(loader),
+        Box::new(xur_std::registry()),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:#?}");
+    let resolutions = program.resolutions();
+    let root = resolutions.module_defs[program.krate.root.0];
+    let Some(Res::Def(DefKind::Fn, def)) =
+        resolutions.lookup(root, Namespace::Value, Symbol::intern(name))
+    else {
+        panic!("no function `{name}`");
+    };
+    let items = ItemIndex::new(&program);
+    lower(&program, &items, def).expect("a function")
+}
+
+#[test]
+fn turbofish_carries_structured_function_type() {
+    use crate::ir::{InstKind, TypeArg};
+    use xur_resolve::RtType;
+
+    // A turbofish `fn(..) -> ..` type argument must reach native code with its
+    // structure intact, not flattened to just the display string.
+    let function = lower_fn("fn f() { std::any::type_name::<fn(i32) -> str>(); }", "f");
+    let type_args = function
+        .blocks
+        .iter()
+        .flat_map(|b| &b.insts)
+        .find_map(|inst| match &inst.kind {
+            InstKind::Call { type_args, .. } | InstKind::CallStatic { type_args, .. }
+                if !type_args.is_empty() =>
+            {
+                Some(type_args.clone())
+            }
+            _ => None,
+        })
+        .expect("a call carrying a type argument");
+
+    let TypeArg::Named { name, ty, .. } = &type_args[0] else {
+        panic!("expected a named type argument, got {:?}", type_args[0]);
+    };
+    // The display string still works for existing consumers…
+    assert_eq!(name, "fn(i32) -> str");
+    // …and the structured type is now carried through as well.
+    let RtType::Fn { params, ret } = ty else {
+        panic!("expected a structured fn type, got {ty:?}");
+    };
+    assert_eq!(params.len(), 1);
+    assert!(matches!(params[0], RtType::Prim(_)));
+    assert!(matches!(**ret, RtType::Prim(_)));
+}
+
 #[test]
 fn arithmetic() {
     insta_like(

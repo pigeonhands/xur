@@ -33,6 +33,7 @@ impl Interp<'_> {
                 ty: TypeRef {
                     name: xur_bytecode::type_name(resolutions, &field.ty),
                     def: xur_bytecode::type_def(resolutions, &field.ty),
+                    ty: xur_bytecode::rt_type(resolutions, &field.ty),
                 },
                 attrs: &field.attrs,
             })
