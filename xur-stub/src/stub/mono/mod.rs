@@ -17,6 +17,7 @@
 use facet::Facet;
 
 mod dispatch;
+mod field;
 mod proxy;
 
 use xur_runtime::convert::into_value;
@@ -184,6 +185,7 @@ pub(crate) fn register(registry: &Registry) {
         register_runtime(m);
         register_method_ptr(m);
         register_object(m);
+        field::register_field(m);
     });
 }
 
