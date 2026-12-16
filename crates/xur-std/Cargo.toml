@@ -47,6 +47,9 @@ re-dotnet-obf     = ["re-dotnet", "dep:hao-obf"]
 # The integrity protection pulls in crypto (rsa/sha2/rand); gated so it can be
 # left out where that can't build (e.g. wasm).
 re-dotnet-obf-integrity = ["re-dotnet-obf", "hao-obf/integrity"]
+# Strong-name signing on the obfuscation write path; pulls in crypto (rsa/sha),
+# so gated like integrity.
+re-dotnet-obf-signing = ["re-dotnet-obf", "hao-obf/signing"]
 re-dotnet-deob    = ["re-dotnet", "dep:hao-deob", "dep:hao-vm"]
 # Assemblies from NuGet, into memory (std::http's transport, inflate).
 re-dotnet-nuget   = ["re-dotnet", "http-api", "dep:miniz_oxide"]

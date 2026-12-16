@@ -96,6 +96,10 @@ struct ObfSpec {
     /// The report of the last `obfuscate` run (recorded name changes), for
     /// `report`/`symbols_map`. `None` until the pipeline has run.
     report: Option<hao_obf::Report>,
+    /// A strong-name key for the write path (see `with_signing_key`), parsed
+    /// once at set time.
+    #[cfg(feature = "re-dotnet-obf-signing")]
+    signing_key: Option<hao::dotnet::SnkKey>,
 }
 
 /// An obfuscation pipeline: start from [`new`] (empty) or [`all`] (the default
@@ -182,6 +186,10 @@ fn build(s: &ObfSpec, pred_err: &Arc<Mutex<Option<String>>>) -> hao_obf::Obfusca
     }
     for (pass, kind) in &s.scoped {
         o = o.add_protection_for(pass.clone(), hao_scope(kind, pred_err));
+    }
+    #[cfg(feature = "re-dotnet-obf-signing")]
+    if let Some(key) = &s.signing_key {
+        o = o.with_signing_key(key.clone());
     }
     o
 }
@@ -383,6 +391,21 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 .map(|r| r.symbols_map())
                 .unwrap_or_default()
         });
+
+        // Strong-name signing (behind `re-dotnet-obf-signing`): the write path
+        // signs with the given `.snk` blob (a full private key signs for real; a
+        // public blob delay-signs). The key is parsed once here, so a bad blob
+        // fails now rather than at `write`.
+        #[cfg(feature = "re-dotnet-obf-signing")]
+        ty.named_method(
+            "with_signing_key",
+            &["snk"],
+            |o: &Obfuscator, snk: Vec<u8>| -> Result<Obfuscator, String> {
+                let key = hao::dotnet::SnkKey::from_snk(&snk).map_err(error_text)?;
+                o.0.lock().unwrap().signing_key = Some(key);
+                Ok(o.clone())
+            },
+        );
     }
 
     // A `Scope` is opaque (it may hold a script predicate); `MethodInfo` is the
@@ -402,4 +425,42 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         submodule_of,
         &[<BuiltinProtection as Facet>::SHAPE],
     );
+}
+
+#[cfg(all(test, feature = "re-dotnet-obf-signing"))]
+mod signing_tests {
+    use super::*;
+
+    /// A minimal CAPI `PUBLICKEYBLOB` (`sn -p` shape) with a 1024-bit modulus:
+    /// a public key delay-signs, so no real key material or external tool is
+    /// needed. Layout per `SnkKey::from_snk`: BLOBHEADER(8), RSAPUBKEY
+    /// (magic/bitlen/pubexp), then the modulus.
+    fn public_blob() -> Vec<u8> {
+        let mut b = vec![0x06, 0x02, 0x00, 0x00]; // PUBLICKEYBLOB, v2, reserved
+        b.extend_from_slice(&0x2400u32.to_le_bytes()); // CALG_RSA_SIGN
+        b.extend_from_slice(&0x3141_5352u32.to_le_bytes()); // "RSA1"
+        b.extend_from_slice(&1024u32.to_le_bytes()); // bitlen
+        b.extend_from_slice(&65537u32.to_le_bytes()); // pubexp
+        b.extend_from_slice(&[0xFF; 128]); // modulus (1024 bits)
+        b
+    }
+
+    #[test]
+    fn signing_key_parses_and_wires_into_build() {
+        let blob = public_blob();
+        let key = hao::dotnet::SnkKey::from_snk(&blob).expect("public SNK blob parses");
+        // The spec's signing branch builds without panicking (the real signing
+        // effect on the written image is hao-obf's own tested concern).
+        let spec = ObfSpec {
+            signing_key: Some(key),
+            ..Default::default()
+        };
+        let pred_err = Arc::new(Mutex::new(None));
+        let _ = build(&spec, &pred_err);
+    }
+
+    #[test]
+    fn bad_signing_blob_is_rejected() {
+        assert!(hao::dotnet::SnkKey::from_snk(b"not a key").is_err());
+    }
 }

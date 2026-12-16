@@ -98,6 +98,14 @@ preset alike, so
 .B all().remove(..)
 subtracts one default. Chainable.
 .TP
+.B with_signing_key(snk: bytes) -> Obfuscator
+Strong\-name sign the written image with a CAPI
+.B .snk
+blob (a full private key signs for real; a public blob delay\-signs). The blob
+is parsed now, so a bad one errors here. Needs the
+.B re\-dotnet\-obf\-signing
+feature (pulls in crypto). Chainable.
+.TP
 .B add_xur_protection(name: str, body: fn(Module)) -> Obfuscator
 Add a script\-defined pass; `body` is called with the module after the built\-ins.
 .TP
