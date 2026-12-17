@@ -663,7 +663,8 @@ cargo fmt --check
 ### Profiling
 
 The `profiling` feature builds an in-process CPU profiler (no `perf`/root
-needed). Set `XUR_PROFILE` to an output path; the extension picks the format —
+needed). It works on Unix only; on other platforms the feature builds but
+does nothing. Set `XUR_PROFILE` to an output path; the extension picks the format —
 `.svg` (flamegraph), `.folded` (collapsed stacks), or `.json` (a self-time
 ranking plus folded stacks):
 
