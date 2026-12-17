@@ -5999,6 +5999,7 @@ dependencies = [
  "xur-runtime",
  "xur-span",
  "xur-std",
+ "xur-types",
 ]
 
 [[package]]

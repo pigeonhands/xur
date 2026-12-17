@@ -1,8 +1,16 @@
-use xur_ast::{FnRetTy, PatKind, VariantData};
-use xur_bytecode::{ItemIndex, ItemRef, type_name};
-use xur_resolve::{DefKind, Res, Resolutions};
+//! Hover: what a name refers to, and the inferred types of variables,
+//! fields and method calls.
+
+use xur_ast::visit::{self, Visitor};
+use xur_ast::{Expr, ExprKind, FnRetTy, NodeId, PatKind, VariantData};
+use xur_bytecode::type_name;
+use xur_resolve::{DefKind, ItemIndex, ItemRef, Program, Res, Resolutions};
 use xur_runtime::Registry;
-use xur_span::SourceMap;
+use xur_span::{SourceMap, Span};
+use xur_types::MethodRes;
+
+use crate::state::AnalysisState;
+use crate::util::name_at_offset;
 
 pub fn describe(
     res: Res,
@@ -186,4 +194,145 @@ pub fn raw_signature(sig: &xur_runtime::registry::RawSig, registry: &Registry) -
         ),
         None => format!("({})", params.join(", ")),
     }
+}
+
+/// What hovering at `offset` shows, as Markdown, and the span it is about:
+/// a method's signature for the receiver's type, a field's or variable's
+/// type, or what a name refers to.
+pub fn hover_at(state: &AnalysisState, offset: usize) -> Option<(String, Span)> {
+    let program = &state.program;
+    let resolutions = program.resolutions();
+    let sm = &program.krate.source_map;
+
+    match node_at(program, offset) {
+        Some(Node::Method { id, name, span }) => {
+            let method = state.types.method(id)?;
+            return Some((fenced(&method_signature(state, method, &name)), span));
+        }
+        Some(Node::Field {
+            id,
+            name,
+            base,
+            span,
+        }) => {
+            let ty = state.types.expr_ty(id)?;
+            let owner = state
+                .types
+                .expr_ty(base)
+                .filter(|t| !t.is_unknown())
+                .map(|t| format!("{}.", state.ty_str(t)))
+                .unwrap_or_default();
+            return Some((
+                fenced(&format!("{owner}{name}: {}", state.ty_str(ty))),
+                span,
+            ));
+        }
+        None => {}
+    }
+
+    let name = name_at_offset(program, offset)?;
+    let res = *resolutions.res.get(&name.id)?;
+    if let Res::Local(binding) = res {
+        let ident = resolutions.locals.get(&binding)?;
+        let ty = state
+            .types
+            .pat_ty(binding)
+            .map_or_else(|| "_".to_owned(), |t| state.ty_str(t));
+        return Some((fenced(&format!("let {}: {ty}", ident.name)), name.span));
+    }
+    let mut value = fenced(&describe(
+        res,
+        resolutions,
+        &state.items,
+        &state.registry,
+        sm,
+    ));
+    // Reflected types and variants carry facet `///` docs; render them as
+    // Markdown prose below the signature fence.
+    if let Some(doc) = doc_for(res, resolutions, &state.registry) {
+        value.push_str("\n\n");
+        value.push_str(&doc);
+    }
+    Some((value, name.span))
+}
+
+fn fenced(code: &str) -> String {
+    format!("```xur\n{code}\n```")
+}
+
+/// `fn Option<str>.unwrap() -> str`: the method with the receiver's type
+/// arguments filled in.
+fn method_signature(state: &AnalysisState, method: &MethodRes, name: &str) -> String {
+    let params: Vec<String> = method
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, ty)| match method.param_names.get(i) {
+            Some(n) if !n.is_empty() => format!("{n}: {}", state.ty_str(ty)),
+            _ => state.ty_str(ty),
+        })
+        .collect();
+    let receiver = state.ty_str(&method.receiver);
+    let ret = match method.ret {
+        xur_types::Ty::Unit => String::new(),
+        ref ty => format!(" -> {}", state.ty_str(ty)),
+    };
+    format!("fn {receiver}.{name}({}){ret}", params.join(", "))
+}
+
+/// A method name or field name in an expression.
+enum Node {
+    Method {
+        id: NodeId,
+        name: String,
+        span: Span,
+    },
+    Field {
+        id: NodeId,
+        name: String,
+        base: NodeId,
+        span: Span,
+    },
+}
+
+/// The innermost method or field name at `offset`.
+fn node_at(program: &Program, offset: usize) -> Option<Node> {
+    struct Finder {
+        offset: usize,
+        found: Option<Node>,
+    }
+    impl<'ast> Visitor<'ast> for Finder {
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            let contains = |span: Span| span.start <= self.offset && self.offset < span.end;
+            match &expr.kind {
+                ExprKind::MethodCall(call) if contains(call.seg.ident.span) => {
+                    self.found = Some(Node::Method {
+                        id: expr.id,
+                        name: call.seg.ident.name.to_string(),
+                        span: call.seg.ident.span,
+                    });
+                }
+                ExprKind::Field(base, ident) if contains(ident.span) => {
+                    self.found = Some(Node::Field {
+                        id: expr.id,
+                        name: ident.name.to_string(),
+                        base: base.id,
+                        span: ident.span,
+                    });
+                }
+                _ => {}
+            }
+            visit::walk_expr(self, expr);
+        }
+    }
+    let mut finder = Finder {
+        offset,
+        found: None,
+    };
+    for module in &program.krate.modules {
+        if module.ast.span.start <= offset && offset <= module.ast.span.end {
+            finder.visit_module(module.ast);
+        }
+    }
+    finder.found
 }

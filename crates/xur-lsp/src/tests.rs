@@ -1,10 +1,15 @@
+//! The server's analyses, run on programs loaded from memory.
+//!
 //! Cross-file analysis for static-string `std::import`s: a
 //! `const m = std::import("./other.xur")` makes `m::Item` resolve into
-//! `other.xur`, so navigation and completion reach across files.
+//! `other.xur`, so navigation and completion reach across files. Hover and
+//! inlay hints show the types `xur-types` infers.
 
 use super::*;
+use crate::state::AnalysisState;
+use crate::{hover, inlay};
 use std::path::Path;
-use xur_span::MemoryFileLoader;
+use xur_span::{MemoryFileLoader, Span};
 
 /// The module the example `example/lang/main.xur` imports, trimmed to the
 /// public and private items the tests exercise.
@@ -166,32 +171,161 @@ fn missing_import_is_diagnosed_at_the_path_literal() {
     );
 }
 
+/// The analysis of the single file `/proj/main.xur` with `src`.
+fn analyze(src: &str) -> AnalysisState {
+    let registry = Arc::new(xur_std::registry());
+    let loader = Box::new(MemoryFileLoader::new([("/proj/main.xur", src)]));
+    let natives = Box::new(Arc::clone(&registry));
+    let (program, _) = Program::load(
+        Path::new("/proj/main.xur"),
+        loader,
+        natives,
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    AnalysisState::new(program, registry)
+}
+
+/// The hover text at the first `needle` in main.xur, `at` bytes into it.
+fn hover_text(state: &AnalysisState, needle: &str, at: usize) -> String {
+    let offset = offset_of(&state.program, "main.xur", needle) + at;
+    let (text, _) = hover::hover_at(state, offset).expect("a hover");
+    text
+}
+
+/// Each inlay hint in main.xur as the source text up to it and its label:
+/// `("    let s", ": str")`.
+fn hints(state: &AnalysisState) -> Vec<(String, String)> {
+    let main = uri("/proj/main.xur");
+    let sf = find_file_by_uri(&state.program.krate.source_map, &main).unwrap();
+    let hints = inlay::inlay_hints(state, &main).unwrap();
+    hints
+        .into_iter()
+        .map(|h| {
+            let offset = position_to_offset(sf, h.position).unwrap() - sf.start;
+            let line_start = sf.src[..offset].rfind('\n').map_or(0, |i| i + 1);
+            let label = match h.label {
+                InlayHintLabel::String(s) => s,
+                InlayHintLabel::LabelParts(_) => unreachable!(),
+            };
+            (sf.src[line_start..offset].to_owned(), label)
+        })
+        .collect()
+}
+
+#[track_caller]
+fn assert_hint(hints: &[(String, String)], before: &str, label: &str) {
+    assert!(
+        hints
+            .iter()
+            .any(|(text, l)| text.trim_start().ends_with(before) && l == label),
+        "no hint `{label}` after `{before}` in {hints:#?}"
+    );
+}
+
 #[test]
 fn hover_on_a_user_method_shows_its_signature() {
-    // A user `impl` method called on a local-variable receiver: exercises
-    // both local-type inference (the receiver `p`) and user-method
-    // resolution (`DefKind::Fn`), which previously yielded no hover.
-    let program = load(&[(
-        "/proj/main.xur",
+    let state = analyze(
         "struct P { x: i64 }\n\
          impl P { fn doubled(self) -> i64 { self.x * 2 } }\n\
          fn main() { let p = P { x: 3 }; p.doubled(); }\n",
-    )]);
-    let items = xur_bytecode::ItemIndex::new(&program);
-    let registry = xur_std::registry();
-    let resolutions = program.resolutions();
-    let sm = &program.krate.source_map;
-
-    // Land the cursor on `doubled` in `p.doubled()`.
-    let offset = offset_of(&program, "main.xur", "p.doubled") + 2;
-    let mc = super::hints::method_at_offset(&program, &items, &registry, offset)
-        .expect("a method call at the offset");
-    assert_eq!(mc.method_name, "doubled");
-    let ty = mc.receiver_ty.as_ref().expect("an inferred receiver type");
-    let sig = super::hints::method_hover(ty, &mc.method_name, resolutions, &items, &registry, sm)
-        .expect("a method signature");
-    assert!(
-        sig.contains("doubled") && sig.contains("i64"),
-        "signature was: {sig}"
     );
+    assert_eq!(
+        hover_text(&state, "p.doubled", 2),
+        "```xur\nfn P.doubled() -> i64\n```"
+    );
+}
+
+#[test]
+fn hover_on_a_generic_method_fills_in_the_receiver() {
+    let state = analyze(
+        "fn main() {\n    let o = Some(\"a\");\n    let n = o.unwrap().len();\n    let m = o.map(|s| s.len());\n}\n",
+    );
+    assert_eq!(
+        hover_text(&state, "unwrap()", 0),
+        "```xur\nfn Option<str>.unwrap() -> str\n```"
+    );
+    assert_eq!(
+        hover_text(&state, "len();", 0),
+        "```xur\nfn str.len() -> i64\n```"
+    );
+    assert_eq!(
+        hover_text(&state, "map(", 0),
+        "```xur\nfn Option<str>.map(f: fn(str) -> i64) -> Option<i64>\n```"
+    );
+}
+
+#[test]
+fn hover_on_variables_and_fields_shows_their_types() {
+    let state = analyze(
+        "struct User { name: str }\n\
+         fn main() { let u = User { name: \"a\" }; let shout = u.name.to_upper(); }\n",
+    );
+    assert_eq!(
+        hover_text(&state, "shout", 0),
+        "```xur\nlet shout: str\n```"
+    );
+    assert_eq!(hover_text(&state, "u.name", 0), "```xur\nlet u: User\n```");
+    assert_eq!(
+        hover_text(&state, "name.to_upper", 0),
+        "```xur\nUser.name: str\n```"
+    );
+}
+
+#[test]
+fn inlay_hints_show_types_through_method_chains() {
+    let state = analyze(
+        "struct Item { price: f64 }\n\
+         fn total(items: [Item]) -> f64 {\n\
+         \x20   let prices = items.map(|item| item.price);\n\
+         \x20   let first = prices.first();\n\
+         \x20   let value = first.unwrap_or(0.0);\n\
+         \x20   for p in prices {}\n\
+         \x20   match first { Some(found) => found, None => value }\n\
+         }\n",
+    );
+    let hints = hints(&state);
+    assert_hint(&hints, "let prices", ": [f64]");
+    assert_hint(&hints, "|item", ": Item");
+    assert_hint(&hints, "let first", ": Option<f64>");
+    assert_hint(&hints, "let value", ": f64");
+    assert_hint(&hints, "for p", ": f64");
+    assert_hint(&hints, "Some(found", ": f64");
+    // `unwrap_or`'s parameter is named `default`.
+    assert_hint(&hints, "first.unwrap_or(", "default: ");
+}
+
+#[test]
+fn inlay_hints_skip_written_types_and_self_describing_arguments() {
+    let state = analyze(
+        "fn area(width: i64, height: i64) -> i64 { width * height }\n\
+         fn main() {\n\
+         \x20   let width: i64 = 2;\n\
+         \x20   let a = area(width, 3);\n\
+         }\n",
+    );
+    let hints = hints(&state);
+    assert!(
+        !hints.iter().any(|(text, _)| text.ends_with("let width")),
+        "a written type got a hint: {hints:#?}"
+    );
+    assert!(
+        !hints.iter().any(|(_, label)| label == "width: "),
+        "an argument named like its parameter got a hint: {hints:#?}"
+    );
+    assert_hint(&hints, "area(width, ", "height: ");
+    assert_hint(&hints, "let a", ": i64");
+}
+
+#[test]
+fn inlay_hints_label_lines_of_a_split_chain() {
+    let state = analyze(
+        "fn main() {\n\
+         \x20   let n = \"a,b\"\n\
+         \x20       .split(\",\")\n\
+         \x20       .len();\n\
+         }\n",
+    );
+    let hints = hints(&state);
+    assert_hint(&hints, ".split(\",\")", " [str]");
 }
