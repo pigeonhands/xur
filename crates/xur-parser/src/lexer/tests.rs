@@ -536,3 +536,61 @@ fn test_impl_and_self() {
         ]
     );
 }
+
+#[test]
+fn test_shebang_is_skipped() {
+    // A `#!` line at the very start is a shebang and produces no tokens.
+    assert_eq!(
+        lex("#!/usr/bin/env xur\nfn main() {}"),
+        [
+            kw(Keyword::Fn),
+            id("main"),
+            TokenKind::LParen,
+            TokenKind::RParen,
+            TokenKind::LBrace,
+            TokenKind::RBrace,
+            TokenKind::Eof,
+        ]
+    );
+}
+
+#[test]
+fn test_inner_attribute_is_not_a_shebang() {
+    // `#![` starts an inner attribute, not a shebang: the `#`, `!` and `[`
+    // must all reach the parser.
+    assert_eq!(
+        lex("#![disable_jit]\nfn main() {}"),
+        [
+            TokenKind::Hash,
+            TokenKind::Bang,
+            TokenKind::LBracket,
+            id("disable_jit"),
+            TokenKind::RBracket,
+            kw(Keyword::Fn),
+            id("main"),
+            TokenKind::LParen,
+            TokenKind::RParen,
+            TokenKind::LBrace,
+            TokenKind::RBrace,
+            TokenKind::Eof,
+        ]
+    );
+}
+
+#[test]
+fn test_outer_attribute_unaffected_by_shebang_rule() {
+    // A plain `#[` at the start is an ordinary outer attribute.
+    assert_eq!(
+        lex("#[repr(C)]"),
+        [
+            TokenKind::Hash,
+            TokenKind::LBracket,
+            id("repr"),
+            TokenKind::LParen,
+            id("C"),
+            TokenKind::RParen,
+            TokenKind::RBracket,
+            TokenKind::Eof,
+        ]
+    );
+}

@@ -39,7 +39,11 @@ impl<'src> Lexer<'src> {
 
     fn with_offset(src: &'src str, offset: usize) -> Self {
         let mut cursor = Cursor::new(src);
-        if src.starts_with("#!") {
+        // A leading `#!` line is a shebang (`#!/usr/bin/env xur`) and is
+        // skipped. The one exception is `#![`, which starts an inner (module)
+        // attribute like `#![disable_jit]` — that must reach the parser, so it
+        // is deliberately not treated as a shebang.
+        if src.starts_with("#!") && !src.starts_with("#![") {
             while cursor.peek().is_some_and(|c| c != '\n') {
                 cursor.bump();
             }
