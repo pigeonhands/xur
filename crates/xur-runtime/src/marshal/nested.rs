@@ -8,6 +8,8 @@
 //! instead of a hand-written list of the payload types, and a variant added to
 //! `T` is accepted with no change here.
 
+use std::sync::{Mutex, PoisonError};
+
 use facet::{Facet, Partial, Shape, Type, UserType};
 
 use super::{FromValue, TypeDesc};
@@ -31,7 +33,7 @@ impl<T: Facet<'static> + Send + 'static> FromValue for Nested<T> {
     fn type_desc() -> TypeDesc {
         let mut options = vec![TypeDesc::Shape(T::SHAPE)];
         collect_payloads(T::SHAPE, 0, &mut options);
-        TypeDesc::Alias(T::SHAPE.type_identifier, options)
+        TypeDesc::Alias(alias_name(T::SHAPE), options)
     }
 
     fn from_value(cx: &dyn ConvertCx, value: &Value) -> RunResult<Self> {
@@ -53,6 +55,19 @@ impl<T: Facet<'static> + Send + 'static> FromValue for Nested<T> {
         let heap = partial.build().map_err(reflect_error)?;
         heap.materialize::<T>().map(Nested).map_err(reflect_error)
     }
+}
+
+/// The name docs show the union by: `Any<T>`, so it can't be mistaken for `T`
+/// itself. Made once per shape and kept (the alias needs a `'static` name).
+fn alias_name(shape: &'static Shape) -> &'static str {
+    static NAMES: Mutex<Vec<(&'static Shape, &'static str)>> = Mutex::new(Vec::new());
+    let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, name)) = names.iter().find(|(s, _)| *s == shape) {
+        return name;
+    }
+    let name: &'static str = format!("Any{}", shape.type_identifier).leak();
+    names.push((shape, name));
+    name
 }
 
 /// The shape of the registered type `value` belongs to, if it has one.
@@ -268,7 +283,7 @@ pub use Option::None;
         let TypeDesc::Alias(name, options) = <Nested<Catalog> as FromValue>::type_desc() else {
             panic!("expected an alias");
         };
-        assert_eq!(name, "Catalog");
+        assert_eq!(name, "AnyCatalog");
         let shapes: Vec<_> = options
             .iter()
             .map(|d| match d {
