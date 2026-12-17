@@ -227,7 +227,14 @@ Hello, Grace
 
 Values (`xur-runtime::Value`) carry what they are. Lists and native
 objects are shared and mutable, everything else immutable, and all of them
-are `Send + Sync` so threads can share them. `value.method()` is dispatched
+are `Send + Sync` so threads can share them. A list also carries its
+element type (`ListElem`): typed, untyped (its items differ), or not decided
+yet. A literal decides it from its items as it's built, or is built as the
+`[T]` written where it stands; an empty list, a list of integer literals,
+and a list from native code decide it when first needed, from the first
+list type written for them or their items. So checking a value against a
+written `[T]` compares one type rather than every item, and `push`, `insert`,
+`extend` and `xs[i] = v` check each new item (`Context::admit`). `value.method()` is dispatched
 on the value: `impl` functions for Xur structs and enums, registered
 methods for native objects and built-in values like lists, and members for
 module values. Runtime errors point at the expression that failed.
@@ -290,12 +297,14 @@ dynamic code is never flagged:
   hint: it guides inference (a closure's parameters, an integer's width)
   and is never an error. A *requirement* is a type the runtime checks: a
   parameter, a return type, an annotated `let`, a struct field written in a
-  literal or assigned, a constant. `require` compares the value's type with
-  it deeply (`[i64]` against `[str]` fails, although the runtime only checks
-  for a list), allowing what the runtime converts: integer widths, float
-  widths, records and structs, and for native functions integers as
-  pointers and repr enums. Type parameters are erased first, as the runtime
-  doesn't check them.
+  literal or assigned, a constant, an item added to a list. `require`
+  compares the value's type with it deeply, allowing what the runtime
+  converts: integer widths, float widths, records and structs, and for
+  native functions integers as pointers and repr enums. A list's elements
+  compare exactly, as the runtime compares a list's element type, and a
+  list literal is typed as the runtime builds it, an untyped list's
+  elements being `Ty::Untyped`. Type parameters are erased first, as the
+  runtime doesn't check them.
 - **Gradual locals.** A variable without a written type takes whatever it
   is assigned; one given values of different types is `_` from there on,
   and branches or list elements that disagree join to `_`. `Options {

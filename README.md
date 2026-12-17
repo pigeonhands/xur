@@ -151,6 +151,24 @@ Xur has Rust-like syntax — `let`, `fn`, `struct`, `enum`, `impl`, `match`,
 `if`/`else`, closures, generics — but is dynamically checked: types you
 write are enforced when a value arrives, leave them out and anything goes.
 
+### Lists know their type
+
+A list's element type comes from its items, so a written `[T]` is checked
+in constant time, and a typed list takes only items of its type:
+
+```rust
+let names = ["ada", "grace"];      // a [str]
+let mixed = [1, "one"];            // untyped, shown [_]: holds anything
+let data: [u8] = [0xde, 0xad];     // built as a [u8]
+names.push(1);                     // error: can't add 1 to a `[str]`
+let ints: [i64] = mixed;           // error: an untyped list; use `as [i64]`
+let wide = data as [i64];          // a converted copy
+```
+
+An empty list, or one of integer literals, waits: the first item added or
+list type written for it decides its type.
+[`example/lang/typed_lists.xur`](example/lang/typed_lists.xur) has the rules.
+
 ### Modules are values
 
 ```rust
@@ -366,6 +384,7 @@ There are complete programs in [`example/`](example):
 | [`lang/types.xur`](example/lang/types.xur) | generics, `T!`, `@` record mode, type inference |
 | [`lang/coerce.xur`](example/lang/coerce.xur) | struct coercion with `as` and `try_cast` |
 | [`lang/checking.xur`](example/lang/checking.xur) | what `xur check` reports, and what it allows |
+| [`lang/typed_lists.xur`](example/lang/typed_lists.xur) | lists that know their element type; `as [T]` |
 | [`lang/patterns.xur`](example/lang/patterns.xur) | pattern matching |
 | [`lang/maps.xur`](example/lang/maps.xur) | hash maps |
 | [`lang/records.xur`](example/lang/records.xur) | anonymous records |
@@ -656,8 +675,10 @@ error: could not type-check `example.xur` due to 1 error(s)
 
 - a value of the wrong type where a type is written — a parameter, return
   type, annotated `let`, struct field or constant — compared all the way
-  in, so `let xs: [i64] = ["a"]` is an error even though the runtime only
-  checks that `xs` is a list;
+  in, so `let xs: [i64] = ["a"]` is an error, and an untyped list where a
+  list type is written;
+- an item of the wrong type added to a typed list (`push`, `insert`,
+  `xs[i] = v`);
 - a method or field the value's type doesn't have, with the closest name
   when one is a likely misspelling;
 - the wrong number of arguments, and calls of values that aren't functions.

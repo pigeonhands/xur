@@ -1,0 +1,109 @@
+// Typed lists: a list knows the type of its items, so a written `[T]`
+// means a list of `T`s, checked when it runs and by `xur check`.
+//
+//     xur run example/lang/typed_lists.xur
+//     xur check example/lang/typed_lists.xur
+//
+// The comments show code that doesn't pass, and what it fails with.
+
+use std::io;
+use std::assert;
+use std::any::type_name_val;
+
+struct Packet {
+    id: u16
+    payload: [u8]
+}
+
+fn checksum(data: [u8]) -> i64 {
+    let sum = 0;
+    for b in data {
+        sum = sum + b;
+    }
+    sum
+}
+
+// An empty list takes the type written for it: here the return type.
+fn words(text: str) -> [str] {
+    let out = [];
+    for word in text.split(" ") {
+        if word.len() > 0 {
+            out.push(word);
+        }
+    }
+    out
+}
+
+fn main() -> Result<()> {
+    // A list literal's type comes from its items. Items of different types
+    // make an untyped list, shown `[_]`, which holds anything.
+    assert::is_eq(type_name_val(["a", "b"]), "[str]");
+    assert::is_eq(type_name_val([1.5, 2.5]), "[f64]");
+    let mixed = [1, "one", true];
+    assert::is_eq(type_name_val(mixed), "[_]");
+
+    // Where `[T]` is written (an annotated `let`, a parameter, a return
+    // type, a struct field, a constant) the list must hold `T`s:
+    //
+    //     let names: [str] = [1, 2];
+    //         error: expected `str`, found integer
+    //     let all: [i64] = mixed;
+    //         error: expected `[i64]`, found an untyped list (its items
+    //         differ); convert it with `as [i64]`
+    let any: [_] = mixed;
+    assert::is_eq(any.len(), 3);
+
+    // A literal there is built as that type, so its integers take the
+    // written width.
+    let packet = Packet { id: 7, payload: [0xde, 0xad] };
+    assert::is_eq(type_name_val(packet.payload), "[u8]");
+    assert::is_eq(checksum([1, 2, 3]), 6);
+
+    // A list of integer literals waits to be given a width: the first
+    // integer list type it meets decides it. After that, it's that type.
+    let small = [10, 20];
+    assert::is_eq(checksum(small), 30);
+    assert::is_eq(type_name_val(small), "[u8]");
+    //
+    //     let wide: [i64] = small;
+    //         error: expected `[i64]`, found `[u8]`
+
+    // A list whose type is decided doesn't change it: an `[i64]` isn't a
+    // `[u8]`. `as` makes a converted copy, checking each item fits.
+    let counts: [i64] = [1, 2, 3];
+    let as_bytes = counts as [u8];
+    assert::is_eq(checksum(as_bytes), 6);
+    assert::is_eq(type_name_val(counts), "[i64]");
+    //
+    //     checksum(counts);
+    //         error: expected `[u8]`, found `[i64]`
+    //     [1, 300, -1] as [u8]
+    //         error: expected `u8`, found 300
+
+    // Items added to a typed list must be of its type; an integer that fits
+    // takes the list's width.
+    let data: [u8] = [];
+    data.push(65);
+    data[0] = 66;
+    assert::is_eq(checksum(data), 66);
+    //
+    //     data.push(300);
+    //         error: can't add 300 to a `[u8]`
+    //     let names = ["a"]; names.push(1);
+    //         error: can't add 1 to a `[str]`
+
+    // An empty list's type is decided by its first item, or by the first
+    // list type written for it.
+    let found = words("typed lists know their items");
+    assert::is_eq(type_name_val(found), "[str]");
+    assert::is_eq(found.len(), 5);
+
+    // Parts of a list keep its type, even when empty.
+    let none = found.filter(|w| w.len() > 10);
+    assert::is_eq(type_name_val(none), "[str]");
+
+    // An untyped list takes anything.
+    mixed.push(2.5);
+    io::println("{} items: {}", mixed.len(), mixed);
+    Ok(())
+}

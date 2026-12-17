@@ -1,4 +1,4 @@
-.TH XUR.STD.LIST 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
+.TH XUR.STD.LIST 7 "2026-12-17" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur.std.list \- list methods
 .SH DESCRIPTION
@@ -12,6 +12,44 @@ In the signatures,
 is the type of the list's items and
 .B U
 is another type you choose, such as what a closure you pass returns.
+.PP
+A list knows the type of its items. A list literal takes it from its
+items:
+.B [1, 2]
+is a
+.BR [i64] ,
+and items of different types make an untyped list, shown
+.BR [_] ,
+which holds anything. A literal where a list type is written (an
+annotated
+.BR let ,
+a parameter, a return type, a struct field) is built as that type. An
+empty list, or one of integer literals, takes its type from the first item
+added to it or the first list type written for it. Where
+.B [T]
+is written, a list of another element type is an error, and an untyped
+list too;
+.B xs as [T]
+makes a copy of type
+.BR [T] ,
+converting each item as
+.B item as T
+does.
+.PP
+.BR push ,
+.B insert
+and
+.B extend
+(and
+.BR "xs[i] = v" )
+take only items of the list's type; an integer that fits takes the list's
+width. Methods that return part of a list
+.RB ( filter ,
+.BR slice ,
+.BR sort ,
+.BR sort_by ,
+.BR dedup )
+return a list of its type.
 .PP
 Methods that change the list
 .RB ( push ,
