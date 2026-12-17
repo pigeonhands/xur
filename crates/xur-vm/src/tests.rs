@@ -2246,6 +2246,72 @@ fn jit_compiles_pattern_predicates() {
     );
 }
 
+#[test]
+fn jit_example_match_destructure_runs() {
+    let src = include_str!("../../../example/jit/match_destructure.xur");
+    assert_eq!(run(src), Ok("3\n12\n7\n5\n99\n".into()));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_compiles_match_with_binding() {
+    // `Project` lets a matched value be destructured: an enum-match binding the
+    // variant fields, a tuple destructuring `let`, and a list head pattern all
+    // compile. The matched values are built by the interpreter and passed in.
+    let src = "
+        enum Shape { Circle(f64) Rect(f64, f64) }
+        #[jit(always)] fn area(s: Shape) -> f64 {
+            match s { Shape::Circle(r) => 3.0 * r * r, Shape::Rect(w, h) => w * h }
+        }
+        #[jit(always)] fn diff(pair: (i64, i64)) -> i64 { let (a, b) = pair; a - b }
+        #[jit(always)] fn head_or(xs: [i64], fallback: i64) -> i64 {
+            match xs { [first, ..] => first, [] => fallback }
+        }
+        fn main() {
+            std::io::println(\"{} {} {} {} {}\",
+                area(Shape::Circle(1.0)), area(Shape::Rect(3.0, 4.0)),
+                diff((10, 3)), head_or([5, 6, 7], 0), head_or([], 99));
+        }";
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("3 12 7 5 99\n".into()));
+    assert!(
+        compiled_fn(&vm, "area"),
+        "area (IsCtor + Project) should compile"
+    );
+    assert!(
+        compiled_fn(&vm, "diff"),
+        "diff (tuple Project) should compile"
+    );
+    assert!(
+        compiled_fn(&vm, "head_or"),
+        "head_or (list Project) should compile"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_projects_heap_element() {
+    // A projection whose element is itself an owned heap value (a `str` tuple
+    // element): `project_heap` clones it into an owned spill slot, then it is
+    // returned (heap return) or used (its `len`).
+    let src = "
+        #[jit(always)] fn first_name(pair: (str, i64)) -> str { let (n, _a) = pair; n }
+        #[jit(always)] fn first_len(pair: (str, i64)) -> i64 { let (n, _a) = pair; n.len() }
+        fn main() {
+            std::io::println(\"{} {}\", first_name((\"ada\", 36)), first_len((\"grace\", 45)));
+        }";
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("ada 5\n".into()));
+    assert!(
+        compiled_fn(&vm, "first_name"),
+        "first_name (heap Project + heap return) should compile"
+    );
+    assert!(
+        compiled_fn(&vm, "first_len"),
+        "first_len (heap Project) should compile"
+    );
+}
+
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_numeric_intrinsics() {

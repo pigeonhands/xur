@@ -333,7 +333,11 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 InstKind::MethodCall { dst, .. }
                 | InstKind::Call { dst, .. }
                 | InstKind::Field { dst, .. }
-                | InstKind::Index { dst, .. } => Some(dst),
+                | InstKind::Index { dst, .. }
+                // A projection's element may be heap (a tuple/variant/list field
+                // that is a string/struct/…); if no native use pinned it, it is
+                // an owned heap value.
+                | InstKind::Project { dst, .. } => Some(dst),
                 // A non-loop range is a `Value::range`; a folded loop range's
                 // dst is a native counter, not a heap value, so exclude it.
                 InstKind::Range { dst, .. }
@@ -465,11 +469,13 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 | InstKind::IsTuple { value, .. }
                 | InstKind::IsList { value, .. }
                 | InstKind::IsRecord { value, .. }
-                | InstKind::RecordArity { value, .. } => {
-                    // A pattern-match predicate tests a borrowed `*const Value`;
-                    // a native scalar has none to pass, so the value must be
-                    // heap. (A native scalar is matched by `BranchCmp`, not a
-                    // predicate.)
+                | InstKind::RecordArity { value, .. }
+                | InstKind::Project { value, .. } => {
+                    // A pattern-match predicate tests, and a projection reads
+                    // from, a borrowed `*const Value`; a native scalar has none
+                    // to pass, so the value must be heap. (A native scalar is
+                    // matched by `BranchCmp`, not a predicate, and has no
+                    // positional fields.)
                     if !types[value.0 as usize].is_heap() {
                         return None;
                     }
@@ -575,6 +581,9 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 // A heap-result index read (a list/string element, a slice):
                 // the VM's `index` returns an owned clone.
                 InstKind::Index { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
+                // A heap-result projection (a tuple/variant/list field that is
+                // itself a string/struct/…): `project` returns an owned clone.
+                InstKind::Project { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
                 // A collection literal is a freshly-built owned heap value.
                 InstKind::List { dst, .. }
                 | InstKind::Tuple { dst, .. }
@@ -1010,6 +1019,10 @@ fn inst_supported(kind: &InstKind) -> bool {
         | InstKind::IsList { .. }
         | InstKind::IsRecord { .. }
         | InstKind::RecordArity { .. } => true,
+        // A positional projection `value.index` (a destructuring bind),
+        // dispatched to the VM's `project`. `analyze` requires `value` to be
+        // heap; the element types by use like a field result.
+        InstKind::Project { .. } => true,
         _ => false,
     }
 }

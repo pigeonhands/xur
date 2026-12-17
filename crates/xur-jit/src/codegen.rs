@@ -843,6 +843,14 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
                 emit_field_native(b, ctx, vars, *dst, *base, *field);
             }
         }
+        InstKind::Project { dst, value, index } => {
+            if ctx.heap.and_then(|h| h.slots[dst.0 as usize]).is_some() {
+                // The element is itself a heap value: land it in the dst's slot.
+                emit_project_heap(b, ctx, vars, *dst, *value, *index);
+            } else {
+                emit_project_native(b, ctx, vars, *dst, *value, *index);
+            }
+        }
         InstKind::Index { dst, base, index } => {
             if ctx.heap.and_then(|h| h.slots[dst.0 as usize]).is_some() {
                 // The element is itself a heap value: land it in the dst's slot.
@@ -1866,6 +1874,81 @@ fn emit_field_heap(
             ctx.interp,
             sym_v,
             base_ptr,
+            slot_ptr,
+            heap.mask,
+            bit_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    // No `def_var`: the slot holds the value and the variable points at the slot.
+}
+
+/// Emits a positional projection `value.index` (a destructuring bind) with a
+/// *native* result: like [`emit_field_native`] but the discriminant is the
+/// integer `index` and it dispatches to [`Helper::Project`].
+fn emit_project_native(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    value: Reg,
+    index: u32,
+) {
+    let value_ptr = b.use_var(vars[value.0 as usize]);
+    let result_slot =
+        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
+    let idx_v = b.ins().iconst(types::I32, index as i64);
+    let result_ty = ctx.ty(dst);
+    let rk_v = b.ins().iconst(types::I32, result_ty.tag() as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::Project),
+        &[ctx.interp, value_ptr, idx_v, result_addr, rk_v, ctx.err_out],
+    );
+    let ok = b.inst_results(call)[0];
+    let result = read_native_result(b, ctx, result_slot, result_ty);
+
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    b.def_var(vars[dst.0 as usize], result);
+}
+
+/// Emits a positional projection whose element is itself an *owned heap* value:
+/// like [`emit_field_heap`] but keyed by the integer `index`, dispatching to
+/// [`Helper::ProjectHeap`]. A raise leaves the slot's bit clear.
+fn emit_project_heap(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    value: Reg,
+    index: u32,
+) {
+    let heap = ctx
+        .heap
+        .expect("a heap-result projection implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("a heap projection dst is an owned slot");
+    let value_ptr = b.use_var(vars[value.0 as usize]);
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let idx_v = b.ins().iconst(types::I32, index as i64);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::ProjectHeap),
+        &[
+            ctx.interp,
+            value_ptr,
+            idx_v,
             slot_ptr,
             heap.mask,
             bit_v,

@@ -639,6 +639,59 @@ extern "C" fn field_heap(
     }
 }
 
+/// A positional projection `*value.index` (a destructuring bind), dispatched to
+/// the shared `Interp::project`, with a *native* result. Result and raise as in
+/// [`field`].
+extern "C" fn project(
+    interp: *mut u8,
+    value: *const u8,
+    index: u32,
+    result: *mut i64,
+    result_kind: u32,
+    out: *mut u8,
+) -> u8 {
+    // SAFETY: as in `field`.
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*(value as *const Value) };
+    match interp.project(value, index) {
+        Ok(element) => write_native_result(result, result_kind, element, out),
+        Err(e) => {
+            // SAFETY: `out` is the caller's result slot; it returns at once.
+            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+            0
+        }
+    }
+}
+
+/// Like [`project`] but for an *owned heap* element: the owned clone is stored
+/// into spill slot `*slot` (bit `bit` of `*mask` set), as in [`field_heap`]. A
+/// raise leaves the bit clear.
+extern "C" fn project_heap(
+    interp: *mut u8,
+    value: *const u8,
+    index: u32,
+    slot: *mut u8,
+    mask: *mut u64,
+    bit: u32,
+    out: *mut u8,
+) -> u8 {
+    // SAFETY: as in `field`.
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*(value as *const Value) };
+    match interp.project(value, index) {
+        Ok(element) => {
+            // SAFETY: the JIT passes an owned slot + its mask.
+            unsafe { jit_store_slot(slot, mask, bit, element) };
+            1
+        }
+        Err(e) => {
+            // SAFETY: as in `field`.
+            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+            0
+        }
+    }
+}
+
 /// An index read `base[index]`, dispatched to `ops::index` (which produces
 /// the exact out-of-range / wrong-key error). The two operands are passed as
 /// trampoline cells — `base` at cell 0, `index` at cell 1 — and rebuilt into
@@ -1082,6 +1135,8 @@ pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         (Helper::BuildRange.name(), build_range as *const u8),
         (Helper::CloneSlot.name(), clone_slot as *const u8),
         (Helper::DropValues.name(), drop_values as *const u8),
+        (Helper::Project.name(), project as *const u8),
+        (Helper::ProjectHeap.name(), project_heap as *const u8),
         (Helper::IsCtor.name(), is_ctor as *const u8),
         (Helper::IsTuple.name(), is_tuple as *const u8),
         (Helper::IsList.name(), is_list as *const u8),

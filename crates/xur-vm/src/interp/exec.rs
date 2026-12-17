@@ -374,15 +374,7 @@ impl Interp<'_> {
                 frame.set(*dst, Value::Bool(is));
             }
             InstKind::Project { dst, value, index } => {
-                let index = *index as usize;
-                let element = match frame.get(*value) {
-                    Value::Tuple(items) => items.get(index).cloned(),
-                    Value::Adt(adt) => adt.fields.get(index).cloned(),
-                    Value::List(list) => list.lock().unwrap().get(index).cloned(),
-                    _ => None,
-                };
-                let element =
-                    element.ok_or_else(|| RuntimeError::new(format!("no field {index}")))?;
+                let element = self.project(frame.get(*value), *index)?;
                 frame.set(*dst, element);
             }
             InstKind::CheckType { value, ty, coerce } => {
@@ -496,6 +488,21 @@ impl Interp<'_> {
                 .is_some_and(|ctor| ctor.fields.len() == len as usize),
             _ => false,
         }
+    }
+
+    /// Element `index` of a tuple, ADT variant, or list — the positional
+    /// projection a destructuring pattern uses. Raises "no field {index}" if
+    /// `value` isn't one of those or the index is out of range. Shared by the
+    /// interpreter's `Project` and the JIT trampoline.
+    pub(crate) fn project(&self, value: &Value, index: u32) -> RunResult<Value> {
+        let index = index as usize;
+        let element = match value {
+            Value::Tuple(items) => items.get(index).cloned(),
+            Value::Adt(adt) => adt.fields.get(index).cloned(),
+            Value::List(list) => list.lock().unwrap().get(index).cloned(),
+            _ => None,
+        };
+        element.ok_or_else(|| RuntimeError::new(format!("no field {index}")))
     }
 
     fn is_try_unwrap(&self, value: &Value) -> RunResult<(bool, Option<Value>)> {

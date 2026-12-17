@@ -217,6 +217,19 @@ pub enum Helper {
     /// function exit path (return / raise). `(spill_base, mask)`.
     #[strum(serialize = "xur_jit_drop_values")]
     DropValues,
+    /// Positional projection `value.index` (a destructuring bind): element
+    /// `index` of a tuple, ADT variant or list, with a *native* result. `value`
+    /// is a borrowed `*const Value`; raises "no field {index}" out of range.
+    /// `(interp, value, index, result, result_kind, out) -> ok`.
+    #[strum(serialize = "xur_jit_project")]
+    Project,
+    /// Like [`Project`](Self::Project) but for an *owned heap* element (a
+    /// tuple/variant/list field that is itself a string/struct/…): the owned
+    /// clone is stored into spill slot `*slot` (bit `bit` of `*mask` set), as in
+    /// [`FieldHeap`](Self::FieldHeap). `(interp, value, index, slot, mask, bit,
+    /// out) -> ok`.
+    #[strum(serialize = "xur_jit_project_heap")]
+    ProjectHeap,
     /// Pattern-match predicate: whether `*value` is an ADT of constructor
     /// `ctor` (a `DefId`). Infallible — returns the 0/1 result directly.
     /// `(interp, value, ctor) -> is`.
@@ -298,6 +311,8 @@ impl Helper {
             Helper::BuildRange => &[I64, I32, I64, I32, I32, Ptr, Ptr, I32],
             Helper::CloneSlot => &[Ptr, Ptr, I32, Ptr],
             Helper::DropValues => &[Ptr, Ptr],
+            Helper::Project => &[Ptr, Ptr, I32, Ptr, I32, Ptr],
+            Helper::ProjectHeap => &[Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::IsCtor => &[Ptr, Ptr, I32],
             Helper::IsTuple => &[Ptr, Ptr, I32],
             Helper::IsList => &[Ptr, Ptr, I32, I8],
@@ -334,6 +349,8 @@ impl Helper {
             | Helper::CheckType
             | Helper::BuildCollection
             | Helper::SetField
+            | Helper::Project
+            | Helper::ProjectHeap
             | Helper::IsCtor
             | Helper::IsTuple
             | Helper::IsList
