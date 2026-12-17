@@ -607,11 +607,23 @@ mistake in a file is reported in one run.
 `xur lsp` is a language server over stdio that provides:
 
 - **Diagnostics** — errors and warnings on open, change and save
-- **Completions** — triggered by `.` and `::`
+- **Completions** — names and `module::` paths, and after `expr.` the
+  fields and methods of the value's type with their signatures
 - **Go-to-definition** — jump to where a name is defined
-- **Hover** — type information and descriptions
-- **Inlay hints** — inferred types and parameter names
+- **Hover** — what a name refers to, a variable's or field's inferred type,
+  and a method's signature for its receiver (`fn Option<str>.unwrap() -> str`)
+- **Inlay hints** — the inferred type of every binding (`let`, `for`,
+  `match` arms, closure parameters) and of each line of a split method
+  chain, and the parameter names of call arguments
 - **Find references** — all uses of a definition
+
+The types come from static inference (`xur-types`), which follows generics
+through method chains (`opt.map(|s| s.len())` is an `Option<i64>`), gives
+closures their parameter types from the callee, and reads native functions'
+signatures from the registry. Xur still checks types at runtime; where
+nothing can be known statically a type is shown as `_`.
+[`example/lang/inference.xur`](example/lang/inference.xur) shows what an
+editor displays.
 
 ## Documentation
 
@@ -631,11 +643,13 @@ Manpages are in [`doc/man/`](doc/man): `xur(1)` for the CLI and
 | [![crates.io](https://img.shields.io/crates/v/xur-ast)](https://crates.io/crates/xur-ast) | [`xur-ast`](crates/xur-ast) | Syntax tree types and visitor |
 | [![crates.io](https://img.shields.io/crates/v/xur-parser)](https://crates.io/crates/xur-parser) | [`xur-parser`](crates/xur-parser) | Lexer and recursive-descent parser |
 | [![crates.io](https://img.shields.io/crates/v/xur-resolve)](https://crates.io/crates/xur-resolve) | [`xur-resolve`](crates/xur-resolve) | Module loading and name resolution |
+| [![crates.io](https://img.shields.io/crates/v/xur-types)](https://crates.io/crates/xur-types) | [`xur-types`](crates/xur-types) | Static type inference for tools (language server, type checker) |
 | [![crates.io](https://img.shields.io/crates/v/xur-bytecode)](https://crates.io/crates/xur-bytecode) | [`xur-bytecode`](crates/xur-bytecode) | Register-based bytecode IR and lowering |
 | [![crates.io](https://img.shields.io/crates/v/xur-runtime)](https://crates.io/crates/xur-runtime) | [`xur-runtime`](crates/xur-runtime) | Values, native registry and facet conversions |
 | [![crates.io](https://img.shields.io/crates/v/xur-vm)](https://crates.io/crates/xur-vm) | [`xur-vm`](crates/xur-vm) | Bytecode interpreter |
 | [![crates.io](https://img.shields.io/crates/v/xur-jit)](https://crates.io/crates/xur-jit) | [`xur-jit`](crates/xur-jit) | Cranelift JIT (opt-in `jit` feature) |
 | [![crates.io](https://img.shields.io/crates/v/xur-std)](https://crates.io/crates/xur-std) | [`xur-std`](crates/xur-std) | Standard library, prelude and native modules |
+| [![crates.io](https://img.shields.io/crates/v/xur-lsp)](https://crates.io/crates/xur-lsp) | [`xur-lsp`](crates/xur-lsp) | Language server behind `xur lsp` |
 | [![crates.io](https://img.shields.io/crates/v/xur-wasm)](https://crates.io/crates/xur-wasm) | [`xur-wasm`](crates/xur-wasm) | Xur in the browser: wasm-bindgen session, in-memory fs, `web` rendering |
 
 ## Development

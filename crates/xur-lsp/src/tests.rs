@@ -196,7 +196,12 @@ fn hover_text(state: &AnalysisState, needle: &str, at: usize) -> String {
 /// Each inlay hint in main.xur as the source text up to it and its label:
 /// `("    let s", ": str")`.
 fn hints(state: &AnalysisState) -> Vec<(String, String)> {
-    let main = uri("/proj/main.xur");
+    hints_in(state, &uri("/proj/main.xur"))
+}
+
+/// [`hints`] for the file `main`.
+fn hints_in(state: &AnalysisState, main: &Url) -> Vec<(String, String)> {
+    let main = main.clone();
     let sf = find_file_by_uri(&state.program.krate.source_map, &main).unwrap();
     let hints = inlay::inlay_hints(state, &main).unwrap();
     hints
@@ -408,4 +413,40 @@ fn completes_methods_of_native_types() {
     );
     assert_member(&items, "status", "fn() -> i64");
     assert_member(&items, "header", "fn(name: str) -> Option<str>");
+}
+
+#[test]
+fn the_inference_example_shows_what_its_comments_say() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../example/lang/inference.xur")
+        .canonicalize()
+        .unwrap();
+    let registry = Arc::new(xur_std::registry());
+    let natives = Box::new(Arc::clone(&registry));
+    let (program, _) = Program::load(
+        &path,
+        Box::new(xur_span::RealFileLoader),
+        natives,
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    let state = AnalysisState::new(program, registry);
+    let hints = hints_in(&state, &Url::from_file_path(&path).unwrap());
+    for (before, label) in [
+        ("let prices", ": [f64]"),
+        ("|item", ": Item"),
+        ("for p", ": f64"),
+        ("Some(current", ": Item"),
+        ("let total", ": f64"),
+        ("let note", ": Option<str>"),
+        ("let length", ": i64"),
+        ("let shout", ": Option<str>"),
+        ("let cheapest", ": Item"),
+        ("let price", ": f64"),
+        (".split(\",\")", " [str]"),
+        ("let (name", ": str"),
+        ("count", ": i64"),
+    ] {
+        assert_hint(&hints, before, label);
+    }
 }

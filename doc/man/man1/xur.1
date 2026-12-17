@@ -122,6 +122,14 @@ Print the compiled bytecode of every function in the program.
 Start the language server, communicating over stdio.
 Provides diagnostics, go-to-definition, hover, find-references,
 completions, type inlay hints, and parameter-name inlay hints.
+Types are inferred statically: hover shows a variable's or field's type
+and a method's signature for its receiver, inlay hints show the type of
+each binding and of each line of a split method chain, and completion
+after
+.B expr.
+offers the fields and methods of the value's type.
+Types that cannot be known statically are shown as
+.BR _ .
 These work across files: a
 .B const m = std::import("./other.xur")
 with a string-literal path is resolved statically, so

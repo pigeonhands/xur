@@ -1,0 +1,98 @@
+// Types the language server infers: nothing below is annotated, yet an
+// editor running `xur lsp` shows the type of every variable as an inlay
+// hint, a method's signature for its receiver on hover, and the fields and
+// methods of whatever is before a `.` as completions.
+//
+// Run it:
+//
+//     xur run example/lang/inference.xur
+//
+// The comments say what the editor shows.
+
+use std::io;
+use std::assert;
+
+struct Item {
+    name: str
+    price: f64
+}
+
+struct Order {
+    items: [Item]
+    note: Option<str>
+}
+
+impl Order {
+    fn total(self) {
+        // `prices: [f64]`, from `price` through the closure's `item: Item`.
+        let prices = self.items.map(|item| item.price);
+        let total = 0.0;
+        // `p: f64`
+        for p in prices {
+            total = total + p;
+        }
+        // No return type is written: callers see `f64` from the body.
+        total
+    }
+
+    fn cheapest(self) -> Option<Item> {
+        let best = None;
+        for item in self.items {
+            best = match best {
+                // `current: Item`, the payload of an `Option<Item>`.
+                Some(current) => if item.price < current.price { Some(item) } else { Some(current) },
+                None => Some(item),
+            };
+        }
+        best
+    }
+}
+
+fn parse_price(text: str) -> Result<f64> {
+    match text {
+        "four" => Ok(4.0),
+        _ => Err("unknown price"),
+    }
+}
+
+fn main() -> Result<()> {
+    let order = Order {
+        items: [Item { name: "tea", price: 3.5 }, Item { name: "cake", price: 4.0 }],
+        note: Some("no sugar"),
+    };
+
+    // `total: f64`
+    let total = order.total();
+    assert::is_eq(total, 7.5);
+
+    // Generic methods keep their type arguments: `note: Option<str>`,
+    // `note.unwrap(): str`, so `length: i64`.
+    let note = order.note;
+    let length = note.unwrap().len();
+    assert::is_eq(length, 8);
+
+    // `shout: Option<str>`; on hover, `map` shows as
+    // `fn Option<str>.map(f: fn(str) -> str) -> Option<str>`.
+    let shout = note.map(|text| text.to_upper());
+    assert::is_eq(shout.unwrap(), "NO SUGAR");
+
+    // `cheapest: Item`, unwrapped from `Option<Item>`.
+    let cheapest = order.cheapest().unwrap();
+    assert::is_eq(cheapest.name, "tea");
+
+    // `?` unwraps a `Result<f64, str>`: `price: f64`.
+    let price = parse_price("four")?;
+    assert::is_eq(price, 4.0);
+
+    // A chain split over lines shows each line's type at its end:
+    // `[str]` after `.split(",")`.
+    let words = "a,b,c"
+        .split(",")
+        .len();
+    assert::is_eq(words, 3);
+
+    // Destructuring: `name: str`, `count: i64`.
+    let (name, count) = ("items", order.items.len());
+    io::println("{} {}: total {}", count, name, total);
+    Ok(())
+}

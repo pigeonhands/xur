@@ -251,6 +251,34 @@ Rust functions and types reach Xur through a `Registry`, using
 the registry: `io`, `fs`, `net`, `thread`, `sync`, `math`, `any`, `reflect`, `mem`, `re`, and
 methods for lists, strings and numbers.
 
+## Static types for tools (`xur-types`, `xur-lsp`)
+
+Running a program needs no static types: a written type is checked when a
+value arrives, and an unwritten one is not checked at all. Tools still want
+to know types, so `xur-types` infers them from the resolved AST, off the
+path to running.
+
+`check_program` walks every function and constant body. Each expression is
+checked against what its context expects, and inference variables, unified
+as the body is walked, stand for what isn't written: an integer literal's
+width, a generic function's type arguments at a call, a function's return
+type when none is written (inferred from its body, on demand, with
+recursion cut to `_`). Types keep their generic arguments, so `unwrap` on an
+`Option<str>` returns `str`, and a closure passed where `fn(T) -> U` is
+expected learns `T` from the receiver. Native functions are typed from the
+registry: their `TypeDesc`s, the type strings of raw signatures, and
+return-type hints, with `T`/`K`/`V` bound to the receiver's elements.
+
+`Ty::Unknown` (shown `_`) agrees with every type, so what can't be known,
+like a value read from JSON, never blocks inference elsewhere. The result,
+`TypeckResults`, holds the type of every expression and pattern (`Expr`s
+carry a `NodeId` for this) and what each method call resolves to.
+Mismatches are recorded as `TypeError`s but not reported: a static checker
+will build on them.
+
+`xur-lsp` recomputes the results on each change and reads inlay hints,
+hovers and `.` completions from them.
+
 ## Diagnostics (`xur-errors`)
 
 Every stage reports problems as a `Diag`: a message, a primary span,
