@@ -75,8 +75,8 @@ impl FnCtxt<'_, '_> {
         }
         let (e_int, f_int) = (self.int_like(&e), self.int_like(&f));
         if e_int && f_int
-            || e_int && self.repr_enum(&f)
-            || f_int && self.repr_enum(&e)
+            || e_int && self.repr_enum(&f, conv)
+            || f_int && self.repr_enum(&e, conv)
             || self.record_struct(&e, &f)
         {
             return true;
@@ -146,9 +146,13 @@ impl FnCtxt<'_, '_> {
     }
 
     /// A `#[repr(..)]` enum, whose values are integers.
-    fn repr_enum(&self, ty: &Ty) -> bool {
+    /// Whether values of type `ty` pass for integers when `conv` converts
+    /// them: a native repr enum's always are integers, but a Xur repr enum's
+    /// are its variants, which only a native function reads as their
+    /// discriminants (the runtime's own checks keep them apart).
+    fn repr_enum(&self, ty: &Ty, conv: Conv) -> bool {
         let repr = match ty {
-            Ty::Adt { def, .. } => ReprEnum::Xur(*def),
+            Ty::Adt { def, .. } if conv == Conv::Native => ReprEnum::Xur(*def),
             Ty::Native(id) => ReprEnum::Native(*id),
             _ => return false,
         };

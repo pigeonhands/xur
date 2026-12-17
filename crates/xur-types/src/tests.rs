@@ -440,8 +440,6 @@ fn main() {
     let wide = 300;
     let narrow: u32 = wide;
     byte(narrow);
-    color(1);
-    byte(Color::Red);
     let p: P = @{ x: 1 };
     let r: record = p;
 }",
@@ -707,5 +705,25 @@ fn type_errors_become_diagnostics_with_a_hint_at_a_close_name() {
             "no field `nmae` on `P` [unknown field] [\"a field with a similar name exists: `name`\"]",
             "no method `frist` on `[i64]` [unknown method] [\"a method with a similar name exists: `first`\"]",
         ]
+    );
+}
+
+#[test]
+fn a_repr_enum_is_not_an_integer_to_a_xur_function() {
+    // The runtime's checks keep a Xur repr enum's variants and integers
+    // apart; only native functions read a variant as its discriminant.
+    assert_errors(
+        "#[repr(u8)]
+enum Color { Red, Green }
+fn byte(b: u8) {}
+fn color(c: Color) {}
+fn main() {
+    color(1);
+    byte(Color::Red);
+}",
+        &[
+            "6:11: expected `Color`, found `i64`",
+            "7:10: expected `u8`, found `Color`",
+        ],
     );
 }
