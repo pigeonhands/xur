@@ -18,3 +18,17 @@ pub enum JitLevel {
     /// Compile before the function is first called.
     Eager,
 }
+
+/// `#![disable_jit]` — an inner (module) attribute on the entrypoint file that
+/// turns the JIT off for the whole program: no function is ever compiled, even
+/// one marked `#[jit(always|eager)]`, and even in imported modules. A marker
+/// with no arguments; only its presence matters.
+#[derive(Facet, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DisableJit;
+
+/// `#![disable_auto_jit]` — an inner (module) attribute on the entrypoint file
+/// that turns off only the adaptive hotpath detection (as `XUR_JIT=off` does),
+/// leaving an explicit `#[jit(always|eager)]` free to compile. A marker with no
+/// arguments; only its presence matters.
+#[derive(Facet, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DisableAutoJit;

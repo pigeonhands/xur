@@ -3318,6 +3318,53 @@ fn a_registered_attribute_parses_and_is_queryable() {
     );
 }
 
+#[test]
+fn inner_attribute_is_collected_on_the_module() {
+    use xur_resolve::AttrTarget;
+    use xur_runtime::DisableJit;
+
+    let registry = Arc::new(xur_std::registry());
+    let src = "#![disable_jit]\nfn main() {}";
+    let loader = MemoryFileLoader::new([("main.xur", src)]);
+    let (program, diags) = Program::load(
+        std::path::Path::new("main.xur"),
+        Box::new(loader),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:#?}");
+
+    let resolutions = program.resolutions();
+    let root = resolutions.module_defs[program.krate.root.0];
+    // The marker parses (zero-field struct) and is queryable on the module.
+    assert!(
+        resolutions
+            .attribute::<DisableJit>(AttrTarget::Module(root), "disable_jit")
+            .is_some()
+    );
+}
+
+#[test]
+fn unknown_inner_attribute_is_reported() {
+    let registry = Arc::new(xur_std::registry());
+    let src = "#![no_such_switch]\nfn main() {}";
+    let loader = MemoryFileLoader::new([("main.xur", src)]);
+    let (_program, diags) = Program::load(
+        std::path::Path::new("main.xur"),
+        Box::new(loader),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(
+        diags.iter().any(|d| d
+            .message
+            .contains("unknown top-level attribute `#![no_such_switch]`")),
+        "{diags:#?}"
+    );
+}
+
 /// A VM for `src`, to call its functions from the host.
 fn vm(src: &str) -> Vm {
     let registry = Arc::new(xur_std::registry());

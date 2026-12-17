@@ -17,6 +17,8 @@ use crate::DefId;
 /// nodes to scan).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttributeKind {
+    /// An inner attribute on a whole module/file, written `#![name]`.
+    Module,
     Fn,
     Struct,
     Enum,
@@ -29,6 +31,8 @@ pub enum AttributeKind {
 /// an index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AttrTarget {
+    /// A whole module, keyed by its module `DefId` — inner `#![name]` attrs.
+    Module(DefId),
     Item(DefId),
     Field(DefId, u32),
     Variant(DefId, u32),

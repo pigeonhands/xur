@@ -22,6 +22,7 @@ impl<'a> Resolver<'a> {
         let krate = self.krate;
         for &idx in modules {
             let (module, loaded) = (self.module_def(idx), krate.module(idx));
+            self.collect_attributes(AttrTarget::Module(module), &loaded.ast.attrs);
             for item in &loaded.ast.items {
                 let vis = vis(item.vis);
                 if let ItemKind::Use(trees) = &item.kind {
@@ -164,6 +165,17 @@ impl<'a> Resolver<'a> {
             };
             let name_str = name.as_str();
             if natives.attribute_kind(&[name_str]).is_none() {
+                // An unrecognized inner (module) attribute is a mistake worth
+                // reporting — these are declarative switches (e.g. a typo'd
+                // `#![disable_jt]`) whose silent loss would be a footgun. An
+                // unknown attribute on an item stays silently skipped, as
+                // before, since items carry attributes meant for other tools.
+                if matches!(target, AttrTarget::Module(_)) {
+                    self.diags.push(Diag::error(
+                        format!("unknown top-level attribute `#![{name_str}]`"),
+                        attr.span,
+                    ));
+                }
                 continue;
             }
             let input = attr_input(&attr.meta);

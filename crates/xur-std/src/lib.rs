@@ -113,7 +113,17 @@ pub fn register(registry: &Registry) {
             argv,
         )
         // Built-in attributes (parsed by the registry attribute system).
-        .register_attribute::<xur_runtime::JitLevel>("jit", xur_resolve::AttributeKind::Fn);
+        .register_attribute::<xur_runtime::JitLevel>("jit", xur_resolve::AttributeKind::Fn)
+        // Inner (module) attributes on the entrypoint file, controlling the JIT
+        // for the whole program. Read by the VM; see `Shared`.
+        .register_attribute::<xur_runtime::DisableJit>(
+            "disable_jit",
+            xur_resolve::AttributeKind::Module,
+        )
+        .register_attribute::<xur_runtime::DisableAutoJit>(
+            "disable_auto_jit",
+            xur_resolve::AttributeKind::Module,
+        );
     registry.module("std::fmt").raw_function_sig(
         "format",
         RawSig::new()

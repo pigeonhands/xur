@@ -10,7 +10,7 @@ pub mod reflect;
 pub mod registry;
 mod value;
 
-pub use attrs::JitLevel;
+pub use attrs::{DisableAutoJit, DisableJit, JitLevel};
 pub use convert::{CallHandle, ConvertCx};
 pub use error::{RunResult, RuntimeError};
 pub use marshal::{
