@@ -6,6 +6,7 @@ syntax and direct access to native tooling through
 [facet](https://facet.rs) reflection.
 
 [![crates.io](https://img.shields.io/crates/v/xur)](https://crates.io/crates/xur)
+[![AUR](https://img.shields.io/aur/version/xur)](https://aur.archlinux.org/packages/xur)
 [![license](https://img.shields.io/crates/l/xur)](LICENSE-MIT)
 
 > **Status:** early development. Programs are parsed, have their names
