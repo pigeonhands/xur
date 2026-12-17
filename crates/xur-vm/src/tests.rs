@@ -1137,6 +1137,34 @@ FirstResByte() with resources = Value::I32(42)
     );
 }
 
+// Script intrinsics: replace a BCL call, rewrite the built-in's answer, log and
+// pass the rest through unchanged, and answer a static field.
+#[test]
+fn re_dotnet_vm_intrinsics_example_runs() {
+    assert_eq!(
+        run_files(&[(
+            "example/re/dotnet/vm_intrinsics.xur",
+            include_str!("../../../example/re/dotnet/vm_intrinsics.xur"),
+        )]),
+        Ok("built-in handler only:
+  Cores()       = Some(Value::I32(1))
+  Shout(\"hi\")   = Some(Value::Str(\"HI!\"))
+  Answer()      = Some(Value::I32(42))
+  Blank()       = Some(Value::Str(\"\"))
+
+with the script's handler:
+  Cores()       = Value::I32(8)
+  [hook] System.String::ToUpper [Value::Str(\"hi\")] -> Some(Value::Str(\"HI\"))
+  [hook] System.String::Concat [Value::Str(\"HI\"), Value::Str(\"!\")] -> Some(Value::Str(\"HI!\"))
+  Shout(\"hi\")   = Value::Str(\"HI!\")
+  Answer()      = Value::I32(4101)
+  [hook] read System.String::Empty
+  Blank()       = Value::Str(\"<empty>\")
+"
+        .into())
+    );
+}
+
 // std::native calls real libc on Linux and self-skips elsewhere, so just assert
 // it runs — enough to catch a binding/marshalling regression.
 #[test]

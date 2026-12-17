@@ -19,13 +19,16 @@
 //!
 //! `vm::run_method_with` takes [`Options`]: files the method may read (given, or
 //! read by a script callback; nothing else is readable), running the type's
-//! static constructor first, and the step budget.
+//! static constructor first, the step budget, and hooks into the run — per
+//! instruction (`on_step`), per opcode (`machine`), per P/Invoke (`pinvoke`)
+//! and per BCL member (`intrinsics`, see [`intrinsics`]).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+mod intrinsics;
 mod machine;
 mod pinvoke;
 mod step;
@@ -194,6 +197,8 @@ struct RunSpec {
     pinvoke: Option<pinvoke::PinvokeFn>,
     /// Per-opcode overrides/disables for the run (see [`machine`]).
     machine: Option<machine::MachineSpec>,
+    /// Script hooks for the BCL members the run reaches (see [`intrinsics`]).
+    intrinsics: Option<intrinsics::HandlerSpec>,
 }
 
 /// Settings for `vm::run_method_with`, built with `vm::options()` and chained.
@@ -284,9 +289,23 @@ fn build_and_run<R>(
     if let Some(e) = env.as_ref() {
         intrinsics = intrinsics.with_env(e as &dyn EnvProvider);
     }
+    // Script hooks wrap the default, which keeps the hosts above: a member a
+    // hook passes on is answered exactly as it would be with no hook.
+    let scripted = spec
+        .intrinsics
+        .as_ref()
+        .map(|hooks| intrinsics::ScriptIntrinsics {
+            spec: hooks,
+            default: &intrinsics,
+            error: RefCell::new(None),
+        });
+    let handler: &dyn hao_vm::Intrinsics = match scripted.as_ref() {
+        Some(s) => s,
+        None => &intrinsics,
+    };
     let mut options = VmOptions {
         host: Host {
-            intrinsics: &intrinsics,
+            intrinsics: handler,
             ..Host::default()
         },
         ..VmOptions::default()
@@ -335,6 +354,9 @@ fn build_and_run<R>(
     }
     if let Some(e) = pinvoke.and_then(|p| p.error.into_inner()) {
         return Err(format!("pinvoke: {e}"));
+    }
+    if let Some(e) = scripted.and_then(|s| s.error.into_inner()) {
+        return Err(format!("intrinsics: {e}"));
     }
     if let Some(e) = io.error.into_inner() {
         return Err(format!("reading a file: {e}"));
@@ -498,6 +520,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     step::register(&mut vm);
     pinvoke::register(&mut vm);
     machine::register(&mut vm);
+    intrinsics::register(&mut vm);
 
     vm.ty_named::<Options>("Options")
         // A file the method may read, by the path it asks for.
@@ -597,6 +620,18 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             &["f"],
             |o: &Options, f: pinvoke::PinvokeFn| -> Options {
                 o.0.lock().unwrap().pinvoke = Some(f);
+                o.clone()
+            },
+        )
+        // Answer the BCL members the run reaches with script hooks
+        // (`vm::intrinsics().on_call(f)` / `on_construct` / `on_static_field`);
+        // a member a hook passes on (`call.default()`) or has no hook for is
+        // answered by the built-in handler, with the options above.
+        .named_method(
+            "intrinsics",
+            &["handler"],
+            |o: &Options, h: intrinsics::Handler| -> Options {
+                o.0.lock().unwrap().intrinsics = Some(h.spec());
                 o.clone()
             },
         )
