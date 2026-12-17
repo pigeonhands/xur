@@ -956,8 +956,78 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
                 b.def_var(vars[dst.0 as usize], v);
             }
         }
+        // Pattern-match predicates: a native bool over a borrowed heap receiver,
+        // each dispatching to an infallible VM helper that returns 0/1.
+        InstKind::IsCtor { dst, value, ctor } => {
+            let c = b.ins().iconst(types::I32, ctor.as_u32() as i64);
+            emit_predicate(b, ctx, vars, *dst, *value, Helper::IsCtor, &[c]);
+        }
+        InstKind::IsTuple { dst, value, len } => {
+            let l = b.ins().iconst(types::I32, *len as i64);
+            emit_predicate(b, ctx, vars, *dst, *value, Helper::IsTuple, &[l]);
+        }
+        InstKind::IsList {
+            dst,
+            value,
+            len,
+            at_least,
+        } => {
+            let l = b.ins().iconst(types::I32, *len as i64);
+            let al = b.ins().iconst(types::I8, *at_least as i64);
+            emit_predicate(b, ctx, vars, *dst, *value, Helper::IsList, &[l, al]);
+        }
+        InstKind::IsRecord {
+            dst,
+            value,
+            ty,
+            variant,
+        } => {
+            let ty_v = b.ins().iconst(types::I32, ty.0 as i64);
+            let (var_v, has) = match variant {
+                Some(sym) => (sym.as_u32() as i64, 1),
+                None => (0, 0),
+            };
+            let var_v = b.ins().iconst(types::I32, var_v);
+            let has_v = b.ins().iconst(types::I8, has);
+            emit_predicate(
+                b,
+                ctx,
+                vars,
+                *dst,
+                *value,
+                Helper::IsRecord,
+                &[ty_v, var_v, has_v],
+            );
+        }
+        InstKind::RecordArity { dst, value, len } => {
+            let l = b.ins().iconst(types::I32, *len as i64);
+            emit_predicate(b, ctx, vars, *dst, *value, Helper::RecordArity, &[l]);
+        }
         _ => unreachable!("is_supported restricts the instructions"),
     }
+}
+
+/// Emits a pattern-match predicate: calls `helper` with `(interp, value_ptr,
+/// extra…)` and writes its 0/1 result into `dst`'s bool register (widened to the
+/// i64 a bool register holds). `value` is a heap register, so its variable holds
+/// a borrowed `*const Value`. The helper is infallible, so there is no error
+/// path.
+fn emit_predicate(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    value: Reg,
+    helper: Helper,
+    extra: &[Value],
+) {
+    let value_ptr = b.use_var(vars[value.0 as usize]);
+    let mut args = vec![ctx.interp, value_ptr];
+    args.extend_from_slice(extra);
+    let call = b.ins().call(ctx.helper(helper), &args);
+    let bit = b.inst_results(call)[0];
+    let v = b.ins().uextend(types::I64, bit);
+    b.def_var(vars[dst.0 as usize], v);
 }
 
 /// Lowers a recognised integer-range loop's `Next` to a counted-loop

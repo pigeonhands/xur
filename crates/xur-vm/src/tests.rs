@@ -2209,6 +2209,43 @@ fn jit_compiles_unreachable_tail() {
     assert!(compiled_fn(&vm, "sign"), "sign should compile");
 }
 
+#[test]
+fn jit_example_match_tests_runs() {
+    let src = include_str!("../../../example/jit/match_tests.xur");
+    assert_eq!(run(src), Ok("2\n0\n1\n0\n1\n".into()));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_compiles_pattern_predicates() {
+    // `IsCtor` (enum variant), `IsList` (length), `IsRecord` (struct type):
+    // predicates over a heap receiver, each a native bool via a trampoline. The
+    // matched values are built by the interpreter and passed in as heap params.
+    let src = "
+        enum Light { Red Yellow Green }
+        struct Point { x: i64 y: i64 }
+        #[jit(always)] fn go(l: Light) -> i64 {
+            match l { Light::Red => 0, Light::Yellow => 1, Light::Green => 2 }
+        }
+        #[jit(always)] fn is_empty(xs: [i64]) -> i64 { match xs { [] => 1, _ => 0 } }
+        #[jit(always)] fn is_point(p: Point) -> i64 { match p { Point { .. } => 1 } }
+        fn main() {
+            std::io::println(\"{} {} {} {}\",
+                go(Light::Green), go(Light::Red), is_empty([]), is_point(Point { x: 1, y: 2 }));
+        }";
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("2 0 1 1\n".into()));
+    assert!(compiled_fn(&vm, "go"), "go (IsCtor) should compile");
+    assert!(
+        compiled_fn(&vm, "is_empty"),
+        "is_empty (IsList) should compile"
+    );
+    assert!(
+        compiled_fn(&vm, "is_point"),
+        "is_point (IsRecord) should compile"
+    );
+}
+
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_numeric_intrinsics() {

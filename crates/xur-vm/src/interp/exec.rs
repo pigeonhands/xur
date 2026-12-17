@@ -2,6 +2,7 @@
 //! instruction.
 
 use super::*;
+use xur_resolve::NativeTypeId;
 
 impl Interp<'_> {
     pub(super) fn run_frame(&mut self, frame: &mut Frame<'_>) -> RunResult<Value> {
@@ -318,7 +319,7 @@ impl Interp<'_> {
                 frame.set(*dst, Value::closure(closure));
             }
             InstKind::IsCtor { dst, value, ctor } => {
-                let is = matches!(frame.get(*value), Value::Adt(adt) if adt.ctor == *ctor);
+                let is = self.is_ctor(frame.get(*value), *ctor);
                 frame.set(*dst, Value::Bool(is));
             }
             InstKind::RecordLit { dst, fields } => {
@@ -352,40 +353,15 @@ impl Interp<'_> {
                 ty,
                 variant,
             } => {
-                let is = match frame.get(*value) {
-                    Value::Record(record) => {
-                        record.ty == Some(*ty) && (variant.is_none() || record.variant == *variant)
-                    }
-                    Value::NativeEnum(ne) => {
-                        ne.object.ty == *ty && (variant.is_none() || Some(ne.variant) == *variant)
-                    }
-                    // A reflected struct held natively: no variant to match.
-                    Value::Native(object) => object.ty == *ty && variant.is_none(),
-                    _ => false,
-                };
+                let is = self.is_record(frame.get(*value), *ty, *variant);
                 frame.set(*dst, Value::Bool(is));
             }
             InstKind::RecordArity { dst, value, len } => {
-                let is = match frame.get(*value) {
-                    Value::Record(record) => record.fields.len() == *len as usize,
-                    Value::NativeEnum(ne) => ne.fields.len() == *len as usize,
-                    // A reflected struct held natively: arity is its shape's
-                    // field count.
-                    Value::Native(object) => self
-                        .shared
-                        .registry
-                        .record_ctor(object.ty, None)
-                        .is_some_and(|ctor| ctor.fields.len() == *len as usize),
-                    _ => false,
-                };
+                let is = self.record_arity(frame.get(*value), *len);
                 frame.set(*dst, Value::Bool(is));
             }
             InstKind::IsTuple { dst, value, len } => {
-                let is = match (frame.get(*value), *len) {
-                    (Value::Unit, 0) => true,
-                    (Value::Tuple(items), n) => items.len() == n as usize,
-                    _ => false,
-                };
+                let is = self.is_tuple(frame.get(*value), *len);
                 frame.set(*dst, Value::Bool(is));
             }
             InstKind::IsList {
@@ -394,17 +370,7 @@ impl Interp<'_> {
                 len,
                 at_least,
             } => {
-                let is = match frame.get(*value) {
-                    Value::List(list) => {
-                        let list = list.lock().unwrap();
-                        if *at_least {
-                            list.len() >= *len as usize
-                        } else {
-                            list.len() == *len as usize
-                        }
-                    }
-                    _ => false,
-                };
+                let is = self.is_list(frame.get(*value), *len, *at_least);
                 frame.set(*dst, Value::Bool(is));
             }
             InstKind::Project { dst, value, index } => {
@@ -464,6 +430,72 @@ impl Interp<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether `value` is an ADT built from constructor `ctor`. Shared by the
+    /// interpreter's `IsCtor` and the JIT's trampoline.
+    pub(crate) fn is_ctor(&self, value: &Value, ctor: DefId) -> bool {
+        matches!(value, Value::Adt(adt) if adt.ctor == ctor)
+    }
+
+    /// Whether `value` is a tuple of `len` elements (unit is the 0-tuple).
+    pub(crate) fn is_tuple(&self, value: &Value, len: u32) -> bool {
+        match (value, len) {
+            (Value::Unit, 0) => true,
+            (Value::Tuple(items), n) => items.len() == n as usize,
+            _ => false,
+        }
+    }
+
+    /// Whether `value` is a list of exactly `len` elements, or at least `len`
+    /// when `at_least`.
+    pub(crate) fn is_list(&self, value: &Value, len: u32, at_least: bool) -> bool {
+        match value {
+            Value::List(list) => {
+                let list = list.lock().unwrap();
+                if at_least {
+                    list.len() >= len as usize
+                } else {
+                    list.len() == len as usize
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `value` is a record of `ty`, and of `variant` if given.
+    pub(crate) fn is_record(
+        &self,
+        value: &Value,
+        ty: NativeTypeId,
+        variant: Option<Symbol>,
+    ) -> bool {
+        match value {
+            Value::Record(record) => {
+                record.ty == Some(ty) && (variant.is_none() || record.variant == variant)
+            }
+            Value::NativeEnum(ne) => {
+                ne.object.ty == ty && (variant.is_none() || Some(ne.variant) == variant)
+            }
+            // A reflected struct held natively: no variant to match.
+            Value::Native(object) => object.ty == ty && variant.is_none(),
+            _ => false,
+        }
+    }
+
+    /// Whether `value` is a record with exactly `len` fields.
+    pub(crate) fn record_arity(&self, value: &Value, len: u32) -> bool {
+        match value {
+            Value::Record(record) => record.fields.len() == len as usize,
+            Value::NativeEnum(ne) => ne.fields.len() == len as usize,
+            // A reflected struct held natively: arity is its shape's field count.
+            Value::Native(object) => self
+                .shared
+                .registry
+                .record_ctor(object.ty, None)
+                .is_some_and(|ctor| ctor.fields.len() == len as usize),
+            _ => false,
+        }
     }
 
     fn is_try_unwrap(&self, value: &Value) -> RunResult<(bool, Option<Value>)> {

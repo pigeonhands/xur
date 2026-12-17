@@ -461,6 +461,19 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                         return None;
                     }
                 }
+                InstKind::IsCtor { value, .. }
+                | InstKind::IsTuple { value, .. }
+                | InstKind::IsList { value, .. }
+                | InstKind::IsRecord { value, .. }
+                | InstKind::RecordArity { value, .. } => {
+                    // A pattern-match predicate tests a borrowed `*const Value`;
+                    // a native scalar has none to pass, so the value must be
+                    // heap. (A native scalar is matched by `BranchCmp`, not a
+                    // predicate.)
+                    if !types[value.0 as usize].is_heap() {
+                        return None;
+                    }
+                }
                 InstKind::IterStart { dst, iterable }
                     if !range_loops.by_iter.contains_key(&dst.0) =>
                 {
@@ -791,6 +804,12 @@ fn register_types(
                     InstKind::Closure { dst, .. } => unify!(dst.0 as usize, NativeTy::Heap),
                     // A field assignment produces the updated struct (heap).
                     InstKind::SetField { dst, .. } => unify!(dst.0 as usize, NativeTy::Heap),
+                    // A pattern-match predicate always produces a bool.
+                    InstKind::IsCtor { dst, .. }
+                    | InstKind::IsTuple { dst, .. }
+                    | InstKind::IsList { dst, .. }
+                    | InstKind::IsRecord { dst, .. }
+                    | InstKind::RecordArity { dst, .. } => unify!(dst.0 as usize, NativeTy::Bool),
                     InstKind::CheckType { .. } => {}
                     _ => {}
                 }
@@ -983,6 +1002,14 @@ fn inst_supported(kind: &InstKind) -> bool {
         // `closures[idx]`. The closure's body itself runs interpreted when
         // later called (e.g. inside a method it is passed to).
         InstKind::Closure { .. } => true,
+        // Pattern-match predicates (a `match`/`if let` arm test): each tests a
+        // heap receiver (checked in `analyze`) and produces a native bool via
+        // an infallible VM trampoline.
+        InstKind::IsCtor { .. }
+        | InstKind::IsTuple { .. }
+        | InstKind::IsList { .. }
+        | InstKind::IsRecord { .. }
+        | InstKind::RecordArity { .. } => true,
         _ => false,
     }
 }

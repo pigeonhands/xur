@@ -940,6 +940,55 @@ extern "C" fn drop_values(spill_base: *mut u8, mask: *mut u64) {
     unsafe { *mask = 0 };
 }
 
+/// Pattern-match predicates. Each tests a borrowed `*const Value` and returns
+/// its 0/1 result directly (infallible), delegating to the shared `Interp`
+/// method the interpreter also uses.
+///
+/// # Safety
+/// `interp` is the live `*mut Interp`; `value` is a live borrowed `*const Value`
+/// (a frame register or a live spill slot). Only shared access is taken.
+extern "C" fn is_ctor(interp: *const u8, value: *const u8, ctor: u32) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*(value as *const Value) };
+    interp.is_ctor(value, DefId::from_u32(ctor)) as u8
+}
+
+/// See [`is_ctor`]. # Safety: as in [`is_ctor`].
+extern "C" fn is_tuple(interp: *const u8, value: *const u8, len: u32) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*(value as *const Value) };
+    interp.is_tuple(value, len) as u8
+}
+
+/// See [`is_ctor`]. # Safety: as in [`is_ctor`].
+extern "C" fn is_list(interp: *const u8, value: *const u8, len: u32, at_least: u8) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*(value as *const Value) };
+    interp.is_list(value, len, at_least != 0) as u8
+}
+
+/// See [`is_ctor`]; `variant` is a `Symbol` id, used only when `has_variant`
+/// != 0. # Safety: as in [`is_ctor`].
+extern "C" fn is_record(
+    interp: *const u8,
+    value: *const u8,
+    ty: u32,
+    variant: u32,
+    has_variant: u8,
+) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*(value as *const Value) };
+    let variant = (has_variant != 0).then(|| xur_span::Symbol::from_u32(variant));
+    interp.is_record(value, xur_resolve::NativeTypeId(ty), variant) as u8
+}
+
+/// See [`is_ctor`]. # Safety: as in [`is_ctor`].
+extern "C" fn record_arity(interp: *const u8, value: *const u8, len: u32) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*(value as *const Value) };
+    interp.record_arity(value, len) as u8
+}
+
 /// Rounds `x` half away from zero, matching the `Float::round` builtin
 /// (Rust `f64::round`). Cranelift's `nearest` rounds half to even, so the
 /// JIT emits a call to this for `x.round()`.
@@ -1033,6 +1082,11 @@ pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         (Helper::BuildRange.name(), build_range as *const u8),
         (Helper::CloneSlot.name(), clone_slot as *const u8),
         (Helper::DropValues.name(), drop_values as *const u8),
+        (Helper::IsCtor.name(), is_ctor as *const u8),
+        (Helper::IsTuple.name(), is_tuple as *const u8),
+        (Helper::IsList.name(), is_list as *const u8),
+        (Helper::IsRecord.name(), is_record as *const u8),
+        (Helper::RecordArity.name(), record_arity as *const u8),
         (Helper::Fround.name(), fround as *const u8),
         (Helper::Frem.name(), frem as *const u8),
         (Helper::Enter.name(), enter as *const u8),

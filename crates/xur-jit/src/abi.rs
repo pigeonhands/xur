@@ -217,6 +217,29 @@ pub enum Helper {
     /// function exit path (return / raise). `(spill_base, mask)`.
     #[strum(serialize = "xur_jit_drop_values")]
     DropValues,
+    /// Pattern-match predicate: whether `*value` is an ADT of constructor
+    /// `ctor` (a `DefId`). Infallible — returns the 0/1 result directly.
+    /// `(interp, value, ctor) -> is`.
+    #[strum(serialize = "xur_jit_is_ctor")]
+    IsCtor,
+    /// Pattern-match predicate: whether `*value` is a tuple of `len` elements
+    /// (unit is the 0-tuple). `(interp, value, len) -> is`.
+    #[strum(serialize = "xur_jit_is_tuple")]
+    IsTuple,
+    /// Pattern-match predicate: whether `*value` is a list of `len` elements,
+    /// or at least `len` when `at_least` != 0. `(interp, value, len,
+    /// at_least) -> is`.
+    #[strum(serialize = "xur_jit_is_list")]
+    IsList,
+    /// Pattern-match predicate: whether `*value` is a record of `ty`
+    /// (a `NativeTypeId`), and of `variant` (a `Symbol` id) when `has_variant`
+    /// != 0. `(interp, value, ty, variant, has_variant) -> is`.
+    #[strum(serialize = "xur_jit_is_record")]
+    IsRecord,
+    /// Pattern-match predicate: whether `*value` is a record with exactly `len`
+    /// fields. `(interp, value, len) -> is`.
+    #[strum(serialize = "xur_jit_record_arity")]
+    RecordArity,
     /// Rounds half away from zero (`f64::round`). `(x) -> x`.
     #[strum(serialize = "xur_jit_fround")]
     Fround,
@@ -275,6 +298,11 @@ impl Helper {
             Helper::BuildRange => &[I64, I32, I64, I32, I32, Ptr, Ptr, I32],
             Helper::CloneSlot => &[Ptr, Ptr, I32, Ptr],
             Helper::DropValues => &[Ptr, Ptr],
+            Helper::IsCtor => &[Ptr, Ptr, I32],
+            Helper::IsTuple => &[Ptr, Ptr, I32],
+            Helper::IsList => &[Ptr, Ptr, I32, I8],
+            Helper::IsRecord => &[Ptr, Ptr, I32, I32, I8],
+            Helper::RecordArity => &[Ptr, Ptr, I32],
             Helper::Fround => &[F64],
             Helper::Frem => &[F64, F64],
             Helper::Enter => &[Ptr, Ptr],
@@ -306,6 +334,11 @@ impl Helper {
             | Helper::CheckType
             | Helper::BuildCollection
             | Helper::SetField
+            | Helper::IsCtor
+            | Helper::IsTuple
+            | Helper::IsList
+            | Helper::IsRecord
+            | Helper::RecordArity
             | Helper::Enter => Some(AbiTy::I8),
             Helper::ReturnInt
             | Helper::ReturnFloat
