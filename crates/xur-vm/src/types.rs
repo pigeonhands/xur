@@ -294,6 +294,36 @@ impl Interp<'_> {
         ))
     }
 
+    /// `item`, about to go into `list`, as the list holds it: checked
+    /// against a typed list's element type as a value where that type is
+    /// written (so an integer that fits takes its width), and setting the
+    /// type of an empty list whose type isn't decided yet.
+    pub(crate) fn admit(&self, list: &Arc<Mutex<ListData>>, item: Value) -> RunResult<Value> {
+        match self.list_elem(list) {
+            ListElem::Untyped => Ok(item),
+            ListElem::Unset => {
+                let elem = match self.elem_type_of(&item) {
+                    Some(ty) => ListElem::Typed(Arc::new(ty)),
+                    None => ListElem::Untyped,
+                };
+                lock(list).elem = elem;
+                Ok(item)
+            }
+            ListElem::Typed(elem) => match self.strict_check_type(&item, &elem) {
+                Ok(converted) => Ok(converted.unwrap_or(item)),
+                Err(_) => {
+                    let found = match &item {
+                        Value::Int(i) => i.to_string(),
+                        other => self.describe_type(other),
+                    };
+                    Err(RuntimeError::new(format!(
+                        "can't add {found} to a `[{elem}]`"
+                    )))
+                }
+            },
+        }
+    }
+
     /// Whether `list` passes for a `[want]`: it holds `want`s. A list whose
     /// type isn't decided yet and has no items becomes a `[want]`.
     fn list_has_type(&self, list: &Arc<Mutex<ListData>>, want: &RtType) -> bool {
@@ -331,7 +361,7 @@ impl Interp<'_> {
 
     /// The type all of `items` have, exactly (integers and floats of one
     /// width), or untyped if they differ.
-    fn infer_elem(&self, items: &[Value]) -> ListElem {
+    pub(crate) fn infer_elem(&self, items: &[Value]) -> ListElem {
         let Some(first) = items.first() else {
             return ListElem::Unset;
         };

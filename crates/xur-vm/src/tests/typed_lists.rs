@@ -156,4 +156,82 @@ fn compiled_code_checks_heap_types() {
         fn one(s: str) -> i64 { 1 }
         fn main() { one([1]); }";
     assert_eq!(run(src), Err("expected `str`, found `[i64]`".into()));
+    // And an index assignment checks the item.
+    let src = "
+        #[jit(always)]
+        fn set(xs: [i64], v: str) { xs[0] = v; }
+        fn main() { set([1], \"a\"); }";
+    assert_eq!(run(src), Err("can't add string to a `[i64]`".into()));
+}
+
+#[test]
+fn a_typed_list_rejects_items_of_another_type() {
+    assert_eq!(
+        run_main("let xs = [1]; xs.push(\"a\");"),
+        Err("can't add string to a `[i64]`".into())
+    );
+    assert_eq!(
+        run_main("let xs = [1]; xs.insert(0, \"a\");"),
+        Err("can't add string to a `[i64]`".into())
+    );
+    assert_eq!(
+        run_main("let xs = [1]; xs.extend([2, \"a\"]);"),
+        Err("can't add string to a `[i64]`".into())
+    );
+    assert_eq!(
+        run_main("let xs = [1]; xs[0] = \"a\";"),
+        Err("can't add string to a `[i64]`".into())
+    );
+    assert_eq!(
+        run_main("let xs: [u8] = [1]; xs.push(300);"),
+        Err("can't add 300 to a `[u8]`".into())
+    );
+}
+
+#[test]
+fn a_typed_list_converts_integers_that_fit() {
+    assert_eq!(
+        // Both items are `u8`s only if the pushed and stored ints became so.
+        type_of(
+            "let xs: [u8] = []; xs.push(1); xs.push(1); xs[0] = 2;",
+            "[xs[0], xs[1], 3 as u8]"
+        ),
+        Ok("[u8]".into())
+    );
+}
+
+#[test]
+fn an_empty_list_takes_the_type_of_its_first_item() {
+    assert_eq!(
+        type_of("let xs = []; xs.push(\"a\");", "xs"),
+        Ok("[str]".into())
+    );
+    assert_eq!(
+        run_main("let xs = []; xs.push(\"a\"); xs.push(1);"),
+        Err("can't add 1 to a `[str]`".into())
+    );
+}
+
+#[test]
+fn an_untyped_list_takes_anything() {
+    assert_eq!(
+        run_main("let xs = [1, \"a\"]; xs.push(true); xs[0] = 2.5; io::println(\"{}\", xs);"),
+        Ok("[2.5, \"a\", true]\n".into())
+    );
+}
+
+#[test]
+fn a_part_of_a_list_has_its_type() {
+    for part in [
+        "xs.filter(|x| x > 5)",
+        "xs.slice(0, 0)",
+        "xs.sort()",
+        "xs.dedup()",
+    ] {
+        assert_eq!(
+            run_main(&format!("let xs = [1, 2]; let part: [str] = {part};")),
+            Err("expected `[str]`, found `[i64]`".into()),
+            "{part}"
+        );
+    }
 }

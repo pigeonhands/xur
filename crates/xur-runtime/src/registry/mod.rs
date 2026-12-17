@@ -93,6 +93,18 @@ pub trait Context: ConvertCx {
 
     /// How the type of `value` is named in messages, e.g. `` `Point` ``.
     fn describe_type(&self, value: &Value) -> String;
+    /// `item`, about to go into `list`, as the list holds it: a typed list
+    /// takes only items of its type (an integer that fits converts), and an
+    /// empty list of a type still to be decided takes the type of the first
+    /// item it gets. Without a VM to check by, any item goes in.
+    fn admit(
+        &self,
+        list: &std::sync::Arc<std::sync::Mutex<crate::ListData>>,
+        item: Value,
+    ) -> RunResult<Value> {
+        let _ = list;
+        Ok(item)
+    }
     /// A `file:line:col` location for `span`, for reporting errors raised inside
     /// a native callback (e.g. an egui draw function) where the span would
     /// otherwise be lost. Returns an empty string if it can't be resolved.

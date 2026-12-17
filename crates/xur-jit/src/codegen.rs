@@ -1871,7 +1871,7 @@ fn emit_set_index(
     let n_v = b.ins().iconst(types::I32, 3);
     let call = b.ins().call(
         ctx.helper(Helper::SetIndex),
-        &[args_addr, kinds_addr, n_v, ctx.err_out],
+        &[ctx.interp, args_addr, kinds_addr, n_v, ctx.err_out],
     );
     let ok = b.inst_results(call)[0];
     let cont = b.create_block();
@@ -1980,6 +1980,7 @@ fn emit_build_collection(
     let call = b.ins().call(
         ctx.helper(Helper::BuildCollection),
         &[
+            ctx.interp,
             coll_v,
             args_addr,
             kinds_addr,

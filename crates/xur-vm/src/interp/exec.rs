@@ -248,6 +248,7 @@ impl Interp<'_> {
             }
             InstKind::SetIndex { base, index, value } => {
                 crate::ops::set_index(
+                    self,
                     frame.get(*base),
                     frame.get(*index),
                     frame.get(*value).clone(),
@@ -262,7 +263,8 @@ impl Interp<'_> {
                 items,
                 elem: None,
             } => {
-                let value = Value::list(frame.values(items));
+                let items = frame.values(items);
+                let value = Value::list_with(self.infer_elem(&items), items);
                 frame.set(*dst, value);
             }
             InstKind::List {
