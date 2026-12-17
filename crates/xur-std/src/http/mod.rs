@@ -249,7 +249,7 @@ fn with_rb(value: &Value, f: impl FnOnce(&RequestBuilder) -> RequestBuilder) -> 
             let new = obj
                 .with(f)
                 .ok_or_else(|| RuntimeError::new("expected a RequestBuilder"))?;
-            let new_obj = NativeObject::new(obj.ty, Box::new(new));
+            let new_obj = NativeObject::new(obj.ty, new);
             Ok(Value::Native(new_obj.into()))
         }
         _ => Err(RuntimeError::new("expected a RequestBuilder")),

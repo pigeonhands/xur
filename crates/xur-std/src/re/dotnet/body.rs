@@ -268,7 +268,8 @@ fn calls(instr: &Instruction, m: WellKnownMethod) -> bool {
 pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     // Reflected return types for the IL-analysis queries, so scripts can match
     // their variants (like `AssemblyLoadResult`, mod.rs).
-    dotnet.shape_ty::<Const>().shape_ty::<CallArg>();
+    dotnet.ty::<Const>();
+    dotnet.ty::<CallArg>();
     dotnet.ty_named::<IlInstruction>("Instruction");
     dotnet
         .ty_named::<DotnetMethodBody>("MethodBody")

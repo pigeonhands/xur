@@ -1,12 +1,13 @@
-// Test that native Facet enums registered via ty() and shape_type()
-// can be pattern-matched from xur scripts.
+// Test that native Facet types registered via ty() and reflect_type()
+// can be constructed and pattern-matched from xur scripts.
 
 use std::io;
 use std::assert;
+use std::json;
 use std::test::native_enum;
 
 fn test_shape_enum() {
-    io::println("--- ShapeEnum (shape_type) ---");
+    io::println("--- ShapeEnum (reflect_type) ---");
 
     let a = native_enum::shape_alpha();
     let b = native_enum::shape_beta("hello");
@@ -37,7 +38,7 @@ fn test_shape_enum() {
     };
     assert::is_eq(rg, 42);
 
-    io::println("  shape_type matching: OK");
+    io::println("  reflect_type matching: OK");
 }
 
 fn test_ty_enum() {
@@ -73,11 +74,64 @@ fn test_ty_enum() {
     assert::is_eq(rg, 42);
 
     io::println("  ty matching: OK");
+
+    // A reflected enum held natively dispatches methods too.
+    assert::is_eq(a.tag(), "alpha");
+    assert::is_eq(b.tag(), "beta");
+    assert::is_eq(g.tag(), "gamma");
+    io::println("  ty enum methods: OK");
+}
+
+// Reflected structs are held as the live Rust value too: scripts construct
+// them with a `{ .. }` literal, read their fields, and destructure them.
+fn test_structs() {
+    io::println("--- structs (construct, field access, match) ---");
+
+    let s = native_enum::ShapeStruct { x: 7, label: "hi" };
+    assert::is_eq(s.x, 7);
+    assert::is_eq(s.label, "hi");
+    let sx = match s {
+        native_enum::ShapeStruct { x, label: _ } => x,
+    };
+    assert::is_eq(sx, 7);
+    io::println("  reflect_type struct: OK");
+
+    let t = native_enum::TyStruct { x: 9, label: "yo" };
+    assert::is_eq(t.x, 9);
+    let tl = match t {
+        native_enum::TyStruct { x: _, label } => label,
+    };
+    assert::is_eq(tl, "yo");
+    io::println("  ty struct: OK");
+}
+
+// Because a reflected type is held as the live Rust value (not a bag of
+// fields), std code that reads values generically — like JSON — sees its
+// fields through its shape. Serialize one and read it back.
+fn test_json() -> Result<()> {
+    io::println("--- json (reflected types serialize by shape) ---");
+
+    let s = native_enum::ShapeStruct { x: 7, label: "hi" };
+    let text = json::stringify(s)?;
+    io::println("  shape struct -> json: {}", text);
+    let back = json::parse(text)?;
+    assert::is_eq(back.x, 7);
+    assert::is_eq(back.label, "hi");
+
+    let t = native_enum::TyStruct { x: 9, label: "yo" };
+    let back2 = json::parse(json::stringify(t)?)?;
+    assert::is_eq(back2.x, 9);
+    assert::is_eq(back2.label, "yo");
+
+    io::println("  json round-trip: OK");
+    Ok(())
 }
 
 fn main() -> Result<()> {
     test_shape_enum();
     test_ty_enum();
+    test_structs();
+    test_json()?;
     io::println("native_enums: all assertions passed");
     Ok(())
 }

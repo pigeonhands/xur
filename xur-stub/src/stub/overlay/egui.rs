@@ -93,7 +93,7 @@ fn init_early() {
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::stub::overlay::egui", |m| {
-        m.shape_ty::<EguiError>();
+        m.reflect_type(EguiError::SHAPE.type_identifier, EguiError::SHAPE);
 
         m.function("init", || {
             init_early();

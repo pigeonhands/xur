@@ -421,10 +421,9 @@ fn enums_only_convert_from_their_own_values() {
     }
 
     let registry = Registry::new();
-    registry
-        .module("t")
-        .shape_ty::<Builder>()
-        .shape_ty::<List>();
+    let mut m = registry.module("t");
+    m.ty::<Builder>();
+    m.ty::<List>();
     let cx = TestCx::new(&registry, TEST_PRELUDE);
 
     let list_new = into_value(&cx, List::New).unwrap();

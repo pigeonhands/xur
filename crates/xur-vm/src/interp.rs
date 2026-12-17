@@ -667,6 +667,21 @@ impl<'s> Interp<'s> {
                 let fields: Vec<_> = names.into_iter().zip(adt.fields.iter().cloned()).collect();
                 Ok(Value::record(Record::new(fields)))
             }
+            // A reflected type held natively still offers its fields as a record.
+            Value::Native(object) => {
+                match xur_runtime::convert::native_object_to_record(self, object)? {
+                    Some(record) => Ok(Value::record(record)),
+                    None => Err(RuntimeError::new(format!(
+                        "cannot coerce {} to a record",
+                        self.describe_type(value),
+                    ))),
+                }
+            }
+            Value::NativeEnum(ne) => Ok(Value::record(Record {
+                ty: Some(ne.object.ty),
+                variant: Some(ne.variant),
+                fields: ne.fields.clone(),
+            })),
             _ => Err(RuntimeError::new(format!(
                 "cannot coerce {} to a record",
                 self.describe_type(value),
@@ -1062,6 +1077,8 @@ impl<'s> Interp<'s> {
                     Value::NativeEnum(ne) => {
                         ne.object.ty == *ty && (variant.is_none() || Some(ne.variant) == *variant)
                     }
+                    // A reflected struct held natively: no variant to match.
+                    Value::Native(object) => object.ty == *ty && variant.is_none(),
                     _ => false,
                 };
                 frame.set(*dst, Value::Bool(is));
@@ -1070,6 +1087,13 @@ impl<'s> Interp<'s> {
                 let is = match frame.get(*value) {
                     Value::Record(record) => record.fields.len() == *len as usize,
                     Value::NativeEnum(ne) => ne.fields.len() == *len as usize,
+                    // A reflected struct held natively: arity is its shape's
+                    // field count.
+                    Value::Native(object) => self
+                        .shared
+                        .registry
+                        .record_ctor(object.ty, None)
+                        .is_some_and(|ctor| ctor.fields.len() == *len as usize),
                     _ => false,
                 };
                 frame.set(*dst, Value::Bool(is));

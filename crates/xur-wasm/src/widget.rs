@@ -696,7 +696,7 @@ fn shape_value(registry: &Registry, shape: &'static Shape, json: &Json) -> Resul
     let record = |variant: Option<&str>, fields| {
         Value::Record(
             Record {
-                ty: registry.record_type_of_shape(shape),
+                ty: registry.type_of_shape(shape),
                 variant: variant.map(Symbol::intern),
                 fields,
             }
