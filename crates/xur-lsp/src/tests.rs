@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::state::AnalysisState;
-use crate::{hover, inlay};
+use crate::{completion, hover, inlay};
 use std::path::Path;
 use xur_span::{MemoryFileLoader, Span};
 
@@ -328,4 +328,84 @@ fn inlay_hints_label_lines_of_a_split_chain() {
     );
     let hints = hints(&state);
     assert_hint(&hints, ".split(\",\")", " [str]");
+}
+
+/// The member completions where `|` marks the cursor in `src`, as
+/// `(label, detail)`.
+fn member_items(src: &str) -> Vec<(String, String)> {
+    let offset = src.find('|').expect("a cursor");
+    let src = src.replacen('|', "", 1);
+    completion::complete_member(&src, offset, &uri("/proj/main.xur"), |text| {
+        Some(analyze(&text))
+    })
+    .expect("member completions")
+    .into_iter()
+    .map(|item| (item.label, item.detail.unwrap_or_default()))
+    .collect()
+}
+
+#[track_caller]
+fn assert_member(items: &[(String, String)], label: &str, detail: &str) {
+    assert!(
+        items.iter().any(|(l, d)| l == label && d == detail),
+        "no member `{label}`: `{detail}` in {items:#?}"
+    );
+}
+
+#[test]
+fn member_start_finds_the_name_after_a_dot() {
+    assert_eq!(completion::member_start("a.", 2), Some(2));
+    assert_eq!(completion::member_start("a.ma", 4), Some(2));
+    assert_eq!(completion::member_start("a .b", 4), Some(3));
+    assert_eq!(completion::member_start("0..", 3), None);
+    assert_eq!(completion::member_start("let x", 5), None);
+}
+
+#[test]
+fn completes_methods_of_a_generic_receiver() {
+    let items = member_items("fn main() { let o = Some(\"a\"); o.| }");
+    assert_member(&items, "unwrap", "fn() -> str");
+    assert_member(&items, "map", "fn(f: fn(str) -> _) -> Option<_>");
+    assert_member(&items, "is_some", "fn() -> bool");
+    // A partly typed name completes the same members.
+    let items = member_items("fn main() { let o = Some(1); o.un| }");
+    assert_member(&items, "unwrap", "fn() -> i64");
+}
+
+#[test]
+fn completes_when_more_statements_follow() {
+    let items = member_items(
+        "fn main() {\n    let s = \"text\";\n    let n = s.|\n    let after = 2;\n}\n",
+    );
+    assert_member(&items, "len", "fn() -> i64");
+    assert!(items.iter().any(|(l, _)| l == "split"), "{items:#?}");
+}
+
+#[test]
+fn completes_fields_and_methods_of_structs_and_chains() {
+    let items = member_items(
+        "struct User { name: str, age: u32 }\n\
+         impl User { fn greet(self, other: str) -> str { other } fn new() -> User { User { name: \"\", age: 0 } } }\n\
+         fn main() { let u = User::new(); u.| }",
+    );
+    assert_member(&items, "name", "str");
+    assert_member(&items, "age", "u32");
+    assert_member(&items, "greet", "fn(other: str) -> str");
+    assert!(
+        !items.iter().any(|(l, _)| l == "new"),
+        "a constructor was offered as a method: {items:#?}"
+    );
+
+    let items = member_items("fn main() { \"a,b\".split(\",\").| }");
+    assert_member(&items, "first", "fn() -> Option<str>");
+    assert_member(&items, "len", "fn() -> i64");
+}
+
+#[test]
+fn completes_methods_of_native_types() {
+    let items = member_items(
+        "fn main() -> Result<()> {\n    let resp = std::http::get(\"u\")?;\n    resp.|\n    Ok(())\n}\n",
+    );
+    assert_member(&items, "status", "fn() -> i64");
+    assert_member(&items, "header", "fn(name: str) -> Option<str>");
 }

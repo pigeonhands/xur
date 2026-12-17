@@ -18,6 +18,7 @@
 mod env;
 mod infer;
 mod lower;
+mod members;
 mod native;
 mod results;
 mod ty;
@@ -28,6 +29,7 @@ mod tests;
 use xur_resolve::{ItemIndex, Program};
 use xur_runtime::Registry;
 
+pub use members::{Member, MemberKind, members};
 pub use results::{Callee, MethodRes, TypeError, TypeckResults};
 pub use ty::{DisplayCx, Ty, TyDisplay, TyVid};
 

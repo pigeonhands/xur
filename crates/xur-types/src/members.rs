@@ -1,0 +1,122 @@
+//! What can follow a `.` on a value of some type: its fields and methods.
+
+use xur_resolve::{DefKind, ItemIndex, Program};
+use xur_runtime::{Registry, TypeDesc};
+use xur_span::Symbol;
+
+use crate::env::Env;
+use crate::infer::{FnCtxt, builtin_of};
+use crate::ty::Ty;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberKind {
+    Field,
+    Method,
+}
+
+/// A field or method of a type, with its type for that receiver: a field's
+/// type, or a method's `fn(params) -> ret` without the receiver.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Member {
+    pub name: String,
+    pub kind: MemberKind,
+    pub ty: Ty,
+    /// A method's parameter names, where known.
+    pub param_names: Vec<String>,
+}
+
+/// The fields and methods of values of type `receiver`, by name.
+pub fn members(
+    program: &Program,
+    items: &ItemIndex,
+    registry: &Registry,
+    receiver: &Ty,
+) -> Vec<Member> {
+    let env = Env::new(program, items, registry);
+    let mut fcx = FnCtxt::new(&env);
+    let mut members = Vec::new();
+
+    for name in field_names(&env, receiver) {
+        let ty = fcx.field_ty(receiver, &name);
+        members.push(Member {
+            name,
+            kind: MemberKind::Field,
+            ty: fcx.table.resolve(&ty),
+            param_names: Vec::new(),
+        });
+    }
+
+    for name in method_names(&env, receiver) {
+        let Some(method) = fcx.lookup_method(receiver, Symbol::intern(&name), &[]) else {
+            continue;
+        };
+        let params = method.params.unwrap_or_default();
+        let ty = Ty::func(params, method.ret);
+        members.push(Member {
+            name,
+            kind: MemberKind::Method,
+            ty: fcx.table.resolve(&ty),
+            param_names: method.param_names,
+        });
+    }
+    members.sort_by(|a, b| a.name.cmp(&b.name));
+    members.dedup_by(|a, b| a.name == b.name);
+    members
+}
+
+/// The names of the fields of `receiver`.
+fn field_names(env: &Env<'_>, receiver: &Ty) -> Vec<String> {
+    match receiver {
+        Ty::Adt { def, .. } if matches!(env.resolutions.defs.get(*def).kind, DefKind::Struct) => {
+            env.items
+                .named_fields(*def)
+                .unwrap_or(&[])
+                .iter()
+                .filter_map(|f| f.ident.map(|i| i.name.to_string()))
+                .collect()
+        }
+        Ty::Tuple(elems) => (0..elems.len()).map(|i| i.to_string()).collect(),
+        Ty::Native(id) => env.registry.type_fields(*id),
+        _ => Vec::new(),
+    }
+}
+
+/// The names of the methods `receiver` can be called with: its own and
+/// those every value of its kind has. Functions that take no receiver
+/// (constructors) are left out.
+fn method_names(env: &Env<'_>, receiver: &Ty) -> Vec<String> {
+    let registry = env.registry;
+    match receiver {
+        Ty::Adt { def, .. } => {
+            let mut names: Vec<String> = env
+                .resolutions
+                .assoc_fns(*def)
+                .into_iter()
+                .filter(|(_, fn_def)| env.fn_sig(*fn_def).is_some_and(|sig| sig.has_self))
+                .map(|(name, _)| name.to_string())
+                .collect();
+            names.extend(registry.builtin_methods(xur_runtime::BuiltinType::Struct));
+            names
+        }
+        Ty::Native(id) => {
+            let shape = registry.type_shape(*id);
+            registry
+                .type_methods(*id)
+                .into_iter()
+                .filter(|name| {
+                    let Some(f) = registry.type_function(*id, name) else {
+                        return false;
+                    };
+                    match &registry.function(f).signature {
+                        Some(sig) => matches!(
+                            sig.param_types.first(),
+                            Some(TypeDesc::Shape(s)) if *s == shape
+                        ),
+                        None => true,
+                    }
+                })
+                .collect()
+        }
+        other => builtin_of(other).map_or_else(Vec::new, |b| registry.builtin_methods(b)),
+    }
+}

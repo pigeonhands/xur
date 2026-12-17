@@ -1,11 +1,15 @@
-//! Completion of names and `module::` paths.
+//! Completion of names, `module::` paths and `expr.` members.
 
 use tower_lsp::lsp_types::*;
 
+use xur_ast::visit::{self, Visitor};
+use xur_ast::{Expr, ExprKind, NodeId};
 use xur_resolve::{DefId, DefKind, Namespace, Program, Res};
 use xur_span::Symbol;
+use xur_types::MemberKind;
 
-use crate::util::uri_to_path;
+use crate::state::AnalysisState;
+use crate::util::{find_file_by_uri, uri_to_path};
 
 pub fn find_module_def(program: &Program, uri: &Url) -> Option<DefId> {
     let path = uri_to_path(uri)?;
@@ -133,3 +137,127 @@ pub const KEYWORDS: &[&str] = &[
     "as", "break", "const", "continue", "else", "enum", "false", "fn", "for", "if", "impl", "in",
     "is", "let", "loop", "match", "pub", "return", "struct", "true", "use", "while",
 ];
+
+/// Stands in for the member name being typed, so `expr.` parses as a field
+/// access whose receiver can be typed.
+const PLACEHOLDER: &str = "__xur_member";
+
+/// Where the member name being typed at `offset` starts, if the cursor
+/// follows `expr.` and perhaps the start of a name.
+pub fn member_start(src: &str, offset: usize) -> Option<usize> {
+    let before = src.get(..offset)?;
+    let name_len: usize = before
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .map(char::len_utf8)
+        .sum();
+    let start = offset - name_len;
+    let head = &before[..start];
+    // `a..b` is a range, not a member.
+    (head.ends_with('.') && !head.ends_with("..")).then_some(start)
+}
+
+/// The fields and methods to offer for the member being typed at `offset`
+/// in `src`, the text of the file `uri`, if a member is being typed.
+/// `analyze` analyzes the program with that file reading the text given.
+///
+/// The name being typed is replaced by a placeholder so `expr.` parses as a
+/// field access; if the line then doesn't parse (`expr.` followed by more
+/// expressions), a `;` ends it.
+pub fn complete_member(
+    src: &str,
+    offset: usize,
+    uri: &Url,
+    analyze: impl Fn(String) -> Option<AnalysisState>,
+) -> Option<Vec<CompletionItem>> {
+    let start = member_start(src, offset)?;
+    for end in ["", ";"] {
+        let patched = format!("{}{PLACEHOLDER}{end}{}", &src[..start], &src[offset..]);
+        let Some(state) = analyze(patched) else {
+            continue;
+        };
+        let Some(file) = find_file_by_uri(&state.program.krate.source_map, uri) else {
+            continue;
+        };
+        if let Some(items) = member_completions(&state, file.start + start) {
+            return Some(items);
+        }
+    }
+    None
+}
+
+/// The fields and methods to offer for the placeholder member at the
+/// global `offset`.
+fn member_completions(state: &AnalysisState, offset: usize) -> Option<Vec<CompletionItem>> {
+    let receiver = placeholder_receiver(&state.program, offset)?;
+    let ty = state.types.expr_ty(receiver)?;
+    let members = xur_types::members(&state.program, &state.items, &state.registry, ty);
+    Some(
+        members
+            .into_iter()
+            .map(|m| {
+                let (kind, detail) = match m.kind {
+                    MemberKind::Field => (CompletionItemKind::FIELD, state.ty_str(&m.ty)),
+                    MemberKind::Method => (CompletionItemKind::METHOD, method_detail(state, &m)),
+                };
+                CompletionItem {
+                    label: m.name,
+                    kind: Some(kind),
+                    detail: Some(detail),
+                    ..Default::default()
+                }
+            })
+            .collect(),
+    )
+}
+
+/// `(name: str) -> i64` for a method.
+fn method_detail(state: &AnalysisState, member: &xur_types::Member) -> String {
+    let xur_types::Ty::Fn { params, ret } = &member.ty else {
+        return state.ty_str(&member.ty);
+    };
+    let params: Vec<String> = params
+        .iter()
+        .enumerate()
+        .map(|(i, ty)| match member.param_names.get(i) {
+            Some(name) if !name.is_empty() => format!("{name}: {}", state.ty_str(ty)),
+            _ => state.ty_str(ty),
+        })
+        .collect();
+    match &**ret {
+        xur_types::Ty::Unit => format!("fn({})", params.join(", ")),
+        ret => format!("fn({}) -> {}", params.join(", "), state.ty_str(ret)),
+    }
+}
+
+/// The receiver of the placeholder member whose name starts at `offset`.
+fn placeholder_receiver(program: &Program, offset: usize) -> Option<NodeId> {
+    struct Finder {
+        offset: usize,
+        found: Option<NodeId>,
+    }
+    impl<'ast> Visitor<'ast> for Finder {
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            let at = |ident: &xur_span::Ident| {
+                ident.span.start == self.offset && ident.name.as_str() == PLACEHOLDER
+            };
+            match &expr.kind {
+                ExprKind::Field(base, ident) if at(ident) => self.found = Some(base.id),
+                ExprKind::MethodCall(call) if at(&call.seg.ident) => {
+                    self.found = Some(call.receiver.id);
+                }
+                _ => {}
+            }
+            visit::walk_expr(self, expr);
+        }
+    }
+    let mut finder = Finder {
+        offset,
+        found: None,
+    };
+    for module in &program.krate.modules {
+        finder.visit_module(module.ast);
+    }
+    finder.found
+}

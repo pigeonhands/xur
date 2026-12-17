@@ -20,6 +20,7 @@ use crate::env::{Body, Env};
 use crate::results::{TypeError, TypeckResults};
 use crate::ty::Ty;
 
+pub(crate) use method::builtin_of;
 pub(crate) use table::{Table, VarKind};
 
 /// Checks `body`, adding what it finds to the environment's results.
@@ -74,7 +75,7 @@ pub(crate) struct FnCtxt<'e, 'p> {
 }
 
 impl<'e, 'p> FnCtxt<'e, 'p> {
-    fn new(env: &'e Env<'p>) -> Self {
+    pub fn new(env: &'e Env<'p>) -> Self {
         Self {
             env,
             table: Table::default(),

@@ -75,3 +75,18 @@ pub fn span_to_range(sm: &SourceMap, span: Span) -> (Url, Range) {
     };
     (uri, range)
 }
+
+/// The byte offset of `pos` in `src`, counting columns in characters.
+pub fn text_offset(src: &str, pos: Position) -> Option<usize> {
+    let mut line_start = 0;
+    for _ in 0..pos.line {
+        line_start += src[line_start..].find('\n')? + 1;
+    }
+    let line = &src[line_start..];
+    let line = &line[..line.find('\n').unwrap_or(line.len())];
+    let col = line
+        .char_indices()
+        .nth(pos.character as usize)
+        .map_or(line.len(), |(i, _)| i);
+    Some(line_start + col)
+}

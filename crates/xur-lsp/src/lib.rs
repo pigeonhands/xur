@@ -60,12 +60,8 @@ impl Backend {
                 .collect()
         };
 
-        let loader = Box::new(OverlayFileLoader::new(overrides));
-        let registry = Arc::new(xur_std::registry());
-        let natives = Box::new(Arc::clone(&registry));
-
-        match Program::load(&root, loader, natives, Some(xur_std::PRELUDE)) {
-            Ok((program, diags)) => {
+        match load(&root, overrides) {
+            Ok((program, diags, registry)) => {
                 let grouped = group_diagnostics(&program.krate.source_map, &diags);
                 let mut new_uris = HashSet::new();
 
@@ -107,6 +103,41 @@ impl Backend {
     fn find_root(&self, changed_uri: &Url) -> Option<PathBuf> {
         uri_to_path(changed_uri)
     }
+
+    /// An analysis of the open files with `uri` reading `text` instead.
+    fn analyze_with(&self, uri: &Url, text: String) -> Option<AnalysisState> {
+        let root = self.find_root(uri)?;
+        let mut overrides: HashMap<PathBuf, String> = {
+            let docs = self.documents.lock().unwrap();
+            docs.iter()
+                .filter_map(|(uri, src)| Some((uri_to_path(uri)?, src.clone())))
+                .collect()
+        };
+        overrides.insert(uri_to_path(uri)?, text);
+        let (program, _, registry) = load(&root, overrides).ok()?;
+        Some(AnalysisState::new(program, registry))
+    }
+
+    /// Completions for the member being typed after `expr.` at `pos`, if
+    /// that is what is being typed.
+    fn member_completions(&self, uri: &Url, pos: Position) -> Option<Vec<CompletionItem>> {
+        let src = self.documents.lock().unwrap().get(uri)?.clone();
+        let offset = text_offset(&src, pos)?;
+        completion::complete_member(&src, offset, uri, |text| self.analyze_with(uri, text))
+    }
+}
+
+/// Loads and resolves the program rooted at `root`, reading the files in
+/// `overrides` from there rather than from disk.
+fn load(
+    root: &std::path::Path,
+    overrides: HashMap<PathBuf, String>,
+) -> std::io::Result<(Program, Vec<xur_errors::Diag>, Arc<xur_runtime::Registry>)> {
+    let loader = Box::new(OverlayFileLoader::new(overrides));
+    let registry = Arc::new(xur_std::registry());
+    let natives = Box::new(Arc::clone(&registry));
+    let (program, diags) = Program::load(root, loader, natives, Some(xur_std::PRELUDE))?;
+    Ok((program, diags, registry))
 }
 
 #[tower_lsp::async_trait]
@@ -233,14 +264,17 @@ impl LanguageServer for Backend {
     }
 
     async fn completion(&self, params: CompletionParams) -> Result<Option<CompletionResponse>> {
+        let uri = &params.text_document_position.text_document.uri;
+        let pos = params.text_document_position.position;
+        if let Some(items) = self.member_completions(uri, pos) {
+            return Ok(Some(CompletionResponse::Array(items)));
+        }
+
         let state = self.state.lock().unwrap();
         let Some(state) = state.as_ref() else {
             return Ok(None);
         };
         let program = &state.program;
-
-        let uri = &params.text_document_position.text_document.uri;
-        let pos = params.text_document_position.position;
 
         let prefix = {
             let docs = self.documents.lock().unwrap();
