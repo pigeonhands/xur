@@ -648,6 +648,19 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     .map(DotnetToken)
             },
         )
+        // A catalog static field (`StringField::Empty`, or the full
+        // `WellKnownField::String(..)`), imported for `ldsfld`.
+        .named_method(
+            "import_well_known_field",
+            &["field"],
+            |m: &DotnetModule, field: Nested<WellKnownField>| -> Result<DotnetToken, String> {
+                m.0.lock()
+                    .unwrap()
+                    .import_well_known_field(field.0)
+                    .map_err(error_text)
+                    .map(DotnetToken)
+            },
+        )
         .named_method(
             // The *instantiated* form of a well-known method: `type_args`
             // instantiate the declaring type (parent becomes a TypeSpec, e.g.
