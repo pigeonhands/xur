@@ -30,13 +30,19 @@ pub struct MethodRes {
     pub ret: Ty,
 }
 
-/// Two types that had to agree and don't. Xur checks types at runtime, so
-/// these are not reported yet; they are what a static checker will report.
+/// A mistake the types show: something the program does that can't work
+/// for the values it does it to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeError {
     pub span: Span,
-    pub expected: Ty,
-    pub found: Ty,
+    pub kind: TypeErrorKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TypeErrorKind {
+    /// A value of type `found` where the program wrote `expected`: an
+    /// argument, a returned value, a field, or a variable's value.
+    Mismatch { expected: Ty, found: Ty },
 }
 
 /// The types of every expression and pattern of the program, and what

@@ -18,10 +18,9 @@ fn disasm(game: il2cpp::Game, method: il2cpp::MethodView) {
     io::println("  {} => 0x{}", method, hex);
     match addr {
         Some(a) => {
-            let raw = game.bytes_at(a, 256);
-            match raw {
-                () => { io::println("    (no bytes at that address)"); }
-                raw => {
+            match game.bytes_at(a, 256) {
+                None => { io::println("    (no bytes at that address)"); }
+                Some(raw) => {
                     for insn in x86::decode(64, raw, a) {
                         io::println("    {}", insn);
                     }

@@ -357,11 +357,13 @@ mod platform {
 /// `scan`'s and `scan_all`'s parameters: `(ptr, size, pattern)`, or
 /// `(bytes, pattern)` to search a buffer.
 #[cfg(all(feature = "re-demangle", feature = "mem-native"))]
+/// `(addr: ptr, size: usize, pattern: str)` scans memory;
+/// `(data: bytes, pattern: str)` scans a buffer.
 fn scan_sig() -> RawSig {
     RawSig::new()
         .param("addr", "ptr | bytes")
-        .param("size", "usize")
-        .param("pattern", "str")
+        .param("size_or_pattern", "usize | str")
+        .optional("pattern", "str")
 }
 
 #[cfg(all(feature = "re-demangle", feature = "mem-native"))]

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use xur_resolve::{ItemIndex, Program};
 use xur_span::MemoryFileLoader;
 
-use crate::{DisplayCx, TypeckResults, check_program};
+use crate::{DisplayCx, TypeErrorKind, TypeckResults, check_program};
 
 struct Checked {
     program: Program,
@@ -329,26 +329,34 @@ fn generic_functions_instantiate_per_call() {
     );
 }
 
-#[test]
-fn every_example_checks_without_panicking() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    let mut files = Vec::new();
-    collect_xur(&root, &mut files);
-    assert!(
-        !files.is_empty(),
-        "no examples found under {}",
-        root.display()
-    );
-    let registry = Arc::new(xur_std::registry());
-    for file in files {
-        let loader = Box::new(xur_span::RealFileLoader);
-        let natives = Box::new(Arc::clone(&registry));
-        let Ok((program, _)) = Program::load(&file, loader, natives, Some(xur_std::PRELUDE)) else {
-            continue;
-        };
-        let items = ItemIndex::new(&program);
-        check_program(&program, &items, &registry);
-    }
+/// The type errors in `results`, as `file:line:col: expected X, found Y`.
+fn error_lines(
+    program: &Program,
+    registry: &xur_runtime::Registry,
+    results: &TypeckResults,
+) -> Vec<String> {
+    let cx = DisplayCx {
+        resolutions: program.resolutions(),
+        registry,
+    };
+    let source_map = &program.krate.source_map;
+    results
+        .errors
+        .iter()
+        .map(|error| {
+            let file = source_map.lookup_file(error.span.start);
+            let lc = file.line_col(error.span.start);
+            let name = file.name.rsplit("example/").next().unwrap_or(&file.name);
+            let message = match &error.kind {
+                TypeErrorKind::Mismatch { expected, found } => format!(
+                    "expected {}, found {}",
+                    expected.display(&cx),
+                    found.display(&cx)
+                ),
+            };
+            format!("{name}:{}:{}: {message}", lc.line, lc.col)
+        })
+        .collect()
 }
 
 fn collect_xur(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -363,4 +371,148 @@ fn collect_xur(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
             out.push(path);
         }
     }
+}
+
+/// The type errors in a program, as `line:col: message`.
+fn errors(src: &str) -> Vec<String> {
+    let checked = check(src);
+    error_lines(&checked.program, &checked.registry, &checked.results)
+        .into_iter()
+        .map(|line| line.trim_start_matches("/main.xur:").to_owned())
+        .collect()
+}
+
+#[track_caller]
+fn assert_errors(src: &str, expected: &[&str]) {
+    assert_eq!(errors(src), expected, "in:\n{src}");
+}
+
+#[test]
+fn written_types_are_required() {
+    assert_errors(
+        "struct P { x: i64 }
+fn takes(n: i64) {}
+fn gives() -> str { 5 }
+fn main() {
+    let a: i64 = \"a\";
+    takes(\"b\");
+    let p = P { x: \"c\" };
+    p.x = \"d\";
+    let n: i64 = 1;
+    n = \"e\";
+}",
+        &[
+            "3:21: expected str, found i64",
+            "5:18: expected i64, found str",
+            "6:11: expected i64, found str",
+            "7:20: expected i64, found str",
+            "8:11: expected i64, found str",
+            "10:9: expected i64, found str",
+        ],
+    );
+}
+
+#[test]
+fn written_types_are_compared_deeply() {
+    assert_errors(
+        "fn main() { let xs: [i64] = [\"a\"]; let o: Option<str> = Some(1); }",
+        &[
+            "1:29: expected [i64], found [str]",
+            "1:57: expected Option<str>, found Option<i64>",
+        ],
+    );
+}
+
+#[test]
+fn what_the_runtime_converts_is_not_an_error() {
+    assert_errors(
+        "struct P { x: i64 }
+#[repr(u8)]
+enum Color { Red, Green }
+fn byte(b: u8) {}
+fn color(c: Color) {}
+fn main() {
+    let wide = 300;
+    let narrow: u32 = wide;
+    byte(narrow);
+    color(1);
+    byte(Color::Red);
+    let p: P = @{ x: 1 };
+    let r: record = p;
+}",
+        &[],
+    );
+}
+
+#[test]
+fn type_parameters_are_not_checked() {
+    // The runtime doesn't check `T`, so both calls run.
+    assert_errors(
+        "fn same<T>(a: T, b: T) {}
+fn main() { same(1, \"a\"); same(\"b\", [1]); }",
+        &[],
+    );
+}
+
+#[test]
+fn variables_without_a_written_type_take_anything() {
+    assert_errors(
+        "fn main() {
+    let x = 1;
+    x = \"now a string\";
+    let y = if true { 1 } else { \"two\" };
+    let z = match 3 { 1 => \"one\", _ => 2 };
+}",
+        &[],
+    );
+}
+
+#[test]
+fn callbacks_whose_result_is_ignored_may_return_anything() {
+    assert_errors("fn main() { [1, 2].for_each(|x| x * 2); }", &[]);
+}
+
+#[test]
+fn panic_never_returns() {
+    assert_errors(
+        "fn first(xs: [i64]) -> i64 { if xs.len() > 0 { xs[0] } else { std::panic(\"empty\") } }
+fn main() { first([1]); }",
+        &[],
+    );
+}
+
+#[test]
+fn a_struct_named_as_a_value_is_its_type() {
+    assert_errors(
+        "struct Point { x: i64 }
+fn describe(t: type) {}
+fn main() { describe(Point); }",
+        &[],
+    );
+}
+
+#[test]
+fn the_examples_have_no_type_errors() {
+    // Every example runs, so anything reported in them is the checker's
+    // mistake (or a bug in the example).
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let mut files = Vec::new();
+    collect_xur(&root, &mut files);
+    let registry = Arc::new(xur_std::registry());
+    let mut reported = Vec::new();
+    for file in files {
+        let loader = Box::new(xur_span::RealFileLoader);
+        let natives = Box::new(Arc::clone(&registry));
+        let Ok((program, _)) = Program::load(&file, loader, natives, Some(xur_std::PRELUDE)) else {
+            continue;
+        };
+        let items = ItemIndex::new(&program);
+        let results = check_program(&program, &items, &registry);
+        reported.extend(error_lines(&program, &registry, &results));
+    }
+    assert!(
+        reported.is_empty(),
+        "type errors in the examples:\n{}",
+        reported.join("\n")
+    );
 }

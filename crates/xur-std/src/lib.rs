@@ -102,7 +102,10 @@ pub fn register(registry: &Registry) {
         )
         .raw_function_sig(
             "panic",
-            RawSig::new().param("format", "str").rest("args", "any"),
+            RawSig::new()
+                .param("format", "str")
+                .rest("args", "any")
+                .returns("!"),
             panic,
         )
         .raw_function_sig(

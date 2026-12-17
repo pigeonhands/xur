@@ -23,6 +23,16 @@ pub(crate) struct NativeParams {
 }
 
 impl NativeParams {
+    /// Every parameter `_`: a signature as the function checks it.
+    pub fn unknown() -> Self {
+        Self {
+            t: Ty::Unknown,
+            u: Ty::Unknown,
+            k: Ty::Unknown,
+            v: Ty::Unknown,
+        }
+    }
+
     fn named(&self, name: &str) -> Option<Ty> {
         Some(match name {
             "T" => self.t.clone(),
@@ -360,6 +370,10 @@ impl TypeStr<'_, '_> {
     }
 
     fn ty(&mut self) -> Ty {
+        // `!`: never returns.
+        if self.eat("!") {
+            return Ty::Never;
+        }
         if self.eat("*") {
             return Ty::ptr(self.ty());
         }

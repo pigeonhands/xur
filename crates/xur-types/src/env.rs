@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use xur_ast::visit::{self, Visitor};
 use xur_ast::{ConstItem, Fn, Generics, Impl, Item, ItemKind, PatKind};
-use xur_resolve::{DefId, DefKind, ItemIndex, Program, Resolutions};
+use xur_resolve::{DefId, DefKind, ItemIndex, NativeTypeId, Program, Resolutions};
 use xur_runtime::Registry;
 
 use crate::TypeckResults;
@@ -79,7 +79,16 @@ pub(crate) struct Env<'p> {
     pub generics: HashMap<DefId, Vec<GenericParam>>,
     pub bodies: Vec<Body>,
     pub body_of: HashMap<DefId, Body>,
+    /// The `#[repr(..)]` enums, Xur and native, whose values are integers.
+    pub repr_enums: HashSet<ReprEnum>,
     pub state: RefCell<State>,
+}
+
+/// An enum whose variants are integers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ReprEnum {
+    Xur(DefId),
+    Native(NativeTypeId),
 }
 
 impl<'p> Env<'p> {
@@ -103,6 +112,17 @@ impl<'p> Env<'p> {
             indexer.visit_module(module.ast);
         }
         let body_of = indexer.bodies.iter().map(|b| (b.def(), *b)).collect();
+        let repr_enums = resolutions
+            .repr_values
+            .keys()
+            .filter_map(|&variant| {
+                let def = resolutions.defs.get(variant);
+                match def.kind {
+                    DefKind::NativeVariant(id) => Some(ReprEnum::Native(id)),
+                    _ => def.parent.map(ReprEnum::Xur),
+                }
+            })
+            .collect();
         Self {
             resolutions,
             items,
@@ -112,6 +132,7 @@ impl<'p> Env<'p> {
             generics: indexer.generics,
             bodies: indexer.bodies,
             body_of,
+            repr_enums,
             state: RefCell::default(),
         }
     }

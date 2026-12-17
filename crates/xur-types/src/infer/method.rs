@@ -6,7 +6,7 @@ use xur_resolve::{DefKind, NativeFnId, PrimTy, Res};
 use xur_runtime::BuiltinType;
 use xur_span::Symbol;
 
-use super::FnCtxt;
+use super::{Conv, FnCtxt};
 use crate::native::NativeCall;
 use crate::results::{Callee, MethodRes};
 use crate::ty::Ty;
@@ -16,6 +16,10 @@ pub(crate) struct Method {
     pub callee: Callee,
     /// The parameters after the receiver.
     pub params: Option<Vec<Ty>>,
+    /// The types the arguments must have (`params` as the callee checks
+    /// them), and who checks them.
+    pub checked: Option<Vec<Ty>>,
+    pub conv: Conv,
     pub param_names: Vec<String>,
     pub ret: Ty,
 }
@@ -53,11 +57,11 @@ impl FnCtxt<'_, '_> {
         };
         let name = call.seg.ident.name;
         let Some(method) = self.lookup_method(&receiver, name, &turbofish) else {
-            self.check_args(&call.args, &[]);
+            self.check_args(&call.args, &[], None, Conv::Xur);
             return Ty::Unknown;
         };
         let params = method.params.clone().unwrap_or_default();
-        self.check_args(&call.args, &params);
+        self.check_args(&call.args, &params, method.checked.as_deref(), method.conv);
         self.record_method(
             id,
             MethodRes {
@@ -96,14 +100,20 @@ impl FnCtxt<'_, '_> {
                 Some(Res::Def(DefKind::Fn, fn_def)) => {
                     let (mut params, ret, mut names, has_self) =
                         self.fn_instance_full(fn_def, turbofish)?;
+                    let mut checked = self.checked_params(fn_def);
                     if has_self && !params.is_empty() {
                         let self_ty = params.remove(0);
                         self.table.unify(&self_ty, &receiver);
                         names.remove(0);
+                        if let Some(checked) = &mut checked {
+                            checked.remove(0);
+                        }
                     }
                     Some(Method {
                         callee: Callee::Fn(fn_def),
                         params: Some(params),
+                        checked,
+                        conv: Conv::Xur,
                         param_names: names,
                         ret,
                     })
@@ -156,6 +166,8 @@ impl FnCtxt<'_, '_> {
         Method {
             callee: Callee::Native(id),
             params: sig.params,
+            checked: self.checked_native_params(id, call),
+            conv: Conv::Native,
             param_names: sig.param_names,
             ret: sig.ret,
         }

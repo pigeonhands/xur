@@ -17,20 +17,20 @@ impl FnCtxt<'_, '_> {
                 Some(Res::Local(id)) if id == pat.id => {
                     self.locals.insert(pat.id, expected.clone());
                 }
-                Some(res) => self.check_path_pat(res, expected, pat),
+                Some(res) => self.check_path_pat(res, expected),
                 None => {}
             },
             PatKind::Lit(lit) => {
                 let ty = self.lit_ty(&lit.kind);
-                self.coerce(pat.span, expected, &ty);
+                self.hint(expected, &ty);
             }
             PatKind::Path(path) => {
                 if let Some(&res) = self.env.resolutions.res.get(&path.id) {
-                    self.check_path_pat(res, expected, pat);
+                    self.check_path_pat(res, expected);
                 }
             }
             PatKind::TupleStruct(path, pats) => {
-                let fields = self.ctor_fields(path, expected, pat);
+                let fields = self.ctor_fields(path, expected);
                 for (i, sub) in pats.iter().enumerate() {
                     let ty = fields
                         .as_ref()
@@ -40,7 +40,7 @@ impl FnCtxt<'_, '_> {
                 }
             }
             PatKind::Struct { path, fields, .. } => {
-                let ctor_fields = self.ctor_fields(path, expected, pat);
+                let ctor_fields = self.ctor_fields(path, expected);
                 for field in fields {
                     let ty = ctor_fields
                         .as_ref()
@@ -53,13 +53,13 @@ impl FnCtxt<'_, '_> {
                     self.check_pat(&field.pat, &ty);
                 }
             }
-            PatKind::Tuple(pats) if pats.is_empty() => self.coerce(pat.span, expected, &Ty::Unit),
+            PatKind::Tuple(pats) if pats.is_empty() => self.hint(expected, &Ty::Unit),
             PatKind::Tuple(pats) => {
                 let elems = match self.table.shallow(expected) {
                     Ty::Tuple(elems) if elems.len() == pats.len() => elems,
                     _ => {
                         let elems: Vec<_> = pats.iter().map(|_| self.table.fresh()).collect();
-                        self.coerce(pat.span, expected, &Ty::Tuple(elems.clone()));
+                        self.hint(expected, &Ty::Tuple(elems.clone()));
                         elems
                     }
                 };
@@ -72,7 +72,7 @@ impl FnCtxt<'_, '_> {
                     Ty::List(elem) => *elem,
                     _ => {
                         let elem = self.table.fresh();
-                        self.coerce(pat.span, expected, &Ty::list(elem.clone()));
+                        self.hint(expected, &Ty::list(elem.clone()));
                         elem
                     }
                 };
@@ -85,7 +85,7 @@ impl FnCtxt<'_, '_> {
     }
 
     /// A unit variant, unit struct or constant used as a pattern.
-    fn check_path_pat(&mut self, res: Res, expected: &Ty, pat: &Pat) {
+    fn check_path_pat(&mut self, res: Res, expected: &Ty) {
         let ty = match res {
             Res::Def(DefKind::Variant | DefKind::Struct, def) => match self.env.adt_of(def) {
                 Some(adt) => self.fresh_adt(adt).0,
@@ -98,30 +98,25 @@ impl FnCtxt<'_, '_> {
             }
             _ => return,
         };
-        self.coerce(pat.span, expected, &ty);
+        self.hint(expected, &ty);
     }
 
     /// The fields of the struct or variant `path` names, by name (`None`
     /// for positional ones) with their types, once the type it builds is
     /// unified with `expected`.
-    fn ctor_fields(
-        &mut self,
-        path: &Path,
-        expected: &Ty,
-        pat: &Pat,
-    ) -> Option<Vec<(Option<String>, Ty)>> {
+    fn ctor_fields(&mut self, path: &Path, expected: &Ty) -> Option<Vec<(Option<String>, Ty)>> {
         let res = self.env.resolutions.res.get(&path.id).copied()?;
         let def: DefId = match res {
             Res::Def(DefKind::Variant | DefKind::Struct, def) => def,
             Res::Def(DefKind::NativeVariant(id), _) => {
-                self.coerce(pat.span, expected, &Ty::Native(id));
+                self.hint(expected, &Ty::Native(id));
                 return None;
             }
             _ => return None,
         };
         let adt = self.env.adt_of(def)?;
         let (ty, subst) = self.fresh_adt(adt);
-        self.coerce(pat.span, expected, &ty);
+        self.hint(expected, &ty);
         let fields = match self.env.items.get(def)? {
             xur_resolve::ItemRef::Ctor {
                 data: VariantData::Struct(fields) | VariantData::Tuple(fields),
