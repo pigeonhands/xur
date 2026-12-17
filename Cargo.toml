@@ -77,6 +77,15 @@ cranelift-module = "0.138"
 # those calls inline — is a large, code-free win. `codegen-units = 1` trades
 # build parallelism for better cross-function optimization. (Not `panic =
 # "abort"`: the VM unwinds panics across its worker threads.)
+# Full debuginfo (the `dev`/`test` default, `debug = 2`) dominates the size of
+# this workspace's debug binaries — an all-features test binary is ~500 MB,
+# mostly debuginfo. `line-tables-only` keeps file:line in panic/test backtraces
+# while dropping the per-variable/type debug data, roughly halving those
+# binaries (measured ~500 → ~215 MB). `test` inherits this from `dev`. Bump back
+# to `debug = 2` for a debugger session that needs locals.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
