@@ -1793,6 +1793,58 @@ fn any_compiled(vm: &Vm) -> bool {
         .any(|c| c.is_some())
 }
 
+/// Whether the root-module function `name` was compiled to native code in this
+/// VM. Unlike the global `JIT_RUNS` counter, this is per-VM and names the exact
+/// function, so a test is neither masked by a sibling's compilation nor fooled
+/// when its own function silently bailed.
+#[cfg(feature = "jit")]
+fn compiled_fn(vm: &Vm, name: &str) -> bool {
+    use xur_resolve::{DefKind, Namespace, Res};
+    use xur_span::Symbol;
+    let program = vm.program();
+    let resolutions = program.resolutions();
+    let root = resolutions.module_defs[program.krate.root.0];
+    let Some(Res::Def(DefKind::Fn, def)) =
+        resolutions.lookup(root, Namespace::Value, Symbol::intern(name))
+    else {
+        panic!("no fn `{name}` in the root module");
+    };
+    vm.shared
+        .jit_code
+        .read()
+        .unwrap()
+        .get(&def)
+        .is_some_and(|c| c.is_some())
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_compiles_unsigned_and_narrow_int_literal_arithmetic() {
+    // An integer literal adopts the width of the operand it is combined with,
+    // so arithmetic mixing a literal with a u64/usize/narrow value compiles
+    // (it does not conflict as a fixed-i64 literal once did). Each result is
+    // bit-identical to the interpreter, including wrapping at the narrow width.
+    for (ty, arg, expect) in [
+        ("usize", "41", "42"),
+        ("u64", "41", "42"),
+        ("u8", "200", "201"),
+        ("u8", "255", "0"), // 255 + 1 wraps to 0 at 8 bits
+        ("i32", "41", "42"),
+    ] {
+        let src = format!(
+            "#[jit(always)]
+             fn f(n: {ty}) -> {ty} {{ n + 1 }}
+             fn main() {{ std::io::println(\"{{}}\", f({arg})); }}"
+        );
+        let (out, vm) = run_and_vm(&src);
+        assert_eq!(out, Ok(format!("{expect}\n")), "wrong result for {ty}");
+        assert!(
+            compiled_fn(&vm, "f"),
+            "`f` with a {ty} parameter should compile to native code"
+        );
+    }
+}
+
 #[cfg(feature = "jit")]
 #[test]
 fn disable_jit_overrides_explicit_jit_always() {

@@ -683,16 +683,24 @@ fn register_types(
         for block in &function.blocks {
             for inst in &block.insts {
                 match &inst.kind {
-                    InstKind::Const { dst, value } => {
-                        let ty = match value {
-                            Constant::Float(_) => NativeTy::F64,
-                            Constant::Bool(_) => NativeTy::Bool,
-                            Constant::Int(_) | Constant::Unit => NativeTy::I64,
-                            // String and bytes literals are owned heap values.
-                            Constant::Str(_) | Constant::Bytes(_) => NativeTy::Heap,
-                        };
-                        unify!(dst.0 as usize, ty);
-                    }
+                    InstKind::Const { dst, value } => match value {
+                        Constant::Float(_) => unify!(dst.0 as usize, NativeTy::F64),
+                        Constant::Bool(_) => unify!(dst.0 as usize, NativeTy::Bool),
+                        // An integer literal has no width of its own: it adopts
+                        // the width of whatever it is combined with (through the
+                        // `equate!`s above), defaulting to i64 only when nothing
+                        // constrains it. This lets `n + 1` compile when `n` is
+                        // u64/usize or a narrow int, not just i64 — the literal
+                        // picks up the operand's type instead of conflicting
+                        // with it as a fixed i64 would.
+                        Constant::Int(_) => {}
+                        // Unit is a dead placeholder (clif i64), never read.
+                        Constant::Unit => unify!(dst.0 as usize, NativeTy::I64),
+                        // String and bytes literals are owned heap values.
+                        Constant::Str(_) | Constant::Bytes(_) => {
+                            unify!(dst.0 as usize, NativeTy::Heap)
+                        }
+                    },
                     InstKind::Copy { dst, src } => {
                         if let Some(cast) = casts.get(&dst.0) {
                             // The dst of an `as` cast: pin it to the cast's

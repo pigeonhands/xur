@@ -734,7 +734,18 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
             _ => {
                 let v = match value {
                     Constant::Float(f) => b.ins().f64const(*f),
-                    Constant::Int(n) => b.ins().iconst(types::I64, *n),
+                    // An integer literal's register may now be any int width
+                    // (its type was inferred from how the literal is used, not
+                    // fixed at i64). Emit the value at i64 and narrow it to the
+                    // register's clif type so it matches the variable Cranelift
+                    // declared for it.
+                    Constant::Int(n) => {
+                        let wide = b.ins().iconst(types::I64, *n);
+                        match ctx.types[dst.0 as usize].clif() {
+                            t if t == types::I64 => wide,
+                            t => b.ins().ireduce(t, wide),
+                        }
+                    }
                     Constant::Bool(x) => b.ins().iconst(types::I64, *x as i64),
                     // Unit is a dead placeholder here; 0 is never read as a value.
                     _ => b.ins().iconst(types::I64, 0),
