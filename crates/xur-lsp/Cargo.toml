@@ -10,6 +10,16 @@ description = "Language server for the Xur language"
 name = "xur_lsp"
 path = "src/lib.rs"
 
+[[bin]]
+name = "xur-lsp"
+path = "src/main.rs"
+
+[features]
+default = ["std-default"]
+# The full standard library, so a standalone server knows every std module.
+# `xur` turns this off and picks xur-std's features itself.
+std-default = ["xur-std/default"]
+
 [dependencies]
 anyhow.workspace = true
 facet.workspace = true

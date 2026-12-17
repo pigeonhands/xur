@@ -604,7 +604,8 @@ mistake in a file is reported in one run.
 
 ## Editor support
 
-`xur lsp` is a language server over stdio that provides:
+`xur lsp` is a language server over stdio (also built as its own binary,
+`xur-lsp`, for editors that want one: `cargo install xur-lsp`) that provides:
 
 - **Diagnostics** — errors and warnings on open, change and save
 - **Completions** — names and `module::` paths, and after `expr.` the
