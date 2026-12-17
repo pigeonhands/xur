@@ -46,7 +46,7 @@ use xur_resolve::{
 
 use xur_span::{Span, Symbol};
 
-use crate::convert::{Builder, ConvertCx};
+use crate::convert::{Builder, ConvertCx, reflect_error};
 use crate::value::NativeObject;
 use crate::{AdtInfo, BuiltinType, RunResult, RuntimeError, TypeDesc, TypeRef, Value};
 
@@ -59,7 +59,8 @@ pub use into_native::{
 };
 pub use raw_sig::{RawParam, RawSig};
 
-use hooks::TypeHooks;
+use crate::erased::ErasedValue;
+use hooks::{TypeHooks, display_from_peek, field_from_peek};
 
 /// What a native function can ask of the running program.
 pub trait Context: ConvertCx {
@@ -667,8 +668,7 @@ impl Registry {
         object: &NativeObject,
         name: &str,
     ) -> Option<RunResult<Value>> {
-        let field = self.hooks(object.ty).field;
-        object.with_any(|value| field(cx, value, name))
+        object.with_peek(|peek| field_from_peek(cx, peek, name))
     }
 
     /// Formats a native object with its `Display`, or else `Debug`.
@@ -677,7 +677,7 @@ impl Registry {
     /// debug dump.
     pub fn display(&self, object: &NativeObject) -> String {
         object
-            .with_any(self.hooks(object.ty).display)
+            .with_peek(display_from_peek)
             .unwrap_or_else(|| format!("<{}>", self.type_name(object.ty)))
     }
 
@@ -689,8 +689,7 @@ impl Registry {
         if std::ptr::eq(a, b) {
             return true;
         }
-        let eq = self.hooks(a.ty).eq;
-        a.with_any(|a| b.with_any(|b| eq(a, b)))
+        a.with_peek(|a| b.with_peek(|b| a == b))
     }
 
     /// A native object of the type registered for `T`, holding `value` and
@@ -705,28 +704,59 @@ impl Registry {
         let ty = self
             .type_of_shape(T::SHAPE)
             .ok_or_else(|| RuntimeError::new(format!("`{}` is not a registered type", T::SHAPE)))?;
-        let object = NativeObject::borrowing(ty, Box::new(value), keep_alive);
+        let object = NativeObject::borrowing(ty, value, keep_alive);
         Ok(Value::native(object))
     }
 
-    /// A native object holding a clone of the registered value behind `peek`.
+    /// A native object holding a clone of the registered value behind `peek`,
+    /// cloned via its shape's vtable. `None` when the type borrows kept-alive
+    /// memory (so a clone would dangle) or has no `Clone`.
     pub(crate) fn object_from_peek(
         &self,
         ty: NativeTypeId,
         peek: Peek<'_, 'static>,
     ) -> Option<NativeObject> {
-        let value = (self.hooks(ty).clone_peek)(peek)?;
-        Some(NativeObject::new(ty, value))
+        if self.hooks(ty).borrowing {
+            return None;
+        }
+        let value = ErasedValue::clone_from_peek(peek)?;
+        Some(NativeObject::erased(ty, value))
     }
 
-    /// Writes a clone of `object` into a builder for its type.
+    /// Writes a clone of `object` into a builder for its type: clone the value
+    /// through its shape's vtable, then move that clone's bytes into the
+    /// builder (and free the now-emptied clone without dropping it).
     pub(crate) fn set_object(&self, partial: Builder, object: &NativeObject) -> RunResult<Builder> {
-        let set = self.hooks(object.ty).set;
-        object.with_any(|value| set(partial, value))
+        if self.hooks(object.ty).borrowing {
+            return Err(RuntimeError::new(format!(
+                "`{}` cannot be moved into a value",
+                self.type_name(object.ty)
+            )));
+        }
+        let clone = object
+            .with_peek(ErasedValue::clone_from_peek)
+            .ok_or_else(|| {
+                RuntimeError::new(format!(
+                    "`{}` cannot be moved into a value",
+                    self.type_name(object.ty)
+                ))
+            })?;
+        // SAFETY: `clone` owns a valid value of the shape the builder's current
+        // frame expects (same type); `set_from_peek` moves those bytes in. The
+        // clone's storage is then freed without dropping the moved-out value.
+        let result = unsafe { partial.set_from_peek(&clone.peek()) };
+        match result {
+            Ok(partial) => {
+                clone.forget_value();
+                Ok(partial)
+            }
+            // On error the builder is untouched and `clone` drops normally.
+            Err(err) => Err(reflect_error(err)),
+        }
     }
 
-    /// The hooks of a type registered with its Rust type, which every type
-    /// with native objects is.
+    /// The per-type hooks of a native-backed type. Every native object exists
+    /// for such a type.
     fn hooks(&self, ty: NativeTypeId) -> TypeHooks {
         self.read().types[ty.0 as usize]
             .hooks

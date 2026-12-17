@@ -878,7 +878,6 @@ fn native(like: &Value, layout: Layout) -> RunResult<Value> {
         return Err(RuntimeError::new("expected a `Layout`"));
     };
     Ok(Value::native(xur_runtime::NativeObject::new(
-        object.ty,
-        Box::new(layout),
+        object.ty, layout,
     )))
 }

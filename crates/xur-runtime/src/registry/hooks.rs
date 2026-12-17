@@ -1,92 +1,58 @@
-//! Operations on registered types that need the concrete Rust type.
+//! Operations on registered native types.
+//!
+//! Field reads, display, equality, cloning and building are all driven by the
+//! value's facet [`Shape`] through a [`Peek`], so none of them needs the
+//! concrete Rust type: the opaque path (`ty::<T>`) and the reflected path (the
+//! walk) share one implementation. The only per-type knowledge left is whether
+//! a type's values *borrow* kept-alive memory and so must never be cloned out
+//! or rebuilt — that lives in [`TypeHooks`].
 
-use std::any::Any;
+use facet::Peek;
 
-use facet::{Facet, Peek};
+use crate::convert::{ConvertCx, peek_to_value};
+use crate::{RunResult, Value};
 
-use crate::convert::{Builder, ConvertCx, peek_to_value, reflect_error};
-use crate::{RunResult, RuntimeError, Value};
-
-/// Operations on values of one registered type, instantiated where the type
-/// is still known (in [`ModuleBuilder::ty`]) and used where it is erased.
+/// The per-type facts that a value's shape cannot supply on its own. A type
+/// registered with its Rust value has `Some`; a type kept as a materialized
+/// record has `None`.
 #[derive(Clone, Copy)]
 pub(super) struct TypeHooks {
-    /// Clones the value behind a peek, for a registered value nested inside
-    /// another, like the elements of a `Vec<Point>`.
-    pub(super) clone_peek: fn(Peek<'_, 'static>) -> Option<Box<dyn Any + Send>>,
-    /// Writes a clone of the value into a builder for the type.
-    pub(super) set: fn(Builder, &dyn Any) -> RunResult<Builder>,
-    /// Reads a field by name.
-    pub(super) field: fn(&dyn ConvertCx, &dyn Any, &str) -> Option<RunResult<Value>>,
-    pub(super) display: fn(&dyn Any) -> Option<String>,
-    pub(super) eq: fn(&dyn Any, &dyn Any) -> bool,
+    /// Whether values of this type borrow memory kept alive beside them
+    /// (`ty_borrowing`). Such values can be read but never cloned out of the
+    /// object or moved into another value, since the clone would outlive the
+    /// borrowed memory.
+    pub(super) borrowing: bool,
 }
 
 impl TypeHooks {
-    pub(super) fn new<T: Facet<'static> + Clone + Send + 'static>() -> Self {
-        Self {
-            clone_peek: clone_peek::<T>,
-            set: set::<T>,
-            field: field::<T>,
-            display: display::<T>,
-            eq: eq::<T>,
-        }
+    /// Hooks for a type registered with its Rust value, cloned and rebuilt
+    /// freely.
+    pub(super) fn owned() -> Self {
+        Self { borrowing: false }
     }
 
-    /// Hooks for a type that is not `Clone`, such as one that borrows memory
-    /// kept alive beside it. Its values can be read (fields, display, `==`)
-    /// but not copied into another value or rebuilt from Xur.
-    pub(super) fn borrowing<T: Facet<'static> + Send + 'static>() -> Self {
-        Self {
-            clone_peek: |_| None,
-            set: |_, _| {
-                Err(RuntimeError::new(format!(
-                    "`{}` cannot be moved into a value",
-                    T::SHAPE
-                )))
-            },
-            field: field::<T>,
-            display: display::<T>,
-            eq: eq::<T>,
-        }
+    /// Hooks for a type whose values borrow kept-alive memory: readable, but
+    /// never cloned out or rebuilt.
+    pub(super) fn borrowing() -> Self {
+        Self { borrowing: true }
     }
 }
 
-fn downcast<T: 'static>(value: &dyn Any) -> &T {
-    value
-        .downcast_ref()
-        .expect("type hooks are only used with their own type")
-}
-
-fn clone_peek<T: Facet<'static> + Clone + Send>(
-    peek: Peek<'_, 'static>,
-) -> Option<Box<dyn Any + Send>> {
-    let value: &T = peek.get().ok()?;
-    Some(Box::new(value.clone()))
-}
-
-fn set<T: Facet<'static> + Clone>(partial: Builder, value: &dyn Any) -> RunResult<Builder> {
-    partial
-        .set(downcast::<T>(value).clone())
-        .map_err(reflect_error)
-}
-
-fn field<T: Facet<'static>>(
+/// Reads field `name` of the struct behind `peek`.
+pub(super) fn field_from_peek(
     cx: &dyn ConvertCx,
-    value: &dyn Any,
+    peek: Peek<'_, 'static>,
     name: &str,
 ) -> Option<RunResult<Value>> {
-    let fields = Peek::new(downcast::<T>(value)).into_struct().ok()?;
-    let field = fields.field_by_name(name).ok()?;
+    let field = peek.into_struct().ok()?.field_by_name(name).ok()?;
     Some(peek_to_value(cx, field))
 }
 
 /// The value's `Display`, or its `Debug`, or `None` when the type has
 /// neither (an opaque type), so the caller can fall back to its Xur name
 /// rather than facet's `⟨Type⟩` placeholder.
-fn display<T: Facet<'static>>(value: &dyn Any) -> Option<String> {
-    let peek = Peek::new(downcast::<T>(value));
-    let placeholder = format!("⟨{}⟩", T::SHAPE);
+pub(super) fn display_from_peek(peek: Peek<'_, 'static>) -> Option<String> {
+    let placeholder = format!("⟨{}⟩", peek.shape());
     // Without a `Display`, a peek's `Display` is the `⟨Type⟩` placeholder.
     let displayed = peek.to_string();
     if displayed != placeholder {
@@ -95,8 +61,4 @@ fn display<T: Facet<'static>>(value: &dyn Any) -> Option<String> {
     // Fall back to `Debug`, which is the same placeholder when absent.
     let debugged = format!("{peek:?}");
     (debugged != placeholder).then_some(debugged)
-}
-
-fn eq<T: Facet<'static>>(a: &dyn Any, b: &dyn Any) -> bool {
-    Peek::new(downcast::<T>(a)) == Peek::new(downcast::<T>(b))
 }

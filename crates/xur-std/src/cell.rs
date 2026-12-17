@@ -24,7 +24,7 @@ fn make_cell(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
         .ok_or_else(|| RuntimeError::new("Cell type not registered"))?;
     let type_args = value.builtin_type().into_iter().collect();
     let cell = Cell(Arc::new(RwLock::new(value.clone())));
-    let obj = NativeObject::with_type_args(ty, Box::new(cell), type_args);
+    let obj = NativeObject::with_type_args(ty, cell, type_args);
     Ok(Value::Native(obj.into()))
 }
 

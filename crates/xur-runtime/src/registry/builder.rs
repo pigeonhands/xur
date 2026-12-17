@@ -410,7 +410,7 @@ impl ModuleBuilder<'_> {
                 name: name.to_owned(),
                 shape: T::SHAPE,
                 functions: Vec::new(),
-                hooks: Some(TypeHooks::new::<T>()),
+                hooks: Some(TypeHooks::owned()),
                 explicit_variants: None,
             });
             inner.modules[module].types.push(id);
@@ -438,7 +438,7 @@ impl ModuleBuilder<'_> {
                 name: name.to_owned(),
                 shape: T::SHAPE,
                 functions: Vec::new(),
-                hooks: Some(TypeHooks::borrowing::<T>()),
+                hooks: Some(TypeHooks::borrowing()),
                 explicit_variants: None,
             });
             inner.modules[module].types.push(id);

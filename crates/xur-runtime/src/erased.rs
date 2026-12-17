@@ -26,12 +26,6 @@
 //! that boxed value, an `ErasedValue` is always accessed behind the
 //! `NativeObject` mutex, so it needs `Send` but not `Sync`.
 
-// Infrastructure landed ahead of its callers: the registration/conversion code
-// that constructs `ErasedValue`s arrives in a following commit (when reflected
-// types start being held natively). Until then nothing outside the tests uses
-// it. Removed as soon as it is wired in.
-#![allow(dead_code)]
-
 use std::alloc::Layout;
 use std::ptr::NonNull;
 
@@ -53,6 +47,34 @@ pub struct ErasedValue {
 unsafe impl Send for ErasedValue {}
 
 impl ErasedValue {
+    /// Moves `value` into a fresh owned allocation, erasing it to its shape.
+    /// Unlike [`clone_from_peek`](Self::clone_from_peek) this needs no `Clone`
+    /// — it takes ownership — so it is the constructor for the type-known
+    /// boundary (`ty::<T>`, native-function returns) and for values that borrow
+    /// kept-alive memory. The `Send` bound is where the provenance invariant
+    /// (see the module docs) is actually enforced.
+    pub fn from_value<T: Facet<'static> + Send + 'static>(value: T) -> Self {
+        let layout = Layout::new::<T>();
+        let ptr = alloc_for(layout);
+        // SAFETY: `ptr` is freshly allocated and aligned for `T`; `write` moves
+        // `value` into the (uninitialised) destination without dropping it.
+        unsafe { ptr.as_ptr().cast::<T>().write(value) };
+        Self {
+            ptr,
+            shape: T::SHAPE,
+            layout,
+        }
+    }
+
+    /// Frees the storage *without* running the value's destructor, for when the
+    /// value's bytes have already been moved out of it (e.g. bitwise-copied into
+    /// a `Partial` by `set_from_peek`), where dropping in place would be a
+    /// double-free. On any other path the normal [`Drop`] runs instead.
+    pub fn forget_value(self) {
+        let this = std::mem::ManuallyDrop::new(self);
+        dealloc(this.ptr, this.layout);
+    }
+
     /// Clones the value behind `peek` into a fresh owned allocation. Returns
     /// `None` — leaving the caller to fall back to a record — when the value
     /// cannot be held erased: its shape isn't `Sized`, or has no `Clone` in its

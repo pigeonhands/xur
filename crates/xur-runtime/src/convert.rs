@@ -75,14 +75,14 @@ pub fn into_value<T: Facet<'static> + Send + 'static>(
     match cx.registry().type_of_shape(T::SHAPE) {
         Some(ty) if is_enum_shape(T::SHAPE) => {
             let (variant, fields) = peek_enum_fields(cx, Peek::new(&value))?;
-            let object = NativeObject::new(ty, Box::new(value));
+            let object = NativeObject::new(ty, value);
             Ok(Value::native_enum(crate::value::NativeEnum {
                 object: object.into(),
                 variant,
                 fields,
             }))
         }
-        Some(ty) => Ok(Value::native(NativeObject::new(ty, Box::new(value)))),
+        Some(ty) => Ok(Value::native(NativeObject::new(ty, value))),
         None => to_value(cx, &value),
     }
 }
