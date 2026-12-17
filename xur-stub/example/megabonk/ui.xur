@@ -4,8 +4,8 @@ use std::cell;
 use std::fmt;
 use std::gui;
 use std::log;
-use std::stub::unity::egui;
-use std::stub::unity::time;
+use std::stub::il2cpp::unity::egui;
+use std::stub::il2cpp::unity::time;
 
 const proxies = std::import("./proxies.xur");
 use proxies::OwnedOrAdd;

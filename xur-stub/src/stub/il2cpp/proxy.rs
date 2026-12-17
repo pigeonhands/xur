@@ -1,7 +1,9 @@
 //! `#[il2cpp_proxy]` macro expander — generates constructors and hook wiring
 //! for structs that map to IL2CPP classes.
 
-use xur_resolve::macros::{MacroError, MacroExpander, MacroField, MacroTrigger, TriggerKind};
+use xur_resolve::macros::{
+    MacroError, MacroExpander, MacroField, MacroTrigger, Str, ToXur, TriggerKind, xur_quote,
+};
 
 pub(crate) struct Il2CppProxyExpander;
 
@@ -28,74 +30,60 @@ fn expand_struct(
     let class = find_arg(attr_args, "class")
         .ok_or_else(|| MacroError::new("#[il2cpp_proxy] requires `class` argument"))?;
 
-    let mut field_inits = Vec::new();
-    let mut method_temps = Vec::new();
+    let (asm_l, ns_l, class_l) = (Str(asm), Str(ns), Str(class));
 
+    // `let _m_x = _cls.method(..)?;` temporaries, and the `name: expr` record inits.
+    let mut temps = Vec::new();
+    let mut inits = Vec::new();
     for field in fields {
+        let n = field.name.as_str();
         match classify_field(field) {
             FieldKind::Il2CppField {
                 il2cpp_name,
                 _is_static: _,
             } => {
-                field_inits.push(format!(
-                    "            {}: _cls.field(\"{il2cpp_name}\")?,",
-                    field.name
-                ));
+                let fname = Str(il2cpp_name);
+                inits.push(xur_quote! { #n: _cls.field(#fname)? });
             }
             FieldKind::Il2CppMethod {
                 il2cpp_name,
                 params,
             } => {
                 let temp = format!("_m_{}", field.name);
-                method_temps.push(format!(
-                    "        let {temp} = _cls.method(\"{il2cpp_name}\", {params})?;"
-                ));
-                field_inits.push(format!("            {}: {temp},", field.name));
+                let mname = Str(il2cpp_name);
+                temps.push(xur_quote! { let #temp = _cls.method(#mname, #params)?; });
+                inits.push(xur_quote! { #n: #temp });
             }
             FieldKind::Il2CppHook {
                 il2cpp_name,
                 params,
             } => {
                 let temp = format!("_m_{}", field.name);
-                method_temps.push(format!(
-                    "        let {temp} = _cls.method(\"{il2cpp_name}\", {params})?;"
-                ));
-                field_inits.push(format!(
-                    "            {}: {temp}.hook_void_block()?,",
-                    field.name
-                ));
+                let mname = Str(il2cpp_name);
+                temps.push(xur_quote! { let #temp = _cls.method(#mname, #params)?; });
+                inits.push(xur_quote! { #n: #temp.hook_void_block()? });
             }
             FieldKind::Plain => {
-                field_inits.push(format!(
-                    "            {}: {}::default(),",
-                    field.name, field.ty
-                ));
+                let ty = field.ty.as_str();
+                inits.push(xur_quote! { #n: #ty::default() });
             }
         }
     }
+    let temps = temps.join(" ");
+    let inits = inits.join(", ");
 
-    let method_temps_str = if method_temps.is_empty() {
-        String::new()
-    } else {
-        format!("{}\n", method_temps.join("\n"))
-    };
-
-    let field_inits_str = field_inits.join("\n");
-
-    Ok(format!(
-        r#"impl {name} {{
-    fn from_runtime(rt: il2cpp::Runtime) -> Result<{name}> {{
-        let _cls = rt.class("{asm}", "{ns}", "{class}")?;
-        {name}::from_class(_cls)
-    }}
-
-    fn from_class(_cls: il2cpp::Class) -> Result<{name}> {{
-{method_temps_str}        Ok({name} {{
-{field_inits_str}
-        }})
-    }}
-}}"#
-    ))
+    Ok(xur_quote! {
+        impl #name {
+            fn from_runtime(rt: il2cpp::Runtime) -> Result<#name> {
+                let _cls = rt.class(#asm_l, #ns_l, #class_l)?;
+                #name::from_class(_cls)
+            }
+            fn from_class(_cls: il2cpp::Class) -> Result<#name> {
+                #temps
+                Ok(#name { #inits })
+            }
+        }
+    })
 }
 
 struct DataEntry {
@@ -183,33 +171,43 @@ fn expand_impl(
         }
     }
 
-    // Generate setup_hooks params.
-    let sig_params: Vec<String> = data_entries
-        .iter()
-        .map(|e| format!("{}: Option<{}>", e.param_name, e.param_ty))
-        .collect();
+    // One `name: Option<Ty>` per deduped data entry, for the setup_hooks signature.
+    let sig_extra = if data_entries.is_empty() {
+        String::new()
+    } else {
+        let params = data_entries
+            .iter()
+            .map(|e| {
+                let (pn, pt) = (e.param_name.as_str(), e.param_ty.as_str());
+                xur_quote! { #pn: Option<#pt> }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(", {params}")
+    };
 
-    // Generate let bindings.
-    let data_lets: Vec<String> = data_entries
+    // `let _x = x.unwrap_or(Ty::default());` per data entry.
+    let lets = data_entries
         .iter()
         .map(|e| {
-            format!(
-                "        let {} = {}.unwrap_or({}::default());",
-                e.var_name, e.param_name, e.param_ty
-            )
+            let (vn, pn, pt) = (
+                e.var_name.as_str(),
+                e.param_name.as_str(),
+                e.param_ty.as_str(),
+            );
+            xur_quote! { let #vn = #pn.unwrap_or(#pt::default()); }
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .join(" ");
 
-    // Generate hook wiring.
-    let mut hook_lines = Vec::new();
+    // Hook wiring: bare for no-data hooks, a closure forwarding deduped data otherwise.
+    let mut wires = Vec::new();
     for hook in &hooks {
+        let (mf, fnn) = (hook.method_field.as_str(), hook.fn_name.as_str());
         if hook.data_params.is_empty() {
-            hook_lines.push(format!(
-                "        self.{}.hook({self_ty}::{});",
-                hook.method_field, hook.fn_name
-            ));
+            wires.push(xur_quote! { self.#mf.hook(#self_ty::#fnn); });
         } else {
-            let call_args: Vec<String> = std::iter::once("ctx".to_owned())
+            let args = std::iter::once("ctx".to_owned())
                 .chain(hook.data_params.iter().map(|(pname, _)| {
                     let idx = var_map
                         .iter()
@@ -220,49 +218,39 @@ fn expand_impl(
                         .2;
                     data_entries[idx].var_name.clone()
                 }))
-                .collect();
-
-            hook_lines.push(format!(
-                "        self.{}.hook(|ctx| {{\n            \
-                 {self_ty}::{}({})\n        }});",
-                hook.method_field,
-                hook.fn_name,
-                call_args.join(", ")
-            ));
+                .collect::<Vec<_>>()
+                .join(", ");
+            wires.push(xur_quote! { self.#mf.hook(|ctx| { #self_ty::#fnn(#args) }); });
         }
     }
+    let wires = wires.join(" ");
 
-    // Generate record fields.
-    let record_fields: Vec<String> = data_entries
-        .iter()
-        .map(|e| format!("{}: {}", e.param_name, e.var_name))
-        .collect();
-
-    let data_lets_str = if data_lets.is_empty() {
-        String::new()
+    let body = if data_entries.is_empty() {
+        xur_quote! {
+            impl #self_ty {
+                fn setup_hooks(self #sig_extra) { #lets #wires }
+            }
+        }
     } else {
-        format!("{}\n", data_lets.join("\n"))
-    };
-
-    let sig_extra = if sig_params.is_empty() {
-        String::new()
-    } else {
-        format!(", {}", sig_params.join(", "))
-    };
-
-    let body = if record_fields.is_empty() {
-        format!(
-            "impl {self_ty} {{\n    fn setup_hooks(self{sig_extra}) {{\n\
-             {data_lets_str}{}\n    }}\n}}",
-            hook_lines.join("\n")
-        )
-    } else {
-        format!(
-            "impl {self_ty} {{\n    fn setup_hooks(self{sig_extra}) -> @ {{\n\
-             {data_lets_str}{}\n        @{{ {} }}\n    }}\n}}",
-            hook_lines.join("\n"),
-            record_fields.join(", ")
-        )
+        // A record (`@{ … }`) of the resolved data, returned so the caller keeps the
+        // hook state alive.
+        let record = data_entries
+            .iter()
+            .map(|e| {
+                let (pn, vn) = (e.param_name.as_str(), e.var_name.as_str());
+                xur_quote! { #pn: #vn }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        xur_quote! {
+            impl #self_ty {
+                fn setup_hooks(self #sig_extra) -> @ {
+                    #lets
+                    #wires
+                    @{ #record }
+                }
+            }
+        }
     };
 
     Ok(body)

@@ -5,6 +5,11 @@
 use xur_ast::Item;
 use xur_span::Span;
 
+/// Build xur source from inline xur syntax with `#ident` interpolation — the
+/// ergonomic alternative to `format!` for writing expanders. See its crate docs.
+/// Values interpolate through [`ToXur`]; both are in scope from this module.
+pub use xur_macros::xur_quote;
+
 /// A registered macro expander that transforms annotated items at compile time.
 ///
 /// Expanders receive a [`MacroTrigger`] describing the annotated item and
@@ -111,5 +116,62 @@ impl MacroError {
             message: message.into(),
             span: Some(span),
         }
+    }
+}
+
+/// How a value is rendered into generated xur source by [`xur_quote!`].
+///
+/// Names, types, and expression fragments implement this to append themselves as
+/// **raw text** (`health`, `mono::Field<f32>`). A value that must appear as a xur
+/// **string literal** is wrapped in [`Str`], which quotes and escapes it.
+pub trait ToXur {
+    /// Appends this value's xur rendering to `out`.
+    fn to_xur(&self, out: &mut String);
+}
+
+impl ToXur for str {
+    fn to_xur(&self, out: &mut String) {
+        out.push_str(self);
+    }
+}
+
+impl ToXur for String {
+    fn to_xur(&self, out: &mut String) {
+        out.push_str(self);
+    }
+}
+
+impl<T: ToXur + ?Sized> ToXur for &T {
+    fn to_xur(&self, out: &mut String) {
+        (**self).to_xur(out);
+    }
+}
+
+macro_rules! to_xur_via_display {
+    ($($t:ty),*) => {$(
+        impl ToXur for $t {
+            fn to_xur(&self, out: &mut String) {
+                use std::fmt::Write as _;
+                let _ = write!(out, "{self}");
+            }
+        }
+    )*};
+}
+to_xur_via_display!(i64, u64, usize, isize, i32, u32, bool);
+
+/// Wraps a value so [`xur_quote!`] emits it as a quoted, escaped xur string
+/// literal: `Str("a\"b")` renders `"a\"b"`.
+pub struct Str<S: AsRef<str>>(pub S);
+
+impl<S: AsRef<str>> ToXur for Str<S> {
+    fn to_xur(&self, out: &mut String) {
+        out.push('"');
+        for c in self.0.as_ref().chars() {
+            if c == '"' || c == '\\' {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out.push('"');
     }
 }

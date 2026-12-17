@@ -520,11 +520,13 @@ the payload. The stub adds extra modules for game engines:
 
 | Module | Feature flag | Contents |
 | ------ | ------------ | -------- |
-| `std::stub::unity` | `il2cpp-unity` | Unity Il2Cpp type trees and method hooks |
-| `std::stub::unity::time` | `il2cpp-unity` | `scale`, `set_scale`, `delta`, `frame_count` |
-| `std::stub::unity::egui` | `egui` | egui rendering inside a Unity game |
-| `std::stub::il2cpp_runtime` | `il2cpp-runtime` | Il2Cpp runtime reflection (static) |
 | `std::stub::il2cpp` | `il2cpp-runtime` | live Il2Cpp class/field/method access (read/write fields, invoke methods) |
+| `std::stub::il2cpp::unity` | `il2cpp-unity` | Unity Il2Cpp type trees and method hooks |
+| `std::stub::il2cpp::unity::time` | `il2cpp-unity` | `scale`, `set_scale`, `delta`, `frame_count` |
+| `std::stub::il2cpp::unity::egui` | `egui` | egui rendering inside a Unity game |
+| `std::stub::il2cpp_runtime` | `il2cpp-runtime` | Il2Cpp runtime reflection (static) |
+| `std::stub::mono` | `mono` | live embedded-Mono class/field/method access + method hooks (e.g. Risk of Rain 2) |
+| `std::stub::mono::unity` | `mono` | common UnityEngine wrappers for Mono games (`Transform`, `GameObject`, `Component`, `Vector3`, …) |
 | `std::stub::godot` | `godot` | live Godot node/object access + engine reflection |
 | `std::stub::coreclr` | `hao-runtime` | CoreCLR/.NET runtime reflection and method hooks |
 | `std::stub::overlay::egui` | `overlay` | egui overlay rendering (hao-egui-overlay) |

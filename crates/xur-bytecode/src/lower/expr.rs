@@ -449,12 +449,24 @@ impl Lowerer<'_> {
             return dst;
         }
         let mut type_args = match &callee.kind {
-            ExprKind::Path(path) => path
-                .segments
-                .last()
-                .and_then(|segment| segment.args.as_ref())
-                .map(|args| self.type_args(args))
-                .unwrap_or_default(),
+            ExprKind::Path(path) => {
+                // The turbofish is normally on the last segment (`f::<T>` or
+                // `Type::f::<T>`). For an associated call written Rust-style with
+                // the turbofish on the type (`Type::<T>::f`), it sits on the
+                // segment naming the type — the one before the function — so fall
+                // back to that segment's arguments when the last has none.
+                let args = path
+                    .segments
+                    .last()
+                    .and_then(|segment| segment.args.as_ref())
+                    .or_else(|| {
+                        let n = path.segments.len();
+                        (n >= 2)
+                            .then(|| path.segments[n - 2].args.as_ref())
+                            .flatten()
+                    });
+                args.map(|args| self.type_args(args)).unwrap_or_default()
+            }
             _ => Vec::new(),
         };
         if type_args.is_empty()

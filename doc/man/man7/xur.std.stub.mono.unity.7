@@ -1,0 +1,139 @@
+.TH XUR.STD.STUB.MONO.UNITY 7 "2026-12-17" "xur 0.1.14" "Xur Manual"
+.SH NAME
+xur.std.stub.mono.unity \- common UnityEngine type wrappers for Mono games
+.SH SYNOPSIS
+.B use std::stub::mono;
+.SH DESCRIPTION
+.B std::stub::mono::unity
+exposes typed wrappers over the most common
+.B UnityEngine
+types \(em
+.BR Transform ", " GameObject ", " Component ", " "UnityEngine.Object" " and " Vector3
+\(em so scripts can read and write them through real Unity property getters and
+setters instead of raw offset pokes. It is the Mono counterpart to the IL2CPP
+Unity surface at
+.BR std::stub::il2cpp::unity ,
+built on the attached Mono runtime (see
+.BR xur.std.stub.mono (7)).
+.PP
+Each handle except
+.B Vector3
+is an opaque reference to a managed object, held by address. Build one from an
+.B mono::Object
+with
+.BR from_object ,
+or from a raw address with
+.BR from_address ,
+or obtain one from another wrapper (for example
+.BR Component.transform ).
+The runtime is the one captured at
+.BR mono::attach() ;
+methods that touch it raise if the game has not been attached.
+.SH TYPES
+.SS Vector3
+A
+.B UnityEngine.Vector3
+value (three 32-bit floats), used for positions and scales.
+.TP
+.B Vector3::new(x: f64, y: f64, z: f64) -> Vector3
+Construct a vector from its components.
+.TP
+.BR "Vector3.x() -> f64" ", " "Vector3.y() -> f64" ", " "Vector3.z() -> f64"
+The individual components.
+.SS Transform
+A managed
+.BR UnityEngine.Transform .
+.TP
+.BR "Transform::from_object(object: mono::Object) -> Transform" ", " "Transform::from_address(addr: i64) -> Transform"
+Build a handle from a managed object or a raw address.
+.TP
+.B Transform.address() -> i64
+The underlying object address.
+.TP
+.B Transform.position() -> Result<Vector3>
+The world-space position (\c
+.BR get_position ).
+.TP
+.B Transform.set_position(position: Vector3) -> Result<()>
+Set the world-space position (\c
+.BR set_position ).
+.TP
+.B Transform.local_scale() -> Result<Vector3>
+The local scale (\c
+.BR get_localScale ).
+.TP
+.B Transform.set_local_scale(scale: Vector3) -> Result<()>
+Set the local scale (\c
+.BR set_localScale ).
+.TP
+.B Transform.parent() -> Result<Transform>
+The parent transform (\c
+.BR get_parent ).
+.SS GameObject
+A managed
+.BR UnityEngine.GameObject .
+.TP
+.BR "GameObject::from_object(object: mono::Object) -> GameObject" ", " "GameObject::from_address(addr: i64) -> GameObject"
+Build a handle.
+.TP
+.B GameObject.address() -> i64
+The underlying object address.
+.TP
+.B GameObject.transform() -> Result<Transform>
+The object's transform.
+.TP
+.B GameObject.set_active(active: bool) -> Result<()>
+Activate or deactivate the object (\c
+.BR SetActive ).
+.TP
+.B GameObject.active_self() -> Result<bool>
+Whether the object is itself active (\c
+.BR get_activeSelf ).
+.SS Component
+A managed
+.BR UnityEngine.Component .
+.TP
+.BR "Component::from_object(object: mono::Object) -> Component" ", " "Component::from_address(addr: i64) -> Component"
+Build a handle.
+.TP
+.B Component.address() -> i64
+The underlying object address.
+.TP
+.B Component.transform() -> Result<Transform>
+The component's transform.
+.TP
+.B Component.game_object() -> Result<GameObject>
+The component's game object.
+.SS UnityObject
+A managed
+.B UnityEngine.Object
+(named
+.B UnityObject
+to avoid colliding with
+.BR mono::Object ).
+.TP
+.BR "UnityObject::from_object(object: mono::Object) -> UnityObject" ", " "UnityObject::from_address(addr: i64) -> UnityObject"
+Build a handle.
+.TP
+.B UnityObject.address() -> i64
+The underlying object address.
+.TP
+.B UnityObject.name() -> Result<Option<String>>
+The object's name, or
+.B None
+if it has none.
+.SH EXAMPLE
+.nf
+use std::stub::mono;
+
+fn teleport_up(obj: mono::Object) -> Result<()> {
+    let t = mono::unity::Transform::from_object(obj);
+    let p = t.position()?;
+    t.set_position(mono::unity::Vector3::new(p.x(), p.y() + 10.0, p.z()))?;
+    Ok(())
+}
+.fi
+.SH SEE ALSO
+.BR xur.std.stub.mono (7),
+.BR xur.std.stub.il2cpp (7),
+.BR xur.stub (7)

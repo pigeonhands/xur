@@ -10,8 +10,8 @@
 use std::fmt;
 use std::xur;
 use std::log;
-use std::stub::unity::egui;
-use std::stub::unity::time;
+use std::stub::il2cpp::unity::egui;
+use std::stub::il2cpp::unity::time;
 
 fn ctor() {
     log::subscriber().to_file("/tmp/egui_overlay.log").with_max_level(log::Level::Debug).init();

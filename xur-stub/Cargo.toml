@@ -25,6 +25,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 hooking = { workspace = true, optional = true }
 hao-runtime = { workspace = true, optional = true }
+hao-mono-unity = { version = "0.0.1", optional = true }
 libloading = { version = "0.9", optional = true }
 unrealkit = { workspace = true, optional = true }
 hao-egui-overlay = { version = "0.1.1", optional = true }
@@ -49,7 +50,7 @@ hooking = ["dep:hooking", "xur-re-asm"]
 hao-runtime = ["dep:hao-runtime", "hooking"]
 # Embedded-Mono runtime binding (`std::stub::mono`), for Unity games that use
 # Mono rather than IL2CPP (e.g. Risk of Rain 2).
-mono = ["dep:hao-runtime", "hao-runtime/mono", "hooking"]
+mono = ["dep:hao-runtime", "hao-runtime/mono", "dep:hao-mono-unity", "hooking"]
 il2cpp-runtime = ["dep:hao-il2cpp-runtime", "dep:libloading", "hooking"]
 il2cpp-unity = ["dep:hao-il2cpp-unity", "il2cpp-runtime"]
 godot = ["dep:hao-godot", "hao-runtime"]

@@ -17,7 +17,9 @@
 use facet::Facet;
 
 mod dispatch;
+mod field;
 mod proxy;
+mod unity;
 
 use xur_runtime::convert::into_value;
 use xur_runtime::registry::{Context, ModuleBuilder, RawSig};
@@ -184,7 +186,10 @@ pub(crate) fn register(registry: &Registry) {
         register_runtime(m);
         register_method_ptr(m);
         register_object(m);
+        field::register_field(m);
     });
+    // The common `UnityEngine` wrappers live in the nested `std::stub::mono::unity`.
+    unity::register_unity(registry);
 }
 
 fn register_runtime(m: &mut ModuleBuilder<'_>) {

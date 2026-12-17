@@ -1,0 +1,16 @@
+[package]
+name = "xur-macros"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Procedural macros for authoring Xur macro expanders (xur_quote!)"
+
+[lib]
+name = "xur_macros"
+path = "src/lib.rs"
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1.0.107"
+quote = "1.0.47"

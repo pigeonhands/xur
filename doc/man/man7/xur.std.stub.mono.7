@@ -40,6 +40,35 @@ A null managed object reference.
 Wrap a raw memory address as an Object. No validation is performed; the
 address is trusted.
 .TP
+.B field::<T>(object: Object, offset: i64) -> Field<T>
+A typed view of the instance field at
+.I offset
+within
+.IR object ,
+of element type
+.I T
+(an integer width,
+.BR f32 ", " f64 ", or " bool ).
+Read and write it with
+.BR .get() " / " .set(v) ,
+which dispatch the right width. Also spelled
+.BR Field::<T>::new(object,\ offset) .
+.TP
+.B field_of::<T>(offset: i64) -> FieldOf<T>
+A typed field
+.I offset
+not yet bound to an object \(em a class-level handle, resolved once (e.g. from
+.BR Runtime.field_offset() )
+and reused across instances. Bind it to an object with
+.B .bind(object)
+to get a
+.BR Field<T> .
+Also spelled
+.BR FieldOf::<T>::new(offset) .
+This is what a typed
+.B #[mono_field]
+proxy entry lowers to.
+.TP
 .B enumerate(obj: Object) -> Result<list<Object>, Error>
 Materialize any managed
 .B System.Collections.IEnumerable
@@ -273,6 +302,52 @@ Read this object as a managed string (+16 = length, +20 = UTF-16 chars).
 Read
 .I count
 raw bytes starting at the given offset.
+.SH FIELD TYPES
+A
+.B Field<T>
+is a typed view of a managed field \(em a base object, a byte offset, and an
+element width
+.I T
+\(em so scripts read and write it without picking a raw width by hand. A
+.B FieldOf<T>
+is the object-independent half: a resolved offset and width, bound to a live
+object to produce a
+.BR Field<T> .
+Build them with
+.BR mono::field " / " mono::field_of
+(or the
+.BR Field::<T>::new " / " FieldOf::<T>::new
+spellings).
+.TP
+.B Field<T>.get() -> T
+The field's value, read at the width
+.IR T .
+Raises on an unreadable pointer.
+.TP
+.B Field<T>.set(value: T) -> ()
+Write
+.I value
+to the field, coerced to the width
+.IR T .
+Raises on an unreadable pointer.
+.TP
+.B Field<T>.offset() -> i64
+The byte offset within the object.
+.TP
+.B Field<T>.address() -> i64
+The absolute address (object base + offset).
+.TP
+.B FieldOf<T>.bind(object: Object) -> Field<T>
+Combine this resolved offset+width with a live
+.I object
+to get a
+.BR Field<T> .
+Non-mutating \(em one
+.B FieldOf
+binds to many objects, so a resolved proxy stays a reusable template.
+.TP
+.B FieldOf<T>.offset() -> i64
+The byte offset.
 .SH ARGUMENT MARSHALLING
 .BR call() ,
 .BR call_ptr() ,
@@ -319,12 +394,14 @@ fn stub_main() {
     // hc.write_i32(hp_off, 999).unwrap();
 }
 .fi
-.SS Setting a float stat
+.SS Setting a float stat with a typed field
 .nf
 // A float (R4) field whose setter takes a float argument the call path
 // can't marshal yet \(em write the field directly instead.
-let as_off = rt.field_offset("RoR2", "RoR2.CharacterBody", "baseAttackSpeed").unwrap();
-// body.write_f32(as_off, 6.0).unwrap();   // 6x attack speed
+let attack_speed = mono::field_of::<f32>(
+    rt.field_offset("RoR2", "RoR2.CharacterBody", "baseAttackSpeed").unwrap());
+// With the player's CharacterBody object in `body`:
+// attack_speed.bind(body).set(6.0);        // 6x attack speed, no raw width
 .fi
 .SS Calling a method
 .nf
@@ -369,14 +446,40 @@ is empty). Generates
 .SS Field Attributes
 .TP
 .B #[mono_field="name"]
-The field stores the byte offset (an
-.BR i64 )
-of the instance field
+Resolves the byte offset of the instance field
 .IR name ,
-resolved as
+as
 .BR rt.field_offset(asm,\ type,\ "name") .
-Read or write it with the Object offset methods, e.g.
+The form depends on the field's declared type:
+.RS
+.IP \(bu 3n
+.BR "mono::FieldOf<T>" :
+a typed offset. The proxy also gains a bound view \(em
+.B proxy.bind(obj)
+returns a
+.BI {Proxy} Bound
+whose matching field is a
+.BR Field<T> ,
+so scripts write
+.B cb.name.set(v)
+instead of
 .BR obj.write_i32(off,\ v) .
+.B bind
+is non-mutating; the resolved proxy is a reusable template and rebinding is
+another
+.B bind
+call.
+.IP \(bu 3n
+any other type (e.g.\&
+.BR i64 ):
+the raw offset, for pointer/
+.B deref
+access or hand-typed reads where a
+.B FieldOf<T>
+doesn't fit (e.g.\& a
+.B read_f32
+whose failure defaults rather than raises).
+.RE
 .TP
 .B #[mono_method(name="N", params=P)]
 The field stores a
@@ -411,7 +514,9 @@ use std::stub::mono::mono_proxy;
 #[mono_proxy(asm="RoR2", ns="RoR2", class="HealthComponent")]
 struct Health {
     #[mono_field="health"]
-    health_off: i64
+    health: mono::FieldOf<f32>       // typed; gains a bound view
+    #[mono_field="body"]
+    body_off: i64                    // raw offset, for deref
     #[mono_method(name="set_godMode", params=1)]
     set_god_mode: mono::MethodPtr
 }
@@ -421,10 +526,13 @@ fn stub_main() {
     let hp = Health::from_runtime(rt).unwrap();
     // with the player's HealthComponent object in `hc`:
     // hp.set_god_mode.call(hc, true);
+    // hp.bind(hc).health.set(999.0);          // typed field via the bound view
+    // let body = hc.deref(hp.body_off);        // raw offset drives deref
 }
 .fi
 .SH SEE ALSO
 .BR xur.stub (7),
+.BR xur.std.stub.mono.unity (7),
 .BR xur.std.stub.coreclr (7),
 .BR xur.std.stub.il2cpp (7),
 .BR xur.std.stub.hooking (7)
