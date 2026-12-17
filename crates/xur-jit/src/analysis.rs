@@ -129,6 +129,15 @@ pub(crate) fn int_native_ty(k: IntKind) -> NativeTy {
     }
 }
 
+/// Whether a `check` of a heap value against `ty` is made by calling the
+/// VM: every heap type but those a check may coerce into, a struct or enum
+/// (from an untyped record) and `record` (from a struct), which the kernel
+/// doesn't check.
+pub(crate) fn checks_heap_type(ty: &RtType) -> bool {
+    native_ty(ty) == Some(NativeTy::Heap)
+        && !matches!(ty, RtType::Adt { .. } | RtType::Prim(PrimTy::Record))
+}
+
 /// The native type of an `RtType` the kernel can hold, or `None` for anything
 /// else (strings, heap types, raw pointers — all unsupported).
 fn native_ty(ty: &RtType) -> Option<NativeTy> {
@@ -468,11 +477,15 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                         }
                     }
                 }
-                InstKind::CheckType { value, ty, .. } => {
+                InstKind::CheckType { value, ty, coerce } => {
                     if casts.contains_key(&value.0) {
                         // A recognised `as` cast: the checked conversion is
                         // emitted at the preceding `Copy`, so this is a no-op.
                         // The target width may differ from the source's.
+                    } else if types[value.0 as usize].is_heap() && *coerce {
+                        // An `as` on a heap value may make a new one (`xs as
+                        // [u8]` copies), which the kernel has nowhere to put.
+                        return None;
                     } else if native_ty(ty) != Some(types[value.0 as usize]) {
                         // Otherwise a `check` is a no-op only if the target
                         // matches the register's native type; a real coercion we

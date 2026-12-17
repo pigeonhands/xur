@@ -134,6 +134,11 @@ pub enum Helper {
     /// produced. `(args, kinds, n, out) -> ok`.
     #[strum(serialize = "xur_jit_set_index")]
     SetIndex,
+    /// Checks a heap value against a written type, as the VM's strict check
+    /// does: `ty` is a `*const RtType` the JIT keeps alive, `value` a
+    /// borrowed `*const Value`. `(interp, ty, value, out) -> ok`.
+    #[strum(serialize = "xur_jit_check_type")]
+    CheckType,
     /// A collection literal (`coll` selects list / tuple / map) built from `n`
     /// item cells into owned-heap spill slot `*slot` (bit `bit` of `*mask` set).
     /// For a map the cells are interleaved keys and values. A map with a bad key
@@ -261,6 +266,7 @@ impl Helper {
             Helper::Index => &[Ptr, Ptr, I32, Ptr, I32, Ptr],
             Helper::IndexHeap => &[Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::SetIndex => &[Ptr, Ptr, I32, Ptr],
+            Helper::CheckType => &[Ptr, Ptr, Ptr, Ptr],
             Helper::BuildCollection => &[I32, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::SetField => &[Ptr, I32, Ptr, Ptr, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::NewStr => &[Ptr, Ptr, I32, I32],
@@ -297,6 +303,7 @@ impl Helper {
             | Helper::Index
             | Helper::IndexHeap
             | Helper::SetIndex
+            | Helper::CheckType
             | Helper::BuildCollection
             | Helper::SetField
             | Helper::Enter => Some(AbiTy::I8),

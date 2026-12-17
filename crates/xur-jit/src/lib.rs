@@ -28,7 +28,7 @@ use cranelift::prelude::*;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{Module, default_libcall_names};
 use thiserror::Error;
-use xur_bytecode::Function;
+use xur_bytecode::{Function, RtType};
 
 pub use abi::{AbiTy, Helper};
 pub use event::{JitEmitter, JitEvent, JitEventSink, JitOutcome};
@@ -93,6 +93,13 @@ pub struct Jit {
     value_align: u32,
     /// Reports each compile decision to a debugging sink, if one is installed.
     emitter: JitEmitter,
+    /// The types compiled code checks heap values against, which it holds
+    /// pointers to: boxed, so they stay put, and kept as long as the code.
+    #[expect(
+        clippy::vec_box,
+        reason = "compiled code points at each type, so it mustn't move when the Vec grows"
+    )]
+    checked_types: Vec<Box<RtType>>,
 }
 
 impl Jit {
@@ -130,7 +137,25 @@ impl Jit {
             value_size: value_size as u32,
             value_align: value_align as u32,
             emitter: JitEmitter::default(),
+            checked_types: Vec::new(),
         })
+    }
+
+    /// Keeps a copy of each heap type `function` checks a value against, for
+    /// its compiled code to point at; by the address of the type in
+    /// `function`.
+    fn pin_checked_types(&mut self, function: &Function) -> HashMap<*const RtType, *const RtType> {
+        let mut pinned = HashMap::new();
+        for inst in function.blocks.iter().flat_map(|block| &block.insts) {
+            if let xur_bytecode::InstKind::CheckType { ty, .. } = &inst.kind
+                && analysis::checks_heap_type(ty)
+            {
+                let copy = Box::new(ty.clone());
+                pinned.insert(ty as *const RtType, &*copy as *const RtType);
+                self.checked_types.push(copy);
+            }
+        }
+        pinned
     }
 
     /// Installs a sink notified with a [`JitEvent`] each time a function is
@@ -226,6 +251,7 @@ impl Jit {
 
         // Define each member's inner, then its wrapper.
         for ((def, function), analysis) in members.iter().zip(&analyses) {
+            let checked_types = self.pin_checked_types(function);
             codegen::build_inner(
                 *def,
                 function,
@@ -236,6 +262,7 @@ impl Jit {
                     value_size: self.value_size,
                     value_align: self.value_align,
                 },
+                &checked_types,
                 &mut self.ctx,
                 &mut self.builder_ctx,
                 &mut self.module,

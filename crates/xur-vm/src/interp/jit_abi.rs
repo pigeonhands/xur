@@ -711,6 +711,27 @@ extern "C" fn set_index(args: *const i64, kinds: *const u32, n: u32, out: *mut u
     }
 }
 
+/// Checks the heap value at `value` against the type at `ty`, as a written
+/// type is checked in the VM. Compiled code checks only types a check can't
+/// coerce into, so a match leaves the value as it is; a mismatch raises as
+/// in [`binary`].
+extern "C" fn check_type(interp: *mut u8, ty: *const u8, value: *const u8, out: *mut u8) -> u8 {
+    // SAFETY: `interp` is the live `*mut Interp`; `ty` points at an
+    // `RtType` the JIT keeps as long as its code; `value` is a live borrowed
+    // `*const Value`.
+    let interp = unsafe { &*(interp as *const Interp) };
+    let ty = unsafe { &*(ty as *const xur_resolve::RtType) };
+    let value = unsafe { &*(value as *const Value) };
+    match interp.strict_check_type(value, ty) {
+        Ok(_) => 1,
+        Err(e) => {
+            // SAFETY: `out` is the caller's result slot; it returns at once.
+            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+            0
+        }
+    }
+}
+
 /// Builds a collection literal — `coll` selects list (0), tuple (1) or map
 /// (2) — from `n` item cells into owned-heap spill slot `*slot` (bit `bit` of
 /// `*mask` set). A map's cells are interleaved keys and values; a bad map key
@@ -988,6 +1009,7 @@ pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         (Helper::Index.name(), index as *const u8),
         (Helper::IndexHeap.name(), index_heap as *const u8),
         (Helper::SetIndex.name(), set_index as *const u8),
+        (Helper::CheckType.name(), check_type as *const u8),
         (
             Helper::BuildCollection.name(),
             build_collection as *const u8,

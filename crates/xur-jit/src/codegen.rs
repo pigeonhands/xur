@@ -28,7 +28,7 @@ use cranelift::prelude::*;
 use cranelift_jit::JITModule;
 use cranelift_module::{FuncId, Linkage, Module};
 use strum::{EnumCount, IntoEnumIterator};
-use xur_bytecode::{BinOpKind, Constant, Function, InstKind, Reg, Terminator, UnOp};
+use xur_bytecode::{BinOpKind, Constant, Function, InstKind, Reg, RtType, Terminator, UnOp};
 use xur_span::Symbol;
 
 use crate::JitError;
@@ -205,6 +205,10 @@ struct InnerCtx<'a> {
     /// (from [`Analysis::casts`](crate::analysis::Analysis)). The `Copy` that
     /// defines such a dst is lowered as a checked conversion.
     casts: &'a HashMap<u32, Cast>,
+    /// The heap types this function's `check`s compare against, by the
+    /// address of each in the bytecode: a copy the [`Jit`](crate::Jit) keeps
+    /// for as long as the compiled code, which the helper is given.
+    checked_types: &'a HashMap<*const RtType, *const RtType>,
     /// This function's own `DefId` index. A `Closure` resolves its code from
     /// this function's `closures[idx]` at runtime (via the VM's code cache), so
     /// the helper is given `def` rather than a borrowed pointer into the body.
@@ -255,6 +259,7 @@ pub(crate) fn build_inner(
     group_inner_ids: &HashMap<u32, FuncId>,
     analysis: &Analysis,
     layout: HeapLayout,
+    checked_types: &HashMap<*const RtType, *const RtType>,
     ctx: &mut cranelift::codegen::Context,
     builder_ctx: &mut FunctionBuilderContext,
     module: &mut JITModule,
@@ -426,6 +431,7 @@ pub(crate) fn build_inner(
             ptr_ty: ptr,
             heap,
             casts: &analysis.casts,
+            checked_types,
             def,
         };
         for (bi, (bytecode_block, &clir_block)) in
@@ -840,6 +846,15 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
             captures,
         } => emit_closure(b, ctx, vars, *dst, *function, captures),
         // A `check` against a register's own native type is a no-op natively.
+        // A heap value's type is checked by the VM; any other `check` is
+        // against the register's own native type, a no-op natively.
+        InstKind::CheckType { value, ty, .. }
+            if ctx.ty(*value).is_heap() && !ctx.casts.contains_key(&value.0) =>
+        {
+            if let Some(&pinned) = ctx.checked_types.get(&(ty as *const RtType)) {
+                emit_check_type(b, ctx, vars, *value, pinned);
+            }
+        }
         InstKind::CheckType { .. } => {}
         // A recognised integer-range loop: seed its native counter/bound here
         // (the `Range`'s dst maps to the loop). The following `IterStart` and
@@ -1857,6 +1872,31 @@ fn emit_set_index(
     let call = b.ins().call(
         ctx.helper(Helper::SetIndex),
         &[args_addr, kinds_addr, n_v, ctx.err_out],
+    );
+    let ok = b.inst_results(call)[0];
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+}
+
+/// Emits a check of the heap value `value` against the type at `ty` (a
+/// pointer the JIT keeps alive), via the VM's strict check. A mismatch
+/// raises.
+fn emit_check_type(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    value: Reg,
+    ty: *const RtType,
+) {
+    let ty_v = b.ins().iconst(ctx.ptr_ty, ty as i64);
+    let value_ptr = b.use_var(vars[value.0 as usize]);
+    let call = b.ins().call(
+        ctx.helper(Helper::CheckType),
+        &[ctx.interp, ty_v, value_ptr, ctx.err_out],
     );
     let ok = b.inst_results(call)[0];
     let cont = b.create_block();

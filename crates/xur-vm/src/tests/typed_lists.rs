@@ -135,3 +135,25 @@ fn a_native_list_is_typed_from_its_items() {
         Ok("2\n".into())
     );
 }
+
+#[cfg(feature = "jit")]
+#[test]
+fn compiled_code_checks_heap_types() {
+    // A compiled function checks its heap parameters as the VM would.
+    let src = "
+        #[jit(always)]
+        fn count(xs: [u8]) -> i64 { xs.len() }
+        #[jit(always)]
+        fn one(s: str) -> i64 { 1 }
+        fn main() {
+            std::io::println(\"{} {}\", count([1, 2]), one(\"a\"));
+            let xs = [1, 2];
+            count(xs);
+        }";
+    assert_eq!(run(src), Err("expected `[u8]`, found `[i64]`".into()));
+    let src = "
+        #[jit(always)]
+        fn one(s: str) -> i64 { 1 }
+        fn main() { one([1]); }";
+    assert_eq!(run(src), Err("expected `str`, found `[i64]`".into()));
+}
