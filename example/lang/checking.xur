@@ -1,0 +1,106 @@
+// Checking types before running: `xur check` finds the mistakes a program
+// is sure to hit when it gets to them, without running it.
+//
+//     xur check example/lang/checking.xur
+//     xur check --strict example/lang/checking.xur
+//     xur run example/lang/checking.xur
+//
+// This program passes `xur check`; `--strict` reports the one line marked
+// below. The comments show code that doesn't pass, and what `xur check`
+// says about it. `xur lsp` shows the same errors in an
+// editor as you type, and `xur run --checked` prints them as warnings
+// before running.
+
+use std::io;
+use std::assert;
+
+struct Item {
+    name: str
+    price: f64
+}
+
+#[repr(u8)]
+enum Size {
+    Small = 1,
+    Large = 2,
+}
+
+fn size(s: Size) -> Size {
+    s
+}
+
+fn total(items: [Item]) -> f64 {
+    let sum = 0.0;
+    for item in items {
+        sum = sum + item.price;
+    }
+    sum
+}
+
+fn byte(b: u8) -> u8 {
+    b
+}
+
+fn main() -> Result<()> {
+    // Where a type is written (a parameter, a return type, an annotated
+    // `let`, a struct field, a constant) the value must have it, all the
+    // way in:
+    //
+    //     let ids: [i64] = ["a", "b"];
+    //         error: expected `[i64]`, found `[str]`
+    let ids: [i64] = [1, 2];
+
+    // Methods and fields must exist on the value's type, with the closest
+    // name suggested when one is near:
+    //
+    //     item.prise
+    //         error: no field `prise` on `Item`
+    //         note: a field with a similar name exists: `price`
+    //     item.name.to_uper()
+    //         error: no method `to_uper` on `str`
+    //         note: a method with a similar name exists: `to_upper`
+    let item = Item { name: "pen", price: 1.5 };
+    assert::is_eq(item.name.to_upper(), "PEN");
+
+    // Calls take the right number of arguments, and only functions can be
+    // called:
+    //
+    //     total()
+    //         error: `total` takes 1 argument but 0 were given
+    //     let n = 3; n();
+    //         error: a value of type `i64` can't be called
+    let items = [item, Item { name: "ink", price: 2.5 }];
+    assert::is_eq(total(items), 4.0);
+
+    // What the runtime converts is fine: an integer of any width where
+    // another is written (checked to fit when it runs), any float width
+    // for another, and a record where a struct is. A `repr` enum is still
+    // its own type to a Xur function, not an integer:
+    //
+    //     byte(Size::Large)
+    //         error: expected `u8`, found `Size`
+    let wide = 200;
+    assert::is_eq(byte(wide), 200);
+    assert::is_eq(size(Size::Large), Size::Large);
+    let from_record: Item = @{ name: "cap", price: 0.5 };
+    assert::is_eq(from_record.price, 0.5);
+
+    // A variable without a written type takes whatever it's given, as at
+    // runtime: from here on `label` could be either, so it's `_`.
+    let label = ids.len();
+    label = "two items"; // --strict: expected `i64`, found `str`
+    io::println("{}", label);
+
+    // `--strict` reports that too: it keeps a variable at the type of its
+    // first value, and wants branches and list elements to agree.
+    //
+    //     let count = 1;
+    //     count = "many";
+    //         error (strict): expected `i64`, found `str`
+    let count = 1;
+    count = count + 1;
+    assert::is_eq(count, 2);
+
+    io::println("checked: {} items, {}", ids.len(), total(items));
+    Ok(())
+}

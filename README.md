@@ -365,6 +365,7 @@ There are complete programs in [`example/`](example):
 | [`lang/structs.xur`](example/lang/structs.xur) | structs and enum variants with named fields |
 | [`lang/types.xur`](example/lang/types.xur) | generics, `T!`, `@` record mode, type inference |
 | [`lang/coerce.xur`](example/lang/coerce.xur) | struct coercion with `as` and `try_cast` |
+| [`lang/checking.xur`](example/lang/checking.xur) | what `xur check` reports, and what it allows |
 | [`lang/patterns.xur`](example/lang/patterns.xur) | pattern matching |
 | [`lang/maps.xur`](example/lang/maps.xur) | hash maps |
 | [`lang/records.xur`](example/lang/records.xur) | anonymous records |
@@ -592,6 +593,7 @@ fn div (captures: 0, params: 2, registers: 9)
 | Command                    | Shows                                                    |
 | -------------------------- | -------------------------------------------------------- |
 | `xur run <file>`           | runs the program's `main`                                |
+| `xur check <file>`         | the program's type errors, without running it            |
 | `xur debug tokens <file>`  | the tokens of one file                                   |
 | `xur debug ast <file>`     | the syntax tree of one file                              |
 | `xur debug resolve <file>` | what every name in the program refers to                 |
@@ -607,7 +609,8 @@ mistake in a file is reported in one run.
 `xur lsp` is a language server over stdio (also built as its own binary,
 `xur-lsp`, for editors that want one: `cargo install xur-lsp`) that provides:
 
-- **Diagnostics** — errors and warnings on open, change and save
+- **Diagnostics** — errors and warnings on open, change and save,
+  including the type errors `xur check` reports
 - **Completions** — names and `module::` paths, and after `expr.` the
   fields and methods of the value's type with their signatures
 - **Go-to-definition** — jump to where a name is defined
@@ -631,6 +634,42 @@ signatures from the registry. Xur still checks types at runtime; where
 nothing can be known statically a type is shown as `_`.
 [`example/lang/inference.xur`](example/lang/inference.xur) shows what an
 editor displays.
+
+## Static checking
+
+`xur check <file>` finds, without running the program, the mistakes it is
+sure to hit when it gets to them:
+
+```
+$ xur check example.xur
+Error: no field `prise` on `Item`
+    ╭─[ example.xur:10:28 ]
+    │
+ 10 │     io::println("{}", item.prise);
+    │                            ──┬──
+    │                              ╰──── unknown field
+    │
+    │ Note: a field with a similar name exists: `price`
+────╯
+error: could not type-check `example.xur` due to 1 error(s)
+```
+
+- a value of the wrong type where a type is written — a parameter, return
+  type, annotated `let`, struct field or constant — compared all the way
+  in, so `let xs: [i64] = ["a"]` is an error even though the runtime only
+  checks that `xs` is a list;
+- a method or field the value's type doesn't have, with the closest name
+  when one is a likely misspelling;
+- the wrong number of arguments, and calls of values that aren't functions.
+
+The check is gradual. It allows what the runtime converts (any integer
+width for another, a record for a struct), and a variable without a written
+type takes values of any type, as at runtime. `--strict` also reports a
+variable given a value of another type than its first, and branches or list
+elements that disagree. The same errors show in an editor through
+`xur lsp`, and `xur run --checked` prints them as warnings before running;
+plain `xur run` skips the check, which costs start-up time on big programs.
+[`example/lang/checking.xur`](example/lang/checking.xur) walks through it.
 
 ## Documentation
 

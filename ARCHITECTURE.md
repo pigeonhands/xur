@@ -271,15 +271,49 @@ type when none is written (inferred from its body, on demand, with
 recursion cut to `_`). Types keep their generic arguments, so `unwrap` on an
 `Option<str>` returns `str`, and a closure passed where `fn(T) -> U` is
 expected learns `T` from the receiver. Native functions are typed from the
-registry: their `TypeDesc`s, the type strings of raw signatures, and
-return-type hints, with `T`/`K`/`V` bound to the receiver's elements.
+registry: their `TypeDesc`s (typed for raw signatures too, unions
+included), and return-type hints, with `T`/`K`/`V` bound to the receiver's
+elements.
 
 `Ty::Unknown` (shown `_`) agrees with every type, so what can't be known,
 like a value read from JSON, never blocks inference elsewhere. The result,
 `TypeckResults`, holds the type of every expression and pattern (`Expr`s
-carry a `NodeId` for this) and what each method call resolves to.
-Mismatches are recorded as `TypeError`s but not reported: a static checker
-will build on them.
+carry a `NodeId` for this), what each method call resolves to, and the
+type errors.
+
+### Checking
+
+The checker reports only what the runtime is sure to fail on, so valid
+dynamic code is never flagged:
+
+- **Hints and requirements.** What a context expects of an expression is a
+  hint: it guides inference (a closure's parameters, an integer's width)
+  and is never an error. A *requirement* is a type the runtime checks: a
+  parameter, a return type, an annotated `let`, a struct field written in a
+  literal or assigned, a constant. `require` compares the value's type with
+  it deeply (`[i64]` against `[str]` fails, although the runtime only checks
+  for a list), allowing what the runtime converts: integer widths, float
+  widths, records and structs, and for native functions integers as
+  pointers and repr enums. Type parameters are erased first, as the runtime
+  doesn't check them.
+- **Gradual locals.** A variable without a written type takes whatever it
+  is assigned; one given values of different types is `_` from there on,
+  and branches or list elements that disagree join to `_`. `Options {
+  strict }` reports these instead.
+- **Lookups and calls.** A method or field missing from a fully known type
+  (a struct, a builtin, a native type, not `_`, a type parameter, a record
+  or a map) is reported, following the VM's dispatch, with the closest
+  name from the same member lists completions use. Argument counts come
+  from the declaration for functions named by their path, and from the
+  registration for natives (`Signature::required`, raw signatures'
+  optional and rest parameters); a `#[decorate]`d function is whatever its
+  decorator returns, so it's not counted.
+
+`TypeckResults::diagnostics` turns the errors into `Diag`s, leaving out the
+prelude's. `xur check` reports them as errors, `xur run --checked` as
+warnings, and `xur-lsp` publishes them with the resolver's diagnostics.
+The examples (`example/` and `xur-stub/example/`) are the false-positive
+gate: tests require that they report nothing.
 
 `xur-lsp` recomputes the results on each change and reads inlay hints,
 hovers and `.` completions from them.
