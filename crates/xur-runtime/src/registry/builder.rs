@@ -1,7 +1,9 @@
+use std::collections::HashMap;
 use std::marker::PhantomData;
 
 use facet::{Facet, Shape};
 use xur_resolve::{NativeFnId, NativeTypeId};
+use xur_span::Symbol;
 
 use super::hooks::TypeHooks;
 use super::into_native::{
@@ -302,6 +304,7 @@ impl ModuleBuilder<'_> {
                 name: name.to_owned(),
                 shape,
                 functions: Vec::new(),
+                by_name: HashMap::new(),
                 hooks: None,
                 explicit_variants: None,
             });
@@ -339,6 +342,7 @@ impl ModuleBuilder<'_> {
                 name: name.to_owned(),
                 shape: <()>::SHAPE,
                 functions: Vec::new(),
+                by_name: HashMap::new(),
                 hooks: None,
                 explicit_variants: Some(variant_decls),
             });
@@ -410,6 +414,7 @@ impl ModuleBuilder<'_> {
                 name: name.to_owned(),
                 shape: T::SHAPE,
                 functions: Vec::new(),
+                by_name: HashMap::new(),
                 hooks: Some(TypeHooks::new::<T>()),
                 explicit_variants: None,
             });
@@ -438,6 +443,7 @@ impl ModuleBuilder<'_> {
                 name: name.to_owned(),
                 shape: T::SHAPE,
                 functions: Vec::new(),
+                by_name: HashMap::new(),
                 hooks: Some(TypeHooks::borrowing::<T>()),
                 explicit_variants: None,
             });
@@ -579,7 +585,7 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
         let id = decl.id;
         let ty = self.ty;
         self.registry
-            .with_inner(|inner| inner.types[ty.0 as usize].functions.push(decl));
+            .with_inner(|inner| inner.add_type_fn(ty, decl));
         id
     }
 
@@ -597,7 +603,7 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
         }
         let ty = self.ty;
         self.registry
-            .with_inner(|inner| inner.types[ty.0 as usize].functions.push(decl));
+            .with_inner(|inner| inner.add_type_fn(ty, decl));
         self
     }
 }
@@ -740,7 +746,7 @@ impl<'r> BuiltinBuilder<'r> {
         call: Box<CallFn>,
     ) -> NativeFnId {
         let decl = self.registry.add_fn(name, None, names, call);
-        let key = (self.ty, name.to_owned());
+        let key = (self.ty, Symbol::intern(name));
         self.registry
             .with_inner(|inner| inner.builtin_methods.insert(key, decl.id));
         decl.id
@@ -758,7 +764,7 @@ impl<'r> BuiltinBuilder<'r> {
         if let Some(hint) = return_hint {
             self.registry.set_return_hint(decl.id, hint);
         }
-        let key = (self.ty, name.to_owned());
+        let key = (self.ty, Symbol::intern(name));
         self.registry
             .with_inner(|inner| inner.builtin_methods.insert(key, decl.id));
         self
