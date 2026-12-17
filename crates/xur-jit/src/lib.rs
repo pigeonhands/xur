@@ -2,10 +2,16 @@
 //!
 //! The bytecode was designed for this: a [`Function`] is already a control-flow
 //! graph of basic blocks over virtual registers, which is how Cranelift's IR is
-//! shaped. It compiles an "integer kernel" — all-i64 functions of arithmetic,
-//! comparisons, control flow, and **direct calls** — and reports
-//! [`JitError::Unsupported`] for everything else, so the VM interprets whatever
-//! the JIT can't handle.
+//! shaped. It compiles a **kernel** of the bytecode: native scalar work
+//! (`i8`..`u64`/`usize`, `f32`/`f64`, `bool`) — arithmetic, comparisons,
+//! bitwise ops, casts — plus control flow, direct and dynamic calls, and the
+//! heap operations it can marshal across a runtime trampoline — field/index/
+//! method access, collection and closure building, collection and
+//! integer-range loops, pattern matching and ADT/record construction, and the
+//! `?` operator. A function that uses anything outside the kernel gets
+//! [`JitError::Unsupported`], so the VM interprets it. Native scalars compile
+//! to real Cranelift IR; every heap value is an opaque cell the compiled code
+//! hands back to the VM through the helper ABI.
 //!
 //! Compilation is **group-wide**: [`Jit::compile_group`] starts from an entry
 //! function and pulls in the transitive set of compilable functions it calls
