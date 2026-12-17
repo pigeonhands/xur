@@ -144,20 +144,35 @@ macro_rules! impl_into_native_fn {
                 #[allow(non_snake_case)]
                 let $arg = <$arg as FromArg>::from_arg(cx, rest.next())?;
             )*
-            let object = match receiver {
-                Value::Native(object) => object,
-                Value::NativeEnum(ne) => &ne.object,
-                _ => {
-                    return Err(RuntimeError::new(format!(
-                        "expected `{}`, found {}",
-                        $ty::SHAPE,
-                        receiver.kind()
-                    )));
+            let result = match receiver {
+                Value::Native(object) => {
+                    object.$with(|this| $f(this, $($arg),*)).ok_or_else(|| {
+                        RuntimeError::new(format!(
+                            "expected `{}`, found another native type",
+                            $ty::SHAPE
+                        ))
+                    })?
+                }
+                Value::NativeEnum(ne) => {
+                    ne.object.$with(|this| $f(this, $($arg),*)).ok_or_else(|| {
+                        RuntimeError::new(format!(
+                            "expected `{}`, found another native type",
+                            $ty::SHAPE
+                        ))
+                    })?
+                }
+                // A reflected record carries no owned native object to borrow, so
+                // reconstruct the receiver from its fields via `from_value`. This
+                // is what lets a walk-registered reflected type (a Facet record)
+                // carry `.method`s: the receiver is a transient `T` rebuilt for the
+                // call. `&mut owned` reborrows to `&T`, so one arm serves both the
+                // `with` (`&self`) and `with_mut` (`&mut self`) macro expansions.
+                other => {
+                    #[allow(unused_mut)]
+                    let mut owned: $ty = crate::convert::from_value(cx, other)?;
+                    $f(&mut owned, $($arg),*)
                 }
             };
-            let result = object.$with(|this| $f(this, $($arg),*)).ok_or_else(|| {
-                RuntimeError::new(format!("expected `{}`, found another native type", $ty::SHAPE))
-            })?;
             result.into_xur_value(cx)
         };
         (signature, Box::new(call) as Box<CallFn>)

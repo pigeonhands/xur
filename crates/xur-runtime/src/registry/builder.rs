@@ -365,6 +365,29 @@ impl ModuleBuilder<'_> {
         }
     }
 
+    /// Returns a [`TypeBuilder`] for a **reflected record** type `T` already
+    /// registered by shape — via [`shape_ty`](Self::shape_ty),
+    /// [`shape_type`](Self::shape_type), or the reflection walk. Unlike
+    /// [`ty_existing`](Self::ty_existing), which finds a native-object
+    /// registration, this finds the transparent record registration, so you can
+    /// attach `.method`s to a walk-registered reflected type: the receiver is
+    /// rebuilt from the record's fields via `from_value` on each call (so the
+    /// methods are value→value transforms, and `T` must round-trip through its
+    /// shape). Panics if `T` has no record registration.
+    pub fn shape_ty_existing<T: Facet<'static> + Clone + Send + 'static>(
+        &mut self,
+    ) -> TypeBuilder<'_, T> {
+        let id = self
+            .registry
+            .record_type_of_shape(T::SHAPE)
+            .expect("shape_ty_existing: reflected type not registered");
+        TypeBuilder {
+            registry: self.registry,
+            ty: id,
+            _ty: PhantomData,
+        }
+    }
+
     /// Registers the Rust type `T` as a native object under its own type name
     /// — the common case of [`ty_named`](Self::ty_named) where the Xur name
     /// matches the Rust type. Use `ty_named` to register under a different name.

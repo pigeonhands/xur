@@ -274,6 +274,10 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
     let mut dotnet = re.submodule("dotnet");
     register_in(registry, &mut dotnet);
 
+    // `Module` is registered by hand as a native object. The load-option records
+    // (`ModuleLoadOptions`/`MetadataLoadOptions`) are left to the walk so their
+    // fields stay reflected from hao; their builder methods are attached below
+    // (after the walk) via `shape_ty_existing`.
     let skip = [hao::Module::SHAPE];
     crate::reflect::walk::register(
         registry,
@@ -282,6 +286,51 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
         submodule_of,
         &skip,
     );
+
+    // Builder methods on the walk-registered `ModuleLoadOptions` record. The walk
+    // exposes its fields (kept in sync with hao); here it gains the chainable
+    // `with_*` wrappers. `shape_ty_existing` finds the reflected registration and
+    // the method receiver is rebuilt from the record per call, so each method is a
+    // value→value transform (`ModuleLoadOptions` is `Copy`). hao's `with_*` helpers
+    // also flatten the nested `MetadataLoadOptions` knobs, so the whole option set
+    // is reachable here. `load_options()` (a free fn, below) yields the defaults.
+    dotnet
+        .shape_ty_existing::<ModuleLoadOptions>()
+        .named_method(
+            "skip_method_bodies",
+            &["skip"],
+            |o: &ModuleLoadOptions, skip: bool| -> ModuleLoadOptions {
+                o.with_skip_method_bodies(skip)
+            },
+        )
+        .named_method(
+            "strict_field_rva",
+            &["strict"],
+            |o: &ModuleLoadOptions, strict: bool| -> ModuleLoadOptions {
+                o.with_strict_field_rva(strict)
+            },
+        )
+        .named_method(
+            "max_table_rows",
+            &["max"],
+            |o: &ModuleLoadOptions, max: Option<u32>| -> ModuleLoadOptions {
+                o.with_max_table_rows(max)
+            },
+        )
+        .named_method(
+            "strict_missing_heaps",
+            &["strict"],
+            |o: &ModuleLoadOptions, strict: bool| -> ModuleLoadOptions {
+                o.with_strict_missing_heaps(strict)
+            },
+        )
+        .named_method(
+            "recover_clr_header",
+            &["recover"],
+            |o: &ModuleLoadOptions, recover: bool| -> ModuleLoadOptions {
+                o.with_recover_clr_header(recover)
+            },
+        );
 
     // Serialize-string accessors for the reflected well-known enums. Free
     // functions, because a reflected enum value is a record with no owned Rust
@@ -428,6 +477,38 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             &["bytes"],
             |bytes: Vec<u8>| -> Result<DotnetModule, String> {
                 hao::Module::from_bytes(&bytes)
+                    .map(|module| DotnetModule(Arc::new(Mutex::new(module))))
+                    .map_err(error_text)
+            },
+        );
+
+    // --- parse/load options ---
+    //
+    // hao's `ModuleLoadOptions` (Facet-reflected) is exposed directly, so the
+    // option set stays in sync with hao. The walk registers it as a reflected
+    // record; its builder methods are attached in `register` (after the walk).
+    // `load_options()` yields the defaults; `open_with`/`parse_with` take the
+    // options by value.
+
+    dotnet.named_function("load_options", &[], || -> ModuleLoadOptions {
+        ModuleLoadOptions::default()
+    });
+
+    dotnet
+        .named_function(
+            "open_with",
+            &["path", "options"],
+            |path: XurStr, options: ModuleLoadOptions| -> Result<DotnetModule, String> {
+                hao::Module::from_path_no_resolve_with_options(&*path, options)
+                    .map(|module| DotnetModule(Arc::new(Mutex::new(module))))
+                    .map_err(error_text)
+            },
+        )
+        .named_function(
+            "parse_with",
+            &["bytes", "options"],
+            |bytes: Vec<u8>, options: ModuleLoadOptions| -> Result<DotnetModule, String> {
+                hao::Module::from_bytes_with_options(&bytes, options)
                     .map(|module| DotnetModule(Arc::new(Mutex::new(module))))
                     .map_err(error_text)
             },

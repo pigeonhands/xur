@@ -108,6 +108,20 @@ impl Interp<'_> {
                 .registry
                 .type_function(ne.object.ty, method.as_str())
                 .map(Value::NativeFn),
+            // A reflected record (e.g. a walk-registered Facet type) dispatches to
+            // the methods registered on its concrete type, then falls back to the
+            // builtin record methods. The receiver is rebuilt from the record's
+            // fields by the method's `from_value` path (see `into_native`).
+            Value::Record(record) => record
+                .ty
+                .and_then(|ty| self.shared.registry.type_function(ty, method.as_str()))
+                .map(Value::NativeFn)
+                .or_else(|| {
+                    self.shared
+                        .registry
+                        .builtin_method(BuiltinType::Record, method.as_str())
+                        .map(Value::NativeFn)
+                }),
             other => other.builtin_type().and_then(|ty| {
                 self.shared
                     .registry

@@ -130,6 +130,51 @@ or
 .BR \(dqwindows\(dq ;
 anything else raises an error.
 .TP
+.B load_options() -> ModuleLoadOptions
+The default load options. This is hao's own
+.B ModuleLoadOptions
+record (reflected, so its fields stay in sync with hao); refine it with the
+builder methods below and pass it to
+.BR open_with ()
+or
+.BR parse_with ().
+.TP
+.B open_with(path: str, options: ModuleLoadOptions) -> Result<Module, str>
+Like
+.BR open (),
+loading from
+.IR path
+with the given options (references are not resolved).
+.TP
+.B parse_with(bytes: bytes, options: ModuleLoadOptions) -> Result<Module, str>
+Like
+.BR parse (),
+parsing in\-memory
+.I bytes
+with the given options.
+.SS ModuleLoadOptions methods
+Each returns a new
+.B ModuleLoadOptions
+so calls chain, e.g.
+.BR "load_options().skip_method_bodies(true).recover_clr_header(true)" .
+.TP
+.B ModuleLoadOptions.skip_method_bodies(skip: bool) -> ModuleLoadOptions
+Skip parsing method bodies \(em a faster, metadata\-only load.
+.TP
+.B ModuleLoadOptions.strict_field_rva(strict: bool) -> ModuleLoadOptions
+Require field RVA targets to lie within a section (off tolerates stray RVAs).
+.TP
+.B ModuleLoadOptions.max_table_rows(max: u32?) -> ModuleLoadOptions
+Cap the rows read from any metadata table (
+.B none
+removes the cap); a guard against malformed or hostile images.
+.TP
+.B ModuleLoadOptions.strict_missing_heaps(strict: bool) -> ModuleLoadOptions
+Require the metadata heaps to be present (off tolerates a missing optional heap).
+.TP
+.B ModuleLoadOptions.recover_clr_header(recover: bool) -> ModuleLoadOptions
+Recover from a shrunk or malformed CLI header directory rather than failing.
+.TP
 .B static_class(module: Module, namespace: str, name: str) -> TypeDefEntry
 A new public static class (abstract and sealed, extending
 .BR System.Object ).

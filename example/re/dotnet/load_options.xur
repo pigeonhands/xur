@@ -1,0 +1,37 @@
+// Parse/load options for reading .NET assemblies.
+//
+//     xur run example/re/dotnet/load_options.xur
+//
+// hao's load options derive Facet, so xur exposes hao's own `ModuleLoadOptions`
+// directly rather than a hand-kept copy — its fields stay in sync with hao.
+// `dotnet::load_options()` is the defaults; the builder methods tweak it and
+// chain (each returns a new options value). Pass the result to
+// `dotnet::parse_with` (bytes) or `dotnet::open_with` (path).
+
+use std::io;
+use std::re::dotnet;
+
+fn main() -> Result<()> {
+    // Something to parse: a fresh module written to bytes.
+    let module = dotnet::new("Example");
+    let data = module.write()?;
+
+    // A lenient, metadata-only read: skip method bodies and tolerate the kinds
+    // of malformed/obfuscated images a packer produces. The builder methods are
+    // dispatched on the reflected record and chain.
+    let opts = dotnet::load_options()
+        .skip_method_bodies(true)
+        .strict_missing_heaps(false)
+        .recover_clr_header(true);
+
+    let loaded = dotnet::parse_with(data, opts)?;
+    io::println("parsed with options: {}", loaded.name());
+    for ty in loaded.all_types() {
+        if ty.namespace() != "" {
+            io::println("  type: {}.{}", ty.namespace(), ty.name());
+        } else {
+            io::println("  type: {}", ty.name());
+        }
+    }
+    Ok(())
+}

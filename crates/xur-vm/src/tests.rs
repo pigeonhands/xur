@@ -988,6 +988,23 @@ fn re_image_examples_run() {
     );
 }
 
+// Parse/load options: the reflected `ModuleLoadOptions` record gains chainable
+// builder methods (dispatched on the record via `from_value`), passed to
+// `parse_with`.
+#[test]
+fn re_dotnet_load_options_example_runs() {
+    assert_eq!(
+        run_files(&[(
+            "example/re/dotnet/load_options.xur",
+            include_str!("../../../example/re/dotnet/load_options.xur"),
+        )]),
+        Ok("parsed with options: Example.dll
+  type: <Module>
+"
+        .into())
+    );
+}
+
 // The .NET IL interpreter: scalars, an object receiver, a byte array in and
 // out, a file given and one read through a callback, and a static constructor.
 #[test]
