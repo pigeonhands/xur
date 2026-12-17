@@ -143,9 +143,13 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         // file; each `sequence_point` maps the *next* instruction to a source
         // span (call it just before the instruction that starts a statement);
         // `hidden_sequence_point` marks a spot the debugger steps over.
-        .named_method("set_document", &["doc"], |e: &DotnetEmitter, doc: Document| {
-            emit!(e).set_document(doc);
-        })
+        .named_method(
+            "set_document",
+            &["doc"],
+            |e: &DotnetEmitter, doc: Document| {
+                emit!(e).set_document(doc);
+            },
+        )
         .named_method(
             "sequence_point",
             &["span"],

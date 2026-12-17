@@ -3,11 +3,14 @@
 //
 //     xur run example/re/dotnet/vm_providers.xur
 //
-// With no provider these BCL reads degrade to unknown (the result depending on
-// them is unknown too). Supply one and the run folds:
+// Supply one and the run folds a BCL read the sandbox would otherwise leave
+// unknown:
 //   vm::options().processor_count(n)   Environment.ProcessorCount -> n
 //   vm::options().resources(fn)        Assembly.GetManifestResourceStream(name),
 //                                      fn(name) -> bytes? (like options().reader)
+// ProcessorCount has a sandboxed default (1), so it folds even with no provider;
+// pass processor_count(n) to override it. A manifest resource has no default: it
+// stays unknown until a resources callback supplies the bytes.
 // A decrypter keyed on ProcessorCount, or one that reads a key from a manifest
 // resource, collapses to a constant you can then lift out.
 
@@ -56,7 +59,7 @@ fn main() -> Result<()> {
     let cores = module.find_method("VmProviders.Work", "Cores")?;
     let first = module.find_method("VmProviders.Work", "FirstResByte")?;
 
-    // Environment.ProcessorCount: unknown without a value, folds with one.
+    // Environment.ProcessorCount: the sandboxed default is 1; a provider overrides it.
     io::println("Cores() with no provider = {}", vm::run_method(cores, []));
     let r = vm::run_method_with(cores, [], vm::options().processor_count(8))?;
     io::println("Cores() with processor_count(8) = {}", r);

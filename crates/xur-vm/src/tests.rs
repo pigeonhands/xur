@@ -1110,7 +1110,7 @@ fn re_dotnet_vm_report_example_runs() {
             include_str!("../../../example/re/dotnet/vm_report.xur"),
         )]),
         Ok("Greet() folded to Some(Value::I32(7))
-  but its report flags: [\"System.Console::WriteLine\"]
+  but its report flags: [WellKnown(WellKnownMethod::Console(ConsoleMethod::WriteLineStr))]
   (steps 4, stopped false)
 budget(1) tripped the step limit (after 2 steps)
 the run stopped on a disabled `add`
@@ -1127,7 +1127,7 @@ fn re_dotnet_vm_providers_example_runs() {
             "example/re/dotnet/vm_providers.xur",
             include_str!("../../../example/re/dotnet/vm_providers.xur"),
         )]),
-        Ok("Cores() with no provider = None
+        Ok("Cores() with no provider = Some(Value::I32(1))
 Cores() with processor_count(8) = Value::I32(8)
 FirstResByte() with no provider = None
   the run asked for resource blob

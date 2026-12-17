@@ -97,3 +97,21 @@ codegen-units = 1
 [profile.profiling]
 inherits = "release"
 debug = true
+
+# Local development: build against the local hao checkout, whose master carries
+# the Mono invoke path and hao-mono-unity texture readback, until they're
+# published. The whole hao family is patched together so each crate builds
+# against the same hao.
+[patch.crates-io]
+hao = { path = "../hao/core/hao" }
+hao-macros = { path = "../hao/core/hao-macros" }
+hao-runtime = { path = "../hao/runtime/hao-runtime" }
+hao-il2cpp = { path = "../hao/game/hao-il2cpp" }
+hao-il2cpp-runtime = { path = "../hao/game/hao-il2cpp-runtime" }
+hao-il2cpp-unity = { path = "../hao/game/hao-il2cpp-unity" }
+hao-godot = { path = "../hao/game/hao-godot" }
+hao-mono-unity = { path = "../hao/game/hao-mono-unity" }
+hao-egui-overlay = { path = "../hao/game/hao-egui-overlay" }
+hao-vm = { path = "../hao/tools/hao-vm" }
+hao-obf = { path = "../hao/tools/hao-obf" }
+hao-deob = { path = "../hao/tools/hao-deob" }

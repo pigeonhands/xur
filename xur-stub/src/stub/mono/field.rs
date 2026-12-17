@@ -239,7 +239,7 @@ fn field_value(cx: &mut dyn Context, field: Field) -> RunResult<Value> {
         .type_of_shape(Field::SHAPE)
         .ok_or_else(|| RuntimeError::new("Field type not registered"))?;
     Ok(Value::Native(
-        NativeObject::with_type_args(ty, Box::new(field), vec![kind.builtin()]).into(),
+        NativeObject::with_type_args(ty, field, vec![kind.builtin()]).into(),
     ))
 }
 
@@ -273,7 +273,7 @@ fn field_of_value(cx: &mut dyn Context, offset: i64, kind: Kind) -> RunResult<Va
         .type_of_shape(FieldOf::SHAPE)
         .ok_or_else(|| RuntimeError::new("FieldOf type not registered"))?;
     Ok(Value::Native(
-        NativeObject::with_type_args(ty, Box::new(field_of), vec![kind.builtin()]).into(),
+        NativeObject::with_type_args(ty, field_of, vec![kind.builtin()]).into(),
     ))
 }
 

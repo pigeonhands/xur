@@ -32,8 +32,8 @@ mod step;
 
 use facet::Facet;
 use hao_vm::{
-    EnvProvider, FileIo, Host, Limit, ObjectBuilder, OnMissing, ResourceProvider, StaticStore,
-    Value, VmOptions, VmReport,
+    DefaultIntrinsics, EnvProvider, FileIo, Host, Limit, ObjectBuilder, OnMissing,
+    ResourceProvider, StaticStore, Value, VmOptions, VmReport,
 };
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Registry, XurFn, XurStr};
@@ -93,6 +93,8 @@ fn kind_of(v: &Value) -> &'static str {
         Value::Native(_) => "native",
         Value::Object(_) => "object",
         Value::FieldRef(_, _) => "field_ref",
+        Value::StaticRef(_) => "static_ref",
+        Value::Boxed(_) => "boxed",
     }
 }
 
@@ -154,7 +156,11 @@ fn value_of(vv: &VmValue) -> Value {
         VmValue::Str(s) => Value::Str(s.clone()),
         VmValue::Object(spec) => build_object(spec).unwrap_or(Value::Unknown),
         VmValue::Array(items) => {
-            Value::Array(Rc::new(RefCell::new(items.iter().map(value_of).collect())))
+            // `Array` is now `Rc<RefCell<ArrayData>>`; `ArrayData: From<Vec<Value>>`
+            // gives an array of unknown element type, as before.
+            let data: hao_vm::value::ArrayData =
+                items.iter().map(value_of).collect::<Vec<_>>().into();
+            Value::Array(Rc::new(RefCell::new(data)))
         }
     }
 }
@@ -261,9 +267,26 @@ fn build_and_run<R>(
         spec,
         error: RefCell::new(None),
     };
+    let resources = spec.resources.as_ref().map(|reader| Resources {
+        reader,
+        error: RefCell::new(None),
+    });
+    let env = spec
+        .processor_count
+        .map(|processor_count| Env { processor_count });
+    // The file/resource/environment hosts live inside `DefaultIntrinsics` now
+    // (reached through `Host::intrinsics`), not as direct `Host` fields. Start
+    // from the sandboxed base and enable only what the spec supplied.
+    let mut intrinsics = DefaultIntrinsics::SANDBOXED.with_io(&io);
+    if let Some(r) = resources.as_ref() {
+        intrinsics = intrinsics.with_resources(r as &dyn ResourceProvider);
+    }
+    if let Some(e) = env.as_ref() {
+        intrinsics = intrinsics.with_env(e as &dyn EnvProvider);
+    }
     let mut options = VmOptions {
         host: Host {
-            io: Some(&io),
+            intrinsics: &intrinsics,
             ..Host::default()
         },
         ..VmOptions::default()
@@ -294,15 +317,6 @@ fn build_and_run<R>(
         error: RefCell::new(None),
     });
     options.host.pinvoke = pinvoke.as_ref().map(|p| p as &dyn hao_vm::ExternHandler);
-    let resources = spec.resources.as_ref().map(|reader| Resources {
-        reader,
-        error: RefCell::new(None),
-    });
-    options.host.resources = resources.as_ref().map(|r| r as &dyn ResourceProvider);
-    let env = spec
-        .processor_count
-        .map(|processor_count| Env { processor_count });
-    options.host.env = env.as_ref().map(|e| e as &dyn EnvProvider);
     // The opcode layer (override_op/disable), built transiently: the `Vm` and
     // its `!Send` override closures live only for this run. A closure's script
     // error is stashed in `machine_error` and surfaces after the run.
