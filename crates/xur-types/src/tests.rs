@@ -4,7 +4,7 @@ use std::sync::Arc;
 use xur_resolve::{ItemIndex, Program};
 use xur_span::MemoryFileLoader;
 
-use crate::{DisplayCx, TypeErrorKind, TypeckResults, check_program};
+use crate::{DisplayCx, TypeckResults, check_program};
 
 struct Checked {
     program: Program,
@@ -347,13 +347,7 @@ fn error_lines(
             let file = source_map.lookup_file(error.span.start);
             let lc = file.line_col(error.span.start);
             let name = file.name.rsplit("example/").next().unwrap_or(&file.name);
-            let message = match &error.kind {
-                TypeErrorKind::Mismatch { expected, found } => format!(
-                    "expected {}, found {}",
-                    expected.display(&cx),
-                    found.display(&cx)
-                ),
-            };
+            let message = error.kind.message(&cx);
             format!("{name}:{}:{}: {message}", lc.line, lc.col)
         })
         .collect()
@@ -402,12 +396,12 @@ fn main() {
     n = \"e\";
 }",
         &[
-            "3:21: expected str, found i64",
-            "5:18: expected i64, found str",
-            "6:11: expected i64, found str",
-            "7:20: expected i64, found str",
-            "8:11: expected i64, found str",
-            "10:9: expected i64, found str",
+            "3:21: expected `str`, found `i64`",
+            "5:18: expected `i64`, found `str`",
+            "6:11: expected `i64`, found `str`",
+            "7:20: expected `i64`, found `str`",
+            "8:11: expected `i64`, found `str`",
+            "10:9: expected `i64`, found `str`",
         ],
     );
 }
@@ -417,8 +411,8 @@ fn written_types_are_compared_deeply() {
     assert_errors(
         "fn main() { let xs: [i64] = [\"a\"]; let o: Option<str> = Some(1); }",
         &[
-            "1:29: expected [i64], found [str]",
-            "1:57: expected Option<str>, found Option<i64>",
+            "1:29: expected `[i64]`, found `[str]`",
+            "1:57: expected `Option<str>`, found `Option<i64>`",
         ],
     );
 }
@@ -431,7 +425,10 @@ fn what_the_runtime_converts_is_not_an_error() {
 enum Color { Red, Green }
 fn byte(b: u8) {}
 fn color(c: Color) {}
+fn single(x: f32) {}
 fn main() {
+    let double: f64 = 1.5;
+    single(double);
     let wide = 300;
     let narrow: u32 = wide;
     byte(narrow);
@@ -469,7 +466,11 @@ fn variables_without_a_written_type_take_anything() {
 
 #[test]
 fn callbacks_whose_result_is_ignored_may_return_anything() {
-    assert_errors("fn main() { [1, 2].for_each(|x| x * 2); }", &[]);
+    assert_errors(
+        "fn each(f: fn(i64)) { f(1); }
+         fn main() { each(|x| x * 2); }",
+        &[],
+    );
 }
 
 #[test]
@@ -570,4 +571,84 @@ fn native_signatures_name_only_known_types() {
         );
     }
     assert!(unknown.is_empty(), "unknown type names: {unknown:#?}");
+}
+
+#[test]
+fn unknown_methods_are_reported() {
+    assert_errors(
+        r#"struct P { x: i64 }
+           fn main() { "a".lenn(); [1].pushh(2); P { x: 1 }.nope(); }"#,
+        &[
+            "2:28: no method `lenn` on `str`",
+            "2:40: no method `pushh` on `[i64]`",
+            "2:61: no method `nope` on `P`",
+        ],
+    );
+}
+
+#[test]
+fn methods_of_values_of_unknown_type_are_not_reported() {
+    assert_errors(
+        r#"fn f() { let x = 1; x = "a"; x.anything(); }
+           fn g<T>(x: T) { x.anything(); }
+           fn main() { let r = record { a: 1 }; r.keys(); }"#,
+        &[],
+    );
+}
+
+#[test]
+fn unknown_fields_are_reported() {
+    assert_errors(
+        r#"struct P { x: i64 }
+           fn main() { let p = P { x: 1 }; p.y; (1, 2).2; "s".len; }"#,
+        &[
+            "2:46: no field `y` on `P`",
+            "2:56: no field `2` on `(i64, i64)`",
+            "2:63: no field `len` on `str`",
+        ],
+    );
+}
+
+#[test]
+fn argument_counts_are_checked() {
+    assert_errors(
+        r#"struct P(i64);
+           impl P { fn get(self, i: i64) -> i64 { i } }
+           fn two(a: i64, b: i64) -> i64 { a + b }
+           fn main() {
+               two(1);
+               P(1, 2);
+               P(1).get();
+               "a".len(1);
+               std::io::println("{} {}", 1, 2);
+           }"#,
+        &[
+            "5:16: `two` takes 2 arguments but 1 was given",
+            "6:16: `P` takes 1 argument but 2 were given",
+            "7:21: `get` takes 1 argument but 0 were given",
+            "8:20: `len` takes 0 arguments but 1 was given",
+        ],
+    );
+}
+
+#[test]
+fn decorated_functions_take_what_their_decorator_gives() {
+    assert_errors(
+        "fn twice(f: fn(i64) -> i64) -> fn() -> i64 { || f(f(1)) }
+         #[decorate(twice)]
+         fn inc(x: i64) -> i64 { x + 1 }
+         fn main() { inc(); }",
+        &[],
+    );
+}
+
+#[test]
+fn calling_a_value_that_is_not_a_function_is_reported() {
+    assert_errors(
+        r#"fn main() { let n = 5; n(); "s"(1); let f = |x| x; f(1); }"#,
+        &[
+            "1:24: a value of type `i64` can't be called",
+            "1:29: a value of type `str` can't be called",
+        ],
+    );
 }

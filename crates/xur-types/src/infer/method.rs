@@ -7,8 +7,9 @@ use xur_runtime::BuiltinType;
 use xur_span::Symbol;
 
 use super::{Conv, FnCtxt};
-use crate::native::NativeCall;
-use crate::results::{Callee, MethodRes};
+use crate::env::ReprEnum;
+use crate::native::{Arity, NativeCall};
+use crate::results::{Callee, MethodRes, TypeErrorKind};
 use crate::ty::Ty;
 
 /// A method found on a receiver's type.
@@ -22,6 +23,8 @@ pub(crate) struct Method {
     pub conv: Conv,
     pub param_names: Vec<String>,
     pub ret: Ty,
+    /// How many arguments it takes after the receiver, where known.
+    pub arity: Option<Arity>,
 }
 
 /// The builtin type whose methods values of `ty` have.
@@ -57,11 +60,21 @@ impl FnCtxt<'_, '_> {
         };
         let name = call.seg.ident.name;
         let Some(method) = self.lookup_method(&receiver, name, &turbofish) else {
+            if self.has_no_methods(&receiver, name) {
+                self.error(
+                    call.seg.ident.span,
+                    TypeErrorKind::NoMethod {
+                        receiver: receiver.clone(),
+                        name: name.as_str().to_owned(),
+                    },
+                );
+            }
             self.check_args(&call.args, &[], None, Conv::Xur);
             return Ty::Unknown;
         };
         let params = method.params.clone().unwrap_or_default();
         self.check_args(&call.args, &params, method.checked.as_deref(), method.conv);
+        self.check_arity(call.span, name.as_str(), method.arity, call.args.len());
         self.record_method(
             id,
             MethodRes {
@@ -77,7 +90,7 @@ impl FnCtxt<'_, '_> {
 
     /// An int or float literal's type, which a method call can't wait on:
     /// `5.abs()` calls an int method.
-    fn int_or_float_default(&mut self, ty: &Ty) -> Ty {
+    pub(super) fn int_or_float_default(&mut self, ty: &Ty) -> Ty {
         match self.table.var_kind(ty) {
             Some(super::VarKind::Int) => Ty::Prim(PrimTy::Int(xur_resolve::IntKind::I64)),
             Some(super::VarKind::Float) => Ty::F64,
@@ -97,6 +110,15 @@ impl FnCtxt<'_, '_> {
         let env = self.env;
         match &receiver {
             Ty::Adt { def, .. } => match env.resolutions.assoc_fn(*def, name) {
+                Some(Res::Def(DefKind::Fn, fn_def)) if env.is_decorated(fn_def) => Some(Method {
+                    callee: Callee::Fn(fn_def),
+                    params: None,
+                    checked: None,
+                    conv: Conv::Xur,
+                    param_names: Vec::new(),
+                    ret: Ty::Unknown,
+                    arity: None,
+                }),
                 Some(Res::Def(DefKind::Fn, fn_def)) => {
                     let (mut params, ret, mut names, has_self) =
                         self.fn_instance_full(fn_def, turbofish)?;
@@ -109,6 +131,8 @@ impl FnCtxt<'_, '_> {
                             checked.remove(0);
                         }
                     }
+                    // Without `self`, the receiver is still passed first.
+                    let arity = has_self.then(|| Arity::exact(params.len()));
                     Some(Method {
                         callee: Callee::Fn(fn_def),
                         params: Some(params),
@@ -116,6 +140,7 @@ impl FnCtxt<'_, '_> {
                         conv: Conv::Xur,
                         param_names: names,
                         ret,
+                        arity,
                     })
                 }
                 Some(Res::Def(DefKind::NativeFn(id), _)) => {
@@ -170,6 +195,57 @@ impl FnCtxt<'_, '_> {
             conv: Conv::Native,
             param_names: sig.param_names,
             ret: sig.ret,
+            arity: sig.arity,
+        }
+    }
+
+    /// Whether values of type `receiver`, which has no method `name`, are
+    /// sure to fail calling it: their type is known and is all the runtime
+    /// looks methods up by.
+    fn has_no_methods(&self, receiver: &Ty, name: Symbol) -> bool {
+        let env = self.env;
+        match self.table.shallow(receiver) {
+            // A repr enum's values are integers at runtime.
+            Ty::Adt { def, .. } => !env.repr_enums.contains(&ReprEnum::Xur(def)),
+            // A native type kept as a record also has the record methods.
+            Ty::Native(id) => {
+                !env.repr_enums.contains(&ReprEnum::Native(id))
+                    && env
+                        .registry
+                        .builtin_method(BuiltinType::Record, name.as_str())
+                        .is_none()
+            }
+            Ty::Prim(prim) => !matches!(prim, PrimTy::Map | PrimTy::Record | PrimTy::Type),
+            Ty::Tuple(_) | Ty::List(_) | Ty::Range(_) | Ty::Ptr(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether values of type `base` are sure to have no field `name`.
+    pub(crate) fn has_no_field(&self, base: &Ty, name: &str) -> bool {
+        let env = self.env;
+        match self.table.shallow(base) {
+            Ty::Adt { def, .. } => {
+                matches!(env.resolutions.defs.get(def).kind, DefKind::Struct)
+                    && env
+                        .items
+                        .fields(def)
+                        .is_some_and(|fields| match name.parse::<usize>() {
+                            Ok(index) => index >= fields.len(),
+                            Err(_) => !fields
+                                .iter()
+                                .any(|f| f.ident.is_some_and(|i| i.name.as_str() == name)),
+                        })
+            }
+            Ty::Tuple(elems) => name.parse::<usize>().map_or(true, |i| i >= elems.len()),
+            Ty::Native(id) => {
+                let shape = env.registry.type_shape(id);
+                matches!(shape.ty, facet::Type::User(facet::UserType::Struct(_)))
+                    && env.native_field_ty(shape, name).is_none()
+            }
+            Ty::Prim(prim) => !matches!(prim, PrimTy::Map | PrimTy::Record | PrimTy::Type),
+            Ty::List(_) | Ty::Range(_) => true,
+            _ => false,
         }
     }
 

@@ -173,6 +173,19 @@ impl<'p> Env<'p> {
 
     /// The signature of the function `def`. A return type that isn't
     /// written is inferred from the body.
+    /// Whether the function `def` is wrapped by a `#[decorate(..)]`: its
+    /// name then stands for whatever the decorator returns, whose
+    /// parameters needn't be its own.
+    pub fn is_decorated(&self, def: DefId) -> bool {
+        let Some(xur_resolve::ItemRef::Fn { attrs, .. }) = self.items.get(def) else {
+            return false;
+        };
+        attrs.iter().any(|attr| {
+            let segments = &attr.meta.path.segments;
+            segments.len() == 1 && segments[0].ident.name.as_str() == "decorate"
+        })
+    }
+
     pub fn fn_sig(&self, def: DefId) -> Option<PolySig> {
         let Body::Fn { item, imp, .. } = *self.body_of.get(&def)? else {
             return None;

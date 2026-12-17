@@ -61,6 +61,29 @@ pub(crate) struct NativeSig {
     pub params: Option<Vec<Ty>>,
     pub param_names: Vec<String>,
     pub ret: Ty,
+    /// How many arguments it takes, where its registration says.
+    pub arity: Option<Arity>,
+}
+
+/// How many arguments a function takes: from `min` to `max`, or any number
+/// from `min` if `max` is `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Arity {
+    pub min: usize,
+    pub max: Option<usize>,
+}
+
+impl Arity {
+    pub fn exact(n: usize) -> Self {
+        Arity {
+            min: n,
+            max: Some(n),
+        }
+    }
+
+    pub fn accepts(self, n: usize) -> bool {
+        n >= self.min && self.max.is_none_or(|max| n <= max)
+    }
 }
 
 /// How a native function is called, which decides whether its signature
@@ -88,7 +111,8 @@ impl Env<'_> {
                     sig.param_types.first(),
                     Some(TypeDesc::Shape(shape)) if *shape == self.registry.type_shape(ty)
                 )),
-                NativeCall::Path | NativeCall::BuiltinMethod => 0,
+                NativeCall::BuiltinMethod => usize::from(sig.receiver_first),
+                NativeCall::Path => 0,
             };
             let params: Vec<Ty> = sig.param_types[skip..]
                 .iter()
@@ -108,14 +132,30 @@ impl Env<'_> {
             {
                 ret = self.hint_ty(hint, np);
             }
+            // A type's function that doesn't take the type first, called
+            // as a method, gets the receiver as its first argument anyway.
+            let arity = (skip == 1 || !matches!(call, NativeCall::TypeMethod(_))).then(|| Arity {
+                min: sig.required.saturating_sub(skip),
+                max: Some(sig.param_types.len() - skip),
+            });
             return NativeSig {
                 params: Some(params),
                 param_names,
                 ret,
+                arity,
             };
         }
         if let Some(raw) = &f.raw_sig {
-            let params = raw.params.iter().map(|p| self.desc_ty(&p.ty, np)).collect();
+            // Arguments line up with parameters only if the optional ones
+            // come last: `scroll(id?, max_height?, body)` tells its
+            // arguments apart by their types.
+            let positional = raw
+                .params
+                .iter()
+                .skip_while(|p| !p.optional && !p.rest)
+                .all(|p| p.optional || p.rest);
+            let params =
+                positional.then(|| raw.params.iter().map(|p| self.desc_ty(&p.ty, np)).collect());
             let param_names = raw.params.iter().map(|p| p.name.to_owned()).collect();
             // The written return type, unless it says nothing and a hint
             // says more.
@@ -127,16 +167,22 @@ impl Env<'_> {
                 (None, Some(xur)) => self.xur_ty(xur, np),
                 (None, None) => Ty::Unit,
             };
+            let arity = Arity {
+                min: raw.params.iter().filter(|p| !p.optional && !p.rest).count(),
+                max: (!raw.params.iter().any(|p| p.rest)).then_some(raw.params.len()),
+            };
             return NativeSig {
-                params: Some(params),
+                params,
                 param_names,
                 ret,
+                arity: Some(arity),
             };
         }
         NativeSig {
             params: None,
             param_names: f.param_names.clone(),
             ret: f.return_hint.map_or(Ty::Unknown, |h| self.hint_ty(h, np)),
+            arity: None,
         }
     }
 

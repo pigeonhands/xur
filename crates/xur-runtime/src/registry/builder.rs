@@ -605,7 +605,8 @@ impl<'r> BuiltinBuilder<'r> {
     /// builtin types backed by `Arc<Mutex<..>>` (bytes, list), prefer
     /// [`method`](Self::method) which borrows in place.
     pub fn function<Marker>(&mut self, name: &str, f: impl IntoNativeFn<Marker>) -> &mut Self {
-        let (signature, call) = f.into_native();
+        let (mut signature, call) = f.into_native();
+        signature.receiver_first = true;
         self.add(name, Some(signature), Vec::new(), call, None)
     }
 
@@ -685,7 +686,8 @@ impl<'r> BuiltinBuilder<'r> {
         params: &[&str],
         f: impl IntoNativeFn<Marker>,
     ) -> &mut Self {
-        let (signature, call) = f.into_native();
+        let (mut signature, call) = f.into_native();
+        signature.receiver_first = true;
         self.add(name, Some(signature), owned(params), call, None)
     }
 

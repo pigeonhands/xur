@@ -158,6 +158,11 @@ pub struct Signature {
     pub ret_type: TypeDesc,
     /// How many leading parameters are required; the rest are optional.
     pub required: usize,
+    /// Whether `params` starts with the receiver of a builtin method:
+    /// true for one registered with `.function`, which takes it as an
+    /// ordinary first parameter. (A registered type's methods always list
+    /// it, as their type's shape.)
+    pub receiver_first: bool,
 }
 
 pub struct NativeFn {

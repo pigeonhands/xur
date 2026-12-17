@@ -35,7 +35,14 @@ impl Env<'_> {
                     }
                     Some(&Res::Def(DefKind::NativeType(id), _)) => Ty::Native(id),
                     Some(&Res::Def(DefKind::TyParam, def)) => Ty::Param(def),
-                    Some(Res::Def(DefKind::Mod, _)) => Ty::Module,
+                    // `use std::bytes` puts the module where the type
+                    // `bytes` is looked up; a type spelled as a primitive
+                    // still means it. (The runtime leaves such a written
+                    // type unchecked, as it does any other module path.)
+                    Some(Res::Def(DefKind::Mod, _)) => path
+                        .as_ident()
+                        .and_then(|ident| PrimTy::from_name(ident.name))
+                        .map_or(Ty::Unknown, |prim| self.lower_prim(prim, args)),
                     _ => Ty::Unknown,
                 }
             }

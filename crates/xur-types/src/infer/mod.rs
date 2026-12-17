@@ -18,7 +18,7 @@ use xur_resolve::DefId;
 use xur_span::Span;
 
 use crate::env::{Body, Env};
-use crate::results::{TypeErrorKind, TypeckResults};
+use crate::results::TypeckResults;
 use crate::ty::Ty;
 
 pub(crate) use compat::{Conv, erase_params};
@@ -138,11 +138,8 @@ impl<'e, 'p> FnCtxt<'e, 'p> {
             }
         }
         for error in &mut results.errors {
-            match &mut error.kind {
-                TypeErrorKind::Mismatch { expected, found } => {
-                    *expected = table.resolve(expected);
-                    *found = table.resolve(found);
-                }
+            for ty in error.kind.types_mut() {
+                *ty = table.resolve(ty);
             }
         }
         results

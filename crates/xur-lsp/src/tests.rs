@@ -465,7 +465,7 @@ fn xur_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 
 #[cfg(feature = "stub")]
 #[test]
-fn the_stub_examples_resolve_against_the_stubs_modules() {
+fn the_stub_examples_resolve_and_type_check_against_the_stubs_modules() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xur-stub/example");
     let mut files = Vec::new();
     xur_files(&root, &mut files);
@@ -478,7 +478,7 @@ fn the_stub_examples_resolve_against_the_stubs_modules() {
     for file in files {
         let registry = Arc::new(crate::state::registry());
         let natives = Box::new(Arc::clone(&registry));
-        let (_, diags) = Program::load(
+        let (program, diags) = Program::load(
             &file,
             Box::new(xur_span::RealFileLoader),
             natives,
@@ -489,6 +489,24 @@ fn the_stub_examples_resolve_against_the_stubs_modules() {
             if diag.level == xur_errors::Level::Error {
                 errors.push(format!("{}: {}", file.display(), diag.message));
             }
+        }
+        // And they're free of type errors.
+        let state = crate::state::AnalysisState::new(program, registry);
+        let cx = xur_types::DisplayCx {
+            resolutions: state.program.resolutions(),
+            registry: &state.registry,
+        };
+        let source_map = &state.program.krate.source_map;
+        for error in &state.types.errors {
+            let source = source_map.lookup_file(error.span.start);
+            let lc = source.line_col(error.span.start);
+            errors.push(format!(
+                "{}:{}:{}: {}",
+                source.name,
+                lc.line,
+                lc.col,
+                error.kind.message(&cx)
+            ));
         }
     }
     assert!(errors.is_empty(), "{}", errors.join("\n"));

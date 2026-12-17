@@ -95,6 +95,9 @@ impl FnCtxt<'_, '_> {
         }
         match (&e, &f) {
             (Ty::Unit, Ty::Unit) | (Ty::Module, Ty::Module) => true,
+            // Any float fits any float width: the runtime checks only that
+            // it's a float.
+            (Ty::Prim(PrimTy::Float(_)), Ty::Prim(PrimTy::Float(_))) => true,
             (Ty::Prim(p), Ty::Prim(q)) => p == q,
             (Ty::Native(p), Ty::Native(q)) => p == q,
             (Ty::Param(p), Ty::Param(q)) => p == q,

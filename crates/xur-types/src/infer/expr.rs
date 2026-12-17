@@ -2,9 +2,11 @@
 
 use xur_ast::{BinOpKind, Expr, ExprKind, LitKind, Path, UnOp};
 use xur_resolve::{DefKind, NativeFnId, PrimTy, Res};
+use xur_span::Span;
 
 use super::{Conv, FnCtxt, Ret, VarKind, erase_params};
-use crate::native::{NativeCall, NativeParams};
+use crate::native::{Arity, NativeCall, NativeParams};
+use crate::results::TypeErrorKind;
 use crate::ty::Ty;
 
 impl FnCtxt<'_, '_> {
@@ -88,12 +90,23 @@ impl FnCtxt<'_, '_> {
                 }
                 Ty::Range(Box::new(elem))
             }
-            ExprKind::Call(callee, args) => self.call_ty(callee, args),
+            ExprKind::Call(callee, args) => self.call_ty(expr.span, callee, args),
             ExprKind::MethodCall(call) => self.method_call_ty(expr.id, call),
             ExprKind::Struct(lit) => self.struct_lit_ty(lit),
             ExprKind::Field(base, ident) => {
                 let base = self.check_expr(base, None);
-                self.field_ty(&base, ident.name.as_str())
+                let name = ident.name.as_str();
+                let ty = self.field_ty(&base, name);
+                if ty.is_unknown() && self.has_no_field(&base, name) {
+                    self.error(
+                        ident.span,
+                        TypeErrorKind::NoField {
+                            base,
+                            name: name.to_owned(),
+                        },
+                    );
+                }
+                ty
             }
             ExprKind::Deref(inner) => {
                 let ty = self.check_expr(inner, None);
@@ -377,6 +390,7 @@ impl FnCtxt<'_, '_> {
         };
         match res {
             Res::Local(id) => self.locals.get(&id).cloned().unwrap_or(Ty::Unknown),
+            Res::Def(DefKind::Fn, def) if self.env.is_decorated(def) => Ty::Unknown,
             Res::Def(DefKind::Fn, def) => {
                 let turbofish = self.turbofish(path);
                 match self.fn_instance(def, &turbofish) {
@@ -465,6 +479,9 @@ impl FnCtxt<'_, '_> {
     /// The parameter types of the function `def` as the runtime checks the
     /// arguments: written, with type parameters erased.
     pub fn checked_params(&self, def: xur_resolve::DefId) -> Option<Vec<Ty>> {
+        if self.env.is_decorated(def) {
+            return None;
+        }
         let sig = self.env.fn_sig(def)?;
         Some(sig.params.iter().map(erase_params).collect())
     }
@@ -516,7 +533,7 @@ impl FnCtxt<'_, '_> {
         }
     }
 
-    fn call_ty(&mut self, callee: &Expr, args: &[Expr]) -> Ty {
+    fn call_ty(&mut self, span: Span, callee: &Expr, args: &[Expr]) -> Ty {
         // A native function with a turbofish but no known return type
         // returns what the turbofish names, as `json::parse::<User>(..)`.
         if let ExprKind::Path(path) = &callee.kind
@@ -542,19 +559,66 @@ impl FnCtxt<'_, '_> {
                 checked.as_deref(),
                 Conv::Native,
             );
+            self.check_arity(span, &path_name(path), sig.arity, args.len());
             return ret;
+        }
+        // A native enum's variant called as its constructor, as
+        // `Protection::Constants(..)`, makes a value of the enum.
+        if let ExprKind::Path(path) = &callee.kind
+            && let Some(&Res::Def(DefKind::NativeVariant(id) | DefKind::NativeType(id), _)) =
+                self.env.resolutions.res.get(&path.id)
+        {
+            self.check_expr(callee, None);
+            self.check_args(args, &[], None, Conv::Native);
+            return Ty::Native(id);
         }
         let callee_ty = self.check_expr(callee, None);
         let checked = self.callee_checked_params(callee);
-        match self.table.shallow(&callee_ty) {
+        match self.int_or_float_default(&callee_ty) {
             Ty::Fn { params, ret } => {
                 self.check_args(args, &params, checked.as_deref(), Conv::Xur);
+                // Only a function named by its path is sure to take exactly
+                // its parameters: a variable may hold a native function with
+                // optional ones.
+                if let ExprKind::Path(path) = &callee.kind
+                    && checked.is_some()
+                {
+                    let arity = Arity::exact(params.len());
+                    self.check_arity(span, &path_name(path), Some(arity), args.len());
+                }
                 *ret
             }
-            _ => {
+            other => {
+                if not_callable(&other) {
+                    self.error(callee.span, TypeErrorKind::NotCallable { callee: other });
+                }
                 self.check_args(args, &[], None, Conv::Xur);
                 Ty::Unknown
             }
+        }
+    }
+
+    /// Reports a call of `callee` with `found` arguments if it takes some
+    /// other number.
+    pub(crate) fn check_arity(
+        &mut self,
+        span: Span,
+        callee: &str,
+        arity: Option<Arity>,
+        found: usize,
+    ) {
+        if let Some(arity) = arity
+            && !arity.accepts(found)
+        {
+            self.error(
+                span,
+                TypeErrorKind::ArgCount {
+                    callee: callee.to_owned(),
+                    min: arity.min,
+                    max: arity.max,
+                    found,
+                },
+            );
         }
     }
 
@@ -682,5 +746,25 @@ impl FnCtxt<'_, '_> {
         self.loops = loops;
         self.ret_stack.pop();
         Ty::func(params, ret)
+    }
+}
+
+/// A path as written, for messages: `io::println`.
+fn path_name(path: &Path) -> String {
+    path.segments
+        .iter()
+        .map(|seg| seg.ident.name.as_str())
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
+/// Whether values of type `ty` are sure not to be callable: only functions,
+/// closures, constructors and pointers are.
+fn not_callable(ty: &Ty) -> bool {
+    match ty {
+        Ty::Prim(prim) => !matches!(prim, PrimTy::Type),
+        Ty::Tuple(_) | Ty::List(_) | Ty::Map(..) | Ty::Range(_) | Ty::Adt { .. } => true,
+        Ty::Native(_) => true,
+        _ => false,
     }
 }
