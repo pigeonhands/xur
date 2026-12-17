@@ -14,8 +14,6 @@ mod mono;
 mod native_hook;
 #[cfg(feature = "overlay")]
 mod overlay;
-#[cfg(any(feature = "egui", feature = "il2cpp-unity"))]
-mod unity;
 #[cfg(feature = "unreal")]
 mod unreal;
 
@@ -48,12 +46,12 @@ pub const MODULE_FEATURES: &[(&str, &str)] = &[
     ("std::stub::godot", "godot"),
     ("std::stub::hooking", "hooking"),
     ("std::stub::il2cpp", "il2cpp-runtime"),
+    ("std::stub::il2cpp::unity", "il2cpp-unity"),
+    ("std::stub::il2cpp::unity::egui", "egui"),
+    ("std::stub::il2cpp::unity::time", "il2cpp-unity"),
     ("std::stub::il2cpp_runtime", "il2cpp-runtime"),
     ("std::stub::mono", "mono"),
     ("std::stub::overlay", "overlay"),
-    ("std::stub::unity", "il2cpp-unity"),
-    ("std::stub::unity::egui", "egui"),
-    ("std::stub::unity::time", "il2cpp-unity"),
     ("std::stub::unreal", "unreal"),
 ];
 
@@ -71,8 +69,6 @@ pub fn register(registry: &Registry) {
     godot::register(registry);
     #[cfg(feature = "unreal")]
     unreal::register(registry);
-    #[cfg(any(feature = "egui", feature = "il2cpp-unity"))]
-    unity::register(registry);
     #[cfg(feature = "overlay")]
     overlay::register(registry);
 }

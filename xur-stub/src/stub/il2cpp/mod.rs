@@ -15,6 +15,8 @@ use std::sync::{Mutex, OnceLock};
 
 mod proxy;
 mod runtime;
+#[cfg(any(feature = "egui", feature = "il2cpp-unity"))]
+mod unity;
 
 use facet::Facet;
 use hao_il2cpp_runtime::{self as rt, Il2Cpp};
@@ -840,6 +842,9 @@ pub(crate) fn register(registry: &Registry) {
     // The reflected-runtime types module (`std::stub::il2cpp_runtime`) is a
     // submodule of this one, so register it here rather than from `stub::`.
     runtime::register(registry);
+    // The UnityEngine reflected types + time/egui helpers (`std::stub::il2cpp::unity`).
+    #[cfg(any(feature = "egui", feature = "il2cpp-unity"))]
+    unity::register(registry);
     registry.lazy_module("std::stub::il2cpp", |m| {
         m.ty::<Error>();
         m.register_macro("il2cpp_proxy", proxy::Il2CppProxyExpander);

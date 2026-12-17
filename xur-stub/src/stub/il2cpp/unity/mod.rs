@@ -1,9 +1,9 @@
-//! `std::stub::unity` — the IL2CPP Unity engine surface.
+//! `std::stub::il2cpp::unity` — the IL2CPP Unity engine surface.
 //!
-//! `std::stub::unity` itself is the runtime's reflected types (registered by
+//! `std::stub::il2cpp::unity` itself is the runtime's reflected types (registered by
 //! walking `hao_il2cpp_unity`'s facet shapes); [`time`] exposes `Time.timeScale`
-//! and friends at `std::stub::unity::time`; [`egui`] the in-game overlay at
-//! `std::stub::unity::egui`.
+//! and friends at `std::stub::il2cpp::unity::time`; [`egui`] the in-game overlay at
+//! `std::stub::il2cpp::unity::egui`.
 
 #[cfg(feature = "egui")]
 pub(crate) mod egui;
@@ -15,7 +15,7 @@ use xur_runtime::Registry;
 pub(crate) fn register(registry: &Registry) {
     #[cfg(feature = "il2cpp-unity")]
     {
-        registry.lazy_module("std::stub::unity", |m| {
+        registry.lazy_module("std::stub::il2cpp::unity", |m| {
             let registry = m.registry();
             xur_std::reflect::walk::register(
                 registry,
