@@ -1,0 +1,37 @@
+#!/usr/bin/env xur
+// Program-wide JIT switches, written as inner attributes on the entrypoint
+// file. They must come before any item, and they begin with `#!` — the same
+// two characters as the shebang line above, which `xur run` skips. The two are
+// told apart by the `[`: `#!/...` is a shebang, `#![...]` is an inner attribute.
+//
+//   #![disable_jit]       turns the JIT off for the whole program (imports
+//                         included) — no function is ever compiled, even one
+//                         marked `#[jit(always)]`. Everything runs interpreted.
+//
+//   #![disable_auto_jit]  turns off only the adaptive hotpath detection (the
+//                         same effect as the XUR_JIT=off environment variable).
+//                         An explicit `#[jit(...)]` still compiles.
+//
+// Swap the line below for `#![disable_auto_jit]` and `hot` would compile while
+// the rest stays interpreted. Run with `--jit-events` to watch the decisions
+// (in a build with the `jit` feature); without the feature the attributes are
+// accepted but inert, since there is no JIT at all.
+
+#![disable_jit]
+
+// A tight integer loop — exactly the kind the JIT would normally compile to
+// native code. With `#![disable_jit]` it runs in the interpreter instead.
+#[jit(always)]
+fn hot(n: i64) -> i64 {
+    let total = 0;
+    let i = 0;
+    while i < n {
+        total = total + i * i;
+        i = i + 1;
+    }
+    total
+}
+
+fn main() {
+    std::io::println("{}", hot(1000)); // 0 + 1 + 4 + ... + 999^2 = 332833500
+}

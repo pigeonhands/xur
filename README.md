@@ -704,6 +704,16 @@ The `jit` feature adds a Cranelift JIT, off by default. Functions opt in with a
 - `#[jit(eager)]` — compile before the function is ever called,
 - `#[jit(never)]` — never compile.
 
+A function with no `#[jit]` attribute is compiled automatically once it gets
+hot (adaptive hotpath detection). Two inner attributes on the **entrypoint**
+file turn this off program-wide (imported modules included):
+
+- `#![disable_jit]` — the JIT is off entirely; no function is ever compiled,
+  even one marked `#[jit(always)]`.
+- `#![disable_auto_jit]` — only the adaptive hotpath detection is off (as the
+  `XUR_JIT=off` environment variable does); an explicit `#[jit(...)]` still
+  compiles.
+
 ```sh
 cargo build --release -p xur --features jit
 ```

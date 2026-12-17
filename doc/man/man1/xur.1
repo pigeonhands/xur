@@ -89,6 +89,17 @@ Trailing arguments after
 .B \-\-
 (or after the file) are available to the program via
 .BR std::argv() .
+.IP
+A leading
+.B #!
+shebang line (e.g.\&
+.BR "#!/usr/bin/env xur" )
+is ignored, so a
+.B .xur
+file may be made executable and run directly.
+An inner attribute, written
+.BI #![ name ]\c
+\&, is not a shebang: it is kept and attached to the module.
 .RS
 .TP
 .B \-\-no\-trace
@@ -104,6 +115,18 @@ build with the
 .B jit
 feature; without it, the flag only notes that it has no effect.
 .RE
+.PP
+Two inner attributes on the entrypoint file control the JIT for the whole
+program (imported modules included):
+.B #![disable_jit]
+turns it off entirely, so no function is ever compiled \(em even one marked
+.BR #[jit(always)] ;
+.B #![disable_auto_jit]
+disables only the adaptive hotpath detection (as the
+.B XUR_JIT=off
+environment variable does), leaving an explicit
+.B #[jit(...)]
+free to compile.
 .TP
 .B debug tokens \fIfile\fR
 Print the token stream produced by the lexer, one token per line, with
