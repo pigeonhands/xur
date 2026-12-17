@@ -1,0 +1,142 @@
+name: release
+
+# Tagging a version (e.g. `git tag v0.1.14 && git push --tags`) builds the CLI
+# and stub for Linux and Windows in parallel (all features) and publishes a
+# GitHub release with those four binaries plus two bundles: a Linux/AUR tarball
+# (Linux CLI, both stubs, manpages) and a Windows zip (CLI exe, stub dll,
+# manpages).
+#
+# Prerequisite: the owned crates this depends on (hao-*, procodile, ...) must be
+# published to crates.io and xur's `[patch.crates-io]` dev-patch removed before
+# tagging — CI has no access to the local crate checkouts the dev-patch points
+# at. Do a full release (publish + drop the dev-patch) first, then tag.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write # create the release and upload assets
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  cli-linux:
+    name: xur CLI (linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install GUI build deps # --all-features pulls eframe (x11/wayland/glow)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxcb1-dev libxkbcommon-dev \
+            libwayland-dev libgl1-mesa-dev libssl-dev
+      - name: Build
+        run: cargo build --release -p xur --all-features
+      - name: Stage asset
+        run: cp target/release/xur xur-x86_64-linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-linux
+          path: xur-x86_64-linux
+
+  cli-windows:
+    name: xur CLI (windows x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build # eframe's Windows backend needs no extra system deps
+        run: cargo build --release -p xur --all-features
+      - name: Stage asset
+        run: copy target\release\xur.exe xur-x86_64-windows.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-windows
+          path: xur-x86_64-windows.exe
+
+  stub-linux:
+    name: xur stub (linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install GUI build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxcb1-dev libxkbcommon-dev \
+            libwayland-dev libgl1-mesa-dev libssl-dev
+      - name: Build
+        run: cargo build --release -p xur-stub --all-features
+      - name: Stage asset
+        run: cp target/release/libxur_stub.so libxur_stub-x86_64-linux.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stub-linux
+          path: libxur_stub-x86_64-linux.so
+
+  stub-windows:
+    name: xur stub (windows x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build # full parity after the Windows port; all features
+        run: cargo build --release -p xur-stub --all-features
+      - name: Stage asset
+        run: copy target\release\xur_stub.dll xur_stub-x86_64-windows.dll
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stub-windows
+          path: xur_stub-x86_64-windows.dll
+
+  release:
+    name: publish release
+    needs: [cli-linux, cli-windows, stub-linux, stub-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4 # for the manpages under doc/man
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist # dist/<artifact-name>/<file>
+      - name: Assemble bundles
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#v}"
+          # AUR bundle (Linux, FHS layout): CLI + both stubs + manpages.
+          root="xur-${ver}"
+          mkdir -p "$root/bin" "$root/lib" "$root/share/man/man1" "$root/share/man/man7"
+          cp dist/cli-linux/xur-x86_64-linux               "$root/bin/xur"
+          chmod +x "$root/bin/xur"
+          cp dist/stub-linux/libxur_stub-x86_64-linux.so   "$root/lib/libxur_stub.so"
+          cp dist/stub-windows/xur_stub-x86_64-windows.dll "$root/lib/xur_stub.dll"
+          cp doc/man/man1/*.1 "$root/share/man/man1/"
+          cp doc/man/man7/*.7 "$root/share/man/man7/"
+          tar czf "${root}-bundle.tar.gz" "$root"
+          # Windows bundle (zip): CLI exe + stub dll + manpages.
+          win="xur-${ver}-windows"
+          mkdir -p "$win/man/man1" "$win/man/man7"
+          cp dist/cli-windows/xur-x86_64-windows.exe       "$win/xur.exe"
+          cp dist/stub-windows/xur_stub-x86_64-windows.dll "$win/xur_stub.dll"
+          cp doc/man/man1/*.1 "$win/man/man1/"
+          cp doc/man/man7/*.7 "$win/man/man7/"
+          zip -r "${win}.zip" "$win"
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/cli-linux/xur-x86_64-linux
+            dist/cli-windows/xur-x86_64-windows.exe
+            dist/stub-linux/libxur_stub-x86_64-linux.so
+            dist/stub-windows/xur_stub-x86_64-windows.dll
+            xur-*-bundle.tar.gz
+            xur-*-windows.zip
