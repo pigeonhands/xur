@@ -45,6 +45,9 @@ procodile = { version = "0.3.4" }
 # Start the stub when it's loaded (the #[ctor] initializer). Off for xur-doc,
 # which links the stub as a library to document its modules.
 init = ["dep:ctor"]
+# Cranelift JIT for script code, off by default (heavy), as in `xur`. When on,
+# every JIT decision (compiled / left interpreted) is logged to the stub log.
+jit = ["xur-vm/jit"]
 default = ["init", "il2cpp-runtime", "il2cpp-unity", "godot", "mono", "hooking", "unreal", "egui", "overlay", "xur-http", "xur-regex", "xur-datetime", "xur-json", "xur-re", "xur-gui", "xur-random", "xur-hash", "xur-decimal"]
 hooking = ["dep:hooking", "xur-re-asm"]
 hao-runtime = ["dep:hao-runtime", "hooking"]

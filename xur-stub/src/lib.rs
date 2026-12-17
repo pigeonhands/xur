@@ -9,6 +9,7 @@ use xur_runtime::Registry;
 use xur_span::RealFileLoader;
 use xur_vm::Vm;
 
+mod jit_events;
 mod stub;
 
 pub use stub::{MODULE_FEATURES, register as register_modules};
@@ -284,7 +285,9 @@ fn compile_script(path: &Path) -> Result<Vm, String> {
         return Err(format!("{} compile error(s)", diags.len()));
     }
 
-    Ok(Vm::new(program, registry, Box::new(io::stderr())))
+    let vm = Vm::new(program, registry, Box::new(io::stderr()));
+    jit_events::install(&vm, path);
+    Ok(vm)
 }
 
 /// Run each script's `ctor()` synchronously on the current thread.

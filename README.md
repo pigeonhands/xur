@@ -461,6 +461,11 @@ XUR_STUB_PATH=xur-stub/example LD_PRELOAD=target/release/libxur_stub.so ./target
 # XUR_STUB_PATH=xur-stub/example LD_PRELOAD=target/release/libxur_stub.so %command%
 ```
 
+Build with `--features jit` to run script code under the Cranelift JIT (off by
+default, as for `xur`). Each JIT decision — a function compiled, or left to the
+interpreter and why — is then written to the stub log (`/tmp/xur-stub.log`),
+the stub's equivalent of `xur run --jit-events`.
+
 ### Attach-time injection: `xur stub inject`
 
 The same stub can be injected into an **already-running** process instead of
