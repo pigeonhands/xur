@@ -621,6 +621,31 @@ fn main() {}
         );
     }
 
+    // Texture readback as script types: a Sprite / Texture2D reads back to an
+    // Image whose width/height/data feed an overlay upload.
+    #[test]
+    #[cfg(feature = "mono")]
+    fn mono_unity_texture_readback_resolves() {
+        compile(
+            "mono_unity_texture.xur",
+            r#"
+use std::stub::mono;
+
+fn icon(obj: mono::Object) -> Result<bytes> {
+    let sprite = mono::unity::Sprite::from_object(obj);
+    let tex = sprite.texture()?;
+    let _ = (tex.width()?, tex.height()?, tex.is_readable()?);
+    let img = sprite.read_rgba()?;
+    let _ = img.width() * img.height();
+    let _direct = mono::unity::Texture2D::from_address(tex.address()).read_rgba()?;
+    Ok(img.data())
+}
+
+fn main() {}
+"#,
+        );
+    }
+
     #[test]
     #[cfg(all(feature = "mono", feature = "overlay"))]
     fn ror2_trainer_compiles() {

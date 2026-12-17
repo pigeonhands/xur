@@ -8,7 +8,7 @@ xur.std.stub.mono.unity \- common UnityEngine type wrappers for Mono games
 exposes typed wrappers over the most common
 .B UnityEngine
 types \(em
-.BR Transform ", " GameObject ", " Component ", " "UnityEngine.Object" " and " Vector3
+.BR Transform ", " GameObject ", " Component ", " "UnityEngine.Object" ", " Sprite ", " Texture2D " and " Vector3
 \(em so scripts can read and write them through real Unity property getters and
 setters instead of raw offset pokes. It is the Mono counterpart to the IL2CPP
 Unity surface at
@@ -122,6 +122,79 @@ The underlying object address.
 The object's name, or
 .B None
 if it has none.
+.SS Sprite
+A managed
+.BR UnityEngine.Sprite ,
+such as an item icon.
+.TP
+.BR "Sprite::from_object(object: mono::Object) -> Sprite" ", " "Sprite::from_address(addr: i64) -> Sprite"
+Build a handle.
+.TP
+.B Sprite.address() -> i64
+The underlying object address.
+.TP
+.B Sprite.texture() -> Result<Texture2D>
+The texture holding the sprite's pixels (an atlas when the sprite is packed).
+.TP
+.B Sprite.read_rgba() -> Result<Image>
+The sprite's pixels as top-down RGBA8: its texture read back (see
+.BR Texture2D.read_rgba ),
+cropped to the sprite's
+.B textureRect
+when it sits in an atlas.
+.B Main thread only.
+.SS Texture2D
+A managed
+.BR UnityEngine.Texture2D .
+.TP
+.BR "Texture2D::from_object(object: mono::Object) -> Texture2D" ", " "Texture2D::from_address(addr: i64) -> Texture2D"
+Build a handle.
+.TP
+.B Texture2D.address() -> i64
+The underlying object address.
+.TP
+.BR "Texture2D.width() -> Result<i64>" ", " "Texture2D.height() -> Result<i64>"
+The size in pixels.
+.TP
+.B Texture2D.is_readable() -> Result<bool>
+Whether the texture has a CPU copy (Read/Write enabled on import). Game
+assets usually do not.
+.TP
+.B Texture2D.read_rgba() -> Result<Image>
+The pixels as top-down RGBA8. A readable texture is read directly
+.RB ( GetPixels32 );
+otherwise the texture is read back through the GPU: blitted into a temporary
+.BR RenderTexture ,
+copied into a scratch readable
+.B Texture2D
+with
+.BR ReadPixels ,
+and read from there. The active render target is restored and the temporaries
+released on every path.
+.B Main thread only.
+.SS Image
+Pixels read back from a texture: RGBA8, rows top-down, the layout an overlay's
+.B load_texture_rgba
+takes.
+.TP
+.BR "Image.width() -> i64" ", " "Image.height() -> i64"
+The size in pixels.
+.TP
+.B Image.data() -> bytes
+The RGBA8 bytes,
+.B width * height * 4
+long.
+.SH THREADING
+Unity's texture and rendering API must be called from the engine's main thread.
+An overlay's frame callback runs on the render thread, so call
+.B read_rgba
+from a closure queued with
+.B mono::dispatch
+and drained by a hook on a per-frame game method (see
+.BR xur.std.stub.mono (7)),
+then hand the
+.B Image
+back to the overlay to upload.
 .SH EXAMPLE
 .nf
 use std::stub::mono;
@@ -131,6 +204,19 @@ fn teleport_up(obj: mono::Object) -> Result<()> {
     let p = t.position()?;
     t.set_position(mono::unity::Vector3::new(p.x(), p.y() + 10.0, p.z()))?;
     Ok(())
+}
+
+// Decode an icon on the main thread, upload it from the overlay.
+let decoded = cell::new([]);
+mono::dispatch(|| {
+    match mono::unity::Sprite::from_object(sprite).read_rgba() {
+        Ok(img) => { let v = decoded.get(); v.push(img); decoded.set(v); }
+        Err(e) => log::info("icon: {}", e),
+    }
+});
+// later, in the overlay frame:
+for img in decoded.get() {
+    ctx.load_texture_rgba("icon", img.width(), img.height(), img.data());
 }
 .fi
 .SH SEE ALSO

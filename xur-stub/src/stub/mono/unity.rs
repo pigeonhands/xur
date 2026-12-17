@@ -16,6 +16,18 @@
 //! let p = t.position();
 //! t.set_position(mono::unity::Vector3::new(p.x() + 10.0, p.y(), p.z()));   // teleport
 //! ```
+//!
+//! `Sprite` / `Texture2D` read a game image back to top-down RGBA8 as an
+//! `Image`, ready for an overlay's `load_texture_rgba`. GPU-only textures (the
+//! usual case for a game's assets) are read back through a render texture, so
+//! this must run on Unity's main thread: queue it with `mono::dispatch` and
+//! drain from a hook on a per-frame game method, then upload the `Image` from
+//! the overlay.
+//!
+//! ```text
+//! let img = mono::unity::Sprite::from_object(sprite).read_rgba()?;  // main thread
+//! ctx.load_texture_rgba("icon", img.width(), img.height(), img.data()); // overlay
+//! ```
 
 use facet::Facet;
 use hao_mono_unity::Vector3 as HaoVec3;
@@ -76,6 +88,21 @@ pub(super) struct GameObject(usize);
 #[derive(Facet, Clone, Copy)]
 #[facet(opaque)]
 pub(super) struct Component(usize);
+
+/// A managed `UnityEngine.Sprite`, held by object address.
+#[derive(Facet, Clone, Copy)]
+#[facet(opaque)]
+pub(super) struct Sprite(usize);
+
+/// A managed `UnityEngine.Texture2D`, held by object address.
+#[derive(Facet, Clone, Copy)]
+#[facet(opaque)]
+pub(super) struct Texture2D(usize);
+
+/// Pixels read back from a texture: RGBA8, rows top-down.
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+pub(super) struct Image(unity::Image);
 
 /// A managed `UnityEngine.Object`, held by object address. Named `UnityObject`
 /// to avoid colliding with the module's `Object`.
@@ -188,6 +215,51 @@ pub(super) fn register_unity(registry: &Registry) {
                     ))
                 },
             );
+
+        m.ty_named::<Sprite>("Sprite")
+            .named_function("from_object", &["object"], |object: MonoObject| -> Sprite {
+                Sprite(object.0)
+            })
+            .named_function("from_address", &["addr"], |addr: i64| -> Sprite {
+                Sprite(addr as usize)
+            })
+            .method("address", |s: &Sprite| -> i64 { s.0 as i64 })
+            .method("texture", |s: &Sprite| -> Result<Texture2D, Error> {
+                Ok(Texture2D(clr(unity::Sprite(s.0).texture(runtime()?))?.0))
+            })
+            // Main thread only (GPU readback): see the module docs.
+            .method("read_rgba", |s: &Sprite| -> Result<Image, Error> {
+                Ok(Image(clr(unity::Sprite(s.0).read_rgba(runtime()?))?))
+            });
+
+        m.ty_named::<Texture2D>("Texture2D")
+            .named_function(
+                "from_object",
+                &["object"],
+                |object: MonoObject| -> Texture2D { Texture2D(object.0) },
+            )
+            .named_function("from_address", &["addr"], |addr: i64| -> Texture2D {
+                Texture2D(addr as usize)
+            })
+            .method("address", |t: &Texture2D| -> i64 { t.0 as i64 })
+            .method("width", |t: &Texture2D| -> Result<i64, Error> {
+                Ok(clr(unity::Texture(t.0).width(runtime()?))? as i64)
+            })
+            .method("height", |t: &Texture2D| -> Result<i64, Error> {
+                Ok(clr(unity::Texture(t.0).height(runtime()?))? as i64)
+            })
+            .method("is_readable", |t: &Texture2D| -> Result<bool, Error> {
+                clr(unity::Texture(t.0).is_readable(runtime()?))
+            })
+            // Main thread only (GPU readback when not CPU-readable).
+            .method("read_rgba", |t: &Texture2D| -> Result<Image, Error> {
+                Ok(Image(clr(unity::Texture2D(t.0).read_rgba(runtime()?))?))
+            });
+
+        m.ty_named::<Image>("Image")
+            .method("width", |i: &Image| -> i64 { i.0.width as i64 })
+            .method("height", |i: &Image| -> i64 { i.0.height as i64 })
+            .method("data", |i: &Image| -> Vec<u8> { i.0.rgba.clone() });
 
         m.ty_named::<UnityObject>("UnityObject")
             .named_function(
