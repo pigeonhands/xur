@@ -130,6 +130,10 @@ after
 offers the fields and methods of the value's type.
 Types that cannot be known statically are shown as
 .BR _ .
+The modules of the stub
+.RB ( std::stub::* )
+are known too, for scripts that run inside a process through
+.BR xur-stub .
 These work across files: a
 .B const m = std::import("./other.xur")
 with a string-literal path is resolved statically, so

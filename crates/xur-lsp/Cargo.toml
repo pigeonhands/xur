@@ -15,10 +15,13 @@ name = "xur-lsp"
 path = "src/main.rs"
 
 [features]
-default = ["std-default"]
+default = ["std-default", "stub"]
 # The full standard library, so a standalone server knows every std module.
 # `xur` turns this off and picks xur-std's features itself.
 std-default = ["xur-std/default"]
+# The stub's modules (`std::stub::*`), for scripts that run inside a
+# process through xur-stub. Links the stub as a library, without starting it.
+stub = ["dep:xur-stub"]
 
 [dependencies]
 anyhow.workspace = true
@@ -32,6 +35,7 @@ xur-resolve.workspace = true
 xur-runtime.workspace = true
 xur-span.workspace = true
 xur-std = { workspace = true, default-features = false }
+xur-stub = { workspace = true, features = ["il2cpp-runtime", "il2cpp-unity", "godot", "mono", "hooking", "unreal", "egui", "overlay"], optional = true }
 xur-types.workspace = true
 
 [dev-dependencies]

@@ -134,7 +134,7 @@ fn load(
     overrides: HashMap<PathBuf, String>,
 ) -> std::io::Result<(Program, Vec<xur_errors::Diag>, Arc<xur_runtime::Registry>)> {
     let loader = Box::new(OverlayFileLoader::new(overrides));
-    let registry = Arc::new(xur_std::registry());
+    let registry = Arc::new(crate::state::registry());
     let natives = Box::new(Arc::clone(&registry));
     let (program, diags) = Program::load(root, loader, natives, Some(xur_std::PRELUDE))?;
     Ok((program, diags, registry))

@@ -618,6 +618,12 @@ mistake in a file is reported in one run.
   chain, and the parameter names of call arguments
 - **Find references** — all uses of a definition
 
+The server also knows the stub's modules (`std::stub::hooking`,
+`std::stub::il2cpp`, `std::stub::godot`, ...), so scripts written to run
+inside a process through `xur-stub` get the same help. They link in the
+stub's game-hooking dependencies; build without the `lsp-stub` feature
+of `xur` (or the `stub` feature of `xur-lsp`) to leave them out.
+
 The types come from static inference (`xur-types`), which follows generics
 through method chains (`opt.map(|s| s.len())` is an `Option<i64>`), gives
 closures their parameter types from the callee, and reads native functions'

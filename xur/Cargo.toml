@@ -41,7 +41,11 @@ rustyline = { version = "19.0.0", optional = true }
 xur-lsp = { workspace = true, optional = true, default-features = false }
 
 [features]
-default = ["cli"]
+default = ["cli", "lsp-stub"]
+
+# `xur lsp` knows the stub's modules (`std::stub::*`) too. Pulls in the
+# game-hooking stack the stub links.
+lsp-stub = ["cli", "xur-lsp/stub"]
 
 # --- library re-exports (each enables one member crate) ---
 ast = ["dep:xur-ast"]
