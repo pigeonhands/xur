@@ -7,6 +7,7 @@ use xur_span::{MemoryFileLoader, RealFileLoader};
 
 use crate::Vm;
 
+mod builtin_type_names;
 mod repr_casts;
 mod typed_lists;
 

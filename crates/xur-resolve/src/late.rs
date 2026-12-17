@@ -554,7 +554,15 @@ impl<'ast> Visitor<'ast> for LateResolver<'_, '_> {
 
     fn visit_ty(&mut self, ty: &'ast Ty) {
         if let TyKind::Path(path) = &ty.kind {
-            self.resolve_path(path, Namespace::Type);
+            let res = self.resolve_path(path, Namespace::Type);
+            // `use std::bytes` puts the module where the type `bytes` is
+            // looked up first. A module is never a type, so a type spelled
+            // like a builtin still means the builtin.
+            if let Res::Def(DefKind::Mod, _) = res
+                && let Some(prim) = path.as_ident().and_then(|i| PrimTy::from_name(i.name))
+            {
+                self.r.res.insert(path.id, Res::PrimTy(prim));
+            }
         }
         visit::walk_ty(self, ty);
     }
