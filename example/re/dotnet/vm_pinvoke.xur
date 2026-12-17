@@ -12,6 +12,7 @@
 use std::io;
 use std::re::dotnet;
 use std::re::dotnet::vm;
+use std::re::dotnet::OpCode;
 
 // static class Clock {
 //     [DllImport("kernel32.dll")] static extern int GetTickCount();
@@ -35,7 +36,7 @@ fn build() -> Result<dotnet::Module> {
     let e = dotnet::il::emitter();
     e.call(tick.member_token());
     e.ldc_i4(1);
-    e.op("add");
+    e.op(OpCode::Add);
     e.ret();
     clock.add_method(dotnet::public_static_method(
         "Caller",

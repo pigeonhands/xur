@@ -15,6 +15,7 @@
 use std::io;
 use std::re::dotnet;
 use std::re::dotnet::vm;
+use std::re::dotnet::OpCode;
 
 // static class Work {
 //   static int Sum() { int acc = 0; for (100) acc += 1; return acc; }   // 202 insns
@@ -31,7 +32,7 @@ fn build() -> Result<dotnet::Module> {
     e.ldc_i4(0);
     for _ in 0..100 {
         e.ldc_i4(1);
-        e.op("add");
+        e.op(OpCode::Add);
     }
     e.ret();
     work.add_method(dotnet::public_static_method(
@@ -44,7 +45,7 @@ fn build() -> Result<dotnet::Module> {
     let a = dotnet::il::emitter();
     a.ldarg(0);
     a.ldarg(1);
-    a.op("add");
+    a.op(OpCode::Add);
     a.ret();
     work.add_method(dotnet::public_static_method(
         "Add",

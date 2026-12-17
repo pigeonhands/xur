@@ -94,25 +94,21 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                 emit!(e).stsfld(field.0.token());
             },
         )
-        // Any opcode without an operand, by its ILAsm name: `op("mul")`,
-        // `op("conv.i8")`, `op("add")`.
+        // Any opcode without an operand, as the reflected `dotnet::OpCode`:
+        // `op(OpCode::Add)`, `op(OpCode::Conv_I8)`. One that takes an operand
+        // raises: it has its own method (`ldarg`, `ldc_i4`, `call`, …).
         .named_method(
             "op",
-            &["name"],
-            |e: &DotnetEmitter, name: XurStr| -> Result<(), String> {
-                let want = name.trim().to_ascii_lowercase();
-                let op = (0..=0xFFu16)
-                    .chain(0xFE00..=0xFEFF)
-                    .filter_map(OpCode::from_repr)
-                    .find(|op| op.name() == want)
-                    .ok_or_else(|| format!("unknown opcode `{}`", name.trim()))?;
+            &["opcode"],
+            |e: &DotnetEmitter, op: OpCode| -> Raise<()> {
                 if op.operand_type() != hao::dotnet::il::OperandType::None {
-                    return Err(format!(
-                        "`{want}` takes an operand: use its own method (ldarg, ldc_i4, call, ...)"
-                    ));
+                    return Raise(Err(RuntimeError::new(format!(
+                        "`{}` takes an operand: use its own method (ldarg, ldc_i4, call, ...)",
+                        op.name()
+                    ))));
                 }
                 emit!(e).op(op);
-                Ok(())
+                Raise(Ok(()))
             },
         )
         .named_method("ldc_i4", &["v"], |e: &DotnetEmitter, v: i64| {

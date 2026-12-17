@@ -11,6 +11,7 @@
 use std::{fmt, io};
 use std::re::dotnet;
 use std::re::dotnet::vm;
+use std::re::dotnet::OpCode;
 
 // static class Shapes {
 //     static int Square(int x) => x * x;
@@ -24,7 +25,7 @@ fn build() -> Result<dotnet::Module> {
     let sq = dotnet::il::emitter();
     sq.ldarg(0);
     sq.ldarg(0);
-    sq.op("mul");
+    sq.op(OpCode::Mul);
     sq.ret();
     let square = shapes.add_method(dotnet::public_static_method(
         "Square",
@@ -36,12 +37,12 @@ fn build() -> Result<dotnet::Module> {
     let a = e.declare_local(sig::int32());
     e.ldarg(0);
     e.ldarg(1);
-    e.op("mul");
+    e.op(OpCode::Mul);
     e.stloc(a);
     e.ldloc(a);
     e.ldc_i4(2);
     e.call(square.member_token());
-    e.op("add");
+    e.op(OpCode::Add);
     e.ret();
     shapes.add_method(dotnet::public_static_method(
         "Area",
