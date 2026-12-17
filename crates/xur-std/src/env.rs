@@ -73,12 +73,11 @@ fn family() -> Family {
 }
 
 pub(crate) fn register(registry: &Registry) {
-    registry
-        .module("std::env")
-        .shape_ty::<Os>()
-        .shape_ty::<Arch>()
-        .shape_ty::<Family>()
-        .function("os", os)
+    let mut m = registry.module("std::env");
+    m.ty::<Os>();
+    m.ty::<Arch>();
+    m.ty::<Family>();
+    m.function("os", os)
         .function("arch", arch)
         .function("family", family)
         .named_function("get", &["name"], |name: XurStr| std::env::var(&*name).ok())

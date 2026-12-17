@@ -29,6 +29,7 @@ the **`xur/py` ratio** is the stable signal — watch it, not the raw ms.
 | `fib`    | recursive Fibonacci — function-call overhead |
 | `loop`   | a 5M-iteration modular arithmetic loop — loop + integer ops |
 | `fields` | 5M struct field reads + writes — named-field get/set on a `Value::Adt` |
+| `methods` | 2M iterations × 3 `receiver.method()` calls (two `impl` methods on a struct, one built-in list method) — runtime method dispatch |
 
 `loop` is kept modular so the running sum stays within i64, matching Python
 (whose ints are arbitrary-precision) — this measures interpreter speed, not

@@ -21,6 +21,7 @@ use facet::{
     Def, Facet, Partial, Peek, ScalarType, Shape, ShapeLayout, StructKind, StructType, Type,
     UserType,
 };
+use xur_resolve::NativeTypeId;
 use xur_span::Symbol;
 
 use crate::value::{Adt, FloatValue, IntValue, NativeObject, Record, lock};
@@ -75,14 +76,14 @@ pub fn into_value<T: Facet<'static> + Send + 'static>(
     match cx.registry().type_of_shape(T::SHAPE) {
         Some(ty) if is_enum_shape(T::SHAPE) => {
             let (variant, fields) = peek_enum_fields(cx, Peek::new(&value))?;
-            let object = NativeObject::new(ty, Box::new(value));
+            let object = NativeObject::new(ty, value);
             Ok(Value::native_enum(crate::value::NativeEnum {
                 object: object.into(),
                 variant,
                 fields,
             }))
         }
-        Some(ty) => Ok(Value::native(NativeObject::new(ty, Box::new(value)))),
+        Some(ty) => Ok(Value::native(NativeObject::new(ty, value))),
         None => to_value(cx, &value),
     }
 }
@@ -96,26 +97,72 @@ pub fn from_value<T: Facet<'static>>(cx: &dyn ConvertCx, value: &Value) -> RunRe
     heap_value.materialize::<T>().map_err(reflect_error)
 }
 
+/// Builds the native value of the shape-registered type `ty` from a record of
+/// its fields — as a script's `Type { .. }` / `Type::Variant(..)` literal
+/// produces — by constructing the real Rust value and converting it back to a
+/// native object. A type whose shape cannot be held natively (not `Clone`)
+/// comes back as a record of the same fields, so construction still succeeds.
+pub fn record_to_native(cx: &dyn ConvertCx, ty: NativeTypeId, record: Record) -> RunResult<Value> {
+    let shape = cx.registry().type_shape(ty);
+    let record = Value::record(record);
+    // SAFETY: `shape` is a registered type's shape, which facet can allocate
+    // and build a value of.
+    let partial = unsafe { Partial::alloc_shape_owned(shape) }.map_err(reflect_error)?;
+    let partial = build(cx, partial, &record)?;
+    let heap = partial.build().map_err(reflect_error)?;
+    peek_to_value(cx, heap.peek())
+}
+
+/// A record of the live fields of native `object`, read through its shape —
+/// for data operations (JSON, structural printing) that want field name/value
+/// pairs rather than the opaque native value. `None` for a type with no
+/// reflectable fields (an opaque `ty::<T>` type).
+pub fn native_object_to_record(
+    cx: &dyn ConvertCx,
+    object: &NativeObject,
+) -> RunResult<Option<Record>> {
+    let registry = cx.registry();
+    let Some(ctor) = registry.record_ctor(object.ty, None) else {
+        return Ok(None);
+    };
+    let mut fields = Vec::with_capacity(ctor.fields.len());
+    for name in ctor.fields {
+        let value = match registry.field(cx, object, name.as_str()) {
+            Some(result) => result?,
+            None => Value::Unit,
+        };
+        fields.push((name, value));
+    }
+    Ok(Some(Record {
+        ty: Some(object.ty),
+        variant: None,
+        fields,
+    }))
+}
+
 /// Converts the value `peek` looks at, as [`to_value`] does.
 pub fn peek_to_value(cx: &dyn ConvertCx, peek: Peek<'_, 'static>) -> RunResult<Value> {
     let shape = peek.shape();
     let registry = cx.registry();
     if let Some(ty) = registry.type_of_shape(shape) {
-        if is_enum_shape(shape) {
-            let (variant, fields) = peek_enum_fields(cx, peek)?;
-            let object = registry
-                .object_from_peek(ty, peek)
-                .ok_or_else(|| unsupported(shape))?;
-            return Ok(Value::native_enum(crate::value::NativeEnum {
-                object: object.into(),
-                variant,
-                fields,
-            }));
+        if let Some(object) = registry.object_from_peek(ty, peek) {
+            if is_enum_shape(shape) {
+                let (variant, fields) = peek_enum_fields(cx, peek)?;
+                return Ok(Value::native_enum(crate::value::NativeEnum {
+                    object: object.into(),
+                    variant,
+                    fields,
+                }));
+            }
+            return Ok(Value::native(object));
         }
-        let object = registry
-            .object_from_peek(ty, peek)
-            .ok_or_else(|| unsupported(shape))?;
-        return Ok(Value::native(object));
+        // Registered native, but the value can't be held as one: a borrowing
+        // type has no record form (an error), while a merely non-`Clone` type
+        // falls through to the record representation below (still tagged with
+        // this type, so it stays nominally typed).
+        if registry.is_borrowing(ty) {
+            return Err(unsupported(shape));
+        }
     }
     if let Some(convert) = registry.converter_of(shape) {
         return convert(cx, peek);
@@ -159,7 +206,7 @@ pub fn peek_to_value(cx: &dyn ConvertCx, peek: Peek<'_, 'static>) -> RunResult<V
         }
         _ => {}
     }
-    let ty = registry.record_type_of_shape(shape);
+    let ty = registry.type_of_shape(shape);
     let record = |variant: Option<&str>, fields: &[facet::Field], values: Vec<Value>| {
         let fields = fields
             .iter()
@@ -296,11 +343,18 @@ fn build(cx: &dyn ConvertCx, partial: Builder, value: &Value) -> RunResult<Build
     let shape = partial.shape();
     let registry = cx.registry();
     if let Some(ty) = registry.type_of_shape(shape) {
-        return match value {
-            Value::Native(object) if object.ty == ty => registry.set_object(partial, object),
-            Value::NativeEnum(ne) if ne.object.ty == ty => registry.set_object(partial, &ne.object),
-            _ => Err(mismatch(shape, value)),
-        };
+        match value {
+            Value::Native(object) if object.ty == ty => {
+                return registry.set_object(partial, object);
+            }
+            Value::NativeEnum(ne) if ne.object.ty == ty => {
+                return registry.set_object(partial, &ne.object);
+            }
+            // A record fallback of this very type (a non-`Clone` shape kept as a
+            // record): build it structurally from its fields, below.
+            Value::Record(record) if record.ty == Some(ty) => {}
+            _ => return Err(mismatch(shape, value)),
+        }
     }
     if let Some(scalar) = ScalarType::try_from_shape(shape) {
         return set_scalar(partial, scalar, value);
@@ -361,7 +415,7 @@ fn build(cx: &dyn ConvertCx, partial: Builder, value: &Value) -> RunResult<Build
             // A value of another registered enum doesn't convert just because
             // it has a variant of the same name (`ArrayListMethod::New` isn't a
             // `StringBuilderMethod::New`).
-            if let (Some(have), Some(want)) = (record.ty, registry.record_type_of_shape(shape))
+            if let (Some(have), Some(want)) = (record.ty, registry.type_of_shape(shape))
                 && have != want
             {
                 return Err(mismatch(shape, value));
@@ -547,7 +601,7 @@ pub use Option::None;
         .unwrap();
         let registry = Registry::new();
         registry.module("geo").ty::<Point>();
-        registry.module("geo").shape_ty::<Drawing>();
+        registry.module("geo").ty::<Drawing>();
         Cx(program.lang_items(), registry)
     }
 
@@ -669,7 +723,7 @@ pub use Option::None;
     }
 
     #[test]
-    fn shape_types_name_their_records() {
+    fn shape_types_become_native_objects() {
         let cx = cx();
         let drawing = Drawing {
             shape: Shape::Circle(2.0),
@@ -677,17 +731,16 @@ pub use Option::None;
             magic: *b"MZ",
         };
         let value = to_value(&cx, &drawing).unwrap();
-        let Value::Record(record) = &value else {
-            panic!("expected a record, found {value:?}");
+        // Registered by shape only, yet held natively (as the live Rust value).
+        let Value::Native(object) = &value else {
+            panic!("expected a native object, found {value:?}");
         };
-        assert_eq!(record.ty, cx.1.record_type_of_shape(Drawing::SHAPE));
-        assert!(record.ty.is_some());
-        assert_eq!(
-            record.field(Symbol::intern("magic")),
-            Some(&Value::bytes(b"MZ".to_vec()))
-        );
-        // Not a native object: `Drawing` was registered by shape only.
-        assert_eq!(cx.1.type_of_shape(Drawing::SHAPE), None);
+        assert_eq!(object.ty, cx.1.type_of_shape(Drawing::SHAPE).unwrap());
+        // Fields are read lazily through the shape.
+        let magic = cx.1.field(&cx, object, "magic").unwrap().unwrap();
+        assert_eq!(magic, Value::bytes(b"MZ".to_vec()));
+        // And it round-trips back to the Rust value.
+        assert_eq!(from_value::<Drawing>(&cx, &value).unwrap(), drawing);
     }
 
     #[test]

@@ -3458,3 +3458,54 @@ fn registered_attributes_take_plain_literals_and_lists_on_fields() {
         "{diags:#?}"
     );
 }
+
+#[test]
+fn one_method_call_site_dispatches_on_each_receiver_type() {
+    // The same `x.size()` call site sees several receiver types in turn, so
+    // each one must get its own target, both the first time and once cached.
+    let src = "
+        struct Bag { n: i64 }
+        struct Pair { a: i64, b: i64 }
+        enum Shape { Circle(i64)  Square(i64) }
+        impl Bag { fn size(self) -> i64 { self.n } }
+        impl Pair { fn size(self) -> i64 { self.a + self.b } }
+        impl Shape {
+            fn size(self) -> i64 {
+                match self {
+                    Shape::Circle(r) => r * 3,
+                    Shape::Square(s) => s * s,
+                }
+            }
+        }
+        fn main() {
+            let things = [Bag { n: 1 }, Pair { a: 2, b: 3 }, Shape::Circle(2), Shape::Square(4)];
+            let round = 0;
+            while round < 3 {
+                let out = [];
+                for x in things { out.push(x.size()); }
+                std::io::println(\"{}\", out);
+                round = round + 1;
+            }
+            let words = [\"ab\", \"cde\"];
+            std::io::println(\"{} {}\", words.len(), words[1].len());
+        }";
+    let line = "[1, 5, 6, 16]\n";
+    assert_eq!(run(src), Ok(format!("{line}{line}{line}2 3\n")));
+}
+
+#[test]
+fn a_missing_method_still_fails_after_other_types_are_cached() {
+    let src = "
+        struct A { n: i64 }
+        struct B { n: i64 }
+        impl A { fn get(self) -> i64 { self.n } }
+        fn main() {
+            let a = A { n: 1 };
+            a.get();
+            a.get();
+            let b = B { n: 2 };
+            b.get();
+        }";
+    let error = run(src).unwrap_err();
+    assert!(error.contains("no method `get`"), "{error}");
+}

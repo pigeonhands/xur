@@ -245,11 +245,7 @@ impl Env<'_> {
 
     /// The Xur type of values of the Rust type `shape`.
     pub fn shape_ty(&self, shape: &'static Shape) -> Ty {
-        if let Some(id) = self
-            .registry
-            .type_of_shape(shape)
-            .or_else(|| self.registry.record_type_of_shape(shape))
-        {
+        if let Some(id) = self.registry.type_of_shape(shape) {
             return Ty::Native(id);
         }
         let seq = |elem: &'static Shape| {

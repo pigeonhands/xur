@@ -9,6 +9,7 @@ mod context;
 mod dispatch;
 mod display;
 mod interp;
+mod method_cache;
 mod ops;
 mod records;
 mod reflect;
@@ -19,7 +20,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use xur_bytecode::{Function, ItemIndex};
@@ -51,6 +52,9 @@ pub struct Vm {
 /// What every thread of a running program shares.
 struct Shared {
     program: RwLock<Program>,
+    /// Bumped each time `program` is changed (an import, a REPL line), so
+    /// caches of what names resolve to can tell they may be stale.
+    program_epoch: AtomicU64,
     items: RwLock<ItemIndex>,
     registry: Arc<Registry>,
     lang: LangItems,
@@ -92,6 +96,7 @@ impl Vm {
         let lang = program.lang_items();
         let shared = Shared {
             program: RwLock::new(program),
+            program_epoch: AtomicU64::new(0),
             items: RwLock::new(items),
             registry,
             lang,
@@ -390,7 +395,17 @@ impl Shared {
     }
 
     fn program_mut(&self) -> RwLockWriteGuard<'_, Program> {
+        self.program_epoch.fetch_add(1, Ordering::Release);
         self.program.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The registry's and the program's change counters, for validating
+    /// cached dispatch results.
+    fn epochs(&self) -> method_cache::Epochs {
+        method_cache::Epochs {
+            registry: self.registry.epoch(),
+            program: self.program_epoch.load(Ordering::Acquire),
+        }
     }
 
     /// The field names of the struct or variant `ctor`, if it has named

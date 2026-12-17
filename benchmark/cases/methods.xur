@@ -1,0 +1,34 @@
+// Method-call benchmark: stresses runtime method dispatch, not arithmetic.
+// Each iteration makes three `receiver.method()` calls whose target is found
+// from the receiver's type at run time: two `impl` methods on a Xur struct and
+// one built-in method on a list.
+//
+// Kept modular so the running sum stays within i64 (matching Python, whose ints
+// are arbitrary-precision): this compares dispatch speed, not numerics.
+use std::io;
+
+struct Counter {
+    step: i64,
+}
+
+impl Counter {
+    fn get(self) -> i64 {
+        self.step
+    }
+
+    fn scaled(self, k: i64) -> i64 {
+        self.step * k
+    }
+}
+
+fn main() {
+    let c = Counter { step: 3 };
+    let xs = [1, 2, 3, 4];
+    let i = 0;
+    let sum = 0;
+    while i < 2000000 {
+        sum = (sum + c.get() + c.scaled(i % 7) + xs.len()) % 1000000007;
+        i = i + 1;
+    }
+    io::println("sum = {}", sum);
+}

@@ -123,6 +123,27 @@ fn prepare_for_json(cx: &mut dyn Context, value: &Value) -> RunResult<Value> {
                 fields,
             }))
         }
+        // A reflected type held natively: read its live fields as a record,
+        // then prepare those, so it serializes as a JSON object like before.
+        Value::Native(object) => {
+            match xur_runtime::convert::native_object_to_record(cx, object)? {
+                Some(record) => prepare_for_json(cx, &Value::record(record)),
+                // Opaque native type with no reflectable fields: leave it for
+                // the serializer to reject with a clear error.
+                None => Ok(value.clone()),
+            }
+        }
+        Value::NativeEnum(ne) => {
+            let mut fields = Vec::with_capacity(ne.fields.len());
+            for (name, v) in &ne.fields {
+                fields.push((*name, prepare_for_json(cx, v)?));
+            }
+            Ok(Value::record(Record {
+                ty: Some(ne.object.ty),
+                variant: Some(ne.variant),
+                fields,
+            }))
+        }
         Value::Tuple(items) => {
             let prepared: RunResult<Vec<_>> =
                 items.iter().map(|v| prepare_for_json(cx, v)).collect();

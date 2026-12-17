@@ -421,14 +421,63 @@ fn enums_only_convert_from_their_own_values() {
     }
 
     let registry = Registry::new();
-    registry
-        .module("t")
-        .shape_ty::<Builder>()
-        .shape_ty::<List>();
+    let mut m = registry.module("t");
+    m.ty::<Builder>();
+    m.ty::<List>();
     let cx = TestCx::new(&registry, TEST_PRELUDE);
 
     let list_new = into_value(&cx, List::New).unwrap();
     assert_eq!(from_value::<List>(&cx, &list_new), Ok(List::New));
     // Same variant name, different enum.
     assert!(from_value::<Builder>(&cx, &list_new).is_err());
+}
+
+#[test]
+fn type_functions_are_found_by_name_and_the_first_registration_wins() {
+    let registry = registry();
+    registry
+        .module("geo")
+        .ty::<Point>()
+        .method("norm", |p: &Point| p.x + p.y);
+    let ty = registry
+        .type_id_by_name("Point")
+        .expect("Point is registered");
+    let norm = registry.type_function(ty, "norm").expect("norm exists");
+    assert_eq!(registry.function(norm).name, "norm");
+    assert_eq!(
+        registry.type_function_sym(ty, Symbol::intern("norm")),
+        Some(norm)
+    );
+    let mut cx = TestCx::new(&registry, TEST_PRELUDE);
+    let point = new_point(&mut cx, 3.0, 4.0);
+    // The first `norm` (hypot), not the later one (sum).
+    assert_eq!(cx.call(norm, &[point]), Ok(Value::float(5.0)));
+    assert!(registry.type_function(ty, "missing").is_none());
+}
+
+#[test]
+fn builtin_methods_are_found_by_name_and_listed_sorted() {
+    let registry = Registry::new();
+    registry
+        .builtin(BuiltinType::List)
+        .function("zeta", |_: i64| 0_i64)
+        .function("alpha", |_: i64| 0_i64);
+    assert!(registry.builtin_method(BuiltinType::List, "zeta").is_some());
+    assert_eq!(
+        registry.builtin_method_sym(BuiltinType::List, Symbol::intern("alpha")),
+        registry.builtin_method(BuiltinType::List, "alpha"),
+    );
+    assert!(registry.builtin_method(BuiltinType::Str, "alpha").is_none());
+    assert_eq!(
+        registry.builtin_methods(BuiltinType::List),
+        ["alpha", "zeta"]
+    );
+}
+
+#[test]
+fn every_change_advances_the_epoch() {
+    let registry = Registry::new();
+    let before = registry.epoch();
+    registry.module("m").function("f", |x: i64| x);
+    assert!(registry.epoch() > before);
 }

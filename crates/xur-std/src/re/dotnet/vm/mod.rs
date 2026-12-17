@@ -469,17 +469,17 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     // `Value` is a reflected enum: scripts construct `vm::Value::I32(5)` /
     // `::Str("x")` / `::Array([..])` and `match` on results directly (no
     // per-kind constructor or accessor functions).
-    vm.shape_type("Value", <VmValue as Facet>::SHAPE);
+    vm.reflect_type("Value", <VmValue as Facet>::SHAPE);
 
     // The missing-capability policy is a reflected enum (`vm::OnMissing::Error` /
     // `::Bail`), matched on and passed to `Options.on_missing` — no policy string.
-    vm.shape_ty::<OnMissing>();
+    vm.ty::<OnMissing>();
 
     // `run_method_report` returns a reflected `Report`: the run diagnostics
     // (`unmodeled_calls`, `stopped`, `steps`, `limit_hit`, `missing`), read by
     // field. `Limit` is the reflected enum its `limit_hit` carries.
-    vm.shape_ty::<Limit>();
-    vm.shape_type("Report", <VmReport as Facet>::SHAPE);
+    vm.ty::<Limit>();
+    vm.reflect_type("Report", <VmReport as Facet>::SHAPE);
 
     step::register(&mut vm);
     pinvoke::register(&mut vm);

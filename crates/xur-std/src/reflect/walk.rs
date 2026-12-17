@@ -45,7 +45,7 @@ pub fn register(
                 &mut submodule
             }
         };
-        builder.shape_type(&name, shape);
+        builder.reflect_type(&name, shape);
     }
 }
 

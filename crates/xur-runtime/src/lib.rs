@@ -3,6 +3,7 @@
 pub mod attrs;
 pub mod convert;
 pub mod doc;
+pub(crate) mod erased;
 mod error;
 pub mod marshal;
 pub mod reflect;

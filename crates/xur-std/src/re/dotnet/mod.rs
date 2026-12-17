@@ -274,10 +274,10 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
     let mut dotnet = re.submodule("dotnet");
     register_in(registry, &mut dotnet);
 
-    // `Module` is registered by hand as a native object. The load-option records
+    // `Module` is registered by hand as a native object. The load-option types
     // (`ModuleLoadOptions`/`MetadataLoadOptions`) are left to the walk so their
     // fields stay reflected from hao; their builder methods are attached below
-    // (after the walk) via `shape_ty_existing`.
+    // (after the walk) via `ty_existing`.
     let skip = [hao::Module::SHAPE];
     crate::reflect::walk::register(
         registry,
@@ -287,15 +287,15 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
         &skip,
     );
 
-    // Builder methods on the walk-registered `ModuleLoadOptions` record. The walk
+    // Builder methods on the walk-registered `ModuleLoadOptions`. The walk
     // exposes its fields (kept in sync with hao); here it gains the chainable
-    // `with_*` wrappers. `shape_ty_existing` finds the reflected registration and
-    // the method receiver is rebuilt from the record per call, so each method is a
+    // `with_*` wrappers. `ty_existing` finds the walk's native registration and
+    // the method receiver is the live value per call, so each method is a
     // value→value transform (`ModuleLoadOptions` is `Copy`). hao's `with_*` helpers
     // also flatten the nested `MetadataLoadOptions` knobs, so the whole option set
     // is reachable here. `load_options()` (a free fn, below) yields the defaults.
     dotnet
-        .shape_ty_existing::<ModuleLoadOptions>()
+        .ty_existing::<ModuleLoadOptions>()
         .named_method(
             "skip_method_bodies",
             &["skip"],
@@ -417,11 +417,15 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     dotnet.ty_named::<DotnetModuleRef>("ModuleRefEntry");
     // The IL opcode enum, reflected from hao so `vm::machine().override_op`/
     // `disable` take `dotnet::OpCode::Add` rather than a string.
-    dotnet.shape_ty::<hao::dotnet::il::OpCode>();
-    // The `load_dependencies` callback's return enum. Registered by shape (not
-    // `ty`) so a script-constructed value (a record) converts back through
-    // `from_value`; its `Loaded(Module)` field round-trips as the native `Module`.
-    dotnet.shape_ty::<resolve::AssemblyLoadResult>();
+    dotnet.ty::<hao::dotnet::il::OpCode>();
+    // The `load_dependencies` callback's return enum. Not `Clone`, so it is
+    // registered by shape (`reflect_type`) and a script-constructed value stays
+    // a record that converts back through `from_value`; its `Loaded(Module)`
+    // field round-trips as the native `Module`.
+    dotnet.reflect_type(
+        resolve::AssemblyLoadResult::SHAPE.type_identifier,
+        resolve::AssemblyLoadResult::SHAPE,
+    );
     dotnet
         .ty_named::<DotnetTypeRef>("BaseTypeRef")
         .method("full_name", |t: &DotnetTypeRef| t.0.full_name())

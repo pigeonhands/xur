@@ -34,6 +34,7 @@ mod raw_sig;
 mod tests;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread::JoinHandle;
 
@@ -46,7 +47,7 @@ use xur_resolve::{
 
 use xur_span::{Span, Symbol};
 
-use crate::convert::{Builder, ConvertCx};
+use crate::convert::{Builder, ConvertCx, reflect_error};
 use crate::value::NativeObject;
 use crate::{AdtInfo, BuiltinType, RunResult, RuntimeError, TypeDesc, TypeRef, Value};
 
@@ -59,7 +60,8 @@ pub use into_native::{
 };
 pub use raw_sig::{RawParam, RawSig};
 
-use hooks::TypeHooks;
+use crate::erased::ErasedValue;
+use hooks::{TypeHooks, display_from_peek, field_from_peek};
 
 /// What a native function can ask of the running program.
 pub trait Context: ConvertCx {
@@ -180,6 +182,9 @@ pub(super) struct NativeType {
     name: String,
     shape: &'static Shape,
     functions: Vec<NativeFnDecl>,
+    /// `functions` by name, for method lookup. When two functions share a
+    /// name, the first registered wins.
+    by_name: HashMap<Symbol, NativeFnId>,
     /// `None` for types registered by shape only, whose values are
     /// records rather than native objects.
     hooks: Option<TypeHooks>,
@@ -211,13 +216,16 @@ struct ModuleData {
 #[derive(Default)]
 pub struct Registry {
     inner: RwLock<Inner>,
+    /// Bumped on every change, so callers that cache lookups (such as the
+    /// VM's method cache) can tell their entries may be stale.
+    epoch: AtomicU64,
 }
 
 #[derive(Default)]
 struct Inner {
     fns: Vec<Arc<NativeFn>>,
     /// Methods of built-in values, such as `list.push`.
-    builtin_methods: HashMap<(BuiltinType, String), NativeFnId>,
+    builtin_methods: HashMap<(BuiltinType, Symbol), NativeFnId>,
     types: Vec<NativeType>,
     modules: Vec<ModuleData>,
     /// Modules that are not submodules of another, like `std`.
@@ -270,7 +278,14 @@ impl Registry {
     }
 
     fn write(&self) -> RwLockWriteGuard<'_, Inner> {
+        self.epoch.fetch_add(1, Ordering::Release);
         self.inner.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A counter that changes whenever the registry does. A lookup cached at
+    /// one epoch is still valid while the epoch is unchanged.
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
     }
 
     /// The module at `path`, such as `std::io`, created if needed.
@@ -299,17 +314,22 @@ impl Registry {
 
     /// The method `name` of the built-in type `ty`.
     pub fn builtin_method(&self, ty: BuiltinType, name: &str) -> Option<NativeFnId> {
-        self.read()
-            .builtin_methods
-            .get(&(ty, name.to_owned()))
-            .copied()
+        self.builtin_method_sym(ty, Symbol::intern(name))
+    }
+
+    /// [`builtin_method`](Self::builtin_method) by interned name.
+    pub fn builtin_method_sym(&self, ty: BuiltinType, name: Symbol) -> Option<NativeFnId> {
+        self.read().builtin_methods.get(&(ty, name)).copied()
     }
 
     /// The function `name` registered for the native type `ty`.
     pub fn type_function(&self, ty: NativeTypeId, name: &str) -> Option<NativeFnId> {
-        let inner = self.read();
-        let functions = &inner.types[ty.0 as usize].functions;
-        functions.iter().find(|f| f.name == name).map(|f| f.id)
+        self.type_function_sym(ty, Symbol::intern(name))
+    }
+
+    /// [`type_function`](Self::type_function) by interned name.
+    pub fn type_function_sym(&self, ty: NativeTypeId, name: Symbol) -> Option<NativeFnId> {
+        self.read().types[ty.0 as usize].by_name.get(&name).copied()
     }
 
     /// The functions of the native type `ty` that can be called as methods:
@@ -335,7 +355,7 @@ impl Registry {
             .builtin_methods
             .keys()
             .filter(|(builtin, _)| *builtin == ty)
-            .map(|(_, name)| name.clone())
+            .map(|(_, name)| name.as_str().to_owned())
             .collect();
         names.sort();
         names
@@ -600,15 +620,12 @@ impl Registry {
         Some(NativeTypeId(index as u32))
     }
 
-    /// The type registered by shape only for `shape`, whose values are
-    /// typed records.
-    pub fn record_type_of_shape(&self, shape: &'static Shape) -> Option<NativeTypeId> {
-        let index = self
-            .read()
-            .types
-            .iter()
-            .position(|ty| ty.shape == shape && ty.hooks.is_none())?;
-        Some(NativeTypeId(index as u32))
+    /// Whether values of the native type `ty` borrow kept-alive memory, so
+    /// they cannot be cloned out or rebuilt (and have no record fallback).
+    pub(crate) fn is_borrowing(&self, ty: NativeTypeId) -> bool {
+        self.read().types[ty.0 as usize]
+            .hooks
+            .is_some_and(|hooks| hooks.borrowing)
     }
 
     /// Converts values of `shape` to Xur with `convert`, for types facet
@@ -667,8 +684,7 @@ impl Registry {
         object: &NativeObject,
         name: &str,
     ) -> Option<RunResult<Value>> {
-        let field = self.hooks(object.ty).field;
-        object.with_any(|value| field(cx, value, name))
+        object.with_peek(|peek| field_from_peek(cx, peek, name))
     }
 
     /// Formats a native object with its `Display`, or else `Debug`.
@@ -677,7 +693,7 @@ impl Registry {
     /// debug dump.
     pub fn display(&self, object: &NativeObject) -> String {
         object
-            .with_any(self.hooks(object.ty).display)
+            .with_peek(display_from_peek)
             .unwrap_or_else(|| format!("<{}>", self.type_name(object.ty)))
     }
 
@@ -689,8 +705,7 @@ impl Registry {
         if std::ptr::eq(a, b) {
             return true;
         }
-        let eq = self.hooks(a.ty).eq;
-        a.with_any(|a| b.with_any(|b| eq(a, b)))
+        a.with_peek(|a| b.with_peek(|b| a == b))
     }
 
     /// A native object of the type registered for `T`, holding `value` and
@@ -705,28 +720,59 @@ impl Registry {
         let ty = self
             .type_of_shape(T::SHAPE)
             .ok_or_else(|| RuntimeError::new(format!("`{}` is not a registered type", T::SHAPE)))?;
-        let object = NativeObject::borrowing(ty, Box::new(value), keep_alive);
+        let object = NativeObject::borrowing(ty, value, keep_alive);
         Ok(Value::native(object))
     }
 
-    /// A native object holding a clone of the registered value behind `peek`.
+    /// A native object holding a clone of the registered value behind `peek`,
+    /// cloned via its shape's vtable. `None` when the type borrows kept-alive
+    /// memory (so a clone would dangle) or has no `Clone`.
     pub(crate) fn object_from_peek(
         &self,
         ty: NativeTypeId,
         peek: Peek<'_, 'static>,
     ) -> Option<NativeObject> {
-        let value = (self.hooks(ty).clone_peek)(peek)?;
-        Some(NativeObject::new(ty, value))
+        if self.hooks(ty).borrowing {
+            return None;
+        }
+        let value = ErasedValue::clone_from_peek(peek)?;
+        Some(NativeObject::erased(ty, value))
     }
 
-    /// Writes a clone of `object` into a builder for its type.
+    /// Writes a clone of `object` into a builder for its type: clone the value
+    /// through its shape's vtable, then move that clone's bytes into the
+    /// builder (and free the now-emptied clone without dropping it).
     pub(crate) fn set_object(&self, partial: Builder, object: &NativeObject) -> RunResult<Builder> {
-        let set = self.hooks(object.ty).set;
-        object.with_any(|value| set(partial, value))
+        if self.hooks(object.ty).borrowing {
+            return Err(RuntimeError::new(format!(
+                "`{}` cannot be moved into a value",
+                self.type_name(object.ty)
+            )));
+        }
+        let clone = object
+            .with_peek(ErasedValue::clone_from_peek)
+            .ok_or_else(|| {
+                RuntimeError::new(format!(
+                    "`{}` cannot be moved into a value",
+                    self.type_name(object.ty)
+                ))
+            })?;
+        // SAFETY: `clone` owns a valid value of the shape the builder's current
+        // frame expects (same type); `set_from_peek` moves those bytes in. The
+        // clone's storage is then freed without dropping the moved-out value.
+        let result = unsafe { partial.set_from_peek(&clone.peek()) };
+        match result {
+            Ok(partial) => {
+                clone.forget_value();
+                Ok(partial)
+            }
+            // On error the builder is untouched and `clone` drops normally.
+            Err(err) => Err(reflect_error(err)),
+        }
     }
 
-    /// The hooks of a type registered with its Rust type, which every type
-    /// with native objects is.
+    /// The per-type hooks of a native-backed type. Every native object exists
+    /// for such a type.
     fn hooks(&self, ty: NativeTypeId) -> TypeHooks {
         self.read().types[ty.0 as usize]
             .hooks
@@ -776,6 +822,16 @@ impl Registry {
 }
 
 impl Inner {
+    /// Adds `decl` to the functions of the native type `ty`.
+    fn add_type_fn(&mut self, ty: NativeTypeId, decl: NativeFnDecl) {
+        let native = &mut self.types[ty.0 as usize];
+        native
+            .by_name
+            .entry(Symbol::intern(&decl.name))
+            .or_insert(decl.id);
+        native.functions.push(decl);
+    }
+
     fn module_at(&mut self, path: &str) -> usize {
         let mut names = path.split("::");
         let root = names.next().expect("split yields at least one item");

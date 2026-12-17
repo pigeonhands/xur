@@ -9,6 +9,7 @@ use xur_bytecode::{
 #[cfg(feature = "jit")]
 use xur_runtime::JitLevel;
 
+use crate::method_cache::{MethodCache, NativeFns};
 use crate::records::RecordArgs;
 use xur_resolve::{DefId, DefKind, ModuleIdx, Res};
 use xur_runtime::{
@@ -88,6 +89,10 @@ pub(crate) struct Interp<'s> {
     /// the shared `jit_code`.
     #[cfg(feature = "jit")]
     jit_counts: std::collections::HashMap<DefId, u32>,
+    /// What `receiver.method()` resolved to, by receiver type and name.
+    pub(crate) method_cache: MethodCache,
+    /// Native functions already fetched from the registry, by id.
+    pub(crate) native_fns: NativeFns,
 }
 
 /// The registers of a running function.
@@ -163,6 +168,8 @@ impl<'s> Interp<'s> {
             jit_cache: None,
             #[cfg(feature = "jit")]
             jit_counts: std::collections::HashMap::new(),
+            method_cache: MethodCache::default(),
+            native_fns: NativeFns::default(),
         }
     }
 
@@ -660,6 +667,21 @@ impl<'s> Interp<'s> {
                 let fields: Vec<_> = names.into_iter().zip(adt.fields.iter().cloned()).collect();
                 Ok(Value::record(Record::new(fields)))
             }
+            // A reflected type held natively still offers its fields as a record.
+            Value::Native(object) => {
+                match xur_runtime::convert::native_object_to_record(self, object)? {
+                    Some(record) => Ok(Value::record(record)),
+                    None => Err(RuntimeError::new(format!(
+                        "cannot coerce {} to a record",
+                        self.describe_type(value),
+                    ))),
+                }
+            }
+            Value::NativeEnum(ne) => Ok(Value::record(Record {
+                ty: Some(ne.object.ty),
+                variant: Some(ne.variant),
+                fields: ne.fields.clone(),
+            })),
             _ => Err(RuntimeError::new(format!(
                 "cannot coerce {} to a record",
                 self.describe_type(value),
@@ -936,10 +958,12 @@ impl<'s> Interp<'s> {
                 args,
                 type_args,
             } => {
-                let receiver = frame.get(*receiver).clone();
-                let args = frame.values(args);
+                // The receiver followed by the arguments, as the callee takes them.
+                let mut full = Vec::with_capacity(1 + args.len());
+                full.push(frame.get(*receiver).clone());
+                full.extend(args.iter().map(|&reg| frame.get(reg).clone()));
                 let type_args = resolve_type_args(frame, type_args);
-                let value = self.call_method(receiver, *method, &args, type_args, span)?;
+                let value = self.call_method_with_receiver(full, *method, type_args, span)?;
                 frame.set(*dst, value);
             }
             InstKind::Index { dst, base, index } => {
@@ -1053,6 +1077,8 @@ impl<'s> Interp<'s> {
                     Value::NativeEnum(ne) => {
                         ne.object.ty == *ty && (variant.is_none() || Some(ne.variant) == *variant)
                     }
+                    // A reflected struct held natively: no variant to match.
+                    Value::Native(object) => object.ty == *ty && variant.is_none(),
                     _ => false,
                 };
                 frame.set(*dst, Value::Bool(is));
@@ -1061,6 +1087,13 @@ impl<'s> Interp<'s> {
                 let is = match frame.get(*value) {
                     Value::Record(record) => record.fields.len() == *len as usize,
                     Value::NativeEnum(ne) => ne.fields.len() == *len as usize,
+                    // A reflected struct held natively: arity is its shape's
+                    // field count.
+                    Value::Native(object) => self
+                        .shared
+                        .registry
+                        .record_ctor(object.ty, None)
+                        .is_some_and(|ctor| ctor.fields.len() == *len as usize),
                     _ => false,
                 };
                 frame.set(*dst, Value::Bool(is));
@@ -1605,19 +1638,13 @@ pub(crate) mod jit_abi {
     ) -> RunResult<Value> {
         let method = xur_span::Symbol::from_u32(sym);
         let values = unsafe { rebuild_args(args, kinds, n) };
-        let Some((recv, method_args)) = values.split_first() else {
+        if values.is_empty() {
             // Every method call has a receiver, so this is unreachable.
             return Err(RuntimeError::new("jit method call with no receiver"));
-        };
+        }
         // A turbofish method isn't JIT-compiled (see `is_supported`), so no type
         // args reach this trampoline.
-        interp.call_method(
-            recv.clone(),
-            method,
-            method_args,
-            Vec::new(),
-            Span::default(),
-        )
+        interp.call_method_with_receiver(values, method, Vec::new(), Span::default())
     }
 
     /// Stores `value` into owned-heap spill slot `*slot`, dropping any live

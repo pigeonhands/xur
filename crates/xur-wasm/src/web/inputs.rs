@@ -44,11 +44,14 @@ macro_rules! inputs {
         /// `value` wrapped as the input type `name` (not `File`).
         pub fn make(registry: &Registry, name: &str, value: Value) -> Option<Value> {
             let type_args = value.builtin_type().into_iter().collect();
-            let (ty, object): (_, Box<dyn std::any::Any + Send>) = match name {
-                $($name => (registry.type_of_shape($ty::SHAPE)?, Box::new($ty(value))),)*
+            let object = match name {
+                $($name => NativeObject::with_type_args(
+                    registry.type_of_shape($ty::SHAPE)?,
+                    $ty(value),
+                    type_args,
+                ),)*
                 _ => return None,
             };
-            let object = NativeObject::with_type_args(ty, object, type_args);
             Some(Value::Native(object.into()))
         }
     };
@@ -122,5 +125,5 @@ pub fn make_file(registry: &Registry, name: String, data: Vec<u8>) -> Option<Val
         name,
         data: Value::bytes(data),
     };
-    Some(Value::Native(NativeObject::new(ty, Box::new(file)).into()))
+    Some(Value::Native(NativeObject::new(ty, file).into()))
 }
