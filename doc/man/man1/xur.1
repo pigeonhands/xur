@@ -1,4 +1,4 @@
-.TH XUR 1 "2026-12-02" "xur 0.1.8" "Xur Manual"
+.TH XUR 1 "2026-12-17" "xur 0.1.8" "Xur Manual"
 .SH NAME
 xur \- run and inspect Xur programs
 .SH SYNOPSIS
@@ -140,12 +140,18 @@ annotated
 .BR let ,
 struct field or constant, compared deeply, so
 .B let xs: [i64] = [\(dqa\(dq]
-is an error), a method or field the value's type doesn't have (with the
+is an error, and an untyped list where a list type is written), an item of
+the wrong type added to a typed list, a method or field the value's type
+doesn't have (with the
 closest name when one is a likely misspelling), the wrong number of
 arguments, and calling a value that isn't a function.
 What the runtime converts is allowed: any integer width for another, a
+record for a struct, any float width for another, and, for a native
+function, a
 .B repr
-enum for an integer, a record for a struct, and any float width for another.
+enum for an integer (a Xur function needs
+.BR "as u8" ,
+say).
 Variables without a written type take values of any type.
 .RS
 .TP

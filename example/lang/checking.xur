@@ -75,12 +75,13 @@ fn main() -> Result<()> {
     // What the runtime converts is fine: an integer of any width where
     // another is written (checked to fit when it runs), any float width
     // for another, and a record where a struct is. A `repr` enum is still
-    // its own type to a Xur function, not an integer:
+    // its own type to a Xur function, not an integer; `as` converts it:
     //
     //     byte(Size::Large)
     //         error: expected `u8`, found `Size`
     let wide = 200;
     assert::is_eq(byte(wide), 200);
+    assert::is_eq(byte(Size::Large as u8), 2);
     assert::is_eq(size(Size::Large), Size::Large);
     let from_record: Item = @{ name: "cap", price: 0.5 };
     assert::is_eq(from_record.price, 0.5);

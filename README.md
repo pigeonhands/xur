@@ -248,6 +248,10 @@ Color::len()             // 3
 Color::values()          // [Color::Red, Color::Green, Color::Blue]
 ```
 
+A `#[repr(u8)]` (or other integer) enum's variants are integers in
+arithmetic and comparisons, and `as` converts both ways: `Size::Large as
+u8`, `2 as Size`.
+
 See the full set of language features in the
 [`example/lang/`](example/lang) directory.
 

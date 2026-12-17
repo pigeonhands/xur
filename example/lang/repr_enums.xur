@@ -40,6 +40,18 @@ fn main() -> Result<()> {
     };
     assert::is_eq(name, "green");
 
+    // `as` converts a variant to an integer type its value fits, and an
+    // integer back to the variant with that value:
+    //
+    //     SectionFlags::MEM_WRITE as u8
+    //         error: `SectionFlags::MEM_WRITE` is 2147483648, which doesn't fit in `u8`
+    //     7 as Color
+    //         error: no variant of `Color` is 7
+    let byte = Color::Blue as u8;
+    assert::is_eq(byte, 2);
+    assert::is_eq(SectionFlags::MEM_READ as u32, 0x40000000);
+    assert::is_eq(1 as Color, Color::Green);
+
     io::println("repr_enums: all assertions passed");
     Ok(())
 }
