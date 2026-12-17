@@ -2008,13 +2008,11 @@ dependencies = [
 [[package]]
 name = "hao"
 version = "0.0.24"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dabe530874a55c2c78b7da635f4cd10a4be186129e5659be4961d88bd1b553bf"
 dependencies = [
  "bitflags 2.13.2",
  "facet",
  "hao-macros",
- "pewter",
+ "pewter 0.0.14",
  "rsa",
  "sha1",
  "sha2",
@@ -2026,8 +2024,6 @@ dependencies = [
 [[package]]
 name = "hao-deob"
 version = "0.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad5255de509078338535301b3d9f3378260a4f989d5278c0f8a2d5ff8a3328c3"
 dependencies = [
  "facet",
  "flate2",
@@ -2039,8 +2035,6 @@ dependencies = [
 [[package]]
 name = "hao-egui-overlay"
 version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6831ad3f1897dd0b1d750be0926f35898646059ed6ced7f50af2c7e427f754a"
 dependencies = [
  "ash",
  "egui",
@@ -2055,8 +2049,6 @@ dependencies = [
 [[package]]
 name = "hao-godot"
 version = "0.0.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "292234356d7856251c2156a70cf35335a12176c1e7064c7803a5ca2414d6a6b2"
 dependencies = [
  "hao",
  "hao-runtime",
@@ -2068,20 +2060,16 @@ dependencies = [
 [[package]]
 name = "hao-il2cpp"
 version = "0.0.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d13b8353a476eae9dd29337cfdc8855b66a07b91b13ab83b895b3a9d487b88be"
 dependencies = [
  "facet",
  "hao",
- "pewter",
+ "pewter 0.0.14",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "hao-il2cpp-runtime"
 version = "0.0.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f756048a75577a9e0077a8f9a17629a5538135077a056c11336bd0f415e3e66"
 dependencies = [
  "facet",
  "hooking",
@@ -2094,8 +2082,6 @@ dependencies = [
 [[package]]
 name = "hao-il2cpp-unity"
 version = "0.0.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "244917849b7134cf06db55a5b66fd6ce0121cfa04457729c5ca23a9340459ff3"
 dependencies = [
  "egui",
  "facet",
@@ -2106,8 +2092,6 @@ dependencies = [
 [[package]]
 name = "hao-macros"
 version = "0.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80c382cd39eb6521488f53052bf87f828cfcf39ebee45e050904102692dade96"
 dependencies = [
  "darling 0.24.1",
  "proc-macro2",
@@ -2118,8 +2102,6 @@ dependencies = [
 [[package]]
 name = "hao-mono-unity"
 version = "0.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57ecf03100dfa837e7ef1c47fc9c60de1d72c598b652cf6c8361bd2965bfd048"
 dependencies = [
  "hao",
  "hao-runtime",
@@ -2129,8 +2111,6 @@ dependencies = [
 [[package]]
 name = "hao-obf"
 version = "0.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46c2000dbe80291b625f457af53afbc35fb0103160b7320b107e0dc234353f20"
 dependencies = [
  "facet",
  "hao",
@@ -2142,8 +2122,6 @@ dependencies = [
 [[package]]
 name = "hao-runtime"
 version = "0.0.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ba0517215585118b1933e2207b7e848c303a1b2b27a4842dc4566d068618072"
 dependencies = [
  "facet",
  "hao",
@@ -2159,8 +2137,6 @@ dependencies = [
 [[package]]
 name = "hao-vm"
 version = "0.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7621f816ddce94363c55d18ab60372dfb54c6e934605349999c80b207daef39"
 dependencies = [
  "facet",
  "flate2",
@@ -3467,6 +3443,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pewter"
+version = "0.0.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d8e105115fecbeebf0e5776d8fe5d4717154cbb91208ae9e1415935793312169"
+dependencies = [
+ "bitflags 2.13.2",
+ "facet",
+ "strum 0.28.0",
+]
+
+[[package]]
 name = "pico-args"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3647,7 +3634,7 @@ checksum = "32cbfaed13425be35f44fa07a09adf5210d8abb58dab6ea2afdf484a86bdc5a2"
 dependencies = [
  "facet",
  "libc",
- "pewter",
+ "pewter 0.0.13",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
 ]
@@ -5927,7 +5914,7 @@ dependencies = [
  "ariadne",
  "clap",
  "facet",
- "pewter",
+ "pewter 0.0.13",
  "pprof",
  "procodile",
  "rustyline",
@@ -6077,7 +6064,7 @@ dependencies = [
  "md-5",
  "miniz_oxide 0.8.9",
  "native",
- "pewter",
+ "pewter 0.0.13",
  "pico-args",
  "procodile",
  "rand 0.9.5",

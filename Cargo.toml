@@ -97,3 +97,20 @@ codegen-units = 1
 [profile.profiling]
 inherits = "release"
 debug = true
+
+# Local development: build against the hao worktree carrying the Mono invoke
+# path and hao-mono-unity texture readback until they're published. The whole
+# hao family is patched together so each crate builds against the same hao.
+[patch.crates-io]
+hao = { path = "../hao-agent-xur-mono-icons/core/hao" }
+hao-macros = { path = "../hao-agent-xur-mono-icons/core/hao-macros" }
+hao-runtime = { path = "../hao-agent-xur-mono-icons/runtime/hao-runtime" }
+hao-il2cpp = { path = "../hao-agent-xur-mono-icons/game/hao-il2cpp" }
+hao-il2cpp-runtime = { path = "../hao-agent-xur-mono-icons/game/hao-il2cpp-runtime" }
+hao-il2cpp-unity = { path = "../hao-agent-xur-mono-icons/game/hao-il2cpp-unity" }
+hao-godot = { path = "../hao-agent-xur-mono-icons/game/hao-godot" }
+hao-mono-unity = { path = "../hao-agent-xur-mono-icons/game/hao-mono-unity" }
+hao-egui-overlay = { path = "../hao-agent-xur-mono-icons/game/hao-egui-overlay" }
+hao-vm = { path = "../hao-agent-xur-mono-icons/tools/hao-vm" }
+hao-obf = { path = "../hao-agent-xur-mono-icons/tools/hao-obf" }
+hao-deob = { path = "../hao-agent-xur-mono-icons/tools/hao-deob" }
