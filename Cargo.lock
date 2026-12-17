@@ -6124,6 +6124,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "xur-types"
+version = "0.1.15"
+dependencies = [
+ "facet",
+ "xur-ast",
+ "xur-errors",
+ "xur-resolve",
+ "xur-runtime",
+ "xur-span",
+ "xur-std",
+]
+
+[[package]]
 name = "xur-vm"
 version = "0.1.15"
 dependencies = [

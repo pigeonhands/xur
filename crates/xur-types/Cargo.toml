@@ -1,0 +1,23 @@
+[package]
+name = "xur-types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Static type inference for the Xur language, shared by the language server and type checker"
+
+[lib]
+name = "xur_types"
+path = "src/lib.rs"
+
+[dependencies]
+facet.workspace = true
+xur-ast.workspace = true
+xur-resolve.workspace = true
+xur-runtime.workspace = true
+xur-span.workspace = true
+
+[dev-dependencies]
+xur-errors.workspace = true
+xur-span.workspace = true
+xur-std.workspace = true

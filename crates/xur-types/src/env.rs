@@ -1,0 +1,306 @@
+//! What checking every body needs: the program, its native registry, and
+//! indexes of generics, `impl` blocks and bodies built once up front.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
+use xur_ast::visit::{self, Visitor};
+use xur_ast::{ConstItem, Fn, Generics, Impl, Item, ItemKind, PatKind};
+use xur_resolve::{DefId, DefKind, ItemIndex, Program, Resolutions};
+use xur_runtime::Registry;
+
+use crate::TypeckResults;
+use crate::ty::Ty;
+
+/// A generic parameter of a struct, enum, function or `impl`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GenericParam {
+    pub def: DefId,
+    /// `E = str`: used when no argument is written.
+    pub default: Option<&'static xur_ast::Ty>,
+}
+
+/// A body to infer: a function's or a constant's.
+#[derive(Clone, Copy)]
+pub(crate) enum Body {
+    Fn {
+        def: DefId,
+        item: &'static Fn,
+        imp: Option<&'static Impl>,
+    },
+    Const {
+        def: DefId,
+        item: &'static ConstItem,
+    },
+}
+
+impl Body {
+    pub fn def(self) -> DefId {
+        match self {
+            Body::Fn { def, .. } | Body::Const { def, .. } => def,
+        }
+    }
+}
+
+/// A function's signature, with its own and its `impl`'s type parameters
+/// left as [`Ty::Param`].
+#[derive(Debug, Clone)]
+pub(crate) struct PolySig {
+    /// The `impl`'s parameters, then the function's own.
+    pub impl_params: Vec<DefId>,
+    pub fn_params: Vec<DefId>,
+    pub params: Vec<Ty>,
+    pub param_names: Vec<String>,
+    pub ret: Ty,
+    /// Whether the first parameter is `self`.
+    pub has_self: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct State {
+    pub results: TypeckResults,
+    /// The return types inferred for functions that don't write one.
+    pub inferred_ret: HashMap<DefId, Ty>,
+    /// The types of constants.
+    pub const_ty: HashMap<DefId, Ty>,
+    /// Bodies being checked, to cut cycles (recursion without a written
+    /// return type).
+    pub in_progress: HashSet<DefId>,
+    pub done: HashSet<DefId>,
+}
+
+pub(crate) struct Env<'p> {
+    pub resolutions: &'p Resolutions,
+    pub items: &'p ItemIndex,
+    pub registry: &'p Registry,
+    pub option: DefId,
+    pub result: DefId,
+    /// The type parameters of each struct, enum and function.
+    pub generics: HashMap<DefId, Vec<GenericParam>>,
+    pub bodies: Vec<Body>,
+    pub body_of: HashMap<DefId, Body>,
+    pub state: RefCell<State>,
+}
+
+impl<'p> Env<'p> {
+    pub fn new(program: &'p Program, items: &'p ItemIndex, registry: &'p Registry) -> Self {
+        let resolutions = program.resolutions();
+        let lang = program.lang_items();
+        let parent = |variant: DefId| {
+            resolutions
+                .defs
+                .get(variant)
+                .parent
+                .expect("a variant is in its enum")
+        };
+        let mut indexer = Indexer {
+            resolutions,
+            generics: HashMap::new(),
+            bodies: Vec::new(),
+            current_impl: None,
+        };
+        for module in &program.krate.modules {
+            indexer.visit_module(module.ast);
+        }
+        let body_of = indexer.bodies.iter().map(|b| (b.def(), *b)).collect();
+        Self {
+            resolutions,
+            items,
+            registry,
+            option: parent(lang.some),
+            result: parent(lang.ok),
+            generics: indexer.generics,
+            bodies: indexer.bodies,
+            body_of,
+            state: RefCell::default(),
+        }
+    }
+
+    pub fn params_of(&self, def: DefId) -> &[GenericParam] {
+        self.generics.get(&def).map_or(&[], Vec::as_slice)
+    }
+
+    /// The struct or enum a struct or variant constructs.
+    pub fn adt_of(&self, def: DefId) -> Option<DefId> {
+        match self.resolutions.defs.get(def).kind {
+            DefKind::Struct | DefKind::Enum => Some(def),
+            DefKind::Variant => self.resolutions.defs.get(def).parent,
+            _ => None,
+        }
+    }
+
+    /// `Option<inner>`.
+    pub fn option_of(&self, inner: Ty) -> Ty {
+        Ty::Adt {
+            def: self.option,
+            args: vec![inner],
+        }
+    }
+
+    /// `Result<ok, err>`.
+    pub fn result_of(&self, ok: Ty, err: Ty) -> Ty {
+        Ty::Adt {
+            def: self.result,
+            args: vec![ok, err],
+        }
+    }
+
+    /// The type of `self` in `imp`, with the impl's parameters as params.
+    pub fn impl_self_ty(&self, imp: &Impl) -> Ty {
+        self.lower_ty(&imp.self_ty, None)
+    }
+
+    /// The signature of the function `def`. A return type that isn't
+    /// written is inferred from the body.
+    pub fn fn_sig(&self, def: DefId) -> Option<PolySig> {
+        let Body::Fn { item, imp, .. } = *self.body_of.get(&def)? else {
+            return None;
+        };
+        let self_ty = imp.map(|imp| self.impl_self_ty(imp));
+        let impl_params = imp
+            .map(|imp| self.generic_defs(&imp.generics))
+            .unwrap_or_default();
+        let fn_params = self.params_of(def).iter().map(|p| p.def).collect();
+        let params = item
+            .decl
+            .inputs
+            .iter()
+            .map(|p| self.lower_ty(&p.ty, self_ty.as_ref()))
+            .collect();
+        let param_names = item
+            .decl
+            .inputs
+            .iter()
+            .map(|p| match &p.pat.kind {
+                PatKind::Ident(ident) => ident.name.to_string(),
+                _ => String::new(),
+            })
+            .collect();
+        let has_self = item.decl.inputs.first().is_some_and(
+            |p| matches!(&p.pat.kind, PatKind::Ident(ident) if ident.name.as_str() == "self"),
+        );
+        let ret = match &item.decl.output {
+            xur_ast::FnRetTy::Ty(ty) => self.lower_ty(ty, self_ty.as_ref()),
+            xur_ast::FnRetTy::Default(_) => self.inferred_ret(def),
+        };
+        Some(PolySig {
+            impl_params,
+            fn_params,
+            params,
+            param_names,
+            ret,
+            has_self,
+        })
+    }
+
+    /// The type parameters `generics` declares.
+    pub fn generic_defs(&self, generics: &Generics) -> Vec<DefId> {
+        generics
+            .params
+            .iter()
+            .filter_map(|p| self.resolutions.node_defs.get(&p.id).copied())
+            .collect()
+    }
+
+    /// The return type inferred from the body of `def`, checking it now if
+    /// it hasn't been. `Unknown` inside a cycle.
+    fn inferred_ret(&self, def: DefId) -> Ty {
+        self.ensure_checked(def);
+        let state = self.state.borrow();
+        state.inferred_ret.get(&def).cloned().unwrap_or(Ty::Unknown)
+    }
+
+    /// The type of the constant `def`.
+    pub fn const_ty(&self, def: DefId) -> Ty {
+        if let Some(Body::Const { item, .. }) = self.body_of.get(&def)
+            && let Some(ty) = &item.ty
+        {
+            return self.lower_ty(ty, None);
+        }
+        self.ensure_checked(def);
+        let state = self.state.borrow();
+        state.const_ty.get(&def).cloned().unwrap_or(Ty::Unknown)
+    }
+
+    /// Checks the body of `def` unless it is done or being checked.
+    pub fn ensure_checked(&self, def: DefId) {
+        {
+            let state = self.state.borrow();
+            if state.done.contains(&def) || state.in_progress.contains(&def) {
+                return;
+            }
+        }
+        if let Some(&body) = self.body_of.get(&def) {
+            self.state.borrow_mut().in_progress.insert(def);
+            crate::infer::check_body(self, body);
+            let mut state = self.state.borrow_mut();
+            state.in_progress.remove(&def);
+            state.done.insert(def);
+        }
+    }
+}
+
+/// Finds every body and generic parameter list, nested items included.
+struct Indexer<'r> {
+    resolutions: &'r Resolutions,
+    generics: HashMap<DefId, Vec<GenericParam>>,
+    bodies: Vec<Body>,
+    current_impl: Option<&'static Impl>,
+}
+
+impl Indexer<'_> {
+    fn record_generics(&mut self, def: DefId, generics: &'static Generics) {
+        let params = generics
+            .params
+            .iter()
+            .filter_map(|p| {
+                Some(GenericParam {
+                    def: *self.resolutions.node_defs.get(&p.id)?,
+                    default: p.default.as_ref(),
+                })
+            })
+            .collect();
+        self.generics.insert(def, params);
+    }
+}
+
+impl Visitor<'static> for Indexer<'_> {
+    fn visit_item(&mut self, item: &'static Item) {
+        let def = self.resolutions.node_defs.get(&item.id).copied();
+        match &item.kind {
+            ItemKind::Fn(func) => {
+                if let Some(def) = def {
+                    self.record_generics(def, &func.generics);
+                    self.bodies.push(Body::Fn {
+                        def,
+                        item: func,
+                        imp: self.current_impl,
+                    });
+                }
+                // Items nested in the body are not in this impl.
+                let outer = self.current_impl.take();
+                visit::walk_item(self, item);
+                self.current_impl = outer;
+                return;
+            }
+            ItemKind::Struct(_, generics, _) | ItemKind::Enum(_, generics, _) => {
+                if let Some(def) = def {
+                    self.record_generics(def, generics);
+                }
+            }
+            ItemKind::Const(konst) => {
+                if let Some(def) = def {
+                    self.bodies.push(Body::Const { def, item: konst });
+                }
+            }
+            ItemKind::Impl(imp) => {
+                let outer = self.current_impl.replace(imp);
+                visit::walk_item(self, item);
+                self.current_impl = outer;
+                return;
+            }
+            ItemKind::Use(_) => {}
+        }
+        visit::walk_item(self, item);
+    }
+}
