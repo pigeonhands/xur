@@ -25,11 +25,6 @@ use xur_span::{Span, Symbol};
 
 use crate::Shared;
 
-/// Counts calls that ran JIT-compiled code, so tests can tell native execution
-/// from interpreter fallback.
-#[cfg(all(test, feature = "jit"))]
-pub(crate) static JIT_RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// How deeply calls may nest before the program is stopped, rather than
 /// overflowing the interpreter's own stack.
 const MAX_DEPTH: usize = 10_000;
@@ -431,8 +426,6 @@ impl<'s> Interp<'s> {
         function: &Function,
         args: &[Value],
     ) -> RunResult<Value> {
-        #[cfg(test)]
-        JIT_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // The recursion-depth guard lives in the compiled code itself (the
         // `xur_jit_enter`/`exit` helpers around each inner function), so it
         // covers native-to-native recursion too; `run_compiled` doesn't guard.

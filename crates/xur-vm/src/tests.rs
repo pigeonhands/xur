@@ -1743,17 +1743,16 @@ fn jit_eager_pass_runs_and_falls_back() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_a_compiled_integer_function() {
-    use std::sync::atomic::Ordering;
     // `poly` is single-block i64 arithmetic, so the JIT compiles it and the
     // call runs native code through `run_compiled` (not the interpreter).
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn poly(x: i64) -> i64 { x * x + 3 * x - 1 }
         fn main() { std::io::println(\"{}\", poly(5)); }";
-    assert_eq!(run(src), Ok("39\n".into()));
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("39\n".into()));
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "poly should have run as native JIT code, not interpreted"
     );
 }
@@ -1898,10 +1897,8 @@ fn disable_auto_jit_stops_adaptive_but_keeps_explicit_jit() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_a_compiled_loop() {
-    use std::sync::atomic::Ordering;
     // A `while` loop of i64 arithmetic + comparison: multiple blocks, branches,
     // no calls/div — the JIT compiles it and runs it as native code.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn sum_squares(n: i64) -> i64 {
@@ -1911,9 +1908,10 @@ fn jit_runs_a_compiled_loop() {
             total
         }
         fn main() { std::io::println(\"{}\", sum_squares(5)); }";
-    assert_eq!(run(src), Ok("30\n".into())); // 0+1+4+9+16
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("30\n".into())); // 0+1+4+9+16
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "the loop should have run as native JIT code"
     );
 }
@@ -1921,28 +1919,22 @@ fn jit_runs_a_compiled_loop() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_division_and_shifts() {
-    use std::sync::atomic::Ordering;
     // div, rem, and both shifts in one compiled function.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn mix(a: i64, b: i64) -> i64 { (a / b) + (a % b) + (a << 1) + (a >> 1) }
         fn main() { std::io::println(\"{}\", mix(17, 5)); }";
     // 17/5=3, 17%5=2, 17<<1=34, 17>>1=8 => 47. Matches the interpreter.
-    assert_eq!(run(src), Ok("47\n".into()));
-    assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
-        "mix should have run as native JIT code"
-    );
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("47\n".into()));
+    assert!(any_compiled(&vm), "mix should have run as native JIT code");
 }
 
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_a_compiled_modular_loop() {
-    use std::sync::atomic::Ordering;
     // The `%` in the loop body is what `benchmark/cases/loop.xur` needs; it now
     // compiles rather than falling back.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn modsum(n: i64) -> i64 {
@@ -1952,9 +1944,10 @@ fn jit_runs_a_compiled_modular_loop() {
             sum
         }
         fn main() { std::io::println(\"{}\", modsum(100)); }";
-    assert_eq!(run(src), Ok("328350\n".into())); // sum of i*i for i in 0..100
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("328350\n".into())); // sum of i*i for i in 0..100
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "the modular loop should have run as native JIT code"
     );
 }
@@ -1973,19 +1966,18 @@ fn jit_compiled_divide_by_zero_raises() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_compiles_a_direct_call() {
-    use std::sync::atomic::Ordering;
     // One compiled function calls another; the call runs through the trampoline
     // rather than falling back to the interpreter.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn square(x: i64) -> i64 { x * x }
         #[jit(always)]
         fn sum_squares(a: i64, b: i64) -> i64 { square(a) + square(b) }
         fn main() { std::io::println(\"{}\", sum_squares(3, 4)); }";
-    assert_eq!(run(src), Ok("25\n".into())); // 9 + 16
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("25\n".into())); // 9 + 16
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "sum_squares/square should have run as native JIT code"
     );
 }
@@ -1993,37 +1985,32 @@ fn jit_compiles_a_direct_call() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_recursion() {
-    use std::sync::atomic::Ordering;
     // Recursive fib: each level re-enters `run_compiled` through the call
     // helper, so this is native all the way down and matches the interpreter.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
         fn main() { std::io::println(\"{}\", fib(20)); }";
-    assert_eq!(run(src), Ok("6765\n".into())); // fib(20)
-    assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
-        "fib should have run as native JIT code"
-    );
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("6765\n".into())); // fib(20)
+    assert!(any_compiled(&vm), "fib should have run as native JIT code");
 }
 
 #[cfg(feature = "jit")]
 #[test]
 fn jit_compiles_mutual_recursion() {
-    use std::sync::atomic::Ordering;
     // `is_even`/`is_odd` call each other; both are compiled into one group, so
     // the cross-calls are direct native calls (not trampolines).
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn is_even(n: i64) -> i64 { if n == 0 { 1 } else { is_odd(n - 1) } }
         #[jit(always)]
         fn is_odd(n: i64) -> i64 { if n == 0 { 0 } else { is_even(n - 1) } }
         fn main() { std::io::println(\"{} {}\", is_even(100), is_odd(100)); }";
-    assert_eq!(run(src), Ok("1 0\n".into())); // 100 is even
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("1 0\n".into())); // 100 is even
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "is_even/is_odd should have run as native JIT code"
     );
 }
@@ -2031,19 +2018,18 @@ fn jit_compiles_mutual_recursion() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_calls_an_uncompilable_callee_through_the_trampoline() {
-    use std::sync::atomic::Ordering;
     // `describe` has a string constant, so it isn't compilable and stays out of
     // the group; `compute`'s call to it falls back to the trampoline (VM
     // dispatch), while `compute` itself still runs native. Result must be right.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         fn describe(n: i64) -> i64 { let s = \"ignored\"; n * 2 }
         #[jit(always)]
         fn compute(n: i64) -> i64 { describe(n) + 1 }
         fn main() { std::io::println(\"{}\", compute(5)); }";
-    assert_eq!(run(src), Ok("11\n".into())); // describe(5)=10, +1
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("11\n".into())); // describe(5)=10, +1
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "compute should have run as native JIT code"
     );
 }
@@ -2051,28 +2037,22 @@ fn jit_calls_an_uncompilable_callee_through_the_trampoline() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_float_arithmetic() {
-    use std::sync::atomic::Ordering;
     // A pure-f64 polynomial: f64 consts, mul, add — all native, matching the
     // interpreter bit-for-bit.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn poly(x: f64) -> f64 { x * x + 2.0 * x + 1.0 }
         fn main() { std::io::println(\"{}\", poly(3.0)); }";
-    assert_eq!(run(src), Ok("16\n".into())); // 9 + 6 + 1
-    assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
-        "poly should have run as native JIT code"
-    );
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("16\n".into())); // 9 + 6 + 1
+    assert!(any_compiled(&vm), "poly should have run as native JIT code");
 }
 
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_a_mixed_int_float_loop() {
-    use std::sync::atomic::Ordering;
     // An i64 loop counter alongside an f64 accumulator — the two register types
     // coexist (xur never mixes them in one op), and the function is call-free.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn fsum(n: i64) -> f64 {
@@ -2082,11 +2062,9 @@ fn jit_runs_a_mixed_int_float_loop() {
             s
         }
         fn main() { std::io::println(\"{}\", fsum(5)); }";
-    assert_eq!(run(src), Ok("10\n".into())); // 2.0 * 5
-    assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
-        "fsum should have run as native JIT code"
-    );
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("10\n".into())); // 2.0 * 5
+    assert!(any_compiled(&vm), "fsum should have run as native JIT code");
 }
 
 #[cfg(feature = "jit")]
@@ -2109,41 +2087,36 @@ fn jit_float_ordered_comparison_matches_normal_and_nan() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_compiles_a_float_function_that_calls() {
-    use std::sync::atomic::Ordering;
     // `uses` touches f64 *and* calls `helper`; both compile and the call is a
     // direct native call passing/returning f64. (The old "float + call" cut
     // used to force this to interpret.)
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn helper(x: f64) -> f64 { x + 1.0 }
         #[jit(always)]
         fn uses(x: f64) -> f64 { helper(x) * 2.0 }
         fn main() { std::io::println(\"{}\", uses(3.0)); }";
-    assert_eq!(run(src), Ok("8\n".into())); // (3+1) * 2
-    assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
-        "uses should have run as native JIT code"
-    );
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("8\n".into())); // (3+1) * 2
+    assert!(any_compiled(&vm), "uses should have run as native JIT code");
 }
 
 #[cfg(feature = "jit")]
 #[test]
 fn jit_float_result_through_the_trampoline() {
-    use std::sync::atomic::Ordering;
     // `describe` uses a string constant, so it isn't in the kernel and is
     // reached through the trampoline — but it returns f64, so the trampoline
     // carries the f64 result back into the compiled `uses`.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn describe(x: f64) -> f64 { let s = \"hi\"; x + 1.0 }
         #[jit(always)]
         fn uses(x: f64) -> f64 { describe(x) * 2.0 }
         fn main() { std::io::println(\"{}\", uses(3.0)); }";
-    assert_eq!(run(src), Ok("8\n".into())); // (3+1) * 2
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("8\n".into())); // (3+1) * 2
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "uses should have run as native JIT code (describe via trampoline)"
     );
 }
@@ -2178,9 +2151,7 @@ fn jit_example_f32_dot_runs() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_numeric_intrinsics() {
-    use std::sync::atomic::Ordering;
     // `to_float` + the native float ops, all compiled.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn go(n: i64, x: f64) -> f64 {
@@ -2188,22 +2159,18 @@ fn jit_runs_numeric_intrinsics() {
         }
         fn main() { let neg = 0.0 - 4.0; std::io::println(\"{}\", go(2, 9.0) + neg.abs()); }";
     // 2 + 3 + 9 + 9 + 9 (+ |-4| = 4) = 36
-    assert_eq!(run(src), Ok("36\n".into()));
-    assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
-        "go should have run as native JIT code"
-    );
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("36\n".into()));
+    assert!(any_compiled(&vm), "go should have run as native JIT code");
 }
 
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_heap_method_calls() {
-    use std::sync::atomic::Ordering;
     // A heap receiver (`s`) and heap arg (`needle`) passed to method dispatch
     // through the VM, with native (bool/int) results — all compiled. The result
     // types are inferred from use (`contains` -> the `if` condition -> bool;
     // `len` -> the i64 return).
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn describe(s: str, needle: str) -> i64 {
@@ -2212,9 +2179,10 @@ fn jit_runs_compiled_heap_method_calls() {
         fn main() {
             std::io::println(\"{} {}\", describe(\"hello\", \"ell\"), describe(\"hi\", \"zz\"));
         }";
-    assert_eq!(run(src), Ok("5 0\n".into()));
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("5 0\n".into()));
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "describe should have run as native JIT code"
     );
 }
@@ -2222,30 +2190,24 @@ fn jit_runs_compiled_heap_method_calls() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_native_receiver_methods() {
-    use std::sync::atomic::Ordering;
     // `i64::min`/`max` aren't inline intrinsics, so they dispatch through the
     // same method trampoline (native receiver, native args/result).
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn f(a: i64, b: i64) -> i64 { a.min(b) + a.max(b) }
         fn main() { std::io::println(\"{}\", f(3, 8)); }";
-    assert_eq!(run(src), Ok("11\n".into())); // 3 + 8
-    assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
-        "f should have run as native JIT code"
-    );
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("11\n".into())); // 3 + 8
+    assert!(any_compiled(&vm), "f should have run as native JIT code");
 }
 
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_heap_result_chain() {
-    use std::sync::atomic::Ordering;
     // Owned heap results and chaining: `to_upper()`/`trim()` return owned heap
     // temporaries (in the spill area), consumed by a further method; a string
     // literal is an owned heap temp too. All compiled, native (int/bool) final
     // results.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn upper_len(s: str) -> i64 { s.to_upper().len() }
@@ -2257,9 +2219,10 @@ fn jit_runs_compiled_heap_result_chain() {
             std::io::println(\"{} {} {} {}\",
                 upper_len(\"hello\"), shouts(\"hello world\"), shouts(\"bye\"), trimmed(\"  hi  \"));
         }";
-    assert_eq!(run(src), Ok("5 true false 2\n".into()));
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("5 true false 2\n".into()));
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "the heap-chain functions should run as native JIT code"
     );
 }
@@ -2267,11 +2230,9 @@ fn jit_runs_compiled_heap_result_chain() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_heap_temp_reassigned_in_a_loop() {
-    use std::sync::atomic::Ordering;
     // An owned heap temporary reassigned every iteration reuses one spill slot,
     // so the store must drop the previous value (no leak, no double free), and
     // the final live value is dropped on the normal return.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn acc(s: str, n: i64) -> i64 {
@@ -2285,8 +2246,9 @@ fn jit_heap_temp_reassigned_in_a_loop() {
             total
         }
         fn main() { std::io::println(\"{}\", acc(\"abc\", 1000)); }";
-    assert_eq!(run(src), Ok("3000\n".into())); // 1000 * len("ABC")
-    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("3000\n".into())); // 1000 * len("ABC")
+    assert!(any_compiled(&vm));
 }
 
 #[cfg(feature = "jit")]
@@ -2306,12 +2268,10 @@ fn jit_heap_result_raise_matches_interpreter() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_heap_returns() {
-    use std::sync::atomic::Ordering;
     // A function that *returns* a heap `Value` (`-> str`) is compiled: the inner
     // clones the returned register into the result slot and the wrapper skips
     // boxing. Covers an owned-slot return (`to_upper()` / a chain), a
     // borrowed-param return (`s`), and a string-literal return.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn shout(s: str) -> str { s.to_upper() }
@@ -2327,9 +2287,10 @@ fn jit_runs_compiled_heap_returns() {
             std::io::println(\"{} {} [{}] [{}] {}\",
                 shout(\"hi\"), echo(\"ok\"), trimmed(\"  x  \"), chain(\"  hi  \"), greeting());
         }";
-    assert_eq!(run(src), Ok("HI ok [x] [HI] hi\n".into()));
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("HI ok [x] [HI] hi\n".into()));
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "the heap-returning functions should run as native JIT code"
     );
 }
@@ -2353,11 +2314,9 @@ fn jit_heap_return_raise_matches_interpreter() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_int_casts() {
-    use std::sync::atomic::Ordering;
     // An `as` between integer widths compiles to a checked native conversion:
     // narrowing (`i64 as i32`), a narrow→widen round trip (`(n as u8) as i64`),
     // and casts inside a loop. In-range values round-trip exactly.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn narrow(n: i64) -> i32 { n as i32 }
@@ -2376,9 +2335,10 @@ fn jit_runs_compiled_int_casts() {
         fn main() {
             std::io::println(\"{} {} {}\", narrow(300), roundtrip(70), sum_bytes(10));
         }";
-    assert_eq!(run(src), Ok("300 70 45\n".into())); // sum 0..9 = 45
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("300 70 45\n".into())); // sum 0..9 = 45
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "the cast functions should run as native JIT code"
     );
 }
@@ -2440,11 +2400,9 @@ fn jit_int_to_float_cast_falls_back() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_heap_operators() {
-    use std::sync::atomic::Ordering;
     // Binary operators on heap operands dispatch to the VM: string `+`
     // (an owned heap result), a chain through a method, and comparisons
     // (a native bool result).
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn cat(a: str, b: str) -> str { a + b }
@@ -2455,9 +2413,10 @@ fn jit_runs_compiled_heap_operators() {
         fn main() {
             std::io::println(\"{} {} {}\", cat(\"foo\", \"bar\"), cat_len(\"foo\", \"bar\"), less(\"apple\", \"banana\"));
         }";
-    assert_eq!(run(src), Ok("foobar 6 true\n".into()));
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("foobar 6 true\n".into()));
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "the heap-operator functions should run as native JIT code"
     );
 }
@@ -2494,10 +2453,8 @@ fn jit_heap_binary_raise_matches_interpreter() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_field_reads() {
-    use std::sync::atomic::Ordering;
     // A field read dispatches to `Interp::field`: a numeric field is a native
     // result, a string field an owned heap result (and can chain into a method).
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         struct Point { x: i64 y: i64 }
         struct Named { label: str n: i64 }
@@ -2512,9 +2469,10 @@ fn jit_runs_compiled_field_reads() {
             let nm = Named { label: \"hello\", n: 7 };
             std::io::println(\"{} {} {}\", sum(p), label(nm), label_len(nm));
         }";
-    assert_eq!(run(src), Ok("42 hello 5\n".into()));
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("42 hello 5\n".into()));
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "the field-reading functions should run as native JIT code"
     );
 }
@@ -2522,10 +2480,8 @@ fn jit_runs_compiled_field_reads() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_field_read_in_a_loop() {
-    use std::sync::atomic::Ordering;
     // A heap field read every iteration reuses one spill slot (the owned clone's
     // store drops the previous value); the final live value drops on return.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         struct Named { label: str n: i64 }
         #[jit(always)]
@@ -2543,19 +2499,18 @@ fn jit_field_read_in_a_loop() {
             let nm = Named { label: \"abcd\", n: 0 };
             std::io::println(\"{}\", total(nm, 1000));
         }";
-    assert_eq!(run(src), Ok("4000\n".into())); // 1000 * len("abcd")
-    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("4000\n".into())); // 1000 * len("abcd")
+    assert!(any_compiled(&vm));
 }
 
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_index_reads() {
-    use std::sync::atomic::Ordering;
     // An index read (by a native integer) dispatches to the VM's `index`: a
     // `[i64]` element is a native result, a `[str]` element an owned heap
     // result. (A range-slice index drags in an unsupported `Range` construction,
     // so those functions still fall back — not exercised here.)
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn nth(xs: [i64], i: i64) -> i64 { xs[i] }
@@ -2566,9 +2521,10 @@ fn jit_runs_compiled_index_reads() {
             let ws = [\"a\", \"bb\", \"ccc\"];
             std::io::println(\"{} {} {}\", nth(xs, 0), nth(xs, 2), word(ws, 1));
         }";
-    assert_eq!(run(src), Ok("10 30 bb\n".into()));
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("10 30 bb\n".into()));
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "the index-reading functions should run as native JIT code"
     );
 }
@@ -2588,11 +2544,9 @@ fn jit_index_out_of_range_matches_interpreter() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_index_heap_element_in_a_loop() {
-    use std::sync::atomic::Ordering;
     // A heap element (a `[str]` element) read every iteration reuses one spill
     // slot; the store drops the previous value and the final one drops on
     // return.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "#[jit(always)]
         fn count(xs: [str], k: i64) -> i64 {
             let total = 0;
@@ -2605,17 +2559,16 @@ fn jit_index_heap_element_in_a_loop() {
             total
         }
         fn main() { let xs = [\"abcd\", \"e\"]; std::io::println(\"{}\", count(xs, 1000)); }";
-    assert_eq!(run(src), Ok("4000\n".into())); // 1000 * len("abcd")
-    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("4000\n".into())); // 1000 * len("abcd")
+    assert!(any_compiled(&vm));
 }
 
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_index_assignment() {
-    use std::sync::atomic::Ordering;
     // `xs[i] = v` dispatches to the VM's `set_index`; the list mutates through
     // its shared `Arc`, so the change is visible to the caller afterwards.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn setit(xs: [i64], i: i64, v: i64) { xs[i] = v }
@@ -2624,9 +2577,10 @@ fn jit_runs_compiled_index_assignment() {
             setit(xs, 1, 99);
             std::io::println(\"{} {} {}\", xs[0], xs[1], xs[2]);
         }";
-    assert_eq!(run(src), Ok("1 99 3\n".into()));
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("1 99 3\n".into()));
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "the index-assigning function should run as native JIT code"
     );
 }
@@ -2646,11 +2600,9 @@ fn jit_index_assignment_out_of_range_matches_interpreter() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_collection_literals() {
-    use std::sync::atomic::Ordering;
     // List/tuple/map literals build an owned heap value from marshalled item
     // cells (a nested heap element — a `[str]` — included), dispatched to the
     // VM's constructors.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn mklist(a: i64, b: i64) -> [i64] { [a, b, a + b] }
@@ -2663,12 +2615,10 @@ fn jit_runs_compiled_collection_literals() {
         fn main() {
             std::io::println(\"{} {} {} {}\", mklist(3, 4), mkwords(), mkmap(1), mkempty());
         }";
-    assert_eq!(
-        run(src),
-        Ok("[3, 4, 7] [\"x\", \"y\"] #{\"a\": 1} []\n".into())
-    );
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("[3, 4, 7] [\"x\", \"y\"] #{\"a\": 1} []\n".into()));
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "the literal-building functions should run as native JIT code"
     );
 }
@@ -2689,10 +2639,8 @@ fn jit_map_literal_bad_key_matches_interpreter() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_list_literal_in_a_loop() {
-    use std::sync::atomic::Ordering;
     // A list literal built every iteration reuses one spill slot; the store
     // drops the previous list and the final one drops on return.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "#[jit(always)]
         fn total(k: i64) -> i64 {
             let sum = 0;
@@ -2705,21 +2653,20 @@ fn jit_list_literal_in_a_loop() {
             sum
         }
         fn main() { std::io::println(\"{}\", total(1000)); }";
-    assert_eq!(run(src), Ok("3000\n".into())); // 1000 * len == 3
-    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("3000\n".into())); // 1000 * len == 3
+    assert!(any_compiled(&vm));
 }
 
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_field_assignment() {
-    use std::sync::atomic::Ordering;
     // `base.field = value` dispatches to `set_field` and stores the updated
     // struct into the dst's slot. For an in-place mutation of a struct *param*
     // (dst == base), the param is promoted to a slot clone-initialised at entry
     // — so the function mutates its own by-value copy and the caller's struct is
     // unchanged, exactly as in the interpreter. A string field value is a heap
     // value marshalled across.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         struct Point { x: i64 y: i64 }
         struct Named { label: str n: i64 }
@@ -2734,9 +2681,10 @@ fn jit_runs_compiled_field_assignment() {
             // `p.x` is still 1: `bump` mutated its own copy (structs are by-value).
             std::io::println(\"{} {} {}\", r, p.x, relabel(nm));
         }";
-    assert_eq!(run(src), Ok("103 1 new\n".into()));
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("103 1 new\n".into()));
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "the field-assigning functions should run as native JIT code"
     );
 }
@@ -2744,11 +2692,9 @@ fn jit_runs_compiled_field_assignment() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_field_assignment_in_a_loop() {
-    use std::sync::atomic::Ordering;
     // Repeatedly reassigning a struct field reuses the promoted param's one
     // slot: each `set_field` store drops the previous struct, the final one
     // drops on return.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         struct Acc { total: i64 }
         #[jit(always)]
@@ -2761,18 +2707,17 @@ fn jit_field_assignment_in_a_loop() {
             a.total
         }
         fn main() { let a = Acc { total: 0 }; std::io::println(\"{}\", run(a, 1000)); }";
-    assert_eq!(run(src), Ok("499500\n".into())); // sum 0..1000
-    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("499500\n".into())); // sum 0..1000
+    assert!(any_compiled(&vm));
 }
 
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_bytes_literals() {
-    use std::sync::atomic::Ordering;
     // A bytes literal is an owned heap value built by emitting its bytes as
     // immediate stores into a stack buffer the VM copies out (including
     // non-printable bytes and the empty literal).
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn lit() -> bytes { b\"hi\" }
@@ -2783,9 +2728,10 @@ fn jit_runs_compiled_bytes_literals() {
         fn main() {
             std::io::println(\"{} {} {}\", lit(), blen(), empty());
         }";
-    assert_eq!(run(src), Ok("b\"hi\" 5 b\"\"\n".into()));
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("b\"hi\" 5 b\"\"\n".into()));
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "the bytes-literal functions should run as native JIT code"
     );
 }
@@ -2793,12 +2739,10 @@ fn jit_runs_compiled_bytes_literals() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_collection_loops() {
-    use std::sync::atomic::Ordering;
     // A `for x in <collection>` (not an integer range) builds a heap iterator
     // into an owned slot; each `Next` advances it, binding the item (native or
     // heap). Covers a native item (sum of ints), a heap item (string concat),
     // an unused heap item (char count), and a native item from bytes.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn sum(xs: [i64]) -> i64 { let t = 0; for x in xs { t = t + x; } t }
@@ -2813,9 +2757,10 @@ fn jit_runs_compiled_collection_loops() {
                 sum([1, 2, 3, 4, 5]), joined([\"a\", \"b\", \"c\"]),
                 nchars(\"hello\"), sumb(b\"\\x01\\x02\\x03\"));
         }";
-    assert_eq!(run(src), Ok("15 abc 5 6\n".into()));
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("15 abc 5 6\n".into()));
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "the collection-loop functions should run as native JIT code"
     );
 }
@@ -2823,9 +2768,7 @@ fn jit_runs_compiled_collection_loops() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_nested_collection_loops() {
-    use std::sync::atomic::Ordering;
     // Two iterators live at once (an outer and an inner), each in its own slot.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "#[jit(always)]
         fn pairs(xs: [i64], ys: [i64]) -> i64 {
             let total = 0;
@@ -2838,8 +2781,9 @@ fn jit_nested_collection_loops() {
         }
         fn main() { std::io::println(\"{}\", pairs([1, 2, 3], [10, 20])); }";
     // (1+2+3) * (10+20) = 6 * 30 = 180.
-    assert_eq!(run(src), Ok("180\n".into()));
-    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("180\n".into()));
+    assert!(any_compiled(&vm));
 }
 
 #[cfg(feature = "jit")]
@@ -2858,12 +2802,10 @@ fn jit_collection_loop_non_iterable_matches_interpreter() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_dynamic_calls() {
-    use std::sync::atomic::Ordering;
     // A dynamic call `callee(args)` — the callee is a fn value (a parameter) or
     // a local closure. The caller stays JIT'd; the callee runs via the VM's
     // `call_value`. Covers a native result, a nested call, a local closure, and
     // a heap result.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn apply(f: fn(i64) -> i64, x: i64) -> i64 { f(x) }
@@ -2879,9 +2821,10 @@ fn jit_runs_compiled_dynamic_calls() {
             std::io::println(\"{} {} {} {}\",
                 apply(inc, 41), twice(inc, 10), local(), tag(shout, \"hi\"));
         }";
-    assert_eq!(run(src), Ok("42 12 15 hi!\n".into()));
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("42 12 15 hi!\n".into()));
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "the dynamic-call functions should run as native JIT code"
     );
 }
@@ -2905,9 +2848,7 @@ fn jit_dynamic_call_raise_matches_interpreter() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_dynamic_call_in_a_loop() {
-    use std::sync::atomic::Ordering;
     // A fn value called every iteration; the native i64 result accumulates.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "#[jit(always)]
         fn sum_apply(f: fn(i64) -> i64, n: i64) -> i64 {
             let total = 0;
@@ -2921,18 +2862,17 @@ fn jit_dynamic_call_in_a_loop() {
         fn dbl(n: i64) -> i64 { n * 2 }
         fn main() { std::io::println(\"{}\", sum_apply(dbl, 1000)); }";
     // sum of 2*i for i in 0..1000 = 2 * (999*1000/2) = 999000.
-    assert_eq!(run(src), Ok("999000\n".into()));
-    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("999000\n".into()));
+    assert!(any_compiled(&vm));
 }
 
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_range_slices() {
-    use std::sync::atomic::Ordering;
     // A range used as a slice bound (`s[a..b]`) builds a `Value::range` into an
     // owned slot; the existing `Index` helper slices. Covers a string, a list,
     // open-ended and inclusive bounds, and dynamic (register) bounds.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn s_mid(s: str) -> str { s[1..3] }
@@ -2949,12 +2889,13 @@ fn jit_runs_compiled_range_slices() {
                 l_incl([10, 20, 30, 40, 50]),
                 l_dyn([10, 20, 30, 40, 50], 1, 4));
         }";
+    let (out, vm) = run_and_vm(src);
     assert_eq!(
-        run(src),
+        out,
         Ok("el [30, 40, 50] [20, 30, 40] [20, 30, 40]\n".into())
     );
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "the range-slice functions should run as native JIT code"
     );
 }
@@ -2976,10 +2917,8 @@ fn jit_range_slice_out_of_range_matches_interpreter() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_range_slice_in_a_loop() {
-    use std::sync::atomic::Ordering;
     // A slice built every iteration reuses one range slot and one list slot;
     // each store drops the previous value and the last drops on return.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "#[jit(always)]
         fn sum_tails(xs: [i64], n: i64) -> i64 {
             let total = 0;
@@ -2991,19 +2930,18 @@ fn jit_range_slice_in_a_loop() {
             total
         }
         fn main() { std::io::println(\"{}\", sum_tails([10, 20, 30, 40], 1000)); }";
-    assert_eq!(run(src), Ok("2000\n".into())); // 1000 * 2
-    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("2000\n".into())); // 1000 * 2
+    assert!(any_compiled(&vm));
 }
 
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_closures() {
-    use std::sync::atomic::Ordering;
     // A closure is an owned heap value: its captures are marshalled as
     // trampoline cells and the VM builds a `Value::closure` from the current
     // function's `closures[idx]`. Passed to a method (here `filter`), the body
     // runs interpreted — but building the closure stays native.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn evens(xs: [i64]) -> [i64] { xs.filter(|x| x % 2 == 0) }
@@ -3013,9 +2951,10 @@ fn jit_runs_compiled_closures() {
             std::io::println(\"{}\", evens([1, 2, 3, 4, 5, 6]));
             std::io::println(\"{}\", above([1, 5, 2, 9, 3], 3));
         }";
-    assert_eq!(run(src), Ok("[2, 4, 6]\n[5, 9]\n".into()));
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("[2, 4, 6]\n[5, 9]\n".into()));
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "the closure-building functions should run as native JIT code"
     );
 }
@@ -3023,11 +2962,9 @@ fn jit_runs_compiled_closures() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_closure_built_in_a_loop() {
-    use std::sync::atomic::Ordering;
     // A closure built every iteration reuses one spill slot; the store drops the
     // previous value and the final one drops on return. The capture (`hi`)
     // changes each iteration, so each closure sees its own captured value.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "#[jit(always)]
         fn count_below(xs: [i64], k: i64) -> i64 {
             let total = 0;
@@ -3040,17 +2977,16 @@ fn jit_closure_built_in_a_loop() {
         }
         fn main() { std::io::println(\"{}\", count_below([0, 1, 2], 3)); }";
     // hi=0 → 0 below; hi=1 → {0}=1; hi=2 → {0,1}=2. Total 3.
-    assert_eq!(run(src), Ok("3\n".into()));
-    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("3\n".into()));
+    assert!(any_compiled(&vm));
 }
 
 #[cfg(feature = "jit")]
 #[test]
 fn jit_bytes_literal_in_a_loop() {
-    use std::sync::atomic::Ordering;
     // A bytes literal built every iteration reuses one spill slot; the store
     // drops the previous value and the final one drops on return.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "#[jit(always)]
         fn total(k: i64) -> i64 {
             let sum = 0;
@@ -3063,18 +2999,17 @@ fn jit_bytes_literal_in_a_loop() {
             sum
         }
         fn main() { std::io::println(\"{}\", total(1000)); }";
-    assert_eq!(run(src), Ok("4000\n".into())); // 1000 * 4
-    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("4000\n".into())); // 1000 * 4
+    assert!(any_compiled(&vm));
 }
 
 #[cfg(feature = "jit")]
 #[test]
 fn jit_heap_concat_in_a_loop() {
-    use std::sync::atomic::Ordering;
     // An owned heap value produced by `+` every iteration reuses one spill slot,
     // so the store must drop the previous value (no leak / double free), and the
     // final live value is dropped on return.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "#[jit(always)]
         fn repeat_len(s: str, n: i64) -> i64 {
             let total = 0;
@@ -3087,8 +3022,9 @@ fn jit_heap_concat_in_a_loop() {
             total
         }
         fn main() { std::io::println(\"{}\", repeat_len(\"hi\", 1000)); }";
-    assert_eq!(run(src), Ok("3000\n".into())); // 1000 * len("hi!")
-    assert!(crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before);
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("3000\n".into())); // 1000 * len("hi!")
+    assert!(any_compiled(&vm));
 }
 
 #[cfg(feature = "jit")]
@@ -3155,49 +3091,46 @@ fn jit_float_round_is_half_away_from_zero() {
 
 #[cfg(feature = "jit")]
 #[test]
-fn jit_int_abs_falls_back_and_is_correct() {
-    // `Int::abs` raises on overflow, so it's deliberately NOT a kernel
-    // intrinsic: the function falls back to the interpreter. (Were it wrongly
-    // accepted, codegen would emit `fabs` on an i64 and the compile would fail,
-    // still falling back — so this asserts the result, which must be correct
-    // either way. The analysis-level rejection is covered by a unit test. The
-    // global `JIT_RUNS` counter can't prove non-execution under parallel tests.)
+fn jit_int_abs_compiles_via_trampoline_and_is_correct() {
+    // `Int::abs` isn't a kernel intrinsic (it raises on overflow), but it still
+    // compiles through the general method trampoline, which dispatches to the VM
+    // (so the VM handles the `i64::MIN` raise). The compiled result must match
+    // the interpreter.
     let src = "
         #[jit(always)]
         fn f(n: i64) -> i64 { n.abs() }
         fn main() { let neg = 0 - 5; std::io::println(\"{}\", f(neg)); }";
-    assert_eq!(run(src), Ok("5\n".into()));
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("5\n".into()));
+    assert!(
+        compiled_fn(&vm, "f"),
+        "n.abs() compiles via the method trampoline"
+    );
 }
 
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_float_remainder() {
-    use std::sync::atomic::Ordering;
     // Float `%` compiles to a helper (no native frem). The result takes the
     // sign of the dividend (Rust `%`), and `% 0.0` is NaN — not a raise, unlike
     // integer `% 0`.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let prog = |a: &str, b: &str| {
         format!(
             "#[jit(always)] fn f(a: f64, b: f64) -> f64 {{ a % b }} \
              fn main() {{ std::io::println(\"{{}}\", f({a}, {b})); }}"
         )
     };
-    assert_eq!(run(&prog("5.5", "2.0")), Ok("1.5\n".into()));
+    let (out, vm) = run_and_vm(&prog("5.5", "2.0"));
+    assert_eq!(out, Ok("1.5\n".into()));
     assert_eq!(run(&prog("0.0 - 5.5", "2.0")), Ok("-1.5\n".into()));
     assert!(run(&prog("5.5", "0.0")).is_ok()); // NaN, not an error
-    assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
-        "f should have run as native JIT code"
-    );
+    assert!(any_compiled(&vm), "f should have run as native JIT code");
 }
 
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_a_compiled_for_range_loop() {
-    use std::sync::atomic::Ordering;
     // `for i in 0..n` folds the heap iterator into a native counter.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn sum(n: i64) -> i64 {
@@ -3206,11 +3139,9 @@ fn jit_runs_a_compiled_for_range_loop() {
             s
         }
         fn main() { std::io::println(\"{}\", sum(100)); }";
-    assert_eq!(run(src), Ok("4950\n".into())); // 0 + 1 + ... + 99
-    assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
-        "sum should have run as native JIT code"
-    );
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("4950\n".into())); // 0 + 1 + ... + 99
+    assert!(any_compiled(&vm), "sum should have run as native JIT code");
 }
 
 #[cfg(feature = "jit")]
@@ -3250,19 +3181,15 @@ fn jit_for_range_with_break_and_continue() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_narrow_int_arithmetic() {
-    use std::sync::atomic::Ordering;
     // u32 multiply wraps at 2^32, matching the interpreter.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn f(a: u32, b: u32) -> u32 { a * b }
         fn main() { std::io::println(\"{}\", f(100000, 100000)); }";
     // 100000 * 100000 = 10_000_000_000 -> wraps mod 2^32 = 1410065408
-    assert_eq!(run(src), Ok("1410065408\n".into()));
-    assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
-        "f should have run as native JIT code"
-    );
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("1410065408\n".into()));
+    assert!(any_compiled(&vm), "f should have run as native JIT code");
 }
 
 #[cfg(feature = "jit")]
@@ -3285,27 +3212,21 @@ fn jit_narrow_signed_vs_unsigned() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_usize_round_trips() {
-    use std::sync::atomic::Ordering;
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn f(n: usize) -> usize { n + 1 }
         fn main() { std::io::println(\"{}\", f(41)); }";
-    assert_eq!(run(src), Ok("42\n".into()));
-    assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
-        "f should have run as native JIT code"
-    );
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("42\n".into()));
+    assert!(any_compiled(&vm), "f should have run as native JIT code");
 }
 
 #[cfg(feature = "jit")]
 #[test]
 fn jit_bool_returning_function_boxes_a_bool() {
-    use std::sync::atomic::Ordering;
     // A `-> bool` function must box its result as `Value::Bool`, not an int, so
     // the caller can use it as a condition. (Regression: the JIT held a bool as
     // a 0/1 i64 and used to box it as an integer, which broke `if is_prime(n)`.)
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn is_even(n: i64) -> bool { n % 2 == 0 }
@@ -3315,9 +3236,10 @@ fn jit_bool_returning_function_boxes_a_bool() {
             while i < 4 { s = s + (if is_even(i) { \"e\" } else { \"o\" }); i = i + 1; }
             std::io::println(\"{}\", s);
         }";
-    assert_eq!(run(src), Ok("eoeo\n".into()));
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("eoeo\n".into()));
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
+        any_compiled(&vm),
         "is_even should have run as native JIT code"
     );
 }
@@ -3325,11 +3247,8 @@ fn jit_bool_returning_function_boxes_a_bool() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_adaptive_compiles_a_hot_unannotated_function() {
-    use std::sync::atomic::Ordering;
-    // No `#[jit]` attribute: calling it many times should auto-compile it. The
-    // ~400 native runs dwarf the handful other parallel tests add, so a large
-    // `JIT_RUNS` delta reliably means *this* function went native.
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
+    // No `#[jit]` attribute: calling it many times (past the hotness threshold)
+    // should auto-compile it, so it lands in this VM's compiled-code table.
     let src = "
         fn hot(n: i64) -> i64 { n * n + 1 }
         fn main() {
@@ -3339,9 +3258,10 @@ fn jit_adaptive_compiles_a_hot_unannotated_function() {
             std::io::println(\"{}\", acc);
         }";
     // sum i*i+1 for i in 0..499 = 41541750 + 500
-    assert_eq!(run(src), Ok("41542250\n".into()));
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("41542250\n".into()));
     assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) - before >= 300,
+        any_compiled(&vm),
         "a function called 500x with no #[jit] should auto-compile and run native"
     );
 }
@@ -3349,19 +3269,15 @@ fn jit_adaptive_compiles_a_hot_unannotated_function() {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_compiled_f32_arithmetic() {
-    use std::sync::atomic::Ordering;
     // All-f32 arithmetic (a float literal would be f64, mixing types and
     // falling back, so the body uses only the f32 parameters).
-    let before = crate::interp::JIT_RUNS.load(Ordering::Relaxed);
     let src = "
         #[jit(always)]
         fn f(a: f32, b: f32) -> f32 { a * b + a }
         fn main() { std::io::println(\"{}\", f(2.0, 3.0)); }";
-    assert_eq!(run(src), Ok("8\n".into())); // 2*3 + 2
-    assert!(
-        crate::interp::JIT_RUNS.load(Ordering::Relaxed) > before,
-        "f should have run as native JIT code"
-    );
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("8\n".into())); // 2*3 + 2
+    assert!(any_compiled(&vm), "f should have run as native JIT code");
 }
 
 #[cfg(feature = "jit")]
