@@ -29,7 +29,7 @@ use cranelift_jit::JITModule;
 use cranelift_module::{FuncId, Linkage, Module};
 use strum::{EnumCount, IntoEnumIterator};
 use xur_bytecode::{
-    BinOpKind, Constant, Function, InstKind, LitElem, Reg, RtType, Terminator, UnOp,
+    BinOpKind, Constant, Function, InstKind, LitElem, RecordFields, Reg, RtType, Terminator, UnOp,
 };
 use xur_span::Symbol;
 
@@ -885,6 +885,13 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
         InstKind::Adt { dst, ctor, fields } => {
             emit_build_adt(b, ctx, vars, *dst, ctor.as_u32(), fields)
         }
+        InstKind::RecordLit { dst, fields } => emit_build_record_lit(b, ctx, vars, *dst, fields),
+        InstKind::Record {
+            dst,
+            ty,
+            variant,
+            fields,
+        } => emit_build_record(b, ctx, vars, *dst, ty.0, *variant, fields),
         // A `check` against a register's own native type is a no-op natively.
         // A heap value's type is checked by the VM; any other `check` is
         // against the register's own native type, a no-op natively.
@@ -1502,6 +1509,22 @@ fn marshal_trampoline_args(
         b.ins().stack_addr(ctx.ptr_ty, args_slot, 0),
         b.ins().stack_addr(ctx.ptr_ty, kinds_slot, 0),
     )
+}
+
+/// Marshals `n` field-name `Symbol` ids into a stack slot of `n` `u32`s
+/// (parallel to a record's value cells), returning its address. The VM reads it
+/// as `*const u32`.
+fn marshal_symbols(b: &mut FunctionBuilder, ctx: InnerCtx<'_>, names: &[u32]) -> Value {
+    let slot = b.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        (names.len().max(1) * 4) as u32,
+        2,
+    ));
+    for (i, &sym) in names.iter().enumerate() {
+        let v = b.ins().iconst(types::I32, sym as i64);
+        b.ins().stack_store(ctx.ptr_ty, v, slot, (i * 4) as i32);
+    }
+    b.ins().stack_addr(ctx.ptr_ty, slot, 0)
 }
 
 /// Reads a trampoline call's native result from its slot, narrowing to the
@@ -2248,6 +2271,98 @@ fn emit_build_adt(
             ctor_v, args_addr, kinds_addr, n_v, slot_ptr, heap.mask, bit_v,
         ],
     );
+    // No `def_var`: the slot holds the value and the variable points at the slot.
+}
+
+/// Builds an owned anonymous record `@{…}` into `dst`'s owned slot. The field
+/// names are marshalled as a parallel `u32` array and the values as cells;
+/// infallible (`Record::new` never fails).
+fn emit_build_record_lit(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    fields: &[(Symbol, Reg)],
+) {
+    let heap = ctx
+        .heap
+        .expect("a record literal implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("a record literal dst is an owned slot");
+    let names: Vec<u32> = fields.iter().map(|(name, _)| name.as_u32()).collect();
+    let values: Vec<Reg> = fields.iter().map(|(_, reg)| *reg).collect();
+    let names_addr = marshal_symbols(b, ctx, &names);
+    let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, &values);
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let n_v = b.ins().iconst(types::I32, fields.len() as i64);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    b.ins().call(
+        ctx.helper(Helper::BuildRecordLit),
+        &[
+            names_addr, args_addr, kinds_addr, n_v, slot_ptr, heap.mask, bit_v,
+        ],
+    );
+    // No `def_var`: the slot holds the value and the variable points at the slot.
+}
+
+/// Builds an owned record of a native type `ty` into `dst`'s owned slot. Named
+/// fields pass a parallel `Symbol` array; positional fields pass a null `names`
+/// pointer. The VM checks the fields against the Rust type's shape and raises on
+/// a mismatch.
+fn emit_build_record(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    ty_id: u32,
+    variant: Option<Symbol>,
+    fields: &RecordFields,
+) {
+    let heap = ctx.heap.expect("a record implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("a record dst is an owned slot");
+    let (names_addr, values): (Value, Vec<Reg>) = match fields {
+        RecordFields::Named(fields) => {
+            let names: Vec<u32> = fields.iter().map(|(name, _)| name.as_u32()).collect();
+            let values = fields.iter().map(|(_, reg)| *reg).collect();
+            (marshal_symbols(b, ctx, &names), values)
+        }
+        // Positional: a null `names` pointer tells the VM to build positionally.
+        RecordFields::Positional(regs) => (b.ins().iconst(ctx.ptr_ty, 0), regs.clone()),
+    };
+    let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, &values);
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let ty_v = b.ins().iconst(types::I32, ty_id as i64);
+    let (variant_v, has_variant) = match variant {
+        Some(sym) => (sym.as_u32() as i64, 1),
+        None => (0, 0),
+    };
+    let variant_v = b.ins().iconst(types::I32, variant_v);
+    let has_v = b.ins().iconst(types::I8, has_variant);
+    let n_v = b.ins().iconst(types::I32, values.len() as i64);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::BuildRecord),
+        &[
+            ctx.interp,
+            ty_v,
+            variant_v,
+            has_v,
+            names_addr,
+            args_addr,
+            kinds_addr,
+            n_v,
+            slot_ptr,
+            heap.mask,
+            bit_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
     // No `def_var`: the slot holds the value and the variable points at the slot.
 }
 

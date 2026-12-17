@@ -590,6 +590,8 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 | InstKind::Map { dst, .. } => Some(dst.0),
                 // An ADT literal `ctor(fields…)` is a freshly-built owned value.
                 InstKind::Adt { dst, .. } => Some(dst.0),
+                // A record literal / native record is a freshly-built owned value.
+                InstKind::RecordLit { dst, .. } | InstKind::Record { dst, .. } => Some(dst.0),
                 // A closure is a freshly-built owned heap value.
                 InstKind::Closure { dst, .. } => Some(dst.0),
                 // A non-loop range is a freshly-built `Value::range`; a folded
@@ -833,6 +835,10 @@ fn register_types(
                     }
                     // A field assignment produces the updated struct (heap).
                     InstKind::SetField { dst, .. } => unify!(dst.0 as usize, NativeTy::Heap),
+                    // A record literal / native record is an owned heap value.
+                    InstKind::RecordLit { dst, .. } | InstKind::Record { dst, .. } => {
+                        unify!(dst.0 as usize, NativeTy::Heap)
+                    }
                     // A pattern-match predicate always produces a bool.
                     InstKind::IsCtor { dst, .. }
                     | InstKind::IsTuple { dst, .. }
@@ -1047,6 +1053,10 @@ fn inst_supported(kind: &InstKind) -> bool {
         // marshalled as cells and the VM builds the owned `Value::adt` into the
         // dst's spill slot. Infallible.
         InstKind::Adt { .. } => true,
+        // An anonymous record `@{…}` (infallible) and a native-typed record
+        // (checked against the Rust shape, fallible): the field names and values
+        // are marshalled and the VM builds the owned record into the dst's slot.
+        InstKind::RecordLit { .. } | InstKind::Record { .. } => true,
         _ => false,
     }
 }

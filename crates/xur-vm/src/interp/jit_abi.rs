@@ -2,10 +2,11 @@
 //! registered with Cranelift by the `HELPER_*` names in `xur_jit`.
 
 use super::{Frame, Interp};
+use crate::records::RecordArgs;
 use std::sync::{Arc, Mutex};
-use xur_resolve::DefId;
-use xur_runtime::{Closure, RunResult, RuntimeError, Value};
-use xur_span::Span;
+use xur_resolve::{DefId, NativeTypeId};
+use xur_runtime::{Closure, Record, RunResult, RuntimeError, Value};
+use xur_span::{Span, Symbol};
 
 /// Reads register `reg`'s integer as its raw `i64` bit pattern — the value
 /// for `i64` and narrower, the low 64 bits for `u64`/`usize`. The compiled
@@ -815,6 +816,89 @@ extern "C" fn build_adt(
     unsafe { jit_store_slot(slot, mask, bit, value) };
 }
 
+/// Reads `n` field-name `Symbol` ids from the parallel `names` array the JIT
+/// marshalled alongside a record's value cells.
+///
+/// # Safety
+/// `names` points at `n` valid `u32`s, as the JIT's marshalling guarantees.
+unsafe fn rebuild_names(names: *const u32, n: u32) -> Vec<Symbol> {
+    (0..n as usize)
+        .map(|i| Symbol::from_u32(unsafe { *names.add(i) }))
+        .collect()
+}
+
+/// Builds an owned anonymous record `@{…}` from `n` field-name `Symbol` ids
+/// (`names`) parallel to `n` marshalled value cells, into owned-heap spill slot
+/// `*slot` (bit `bit` of `*mask` set). Infallible (`Record::new` never fails).
+///
+/// # Safety
+/// `names`/`args`/`kinds` point at `n` valid cells (a heap cell at a live
+/// `*const Value`), as the JIT's marshalling guarantees; `slot`/`mask` as in
+/// [`jit_store_slot`].
+extern "C" fn build_record_lit(
+    names: *const u32,
+    args: *const i64,
+    kinds: *const u32,
+    n: u32,
+    slot: *mut u8,
+    mask: *mut u64,
+    bit: u32,
+) {
+    let values = unsafe { rebuild_args(args, kinds, n) };
+    let names = unsafe { rebuild_names(names, n) };
+    let value = Value::record(Record::new(names.into_iter().zip(values).collect()));
+    // SAFETY: the JIT passes an owned slot + its mask.
+    unsafe { jit_store_slot(slot, mask, bit, value) };
+}
+
+/// Builds an owned record of the native type `ty` (of its `variant` when
+/// `has_variant` != 0), via [`Interp::build_record`] — which checks the fields
+/// against the Rust type's shape and raises a mismatch. A null `names` means the
+/// `n` cells are positional; otherwise they pair with the `names` `Symbol` ids.
+/// On success the record is stored into owned-heap spill slot `*slot`.
+///
+/// # Safety
+/// `interp` is the live `*mut Interp`; `names` (when non-null)/`args`/`kinds`
+/// point at `n` valid cells, as the JIT's marshalling guarantees; `slot`/`mask`
+/// as in [`jit_store_slot`]; `out` is the caller's result slot.
+#[allow(clippy::too_many_arguments)]
+extern "C" fn build_record(
+    interp: *mut u8,
+    ty: u32,
+    variant: u32,
+    has_variant: u8,
+    names: *const u32,
+    args: *const i64,
+    kinds: *const u32,
+    n: u32,
+    slot: *mut u8,
+    mask: *mut u64,
+    bit: u32,
+    out: *mut u8,
+) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let values = unsafe { rebuild_args(args, kinds, n) };
+    let args = if names.is_null() {
+        RecordArgs::Positional(values)
+    } else {
+        let names = unsafe { rebuild_names(names, n) };
+        RecordArgs::Named(names.into_iter().zip(values).collect())
+    };
+    let variant = (has_variant != 0).then(|| Symbol::from_u32(variant));
+    match interp.build_record(NativeTypeId(ty), variant, args) {
+        Ok(value) => {
+            // SAFETY: the JIT passes an owned slot + its mask.
+            unsafe { jit_store_slot(slot, mask, bit, value) };
+            1
+        }
+        Err(e) => {
+            // SAFETY: `out` is the caller's result slot; it returns at once.
+            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+            0
+        }
+    }
+}
+
 /// Builds a collection literal — `coll` selects list (0), tuple (1) or map
 /// (2) — from `n` item cells into owned-heap spill slot `*slot` (bit `bit` of
 /// `*mask` set). A map's cells are interleaved keys and values; a bad map key
@@ -1160,6 +1244,8 @@ pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         (Helper::Project.name(), project as *const u8),
         (Helper::ProjectHeap.name(), project_heap as *const u8),
         (Helper::BuildAdt.name(), build_adt as *const u8),
+        (Helper::BuildRecordLit.name(), build_record_lit as *const u8),
+        (Helper::BuildRecord.name(), build_record as *const u8),
         (Helper::IsCtor.name(), is_ctor as *const u8),
         (Helper::IsTuple.name(), is_tuple as *const u8),
         (Helper::IsList.name(), is_list as *const u8),

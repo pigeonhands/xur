@@ -223,6 +223,21 @@ pub enum Helper {
     /// `(ctor, args, kinds, n, slot, mask, bit)`.
     #[strum(serialize = "xur_jit_build_adt")]
     BuildAdt,
+    /// Builds an owned anonymous record `@{…}` from `n` field-name `Symbol` ids
+    /// (`names`) parallel to `n` marshalled value cells, into spill slot `*slot`
+    /// (bit `bit` of `*mask` set). Infallible. `(names, args, kinds, n, slot,
+    /// mask, bit)`.
+    #[strum(serialize = "xur_jit_build_record_lit")]
+    BuildRecordLit,
+    /// Builds an owned record of the native type `ty` (a `NativeTypeId`), of its
+    /// `variant` (a `Symbol` id) when `has_variant` != 0, checking the fields
+    /// against the Rust type's shape. When `named` (non-null `names`) the `n`
+    /// cells are paired with the `names` `Symbol` ids; otherwise they are
+    /// positional. Stored into spill slot `*slot` (bit `bit` of `*mask` set); a
+    /// shape mismatch raises. `(interp, ty, variant, has_variant, names, args,
+    /// kinds, n, slot, mask, bit, out) -> ok`.
+    #[strum(serialize = "xur_jit_build_record")]
+    BuildRecord,
     /// Positional projection `value.index` (a destructuring bind): element
     /// `index` of a tuple, ADT variant or list, with a *native* result. `value`
     /// is a borrowed `*const Value`; raises "no field {index}" out of range.
@@ -318,6 +333,8 @@ impl Helper {
             Helper::CloneSlot => &[Ptr, Ptr, I32, Ptr],
             Helper::DropValues => &[Ptr, Ptr],
             Helper::BuildAdt => &[I32, Ptr, Ptr, I32, Ptr, Ptr, I32],
+            Helper::BuildRecordLit => &[Ptr, Ptr, Ptr, I32, Ptr, Ptr, I32],
+            Helper::BuildRecord => &[Ptr, I32, I32, I8, Ptr, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::Project => &[Ptr, Ptr, I32, Ptr, I32, Ptr],
             Helper::ProjectHeap => &[Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::IsCtor => &[Ptr, Ptr, I32],
@@ -356,6 +373,7 @@ impl Helper {
             | Helper::CheckType
             | Helper::BuildCollection
             | Helper::SetField
+            | Helper::BuildRecord
             | Helper::Project
             | Helper::ProjectHeap
             | Helper::IsCtor
@@ -376,6 +394,7 @@ impl Helper {
             | Helper::NewBytes
             | Helper::Closure
             | Helper::BuildAdt
+            | Helper::BuildRecordLit
             | Helper::BuildRange
             | Helper::CloneSlot
             | Helper::DropValues

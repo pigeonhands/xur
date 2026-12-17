@@ -2364,6 +2364,55 @@ fn jit_constructs_adt_with_projected_field() {
     assert_eq!(run(jit), run(&interp));
 }
 
+#[test]
+fn jit_example_record_build_runs() {
+    let src = include_str!("../../../example/jit/record_build.xur");
+    assert_eq!(
+        run(src),
+        Ok("{ value: 5, next: 6 }\n4096 16\n4096\n".into())
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_compiles_record_lit() {
+    // An anonymous record `@{…}`: the field names are marshalled as a parallel
+    // array next to the value cells. The `next` field is a projected-free
+    // computed value, exercising native field inference inside a record.
+    let src = "
+        #[jit(always)] fn pair(n: i64) -> record { @{ lo: n, hi: n * 2 } }
+        fn main() { std::io::println(\"{}\", pair(7)); }";
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("{ lo: 7, hi: 14 }\n".into()));
+    assert!(compiled_fn(&vm, "pair"), "pair (RecordLit) should compile");
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_compiles_native_record() {
+    // A native-typed record, both shapes the `Record` instruction takes: named
+    // fields of a reflected struct (null-less `names` array) and a positional
+    // tuple variant of a reflected enum (null `names`). The VM checks the fields
+    // against the Rust shape; JIT must match the interpreter.
+    let jit = "use std::re::{ExportLocation, pe::ImageDataDirectory};
+        #[jit(always)] fn dir(va: i64) -> ImageDataDirectory {
+            ImageDataDirectory { size: 16, virtual_address: va }
+        }
+        #[jit(always)] fn export(a: i64) -> ExportLocation { ExportLocation::Address(a) }
+        fn main() {
+            std::io::println(\"{} {}\", dir(4096).virtual_address, export(0x20).0);
+        }";
+    let interp = jit.replace("#[jit(always)] ", "");
+    let (out, vm) = run_and_vm(jit);
+    assert_eq!(out, Ok("4096 32\n".into()));
+    assert!(compiled_fn(&vm, "dir"), "dir (named Record) should compile");
+    assert!(
+        compiled_fn(&vm, "export"),
+        "export (positional Record) should compile"
+    );
+    assert_eq!(run(jit), run(&interp));
+}
+
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_numeric_intrinsics() {

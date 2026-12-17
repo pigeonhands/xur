@@ -1,0 +1,41 @@
+// JIT: record construction.
+//
+// Two owned-heap builders the JIT now compiles instead of falling back:
+//
+//   * an anonymous record `@{ … }` (the `RecordLit` instruction), built with
+//     a field-name array alongside the value cells; and
+//   * a native-typed record of a Rust type registered by shape (the `Record`
+//     instruction) — named fields (`ImageDataDirectory { … }`) and a tuple
+//     variant (`ExportLocation::Address(…)`), checked against the Rust shape.
+//
+// xur's own structs and enums lower to `Adt` (see adt_build.xur); `Record` is
+// only for reflected native types. Run with `--jit-events` to watch each
+// `#[jit(always)]` function compile.
+
+use std::re::{ExportLocation, pe::ImageDataDirectory};
+
+// RecordLit: a field whose value is computed from a native param still infers
+// natively, so the whole record builds in compiled code.
+#[jit(always)]
+fn tagged(n: i64) -> record {
+    @{ value: n, next: n + 1 }
+}
+
+// Record, named fields of a reflected struct.
+#[jit(always)]
+fn data_dir(va: i64) -> ImageDataDirectory {
+    ImageDataDirectory { size: 16, virtual_address: va }
+}
+
+// Record, a positional tuple variant of a reflected enum.
+#[jit(always)]
+fn export_at(addr: i64) -> ExportLocation {
+    ExportLocation::Address(addr)
+}
+
+fn main() {
+    let io = std::io;
+    io::println("{}", tagged(5));
+    io::println("{} {}", data_dir(4096).virtual_address, data_dir(4096).size);
+    io::println("{}", export_at(0x1000).0);
+}
