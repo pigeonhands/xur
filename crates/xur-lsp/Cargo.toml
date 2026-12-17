@@ -1,0 +1,27 @@
+[package]
+name = "xur-lsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Language server for the Xur language"
+
+[lib]
+name = "xur_lsp"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow.workspace = true
+facet.workspace = true
+tokio.workspace = true
+tower-lsp.workspace = true
+xur-ast.workspace = true
+xur-bytecode.workspace = true
+xur-errors.workspace = true
+xur-resolve.workspace = true
+xur-runtime.workspace = true
+xur-span.workspace = true
+xur-std = { workspace = true, default-features = false }
+
+[dev-dependencies]
+xur-std.workspace = true

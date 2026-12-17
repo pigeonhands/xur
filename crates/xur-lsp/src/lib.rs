@@ -1,4 +1,4 @@
-//! `xur lsp`: the Xur language server.
+//! The Xur language server, run by `xur lsp`.
 
 mod hints;
 mod hover;

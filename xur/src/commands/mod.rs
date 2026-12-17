@@ -1,5 +1,4 @@
 mod debug;
-mod lsp;
 mod run;
 mod stub;
 
@@ -39,7 +38,7 @@ pub fn run(command: Command) -> Result<()> {
             }
         }
         Command::Repl => crate::repl::run(),
-        Command::Lsp => lsp::run(),
+        Command::Lsp => xur_lsp::run(),
         Command::Debug(command) => debug::run(command),
         Command::Stub(command) => stub::run(command),
     }

@@ -5931,11 +5931,10 @@ dependencies = [
  "pprof",
  "procodile",
  "rustyline",
- "tokio",
- "tower-lsp",
  "xur-ast",
  "xur-bytecode",
  "xur-errors",
+ "xur-lsp",
  "xur-parser",
  "xur-resolve",
  "xur-runtime",
@@ -5983,6 +5982,23 @@ dependencies = [
  "xur-bytecode",
  "xur-resolve",
  "xur-span",
+]
+
+[[package]]
+name = "xur-lsp"
+version = "0.1.15"
+dependencies = [
+ "anyhow",
+ "facet",
+ "tokio",
+ "tower-lsp",
+ "xur-ast",
+ "xur-bytecode",
+ "xur-errors",
+ "xur-resolve",
+ "xur-runtime",
+ "xur-span",
+ "xur-std",
 ]
 
 [[package]]
