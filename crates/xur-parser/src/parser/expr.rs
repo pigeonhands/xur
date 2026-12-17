@@ -121,11 +121,16 @@ fn can_begin_expr(kind: TokenKind<'_>) -> bool {
     }
 }
 
-fn mk_expr(kind: ExprKind, span: Span) -> Expr {
-    Expr { kind, span }
-}
-
 impl Parser<'_> {
+    /// A new expression with a fresh [`NodeId`](xur_ast::NodeId).
+    pub(super) fn mk_expr(&mut self, kind: ExprKind, span: Span) -> Expr {
+        Expr {
+            id: self.next_id(),
+            kind,
+            span,
+        }
+    }
+
     pub fn parse_expr(&mut self) -> PResult<Expr> {
         self.parse_expr_res(Restrictions::default())
     }
@@ -148,7 +153,7 @@ impl Parser<'_> {
                 )
                 .with_label(span, "expected condition here"),
             );
-            return Ok(mk_expr(ExprKind::Err, span));
+            return Ok(self.mk_expr(ExprKind::Err, span));
         }
         self.parse_expr_before_block()
     }
@@ -246,10 +251,10 @@ impl Parser<'_> {
                         kind,
                         span: op_span,
                     };
-                    let bin = Expr {
-                        kind: ExprKind::Binary(op, Box::new(lhs.clone()), Box::new(rhs)),
-                        span: op_span,
-                    };
+                    let bin = self.mk_expr(
+                        ExprKind::Binary(op, Box::new(lhs.clone()), Box::new(rhs)),
+                        op_span,
+                    );
                     ExprKind::Assign(Box::new(lhs), Box::new(bin), op_span)
                 }
                 AssocOp::Binary(kind) => {
@@ -261,7 +266,7 @@ impl Parser<'_> {
                     ExprKind::Binary(op, Box::new(lhs), Box::new(rhs))
                 }
             };
-            lhs = mk_expr(kind, lhs_span.to(self.prev_token.span));
+            lhs = self.mk_expr(kind, lhs_span.to(self.prev_token.span));
         }
     }
 
@@ -287,7 +292,7 @@ impl Parser<'_> {
         };
         self.bump();
         let end = self.parse_range_end(Bound::Excluded(Precedence::Range), limits, lo)?;
-        Ok(mk_expr(
+        Ok(self.mk_expr(
             ExprKind::Range(None, end, limits),
             lo.to(self.prev_token.span),
         ))
@@ -320,7 +325,7 @@ impl Parser<'_> {
         if self.token.kind == TokenKind::Star {
             self.bump();
             let operand = self.parse_expr_prefix()?;
-            return Ok(mk_expr(
+            return Ok(self.mk_expr(
                 ExprKind::Deref(Box::new(operand)),
                 lo.to(self.prev_token.span),
             ));
@@ -333,7 +338,7 @@ impl Parser<'_> {
         };
         self.bump();
         let operand = self.parse_expr_prefix()?;
-        Ok(mk_expr(
+        Ok(self.mk_expr(
             ExprKind::Unary(op, Box::new(operand)),
             lo.to(self.prev_token.span),
         ))
@@ -368,7 +373,7 @@ impl Parser<'_> {
             } else {
                 return Ok(expr);
             };
-            expr = mk_expr(kind, lo.to(self.prev_token.span));
+            expr = self.mk_expr(kind, lo.to(self.prev_token.span));
         }
     }
 
@@ -415,7 +420,8 @@ impl Parser<'_> {
                 Some((first, second)) if is_tuple_index(first) && is_tuple_index(second) => {
                     let first = field(first, span.start);
                     let inner_span = receiver.span.to(first.span);
-                    let inner = mk_expr(ExprKind::Field(Box::new(receiver), first), inner_span);
+                    let inner =
+                        self.mk_expr(ExprKind::Field(Box::new(receiver), first), inner_span);
                     ExprKind::Field(Box::new(inner), field(second, first.span.end + 1))
                 }
                 _ => return Err(receiver),
@@ -430,7 +436,7 @@ impl Parser<'_> {
     fn parse_expr_bottom(&mut self) -> PResult<Expr> {
         let lo = self.token.span;
         if let Some(lit) = self.parse_opt_lit() {
-            return Ok(mk_expr(ExprKind::Lit(lit), lo));
+            return Ok(self.mk_expr(ExprKind::Lit(lit), lo));
         }
         let kind = match self.token.kind {
             TokenKind::Ident(_) => {
@@ -493,7 +499,7 @@ impl Parser<'_> {
                 return Err(self.unexpected());
             }
         };
-        Ok(mk_expr(kind, lo.to(self.prev_token.span)))
+        Ok(self.mk_expr(kind, lo.to(self.prev_token.span)))
     }
 
     /// Whether a `{` after a path starts a struct literal: not in the head
@@ -535,7 +541,7 @@ impl Parser<'_> {
                 (this.parse_expr()?, false)
             } else {
                 let path = Path::single(this.next_id(), ident);
-                let expr = mk_expr(ExprKind::Path(path), ident.span);
+                let expr = this.mk_expr(ExprKind::Path(path), ident.span);
                 (expr, true)
             };
             Ok(ExprField {
@@ -615,7 +621,9 @@ impl Parser<'_> {
             } else {
                 ExprKind::Block(Box::new(self.parse_block()?))
             };
-            Ok(Some(Box::new(mk_expr(kind, lo.to(self.prev_token.span)))))
+            Ok(Some(Box::new(
+                self.mk_expr(kind, lo.to(self.prev_token.span)),
+            )))
         } else {
             Ok(None)
         }
@@ -633,14 +641,14 @@ impl Parser<'_> {
         let then_span = then.span;
         let then_arm = Arm {
             pat,
-            body: mk_expr(ExprKind::Block(Box::new(then)), then_span),
+            body: self.mk_expr(ExprKind::Block(Box::new(then)), then_span),
             span: then_span,
         };
         let else_body = match self.parse_else_branch()? {
             Some(els) => *els,
             None => {
                 let span = self.prev_token.span.shrink_to_hi();
-                mk_expr(
+                self.mk_expr(
                     ExprKind::Block(Box::new(Block {
                         stmts: Vec::new(),
                         span,
@@ -731,7 +739,7 @@ impl Parser<'_> {
             FnRetTy::Ty(_) => {
                 let block = self.parse_block()?;
                 let span = block.span;
-                mk_expr(ExprKind::Block(Box::new(block)), span)
+                self.mk_expr(ExprKind::Block(Box::new(block)), span)
             }
             FnRetTy::Default(_) => self.parse_expr_jump_operand()?,
         };

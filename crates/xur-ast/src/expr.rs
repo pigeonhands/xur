@@ -1,9 +1,11 @@
 use xur_span::{Ident, Span};
 
-use crate::{BinOp, Block, FnDecl, Lit, Pat, Path, PathSegment, Precedence, Ty, UnOp};
+use crate::{BinOp, Block, FnDecl, Lit, NodeId, Pat, Path, PathSegment, Precedence, Ty, UnOp};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Expr {
+    /// Identifies the expression, e.g. to record its inferred type.
+    pub id: NodeId,
     pub kind: ExprKind,
     pub span: Span,
 }

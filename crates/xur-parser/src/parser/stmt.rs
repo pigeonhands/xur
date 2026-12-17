@@ -1,6 +1,6 @@
 //! Blocks and statements, with statement-level error recovery.
 
-use xur_ast::{Block, Expr, ExprKind, Local, Stmt, StmtKind};
+use xur_ast::{Block, ExprKind, Local, Stmt, StmtKind};
 use xur_errors::Diag;
 
 use super::{PResult, Parser, Restrictions};
@@ -29,10 +29,7 @@ impl Parser<'_> {
                     self.report(diag);
                     self.recover_stmt();
                     let span = stmt_lo.to(self.prev_token.span);
-                    let err = Box::new(Expr {
-                        kind: ExprKind::Err,
-                        span,
-                    });
+                    let err = Box::new(self.mk_expr(ExprKind::Err, span));
                     stmts.push(Stmt {
                         kind: StmtKind::Expr(err),
                         span,
