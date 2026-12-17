@@ -21,7 +21,7 @@ use crate::ir::{
     Block, BlockId, Constant, Decorator, DefRef, Function, Inst, InstKind, Reg, RtType, Terminator,
     TypeArg,
 };
-use crate::items::{ItemIndex, ItemRef};
+use xur_resolve::{ItemIndex, ItemRef};
 
 /// Lowers the function or constant `def`, or returns `None` if `def` is
 /// neither. A constant lowers to a function without parameters that

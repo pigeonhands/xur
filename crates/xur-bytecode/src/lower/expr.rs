@@ -13,8 +13,8 @@ use xur_span::{Span, Symbol};
 
 use super::{LoopScope, Lowerer};
 use crate::ir::{BlockId, Constant, DefRef, InstKind, RecordFields, Reg, Terminator, TypeArg};
-use crate::items::ItemRef;
 use crate::types::prim_rt_type;
+use xur_resolve::ItemRef;
 
 impl Lowerer<'_> {
     /// Lowers `expr`, returning the register that holds its value.

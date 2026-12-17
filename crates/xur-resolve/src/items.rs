@@ -2,12 +2,12 @@
 
 use std::collections::HashMap;
 
+use crate::{DefId, ModuleIdx, Program, Resolutions};
 use xur_ast::visit::{self, Visitor};
 use xur_ast::{
     Attribute, ConstItem, FieldDef, Fn, Generics, Item, ItemKind, LitKind, MetaItemKind, NodeId,
     Variant, VariantData,
 };
-use xur_resolve::{DefId, ModuleIdx, Program, Resolutions};
 
 /// What lowering needs to know about a definition.
 #[derive(Debug, Clone, Copy)]

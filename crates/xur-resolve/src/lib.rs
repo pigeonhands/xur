@@ -20,6 +20,7 @@ mod def;
 pub(crate) mod expand;
 mod ident;
 mod imports;
+mod items;
 mod lang;
 mod late;
 mod loader;
@@ -45,6 +46,7 @@ use xur_span::{Ident, Symbol};
 
 pub use attributes::{AttrError, AttrInput, AttrLit, AttrTarget, AttributeKind};
 pub use def::{DefData, DefId, DefKind, Definitions, Namespace, PrimTy, Res};
+pub use items::{ItemIndex, ItemRef};
 pub use lang::LangItems;
 pub use loader::{Crate, LoadedModule, ModuleIdx};
 pub use names::{NameRef, names};
