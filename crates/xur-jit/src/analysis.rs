@@ -300,6 +300,10 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 | Terminator::BranchCmp { .. }
                 | Terminator::Return(_)
                 | Terminator::Next { .. }
+                // A failed match and dead-code tails: both raise a catchable
+                // runtime error (see codegen), matching the interpreter.
+                | Terminator::NoMatch
+                | Terminator::Unreachable
         );
         if !term_ok {
             return None;
@@ -727,9 +731,18 @@ fn register_types(
                         }
                     }
                     InstKind::Unary { dst, op, src } => match op {
-                        // `!` is a logical negation (a bool); `~`/`-` keep the
-                        // operand's width (so the two registers share a type).
-                        UnOp::Not => unify!(dst.0 as usize, NativeTy::Bool),
+                        // `!` is a logical negation: both the result and the
+                        // operand are bools (xur's `!` is defined on `bool`
+                        // only). Pinning the source too means a non-bool source
+                        // surfaces as a type conflict (the function then falls
+                        // back, as the interpreter would raise), and a method
+                        // result feeding `!x` marshals as a bool cell rather
+                        // than defaulting to i64. `~`/`-` keep the operand's
+                        // width (so the two registers share a type).
+                        UnOp::Not => {
+                            unify!(dst.0 as usize, NativeTy::Bool);
+                            unify!(src.0 as usize, NativeTy::Bool);
+                        }
                         UnOp::BitNot | UnOp::Neg => equate!(dst.0 as usize, src.0 as usize),
                     },
                     InstKind::Binary { dst, op, lhs, rhs } => {
@@ -880,7 +893,7 @@ fn inst_supported(kind: &InstKind) -> bool {
         // rejected, so the function falls back.
         InstKind::CheckType { ty, .. } => native_ty(ty).is_some(),
         InstKind::Unary {
-            op: UnOp::Neg | UnOp::BitNot,
+            op: UnOp::Neg | UnOp::BitNot | UnOp::Not,
             ..
         } => true,
         // All integer binary ops. Div/Rem raise on a zero divisor and Shl/Shr

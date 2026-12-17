@@ -2150,6 +2150,65 @@ fn jit_example_f32_dot_runs() {
     assert_eq!(run(src), Ok("11\n".into()));
 }
 
+#[test]
+fn jit_example_control_basics_runs() {
+    let src = include_str!("../../../example/jit/control_basics.xur");
+    assert_eq!(run(src), Ok("true\nfalse\n20\n-1\n1\n".into()));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_compiles_logical_not() {
+    // `!` is a native compare-to-zero on a 0/1 bool; `&&` short-circuits through
+    // branches. The whole function compiles.
+    let src = "
+        #[jit(always)]
+        fn neither(a: bool, b: bool) -> bool { !a && !b }
+        fn main() {
+            std::io::println(\"{} {} {}\",
+                neither(false, false), neither(true, false), neither(false, true));
+        }";
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("true false false\n".into()));
+    assert!(compiled_fn(&vm, "neither"), "neither should compile");
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_integer_match_raises_no_match() {
+    // A non-exhaustive integer match: a matched value compiles and runs; an
+    // unmatched one hits the `NoMatch` terminator, which raises the
+    // interpreter's exact message (the JIT and interpreter messages match).
+    let jit = "#[jit(always)]
+        fn classify(n: i64) -> i64 { match n { 1 => 10, 2 => 20, 3 => 30 } }
+        fn main() { std::io::println(\"{}\", classify(ARG)); }";
+    let interp = "fn classify(n: i64) -> i64 { match n { 1 => 10, 2 => 20, 3 => 30 } }
+        fn main() { std::io::println(\"{}\", classify(ARG)); }";
+    // A matched value: compiled, correct.
+    let (out, vm) = run_and_vm(&jit.replace("ARG", "2"));
+    assert_eq!(out, Ok("20\n".into()));
+    assert!(compiled_fn(&vm, "classify"), "classify should compile");
+    // An unmatched value: the compiled NoMatch raises exactly as the
+    // interpreter does.
+    let miss = jit.replace("ARG", "9");
+    assert!(run(&miss).is_err());
+    assert_eq!(run(&miss), run(&interp.replace("ARG", "9")));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_compiles_unreachable_tail() {
+    // Both arms of the `if` return, so the merge block is an `Unreachable` tail.
+    // The JIT compiles it (a raise it never reaches) instead of bailing.
+    let src = "
+        #[jit(always)]
+        fn sign(n: i64) -> i64 { if n > 0 { return 1; } else { return 0 - 1; } }
+        fn main() { std::io::println(\"{} {}\", sign(0 - 5), sign(7)); }";
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("-1 1\n".into()));
+    assert!(compiled_fn(&vm, "sign"), "sign should compile");
+}
+
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_numeric_intrinsics() {

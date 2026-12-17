@@ -555,6 +555,18 @@ pub(crate) fn build_inner(
                         bytecode_blocks[done.0 as usize],
                     );
                 }
+                // A failed pattern match and a dead-code tail both raise a
+                // catchable runtime error with the interpreter's exact message
+                // (see `exec.rs`); `emit_error_return` drops owned slots, leaves
+                // the depth guard, and returns the error flag.
+                Terminator::NoMatch => {
+                    emit_raise(&mut b, ctx, "no pattern matched the value");
+                    emit_error_return(&mut b, ctx);
+                }
+                Terminator::Unreachable => {
+                    emit_raise(&mut b, ctx, "reached code that should be unreachable");
+                    emit_error_return(&mut b, ctx);
+                }
                 _ => unreachable!("is_supported restricts terminators"),
             }
         }
@@ -912,7 +924,12 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
                 UnOp::Neg if ctx.ty(*src).is_float() => b.ins().fneg(s),
                 UnOp::Neg => b.ins().ineg(s),
                 UnOp::BitNot => b.ins().bnot(s),
-                UnOp::Not => unreachable!("Not is not in the integer kernel"),
+                // Logical negation of a 0/1 bool: `s == 0` gives 1 when false,
+                // 0 otherwise, widened back to the i64 a bool register holds.
+                UnOp::Not => {
+                    let bit = b.ins().icmp_imm_u(IntCC::Equal, s, 0);
+                    b.ins().uextend(types::I64, bit)
+                }
             };
             b.def_var(vars[dst.0 as usize], v);
         }
