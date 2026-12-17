@@ -1,0 +1,736 @@
+//! Executing bytecode.
+
+mod exec;
+#[cfg(feature = "jit")]
+pub(crate) mod jit_abi;
+
+use exec::constant_to_value;
+
+use std::cell::{Cell, RefCell};
+use std::sync::{Arc, Mutex};
+
+use xur_bytecode::{
+    Constant, DefRef, Function, InstKind, RecordFields, Reg, RtType, Terminator, TypeArg,
+};
+#[cfg(feature = "jit")]
+use xur_runtime::JitLevel;
+
+use crate::method_cache::{MethodCache, NativeFns};
+use crate::records::RecordArgs;
+use xur_resolve::{DefId, DefKind, ModuleIdx, Res};
+use xur_runtime::{
+    Closure, Range, Record, RunResult, RuntimeError, TypeRef, Value, ValueIter, lock,
+};
+use xur_span::{Span, Symbol};
+
+use crate::Shared;
+
+/// Counts calls that ran JIT-compiled code, so tests can tell native execution
+/// from interpreter fallback.
+#[cfg(all(test, feature = "jit"))]
+pub(crate) static JIT_RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How deeply calls may nest before the program is stopped, rather than
+/// overflowing the interpreter's own stack.
+const MAX_DEPTH: usize = 10_000;
+
+/// A cached named-field layout for one struct/variant: its `DefId` and its
+/// fields as a `&'static` slice (`None` = a positional/tuple ctor, indexed by
+/// number instead). `&'static` because module ASTs live for the process.
+type FieldLayout = (DefId, Option<&'static [xur_ast::FieldDef]>);
+
+/// A cached set of declared field types for one struct/variant: its `DefId`
+/// and one resolved type per field in declaration order (`None` where the
+/// field's type is absent or non-concrete, i.e. not checked on assignment).
+type FieldTypes = (DefId, Box<[Option<RtType>]>);
+
+/// One thread's interpreter.
+pub(crate) struct Interp<'s> {
+    pub(crate) shared: &'s Arc<Shared>,
+    /// The module of the function running, for module-relative imports.
+    pub(crate) module: Option<ModuleIdx>,
+    /// The type arguments of the native function being called.
+    pub(crate) native_type_args: Vec<TypeRef>,
+    depth: usize,
+    /// The `?` locations an in-flight error has propagated through, with the
+    /// call depth each fired at, innermost first. Only recorded while the
+    /// program's tracing is on; read if an error reaches `main`.
+    try_trail: Vec<(usize, Span)>,
+    /// Registers from the last completed `run`, so `call_closure` can write
+    /// back mutated captures.
+    last_regs: Option<Vec<Value>>,
+    /// Freed register files, reused across calls instead of allocating a fresh
+    /// `Vec` per call. Calls form a LIFO stack on one interpreter, so this
+    /// bounds register-file allocations by recursion depth, not call count.
+    reg_pool: Vec<Vec<Value>>,
+    /// One-entry cache of the most recently looked-up lowered function, so a
+    /// hot or recursive call to the same `def` skips the `shared.code`
+    /// RwLock + HashMap each time (100% hit for self-recursion / tight loops).
+    code_cache: Option<(DefId, Arc<Function>)>,
+    /// One-entry cache of the most recent `maybe_decorated` result, to skip the
+    /// `decorated` Mutex + HashMap for a repeated `Def` of the same function.
+    decorated_cache: Option<(DefId, Value)>,
+    /// One-entry cache of the most recent struct/variant's named fields, so
+    /// repeated field access to the same type skips the `shared.items` RwLock +
+    /// HashMap (100% hit for a tight loop over one struct). The slice is
+    /// `&'static` because module ASTs live for the process, so no allocation or
+    /// `Arc` is needed. `Some((ctor, None))` records a positional/tuple ctor;
+    /// the outer `None` is an empty cache. A `Cell` so the `&self` `set_field`
+    /// path can update it too.
+    field_cache: Cell<Option<FieldLayout>>,
+    /// One-entry cache of the most recent struct/variant's declared field
+    /// types, so repeated `p.field = v` on the same type skips re-deriving the
+    /// type + the `items`/`program` locks (see `Shared::field_types`). A
+    /// `RefCell` because `RtType` is not `Copy`.
+    field_type_cache: RefCell<Option<FieldTypes>>,
+    /// One-entry cache of the terminal JIT decision for the most recent `def`
+    /// (mirrors `code_cache`): `Some(c)` runs native, `None` interprets. A
+    /// still-counting function is not cached here. Lets a hot or recursive call
+    /// to the same function skip the `Shared` locks in [`Self::jit_decide`].
+    #[cfg(feature = "jit")]
+    jit_cache: Option<(DefId, Option<Arc<xur_jit::CompiledFn>>)>,
+    /// Per-function call counts for functions that have no `#[jit]` attribute,
+    /// until one gets hot and is compiled (adaptive JIT). Per-`Interp`, so no
+    /// lock on the counting path; a terminal decision moves to `jit_cache` +
+    /// the shared `jit_code`.
+    #[cfg(feature = "jit")]
+    jit_counts: std::collections::HashMap<DefId, u32>,
+    /// What `receiver.method()` resolved to, by receiver type and name.
+    pub(crate) method_cache: MethodCache,
+    /// Native functions already fetched from the registry, by id.
+    pub(crate) native_fns: NativeFns,
+}
+
+/// The registers of a running function.
+struct Frame<'f> {
+    function: &'f Function,
+    regs: Vec<Value>,
+    type_args: Vec<TypeRef>,
+}
+
+impl Frame<'_> {
+    #[inline]
+    fn get(&self, reg: Reg) -> &Value {
+        let idx = reg.0 as usize;
+        debug_assert!(idx < self.regs.len(), "register r{idx} out of range");
+        // SAFETY: the bytecode lowerer sizes `function.registers` to cover every
+        // `Reg` it emits, and `regs` is allocated to exactly that length (see
+        // `Interp::take_regs` / `run`), so `idx` is always in bounds. Bounds-
+        // checked indexing here was ~69% of a tight loop's time.
+        unsafe { self.regs.get_unchecked(idx) }
+    }
+
+    #[inline]
+    fn set(&mut self, reg: Reg, value: Value) {
+        let idx = reg.0 as usize;
+        debug_assert!(idx < self.regs.len(), "register r{idx} out of range");
+        // SAFETY: see `get`.
+        unsafe {
+            *self.regs.get_unchecked_mut(idx) = value;
+        }
+    }
+
+    /// A mutable reference to a register's value, for mutating it in place
+    /// (e.g. `Arc::make_mut` on a struct being field-assigned).
+    #[inline]
+    fn get_mut(&mut self, reg: Reg) -> &mut Value {
+        let idx = reg.0 as usize;
+        debug_assert!(idx < self.regs.len(), "register r{idx} out of range");
+        // SAFETY: see `get`.
+        unsafe { self.regs.get_unchecked_mut(idx) }
+    }
+
+    fn values(&self, regs: &[Reg]) -> Vec<Value> {
+        regs.iter().map(|&reg| self.get(reg).clone()).collect()
+    }
+
+    /// Moves a register's value out, leaving `Unit` behind. Used for the return
+    /// value, whose frame is discarded (recycled) immediately after, so moving
+    /// avoids a clone of the returned value.
+    #[inline]
+    fn take(&mut self, reg: Reg) -> Value {
+        let idx = reg.0 as usize;
+        debug_assert!(idx < self.regs.len(), "register r{idx} out of range");
+        // SAFETY: see `get`.
+        unsafe { std::mem::replace(self.regs.get_unchecked_mut(idx), Value::Unit) }
+    }
+}
+
+impl<'s> Interp<'s> {
+    pub(crate) fn new(shared: &'s Arc<Shared>) -> Self {
+        Self {
+            shared,
+            module: None,
+            native_type_args: Vec::new(),
+            depth: 0,
+            try_trail: Vec::new(),
+            last_regs: None,
+            reg_pool: Vec::new(),
+            code_cache: None,
+            decorated_cache: None,
+            field_cache: Cell::new(None),
+            field_type_cache: RefCell::new(None),
+            #[cfg(feature = "jit")]
+            jit_cache: None,
+            #[cfg(feature = "jit")]
+            jit_counts: std::collections::HashMap::new(),
+            method_cache: MethodCache::default(),
+            native_fns: NativeFns::default(),
+        }
+    }
+
+    /// Like [`new`](Self::new) but seeded with a register-file pool to reuse, so
+    /// repeated out-of-band calls share buffers (see `SharedHandle::call_closure`).
+    pub(crate) fn new_pooled(shared: &'s Arc<Shared>, pool: Vec<Vec<Value>>) -> Self {
+        let mut interp = Self::new(shared);
+        interp.reg_pool = pool;
+        interp
+    }
+
+    /// Takes back the register-file pool for a later run to reuse.
+    pub(crate) fn into_pool(self) -> Vec<Vec<Value>> {
+        self.reg_pool
+    }
+
+    /// The lowered code for `def`, via a one-entry cache over `shared.code`.
+    fn code(&mut self, def: DefId) -> RunResult<Arc<Function>> {
+        if let Some((cached, function)) = &self.code_cache
+            && *cached == def
+        {
+            return Ok(Arc::clone(function));
+        }
+        let function = self.shared.code(def)?;
+        self.code_cache = Some((def, Arc::clone(&function)));
+        Ok(function)
+    }
+
+    /// The named fields of struct/variant `ctor` as a borrowed `'static` slice,
+    /// via a one-entry cache over `shared.items`. `None` means `ctor` has
+    /// positional (tuple) fields — index it by number instead. Allocates
+    /// nothing (unlike [`Shared::field_names`]); callers scan the slice.
+    pub(crate) fn named_fields_cached(&self, ctor: DefId) -> Option<&'static [xur_ast::FieldDef]> {
+        if let Some((cached, fields)) = self.field_cache.get()
+            && cached == ctor
+        {
+            return fields;
+        }
+        let fields = self.shared.named_fields_static(ctor);
+        self.field_cache.set(Some((ctor, fields)));
+        fields
+    }
+
+    /// Coerce `value` to the declared type of field `index` of `ctor` (as a
+    /// struct literal checks its fields), via a one-entry per-ctor cache of the
+    /// field types so repeated writes skip re-deriving the type and re-taking
+    /// the `items`/`program` locks. Returns the value unchanged when the field
+    /// has no concrete declared type.
+    pub(crate) fn coerce_field(&self, ctor: DefId, index: usize, value: Value) -> RunResult<Value> {
+        let stale = match &*self.field_type_cache.borrow() {
+            Some((cached, _)) => *cached != ctor,
+            None => true,
+        };
+        if stale {
+            let types = self.shared.field_types(ctor);
+            *self.field_type_cache.borrow_mut() = Some((ctor, types));
+        }
+        let cache = self.field_type_cache.borrow();
+        let types = &cache.as_ref().expect("cache just filled").1;
+        match types.get(index) {
+            Some(Some(ty)) => Ok(self.strict_check_type(&value, ty)?.unwrap_or(value)),
+            _ => Ok(value),
+        }
+    }
+
+    /// `reg.field = value`, mutating the struct in place in its register when it
+    /// is uniquely owned — `Arc::make_mut` deep-clones the `Adt` only when it is
+    /// shared (e.g. after `let q = p`), so value semantics are preserved. The
+    /// lowerer emits `dst == base` (this path) only when the assignment target
+    /// is a local; any non-struct value falls back to the copying `set_field`.
+    fn set_field_in_place(
+        &self,
+        frame: &mut Frame<'_>,
+        reg: Reg,
+        field: Symbol,
+        value: Value,
+    ) -> RunResult<()> {
+        // Resolve ctor + index under a short shared borrow of the register.
+        let resolved = if let Value::Adt(adt) = frame.get(reg) {
+            self.adt_field_index(adt.ctor, field, adt.fields.len())
+                .map(|index| (adt.ctor, index))
+                .ok_or(())
+        } else {
+            Err(())
+        };
+        let (ctor, index) = match resolved {
+            Ok(ci) => ci,
+            // Not a struct, or no such field: the copying path produces the
+            // right value (for a record/tuple) or the right error.
+            Err(()) => {
+                let updated = self.set_field(frame.get(reg), field, value)?;
+                frame.set(reg, updated);
+                return Ok(());
+            }
+        };
+        let value = self.coerce_field(ctor, index, value)?;
+        if let Value::Adt(adt) = frame.get_mut(reg) {
+            Arc::make_mut(adt).fields[index] = value;
+        }
+        Ok(())
+    }
+
+    /// A register file of `len` `Unit`s, reused from the pool when possible.
+    fn take_regs(&mut self, len: usize) -> Vec<Value> {
+        let mut regs = self.reg_pool.pop().unwrap_or_default();
+        regs.clear();
+        // `resize_with` constructs each `Unit` in place; `resize(.., Unit)`
+        // instead clones a template `Value` per slot, which profiled as a hot
+        // out-of-line `Value::clone` (the register file is refilled every call).
+        regs.resize_with(len, || Value::Unit);
+        regs
+    }
+
+    /// Return a finished register file to the pool for reuse.
+    fn recycle_regs(&mut self, regs: Vec<Value>) {
+        // Cap the pool so a deep one-off recursion doesn't hold memory forever.
+        if self.reg_pool.len() < 256 {
+            self.reg_pool.push(regs);
+        }
+    }
+
+    /// Records a `?` early-return at `span` in the current frame. A new
+    /// propagation (one not continuing to unwind to a shallower frame)
+    /// clears the trail first.
+    fn record_try(&mut self, span: Span) {
+        if !self.shared.tracing() {
+            return;
+        }
+        if self
+            .try_trail
+            .last()
+            .is_some_and(|&(depth, _)| self.depth >= depth)
+        {
+            self.try_trail.clear();
+        }
+        self.try_trail.push((self.depth, span));
+    }
+
+    /// The trail of `?` locations as human-readable notes, outermost last.
+    pub(crate) fn try_trace(&self) -> Vec<String> {
+        let program = self.shared.program();
+        let source_map = &program.krate.source_map;
+        self.try_trail
+            .iter()
+            .map(|&(_, span)| format!("propagated with `?` at {}", source_map.describe_pos(span)))
+            .collect()
+    }
+
+    /// Calls the function `def` written in Xur.
+    pub(crate) fn call_fn(
+        &mut self,
+        def: DefId,
+        args: &[Value],
+        type_args: Vec<TypeRef>,
+    ) -> RunResult<Value> {
+        let function = self.code(def)?;
+        // JIT dispatch: an opted-in function runs its compiled code if the JIT
+        // could compile it; otherwise (and for generic calls) it interprets.
+        #[cfg(feature = "jit")]
+        if type_args.is_empty()
+            && let Some(compiled) = self.jit_decide(def)
+        {
+            let result = self.run_compiled(&compiled, &function, args);
+            if let Some(regs) = self.last_regs.take() {
+                self.recycle_regs(regs);
+            }
+            return result;
+        }
+        let result = self.run(&function, Vec::new(), args, type_args);
+        if let Some(regs) = self.last_regs.take() {
+            self.recycle_regs(regs);
+        }
+        result
+    }
+
+    /// Decides whether to run `def` as compiled code, driving adaptive JIT.
+    ///
+    /// `Some(compiled)` runs native; `None` interprets. A hot or recursive call
+    /// hits the one-entry `jit_cache`. An un-annotated function is counted and
+    /// compiled once it crosses the hotness threshold; `#[jit(always|eager)]`
+    /// compiles immediately, while `#[jit(never)]` and `XUR_JIT=off` never
+    /// auto-compile.
+    #[cfg(feature = "jit")]
+    fn jit_decide(&mut self, def: DefId) -> Option<Arc<xur_jit::CompiledFn>> {
+        /// Calls after which an un-annotated function is compiled.
+        const HOTNESS_THRESHOLD: u32 = 100;
+
+        // 1. One-entry terminal-decision cache: the fast path for tight loops
+        //    and recursion (no shared locks, no counting).
+        if let Some((cached, decision)) = &self.jit_cache
+            && *cached == def
+        {
+            return decision.clone();
+        }
+        // 2. Already counting this function: bump the count, and compile only
+        //    once it gets hot. Purely local until then.
+        let counting_hot = self.jit_counts.get_mut(&def).map(|count| {
+            *count += 1;
+            *count >= HOTNESS_THRESHOLD
+        });
+        match counting_hot {
+            Some(false) => return None, // still warming up; interpret
+            Some(true) => {
+                self.jit_counts.remove(&def);
+                let compiled = self.shared.jit_compiled(def);
+                self.jit_cache = Some((def, compiled.clone()));
+                return compiled;
+            }
+            None => {} // not counting yet — first time seen this run
+        }
+        // 3. First encounter. A decision already in the shared table (e.g. the
+        //    function was compiled as part of another's group) wins; otherwise
+        //    the `#[jit]` attribute decides, or adaptive counting begins.
+        if let Some(decided) = self.shared.jit_decided(def) {
+            self.jit_cache = Some((def, decided.clone()));
+            return decided;
+        }
+        match self.shared.jit_level(def) {
+            Some(JitLevel::Always | JitLevel::Eager) => {
+                let compiled = self.shared.jit_compiled(def);
+                self.jit_cache = Some((def, compiled.clone()));
+                compiled
+            }
+            Some(JitLevel::Never) => {
+                self.shared.jit_mark_interpret(def);
+                self.jit_cache = Some((def, None));
+                None
+            }
+            None if self.shared.adaptive_jit => {
+                self.jit_counts.insert(def, 1); // this call interprets
+                None
+            }
+            None => {
+                self.shared.jit_mark_interpret(def);
+                self.jit_cache = Some((def, None));
+                None
+            }
+        }
+    }
+
+    /// Runs a JIT-compiled function: sets up the register file exactly as
+    /// [`Interp::run`] does, then calls the native entry point, which fills the
+    /// result slot via runtime helpers.
+    #[cfg(feature = "jit")]
+    fn run_compiled(
+        &mut self,
+        compiled: &xur_jit::CompiledFn,
+        function: &Function,
+        args: &[Value],
+    ) -> RunResult<Value> {
+        #[cfg(test)]
+        JIT_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // The recursion-depth guard lives in the compiled code itself (the
+        // `xur_jit_enter`/`exit` helpers around each inner function), so it
+        // covers native-to-native recursion too; `run_compiled` doesn't guard.
+        let mut regs = self.take_regs(function.registers as usize);
+        for (reg, value) in regs.iter_mut().zip(args.iter().cloned()) {
+            *reg = value;
+        }
+        let mut frame = Frame {
+            function,
+            regs,
+            type_args: Vec::new(),
+        };
+        let mut out: std::mem::MaybeUninit<RunResult<Value>> = std::mem::MaybeUninit::uninit();
+        let entry = compiled.entry();
+        // SAFETY: `entry` is JIT-compiled code with the agreed ABI: it writes a
+        // complete `RunResult<Value>` through `out` before returning, using the
+        // `Interp` and `Frame` pointers (both of which outlive this call) only
+        // through the registered runtime helpers.
+        unsafe {
+            entry(
+                std::ptr::from_mut(self).cast(),
+                std::ptr::from_mut(&mut frame).cast(),
+                out.as_mut_ptr().cast(),
+            );
+        }
+        self.last_regs = Some(frame.regs);
+        // SAFETY: the compiled code initialized `out` on every path.
+        unsafe { out.assume_init() }
+    }
+
+    pub(crate) fn call_closure(&mut self, closure: &Closure, args: &[Value]) -> RunResult<Value> {
+        let function = Arc::clone(&closure.code)
+            .downcast::<Function>()
+            .map_err(|_| RuntimeError::new("this closure was created by another engine"))?;
+        let captures = lock(&closure.captures).clone();
+        let num_captures = captures.len();
+        let result = self.run(&function, captures, args, closure.type_args.clone());
+        if let Some(mut frame_regs) = self.last_regs.take() {
+            {
+                let mut caps = lock(&closure.captures);
+                for i in 0..num_captures {
+                    caps[i] = std::mem::replace(&mut frame_regs[i], Value::Unit);
+                }
+            }
+            self.recycle_regs(frame_regs);
+        }
+        result
+    }
+
+    /// The value of the constant `def`, computed on first use.
+    pub(crate) fn constant(&mut self, def: DefId) -> RunResult<Value> {
+        if let Some(value) = lock(&self.shared.consts).get(&def) {
+            return Ok(value.clone());
+        }
+        let value = self.call_fn(def, &[], Vec::new())?;
+        lock(&self.shared.consts).insert(def, value.clone());
+        Ok(value)
+    }
+
+    /// Returns the function value for `def`, applying decorators if present.
+    fn maybe_decorated(&mut self, def: DefId) -> RunResult<Value> {
+        if let Some((cached, value)) = &self.decorated_cache
+            && *cached == def
+        {
+            return Ok(value.clone());
+        }
+        if let Some(value) = lock(&self.shared.decorated).get(&def) {
+            self.decorated_cache = Some((def, value.clone()));
+            return Ok(value.clone());
+        }
+        let function = self.code(def)?;
+        if function.decorators.is_empty() {
+            // The common no-decorator result is just `Value::Fn(def)`; cache it
+            // (both globally and in the one-entry cache) so later `Def`s of this
+            // function skip the Mutex + lookup entirely.
+            let value = Value::Fn(def);
+            lock(&self.shared.decorated).insert(def, value.clone());
+            self.decorated_cache = Some((def, value.clone()));
+            return Ok(value);
+        }
+        let mut value = Value::Fn(def);
+        for decorator in &function.decorators {
+            let decorator_value = match decorator.def {
+                DefRef::Fn(d) => self.maybe_decorated(d)?,
+                DefRef::Const(d) => self.constant(d)?,
+                DefRef::Native(id) => Value::NativeFn(id),
+                _ => return Err(RuntimeError::new("decorator must be a function")),
+            };
+            let args: Vec<Value> = decorator.args.iter().map(constant_to_value).collect();
+            if args.is_empty() {
+                value = self.call_value(&decorator_value, &[value], Vec::new(), function.span)?;
+            } else {
+                let factory =
+                    self.call_value(&decorator_value, &args, Vec::new(), function.span)?;
+                value = self.call_value(&factory, &[value], Vec::new(), function.span)?;
+            }
+        }
+        lock(&self.shared.decorated).insert(def, value.clone());
+        Ok(value)
+    }
+
+    fn run(
+        &mut self,
+        function: &Function,
+        captures: Vec<Value>,
+        args: &[Value],
+        mut type_args: Vec<TypeRef>,
+    ) -> RunResult<Value> {
+        if args.len() != function.params as usize {
+            return Err(RuntimeError::new(format!(
+                "`{}` takes {} argument(s) but {} were supplied",
+                function.name,
+                function.params,
+                args.len()
+            )));
+        }
+        if !function.type_params.is_empty() {
+            if type_args.len() < function.type_params.len() {
+                self.infer_type_args(function, args, &mut type_args);
+            }
+            for (i, required) in function.type_param_required.iter().enumerate() {
+                if *required {
+                    let is_concrete = type_args.get(i).is_some_and(|t| t.def.is_some());
+                    if !is_concrete {
+                        return Err(RuntimeError::new(format!(
+                            "`{}` requires an explicit type for `{}`",
+                            function.name, function.type_params[i],
+                        )));
+                    }
+                }
+            }
+            let mut owned = args.to_vec();
+            self.check_generic_args(function, &mut owned, &type_args)?;
+            if self.depth >= MAX_DEPTH {
+                return Err(RuntimeError::new(format!(
+                    "calls nested more than {MAX_DEPTH} deep; is there infinite recursion?"
+                )));
+            }
+            self.depth += 1;
+            let caller_module = self.module.replace(function.module);
+
+            let mut regs = self.take_regs(function.registers as usize);
+            for (reg, value) in regs.iter_mut().zip(captures.into_iter().chain(owned)) {
+                *reg = value;
+            }
+            let mut frame = Frame {
+                function,
+                regs,
+                type_args,
+            };
+            let result = self.run_frame(&mut frame);
+
+            self.last_regs = Some(frame.regs);
+            self.module = caller_module;
+            self.depth -= 1;
+            return result;
+        }
+        if self.depth >= MAX_DEPTH {
+            return Err(RuntimeError::new(format!(
+                "calls nested more than {MAX_DEPTH} deep; is there infinite recursion?"
+            )));
+        }
+        self.depth += 1;
+        let caller_module = self.module.replace(function.module);
+
+        let mut regs = self.take_regs(function.registers as usize);
+        for (reg, value) in regs
+            .iter_mut()
+            .zip(captures.into_iter().chain(args.iter().cloned()))
+        {
+            *reg = value;
+        }
+        let mut frame = Frame {
+            function,
+            regs,
+            type_args,
+        };
+        let result = self.run_frame(&mut frame);
+
+        self.last_regs = Some(frame.regs);
+        self.module = caller_module;
+        self.depth -= 1;
+        result
+    }
+
+    fn infer_type_args(&self, function: &Function, args: &[Value], type_args: &mut Vec<TypeRef>) {
+        type_args.resize(function.type_params.len(), TypeRef::named("_"));
+        for (i, arg) in args.iter().enumerate() {
+            if let Some(tp_index) = function.param_type_params.get(i).copied().flatten() {
+                let idx = tp_index as usize;
+                if idx < type_args.len()
+                    && type_args[idx].def.is_none()
+                    && !type_args[idx].is_record()
+                    && let Some(tr) = self.type_ref_of(arg)
+                {
+                    type_args[idx] = tr;
+                }
+            }
+        }
+    }
+
+    fn check_generic_args(
+        &self,
+        function: &Function,
+        args: &mut [Value],
+        type_args: &[TypeRef],
+    ) -> RunResult<()> {
+        for (i, arg) in args.iter_mut().enumerate() {
+            let Some(tp_index) = function.param_type_params.get(i).copied().flatten() else {
+                continue;
+            };
+            let idx = tp_index as usize;
+            let Some(expected) = type_args.get(idx) else {
+                continue;
+            };
+            if expected.is_record() {
+                *arg = self.value_to_record(arg)?;
+                continue;
+            }
+            let Some(expected_def) = expected.def else {
+                continue;
+            };
+            let program = self.shared.program();
+            let name = program.resolutions().def_path(expected_def);
+            let ty = xur_bytecode::RtType::Adt {
+                def: expected_def,
+                name,
+            };
+            match self.check_type(arg, &ty) {
+                Ok(Some(coerced)) => *arg = coerced,
+                Ok(None) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn value_to_record(&self, value: &Value) -> RunResult<Value> {
+        match value {
+            Value::Record(_) => Ok(value.clone()),
+            Value::Adt(adt) => {
+                let names = self.shared.field_names(adt.ctor).unwrap_or_default();
+                let fields: Vec<_> = names.into_iter().zip(adt.fields.iter().cloned()).collect();
+                Ok(Value::record(Record::new(fields)))
+            }
+            // A reflected type held natively still offers its fields as a record.
+            Value::Native(object) => {
+                match xur_runtime::convert::native_object_to_record(self, object)? {
+                    Some(record) => Ok(Value::record(record)),
+                    None => Err(RuntimeError::new(format!(
+                        "cannot coerce {} to a record",
+                        self.describe_type(value),
+                    ))),
+                }
+            }
+            Value::NativeEnum(ne) => Ok(Value::record(Record {
+                ty: Some(ne.object.ty),
+                variant: Some(ne.variant),
+                fields: ne.fields.clone(),
+            })),
+            _ => Err(RuntimeError::new(format!(
+                "cannot coerce {} to a record",
+                self.describe_type(value),
+            ))),
+        }
+    }
+
+    fn type_ref_of(&self, value: &Value) -> Option<TypeRef> {
+        match value {
+            Value::Adt(adt) => {
+                let program = self.shared.program();
+                let defs = &program.resolutions().defs;
+                let def_data = defs.get(adt.ctor);
+                let (name, def) = match def_data.kind {
+                    DefKind::Variant => {
+                        let parent = def_data.parent?;
+                        (defs.get(parent).name, parent)
+                    }
+                    _ => (def_data.name, adt.ctor),
+                };
+                Some(TypeRef {
+                    name: name.to_string(),
+                    def: Some(def),
+                    ty: None,
+                })
+            }
+            Value::Native(object) => {
+                let name = self.shared.registry.type_name(object.ty);
+                Some(TypeRef {
+                    name: name.to_owned(),
+                    def: None,
+                    ty: None,
+                })
+            }
+            Value::NativeEnum(ne) => {
+                let name = self.shared.registry.type_name(ne.object.ty);
+                Some(TypeRef {
+                    name: name.to_owned(),
+                    def: None,
+                    ty: None,
+                })
+            }
+            _ => None,
+        }
+    }
+}

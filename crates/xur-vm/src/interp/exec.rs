@@ -1,0 +1,619 @@
+//! The dispatch loop: running a function's blocks and executing each
+//! instruction.
+
+use super::*;
+
+impl Interp<'_> {
+    pub(super) fn run_frame(&mut self, frame: &mut Frame<'_>) -> RunResult<Value> {
+        let function = frame.function;
+        let mut block = &function.blocks[0];
+        loop {
+            for inst in &block.insts {
+                self.exec(frame, &inst.kind, inst.span)
+                    .map_err(|error| error.at(inst.span))?;
+            }
+            let span = block.term_span;
+            let next = match &block.term {
+                Terminator::Goto(target) => *target,
+                Terminator::Branch {
+                    cond,
+                    then,
+                    otherwise,
+                } => match frame.get(*cond) {
+                    Value::Bool(true) => *then,
+                    Value::Bool(false) => *otherwise,
+                    other => {
+                        let message = format!("expected a bool condition, found {}", other.kind());
+                        return Err(RuntimeError::new(message).at(span));
+                    }
+                },
+                Terminator::BranchCmp {
+                    lhs,
+                    op,
+                    rhs,
+                    then,
+                    otherwise,
+                } => {
+                    // The comparison, evaluated inline, without a boolean
+                    // register. Reuses `binary` so the result (and a float
+                    // NaN-compare raise) matches the general path exactly.
+                    let result = self
+                        .binary(*op, frame.get(*lhs), frame.get(*rhs))
+                        .map_err(|error| error.at(span))?;
+                    match result {
+                        Value::Bool(true) => *then,
+                        Value::Bool(false) => *otherwise,
+                        other => {
+                            let message =
+                                format!("expected a bool condition, found {}", other.kind());
+                            return Err(RuntimeError::new(message).at(span));
+                        }
+                    }
+                }
+                Terminator::Return(value) => return Ok(frame.take(*value)),
+                Terminator::TryReturn(value) => {
+                    self.record_try(span);
+                    return Ok(frame.take(*value));
+                }
+                Terminator::Next {
+                    iter,
+                    item,
+                    body,
+                    done,
+                } => {
+                    let Value::Iterator(iter) = frame.get(*iter) else {
+                        unreachable!("`next` is only used on iterators")
+                    };
+                    match iter.next() {
+                        Some(value) => {
+                            frame.set(*item, value);
+                            *body
+                        }
+                        None => *done,
+                    }
+                }
+                Terminator::NoMatch => {
+                    return Err(RuntimeError::new("no pattern matched the value").at(span));
+                }
+                Terminator::Unreachable => {
+                    return Err(
+                        RuntimeError::new("reached code that should be unreachable").at(span)
+                    );
+                }
+            };
+            block = &function.blocks[next.0 as usize];
+        }
+    }
+
+    fn exec(&mut self, frame: &mut Frame<'_>, inst: &InstKind, span: Span) -> RunResult<()> {
+        match inst {
+            InstKind::Const { dst, value } => {
+                let value = match value {
+                    Constant::Unit => Value::Unit,
+                    Constant::Bool(b) => Value::Bool(*b),
+                    Constant::Int(i) => Value::int(*i),
+                    Constant::Float(f) => Value::float(*f),
+                    Constant::Str(s) => Value::str_shared(Arc::clone(s)),
+                    // Each evaluation makes a new buffer, so changing one
+                    // doesn't change the literal.
+                    Constant::Bytes(bytes) => Value::bytes(bytes.to_vec()),
+                };
+                frame.set(*dst, value);
+            }
+            InstKind::Copy { dst, src } => {
+                let value = frame.get(*src).clone();
+                frame.set(*dst, value);
+            }
+            InstKind::Binary { dst, op, lhs, rhs } => {
+                let value = self.binary(*op, frame.get(*lhs), frame.get(*rhs))?;
+                frame.set(*dst, value);
+            }
+            InstKind::CallStatic {
+                dst,
+                def,
+                args,
+                type_args,
+            } => {
+                // Fused `Def`+`Call`: the callee is a known `DefId`, so no
+                // function value is materialised. Dispatch is identical (via
+                // `maybe_decorated` + `call_value`) so decorators and generic
+                // type-args behave exactly as the general call.
+                let args = frame.values(args);
+                let type_args = resolve_type_args(frame, type_args);
+                let callee = self.maybe_decorated(*def)?;
+                let value = self.call_value(&callee, &args, type_args, span)?;
+                frame.set(*dst, value);
+            }
+            InstKind::Field { dst, base, field } => {
+                let value = self.field(frame.get(*base), *field)?;
+                frame.set(*dst, value);
+            }
+            InstKind::SetField {
+                dst,
+                base,
+                field,
+                value,
+            } => {
+                let new = frame.get(*value).clone();
+                if dst == base {
+                    // Assigning to a local's field (lowering guarantees dst ==
+                    // base here): mutate the struct in place.
+                    self.set_field_in_place(frame, *base, *field, new)?;
+                } else {
+                    let updated = self.set_field(frame.get(*base), *field, new)?;
+                    frame.set(*dst, updated);
+                }
+            }
+            _ => return self.exec_cold(frame, inst, span),
+        }
+        Ok(())
+    }
+
+    /// The cold instruction handlers — every kind the hot inner loops don't
+    /// touch. Kept out-of-line (`#[cold]`/`#[inline(never)]`) so the hot `exec`
+    /// (and the `run_frame` loop it inlines into) stays a tight dispatch over
+    /// the few hot kinds instead of a ~300-line match that bloats the loop.
+    #[cold]
+    #[inline(never)]
+    fn exec_cold(&mut self, frame: &mut Frame<'_>, inst: &InstKind, span: Span) -> RunResult<()> {
+        match inst {
+            InstKind::Def { dst, def } => {
+                let value = match *def {
+                    DefRef::Fn(def) => self.maybe_decorated(def)?,
+                    DefRef::Ctor(def) => Value::Ctor(def),
+                    DefRef::Const(def) => self.constant(def)?,
+                    DefRef::Module(def) => Value::Module(def),
+                    DefRef::Native(id) => Value::NativeFn(id),
+                };
+                frame.set(*dst, value);
+            }
+            InstKind::Unary { dst, op, src } => {
+                let operand = frame.get(*src);
+                let coerced = self.coerce_repr(operand);
+                let value = crate::ops::unary(*op, coerced.as_ref().unwrap_or(operand))?;
+                frame.set(*dst, value);
+            }
+            InstKind::Call {
+                dst,
+                callee,
+                args,
+                type_args,
+            } => {
+                let callee = frame.get(*callee).clone();
+                let args = frame.values(args);
+                let type_args = resolve_type_args(frame, type_args);
+                let value = self.call_value(&callee, &args, type_args, span)?;
+                frame.set(*dst, value);
+            }
+            InstKind::TyParamCall {
+                dst,
+                type_param,
+                method,
+                args,
+            } => {
+                let type_arg = frame.type_args.get(*type_param as usize);
+                let args = frame.values(args);
+                let value = if type_arg.is_some_and(|t| t.is_record()) {
+                    if method.as_str() == "new" {
+                        Value::record(Record::new(Vec::new()))
+                    } else {
+                        return Err(RuntimeError::new(format!(
+                            "cannot call `{method}` on `@` (record mode only supports `new`)",
+                        )));
+                    }
+                } else {
+                    match type_arg.and_then(|t| t.def) {
+                        Some(ty_def) => {
+                            let program = self.shared.program();
+                            let resolutions = program.resolutions();
+                            let callee = match resolutions.assoc_fn(ty_def, *method) {
+                                Some(Res::Def(DefKind::Fn, def)) => Value::Fn(def),
+                                Some(Res::Def(DefKind::NativeFn(id), _)) => Value::NativeFn(id),
+                                _ => {
+                                    let ty_name = resolutions.def_path(ty_def);
+                                    return Err(RuntimeError::new(format!(
+                                        "no function `{method}` on `{ty_name}`",
+                                    )));
+                                }
+                            };
+                            self.call_value(&callee, &args, Vec::new(), span)?
+                        }
+                        None => {
+                            return Err(RuntimeError::new(format!(
+                                "cannot call `{method}` on an unresolved type parameter",
+                            )));
+                        }
+                    }
+                };
+                frame.set(*dst, value);
+            }
+            InstKind::MethodCall {
+                dst,
+                receiver,
+                method,
+                args,
+                type_args,
+            } => {
+                // The receiver followed by the arguments, as the callee takes them.
+                let mut full = Vec::with_capacity(1 + args.len());
+                full.push(frame.get(*receiver).clone());
+                full.extend(args.iter().map(|&reg| frame.get(reg).clone()));
+                let type_args = resolve_type_args(frame, type_args);
+                let value = self.call_method_with_receiver(full, *method, type_args, span)?;
+                frame.set(*dst, value);
+            }
+            InstKind::Index { dst, base, index } => {
+                let value = crate::ops::index(frame.get(*base), frame.get(*index))?;
+                frame.set(*dst, value);
+            }
+            InstKind::SetIndex { base, index, value } => {
+                crate::ops::set_index(
+                    frame.get(*base),
+                    frame.get(*index),
+                    frame.get(*value).clone(),
+                )?;
+            }
+            InstKind::Tuple { dst, items } => {
+                let value = Value::tuple(frame.values(items));
+                frame.set(*dst, value);
+            }
+            InstKind::List { dst, items } => {
+                let value = Value::list(frame.values(items));
+                frame.set(*dst, value);
+            }
+            InstKind::Map { dst, entries } => {
+                let regs = frame.values(entries);
+                let pairs: Vec<(Value, Value)> = regs
+                    .chunks(2)
+                    .map(|chunk| (chunk[0].clone(), chunk[1].clone()))
+                    .collect();
+                frame.set(*dst, Value::map(pairs)?);
+            }
+            InstKind::Adt { dst, ctor, fields } => {
+                let value = Value::adt(*ctor, frame.values(fields));
+                frame.set(*dst, value);
+            }
+            InstKind::Range {
+                dst,
+                start,
+                end,
+                inclusive,
+            } => {
+                let bound = |reg: &Option<Reg>| -> RunResult<Option<i64>> {
+                    match reg.map(|reg| frame.get(reg)) {
+                        None => Ok(None),
+                        Some(Value::Int(i)) => i.to_i64().map(Some).ok_or_else(|| {
+                            RuntimeError::new(format!("{i} does not fit in a range bound"))
+                        }),
+                        Some(other) => Err(RuntimeError::new(format!(
+                            "range bounds must be integers, found {}",
+                            other.kind()
+                        ))),
+                    }
+                };
+                let range = Range {
+                    start: bound(start)?,
+                    end: bound(end)?,
+                    inclusive: *inclusive,
+                };
+                frame.set(*dst, Value::range(range));
+            }
+            InstKind::Closure {
+                dst,
+                function,
+                captures,
+            } => {
+                let code = Arc::clone(&frame.function.closures[*function as usize]);
+                let closure = Closure {
+                    code,
+                    captures: Mutex::new(frame.values(captures)),
+                    type_args: frame.type_args.clone(),
+                };
+                frame.set(*dst, Value::closure(closure));
+            }
+            InstKind::IsCtor { dst, value, ctor } => {
+                let is = matches!(frame.get(*value), Value::Adt(adt) if adt.ctor == *ctor);
+                frame.set(*dst, Value::Bool(is));
+            }
+            InstKind::RecordLit { dst, fields } => {
+                let fields: Vec<_> = fields
+                    .iter()
+                    .map(|(name, reg)| (*name, frame.get(*reg).clone()))
+                    .collect();
+                frame.set(*dst, Value::record(Record::new(fields)));
+            }
+            InstKind::Record {
+                dst,
+                ty,
+                variant,
+                fields,
+            } => {
+                let fields = match fields {
+                    RecordFields::Positional(regs) => RecordArgs::Positional(frame.values(regs)),
+                    RecordFields::Named(fields) => RecordArgs::Named(
+                        fields
+                            .iter()
+                            .map(|(name, reg)| (*name, frame.get(*reg).clone()))
+                            .collect(),
+                    ),
+                };
+                let record = self.build_record(*ty, *variant, fields)?;
+                frame.set(*dst, record);
+            }
+            InstKind::IsRecord {
+                dst,
+                value,
+                ty,
+                variant,
+            } => {
+                let is = match frame.get(*value) {
+                    Value::Record(record) => {
+                        record.ty == Some(*ty) && (variant.is_none() || record.variant == *variant)
+                    }
+                    Value::NativeEnum(ne) => {
+                        ne.object.ty == *ty && (variant.is_none() || Some(ne.variant) == *variant)
+                    }
+                    // A reflected struct held natively: no variant to match.
+                    Value::Native(object) => object.ty == *ty && variant.is_none(),
+                    _ => false,
+                };
+                frame.set(*dst, Value::Bool(is));
+            }
+            InstKind::RecordArity { dst, value, len } => {
+                let is = match frame.get(*value) {
+                    Value::Record(record) => record.fields.len() == *len as usize,
+                    Value::NativeEnum(ne) => ne.fields.len() == *len as usize,
+                    // A reflected struct held natively: arity is its shape's
+                    // field count.
+                    Value::Native(object) => self
+                        .shared
+                        .registry
+                        .record_ctor(object.ty, None)
+                        .is_some_and(|ctor| ctor.fields.len() == *len as usize),
+                    _ => false,
+                };
+                frame.set(*dst, Value::Bool(is));
+            }
+            InstKind::IsTuple { dst, value, len } => {
+                let is = match (frame.get(*value), *len) {
+                    (Value::Unit, 0) => true,
+                    (Value::Tuple(items), n) => items.len() == n as usize,
+                    _ => false,
+                };
+                frame.set(*dst, Value::Bool(is));
+            }
+            InstKind::IsList {
+                dst,
+                value,
+                len,
+                at_least,
+            } => {
+                let is = match frame.get(*value) {
+                    Value::List(list) => {
+                        let list = list.lock().unwrap();
+                        if *at_least {
+                            list.len() >= *len as usize
+                        } else {
+                            list.len() == *len as usize
+                        }
+                    }
+                    _ => false,
+                };
+                frame.set(*dst, Value::Bool(is));
+            }
+            InstKind::Project { dst, value, index } => {
+                let index = *index as usize;
+                let element = match frame.get(*value) {
+                    Value::Tuple(items) => items.get(index).cloned(),
+                    Value::Adt(adt) => adt.fields.get(index).cloned(),
+                    Value::List(list) => list.lock().unwrap().get(index).cloned(),
+                    _ => None,
+                };
+                let element =
+                    element.ok_or_else(|| RuntimeError::new(format!("no field {index}")))?;
+                frame.set(*dst, element);
+            }
+            InstKind::CheckType { value, ty, coerce } => {
+                let result = if *coerce {
+                    self.check_type(frame.get(*value), ty)?
+                } else {
+                    self.strict_check_type(frame.get(*value), ty)?
+                };
+                if let Some(coerced) = result {
+                    frame.set(*value, coerced);
+                }
+            }
+            InstKind::IterStart { dst, iterable } => {
+                let iter = iterate(frame.get(*iterable))?;
+                frame.set(*dst, Value::iterator(iter));
+            }
+            InstKind::TypeLiteral { dst, ty } => {
+                frame.set(*dst, Value::ty(ty.clone()));
+            }
+            InstKind::IsTryUnwrap { dst, inner, value } => {
+                let (is, unwrapped) = self.is_try_unwrap(frame.get(*value))?;
+                frame.set(*dst, Value::Bool(is));
+                if let Some(v) = unwrapped {
+                    frame.set(*inner, v);
+                }
+            }
+            InstKind::Deref { dst, ptr } => {
+                let Value::Ptr(addr) = frame.get(*ptr) else {
+                    return Err(RuntimeError::new(format!(
+                        "cannot dereference {}",
+                        frame.get(*ptr).kind()
+                    )));
+                };
+                frame.set(*dst, Value::Int((*addr).into()));
+            }
+            InstKind::Error { message } => return Err(RuntimeError::new(message.clone())),
+            // The hot kinds are handled inline by `exec` and never delegate here.
+            InstKind::Const { .. }
+            | InstKind::Copy { .. }
+            | InstKind::Binary { .. }
+            | InstKind::CallStatic { .. }
+            | InstKind::Field { .. }
+            | InstKind::SetField { .. } => {
+                unreachable!("hot instruction kinds are handled by `exec`")
+            }
+        }
+        Ok(())
+    }
+
+    fn is_try_unwrap(&self, value: &Value) -> RunResult<(bool, Option<Value>)> {
+        let Value::Adt(adt) = value else {
+            return Err(RuntimeError::new(format!(
+                "cannot apply `?` to {}",
+                value.kind()
+            )));
+        };
+        let program = self.shared.program.read().unwrap();
+        let resolutions = program.resolutions();
+        let variant_def = resolutions.defs.get(adt.ctor);
+        let enum_def = variant_def
+            .parent
+            .ok_or_else(|| RuntimeError::new("cannot apply `?` to this value"))?;
+
+        let items = self.shared.items.read().unwrap();
+        let attrs = match items.get(enum_def) {
+            Some(xur_bytecode::ItemRef::Enum { attrs }) => attrs,
+            _ => {
+                return Err(RuntimeError::new(
+                    "cannot apply `?`: type has no #[try(unwrap)] attribute",
+                ));
+            }
+        };
+
+        let unwrap_name = find_try_unwrap_attr(attrs).ok_or_else(|| {
+            let name = resolutions.def_path(enum_def);
+            RuntimeError::new(format!(
+                "cannot apply `?` to `{name}`: add #[try(unwrap = VariantName)]"
+            ))
+        })?;
+
+        let unwrap_sym = xur_span::Symbol::intern(unwrap_name);
+        let unwrap_def = resolutions
+            .lookup(enum_def, xur_resolve::Namespace::Value, unwrap_sym)
+            .and_then(|res| match res {
+                xur_resolve::Res::Def(DefKind::Variant, def) => Some(def),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                RuntimeError::new(format!(
+                    "`?` attribute names variant `{unwrap_name}` which does not exist"
+                ))
+            })?;
+
+        if adt.ctor == unwrap_def {
+            let inner = adt.fields.first().cloned().unwrap_or(Value::Unit);
+            Ok((true, Some(inner)))
+        } else {
+            Ok((false, None))
+        }
+    }
+}
+
+fn find_try_unwrap_attr(attrs: &[xur_ast::Attribute]) -> Option<&str> {
+    use xur_ast::{LitKind, MetaItemInner, MetaItemKind};
+    for attr in attrs {
+        let is_try = attr
+            .meta
+            .path
+            .as_ident()
+            .is_some_and(|id| id.name.as_str() == "try");
+        if !is_try {
+            continue;
+        }
+        if let MetaItemKind::List(items) = &attr.meta.kind {
+            for item in items {
+                if let MetaItemInner::MetaItem(meta) = item
+                    && meta
+                        .path
+                        .as_ident()
+                        .is_some_and(|id| id.name.as_str() == "unwrap")
+                    && let MetaItemKind::NameValue(lit) = &meta.kind
+                    && let LitKind::Str(name) = &lit.kind
+                {
+                    return Some(name.as_str());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// An iterator over a list (a snapshot of it), a range or a string's
+/// characters.
+pub(super) fn iterate(value: &Value) -> RunResult<Arc<ValueIter>> {
+    let iter = match value {
+        Value::Iterator(iter) => return Ok(Arc::clone(iter)),
+        Value::List(items) => ValueIter::new(lock(items).clone().into_iter()),
+        Value::Bytes(bytes) => {
+            let bytes = lock(bytes).clone();
+            ValueIter::new(bytes.into_iter().map(|byte| Value::Int(byte.into())))
+        }
+        Value::Tuple(items) => {
+            ValueIter::new(items.iter().cloned().collect::<Vec<_>>().into_iter())
+        }
+        Value::Str(s) => {
+            let chars: Vec<_> = s
+                .chars()
+                .map(|c| Value::str(c.encode_utf8(&mut [0; 4])))
+                .collect();
+            ValueIter::new(chars.into_iter())
+        }
+        Value::Range(range) => {
+            let start = range
+                .start
+                .ok_or_else(|| RuntimeError::new("cannot iterate a range without a start"))?;
+            match (range.end, range.inclusive) {
+                (Some(end), false) => ValueIter::new((start..end).map(Value::int)),
+                (Some(end), true) => ValueIter::new((start..=end).map(Value::int)),
+                (None, _) => ValueIter::new((start..).map(Value::int)),
+            }
+        }
+        other => {
+            return Err(RuntimeError::new(format!(
+                "{} is not iterable",
+                other.kind()
+            )));
+        }
+    };
+    Ok(Arc::new(iter))
+}
+
+pub(super) fn constant_to_value(c: &Constant) -> Value {
+    match c {
+        Constant::Unit => Value::Unit,
+        Constant::Bool(b) => Value::Bool(*b),
+        Constant::Int(i) => Value::int(*i),
+        Constant::Float(f) => Value::float(*f),
+        Constant::Str(s) => Value::str_shared(Arc::clone(s)),
+        Constant::Bytes(b) => Value::bytes(b.to_vec()),
+    }
+}
+
+/// Resolves a call's bytecode type-arguments to runtime [`TypeRef`]s. The empty
+/// case — every non-generic call, i.e. almost all of them — returns without
+/// touching the iterator machinery or allocating.
+fn resolve_type_args(frame: &Frame, type_args: &[TypeArg]) -> Vec<TypeRef> {
+    if type_args.is_empty() {
+        return Vec::new();
+    }
+    type_args
+        .iter()
+        .map(|arg| match arg {
+            TypeArg::Named { name, def, ty } => TypeRef {
+                name: name.clone(),
+                def: *def,
+                ty: Some(ty.clone()),
+            },
+            TypeArg::Param(index) => frame
+                .type_args
+                .get(*index as usize)
+                .cloned()
+                .unwrap_or_else(|| TypeRef::named("_")),
+            TypeArg::Record => TypeRef::record(),
+        })
+        .collect()
+}

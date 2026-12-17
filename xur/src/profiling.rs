@@ -1,6 +1,8 @@
 //! Optional CPU profiling for `xur run`.
 //!
-//! Built only with the `profiling` feature. When that feature is on *and* the
+//! Built only with the `profiling` feature, and only on Unix: the sampler is
+//! driven by Unix signals, so elsewhere the feature builds but does nothing.
+//! When that feature is on *and* the
 //! `XUR_PROFILE` environment variable names an output path, the VM run is
 //! wrapped in a [`pprof`] sampling profiler and a profile is written to that
 //! path on exit. With the feature off (the default), [`run`] is a no-op that
@@ -25,13 +27,13 @@
 //! ```
 
 /// Sampling frequency (Hz); also reported in the JSON output.
-#[cfg(feature = "profiling")]
+#[cfg(all(feature = "profiling", unix))]
 const FREQUENCY_HZ: i32 = 1000;
 
 /// Runs `f`, writing a profile to `$XUR_PROFILE` first if profiling is built in
 /// and that variable is set. The sampler must live on whichever thread does the
 /// work, so call this *inside* the VM's worker thread closure.
-#[cfg(feature = "profiling")]
+#[cfg(all(feature = "profiling", unix))]
 pub fn run<T>(f: impl FnOnce() -> T) -> T {
     let Some(path) = std::env::var_os("XUR_PROFILE") else {
         return f();
@@ -49,14 +51,20 @@ pub fn run<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
-/// No-op passthrough when the `profiling` feature is off.
-#[cfg(not(feature = "profiling"))]
+/// Passthrough when the profiler isn't built in: the `profiling` feature is
+/// off, or the platform isn't Unix (the sampler needs Unix signals). A build
+/// with the feature on elsewhere says so rather than ignoring `XUR_PROFILE`.
+#[cfg(not(all(feature = "profiling", unix)))]
 pub fn run<T>(f: impl FnOnce() -> T) -> T {
+    #[cfg(feature = "profiling")]
+    if std::env::var_os("XUR_PROFILE").is_some() {
+        eprintln!("profiling: not supported on this platform; XUR_PROFILE ignored");
+    }
     f()
 }
 
 /// Writes `report` to `path` in the format chosen by its extension.
-#[cfg(feature = "profiling")]
+#[cfg(all(feature = "profiling", unix))]
 fn write_report(report: &pprof::Report, path: &std::path::Path) {
     let result = match path.extension().and_then(|e| e.to_str()) {
         Some("folded") => write_folded(report, path),
@@ -73,7 +81,7 @@ fn write_report(report: &pprof::Report, path: &std::path::Path) {
 /// self-time). Mirrors how pprof folds stacks for the flamegraph: outer frames
 /// and the inlined symbols within each are both reversed so the root comes
 /// first and the executing leaf comes last.
-#[cfg(feature = "profiling")]
+#[cfg(all(feature = "profiling", unix))]
 fn folded_line(frames: &pprof::Frames) -> (String, String) {
     let mut parts: Vec<String> = Vec::new();
     for frame in frames.frames.iter().rev() {
@@ -85,7 +93,7 @@ fn folded_line(frames: &pprof::Frames) -> (String, String) {
     (leaf, parts.join(";"))
 }
 
-#[cfg(feature = "profiling")]
+#[cfg(all(feature = "profiling", unix))]
 fn write_flamegraph(report: &pprof::Report, path: &std::path::Path) -> std::io::Result<()> {
     let file = std::fs::File::create(path)?;
     report
@@ -93,7 +101,7 @@ fn write_flamegraph(report: &pprof::Report, path: &std::path::Path) -> std::io::
         .map_err(|error| std::io::Error::other(error.to_string()))
 }
 
-#[cfg(feature = "profiling")]
+#[cfg(all(feature = "profiling", unix))]
 fn write_folded(report: &pprof::Report, path: &std::path::Path) -> std::io::Result<()> {
     use std::io::Write;
     let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
@@ -104,7 +112,7 @@ fn write_folded(report: &pprof::Report, path: &std::path::Path) -> std::io::Resu
     out.flush()
 }
 
-#[cfg(feature = "profiling")]
+#[cfg(all(feature = "profiling", unix))]
 fn write_json(report: &pprof::Report, path: &std::path::Path) -> std::io::Result<()> {
     use std::io::Write;
 
@@ -157,7 +165,7 @@ fn write_json(report: &pprof::Report, path: &std::path::Path) -> std::io::Result
 
 /// Minimal JSON string literal (quotes + escapes the few characters that need
 /// it); symbol names are otherwise plain ASCII.
-#[cfg(feature = "profiling")]
+#[cfg(all(feature = "profiling", unix))]
 fn json_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
