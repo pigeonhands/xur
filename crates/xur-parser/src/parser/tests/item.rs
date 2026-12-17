@@ -260,3 +260,57 @@ fn visitor_reaches_every_path() {
         ]
     );
 }
+
+/// Collects the names of a module's inner attributes.
+fn inner_attr_names(module: &Module) -> Vec<String> {
+    module
+        .attrs
+        .iter()
+        .map(|a| a.meta.path.as_ident().unwrap().name.to_string())
+        .collect()
+}
+
+#[test]
+fn inner_attributes_attach_to_the_module() {
+    let (module, diags) = parse_module_fresh("#![disable_jit]\nfn main() {}");
+    assert_eq!(diags, []);
+    assert_eq!(inner_attr_names(&module), ["disable_jit"]);
+    assert_eq!(module.items.len(), 1);
+    // The inner attribute does not leak onto the first item.
+    assert!(module.items[0].attrs.is_empty());
+}
+
+#[test]
+fn several_inner_attributes() {
+    let (module, diags) = parse_module_fresh("#![disable_jit]\n#![disable_auto_jit]\nfn main() {}");
+    assert_eq!(diags, []);
+    assert_eq!(
+        inner_attr_names(&module),
+        ["disable_jit", "disable_auto_jit"]
+    );
+}
+
+#[test]
+fn shebang_inner_attr_and_first_item_attr_coexist() {
+    // A shebang (skipped by the lexer), then an inner module attribute, then a
+    // first item that carries its own outer attribute — all distinct.
+    let src = "#!/usr/bin/env xur\n#![disable_jit]\n#[repr(C)] struct S { x: u32 }";
+    let (module, diags) = parse_module_fresh(src);
+    assert_eq!(diags, []);
+    assert_eq!(inner_attr_names(&module), ["disable_jit"]);
+    assert_eq!(module.items.len(), 1);
+    // The struct keeps `#[repr(C)]`; the module did not steal it.
+    let item_attrs: Vec<_> = module.items[0]
+        .attrs
+        .iter()
+        .map(|a| a.meta.path.as_ident().unwrap().name.to_string())
+        .collect();
+    assert_eq!(item_attrs, ["repr"]);
+}
+
+#[test]
+fn no_inner_attributes_is_empty() {
+    let (module, diags) = parse_module_fresh("fn main() {}");
+    assert_eq!(diags, []);
+    assert!(module.attrs.is_empty());
+}

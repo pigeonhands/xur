@@ -37,6 +37,7 @@ pub(crate) fn expand_macros(
             let mut items = krate.modules[i].ast.items.clone();
             items.extend(generated);
             let new_module = Module {
+                attrs: krate.modules[i].ast.attrs.clone(),
                 items,
                 span: krate.modules[i].ast.span,
             };

@@ -16,6 +16,12 @@ impl Parser<'_> {
     /// Parses a whole source file. An item that fails to parse is reported
     /// and skipped, so every broken item in the file is reported in one pass.
     pub fn parse_module(&mut self) -> Module {
+        // Inner (module-level) attributes, `#![name]`, come first, before any
+        // item. A parse error here is reported but does not abort the file.
+        let attrs = self.parse_inner_attrs().unwrap_or_else(|diag| {
+            self.report(diag);
+            Vec::new()
+        });
         let mut items = Vec::new();
         while !self.is_at_end() {
             let start = self.pos;
@@ -31,6 +37,7 @@ impl Parser<'_> {
             }
         }
         Module {
+            attrs,
             items,
             span: Span::new(self.offset, self.offset + self.src.len()),
         }
@@ -124,6 +131,25 @@ impl Parser<'_> {
         } else {
             Visibility::Inherited
         }
+    }
+
+    /// Inner attributes `#![meta]` at the top of a file, each attached to the
+    /// enclosing module. Distinguished from an outer `#[meta]` by the `!`.
+    fn parse_inner_attrs(&mut self) -> PResult<Vec<Attribute>> {
+        let mut attrs = Vec::new();
+        while self.token.kind == TokenKind::Hash && self.look_ahead(1) == TokenKind::Bang {
+            let lo = self.token.span;
+            self.bump(); // `#`
+            self.bump(); // `!`
+            self.expect(TokenKind::LBracket)?;
+            let meta = self.parse_meta_item()?;
+            self.expect(TokenKind::RBracket)?;
+            attrs.push(Attribute {
+                meta,
+                span: lo.to(self.prev_token.span),
+            });
+        }
+        Ok(attrs)
     }
 
     fn parse_outer_attrs(&mut self) -> PResult<Vec<Attribute>> {

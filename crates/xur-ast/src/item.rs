@@ -5,6 +5,9 @@ use crate::{Attribute, Block, Expr, NodeId, Pat, Path, Ty};
 /// A whole source file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Module {
+    /// Inner (module-level) attributes, written `#![name]` at the top of the
+    /// file before any item — e.g. `#![disable_jit]`.
+    pub attrs: Vec<Attribute>,
     pub items: Vec<Item>,
     pub span: Span,
 }
