@@ -28,6 +28,9 @@ impl Interp<'_> {
         if let (RtType::List(elem), Value::List(list)) = (ty, value) {
             return self.convert_list(list, elem).map(Some);
         }
+        if let Some(cast) = self.cast_repr(value, ty)? {
+            return Ok(Some(cast));
+        }
         if let Some(coerced) = self.try_coerce(value, ty)? {
             return Ok(Some(coerced));
         }

@@ -13,6 +13,7 @@ mod method_cache;
 mod ops;
 mod records;
 mod reflect;
+mod repr;
 mod types;
 
 #[cfg(test)]
