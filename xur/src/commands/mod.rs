@@ -15,6 +15,7 @@ pub fn run(command: Command) -> Result<()> {
         Command::Run {
             file,
             no_trace,
+            jit_events,
             args,
         } => {
             let tracing = !no_trace;
@@ -23,7 +24,7 @@ pub fn run(command: Command) -> Result<()> {
                     let mut src = String::new();
                     std::io::stdin().read_to_string(&mut src)?;
                     xur_std::set_argv(None, args);
-                    run::run_source("<stdin>".into(), src, tracing)
+                    run::run_source("<stdin>".into(), src, tracing, jit_events)
                 }
                 _ => {
                     let path = match file {
@@ -33,7 +34,7 @@ pub fn run(command: Command) -> Result<()> {
                     };
                     let script = path.display().to_string();
                     xur_std::set_argv(Some(script), args);
-                    run::run(&path, tracing)
+                    run::run(&path, tracing, jit_events)
                 }
             }
         }

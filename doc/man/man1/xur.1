@@ -96,6 +96,13 @@ Suppress the chain of
 .B ?
 locations printed when an error propagates up to
 .BR main .
+.TP
+.B \-\-jit\-events
+Print a line to standard error whenever the JIT compiles a function or leaves
+one to the interpreter \(em a debugging view of the JIT's decisions. Requires a
+build with the
+.B jit
+feature; without it, the flag only notes that it has no effect.
 .RE
 .TP
 .B debug tokens \fIfile\fR

@@ -22,6 +22,11 @@ pub enum Command {
         /// reaches `main`.
         #[arg(long)]
         no_trace: bool,
+        /// Print a line to stderr whenever the JIT compiles a function or leaves
+        /// one to the interpreter — a debugging view of the JIT's decisions.
+        /// Needs the `jit` feature; a no-op (with a note) in a build without it.
+        #[arg(long)]
+        jit_events: bool,
         /// Arguments passed to the program as `std::argv()`.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,

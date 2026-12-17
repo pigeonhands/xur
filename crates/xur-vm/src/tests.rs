@@ -1687,6 +1687,49 @@ fn jit_always_still_produces_the_right_answer() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_events_report_compiled_functions() {
+    // With a sink installed, the JIT reports what it compiled, by name.
+    let registry = Arc::new(xur_std::registry());
+    let src = "
+        #[jit(always)]
+        fn poly(x: i64) -> i64 { x * x + 3 * x - 1 }
+        fn main() { std::io::println(\"{}\", poly(5)); }";
+    let loader = MemoryFileLoader::new([("main.xur", src)]);
+    let (program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(loader),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:?}");
+
+    let vm = Vm::new(program, registry, Box::new(Output::default()));
+    let events: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let collected = Arc::clone(&events);
+    vm.set_jit_events(Box::new(move |event: &crate::JitEvent| {
+        let tag = match &event.outcome {
+            crate::JitOutcome::Compiled => "compiled".to_owned(),
+            crate::JitOutcome::Fallback { reason } => format!("fallback: {reason}"),
+        };
+        collected
+            .lock()
+            .unwrap()
+            .push(format!("{} {tag}", event.name));
+    }));
+    assert_eq!(vm.run_main().map(|_| ()), Ok(()));
+
+    let events = events.lock().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.contains("poly") && e.contains("compiled")),
+        "expected a `poly compiled` event, got {events:?}"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_eager_pass_runs_and_falls_back() {
     // `#[jit(eager)]` triggers compile-before-call; with no codegen yet it
     // caches as unsupported and the call interprets.

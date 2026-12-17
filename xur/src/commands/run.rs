@@ -19,7 +19,7 @@ use crate::load::{fail_on_errors, load_program};
 const STACK_SIZE: usize = 256 << 20;
 
 /// Loads the program rooted at `path` and runs its `main` function.
-pub fn run(path: &Path, tracing: bool) -> Result<()> {
+pub fn run(path: &Path, tracing: bool, jit_events: bool) -> Result<()> {
     let (program, registry, diags) = load_program(path)?;
     run_program(
         program,
@@ -27,18 +27,19 @@ pub fn run(path: &Path, tracing: bool) -> Result<()> {
         &path.display().to_string(),
         diags,
         tracing,
+        jit_events,
     )
 }
 
 /// Runs an in-memory source as if it were at `path`.
-pub fn run_source(path: PathBuf, src: String, tracing: bool) -> Result<()> {
+pub fn run_source(path: PathBuf, src: String, tracing: bool, jit_events: bool) -> Result<()> {
     let registry = Arc::new(xur_std::registry());
     let natives = Box::new(Arc::clone(&registry));
     let name = path.display().to_string();
     let loader = Box::new(MemoryFileLoader::new([(name.as_str(), src.as_str())]));
     let (program, diags) = Program::load(&path, loader, natives, Some(xur_std::PRELUDE))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    run_program(program, registry, &name, diags, tracing)
+    run_program(program, registry, &name, diags, tracing, jit_events)
 }
 
 fn run_program(
@@ -47,11 +48,13 @@ fn run_program(
     root: &str,
     diags: Vec<xur_errors::Diag>,
     tracing: bool,
+    jit_events: bool,
 ) -> Result<()> {
     fail_on_errors(&program.krate.source_map, root, diags, "compile")?;
 
     let vm = Vm::new(program, registry, Box::new(io::stdout()));
     vm.set_tracing(tracing);
+    install_jit_events(&vm, jit_events);
     let result = thread::scope(|scope| {
         thread::Builder::new()
             .name("main".to_owned())
@@ -83,4 +86,27 @@ fn run_program(
         bail!("`{root}` stopped with a runtime error");
     }
     Ok(())
+}
+
+/// Installs the `--jit-events` debugging sink, which prints each JIT decision to
+/// stderr. In a build without the `jit` feature it only notes that the flag has
+/// no effect.
+#[cfg(feature = "jit")]
+fn install_jit_events(vm: &Vm, enabled: bool) {
+    if !enabled {
+        return;
+    }
+    vm.set_jit_events(Box::new(|event: &xur_vm::JitEvent| match &event.outcome {
+        xur_vm::JitOutcome::Compiled => eprintln!("jit: compiled {}", event.name),
+        xur_vm::JitOutcome::Fallback { reason } => {
+            eprintln!("jit: {} stays interpreted ({reason})", event.name)
+        }
+    }));
+}
+
+#[cfg(not(feature = "jit"))]
+fn install_jit_events(_vm: &Vm, enabled: bool) {
+    if enabled {
+        eprintln!("note: `--jit-events` needs the `jit` feature; this build has no JIT");
+    }
 }

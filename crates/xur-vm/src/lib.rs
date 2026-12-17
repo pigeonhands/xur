@@ -39,6 +39,11 @@ pub use xur_bytecode::{FloatKind, IntKind, PrimTy, RtType};
 pub const THREAD_STACK_SIZE: usize = 64 << 20;
 
 /// A loaded program, ready to run.
+/// The JIT compilation event types, re-exported so consumers can install a
+/// [`Vm::set_jit_events`] sink without depending on `xur-jit` directly.
+#[cfg(feature = "jit")]
+pub use xur_jit::{JitEvent, JitEventSink, JitOutcome};
+
 pub struct Vm {
     shared: Arc<Shared>,
 }
@@ -119,6 +124,17 @@ impl Vm {
     /// Turns `?` error tracing on or off. It is on by default.
     pub fn set_tracing(&self, on: bool) {
         self.shared.tracing.store(on, Ordering::Relaxed);
+    }
+
+    /// Installs a sink notified with a [`xur_jit::JitEvent`] each time the JIT
+    /// compiles a function or leaves one to the interpreter — a debugging view
+    /// of the JIT's decisions. Install it before the program runs. A no-op if
+    /// the JIT is unavailable on this machine. (Requires the `jit` feature.)
+    #[cfg(feature = "jit")]
+    pub fn set_jit_events(&self, sink: xur_jit::JitEventSink) {
+        if let Some(jit) = lock(&self.shared.jit).as_mut() {
+            jit.set_jit_events(sink);
+        }
     }
 
     /// Runs the root module's `main` function.
@@ -497,6 +513,8 @@ impl Shared {
             .jit_code
             .write()
             .unwrap_or_else(PoisonError::into_inner);
+        // The JIT reports compile/fallback events to its own sink (if the VM
+        // installed one via `set_jit_events`); here we only cache the outcome.
         match outcome {
             Some(Ok(members)) => {
                 // Cache every compiled member; return the entry's.
@@ -579,5 +597,12 @@ impl xur_jit::FnSource for JitFns<'_> {
             return None;
         }
         self.0.code(def).ok()
+    }
+
+    fn name(&self, def: u32) -> String {
+        self.0
+            .program()
+            .resolutions()
+            .def_path(DefId::from_u32(def))
     }
 }

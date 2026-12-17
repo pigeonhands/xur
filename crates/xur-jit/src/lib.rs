@@ -18,6 +18,7 @@
 mod abi;
 mod analysis;
 mod codegen;
+mod event;
 mod loops;
 
 use std::collections::{HashMap, HashSet};
@@ -30,12 +31,19 @@ use thiserror::Error;
 use xur_bytecode::Function;
 
 pub use abi::{AbiTy, Helper};
+pub use event::{JitEmitter, JitEvent, JitEventSink, JitOutcome};
 
 /// Supplies the bytecode of functions the JIT may pull into a compile group, by
 /// their `DefId` index. `None` means a call to that function must go through the
 /// trampoline (it is native, `#[jit(never)]`, missing, or otherwise off-limits).
 pub trait FnSource {
     fn get(&self, def: u32) -> Option<Arc<Function>>;
+    /// A function's human-readable name, for JIT event reporting. Defaults to
+    /// the raw def number; the VM overrides it with the resolved path. Only
+    /// called when a [`JitEmitter`] sink is installed.
+    fn name(&self, def: u32) -> String {
+        def.to_string()
+    }
 }
 
 #[derive(Debug, Error)]
@@ -83,6 +91,8 @@ pub struct Jit {
     /// sizing the owned-heap spill area (the JIT can't name the VM's `Value`).
     value_size: u32,
     value_align: u32,
+    /// Reports each compile decision to a debugging sink, if one is installed.
+    emitter: JitEmitter,
 }
 
 impl Jit {
@@ -119,7 +129,15 @@ impl Jit {
             next_func: 0,
             value_size: value_size as u32,
             value_align: value_align as u32,
+            emitter: JitEmitter::default(),
         })
+    }
+
+    /// Installs a sink notified with a [`JitEvent`] each time a function is
+    /// compiled or declined — a debugging view of the JIT's decisions. Meant to
+    /// be set once before the program runs.
+    pub fn set_jit_events(&mut self, sink: JitEventSink) {
+        self.emitter.install(sink);
     }
 
     /// Compiles the group of functions reachable from `entry` through direct
@@ -132,7 +150,40 @@ impl Jit {
     /// The returned entries all live in this `Jit`'s module and are valid only
     /// while it is alive; the VM should cache every one (so a later call to any
     /// group member reuses it rather than recompiling).
+    ///
+    /// Reports the outcome to the installed [`JitEmitter`] sink, if any: one
+    /// `Compiled` event per group member, or one `Fallback` for `entry` with the
+    /// error's reason.
     pub fn compile_group(
+        &mut self,
+        entry: u32,
+        source: &dyn FnSource,
+    ) -> Result<Vec<(u32, CompiledFn)>, JitError> {
+        let result = self.compile_group_inner(entry, source);
+        if self.emitter.is_enabled() {
+            match &result {
+                Ok(members) => {
+                    for (def, _) in members {
+                        self.emitter.emit(&JitEvent {
+                            name: source.name(*def),
+                            def: *def,
+                            outcome: JitOutcome::Compiled,
+                        });
+                    }
+                }
+                Err(e) => self.emitter.emit(&JitEvent {
+                    name: source.name(entry),
+                    def: entry,
+                    outcome: JitOutcome::Fallback {
+                        reason: e.to_string(),
+                    },
+                }),
+            }
+        }
+        result
+    }
+
+    fn compile_group_inner(
         &mut self,
         entry: u32,
         source: &dyn FnSource,
