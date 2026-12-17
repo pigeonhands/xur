@@ -6,10 +6,10 @@
 use facet::Facet;
 use hao::dotnet::il::{CallKind, Const, Instruction, MemberToken, Operand, instruction_offsets};
 use hao::prelude::*;
+use xur_runtime::OptionalArg;
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{OneOf, OptionalArg};
 
-use super::WellKnownMethodArg;
+use super::AnyWellKnownMethod;
 use super::types::{DotnetMethodBody, DotnetToken};
 use crate::error_text;
 
@@ -322,8 +322,8 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         .named_method(
             "find_calls",
             &["method"],
-            |b: &DotnetMethodBody, m: OneOf<WellKnownMethodArg>| -> Vec<i64> {
-                let m: WellKnownMethod = m.0.into();
+            |b: &DotnetMethodBody, m: AnyWellKnownMethod| -> Vec<i64> {
+                let m: WellKnownMethod = m.0;
                 b.0.instructions
                     .iter()
                     .enumerate()
@@ -429,8 +429,8 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
 }
 
 /// `System.Console::WriteLine`: a well-known method's full name.
-pub(super) fn well_known_method_name(m: OneOf<WellKnownMethodArg>) -> String {
-    let m: WellKnownMethod = m.0.into();
+pub(super) fn well_known_method_name(m: AnyWellKnownMethod) -> String {
+    let m: WellKnownMethod = m.0;
     let (ns, ty) = m.declaring().full_name();
     if ns.is_empty() {
         format!("{ty}::{}", m.method_name())
