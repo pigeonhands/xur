@@ -6,13 +6,15 @@ use std::sync::Arc;
 use xur_ast::visit::{self, Visitor};
 use xur_ast::{
     Arm, BinOpKind, Block as AstBlock, Closure, Expr, ExprKind, GenericArgs, LitKind, Local,
-    NodeId, Pat, PatKind, Path, RangeLimits, StmtKind, StructExpr, Ty, TyKind, VariantData,
+    NodeId, Pat, PatKind, Path, RangeLimits, StmtKind, StructExpr, Ty, TyKind, UnOp, VariantData,
 };
 use xur_resolve::{DefId, DefKind, NativeTypeId, Res, RtType};
 use xur_span::{Span, Symbol};
 
 use super::{LoopScope, Lowerer};
-use crate::ir::{BlockId, Constant, DefRef, InstKind, RecordFields, Reg, Terminator, TypeArg};
+use crate::ir::{
+    BlockId, Constant, DefRef, InstKind, LitElem, RecordFields, Reg, Terminator, TypeArg,
+};
 use crate::types::prim_rt_type;
 use xur_resolve::ItemRef;
 
@@ -518,13 +520,17 @@ impl Lowerer<'_> {
     }
 
     /// `[items]`, built as a list of `elem`s if that's written for it.
-    fn list(&mut self, items: &[Expr], elem: Option<&RtType>, span: Span) -> Reg {
-        let items = items
+    fn list(&mut self, literals: &[Expr], elem: Option<&RtType>, span: Span) -> Reg {
+        let items: Vec<Reg> = literals
             .iter()
             .map(|item| self.expr_typed(item, elem))
             .collect();
+        let elem = match elem {
+            Some(elem) => LitElem::Written(elem.clone()),
+            None if !items.is_empty() && literals.iter().all(is_int_literal) => LitElem::Ints,
+            None => LitElem::Items,
+        };
         let dst = self.new_reg();
-        let elem = elem.cloned();
         self.emit(InstKind::List { dst, items, elem }, span);
         dst
     }
@@ -1123,4 +1129,13 @@ fn captures(closure: &Closure, resolutions: &xur_resolve::Resolutions) -> Vec<No
     uses.visit_expr(&closure.body);
     uses.used.retain(|binding| !uses.bound.contains(binding));
     uses.used
+}
+
+/// An integer literal, `5` or `-5`.
+fn is_int_literal(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Lit(lit) => matches!(lit.kind, LitKind::Int(_)),
+        ExprKind::Unary(UnOp::Neg, operand) => is_int_literal(operand),
+        _ => false,
+    }
 }

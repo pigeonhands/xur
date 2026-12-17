@@ -78,6 +78,20 @@ pub struct Block {
     pub term_span: Span,
 }
 
+/// How a list literal's element type is decided.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LitElem {
+    /// From its items, as it's built.
+    Items,
+    /// Its items are all integer literals, whose width nothing has said:
+    /// it's left undecided, so the first list type written for it gives
+    /// their width (`[i64]` if it's needed first).
+    Ints,
+    /// The literal is where `[ty]` is written: it's built as one, each
+    /// item checked (and an integer retyped) as it goes in.
+    Written(RtType),
+}
+
 #[derive(Debug)]
 pub struct Inst {
     pub kind: InstKind,
@@ -227,13 +241,11 @@ pub enum InstKind {
         dst: Reg,
         items: Vec<Reg>,
     },
-    /// `[items]`. With `elem`, the literal is where `[elem]` is written:
-    /// the list is built as one, each item checked (and an integer retyped)
-    /// as it goes in.
+    /// `[items]`, its element type decided as `elem` says.
     List {
         dst: Reg,
         items: Vec<Reg>,
-        elem: Option<RtType>,
+        elem: LitElem,
     },
     /// `#{k: v, ...}`: keys and values are interleaved `[k0, v0, k1, v1, ...]`.
     Map {

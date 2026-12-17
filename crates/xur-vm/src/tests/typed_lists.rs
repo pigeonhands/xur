@@ -59,9 +59,34 @@ fn a_literal_rejects_items_not_of_its_written_type() {
 }
 
 #[test]
+fn integer_literals_take_the_width_of_the_first_list_type_written() {
+    assert_eq!(
+        run("fn len(xs: [u8]) -> i64 { xs.len() }
+             fn main() { let xs = [1, 2]; std::io::println(\"{} {}\", len(xs), std::any::type_name_val(xs)); }"),
+        Ok("2 [u8]\n".into())
+    );
+    // Then it's that type.
+    assert_eq!(
+        run_main("let xs = [1, 2]; let a: [u8] = xs; let b: [i64] = xs;"),
+        Err("expected `[i64]`, found `[u8]`".into())
+    );
+    // Integers that don't fit leave it an `[i64]`.
+    assert_eq!(
+        run_main("let xs = [1, 300]; let a: [u8] = xs;"),
+        Err("expected `[u8]`, found `[i64]`".into())
+    );
+    // An item added first makes it an `[i64]`.
+    assert_eq!(
+        run_main("let xs = [1, 2]; xs.push(3); let a: [u8] = xs;"),
+        Err("expected `[u8]`, found `[i64]`".into())
+    );
+    assert_eq!(type_of("", "[1, -2]"), Ok("[i64]".into()));
+}
+
+#[test]
 fn a_written_list_type_checks_the_element_type() {
     assert_eq!(
-        run_main("let xs = [1, 2]; let ys: [u8] = xs;"),
+        run_main("let xs: [i64] = [1, 2]; let ys: [u8] = xs;"),
         Err("expected `[u8]`, found `[i64]`".into())
     );
     assert_eq!(
@@ -123,7 +148,7 @@ fn as_converts_a_list() {
     );
     // A copy: the original keeps its type.
     assert_eq!(
-        type_of("let xs = [1]; let ys = xs as [u8];", "xs"),
+        type_of("let xs: [i64] = [1]; let ys = xs as [u8];", "xs"),
         Ok("[i64]".into())
     );
 }
@@ -147,7 +172,7 @@ fn compiled_code_checks_heap_types() {
         fn one(s: str) -> i64 { 1 }
         fn main() {
             std::io::println(\"{} {}\", count([1, 2]), one(\"a\"));
-            let xs = [1, 2];
+            let xs: [i64] = [1, 2];
             count(xs);
         }";
     assert_eq!(run(src), Err("expected `[u8]`, found `[i64]`".into()));
@@ -229,7 +254,9 @@ fn a_part_of_a_list_has_its_type() {
         "xs.dedup()",
     ] {
         assert_eq!(
-            run_main(&format!("let xs = [1, 2]; let part: [str] = {part};")),
+            run_main(&format!(
+                "let xs: [i64] = [1, 2]; let part: [str] = {part};"
+            )),
             Err("expected `[str]`, found `[i64]`".into()),
             "{part}"
         );

@@ -4,7 +4,9 @@ use std::fmt::Write;
 
 use xur_resolve::Resolutions;
 
-use crate::ir::{Constant, DefRef, Function, InstKind, RecordFields, Reg, Terminator, TypeArg};
+use crate::ir::{
+    Constant, DefRef, Function, InstKind, LitElem, RecordFields, Reg, Terminator, TypeArg,
+};
 
 /// Lists `function` and the closures it creates.
 pub fn display_function(function: &Function, resolutions: &Resolutions) -> String {
@@ -119,16 +121,11 @@ fn inst_text(kind: &InstKind, resolutions: &Resolutions) -> String {
         InstKind::Index { dst, base, index } => format!("{dst:?} = {base:?}[{index:?}]"),
         InstKind::SetIndex { base, index, value } => format!("{base:?}[{index:?}] = {value:?}"),
         InstKind::Tuple { dst, items } => format!("{dst:?} = ({})", regs(items)),
-        InstKind::List {
-            dst,
-            items,
-            elem: None,
-        } => format!("{dst:?} = [{}]", regs(items)),
-        InstKind::List {
-            dst,
-            items,
-            elem: Some(elem),
-        } => format!("{dst:?} = [{}] as [{elem}]", regs(items)),
+        InstKind::List { dst, items, elem } => match elem {
+            LitElem::Items => format!("{dst:?} = [{}]", regs(items)),
+            LitElem::Ints => format!("{dst:?} = [{}] as [int]", regs(items)),
+            LitElem::Written(elem) => format!("{dst:?} = [{}] as [{elem}]", regs(items)),
+        },
         InstKind::Map { dst, entries } => format!("{dst:?} = #{{{}}}", regs(entries)),
         InstKind::Adt { dst, ctor, fields } => {
             format!("{dst:?} = {}({})", path(*ctor), regs(fields))

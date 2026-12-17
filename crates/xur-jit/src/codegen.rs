@@ -28,7 +28,9 @@ use cranelift::prelude::*;
 use cranelift_jit::JITModule;
 use cranelift_module::{FuncId, Linkage, Module};
 use strum::{EnumCount, IntoEnumIterator};
-use xur_bytecode::{BinOpKind, Constant, Function, InstKind, Reg, RtType, Terminator, UnOp};
+use xur_bytecode::{
+    BinOpKind, Constant, Function, InstKind, LitElem, Reg, RtType, Terminator, UnOp,
+};
 use xur_span::Symbol;
 
 use crate::JitError;
@@ -837,7 +839,11 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
         } => emit_set_field(b, ctx, vars, *dst, *base, *field, *value),
         // Collection literals: `coll` selects the kind (0 list, 1 tuple, 2 map);
         // a map's `entries` are interleaved keys and values.
-        InstKind::List { dst, items, .. } => emit_build_collection(b, ctx, vars, *dst, 0, items),
+        // (3 is a list of integer literals, its width left undecided.)
+        InstKind::List { dst, items, elem } => {
+            let coll = if *elem == LitElem::Ints { 3 } else { 0 };
+            emit_build_collection(b, ctx, vars, *dst, coll, items)
+        }
         InstKind::Tuple { dst, items } => emit_build_collection(b, ctx, vars, *dst, 1, items),
         InstKind::Map { dst, entries } => emit_build_collection(b, ctx, vars, *dst, 2, entries),
         InstKind::Closure {

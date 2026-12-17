@@ -763,6 +763,7 @@ extern "C" fn build_collection(
     let items = unsafe { rebuild_args(args, kinds, n) };
     let built = match coll {
         0 => Ok(Value::list_with(interp.infer_elem(&items), items)),
+        3 => Ok(Value::list(items)),
         1 => Ok(Value::tuple(items)),
         // A map: the cells are interleaved keys and values.
         _ => {

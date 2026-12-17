@@ -10,7 +10,7 @@
 use crate::interp::Interp;
 use std::sync::{Arc, Mutex};
 use xur_ast::MetaItemKind;
-use xur_bytecode::{PrimTy, RtType};
+use xur_bytecode::{IntKind, PrimTy, RtType};
 use xur_resolve::{DefId, DefKind};
 
 use xur_runtime::{IntValue, ListData, ListElem, RunResult, RuntimeError, Value, lock};
@@ -330,6 +330,11 @@ impl Interp<'_> {
         if *want == RtType::Any {
             return true;
         }
+        if let RtType::Prim(PrimTy::Int(kind)) = want
+            && retype_undecided_ints(list, *kind)
+        {
+            return true;
+        }
         match self.list_elem(list) {
             ListElem::Typed(elem) => elem_matches(want, &elem),
             ListElem::Untyped => false,
@@ -359,8 +364,8 @@ impl Interp<'_> {
         elem
     }
 
-    /// The type all of `items` have, exactly (integers and floats of one
-    /// width), or untyped if they differ.
+    /// The type all of `items` have, exactly (integers of one width), or
+    /// untyped if they differ.
     pub(crate) fn infer_elem(&self, items: &[Value]) -> ListElem {
         let Some(first) = items.first() else {
             return ListElem::Unset;
@@ -389,14 +394,14 @@ impl Interp<'_> {
         (ty != RtType::Any).then_some(ty)
     }
 
-    /// Whether `value` is exactly of the element type `ty`: an integer or
-    /// float of that very width, a list of that very element type. (`Any`
+    /// Whether `value` is exactly of the element type `ty`: an integer of
+    /// that very width (a float of any), a list of that very element type. (`Any`
     /// in `ty` stands for an untyped part, and holds anything.)
     fn is_exactly(&self, value: &Value, ty: &RtType) -> bool {
         match (ty, value) {
             (RtType::Any, _) => true,
             (RtType::Prim(PrimTy::Int(kind)), Value::Int(i)) => i.kind() == *kind,
-            (RtType::Prim(PrimTy::Float(_)), Value::Float(f)) => f.rt_type() == *ty,
+            (RtType::Prim(PrimTy::Float(_)), Value::Float(_)) => true,
             (RtType::List(elem), Value::List(list)) => match self.list_elem(list) {
                 ListElem::Typed(have) => *have == **elem,
                 ListElem::Untyped => **elem == RtType::Any,
@@ -422,6 +427,30 @@ impl Interp<'_> {
     }
 }
 
+/// Gives the integers of `list`, if its type isn't decided yet and its
+/// items are all integers that fit, the type `kind`, making it a `[kind]`.
+/// Whether it did.
+fn retype_undecided_ints(list: &Arc<Mutex<ListData>>, kind: IntKind) -> bool {
+    let mut data = lock(list);
+    if data.elem != ListElem::Unset || data.items.is_empty() {
+        return false;
+    }
+    let retyped: Option<Vec<Value>> = data
+        .items
+        .iter()
+        .map(|item| match item {
+            Value::Int(i) => IntValue::as_type(i.to_i128(), kind).map(Value::Int),
+            _ => None,
+        })
+        .collect();
+    let Some(retyped) = retyped else {
+        return false;
+    };
+    data.items = retyped;
+    data.elem = ListElem::Typed(Arc::new(RtType::Prim(PrimTy::Int(kind))));
+    true
+}
+
 /// Whether a list whose elements are `have` passes where `[want]` is
 /// written: the same type, but for parts of `want` written `_`. Functions
 /// match any function, and structs and enums by their definition, as
@@ -429,6 +458,8 @@ impl Interp<'_> {
 fn elem_matches(want: &RtType, have: &RtType) -> bool {
     match (want, have) {
         (RtType::Any, _) => true,
+        // Any float passes for any float width, as a single value does.
+        (RtType::Prim(PrimTy::Float(_)), RtType::Prim(PrimTy::Float(_))) => true,
         (RtType::Prim(a), RtType::Prim(b)) => a == b,
         (RtType::Unit, RtType::Unit) | (RtType::Ptr, RtType::Ptr) => true,
         (RtType::Fn { .. }, RtType::Fn { .. }) => true,

@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
 
 use xur_bytecode::{
-    Constant, DefRef, Function, InstKind, RecordFields, Reg, RtType, Terminator, TypeArg,
+    Constant, DefRef, Function, InstKind, LitElem, RecordFields, Reg, RtType, Terminator, TypeArg,
 };
 #[cfg(feature = "jit")]
 use xur_runtime::JitLevel;
