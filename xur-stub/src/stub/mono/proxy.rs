@@ -28,7 +28,9 @@
 //! on the unbound proxy. Hook auto-wiring is not generated — call `.hook(...)` on
 //! a method field directly.
 
-use xur_resolve::macros::{MacroError, MacroExpander, MacroField, MacroTrigger, TriggerKind};
+use xur_resolve::macros::{
+    MacroError, MacroExpander, MacroField, MacroTrigger, Str, ToXur, TriggerKind, xur_quote,
+};
 
 pub(crate) struct MonoProxyExpander;
 
@@ -65,14 +67,18 @@ fn expand_struct(
         format!("{ns}.{class}")
     };
 
-    let mut field_inits = Vec::new();
-    // `#[mono_field]` entries, as `(field name, element type)`, for the bound view.
+    let asm_l = Str(asm);
+    let ty_l = Str(&type_name);
+
+    // Each `name: init-expr` fragment for the `from_runtime` record, pre-joined.
+    let mut inits = Vec::new();
+    // `#[mono_field]` FieldOf entries, as `(field name, element type)`, for the bound view.
     let mut bound_fields = Vec::new();
     for field in fields {
+        let n = field.name.as_str();
         match classify_field(field) {
             FieldKind::Field { mono_name } => {
-                let offset =
-                    format!("rt.field_offset(\"{asm}\", \"{type_name}\", \"{mono_name}\")?");
+                let name_l = Str(mono_name);
                 if field.ty.contains("FieldOf") {
                     // A typed field: resolved once, object-independent, `FieldOf<T>`,
                     // bound to an object for get/set. Element type from the decl.
@@ -82,60 +88,59 @@ fn expand_struct(
                             field.name, field.ty
                         ))
                     })?;
-                    field_inits.push(format!(
-                        "            {}: mono::field_of::<{elem}>({offset}),",
-                        field.name
-                    ));
-                    bound_fields.push((field.name.clone(), elem.to_owned()));
+                    inits.push(xur_quote! {
+                        #n: mono::field_of::<#elem>(rt.field_offset(#asm_l, #ty_l, #name_l)?)
+                    });
+                    bound_fields.push((n.to_owned(), elem.to_owned()));
                 } else {
                     // A raw byte offset (e.g. `i64`), for pointer/`deref` or
                     // hand-typed access where a `FieldOf<T>` doesn't fit.
-                    field_inits.push(format!("            {}: {offset},", field.name));
+                    inits.push(xur_quote! { #n: rt.field_offset(#asm_l, #ty_l, #name_l)? });
                 }
             }
             FieldKind::Method { mono_name, params } => {
-                field_inits.push(format!(
-                    "            {}: rt.find_method(\"{asm}\", \"{type_name}\", \"{mono_name}\", {params})?,",
-                    field.name
-                ));
+                let name_l = Str(mono_name);
+                inits.push(xur_quote! { #n: rt.find_method(#asm_l, #ty_l, #name_l, #params)? });
             }
             FieldKind::Plain => {
-                field_inits.push(format!(
-                    "            {}: {}::default(),",
-                    field.name, field.ty
-                ));
+                let ty = field.ty.as_str();
+                inits.push(xur_quote! { #n: #ty::default() });
             }
         }
     }
+    let inits = inits.join(", ");
 
-    let field_inits_str = field_inits.join("\n");
-    let mut out = format!(
-        r#"impl {name} {{
-    fn from_runtime(rt: mono::Runtime) -> Result<{name}> {{
-        Ok({name} {{
-{field_inits_str}
-        }})
-    }}
-}}"#
-    );
+    let mut out = xur_quote! {
+        impl #name {
+            fn from_runtime(rt: mono::Runtime) -> Result<#name> {
+                Ok(#name { #inits })
+            }
+        }
+    };
 
-    // When the proxy has fields, generate a bound view: `proxy.bind(obj)` returns
-    // a `{name}Bound` whose fields are `Field<T>` bound to `obj`. Non-mutating —
-    // the resolved proxy is an immutable template reused across objects; rebinding
-    // is just another `bind` call. Methods stay on the unbound proxy.
+    // When the proxy has FieldOf fields, generate a bound view: `proxy.bind(obj)`
+    // returns a `{name}Bound` whose fields are `Field<T>` bound to `obj`.
+    // Non-mutating — the resolved proxy is an immutable template reused across
+    // objects; rebinding is just another `bind` call. Methods stay on the unbound proxy.
     if !bound_fields.is_empty() {
         let bound = format!("{name}Bound");
-        let decls: String = bound_fields
+        let decls = bound_fields
             .iter()
-            .map(|(n, t)| format!("    {n}: mono::Field<{t}>\n"))
-            .collect();
-        let binds: String = bound_fields
+            .map(|(n, t)| xur_quote! { #n: mono::Field<#t> })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let binds = bound_fields
             .iter()
-            .map(|(n, _)| format!("            {n}: self.{n}.bind(obj),\n"))
-            .collect();
-        out.push_str(&format!(
-            "\n\nstruct {bound} {{\n{decls}}}\n\nimpl {name} {{\n    fn bind(self, obj: mono::Object) -> {bound} {{\n        {bound} {{\n{binds}        }}\n    }}\n}}"
-        ));
+            .map(|(n, _)| xur_quote! { #n: self.#n.bind(obj) })
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push('\n');
+        out.push_str(&xur_quote! {
+            struct #bound { #decls }
+            impl #name {
+                fn bind(self, obj: mono::Object) -> #bound { #bound { #binds } }
+            }
+        });
     }
 
     Ok(out)
