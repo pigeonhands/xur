@@ -113,7 +113,9 @@ Copies
 into memory at
 .IR addr .
 .TP
-.B scan(addr: ptr | bytes, size: usize, pattern: str) -> Option<ptr | i64>
+.B scan(addr: ptr, size: usize, pattern: str) -> Option<ptr>
+.TQ
+.B scan(data: bytes, pattern: str) -> Option<i64>
 Finds the first match of an IDA-style byte pattern such as
 .BR "\(dq48 8B ?? 05\(dq" ,
 where
@@ -131,7 +133,9 @@ with the offset. Returns
 .B None
 if there is no match.
 .TP
-.B scan_all(addr: ptr | bytes, size: usize, pattern: str) -> list<ptr | i64>
+.B scan_all(addr: ptr, size: usize, pattern: str) -> list<ptr>
+.TQ
+.B scan_all(data: bytes, pattern: str) -> list<i64>
 Like
 .BR scan ,
 but returns every match: addresses for a pointer, offsets for bytes.

@@ -47,7 +47,7 @@ pub(crate) fn register(registry: &Registry) {
         })
         .raw_method_sig(
             "insert",
-            RawSig::new().param("index", "i64").param("item", "T"),
+            RawSig::new().param("index", TypeDesc::of::<i64>()).param("item", TypeDesc::T),
             |_, args| {
             let (list, [index, item]) = receiver(args)? else {
                 return arity(2);
@@ -128,7 +128,7 @@ pub(crate) fn register(registry: &Registry) {
         .raw_method_sig(
             "join",
             RawSig::new()
-                .param("separator", "str")
+                .param("separator", TypeDesc::STR)
                 .returns(TypeDesc::of::<String>()),
             |cx, args| {
             let (list, [Value::Str(separator)]) = receiver(args)? else {
@@ -264,7 +264,7 @@ pub(crate) fn register(registry: &Registry) {
         // -- Non-callback methods --------------------------------------------
         .raw_method_sig(
             "sort",
-            RawSig::new().returns("list<T>").lsp(XurType::LIST),
+            RawSig::new().returns(TypeDesc::list(TypeDesc::T)).lsp(XurType::LIST),
             |_, args| {
             let (list, []) = receiver(args)? else {
                 return arity(0);

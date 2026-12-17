@@ -18,6 +18,7 @@
 
 use std::sync::Mutex;
 
+use xur_runtime::TypeDesc;
 use xur_runtime::registry::{ModuleBuilder, RawSig};
 use xur_runtime::{RuntimeError, Value};
 
@@ -26,7 +27,7 @@ use xur_runtime::{RuntimeError, Value};
 static QUEUE: Mutex<Vec<Box<dyn FnOnce() + Send>>> = Mutex::new(Vec::new());
 
 pub(super) fn register(m: &mut ModuleBuilder<'_>) {
-    let dispatch = RawSig::new().param("callback", "fn()");
+    let dispatch = RawSig::new().param("callback", TypeDesc::func([], TypeDesc::UNIT));
     m.raw_function_sig("dispatch", dispatch, |cx, args| {
         let [callback] = args else {
             return Err(RuntimeError::new("`dispatch` takes a callback"));

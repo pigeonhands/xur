@@ -507,6 +507,17 @@ impl Registry {
                 let params: Vec<_> = params.iter().map(|a| self.type_desc_name(a)).collect();
                 format!("fn({}) -> {}", params.join(", "), self.type_desc_name(ret))
             }
+            TypeDesc::Callback { ret } => match **ret {
+                TypeDesc::Unknown => "fn".into(),
+                ref ret => format!("fn(..) -> {}", self.type_desc_name(ret)),
+            },
+            TypeDesc::Param(name) => (*name).into(),
+            TypeDesc::Native(id) => self.type_name(*id),
+            TypeDesc::Applied(base, args) => {
+                let args: Vec<_> = args.iter().map(|a| self.type_desc_name(a)).collect();
+                format!("{}<{}>", self.type_desc_name(base), args.join(", "))
+            }
+            TypeDesc::Never => "!".into(),
             TypeDesc::Unknown => "_".into(),
         }
     }

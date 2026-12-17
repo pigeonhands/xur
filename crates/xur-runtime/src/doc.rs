@@ -176,7 +176,17 @@ fn aliases(registry: &Registry) -> BTreeMap<String, Vec<String>> {
                 params.iter().for_each(|o| visit(registry, o, out));
                 visit(registry, ret, out);
             }
-            TypeDesc::Shape(_) | TypeDesc::Name(_) | TypeDesc::Unknown => {}
+            TypeDesc::Callback { ret } => visit(registry, ret, out),
+            TypeDesc::Applied(base, args) => {
+                visit(registry, base, out);
+                args.iter().for_each(|o| visit(registry, o, out));
+            }
+            TypeDesc::Shape(_)
+            | TypeDesc::Name(_)
+            | TypeDesc::Param(_)
+            | TypeDesc::Native(_)
+            | TypeDesc::Never
+            | TypeDesc::Unknown => {}
         }
     }
     let mut out = BTreeMap::new();
@@ -410,9 +420,9 @@ mod tests {
         registry.module("app").raw_function_sig(
             "format",
             crate::registry::RawSig::new()
-                .param("template", "str")
-                .rest("args", "any")
-                .returns("str"),
+                .param("template", TypeDesc::STR)
+                .rest("args", TypeDesc::ANY)
+                .returns(TypeDesc::STR),
             |_, _| Ok(crate::Value::Unit),
         );
         registry.lazy_module("app::test", |m| {

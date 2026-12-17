@@ -40,6 +40,7 @@ use xur_runtime::registry::RawSig;
 use xur_runtime::{Context, FloatValue, IntValue, Registry, RunResult, RuntimeError, Value};
 
 use ::native as ffi;
+use xur_runtime::TypeDesc;
 
 // SAFETY: `FunctionBuilder` is only `!Send`/`!Sync` because it carries a resolved
 // symbol as a raw pointer; that is a code address plus immutable type descriptors,
@@ -294,7 +295,9 @@ pub(crate) fn register(registry: &Registry) {
         // no FFI representation.
         lib.raw_method_sig(
             "bind",
-            RawSig::new().param("name", "str").returns("Func"),
+            RawSig::new()
+                .param("name", TypeDesc::STR)
+                .returns(TypeDesc::of::<Func>()),
             |cx: &mut dyn Context, args: &[Value]| -> RunResult<Value> {
                 let lib = lib_of(&args[0])
                     .ok_or_else(|| RuntimeError::new("the receiver is not a native Library"))?;
@@ -411,8 +414,22 @@ pub(crate) fn register(registry: &Registry) {
         f.raw_method_sig(
             "call",
             RawSig::new()
-                .rest("args", "int | float | str | bytes | ptr")
-                .returns("int | float | ptr | ()"),
+                .rest(
+                    "args",
+                    TypeDesc::union([
+                        TypeDesc::INT,
+                        TypeDesc::FLOAT,
+                        TypeDesc::STR,
+                        TypeDesc::BYTES,
+                        TypeDesc::PTR,
+                    ]),
+                )
+                .returns(TypeDesc::union([
+                    TypeDesc::INT,
+                    TypeDesc::FLOAT,
+                    TypeDesc::PTR,
+                    TypeDesc::UNIT,
+                ])),
             |_cx: &mut dyn Context, args: &[Value]| do_call(args, false),
         )
         // A variadic C function (declared with `.variadic()`): the fixed
@@ -420,8 +437,22 @@ pub(crate) fn register(registry: &Registry) {
         .raw_method_sig(
             "call_variadic",
             RawSig::new()
-                .rest("args", "int | float | str | bytes | ptr")
-                .returns("int | float | ptr | ()"),
+                .rest(
+                    "args",
+                    TypeDesc::union([
+                        TypeDesc::INT,
+                        TypeDesc::FLOAT,
+                        TypeDesc::STR,
+                        TypeDesc::BYTES,
+                        TypeDesc::PTR,
+                    ]),
+                )
+                .returns(TypeDesc::union([
+                    TypeDesc::INT,
+                    TypeDesc::FLOAT,
+                    TypeDesc::PTR,
+                    TypeDesc::UNIT,
+                ])),
             |_cx: &mut dyn Context, args: &[Value]| do_call(args, true),
         )
         // The signature as text, and the function's code address.

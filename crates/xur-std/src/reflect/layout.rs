@@ -613,7 +613,7 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
         .raw_function_sig(
             "layout_of",
             RawSig::new()
-                .param("value", "any")
+                .param("value", TypeDesc::ANY)
                 .returns(TypeDesc::of::<Layout>()),
             |cx, args| {
                 let [Value::Adt(adt)] = args else {
@@ -639,7 +639,7 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
         .raw_method_sig(
             "offset_of",
             RawSig::new()
-                .param("name", "str")
+                .param("name", TypeDesc::STR)
                 .returns(TypeDesc::of::<i64>()),
             |_, args| {
                 let [_, Value::Str(name)] = args else {
@@ -651,8 +651,8 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
         .raw_method_sig(
             "field",
             RawSig::new()
-                .param("name", "str")
-                .param("ty", "type | str")
+                .param("name", TypeDesc::STR)
+                .param("ty", TypeDesc::union([TypeDesc::TYPE, TypeDesc::STR]))
                 .returns(TypeDesc::of::<Layout>()),
             |_, args| {
                 let (name, kind) = match args {
@@ -680,9 +680,9 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
         .raw_method_sig(
             "field_at",
             RawSig::new()
-                .param("name", "str")
-                .param("ty", "type | str")
-                .param("offset", "usize")
+                .param("name", TypeDesc::STR)
+                .param("ty", TypeDesc::union([TypeDesc::TYPE, TypeDesc::STR]))
+                .param("offset", TypeDesc::of::<usize>())
                 .returns(TypeDesc::of::<Layout>()),
             |_, args| {
                 let (name, kind, at) = match args {
@@ -710,8 +710,8 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
         .raw_method_sig(
             "bytes",
             RawSig::new()
-                .param("name", "str")
-                .param("len", "usize")
+                .param("name", TypeDesc::STR)
+                .param("len", TypeDesc::of::<usize>())
                 .returns(TypeDesc::of::<Layout>()),
             |_, args| {
                 let [_, Value::Str(name), Value::Int(len)] = args else {
@@ -723,7 +723,7 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
         .raw_method_sig(
             "nested",
             RawSig::new()
-                .param("name", "str")
+                .param("name", TypeDesc::STR)
                 .param("inner", TypeDesc::of::<Layout>())
                 .returns(TypeDesc::of::<Layout>()),
             |_, args| {
@@ -752,7 +752,7 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
         .raw_method_sig(
             "aligned",
             RawSig::new()
-                .param("align", "usize")
+                .param("align", TypeDesc::of::<usize>())
                 .returns(TypeDesc::of::<Layout>()),
             |_, args| {
                 let [_, Value::Int(align)] = args else {
@@ -784,9 +784,9 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
         .raw_method_sig(
             "write",
             RawSig::new()
-                .param("data", "bytes")
-                .param("offset", "usize")
-                .param("value", "any"),
+                .param("data", TypeDesc::BYTES)
+                .param("offset", TypeDesc::of::<usize>())
+                .param("value", TypeDesc::ANY),
             |cx, args| {
                 let [_, Value::Bytes(data), Value::Int(offset), value] = args else {
                     return Err(RuntimeError::new(
@@ -805,7 +805,7 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
         .raw_method_sig(
             "to_bytes",
             RawSig::new()
-                .param("value", "any")
+                .param("value", TypeDesc::ANY)
                 .returns(TypeDesc::of::<Vec<u8>>()),
             |cx, args| {
                 let [_, value] = args else {

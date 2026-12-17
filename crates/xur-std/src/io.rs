@@ -5,6 +5,7 @@ use xur_runtime::registry::RawSig;
 use xur_runtime::{Context, Registry, RunResult, RuntimeError, Value};
 
 use crate::fmt::format;
+use xur_runtime::TypeDesc;
 
 /// A recoverable I/O error. Shared across the I/O modules (`std::fs`,
 /// `std::net`, `std::path`, …) so a script handles one error type; match it as
@@ -95,7 +96,11 @@ impl std::fmt::Display for Error {
 pub(crate) fn register(registry: &Registry) {
     let mut m = registry.module("std::io");
     m.ty::<Error>();
-    let sig = || RawSig::new().param("format", "str").rest("args", "any");
+    let sig = || {
+        RawSig::new()
+            .param("format", TypeDesc::STR)
+            .rest("args", TypeDesc::ANY)
+    };
     m.raw_function_sig("print", sig(), |cx, args| print(cx, args, ""))
         .raw_function_sig("println", sig(), |cx, args| print(cx, args, "\n"))
         .raw_function_sig("eprint", sig(), |cx, args| eprint(cx, args, ""))

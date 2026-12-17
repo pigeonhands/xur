@@ -235,7 +235,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
 
 fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
     m.ty::<MethodPtr>()
-        .raw_method_sig("call", call_sig("i64"), |_cx, args| {
+        .raw_method_sig("call", call_sig(TypeDesc::of::<i64>()), |_cx, args| {
             if args.is_empty() {
                 return Err(RuntimeError::new("`call` takes at least self"));
             }
@@ -267,20 +267,24 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 Err(RuntimeError::new("call_ptr only supported on x86_64"))
             },
         )
-        .raw_method_sig("call_float", call_sig("f64"), |_cx, args| {
-            if args.is_empty() {
-                return Err(RuntimeError::new("`call_float` takes at least self"));
-            }
-            let ptr = extract_ptr::<MethodPtr>(&args[0])?;
-            let call_args = marshal_int_args::<ManagedObject>(&args[1..])?;
-            #[cfg(target_arch = "x86_64")]
-            {
-                let result = managed::safe_call_native_float(ptr.0, &call_args)?;
-                Ok(Value::float(result))
-            }
-            #[cfg(not(target_arch = "x86_64"))]
-            Err(RuntimeError::new("call_float only supported on x86_64"))
-        })
+        .raw_method_sig(
+            "call_float",
+            call_sig(TypeDesc::of::<f64>()),
+            |_cx, args| {
+                if args.is_empty() {
+                    return Err(RuntimeError::new("`call_float` takes at least self"));
+                }
+                let ptr = extract_ptr::<MethodPtr>(&args[0])?;
+                let call_args = marshal_int_args::<ManagedObject>(&args[1..])?;
+                #[cfg(target_arch = "x86_64")]
+                {
+                    let result = managed::safe_call_native_float(ptr.0, &call_args)?;
+                    Ok(Value::float(result))
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                Err(RuntimeError::new("call_float only supported on x86_64"))
+            },
+        )
         .method(
             "capture_this",
             |p: &MethodPtr| -> Result<CapturedRef, Error> {
@@ -304,7 +308,10 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
         )
         .raw_method_sig(
             "hook",
-            RawSig::new().param("callback", "fn(..) -> Option<i64>"),
+            RawSig::new().param(
+                "callback",
+                TypeDesc::callback(TypeDesc::option(TypeDesc::of::<i64>())),
+            ),
             |cx, args| {
                 let [this, callback] = args else {
                     return Err(RuntimeError::new("`hook` takes a callback closure"));
@@ -348,7 +355,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
         // damage argument for godmode.)
         .raw_method_sig(
             "hook_args",
-            RawSig::new().param("callback", "fn(..) -> (..)"),
+            RawSig::new().param("callback", TypeDesc::callback(TypeDesc::ARGS)),
             |cx, args| {
                 let [this, callback] = args else {
                     return Err(RuntimeError::new("`hook_args` takes a callback closure"));
@@ -445,7 +452,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 Err(Error::Unsupported)
             },
         )
-        .raw_method_sig("call_string", call_sig("str"), |_cx, args| {
+        .raw_method_sig("call_string", call_sig(TypeDesc::STR), |_cx, args| {
             if args.is_empty() {
                 return Err(RuntimeError::new("`call_string` takes at least self"));
             }

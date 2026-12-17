@@ -8,7 +8,7 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
     func.raw_function_sig(
         "name",
         RawSig::new()
-            .param("f", "fn")
+            .param("f", TypeDesc::callback(TypeDesc::Unknown))
             .returns(TypeDesc::of::<String>()),
         |cx, args| {
             let [value] = args else {
@@ -23,7 +23,7 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
     .raw_function_sig(
         "params",
         RawSig::new()
-            .param("f", "fn")
+            .param("f", TypeDesc::callback(TypeDesc::Unknown))
             .returns(TypeDesc::of::<i64>()),
         |cx, args| {
             let [value] = args else {
@@ -38,8 +38,8 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
     .raw_function_sig(
         "param_names",
         RawSig::new()
-            .param("f", "fn")
-            .returns("list<str>")
+            .param("f", TypeDesc::callback(TypeDesc::Unknown))
+            .returns(TypeDesc::list(TypeDesc::STR))
             .lsp(XurType::list::<String>()),
         |cx, args| {
             let [value] = args else {
@@ -62,8 +62,8 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
     .raw_function_sig(
         "param_types",
         RawSig::new()
-            .param("f", "fn")
-            .returns("list<Option<type>>")
+            .param("f", TypeDesc::callback(TypeDesc::Unknown))
+            .returns(TypeDesc::list(TypeDesc::option(TypeDesc::TYPE)))
             .lsp(XurType::list_named("type")),
         |cx, args| {
             let [value] = args else {
@@ -86,7 +86,9 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
     )
     .raw_function_sig(
         "return_type",
-        RawSig::new().param("f", "fn").returns("Option<type>"),
+        RawSig::new()
+            .param("f", TypeDesc::callback(TypeDesc::Unknown))
+            .returns(TypeDesc::option(TypeDesc::TYPE)),
         |cx, args| {
             let [value] = args else {
                 return arity("return_type", "f");

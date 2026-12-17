@@ -108,8 +108,14 @@ pub(crate) fn register(registry: &Registry) {
         // function whose declared parameters are read from the argument
         // registers, returning an `Option<usize>` to override the result.
         let create = RawSig::new()
-            .param("target", "usize")
-            .param("detour", "usize | fn(..) -> Option<usize>")
+            .param("target", TypeDesc::of::<usize>())
+            .param(
+                "detour",
+                TypeDesc::union([
+                    TypeDesc::of::<usize>(),
+                    TypeDesc::callback(TypeDesc::option(TypeDesc::of::<usize>())),
+                ]),
+            )
             .returns(TypeDesc::of::<XurHook>());
         m.raw_function_sig("create", create, |cx, args| {
             let [Value::Int(target), detour] = args else {
@@ -143,9 +149,22 @@ pub(crate) fn register(registry: &Registry) {
 
         // `by_name(symbol, detour)` or `by_name(module, symbol, detour)`.
         let by_name = RawSig::new()
-            .param("module_or_symbol", "str")
-            .param("symbol_or_detour", "str | usize | fn(..) -> Option<usize>")
-            .optional("detour", "usize | fn(..) -> Option<usize>")
+            .param("module_or_symbol", TypeDesc::STR)
+            .param(
+                "symbol_or_detour",
+                TypeDesc::union([
+                    TypeDesc::STR,
+                    TypeDesc::of::<usize>(),
+                    TypeDesc::callback(TypeDesc::option(TypeDesc::of::<usize>())),
+                ]),
+            )
+            .optional(
+                "detour",
+                TypeDesc::union([
+                    TypeDesc::of::<usize>(),
+                    TypeDesc::callback(TypeDesc::option(TypeDesc::of::<usize>())),
+                ]),
+            )
             .returns(TypeDesc::of::<XurHook>());
         m.raw_function_sig("by_name", by_name, |cx, args| {
             let (module, symbol, detour) = match args {

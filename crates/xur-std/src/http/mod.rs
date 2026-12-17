@@ -43,8 +43,8 @@ pub(crate) fn register(registry: &Registry) {
             .raw_function_sig(
                 "request",
                 RawSig::new()
-                    .param("method", "str")
-                    .param("url", "str")
+                    .param("method", TypeDesc::STR)
+                    .param("url", TypeDesc::STR)
                     .returns(TypeDesc::of::<RequestBuilder>()),
                 http_request,
             );
@@ -95,7 +95,7 @@ pub(crate) fn register(registry: &Registry) {
             .raw_method_sig(
                 "json_body",
                 RawSig::new()
-                    .param("value", "any")
+                    .param("value", TypeDesc::ANY)
                     .returns(TypeDesc::of::<RequestBuilder>()),
                 rb_json_body,
             )
@@ -126,7 +126,11 @@ pub(crate) fn register(registry: &Registry) {
                 RawSig::new().returns(TypeDesc::of::<Vec<u8>>()),
                 resp_bytes,
             )
-            .raw_method_sig("json", RawSig::new().returns("Result<any, str>"), resp_json)
+            .raw_method_sig(
+                "json",
+                RawSig::new().returns(TypeDesc::result(TypeDesc::ANY, TypeDesc::STR)),
+                resp_json,
+            )
             .named_method(
                 "header",
                 &["name"],
@@ -156,14 +160,16 @@ fn response() -> TypeDesc {
 
 /// `get(url)`, `delete(url)`, `head(url)`.
 fn url_only() -> RawSig {
-    RawSig::new().param("url", "str").returns(response())
+    RawSig::new()
+        .param("url", TypeDesc::STR)
+        .returns(response())
 }
 
 /// `post(url, body?)`, `put` and `patch`: the body a string or bytes.
 fn url_and_body() -> RawSig {
     RawSig::new()
-        .param("url", "str")
-        .optional("body", "str | bytes")
+        .param("url", TypeDesc::STR)
+        .optional("body", TypeDesc::union([TypeDesc::STR, TypeDesc::BYTES]))
         .returns(response())
 }
 

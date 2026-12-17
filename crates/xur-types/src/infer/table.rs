@@ -92,6 +92,8 @@ impl Table {
                 fits && self.bind(*x, other.clone())
             }
             (Ty::Unit, Ty::Unit) | (Ty::Module, Ty::Module) => true,
+            // A union says too little to learn from; requirements check it.
+            (Ty::Union(_), _) | (_, Ty::Union(_)) => true,
             (Ty::Prim(p), Ty::Prim(q)) => p == q,
             (Ty::Native(p), Ty::Native(q)) => p == q,
             (Ty::Param(p), Ty::Param(q)) => p == q,

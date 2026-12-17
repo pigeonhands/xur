@@ -36,6 +36,7 @@ use xur_runtime::{BuiltinType, Context, NativeObject, RunResult, RuntimeError, V
 
 use super::MonoObject;
 use super::managed::Error;
+use xur_runtime::TypeDesc;
 
 /// The precise element width of a [`Field`], taken from the turbofish type
 /// argument. `BuiltinType` is too coarse (int/float/bool only) to read memory.
@@ -292,13 +293,17 @@ fn make_field_of(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
 pub(super) fn register_field(m: &mut ModuleBuilder<'_>) {
     let field_sig = || {
         RawSig::new()
-            .param("object", "Object")
-            .param("offset", "i64")
-            .returns("Field<T>")
+            .param("object", TypeDesc::of::<MonoObject>())
+            .param("offset", TypeDesc::of::<i64>())
+            .returns(TypeDesc::of::<Field>().with_args([TypeDesc::T]))
     };
     m.raw_function_sig("field", field_sig(), make_field);
 
-    let field_of_sig = || RawSig::new().param("offset", "i64").returns("FieldOf<T>");
+    let field_of_sig = || {
+        RawSig::new()
+            .param("offset", TypeDesc::of::<i64>())
+            .returns(TypeDesc::of::<FieldOf>().with_args([TypeDesc::T]))
+    };
     m.raw_function_sig("field_of", field_of_sig(), make_field_of);
     m.ty_named::<FieldOf>("FieldOf")
         // `FieldOf::<T>::new(offset)`, the same as `mono::field_of`.
@@ -308,7 +313,9 @@ pub(super) fn register_field(m: &mut ModuleBuilder<'_>) {
         // `Field<T>`; the width comes from the `FieldOf`, not a turbofish.
         .raw_method_sig(
             "bind",
-            RawSig::new().param("object", "Object").returns("Field<T>"),
+            RawSig::new()
+                .param("object", TypeDesc::of::<MonoObject>())
+                .returns(TypeDesc::of::<Field>().with_args([TypeDesc::T])),
             |cx, args| {
                 let [Value::Native(field_of), object] = args else {
                     return Err(RuntimeError::new("`bind` takes one argument (the object)"));
@@ -328,7 +335,7 @@ pub(super) fn register_field(m: &mut ModuleBuilder<'_>) {
         .method("address", |f: &Field| -> i64 { f.addr() as i64 })
         // `get`/`set` are raw so they can return the width-correct value
         // dynamically (`T`) and surface a read/write fault as a raise.
-        .raw_method_sig("get", RawSig::new().returns("T"), |_cx, args| {
+        .raw_method_sig("get", RawSig::new().returns(TypeDesc::T), |_cx, args| {
             let [Value::Native(object)] = args else {
                 return Err(RuntimeError::new("`get` takes no arguments"));
             };
@@ -339,18 +346,22 @@ pub(super) fn register_field(m: &mut ModuleBuilder<'_>) {
                 .read_value()
                 .map_err(|e| RuntimeError::new(e.to_string()))
         })
-        .raw_method_sig("set", RawSig::new().param("value", "T"), |_cx, args| {
-            let [Value::Native(object), value] = args else {
-                return Err(RuntimeError::new("`set` takes one argument"));
-            };
-            let field = object
-                .with(|f: &Field| f.clone())
-                .ok_or_else(|| RuntimeError::new("expected a `Field`"))?;
-            field
-                .write_value(value)
-                .map_err(|e| RuntimeError::new(e.to_string()))?;
-            Ok(Value::Unit)
-        });
+        .raw_method_sig(
+            "set",
+            RawSig::new().param("value", TypeDesc::T),
+            |_cx, args| {
+                let [Value::Native(object), value] = args else {
+                    return Err(RuntimeError::new("`set` takes one argument"));
+                };
+                let field = object
+                    .with(|f: &Field| f.clone())
+                    .ok_or_else(|| RuntimeError::new("expected a `Field`"))?;
+                field
+                    .write_value(value)
+                    .map_err(|e| RuntimeError::new(e.to_string()))?;
+                Ok(Value::Unit)
+            },
+        );
 }
 
 #[cfg(test)]

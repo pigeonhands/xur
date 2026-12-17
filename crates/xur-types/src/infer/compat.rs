@@ -65,6 +65,14 @@ impl FnCtxt<'_, '_> {
         if (matches!(e, Ty::Var(_)) || matches!(f, Ty::Var(_))) && self.table.unify(&e, &f) {
             return true;
         }
+        // A union takes any of its options; a value of a union type may be
+        // any of them, which is enough without knowing more.
+        if let Ty::Union(options) = &e {
+            return options.iter().any(|o| self.compatible(o, &f, conv));
+        }
+        if let Ty::Union(options) = &f {
+            return options.iter().any(|o| self.compatible(&e, o, conv));
+        }
         let (e_int, f_int) = (self.int_like(&e), self.int_like(&f));
         if e_int && f_int
             || e_int && self.repr_enum(&f)

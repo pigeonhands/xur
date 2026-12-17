@@ -13,6 +13,7 @@ use xur_runtime::{Registry, RuntimeError, Value, XurStr};
 use xur_std::gui::{EguiCtx, Texture};
 
 use crate::stub::il2cpp::XurUnityObject;
+use xur_runtime::TypeDesc;
 
 #[derive(Facet)]
 #[repr(C)]
@@ -180,7 +181,10 @@ pub(crate) fn register(registry: &Registry) {
 }
 
 fn register_run(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
-    let run = RawSig::new().param("draw", "fn(Ctx)");
+    let run = RawSig::new().param(
+        "draw",
+        TypeDesc::func([TypeDesc::of::<xur_std::gui::EguiCtx>()], TypeDesc::UNIT),
+    );
     m.raw_function_sig("run", run, move |cx, args| {
         let [draw] = args else {
             return Err(RuntimeError::new("`run` takes a draw function"));

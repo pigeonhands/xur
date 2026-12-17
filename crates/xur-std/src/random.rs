@@ -1,4 +1,5 @@
 use rand::Rng;
+use xur_runtime::TypeDesc;
 use xur_runtime::desc::{ListOf, T};
 use xur_runtime::registry::RawSig;
 use xur_runtime::{Dyn, Raise, Registry, RuntimeError, Value, XurList, lock};
@@ -22,7 +23,9 @@ pub(crate) fn register(registry: &Registry) {
         .function("bool", || rand::rng().random::<bool>())
         .raw_function_sig(
             "choice",
-            RawSig::new().param("list", "list<T>").returns("T"),
+            RawSig::new()
+                .param("list", TypeDesc::list(TypeDesc::T))
+                .returns(TypeDesc::T),
             |_cx, args| {
                 let [Value::List(list)] = args else {
                     return Err(RuntimeError::new("`choice` takes a list"));

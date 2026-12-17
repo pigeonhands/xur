@@ -882,9 +882,9 @@ pub(crate) fn register(registry: &Registry) {
             .raw_method_sig(
                 "class",
                 RawSig::new()
-                    .param("assembly", "str")
-                    .param("namespace", "str")
-                    .param("name", "str")
+                    .param("assembly", TypeDesc::STR)
+                    .param("namespace", TypeDesc::STR)
+                    .param("name", TypeDesc::STR)
                     .returns(result::<XurUnityClass>()),
                 |cx, args| {
                     let [
@@ -911,7 +911,7 @@ pub(crate) fn register(registry: &Registry) {
             .raw_method_sig(
                 "string",
                 RawSig::new()
-                    .param("value", "str")
+                    .param("value", TypeDesc::STR)
                     .returns(TypeDesc::of::<XurUnityObject>()),
                 |cx, args| {
                     let [_this, Value::Str(value)] = args else {
@@ -937,7 +937,7 @@ pub(crate) fn register(registry: &Registry) {
             .raw_method_sig(
                 "field",
                 RawSig::new()
-                    .param("name", "str")
+                    .param("name", TypeDesc::STR)
                     .returns(result::<XurUnityField>()),
                 |cx, args| {
                     let [this, Value::Str(name)] = args else {
@@ -964,8 +964,8 @@ pub(crate) fn register(registry: &Registry) {
             .raw_method_sig(
                 "method",
                 RawSig::new()
-                    .param("name", "str")
-                    .param("param_count", "i64")
+                    .param("name", TypeDesc::STR)
+                    .param("param_count", TypeDesc::of::<i64>())
                     .returns(result::<XurUnityMethod>()),
                 |cx, args| {
                     let [this, Value::Str(name), Value::Int(param_count)] = args else {
@@ -1034,7 +1034,7 @@ pub(crate) fn register(registry: &Registry) {
                 "read",
                 RawSig::new()
                     .param("object", TypeDesc::of::<XurUnityObject>())
-                    .returns("any"),
+                    .returns(TypeDesc::ANY),
                 |cx, args| {
                     let [this, obj_val] = args else {
                         return Err(RuntimeError::new("`read` takes an object"));
@@ -1048,7 +1048,7 @@ pub(crate) fn register(registry: &Registry) {
                 "write",
                 RawSig::new()
                     .param("object", TypeDesc::of::<XurUnityObject>())
-                    .param("value", "any"),
+                    .param("value", TypeDesc::ANY),
                 |_cx, args| {
                     let [this, obj_val, value] = args else {
                         return Err(RuntimeError::new("`write` takes (object, value)"));
@@ -1059,16 +1059,20 @@ pub(crate) fn register(registry: &Registry) {
                     Ok(Value::Unit)
                 },
             )
-            .raw_method_sig("read_static", RawSig::new().returns("any"), |cx, args| {
-                let [this] = args else {
-                    return Err(RuntimeError::new("`read_static` takes no arguments"));
-                };
-                let field = extract_field(this)?;
-                read_static_field(cx, &field)
-            })
+            .raw_method_sig(
+                "read_static",
+                RawSig::new().returns(TypeDesc::ANY),
+                |cx, args| {
+                    let [this] = args else {
+                        return Err(RuntimeError::new("`read_static` takes no arguments"));
+                    };
+                    let field = extract_field(this)?;
+                    read_static_field(cx, &field)
+                },
+            )
             .raw_method_sig(
                 "write_static",
-                RawSig::new().param("value", "any"),
+                RawSig::new().param("value", TypeDesc::ANY),
                 |_cx, args| {
                     let [this, value] = args else {
                         return Err(RuntimeError::new("`write_static` takes a value"));
@@ -1168,7 +1172,13 @@ pub(crate) fn register(registry: &Registry) {
             )
             .raw_method_sig(
                 "hook",
-                RawSig::new().param("callback", "fn(HookContext) -> Option<any>"),
+                RawSig::new().param(
+                    "callback",
+                    TypeDesc::func(
+                        [TypeDesc::of::<XurHookContext>()],
+                        TypeDesc::option(TypeDesc::ANY),
+                    ),
+                ),
                 |cx, args| {
                     let [this, callback] = args else {
                         return Err(RuntimeError::new("`hook` takes a callback closure"));
@@ -1260,8 +1270,11 @@ pub(crate) fn register(registry: &Registry) {
             .raw_method_sig(
                 "arg",
                 RawSig::new()
-                    .param("index_or_name", "i64 | str")
-                    .returns("any"),
+                    .param(
+                        "index_or_name",
+                        TypeDesc::union([TypeDesc::of::<i64>(), TypeDesc::STR]),
+                    )
+                    .returns(TypeDesc::ANY),
                 |_cx, args| {
                     let [this, key] = args else {
                         return Err(RuntimeError::new(
@@ -1303,8 +1316,11 @@ pub(crate) fn register(registry: &Registry) {
             .raw_method_sig(
                 "set_arg",
                 RawSig::new()
-                    .param("index_or_name", "i64 | str")
-                    .param("value", "any"),
+                    .param(
+                        "index_or_name",
+                        TypeDesc::union([TypeDesc::of::<i64>(), TypeDesc::STR]),
+                    )
+                    .param("value", TypeDesc::ANY),
                 |_cx, args| {
                     let [this, key, val] = args else {
                         return Err(RuntimeError::new("`set_arg` takes a key and a value"));
@@ -1438,8 +1454,8 @@ fn result<T: Facet<'static>>() -> TypeDesc {
 fn invoke_sig() -> RawSig {
     RawSig::new()
         .optional("object", TypeDesc::of::<XurUnityObject>())
-        .rest("args", "any")
-        .returns("any")
+        .rest("args", TypeDesc::ANY)
+        .returns(TypeDesc::ANY)
 }
 
 // ---------------------------------------------------------------------------

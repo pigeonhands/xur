@@ -310,7 +310,7 @@ fn table(cx: &mut dyn xur_runtime::Context, args: &[Value]) -> RunResult<Value> 
 /// A prompt taking a `message`, giving an `R`.
 fn message<R: Facet<'static>>() -> RawSig {
     RawSig::new()
-        .param("message", "str")
+        .param("message", TypeDesc::STR)
         .returns(TypeDesc::of::<R>())
 }
 
@@ -390,7 +390,7 @@ pub(crate) fn register(registry: &Registry) {
             .raw_method_sig(
                 "remaining",
                 RawSig::new()
-                    .returns("list<str>")
+                    .returns(TypeDesc::list(TypeDesc::STR))
                     .lsp(XurType::list::<String>()),
                 |_cx, args| {
                     let [Value::Native(object)] = args else {
@@ -421,16 +421,16 @@ pub(crate) fn register(registry: &Registry) {
         module.raw_function_sig(
             "parse",
             RawSig::new()
-                .param("specs", "list<list<str>>")
-                .returns("Result<record, str>"),
+                .param("specs", TypeDesc::list(TypeDesc::list(TypeDesc::STR)))
+                .returns(TypeDesc::result(TypeDesc::RECORD, TypeDesc::STR)),
             |cx, args| parse_spec(cx, args),
         );
         // Table
         module.raw_function_sig(
             "table",
             RawSig::new()
-                .param("headers", "list<any>")
-                .param("rows", "list<list<any>>")
+                .param("headers", TypeDesc::list(TypeDesc::ANY))
+                .param("rows", TypeDesc::list(TypeDesc::list(TypeDesc::ANY)))
                 .returns(TypeDesc::of::<String>()),
             |cx, args| table(cx, args),
         );
@@ -442,15 +442,15 @@ pub(crate) fn register(registry: &Registry) {
             })
             .raw_function_sig(
                 "select",
-                message::<String>().param("options", "list<str>"),
+                message::<String>().param("options", TypeDesc::list(TypeDesc::STR)),
                 |_cx, args| prompt_select(args),
             )
             .raw_function_sig(
                 "multi_select",
                 RawSig::new()
-                    .param("message", "str")
-                    .param("options", "list<str>")
-                    .returns("list<str>")
+                    .param("message", TypeDesc::STR)
+                    .param("options", TypeDesc::list(TypeDesc::STR))
+                    .returns(TypeDesc::list(TypeDesc::STR))
                     .lsp(XurType::list::<String>()),
                 |_cx, args| prompt_multi_select(args),
             )

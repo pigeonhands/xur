@@ -3,6 +3,7 @@
 use std::sync::{Arc, RwLock};
 
 use facet::Facet;
+use xur_runtime::TypeDesc;
 use xur_runtime::desc::T;
 use xur_runtime::registry::RawSig;
 use xur_runtime::{Context, Dyn, NativeObject, Registry, RunResult, RuntimeError, Value};
@@ -32,7 +33,9 @@ pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::cell", |module| {
         module.raw_function_sig(
             "new",
-            RawSig::new().param("value", "T").returns("Cell<T>"),
+            RawSig::new()
+                .param("value", TypeDesc::T)
+                .returns(TypeDesc::of::<Cell>().with_args([TypeDesc::T])),
             make_cell,
         );
         module
@@ -40,29 +43,35 @@ pub(crate) fn register(registry: &Registry) {
             // `Cell::<T>::new(value)`, the same as the freestanding `cell::new`.
             .raw_function_sig(
                 "new",
-                RawSig::new().param("value", "T").returns("Cell<T>"),
+                RawSig::new()
+                    .param("value", TypeDesc::T)
+                    .returns(TypeDesc::of::<Cell>().with_args([TypeDesc::T])),
                 make_cell,
             )
             .method("get", |cell: &Cell| -> Dyn<T> {
                 Dyn::new(cell.0.read().unwrap_or_else(|p| p.into_inner()).clone())
             })
-            .raw_method_sig("set", RawSig::new().param("value", "T"), |_cx, args| {
-                let [Value::Native(object), value] = args else {
-                    return Err(RuntimeError::new("`set` takes one argument"));
-                };
-                if let Some(&expected) = object.type_args().first()
-                    && value.builtin_type() != Some(expected)
-                {
-                    return Err(RuntimeError::new(format!(
-                        "Cell<{expected}> cannot hold a {}",
-                        value.kind(),
-                    )));
-                }
-                let cell = object
-                    .with(|c: &Cell| c.clone())
-                    .ok_or_else(|| RuntimeError::new("expected a `Cell`"))?;
-                *cell.0.write().unwrap_or_else(|p| p.into_inner()) = value.clone();
-                Ok(Value::Unit)
-            });
+            .raw_method_sig(
+                "set",
+                RawSig::new().param("value", TypeDesc::T),
+                |_cx, args| {
+                    let [Value::Native(object), value] = args else {
+                        return Err(RuntimeError::new("`set` takes one argument"));
+                    };
+                    if let Some(&expected) = object.type_args().first()
+                        && value.builtin_type() != Some(expected)
+                    {
+                        return Err(RuntimeError::new(format!(
+                            "Cell<{expected}> cannot hold a {}",
+                            value.kind(),
+                        )));
+                    }
+                    let cell = object
+                        .with(|c: &Cell| c.clone())
+                        .ok_or_else(|| RuntimeError::new("expected a `Cell`"))?;
+                    *cell.0.write().unwrap_or_else(|p| p.into_inner()) = value.clone();
+                    Ok(Value::Unit)
+                },
+            );
     });
 }

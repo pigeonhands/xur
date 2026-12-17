@@ -3,6 +3,7 @@
 mod de;
 mod ser;
 
+use xur_runtime::TypeDesc;
 use xur_runtime::registry::RawSig;
 use xur_runtime::{Context, Record, Registry, RunResult, RuntimeError, Value, lock};
 use xur_span::Symbol;
@@ -26,15 +27,15 @@ pub(crate) fn register(registry: &Registry) {
         .raw_function_sig(
             "parse",
             RawSig::new()
-                .param("text", "str")
-                .returns("Result<any, str>"),
+                .param("text", TypeDesc::STR)
+                .returns(TypeDesc::result(TypeDesc::ANY, TypeDesc::STR)),
             parse,
         )
         .raw_function_sig(
             "stringify",
             RawSig::new()
-                .param("value", "any")
-                .returns("Result<str, str>"),
+                .param("value", TypeDesc::ANY)
+                .returns(TypeDesc::result(TypeDesc::STR, TypeDesc::STR)),
             stringify,
         );
 }

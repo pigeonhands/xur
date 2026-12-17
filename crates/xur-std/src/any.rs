@@ -17,25 +17,29 @@ pub(crate) fn register(registry: &Registry) {
         .raw_function_sig(
             "try_cast",
             RawSig::new()
-                .param("value", "any")
-                .returns("Result<T, str>"),
+                .param("value", TypeDesc::ANY)
+                .returns(TypeDesc::result(TypeDesc::T, TypeDesc::STR)),
             try_cast,
         )
         .raw_function_sig(
             "record",
-            RawSig::new().param("value", "any").returns("record"),
+            RawSig::new()
+                .param("value", TypeDesc::ANY)
+                .returns(TypeDesc::RECORD),
             to_record,
         )
         .raw_function_sig(
             "type_name_val",
             RawSig::new()
-                .param("value", "any")
+                .param("value", TypeDesc::ANY)
                 .returns(TypeDesc::of::<String>()),
             type_name_val,
         )
         .raw_function_sig(
             "type_of",
-            RawSig::new().param("value", "any").returns("type"),
+            RawSig::new()
+                .param("value", TypeDesc::ANY)
+                .returns(TypeDesc::TYPE),
             type_of,
         );
 }

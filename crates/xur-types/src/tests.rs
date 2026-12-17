@@ -516,3 +516,58 @@ fn the_examples_have_no_type_errors() {
         reported.join("\n")
     );
 }
+
+#[test]
+fn native_signatures_name_only_known_types() {
+    use xur_runtime::TypeDesc;
+    // The names a `TypeDesc::Name` may give: Xur types with no Rust type.
+    const KNOWN: &[&str] = &[
+        "str", "any", "int", "float", "bytes", "ptr", "record", "module", "type", "list", "fn",
+        "(..)", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "isize", "f32",
+        "f64", "bool",
+    ];
+    fn names(desc: &TypeDesc, out: &mut Vec<&'static str>) {
+        match desc {
+            TypeDesc::Name(name) => out.push(name),
+            TypeDesc::Generic(_, items)
+            | TypeDesc::Union(items)
+            | TypeDesc::Alias(_, items)
+            | TypeDesc::Tuple(items) => items.iter().for_each(|d| names(d, out)),
+            TypeDesc::Fn { params, ret } => {
+                params.iter().for_each(|d| names(d, out));
+                names(ret, out);
+            }
+            TypeDesc::Callback { ret } => names(ret, out),
+            TypeDesc::Applied(base, args) => {
+                names(base, out);
+                args.iter().for_each(|d| names(d, out));
+            }
+            TypeDesc::Shape(_)
+            | TypeDesc::Native(_)
+            | TypeDesc::Param(_)
+            | TypeDesc::Never
+            | TypeDesc::Unknown => {}
+        }
+    }
+    let registry = xur_std::registry();
+    let mut unknown = Vec::new();
+    for i in 0..registry.function_count() {
+        let f = registry.function(xur_resolve::NativeFnId(i as u32));
+        let mut found = Vec::new();
+        if let Some(sig) = &f.signature {
+            sig.param_types.iter().for_each(|d| names(d, &mut found));
+            names(&sig.ret_type, &mut found);
+        }
+        if let Some(raw) = &f.raw_sig {
+            raw.params.iter().for_each(|p| names(&p.ty, &mut found));
+            raw.ret.iter().for_each(|d| names(d, &mut found));
+        }
+        unknown.extend(
+            found
+                .into_iter()
+                .filter(|name| !KNOWN.contains(name))
+                .map(|name| format!("{}: {name}", f.name)),
+        );
+    }
+    assert!(unknown.is_empty(), "unknown type names: {unknown:#?}");
+}

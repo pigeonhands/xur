@@ -166,7 +166,17 @@ pub(crate) fn safe_call_native_void_f32(
 /// (see [`marshal_int_args`]), and what the result is read as.
 pub(crate) fn call_sig(ret: impl Into<TypeDesc>) -> RawSig {
     RawSig::new()
-        .rest("args", "i64 | bool | f64 | ManagedObject | Decimal | ()")
+        .rest(
+            "args",
+            TypeDesc::union([
+                TypeDesc::of::<i64>(),
+                TypeDesc::of::<bool>(),
+                TypeDesc::of::<f64>(),
+                TypeDesc::of::<crate::stub::coreclr::ManagedObject>(),
+                TypeDesc::of::<xur_std::decimal::XurDecimal>(),
+                TypeDesc::UNIT,
+            ]),
+        )
         .returns(ret)
 }
 

@@ -11,7 +11,7 @@ pub(crate) fn register(registry: &Registry) {
         .raw_function_sig(
             "join",
             RawSig::new()
-                .rest("parts", "str")
+                .rest("parts", TypeDesc::STR)
                 .returns(TypeDesc::of::<String>()),
             |_cx, args| {
                 if args.is_empty() {

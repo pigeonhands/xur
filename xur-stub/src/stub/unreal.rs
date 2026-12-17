@@ -182,9 +182,9 @@ pub(crate) fn register(registry: &Registry) {
         m.ty_named::<XurUnrealSdk>("UnrealSdk");
         // init(version: int, text_base: ptr, text_size: int) -> Result<UnrealSdk>
         let init = RawSig::new()
-            .param("version", "i64")
-            .param("text_base", "ptr")
-            .param("text_size", "i64")
+            .param("version", TypeDesc::of::<i64>())
+            .param("text_base", TypeDesc::PTR)
+            .param("text_size", TypeDesc::of::<i64>())
             .returns(TypeDesc::of::<Result<XurUnrealSdk, String>>());
         m.raw_function_sig("init", init, |cx, args| {
             let (version_int, text_base, text_size) = match args {
@@ -227,9 +227,9 @@ pub(crate) fn register(registry: &Registry) {
 
         // init_from_pointers(version: int, gnames: ptr, gobjects: ptr) -> Result<UnrealSdk>
         let init_from_pointers = RawSig::new()
-            .param("version", "i64")
-            .param("gnames", "ptr")
-            .param("gobjects", "ptr")
+            .param("version", TypeDesc::of::<i64>())
+            .param("gnames", TypeDesc::PTR)
+            .param("gobjects", TypeDesc::PTR)
             .returns(TypeDesc::of::<Result<XurUnrealSdk, String>>());
         m.raw_function_sig("init_from_pointers", init_from_pointers, |cx, args| {
             let (version_int, gnames_ptr, gobjects_ptr) = match args {
@@ -285,7 +285,7 @@ pub(crate) fn register(registry: &Registry) {
 
         // find_object(name: str) -> Option<UObject>
         let find_object = RawSig::new()
-            .param("name", "str")
+            .param("name", TypeDesc::STR)
             .returns(TypeDesc::of::<Option<XurUnrealObject>>());
         m.raw_function_sig("find_object", find_object, |cx, args| {
             let name = match args {
@@ -303,7 +303,7 @@ pub(crate) fn register(registry: &Registry) {
 
         // find_objects_by_class(class_name: str) -> [UObject]
         let find_objects_by_class = RawSig::new()
-            .param("class_name", "str")
+            .param("class_name", TypeDesc::STR)
             .returns(TypeDesc::of::<Vec<XurUnrealObject>>());
         m.raw_function_sig(
             "find_objects_by_class",
@@ -402,7 +402,9 @@ pub(crate) fn register(registry: &Registry) {
             })
             .raw_method_sig(
                 "get",
-                RawSig::new().param("name", "str").returns(PROPERTY_VALUE),
+                RawSig::new()
+                    .param("name", TypeDesc::STR)
+                    .returns(property_value()),
                 |cx, args| {
                     if args.len() != 2 {
                         return Err(err("`get` takes (name: str)"));
@@ -424,8 +426,8 @@ pub(crate) fn register(registry: &Registry) {
             .raw_method_sig(
                 "set",
                 RawSig::new()
-                    .param("name", "str")
-                    .param("value", PROPERTY_INPUT),
+                    .param("name", TypeDesc::STR)
+                    .param("value", property_input()),
                 |cx, args| {
                     if args.len() != 3 {
                         return Err(err("`set` takes (name: str, value)"));
@@ -493,7 +495,7 @@ pub(crate) fn register(registry: &Registry) {
             .raw_method_sig(
                 "property",
                 RawSig::new()
-                    .param("name", "str")
+                    .param("name", TypeDesc::STR)
                     .returns(TypeDesc::of::<Option<XurUnrealProperty>>()),
                 |cx, args| {
                     if args.len() != 2 {
@@ -540,7 +542,7 @@ pub(crate) fn register(registry: &Registry) {
             .raw_method_sig(
                 "method",
                 RawSig::new()
-                    .param("name", "str")
+                    .param("name", TypeDesc::STR)
                     .returns(TypeDesc::of::<Option<XurUnrealFunction>>()),
                 |cx, args| {
                     if args.len() != 2 {
@@ -619,7 +621,7 @@ pub(crate) fn register(registry: &Registry) {
                 "read",
                 RawSig::new()
                     .param("obj", TypeDesc::of::<XurUnrealObject>())
-                    .returns(PROPERTY_VALUE),
+                    .returns(property_value()),
                 |cx, args| {
                     if args.len() != 2 {
                         return Err(err("`read` takes (obj: UObject)"));
@@ -636,7 +638,7 @@ pub(crate) fn register(registry: &Registry) {
                 "write",
                 RawSig::new()
                     .param("obj", TypeDesc::of::<XurUnrealObject>())
-                    .param("value", PROPERTY_INPUT),
+                    .param("value", property_input()),
                 |cx, args| {
                     if args.len() != 3 {
                         return Err(err("`write` takes (obj: UObject, value)"));
@@ -721,8 +723,16 @@ pub(crate) fn register(registry: &Registry) {
                 "invoke",
                 RawSig::new()
                     .param("obj", TypeDesc::of::<XurUnrealObject>())
-                    .rest("params", PROPERTY_INPUT)
-                    .returns("bool | i64 | f64 | str | bytes | Option<UObject> | ()"),
+                    .rest("params", property_input())
+                    .returns(TypeDesc::union([
+                        TypeDesc::of::<bool>(),
+                        TypeDesc::of::<i64>(),
+                        TypeDesc::of::<f64>(),
+                        TypeDesc::STR,
+                        TypeDesc::BYTES,
+                        TypeDesc::option(TypeDesc::of::<XurUnrealObject>()),
+                        TypeDesc::UNIT,
+                    ])),
                 |cx, args| {
                     if args.len() < 2 {
                         return Err(err("`invoke` takes (obj: UObject, ...params)"));
@@ -758,11 +768,33 @@ pub(crate) fn register(registry: &Registry) {
     }); // end lazy_module
 }
 
+/// The values a property holds, as Xur sees them.
+fn property_scalars() -> [TypeDesc; 5] {
+    [
+        TypeDesc::of::<bool>(),
+        TypeDesc::of::<i64>(),
+        TypeDesc::of::<f64>(),
+        TypeDesc::STR,
+        TypeDesc::BYTES,
+    ]
+}
+
 /// What `property_value_to_xur` returns: `None` for a null object.
-const PROPERTY_VALUE: &str = "bool | i64 | f64 | str | bytes | Option<UObject>";
+fn property_value() -> TypeDesc {
+    TypeDesc::union(
+        property_scalars()
+            .into_iter()
+            .chain([TypeDesc::option(TypeDesc::of::<XurUnrealObject>())]),
+    )
+}
 
 /// What `xur_to_property_value` takes.
-const PROPERTY_INPUT: &str = "bool | i64 | f64 | str | bytes | UObject | Option<UObject>";
+fn property_input() -> TypeDesc {
+    TypeDesc::union(property_scalars().into_iter().chain([
+        TypeDesc::of::<XurUnrealObject>(),
+        TypeDesc::option(TypeDesc::of::<XurUnrealObject>()),
+    ]))
+}
 
 // ---------------------------------------------------------------------------
 // Helpers

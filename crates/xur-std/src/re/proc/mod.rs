@@ -139,7 +139,7 @@ fn register_in(registry: &Registry, proc: &mut ModuleBuilder<'_>) {
         Ok(Value::Int((address.get()).into()))
     });
 
-    proc.repr_enum(
+    let access = proc.repr_enum_type(
         "Access",
         &[
             ("Read", ACCESS_READ),
@@ -165,8 +165,11 @@ fn register_in(registry: &Registry, proc: &mut ModuleBuilder<'_>) {
     .raw_function_sig(
         "open",
         RawSig::new()
-            .param("pid", "u32")
-            .param("access", "Access | str")
+            .param("pid", TypeDesc::of::<u32>())
+            .param(
+                "access",
+                TypeDesc::union([TypeDesc::Native(access), TypeDesc::STR]),
+            )
             .returns(TypeDesc::of::<Result<Handle, String>>()),
         |cx, args| open(cx, args),
     )
@@ -189,7 +192,10 @@ fn register_in(registry: &Registry, proc: &mut ModuleBuilder<'_>) {
         .raw_method_sig(
             "open",
             RawSig::new()
-                .param("access", "Access | str")
+                .param(
+                    "access",
+                    TypeDesc::union([TypeDesc::Native(access), TypeDesc::STR]),
+                )
                 .returns(TypeDesc::of::<Result<Handle, String>>()),
             |cx, args| open_process(cx, args),
         );
