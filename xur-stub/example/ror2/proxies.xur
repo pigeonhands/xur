@@ -396,12 +396,13 @@ struct Body {
     get_skill_locator: mono::MethodPtr
     // Attack speed is a float (R4) stat. baseAttackSpeed feeds RecalculateStats;
     // the backing field is the computed value BaseState.OnEnter reads to scale
-    // skill-state durations. Both are written via write_f32 (set_attackSpeed
-    // takes a float arg, which the call path can't marshal yet).
+    // skill-state durations. Both are typed f32 fields, bound to the body and set
+    // through the bound view (set_attackSpeed takes a float arg the call path
+    // can't marshal yet).
     #[mono_field="baseAttackSpeed"]
-    base_attack_speed_off: i64
+    base_attack_speed: mono::FieldOf<f32>
     #[mono_field="<attackSpeed>k__BackingField"]
-    attack_speed_off: i64
+    attack_speed: mono::FieldOf<f32>
 }
 
 // No skill cooldowns, done as a hook. ExecuteIfReady() is `if CanExecute() then
@@ -680,10 +681,12 @@ impl Trainer {
     // baseDuration / attackSpeedStat) collapse and ability animations play
     // near-instantly. Writes the computed backing field (immediate, for the
     // next state) and baseAttackSpeed (so RecalculateStats keeps producing it).
-    // Both are R4 float fields, set via write_f32. Call each frame while on.
+    // Both are R4 float fields, typed as `FieldOf<f32>` on the proxy and set
+    // through the bound view. Call each frame while on.
     pub fn apply_fast_attacks(self, body: mono::Object, speed: f64) {
-        let _ = body.write_f32(self.body.attack_speed_off, speed);
-        let _ = body.write_f32(self.body.base_attack_speed_off, speed);
+        let b = self.body.bind(body);
+        b.attack_speed.set(speed);
+        b.base_attack_speed.set(speed);
     }
 
     // Global simulation speed. get_timeScale reads the live value (call_float
