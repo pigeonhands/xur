@@ -5,6 +5,7 @@ use xur_runtime::{BuiltinType, Record, RunResult, RuntimeError, TypeRef, Value};
 use xur_span::{Span, Symbol};
 
 use crate::interp::Interp;
+use crate::method_cache::{Callee, TypeKey};
 
 /// The declaration-order index of the named field `field` in `fields`.
 fn field_index(fields: &[xur_ast::FieldDef], field: Symbol) -> Option<usize> {
@@ -26,7 +27,7 @@ impl Interp<'_> {
             Value::Closure(closure) => self.call_closure(closure, args),
             Value::Ctor(ctor) => Ok(Value::adt(*ctor, args.to_vec())),
             Value::NativeFn(id) => {
-                let function = self.shared.registry.function(*id);
+                let function = self.native_fns.get(&self.shared.registry, *id);
                 let caller_type_args = std::mem::replace(&mut self.native_type_args, type_args);
                 let result = function.call(self, args).map_err(|error| error.at(span));
                 self.native_type_args = caller_type_args;
@@ -82,31 +83,67 @@ impl Interp<'_> {
         type_args: Vec<TypeRef>,
         span: Span,
     ) -> RunResult<Value> {
-        if let Value::Module(module) = receiver {
+        let mut full = Vec::with_capacity(1 + args.len());
+        full.push(receiver);
+        full.extend_from_slice(args);
+        self.call_method_with_receiver(full, method, type_args, span)
+    }
+
+    /// [`call_method`](Self::call_method) with the receiver already in
+    /// `full[0]`, followed by the arguments: the form the callee takes them in.
+    pub(crate) fn call_method_with_receiver(
+        &mut self,
+        full: Vec<Value>,
+        method: Symbol,
+        type_args: Vec<TypeRef>,
+        span: Span,
+    ) -> RunResult<Value> {
+        let receiver = &full[0];
+        if let Value::Module(module) = *receiver {
             match method.as_str() {
-                "get_method" => return self.module_get_method(module, args),
-                "get_attr" => return self.module_get_attr(module, args),
+                "get_method" => return self.module_get_method(module, &full[1..]),
+                "get_attr" => return self.module_get_attr(module, &full[1..]),
                 _ => {}
             }
             let member = self.module_member(module, method)?;
-            return self.call_value(&member, args, type_args, span);
+            return self.call_value(&member, &full[1..], type_args, span);
         }
-        let function = match &receiver {
+        let key = TypeKey::of(receiver);
+        let epochs = self.shared.epochs();
+        let cached = key.and_then(|key| self.method_cache.get(epochs, key, method));
+        let function = match cached {
+            Some(callee) => callee.to_value(),
+            None => {
+                let Some(function) = self.resolve_method(receiver, method) else {
+                    return Err(RuntimeError::new(format!(
+                        "no method `{method}` on {}",
+                        self.describe_type(receiver)
+                    ))
+                    .at(span));
+                };
+                if let (Some(key), Some(callee)) = (key, Callee::from_value(&function)) {
+                    self.method_cache.insert(key, method, callee);
+                }
+                function
+            }
+        };
+        self.call_value(&function, &full, type_args, span)
+    }
+
+    /// The function `receiver.method(..)` runs, looked up from scratch.
+    fn resolve_method(&self, receiver: &Value, method: Symbol) -> Option<Value> {
+        let registry = &self.shared.registry;
+        match receiver {
             Value::Adt(adt) => self.adt_method(adt.ctor, method).or_else(|| {
-                let registry = &self.shared.registry;
                 registry
-                    .builtin_method(BuiltinType::Struct, method.as_str())
+                    .builtin_method_sym(BuiltinType::Struct, method)
                     .map(Value::NativeFn)
             }),
-            Value::Native(object) => self
-                .shared
-                .registry
-                .type_function(object.ty, method.as_str())
+            Value::Native(object) => registry
+                .type_function_sym(object.ty, method)
                 .map(Value::NativeFn),
-            Value::NativeEnum(ne) => self
-                .shared
-                .registry
-                .type_function(ne.object.ty, method.as_str())
+            Value::NativeEnum(ne) => registry
+                .type_function_sym(ne.object.ty, method)
                 .map(Value::NativeFn),
             // A reflected record (e.g. a walk-registered Facet type) dispatches to
             // the methods registered on its concrete type, then falls back to the
@@ -114,32 +151,14 @@ impl Interp<'_> {
             // fields by the method's `from_value` path (see `into_native`).
             Value::Record(record) => record
                 .ty
-                .and_then(|ty| self.shared.registry.type_function(ty, method.as_str()))
-                .map(Value::NativeFn)
-                .or_else(|| {
-                    self.shared
-                        .registry
-                        .builtin_method(BuiltinType::Record, method.as_str())
-                        .map(Value::NativeFn)
-                }),
-            other => other.builtin_type().and_then(|ty| {
-                self.shared
-                    .registry
-                    .builtin_method(ty, method.as_str())
-                    .map(Value::NativeFn)
-            }),
-        };
-        let Some(function) = function else {
-            return Err(RuntimeError::new(format!(
-                "no method `{method}` on {}",
-                self.describe_type(&receiver)
-            ))
-            .at(span));
-        };
-        let mut full = Vec::with_capacity(1 + args.len());
-        full.push(receiver);
-        full.extend_from_slice(args);
-        self.call_value(&function, &full, type_args, span)
+                .and_then(|ty| registry.type_function_sym(ty, method))
+                .or_else(|| registry.builtin_method_sym(BuiltinType::Record, method))
+                .map(Value::NativeFn),
+            other => other
+                .builtin_type()
+                .and_then(|ty| registry.builtin_method_sym(ty, method))
+                .map(Value::NativeFn),
+        }
     }
 
     /// The `impl` function `method` of the struct or enum `ctor` belongs to.

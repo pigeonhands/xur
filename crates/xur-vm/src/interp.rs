@@ -9,6 +9,7 @@ use xur_bytecode::{
 #[cfg(feature = "jit")]
 use xur_runtime::JitLevel;
 
+use crate::method_cache::{MethodCache, NativeFns};
 use crate::records::RecordArgs;
 use xur_resolve::{DefId, DefKind, ModuleIdx, Res};
 use xur_runtime::{
@@ -88,6 +89,10 @@ pub(crate) struct Interp<'s> {
     /// the shared `jit_code`.
     #[cfg(feature = "jit")]
     jit_counts: std::collections::HashMap<DefId, u32>,
+    /// What `receiver.method()` resolved to, by receiver type and name.
+    pub(crate) method_cache: MethodCache,
+    /// Native functions already fetched from the registry, by id.
+    pub(crate) native_fns: NativeFns,
 }
 
 /// The registers of a running function.
@@ -163,6 +168,8 @@ impl<'s> Interp<'s> {
             jit_cache: None,
             #[cfg(feature = "jit")]
             jit_counts: std::collections::HashMap::new(),
+            method_cache: MethodCache::default(),
+            native_fns: NativeFns::default(),
         }
     }
 
@@ -936,10 +943,12 @@ impl<'s> Interp<'s> {
                 args,
                 type_args,
             } => {
-                let receiver = frame.get(*receiver).clone();
-                let args = frame.values(args);
+                // The receiver followed by the arguments, as the callee takes them.
+                let mut full = Vec::with_capacity(1 + args.len());
+                full.push(frame.get(*receiver).clone());
+                full.extend(args.iter().map(|&reg| frame.get(reg).clone()));
                 let type_args = resolve_type_args(frame, type_args);
-                let value = self.call_method(receiver, *method, &args, type_args, span)?;
+                let value = self.call_method_with_receiver(full, *method, type_args, span)?;
                 frame.set(*dst, value);
             }
             InstKind::Index { dst, base, index } => {
@@ -1605,19 +1614,13 @@ pub(crate) mod jit_abi {
     ) -> RunResult<Value> {
         let method = xur_span::Symbol::from_u32(sym);
         let values = unsafe { rebuild_args(args, kinds, n) };
-        let Some((recv, method_args)) = values.split_first() else {
+        if values.is_empty() {
             // Every method call has a receiver, so this is unreachable.
             return Err(RuntimeError::new("jit method call with no receiver"));
-        };
+        }
         // A turbofish method isn't JIT-compiled (see `is_supported`), so no type
         // args reach this trampoline.
-        interp.call_method(
-            recv.clone(),
-            method,
-            method_args,
-            Vec::new(),
-            Span::default(),
-        )
+        interp.call_method_with_receiver(values, method, Vec::new(), Span::default())
     }
 
     /// Stores `value` into owned-heap spill slot `*slot`, dropping any live
