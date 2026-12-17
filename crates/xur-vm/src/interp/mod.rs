@@ -363,6 +363,11 @@ impl<'s> Interp<'s> {
         /// Calls after which an un-annotated function is compiled.
         const HOTNESS_THRESHOLD: u32 = 100;
 
+        // 0. `#![disable_jit]` on the entrypoint turns the JIT off for the whole
+        //    program, overriding even an explicit `#[jit(always|eager)]`.
+        if self.shared.jit_disabled {
+            return None;
+        }
         // 1. One-entry terminal-decision cache: the fast path for tight loops
         //    and recursion (no shared locks, no counting).
         if let Some((cached, decision)) = &self.jit_cache

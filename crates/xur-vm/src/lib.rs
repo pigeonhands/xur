@@ -82,10 +82,16 @@ struct Shared {
     #[cfg(feature = "jit")]
     jit_code: RwLock<HashMap<DefId, Option<Arc<xur_jit::CompiledFn>>>>,
     /// Whether a function with no `#[jit]` attribute is auto-compiled once it
-    /// becomes hot (see [`Interp::jit_decide`]). On unless `XUR_JIT=off`;
-    /// explicit `#[jit(always|eager|never)]` is unaffected either way.
+    /// becomes hot (see [`Interp::jit_decide`]). On unless `XUR_JIT=off`,
+    /// `#![disable_auto_jit]`, or `#![disable_jit]`; explicit
+    /// `#[jit(always|eager|never)]` is unaffected by this flag.
     #[cfg(feature = "jit")]
     adaptive_jit: bool,
+    /// Whether the JIT is off for the whole program because the entrypoint file
+    /// carries `#![disable_jit]`. When set, no function is ever compiled — even
+    /// one marked `#[jit(always|eager)]`, and in imported modules too.
+    #[cfg(feature = "jit")]
+    jit_disabled: bool,
 }
 
 impl Vm {
@@ -94,6 +100,25 @@ impl Vm {
     pub fn new(program: Program, registry: Arc<Registry>, stdout: Box<dyn Write + Send>) -> Self {
         let items = ItemIndex::new(&program);
         let lang = program.lang_items();
+        // Program-wide JIT switches, from inner attributes on the entrypoint
+        // (root) module. `#![disable_jit]` turns the JIT off entirely;
+        // `#![disable_auto_jit]` only stops adaptive hotpath detection.
+        #[cfg(feature = "jit")]
+        let (jit_disabled, auto_jit_off) = {
+            use xur_resolve::AttrTarget;
+            let resolutions = program.resolutions();
+            let root = resolutions.module_defs[program.krate.root.0];
+            let disabled = resolutions
+                .attribute::<xur_runtime::DisableJit>(AttrTarget::Module(root), "disable_jit")
+                .is_some();
+            let auto_off = resolutions
+                .attribute::<xur_runtime::DisableAutoJit>(
+                    AttrTarget::Module(root),
+                    "disable_auto_jit",
+                )
+                .is_some();
+            (disabled, auto_off)
+        };
         let shared = Shared {
             program: RwLock::new(program),
             program_epoch: AtomicU64::new(0),
@@ -119,7 +144,11 @@ impl Vm {
             #[cfg(feature = "jit")]
             jit_code: RwLock::new(HashMap::new()),
             #[cfg(feature = "jit")]
-            adaptive_jit: std::env::var("XUR_JIT").as_deref() != Ok("off"),
+            adaptive_jit: std::env::var("XUR_JIT").as_deref() != Ok("off")
+                && !auto_jit_off
+                && !jit_disabled,
+            #[cfg(feature = "jit")]
+            jit_disabled,
         };
         Self {
             shared: Arc::new(shared),
@@ -586,6 +615,9 @@ impl Shared {
 
     #[cfg(feature = "jit")]
     fn compile_eager(&self) {
+        if self.jit_disabled {
+            return;
+        }
         let candidates: Vec<DefId> = {
             let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
             items.iter().map(|(def, _)| def).collect()

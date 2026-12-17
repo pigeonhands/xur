@@ -1758,6 +1758,91 @@ fn jit_runs_a_compiled_integer_function() {
     );
 }
 
+/// Runs `src`'s `main` and returns both its output and the VM, so a test can
+/// inspect per-VM JIT state (unlike the global `JIT_RUNS` counter, this is not
+/// racy under parallel test runs).
+#[cfg(feature = "jit")]
+fn run_and_vm(src: &str) -> (Result<String, String>, Vm) {
+    let registry = Arc::new(xur_std::registry());
+    let loader = MemoryFileLoader::new([("main.xur", src)]);
+    let (program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(loader),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:?}");
+    let output = Output::default();
+    let vm = Vm::new(program, registry, Box::new(output.clone()));
+    let result = vm.run_main();
+    let printed = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+    (result.map(|_| printed).map_err(|e| e.into_message()), vm)
+}
+
+/// Whether the VM has compiled any function to native code. `#[jit(always)]`
+/// records `Some` for a compiled function (and `None` only when codegen is
+/// unsupported), so `Some` anywhere proves real compilation happened.
+#[cfg(feature = "jit")]
+fn any_compiled(vm: &Vm) -> bool {
+    vm.shared
+        .jit_code
+        .read()
+        .unwrap()
+        .values()
+        .any(|c| c.is_some())
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn disable_jit_overrides_explicit_jit_always() {
+    // `poly` is a compilable integer kernel.
+    let body = "#[jit(always)]
+        fn poly(x: i64) -> i64 { x * x + 3 * x - 1 }
+        fn main() { std::io::println(\"{}\", poly(5)); }";
+
+    // Control: without the switch, `#[jit(always)]` compiles poly.
+    let (out, vm) = run_and_vm(body);
+    assert_eq!(out, Ok("39\n".into()));
+    assert!(!vm.shared.jit_disabled);
+    assert!(any_compiled(&vm), "control: #[jit(always)] should compile");
+
+    // With `#![disable_jit]` on the entrypoint, nothing compiles — the explicit
+    // `#[jit(always)]` is overridden — yet the program still runs (interpreted).
+    let (out, vm) = run_and_vm(&format!("#![disable_jit]\n{body}"));
+    assert_eq!(out, Ok("39\n".into()));
+    assert!(vm.shared.jit_disabled);
+    assert!(
+        !any_compiled(&vm),
+        "disable_jit must suppress all compilation, even #[jit(always)]"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn disable_auto_jit_stops_adaptive_but_keeps_explicit_jit() {
+    // `#![disable_auto_jit]` turns off hotpath detection only: an explicit
+    // `#[jit(always)]` still compiles, unlike under `#![disable_jit]`.
+    let src = "#![disable_auto_jit]
+        #[jit(always)]
+        fn poly(x: i64) -> i64 { x * x + 3 * x - 1 }
+        fn main() { std::io::println(\"{}\", poly(5)); }";
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("39\n".into()));
+    assert!(
+        !vm.shared.jit_disabled,
+        "disable_auto_jit is not a hard off"
+    );
+    assert!(
+        !vm.shared.adaptive_jit,
+        "disable_auto_jit turns off adaptive detection"
+    );
+    assert!(
+        any_compiled(&vm),
+        "an explicit #[jit(always)] still compiles under disable_auto_jit"
+    );
+}
+
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_a_compiled_loop() {
