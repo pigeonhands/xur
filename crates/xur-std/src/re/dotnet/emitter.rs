@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Raise, RuntimeError, XurStr};
 
-use hao::dotnet::il::{Instruction, MethodBody, OpCode, Operand};
+use hao::dotnet::il::{Document, Instruction, MethodBody, OpCode, Operand, SourceSpan};
 use xur_runtime::RunResult;
 
 use super::{DotnetEmitter, DotnetField, DotnetMethodBody, DotnetToken, DotnetTypeSig};
@@ -136,6 +136,26 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         .method("ldnull", |e: &DotnetEmitter| {
             emit!(e).ldnull();
         })
+        // --- Portable PDB debug info ---
+        //
+        // Record the source the body maps to as it is emitted; `write_pdb` then
+        // turns it into a standalone `.pdb`. `set_document` names the source
+        // file; each `sequence_point` maps the *next* instruction to a source
+        // span (call it just before the instruction that starts a statement);
+        // `hidden_sequence_point` marks a spot the debugger steps over.
+        .named_method("set_document", &["doc"], |e: &DotnetEmitter, doc: Document| {
+            emit!(e).set_document(doc);
+        })
+        .named_method(
+            "sequence_point",
+            &["span"],
+            |e: &DotnetEmitter, span: SourceSpan| {
+                emit!(e).sequence_point(span);
+            },
+        )
+        .method("hidden_sequence_point", |e: &DotnetEmitter| {
+            emit!(e).hidden_sequence_point();
+        })
         .method("finish", |e: &DotnetEmitter| -> Raise<DotnetMethodBody> {
             Raise(match e.0.lock().unwrap().take() {
                 Some(emitter) => {
@@ -145,6 +165,26 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                 None => Err(RuntimeError::new("emitter already finished")),
             })
         });
+
+    // Constructors for the reflected debug-model values the emitter consumes.
+    // `document` names a C# source file (the common case; the language and hash
+    // fields stay at their defaults). `source_span` builds a 1-based source
+    // range; columns are 16-bit in the metadata, so oversized ones are clamped.
+    il.named_function("document", &["name"], |name: XurStr| -> Document {
+        Document::new(&*name)
+    });
+    il.named_function(
+        "source_span",
+        &["start_line", "start_column", "end_line", "end_column"],
+        |start_line: u32, start_column: u32, end_line: u32, end_column: u32| -> SourceSpan {
+            SourceSpan {
+                start_line,
+                start_column: start_column.min(u16::MAX as u32) as u16,
+                end_line,
+                end_column: end_column.min(u16::MAX as u32) as u16,
+            }
+        },
+    );
 }
 
 /// An argument or local index, which IL encodes in 16 bits.

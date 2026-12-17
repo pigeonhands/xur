@@ -1,0 +1,101 @@
+// Portable PDB debug info: emit a standalone .pdb next to the PE, then read it
+// back and walk a method's source mapping.
+//
+//     xur run example/re/dotnet/pdb.xur
+//
+// hao 0.0.25 added Portable PDB read/write, and Xur surfaces both ends:
+//
+//   - The IL emitter records a source `document` and `sequence_point`s as it
+//     emits. `module.write_pdb(path)` then writes the PE *and* a standalone
+//     `.pdb` carrying them (its `pdb()` is `None` if no method had debug info).
+//   - `dotnet::parse_with_pdb(pe, pdb)` reads the pair back, hanging a `debug()`
+//     off each method body: the source document, the sequence points (each
+//     mapping an instruction index to a 1-based source span, or `None` when the
+//     point is hidden), and local-variable scopes.
+//
+// The whole thing is a round-trip: build a method, map its statements to source
+// lines, write, read back, and print what the debugger would see.
+
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::{ConsoleMethod, WellKnownModule};
+
+fn main() -> Result<()> {
+    let sig = dotnet::sig;
+    let il = dotnet::il;
+    let module = dotnet::new("Pdb", "console");
+
+    module.add_assembly_ref(WellKnownModule::SystemConsole);
+    let write_line = module.import_well_known_method(ConsoleMethod::WriteLineStr)?;
+
+    // Build Main, recording which source line each statement came from. A
+    // `sequence_point` maps the *next* instruction to a 1-based source span, so
+    // it is called just before the instruction that begins a statement. These
+    // are the imagined source lines of the method being built:
+    //
+    //     5:         Console.WriteLine("Hello from a PDB!");
+    //     6:         return 0;
+    let body = {
+        let e = il::emitter();
+        e.set_document(il::document("Program.cs"));
+
+        e.sequence_point(il::source_span(5, 9, 5, 44));
+        e.ldstr("Hello from a PDB!");
+        e.call(write_line);
+
+        e.sequence_point(il::source_span(6, 9, 6, 18));
+        e.ldc_i4(0);
+        e.ret();
+        e.finish()
+    };
+
+    let main_sig = sig::method_static(sig::int32(), [sig::sz_array(sig::string())]);
+    let main = dotnet::public_static_method("Main", main_sig, body);
+    let program = dotnet::static_class(module, "Pdb", "Program");
+    let main_entry = program.add_method(main);
+    module.add_type(program);
+    module.set_entry_point(main_entry);
+
+    // Write the PE *and* a standalone Portable PDB.
+    let out = module.write_pdb("Program.pdb")?;
+    let pe = out.pe();
+    let pdb = match out.pdb() {
+        Some(data) => data,
+        None => {
+            io::println("no method carried debug info, so no PDB was emitted");
+            return Ok(());
+        }
+    };
+    io::println("wrote a {} byte PE and a {} byte Portable PDB", pe.len(), pdb.len());
+
+    // Read the pair back. The debug info is attached to the bodies during load.
+    let loaded = dotnet::parse_with_pdb(pe, pdb)?;
+
+    io::println("\n=== source mapping read back from the PDB ===");
+    for ty in loaded.all_types() {
+        for method in ty.methods() {
+            match method.body() {
+                Some(body) => match body.debug() {
+                    Some(debug) => {
+                        match debug.document {
+                            Some(doc) => io::println("{} (document: {})", method.name(), doc.name),
+                            None => io::println("{} (no document)", method.name()),
+                        }
+                        for sp in debug.sequence_points {
+                            match sp.span {
+                                Some(span) => io::println(
+                                    "  instruction {} -> line {}, cols {}-{}",
+                                    sp.instruction, span.start_line, span.start_column, span.end_column,
+                                ),
+                                None => io::println("  instruction {} -> (hidden)", sp.instruction),
+                            }
+                        }
+                    }
+                    None => {}
+                },
+                None => {}
+            }
+        }
+    }
+    Ok(())
+}

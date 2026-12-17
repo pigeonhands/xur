@@ -311,6 +311,13 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                 .map(i64::from)
                 .collect()
         })
+        // The body's Portable PDB debug info (source document, sequence points,
+        // local scopes), or `None` if the body carries none — present after a
+        // `dotnet::parse_with_pdb` / `module.attach_pdb`, or on a body the
+        // emitter gave debug info to.
+        .method("debug", |b: &DotnetMethodBody| -> Option<MethodDebug> {
+            b.0.debug.clone()
+        })
         // Where it calls a well-known method: instruction indices.
         .named_method(
             "find_calls",

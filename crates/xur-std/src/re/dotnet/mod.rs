@@ -34,7 +34,7 @@ mod vm;
 pub use body::IlInstruction;
 pub use types::{
     DotnetEvent, DotnetField, DotnetMethodBody, DotnetMethodEntry, DotnetModule, DotnetModuleRef,
-    DotnetParam, DotnetProperty, DotnetTypeDef,
+    DotnetParam, DotnetProperty, DotnetTypeDef, DotnetWriteOutput,
 };
 
 use std::borrow::Cow;
@@ -48,6 +48,9 @@ use hao::dotnet::entries::well_known::SystemType;
 // The one-step import+emit extension trait for registry methods (brings
 // `.emit_call` into scope for `WellKnownMethod`).
 use hao::dotnet::il::EmitCall;
+// Write-customization options (not re-exported from the prelude); used by the
+// `write_pdb` PDB-emitting write path.
+use hao::dotnet::WriterOptions;
 // The well-known method sub-enums (`ConsoleMethod`, `StringMethod`, …). A glob so
 // a newly-added group in hao's catalog needs no edit here to be nameable.
 use hao::prelude::well_known::*;
@@ -278,14 +281,17 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
     // (`ModuleLoadOptions`/`MetadataLoadOptions`) are left to the walk so their
     // fields stay reflected from hao; their builder methods are attached below
     // (after the walk) via `ty_existing`.
+    // Walk hao's own roots plus the Portable PDB debug model. `MethodDebug` is
+    // not reachable from `Module` (the module is hand-registered, opaque), so it
+    // is seeded as an extra root; the walk's transitive `children` pass then
+    // registers everything it reaches — `Document`, `DocumentHash`, `SourceSpan`,
+    // `SequencePoint`, `LocalScope`, `LocalVariable`, and the `DocumentLanguage`
+    // / `HashAlgorithm` enums — all into the `il` submodule. (Appending roots
+    // here needs no change to hao.)
+    let mut roots: Vec<&'static facet::Shape> = hao::reflect::roots().to_vec();
+    roots.push(<hao::dotnet::il::MethodDebug as facet::Facet>::SHAPE);
     let skip = [hao::Module::SHAPE];
-    crate::reflect::walk::register(
-        registry,
-        &mut dotnet,
-        hao::reflect::roots(),
-        submodule_of,
-        &skip,
-    );
+    crate::reflect::walk::register(registry, &mut dotnet, &roots, submodule_of, &skip);
 
     // Builder methods on the walk-registered `ModuleLoadOptions`. The walk
     // exposes its fields (kept in sync with hao); here it gains the chainable
@@ -484,6 +490,19 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     .map(|module| DotnetModule(Arc::new(Mutex::new(module))))
                     .map_err(error_text)
             },
+        )
+        // Parse a PE and attach the debug info from its standalone Portable PDB
+        // in one step, so each method body carries its `debug()` (source
+        // document, sequence points, local scopes). Equivalent to `parse`
+        // followed by `module.attach_pdb`.
+        .named_function(
+            "parse_with_pdb",
+            &["pe", "pdb"],
+            |pe: Vec<u8>, pdb: Vec<u8>| -> Result<DotnetModule, String> {
+                hao::Module::from_bytes_with_pdb(&pe, &pdb, ModuleLoadOptions::default())
+                    .map(|module| DotnetModule(Arc::new(Mutex::new(module))))
+                    .map_err(error_text)
+            },
         );
 
     // --- parse/load options ---
@@ -517,6 +536,15 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     .map_err(error_text)
             },
         );
+
+    // The result of `module.write_pdb`: the PE bytes and the optional `.pdb`
+    // bytes, each read back through an accessor.
+    dotnet
+        .ty_named::<DotnetWriteOutput>("WriteOutput")
+        .method("pe", |o: &DotnetWriteOutput| -> Vec<u8> { o.0.pe.clone() })
+        .method("pdb", |o: &DotnetWriteOutput| -> Option<Vec<u8>> {
+            o.0.pdb.clone()
+        });
 
     // --- read-only module methods ---
 
@@ -630,6 +658,33 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     .unwrap()
                     .write_to_path(&*path)
                     .map_err(error_text)
+            },
+        )
+        // Write the module and, alongside it, a standalone Portable PDB carrying
+        // whatever debug info its method bodies hold (see the emitter's
+        // `set_document` / `sequence_point`). `pdb_path` is the `.pdb` name
+        // recorded in the PE's debug directory. The result's `pdb()` is `None`
+        // when no method carried debug info.
+        .named_method(
+            "write_pdb",
+            &["pdb_path"],
+            |m: &DotnetModule, pdb_path: XurStr| -> Result<DotnetWriteOutput, String> {
+                m.0.lock()
+                    .unwrap()
+                    .write_with_debug(WriterOptions::default().emit_pdb(&*pdb_path))
+                    .map(DotnetWriteOutput)
+                    .map_err(error_text)
+            },
+        )
+        // Read debug info from a standalone Portable PDB and attach it to this
+        // module's already-loaded methods, filling each body's `debug()`. The
+        // PDB's MethodDebugInformation is matched to methods by RID; methods
+        // with no debug info (or no loaded body) are left untouched.
+        .named_method(
+            "attach_pdb",
+            &["pdb"],
+            |m: &DotnetModule, pdb: Vec<u8>| -> Result<(), String> {
+                m.0.lock().unwrap().attach_pdb(&pdb).map_err(error_text)
             },
         )
         .named_method(

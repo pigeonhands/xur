@@ -31,6 +31,24 @@ impl std::fmt::Display for DotnetEmitter {
     }
 }
 
+/// The result of writing a module with a standalone Portable PDB
+/// (`module.write_pdb`): the PE image bytes and, when any method carried debug
+/// info, the `.pdb` bytes. Opaque because hao's `WriteOutput` is plain data
+/// hung off two accessor methods (`pe`/`pdb`), not a reflected shape.
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+pub struct DotnetWriteOutput(pub(crate) hao::dotnet::WriteOutput);
+
+impl std::fmt::Display for DotnetWriteOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let pe = self.0.pe.len();
+        match &self.0.pdb {
+            Some(pdb) => write!(f, "WriteOutput({pe} byte PE, {} byte PDB)", pdb.len()),
+            None => write!(f, "WriteOutput({pe} byte PE, no PDB)"),
+        }
+    }
+}
+
 #[derive(Facet, Clone)]
 #[facet(opaque)]
 pub struct DotnetToken(pub(crate) MemberToken);

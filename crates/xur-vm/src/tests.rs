@@ -1009,6 +1009,26 @@ fn re_dotnet_load_options_example_runs() {
     );
 }
 
+// Portable PDB round-trip: emit a PE + standalone .pdb carrying a document and
+// sequence points, read the pair back, and confirm the debug info survives.
+#[test]
+fn re_dotnet_pdb_example_round_trips() {
+    assert_eq!(
+        run_files(&[(
+            "example/re/dotnet/pdb.xur",
+            include_str!("../../../example/re/dotnet/pdb.xur"),
+        )]),
+        Ok("wrote a 1536 byte PE and a 252 byte Portable PDB
+
+=== source mapping read back from the PDB ===
+Main (document: Program.cs)
+  instruction 0 -> line 5, cols 9-44
+  instruction 2 -> line 6, cols 9-18
+"
+        .into())
+    );
+}
+
 // The .NET IL interpreter: scalars, an object receiver, a byte array in and
 // out, a file given and one read through a callback, and a static constructor.
 #[test]
