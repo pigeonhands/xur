@@ -12,6 +12,14 @@
 //!     io::println("{}.{}", ty.namespace, ty.name);
 //! }
 //! ```
+//!
+//! Debug info uses standalone Portable PDBs. `dotnet::parse_with_pdb(pe, pdb)`
+//! (or `module.attach_pdb(pdb)`) attaches a PDB's source mapping to the loaded
+//! methods, after which `body.debug()` gives the `MethodDebug` for a body: its
+//! source document, sequence points, and local scopes. On the write side the IL
+//! emitter records a document and sequence points (`set_document`,
+//! `sequence_point`, `hidden_sequence_point`), and `module.write_pdb(path)`
+//! writes the PE plus a standalone `.pdb`. See `example/re/dotnet/pdb.xur`.
 
 mod body;
 #[cfg(feature = "re-dotnet-deob")]

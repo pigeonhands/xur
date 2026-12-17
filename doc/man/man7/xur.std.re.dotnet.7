@@ -1,4 +1,4 @@
-.TH XUR.STD.RE.DOTNET 7 "2026-12-16" "xur 0.1.14" "Xur Manual"
+.TH XUR.STD.RE.DOTNET 7 "2026-12-18" "xur 0.1.16" "Xur Manual"
 .SH NAME
 xur.std.re.dotnet \- read, construct and write .NET assemblies
 .SH DESCRIPTION
@@ -114,6 +114,17 @@ resolving the assemblies it references from the same directory.
 .TP
 .B parse(bytes: bytes) -> Result<Module, str>
 Parse an assembly held in memory, without resolving its references.
+.TP
+.B parse_with_pdb(pe: bytes, pdb: bytes) -> Result<Module, str>
+Parse an assembly and attach the debug info from its standalone Portable PDB in
+one step, so each method's
+.B body().debug()
+carries its source mapping (see
+.BR "MethodBody.debug()" ).
+The same as
+.B parse()
+followed by
+.BR Module.attach_pdb() .
 .TP
 .B new(name: str, kind?: str) -> Module
 Start an empty module named
@@ -423,6 +434,31 @@ Serialize the module, with any changes, to a PE image.
 .B write_to_path(path: str) -> Result<(), str>
 Serialize the module and write it to
 .IR path .
+.TP
+.B write_pdb(pdb_path: str) -> Result<WriteOutput, str>
+Serialize the module and, alongside it, a standalone Portable PDB carrying the
+debug info its method bodies hold (see the emitter's
+.B set_document
+and
+.BR sequence_point ).
+.I pdb_path
+is the
+.B .pdb
+name recorded in the PE's debug directory.
+The result's
+.B pe()
+is the PE bytes and
+.B pdb()
+is the PDB bytes, or
+.B none
+when no method carried debug info.
+.TP
+.B attach_pdb(pdb: bytes) -> Result<(), str>
+Read debug info from a standalone Portable PDB and attach it to this module's
+already\-loaded methods, filling each
+.BR "body().debug()" .
+Rows are matched to methods by RID; methods with no debug info (or no loaded
+body) are left untouched.
 .TP
 .B add_assembly_ref(assembly: AssemblyName) -> ()
 Add a reference to an assembly, unless there already is one.
@@ -777,6 +813,56 @@ The instruction at
 .B offsets() -> list<i64>
 Each instruction's byte offset, and the body's size last.
 .TP
+.B debug() -> Option<MethodDebug>
+The body's Portable PDB debug info, or
+.B none
+if it carries none.
+Present after a
+.B dotnet::parse_with_pdb()
+or
+.BR Module.attach_pdb() ,
+or on a body an emitter gave debug info to.
+A
+.B MethodDebug
+is a reflected record with
+.B document
+(an
+.BR "Option<Document>" ),
+.B sequence_points
+(a list of
+.BR SequencePoint )
+and
+.B scopes
+(a list of
+.BR LocalScope ).
+A
+.B Document
+has
+.BR name ", " language " and " hash ;
+a
+.B SequencePoint
+has
+.B instruction
+(an index into the body) and
+.B span
+(an
+.B Option<SourceSpan>
+with 1\-based
+.BR start_line ", " start_column ", " end_line ", " end_column ,
+or
+.B none
+for a hidden point);
+a
+.B LocalScope
+has
+.BR start ", " end " and " locals
+(each a
+.B LocalVariable
+with
+.B index
+and
+.BR name ).
+.TP
 .B find_calls(method: AnyWellKnownMethod) -> list<i64>
 Where it calls (or
 .BR newobj s)
@@ -1113,6 +1199,17 @@ returns the body.
 .TP
 .B emitter() -> Emitter
 A new, empty emitter.
+.TP
+.B document(name: str) -> Document
+A source document named
+.I name
+(a C# file), for the emitter's
+.BR set_document .
+.TP
+.B source_span(start_line: u32, start_column: u32, end_line: u32, end_column: u32) -> SourceSpan
+A 1\-based source span, for the emitter's
+.BR sequence_point .
+Columns are 16\-bit in the metadata, so oversized ones are clamped.
 .SS Emitter methods
 .TP
 .B ldstr(s: str) -> ()
@@ -1204,6 +1301,22 @@ Discard the value on top of the stack.
 .B ret() -> ()
 Return from the method.
 .TP
+.B set_document(doc: Document) -> ()
+Name the source file this body's sequence points refer to (from
+.BR il::document ).
+Needed for the written debug info to point a debugger at source.
+.TP
+.B sequence_point(span: SourceSpan) -> ()
+Map the next instruction emitted to source
+.I span
+(from
+.BR il::source_span ).
+Call it just before the instruction that begins a statement.
+.TP
+.B hidden_sequence_point() -> ()
+Mark the next instruction as a hidden point, which the debugger steps over with
+no source line.
+.TP
 .B finish() -> MethodBody
 The finished body.
 A body that uses a local it didn't declare is a runtime error here.
@@ -1218,4 +1331,5 @@ again raises an error.
 Examples:
 .BR example/re/dotnet/dump.xur ,
 .BR example/re/dotnet/wellknown.xur ,
-.BR example/re/dotnet/il.xur .
+.BR example/re/dotnet/il.xur ,
+.BR example/re/dotnet/pdb.xur .
