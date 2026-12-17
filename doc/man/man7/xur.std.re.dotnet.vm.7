@@ -63,6 +63,15 @@ chained (see
 .BR "Options METHODS" ).
 With none set, nothing is readable and no static constructor runs.
 .TP
+.B intrinsics() -> Intrinsics
+A handler for the BCL members a run reaches (attach with
+.BR Options.intrinsics ).
+A BCL method has no IL in the module, so the VM models it; chain
+.BR on_call ", " on_construct " and " on_static_field
+to answer some members from the script and pass the rest to the built-in
+handler (see
+.BR "Intrinsics METHODS" ).
+.TP
 .B machine() -> Machine
 .TQ
 .B sandbox() -> Machine
@@ -165,11 +174,14 @@ is a reflected record of a run's diagnostics; read its fields:
 .PP
 .RS
 .nf
-.B unmodeled_calls: [str]\fR   BCL/intrinsic calls not modeled, in order
+.B unmodeled_calls: [UnmodeledCall]\fR  BCL calls no handler took, in order
 .B stopped: bool\fR            a debugger stopped the run
 .B steps: usize\fR             instructions executed (vs the budget)
 .B limit_hit: Limit?\fR        a bound that tripped, or None
 .B missing: OpCode?\fR         a disabled opcode that halted it, or None
+.B not_modeled: OpCode?\fR     an opcode the VM doesn't model that halted it
+.B thrown: str?\fR             an exception that escaped, as "System.X: message"
+.B warnings: [VmWarning]\fR    likely mistakes that didn't stop it
 .fi
 .RE
 .PP
@@ -179,6 +191,15 @@ entry is usually the next thing to model.
 .B Limit
 is a reflected enum \(em
 .BR Limit::Steps ", " Limit::CallDepth " or " Limit::ArrayLen .
+.B UnmodeledCall
+is
+.B UnmodeledCall::WellKnown(WellKnownMethod)
+for a catalog method or
+.B UnmodeledCall::Other(str)
+.RB ( Namespace.Type::Name )
+for anything else.
+.B VmWarning::IntrinsicStackDepth { method, expected, actual }
+records an intrinsics handler that left the stack at the wrong depth.
 .SH "Options METHODS"
 .TP
 .B file(path: str, data: bytes) -> Options
@@ -288,6 +309,116 @@ with
 .B override_op
 /
 .BR disable ).
+.TP
+.B intrinsics(handler: Intrinsics) -> Options
+Answer the BCL members the run reaches with
+.IR handler 's
+hooks. A member a hook passes on
+.RB ( default() )
+or has no hook for is answered by the built-in handler, which still sees the
+other options here (files, resources,
+.BR processor_count ).
+A hook's error stops the run and is its error.
+.SH "Intrinsics METHODS"
+.TP
+.B on_call(f: fn(IntrinsicCall) -> Intrinsic) -> Intrinsics
+Answer every
+.BR call / callvirt
+of a catalog method with
+.IR f .
+.TP
+.B on_construct(f: fn(IntrinsicCall) -> Intrinsic) -> Intrinsics
+Answer every
+.B newobj
+of a catalog type with
+.IR f .
+.TP
+.B on_static_field(f: fn(IntrinsicField) -> Intrinsic) -> Intrinsics
+Answer every
+.B ldsfld
+of a catalog static field with
+.IR f .
+.SH "IntrinsicCall METHODS"
+.TP
+.B method() -> WellKnownMethod
+The catalog method, e.g.
+.BR "WellKnownMethod::Environment(EnvironmentMethod::GetProcessorCount)" ;
+.B match
+on it.
+.TP
+.B name() -> str
+.TQ
+.B namespace() -> WellKnownNamespace
+.BR Namespace.Type::Method ,
+and the declaring type's namespace.
+.TP
+.B is_construct() -> bool
+Whether this is a
+.B newobj
+(from
+.BR on_construct ).
+.TP
+.B args() -> [Value]
+The arguments, receiver first, as the stack holds them; reading them doesn't
+consume them.
+.TP
+.B type_arg(i: usize) -> TypeSig?
+.TQ
+.B method_type_arg(i: usize) -> TypeSig?
+The
+.IR i th
+type argument of the declaring generic type, or of a generic method.
+.TP
+.B value(value: Value) -> Intrinsic
+.TQ
+.B applied() -> Intrinsic
+.TQ
+.B unhandled() -> Intrinsic
+.TQ
+.B unevaluable() -> Intrinsic
+The hook's answer: the call returns
+.I value
+(its arguments consumed); handled with nothing returned (a void method);
+not handled (an unmodeled call, an unknown result); or the result can't be
+known (the run is abandoned).
+.TP
+.B default() -> Intrinsic
+Pass the call to the built-in handler, exactly as if no hook were installed.
+.TP
+.B run_default() -> Intrinsic
+Run the built-in handler now and return its answer, to inspect
+.RB ( value() )
+and return as-is, or replace with another answer (the built-in's effect is then
+undone). Only valid inside the hook it was given to.
+.SH "IntrinsicField METHODS"
+.TP
+.B field() -> WellKnownField
+.TQ
+.B name() -> str
+The catalog field, e.g.
+.BR "WellKnownField::String(StringField::Empty)" ,
+and
+.BR Namespace.Type::Field .
+.TP
+.B value(value: Value) -> Intrinsic
+.TQ
+.B unhandled() -> Intrinsic
+.TQ
+.B unevaluable() -> Intrinsic
+.TQ
+.B default() -> Intrinsic
+.TQ
+.B run_default() -> Intrinsic
+As for a call: the field reads as
+.IR value ,
+as unknown, abandons the run, or is read by the built-in handler.
+.SH "Intrinsic METHODS"
+.TP
+.B value() -> Value?
+The value the answer gives: what
+.B value(v)
+was given, or what the built-in handler produced for a
+.BR run_default() .
 .SH "ExternCall METHODS"
 .TP
 .B library() -> str
@@ -446,6 +577,18 @@ let m = vm::machine().override_op(dotnet::OpCode::Add, |op| {
     op.advance()
 });
 vm::run_method_with(add, [vm::Value::I32(5), vm::Value::I32(3)], vm::options().machine(m))?;  // 2
+
+// Answer BCL calls from the script; log the rest and keep the built-in answer.
+let ints = vm::intrinsics().on_call(|call| match call.method() {
+    WellKnownMethod::Environment(EnvironmentMethod::GetProcessorCount) =>
+        call.value(vm::Value::I32(8)),
+    _ => {
+        let r = call.run_default();
+        io::println("{} {} -> {}", call.name(), call.args(), r.value());
+        r
+    }
+});
+vm::run_method_with(cores, [], vm::options().intrinsics(ints))?;   // 8
 
 // Bound an untrusted run, and pick the policy for a disabled opcode.
 let bounded = vm::options().budget(100000).call_depth(32).array_len(4096);

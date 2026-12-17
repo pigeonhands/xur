@@ -7,6 +7,7 @@
 
 mod callback;
 mod dynamic;
+mod nested;
 mod type_desc;
 mod wrappers;
 
@@ -19,6 +20,7 @@ use crate::convert::{self, ConvertCx};
 
 pub use callback::{XurCallback, XurFn};
 pub use dynamic::{Describe, Dyn, desc};
+pub use nested::Nested;
 pub use type_desc::TypeDesc;
 pub use wrappers::{XurBytes, XurList, XurPtr, XurStr};
 

@@ -15,6 +15,7 @@
 use std::io;
 use std::re::dotnet;
 use std::re::dotnet::vm;
+use std::re::dotnet::OpCode;
 
 // static class Math { static int Add(int a, int b) => a + b; }
 fn build() -> Result<dotnet::Module> {
@@ -25,7 +26,7 @@ fn build() -> Result<dotnet::Module> {
     let e = dotnet::il::emitter();
     e.ldarg(0);
     e.ldarg(1);
-    e.op("add");
+    e.op(OpCode::Add);
     e.ret();
     math.add_method(dotnet::public_static_method(
         "Add",

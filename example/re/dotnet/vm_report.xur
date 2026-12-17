@@ -10,16 +10,24 @@
 //   .steps            instructions executed (checked against .budget)
 //   .limit_hit        Some(Limit::Steps | CallDepth | ArrayLen) if a bound tripped
 //   .missing          Some(OpCode) if a disabled opcode (a machine) halted it
-// Report, Limit and OpCode are reflected: read fields and match variants.
+//   .not_modeled      Some(OpCode) if it reached an opcode the VM doesn't model
+//   .thrown           Some("System.X: message") if an exception escaped it
+//   .warnings         likely mistakes that didn't stop it (a VmWarning each,
+//                     e.g. an intrinsics hook that miscounted the stack)
+// Each unmodeled call is a vm::UnmodeledCall: WellKnown(WellKnownMethod) for a
+// catalog method, Other("Ns.Type::Name") for anything else.
+// Report, Limit, UnmodeledCall and OpCode are reflected: read fields and match
+// variants.
 
 use std::io;
 use std::re::dotnet;
 use std::re::dotnet::vm;
-use std::re::dotnet::ConsoleMethod;
+use std::re::dotnet::{ConsoleMethod, InvalidOperationExceptionMethod, OpCode};
 
 // static class Work {
 //   static int Greet() { Console.WriteLine("..."); return 7; }  // WriteLine unmodeled
 //   static int Add(int a, int b) => a + b;
+//   static int Fail() => throw new InvalidOperationException("bad state");
 // }
 fn build() -> Result<dotnet::Module> {
     let sig = dotnet::sig;
@@ -40,12 +48,22 @@ fn build() -> Result<dotnet::Module> {
     let a = dotnet::il::emitter();
     a.ldarg(0);
     a.ldarg(1);
-    a.op("add");
+    a.op(OpCode::Add);
     a.ret();
     work.add_method(dotnet::public_static_method(
         "Add",
         sig::method_static(sig::int32(), [sig::int32(), sig::int32()]),
         a.finish(),
+    ));
+
+    let f = dotnet::il::emitter();
+    f.ldstr("bad state");
+    module.emit_well_known_call(f, InvalidOperationExceptionMethod::NewMessage)?;
+    f.op(OpCode::Throw);
+    work.add_method(dotnet::public_static_method(
+        "Fail",
+        sig::method_static(sig::int32(), []),
+        f.finish(),
     ));
 
     module.add_type(work);
@@ -63,6 +81,12 @@ fn main() -> Result<()> {
     io::println("Greet() folded to {}", vm::run_method(greet, []));
     io::println("  but its report flags: {}", r.unmodeled_calls);
     io::println("  (steps {}, stopped {})", r.steps, r.stopped);
+    for call in r.unmodeled_calls {
+        match call {
+            vm::UnmodeledCall::WellKnown(m) => io::println("  model next: {}", dotnet::method_name(m)),
+            vm::UnmodeledCall::Other(name) => io::println("  outside the catalog: {}", name),
+        }
+    }
 
     // A tight budget trips a resource limit; the report says which one.
     let r = vm::run_method_report(add, [vm::Value::I32(2), vm::Value::I32(3)], vm::options().budget(1))?;
@@ -79,6 +103,15 @@ fn main() -> Result<()> {
         Some(dotnet::OpCode::Add) => io::println("the run stopped on a disabled `add`"),
         other => io::println("missing = {}", other),
     }
+
+    // An exception that escapes: the report says what was thrown.
+    let fail = module.find_method("VmReport.Work", "Fail")?;
+    let r = vm::run_method_report(fail, [], vm::options())?;
+    match r.thrown {
+        Some(what) => io::println("Fail() threw {}", what),
+        None => io::println("Fail() didn't throw"),
+    }
+    io::println("  warnings: {}, not_modeled: {}", r.warnings, r.not_modeled);
 
     Ok(())
 }

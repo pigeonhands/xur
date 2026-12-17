@@ -6,10 +6,14 @@
 // `WellKnownModule` its assemblies, registered as real enums under
 // `std::re::dotnet`. A well-known type can be passed anywhere a type name is
 // accepted — `full_name_is`, `extends_type`, `import_well_known_type` — right
-// alongside a plain "Namespace.Name" string or a (namespace, name) pair.
+// alongside a plain "Namespace.Name" string or a (namespace, name) pair. Any
+// namespace's bare type works the same way (`SystemCollectionsGenericType::List_1`
+// is taken as `WellKnown::SystemCollectionsGeneric(..)`), and the catalog's static
+// fields (`StringField::Empty`) import as tokens for `ldsfld`.
 
 use std::io;
 use std::re::dotnet;
+use std::re::dotnet::{StringField, SystemCollectionsGenericType};
 use std::re::dotnet::SystemType;
 use std::re::dotnet::WellKnown;
 use std::re::dotnet::WellKnownModule;
@@ -48,5 +52,15 @@ fn main() -> Result<()> {
     // from WellKnown::module() — no assembly name needed.
     let uri = module.import_well_known_type(WellKnown::System(SystemType::Uri))?;
     io::println("imported {}", uri.full_name());
+
+    // A type from another namespace, passed bare.
+    io::println("List`1 name:            {}", dotnet::name(SystemCollectionsGenericType::List_1));
+
+    // A catalog static field, imported as a token and loaded with `ldsfld`.
+    let empty = module.import_well_known_field(StringField::Empty)?;
+    let e = dotnet::il::emitter();
+    e.ldsfld(empty);
+    e.ret();
+    io::println("String.Empty body:      {} instructions", e.finish().instructions().len());
     Ok(())
 }

@@ -1,0 +1,132 @@
+// Answer the BCL calls a run makes with your own handler, and fall back to the
+// built-in one for the rest.
+//
+//     xur run example/re/dotnet/vm_intrinsics.xur
+//
+// A BCL method has no IL in the module, so the VM models it ("intrinsics").
+// `vm::intrinsics()` lets a script answer instead:
+//   .on_call(f)          every call/callvirt of a catalog method
+//   .on_construct(f)     every newobj of a catalog type
+//   .on_static_field(f)  every ldsfld of a catalog static field
+// and `vm::options().intrinsics(i)` attaches it to a run. A hook answers with
+//   call.value(v)        the call returns v (its arguments are consumed)
+//   call.applied()       handled, nothing returned (a void method)
+//   call.unhandled()     treat it as unmodeled (an unknown result)
+//   call.unevaluable()   abandon the run
+//   call.default()       the built-in handler answers, exactly as with no hook
+//   call.run_default()   run the built-in handler now and get its answer back,
+//                        to log it, or rewrite it (answer.value()) or return it
+// Anything with no hook goes to the built-in handler, which still sees the run's
+// other options (files, resources, processor_count).
+
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::vm;
+use std::re::dotnet::{
+    EnvironmentMethod, Int32Method, OpCode, StringField, StringMethod, WellKnownMethod,
+};
+
+// static class Work {
+//   static int Cores() => Environment.ProcessorCount;
+//   static string Shout(string s) => s.ToUpper() + "!";
+//   static int Answer() => int.Parse("41") + 1;
+//   static string Blank() => string.Empty;
+// }
+fn build() -> Result<dotnet::Module> {
+    let sig = dotnet::sig;
+    let module = dotnet::new("VmIntrinsics", "dll");
+    let work = dotnet::static_class(module, "VmIntrinsics", "Work");
+
+    let c = dotnet::il::emitter();
+    module.emit_well_known_call(c, EnvironmentMethod::GetProcessorCount)?;
+    c.ret();
+    work.add_method(dotnet::public_static_method(
+        "Cores",
+        sig::method_static(sig::int32(), []),
+        c.finish(),
+    ));
+
+    let s = dotnet::il::emitter();
+    s.ldarg(0);
+    module.emit_well_known_call(s, StringMethod::ToUpper)?;
+    s.ldstr("!");
+    module.emit_well_known_call(s, StringMethod::Concat2)?;
+    s.ret();
+    work.add_method(dotnet::public_static_method(
+        "Shout",
+        sig::method_static(sig::string(), [sig::string()]),
+        s.finish(),
+    ));
+
+    let a = dotnet::il::emitter();
+    a.ldstr("41");
+    module.emit_well_known_call(a, Int32Method::Parse)?;
+    a.ldc_i4(1);
+    a.op(OpCode::Add);
+    a.ret();
+    work.add_method(dotnet::public_static_method(
+        "Answer",
+        sig::method_static(sig::int32(), []),
+        a.finish(),
+    ));
+
+    let b = dotnet::il::emitter();
+    b.ldsfld(module.import_well_known_field(StringField::Empty)?);
+    b.ret();
+    work.add_method(dotnet::public_static_method(
+        "Blank",
+        sig::method_static(sig::string(), []),
+        b.finish(),
+    ));
+
+    module.add_type(work);
+    Ok(module)
+}
+
+fn main() -> Result<()> {
+    let module = build()?;
+    let cores = module.find_method("VmIntrinsics.Work", "Cores")?;
+    let shout = module.find_method("VmIntrinsics.Work", "Shout")?;
+    let answer = module.find_method("VmIntrinsics.Work", "Answer")?;
+    let blank = module.find_method("VmIntrinsics.Work", "Blank")?;
+
+    io::println("built-in handler only:");
+    io::println("  Cores()       = {}", vm::run_method(cores, []));
+    io::println("  Shout(\"hi\")   = {}", vm::run_method(shout, [vm::Value::Str("hi")]));
+    io::println("  Answer()      = {}", vm::run_method(answer, []));
+    io::println("  Blank()       = {}", vm::run_method(blank, []));
+
+    let ints = vm::intrinsics()
+        .on_call(|call| match call.method() {
+            // Replace: the run sees 8 cores.
+            WellKnownMethod::Environment(EnvironmentMethod::GetProcessorCount) => {
+                call.value(vm::Value::I32(8))
+            }
+            // Rewrite: let the built-in handler parse, then scale its result.
+            WellKnownMethod::Int32(Int32Method::Parse) => {
+                let parsed = call.run_default();
+                match parsed.value() {
+                    Some(vm::Value::I32(n)) => call.value(vm::Value::I32(n * 100)),
+                    _ => parsed,
+                }
+            }
+            // Observe: log every other call and keep the built-in answer.
+            _ => {
+                let result = call.run_default();
+                io::println("  [hook] {} {} -> {}", call.name(), call.args(), result.value());
+                result
+            }
+        })
+        .on_static_field(|field| {
+            io::println("  [hook] read {}", field.name());
+            field.value(vm::Value::Str("<empty>"))
+        });
+    let opts = vm::options().intrinsics(ints);
+
+    io::println("\nwith the script's handler:");
+    io::println("  Cores()       = {}", vm::run_method_with(cores, [], opts)?);
+    io::println("  Shout(\"hi\")   = {}", vm::run_method_with(shout, [vm::Value::Str("hi")], opts)?);
+    io::println("  Answer()      = {}", vm::run_method_with(answer, [], opts)?);
+    io::println("  Blank()       = {}", vm::run_method_with(blank, [], opts)?);
+    Ok(())
+}

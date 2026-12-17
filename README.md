@@ -375,6 +375,7 @@ There are complete programs in [`example/`](example):
 | [`re/dotnet/csharp.xur`](example/re/dotnet/csharp.xur) | generating C# source from a .NET assembly |
 | [`re/dotnet/runtime.xur`](example/re/dotnet/runtime.xur) | reading a .NET runtime header |
 | [`re/dotnet/il2cpp.xur`](example/re/dotnet/il2cpp.xur) | reading Unity Il2Cpp metadata |
+| [`re/dotnet/vm_intrinsics.xur`](example/re/dotnet/vm_intrinsics.xur) | answering the BCL calls a static IL run makes, passing the rest to the built-in handler |
 | [`bytes/bytes.xur`](example/bytes/bytes.xur) | building and parsing a binary format with `bytes` |
 | [`reflect/layout.xur`](example/reflect/layout.xur) | memory layouts: packed structs, endianness, runtime fields |
 | [`reflect/reflect.xur`](example/reflect/reflect.xur) | listing fields, calling methods |

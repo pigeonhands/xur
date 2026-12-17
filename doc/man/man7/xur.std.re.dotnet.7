@@ -74,15 +74,13 @@ string (nested types as
 a
 .B (namespace, name)
 pair, a
-.B SystemType
-such as
-.B SystemType::Object
-(a type in the
-.B System
-namespace), or a
 .B WellKnown
 such as
-.BR WellKnown::System(SystemType::Uri) .
+.BR WellKnown::System(SystemType::Uri) ,
+or any namespace's type enum on its own, such as
+.B SystemType::Object
+or
+.BR SystemCollectionsGenericType::List_1 .
 .PP
 Where it takes an
 .B AssemblyName
@@ -104,6 +102,10 @@ such as
 .BR WellKnownMethod::Console(ConsoleMethod::WriteLineStr) ,
 or one of its inner enums on its own, such as
 .BR ConsoleMethod::WriteLineStr .
+Every group in the catalog is accepted, including ones added in later
+versions: the inner enum is matched to its
+.B WellKnownMethod
+variant by reflection.
 These name common base class library methods with their signatures built in.
 .SH FUNCTIONS
 .TP
@@ -258,7 +260,7 @@ The method's dispatch kind as a lowercase word:
 or
 .BR ctor .
 .TP
-.B name(v: WellKnownModule | WellKnown | SystemType) -> str
+.B name(v: WellKnownModule | WellKnown) -> str
 The name of a well\-known value: a type's name such as
 .B \(dqUri\(dq
 for
@@ -512,6 +514,14 @@ on a core library type, such as
 A token for a well\-known method, such as
 .BR ConsoleMethod::WriteLineStr ,
 with no assembly, type or signature to spell out.
+.TP
+.B import_well_known_field(field: WellKnownField) -> Result<MemberToken, str>
+A token for one of the catalog's static fields, such as
+.B StringField::Empty
+(or the full
+.BR WellKnownField::String(StringField::Empty) ),
+to load with
+.BR Emitter.ldsfld .
 .TP
 .B import_well_known_type(ty: WellKnown) -> Result<BaseTypeRef, str>
 A reference to a well\-known type, adding a reference to the assembly it lives
@@ -1272,25 +1282,29 @@ Create an object with the constructor
 .I token
 names.
 .TP
-.B ldfld(field: FieldEntry) -> ()
+.B ldfld(field: FieldEntry | MemberToken) -> ()
 Pop an object and push the value of its instance
 .IR field .
 .TP
-.B stfld(field: FieldEntry) -> ()
+.B stfld(field: FieldEntry | MemberToken) -> ()
 Pop an object and a value, storing the value into instance
 .IR field .
 .TP
-.B op(name: str) -> Result<(), str>
-Any opcode without an operand, by its ILAsm name:
-.BR \(dqmul\(dq ", " \(dqadd\(dq ", " \(dqconv.i8\(dq .
+.B op(opcode: OpCode) -> ()
+Any opcode without an operand:
+.BR OpCode::Mul ", " OpCode::Add ", " OpCode::Conv_I8 .
+One that takes an operand raises; it has its own method.
 .TP
-.B ldsfld(field: FieldEntry) -> ()
+.B ldsfld(field: FieldEntry | MemberToken) -> ()
 Push the value of static
 .IR field .
 .TP
-.B stsfld(field: FieldEntry) -> ()
+.B stsfld(field: FieldEntry | MemberToken) -> ()
 Pop a value and store it into static
 .IR field .
+Each field instruction takes one of the module's own fields or a member token
+(an imported field, such as one from
+.BR import_well_known_field() ).
 .TP
 .B dup() -> ()
 Duplicate the value on top of the stack.

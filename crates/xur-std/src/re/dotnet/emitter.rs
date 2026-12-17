@@ -1,12 +1,33 @@
 use std::sync::{Arc, Mutex};
 
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{Raise, RuntimeError, XurStr};
+use xur_runtime::{OneOf, Raise, RuntimeError, XurStr, one_of};
 
-use hao::dotnet::il::{Document, Instruction, MethodBody, OpCode, Operand, SourceSpan};
+use hao::dotnet::il::{
+    Document, Instruction, MemberToken, MethodBody, OpCode, Operand, SourceSpan,
+};
 use xur_runtime::RunResult;
 
 use super::{DotnetEmitter, DotnetField, DotnetMethodBody, DotnetToken, DotnetTypeSig};
+
+one_of! {
+    /// The field a field instruction names: one of the module's own fields, or a
+    /// member token (an imported field, such as
+    /// `module.import_well_known_field(StringField::Empty)`).
+    pub(super) enum FieldArg as "FieldRef" {
+        Def(DotnetField),
+        Token(DotnetToken),
+    }
+}
+
+impl FieldArg {
+    fn token(self) -> MemberToken {
+        match self {
+            FieldArg::Def(field) => field.0.into(),
+            FieldArg::Token(token) => token.0,
+        }
+    }
+}
 
 macro_rules! emit {
     ($e:expr) => {
@@ -48,50 +69,46 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         .named_method(
             "ldfld",
             &["field"],
-            |e: &DotnetEmitter, field: DotnetField| {
-                emit!(e).ldfld(field.0.clone());
+            |e: &DotnetEmitter, field: OneOf<FieldArg>| {
+                emit!(e).ldfld(field.0.token());
             },
         )
         .named_method(
             "stfld",
             &["field"],
-            |e: &DotnetEmitter, field: DotnetField| {
-                emit!(e).stfld(field.0.clone());
+            |e: &DotnetEmitter, field: OneOf<FieldArg>| {
+                emit!(e).stfld(field.0.token());
             },
         )
         .named_method(
             "ldsfld",
             &["field"],
-            |e: &DotnetEmitter, field: DotnetField| {
-                emit!(e).ldsfld(field.0.clone());
+            |e: &DotnetEmitter, field: OneOf<FieldArg>| {
+                emit!(e).ldsfld(field.0.token());
             },
         )
         .named_method(
             "stsfld",
             &["field"],
-            |e: &DotnetEmitter, field: DotnetField| {
-                emit!(e).stsfld(field.0.clone());
+            |e: &DotnetEmitter, field: OneOf<FieldArg>| {
+                emit!(e).stsfld(field.0.token());
             },
         )
-        // Any opcode without an operand, by its ILAsm name: `op("mul")`,
-        // `op("conv.i8")`, `op("add")`.
+        // Any opcode without an operand, as the reflected `dotnet::OpCode`:
+        // `op(OpCode::Add)`, `op(OpCode::Conv_I8)`. One that takes an operand
+        // raises: it has its own method (`ldarg`, `ldc_i4`, `call`, …).
         .named_method(
             "op",
-            &["name"],
-            |e: &DotnetEmitter, name: XurStr| -> Result<(), String> {
-                let want = name.trim().to_ascii_lowercase();
-                let op = (0..=0xFFu16)
-                    .chain(0xFE00..=0xFEFF)
-                    .filter_map(OpCode::from_repr)
-                    .find(|op| op.name() == want)
-                    .ok_or_else(|| format!("unknown opcode `{}`", name.trim()))?;
+            &["opcode"],
+            |e: &DotnetEmitter, op: OpCode| -> Raise<()> {
                 if op.operand_type() != hao::dotnet::il::OperandType::None {
-                    return Err(format!(
-                        "`{want}` takes an operand: use its own method (ldarg, ldc_i4, call, ...)"
-                    ));
+                    return Raise(Err(RuntimeError::new(format!(
+                        "`{}` takes an operand: use its own method (ldarg, ldc_i4, call, ...)",
+                        op.name()
+                    ))));
                 }
                 emit!(e).op(op);
-                Ok(())
+                Raise(Ok(()))
             },
         )
         .named_method("ldc_i4", &["v"], |e: &DotnetEmitter, v: i64| {

@@ -1110,10 +1110,13 @@ fn re_dotnet_vm_report_example_runs() {
             include_str!("../../../example/re/dotnet/vm_report.xur"),
         )]),
         Ok("Greet() folded to Some(Value::I32(7))
-  but its report flags: [WellKnown(WellKnownMethod::Console(ConsoleMethod::WriteLineStr))]
+  but its report flags: [UnmodeledCall::WellKnown(WellKnownMethod::Console(ConsoleMethod::WriteLineStr))]
   (steps 4, stopped false)
+  model next: System.Console::WriteLine
 budget(1) tripped the step limit (after 2 steps)
 the run stopped on a disabled `add`
+Fail() threw System.InvalidOperationException: bad state
+  warnings: [], not_modeled: None
 "
         .into())
     );
@@ -1132,6 +1135,34 @@ Cores() with processor_count(8) = Value::I32(8)
 FirstResByte() with no provider = None
   the run asked for resource blob
 FirstResByte() with resources = Value::I32(42)
+"
+        .into())
+    );
+}
+
+// Script intrinsics: replace a BCL call, rewrite the built-in's answer, log and
+// pass the rest through unchanged, and answer a static field.
+#[test]
+fn re_dotnet_vm_intrinsics_example_runs() {
+    assert_eq!(
+        run_files(&[(
+            "example/re/dotnet/vm_intrinsics.xur",
+            include_str!("../../../example/re/dotnet/vm_intrinsics.xur"),
+        )]),
+        Ok("built-in handler only:
+  Cores()       = Some(Value::I32(1))
+  Shout(\"hi\")   = Some(Value::Str(\"HI!\"))
+  Answer()      = Some(Value::I32(42))
+  Blank()       = Some(Value::Str(\"\"))
+
+with the script's handler:
+  Cores()       = Value::I32(8)
+  [hook] System.String::ToUpper [Value::Str(\"hi\")] -> Some(Value::Str(\"HI\"))
+  [hook] System.String::Concat [Value::Str(\"HI\"), Value::Str(\"!\")] -> Some(Value::Str(\"HI!\"))
+  Shout(\"hi\")   = Value::Str(\"HI!\")
+  Answer()      = Value::I32(4101)
+  [hook] read System.String::Empty
+  Blank()       = Value::Str(\"<empty>\")
 "
         .into())
     );

@@ -49,10 +49,8 @@ use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
 use facet::{Facet, Peek};
-// Most hao types come from its prelude; these are the few it doesn't re-export.
-// `WellKnown`, `WellKnownMethod`, the flag sets and most hao types come from the
-// prelude; `SystemType` (a `well_known` sub-enum) is the only extra we name.
-use hao::dotnet::entries::well_known::SystemType;
+// Most hao types come from its prelude (`WellKnown`, `WellKnownMethod`, the flag
+// sets, …); these are the few it doesn't re-export.
 // The one-step import+emit extension trait for registry methods (brings
 // `.emit_call` into scope for `WellKnownMethod`).
 use hao::dotnet::il::EmitCall;
@@ -65,19 +63,22 @@ use hao::prelude::well_known::*;
 use hao::prelude::*;
 use xur_runtime::convert::{reflect_error, to_value};
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{OneOf, OptionalArg, Raise, Registry, RuntimeError, Value, XurStr, one_of};
+use xur_runtime::{
+    Nested, OneOf, OptionalArg, Raise, Registry, RuntimeError, Value, XurStr, one_of,
+};
 
 use crate::error_text;
 use types::*;
 
 one_of! {
     /// A .NET type name argument, mirroring hao's `TypeName`: a `WellKnown`
-    /// value (`dotnet::WellKnown::System(..)`), a bare system type
-    /// (`dotnet::SystemType::Object`, shorthand for the `System` namespace), a
-    /// full `Namespace.Name` string, or a `(namespace, name)` pair.
+    /// value (`dotnet::WellKnown::System(..)`) or any namespace's bare type
+    /// (`dotnet::SystemType::Object`), a full `Namespace.Name` string, or a
+    /// `(namespace, name)` pair.
     pub enum TypeNameArg as "TypeName" {
-        Known(WellKnown),
-        System(SystemType),
+        // `Nested` takes a bare namespace type too, wrapped into its `WellKnown`
+        // variant by reflection, so a namespace hao adds needs no change here.
+        Known(Nested<WellKnown>),
         // A `(namespace, name)` pair. `String`, not `XurStr`: tuple marshalling
         // goes through facet, which `XurStr` does not implement.
         Parts((String, String)),
@@ -93,11 +94,7 @@ impl TypeName for TypeNameArg {
             TypeNameArg::Known(wk) => {
                 // Use the metadata name (arity suffix included, e.g. `HashSet`1`)
                 // so this resolves a generic type's reference, not just `HashSet`.
-                let (namespace, name) = wk.metadata_full_name();
-                (Cow::Borrowed(namespace), Cow::Borrowed(name))
-            }
-            TypeNameArg::System(sys) => {
-                let (namespace, name) = WellKnown::System(*sys).metadata_full_name();
+                let (namespace, name) = wk.0.metadata_full_name();
                 (Cow::Borrowed(namespace), Cow::Borrowed(name))
             }
             TypeNameArg::Full(s) => {
@@ -174,108 +171,20 @@ impl AssemblyName for AssemblyNameArg {
 
 one_of! {
     /// Any reflected well-known value whose serialize string `dotnet::name`
-    /// reads: a `WellKnownModule`, a `WellKnown` type, or a bare `SystemType`.
+    /// reads: a `WellKnownModule`, or a `WellKnown` type (or any namespace's
+    /// bare type).
     pub enum WellKnownAny {
         Module(WellKnownModule),
-        Type(WellKnown),
-        System(SystemType),
+        Type(Nested<WellKnown>),
     }
 }
 
-one_of! {
-    /// A well-known BCL method: either a full `WellKnownMethod`
-    /// (`WellKnownMethod::Console(ConsoleMethod::WriteLineStr)`) or a bare method
-    /// sub-enum (`ConsoleMethod::WriteLineStr`), which already knows its type.
-    pub enum WellKnownMethodArg as "AnyWellKnownMethod" {
-        Full(WellKnownMethod),
-        Console(ConsoleMethod),
-        Object(ObjectMethod),
-        Type(TypeMethod),
-        String(StringMethod),
-        Int32(Int32Method),
-        Enum(EnumMethod),
-        StringBuilder(StringBuilderMethod),
-        AppendInterpolatedStringHandler(AppendInterpolatedStringHandlerMethod),
-        DefaultInterpolatedStringHandler(DefaultInterpolatedStringHandlerMethod),
-        Encoding(EncodingMethod),
-        Stream(StreamMethod),
-        MemoryStream(MemoryStreamMethod),
-        BitConverter(BitConverterMethod),
-        Buffer(BufferMethod),
-        File(FileMethod),
-        IEnumerableT(IEnumerableTMethod),
-        IEnumeratorT(IEnumeratorTMethod),
-        Math(MathMethod),
-        Convert(ConvertMethod),
-        Environment(EnvironmentMethod),
-        Gc(GcMethod),
-        Marshal(MarshalMethod),
-        Array(ArrayMethod),
-        Exception(ExceptionMethod),
-        Assembly(AssemblyMethod),
-        TypeExt(TypeExtMethod),
-        MethodBase(MethodBaseMethod),
-        RuntimeMethodHandle(RuntimeMethodHandleMethod),
-        RuntimeHelpers(RuntimeHelpersMethod),
-        AppDomain(AppDomainMethod),
-        AssemblyName(AssemblyNameMethod),
-        MemberInfo(MemberInfoMethod),
-        StringExt(StringExtMethod),
-        ArrayList(ArrayListMethod),
-        IEnumerable(IEnumerableMethod),
-        IEnumerator(IEnumeratorMethod),
-        ListT(ListTMethod),
-        FieldInfo(FieldInfoMethod),
-    }
-}
-
-// Every method sub-enum is `Into<WellKnownMethod>` (hao generates the `From`s),
-// so the union flows straight into `import_well_known_method`.
-impl From<WellKnownMethodArg> for WellKnownMethod {
-    fn from(v: WellKnownMethodArg) -> Self {
-        match v {
-            WellKnownMethodArg::Full(m) => m,
-            WellKnownMethodArg::Console(m) => m.into(),
-            WellKnownMethodArg::Object(m) => m.into(),
-            WellKnownMethodArg::Type(m) => m.into(),
-            WellKnownMethodArg::String(m) => m.into(),
-            WellKnownMethodArg::Int32(m) => m.into(),
-            WellKnownMethodArg::Enum(m) => m.into(),
-            WellKnownMethodArg::StringBuilder(m) => m.into(),
-            WellKnownMethodArg::AppendInterpolatedStringHandler(m) => m.into(),
-            WellKnownMethodArg::DefaultInterpolatedStringHandler(m) => m.into(),
-            WellKnownMethodArg::Encoding(m) => m.into(),
-            WellKnownMethodArg::Stream(m) => m.into(),
-            WellKnownMethodArg::MemoryStream(m) => m.into(),
-            WellKnownMethodArg::BitConverter(m) => m.into(),
-            WellKnownMethodArg::Buffer(m) => m.into(),
-            WellKnownMethodArg::File(m) => m.into(),
-            WellKnownMethodArg::IEnumerableT(m) => m.into(),
-            WellKnownMethodArg::IEnumeratorT(m) => m.into(),
-            WellKnownMethodArg::Math(m) => m.into(),
-            WellKnownMethodArg::Convert(m) => m.into(),
-            WellKnownMethodArg::Environment(m) => m.into(),
-            WellKnownMethodArg::Gc(m) => m.into(),
-            WellKnownMethodArg::Marshal(m) => m.into(),
-            WellKnownMethodArg::Array(m) => m.into(),
-            WellKnownMethodArg::Exception(m) => m.into(),
-            WellKnownMethodArg::Assembly(m) => m.into(),
-            WellKnownMethodArg::TypeExt(m) => m.into(),
-            WellKnownMethodArg::MethodBase(m) => m.into(),
-            WellKnownMethodArg::RuntimeMethodHandle(m) => m.into(),
-            WellKnownMethodArg::RuntimeHelpers(m) => m.into(),
-            WellKnownMethodArg::AppDomain(m) => m.into(),
-            WellKnownMethodArg::AssemblyName(m) => m.into(),
-            WellKnownMethodArg::MemberInfo(m) => m.into(),
-            WellKnownMethodArg::StringExt(m) => m.into(),
-            WellKnownMethodArg::ArrayList(m) => m.into(),
-            WellKnownMethodArg::IEnumerable(m) => m.into(),
-            WellKnownMethodArg::IEnumerator(m) => m.into(),
-            WellKnownMethodArg::ListT(m) => m.into(),
-            WellKnownMethodArg::FieldInfo(m) => m.into(),
-        }
-    }
-}
+/// A well-known BCL method argument: a full `WellKnownMethod`
+/// (`WellKnownMethod::Console(ConsoleMethod::WriteLineStr)`) or any type's bare
+/// method enum (`ConsoleMethod::WriteLineStr`), wrapped into its `WellKnownMethod`
+/// variant by reflection, so every group in hao's catalog is accepted as it is
+/// added, with no list to keep in sync. Shown as `AnyWellKnownMethod`.
+pub(crate) type AnyWellKnownMethod = Nested<WellKnownMethod>;
 
 // ---------------------------------------------------------------------------
 // Registration
@@ -289,17 +198,14 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
     // (`ModuleLoadOptions`/`MetadataLoadOptions`) are left to the walk so their
     // fields stay reflected from hao; their builder methods are attached below
     // (after the walk) via `ty_existing`.
-    // Walk hao's own roots plus the Portable PDB debug model. `MethodDebug` is
-    // not reachable from `Module` (the module is hand-registered, opaque), so it
-    // is seeded as an extra root; the walk's transitive `children` pass then
-    // registers everything it reaches — `Document`, `DocumentHash`, `SourceSpan`,
-    // `SequencePoint`, `LocalScope`, `LocalVariable`, and the `DocumentLanguage`
-    // / `HashAlgorithm` enums — all into the `il` submodule. (Appending roots
-    // here needs no change to hao.)
-    let mut roots: Vec<&'static facet::Shape> = hao::reflect::roots().to_vec();
-    roots.push(<hao::dotnet::il::MethodDebug as facet::Facet>::SHAPE);
+    // Walk hao's roots. Besides `Module`'s graph they seed what it can't reach:
+    // the Portable PDB debug model (`MethodDebug`, whose walk registers
+    // `Document`, `SequencePoint`, `LocalScope`, … into the `il` submodule) and
+    // the catalog vocabularies (`WellKnownMethod`/`Field`/`Namespace`, …) that
+    // `vm` intrinsics hooks match on.
+    let roots = hao::reflect::roots();
     let skip = [hao::Module::SHAPE];
-    crate::reflect::walk::register(registry, &mut dotnet, &roots, submodule_of, &skip);
+    crate::reflect::walk::register(registry, &mut dotnet, roots, submodule_of, &skip);
 
     // Builder methods on the walk-registered `ModuleLoadOptions`. The walk
     // exposes its fields (kept in sync with hao); here it gains the chainable
@@ -356,8 +262,7 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
                     let s: &'static str = (&w).into();
                     s.to_string()
                 }
-                WellKnownAny::Type(w) => w.type_name().to_string(),
-                WellKnownAny::System(t) => t.metadata_name().to_string(),
+                WellKnownAny::Type(w) => w.0.type_name().to_string(),
             }
         })
         .named_function("method_name", &["m"], body::well_known_method_name)
@@ -735,10 +640,23 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .named_method(
             "import_well_known_method",
             &["method"],
-            |m: &DotnetModule, method: OneOf<WellKnownMethodArg>| -> Result<DotnetToken, String> {
+            |m: &DotnetModule, method: AnyWellKnownMethod| -> Result<DotnetToken, String> {
                 m.0.lock()
                     .unwrap()
                     .import_well_known_method(method.0)
+                    .map_err(error_text)
+                    .map(DotnetToken)
+            },
+        )
+        // A catalog static field (`StringField::Empty`, or the full
+        // `WellKnownField::String(..)`), imported for `ldsfld`.
+        .named_method(
+            "import_well_known_field",
+            &["field"],
+            |m: &DotnetModule, field: Nested<WellKnownField>| -> Result<DotnetToken, String> {
+                m.0.lock()
+                    .unwrap()
+                    .import_well_known_field(field.0)
                     .map_err(error_text)
                     .map(DotnetToken)
             },
@@ -753,7 +671,7 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "import_well_known_method_generic",
             &["method", "type_args", "method_args"],
             |m: &DotnetModule,
-             method: OneOf<WellKnownMethodArg>,
+             method: AnyWellKnownMethod,
              type_args: Vec<DotnetTypeSig>,
              method_args: Vec<DotnetTypeSig>|
              -> Result<DotnetToken, String> {
@@ -851,11 +769,10 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             // form needs).
             "well_known_method_sig",
             &["method"],
-            |m: &DotnetModule,
-             method: OneOf<WellKnownMethodArg>|
-             -> Result<DotnetMethodSig, String> {
+            |m: &DotnetModule, method: AnyWellKnownMethod| -> Result<DotnetMethodSig, String> {
                 let mut module = m.0.lock().unwrap();
-                WellKnownMethod::from(method.0)
+                method
+                    .0
                     .method_sig(&mut module)
                     .map_err(error_text)
                     .map(DotnetMethodSig)
@@ -869,16 +786,14 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             &["emitter", "method"],
             |m: &DotnetModule,
              emitter: DotnetEmitter,
-             method: OneOf<WellKnownMethodArg>|
+             method: AnyWellKnownMethod|
              -> Result<(), String> {
                 let mut module = m.0.lock().unwrap();
                 let mut guard = emitter.0.lock().unwrap();
                 let e = guard
                     .as_mut()
                     .ok_or_else(|| "emitter already finished".to_string())?;
-                WellKnownMethod::from(method.0)
-                    .emit_call(&mut module, e)
-                    .map_err(error_text)
+                method.0.emit_call(&mut module, e).map_err(error_text)
             },
         )
         .named_method(
@@ -1012,8 +927,8 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     dotnet.named_function(
         "well_known_call_kind",
         &["method"],
-        |method: OneOf<WellKnownMethodArg>| -> String {
-            body::call_kind_name(WellKnownMethod::from(method.0).default_call_kind()).to_string()
+        |method: AnyWellKnownMethod| -> String {
+            body::call_kind_name(method.0.default_call_kind()).to_string()
         },
     );
 
