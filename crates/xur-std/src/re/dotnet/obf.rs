@@ -411,13 +411,13 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     // A `Scope` is opaque (it may hold a script predicate); `MethodInfo` is the
     // reflected record a `scope_matching` predicate receives.
     obf.ty::<Scope>();
-    obf.shape_ty::<MethodInfo>();
+    obf.ty::<MethodInfo>();
 
     // hao-obf's reflected config records/enums (Constants, Rename, ControlFlow,
     // Mode, NameMode, ProgressEvent, BuiltinProtection). `BuiltinProtection` is
     // registered by hand as `Protection` (its own name), so scripts write
     // `obf::Protection::*`; the walk is told to skip it and surfaces the rest.
-    obf.shape_type("Protection", <BuiltinProtection as Facet>::SHAPE);
+    obf.reflect_type("Protection", <BuiltinProtection as Facet>::SHAPE);
     crate::reflect::walk::register(
         registry,
         &mut obf,

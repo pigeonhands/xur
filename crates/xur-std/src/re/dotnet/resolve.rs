@@ -17,7 +17,7 @@ use crate::error_text;
 
 /// What a `load_dependencies` resolver returns for a referenced assembly — xur's
 /// own, since hao's `AssemblyLoadResult::Loaded` holds a `Shared<Module>` a script
-/// can't build. Reflected (registered with `shape_type`), so scripts construct
+/// can't build. Reflected (registered with `reflect_type`), so scripts construct
 /// `dotnet::AssemblyLoadResult::Loaded(..)` / `::Ignore`.
 #[derive(facet::Facet)]
 #[repr(u8)]

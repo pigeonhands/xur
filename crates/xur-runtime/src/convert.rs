@@ -574,7 +574,7 @@ pub use Option::None;
         .unwrap();
         let registry = Registry::new();
         registry.module("geo").ty::<Point>();
-        registry.module("geo").shape_ty::<Drawing>();
+        registry.module("geo").ty::<Drawing>();
         Cx(program.lang_items(), registry)
     }
 

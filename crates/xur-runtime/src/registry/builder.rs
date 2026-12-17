@@ -287,17 +287,41 @@ impl ModuleBuilder<'_> {
         self
     }
 
-    /// Registers the type with facet shape `shape` as `name`, knowing only its
-    /// shape and not its Rust type `T`. Values of it are held natively (as the
-    /// live Rust value, read field-by-field through the shape) just like
-    /// [`ty`](Self::ty), so they are strongly their type — not the `record`
-    /// primitive — and scripts can construct and match them. This is the
-    /// registrar the reflection walk uses, since it reaches types (a field of a
-    /// field of a root) that it can never name as a `T`. A value whose shape
-    /// cannot be held natively (not `Clone`) falls back to a record at
-    /// conversion time. Returns `&mut Self` so calls can be chained; use
-    /// [`shape_ty`](Self::shape_ty) when the Xur name is the type's own.
-    pub fn shape_type(&mut self, name: &str, shape: &'static Shape) -> &mut Self {
+    /// Registers the type with facet shape `shape` as `name` when you have only
+    /// the shape, not the Rust type `T`. Its values are held natively — the
+    /// live Rust value, read field-by-field through the shape — exactly as
+    /// [`ty`](Self::ty)'s are (every operation is shape-driven, so lacking `T`
+    /// costs nothing at runtime); scripts construct and match them as their own
+    /// type, not the `record` primitive. This is the registrar the reflection
+    /// walk uses, since it reaches types (a field of a field of a root) it can
+    /// never name as a `T`, and the only one that accepts a type that isn't
+    /// `Clone + Send` (which [`ty`](Self::ty)'s bounds reject).
+    ///
+    /// A value of a **non-`Clone`** type falls back to a record when it is
+    /// reached *nested* in another value (an element of a `Vec<T>`, a field):
+    /// there we hold only a borrowed [`Peek`](facet::Peek) and must copy it out
+    /// to own it natively, which needs the shape's clone vtable — absent for a
+    /// non-`Clone` type, so we read its fields into a record instead. (An owned
+    /// value, as a function returns, is *moved* in and never needs this.) `Clone`
+    /// shapes — all `ty` types, most reflected ones — are always held natively.
+    ///
+    /// Returns `&mut Self` so calls can be chained. Use [`ty`](Self::ty) when
+    /// you have the Rust type and it is `Clone + Send` (and to add methods).
+    pub fn reflect_type(&mut self, name: &str, shape: &'static Shape) -> &mut Self {
+        self.push_native_type(name, shape, TypeHooks::owned());
+        self
+    }
+
+    /// Registers a native-backed type and returns its id — the single place a
+    /// `NativeType` with hooks is pushed. [`reflect_type`](Self::reflect_type),
+    /// [`ty_named`](Self::ty_named) and [`ty_borrowing`](Self::ty_borrowing) all
+    /// go through here; they differ only in the hooks and what they return.
+    fn push_native_type(
+        &mut self,
+        name: &str,
+        shape: &'static Shape,
+        hooks: TypeHooks,
+    ) -> NativeTypeId {
         let module = self.module;
         self.registry.with_inner(|inner| {
             let id = NativeTypeId(inner.types.len() as u32);
@@ -305,23 +329,12 @@ impl ModuleBuilder<'_> {
                 name: name.to_owned(),
                 shape,
                 functions: Vec::new(),
-                hooks: Some(TypeHooks::owned()),
+                hooks: Some(hooks),
                 explicit_variants: None,
             });
             inner.modules[module].types.push(id);
-        });
-        self
-    }
-
-    /// Registers type `T` by its facet shape under its own type name — the
-    /// shape sibling of [`ty`](Self::ty) for when `T` is only `Facet` (not
-    /// `Clone + Send`) or you have no methods to add: both register a
-    /// native-backed type, but `ty` needs the Rust type and returns a
-    /// [`TypeBuilder`] for methods, whereas this needs only the shape. The
-    /// common case of [`shape_type`](Self::shape_type) where the Xur name
-    /// matches the Rust type.
-    pub fn shape_ty<T: Facet<'static>>(&mut self) -> &mut Self {
-        self.shape_type(T::SHAPE.type_identifier, T::SHAPE)
+            id
+        })
     }
 
     /// Registers a `#[repr(inttype)]` enum whose variants are integer
@@ -352,8 +365,8 @@ impl ModuleBuilder<'_> {
     }
 
     /// Returns a [`TypeBuilder`] for a type `T` that was already registered —
-    /// by this or another module's [`ty`](Self::ty), [`shape_ty`](Self::shape_ty),
-    /// [`shape_type`](Self::shape_type), or the reflection walk (all register
+    /// by this or another module's [`ty`](Self::ty),
+    /// [`reflect_type`](Self::reflect_type), or the reflection walk (all register
     /// native-backed types now). Use it to add `.method`s to a type registered
     /// elsewhere, such as a walk-discovered reflected type. Panics if `T` has
     /// not been registered yet.
@@ -379,26 +392,16 @@ impl ModuleBuilder<'_> {
     }
 
     /// Registers the Rust type `T` as `name`. Values of `T` passed to Xur
-    /// become native objects holding the Rust value (opaque, with methods),
-    /// unlike [`shape_ty`](Self::shape_ty) which registers a transparent
-    /// reflected type. See [`ty`](Self::ty) for the auto-named shorthand.
+    /// become native objects holding the Rust value, with methods. This is
+    /// [`reflect_type`](Self::reflect_type)'s registration (same native-backed
+    /// representation) plus a [`TypeBuilder`] for `T`-typed methods — so use it
+    /// when you have the Rust type and it is `Clone + Send`. See [`ty`](Self::ty)
+    /// for the auto-named shorthand.
     pub fn ty_named<T: Facet<'static> + Clone + Send + 'static>(
         &mut self,
         name: &str,
     ) -> TypeBuilder<'_, T> {
-        let module = self.module;
-        let id = self.registry.with_inner(|inner| {
-            let id = NativeTypeId(inner.types.len() as u32);
-            inner.types.push(NativeType {
-                name: name.to_owned(),
-                shape: T::SHAPE,
-                functions: Vec::new(),
-                hooks: Some(TypeHooks::owned()),
-                explicit_variants: None,
-            });
-            inner.modules[module].types.push(id);
-            id
-        });
+        let id = self.push_native_type(name, T::SHAPE, TypeHooks::owned());
         TypeBuilder {
             registry: self.registry,
             ty: id,
@@ -414,19 +417,7 @@ impl ModuleBuilder<'_> {
         &mut self,
         name: &str,
     ) -> TypeBuilder<'_, T> {
-        let module = self.module;
-        let id = self.registry.with_inner(|inner| {
-            let id = NativeTypeId(inner.types.len() as u32);
-            inner.types.push(NativeType {
-                name: name.to_owned(),
-                shape: T::SHAPE,
-                functions: Vec::new(),
-                hooks: Some(TypeHooks::borrowing()),
-                explicit_variants: None,
-            });
-            inner.modules[module].types.push(id);
-            id
-        });
+        let id = self.push_native_type(name, T::SHAPE, TypeHooks::borrowing());
         TypeBuilder {
             registry: self.registry,
             ty: id,

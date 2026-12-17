@@ -254,11 +254,11 @@ fn do_call(args: &[Value], variadic: bool) -> RunResult<Value> {
 
 pub(crate) fn register(registry: &Registry) {
     let mut m = registry.module("std::native");
+    // `Type` and `CallConv` are reflected enums: `native::Type::I32`,
+    // `native::CallConv::SysV64`, matched and passed by value.
+    m.ty::<ffi::Type>();
+    m.ty::<ffi::CallConv>();
     m
-        // `Type` and `CallConv` are reflected enums: `native::Type::I32`,
-        // `native::CallConv::SysV64`, matched and passed by value.
-        .shape_ty::<ffi::Type>()
-        .shape_ty::<ffi::CallConv>()
         // Open a library by name/path. `open` dlopens it (unsafe: running a
         // library's initializers can do anything); `loaded` finds one already
         // loaded; `current` is the main program itself.

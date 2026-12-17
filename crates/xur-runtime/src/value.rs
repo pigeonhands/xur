@@ -604,11 +604,13 @@ impl PartialEq for NativeEnum {
 pub struct Record {
     /// The concrete native type this record is an instance of, if any. The
     /// record layout carries two kinds of value: with `ty: Some(id)` the record
-    /// **is** that named type (registered via `shape_ty`/`shape_type`) — it
-    /// checks nominally as `RtType::Native { id }` and displays with its name;
-    /// with `ty: None` it is the untyped `record` primitive (`PrimTy::Record`),
-    /// a bag of fields of no particular type. So "record" is the representation,
-    /// not necessarily the type.
+    /// **is** that named type — the fallback representation of a reflected type
+    /// (registered via `reflect_type`) whose shape isn't `Clone`, so it could
+    /// not be held as a live native value; it still checks nominally as
+    /// `RtType::Native { id }` and displays with its name. With `ty: None` it is
+    /// the untyped `record` primitive (`PrimTy::Record`), a bag of fields of no
+    /// particular type. So "record" is the representation, not necessarily the
+    /// type.
     pub ty: Option<NativeTypeId>,
     /// For a value of a Rust enum, its variant, e.g. `Amd64`.
     pub variant: Option<Symbol>,

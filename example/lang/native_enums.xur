@@ -1,12 +1,12 @@
-// Test that native Facet enums registered via ty() and shape_type()
-// can be pattern-matched from xur scripts.
+// Test that native Facet types registered via ty() and reflect_type()
+// can be constructed and pattern-matched from xur scripts.
 
 use std::io;
 use std::assert;
 use std::test::native_enum;
 
 fn test_shape_enum() {
-    io::println("--- ShapeEnum (shape_type) ---");
+    io::println("--- ShapeEnum (reflect_type) ---");
 
     let a = native_enum::shape_alpha();
     let b = native_enum::shape_beta("hello");
@@ -37,7 +37,7 @@ fn test_shape_enum() {
     };
     assert::is_eq(rg, 42);
 
-    io::println("  shape_type matching: OK");
+    io::println("  reflect_type matching: OK");
 }
 
 fn test_ty_enum() {
@@ -87,7 +87,7 @@ fn test_structs() {
         native_enum::ShapeStruct { x, label: _ } => x,
     };
     assert::is_eq(sx, 7);
-    io::println("  shape_type struct: OK");
+    io::println("  reflect_type struct: OK");
 
     let t = native_enum::TyStruct { x: 9, label: "yo" };
     assert::is_eq(t.x, 9);

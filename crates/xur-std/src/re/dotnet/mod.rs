@@ -417,11 +417,15 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     dotnet.ty_named::<DotnetModuleRef>("ModuleRefEntry");
     // The IL opcode enum, reflected from hao so `vm::machine().override_op`/
     // `disable` take `dotnet::OpCode::Add` rather than a string.
-    dotnet.shape_ty::<hao::dotnet::il::OpCode>();
-    // The `load_dependencies` callback's return enum. Registered by shape (not
-    // `ty`) so a script-constructed value (a record) converts back through
-    // `from_value`; its `Loaded(Module)` field round-trips as the native `Module`.
-    dotnet.shape_ty::<resolve::AssemblyLoadResult>();
+    dotnet.ty::<hao::dotnet::il::OpCode>();
+    // The `load_dependencies` callback's return enum. Not `Clone`, so it is
+    // registered by shape (`reflect_type`) and a script-constructed value stays
+    // a record that converts back through `from_value`; its `Loaded(Module)`
+    // field round-trips as the native `Module`.
+    dotnet.reflect_type(
+        resolve::AssemblyLoadResult::SHAPE.type_identifier,
+        resolve::AssemblyLoadResult::SHAPE,
+    );
     dotnet
         .ty_named::<DotnetTypeRef>("BaseTypeRef")
         .method("full_name", |t: &DotnetTypeRef| t.0.full_name())
