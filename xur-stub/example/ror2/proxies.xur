@@ -468,7 +468,7 @@ struct BulletAtk {
     #[mono_field="owner"]
     owner_off: i64
     #[mono_field="_maxDistance"]
-    max_distance_off: i64
+    max_distance: mono::FieldOf<f32>
 }
 
 // Firing feedback. Both are static and take the emitting GameObject as their
@@ -499,11 +499,11 @@ struct Huntress {
     #[mono_method(name="FixedUpdate", params=0)]
     fixed_update: mono::MethodPtr
     #[mono_field="maxTrackingDistance"]
-    max_distance_off: i64
+    max_distance: mono::FieldOf<f32>
     #[mono_field="maxTrackingAngle"]
-    max_angle_off: i64
+    max_angle: mono::FieldOf<f32>
     #[mono_field="maxPriorityTargetAngle"]
-    max_priority_angle_off: i64
+    max_priority_angle: mono::FieldOf<f32>
 }
 
 // Camera zoom via field of view. baseFov is the base lens FOV; writing it in
@@ -513,7 +513,7 @@ struct CameraRig {
     #[mono_method(name="EarlyUpdate", params=0)]
     early_update: mono::MethodPtr
     #[mono_field="baseFov"]
-    base_fov_off: i64
+    base_fov: mono::FieldOf<f32>
 }
 
 #[mono_proxy(asm="RoR2", ns="RoR2", class="HealthComponent")]
@@ -784,7 +784,7 @@ impl Trainer {
             let ba = mono::from_address(ba_addr);
             let owner = ba.deref(bullet.owner_off);
             if !owner.is_null() && owner.address() == pg {
-                let _ = ba.write_f32(bullet.max_distance_off, 99999.0);
+                bullet.max_distance.bind(ba).set(99999.0);
             }
             None
         });
@@ -813,13 +813,13 @@ impl Trainer {
         // full_aim_fov -> 180 deg so it targets enemies in any direction, not
         // just ahead. Only the player's survivor body has this component.
         self.huntress.fixed_update.hook(|ht_addr: i64| -> Option<i64> {
-            let ht = mono::from_address(ht_addr);
+            let h = huntress.bind(mono::from_address(ht_addr));
             if state.infinite_range() {
-                let _ = ht.write_f32(huntress.max_distance_off, 99999.0);
+                h.max_distance.set(99999.0);
             }
             if state.full_aim_fov() {
-                let _ = ht.write_f32(huntress.max_angle_off, 180.0);
-                let _ = ht.write_f32(huntress.max_priority_angle_off, 180.0);
+                h.max_angle.set(180.0);
+                h.max_priority_angle.set(180.0);
             }
             None
         });
@@ -849,7 +849,7 @@ impl Trainer {
         self.camerarig.early_update.hook(|rig_addr: i64| -> Option<i64> {
             if state.zoom_out() {
                 let rig = mono::from_address(rig_addr);
-                let _ = rig.write_f32(camerarig.base_fov_off, state.camera_fov());
+                camerarig.base_fov.bind(rig).set(state.camera_fov());
             }
             None
         });
