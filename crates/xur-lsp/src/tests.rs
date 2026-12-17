@@ -24,7 +24,7 @@ fn secret() {}
 
 fn load(files: &[(&str, &str)]) -> Program {
     let loader = Box::new(MemoryFileLoader::new(files.iter().copied()));
-    let registry = Arc::new(xur_std::registry());
+    let registry = Arc::new(crate::state::registry());
     let natives = Box::new(Arc::clone(&registry));
     let (program, _diags) = Program::load(
         Path::new(files[0].0),
@@ -141,7 +141,7 @@ fn missing_import_is_diagnosed_at_the_path_literal() {
         "/proj/main.xur",
         "const gone = std::import(\"./gone.xur\");\n",
     )]));
-    let registry = Arc::new(xur_std::registry());
+    let registry = Arc::new(crate::state::registry());
     let natives = Box::new(Arc::clone(&registry));
     let (program, diags) = Program::load(
         Path::new("/proj/main.xur"),
@@ -173,7 +173,7 @@ fn missing_import_is_diagnosed_at_the_path_literal() {
 
 /// The analysis of the single file `/proj/main.xur` with `src`.
 fn analyze(src: &str) -> AnalysisState {
-    let registry = Arc::new(xur_std::registry());
+    let registry = Arc::new(crate::state::registry());
     let loader = Box::new(MemoryFileLoader::new([("/proj/main.xur", src)]));
     let natives = Box::new(Arc::clone(&registry));
     let (program, _) = Program::load(
@@ -421,7 +421,7 @@ fn the_inference_example_shows_what_its_comments_say() {
         .join("../../example/lang/inference.xur")
         .canonicalize()
         .unwrap();
-    let registry = Arc::new(xur_std::registry());
+    let registry = Arc::new(crate::state::registry());
     let natives = Box::new(Arc::clone(&registry));
     let (program, _) = Program::load(
         &path,
@@ -449,4 +449,100 @@ fn the_inference_example_shows_what_its_comments_say() {
     ] {
         assert_hint(&hints, before, label);
     }
+}
+
+/// The `.xur` files under `dir`, recursively.
+fn xur_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            xur_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "xur") {
+            out.push(path);
+        }
+    }
+}
+
+#[cfg(feature = "stub")]
+#[test]
+fn the_stub_examples_resolve_and_type_check_against_the_stubs_modules() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xur-stub/example");
+    let mut files = Vec::new();
+    xur_files(&root, &mut files);
+    assert!(
+        !files.is_empty(),
+        "no stub examples under {}",
+        root.display()
+    );
+    let mut errors = Vec::new();
+    for file in files {
+        let registry = Arc::new(crate::state::registry());
+        let natives = Box::new(Arc::clone(&registry));
+        let (program, diags) = Program::load(
+            &file,
+            Box::new(xur_span::RealFileLoader),
+            natives,
+            Some(xur_std::PRELUDE),
+        )
+        .unwrap();
+        for diag in diags {
+            if diag.level == xur_errors::Level::Error {
+                errors.push(format!("{}: {}", file.display(), diag.message));
+            }
+        }
+        // And they're free of type errors.
+        let state = crate::state::AnalysisState::new(program, registry);
+        let cx = xur_types::DisplayCx {
+            resolutions: state.program.resolutions(),
+            registry: &state.registry,
+        };
+        let source_map = &state.program.krate.source_map;
+        for error in &state.types.errors {
+            let source = source_map.lookup_file(error.span.start);
+            let lc = source.line_col(error.span.start);
+            errors.push(format!(
+                "{}:{}:{}: {}",
+                source.name,
+                lc.line,
+                lc.col,
+                error.kind.message(&cx)
+            ));
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+#[cfg(feature = "stub")]
+#[test]
+fn hover_describes_stub_functions() {
+    let state = analyze("use std::stub::hooking;\nfn main() { hooking::by_name; }\n");
+    let text = hover_text(&state, "by_name", 0);
+    assert!(text.contains("by_name"), "{text}");
+}
+
+#[test]
+fn type_errors_are_published_with_the_resolvers_diagnostics() {
+    let state = analyze("fn main() {\n    let n: i64 = \"one\";\n    \"a\".lne();\n}\n");
+    let diags = state.type_diagnostics();
+    let grouped = group_diagnostics(&state.program.krate.source_map, &diags);
+    let file_diags = grouped
+        .get(&uri("/proj/main.xur"))
+        .expect("diagnostics on main.xur");
+    let shown: Vec<_> = file_diags
+        .iter()
+        .map(|d| {
+            assert_eq!(d.severity, Some(DiagnosticSeverity::ERROR));
+            (d.range.start.line, d.message.as_str())
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (1, "expected `i64`, found `str`"),
+            (
+                2,
+                "no method `lne` on `str`\nnote: a method with a similar name exists: `len`"
+            ),
+        ]
+    );
 }

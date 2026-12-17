@@ -84,16 +84,16 @@ pub fn register(registry: &Registry) {
         .raw_function_sig(
             "import",
             RawSig::new()
-                .param("path", "str")
-                .returns("module")
+                .param("path", TypeDesc::STR)
+                .returns(TypeDesc::MODULE)
                 .lsp(XurType::Module),
             import,
         )
         .raw_function_sig(
             "try_import",
             RawSig::new()
-                .param("path", "str")
-                .returns("Result<module, str>")
+                .param("path", TypeDesc::STR)
+                .returns(TypeDesc::result(TypeDesc::MODULE, TypeDesc::STR))
                 .lsp(XurType::Named(
                     "Result",
                     &[ElemHint::Name("module"), ElemHint::Name("str")],
@@ -102,13 +102,16 @@ pub fn register(registry: &Registry) {
         )
         .raw_function_sig(
             "panic",
-            RawSig::new().param("format", "str").rest("args", "any"),
+            RawSig::new()
+                .param("format", TypeDesc::STR)
+                .rest("args", TypeDesc::ANY)
+                .returns(TypeDesc::NEVER),
             panic,
         )
         .raw_function_sig(
             "argv",
             RawSig::new()
-                .returns("list<str>")
+                .returns(TypeDesc::list(TypeDesc::STR))
                 .lsp(XurType::list::<String>()),
             argv,
         )
@@ -127,8 +130,8 @@ pub fn register(registry: &Registry) {
     registry.module("std::fmt").raw_function_sig(
         "format",
         RawSig::new()
-            .param("template", "str")
-            .rest("args", "any")
+            .param("template", TypeDesc::STR)
+            .rest("args", TypeDesc::ANY)
             .returns(TypeDesc::of::<String>()),
         format,
     );

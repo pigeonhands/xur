@@ -275,7 +275,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
 
 fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
     m.ty_named::<MonoMethodPtr>("MethodPtr")
-        .raw_method_sig("call", call_sig("i64"), |_cx, args| {
+        .raw_method_sig("call", call_sig(TypeDesc::of::<i64>()), |_cx, args| {
             if args.is_empty() {
                 return Err(RuntimeError::new("`call` takes at least self"));
             }
@@ -307,21 +307,25 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 Err(RuntimeError::new("call_ptr only supported on x86_64"))
             },
         )
-        .raw_method_sig("call_float", call_sig("f64"), |_cx, args| {
-            if args.is_empty() {
-                return Err(RuntimeError::new("`call_float` takes at least self"));
-            }
-            let ptr = extract_ptr::<MonoMethodPtr>(&args[0])?;
-            let call_args = marshal_int_args::<MonoObject>(&args[1..])?;
-            #[cfg(target_arch = "x86_64")]
-            {
-                let result = managed::safe_call_native_float(ptr.0, &call_args)?;
-                Ok(Value::float(result))
-            }
-            #[cfg(not(target_arch = "x86_64"))]
-            Err(RuntimeError::new("call_float only supported on x86_64"))
-        })
-        .raw_method_sig("call_string", call_sig("str"), |_cx, args| {
+        .raw_method_sig(
+            "call_float",
+            call_sig(TypeDesc::of::<f64>()),
+            |_cx, args| {
+                if args.is_empty() {
+                    return Err(RuntimeError::new("`call_float` takes at least self"));
+                }
+                let ptr = extract_ptr::<MonoMethodPtr>(&args[0])?;
+                let call_args = marshal_int_args::<MonoObject>(&args[1..])?;
+                #[cfg(target_arch = "x86_64")]
+                {
+                    let result = managed::safe_call_native_float(ptr.0, &call_args)?;
+                    Ok(Value::float(result))
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                Err(RuntimeError::new("call_float only supported on x86_64"))
+            },
+        )
+        .raw_method_sig("call_string", call_sig(TypeDesc::STR), |_cx, args| {
             if args.is_empty() {
                 return Err(RuntimeError::new("`call_string` takes at least self"));
             }
@@ -344,7 +348,16 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
         // Used for property setters like `Time.set_timeScale(float)`.
         .raw_method_sig(
             "call_void_f",
-            RawSig::new().rest("args", "i64 | bool | f64 | ManagedObject | ()"),
+            RawSig::new().rest(
+                "args",
+                TypeDesc::union([
+                    TypeDesc::of::<i64>(),
+                    TypeDesc::of::<bool>(),
+                    TypeDesc::of::<f64>(),
+                    TypeDesc::of::<crate::stub::coreclr::ManagedObject>(),
+                    TypeDesc::UNIT,
+                ]),
+            ),
             |_cx, args| {
                 if args.len() < 2 {
                     return Err(RuntimeError::new(
@@ -376,7 +389,10 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
         // force the result (and skip the body) or `None` to run it unchanged.
         .raw_method_sig(
             "hook",
-            RawSig::new().param("callback", "fn(..) -> Option<i64>"),
+            RawSig::new().param(
+                "callback",
+                TypeDesc::callback(TypeDesc::option(TypeDesc::of::<i64>())),
+            ),
             |cx, args| install_hook(cx, args, false),
         )
         // Rewrites ARGUMENTS and lets the original run: the callback gets the
@@ -384,7 +400,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
         // the (possibly modified) list, written back before the body runs.
         .raw_method_sig(
             "hook_args",
-            RawSig::new().param("callback", "fn(..) -> (..)"),
+            RawSig::new().param("callback", TypeDesc::callback(TypeDesc::ARGS)),
             |cx, args| install_hook(cx, args, true),
         )
         .method("address", |p: &MonoMethodPtr| -> i64 { p.0 as i64 })

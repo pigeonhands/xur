@@ -273,7 +273,7 @@ fn for_loops_iterate() {
         ),
         "fn f (captures: 0, params: 1, registers: 10)
   bb0:
-    check r0: [_]
+    check r0: [i64]
     r1 = 0
     r2 = r1
     r3 = iter r0

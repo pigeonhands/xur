@@ -6,13 +6,15 @@ use std::sync::Arc;
 use xur_ast::visit::{self, Visitor};
 use xur_ast::{
     Arm, BinOpKind, Block as AstBlock, Closure, Expr, ExprKind, GenericArgs, LitKind, Local,
-    NodeId, Pat, PatKind, Path, RangeLimits, StmtKind, StructExpr, Ty, TyKind, VariantData,
+    NodeId, Pat, PatKind, Path, RangeLimits, StmtKind, StructExpr, Ty, TyKind, UnOp, VariantData,
 };
 use xur_resolve::{DefId, DefKind, NativeTypeId, Res, RtType};
 use xur_span::{Span, Symbol};
 
 use super::{LoopScope, Lowerer};
-use crate::ir::{BlockId, Constant, DefRef, InstKind, RecordFields, Reg, Terminator, TypeArg};
+use crate::ir::{
+    BlockId, Constant, DefRef, InstKind, LitElem, RecordFields, Reg, Terminator, TypeArg,
+};
 use crate::types::prim_rt_type;
 use xur_resolve::ItemRef;
 
@@ -44,12 +46,7 @@ impl Lowerer<'_> {
                 self.emit(InstKind::Tuple { dst, items }, span);
                 dst
             }
-            ExprKind::List(items) => {
-                let items = self.exprs(items);
-                let dst = self.new_reg();
-                self.emit(InstKind::List { dst, items }, span);
-                dst
-            }
+            ExprKind::List(items) => self.list(items, None, span),
             ExprKind::Map(pairs) => {
                 let mut entries = Vec::with_capacity(pairs.len() * 2);
                 for (key, value) in pairs {
@@ -194,7 +191,13 @@ impl Lowerer<'_> {
                 self.unit(span)
             }
             ExprKind::Ret(value) => {
-                let value = self.expr_or_unit(value.as_deref(), span);
+                let value = match value.as_deref() {
+                    Some(value) => {
+                        let ty = self.ret_ty.clone();
+                        self.expr_typed(value, ty.as_ref())
+                    }
+                    None => self.unit(span),
+                };
                 self.ret(value, span);
                 let dead = self.new_block();
                 self.switch_to(dead);
@@ -480,7 +483,15 @@ impl Lowerer<'_> {
         if let ExprKind::Path(path) = &callee.kind
             && let Some(&Res::Def(DefKind::Fn, def)) = self.resolutions.res.get(&path.id)
         {
-            let args = self.exprs(args);
+            let params = self.param_types(def);
+            let args = args
+                .iter()
+                .enumerate()
+                .map(|(i, arg)| {
+                    let ty = params.get(i).cloned().flatten();
+                    self.expr_typed(arg, ty.as_ref())
+                })
+                .collect();
             let dst = self.new_reg();
             self.emit(
                 InstKind::CallStatic {
@@ -506,6 +517,56 @@ impl Lowerer<'_> {
             span,
         );
         dst
+    }
+
+    /// `[items]`, built as a list of `elem`s if that's written for it.
+    fn list(&mut self, literals: &[Expr], elem: Option<&RtType>, span: Span) -> Reg {
+        let items: Vec<Reg> = literals
+            .iter()
+            .map(|item| self.expr_typed(item, elem))
+            .collect();
+        let elem = match elem {
+            Some(elem) => LitElem::Written(elem.clone()),
+            None if !items.is_empty() && literals.iter().all(is_int_literal) => LitElem::Ints,
+            None => LitElem::Items,
+        };
+        let dst = self.new_reg();
+        self.emit(InstKind::List { dst, items, elem }, span);
+        dst
+    }
+
+    /// `expr`, where the type `ty` is written for it. A list literal is built
+    /// as a list of `ty`'s elements, so `let xs: [u8] = [1, 2]` makes a
+    /// `[u8]` rather than an `[i64]` the check then rejects. (The written
+    /// type is still checked as usual.)
+    pub(super) fn expr_typed(&mut self, expr: &Expr, ty: Option<&RtType>) -> Reg {
+        match (&expr.kind, ty) {
+            (ExprKind::List(items), Some(RtType::List(elem))) if **elem != RtType::Any => {
+                self.list(items, Some(elem), expr.span)
+            }
+            _ => self.expr(expr),
+        }
+    }
+
+    /// The written types of the parameters of the function `def`, as far
+    /// as a call can go by them: none for a decorated function, whose name
+    /// stands for whatever its decorator returns.
+    fn param_types(&self, def: DefId) -> Vec<Option<RtType>> {
+        let Some(ItemRef::Fn { item, attrs, .. }) = self.items.get(def) else {
+            return Vec::new();
+        };
+        let decorated = attrs.iter().any(|attr| {
+            let segments = &attr.meta.path.segments;
+            segments.len() == 1 && segments[0].ident.name.as_str() == "decorate"
+        });
+        if decorated {
+            return Vec::new();
+        }
+        item.decl
+            .inputs
+            .iter()
+            .map(|param| self.rt_type(&param.ty))
+            .collect()
     }
 
     fn type_arg_from_ty(&self, ty: &Ty) -> Option<TypeArg> {
@@ -687,7 +748,8 @@ impl Lowerer<'_> {
                 let message = format!("field `{name}` specified more than once");
                 return self.error(message, field.span);
             }
-            let value = self.expr(&field.expr);
+            let ty = self.rt_type(&declared[index].ty);
+            let value = self.expr_typed(&field.expr, ty.as_ref());
             self.check_type(value, &declared[index].ty, field.span);
             values[index] = Some(value);
         }
@@ -739,6 +801,12 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn block_value(&mut self, block: &AstBlock) -> Reg {
+        self.block_value_typed(block, None)
+    }
+
+    /// A block whose value has the written type `ty`, which a list literal
+    /// as its last expression is built as.
+    pub(super) fn block_value_typed(&mut self, block: &AstBlock, ty: Option<&RtType>) -> Reg {
         let saved_locals = self.locals.clone();
         let mut value = None;
         for (i, stmt) in block.stmts.iter().enumerate() {
@@ -746,7 +814,11 @@ impl Lowerer<'_> {
             match &stmt.kind {
                 StmtKind::Let(local) => self.local(local),
                 StmtKind::Expr(expr) => {
-                    let reg = self.expr(expr);
+                    let reg = if is_tail {
+                        self.expr_typed(expr, ty)
+                    } else {
+                        self.expr(expr)
+                    };
                     if is_tail {
                         value = Some(reg);
                     }
@@ -778,7 +850,13 @@ impl Lowerer<'_> {
         let init = if let Some(inner) = init_expr {
             self.expr(inner)
         } else {
-            self.expr_or_unit(local.init.as_deref(), local.span)
+            match (local.init.as_deref(), &local.ty) {
+                (Some(init), Some(ty)) => {
+                    let ty = self.rt_type(ty);
+                    self.expr_typed(init, ty.as_ref())
+                }
+                (init, _) => self.expr_or_unit(init, local.span),
+            }
         };
         self.hint_type_arg = None;
         if let (Some(ty), Some(_)) = (&local.ty, &local.init) {
@@ -1051,4 +1129,13 @@ fn captures(closure: &Closure, resolutions: &xur_resolve::Resolutions) -> Vec<No
     uses.visit_expr(&closure.body);
     uses.used.retain(|binding| !uses.bound.contains(binding));
     uses.used
+}
+
+/// An integer literal, `5` or `-5`.
+fn is_int_literal(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Lit(lit) => matches!(lit.kind, LitKind::Int(_)),
+        ExprKind::Unary(UnOp::Neg, operand) => is_int_literal(operand),
+        _ => false,
+    }
 }

@@ -35,7 +35,9 @@ pub(crate) fn register(registry: &Registry) {
         )
         .raw_method_sig(
             "get",
-            RawSig::new().param("key", "K").returns("Option<V>"),
+            RawSig::new()
+                .param("key", TypeDesc::K)
+                .returns(TypeDesc::option(TypeDesc::V)),
             |cx, args| {
                 let (map, [key]) = receiver(args)? else {
                     return arity(1);
@@ -47,7 +49,7 @@ pub(crate) fn register(registry: &Registry) {
         .raw_method_sig(
             "contains_key",
             RawSig::new()
-                .param("key", "K")
+                .param("key", TypeDesc::K)
                 .returns(TypeDesc::of::<bool>()),
             |_, args| {
                 let (map, [key]) = receiver(args)? else {
@@ -58,7 +60,9 @@ pub(crate) fn register(registry: &Registry) {
         )
         .raw_method_sig(
             "insert",
-            RawSig::new().param("key", "K").param("value", "V"),
+            RawSig::new()
+                .param("key", TypeDesc::K)
+                .param("value", TypeDesc::V),
             |_, args| {
                 let (map, [key, value]) = receiver(args)? else {
                     return arity(2);
@@ -69,7 +73,9 @@ pub(crate) fn register(registry: &Registry) {
         )
         .raw_method_sig(
             "remove",
-            RawSig::new().param("key", "K").returns("Option<V>"),
+            RawSig::new()
+                .param("key", TypeDesc::K)
+                .returns(TypeDesc::option(TypeDesc::V)),
             |cx, args| {
                 let (map, [key]) = receiver(args)? else {
                     return arity(1);
@@ -80,7 +86,9 @@ pub(crate) fn register(registry: &Registry) {
         )
         .raw_method_sig(
             "keys",
-            RawSig::new().returns("list<K>").lsp(XurType::LIST),
+            RawSig::new()
+                .returns(TypeDesc::list(TypeDesc::K))
+                .lsp(XurType::LIST),
             |_, args| {
                 let (map, []) = receiver(args)? else {
                     return arity(0);
@@ -91,7 +99,9 @@ pub(crate) fn register(registry: &Registry) {
         )
         .raw_method_sig(
             "values",
-            RawSig::new().returns("list<V>").lsp(XurType::LIST),
+            RawSig::new()
+                .returns(TypeDesc::list(TypeDesc::V))
+                .lsp(XurType::LIST),
             |_, args| {
                 let (map, []) = receiver(args)? else {
                     return arity(0);
@@ -102,7 +112,9 @@ pub(crate) fn register(registry: &Registry) {
         )
         .raw_method_sig(
             "entries",
-            RawSig::new().returns("list<(K, V)>").lsp(XurType::LIST),
+            RawSig::new()
+                .returns(TypeDesc::list(TypeDesc::tuple([TypeDesc::K, TypeDesc::V])))
+                .lsp(XurType::LIST),
             |_, args| {
                 let (map, []) = receiver(args)? else {
                     return arity(0);

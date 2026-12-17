@@ -79,13 +79,6 @@ impl RawSig {
     }
 }
 
-impl From<&'static str> for TypeDesc {
-    /// A type by name: `"str"`, `"T"`, `"fn(T) -> bool"`.
-    fn from(name: &'static str) -> Self {
-        TypeDesc::Name(name)
-    }
-}
-
 impl TypeDesc {
     /// The type `T`, named as the registry names it.
     pub fn of<T: Facet<'static>>() -> Self {

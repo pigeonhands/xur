@@ -28,6 +28,7 @@ xur-vm = { path = "crates/xur-vm", version = "0.1.13" }
 xur-span = { path = "crates/xur-span", version = "0.1.13" }
 xur-lsp = { path = "crates/xur-lsp", version = "0.1.15" }
 xur-types = { path = "crates/xur-types", version = "0.1.15" }
+xur-stub = { path = "xur-stub", version = "0.1.15", default-features = false }
 strum = { version = "0.27", features = ["derive"] }
 unicode-ident = "1.0"
 thiserror = "2.0"

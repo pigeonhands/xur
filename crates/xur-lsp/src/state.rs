@@ -34,6 +34,13 @@ impl AnalysisState {
         }
     }
 
+    /// The program's type errors, shown as errors: each is a mistake the
+    /// program is sure to hit if it gets there.
+    pub fn type_diagnostics(&self) -> Vec<xur_errors::Diag> {
+        self.types
+            .diagnostics(&self.program, &self.registry, xur_errors::Level::Error)
+    }
+
     /// The type as Xur writes it.
     pub fn ty_str(&self, ty: &Ty) -> String {
         let cx = DisplayCx {
@@ -42,4 +49,14 @@ impl AnalysisState {
         };
         ty.display(&cx).to_string()
     }
+}
+
+/// The native modules a script can use: the standard library, and with the
+/// `stub` feature the stub's (`std::stub::*`), which are all under their
+/// own path so they never clash with a program's names.
+pub fn registry() -> Registry {
+    let registry = xur_std::registry();
+    #[cfg(feature = "stub")]
+    xur_stub::register_modules(&registry);
+    registry
 }

@@ -7,6 +7,7 @@ use xur_runtime::convert::into_value;
 use xur_runtime::registry::RawSig;
 use xur_runtime::{Registry, RuntimeError, Value, XurStr};
 
+use xur_runtime::TypeDesc;
 use xur_std::gui::EguiCtx;
 
 #[derive(Facet)]
@@ -138,7 +139,10 @@ pub(crate) fn register(registry: &Registry) {
 }
 
 fn register_run(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
-    let run = RawSig::new().param("draw", "fn(Ctx)");
+    let run = RawSig::new().param(
+        "draw",
+        TypeDesc::func([TypeDesc::of::<xur_std::gui::EguiCtx>()], TypeDesc::UNIT),
+    );
     m.raw_function_sig("run", run, move |cx, args| {
         let [draw] = args else {
             return Err(RuntimeError::new("`run` takes a draw function"));

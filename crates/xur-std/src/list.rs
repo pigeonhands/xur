@@ -11,7 +11,7 @@ use xur_runtime::{
     XurFn, XurList, lock, with_pair,
 };
 
-type List = Arc<Mutex<Vec<Value>>>;
+type List = Arc<Mutex<xur_runtime::ListData>>;
 
 /// `fn(T, T) -> i64`, a `sort_by` comparator.
 type Comparer = XurFn<fn(Dyn<T>, Dyn<T>) -> i64>;
@@ -23,9 +23,18 @@ pub(crate) fn register(registry: &Registry) {
         .builtin(BuiltinType::List)
         .method("len", |list: &[Value]| -> i64 { list.len() as i64 })
         .method("is_empty", |list: &[Value]| -> bool { list.is_empty() })
-        .named_method_mut("push", &["item"], |list: &mut Vec<Value>, item: Dyn<T>| {
-            list.push(item.0);
-        })
+        .raw_method_sig(
+            "push",
+            RawSig::new().param("item", TypeDesc::T),
+            |cx, args| {
+                let (list, [item]) = receiver(args)? else {
+                    return arity(1);
+                };
+                let item = cx.admit(list, item.clone())?;
+                lock(list).push(item);
+                Ok(Value::Unit)
+            },
+        )
         .method_mut("pop", |list: &mut Vec<Value>| -> Opt<Dyn<T>> {
             Opt(list.pop().map(Dyn::new))
         })
@@ -47,14 +56,15 @@ pub(crate) fn register(registry: &Registry) {
         })
         .raw_method_sig(
             "insert",
-            RawSig::new().param("index", "i64").param("item", "T"),
-            |_, args| {
+            RawSig::new().param("index", TypeDesc::of::<i64>()).param("item", TypeDesc::T),
+            |cx, args| {
             let (list, [index, item]) = receiver(args)? else {
                 return arity(2);
             };
+            let item = cx.admit(list, item.clone())?;
             let mut items = lock(list);
             let index = position(int(index)?, items.len() + 1, items.len())?;
-            items.insert(index, item.clone());
+            items.insert(index, item);
             Ok(Value::Unit)
         })
         .named_method_mut(
@@ -78,11 +88,23 @@ pub(crate) fn register(registry: &Registry) {
         .method_mut("reverse", |list: &mut Vec<Value>| {
             list.reverse();
         })
-        .named_method("extend", &["other"], |list: &XurList, other: XurList| {
-            // Copy first: `xs.extend(xs)` locks the same list twice.
-            let others = lock(&other.0).clone();
-            lock(&list.0).extend(others);
-        })
+        .raw_method_sig(
+            "extend",
+            RawSig::new().param("other", TypeDesc::list(TypeDesc::T)),
+            |cx, args| {
+                let (list, [Value::List(other)]) = receiver(args)? else {
+                    return Err(RuntimeError::new("`extend` takes a list"));
+                };
+                // Copy first: `xs.extend(xs)` locks the same list twice.
+                let others = lock(other).items.clone();
+                let others = others
+                    .into_iter()
+                    .map(|item| cx.admit(list, item))
+                    .collect::<RunResult<Vec<_>>>()?;
+                lock(list).extend(others);
+                Ok(Value::Unit)
+            },
+        )
         .method("to_hex", |list: &[Value]| -> Result<String, String> {
             // Validate each element is a byte, erroring on a non-int or
             // out-of-range value instead of silently truncating `as u8`.
@@ -100,7 +122,7 @@ pub(crate) fn register(registry: &Registry) {
             &["f"],
             |list: &XurList, f: XurFn<fn(Dyn<T>) -> Dyn<U>>| -> Raise<Dyn<ListOf<U>>> {
                 Raise((|| {
-                    let items = lock(&list.0).clone();
+                    let items = lock(&list.0).items.clone();
                     let mut result = Vec::with_capacity(items.len());
                     for item in items {
                         result.push(f.call(Dyn::new(item))?.0);
@@ -114,27 +136,27 @@ pub(crate) fn register(registry: &Registry) {
             &["f"],
             |list: &XurList, f: XurFn<fn(Dyn<T>) -> bool>| -> Raise<Dyn<ListOf<T>>> {
                 Raise((|| {
-                    let items = lock(&list.0).clone();
+                    let items = lock(&list.0).items.clone();
                     let mut result = Vec::new();
                     for item in items {
                         if f.call(Dyn::new(item.clone()))? {
                             result.push(item);
                         }
                     }
-                    Ok(Dyn::new(Value::list(result)))
+                    Ok(Dyn::new(like(&list.0, result)))
                 })())
             },
         )
         .raw_method_sig(
             "join",
             RawSig::new()
-                .param("separator", "str")
+                .param("separator", TypeDesc::STR)
                 .returns(TypeDesc::of::<String>()),
             |cx, args| {
             let (list, [Value::Str(separator)]) = receiver(args)? else {
                 return Err(RuntimeError::new("`join` takes a separator string"));
             };
-            let items = lock(list).clone();
+            let items = lock(list).items.clone();
             let parts: Vec<_> = items.iter().map(|item| cx.display(item)).collect();
             Ok(Value::str(&parts.join(separator)))
         })
@@ -144,7 +166,7 @@ pub(crate) fn register(registry: &Registry) {
             &["compare"],
             |list: &XurList, f: Comparer| -> Raise<Dyn<ListOf<T>>> {
                 Raise((|| {
-                    let mut items = lock(&list.0).clone();
+                    let mut items = lock(&list.0).items.clone();
                     let failed = Cell::new(false);
                     let error: Cell<Option<RuntimeError>> = Cell::new(None);
                     items.sort_by(|a, b| {
@@ -163,7 +185,7 @@ pub(crate) fn register(registry: &Registry) {
                     if let Some(e) = error.take() {
                         return Err(e);
                     }
-                    Ok(Dyn::new(Value::list(items)))
+                    Ok(Dyn::new(like(&list.0, items)))
                 })())
             },
         )
@@ -172,7 +194,7 @@ pub(crate) fn register(registry: &Registry) {
             &["f"],
             |list: &XurList, f: XurFn<fn(Dyn<T>) -> bool>| -> Raise<Opt<Dyn<T>>> {
                 Raise((|| {
-                    let items = lock(&list.0).clone();
+                    let items = lock(&list.0).items.clone();
                     for item in items {
                         if f.call(Dyn::new(item.clone()))? {
                             return Ok(Opt(Some(Dyn::new(item))));
@@ -187,7 +209,7 @@ pub(crate) fn register(registry: &Registry) {
             &["f"],
             |list: &XurList, f: XurFn<fn(Dyn<T>) -> bool>| -> Raise<Opt<i64>> {
                 Raise((|| {
-                    let items = lock(&list.0).clone();
+                    let items = lock(&list.0).items.clone();
                     for (i, item) in items.into_iter().enumerate() {
                         if f.call(Dyn::new(item))? {
                             return Ok(Opt(Some(i as i64)));
@@ -202,7 +224,7 @@ pub(crate) fn register(registry: &Registry) {
             &["f"],
             |list: &XurList, f: XurFn<fn(Dyn<T>) -> bool>| -> Raise<bool> {
                 Raise((|| {
-                    let items = lock(&list.0).clone();
+                    let items = lock(&list.0).items.clone();
                     for item in items {
                         if f.call(Dyn::new(item))? {
                             return Ok(true);
@@ -217,7 +239,7 @@ pub(crate) fn register(registry: &Registry) {
             &["f"],
             |list: &XurList, f: XurFn<fn(Dyn<T>) -> bool>| -> Raise<bool> {
                 Raise((|| {
-                    let items = lock(&list.0).clone();
+                    let items = lock(&list.0).items.clone();
                     for item in items {
                         if !f.call(Dyn::new(item))? {
                             return Ok(false);
@@ -232,7 +254,7 @@ pub(crate) fn register(registry: &Registry) {
             &["f"],
             |list: &XurList, f: Reducer| -> Raise<Dyn<T>> {
                 Raise((|| {
-                    let items = lock(&list.0).clone();
+                    let items = lock(&list.0).items.clone();
                     let mut iter = items.into_iter();
                     let Some(mut acc) = iter.next() else {
                         return Err(RuntimeError::new("reduce on an empty list"));
@@ -249,11 +271,11 @@ pub(crate) fn register(registry: &Registry) {
             &["f"],
             |list: &XurList, f: XurFn<fn(Dyn<T>) -> Dyn<U>>| -> Raise<Dyn<ListOf<U>>> {
                 Raise((|| {
-                    let items = lock(&list.0).clone();
+                    let items = lock(&list.0).items.clone();
                     let mut result = Vec::new();
                     for item in items {
                         match f.call(Dyn::new(item))?.0 {
-                            Value::List(inner) => result.extend(lock(&inner).clone()),
+                            Value::List(inner) => result.extend(lock(&inner).items.clone()),
                             other => result.push(other),
                         }
                     }
@@ -264,12 +286,12 @@ pub(crate) fn register(registry: &Registry) {
         // -- Non-callback methods --------------------------------------------
         .raw_method_sig(
             "sort",
-            RawSig::new().returns("list<T>").lsp(XurType::LIST),
+            RawSig::new().returns(TypeDesc::list(TypeDesc::T)).lsp(XurType::LIST),
             |_, args| {
             let (list, []) = receiver(args)? else {
                 return arity(0);
             };
-            let mut items = lock(list).clone();
+            let mut items = lock(list).items.clone();
             let err = Cell::new(false);
             items.sort_by(|a, b| {
                 if err.get() {
@@ -288,7 +310,7 @@ pub(crate) fn register(registry: &Registry) {
                     "sort: elements are not comparable (must be all Int, all Float, or all Str)",
                 ));
             }
-            Ok(Value::list(items))
+            Ok(like(list, items))
         })
         .method(
             "enumerate",
@@ -306,7 +328,7 @@ pub(crate) fn register(registry: &Registry) {
             let mut result = Vec::new();
             for item in list {
                 match item {
-                    Value::List(inner) => result.extend(lock(inner).clone()),
+                    Value::List(inner) => result.extend(lock(inner).items.clone()),
                     other => result.push(other.clone()),
                 }
             }
@@ -315,24 +337,28 @@ pub(crate) fn register(registry: &Registry) {
         .named_method(
             "slice",
             &["start", "end"],
-            |list: &[Value], start: i64, end: i64| -> Dyn<ListOf<T>> {
-                let len = list.len();
+            |list: &XurList, start: i64, end: i64| -> Dyn<ListOf<T>> {
+                let items = lock(&list.0).items.clone();
+                let len = items.len();
                 let start = resolve_index(start, len);
                 let end = resolve_index(end, len);
-                if start >= end {
-                    return Dyn::new(Value::list(Vec::new()));
-                }
-                Dyn::new(Value::list(list[start..end].to_vec()))
+                let part = if start < end {
+                    items[start..end].to_vec()
+                } else {
+                    Vec::new()
+                };
+                Dyn::new(like(&list.0, part))
             },
         )
-        .method("dedup", |list: &[Value]| -> Dyn<ListOf<T>> {
+        .method("dedup", |list: &XurList| -> Dyn<ListOf<T>> {
+            let items = lock(&list.0).items.clone();
             let mut result: Vec<Value> = Vec::new();
-            for item in list {
-                if result.last() != Some(item) {
-                    result.push(item.clone());
+            for item in items {
+                if result.last() != Some(&item) {
+                    result.push(item);
                 }
             }
-            Dyn::new(Value::list(result))
+            Dyn::new(like(&list.0, result))
         })
         .method("sum", |items: &[Value]| -> Raise<Dyn<Number>> {
             Raise((|| {
@@ -435,6 +461,12 @@ fn resolve_index(index: i64, len: usize) -> usize {
     }
 }
 
+/// A list of `items`, which come from `list`, of the same element type: so
+/// even an empty part of a `[str]` is a `[str]`.
+fn like(list: &List, items: Vec<Value>) -> Value {
+    Value::list_with(lock(list).elem.clone(), items)
+}
+
 /// Splits a method call's arguments into the list and the rest.
 fn receiver(args: &[Value]) -> RunResult<(&List, &[Value])> {
     match args {
@@ -493,7 +525,7 @@ mod tests {
         let Value::List(items) = list else {
             unreachable!()
         };
-        lock(items).clone()
+        lock(items).items.clone()
     }
 
     #[test]

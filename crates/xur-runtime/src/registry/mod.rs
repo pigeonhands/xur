@@ -93,6 +93,18 @@ pub trait Context: ConvertCx {
 
     /// How the type of `value` is named in messages, e.g. `` `Point` ``.
     fn describe_type(&self, value: &Value) -> String;
+    /// `item`, about to go into `list`, as the list holds it: a typed list
+    /// takes only items of its type (an integer that fits converts), and an
+    /// empty list of a type still to be decided takes the type of the first
+    /// item it gets. Without a VM to check by, any item goes in.
+    fn admit(
+        &self,
+        list: &std::sync::Arc<std::sync::Mutex<crate::ListData>>,
+        item: Value,
+    ) -> RunResult<Value> {
+        let _ = list;
+        Ok(item)
+    }
     /// A `file:line:col` location for `span`, for reporting errors raised inside
     /// a native callback (e.g. an egui draw function) where the span would
     /// otherwise be lost. Returns an empty string if it can't be resolved.
@@ -158,6 +170,11 @@ pub struct Signature {
     pub ret_type: TypeDesc,
     /// How many leading parameters are required; the rest are optional.
     pub required: usize,
+    /// Whether `params` starts with the receiver of a builtin method:
+    /// true for one registered with `.function`, which takes it as an
+    /// ordinary first parameter. (A registered type's methods always list
+    /// it, as their type's shape.)
+    pub receiver_first: bool,
 }
 
 pub struct NativeFn {
@@ -507,6 +524,17 @@ impl Registry {
                 let params: Vec<_> = params.iter().map(|a| self.type_desc_name(a)).collect();
                 format!("fn({}) -> {}", params.join(", "), self.type_desc_name(ret))
             }
+            TypeDesc::Callback { ret } => match **ret {
+                TypeDesc::Unknown => "fn".into(),
+                ref ret => format!("fn(..) -> {}", self.type_desc_name(ret)),
+            },
+            TypeDesc::Param(name) => (*name).into(),
+            TypeDesc::Native(id) => self.type_name(*id),
+            TypeDesc::Applied(base, args) => {
+                let args: Vec<_> = args.iter().map(|a| self.type_desc_name(a)).collect();
+                format!("{}<{}>", self.type_desc_name(base), args.join(", "))
+            }
+            TypeDesc::Never => "!".into(),
             TypeDesc::Unknown => "_".into(),
         }
     }

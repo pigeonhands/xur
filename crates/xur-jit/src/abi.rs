@@ -131,13 +131,18 @@ pub enum Helper {
     /// An index assignment `base[index] = value`, dispatched to the VM's
     /// `set_index`. The three operands are marshalled as trampoline cells (base,
     /// index, value); the base mutates through its shared `Arc`, so no result is
-    /// produced. `(args, kinds, n, out) -> ok`.
+    /// produced. `(interp, args, kinds, n, out) -> ok`.
     #[strum(serialize = "xur_jit_set_index")]
     SetIndex,
+    /// Checks a heap value against a written type, as the VM's strict check
+    /// does: `ty` is a `*const RtType` the JIT keeps alive, `value` a
+    /// borrowed `*const Value`. `(interp, ty, value, out) -> ok`.
+    #[strum(serialize = "xur_jit_check_type")]
+    CheckType,
     /// A collection literal (`coll` selects list / tuple / map) built from `n`
     /// item cells into owned-heap spill slot `*slot` (bit `bit` of `*mask` set).
     /// For a map the cells are interleaved keys and values. A map with a bad key
-    /// raises. `(coll, args, kinds, n, slot, mask, bit, out) -> ok`.
+    /// raises. `(interp, coll, args, kinds, n, slot, mask, bit, out) -> ok`.
     #[strum(serialize = "xur_jit_build_collection")]
     BuildCollection,
     /// A field assignment `base.field = value`, via `Interp::set_field` (which
@@ -260,8 +265,9 @@ impl Helper {
             Helper::FieldHeap => &[Ptr, I32, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::Index => &[Ptr, Ptr, I32, Ptr, I32, Ptr],
             Helper::IndexHeap => &[Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
-            Helper::SetIndex => &[Ptr, Ptr, I32, Ptr],
-            Helper::BuildCollection => &[I32, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
+            Helper::SetIndex => &[Ptr, Ptr, Ptr, I32, Ptr],
+            Helper::CheckType => &[Ptr, Ptr, Ptr, Ptr],
+            Helper::BuildCollection => &[Ptr, I32, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::SetField => &[Ptr, I32, Ptr, Ptr, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::NewStr => &[Ptr, Ptr, I32, I32],
             Helper::NewBytes => &[Ptr, Ptr, I32, Ptr, I32],
@@ -297,6 +303,7 @@ impl Helper {
             | Helper::Index
             | Helper::IndexHeap
             | Helper::SetIndex
+            | Helper::CheckType
             | Helper::BuildCollection
             | Helper::SetField
             | Helper::Enter => Some(AbiTy::I8),

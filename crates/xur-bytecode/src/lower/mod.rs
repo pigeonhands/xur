@@ -67,7 +67,8 @@ pub fn lower(program: &Program, items: &ItemIndex, def: DefId) -> Option<Functio
         }
         ItemRef::Const { item, module } => {
             let mut lowerer = Lowerer::new(program, items, module);
-            let value = lowerer.expr(&item.expr);
+            let ty = item.ty.as_ref().and_then(|ty| lowerer.rt_type(ty));
+            let value = lowerer.expr_typed(&item.expr, ty.as_ref());
             lowerer.terminate(Terminator::Return(value), item.expr.span);
             Some(lowerer.finish(name, 0, 0, item.expr.span))
         }
@@ -322,7 +323,8 @@ impl<'a> Lowerer<'a> {
 
     /// Lowers a block, returning the register holding its value.
     fn block(&mut self, block: &AstBlock) -> Reg {
-        self.block_value(block)
+        let ty = self.ret_ty.clone();
+        self.block_value_typed(block, ty.as_ref())
     }
 
     fn expr_or_unit(&mut self, expr: Option<&Expr>, span: Span) -> Reg {

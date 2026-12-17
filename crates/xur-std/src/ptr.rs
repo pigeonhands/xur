@@ -8,14 +8,14 @@ pub(crate) fn register(registry: &Registry) {
         .module("std::ptr")
         .raw_function_sig(
             "null",
-            RawSig::new().returns("ptr").lsp(XurType::PTR),
+            RawSig::new().returns(TypeDesc::PTR).lsp(XurType::PTR),
             |_cx, _args| Ok(Value::Ptr(0)),
         )
         .raw_function_sig(
             "from_int",
             RawSig::new()
-                .param("addr", "i64")
-                .returns("ptr")
+                .param("addr", TypeDesc::of::<i64>())
+                .returns(TypeDesc::PTR)
                 .lsp(XurType::PTR),
             |_cx, args| {
                 let [Value::Int(addr)] = args else {
@@ -51,8 +51,8 @@ pub(crate) fn register(registry: &Registry) {
         .raw_method_sig(
             "offset",
             RawSig::new()
-                .param("n", "i64")
-                .returns("ptr")
+                .param("n", TypeDesc::of::<i64>())
+                .returns(TypeDesc::PTR)
                 .lsp(XurType::PTR),
             |_cx, args| {
                 let [Value::Ptr(addr), Value::Int(n)] = args else {

@@ -7,8 +7,11 @@
 //! (`unwrap` on an `Option<str>` returns `str`). Where nothing can be
 //! known the type is [`Ty::Unknown`], which agrees with every type.
 //!
-//! The language server shows these types; a static checker reports the
-//! [`TypeError`]s inference records where two types can't agree.
+//! The language server shows these types. Where the program writes a type
+//! (a parameter, a return type, a field, an annotated variable) the value
+//! there must be one, as the runtime checks it; [`TypeError`]s record where
+//! it can't be. Inference itself never complains: what the context expects
+//! of an expression only guides its type.
 //!
 //! ```ignore
 //! let types = xur_types::check_program(&program, &items, &registry);
@@ -30,14 +33,42 @@ use xur_resolve::{ItemIndex, Program};
 use xur_runtime::Registry;
 
 pub use members::{Member, MemberKind, members};
-pub use results::{Callee, MethodRes, TypeError, TypeckResults};
+pub use results::{Callee, MethodRes, TypeError, TypeErrorKind, TypeckResults};
 pub use ty::{DisplayCx, Ty, TyDisplay, TyVid};
 
 /// Infers the types in every function and constant of `program`.
 pub fn check_program(program: &Program, items: &ItemIndex, registry: &Registry) -> TypeckResults {
-    let env = env::Env::new(program, items, registry);
+    check_program_with(program, items, registry, Options::default())
+}
+
+/// How strictly to check.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Also report what is only suspicious, not sure to fail: a variable
+    /// without a written type given a value of another type than its
+    /// first, and branches or list elements of different types. By
+    /// default these make the variable or value `_`, as at runtime.
+    pub strict: bool,
+}
+
+/// [`check_program`] with `options`.
+pub fn check_program_with(
+    program: &Program,
+    items: &ItemIndex,
+    registry: &Registry,
+    options: Options,
+) -> TypeckResults {
+    let mut env = env::Env::new(program, items, registry);
+    env.options = options;
     for body in env.bodies.clone() {
         env.ensure_checked(body.def());
     }
-    env.state.into_inner().results
+    let mut results = env.state.into_inner().results;
+    // `a += b` is `a = a + b` with the same `a` twice, which would report
+    // a mistake in `a` twice.
+    results
+        .errors
+        .sort_by_key(|error| (error.span.start, error.span.end));
+    results.errors.dedup();
+    results
 }

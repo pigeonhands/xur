@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use xur_ast::visit::{self, Visitor};
 use xur_ast::{ConstItem, Fn, Generics, Impl, Item, ItemKind, PatKind};
-use xur_resolve::{DefId, DefKind, ItemIndex, Program, Resolutions};
+use xur_resolve::{DefId, DefKind, ItemIndex, NativeTypeId, Program, Resolutions};
 use xur_runtime::Registry;
 
 use crate::TypeckResults;
@@ -79,7 +79,17 @@ pub(crate) struct Env<'p> {
     pub generics: HashMap<DefId, Vec<GenericParam>>,
     pub bodies: Vec<Body>,
     pub body_of: HashMap<DefId, Body>,
+    /// The `#[repr(..)]` enums, Xur and native, whose values are integers.
+    pub repr_enums: HashSet<ReprEnum>,
+    pub options: crate::Options,
     pub state: RefCell<State>,
+}
+
+/// An enum whose variants are integers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ReprEnum {
+    Xur(DefId),
+    Native(NativeTypeId),
 }
 
 impl<'p> Env<'p> {
@@ -103,6 +113,17 @@ impl<'p> Env<'p> {
             indexer.visit_module(module.ast);
         }
         let body_of = indexer.bodies.iter().map(|b| (b.def(), *b)).collect();
+        let repr_enums = resolutions
+            .repr_values
+            .keys()
+            .filter_map(|&variant| {
+                let def = resolutions.defs.get(variant);
+                match def.kind {
+                    DefKind::NativeVariant(id) => Some(ReprEnum::Native(id)),
+                    _ => def.parent.map(ReprEnum::Xur),
+                }
+            })
+            .collect();
         Self {
             resolutions,
             items,
@@ -112,6 +133,8 @@ impl<'p> Env<'p> {
             generics: indexer.generics,
             bodies: indexer.bodies,
             body_of,
+            repr_enums,
+            options: crate::Options::default(),
             state: RefCell::default(),
         }
     }
@@ -152,6 +175,19 @@ impl<'p> Env<'p> {
 
     /// The signature of the function `def`. A return type that isn't
     /// written is inferred from the body.
+    /// Whether the function `def` is wrapped by a `#[decorate(..)]`: its
+    /// name then stands for whatever the decorator returns, whose
+    /// parameters needn't be its own.
+    pub fn is_decorated(&self, def: DefId) -> bool {
+        let Some(xur_resolve::ItemRef::Fn { attrs, .. }) = self.items.get(def) else {
+            return false;
+        };
+        attrs.iter().any(|attr| {
+            let segments = &attr.meta.path.segments;
+            segments.len() == 1 && segments[0].ident.name.as_str() == "decorate"
+        })
+    }
+
     pub fn fn_sig(&self, def: DefId) -> Option<PolySig> {
         let Body::Fn { item, imp, .. } = *self.body_of.get(&def)? else {
             return None;

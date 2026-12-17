@@ -11,8 +11,8 @@ use std::collections::HashMap;
 
 use cranelift::prelude::*;
 use xur_bytecode::{
-    BinOpKind, Constant, FloatKind, Function, InstKind, IntKind, PrimTy, Reg, RtType, Terminator,
-    UnOp,
+    BinOpKind, Constant, FloatKind, Function, InstKind, IntKind, LitElem, PrimTy, Reg, RtType,
+    Terminator, UnOp,
 };
 
 use crate::FnSource;
@@ -129,6 +129,15 @@ pub(crate) fn int_native_ty(k: IntKind) -> NativeTy {
     }
 }
 
+/// Whether a `check` of a heap value against `ty` is made by calling the
+/// VM: every heap type but those a check may coerce into, a struct or enum
+/// (from an untyped record) and `record` (from a struct), which the kernel
+/// doesn't check.
+pub(crate) fn checks_heap_type(ty: &RtType) -> bool {
+    native_ty(ty) == Some(NativeTy::Heap)
+        && !matches!(ty, RtType::Adt { .. } | RtType::Prim(PrimTy::Record))
+}
+
 /// The native type of an `RtType` the kernel can hold, or `None` for anything
 /// else (strings, heap types, raw pointers — all unsupported).
 fn native_ty(ty: &RtType) -> Option<NativeTy> {
@@ -143,7 +152,7 @@ fn native_ty(ty: &RtType) -> Option<NativeTy> {
         // B1) and only passes them to method-call dispatch.
         RtType::Prim(PrimTy::Str | PrimTy::Bytes | PrimTy::Map | PrimTy::Record | PrimTy::Type)
         | RtType::Tuple(_)
-        | RtType::List
+        | RtType::List(_)
         | RtType::Adt { .. }
         | RtType::Native { .. }
         | RtType::Fn { .. } => Some(NativeTy::Heap),
@@ -468,11 +477,15 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                         }
                     }
                 }
-                InstKind::CheckType { value, ty, .. } => {
+                InstKind::CheckType { value, ty, coerce } => {
                     if casts.contains_key(&value.0) {
                         // A recognised `as` cast: the checked conversion is
                         // emitted at the preceding `Copy`, so this is a no-op.
                         // The target width may differ from the source's.
+                    } else if types[value.0 as usize].is_heap() && *coerce {
+                        // An `as` on a heap value may make a new one (`xs as
+                        // [u8]` copies), which the kernel has nowhere to put.
+                        return None;
                     } else if native_ty(ty) != Some(types[value.0 as usize]) {
                         // Otherwise a `check` is a no-op only if the target
                         // matches the register's native type; a real coercion we
@@ -922,7 +935,18 @@ fn inst_supported(kind: &InstKind) -> bool {
         // A collection literal (`[..]`, a tuple, `#{..}`): the item registers
         // are marshalled as trampoline cells and the VM builds the owned heap
         // value into the dst's spill slot.
-        InstKind::List { .. } | InstKind::Tuple { .. } | InstKind::Map { .. } => true,
+        // A list literal built as a written `[T]` checks its items in the VM,
+        // so it stays interpreted.
+        InstKind::List {
+            elem: LitElem::Items | LitElem::Ints,
+            ..
+        }
+        | InstKind::Tuple { .. }
+        | InstKind::Map { .. } => true,
+        InstKind::List {
+            elem: LitElem::Written(_),
+            ..
+        } => false,
         // A field assignment `base.field = value`, via the VM's `set_field`
         // (which returns the updated struct — it does not mutate `base`). The
         // result lands in the dst's owned slot; when dst == base, that is base's

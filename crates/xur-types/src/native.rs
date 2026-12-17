@@ -23,6 +23,16 @@ pub(crate) struct NativeParams {
 }
 
 impl NativeParams {
+    /// Every parameter `_`: a signature as the function checks it.
+    pub fn unknown() -> Self {
+        Self {
+            t: Ty::Unknown,
+            u: Ty::Unknown,
+            k: Ty::Unknown,
+            v: Ty::Unknown,
+        }
+    }
+
     fn named(&self, name: &str) -> Option<Ty> {
         Some(match name {
             "T" => self.t.clone(),
@@ -51,6 +61,29 @@ pub(crate) struct NativeSig {
     pub params: Option<Vec<Ty>>,
     pub param_names: Vec<String>,
     pub ret: Ty,
+    /// How many arguments it takes, where its registration says.
+    pub arity: Option<Arity>,
+}
+
+/// How many arguments a function takes: from `min` to `max`, or any number
+/// from `min` if `max` is `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Arity {
+    pub min: usize,
+    pub max: Option<usize>,
+}
+
+impl Arity {
+    pub fn exact(n: usize) -> Self {
+        Arity {
+            min: n,
+            max: Some(n),
+        }
+    }
+
+    pub fn accepts(self, n: usize) -> bool {
+        n >= self.min && self.max.is_none_or(|max| n <= max)
+    }
 }
 
 /// How a native function is called, which decides whether its signature
@@ -78,7 +111,8 @@ impl Env<'_> {
                     sig.param_types.first(),
                     Some(TypeDesc::Shape(shape)) if *shape == self.registry.type_shape(ty)
                 )),
-                NativeCall::Path | NativeCall::BuiltinMethod => 0,
+                NativeCall::BuiltinMethod => usize::from(sig.receiver_first),
+                NativeCall::Path => 0,
             };
             let params: Vec<Ty> = sig.param_types[skip..]
                 .iter()
@@ -98,29 +132,57 @@ impl Env<'_> {
             {
                 ret = self.hint_ty(hint, np);
             }
+            // A type's function that doesn't take the type first, called
+            // as a method, gets the receiver as its first argument anyway.
+            let arity = (skip == 1 || !matches!(call, NativeCall::TypeMethod(_))).then(|| Arity {
+                min: sig.required.saturating_sub(skip),
+                max: Some(sig.param_types.len() - skip),
+            });
             return NativeSig {
                 params: Some(params),
                 param_names,
                 ret,
+                arity,
             };
         }
         if let Some(raw) = &f.raw_sig {
-            let params = raw.params.iter().map(|p| self.desc_ty(&p.ty, np)).collect();
+            // Arguments line up with parameters only if the optional ones
+            // come last: `scroll(id?, max_height?, body)` tells its
+            // arguments apart by their types.
+            let positional = raw
+                .params
+                .iter()
+                .skip_while(|p| !p.optional && !p.rest)
+                .all(|p| p.optional || p.rest);
+            let params =
+                positional.then(|| raw.params.iter().map(|p| self.desc_ty(&p.ty, np)).collect());
             let param_names = raw.params.iter().map(|p| p.name.to_owned()).collect();
-            let ret = match raw.lsp {
-                Some(xur) => self.xur_ty(xur, np),
-                None => raw.ret.as_ref().map_or(Ty::Unit, |d| self.desc_ty(d, np)),
+            // The written return type, unless it says nothing and a hint
+            // says more.
+            let ret = match (&raw.ret, raw.lsp) {
+                (Some(desc), lsp) => match self.desc_ty(desc, np) {
+                    Ty::Unknown => lsp.map_or(Ty::Unknown, |xur| self.xur_ty(xur, np)),
+                    ty => ty,
+                },
+                (None, Some(xur)) => self.xur_ty(xur, np),
+                (None, None) => Ty::Unit,
+            };
+            let arity = Arity {
+                min: raw.params.iter().filter(|p| !p.optional && !p.rest).count(),
+                max: (!raw.params.iter().any(|p| p.rest)).then_some(raw.params.len()),
             };
             return NativeSig {
-                params: Some(params),
+                params,
                 param_names,
                 ret,
+                arity: Some(arity),
             };
         }
         NativeSig {
             params: None,
             param_names: f.param_names.clone(),
             ret: f.return_hint.map_or(Ty::Unknown, |h| self.hint_ty(h, np)),
+            arity: None,
         }
     }
 
@@ -175,26 +237,22 @@ impl Env<'_> {
                 params.iter().map(|a| self.desc_ty(a, np)).collect(),
                 self.desc_ty(ret, np),
             ),
-            TypeDesc::Union(_) | TypeDesc::Alias(..) | TypeDesc::Unknown => Ty::Unknown,
+            TypeDesc::Union(options) | TypeDesc::Alias(_, options) => {
+                Ty::union(options.iter().map(|a| self.desc_ty(a, np)).collect())
+            }
+            TypeDesc::Param(name) => np.named(name).unwrap_or(Ty::Unknown),
+            TypeDesc::Native(id) => Ty::Native(*id),
+            // Native types don't carry type arguments statically.
+            TypeDesc::Applied(base, _) => self.desc_ty(base, np),
+            TypeDesc::Never => Ty::Never,
+            // Takes any arguments: nothing to check them against.
+            TypeDesc::Callback { .. } | TypeDesc::Unknown => Ty::Unknown,
         }
     }
 
-    /// The type a type string names: `str`, `T`, `list<str>`,
-    /// `fn(T) -> bool`, `Option<T>`.
-    pub fn name_ty(&self, text: &str, np: &NativeParams) -> Ty {
-        let mut parser = TypeStr {
-            env: self,
-            np,
-            src: text.as_bytes(),
-            pos: 0,
-        };
-        let ty = parser.ty();
-        parser.skip_ws();
-        if parser.pos == parser.src.len() {
-            ty
-        } else {
-            Ty::Unknown
-        }
+    /// The type a name names: `str`, `T`, a registered type.
+    pub fn name_ty(&self, name: &str, np: &NativeParams) -> Ty {
+        self.named_ty(name.trim(), Vec::new(), np)
     }
 
     /// A named type with its arguments: a builtin, a type parameter, a
@@ -302,93 +360,5 @@ impl Env<'_> {
         };
         let field = fields.iter().find(|f| f.name == name)?;
         Some(self.shape_ty(field.shape()))
-    }
-}
-
-/// Parses a type string such as `fn(T) -> list<str>`.
-struct TypeStr<'a, 'e> {
-    env: &'a Env<'e>,
-    np: &'a NativeParams,
-    src: &'a [u8],
-    pos: usize,
-}
-
-impl TypeStr<'_, '_> {
-    fn skip_ws(&mut self) {
-        while self.src.get(self.pos).is_some_and(u8::is_ascii_whitespace) {
-            self.pos += 1;
-        }
-    }
-
-    fn eat(&mut self, text: &str) -> bool {
-        self.skip_ws();
-        if self.src[self.pos..].starts_with(text.as_bytes()) {
-            self.pos += text.len();
-            true
-        } else {
-            false
-        }
-    }
-
-    fn ident(&mut self) -> Option<&str> {
-        self.skip_ws();
-        let start = self.pos;
-        while self
-            .src
-            .get(self.pos)
-            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
-        {
-            self.pos += 1;
-        }
-        (self.pos > start).then(|| std::str::from_utf8(&self.src[start..self.pos]).unwrap_or(""))
-    }
-
-    /// Types separated by `,` up to `close`.
-    fn list(&mut self, close: &str) -> Vec<Ty> {
-        let mut tys = Vec::new();
-        if self.eat(close) {
-            return tys;
-        }
-        loop {
-            tys.push(self.ty());
-            if !self.eat(",") {
-                break;
-            }
-        }
-        self.eat(close);
-        tys
-    }
-
-    fn ty(&mut self) -> Ty {
-        if self.eat("*") {
-            return Ty::ptr(self.ty());
-        }
-        if self.eat("[") {
-            let elem = self.ty();
-            self.eat("]");
-            return Ty::list(elem);
-        }
-        if self.eat("(") {
-            let mut tys = self.list(")");
-            return match tys.len() {
-                0 => Ty::Unit,
-                1 => tys.remove(0),
-                _ => Ty::Tuple(tys),
-            };
-        }
-        let Some(name) = self.ident().map(str::to_owned) else {
-            return Ty::Unknown;
-        };
-        if name == "fn" && self.eat("(") {
-            let params = self.list(")");
-            let ret = if self.eat("->") { self.ty() } else { Ty::Unit };
-            return Ty::func(params, ret);
-        }
-        let args = if self.eat("<") {
-            self.list(">")
-        } else {
-            Vec::new()
-        };
-        self.env.named_ty(&name, args, self.np)
     }
 }

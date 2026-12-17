@@ -21,7 +21,7 @@ pub(crate) fn register(registry: &Registry) {
             .raw_function_sig(
                 "spawn",
                 RawSig::new()
-                    .param("f", "fn() -> T")
+                    .param("f", TypeDesc::func([], TypeDesc::T))
                     .returns(TypeDesc::of::<JoinHandle>()),
                 |cx, args| {
                     let [f] = args else {

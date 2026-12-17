@@ -5,6 +5,7 @@ use xur_runtime::{RuntimeError, Value};
 
 use super::types::{EguiUi, with_ui};
 use crate::error_text;
+use xur_runtime::TypeDesc;
 
 pub(crate) fn register_desktop(m: &mut ModuleBuilder<'_>) {
     register_run(m);
@@ -14,7 +15,10 @@ pub(crate) fn register_desktop(m: &mut ModuleBuilder<'_>) {
 fn register_run(m: &mut ModuleBuilder<'_>) {
     m.raw_function_sig(
         "run",
-        RawSig::new().param("title", "str").param("draw", "fn(Ui)"),
+        RawSig::new().param("title", TypeDesc::STR).param(
+            "draw",
+            TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::UNIT),
+        ),
         |cx, args| {
             let [Value::Str(title), draw] = args else {
                 return Err(RuntimeError::new("`run` takes (title: str, draw: fn(ui))"));
@@ -26,7 +30,10 @@ fn register_run(m: &mut ModuleBuilder<'_>) {
 
     m.raw_function_sig(
         "dialog",
-        RawSig::new().param("title", "str").param("draw", "fn(Ui)"),
+        RawSig::new().param("title", TypeDesc::STR).param(
+            "draw",
+            TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::UNIT),
+        ),
         |cx, args| {
             let [Value::Str(title), draw] = args else {
                 return Err(RuntimeError::new(
@@ -119,7 +126,10 @@ fn register_desktop_ui_methods(m: &mut ModuleBuilder<'_>) {
 
     ty.raw_method_sig(
         "window",
-        RawSig::new().param("title", "str").param("body", "fn(Ui)"),
+        RawSig::new().param("title", TypeDesc::STR).param(
+            "body",
+            TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::UNIT),
+        ),
         |cx, args| {
             let [this, Value::Str(title), body] = args else {
                 return Err(RuntimeError::new(
@@ -132,7 +142,10 @@ fn register_desktop_ui_methods(m: &mut ModuleBuilder<'_>) {
 
     ty.raw_method_sig(
         "dialog",
-        RawSig::new().param("title", "str").param("body", "fn(Ui)"),
+        RawSig::new().param("title", TypeDesc::STR).param(
+            "body",
+            TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::UNIT),
+        ),
         |cx, args| {
             let [this, Value::Str(title), body] = args else {
                 return Err(RuntimeError::new(
@@ -145,7 +158,10 @@ fn register_desktop_ui_methods(m: &mut ModuleBuilder<'_>) {
 
     ty.raw_method_sig(
         "panel_left",
-        RawSig::new().param("id", "str").param("body", "fn(Ui)"),
+        RawSig::new().param("id", TypeDesc::STR).param(
+            "body",
+            TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::UNIT),
+        ),
         |cx, args| {
             let [this, Value::Str(id), body] = args else {
                 return Err(RuntimeError::new(

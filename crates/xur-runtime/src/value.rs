@@ -378,7 +378,8 @@ pub enum Value {
     Float(FloatValue),
     Str(Arc<str>),
     Tuple(Arc<[Value]>),
-    List(Arc<Mutex<Vec<Value>>>),
+    /// A list: its items and their type, shared and mutable.
+    List(Arc<Mutex<ListData>>),
     /// `#{k: v}`, shared and mutable like a list.
     Map(Arc<DashMap<MapKey, Value>>),
     /// A byte buffer, shared and mutable like a list (Python's `bytearray`).
@@ -414,6 +415,53 @@ pub enum Value {
     Range(Box<Range>),
     /// A type used as a value: `u32`, `fn(u32) -> str`, etc.
     Type(Box<RtType>),
+}
+
+/// The type of a list's elements.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ListElem {
+    /// Not decided yet. A list built from values (by a literal or a native
+    /// function) gets its type from them the first time it's needed: the
+    /// type they all share, or `Untyped` if they differ. An empty one takes
+    /// the type of the first element added, or of the first written type it
+    /// meets.
+    Unset,
+    /// Holds values of any type: a list whose items differed.
+    Untyped,
+    /// Holds only values of this type.
+    Typed(Arc<RtType>),
+}
+
+/// A list's items and their element type. Derefs to the items, for code
+/// that reads or reorders them; adding items should go through the VM's
+/// checks, so a typed list stays true to its type.
+#[derive(Debug, Clone)]
+pub struct ListData {
+    pub elem: ListElem,
+    pub items: Vec<Value>,
+}
+
+impl ListData {
+    /// `items`, of a type to be decided.
+    pub fn new(items: Vec<Value>) -> Self {
+        Self {
+            elem: ListElem::Unset,
+            items,
+        }
+    }
+}
+
+impl std::ops::Deref for ListData {
+    type Target = Vec<Value>;
+    fn deref(&self) -> &Vec<Value> {
+        &self.items
+    }
+}
+
+impl std::ops::DerefMut for ListData {
+    fn deref_mut(&mut self) -> &mut Vec<Value> {
+        &mut self.items
+    }
 }
 
 /// An instance of a struct, or of an enum variant, defined in Xur.
@@ -665,14 +713,21 @@ impl Value {
         Self::Str(s)
     }
 
+    /// A list of `items`, whose element type is decided from them when it's
+    /// first needed (see [`ListElem::Unset`]).
     pub fn list(items: Vec<Value>) -> Self {
-        Self::List(Arc::new(Mutex::new(items)))
+        Self::List(Arc::new(Mutex::new(ListData::new(items))))
+    }
+
+    /// A list of `items` whose element type is already known.
+    pub fn list_with(elem: ListElem, items: Vec<Value>) -> Self {
+        Self::List(Arc::new(Mutex::new(ListData { elem, items })))
     }
 
     /// A list that shares an existing backing store (e.g. aliasing another list
     /// value), rather than wrapping a fresh `Vec`.
-    pub fn list_shared(items: Arc<Mutex<Vec<Value>>>) -> Self {
-        Self::List(items)
+    pub fn list_shared(list: Arc<Mutex<ListData>>) -> Self {
+        Self::List(list)
     }
 
     /// A map of `entries`, or an error if a key can't be a map key.
@@ -863,7 +918,7 @@ impl PartialEq for Value {
             (Self::Float(a), Self::Float(b)) => a == b,
             (Self::Str(a), Self::Str(b)) => a == b,
             (Self::Tuple(a), Self::Tuple(b)) => a == b,
-            (Self::List(a), Self::List(b)) => Arc::ptr_eq(a, b) || *lock(a) == *lock(b),
+            (Self::List(a), Self::List(b)) => Arc::ptr_eq(a, b) || lock(a).items == lock(b).items,
             (Self::Map(a), Self::Map(b)) => {
                 Arc::ptr_eq(a, b)
                     || (a.len() == b.len()

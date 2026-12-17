@@ -1,10 +1,12 @@
 //! Expressions.
 
 use xur_ast::{BinOpKind, Expr, ExprKind, LitKind, Path, UnOp};
-use xur_resolve::{DefKind, PrimTy, Res};
+use xur_resolve::{DefKind, NativeFnId, PrimTy, Res};
+use xur_span::Span;
 
-use super::{FnCtxt, VarKind};
-use crate::native::{NativeCall, NativeParams};
+use super::{Conv, FnCtxt, Ret, VarKind, erase_params};
+use crate::native::{Arity, NativeCall, NativeParams};
+use crate::results::TypeErrorKind;
 use crate::ty::Ty;
 
 impl FnCtxt<'_, '_> {
@@ -13,7 +15,7 @@ impl FnCtxt<'_, '_> {
     pub fn check_expr(&mut self, expr: &Expr, expected: Option<&Ty>) -> Ty {
         let ty = self.infer_expr(expr, expected);
         if let Some(expected) = expected {
-            self.coerce(expr.span, expected, &ty);
+            self.hint(expected, &ty);
         }
         self.record_expr(expr.id, &ty);
         ty
@@ -38,25 +40,14 @@ impl FnCtxt<'_, '_> {
                         .collect(),
                 )
             }
-            ExprKind::List(elems) => {
-                let elem = match expected.map(|t| self.table.shallow(t)) {
-                    Some(Ty::List(elem)) => *elem,
-                    _ => self.table.fresh(),
-                };
-                for e in elems {
-                    self.check_expr(e, Some(&elem));
-                }
-                Ty::list(elem)
-            }
+            ExprKind::List(elems) => self.list_ty(elems, expected),
             ExprKind::Map(entries) => {
-                let (k, v) = match expected.map(|t| self.table.shallow(t)) {
+                let (k_hint, v_hint) = match expected.map(|t| self.table.shallow(t)) {
                     Some(Ty::Map(k, v)) => (*k, *v),
                     _ => (self.table.fresh(), self.table.fresh()),
                 };
-                for (key, value) in entries {
-                    self.check_expr(key, Some(&k));
-                    self.check_expr(value, Some(&v));
-                }
+                let k = self.elems_ty(entries.iter().map(|(k, _)| k), &k_hint);
+                let v = self.elems_ty(entries.iter().map(|(_, v)| v), &v_hint);
                 Ty::map(k, v)
             }
             ExprKind::Record(fields) => {
@@ -76,8 +67,7 @@ impl FnCtxt<'_, '_> {
             }
             ExprKind::Binary(op, lhs, rhs) => self.binary_ty(op.kind, lhs, rhs, expected),
             ExprKind::Assign(place, value, _) => {
-                let ty = self.check_expr(place, None);
-                self.check_expr(value, Some(&ty));
+                self.assign(place, value);
                 Ty::Unit
             }
             ExprKind::Range(start, end, _) => {
@@ -91,12 +81,27 @@ impl FnCtxt<'_, '_> {
                 }
                 Ty::Range(Box::new(elem))
             }
-            ExprKind::Call(callee, args) => self.call_ty(callee, args),
+            ExprKind::Call(callee, args) => self.call_ty(expr.span, callee, args),
             ExprKind::MethodCall(call) => self.method_call_ty(expr.id, call),
             ExprKind::Struct(lit) => self.struct_lit_ty(lit),
             ExprKind::Field(base, ident) => {
                 let base = self.check_expr(base, None);
-                self.field_ty(&base, ident.name.as_str())
+                let name = ident.name.as_str();
+                let ty = self.field_ty(&base, name);
+                if ty.is_unknown() && self.has_no_field(&base, name) {
+                    let base = self.table.shallow(&base);
+                    let similar =
+                        super::method::similar(name, crate::members::field_names(self.env, &base));
+                    self.error(
+                        ident.span,
+                        TypeErrorKind::NoField {
+                            base,
+                            name: name.to_owned(),
+                            similar,
+                        },
+                    );
+                }
+                ty
             }
             ExprKind::Deref(inner) => {
                 let ty = self.check_expr(inner, None);
@@ -121,7 +126,7 @@ impl FnCtxt<'_, '_> {
                     Some(otherwise) => {
                         let then_ty = self.check_block(then, expected);
                         let else_ty = self.check_expr(otherwise, expected.or(Some(&then_ty)));
-                        self.join(then_ty, else_ty)
+                        self.join(then_ty, else_ty, otherwise.span)
                     }
                 }
             }
@@ -134,7 +139,7 @@ impl FnCtxt<'_, '_> {
                         .cloned()
                         .or_else(|| (!matches!(result, Ty::Never)).then(|| result.clone()));
                     let ty = self.check_expr(&arm.body, want.as_ref());
-                    result = self.join(result, ty);
+                    result = self.join(result, ty, arm.body.span);
                 }
                 result
             }
@@ -167,7 +172,7 @@ impl FnCtxt<'_, '_> {
                     }
                     None => {
                         if let Some(want) = &want {
-                            self.coerce(expr.span, want, &Ty::Unit);
+                            self.hint(want, &Ty::Unit);
                         }
                     }
                 }
@@ -178,16 +183,21 @@ impl FnCtxt<'_, '_> {
             }
             ExprKind::Continue => Ty::Never,
             ExprKind::Ret(value) => {
-                let want = self.ret_stack.last().cloned();
-                match value {
-                    Some(value) => {
-                        self.check_expr(value, want.as_ref());
+                let Some(Ret { ty: want, checked }) = self.ret_stack.last().cloned() else {
+                    if let Some(value) = value {
+                        self.check_expr(value, None);
                     }
+                    return Ty::Never;
+                };
+                let (span, found) = match value {
+                    Some(value) => (value.span, self.check_expr(value, Some(&want))),
                     None => {
-                        if let Some(want) = &want {
-                            self.coerce(expr.span, want, &Ty::Unit);
-                        }
+                        self.hint(&want, &Ty::Unit);
+                        (expr.span, Ty::Unit)
                     }
+                };
+                if let Some(checked) = &checked {
+                    self.require(span, checked, &found, Conv::Xur);
                 }
                 Ty::Never
             }
@@ -216,13 +226,158 @@ impl FnCtxt<'_, '_> {
         }
     }
 
-    /// The type of two branches that meet, as an `if`'s or a `match`'s.
-    fn join(&mut self, a: Ty, b: Ty) -> Ty {
+    /// The type of two branches that meet, as an `if`'s or a `match`'s:
+    /// `_` if they disagree, as nothing makes branches agree at runtime.
+    /// Strict, that's an error at `b`, unless one is `()`: an `if` or
+    /// `match` whose value isn't used.
+    fn join(&mut self, a: Ty, b: Ty, b_span: Span) -> Ty {
         if matches!(self.table.shallow(&a), Ty::Never) {
             return b;
         }
-        self.table.unify(&a, &b);
-        a
+        if self.table.unify(&a, &b) {
+            return a;
+        }
+        let unit = |t: &Ty| matches!(t, Ty::Unit);
+        if self.env.options.strict
+            && !unit(&self.table.shallow(&a))
+            && !unit(&self.table.shallow(&b))
+            && !self.compatible(&a, &b, Conv::Xur)
+        {
+            self.error(
+                b_span,
+                TypeErrorKind::Mismatch {
+                    expected: a,
+                    found: b,
+                },
+            );
+        }
+        Ty::Unknown
+    }
+
+    /// The type the expressions `elems` share, each guided by `hint`: `hint`
+    /// if there are none, `_` if they disagree.
+    fn elems_ty<'a>(&mut self, elems: impl Iterator<Item = &'a Expr>, hint: &Ty) -> Ty {
+        let mut joined = Ty::Never;
+        for elem in elems {
+            let ty = self.check_expr(elem, Some(hint));
+            joined = self.join(joined, ty, elem.span);
+        }
+        match joined {
+            Ty::Never => hint.clone(),
+            ty => ty,
+        }
+    }
+
+    /// The type of the list literal `[elems]`, as the runtime builds it.
+    ///
+    /// Where `[E]` is expected and every item can be an `E`, it's an `[E]`:
+    /// where `[E]` is written, the runtime builds it as one, converting each
+    /// item. Otherwise its type comes from its items: their own type if they
+    /// share one, or untyped if they differ. Integer literals share any
+    /// integer type, so a list of only integer literals waits for one, as
+    /// the runtime does; mixed with other items, they're `i64`s.
+    fn list_ty(&mut self, elems: &[Expr], expected: Option<&Ty>) -> Ty {
+        let hint = match expected.map(|t| self.table.shallow(t)) {
+            Some(Ty::List(elem)) => self.table.shallow(&elem),
+            _ => self.table.fresh(),
+        };
+        let known = !matches!(hint, Ty::Var(_) | Ty::Unknown | Ty::Never | Ty::Untyped);
+        // Without a type to guide them, the items are typed apart, so one
+        // doesn't decide another's through a shared hint.
+        let tys: Vec<Ty> = elems
+            .iter()
+            .map(|elem| self.check_expr(elem, known.then_some(&hint)))
+            .collect();
+        if tys.is_empty() {
+            return Ty::list(hint);
+        }
+        if known && tys.iter().all(|ty| self.compatible(&hint, ty, Conv::Xur)) {
+            return Ty::list(hint);
+        }
+        let all_int_literals = elems.iter().all(is_int_literal);
+        let mut joined = Ty::Never;
+        for (elem, ty) in elems.iter().zip(tys) {
+            let ty = if all_int_literals {
+                ty
+            } else {
+                self.int_or_float_default(&ty)
+            };
+            if matches!(self.table.shallow(&joined), Ty::Never) {
+                joined = ty;
+            } else if !self.table.unify(&joined, &ty) {
+                if self.env.options.strict {
+                    self.error(
+                        elem.span,
+                        TypeErrorKind::Mismatch {
+                            expected: joined,
+                            found: ty,
+                        },
+                    );
+                }
+                return Ty::list(Ty::Untyped);
+            }
+        }
+        Ty::list(joined)
+    }
+
+    /// `place = value`. A variable or field with a written type requires
+    /// the value to be one; a variable without one takes whatever it is
+    /// given, so one given values of different types is `_` from there on.
+    fn assign(&mut self, place: &Expr, value: &Expr) {
+        let place_ty = self.check_expr(place, None);
+        let value_ty = self.check_expr(value, Some(&place_ty));
+        match &place.kind {
+            ExprKind::Path(path) => {
+                let Some(&Res::Local(id)) = self.env.resolutions.res.get(&path.id) else {
+                    return;
+                };
+                if let Some(written) = self.written.get(&id).cloned() {
+                    self.require(value.span, &written, &value_ty, Conv::Xur);
+                } else if self.env.options.strict {
+                    // Strict, a variable keeps the type of its first value.
+                    self.require(value.span, &place_ty, &value_ty, Conv::Xur);
+                } else if !self.compatible(&place_ty, &value_ty, Conv::Xur) {
+                    self.locals.insert(id, Ty::Unknown);
+                }
+            }
+            ExprKind::Field(base, ident) => {
+                let base = self.expr_ty_of(base);
+                if let Some(written) = self.written_field_ty(&base, ident.name.as_str()) {
+                    self.require(value.span, &written, &value_ty, Conv::Xur);
+                }
+            }
+            // An item stored in a list must be of its element type.
+            ExprKind::Index(base, _) => {
+                if let Ty::List(elem) = self.table.shallow(&self.expr_ty_of(base)) {
+                    self.require(value.span, &elem, &value_ty, Conv::Xur);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The type already inferred for `expr`.
+    pub(super) fn expr_ty_of(&self, expr: &Expr) -> Ty {
+        self.results
+            .expr
+            .get(&expr.id)
+            .cloned()
+            .unwrap_or(Ty::Unknown)
+    }
+
+    /// The written type of the field `name` of a struct of type `base`, as
+    /// the runtime checks values stored in it.
+    fn written_field_ty(&mut self, base: &Ty, name: &str) -> Option<Ty> {
+        let Ty::Adt { def, .. } = self.table.shallow(base) else {
+            return None;
+        };
+        let field = self
+            .env
+            .items
+            .named_fields(def)?
+            .iter()
+            .find(|f| f.ident.is_some_and(|i| i.name.as_str() == name))?;
+        Some(erase_params(&self.env.lower_ty(&field.ty, None)))
     }
 
     /// Checks a loop body; whether a `break` left it.
@@ -261,7 +416,7 @@ impl FnCtxt<'_, '_> {
     /// What `iterable` gives a `for` loop.
     pub fn elem_ty(&mut self, iterable: &Ty) -> Ty {
         match self.table.shallow(iterable) {
-            Ty::List(elem) | Ty::Range(elem) => *elem,
+            Ty::List(elem) | Ty::Range(elem) => known(*elem),
             Ty::Prim(PrimTy::Bytes) => Ty::U8,
             Ty::Prim(PrimTy::Str) => Ty::STR,
             _ => Ty::Unknown,
@@ -292,7 +447,7 @@ impl FnCtxt<'_, '_> {
         }
         match base {
             Ty::List(_) | Ty::Prim(PrimTy::Str | PrimTy::Bytes) if range => base,
-            Ty::List(elem) => *elem,
+            Ty::List(elem) => known(*elem),
             Ty::Prim(PrimTy::Str) => Ty::STR,
             Ty::Prim(PrimTy::Bytes) => Ty::U8,
             _ => Ty::Unknown,
@@ -306,6 +461,7 @@ impl FnCtxt<'_, '_> {
         };
         match res {
             Res::Local(id) => self.locals.get(&id).cloned().unwrap_or(Ty::Unknown),
+            Res::Def(DefKind::Fn, def) if self.env.is_decorated(def) => Ty::Unknown,
             Res::Def(DefKind::Fn, def) => {
                 let turbofish = self.turbofish(path);
                 match self.fn_instance(def, &turbofish) {
@@ -361,6 +517,13 @@ impl FnCtxt<'_, '_> {
                     .collect();
                 Ty::func(params, ty)
             }
+            // A struct with named fields, named as a value, is the type.
+            Some(xur_resolve::ItemRef::Ctor {
+                data: xur_ast::VariantData::Struct(_),
+                ..
+            }) if matches!(self.env.resolutions.defs.get(def).kind, DefKind::Struct) => {
+                Ty::Prim(PrimTy::Type)
+            }
             _ => ty,
         }
     }
@@ -382,6 +545,24 @@ impl FnCtxt<'_, '_> {
     ) -> Option<(Vec<Ty>, Ty)> {
         let (params, ret, _, _) = self.fn_instance_full(def, turbofish)?;
         Some((params, ret))
+    }
+
+    /// The parameter types of the function `def` as the runtime checks the
+    /// arguments: written, with type parameters erased.
+    pub fn checked_params(&self, def: xur_resolve::DefId) -> Option<Vec<Ty>> {
+        if self.env.is_decorated(def) {
+            return None;
+        }
+        let sig = self.env.fn_sig(def)?;
+        Some(sig.params.iter().map(erase_params).collect())
+    }
+
+    /// The parameter types of the native function `id` called as `call`,
+    /// as it converts its arguments: type parameters as `_`.
+    pub fn checked_native_params(&self, id: NativeFnId, call: NativeCall) -> Option<Vec<Ty>> {
+        self.env
+            .native_sig(id, call, &NativeParams::unknown())
+            .params
     }
 
     /// Like [`Self::fn_instance`], also giving the parameter names and
@@ -423,7 +604,7 @@ impl FnCtxt<'_, '_> {
         }
     }
 
-    fn call_ty(&mut self, callee: &Expr, args: &[Expr]) -> Ty {
+    fn call_ty(&mut self, span: Span, callee: &Expr, args: &[Expr]) -> Ty {
         // A native function with a turbofish but no known return type
         // returns what the turbofish names, as `json::parse::<User>(..)`.
         if let ExprKind::Path(path) = &callee.kind
@@ -442,26 +623,108 @@ impl FnCtxt<'_, '_> {
                 None => Ty::Unknown,
             };
             self.record_expr(callee.id, &callee_ty);
-            self.check_args(args, sig.params.as_deref().unwrap_or(&[]));
+            let checked = self.checked_native_params(id, NativeCall::Path);
+            self.check_args(
+                args,
+                sig.params.as_deref().unwrap_or(&[]),
+                checked.as_deref(),
+                Conv::Native,
+            );
+            self.check_arity(span, &path_name(path), sig.arity, args.len());
             return ret;
         }
+        // A native enum's variant called as its constructor, as
+        // `Protection::Constants(..)`, makes a value of the enum.
+        if let ExprKind::Path(path) = &callee.kind
+            && let Some(&Res::Def(DefKind::NativeVariant(id) | DefKind::NativeType(id), _)) =
+                self.env.resolutions.res.get(&path.id)
+        {
+            self.check_expr(callee, None);
+            self.check_args(args, &[], None, Conv::Native);
+            return Ty::Native(id);
+        }
         let callee_ty = self.check_expr(callee, None);
-        match self.table.shallow(&callee_ty) {
+        let checked = self.callee_checked_params(callee);
+        match self.int_or_float_default(&callee_ty) {
             Ty::Fn { params, ret } => {
-                self.check_args(args, &params);
+                self.check_args(args, &params, checked.as_deref(), Conv::Xur);
+                // Only a function named by its path is sure to take exactly
+                // its parameters: a variable may hold a native function with
+                // optional ones.
+                if let ExprKind::Path(path) = &callee.kind
+                    && checked.is_some()
+                {
+                    let arity = Arity::exact(params.len());
+                    self.check_arity(span, &path_name(path), Some(arity), args.len());
+                }
                 *ret
             }
-            _ => {
-                self.check_args(args, &[]);
+            other => {
+                if not_callable(&other) {
+                    self.error(callee.span, TypeErrorKind::NotCallable { callee: other });
+                }
+                self.check_args(args, &[], None, Conv::Xur);
                 Ty::Unknown
             }
         }
     }
 
-    /// Checks call arguments against the parameter types, where known.
-    pub fn check_args(&mut self, args: &[Expr], params: &[Ty]) {
+    /// Reports a call of `callee` with `found` arguments if it takes some
+    /// other number.
+    pub(crate) fn check_arity(
+        &mut self,
+        span: Span,
+        callee: &str,
+        arity: Option<Arity>,
+        found: usize,
+    ) {
+        if let Some(arity) = arity
+            && !arity.accepts(found)
+        {
+            self.error(
+                span,
+                TypeErrorKind::ArgCount {
+                    callee: callee.to_owned(),
+                    min: arity.min,
+                    max: arity.max,
+                    found,
+                },
+            );
+        }
+    }
+
+    /// The checked parameter types of what `callee` names, if it names a
+    /// function or a tuple struct or variant.
+    fn callee_checked_params(&self, callee: &Expr) -> Option<Vec<Ty>> {
+        let ExprKind::Path(path) = &callee.kind else {
+            return None;
+        };
+        match *self.env.resolutions.res.get(&path.id)? {
+            Res::Def(DefKind::Fn, def) => self.checked_params(def),
+            Res::Def(DefKind::Variant | DefKind::Struct, def) => match self.env.items.get(def)? {
+                xur_resolve::ItemRef::Ctor {
+                    data: xur_ast::VariantData::Tuple(fields),
+                    ..
+                } => Some(
+                    fields
+                        .iter()
+                        .map(|f| erase_params(&self.env.lower_ty(&f.ty, None)))
+                        .collect(),
+                ),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Checks call arguments: `hints` are the parameter types inference
+    /// goes by, `checked` the types the arguments must have, where known.
+    pub fn check_args(&mut self, args: &[Expr], hints: &[Ty], checked: Option<&[Ty]>, conv: Conv) {
         for (i, arg) in args.iter().enumerate() {
-            self.check_expr(arg, params.get(i));
+            let ty = self.check_expr(arg, hints.get(i));
+            if let Some(want) = checked.and_then(|c| c.get(i)) {
+                self.require(arg.span, want, &ty, conv);
+            }
         }
     }
 
@@ -497,7 +760,14 @@ impl FnCtxt<'_, '_> {
                 .find(|f| f.ident.is_some_and(|i| i.name == field.ident.name))
                 .map(|f| self.env.lower_ty(&f.ty, None).subst(&subst));
             let want = want.map(|t| self.table.freshen(&t));
-            self.check_expr(&field.expr, want.as_ref());
+            let found = self.check_expr(&field.expr, want.as_ref());
+            if let Some(written) = fields
+                .iter()
+                .find(|f| f.ident.is_some_and(|i| i.name == field.ident.name))
+            {
+                let written = erase_params(&self.env.lower_ty(&written.ty, None));
+                self.require(field.expr.span, &written, &found, Conv::Xur);
+            }
         }
         ty
     }
@@ -515,19 +785,74 @@ impl FnCtxt<'_, '_> {
                 _ => self.table.freshen(&written),
             };
             self.check_pat(&param.pat, &ty);
+            self.note_written(&param.pat, &param.ty, &ty);
             params.push(ty);
         }
-        let ret = match &closure.decl.output {
-            xur_ast::FnRetTy::Ty(ty) => self.lower(ty),
-            xur_ast::FnRetTy::Default(_) => want_ret.unwrap_or_else(|| self.table.fresh()),
+        let (ret, checked) = match &closure.decl.output {
+            xur_ast::FnRetTy::Ty(ty) => {
+                let ret = self.lower(ty);
+                let checked = erase_params(&ret);
+                (ret, Some(checked))
+            }
+            xur_ast::FnRetTy::Default(_) => (want_ret.unwrap_or_else(|| self.table.fresh()), None),
         };
         // `return` in the body leaves the closure, and loops outside it
         // can't be broken from inside.
-        self.ret_stack.push(ret.clone());
+        self.ret_stack.push(Ret {
+            ty: ret.clone(),
+            checked: checked.clone(),
+        });
         let loops = std::mem::take(&mut self.loops);
-        self.check_expr(&closure.body, Some(&ret));
+        let body = self.check_expr(&closure.body, Some(&ret));
+        let ret = match &checked {
+            Some(checked) => {
+                self.require(closure.body.span, checked, &body, Conv::Xur);
+                ret
+            }
+            // Without a written return type, the closure returns what its
+            // body gives, whatever the context hoped for.
+            None if self.table.unify(&ret, &body) => ret,
+            None => body,
+        };
         self.loops = loops;
         self.ret_stack.pop();
         Ty::func(params, ret)
+    }
+}
+
+/// A path as written, for messages: `io::println`.
+fn path_name(path: &Path) -> String {
+    path.segments
+        .iter()
+        .map(|seg| seg.ident.name.as_str())
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
+/// Whether values of type `ty` are sure not to be callable: only functions,
+/// closures, constructors and pointers are.
+fn not_callable(ty: &Ty) -> bool {
+    match ty {
+        Ty::Prim(prim) => !matches!(prim, PrimTy::Type),
+        Ty::Tuple(_) | Ty::List(_) | Ty::Map(..) | Ty::Range(_) | Ty::Adt { .. } => true,
+        Ty::Native(_) => true,
+        _ => false,
+    }
+}
+
+/// An integer literal, `5` or `-5`.
+fn is_int_literal(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Lit(lit) => matches!(lit.kind, xur_ast::LitKind::Int(_)),
+        ExprKind::Unary(UnOp::Neg, operand) => is_int_literal(operand),
+        _ => false,
+    }
+}
+
+/// The type of an item of a list of `elem`s: anything, if it's untyped.
+pub(crate) fn known(elem: Ty) -> Ty {
+    match elem {
+        Ty::Untyped => Ty::Unknown,
+        elem => elem,
     }
 }

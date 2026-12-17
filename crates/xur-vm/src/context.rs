@@ -108,6 +108,14 @@ impl Context for Interp<'_> {
         Interp::describe_type(self, value)
     }
 
+    fn admit(
+        &self,
+        list: &std::sync::Arc<std::sync::Mutex<xur_runtime::ListData>>,
+        item: Value,
+    ) -> RunResult<Value> {
+        Interp::admit(self, list, item)
+    }
+
     fn describe_span(&self, span: Span) -> String {
         self.shared.program().krate.source_map.describe_pos(span)
     }

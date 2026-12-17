@@ -147,6 +147,7 @@ impl Interp<'_> {
                 let ty = record.ty.map(|ty| self.shared.registry.type_name(ty));
                 format!("`{}`", ty.unwrap_or_default())
             }
+            Value::List(_) => format!("`{}`", self.type_of(value)),
             other => other.kind().to_owned(),
         }
     }
@@ -161,7 +162,10 @@ impl Interp<'_> {
             Value::Str(_) => RtType::Prim(PrimTy::Str),
             Value::Bytes(_) => RtType::Prim(PrimTy::Bytes),
             Value::Ptr(_) => RtType::Ptr,
-            Value::List(_) => RtType::List,
+            Value::List(list) => RtType::List(Box::new(match self.list_elem(list) {
+                xur_runtime::ListElem::Typed(elem) => (*elem).clone(),
+                xur_runtime::ListElem::Unset | xur_runtime::ListElem::Untyped => RtType::Any,
+            })),
             Value::Map(_) => RtType::Prim(PrimTy::Map),
             Value::Type(_) => RtType::Prim(PrimTy::Type),
             Value::Tuple(items) => RtType::Tuple(items.iter().map(|v| self.type_of(v)).collect()),

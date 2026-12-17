@@ -57,7 +57,7 @@ pub mod desc {
             pub struct $name;
             impl Describe for $name {
                 fn type_desc() -> TypeDesc {
-                    TypeDesc::Name(stringify!($name))
+                    TypeDesc::Param(stringify!($name))
                 }
             }
         )*};

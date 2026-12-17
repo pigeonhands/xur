@@ -77,6 +77,7 @@ macro_rules! impl_into_native_fn {
                     param_types: vec![$(<$arg as FromArg>::type_desc()),*],
                     ret_type: <R as IntoXurValue>::type_desc(),
                     required: min,
+                    receiver_first: false,
                 };
                 let max = signature.params.len();
                 let call = move |cx: &mut dyn Context, args: &[Value]| {
@@ -131,6 +132,7 @@ macro_rules! impl_into_native_fn {
             param_types: vec![TypeDesc::Shape($ty::SHAPE), $(<$arg as FromArg>::type_desc()),*],
             ret_type: <$ret as IntoXurValue>::type_desc(),
             required: min,
+            receiver_first: false,
         };
         let max = signature.params.len();
         let call = move |cx: &mut dyn Context, args: &[Value]| {
@@ -326,6 +328,7 @@ macro_rules! impl_builtin_method {
                     ret_type: <R as IntoXurValue>::type_desc(),
                     // The receiver isn't in `params` for builtin methods.
                     required: min - 1,
+                    receiver_first: false,
                 };
                 let max = signature.params.len() + 1;
                 let call = move |cx: &mut dyn Context, args: &[Value]| {
@@ -364,6 +367,7 @@ macro_rules! impl_builtin_method {
                     ret_type: <R as IntoXurValue>::type_desc(),
                     // The receiver isn't in `params` for builtin methods.
                     required: min - 1,
+                    receiver_first: false,
                 };
                 let max = signature.params.len() + 1;
                 let call = move |cx: &mut dyn Context, args: &[Value]| {

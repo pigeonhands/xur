@@ -28,8 +28,8 @@ pub(crate) fn register(registry: &Registry) {
             .raw_function_sig(
                 "spawn",
                 RawSig::new()
-                    .param("program", "str")
-                    .param("args", "list<str>")
+                    .param("program", TypeDesc::STR)
+                    .param("args", TypeDesc::list(TypeDesc::STR))
                     .returns(TypeDesc::of::<Result<Process, String>>()),
                 |cx, args| {
                     let [Value::Str(program), Value::List(args_list)] = args else {

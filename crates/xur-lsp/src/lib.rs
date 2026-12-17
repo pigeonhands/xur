@@ -61,8 +61,10 @@ impl Backend {
         };
 
         match load(&root, overrides) {
-            Ok((program, diags, registry)) => {
-                let grouped = group_diagnostics(&program.krate.source_map, &diags);
+            Ok((program, mut diags, registry)) => {
+                let mut state = AnalysisState::new(program, registry);
+                diags.extend(state.type_diagnostics());
+                let grouped = group_diagnostics(&state.program.krate.source_map, &diags);
                 let mut new_uris = HashSet::new();
 
                 for (uri, file_diags) in &grouped {
@@ -83,7 +85,6 @@ impl Backend {
                     }
                 }
 
-                let mut state = AnalysisState::new(program, registry);
                 state.diagnosed_uris = new_uris;
                 *self.state.lock().unwrap() = Some(state);
             }
@@ -134,7 +135,7 @@ fn load(
     overrides: HashMap<PathBuf, String>,
 ) -> std::io::Result<(Program, Vec<xur_errors::Diag>, Arc<xur_runtime::Registry>)> {
     let loader = Box::new(OverlayFileLoader::new(overrides));
-    let registry = Arc::new(xur_std::registry());
+    let registry = Arc::new(crate::state::registry());
     let natives = Box::new(Arc::clone(&registry));
     let (program, diags) = Program::load(root, loader, natives, Some(xur_std::PRELUDE))?;
     Ok((program, diags, registry))

@@ -49,6 +49,13 @@ pub enum Ty {
     Param(DefId),
     /// A module, as `std::io` or a `std::import` constant.
     Module,
+    /// Any one of several types, `A | B`, as native functions take and
+    /// return. Never empty or a single type.
+    Union(Vec<Ty>),
+    /// The elements of an untyped list, one built from items of different
+    /// types: any value, like `Unknown`, except that the list passes for no
+    /// `[T]` but `[_]`.
+    Untyped,
     /// An inference variable. Never in a finished [`TypeckResults`]
     /// (crate::TypeckResults).
     Var(TyVid),
@@ -75,6 +82,15 @@ impl Ty {
         Ty::Ptr(Box::new(target))
     }
 
+    /// Any one of `options`: the option itself if there is one.
+    pub fn union(mut options: Vec<Ty>) -> Ty {
+        match options.len() {
+            0 => Ty::Unknown,
+            1 => options.remove(0),
+            _ => Ty::Union(options),
+        }
+    }
+
     pub fn func(params: Vec<Ty>, ret: Ty) -> Ty {
         Ty::Fn {
             params,
@@ -98,7 +114,9 @@ impl Ty {
     pub fn walk(&self, f: &mut impl FnMut(&Ty)) {
         f(self);
         match self {
-            Ty::Tuple(tys) | Ty::Adt { args: tys, .. } => tys.iter().for_each(|t| t.walk(f)),
+            Ty::Tuple(tys) | Ty::Adt { args: tys, .. } | Ty::Union(tys) => {
+                tys.iter().for_each(|t| t.walk(f))
+            }
             Ty::List(t) | Ty::Ptr(t) | Ty::Range(t) => t.walk(f),
             Ty::Map(k, v) => {
                 k.walk(f);
@@ -119,6 +137,7 @@ impl Ty {
         }
         match self {
             Ty::Tuple(tys) => Ty::Tuple(tys.iter().map(|t| t.map_parts(f)).collect()),
+            Ty::Union(tys) => Ty::Union(tys.iter().map(|t| t.map_parts(f)).collect()),
             Ty::Adt { def, args } => Ty::Adt {
                 def: *def,
                 args: args.iter().map(|t| t.map_parts(f)).collect(),
@@ -177,7 +196,7 @@ impl fmt::Display for TyDisplay<'_> {
             Ok(())
         };
         match self.ty {
-            Ty::Unknown | Ty::Var(_) => f.write_str("_"),
+            Ty::Unknown | Ty::Untyped | Ty::Var(_) => f.write_str("_"),
             Ty::Never => f.write_str("!"),
             Ty::Unit => f.write_str("()"),
             Ty::Prim(p) => f.write_str(p.name()),
@@ -215,6 +234,15 @@ impl fmt::Display for TyDisplay<'_> {
             Ty::Native(id) => f.write_str(&cx.registry.type_name(*id)),
             Ty::Param(def) => f.write_str(cx.resolutions.defs.get(*def).name.as_str()),
             Ty::Module => f.write_str("module"),
+            Ty::Union(tys) => {
+                for (i, ty) in tys.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(" | ")?;
+                    }
+                    write!(f, "{}", ty.display(cx))?;
+                }
+                Ok(())
+            }
         }
     }
 }

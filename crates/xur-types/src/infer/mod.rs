@@ -5,6 +5,7 @@
 //! its parameter types from that), and inference variables collect what
 //! the rest of the body says about the types not written down.
 
+mod compat;
 mod expr;
 mod method;
 mod pat;
@@ -12,13 +13,15 @@ mod table;
 
 use std::collections::HashMap;
 
-use xur_ast::{Block, FnRetTy, NodeId, StmtKind};
+use xur_ast::{Block, FnRetTy, NodeId, Pat, PatKind, StmtKind, TyKind};
 use xur_resolve::DefId;
 use xur_span::Span;
 
 use crate::env::{Body, Env};
-use crate::results::{TypeError, TypeckResults};
+use crate::results::TypeckResults;
 use crate::ty::Ty;
+
+pub(crate) use compat::{Conv, erase_params};
 
 pub(crate) use method::builtin_of;
 pub(crate) use table::{Table, VarKind};
@@ -32,15 +35,24 @@ pub(crate) fn check_body(env: &Env<'_>, body: Body) {
             for param in &item.decl.inputs {
                 let ty = fcx.lower(&param.ty);
                 fcx.check_pat(&param.pat, &ty);
+                fcx.note_written(&param.pat, &param.ty, &ty);
             }
             let written = matches!(item.decl.output, FnRetTy::Ty(_));
             let ret = match &item.decl.output {
                 FnRetTy::Ty(ty) => fcx.lower(ty),
                 FnRetTy::Default(_) => fcx.table.fresh(),
             };
-            fcx.ret_stack.push(ret.clone());
+            let checked = written.then(|| erase_params(&ret));
+            fcx.ret_stack.push(Ret {
+                ty: ret.clone(),
+                checked: checked.clone(),
+            });
             let body_ty = fcx.check_block(&item.body, Some(&ret));
-            fcx.coerce(item.body.span, &ret, &body_ty);
+            fcx.table.unify(&ret, &body_ty);
+            if let Some(checked) = &checked {
+                let span = tail_span(&item.body);
+                fcx.require(span, checked, &body_ty, Conv::Xur);
+            }
             let ret = fcx.table.resolve(&ret);
             let results = fcx.finish();
             let mut state = env.state.borrow_mut();
@@ -52,6 +64,9 @@ pub(crate) fn check_body(env: &Env<'_>, body: Body) {
         Body::Const { def, item } => {
             let expected = item.ty.as_ref().map(|ty| fcx.lower(ty));
             let ty = fcx.check_expr(&item.expr, expected.as_ref());
+            if let Some(expected) = &expected {
+                fcx.require(item.expr.span, &erase_params(expected), &ty, Conv::Xur);
+            }
             let ty = fcx.table.resolve(expected.as_ref().unwrap_or(&ty));
             let results = fcx.finish();
             let mut state = env.state.borrow_mut();
@@ -61,13 +76,33 @@ pub(crate) fn check_body(env: &Env<'_>, body: Body) {
     }
 }
 
+/// What the enclosing function or closure returns.
+#[derive(Debug, Clone)]
+pub(crate) struct Ret {
+    pub ty: Ty,
+    /// The written return type as the runtime checks it, if one is written.
+    pub checked: Option<Ty>,
+}
+
+/// The span a block's value comes from: its trailing expression's, else
+/// the block's.
+fn tail_span(block: &Block) -> Span {
+    match block.stmts.last().map(|stmt| &stmt.kind) {
+        Some(StmtKind::Expr(expr)) => expr.span,
+        _ => block.span,
+    }
+}
+
 pub(crate) struct FnCtxt<'e, 'p> {
     pub env: &'e Env<'p>,
     pub table: Table,
     /// The type of each local variable, by the pattern binding it.
     pub locals: HashMap<NodeId, Ty>,
-    /// The return types of the enclosing function and closures.
-    pub ret_stack: Vec<Ty>,
+    /// The written types of the local variables that have one, as the
+    /// runtime checks them: what assigning to them requires.
+    pub written: HashMap<NodeId, Ty>,
+    /// The enclosing function and closures.
+    pub ret_stack: Vec<Ret>,
     /// The enclosing loops: what `break` gives each, and whether one does.
     pub loops: Vec<(Ty, bool)>,
     pub self_ty: Option<Ty>,
@@ -80,6 +115,7 @@ impl<'e, 'p> FnCtxt<'e, 'p> {
             env,
             table: Table::default(),
             locals: HashMap::new(),
+            written: HashMap::new(),
             ret_stack: Vec::new(),
             loops: Vec::new(),
             self_ty: None,
@@ -102,8 +138,9 @@ impl<'e, 'p> FnCtxt<'e, 'p> {
             }
         }
         for error in &mut results.errors {
-            error.expected = table.resolve(&error.expected);
-            error.found = table.resolve(&error.found);
+            for ty in error.kind.types_mut() {
+                *ty = table.resolve(ty);
+            }
         }
         results
     }
@@ -120,14 +157,19 @@ impl<'e, 'p> FnCtxt<'e, 'p> {
         params.iter().map(|&p| (p, self.table.fresh())).collect()
     }
 
-    /// Requires `found` to be `expected`, recording an error if it can't.
-    pub fn coerce(&mut self, span: Span, expected: &Ty, found: &Ty) {
-        if !self.table.unify(expected, found) {
-            self.results.errors.push(TypeError {
-                span,
-                expected: expected.clone(),
-                found: found.clone(),
-            });
+    /// What the context suggests `found` is: learned from where it can be,
+    /// never an error.
+    pub fn hint(&mut self, expected: &Ty, found: &Ty) {
+        self.table.unify(expected, found);
+    }
+
+    /// Notes the written type of the variable `pat` binds, if it binds one
+    /// variable and a type is written for it.
+    pub fn note_written(&mut self, pat: &Pat, written: &xur_ast::Ty, ty: &Ty) {
+        if !matches!(written.kind, TyKind::Infer)
+            && let PatKind::Ident(_) = pat.kind
+        {
+            self.written.insert(pat.id, erase_params(ty));
         }
     }
 
@@ -155,11 +197,18 @@ impl<'e, 'p> FnCtxt<'e, 'p> {
                     let ty = match &local.init {
                         Some(init) => {
                             let found = self.check_expr(init, annotated.as_ref());
-                            annotated.unwrap_or(found)
+                            if let Some(annotated) = &annotated {
+                                let checked = erase_params(annotated);
+                                self.require(init.span, &checked, &found, Conv::Xur);
+                            }
+                            annotated.clone().unwrap_or(found)
                         }
-                        None => annotated.unwrap_or_else(|| self.table.fresh()),
+                        None => annotated.clone().unwrap_or_else(|| self.table.fresh()),
                     };
                     self.check_pat(&local.pat, &ty);
+                    if let (Some(written), Some(annotated)) = (&local.ty, &annotated) {
+                        self.note_written(&local.pat, written, annotated);
+                    }
                 }
                 StmtKind::Expr(expr) if Some(i) == last => {
                     let ty = self.check_expr(expr, expected);

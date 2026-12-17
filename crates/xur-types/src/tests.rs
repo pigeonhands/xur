@@ -4,7 +4,9 @@ use std::sync::Arc;
 use xur_resolve::{ItemIndex, Program};
 use xur_span::MemoryFileLoader;
 
-use crate::{DisplayCx, TypeckResults, check_program};
+mod typed_lists;
+
+use crate::{DisplayCx, Options, TypeckResults, check_program, check_program_with};
 
 struct Checked {
     program: Program,
@@ -13,6 +15,10 @@ struct Checked {
 }
 
 fn check(src: &str) -> Checked {
+    check_with(src, Options::default())
+}
+
+fn check_with(src: &str, options: Options) -> Checked {
     let loader = Box::new(MemoryFileLoader::new([("/main.xur", src)]));
     let registry = Arc::new(xur_std::registry());
     let natives = Box::new(Arc::clone(&registry));
@@ -30,7 +36,7 @@ fn check(src: &str) -> Checked {
         .collect();
     assert!(errors.is_empty(), "the test program has errors: {errors:?}");
     let items = ItemIndex::new(&program);
-    let results = check_program(&program, &items, &registry);
+    let results = check_program_with(&program, &items, &registry, options);
     Checked {
         program,
         registry,
@@ -329,26 +335,28 @@ fn generic_functions_instantiate_per_call() {
     );
 }
 
-#[test]
-fn every_example_checks_without_panicking() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    let mut files = Vec::new();
-    collect_xur(&root, &mut files);
-    assert!(
-        !files.is_empty(),
-        "no examples found under {}",
-        root.display()
-    );
-    let registry = Arc::new(xur_std::registry());
-    for file in files {
-        let loader = Box::new(xur_span::RealFileLoader);
-        let natives = Box::new(Arc::clone(&registry));
-        let Ok((program, _)) = Program::load(&file, loader, natives, Some(xur_std::PRELUDE)) else {
-            continue;
-        };
-        let items = ItemIndex::new(&program);
-        check_program(&program, &items, &registry);
-    }
+/// The type errors in `results`, as `file:line:col: expected X, found Y`.
+fn error_lines(
+    program: &Program,
+    registry: &xur_runtime::Registry,
+    results: &TypeckResults,
+) -> Vec<String> {
+    let cx = DisplayCx {
+        resolutions: program.resolutions(),
+        registry,
+    };
+    let source_map = &program.krate.source_map;
+    results
+        .errors
+        .iter()
+        .map(|error| {
+            let file = source_map.lookup_file(error.span.start);
+            let lc = file.line_col(error.span.start);
+            let name = file.name.rsplit("example/").next().unwrap_or(&file.name);
+            let message = error.kind.message(&cx);
+            format!("{name}:{}:{}: {message}", lc.line, lc.col)
+        })
+        .collect()
 }
 
 fn collect_xur(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -363,4 +371,361 @@ fn collect_xur(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
             out.push(path);
         }
     }
+}
+
+/// The type errors in a program, as `line:col: message`.
+fn errors(src: &str) -> Vec<String> {
+    errors_with(src, Options::default())
+}
+
+fn errors_with(src: &str, options: Options) -> Vec<String> {
+    let checked = check_with(src, options);
+    error_lines(&checked.program, &checked.registry, &checked.results)
+        .into_iter()
+        .map(|line| line.trim_start_matches("/main.xur:").to_owned())
+        .collect()
+}
+
+#[track_caller]
+fn assert_errors(src: &str, expected: &[&str]) {
+    assert_eq!(errors(src), expected, "in:\n{src}");
+}
+
+#[test]
+fn written_types_are_required() {
+    assert_errors(
+        "struct P { x: i64 }
+fn takes(n: i64) {}
+fn gives() -> str { 5 }
+fn main() {
+    let a: i64 = \"a\";
+    takes(\"b\");
+    let p = P { x: \"c\" };
+    p.x = \"d\";
+    let n: i64 = 1;
+    n = \"e\";
+}",
+        &[
+            "3:21: expected `str`, found `i64`",
+            "5:18: expected `i64`, found `str`",
+            "6:11: expected `i64`, found `str`",
+            "7:20: expected `i64`, found `str`",
+            "8:11: expected `i64`, found `str`",
+            "10:9: expected `i64`, found `str`",
+        ],
+    );
+}
+
+#[test]
+fn written_types_are_compared_deeply() {
+    assert_errors(
+        "fn main() { let xs: [i64] = [\"a\"]; let o: Option<str> = Some(1); }",
+        &[
+            "1:29: expected `[i64]`, found `[str]`",
+            "1:57: expected `Option<str>`, found `Option<i64>`",
+        ],
+    );
+}
+
+#[test]
+fn what_the_runtime_converts_is_not_an_error() {
+    assert_errors(
+        "struct P { x: i64 }
+#[repr(u8)]
+enum Color { Red, Green }
+fn byte(b: u8) {}
+fn color(c: Color) {}
+fn single(x: f32) {}
+fn main() {
+    let double: f64 = 1.5;
+    single(double);
+    let wide = 300;
+    let narrow: u32 = wide;
+    byte(narrow);
+    let p: P = @{ x: 1 };
+    let r: record = p;
+}",
+        &[],
+    );
+}
+
+#[test]
+fn type_parameters_are_not_checked() {
+    // The runtime doesn't check `T`, so both calls run.
+    assert_errors(
+        "fn same<T>(a: T, b: T) {}
+fn main() { same(1, \"a\"); same(\"b\", [1]); }",
+        &[],
+    );
+}
+
+#[test]
+fn variables_without_a_written_type_take_anything() {
+    assert_errors(
+        "fn main() {
+    let x = 1;
+    x = \"now a string\";
+    let y = if true { 1 } else { \"two\" };
+    let z = match 3 { 1 => \"one\", _ => 2 };
+}",
+        &[],
+    );
+}
+
+#[test]
+fn strict_variables_keep_their_first_type_and_branches_agree() {
+    let src = "fn main() {
+    let x = 1;
+    x = \"now a string\";
+    let y = if true { 1 } else { \"two\" };
+    let z = match 3 { 1 => \"one\", _ => 2 };
+    let xs = [1, \"a\"];
+    if true { 1 } else { () };
+}";
+    assert_eq!(
+        errors_with(src, Options { strict: true }),
+        [
+            "3:9: expected `i64`, found `str`",
+            "4:32: expected `i64`, found `str`",
+            "5:40: expected `str`, found `i64`",
+            "6:18: expected `i64`, found `str`",
+        ],
+    );
+}
+
+#[test]
+fn callbacks_whose_result_is_ignored_may_return_anything() {
+    assert_errors(
+        "fn each(f: fn(i64)) { f(1); }
+         fn main() { each(|x| x * 2); }",
+        &[],
+    );
+}
+
+#[test]
+fn panic_never_returns() {
+    assert_errors(
+        "fn first(xs: [i64]) -> i64 { if xs.len() > 0 { xs[0] } else { std::panic(\"empty\") } }
+fn main() { first([1]); }",
+        &[],
+    );
+}
+
+#[test]
+fn a_struct_named_as_a_value_is_its_type() {
+    assert_errors(
+        "struct Point { x: i64 }
+fn describe(t: type) {}
+fn main() { describe(Point); }",
+        &[],
+    );
+}
+
+#[test]
+fn the_examples_have_no_type_errors() {
+    // Every example runs, so anything reported in them is the checker's
+    // mistake (or a bug in the example).
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let mut files = Vec::new();
+    collect_xur(&root, &mut files);
+    let registry = Arc::new(xur_std::registry());
+    let mut reported = Vec::new();
+    for file in files {
+        let loader = Box::new(xur_span::RealFileLoader);
+        let natives = Box::new(Arc::clone(&registry));
+        let Ok((program, _)) = Program::load(&file, loader, natives, Some(xur_std::PRELUDE)) else {
+            continue;
+        };
+        let items = ItemIndex::new(&program);
+        let results = check_program(&program, &items, &registry);
+        reported.extend(error_lines(&program, &registry, &results));
+    }
+    assert!(
+        reported.is_empty(),
+        "type errors in the examples:\n{}",
+        reported.join("\n")
+    );
+}
+
+#[test]
+fn native_signatures_name_only_known_types() {
+    use xur_runtime::TypeDesc;
+    // The names a `TypeDesc::Name` may give: Xur types with no Rust type.
+    const KNOWN: &[&str] = &[
+        "str", "any", "int", "float", "bytes", "ptr", "record", "module", "type", "list", "fn",
+        "(..)", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "usize", "isize", "f32",
+        "f64", "bool",
+    ];
+    fn names(desc: &TypeDesc, out: &mut Vec<&'static str>) {
+        match desc {
+            TypeDesc::Name(name) => out.push(name),
+            TypeDesc::Generic(_, items)
+            | TypeDesc::Union(items)
+            | TypeDesc::Alias(_, items)
+            | TypeDesc::Tuple(items) => items.iter().for_each(|d| names(d, out)),
+            TypeDesc::Fn { params, ret } => {
+                params.iter().for_each(|d| names(d, out));
+                names(ret, out);
+            }
+            TypeDesc::Callback { ret } => names(ret, out),
+            TypeDesc::Applied(base, args) => {
+                names(base, out);
+                args.iter().for_each(|d| names(d, out));
+            }
+            TypeDesc::Shape(_)
+            | TypeDesc::Native(_)
+            | TypeDesc::Param(_)
+            | TypeDesc::Never
+            | TypeDesc::Unknown => {}
+        }
+    }
+    let registry = xur_std::registry();
+    let mut unknown = Vec::new();
+    for i in 0..registry.function_count() {
+        let f = registry.function(xur_resolve::NativeFnId(i as u32));
+        let mut found = Vec::new();
+        if let Some(sig) = &f.signature {
+            sig.param_types.iter().for_each(|d| names(d, &mut found));
+            names(&sig.ret_type, &mut found);
+        }
+        if let Some(raw) = &f.raw_sig {
+            raw.params.iter().for_each(|p| names(&p.ty, &mut found));
+            raw.ret.iter().for_each(|d| names(d, &mut found));
+        }
+        unknown.extend(
+            found
+                .into_iter()
+                .filter(|name| !KNOWN.contains(name))
+                .map(|name| format!("{}: {name}", f.name)),
+        );
+    }
+    assert!(unknown.is_empty(), "unknown type names: {unknown:#?}");
+}
+
+#[test]
+fn unknown_methods_are_reported() {
+    assert_errors(
+        r#"struct P { x: i64 }
+           fn main() { "a".lenn(); [1].pushh(2); P { x: 1 }.nope(); }"#,
+        &[
+            "2:28: no method `lenn` on `str`",
+            "2:40: no method `pushh` on `[i64]`",
+            "2:61: no method `nope` on `P`",
+        ],
+    );
+}
+
+#[test]
+fn methods_of_values_of_unknown_type_are_not_reported() {
+    assert_errors(
+        r#"fn f() { let x = 1; x = "a"; x.anything(); }
+           fn g<T>(x: T) { x.anything(); }
+           fn main() { let r = record { a: 1 }; r.keys(); }"#,
+        &[],
+    );
+}
+
+#[test]
+fn unknown_fields_are_reported() {
+    assert_errors(
+        r#"struct P { x: i64 }
+           fn main() { let p = P { x: 1 }; p.y; (1, 2).2; "s".len; }"#,
+        &[
+            "2:46: no field `y` on `P`",
+            "2:56: no field `2` on `(i64, i64)`",
+            "2:63: no field `len` on `str`",
+        ],
+    );
+}
+
+#[test]
+fn argument_counts_are_checked() {
+    assert_errors(
+        r#"struct P(i64);
+           impl P { fn get(self, i: i64) -> i64 { i } }
+           fn two(a: i64, b: i64) -> i64 { a + b }
+           fn main() {
+               two(1);
+               P(1, 2);
+               P(1).get();
+               "a".len(1);
+               std::io::println("{} {}", 1, 2);
+           }"#,
+        &[
+            "5:16: `two` takes 2 arguments but 1 was given",
+            "6:16: `P` takes 1 argument but 2 were given",
+            "7:21: `get` takes 1 argument but 0 were given",
+            "8:20: `len` takes 0 arguments but 1 was given",
+        ],
+    );
+}
+
+#[test]
+fn decorated_functions_take_what_their_decorator_gives() {
+    assert_errors(
+        "fn twice(f: fn(i64) -> i64) -> fn() -> i64 { || f(f(1)) }
+         #[decorate(twice)]
+         fn inc(x: i64) -> i64 { x + 1 }
+         fn main() { inc(); }",
+        &[],
+    );
+}
+
+#[test]
+fn calling_a_value_that_is_not_a_function_is_reported() {
+    assert_errors(
+        r#"fn main() { let n = 5; n(); "s"(1); let f = |x| x; f(1); }"#,
+        &[
+            "1:24: a value of type `i64` can't be called",
+            "1:29: a value of type `str` can't be called",
+        ],
+    );
+}
+
+#[test]
+fn type_errors_become_diagnostics_with_a_hint_at_a_close_name() {
+    let checked = check(
+        r#"struct P { name: str }
+           fn main() { "a".lne(); P { name: "x" }.nmae; [1].frist(); }"#,
+    );
+    let diags = checked.results.diagnostics(
+        &checked.program,
+        &checked.registry,
+        xur_errors::Level::Warning,
+    );
+    let shown: Vec<_> = diags
+        .iter()
+        .map(|d| {
+            assert_eq!(d.level, xur_errors::Level::Warning);
+            format!("{} [{}] {:?}", d.message, d.labels[0].message, d.notes)
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "no method `lne` on `str` [unknown method] [\"a method with a similar name exists: `len`\"]",
+            "no field `nmae` on `P` [unknown field] [\"a field with a similar name exists: `name`\"]",
+            "no method `frist` on `[i64]` [unknown method] [\"a method with a similar name exists: `first`\"]",
+        ]
+    );
+}
+
+#[test]
+fn a_repr_enum_is_not_an_integer_to_a_xur_function() {
+    // The runtime's checks keep a Xur repr enum's variants and integers
+    // apart; only native functions read a variant as its discriminant.
+    assert_errors(
+        "#[repr(u8)]
+enum Color { Red, Green }
+fn byte(b: u8) {}
+fn color(c: Color) {}
+fn main() {
+    color(1);
+    byte(Color::Red);
+}",
+        &[
+            "6:11: expected `Color`, found `i64`",
+            "7:10: expected `u8`, found `Color`",
+        ],
+    );
 }

@@ -20,8 +20,8 @@ pub use marshal::{
 pub use reflect::{AdtInfo, FieldInfo, FnInfo, TypeRef};
 pub use registry::{Context, Registry};
 pub use value::{
-    Adt, BuiltinType, Closure, FloatValue, IntValue, MapKey, NativeObject, Range, Record, Value,
-    ValueIter, lock, with_pair,
+    Adt, BuiltinType, Closure, FloatValue, IntValue, ListData, ListElem, MapKey, NativeObject,
+    Range, Record, Value, ValueIter, lock, with_pair,
 };
 pub use xur_resolve::LangItems;
 

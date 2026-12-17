@@ -5940,6 +5940,7 @@ dependencies = [
  "xur-runtime",
  "xur-span",
  "xur-std",
+ "xur-types",
  "xur-vm",
 ]
 
@@ -5999,6 +6000,7 @@ dependencies = [
  "xur-runtime",
  "xur-span",
  "xur-std",
+ "xur-stub",
  "xur-types",
 ]
 

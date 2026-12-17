@@ -56,7 +56,7 @@ fn try_run(example: str) -> ExampleResult {
 
     let module = match std::try_import(example) {
         Ok(m) => m,
-        Err(e) => return ExampleResult::Skipped(example, e.to_string()),
+        Err(e) => return ExampleResult::Skipped(example, e),
     };
     let main = match module.get_method("main", fn() -> Result<()>) {
         Ok(f) => f,

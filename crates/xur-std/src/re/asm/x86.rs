@@ -14,6 +14,7 @@ use iced_x86::{
     Code, Decoder, DecoderOptions, Encoder, Formatter as IcedFormatter, GasFormatter, Instruction,
     IntelFormatter, MasmFormatter, MemoryOperand, NasmFormatter, Register as IcedRegister,
 };
+use xur_resolve::NativeTypeId;
 use xur_runtime::convert::into_value;
 use xur_runtime::registry::{ModuleBuilder, RawSig};
 use xur_runtime::{
@@ -52,6 +53,7 @@ impl std::fmt::Display for Insn {
 
 pub(super) fn register(_registry: &Registry, asm: &mut ModuleBuilder<'_>) {
     let mut x86 = asm.submodule("x86");
+    let (code, register) = register_enums(&mut x86);
 
     x86.named_function(
         "decode",
@@ -79,36 +81,51 @@ pub(super) fn register(_registry: &Registry, asm: &mut ModuleBuilder<'_>) {
     .raw_function_sig(
         "insn",
         RawSig::new()
-            .param("code", "Code | str")
-            .rest("ops", "Register | str | i64 | MemOp")
+            .param(
+                "code",
+                TypeDesc::union([TypeDesc::Native(code), TypeDesc::STR]),
+            )
+            .rest(
+                "ops",
+                TypeDesc::union([
+                    TypeDesc::Native(register),
+                    TypeDesc::STR,
+                    TypeDesc::of::<i64>(),
+                    TypeDesc::of::<MemOp>(),
+                ]),
+            )
             .returns(TypeDesc::of::<Result<Insn, String>>()),
         create_insn,
     )
     .raw_function_sig(
         "mem",
         RawSig::new()
-            .param("base", "str")
-            .rest("args", "str | i64")
+            .param("base", TypeDesc::STR)
+            .rest(
+                "args",
+                TypeDesc::union([TypeDesc::STR, TypeDesc::of::<i64>()]),
+            )
             .returns(TypeDesc::of::<MemOp>()),
         create_mem,
     );
 
     register_insn(&mut x86);
-    register_enums(&mut x86);
 }
 
-fn register_enums(x86: &mut ModuleBuilder<'_>) {
+/// Registers `Code` and `Register`, giving their ids.
+fn register_enums(x86: &mut ModuleBuilder<'_>) -> (NativeTypeId, NativeTypeId) {
     let codes: Vec<(&str, i64)> = CODE_MAP
         .iter()
         .map(|(name, code)| (name.as_str(), *code as i64))
         .collect();
-    x86.repr_enum("Code", &codes);
+    let code = x86.repr_enum_type("Code", &codes);
 
     let regs: Vec<(&str, i64)> = REG_MAP
         .iter()
         .map(|(name, reg)| (name.as_str(), *reg as i64))
         .collect();
-    x86.repr_enum("Register", &regs);
+    let register = x86.repr_enum_type("Register", &regs);
+    (code, register)
 }
 
 // ── decode ──────────────────────────────────────────────────────────

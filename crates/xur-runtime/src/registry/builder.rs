@@ -344,6 +344,13 @@ impl ModuleBuilder<'_> {
     /// constants. Each `(name, value)` pair becomes a unit variant that
     /// lowers to `Const(Int(value))`.
     pub fn repr_enum(&mut self, name: &str, variants: &[(&str, i64)]) -> &mut Self {
+        self.repr_enum_type(name, variants);
+        self
+    }
+
+    /// [`repr_enum`](Self::repr_enum), giving the type's id, for signatures
+    /// that take or return it ([`TypeDesc::Native`]).
+    pub fn repr_enum_type(&mut self, name: &str, variants: &[(&str, i64)]) -> NativeTypeId {
         let module = self.module;
         let variant_decls: Vec<NativeVariantDecl> = variants
             .iter()
@@ -364,8 +371,8 @@ impl ModuleBuilder<'_> {
                 explicit_variants: Some(variant_decls),
             });
             inner.modules[module].types.push(id);
-        });
-        self
+            id
+        })
     }
 
     /// Returns a [`TypeBuilder`] for a type `T` that was already registered —
@@ -598,7 +605,8 @@ impl<'r> BuiltinBuilder<'r> {
     /// builtin types backed by `Arc<Mutex<..>>` (bytes, list), prefer
     /// [`method`](Self::method) which borrows in place.
     pub fn function<Marker>(&mut self, name: &str, f: impl IntoNativeFn<Marker>) -> &mut Self {
-        let (signature, call) = f.into_native();
+        let (mut signature, call) = f.into_native();
+        signature.receiver_first = true;
         self.add(name, Some(signature), Vec::new(), call, None)
     }
 
@@ -678,7 +686,8 @@ impl<'r> BuiltinBuilder<'r> {
         params: &[&str],
         f: impl IntoNativeFn<Marker>,
     ) -> &mut Self {
-        let (signature, call) = f.into_native();
+        let (mut signature, call) = f.into_native();
+        signature.receiver_first = true;
         self.add(name, Some(signature), owned(params), call, None)
     }
 

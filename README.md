@@ -151,6 +151,24 @@ Xur has Rust-like syntax — `let`, `fn`, `struct`, `enum`, `impl`, `match`,
 `if`/`else`, closures, generics — but is dynamically checked: types you
 write are enforced when a value arrives, leave them out and anything goes.
 
+### Lists know their type
+
+A list's element type comes from its items, so a written `[T]` is checked
+in constant time, and a typed list takes only items of its type:
+
+```rust
+let names = ["ada", "grace"];      // a [str]
+let mixed = [1, "one"];            // untyped, shown [_]: holds anything
+let data: [u8] = [0xde, 0xad];     // built as a [u8]
+names.push(1);                     // error: can't add 1 to a `[str]`
+let ints: [i64] = mixed;           // error: an untyped list; use `as [i64]`
+let wide = data as [i64];          // a converted copy
+```
+
+An empty list, or one of integer literals, waits: the first item added or
+list type written for it decides its type.
+[`example/lang/typed_lists.xur`](example/lang/typed_lists.xur) has the rules.
+
 ### Modules are values
 
 ```rust
@@ -365,6 +383,8 @@ There are complete programs in [`example/`](example):
 | [`lang/structs.xur`](example/lang/structs.xur) | structs and enum variants with named fields |
 | [`lang/types.xur`](example/lang/types.xur) | generics, `T!`, `@` record mode, type inference |
 | [`lang/coerce.xur`](example/lang/coerce.xur) | struct coercion with `as` and `try_cast` |
+| [`lang/checking.xur`](example/lang/checking.xur) | what `xur check` reports, and what it allows |
+| [`lang/typed_lists.xur`](example/lang/typed_lists.xur) | lists that know their element type; `as [T]` |
 | [`lang/patterns.xur`](example/lang/patterns.xur) | pattern matching |
 | [`lang/maps.xur`](example/lang/maps.xur) | hash maps |
 | [`lang/records.xur`](example/lang/records.xur) | anonymous records |
@@ -592,6 +612,7 @@ fn div (captures: 0, params: 2, registers: 9)
 | Command                    | Shows                                                    |
 | -------------------------- | -------------------------------------------------------- |
 | `xur run <file>`           | runs the program's `main`                                |
+| `xur check <file>`         | the program's type errors, without running it            |
 | `xur debug tokens <file>`  | the tokens of one file                                   |
 | `xur debug ast <file>`     | the syntax tree of one file                              |
 | `xur debug resolve <file>` | what every name in the program refers to                 |
@@ -604,9 +625,11 @@ mistake in a file is reported in one run.
 
 ## Editor support
 
-`xur lsp` is a language server over stdio that provides:
+`xur lsp` is a language server over stdio (also built as its own binary,
+`xur-lsp`, for editors that want one: `cargo install xur-lsp`) that provides:
 
-- **Diagnostics** — errors and warnings on open, change and save
+- **Diagnostics** — errors and warnings on open, change and save,
+  including the type errors `xur check` reports
 - **Completions** — names and `module::` paths, and after `expr.` the
   fields and methods of the value's type with their signatures
 - **Go-to-definition** — jump to where a name is defined
@@ -617,6 +640,12 @@ mistake in a file is reported in one run.
   chain, and the parameter names of call arguments
 - **Find references** — all uses of a definition
 
+The server also knows the stub's modules (`std::stub::hooking`,
+`std::stub::il2cpp`, `std::stub::godot`, ...), so scripts written to run
+inside a process through `xur-stub` get the same help. They link in the
+stub's game-hooking dependencies; build without the `lsp-stub` feature
+of `xur` (or the `stub` feature of `xur-lsp`) to leave them out.
+
 The types come from static inference (`xur-types`), which follows generics
 through method chains (`opt.map(|s| s.len())` is an `Option<i64>`), gives
 closures their parameter types from the callee, and reads native functions'
@@ -624,6 +653,44 @@ signatures from the registry. Xur still checks types at runtime; where
 nothing can be known statically a type is shown as `_`.
 [`example/lang/inference.xur`](example/lang/inference.xur) shows what an
 editor displays.
+
+## Static checking
+
+`xur check <file>` finds, without running the program, the mistakes it is
+sure to hit when it gets to them:
+
+```
+$ xur check example.xur
+Error: no field `prise` on `Item`
+    ╭─[ example.xur:10:28 ]
+    │
+ 10 │     io::println("{}", item.prise);
+    │                            ──┬──
+    │                              ╰──── unknown field
+    │
+    │ Note: a field with a similar name exists: `price`
+────╯
+error: could not type-check `example.xur` due to 1 error(s)
+```
+
+- a value of the wrong type where a type is written — a parameter, return
+  type, annotated `let`, struct field or constant — compared all the way
+  in, so `let xs: [i64] = ["a"]` is an error, and an untyped list where a
+  list type is written;
+- an item of the wrong type added to a typed list (`push`, `insert`,
+  `xs[i] = v`);
+- a method or field the value's type doesn't have, with the closest name
+  when one is a likely misspelling;
+- the wrong number of arguments, and calls of values that aren't functions.
+
+The check is gradual. It allows what the runtime converts (any integer
+width for another, a record for a struct), and a variable without a written
+type takes values of any type, as at runtime. `--strict` also reports a
+variable given a value of another type than its first, and branches or list
+elements that disagree. The same errors show in an editor through
+`xur lsp`, and `xur run --checked` prints them as warnings before running;
+plain `xur run` skips the check, which costs start-up time on big programs.
+[`example/lang/checking.xur`](example/lang/checking.xur) walks through it.
 
 ## Documentation
 
@@ -663,7 +730,8 @@ cargo fmt --check
 ### Profiling
 
 The `profiling` feature builds an in-process CPU profiler (no `perf`/root
-needed). Set `XUR_PROFILE` to an output path; the extension picks the format —
+needed). It works on Unix only; on other platforms the feature builds but
+does nothing. Set `XUR_PROFILE` to an output path; the extension picks the format —
 `.svg` (flamegraph), `.folded` (collapsed stacks), or `.json` (a self-time
 ranking plus folded stacks):
 

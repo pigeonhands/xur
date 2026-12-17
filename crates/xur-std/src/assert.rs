@@ -1,5 +1,6 @@
 //! `std::assert`: test assertions.
 
+use xur_runtime::TypeDesc;
 use xur_runtime::registry::RawSig;
 use xur_runtime::{Context, Registry, RunResult, RuntimeError, Value};
 
@@ -8,27 +9,31 @@ pub(crate) fn register(registry: &Registry) {
         .module("std::assert")
         .raw_function_sig(
             "is_eq",
-            RawSig::new().param("left", "T").param("right", "T"),
+            RawSig::new()
+                .param("left", TypeDesc::T)
+                .param("right", TypeDesc::T),
             |cx, args| is_eq(cx, args),
         )
         .raw_function_sig(
             "is_ne",
-            RawSig::new().param("left", "T").param("right", "T"),
+            RawSig::new()
+                .param("left", TypeDesc::T)
+                .param("right", TypeDesc::T),
             |cx, args| is_ne(cx, args),
         )
         .raw_function_sig(
             "is_true",
-            RawSig::new().param("value", "bool"),
+            RawSig::new().param("value", TypeDesc::of::<bool>()),
             |_, args| is_true(args),
         )
         .raw_function_sig(
             "is_false",
-            RawSig::new().param("value", "bool"),
+            RawSig::new().param("value", TypeDesc::of::<bool>()),
             |_, args| is_false(args),
         )
         .raw_function_sig(
             "fail",
-            RawSig::new().optional("message", "any"),
+            RawSig::new().optional("message", TypeDesc::ANY),
             |cx, args| fail(cx, args),
         );
 }

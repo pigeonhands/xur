@@ -248,6 +248,7 @@ impl Interp<'_> {
             }
             InstKind::SetIndex { base, index, value } => {
                 crate::ops::set_index(
+                    self,
                     frame.get(*base),
                     frame.get(*index),
                     frame.get(*value).clone(),
@@ -257,8 +258,13 @@ impl Interp<'_> {
                 let value = Value::tuple(frame.values(items));
                 frame.set(*dst, value);
             }
-            InstKind::List { dst, items } => {
-                let value = Value::list(frame.values(items));
+            InstKind::List { dst, items, elem } => {
+                let items = frame.values(items);
+                let value = match elem {
+                    LitElem::Items => Value::list_with(self.infer_elem(&items), items),
+                    LitElem::Ints => Value::list(items),
+                    LitElem::Written(elem) => self.typed_list(items, elem)?,
+                };
                 frame.set(*dst, value);
             }
             InstKind::Map { dst, entries } => {
@@ -547,7 +553,7 @@ fn find_try_unwrap_attr(attrs: &[xur_ast::Attribute]) -> Option<&str> {
 pub(super) fn iterate(value: &Value) -> RunResult<Arc<ValueIter>> {
     let iter = match value {
         Value::Iterator(iter) => return Ok(Arc::clone(iter)),
-        Value::List(items) => ValueIter::new(lock(items).clone().into_iter()),
+        Value::List(items) => ValueIter::new(lock(items).items.clone().into_iter()),
         Value::Bytes(bytes) => {
             let bytes = lock(bytes).clone();
             ValueIter::new(bytes.into_iter().map(|byte| Value::Int(byte.into())))

@@ -50,7 +50,9 @@ pub(crate) fn register(registry: &Registry) {
         )
         .raw_function_sig(
             "from_bytes",
-            RawSig::new().param("data", "bytes").returns("T"),
+            RawSig::new()
+                .param("data", TypeDesc::BYTES)
+                .returns(TypeDesc::T),
             |cx, args| {
                 let [Value::Bytes(data)] = args else {
                     return Err(RuntimeError::new(
@@ -64,7 +66,7 @@ pub(crate) fn register(registry: &Registry) {
         .raw_function_sig(
             "size_of_val",
             RawSig::new()
-                .param("value", "any")
+                .param("value", TypeDesc::ANY)
                 .returns(TypeDesc::of::<i64>()),
             |cx, args| {
                 let [Value::Adt(adt)] = args else {
@@ -78,7 +80,7 @@ pub(crate) fn register(registry: &Registry) {
         .raw_function_sig(
             "to_bytes",
             RawSig::new()
-                .param("value", "any")
+                .param("value", TypeDesc::ANY)
                 .returns(TypeDesc::of::<Vec<u8>>()),
             struct_to_bytes,
         );
@@ -92,9 +94,9 @@ pub(crate) fn register(registry: &Registry) {
 #[cfg(feature = "mem-native")]
 fn register_native(registry: &Registry) {
     registry.module("std::mem").ty::<Error>();
-    registry
-        .module("std::mem")
-        .repr_enum("Protection", &[("Read", 1), ("Write", 2), ("Execute", 4)])
+    let mut mem = registry.module("std::mem");
+    let protection = mem.repr_enum_type("Protection", &[("Read", 1), ("Write", 2), ("Execute", 4)]);
+    mem
         // Ok is XurPtr (not Facet), so Result<XurPtr, _> isn't convertible; a rare
         // OS allocation failure raises (with the system message).
         .named_function("alloc_page", &["size"], |size: usize| -> Raise<XurPtr> {
@@ -107,9 +109,16 @@ fn register_native(registry: &Registry) {
         .raw_function_sig(
             "protect",
             RawSig::new()
-                .param("addr", "ptr")
-                .param("size", "usize")
-                .param("mode", "Protection | i64 | str"),
+                .param("addr", TypeDesc::PTR)
+                .param("size", TypeDesc::of::<usize>())
+                .param(
+                    "mode",
+                    TypeDesc::union([
+                        TypeDesc::Native(protection),
+                        TypeDesc::of::<i64>(),
+                        TypeDesc::STR,
+                    ]),
+                ),
             protect_page,
         )
         .named_function(
@@ -145,10 +154,22 @@ fn register_native(registry: &Registry) {
     #[cfg(feature = "re-demangle")]
     registry
         .module("std::mem")
-        .raw_function_sig("scan", scan_sig().returns("Option<ptr | i64>"), scan_first)
+        .raw_function_sig(
+            "scan",
+            scan_sig().returns(TypeDesc::option(TypeDesc::union([
+                TypeDesc::PTR,
+                TypeDesc::of::<i64>(),
+            ]))),
+            scan_first,
+        )
         .raw_function_sig(
             "scan_all",
-            scan_sig().returns("list<ptr | i64>").lsp(XurType::LIST),
+            scan_sig()
+                .returns(TypeDesc::list(TypeDesc::union([
+                    TypeDesc::PTR,
+                    TypeDesc::of::<i64>(),
+                ])))
+                .lsp(XurType::LIST),
             scan_all,
         );
 }
@@ -357,11 +378,16 @@ mod platform {
 /// `scan`'s and `scan_all`'s parameters: `(ptr, size, pattern)`, or
 /// `(bytes, pattern)` to search a buffer.
 #[cfg(all(feature = "re-demangle", feature = "mem-native"))]
+/// `(addr: ptr, size: usize, pattern: str)` scans memory;
+/// `(data: bytes, pattern: str)` scans a buffer.
 fn scan_sig() -> RawSig {
     RawSig::new()
-        .param("addr", "ptr | bytes")
-        .param("size", "usize")
-        .param("pattern", "str")
+        .param("addr", TypeDesc::union([TypeDesc::PTR, TypeDesc::BYTES]))
+        .param(
+            "size_or_pattern",
+            TypeDesc::union([TypeDesc::of::<usize>(), TypeDesc::STR]),
+        )
+        .optional("pattern", TypeDesc::STR)
 }
 
 #[cfg(all(feature = "re-demangle", feature = "mem-native"))]

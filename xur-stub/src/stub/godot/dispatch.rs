@@ -1,10 +1,11 @@
 //! Main-thread dispatch — queue or synchronously call closures on the game thread.
 
+use xur_runtime::TypeDesc;
 use xur_runtime::registry::{ModuleBuilder, RawSig};
 use xur_runtime::{RuntimeError, Value};
 
 pub(super) fn register(m: &mut ModuleBuilder<'_>) {
-    let dispatch = RawSig::new().param("callback", "fn()");
+    let dispatch = RawSig::new().param("callback", TypeDesc::func([], TypeDesc::UNIT));
     m.raw_function_sig("dispatch", dispatch, |cx, args| {
         let [callback] = args else {
             return Err(RuntimeError::new("`dispatch` takes a callback"));
@@ -25,7 +26,9 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
         Ok(Value::Unit)
     });
 
-    let dispatch_call = RawSig::new().param("callback", "fn() -> T").returns("T");
+    let dispatch_call = RawSig::new()
+        .param("callback", TypeDesc::func([], TypeDesc::T))
+        .returns(TypeDesc::T);
     m.raw_function_sig("dispatch_call", dispatch_call, |cx, args| {
         let [callback] = args else {
             return Err(RuntimeError::new("`dispatch_call` takes a callback"));

@@ -5,6 +5,7 @@ use xur_runtime::{BuiltinType, Record, Registry, RunResult, RuntimeError, Value}
 use xur_span::Symbol;
 
 use crate::option;
+use xur_runtime::TypeDesc;
 
 fn sym(name: &str) -> Symbol {
     Symbol::intern(name)
@@ -15,7 +16,9 @@ pub(crate) fn register(registry: &Registry) {
         .builtin(BuiltinType::Record)
         .raw_method_sig(
             "get_field",
-            RawSig::new().param("name", "str").returns("Option<any>"),
+            RawSig::new()
+                .param("name", TypeDesc::STR)
+                .returns(TypeDesc::option(TypeDesc::ANY)),
             |cx, args| {
                 let (record, [Value::Str(name)]) = receiver(args)? else {
                     return Err(RuntimeError::new("`get_field` takes a field name string"));
@@ -26,9 +29,9 @@ pub(crate) fn register(registry: &Registry) {
         .raw_method_sig(
             "set_field",
             RawSig::new()
-                .param("name", "str")
-                .param("value", "any")
-                .returns("record")
+                .param("name", TypeDesc::STR)
+                .param("value", TypeDesc::ANY)
+                .returns(TypeDesc::RECORD)
                 .lsp(XurType::Record),
             |_, args| {
                 let (record, [Value::Str(name), value]) = receiver(args)? else {
@@ -51,7 +54,9 @@ pub(crate) fn register(registry: &Registry) {
         )
         .raw_method_sig(
             "get_method",
-            RawSig::new().param("name", "str").returns("Option<fn>"),
+            RawSig::new()
+                .param("name", TypeDesc::STR)
+                .returns(TypeDesc::option(TypeDesc::callback(TypeDesc::Unknown))),
             |cx, args| {
                 let (record, [Value::Str(name)]) = receiver(args)? else {
                     return Err(RuntimeError::new("`get_method` takes a method name string"));
@@ -63,9 +68,9 @@ pub(crate) fn register(registry: &Registry) {
         .raw_method_sig(
             "set_method",
             RawSig::new()
-                .param("name", "str")
-                .param("func", "fn")
-                .returns("record")
+                .param("name", TypeDesc::STR)
+                .param("func", TypeDesc::callback(TypeDesc::Unknown))
+                .returns(TypeDesc::RECORD)
                 .lsp(XurType::Record),
             |_, args| {
                 let (record, [Value::Str(name), value]) = receiver(args)? else {
@@ -95,7 +100,7 @@ pub(crate) fn register(registry: &Registry) {
         .raw_method_sig(
             "fields",
             RawSig::new()
-                .returns("list<str>")
+                .returns(TypeDesc::list(TypeDesc::STR))
                 .lsp(XurType::list::<String>()),
             |_, args| {
                 let (record, []) = receiver(args)? else {

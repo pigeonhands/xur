@@ -100,9 +100,9 @@ impl Interp<'_> {
                 Some(Value::Float(float_arith(op, *a, *b)))
             }
             (Add, Value::Str(a), Value::Str(b)) => Some(Value::str(&format!("{a}{b}"))),
-            (Add, Value::List(a), Value::List(b)) => {
-                Some(Value::list([lock(a).clone(), lock(b).clone()].concat()))
-            }
+            (Add, Value::List(a), Value::List(b)) => Some(Value::list(
+                [lock(a).items.clone(), lock(b).items.clone()].concat(),
+            )),
             (Add, Value::Bytes(a), Value::Bytes(b)) => {
                 Some(Value::bytes([lock(a).clone(), lock(b).clone()].concat()))
             }
@@ -321,10 +321,16 @@ pub(crate) fn index(base: &Value, index: &Value) -> RunResult<Value> {
     }
 }
 
-pub(crate) fn set_index(base: &Value, index: &Value, value: Value) -> RunResult<()> {
+pub(crate) fn set_index(
+    interp: &crate::interp::Interp,
+    base: &Value,
+    index: &Value,
+    value: Value,
+) -> RunResult<()> {
     match (base, index) {
-        (Value::List(items), Value::Int(i)) => {
-            let mut items = lock(items);
+        (Value::List(list), Value::Int(i)) => {
+            let value = interp.admit(list, value)?;
+            let mut items = lock(list);
             let idx = i.to_i64().ok_or_else(|| out_of_range(*i, items.len()))?;
             let i = position(idx, items.len())?;
             items[i] = value;

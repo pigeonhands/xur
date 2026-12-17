@@ -697,12 +697,41 @@ extern "C" fn index_heap(
 /// operands are passed as trampoline cells — base, index, value — and the
 /// base mutates through its shared `Arc`, so there is no result; a raise is
 /// handled as in [`binary`].
-extern "C" fn set_index(args: *const i64, kinds: *const u32, n: u32, out: *mut u8) -> u8 {
-    // SAFETY: `args`/`kinds` point at `n` (== 3) valid cells, a heap cell at
-    // a live `*const Value`, as the JIT's marshalling guarantees.
+extern "C" fn set_index(
+    interp: *mut u8,
+    args: *const i64,
+    kinds: *const u32,
+    n: u32,
+    out: *mut u8,
+) -> u8 {
+    // SAFETY: `interp` is the live `*mut Interp`; `args`/`kinds` point at
+    // `n` (== 3) valid cells, a heap cell at a live `*const Value`, as the
+    // JIT's marshalling guarantees.
+    let interp = unsafe { &*(interp as *const Interp) };
     let vals = unsafe { rebuild_args(args, kinds, n) };
-    match crate::ops::set_index(&vals[0], &vals[1], vals[2].clone()) {
+    match crate::ops::set_index(interp, &vals[0], &vals[1], vals[2].clone()) {
         Ok(()) => 1,
+        Err(e) => {
+            // SAFETY: `out` is the caller's result slot; it returns at once.
+            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+            0
+        }
+    }
+}
+
+/// Checks the heap value at `value` against the type at `ty`, as a written
+/// type is checked in the VM. Compiled code checks only types a check can't
+/// coerce into, so a match leaves the value as it is; a mismatch raises as
+/// in [`binary`].
+extern "C" fn check_type(interp: *mut u8, ty: *const u8, value: *const u8, out: *mut u8) -> u8 {
+    // SAFETY: `interp` is the live `*mut Interp`; `ty` points at an
+    // `RtType` the JIT keeps as long as its code; `value` is a live borrowed
+    // `*const Value`.
+    let interp = unsafe { &*(interp as *const Interp) };
+    let ty = unsafe { &*(ty as *const xur_resolve::RtType) };
+    let value = unsafe { &*(value as *const Value) };
+    match interp.strict_check_type(value, ty) {
+        Ok(_) => 1,
         Err(e) => {
             // SAFETY: `out` is the caller's result slot; it returns at once.
             unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
@@ -717,6 +746,7 @@ extern "C" fn set_index(args: *const i64, kinds: *const u32, n: u32, out: *mut u
 /// raises as in [`binary`].
 #[allow(clippy::too_many_arguments)]
 extern "C" fn build_collection(
+    interp: *mut u8,
     coll: u32,
     args: *const i64,
     kinds: *const u32,
@@ -726,11 +756,14 @@ extern "C" fn build_collection(
     bit: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: `args`/`kinds` point at `n` valid cells, a heap cell at a live
-    // `*const Value`, as the JIT's marshalling guarantees.
+    // SAFETY: `interp` is the live `*mut Interp`; `args`/`kinds` point at
+    // `n` valid cells, a heap cell at a live `*const Value`, as the JIT's
+    // marshalling guarantees.
+    let interp = unsafe { &*(interp as *const Interp) };
     let items = unsafe { rebuild_args(args, kinds, n) };
     let built = match coll {
-        0 => Ok(Value::list(items)),
+        0 => Ok(Value::list_with(interp.infer_elem(&items), items)),
+        3 => Ok(Value::list(items)),
         1 => Ok(Value::tuple(items)),
         // A map: the cells are interleaved keys and values.
         _ => {
@@ -988,6 +1021,7 @@ pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         (Helper::Index.name(), index as *const u8),
         (Helper::IndexHeap.name(), index_heap as *const u8),
         (Helper::SetIndex.name(), set_index as *const u8),
+        (Helper::CheckType.name(), check_type as *const u8),
         (
             Helper::BuildCollection.name(),
             build_collection as *const u8,

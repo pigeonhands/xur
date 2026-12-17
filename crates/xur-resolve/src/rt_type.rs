@@ -16,9 +16,10 @@ pub enum RtType {
     Any,
     Unit,
     Tuple(Vec<RtType>),
-    /// A list. Only the list itself is checked, not each element, so a
-    /// check doesn't take time proportional to the list's length.
-    List,
+    /// A list of the element type (`Any` for `[_]`, any list). Each list
+    /// knows its element type, so a check compares that rather than the
+    /// elements, in time independent of the list's length.
+    List(Box<RtType>),
     /// A struct or enum defined in Xur, by its definition.
     Adt {
         def: DefId,
@@ -48,7 +49,7 @@ impl std::fmt::Display for RtType {
                 write!(f, "({})", tys.join(", "))
             }
             Self::Ptr => f.write_str("*_"),
-            Self::List => f.write_str("[_]"),
+            Self::List(elem) => write!(f, "[{elem}]"),
             Self::Adt { name, .. } | Self::Native { name, .. } => f.write_str(name),
             Self::Fn { params, ret } => {
                 let params: Vec<_> = params.iter().map(ToString::to_string).collect();

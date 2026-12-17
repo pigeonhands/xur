@@ -35,7 +35,7 @@ pub(crate) fn register(registry: &Registry) {
             .raw_function_sig(
                 "type_name",
                 RawSig::new()
-                    .param("value", "any")
+                    .param("value", TypeDesc::ANY)
                     .returns(TypeDesc::of::<String>()),
                 |cx, args| {
                     let [value] = args else {
@@ -47,8 +47,8 @@ pub(crate) fn register(registry: &Registry) {
             .raw_function_sig(
                 "fields",
                 RawSig::new()
-                    .param("value", "any")
-                    .returns("list<str>")
+                    .param("value", TypeDesc::ANY)
+                    .returns(TypeDesc::list(TypeDesc::STR))
                     .lsp(XurType::list::<String>()),
                 |cx, args| {
                     let [value] = args else {
@@ -60,8 +60,8 @@ pub(crate) fn register(registry: &Registry) {
             .raw_function_sig(
                 "has_field",
                 RawSig::new()
-                    .param("value", "any")
-                    .param("name", "str")
+                    .param("value", TypeDesc::ANY)
+                    .param("name", TypeDesc::STR)
                     .returns(TypeDesc::of::<bool>()),
                 |cx, args| {
                     let [value, Value::Str(name)] = args else {
@@ -73,9 +73,9 @@ pub(crate) fn register(registry: &Registry) {
             .raw_function_sig(
                 "get",
                 RawSig::new()
-                    .param("value", "any")
-                    .param("name", "str")
-                    .returns("any"),
+                    .param("value", TypeDesc::ANY)
+                    .param("name", TypeDesc::STR)
+                    .returns(TypeDesc::ANY),
                 |cx, args| {
                     let [value, Value::Str(name)] = args else {
                         return arity("get", "value, name");
@@ -86,9 +86,9 @@ pub(crate) fn register(registry: &Registry) {
             .raw_function_sig(
                 "try_get",
                 RawSig::new()
-                    .param("value", "any")
-                    .param("name", "str")
-                    .returns("Option<any>"),
+                    .param("value", TypeDesc::ANY)
+                    .param("name", TypeDesc::STR)
+                    .returns(TypeDesc::option(TypeDesc::ANY)),
                 |cx, args| {
                     let [value, Value::Str(name)] = args else {
                         return arity("try_get", "value, name");
@@ -103,10 +103,10 @@ pub(crate) fn register(registry: &Registry) {
             .raw_function_sig(
                 "set",
                 RawSig::new()
-                    .param("value", "T")
-                    .param("name", "str")
-                    .param("new_value", "any")
-                    .returns("T"),
+                    .param("value", TypeDesc::T)
+                    .param("name", TypeDesc::STR)
+                    .param("new_value", TypeDesc::ANY)
+                    .returns(TypeDesc::T),
                 |cx, args| {
                     let [value, Value::Str(name), new] = args else {
                         return arity("set", "value, name, new_value");
@@ -116,7 +116,9 @@ pub(crate) fn register(registry: &Registry) {
             )
             .raw_function_sig(
                 "variant",
-                RawSig::new().param("value", "any").returns("Option<str>"),
+                RawSig::new()
+                    .param("value", TypeDesc::ANY)
+                    .returns(TypeDesc::option(TypeDesc::STR)),
                 |cx, args| {
                     let [value] = args else {
                         return arity("variant", "value");
@@ -127,8 +129,8 @@ pub(crate) fn register(registry: &Registry) {
             .raw_function_sig(
                 "methods",
                 RawSig::new()
-                    .param("value", "any")
-                    .returns("list<str>")
+                    .param("value", TypeDesc::ANY)
+                    .returns(TypeDesc::list(TypeDesc::STR))
                     .lsp(XurType::list::<String>()),
                 |cx, args| {
                     let [value] = args else {
@@ -140,8 +142,8 @@ pub(crate) fn register(registry: &Registry) {
             .raw_function_sig(
                 "has_method",
                 RawSig::new()
-                    .param("value", "any")
-                    .param("name", "str")
+                    .param("value", TypeDesc::ANY)
+                    .param("name", TypeDesc::STR)
                     .returns(TypeDesc::of::<bool>()),
                 |cx, args| {
                     let [value, Value::Str(name)] = args else {
@@ -153,10 +155,10 @@ pub(crate) fn register(registry: &Registry) {
             .raw_function_sig(
                 "call",
                 RawSig::new()
-                    .param("value", "any")
-                    .param("name", "str")
-                    .param("args", "list<any>")
-                    .returns("any"),
+                    .param("value", TypeDesc::ANY)
+                    .param("name", TypeDesc::STR)
+                    .param("args", TypeDesc::list(TypeDesc::ANY))
+                    .returns(TypeDesc::ANY),
                 |cx, args| {
                     let [receiver, Value::Str(name), Value::List(call_args)] = args else {
                         return arity("call", "value, name, [args]");

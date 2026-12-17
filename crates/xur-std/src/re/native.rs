@@ -18,7 +18,7 @@ use crate::{error_text, result};
 /// `(data: bytes) -> Result<T, str>`.
 pub(super) fn bytes_sig<T: Facet<'static>>(name: &'static str) -> RawSig {
     RawSig::new()
-        .param(name, "bytes")
+        .param(name, TypeDesc::BYTES)
         .returns(TypeDesc::of::<Result<T, String>>())
 }
 
@@ -26,7 +26,7 @@ pub(super) fn bytes_sig<T: Facet<'static>>(name: &'static str) -> RawSig {
 /// `(path: str) -> Result<T, str>`.
 pub(super) fn path_sig<T: Facet<'static>>() -> RawSig {
     RawSig::new()
-        .param("path", "str")
+        .param("path", TypeDesc::STR)
         .returns(TypeDesc::of::<Result<T, String>>())
 }
 

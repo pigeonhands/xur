@@ -1,5 +1,6 @@
 //! Lifecycle pump and frame callbacks.
 
+use xur_runtime::TypeDesc;
 use xur_runtime::registry::{ModuleBuilder, RawSig};
 use xur_runtime::{RuntimeError, Value};
 
@@ -25,7 +26,7 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
         },
     );
 
-    let on_process = RawSig::new().param("callback", "fn()");
+    let on_process = RawSig::new().param("callback", TypeDesc::func([], TypeDesc::UNIT));
     m.raw_function_sig("on_process", on_process, |cx, args| {
         let [callback] = args else {
             return Err(RuntimeError::new("`on_process` takes a callback"));

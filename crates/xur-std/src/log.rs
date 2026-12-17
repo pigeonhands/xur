@@ -435,7 +435,7 @@ fn init_subscriber_envfilter(config: &SubscriberConfig) -> RunResult<()> {
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::log", |module| {
         // subscriber() — returns a new SubscriberBuilder with defaults.
-        module.repr_enum(
+        let level = module.repr_enum_type(
             "Level",
             &[
                 ("Trace", LEVEL_TRACE),
@@ -451,7 +451,10 @@ pub(crate) fn register(registry: &Registry) {
             .raw_method_sig(
                 "with_max_level",
                 RawSig::new()
-                    .param("level", "Level | str")
+                    .param(
+                        "level",
+                        TypeDesc::union([TypeDesc::Native(level), TypeDesc::STR]),
+                    )
                     .returns(TypeDesc::of::<SubscriberBuilder>()),
                 |cx, args| {
                     let level = level_string(cx, args, 1)?;
@@ -513,7 +516,11 @@ pub(crate) fn register(registry: &Registry) {
         });
 
         // Log functions: trace, debug, info, warn, error.
-        let message = || RawSig::new().param("format", "str").rest("args", "any");
+        let message = || {
+            RawSig::new()
+                .param("format", TypeDesc::STR)
+                .rest("args", TypeDesc::ANY)
+        };
         module.raw_function_sig("trace", message(), |cx, args| {
             let msg = log_message(cx, args)?;
             tracing::trace!("{}", msg);

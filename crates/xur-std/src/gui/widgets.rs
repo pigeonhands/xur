@@ -12,6 +12,7 @@ use xur_runtime::registry::{Context, ModuleBuilder, RawSig};
 use xur_runtime::{Registry, RuntimeError, Value, XurStr};
 
 use super::types::{EguiCtx, EguiUi, Texture, with_ctx, with_ui};
+use xur_runtime::TypeDesc;
 
 static TEXTURES: Mutex<Option<HashMap<u64, TextureHandle>>> = Mutex::new(None);
 
@@ -32,9 +33,12 @@ pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'
     ty.raw_method_sig(
         "window",
         RawSig::new()
-            .param("title", "str")
-            .param("body", "fn(Ui) -> T")
-            .returns("Option<T>"),
+            .param("title", TypeDesc::STR)
+            .param(
+                "body",
+                TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::T),
+            )
+            .returns(TypeDesc::option(TypeDesc::T)),
         |cx, args| {
             let [this, Value::Str(title), body] = args else {
                 return Err(RuntimeError::new(
@@ -76,10 +80,13 @@ pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'
     ty.raw_method_sig(
         "window_sized",
         RawSig::new()
-            .param("title", "str")
-            .param("width", "f64")
-            .param("body", "fn(Ui) -> T")
-            .returns("Option<T>"),
+            .param("title", TypeDesc::STR)
+            .param("width", TypeDesc::of::<f64>())
+            .param(
+                "body",
+                TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::T),
+            )
+            .returns(TypeDesc::option(TypeDesc::T)),
         |cx, args| {
             let [this, Value::Str(title), Value::Float(width), body] = args else {
                 return Err(RuntimeError::new(
@@ -253,7 +260,12 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
 
     ty.raw_method_sig(
         "horizontal",
-        RawSig::new().param("body", "fn(Ui) -> T").returns("T"),
+        RawSig::new()
+            .param(
+                "body",
+                TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::T),
+            )
+            .returns(TypeDesc::T),
         |cx, args| {
             let [this, body] = args else {
                 return Err(RuntimeError::new("`horizontal` takes a function"));
@@ -283,7 +295,12 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
 
     ty.raw_method_sig(
         "vertical",
-        RawSig::new().param("body", "fn(Ui) -> T").returns("T"),
+        RawSig::new()
+            .param(
+                "body",
+                TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::T),
+            )
+            .returns(TypeDesc::T),
         |cx, args| {
             let [this, body] = args else {
                 return Err(RuntimeError::new("`vertical` takes a function"));
@@ -314,9 +331,12 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
     ty.raw_method_sig(
         "collapsing",
         RawSig::new()
-            .param("heading", "str")
-            .param("body", "fn(Ui) -> T")
-            .returns("Option<T>"),
+            .param("heading", TypeDesc::STR)
+            .param(
+                "body",
+                TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::T),
+            )
+            .returns(TypeDesc::option(TypeDesc::T)),
         |cx, args| {
             let [this, Value::Str(heading), body] = args else {
                 return Err(RuntimeError::new(
@@ -351,9 +371,12 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
     ty.raw_method_sig(
         "hover_text",
         RawSig::new()
-            .param("tip", "str")
-            .param("body", "fn(Ui) -> T")
-            .returns("T"),
+            .param("tip", TypeDesc::STR)
+            .param(
+                "body",
+                TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::T),
+            )
+            .returns(TypeDesc::T),
         |cx, args| {
             let [this, Value::Str(tip), body] = args else {
                 return Err(RuntimeError::new("`hover_text` takes (tip: str, body: fn)"));
@@ -394,10 +417,10 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
     ty.raw_method_sig(
         "scroll",
         RawSig::new()
-            .optional("id", "str")
-            .optional("max_height", "f64")
-            .param("body", "fn(Ui) -> T")
-            .returns("T"),
+            .optional("id", TypeDesc::STR)
+            .optional("max_height", TypeDesc::of::<f64>())
+            .param("body", TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::T))
+            .returns(TypeDesc::T),
         |cx, args| {
             let cx_ptr = cx as *mut dyn xur_runtime::registry::Context;
             let (this_val, id_salt, max_height, body_fn) = match args {
@@ -444,10 +467,13 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
     ty.raw_method_sig(
         "grid",
         RawSig::new()
-            .param("id", "str")
-            .param("columns", "i64")
-            .param("body", "fn(Ui) -> T")
-            .returns("T"),
+            .param("id", TypeDesc::STR)
+            .param("columns", TypeDesc::of::<i64>())
+            .param(
+                "body",
+                TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::T),
+            )
+            .returns(TypeDesc::T),
         |cx, args| {
             let [this, Value::Str(id), Value::Int(cols), body] = args else {
                 return Err(RuntimeError::new(
