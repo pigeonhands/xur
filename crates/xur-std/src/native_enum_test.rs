@@ -41,7 +41,16 @@ struct ShapeStruct {
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::test::native_enum", |m| {
-        m.ty::<TyEnum>();
+        // A method on a reflected enum held natively (`TyEnum` is `Clone`, so
+        // it lives as `Value::NativeEnum`) — dispatches via the enum's
+        // `type_function`, receiver read from the live value.
+        m.ty::<TyEnum>().method("tag", |e: &TyEnum| -> String {
+            match e {
+                TyEnum::Alpha => "alpha".to_owned(),
+                TyEnum::Beta(_) => "beta".to_owned(),
+                TyEnum::Gamma(_) => "gamma".to_owned(),
+            }
+        });
         // `ShapeEnum` is not `Clone`, so it is registered by shape.
         m.reflect_type(ShapeEnum::SHAPE.type_identifier, ShapeEnum::SHAPE);
         m.ty::<TyStruct>();

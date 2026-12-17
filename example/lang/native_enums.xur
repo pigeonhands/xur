@@ -74,6 +74,12 @@ fn test_ty_enum() {
     assert::is_eq(rg, 42);
 
     io::println("  ty matching: OK");
+
+    // A reflected enum held natively dispatches methods too.
+    assert::is_eq(a.tag(), "alpha");
+    assert::is_eq(b.tag(), "beta");
+    assert::is_eq(g.tag(), "gamma");
+    io::println("  ty enum methods: OK");
 }
 
 // Reflected structs are held as the live Rust value too: scripts construct
