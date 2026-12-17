@@ -25,10 +25,10 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 hooking = { workspace = true, optional = true }
 hao-runtime = { workspace = true, optional = true }
-hao-mono-unity = { version = "0.0.1", optional = true }
+hao-mono-unity = { version = "0.0.2", optional = true }
 libloading = { version = "0.9", optional = true }
 unrealkit = { workspace = true, optional = true }
-hao-egui-overlay = { version = "0.1.3", optional = true }
+hao-egui-overlay = { version = "0.1.4", optional = true }
 rust_decimal = "1.43.0"
 
 # The crash handler (crash_signal_handler) and the few other Unix-only paths use
@@ -39,7 +39,7 @@ rust_decimal = "1.43.0"
 # default features, which a Windows build turns off.
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
-procodile = { version = "0.3.4" }
+procodile = { version = "0.3.8" }
 
 [features]
 # Start the stub when it's loaded (the #[ctor] initializer). Off for xur-doc,

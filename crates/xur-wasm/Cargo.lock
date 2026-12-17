@@ -451,9 +451,9 @@ dependencies = [
 
 [[package]]
 name = "hao"
-version = "0.0.24"
+version = "0.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dabe530874a55c2c78b7da635f4cd10a4be186129e5659be4961d88bd1b553bf"
+checksum = "b57ba0915b2e47c26336775648b69d182c728904aacfad4cae252a35eea11614"
 dependencies = [
  "bitflags",
  "facet",
@@ -466,9 +466,9 @@ dependencies = [
 
 [[package]]
 name = "hao-deob"
-version = "0.0.4"
+version = "0.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad5255de509078338535301b3d9f3378260a4f989d5278c0f8a2d5ff8a3328c3"
+checksum = "ee91139d04b70e88bad8bebc21fc2565d4841149729776d3482968a35692ff06"
 dependencies = [
  "facet",
  "flate2",
@@ -479,9 +479,9 @@ dependencies = [
 
 [[package]]
 name = "hao-il2cpp"
-version = "0.0.19"
+version = "0.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d13b8353a476eae9dd29337cfdc8855b66a07b91b13ab83b895b3a9d487b88be"
+checksum = "84c90a695ccaa22fd3dce22d9fba4f44ac6b12d28c6bc56f6eff59ee928b0e90"
 dependencies = [
  "facet",
  "hao",
@@ -491,9 +491,9 @@ dependencies = [
 
 [[package]]
 name = "hao-macros"
-version = "0.0.2"
+version = "0.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80c382cd39eb6521488f53052bf87f828cfcf39ebee45e050904102692dade96"
+checksum = "a2620c7f6693871462496942a04a1b2d9628d25083c6d5a52bd90037336a2570"
 dependencies = [
  "darling",
  "proc-macro2",
@@ -503,9 +503,9 @@ dependencies = [
 
 [[package]]
 name = "hao-obf"
-version = "0.0.4"
+version = "0.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46c2000dbe80291b625f457af53afbc35fb0103160b7320b107e0dc234353f20"
+checksum = "a7ba2e2dbe54388d358c8fdbe0fc6392985b9b7222f9992568b47323258132ef"
 dependencies = [
  "facet",
  "hao",
@@ -514,9 +514,9 @@ dependencies = [
 
 [[package]]
 name = "hao-vm"
-version = "0.0.4"
+version = "0.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7621f816ddce94363c55d18ab60372dfb54c6e934605349999c80b207daef39"
+checksum = "67b6e4c7f77e10f4833c736c0cef8b2fc382697429022ebc6be5a795478577b9"
 dependencies = [
  "facet",
  "flate2",
@@ -750,9 +750,9 @@ dependencies = [
 
 [[package]]
 name = "pewter"
-version = "0.0.13"
+version = "0.0.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6246c4b6092ee048a456c0eaf913f470c00e0e322398565b1999eaf51a88170"
+checksum = "d8e105115fecbeebf0e5776d8fe5d4717154cbb91208ae9e1415935793312169"
 dependencies = [
  "bitflags",
  "facet",
@@ -1377,7 +1377,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "xur"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "xur-ast",
  "xur-bytecode",
@@ -1392,7 +1392,7 @@ dependencies = [
 
 [[package]]
 name = "xur-ast"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "strum 0.27.2",
  "xur-span",
@@ -1400,7 +1400,7 @@ dependencies = [
 
 [[package]]
 name = "xur-bytecode"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "xur-ast",
  "xur-resolve",
@@ -1409,7 +1409,7 @@ dependencies = [
 
 [[package]]
 name = "xur-errors"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "ariadne",
  "xur-span",
@@ -1417,7 +1417,7 @@ dependencies = [
 
 [[package]]
 name = "xur-macros"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1425,7 +1425,7 @@ dependencies = [
 
 [[package]]
 name = "xur-parser"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "strum 0.27.2",
  "thiserror",
@@ -1437,7 +1437,7 @@ dependencies = [
 
 [[package]]
 name = "xur-resolve"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "strum 0.27.2",
  "xur-ast",
@@ -1449,7 +1449,7 @@ dependencies = [
 
 [[package]]
 name = "xur-runtime"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "dashmap",
  "facet",
@@ -1461,11 +1461,11 @@ dependencies = [
 
 [[package]]
 name = "xur-span"
-version = "0.1.15"
+version = "0.1.16"
 
 [[package]]
 name = "xur-std"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "bitflags",
  "chrono",
@@ -1497,7 +1497,7 @@ dependencies = [
 
 [[package]]
 name = "xur-vm"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "xur-ast",
  "xur-bytecode",
@@ -1509,7 +1509,7 @@ dependencies = [
 
 [[package]]
 name = "xur-wasm"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "chrono",
  "console_error_panic_hook",
