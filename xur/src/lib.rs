@@ -25,6 +25,8 @@ pub use xur_runtime as runtime;
 pub use xur_span as span;
 #[cfg(feature = "std")]
 pub use xur_std as std;
+#[cfg(feature = "types")]
+pub use xur_types as types;
 #[cfg(feature = "vm")]
 pub use xur_vm as vm;
 

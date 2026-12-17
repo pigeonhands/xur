@@ -27,9 +27,26 @@ pub enum Command {
         /// Needs the `jit` feature; a no-op (with a note) in a build without it.
         #[arg(long)]
         jit_events: bool,
+        /// Type-check the program first, as `xur check` does, reporting
+        /// type errors as warnings; it still runs.
+        #[arg(long)]
+        checked: bool,
         /// Arguments passed to the program as `std::argv()`.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+    /// Check a program's types without running it: values of the wrong
+    /// type where a type is written, unknown methods and fields, wrong
+    /// argument counts, and calls of values that aren't functions.
+    Check {
+        /// The root `.xur` file, or a directory (checks `main.xur` inside
+        /// it). Defaults to `main.xur` in the current directory.
+        file: Option<PathBuf>,
+        /// Also report what is suspicious rather than sure to fail: a
+        /// variable without a written type given a value of a different
+        /// type, and branches or list elements of different types.
+        #[arg(long)]
+        strict: bool,
     },
     /// Start an interactive REPL (read-eval-print loop).
     Repl,

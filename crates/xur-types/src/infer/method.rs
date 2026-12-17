@@ -293,7 +293,9 @@ impl FnCtxt<'_, '_> {
 /// likely misspelling: a few edits away, or the same but for case.
 pub(crate) fn similar(name: &str, candidates: Vec<String>) -> Option<String> {
     let lower = name.to_lowercase();
-    let limit = (name.chars().count() / 3).max(1);
+    // Any two short names are a few edits apart; only longer ones are
+    // misspellings of each other.
+    let limit = name.chars().count() / 3;
     candidates
         .into_iter()
         .filter(|c| c != name)

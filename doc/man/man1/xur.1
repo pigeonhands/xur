@@ -4,9 +4,14 @@ xur \- run and inspect Xur programs
 .SH SYNOPSIS
 .B xur run
 .RB [ \-\-no\-trace ]
+.RB [ \-\-checked ]
 .RI [ file ]
 .RB [ \-\- ]
 .RI [ args... ]
+.br
+.B xur check
+.RB [ \-\-strict ]
+.RI [ file ]
 .br
 .B xur debug tokens
 .I file
@@ -103,6 +108,41 @@ one to the interpreter \(em a debugging view of the JIT's decisions. Requires a
 build with the
 .B jit
 feature; without it, the flag only notes that it has no effect.
+.TP
+.B \-\-checked
+Type-check the program first, as
+.B check
+does, printing type errors as warnings; the program still runs.
+Off by default: checking adds to every start-up (about 20 ms on a 7,000-line
+program).
+.RE
+.TP
+.B check \fR[\fB\-\-strict\fR] [\fIfile\fR]
+Type-check the program rooted at
+.I file
+(found as for
+.BR run )
+without running it, and exit with status 1 if it has type errors.
+Reported are only mistakes the program is sure to hit when it reaches them:
+a value of the wrong type where a type is written (a parameter, return type,
+annotated
+.BR let ,
+struct field or constant, compared deeply, so
+.B let xs: [i64] = [\(dqa\(dq]
+is an error), a method or field the value's type doesn't have (with the
+closest name when one is a likely misspelling), the wrong number of
+arguments, and calling a value that isn't a function.
+What the runtime converts is allowed: any integer width for another, a
+.B repr
+enum for an integer, a record for a struct, and any float width for another.
+Variables without a written type take values of any type.
+.RS
+.TP
+.B \-\-strict
+Also report what is suspicious rather than sure to fail: a variable without
+a written type given a value of another type than its first, and
+.BR if / match
+branches or list elements of different types.
 .RE
 .TP
 .B debug tokens \fIfile\fR
@@ -305,6 +345,14 @@ xur run example/main.xur
 .fi
 .RE
 .PP
+Check its types without running it:
+.PP
+.RS
+.nf
+xur check example/main.xur
+.fi
+.RE
+.PP
 Inspect a file's tokens:
 .PP
 .RS
@@ -372,7 +420,10 @@ returned
 A compile error, runtime error, or
 .B Err
 from
-.BR main .
+.BR main ;
+for
+.BR check ,
+a type error.
 .SH FILES
 .TP
 .B /tmp/xur-stub.log
