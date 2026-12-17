@@ -681,3 +681,31 @@ fn calling_a_value_that_is_not_a_function_is_reported() {
         ],
     );
 }
+
+#[test]
+fn type_errors_become_diagnostics_with_a_hint_at_a_close_name() {
+    let checked = check(
+        r#"struct P { name: str }
+           fn main() { "a".lne(); P { name: "x" }.nmae; [1].frist(); }"#,
+    );
+    let diags = checked.results.diagnostics(
+        &checked.program,
+        &checked.registry,
+        xur_errors::Level::Warning,
+    );
+    let shown: Vec<_> = diags
+        .iter()
+        .map(|d| {
+            assert_eq!(d.level, xur_errors::Level::Warning);
+            format!("{} [{}] {:?}", d.message, d.labels[0].message, d.notes)
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "no method `lne` on `str` [unknown method] [\"a method with a similar name exists: `len`\"]",
+            "no field `nmae` on `P` [unknown field] [\"a field with a similar name exists: `name`\"]",
+            "no method `frist` on `[i64]` [unknown method] [\"a method with a similar name exists: `first`\"]",
+        ]
+    );
+}

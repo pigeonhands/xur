@@ -13,11 +13,11 @@ path = "src/lib.rs"
 [dependencies]
 facet.workspace = true
 xur-ast.workspace = true
+xur-errors.workspace = true
 xur-resolve.workspace = true
 xur-runtime.workspace = true
 xur-span.workspace = true
 
 [dev-dependencies]
-xur-errors.workspace = true
 xur-span.workspace = true
 xur-std.workspace = true

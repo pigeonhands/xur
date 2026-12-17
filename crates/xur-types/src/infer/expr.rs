@@ -98,11 +98,15 @@ impl FnCtxt<'_, '_> {
                 let name = ident.name.as_str();
                 let ty = self.field_ty(&base, name);
                 if ty.is_unknown() && self.has_no_field(&base, name) {
+                    let base = self.table.shallow(&base);
+                    let similar =
+                        super::method::similar(name, crate::members::field_names(self.env, &base));
                     self.error(
                         ident.span,
                         TypeErrorKind::NoField {
                             base,
                             name: name.to_owned(),
+                            similar,
                         },
                     );
                 }

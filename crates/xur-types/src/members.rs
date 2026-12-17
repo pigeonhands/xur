@@ -65,7 +65,7 @@ pub fn members(
 }
 
 /// The names of the fields of `receiver`.
-fn field_names(env: &Env<'_>, receiver: &Ty) -> Vec<String> {
+pub(crate) fn field_names(env: &Env<'_>, receiver: &Ty) -> Vec<String> {
     match receiver {
         Ty::Adt { def, .. } if matches!(env.resolutions.defs.get(*def).kind, DefKind::Struct) => {
             env.items
@@ -84,7 +84,7 @@ fn field_names(env: &Env<'_>, receiver: &Ty) -> Vec<String> {
 /// The names of the methods `receiver` can be called with: its own and
 /// those every value of its kind has. Functions that take no receiver
 /// (constructors) are left out.
-fn method_names(env: &Env<'_>, receiver: &Ty) -> Vec<String> {
+pub(crate) fn method_names(env: &Env<'_>, receiver: &Ty) -> Vec<String> {
     let registry = env.registry;
     match receiver {
         Ty::Adt { def, .. } => {

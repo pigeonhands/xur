@@ -64,6 +64,10 @@ impl FnCtxt<'_, '_> {
                 self.error(
                     call.seg.ident.span,
                     TypeErrorKind::NoMethod {
+                        similar: similar(
+                            name.as_str(),
+                            crate::members::method_names(self.env, &receiver),
+                        ),
                         receiver: receiver.clone(),
                         name: name.as_str().to_owned(),
                     },
@@ -283,4 +287,51 @@ impl FnCtxt<'_, '_> {
             _ => Ty::Unknown,
         }
     }
+}
+
+/// The one of `candidates` closest to `name`, if it's close enough to be a
+/// likely misspelling: a few edits away, or the same but for case.
+pub(crate) fn similar(name: &str, candidates: Vec<String>) -> Option<String> {
+    let lower = name.to_lowercase();
+    let limit = (name.chars().count() / 3).max(1);
+    candidates
+        .into_iter()
+        .filter(|c| c != name)
+        .map(|c| {
+            let distance = if c.to_lowercase() == lower {
+                0
+            } else {
+                edit_distance(&lower, &c.to_lowercase())
+            };
+            (distance, c)
+        })
+        .filter(|(distance, _)| *distance <= limit)
+        .min()
+        .map(|(_, c)| c)
+}
+
+/// How many single-character insertions, deletions, substitutions and
+/// swaps of neighbours turn `a` into `b`.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    // d[i][j]: the distance between a[..i] and b[..j].
+    let mut d = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let substitute = d[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]);
+            let mut best = substitute.min(d[i - 1][j] + 1).min(d[i][j - 1] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = best;
+        }
+    }
+    d[a.len()][b.len()]
 }

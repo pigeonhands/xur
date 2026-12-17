@@ -45,9 +45,19 @@ pub enum TypeErrorKind {
     Mismatch { expected: Ty, found: Ty },
     /// `receiver.name(..)` where values of type `receiver` have no such
     /// method.
-    NoMethod { receiver: Ty, name: String },
+    NoMethod {
+        receiver: Ty,
+        name: String,
+        /// The method with the closest name, if one is close.
+        similar: Option<String>,
+    },
     /// `base.name` where values of type `base` have no such field.
-    NoField { base: Ty, name: String },
+    NoField {
+        base: Ty,
+        name: String,
+        /// The field with the closest name, if one is close.
+        similar: Option<String>,
+    },
     /// A call of `callee` with `found` arguments, which takes from `min` to
     /// `max` (no limit if `None`).
     ArgCount {
@@ -69,10 +79,10 @@ impl TypeErrorKind {
                 expected.display(cx),
                 found.display(cx)
             ),
-            TypeErrorKind::NoMethod { receiver, name } => {
+            TypeErrorKind::NoMethod { receiver, name, .. } => {
                 format!("no method `{name}` on `{}`", receiver.display(cx))
             }
-            TypeErrorKind::NoField { base, name } => {
+            TypeErrorKind::NoField { base, name, .. } => {
                 format!("no field `{name}` on `{}`", base.display(cx))
             }
             TypeErrorKind::ArgCount {
@@ -95,6 +105,35 @@ impl TypeErrorKind {
             TypeErrorKind::NotCallable { callee } => {
                 format!("a value of type `{}` can't be called", callee.display(cx))
             }
+        }
+    }
+
+    /// What to point at the span with.
+    fn label(&self, cx: &DisplayCx<'_>) -> String {
+        match self {
+            TypeErrorKind::Mismatch { found, .. } => format!("this is `{}`", found.display(cx)),
+            TypeErrorKind::NoMethod { .. } => "unknown method".to_owned(),
+            TypeErrorKind::NoField { .. } => "unknown field".to_owned(),
+            TypeErrorKind::ArgCount { found, .. } => match found {
+                1 => "called with 1 argument".to_owned(),
+                n => format!("called with {n} arguments"),
+            },
+            TypeErrorKind::NotCallable { .. } => "not a function".to_owned(),
+        }
+    }
+
+    /// A hint at the fix, if there is one.
+    fn note(&self) -> Option<String> {
+        match self {
+            TypeErrorKind::NoMethod {
+                similar: Some(similar),
+                ..
+            } => Some(format!("a method with a similar name exists: `{similar}`")),
+            TypeErrorKind::NoField {
+                similar: Some(similar),
+                ..
+            } => Some(format!("a field with a similar name exists: `{similar}`")),
+            _ => None,
         }
     }
 
@@ -148,3 +187,35 @@ impl TypeckResults {
         self.errors.extend(other.errors);
     }
 }
+
+impl TypeckResults {
+    /// The type errors as diagnostics of `level`, in source order. Errors in
+    /// the prelude, which a program can't fix, are left out.
+    pub fn diagnostics(
+        &self,
+        program: &xur_resolve::Program,
+        registry: &xur_runtime::Registry,
+        level: xur_errors::Level,
+    ) -> Vec<xur_errors::Diag> {
+        let cx = DisplayCx {
+            resolutions: program.resolutions(),
+            registry,
+        };
+        let source_map = &program.krate.source_map;
+        self.errors
+            .iter()
+            .filter(|error| source_map.lookup_file(error.span.start).name != PRELUDE_FILE)
+            .map(|error| {
+                let diag = xur_errors::Diag::new(level, error.kind.message(&cx), error.span)
+                    .with_label(error.span, error.kind.label(&cx));
+                match error.kind.note() {
+                    Some(note) => diag.with_note(note),
+                    None => diag,
+                }
+            })
+            .collect()
+    }
+}
+
+/// The name the prelude's source is loaded under.
+const PRELUDE_FILE: &str = "<prelude>";
