@@ -2,10 +2,16 @@
 //!
 //! The bytecode was designed for this: a [`Function`] is already a control-flow
 //! graph of basic blocks over virtual registers, which is how Cranelift's IR is
-//! shaped. It compiles an "integer kernel" — all-i64 functions of arithmetic,
-//! comparisons, control flow, and **direct calls** — and reports
-//! [`JitError::Unsupported`] for everything else, so the VM interprets whatever
-//! the JIT can't handle.
+//! shaped. It compiles a **kernel** of the bytecode: native scalar work
+//! (`i8`..`u64`/`usize`, `f32`/`f64`, `bool`) — arithmetic, comparisons,
+//! bitwise ops, casts — plus control flow, direct and dynamic calls, and the
+//! heap operations it can marshal across a runtime trampoline — field/index/
+//! method access, collection and closure building, collection and
+//! integer-range loops, pattern matching and ADT/record construction, and the
+//! `?` operator. A function that uses anything outside the kernel gets
+//! [`JitError::Unsupported`], so the VM interprets it. Native scalars compile
+//! to real Cranelift IR; every heap value is an opaque cell the compiled code
+//! hands back to the VM through the helper ABI.
 //!
 //! Compilation is **group-wide**: [`Jit::compile_group`] starts from an entry
 //! function and pulls in the transitive set of compilable functions it calls
@@ -43,6 +49,17 @@ pub trait FnSource {
     /// called when a [`JitEmitter`] sink is installed.
     fn name(&self, def: u32) -> String {
         def.to_string()
+    }
+
+    /// The declared types of the fields of the struct/variant constructor
+    /// `ctor`, in order (`None` for a field whose type is absent or
+    /// non-concrete). Used to type an `Adt` construction's field arguments, the
+    /// way a call's arguments are typed from the callee's parameter types — so a
+    /// projected-then-computed field (e.g. `Code(n + 1)`) gets a native type
+    /// instead of being misinferred as heap. Defaults to empty (no seeding); the
+    /// VM overrides it.
+    fn adt_field_types(&self, _ctor: u32) -> Vec<Option<xur_bytecode::RtType>> {
+        Vec::new()
     }
 }
 

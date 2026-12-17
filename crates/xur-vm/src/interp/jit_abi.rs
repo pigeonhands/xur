@@ -2,10 +2,11 @@
 //! registered with Cranelift by the `HELPER_*` names in `xur_jit`.
 
 use super::{Frame, Interp};
+use crate::records::RecordArgs;
 use std::sync::{Arc, Mutex};
-use xur_resolve::DefId;
-use xur_runtime::{Closure, RunResult, RuntimeError, Value};
-use xur_span::Span;
+use xur_resolve::{DefId, NativeTypeId};
+use xur_runtime::{Closure, Record, RunResult, RuntimeError, Value};
+use xur_span::{Span, Symbol};
 
 /// Reads register `reg`'s integer as its raw `i64` bit pattern — the value
 /// for `i64` and narrower, the low 64 bits for `u64`/`usize`. The compiled
@@ -639,6 +640,59 @@ extern "C" fn field_heap(
     }
 }
 
+/// A positional projection `*value.index` (a destructuring bind), dispatched to
+/// the shared `Interp::project`, with a *native* result. Result and raise as in
+/// [`field`].
+extern "C" fn project(
+    interp: *mut u8,
+    value: *const u8,
+    index: u32,
+    result: *mut i64,
+    result_kind: u32,
+    out: *mut u8,
+) -> u8 {
+    // SAFETY: as in `field`.
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*(value as *const Value) };
+    match interp.project(value, index) {
+        Ok(element) => write_native_result(result, result_kind, element, out),
+        Err(e) => {
+            // SAFETY: `out` is the caller's result slot; it returns at once.
+            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+            0
+        }
+    }
+}
+
+/// Like [`project`] but for an *owned heap* element: the owned clone is stored
+/// into spill slot `*slot` (bit `bit` of `*mask` set), as in [`field_heap`]. A
+/// raise leaves the bit clear.
+extern "C" fn project_heap(
+    interp: *mut u8,
+    value: *const u8,
+    index: u32,
+    slot: *mut u8,
+    mask: *mut u64,
+    bit: u32,
+    out: *mut u8,
+) -> u8 {
+    // SAFETY: as in `field`.
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*(value as *const Value) };
+    match interp.project(value, index) {
+        Ok(element) => {
+            // SAFETY: the JIT passes an owned slot + its mask.
+            unsafe { jit_store_slot(slot, mask, bit, element) };
+            1
+        }
+        Err(e) => {
+            // SAFETY: as in `field`.
+            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+            0
+        }
+    }
+}
+
 /// An index read `base[index]`, dispatched to `ops::index` (which produces
 /// the exact out-of-range / wrong-key error). The two operands are passed as
 /// trampoline cells — `base` at cell 0, `index` at cell 1 — and rebuilt into
@@ -732,6 +786,194 @@ extern "C" fn check_type(interp: *mut u8, ty: *const u8, value: *const u8, out: 
     let value = unsafe { &*(value as *const Value) };
     match interp.strict_check_type(value, ty) {
         Ok(_) => 1,
+        Err(e) => {
+            // SAFETY: `out` is the caller's result slot; it returns at once.
+            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+            0
+        }
+    }
+}
+
+/// Builds an owned ADT value `ctor(fields…)` from `n` marshalled field cells
+/// into owned-heap spill slot `*slot` (bit `bit` of `*mask` set). Infallible.
+///
+/// # Safety
+/// `args`/`kinds` point at `n` valid cells (a heap cell at a live `*const
+/// Value`), as the JIT's marshalling guarantees; `slot`/`mask` as in
+/// [`jit_store_slot`].
+extern "C" fn build_adt(
+    ctor: u32,
+    args: *const i64,
+    kinds: *const u32,
+    n: u32,
+    slot: *mut u8,
+    mask: *mut u64,
+    bit: u32,
+) {
+    let fields = unsafe { rebuild_args(args, kinds, n) };
+    let value = Value::adt(DefId::from_u32(ctor), fields);
+    // SAFETY: the JIT passes an owned slot + its mask.
+    unsafe { jit_store_slot(slot, mask, bit, value) };
+}
+
+/// Reads `n` field-name `Symbol` ids from the parallel `names` array the JIT
+/// marshalled alongside a record's value cells.
+///
+/// # Safety
+/// `names` points at `n` valid `u32`s, as the JIT's marshalling guarantees.
+unsafe fn rebuild_names(names: *const u32, n: u32) -> Vec<Symbol> {
+    (0..n as usize)
+        .map(|i| Symbol::from_u32(unsafe { *names.add(i) }))
+        .collect()
+}
+
+/// Builds an owned anonymous record `@{…}` from `n` field-name `Symbol` ids
+/// (`names`) parallel to `n` marshalled value cells, into owned-heap spill slot
+/// `*slot` (bit `bit` of `*mask` set). Infallible (`Record::new` never fails).
+///
+/// # Safety
+/// `names`/`args`/`kinds` point at `n` valid cells (a heap cell at a live
+/// `*const Value`), as the JIT's marshalling guarantees; `slot`/`mask` as in
+/// [`jit_store_slot`].
+extern "C" fn build_record_lit(
+    names: *const u32,
+    args: *const i64,
+    kinds: *const u32,
+    n: u32,
+    slot: *mut u8,
+    mask: *mut u64,
+    bit: u32,
+) {
+    let values = unsafe { rebuild_args(args, kinds, n) };
+    let names = unsafe { rebuild_names(names, n) };
+    let value = Value::record(Record::new(names.into_iter().zip(values).collect()));
+    // SAFETY: the JIT passes an owned slot + its mask.
+    unsafe { jit_store_slot(slot, mask, bit, value) };
+}
+
+/// Builds an owned record of the native type `ty` (of its `variant` when
+/// `has_variant` != 0), via [`Interp::build_record`] — which checks the fields
+/// against the Rust type's shape and raises a mismatch. A null `names` means the
+/// `n` cells are positional; otherwise they pair with the `names` `Symbol` ids.
+/// On success the record is stored into owned-heap spill slot `*slot`.
+///
+/// # Safety
+/// `interp` is the live `*mut Interp`; `names` (when non-null)/`args`/`kinds`
+/// point at `n` valid cells, as the JIT's marshalling guarantees; `slot`/`mask`
+/// as in [`jit_store_slot`]; `out` is the caller's result slot.
+#[allow(clippy::too_many_arguments)]
+extern "C" fn build_record(
+    interp: *mut u8,
+    ty: u32,
+    variant: u32,
+    has_variant: u8,
+    names: *const u32,
+    args: *const i64,
+    kinds: *const u32,
+    n: u32,
+    slot: *mut u8,
+    mask: *mut u64,
+    bit: u32,
+    out: *mut u8,
+) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let values = unsafe { rebuild_args(args, kinds, n) };
+    let args = if names.is_null() {
+        RecordArgs::Positional(values)
+    } else {
+        let names = unsafe { rebuild_names(names, n) };
+        RecordArgs::Named(names.into_iter().zip(values).collect())
+    };
+    let variant = (has_variant != 0).then(|| Symbol::from_u32(variant));
+    match interp.build_record(NativeTypeId(ty), variant, args) {
+        Ok(value) => {
+            // SAFETY: the JIT passes an owned slot + its mask.
+            unsafe { jit_store_slot(slot, mask, bit, value) };
+            1
+        }
+        Err(e) => {
+            // SAFETY: `out` is the caller's result slot; it returns at once.
+            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+            0
+        }
+    }
+}
+
+/// Records a `?` early-return at source span `[start, end)` in the current
+/// frame (`Interp::record_try`), so a JIT-propagated error carries the same
+/// trace as the interpreter. A no-op unless tracing is on.
+///
+/// # Safety
+/// `interp` is the live `*mut Interp` the VM passed for this compiled call.
+extern "C" fn record_try(interp: *mut u8, start: i64, end: i64) {
+    let interp = unsafe { &mut *(interp as *mut Interp) };
+    interp.record_try(Span::new(start as usize, end as usize));
+}
+
+/// The `?` test for a *native* unwrapped inner (`Interp::is_try_unwrap`):
+/// writes the 0/1 flag to `*bool_out`, and when it holds the inner value's bits
+/// to `*inner_out` per `inner_kind`. Raises when `?` is applied to a value whose
+/// type has no `#[try(unwrap)]`.
+///
+/// # Safety
+/// `interp`/`value`/`bool_out`/`inner_out`/`out` are valid as the JIT's `?`
+/// lowering guarantees; `value` is a borrowed `*const Value`.
+#[allow(clippy::too_many_arguments)]
+extern "C" fn is_try_unwrap(
+    interp: *mut u8,
+    value: *const Value,
+    bool_out: *mut i64,
+    inner_out: *mut i64,
+    inner_kind: u32,
+    out: *mut u8,
+) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*value };
+    match interp.is_try_unwrap(value) {
+        Ok((is, inner)) => {
+            // SAFETY: `bool_out` is the JIT's 0/1 flag slot.
+            unsafe { *bool_out = is as i64 };
+            match inner {
+                Some(v) => write_native_result(inner_out, inner_kind, v, out),
+                None => 1,
+            }
+        }
+        Err(e) => {
+            // SAFETY: `out` is the caller's result slot; it returns at once.
+            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+            0
+        }
+    }
+}
+
+/// Like [`is_try_unwrap`] but for an *owned heap* inner: when the flag holds the
+/// inner is stored into owned-heap spill slot `*slot` (bit `bit` of `*mask`
+/// set); a false flag leaves the slot's bit clear.
+///
+/// # Safety
+/// As [`is_try_unwrap`]; `slot`/`mask` as in [`jit_store_slot`].
+#[allow(clippy::too_many_arguments)]
+extern "C" fn is_try_unwrap_heap(
+    interp: *mut u8,
+    value: *const Value,
+    bool_out: *mut i64,
+    slot: *mut u8,
+    mask: *mut u64,
+    bit: u32,
+    out: *mut u8,
+) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*value };
+    match interp.is_try_unwrap(value) {
+        Ok((is, inner)) => {
+            // SAFETY: `bool_out` is the JIT's 0/1 flag slot.
+            unsafe { *bool_out = is as i64 };
+            if let Some(v) = inner {
+                // SAFETY: the JIT passes an owned slot + its mask.
+                unsafe { jit_store_slot(slot, mask, bit, v) };
+            }
+            1
+        }
         Err(e) => {
             // SAFETY: `out` is the caller's result slot; it returns at once.
             unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
@@ -940,6 +1182,55 @@ extern "C" fn drop_values(spill_base: *mut u8, mask: *mut u64) {
     unsafe { *mask = 0 };
 }
 
+/// Pattern-match predicates. Each tests a borrowed `*const Value` and returns
+/// its 0/1 result directly (infallible), delegating to the shared `Interp`
+/// method the interpreter also uses.
+///
+/// # Safety
+/// `interp` is the live `*mut Interp`; `value` is a live borrowed `*const Value`
+/// (a frame register or a live spill slot). Only shared access is taken.
+extern "C" fn is_ctor(interp: *const u8, value: *const u8, ctor: u32) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*(value as *const Value) };
+    interp.is_ctor(value, DefId::from_u32(ctor)) as u8
+}
+
+/// See [`is_ctor`]. # Safety: as in [`is_ctor`].
+extern "C" fn is_tuple(interp: *const u8, value: *const u8, len: u32) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*(value as *const Value) };
+    interp.is_tuple(value, len) as u8
+}
+
+/// See [`is_ctor`]. # Safety: as in [`is_ctor`].
+extern "C" fn is_list(interp: *const u8, value: *const u8, len: u32, at_least: u8) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*(value as *const Value) };
+    interp.is_list(value, len, at_least != 0) as u8
+}
+
+/// See [`is_ctor`]; `variant` is a `Symbol` id, used only when `has_variant`
+/// != 0. # Safety: as in [`is_ctor`].
+extern "C" fn is_record(
+    interp: *const u8,
+    value: *const u8,
+    ty: u32,
+    variant: u32,
+    has_variant: u8,
+) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*(value as *const Value) };
+    let variant = (has_variant != 0).then(|| xur_span::Symbol::from_u32(variant));
+    interp.is_record(value, xur_resolve::NativeTypeId(ty), variant) as u8
+}
+
+/// See [`is_ctor`]. # Safety: as in [`is_ctor`].
+extern "C" fn record_arity(interp: *const u8, value: *const u8, len: u32) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*(value as *const Value) };
+    interp.record_arity(value, len) as u8
+}
+
 /// Rounds `x` half away from zero, matching the `Float::round` builtin
 /// (Rust `f64::round`). Cranelift's `nearest` rounds half to even, so the
 /// JIT emits a call to this for `x.round()`.
@@ -1033,6 +1324,22 @@ pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         (Helper::BuildRange.name(), build_range as *const u8),
         (Helper::CloneSlot.name(), clone_slot as *const u8),
         (Helper::DropValues.name(), drop_values as *const u8),
+        (Helper::Project.name(), project as *const u8),
+        (Helper::ProjectHeap.name(), project_heap as *const u8),
+        (Helper::BuildAdt.name(), build_adt as *const u8),
+        (Helper::BuildRecordLit.name(), build_record_lit as *const u8),
+        (Helper::BuildRecord.name(), build_record as *const u8),
+        (Helper::IsCtor.name(), is_ctor as *const u8),
+        (Helper::IsTuple.name(), is_tuple as *const u8),
+        (Helper::IsList.name(), is_list as *const u8),
+        (Helper::IsRecord.name(), is_record as *const u8),
+        (Helper::RecordArity.name(), record_arity as *const u8),
+        (Helper::RecordTry.name(), record_try as *const u8),
+        (Helper::IsTryUnwrap.name(), is_try_unwrap as *const u8),
+        (
+            Helper::IsTryUnwrapHeap.name(),
+            is_try_unwrap_heap as *const u8,
+        ),
         (Helper::Fround.name(), fround as *const u8),
         (Helper::Frem.name(), frem as *const u8),
         (Helper::Enter.name(), enter as *const u8),

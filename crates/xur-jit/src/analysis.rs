@@ -299,7 +299,14 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 | Terminator::Branch { .. }
                 | Terminator::BranchCmp { .. }
                 | Terminator::Return(_)
+                // `value?`: returns the propagated error after recording the
+                // `?` location, exactly like the interpreter.
+                | Terminator::TryReturn(_)
                 | Terminator::Next { .. }
+                // A failed match and dead-code tails: both raise a catchable
+                // runtime error (see codegen), matching the interpreter.
+                | Terminator::NoMatch
+                | Terminator::Unreachable
         );
         if !term_ok {
             return None;
@@ -329,7 +336,15 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 InstKind::MethodCall { dst, .. }
                 | InstKind::Call { dst, .. }
                 | InstKind::Field { dst, .. }
-                | InstKind::Index { dst, .. } => Some(dst),
+                | InstKind::Index { dst, .. }
+                // A projection's element may be heap (a tuple/variant/list field
+                // that is a string/struct/…); if no native use pinned it, it is
+                // an owned heap value.
+                | InstKind::Project { dst, .. } => Some(dst),
+                // The `?` test's unwrapped `inner` may be heap (the `#[try]`
+                // variant's payload); if no native use pinned it, it is owned
+                // heap. (Its `dst` flag is already pinned `Bool`.)
+                InstKind::IsTryUnwrap { inner, .. } => Some(inner),
                 // A non-loop range is a `Value::range`; a folded loop range's
                 // dst is a native counter, not a heap value, so exclude it.
                 InstKind::Range { dst, .. }
@@ -457,6 +472,22 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                         return None;
                     }
                 }
+                InstKind::IsCtor { value, .. }
+                | InstKind::IsTuple { value, .. }
+                | InstKind::IsList { value, .. }
+                | InstKind::IsRecord { value, .. }
+                | InstKind::RecordArity { value, .. }
+                | InstKind::IsTryUnwrap { value, .. }
+                | InstKind::Project { value, .. } => {
+                    // A pattern-match predicate tests, and a projection reads
+                    // from, a borrowed `*const Value`; a native scalar has none
+                    // to pass, so the value must be heap. (A native scalar is
+                    // matched by `BranchCmp`, not a predicate, and has no
+                    // positional fields.)
+                    if !types[value.0 as usize].is_heap() {
+                        return None;
+                    }
+                }
                 InstKind::IterStart { dst, iterable }
                     if !range_loops.by_iter.contains_key(&dst.0) =>
                 {
@@ -558,10 +589,22 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 // A heap-result index read (a list/string element, a slice):
                 // the VM's `index` returns an owned clone.
                 InstKind::Index { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
+                // A heap-result projection (a tuple/variant/list field that is
+                // itself a string/struct/…): `project` returns an owned clone.
+                InstKind::Project { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
+                // A heap `?`-inner (the `#[try]` payload is a string/struct/…):
+                // `is_try_unwrap` stores an owned clone into the inner's slot.
+                InstKind::IsTryUnwrap { inner, .. } if types[inner.0 as usize].is_heap() => {
+                    Some(inner.0)
+                }
                 // A collection literal is a freshly-built owned heap value.
                 InstKind::List { dst, .. }
                 | InstKind::Tuple { dst, .. }
                 | InstKind::Map { dst, .. } => Some(dst.0),
+                // An ADT literal `ctor(fields…)` is a freshly-built owned value.
+                InstKind::Adt { dst, .. } => Some(dst.0),
+                // A record literal / native record is a freshly-built owned value.
+                InstKind::RecordLit { dst, .. } | InstKind::Record { dst, .. } => Some(dst.0),
                 // A closure is a freshly-built owned heap value.
                 InstKind::Closure { dst, .. } => Some(dst.0),
                 // A non-loop range is a freshly-built `Value::range`; a folded
@@ -727,9 +770,18 @@ fn register_types(
                         }
                     }
                     InstKind::Unary { dst, op, src } => match op {
-                        // `!` is a logical negation (a bool); `~`/`-` keep the
-                        // operand's width (so the two registers share a type).
-                        UnOp::Not => unify!(dst.0 as usize, NativeTy::Bool),
+                        // `!` is a logical negation: both the result and the
+                        // operand are bools (xur's `!` is defined on `bool`
+                        // only). Pinning the source too means a non-bool source
+                        // surfaces as a type conflict (the function then falls
+                        // back, as the interpreter would raise), and a method
+                        // result feeding `!x` marshals as a bool cell rather
+                        // than defaulting to i64. `~`/`-` keep the operand's
+                        // width (so the two registers share a type).
+                        UnOp::Not => {
+                            unify!(dst.0 as usize, NativeTy::Bool);
+                            unify!(src.0 as usize, NativeTy::Bool);
+                        }
                         UnOp::BitNot | UnOp::Neg => equate!(dst.0 as usize, src.0 as usize),
                     },
                     InstKind::Binary { dst, op, lhs, rhs } => {
@@ -776,14 +828,45 @@ fn register_types(
                     | InstKind::Tuple { dst, .. }
                     | InstKind::Map { dst, .. } => unify!(dst.0 as usize, NativeTy::Heap),
                     InstKind::Closure { dst, .. } => unify!(dst.0 as usize, NativeTy::Heap),
+                    // An ADT value `ctor(fields…)` is an owned heap value; its
+                    // field args take the constructor's declared field types,
+                    // the way a call's args take the callee's param types. This
+                    // seeds a field whose value is otherwise untyped — e.g.
+                    // `Code(n + 1)`, where `n` is projected and `1` is an
+                    // untyped literal — so it gets a native type instead of
+                    // being misinferred as heap.
+                    InstKind::Adt { dst, ctor, fields } => {
+                        unify!(dst.0 as usize, NativeTy::Heap);
+                        let field_types = source.adt_field_types(ctor.as_u32());
+                        for (i, arg) in fields.iter().enumerate() {
+                            if let Some(Some(ty)) = field_types.get(i)
+                                && let Some(nt) = native_ty(ty)
+                            {
+                                unify!(arg.0 as usize, nt);
+                            }
+                        }
+                    }
                     // A field assignment produces the updated struct (heap).
                     InstKind::SetField { dst, .. } => unify!(dst.0 as usize, NativeTy::Heap),
+                    // A record literal / native record is an owned heap value.
+                    InstKind::RecordLit { dst, .. } | InstKind::Record { dst, .. } => {
+                        unify!(dst.0 as usize, NativeTy::Heap)
+                    }
+                    // A pattern-match predicate always produces a bool.
+                    InstKind::IsCtor { dst, .. }
+                    | InstKind::IsTuple { dst, .. }
+                    | InstKind::IsList { dst, .. }
+                    | InstKind::IsRecord { dst, .. }
+                    | InstKind::RecordArity { dst, .. } => unify!(dst.0 as usize, NativeTy::Bool),
+                    // The `?` test's flag is a bool; its `inner` is typed by use
+                    // (like a projection), joining the Heap fallback below.
+                    InstKind::IsTryUnwrap { dst, .. } => unify!(dst.0 as usize, NativeTy::Bool),
                     InstKind::CheckType { .. } => {}
                     _ => {}
                 }
             }
             match &block.term {
-                Terminator::Return(reg) => {
+                Terminator::Return(reg) | Terminator::TryReturn(reg) => {
                     if let Some(rt) = ret_native {
                         unify!(reg.0 as usize, rt);
                     }
@@ -880,7 +963,7 @@ fn inst_supported(kind: &InstKind) -> bool {
         // rejected, so the function falls back.
         InstKind::CheckType { ty, .. } => native_ty(ty).is_some(),
         InstKind::Unary {
-            op: UnOp::Neg | UnOp::BitNot,
+            op: UnOp::Neg | UnOp::BitNot | UnOp::Not,
             ..
         } => true,
         // All integer binary ops. Div/Rem raise on a zero divisor and Shl/Shr
@@ -970,6 +1053,30 @@ fn inst_supported(kind: &InstKind) -> bool {
         // `closures[idx]`. The closure's body itself runs interpreted when
         // later called (e.g. inside a method it is passed to).
         InstKind::Closure { .. } => true,
+        // Pattern-match predicates (a `match`/`if let` arm test): each tests a
+        // heap receiver (checked in `analyze`) and produces a native bool via
+        // an infallible VM trampoline.
+        InstKind::IsCtor { .. }
+        | InstKind::IsTuple { .. }
+        | InstKind::IsList { .. }
+        | InstKind::IsRecord { .. }
+        | InstKind::RecordArity { .. } => true,
+        // A positional projection `value.index` (a destructuring bind),
+        // dispatched to the VM's `project`. `analyze` requires `value` to be
+        // heap; the element types by use like a field result.
+        InstKind::Project { .. } => true,
+        // Building an ADT value `ctor(fields…)`: the field registers are
+        // marshalled as cells and the VM builds the owned `Value::adt` into the
+        // dst's spill slot. Infallible.
+        InstKind::Adt { .. } => true,
+        // An anonymous record `@{…}` (infallible) and a native-typed record
+        // (checked against the Rust shape, fallible): the field names and values
+        // are marshalled and the VM builds the owned record into the dst's slot.
+        InstKind::RecordLit { .. } | InstKind::Record { .. } => true,
+        // The `?` test: reads a borrowed `*const Value`, writes a bool flag and
+        // the unwrapped inner (native or owned-heap); raises on a non-`#[try]`
+        // value. Its `TryReturn` partner is allowed in `term_ok`.
+        InstKind::IsTryUnwrap { .. } => true,
         _ => false,
     }
 }

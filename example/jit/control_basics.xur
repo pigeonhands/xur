@@ -1,0 +1,49 @@
+// Three control-flow shapes that used to send a whole function back to the
+// interpreter now compile under the JIT:
+//
+//   * logical negation `!`, a native 0/1 bool operation;
+//   * a `match` on integers whose no-arm fallthrough raises — the arms lower to
+//     comparison branches and the fallthrough is a `NoMatch` that reproduces
+//     the interpreter's "no pattern matched the value";
+//   * a function whose every path returns, leaving an unreachable tail block.
+//
+// None of these needs the heavier pattern-matching machinery (destructuring,
+// ADT tests) — they only turn on the small gaps the JIT used to bail on. The
+// same code runs identically in the interpreter without the `jit` feature.
+
+#[jit(always)]
+fn neither(a: bool, b: bool) -> bool {
+    // De Morgan: `!a && !b` short-circuits through branches, each `!` a native
+    // compare-to-zero.
+    !a && !b
+}
+
+#[jit(always)]
+fn classify(n: i64) -> i64 {
+    // A non-exhaustive integer match: the arms are comparison branches and the
+    // fallthrough is a `NoMatch` (raises for any `n` not listed).
+    match n {
+        1 => 10,
+        2 => 20,
+        3 => 30,
+    }
+}
+
+#[jit(always)]
+fn sign(n: i64) -> i64 {
+    // Both branches return, so the merge after the `if` is an `Unreachable`
+    // tail block — which the JIT now compiles rather than declining.
+    if n > 0 {
+        return 1;
+    } else {
+        return 0 - 1;
+    }
+}
+
+fn main() {
+    std::io::println("{}", neither(false, false)); // true
+    std::io::println("{}", neither(true, false)); // false
+    std::io::println("{}", classify(2)); // 20
+    std::io::println("{}", sign(0 - 5)); // -1
+    std::io::println("{}", sign(7)); // 1
+}

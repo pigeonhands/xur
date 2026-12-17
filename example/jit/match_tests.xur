@@ -1,0 +1,52 @@
+// Pattern-match *tests* — the predicates a `match` arm uses to decide which
+// branch to take — now compile under the JIT. Binding the matched value's
+// parts (destructuring) is the next step, so the arms here test but bind
+// nothing. The matched value arrives as a heap parameter built by the caller,
+// and each predicate dispatches to an infallible VM trampoline returning a 0/1
+// bool. The same code runs identically in the interpreter.
+
+enum Light {
+    Red
+    Yellow
+    Green
+}
+
+struct Point {
+    x: i64
+    y: i64
+}
+
+#[jit(always)]
+fn go(l: Light) -> i64 {
+    // Each arm is an `IsCtor` test; the fieldless variants bind nothing.
+    match l {
+        Light::Red => 0,
+        Light::Yellow => 1,
+        Light::Green => 2,
+    }
+}
+
+#[jit(always)]
+fn is_empty(xs: [i64]) -> i64 {
+    // `[]` is an `IsList` length test with nothing to bind.
+    match xs {
+        [] => 1,
+        _ => 0,
+    }
+}
+
+#[jit(always)]
+fn is_point(p: Point) -> i64 {
+    // `Point { .. }` is an `IsRecord` type test; `..` binds no fields.
+    match p {
+        Point { .. } => 1,
+    }
+}
+
+fn main() {
+    std::io::println("{}", go(Light::Green)); // 2
+    std::io::println("{}", go(Light::Red)); // 0
+    std::io::println("{}", is_empty([])); // 1
+    std::io::println("{}", is_empty([7, 8])); // 0
+    std::io::println("{}", is_point(Point { x: 1, y: 2 })); // 1
+}

@@ -1,0 +1,43 @@
+// JIT: the `?` operator.
+//
+// `value?` lowers to a pattern match (`IsTryUnwrap`) plus an early return
+// (`TryReturn`): if the value is the `#[try(unwrap)]` variant, `?` evaluates to
+// its payload; otherwise the function returns that value straight away. The JIT
+// now compiles both halves.
+//
+// The early return records the `?` source location, so an error propagated out
+// of compiled code carries the same trace as one propagated by the interpreter
+// (run a failing `?` chain under the interpreter and the JIT to compare).
+//
+// A native `?`-payload (`Count::Ok(i64)`) infers as an integer because the
+// constructor's declared field type seeds it; a heap payload (`Load::Got(str)`)
+// rides the owned-heap path. Run with `--jit-events` to watch each compile.
+
+use std::io;
+
+#[try(unwrap = "Ok")]
+enum Count { Ok(i64) Overflow }
+
+// Native-inner `?`: `n` infers as i64 (the `Count::Ok` field is i64).
+#[jit(always)]
+fn bump(c: Count) -> Count {
+    let n = c?;
+    Count::Ok(n + 1)
+}
+
+#[try(unwrap = "Got")]
+enum Load { Got(str) Missing }
+
+// Heap-inner `?`: `s` is an owned string.
+#[jit(always)]
+fn shout(l: Load) -> Load {
+    let s = l?;
+    Load::Got(s + "!")
+}
+
+fn main() {
+    io::println("{}", bump(Count::Ok(41)));    // Ok(42)
+    io::println("{}", bump(Count::Overflow));  // Overflow (propagated by `?`)
+    io::println("{}", shout(Load::Got("go"))); // Got("go!")
+    io::println("{}", shout(Load::Missing));   // Missing (propagated by `?`)
+}

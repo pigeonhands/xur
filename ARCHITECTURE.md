@@ -209,8 +209,19 @@ Lowering makes everything explicit:
 
 The registers hold dynamically typed values, but the shape of the code (a
 CFG of blocks over virtual registers) is Cranelift's, so a JIT can compile
-the same bytecode the interpreter runs. `xur-jit` is the start of one: it
-sets up Cranelift for the host, but doesn't compile anything yet.
+the same bytecode the interpreter runs. `xur-jit` does: it compiles a
+**kernel** of the bytecode and leaves the rest to the interpreter. The
+kernel is a two-tier design. Native scalars (`i8`..`u64`/`usize`,
+`f32`/`f64`, `bool`) compile to real Cranelift IR — arithmetic, comparisons,
+bitwise ops and `as` casts become machine instructions. Everything heap-shaped
+stays an opaque cell: field/index/method access, collection and closure
+building, collection and integer-range loops, pattern matching, ADT and record
+construction, and the `?` operator all marshal their operands and call back
+into the VM through a fixed runtime-helper ABI. A function that calls a
+compilable function calls it directly (no VM re-entry); a call to anything
+else, and any instruction outside the kernel, falls back to the interpreter.
+Register types are inferred by a small fixpoint so the compiled code knows
+which registers are native and which are cells.
 
 ## 5. Running (`xur-vm`, `xur-runtime`)
 

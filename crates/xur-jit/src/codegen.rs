@@ -29,7 +29,7 @@ use cranelift_jit::JITModule;
 use cranelift_module::{FuncId, Linkage, Module};
 use strum::{EnumCount, IntoEnumIterator};
 use xur_bytecode::{
-    BinOpKind, Constant, Function, InstKind, LitElem, Reg, RtType, Terminator, UnOp,
+    BinOpKind, Constant, Function, InstKind, LitElem, RecordFields, Reg, RtType, Terminator, UnOp,
 };
 use xur_span::Symbol;
 
@@ -519,6 +519,33 @@ pub(crate) fn build_inner(
                         b.ins().return_(&[ok, result]);
                     }
                 }
+                // `value?` propagated an error: lowers exactly like `Return`
+                // after recording the `?` location, so a JIT-propagated error
+                // carries the same trace as the interpreter. The propagated
+                // value has the function's (heap) return type.
+                Terminator::TryReturn(reg) => {
+                    let span = bytecode_block.term_span;
+                    let start = b.ins().iconst(types::I64, span.start as i64);
+                    let end = b.ins().iconst(types::I64, span.end as i64);
+                    b.ins()
+                        .call(ctx.helper(Helper::RecordTry), &[interp, start, end]);
+                    if ret_ty.is_heap() {
+                        let value_ptr = b.use_var(vars[reg.0 as usize]);
+                        b.ins()
+                            .call(ctx.helper(Helper::ReturnValue), &[err_out, value_ptr]);
+                        emit_drop_values(&mut b, ctx);
+                        b.ins().call(ctx.helper(Helper::Exit), &[interp]);
+                        let ok = b.ins().iconst(types::I8, 1);
+                        let dummy = typed_zero(&mut b, ret_ty);
+                        b.ins().return_(&[ok, dummy]);
+                    } else {
+                        let result = b.use_var(vars[reg.0 as usize]);
+                        emit_drop_values(&mut b, ctx);
+                        b.ins().call(ctx.helper(Helper::Exit), &[interp]);
+                        let ok = b.ins().iconst(types::I8, 1);
+                        b.ins().return_(&[ok, result]);
+                    }
+                }
                 // A recognised integer-range `for` loop: advance the native
                 // counter and branch to the body (with the next item) or done.
                 Terminator::Next {
@@ -555,7 +582,18 @@ pub(crate) fn build_inner(
                         bytecode_blocks[done.0 as usize],
                     );
                 }
-                _ => unreachable!("is_supported restricts terminators"),
+                // A failed pattern match and a dead-code tail both raise a
+                // catchable runtime error with the interpreter's exact message
+                // (see `exec.rs`); `emit_error_return` drops owned slots, leaves
+                // the depth guard, and returns the error flag.
+                Terminator::NoMatch => {
+                    emit_raise(&mut b, ctx, "no pattern matched the value");
+                    emit_error_return(&mut b, ctx);
+                }
+                Terminator::Unreachable => {
+                    emit_raise(&mut b, ctx, "reached code that should be unreachable");
+                    emit_error_return(&mut b, ctx);
+                }
             }
         }
 
@@ -831,6 +869,14 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
                 emit_field_native(b, ctx, vars, *dst, *base, *field);
             }
         }
+        InstKind::Project { dst, value, index } => {
+            if ctx.heap.and_then(|h| h.slots[dst.0 as usize]).is_some() {
+                // The element is itself a heap value: land it in the dst's slot.
+                emit_project_heap(b, ctx, vars, *dst, *value, *index);
+            } else {
+                emit_project_native(b, ctx, vars, *dst, *value, *index);
+            }
+        }
         InstKind::Index { dst, base, index } => {
             if ctx.heap.and_then(|h| h.slots[dst.0 as usize]).is_some() {
                 // The element is itself a heap value: land it in the dst's slot.
@@ -862,6 +908,16 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
             function,
             captures,
         } => emit_closure(b, ctx, vars, *dst, *function, captures),
+        InstKind::Adt { dst, ctor, fields } => {
+            emit_build_adt(b, ctx, vars, *dst, ctor.as_u32(), fields)
+        }
+        InstKind::RecordLit { dst, fields } => emit_build_record_lit(b, ctx, vars, *dst, fields),
+        InstKind::Record {
+            dst,
+            ty,
+            variant,
+            fields,
+        } => emit_build_record(b, ctx, vars, *dst, ty.0, *variant, fields),
         // A `check` against a register's own native type is a no-op natively.
         // A heap value's type is checked by the VM; any other `check` is
         // against the register's own native type, a no-op natively.
@@ -912,7 +968,12 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
                 UnOp::Neg if ctx.ty(*src).is_float() => b.ins().fneg(s),
                 UnOp::Neg => b.ins().ineg(s),
                 UnOp::BitNot => b.ins().bnot(s),
-                UnOp::Not => unreachable!("Not is not in the integer kernel"),
+                // Logical negation of a 0/1 bool: `s == 0` gives 1 when false,
+                // 0 otherwise, widened back to the i64 a bool register holds.
+                UnOp::Not => {
+                    let bit = b.ins().icmp_imm_u(IntCC::Equal, s, 0);
+                    b.ins().uextend(types::I64, bit)
+                }
             };
             b.def_var(vars[dst.0 as usize], v);
         }
@@ -939,8 +1000,87 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
                 b.def_var(vars[dst.0 as usize], v);
             }
         }
+        // Pattern-match predicates: a native bool over a borrowed heap receiver,
+        // each dispatching to an infallible VM helper that returns 0/1.
+        InstKind::IsCtor { dst, value, ctor } => {
+            let c = b.ins().iconst(types::I32, ctor.as_u32() as i64);
+            emit_predicate(b, ctx, vars, *dst, *value, Helper::IsCtor, &[c]);
+        }
+        InstKind::IsTuple { dst, value, len } => {
+            let l = b.ins().iconst(types::I32, *len as i64);
+            emit_predicate(b, ctx, vars, *dst, *value, Helper::IsTuple, &[l]);
+        }
+        InstKind::IsList {
+            dst,
+            value,
+            len,
+            at_least,
+        } => {
+            let l = b.ins().iconst(types::I32, *len as i64);
+            let al = b.ins().iconst(types::I8, *at_least as i64);
+            emit_predicate(b, ctx, vars, *dst, *value, Helper::IsList, &[l, al]);
+        }
+        InstKind::IsRecord {
+            dst,
+            value,
+            ty,
+            variant,
+        } => {
+            let ty_v = b.ins().iconst(types::I32, ty.0 as i64);
+            let (var_v, has) = match variant {
+                Some(sym) => (sym.as_u32() as i64, 1),
+                None => (0, 0),
+            };
+            let var_v = b.ins().iconst(types::I32, var_v);
+            let has_v = b.ins().iconst(types::I8, has);
+            emit_predicate(
+                b,
+                ctx,
+                vars,
+                *dst,
+                *value,
+                Helper::IsRecord,
+                &[ty_v, var_v, has_v],
+            );
+        }
+        InstKind::RecordArity { dst, value, len } => {
+            let l = b.ins().iconst(types::I32, *len as i64);
+            emit_predicate(b, ctx, vars, *dst, *value, Helper::RecordArity, &[l]);
+        }
+        // The `?` test: writes the 0/1 unwrap flag to `dst` and, when it holds,
+        // the unwrapped inner to `inner` (native or owned-heap).
+        InstKind::IsTryUnwrap { dst, inner, value } => {
+            if ctx.heap.and_then(|h| h.slots[inner.0 as usize]).is_some() {
+                emit_is_try_unwrap_heap(b, ctx, vars, *dst, *inner, *value);
+            } else {
+                emit_is_try_unwrap_native(b, ctx, vars, *dst, *inner, *value);
+            }
+        }
         _ => unreachable!("is_supported restricts the instructions"),
     }
+}
+
+/// Emits a pattern-match predicate: calls `helper` with `(interp, value_ptr,
+/// extra…)` and writes its 0/1 result into `dst`'s bool register (widened to the
+/// i64 a bool register holds). `value` is a heap register, so its variable holds
+/// a borrowed `*const Value`. The helper is infallible, so there is no error
+/// path.
+fn emit_predicate(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    value: Reg,
+    helper: Helper,
+    extra: &[Value],
+) {
+    let value_ptr = b.use_var(vars[value.0 as usize]);
+    let mut args = vec![ctx.interp, value_ptr];
+    args.extend_from_slice(extra);
+    let call = b.ins().call(ctx.helper(helper), &args);
+    let bit = b.inst_results(call)[0];
+    let v = b.ins().uextend(types::I64, bit);
+    b.def_var(vars[dst.0 as usize], v);
 }
 
 /// Lowers a recognised integer-range loop's `Next` to a counted-loop
@@ -1406,6 +1546,22 @@ fn marshal_trampoline_args(
     )
 }
 
+/// Marshals `n` field-name `Symbol` ids into a stack slot of `n` `u32`s
+/// (parallel to a record's value cells), returning its address. The VM reads it
+/// as `*const u32`.
+fn marshal_symbols(b: &mut FunctionBuilder, ctx: InnerCtx<'_>, names: &[u32]) -> Value {
+    let slot = b.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        (names.len().max(1) * 4) as u32,
+        2,
+    ));
+    for (i, &sym) in names.iter().enumerate() {
+        let v = b.ins().iconst(types::I32, sym as i64);
+        b.ins().stack_store(ctx.ptr_ty, v, slot, (i * 4) as i32);
+    }
+    b.ins().stack_addr(ctx.ptr_ty, slot, 0)
+}
+
 /// Reads a trampoline call's native result from its slot, narrowing to the
 /// destination's width (`f32` via `fdemote`, a sub-64-bit int via `ireduce`).
 fn read_native_result(
@@ -1795,6 +1951,172 @@ fn emit_field_heap(
     // No `def_var`: the slot holds the value and the variable points at the slot.
 }
 
+/// Emits a positional projection `value.index` (a destructuring bind) with a
+/// *native* result: like [`emit_field_native`] but the discriminant is the
+/// integer `index` and it dispatches to [`Helper::Project`].
+fn emit_project_native(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    value: Reg,
+    index: u32,
+) {
+    let value_ptr = b.use_var(vars[value.0 as usize]);
+    let result_slot =
+        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
+    let idx_v = b.ins().iconst(types::I32, index as i64);
+    let result_ty = ctx.ty(dst);
+    let rk_v = b.ins().iconst(types::I32, result_ty.tag() as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::Project),
+        &[ctx.interp, value_ptr, idx_v, result_addr, rk_v, ctx.err_out],
+    );
+    let ok = b.inst_results(call)[0];
+    let result = read_native_result(b, ctx, result_slot, result_ty);
+
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    b.def_var(vars[dst.0 as usize], result);
+}
+
+/// Emits a positional projection whose element is itself an *owned heap* value:
+/// like [`emit_field_heap`] but keyed by the integer `index`, dispatching to
+/// [`Helper::ProjectHeap`]. A raise leaves the slot's bit clear.
+fn emit_project_heap(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    value: Reg,
+    index: u32,
+) {
+    let heap = ctx
+        .heap
+        .expect("a heap-result projection implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("a heap projection dst is an owned slot");
+    let value_ptr = b.use_var(vars[value.0 as usize]);
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let idx_v = b.ins().iconst(types::I32, index as i64);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::ProjectHeap),
+        &[
+            ctx.interp,
+            value_ptr,
+            idx_v,
+            slot_ptr,
+            heap.mask,
+            bit_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    // No `def_var`: the slot holds the value and the variable points at the slot.
+}
+
+/// Emits the `?` test with a *native* unwrapped inner. The helper writes the
+/// 0/1 flag and the inner's bits into two stack slots; a raise (``?`` on a
+/// non-`#[try]` value) bails like a call. On a false flag the `inner` slot is
+/// garbage, but the `?` desugaring only reads `inner` on the true branch (it
+/// `TryReturn`s otherwise), so defining it unconditionally is safe.
+fn emit_is_try_unwrap_native(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    inner: Reg,
+    value: Reg,
+) {
+    let value_ptr = b.use_var(vars[value.0 as usize]);
+    let bool_slot =
+        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let inner_slot =
+        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let bool_addr = b.ins().stack_addr(ctx.ptr_ty, bool_slot, 0);
+    let inner_addr = b.ins().stack_addr(ctx.ptr_ty, inner_slot, 0);
+    let inner_ty = ctx.ty(inner);
+    let ik_v = b.ins().iconst(types::I32, inner_ty.tag() as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::IsTryUnwrap),
+        &[
+            ctx.interp,
+            value_ptr,
+            bool_addr,
+            inner_addr,
+            ik_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let flag = b.ins().stack_load(ctx.ptr_ty, types::I64, bool_slot, 0);
+    let inner_val = read_native_result(b, ctx, inner_slot, inner_ty);
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    b.def_var(vars[dst.0 as usize], flag);
+    b.def_var(vars[inner.0 as usize], inner_val);
+}
+
+/// Emits the `?` test with an *owned heap* inner: the helper stores the inner
+/// into `inner`'s owned slot when the flag holds; a false flag leaves the slot's
+/// bit clear (the `?` desugaring never reads `inner` on that branch).
+fn emit_is_try_unwrap_heap(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    inner: Reg,
+    value: Reg,
+) {
+    let heap = ctx
+        .heap
+        .expect("a heap `?`-inner implies an owned-heap spill area");
+    let bit = heap.slots[inner.0 as usize].expect("a heap `?`-inner is an owned slot");
+    let value_ptr = b.use_var(vars[value.0 as usize]);
+    let slot_ptr = b.use_var(vars[inner.0 as usize]);
+    let bool_slot =
+        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let bool_addr = b.ins().stack_addr(ctx.ptr_ty, bool_slot, 0);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::IsTryUnwrapHeap),
+        &[
+            ctx.interp,
+            value_ptr,
+            bool_addr,
+            slot_ptr,
+            heap.mask,
+            bit_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let flag = b.ins().stack_load(ctx.ptr_ty, types::I64, bool_slot, 0);
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    b.def_var(vars[dst.0 as usize], flag);
+    // No `def_var` for `inner`: its slot holds the value, its variable the slot.
+}
+
 /// Emits an index read `base[index]` with a *native* result, dispatched to the
 /// VM's `index`. The two operands are marshalled as trampoline cells (base cell
 /// 0, index cell 1) exactly like a method call's args, so the VM rebuilds any
@@ -2046,6 +2368,127 @@ fn emit_closure(
             ctx.interp, def_v, idx_v, args_addr, kinds_addr, n_v, slot_ptr, heap.mask, bit_v,
         ],
     );
+    // No `def_var`: the slot holds the value and the variable points at the slot.
+}
+
+/// Builds an owned ADT value `ctor(fields…)` into `dst`'s owned slot. The field
+/// registers are marshalled as trampoline cells and the VM builds the owned
+/// `Value::adt`. Infallible, so there is no bail path (like [`emit_closure`]).
+fn emit_build_adt(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    ctor: u32,
+    fields: &[Reg],
+) {
+    let heap = ctx
+        .heap
+        .expect("an ADT literal implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("an ADT literal dst is an owned slot");
+    let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, fields);
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let ctor_v = b.ins().iconst(types::I32, ctor as i64);
+    let n_v = b.ins().iconst(types::I32, fields.len() as i64);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    b.ins().call(
+        ctx.helper(Helper::BuildAdt),
+        &[
+            ctor_v, args_addr, kinds_addr, n_v, slot_ptr, heap.mask, bit_v,
+        ],
+    );
+    // No `def_var`: the slot holds the value and the variable points at the slot.
+}
+
+/// Builds an owned anonymous record `@{…}` into `dst`'s owned slot. The field
+/// names are marshalled as a parallel `u32` array and the values as cells;
+/// infallible (`Record::new` never fails).
+fn emit_build_record_lit(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    fields: &[(Symbol, Reg)],
+) {
+    let heap = ctx
+        .heap
+        .expect("a record literal implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("a record literal dst is an owned slot");
+    let names: Vec<u32> = fields.iter().map(|(name, _)| name.as_u32()).collect();
+    let values: Vec<Reg> = fields.iter().map(|(_, reg)| *reg).collect();
+    let names_addr = marshal_symbols(b, ctx, &names);
+    let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, &values);
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let n_v = b.ins().iconst(types::I32, fields.len() as i64);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    b.ins().call(
+        ctx.helper(Helper::BuildRecordLit),
+        &[
+            names_addr, args_addr, kinds_addr, n_v, slot_ptr, heap.mask, bit_v,
+        ],
+    );
+    // No `def_var`: the slot holds the value and the variable points at the slot.
+}
+
+/// Builds an owned record of a native type `ty` into `dst`'s owned slot. Named
+/// fields pass a parallel `Symbol` array; positional fields pass a null `names`
+/// pointer. The VM checks the fields against the Rust type's shape and raises on
+/// a mismatch.
+fn emit_build_record(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    ty_id: u32,
+    variant: Option<Symbol>,
+    fields: &RecordFields,
+) {
+    let heap = ctx.heap.expect("a record implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("a record dst is an owned slot");
+    let (names_addr, values): (Value, Vec<Reg>) = match fields {
+        RecordFields::Named(fields) => {
+            let names: Vec<u32> = fields.iter().map(|(name, _)| name.as_u32()).collect();
+            let values = fields.iter().map(|(_, reg)| *reg).collect();
+            (marshal_symbols(b, ctx, &names), values)
+        }
+        // Positional: a null `names` pointer tells the VM to build positionally.
+        RecordFields::Positional(regs) => (b.ins().iconst(ctx.ptr_ty, 0), regs.clone()),
+    };
+    let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, &values);
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let ty_v = b.ins().iconst(types::I32, ty_id as i64);
+    let (variant_v, has_variant) = match variant {
+        Some(sym) => (sym.as_u32() as i64, 1),
+        None => (0, 0),
+    };
+    let variant_v = b.ins().iconst(types::I32, variant_v);
+    let has_v = b.ins().iconst(types::I8, has_variant);
+    let n_v = b.ins().iconst(types::I32, values.len() as i64);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::BuildRecord),
+        &[
+            ctx.interp,
+            ty_v,
+            variant_v,
+            has_v,
+            names_addr,
+            args_addr,
+            kinds_addr,
+            n_v,
+            slot_ptr,
+            heap.mask,
+            bit_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
     // No `def_var`: the slot holds the value and the variable points at the slot.
 }
 

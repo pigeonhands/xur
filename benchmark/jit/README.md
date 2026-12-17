@@ -215,8 +215,27 @@ and iterating a non-iterable raises as the interpreter does. The per-item
 advance goes through the VM's boxed iterator (a `dyn` iterator behind a mutex,
 boxing each element), which is the same cost both ways — so a loop with a
 trivial body is iterator-bound (`forc` ~1.0×); the compile win shows up when the
-loop *body* carries real native work. This closes the last common "whole
-function bails" trigger for everyday loop code.
+loop *body* carries real native work.
+
+**Pattern matching and ADTs** compile too — the last big "whole function bails"
+trigger for an ADT-first language. A `match`, a destructuring `let`, an `if let`
+and the arms the compiler lowers them to all compile: the predicates
+(`IsCtor`/`IsTuple`/`IsList`/`IsRecord`/`RecordArity`) test a borrowed value and
+produce a native bool, positional projection (`Project`, a destructuring bind)
+reads an element as a native or owned-heap result, and the `NoMatch`/
+`Unreachable` tails raise the interpreter's exact message. **Construction**
+compiles the other direction: an ADT value `ctor(fields…)` (`Adt` — xur's own
+structs and enums), an anonymous record `@{…}` (`RecordLit`), and a native-typed
+record of a reflected Rust type (`Record`, both named-field and tuple-variant
+shapes) build their owned value into the spill area from marshalled field cells.
+A field value is typed from the constructor's declared field type, so a field
+computed from a projected value (`Code(n + 1)`) still infers natively. Finally
+the **`?` operator** compiles: `value?` is a pattern match (`IsTryUnwrap`,
+binding the unwrapped payload native or heap) plus an early return (`TryReturn`)
+that records the `?` source span, so an error propagated out of compiled code
+carries the same trace as one from the interpreter. These are coverage wins
+(each crosses the FFI boundary), but together they let an everyday
+`match`/destructure/`?` function stay compiled instead of bailing wholesale.
 
 ## Adaptive auto-JIT
 
