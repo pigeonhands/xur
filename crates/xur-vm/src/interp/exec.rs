@@ -547,7 +547,7 @@ fn find_try_unwrap_attr(attrs: &[xur_ast::Attribute]) -> Option<&str> {
 pub(super) fn iterate(value: &Value) -> RunResult<Arc<ValueIter>> {
     let iter = match value {
         Value::Iterator(iter) => return Ok(Arc::clone(iter)),
-        Value::List(items) => ValueIter::new(lock(items).clone().into_iter()),
+        Value::List(items) => ValueIter::new(lock(items).items.clone().into_iter()),
         Value::Bytes(bytes) => {
             let bytes = lock(bytes).clone();
             ValueIter::new(bytes.into_iter().map(|byte| Value::Int(byte.into())))

@@ -9,7 +9,7 @@ use crate::{RunResult, RuntimeError, Value};
 use super::{FromValue, IntoXurValue, TypeDesc};
 
 /// A shared mutable list, extracted from `Value::List` without copying.
-pub struct XurList(pub Arc<Mutex<Vec<Value>>>);
+pub struct XurList(pub Arc<Mutex<crate::ListData>>);
 
 impl FromValue for XurList {
     fn type_desc() -> TypeDesc {

@@ -198,7 +198,7 @@ fn html_of(cx: &mut dyn Context, value: &Value) -> RunResult<String> {
 /// The items of a list argument.
 fn list_arg(value: &Value, what: &str) -> RunResult<Vec<Value>> {
     match value {
-        Value::List(items) => Ok(lock(items).clone()),
+        Value::List(items) => Ok(lock(items).items.clone()),
         Value::Tuple(items) => Ok(items.to_vec()),
         _ => Err(RuntimeError::new(format!("{what} takes a list"))),
     }

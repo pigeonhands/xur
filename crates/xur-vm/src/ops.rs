@@ -100,9 +100,9 @@ impl Interp<'_> {
                 Some(Value::Float(float_arith(op, *a, *b)))
             }
             (Add, Value::Str(a), Value::Str(b)) => Some(Value::str(&format!("{a}{b}"))),
-            (Add, Value::List(a), Value::List(b)) => {
-                Some(Value::list([lock(a).clone(), lock(b).clone()].concat()))
-            }
+            (Add, Value::List(a), Value::List(b)) => Some(Value::list(
+                [lock(a).items.clone(), lock(b).items.clone()].concat(),
+            )),
             (Add, Value::Bytes(a), Value::Bytes(b)) => {
                 Some(Value::bytes([lock(a).clone(), lock(b).clone()].concat()))
             }

@@ -297,7 +297,7 @@ mod tests {
             panic!("expected list");
         };
         let scores = lock(&scores);
-        assert_eq!(*scores, vec![Value::int(10), Value::int(20)]);
+        assert_eq!(scores.items, vec![Value::int(10), Value::int(20)]);
     }
 
     #[test]
