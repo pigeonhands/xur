@@ -339,7 +339,7 @@ fn scalar_to_value(peek: Peek<'_, 'static>, scalar: ScalarType) -> RunResult<Val
 pub(crate) type Builder = Partial<'static, false>;
 
 /// Fills in the value under construction in `partial` from `value`.
-fn build(cx: &dyn ConvertCx, partial: Builder, value: &Value) -> RunResult<Builder> {
+pub(crate) fn build(cx: &dyn ConvertCx, partial: Builder, value: &Value) -> RunResult<Builder> {
     let shape = partial.shape();
     let registry = cx.registry();
     if let Some(ty) = registry.type_of_shape(shape) {
