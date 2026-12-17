@@ -515,6 +515,10 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     // (`unmodeled_calls`, `stopped`, `steps`, `limit_hit`, `missing`), read by
     // field. `Limit` is the reflected enum its `limit_hit` carries.
     vm.ty::<Limit>();
+    // Its `unmodeled_calls` entries and `warnings`, so scripts can `match` them
+    // (`vm::UnmodeledCall::WellKnown(m)`, `vm::VmWarning::IntrinsicStackDepth { .. }`).
+    vm.ty::<hao_vm::UnmodeledCall>();
+    vm.ty::<hao_vm::VmWarning>();
     vm.reflect_type("Report", <VmReport as Facet>::SHAPE);
 
     step::register(&mut vm);

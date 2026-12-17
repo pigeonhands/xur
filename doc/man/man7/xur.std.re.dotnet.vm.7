@@ -174,11 +174,14 @@ is a reflected record of a run's diagnostics; read its fields:
 .PP
 .RS
 .nf
-.B unmodeled_calls: [str]\fR   BCL/intrinsic calls not modeled, in order
+.B unmodeled_calls: [UnmodeledCall]\fR  BCL calls no handler took, in order
 .B stopped: bool\fR            a debugger stopped the run
 .B steps: usize\fR             instructions executed (vs the budget)
 .B limit_hit: Limit?\fR        a bound that tripped, or None
 .B missing: OpCode?\fR         a disabled opcode that halted it, or None
+.B not_modeled: OpCode?\fR     an opcode the VM doesn't model that halted it
+.B thrown: str?\fR             an exception that escaped, as "System.X: message"
+.B warnings: [VmWarning]\fR    likely mistakes that didn't stop it
 .fi
 .RE
 .PP
@@ -188,6 +191,15 @@ entry is usually the next thing to model.
 .B Limit
 is a reflected enum \(em
 .BR Limit::Steps ", " Limit::CallDepth " or " Limit::ArrayLen .
+.B UnmodeledCall
+is
+.B UnmodeledCall::WellKnown(WellKnownMethod)
+for a catalog method or
+.B UnmodeledCall::Other(str)
+.RB ( Namespace.Type::Name )
+for anything else.
+.B VmWarning::IntrinsicStackDepth { method, expected, actual }
+records an intrinsics handler that left the stack at the wrong depth.
 .SH "Options METHODS"
 .TP
 .B file(path: str, data: bytes) -> Options

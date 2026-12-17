@@ -1110,10 +1110,13 @@ fn re_dotnet_vm_report_example_runs() {
             include_str!("../../../example/re/dotnet/vm_report.xur"),
         )]),
         Ok("Greet() folded to Some(Value::I32(7))
-  but its report flags: [WellKnown(WellKnownMethod::Console(ConsoleMethod::WriteLineStr))]
+  but its report flags: [UnmodeledCall::WellKnown(WellKnownMethod::Console(ConsoleMethod::WriteLineStr))]
   (steps 4, stopped false)
+  model next: System.Console::WriteLine
 budget(1) tripped the step limit (after 2 steps)
 the run stopped on a disabled `add`
+Fail() threw System.InvalidOperationException: bad state
+  warnings: [], not_modeled: None
 "
         .into())
     );
