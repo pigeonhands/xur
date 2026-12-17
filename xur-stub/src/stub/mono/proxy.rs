@@ -24,6 +24,10 @@
 //! - any other type (e.g. `i64`) — the raw offset, for pointer/`deref` access or
 //!   hand-typed reads where a `FieldOf<T>` doesn't fit.
 //!
+//! A `#[mono_method]` picks the overload by `params` (the count), or by
+//! `sig="Ns.TypeA, Ns.TypeB"` (the full parameter type list, via
+//! `Runtime.find_method_sig`) when overloads share a count.
+//!
 //! Method entries store a `mono::MethodPtr` from `Runtime.find_method` and stay
 //! on the unbound proxy. Hook auto-wiring is not generated — call `.hook(...)` on
 //! a method field directly.
@@ -46,8 +50,14 @@ impl MacroExpander for MonoProxyExpander {
 }
 
 enum FieldKind<'a> {
-    Field { mono_name: &'a str },
-    Method { mono_name: &'a str, params: &'a str },
+    Field {
+        mono_name: &'a str,
+    },
+    Method {
+        mono_name: &'a str,
+        params: &'a str,
+        sig: Option<&'a str>,
+    },
     Plain,
 }
 
@@ -98,9 +108,35 @@ fn expand_struct(
                     inits.push(xur_quote! { #n: rt.field_offset(#asm_l, #ty_l, #name_l)? });
                 }
             }
-            FieldKind::Method { mono_name, params } => {
+            FieldKind::Method {
+                mono_name,
+                params,
+                sig: None,
+            } => {
                 let name_l = Str(mono_name);
                 inits.push(xur_quote! { #n: rt.find_method(#asm_l, #ty_l, #name_l, #params)? });
+            }
+            FieldKind::Method {
+                mono_name,
+                sig: Some(sig),
+                ..
+            } => {
+                // `sig="A, B"`: the overload whose parameter types are exactly
+                // A, B (full names), for overloads that share a count.
+                let name_l = Str(mono_name);
+                let types = sig
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(|t| {
+                        let t = Str(t);
+                        xur_quote! { #t }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                inits.push(xur_quote! {
+                    #n: rt.find_method_sig(#asm_l, #ty_l, #name_l, [#types])?
+                });
             }
             FieldKind::Plain => {
                 let ty = field.ty.as_str();
@@ -164,7 +200,12 @@ fn classify_field(field: &MacroField) -> FieldKind<'_> {
             "mono_method" => {
                 let mono_name = attr.value_or_name_arg().unwrap_or(field.name.as_str());
                 let params = attr.arg_or("params", "0");
-                return FieldKind::Method { mono_name, params };
+                let sig = attr.arg("sig");
+                return FieldKind::Method {
+                    mono_name,
+                    params,
+                    sig,
+                };
             }
             _ => {}
         }

@@ -646,6 +646,40 @@ fn main() {}
         );
     }
 
+    // Overloads that share a count, picked by parameter types via `sig=`, and
+    // a reflective call on an object's runtime class with `Object.invoke`.
+    #[test]
+    #[cfg(feature = "mono")]
+    fn mono_sig_and_invoke_resolve() {
+        compile(
+            "mono_sig_invoke.xur",
+            r#"
+use std::stub::mono;
+use std::stub::mono::mono_proxy;
+
+#[mono_proxy(asm="RoR2", ns="RoR2", class="PickupCatalog")]
+struct PickupCat {
+    #[mono_method(name="FindPickupIndex", sig="RoR2.ItemIndex")]
+    find_pickup_index: mono::MethodPtr
+    #[mono_method(name="GetPickupDef", params=1)]
+    get_pickup_def: mono::MethodPtr
+}
+
+fn icon(rt: mono::Runtime, def: mono::Object) -> Result<mono::Object> {
+    let cat = PickupCat::from_runtime(rt)?;
+    let _ = cat.find_pickup_index.call(3);
+    let blit = rt.find_method_sig("UnityEngine.CoreModule", "UnityEngine.Graphics", "Blit",
+        ["UnityEngine.Texture", "UnityEngine.RenderTexture"])?;
+    let _ = blit.address();
+    let aodr = def.invoke("GetIconAODR", false, (), ())?;
+    aodr.invoke("WaitForCompletion")
+}
+
+fn main() {}
+"#,
+        );
+    }
+
     #[test]
     #[cfg(all(feature = "mono", feature = "overlay"))]
     fn ror2_trainer_compiles() {

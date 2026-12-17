@@ -138,6 +138,18 @@ but selects the overload with
 .I param_count
 parameters. Use this when a type has several methods with the same name.
 .TP
+.B find_method_sig(assembly: str, type_name: str, method: str, param_types: list<str>) -> Result<MethodPtr, Error>
+Like
+.B find_method()
+but selects the overload by its full parameter list: each entry of
+.I param_types
+is a parameter type's full name (C# aliases such as
+.B int
+are accepted). Use this when overloads share a parameter count, e.g.\&
+.B RoR2.PickupCatalog.FindPickupIndex
+with
+.BR ["RoR2.ItemIndex"] .
+.TP
 .B field_offset(assembly: str, type_name: str, field: str) -> Result<i64, Error>
 The byte offset of an instance
 .I field
@@ -302,6 +314,38 @@ Read this object as a managed string (+16 = length, +20 = UTF-16 chars).
 Read
 .I count
 raw bytes starting at the given offset.
+.TP
+.B invoke(method: str, ...args) -> Result<Object, Error>
+Call
+.I method
+(the overload taking as many parameters as
+.I args
+has) on this object's runtime class, or the nearest base class declaring it,
+through Mono's reflective invoke
+.RB ( mono_runtime_invoke ).
+The runtime class is the object's real, fully instantiated one, so this reaches
+methods of generic types that a lookup by type name can't name \(em e.g.\&
+.B WaitForCompletion
+on an
+.BR AssetOrDirectReference<Sprite> .
+Arguments: an
+.B int
+passes as a 32-bit int (or int-backed enum), a
+.B float
+as a 32-bit float, a
+.B bool
+as is, an
+.B Object
+(or
+.B ()
+for null) as a reference. Returns the result object: a reference as is, a
+value type boxed (its data starts 16 bytes in), the null Object for
+.BR void .
+A managed exception is returned as an
+.B Err
+instead of crashing. Slower than a
+.BR MethodPtr ;
+use it for occasional calls.
 .SH FIELD TYPES
 A
 .B Field<T>
@@ -490,6 +534,14 @@ Call it with
 .BR .call() " / " .call_ptr() " / " .call_float() " / " .call_void_f() ,
 or install a detour with
 .BR .hook() .
+.TP
+.B #[mono_method(name="N", sig="Ns.TypeA, Ns.TypeB")]
+Like
+.B params
+but selects the overload by its parameter types (full names, comma-separated),
+resolved as
+.BR rt.find_method_sig(asm,\ type,\ "N",\ ["Ns.TypeA",\ "Ns.TypeB"]) .
+Use it when overloads share a parameter count.
 .PP
 Unlike
 .BR #[il2cpp_proxy] ,

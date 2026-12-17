@@ -21,7 +21,7 @@ mod field;
 mod proxy;
 mod unity;
 
-use xur_runtime::convert::into_value;
+use xur_runtime::convert::{from_value, into_value};
 use xur_runtime::registry::{Context, ModuleBuilder, RawSig};
 use xur_runtime::{OptionalArg, Raise, Registry, RuntimeError, TypeDesc, Value, XurStr};
 
@@ -221,6 +221,25 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
                 let pc = i32::try_from(param_count)
                     .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
                 rt.find_method_from_loaded(&assembly, &type_name, &method, pc)
+                    .map(|ptr| MonoMethodPtr(ptr as usize))
+                    .map_err(|e| Error::Clr(e.to_string()))
+            },
+        )
+        // Overloads that share a parameter count, picked by parameter types:
+        // `rt.find_method_sig("RoR2", "RoR2.PickupCatalog", "FindPickupIndex",
+        // ["RoR2.ItemIndex"])`.
+        .named_method(
+            "find_method_sig",
+            &["assembly", "type_name", "method", "param_types"],
+            |_this: &MonoRuntime,
+             assembly: XurStr,
+             type_name: XurStr,
+             method: XurStr,
+             param_types: Vec<String>|
+             -> Result<MonoMethodPtr, Error> {
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+                let params: Vec<&str> = param_types.iter().map(String::as_str).collect();
+                rt.find_method_from_loaded_sig(&assembly, &type_name, &method, &params)
                     .map(|ptr| MonoMethodPtr(ptr as usize))
                     .map_err(|e| Error::Clr(e.to_string()))
             },
@@ -539,5 +558,85 @@ fn register_object(m: &mut ModuleBuilder<'_>) {
             |o: &MonoObject, offset: i64, count: i64| -> Result<Vec<u8>, Error> {
                 managed::read_bytes_at(o.0, offset, count)
             },
-        );
+        )
+        // Calls `method` on this object's runtime class (or a base class)
+        // through Mono's reflective invoke; see `invoke_on`. Raw because the
+        // trailing arguments are a mixed-type list read from `Value`s.
+        .raw_method_sig("invoke", invoke_sig(), |cx, args| {
+            let [this, method, rest @ ..] = args else {
+                return Err(RuntimeError::new("`invoke` takes a method name"));
+            };
+            let this = from_value::<MonoObject>(cx, this)?;
+            let method = from_value::<String>(cx, method)?;
+            let packed = invoke_args(rest)?;
+            into_value(cx, invoke_on(this.0, &method, &packed))
+        });
+}
+
+/// `Object.invoke(method: str, ...args) -> Result<Object>`.
+fn invoke_sig() -> RawSig {
+    RawSig::new()
+        .param("method", TypeDesc::of::<String>())
+        .rest(
+            "args",
+            TypeDesc::union([
+                TypeDesc::of::<i64>(),
+                TypeDesc::of::<bool>(),
+                TypeDesc::of::<f64>(),
+                TypeDesc::of::<MonoObject>(),
+                TypeDesc::UNIT,
+            ]),
+        )
+        .returns(TypeDesc::of::<Result<MonoObject, Error>>())
+}
+
+/// Converts `Object.invoke`'s trailing arguments: an `int` passes as a 32-bit
+/// `int` (or int-backed enum), a `float` as a 32-bit `float`, a `bool` as is,
+/// an `Object` (or `()`, for `null`) as a reference.
+fn invoke_args(args: &[Value]) -> Result<Vec<hao_runtime::InvokeArg<'static>>, RuntimeError> {
+    use hao_runtime::InvokeArg;
+    args.iter()
+        .map(|v| match v {
+            Value::Bool(b) => Ok(InvokeArg::Bool(*b)),
+            Value::Int(i) => {
+                let n = i.to_i128();
+                i32::try_from(n)
+                    .map(InvokeArg::I32)
+                    .map_err(|_| RuntimeError::new(format!("invoke arg {n} does not fit an int")))
+            }
+            Value::Float(f) => Ok(InvokeArg::F32(f.as_f64() as f32)),
+            Value::Native(n) => n
+                .with(|o: &MonoObject| InvokeArg::Object(o.0))
+                .ok_or_else(|| RuntimeError::new("invoke arg: expected a mono::Object")),
+            Value::Unit => Ok(InvokeArg::Object(0)),
+            _ => Err(RuntimeError::new("unsupported argument type for invoke")),
+        })
+        .collect()
+}
+
+/// Invokes the method named `method`, taking `args.len()` parameters, on the
+/// runtime class of the object at `obj` (or the nearest base class declaring
+/// it) through `mono_runtime_invoke`. Because the class is the object's real,
+/// fully instantiated one, this reaches methods of generic types such as
+/// `AssetOrDirectReference<Sprite>.WaitForCompletion` that a lookup by type
+/// name can't. Returns the result object: a reference as is, a value type
+/// boxed (its data starts 16 bytes in), the null object for `void`. A managed
+/// exception is an error rather than a crash.
+fn invoke_on(
+    obj: usize,
+    method: &str,
+    args: &[hao_runtime::InvokeArg<'_>],
+) -> Result<MonoObject, Error> {
+    let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+    if obj == 0 {
+        return Err(Error::Memory("invoke on a null object".to_string()));
+    }
+    let count =
+        i32::try_from(args.len()).map_err(|_| Error::Clr("too many arguments".to_string()))?;
+    let handle = rt
+        .object_method(obj, method, count)
+        .map_err(|e| Error::Clr(e.to_string()))?;
+    rt.invoke_method(handle, obj, args)
+        .map(MonoObject)
+        .map_err(|e| Error::Clr(e.to_string()))
 }
