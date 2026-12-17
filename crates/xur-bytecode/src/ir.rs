@@ -227,9 +227,13 @@ pub enum InstKind {
         dst: Reg,
         items: Vec<Reg>,
     },
+    /// `[items]`. With `elem`, the literal is where `[elem]` is written:
+    /// the list is built as one, each item checked (and an integer retyped)
+    /// as it goes in.
     List {
         dst: Reg,
         items: Vec<Reg>,
+        elem: Option<RtType>,
     },
     /// `#{k: v, ...}`: keys and values are interleaved `[k0, v0, k1, v1, ...]`.
     Map {

@@ -193,7 +193,7 @@ fn inst_mentions(kind: &InstKind, reg: Reg) -> bool {
         } => is(dst) || is(base) || is(value),
         InstKind::Index { dst, base, index } => is(dst) || is(base) || is(index),
         InstKind::SetIndex { base, index, value } => is(base) || is(index) || is(value),
-        InstKind::Tuple { dst, items } | InstKind::List { dst, items } => {
+        InstKind::Tuple { dst, items } | InstKind::List { dst, items, .. } => {
             is(dst) || items.contains(&reg)
         }
         InstKind::Map { dst, entries } => is(dst) || entries.contains(&reg),

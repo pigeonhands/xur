@@ -143,7 +143,7 @@ fn native_ty(ty: &RtType) -> Option<NativeTy> {
         // B1) and only passes them to method-call dispatch.
         RtType::Prim(PrimTy::Str | PrimTy::Bytes | PrimTy::Map | PrimTy::Record | PrimTy::Type)
         | RtType::Tuple(_)
-        | RtType::List
+        | RtType::List(_)
         | RtType::Adt { .. }
         | RtType::Native { .. }
         | RtType::Fn { .. } => Some(NativeTy::Heap),
@@ -914,7 +914,10 @@ fn inst_supported(kind: &InstKind) -> bool {
         // A collection literal (`[..]`, a tuple, `#{..}`): the item registers
         // are marshalled as trampoline cells and the VM builds the owned heap
         // value into the dst's spill slot.
-        InstKind::List { .. } | InstKind::Tuple { .. } | InstKind::Map { .. } => true,
+        // A list literal built as a written `[T]` checks its items in the VM,
+        // so it stays interpreted.
+        InstKind::List { elem: None, .. } | InstKind::Tuple { .. } | InstKind::Map { .. } => true,
+        InstKind::List { elem: Some(_), .. } => false,
         // A field assignment `base.field = value`, via the VM's `set_field`
         // (which returns the updated struct — it does not mutate `base`). The
         // result lands in the dst's owned slot; when dst == base, that is base's

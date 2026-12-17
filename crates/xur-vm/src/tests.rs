@@ -7,6 +7,8 @@ use xur_span::{MemoryFileLoader, RealFileLoader};
 
 use crate::Vm;
 
+mod typed_lists;
+
 /// Captures what a program prints.
 #[derive(Clone, Default)]
 struct Output(Arc<Mutex<Vec<u8>>>);
@@ -324,7 +326,7 @@ fn runtime_errors() {
     );
     assert_eq!(
         run("fn main() { [1].nope(); }"),
-        Err("no method `nope` on list".into())
+        Err("no method `nope` on `[i64]`".into())
     );
     assert_eq!(
         run("fn f() {}"),

@@ -119,7 +119,16 @@ fn inst_text(kind: &InstKind, resolutions: &Resolutions) -> String {
         InstKind::Index { dst, base, index } => format!("{dst:?} = {base:?}[{index:?}]"),
         InstKind::SetIndex { base, index, value } => format!("{base:?}[{index:?}] = {value:?}"),
         InstKind::Tuple { dst, items } => format!("{dst:?} = ({})", regs(items)),
-        InstKind::List { dst, items } => format!("{dst:?} = [{}]", regs(items)),
+        InstKind::List {
+            dst,
+            items,
+            elem: None,
+        } => format!("{dst:?} = [{}]", regs(items)),
+        InstKind::List {
+            dst,
+            items,
+            elem: Some(elem),
+        } => format!("{dst:?} = [{}] as [{elem}]", regs(items)),
         InstKind::Map { dst, entries } => format!("{dst:?} = #{{{}}}", regs(entries)),
         InstKind::Adt { dst, ctor, fields } => {
             format!("{dst:?} = {}({})", path(*ctor), regs(fields))

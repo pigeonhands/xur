@@ -1,0 +1,137 @@
+//! Lists carry their element type: written `[T]` checks it, `as [T]`
+//! converts.
+
+use super::run;
+
+/// Runs `body` in `main` with `std::io` imported.
+fn run_main(body: &str) -> Result<String, String> {
+    run(&format!("use std::io;\nfn main() {{ {body} }}"))
+}
+
+/// The type of `expr`, as `type_name_val` gives it.
+fn type_of(setup: &str, expr: &str) -> Result<String, String> {
+    run_main(&format!(
+        "{setup} io::println(\"{{}}\", std::any::type_name_val({expr}));"
+    ))
+    .map(|out| out.trim_end().to_owned())
+}
+
+#[test]
+fn a_literal_takes_the_type_of_its_items() {
+    assert_eq!(type_of("", "[1, 2]"), Ok("[i64]".into()));
+    assert_eq!(type_of("", "[\"a\"]"), Ok("[str]".into()));
+    assert_eq!(type_of("", "[[1], [2]]"), Ok("[[i64]]".into()));
+    // Items of different types make an untyped list.
+    assert_eq!(type_of("", "[1, \"a\"]"), Ok("[_]".into()));
+    assert_eq!(type_of("", "[1, 2 as u8]"), Ok("[_]".into()));
+}
+
+#[test]
+fn a_literal_where_a_type_is_written_is_built_as_that_type() {
+    assert_eq!(type_of("let xs: [i32] = [1, 2];", "xs"), Ok("[i32]".into()));
+    assert_eq!(type_of("let xs: [u8] = [];", "xs"), Ok("[u8]".into()));
+    assert_eq!(
+        type_of("let g: [[u8]] = [[1], []];", "g"),
+        Ok("[[u8]]".into())
+    );
+    assert_eq!(
+        run("fn f() -> [u16] { [1, 2] }
+             fn main() { std::io::println(\"{}\", std::any::type_name_val(f())); }"),
+        Ok("[u16]\n".into())
+    );
+    assert_eq!(
+        run("fn len(xs: [u8]) -> i64 { xs.len() }
+             fn main() { std::io::println(\"{}\", len([1, 2, 3])); }"),
+        Ok("3\n".into())
+    );
+}
+
+#[test]
+fn a_literal_rejects_items_not_of_its_written_type() {
+    assert_eq!(
+        run_main("let xs: [i32] = [\"hello\"];"),
+        Err("expected `i32`, found string".into())
+    );
+    assert_eq!(
+        run_main("let xs: [u8] = [1, 300];"),
+        Err("expected `u8`, found 300".into())
+    );
+}
+
+#[test]
+fn a_written_list_type_checks_the_element_type() {
+    assert_eq!(
+        run_main("let xs = [1, 2]; let ys: [u8] = xs;"),
+        Err("expected `[u8]`, found `[i64]`".into())
+    );
+    assert_eq!(
+        run("fn f(xs: [str]) {} fn main() { let xs = [1]; f(xs); }"),
+        Err("expected `[str]`, found `[i64]`".into())
+    );
+    // `[_]` takes any list.
+    assert_eq!(
+        run_main("let xs = [1, \"a\"]; let ys: [_] = xs;"),
+        Ok("".into())
+    );
+}
+
+#[test]
+fn an_untyped_list_is_rejected_where_a_list_type_is_written() {
+    assert_eq!(
+        run_main("let xs = [1, \"a\"]; let ys: [i64] = xs;"),
+        Err(
+            "expected `[i64]`, found an untyped list (its items differ); \
+             convert it with `as [i64]`"
+                .into()
+        )
+    );
+}
+
+#[test]
+fn an_empty_list_takes_the_first_type_written_for_it() {
+    assert_eq!(
+        run("fn names() -> [str] { let out = []; out }
+             fn main() { std::io::println(\"{}\", std::any::type_name_val(names())); }"),
+        Ok("[str]\n".into())
+    );
+    // Once typed, it stays so.
+    assert_eq!(
+        run_main("let out = []; let a: [str] = out; let b: [i64] = out;"),
+        Err("expected `[i64]`, found `[str]`".into())
+    );
+}
+
+#[test]
+fn as_converts_a_list() {
+    assert_eq!(
+        type_of("let xs = [1, 300] as [u16];", "xs"),
+        Ok("[u16]".into())
+    );
+    assert_eq!(type_of("let xs = [1, 2] as [u8];", "xs"), Ok("[u8]".into()));
+    // An untyped list converts if every item does.
+    assert_eq!(
+        type_of("let xs = [1, 2 as u8] as [i64];", "xs"),
+        Ok("[i64]".into())
+    );
+    assert_eq!(
+        run_main("let xs = [1, 300] as [u8];"),
+        Err("expected `u8`, found 300".into())
+    );
+    assert_eq!(
+        run_main("let xs = [1, \"a\"] as [i64];"),
+        Err("expected `i64`, found string".into())
+    );
+    // A copy: the original keeps its type.
+    assert_eq!(
+        type_of("let xs = [1]; let ys = xs as [u8];", "xs"),
+        Ok("[i64]".into())
+    );
+}
+
+#[test]
+fn a_native_list_is_typed_from_its_items() {
+    assert_eq!(
+        run_main("let parts: [str] = \"a,b\".split(\",\"); io::println(\"{}\", parts.len());"),
+        Ok("2\n".into())
+    );
+}

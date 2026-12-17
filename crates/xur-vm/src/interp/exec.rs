@@ -257,8 +257,20 @@ impl Interp<'_> {
                 let value = Value::tuple(frame.values(items));
                 frame.set(*dst, value);
             }
-            InstKind::List { dst, items } => {
+            InstKind::List {
+                dst,
+                items,
+                elem: None,
+            } => {
                 let value = Value::list(frame.values(items));
+                frame.set(*dst, value);
+            }
+            InstKind::List {
+                dst,
+                items,
+                elem: Some(elem),
+            } => {
+                let value = self.typed_list(frame.values(items), elem)?;
                 frame.set(*dst, value);
             }
             InstKind::Map { dst, entries } => {

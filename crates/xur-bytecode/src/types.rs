@@ -36,7 +36,7 @@ fn rt_type_or_any(resolutions: &Resolutions, ty: &Ty) -> RtType {
         ),
         TyKind::Paren(ty) => rt_type_or_any(resolutions, ty),
         TyKind::Ptr(_) => RtType::Ptr,
-        TyKind::List(_) => RtType::List,
+        TyKind::List(elem) => RtType::List(Box::new(rt_type_or_any(resolutions, elem))),
         TyKind::Fn { params, ret } => RtType::Fn {
             params: params
                 .iter()
