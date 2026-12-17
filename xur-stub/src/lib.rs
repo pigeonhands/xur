@@ -621,6 +621,58 @@ fn main() {}
         );
     }
 
+    // `Field` / `FieldOf` must survive a round trip through the VM as native
+    // values: build them in a script, then `bind`/`set`/`get` against a real
+    // buffer. Guards the native-value storage the methods downcast from.
+    #[test]
+    #[cfg(feature = "mono")]
+    fn mono_fields_round_trip_through_the_vm() {
+        let buf = Box::new([0u8; 32]);
+        let addr = buf.as_ptr() as usize;
+        let src = format!(
+            r#"
+use std::stub::mono;
+
+fn main() {{
+    let obj = mono::from_address({addr});
+    // A resolved offset+width bound to the object (what #[mono_field] makes).
+    let speed = mono::field_of::<f32>(8);
+    speed.bind(obj).set(2.5);
+    // A direct Field over the same object; `get` results are written back so
+    // the test can check them.
+    mono::field::<f32>(obj, 12).set(speed.bind(obj).get() + 1.0);
+    let level = mono::field::<i32>(obj, 16);
+    level.set(-7);
+    mono::field::<i32>(obj, 20).set(level.get() * 2);
+}}
+"#
+        );
+        let registry = make_registry();
+        let loader = MemoryFileLoader::new([("fields.xur", src.as_str())]);
+        let (program, diags) = Program::load(
+            Path::new("fields.xur"),
+            Box::new(loader),
+            Box::new(Arc::clone(&registry)),
+            Some(xur_std::PRELUDE),
+        )
+        .unwrap();
+        assert!(
+            diags.is_empty(),
+            "{:?}",
+            diags.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+        let vm = xur_vm::Vm::new(program, registry, Box::new(std::io::sink()));
+        match vm.run_fn("main") {
+            Some(Ok(_)) => {}
+            Some(Err(e)) => panic!("{}", e.message()),
+            None => panic!("no main"),
+        }
+        assert_eq!(f32::from_le_bytes(buf[8..12].try_into().unwrap()), 2.5);
+        assert_eq!(f32::from_le_bytes(buf[12..16].try_into().unwrap()), 3.5);
+        assert_eq!(i32::from_le_bytes(buf[16..20].try_into().unwrap()), -7);
+        assert_eq!(i32::from_le_bytes(buf[20..24].try_into().unwrap()), -14);
+    }
+
     // Texture readback as script types: a Sprite / Texture2D reads back to an
     // Image whose width/height/data feed an overlay upload.
     #[test]
