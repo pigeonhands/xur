@@ -519,3 +519,30 @@ fn hover_describes_stub_functions() {
     let text = hover_text(&state, "by_name", 0);
     assert!(text.contains("by_name"), "{text}");
 }
+
+#[test]
+fn type_errors_are_published_with_the_resolvers_diagnostics() {
+    let state = analyze("fn main() {\n    let n: i64 = \"one\";\n    \"a\".lne();\n}\n");
+    let diags = state.type_diagnostics();
+    let grouped = group_diagnostics(&state.program.krate.source_map, &diags);
+    let file_diags = grouped
+        .get(&uri("/proj/main.xur"))
+        .expect("diagnostics on main.xur");
+    let shown: Vec<_> = file_diags
+        .iter()
+        .map(|d| {
+            assert_eq!(d.severity, Some(DiagnosticSeverity::ERROR));
+            (d.range.start.line, d.message.as_str())
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (1, "expected `i64`, found `str`"),
+            (
+                2,
+                "no method `lne` on `str`\nnote: a method with a similar name exists: `len`"
+            ),
+        ]
+    );
+}

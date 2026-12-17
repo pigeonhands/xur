@@ -160,7 +160,9 @@ Print the compiled bytecode of every function in the program.
 .TP
 .B lsp
 Start the language server, communicating over stdio.
-Provides diagnostics, go-to-definition, hover, find-references,
+Provides diagnostics (compile errors, and the type errors
+.B check
+reports), go-to-definition, hover, find-references,
 completions, type inlay hints, and parameter-name inlay hints.
 Types are inferred statically: hover shows a variable's or field's type
 and a method's signature for its receiver, inlay hints show the type of

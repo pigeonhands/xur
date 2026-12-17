@@ -34,6 +34,13 @@ impl AnalysisState {
         }
     }
 
+    /// The program's type errors, shown as errors: each is a mistake the
+    /// program is sure to hit if it gets there.
+    pub fn type_diagnostics(&self) -> Vec<xur_errors::Diag> {
+        self.types
+            .diagnostics(&self.program, &self.registry, xur_errors::Level::Error)
+    }
+
     /// The type as Xur writes it.
     pub fn ty_str(&self, ty: &Ty) -> String {
         let cx = DisplayCx {

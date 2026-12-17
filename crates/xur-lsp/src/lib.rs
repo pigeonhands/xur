@@ -61,8 +61,10 @@ impl Backend {
         };
 
         match load(&root, overrides) {
-            Ok((program, diags, registry)) => {
-                let grouped = group_diagnostics(&program.krate.source_map, &diags);
+            Ok((program, mut diags, registry)) => {
+                let mut state = AnalysisState::new(program, registry);
+                diags.extend(state.type_diagnostics());
+                let grouped = group_diagnostics(&state.program.krate.source_map, &diags);
                 let mut new_uris = HashSet::new();
 
                 for (uri, file_diags) in &grouped {
@@ -83,7 +85,6 @@ impl Backend {
                     }
                 }
 
-                let mut state = AnalysisState::new(program, registry);
                 state.diagnosed_uris = new_uris;
                 *self.state.lock().unwrap() = Some(state);
             }
