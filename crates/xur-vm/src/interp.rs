@@ -660,6 +660,21 @@ impl<'s> Interp<'s> {
                 let fields: Vec<_> = names.into_iter().zip(adt.fields.iter().cloned()).collect();
                 Ok(Value::record(Record::new(fields)))
             }
+            // A reflected type held natively still offers its fields as a record.
+            Value::Native(object) => {
+                match xur_runtime::convert::native_object_to_record(self, object)? {
+                    Some(record) => Ok(Value::record(record)),
+                    None => Err(RuntimeError::new(format!(
+                        "cannot coerce {} to a record",
+                        self.describe_type(value),
+                    ))),
+                }
+            }
+            Value::NativeEnum(ne) => Ok(Value::record(Record {
+                ty: Some(ne.object.ty),
+                variant: Some(ne.variant),
+                fields: ne.fields.clone(),
+            })),
             _ => Err(RuntimeError::new(format!(
                 "cannot coerce {} to a record",
                 self.describe_type(value),

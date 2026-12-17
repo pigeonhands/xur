@@ -113,6 +113,33 @@ pub fn record_to_native(cx: &dyn ConvertCx, ty: NativeTypeId, record: Record) ->
     peek_to_value(cx, heap.peek())
 }
 
+/// A record of the live fields of native `object`, read through its shape —
+/// for data operations (JSON, structural printing) that want field name/value
+/// pairs rather than the opaque native value. `None` for a type with no
+/// reflectable fields (an opaque `ty::<T>` type).
+pub fn native_object_to_record(
+    cx: &dyn ConvertCx,
+    object: &NativeObject,
+) -> RunResult<Option<Record>> {
+    let registry = cx.registry();
+    let Some(ctor) = registry.record_ctor(object.ty, None) else {
+        return Ok(None);
+    };
+    let mut fields = Vec::with_capacity(ctor.fields.len());
+    for name in ctor.fields {
+        let value = match registry.field(cx, object, name.as_str()) {
+            Some(result) => result?,
+            None => Value::Unit,
+        };
+        fields.push((name, value));
+    }
+    Ok(Some(Record {
+        ty: Some(object.ty),
+        variant: None,
+        fields,
+    }))
+}
+
 /// Converts the value `peek` looks at, as [`to_value`] does.
 pub fn peek_to_value(cx: &dyn ConvertCx, peek: Peek<'_, 'static>) -> RunResult<Value> {
     let shape = peek.shape();

@@ -185,6 +185,7 @@ fn type_name(cx: &dyn Context, value: &Value) -> String {
 fn variant(cx: &dyn Context, value: &Value) -> Option<String> {
     match value {
         Value::Record(record) => record.variant.map(|variant| variant.to_string()),
+        Value::NativeEnum(ne) => Some(ne.variant.to_string()),
         Value::Adt(adt) => {
             let info = cx.adt_info(adt.ctor).filter(|info| info.is_variant)?;
             let (_, variant) = info.name.rsplit_once("::")?;
@@ -209,6 +210,7 @@ fn fields(cx: &dyn Context, value: &Value) -> Vec<String> {
             .collect(),
         Value::Tuple(items) => (0..items.len()).map(|i| i.to_string()).collect(),
         Value::Native(object) => cx.registry().type_fields(object.ty),
+        Value::NativeEnum(ne) => ne.fields.iter().map(|(name, _)| name.to_string()).collect(),
         _ => Vec::new(),
     }
 }
