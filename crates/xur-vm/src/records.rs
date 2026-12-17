@@ -72,10 +72,13 @@ impl Interp<'_> {
                 return error(format!("`{name}` has no named fields; use `{name}(...)`"));
             }
         };
-        Ok(Value::record(Record {
+        let record = Record {
             ty: Some(ty),
             variant,
             fields: ctor.fields.into_iter().zip(values).collect(),
-        }))
+        };
+        // Hold the result as the real Rust value (a native object), falling
+        // back to the record itself for a type whose shape isn't `Clone`.
+        xur_runtime::convert::record_to_native(self, ty, record)
     }
 }

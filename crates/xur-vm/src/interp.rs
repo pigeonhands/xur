@@ -1053,6 +1053,8 @@ impl<'s> Interp<'s> {
                     Value::NativeEnum(ne) => {
                         ne.object.ty == *ty && (variant.is_none() || Some(ne.variant) == *variant)
                     }
+                    // A reflected struct held natively: no variant to match.
+                    Value::Native(object) => object.ty == *ty && variant.is_none(),
                     _ => false,
                 };
                 frame.set(*dst, Value::Bool(is));
@@ -1061,6 +1063,13 @@ impl<'s> Interp<'s> {
                 let is = match frame.get(*value) {
                     Value::Record(record) => record.fields.len() == *len as usize,
                     Value::NativeEnum(ne) => ne.fields.len() == *len as usize,
+                    // A reflected struct held natively: arity is its shape's
+                    // field count.
+                    Value::Native(object) => self
+                        .shared
+                        .registry
+                        .record_ctor(object.ty, None)
+                        .is_some_and(|ctor| ctor.fields.len() == *len as usize),
                     _ => false,
                 };
                 frame.set(*dst, Value::Bool(is));

@@ -238,7 +238,7 @@ where
         ),
     ];
     let record = Record {
-        ty: cx.registry().record_type_of_shape(peek.shape()),
+        ty: cx.registry().type_of_shape(peek.shape()),
         variant: None,
         fields: fields
             .into_iter()

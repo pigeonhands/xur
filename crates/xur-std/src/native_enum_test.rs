@@ -25,10 +25,26 @@ enum ShapeEnum {
     Gamma(i64),
 }
 
+#[derive(Facet, Clone)]
+#[allow(dead_code)]
+struct TyStruct {
+    x: i64,
+    label: String,
+}
+
+#[derive(Facet, Clone)]
+#[allow(dead_code)]
+struct ShapeStruct {
+    x: i64,
+    label: String,
+}
+
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::test::native_enum", |m| {
         m.ty::<TyEnum>();
         m.shape_ty::<ShapeEnum>();
+        m.ty::<TyStruct>();
+        m.shape_ty::<ShapeStruct>();
 
         m.function("ty_alpha", || -> TyEnum { TyEnum::Alpha });
         m.named_function("ty_beta", &["s"], |s: String| -> TyEnum { TyEnum::Beta(s) });

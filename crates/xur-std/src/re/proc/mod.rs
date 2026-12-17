@@ -343,7 +343,7 @@ fn region_record(cx: &dyn ConvertCx, peek: Peek<'_, 'static>) -> RunResult<Value
         ("path", path),
     ];
     let record = Record {
-        ty: cx.registry().record_type_of_shape(peek.shape()),
+        ty: cx.registry().type_of_shape(peek.shape()),
         variant: None,
         fields: fields
             .into_iter()
@@ -363,7 +363,7 @@ fn module_record(cx: &dyn ConvertCx, peek: Peek<'_, 'static>) -> RunResult<Value
         ("size", Value::Int((module.size as u64).into())),
     ];
     let record = Record {
-        ty: cx.registry().record_type_of_shape(peek.shape()),
+        ty: cx.registry().type_of_shape(peek.shape()),
         variant: None,
         fields: fields
             .into_iter()

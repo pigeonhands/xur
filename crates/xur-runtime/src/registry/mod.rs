@@ -601,15 +601,12 @@ impl Registry {
         Some(NativeTypeId(index as u32))
     }
 
-    /// The type registered by shape only for `shape`, whose values are
-    /// typed records.
-    pub fn record_type_of_shape(&self, shape: &'static Shape) -> Option<NativeTypeId> {
-        let index = self
-            .read()
-            .types
-            .iter()
-            .position(|ty| ty.shape == shape && ty.hooks.is_none())?;
-        Some(NativeTypeId(index as u32))
+    /// Whether values of the native type `ty` borrow kept-alive memory, so
+    /// they cannot be cloned out or rebuilt (and have no record fallback).
+    pub(crate) fn is_borrowing(&self, ty: NativeTypeId) -> bool {
+        self.read().types[ty.0 as usize]
+            .hooks
+            .is_some_and(|hooks| hooks.borrowing)
     }
 
     /// Converts values of `shape` to Xur with `convert`, for types facet

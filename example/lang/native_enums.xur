@@ -75,9 +75,33 @@ fn test_ty_enum() {
     io::println("  ty matching: OK");
 }
 
+// Reflected structs are held as the live Rust value too: scripts construct
+// them with a `{ .. }` literal, read their fields, and destructure them.
+fn test_structs() {
+    io::println("--- structs (construct, field access, match) ---");
+
+    let s = native_enum::ShapeStruct { x: 7, label: "hi" };
+    assert::is_eq(s.x, 7);
+    assert::is_eq(s.label, "hi");
+    let sx = match s {
+        native_enum::ShapeStruct { x, label: _ } => x,
+    };
+    assert::is_eq(sx, 7);
+    io::println("  shape_type struct: OK");
+
+    let t = native_enum::TyStruct { x: 9, label: "yo" };
+    assert::is_eq(t.x, 9);
+    let tl = match t {
+        native_enum::TyStruct { x: _, label } => label,
+    };
+    assert::is_eq(tl, "yo");
+    io::println("  ty struct: OK");
+}
+
 fn main() -> Result<()> {
     test_shape_enum();
     test_ty_enum();
+    test_structs();
     io::println("native_enums: all assertions passed");
     Ok(())
 }

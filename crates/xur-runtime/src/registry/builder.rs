@@ -287,13 +287,16 @@ impl ModuleBuilder<'_> {
         self
     }
 
-    /// Registers the type with facet shape `shape` as `name`, without its Rust
-    /// type: values of it passed to Xur use the record layout but are **tagged
-    /// with this concrete type** ([`Record::ty`](crate::value::Record::ty)), so
-    /// they are nominally typechecked and display with its name — not the
-    /// untyped `record` primitive. For registering every type reachable from
-    /// some shape, such as a library's. Returns `&mut Self` so calls can be
-    /// chained; use [`shape_ty`](Self::shape_ty) when the Xur name is the type's own.
+    /// Registers the type with facet shape `shape` as `name`, knowing only its
+    /// shape and not its Rust type `T`. Values of it are held natively (as the
+    /// live Rust value, read field-by-field through the shape) just like
+    /// [`ty`](Self::ty), so they are strongly their type — not the `record`
+    /// primitive — and scripts can construct and match them. This is the
+    /// registrar the reflection walk uses, since it reaches types (a field of a
+    /// field of a root) that it can never name as a `T`. A value whose shape
+    /// cannot be held natively (not `Clone`) falls back to a record at
+    /// conversion time. Returns `&mut Self` so calls can be chained; use
+    /// [`shape_ty`](Self::shape_ty) when the Xur name is the type's own.
     pub fn shape_type(&mut self, name: &str, shape: &'static Shape) -> &mut Self {
         let module = self.module;
         self.registry.with_inner(|inner| {
@@ -302,7 +305,7 @@ impl ModuleBuilder<'_> {
                 name: name.to_owned(),
                 shape,
                 functions: Vec::new(),
-                hooks: None,
+                hooks: Some(TypeHooks::owned()),
                 explicit_variants: None,
             });
             inner.modules[module].types.push(id);
@@ -311,11 +314,12 @@ impl ModuleBuilder<'_> {
     }
 
     /// Registers type `T` by its facet shape under its own type name — the
-    /// shape sibling of [`ty`](Self::ty): `ty` registers an opaque native
-    /// object (holding the Rust value, with methods), whereas this registers a
-    /// reflected record/enum (scripts construct and match it, no methods), the
+    /// shape sibling of [`ty`](Self::ty) for when `T` is only `Facet` (not
+    /// `Clone + Send`) or you have no methods to add: both register a
+    /// native-backed type, but `ty` needs the Rust type and returns a
+    /// [`TypeBuilder`] for methods, whereas this needs only the shape. The
     /// common case of [`shape_type`](Self::shape_type) where the Xur name
-    /// matches the Rust type. Use `shape_type` to register under a different name.
+    /// matches the Rust type.
     pub fn shape_ty<T: Facet<'static>>(&mut self) -> &mut Self {
         self.shape_type(T::SHAPE.type_identifier, T::SHAPE)
     }
@@ -347,10 +351,12 @@ impl ModuleBuilder<'_> {
         self
     }
 
-    /// Returns a [`TypeBuilder`] for a type `T` that was already registered
-    /// (by this or another module's [`ty`](Self::ty)). Use it to add methods
-    /// to a shared type from a different module. Panics if `T` has not been
-    /// registered yet.
+    /// Returns a [`TypeBuilder`] for a type `T` that was already registered —
+    /// by this or another module's [`ty`](Self::ty), [`shape_ty`](Self::shape_ty),
+    /// [`shape_type`](Self::shape_type), or the reflection walk (all register
+    /// native-backed types now). Use it to add `.method`s to a type registered
+    /// elsewhere, such as a walk-discovered reflected type. Panics if `T` has
+    /// not been registered yet.
     pub fn ty_existing<T: Facet<'static> + Clone + Send + 'static>(
         &mut self,
     ) -> TypeBuilder<'_, T> {
@@ -358,29 +364,6 @@ impl ModuleBuilder<'_> {
             .registry
             .type_of_shape(T::SHAPE)
             .expect("ty_existing: type not registered");
-        TypeBuilder {
-            registry: self.registry,
-            ty: id,
-            _ty: PhantomData,
-        }
-    }
-
-    /// Returns a [`TypeBuilder`] for a **reflected record** type `T` already
-    /// registered by shape — via [`shape_ty`](Self::shape_ty),
-    /// [`shape_type`](Self::shape_type), or the reflection walk. Unlike
-    /// [`ty_existing`](Self::ty_existing), which finds a native-object
-    /// registration, this finds the transparent record registration, so you can
-    /// attach `.method`s to a walk-registered reflected type: the receiver is
-    /// rebuilt from the record's fields via `from_value` on each call (so the
-    /// methods are value→value transforms, and `T` must round-trip through its
-    /// shape). Panics if `T` has no record registration.
-    pub fn shape_ty_existing<T: Facet<'static> + Clone + Send + 'static>(
-        &mut self,
-    ) -> TypeBuilder<'_, T> {
-        let id = self
-            .registry
-            .record_type_of_shape(T::SHAPE)
-            .expect("shape_ty_existing: reflected type not registered");
         TypeBuilder {
             registry: self.registry,
             ty: id,
