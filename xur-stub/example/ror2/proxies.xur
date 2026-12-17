@@ -1150,14 +1150,23 @@ impl Trainer {
         let more = true;
         while more {
             match rx.try_recv() {
-                Some(batch) => {
-                    for (index, img) in batch {
+                Some(msg) => {
+                    let (ok, failed) = msg;
+                    for (index, img) in ok {
                         let name = fmt::format("item_{}", index);
                         match ctx.load_texture_rgba(name, img.width(), img.height(), img.data()) {
                             Ok(tex) => { state.set_icon(index, tex); }
                             Err(e) => { log::info("ror2 icon {}: upload: {}", index, e); }
                         }
                     }
+                    // A miss is almost always transient (the item's pickup/icon
+                    // asset hasn't streamed in yet), so re-queue it to retry on a
+                    // later frame. The catalog already excludes hidden/junk
+                    // entries, so every item here has a real icon and the queue
+                    // drains once the game finishes initializing.
+                    let q = state.icon_queue();
+                    for index in failed { q.push(index); }
+                    state.set_icon_queue(q);
                     state.set_icon_pending(false);
                 }
                 None => { more = false; }
@@ -1179,19 +1188,23 @@ impl Trainer {
         let tx = state.icon_tx();
         mono::dispatch(|| {
             let out = [];
+            let failed = [];
             for index in batch {
                 match self.icon_sprite(kit, index) {
                     Some(sprite) => {
                         match mono::unity::Sprite::from_object(sprite).read_rgba() {
                             Ok(img) => { out.push((index, img)); }
-                            Err(e) => { log::info("ror2 icon {}: readback: {}", index, e); }
+                            Err(e) => {
+                                log::info("ror2 icon {}: readback: {}", index, e);
+                                failed.push(index);
+                            }
                         }
                     }
-                    None => {}
+                    None => { failed.push(index); }
                 }
             }
             log::info("ror2 icons: decoded {}/{} ({} queued)", out.len(), batch.len(), left);
-            match tx.send(out) {
+            match tx.send((out, failed)) {
                 Ok(_) => {}
                 Err(e) => { log::info("ror2 icon: {}", e); }
             }
