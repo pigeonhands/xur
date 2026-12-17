@@ -793,6 +793,28 @@ extern "C" fn check_type(interp: *mut u8, ty: *const u8, value: *const u8, out: 
     }
 }
 
+/// Builds an owned ADT value `ctor(fields…)` from `n` marshalled field cells
+/// into owned-heap spill slot `*slot` (bit `bit` of `*mask` set). Infallible.
+///
+/// # Safety
+/// `args`/`kinds` point at `n` valid cells (a heap cell at a live `*const
+/// Value`), as the JIT's marshalling guarantees; `slot`/`mask` as in
+/// [`jit_store_slot`].
+extern "C" fn build_adt(
+    ctor: u32,
+    args: *const i64,
+    kinds: *const u32,
+    n: u32,
+    slot: *mut u8,
+    mask: *mut u64,
+    bit: u32,
+) {
+    let fields = unsafe { rebuild_args(args, kinds, n) };
+    let value = Value::adt(DefId::from_u32(ctor), fields);
+    // SAFETY: the JIT passes an owned slot + its mask.
+    unsafe { jit_store_slot(slot, mask, bit, value) };
+}
+
 /// Builds a collection literal — `coll` selects list (0), tuple (1) or map
 /// (2) — from `n` item cells into owned-heap spill slot `*slot` (bit `bit` of
 /// `*mask` set). A map's cells are interleaved keys and values; a bad map key
@@ -1137,6 +1159,7 @@ pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         (Helper::DropValues.name(), drop_values as *const u8),
         (Helper::Project.name(), project as *const u8),
         (Helper::ProjectHeap.name(), project_heap as *const u8),
+        (Helper::BuildAdt.name(), build_adt as *const u8),
         (Helper::IsCtor.name(), is_ctor as *const u8),
         (Helper::IsTuple.name(), is_tuple as *const u8),
         (Helper::IsList.name(), is_list as *const u8),

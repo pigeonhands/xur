@@ -2312,6 +2312,58 @@ fn jit_projects_heap_element() {
     );
 }
 
+#[test]
+fn jit_example_adt_build_runs() {
+    let src = include_str!("../../../example/jit/adt_build.xur");
+    assert_eq!(run(src), Ok("Rect(3, 3)\nCircle(6)\nRect(5, 10)\n".into()));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_compiles_adt_construction() {
+    // Building an ADT value: from native args (`make_square`) and from a
+    // matched-and-bound shape (`scale`), both returned as owned heap values.
+    let src = "
+        enum Shape { Circle(f64) Rect(f64, f64) }
+        #[jit(always)] fn make_square(side: f64) -> Shape { Shape::Rect(side, side) }
+        #[jit(always)] fn scale(s: Shape, k: f64) -> Shape {
+            match s { Shape::Circle(r) => Shape::Circle(r * k), Shape::Rect(w, h) => Shape::Rect(w * k, h * k) }
+        }
+        fn main() {
+            std::io::println(\"{} {} {}\",
+                make_square(3.0), scale(Shape::Circle(2.0), 3.0), scale(Shape::Rect(1.0, 2.0), 5.0));
+        }";
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("Rect(3, 3) Circle(6) Rect(5, 10)\n".into()));
+    assert!(
+        compiled_fn(&vm, "make_square"),
+        "make_square should compile"
+    );
+    assert!(compiled_fn(&vm, "scale"), "scale should compile");
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_constructs_adt_with_projected_field() {
+    // Reconstructing a variant whose field is a projected value combined with an
+    // untyped literal (`Code(n + 1)`). The field has no native type from the
+    // expression alone; seeding it from the constructor's declared field type is
+    // what lets `n` infer as i64 rather than being misclassified as heap. The
+    // str variant exercises a heap field. JIT must match the interpreter.
+    let jit = "enum Msg { Text(str) Code(i64) }
+        #[jit(always)] fn relabel(m: Msg) -> Msg {
+            match m { Msg::Text(t) => Msg::Text(t), Msg::Code(n) => Msg::Code(n + 1) }
+        }
+        fn main() {
+            std::io::println(\"{} {}\", relabel(Msg::Text(\"keep\")), relabel(Msg::Code(41)));
+        }";
+    let interp = jit.replace("#[jit(always)] ", "");
+    let (out, vm) = run_and_vm(jit);
+    assert_eq!(out, Ok("Text(\"keep\") Code(42)\n".into()));
+    assert!(compiled_fn(&vm, "relabel"), "relabel should compile");
+    assert_eq!(run(jit), run(&interp));
+}
+
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_numeric_intrinsics() {

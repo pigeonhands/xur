@@ -44,6 +44,17 @@ pub trait FnSource {
     fn name(&self, def: u32) -> String {
         def.to_string()
     }
+
+    /// The declared types of the fields of the struct/variant constructor
+    /// `ctor`, in order (`None` for a field whose type is absent or
+    /// non-concrete). Used to type an `Adt` construction's field arguments, the
+    /// way a call's arguments are typed from the callee's parameter types — so a
+    /// projected-then-computed field (e.g. `Code(n + 1)`) gets a native type
+    /// instead of being misinferred as heap. Defaults to empty (no seeding); the
+    /// VM overrides it.
+    fn adt_field_types(&self, _ctor: u32) -> Vec<Option<xur_bytecode::RtType>> {
+        Vec::new()
+    }
 }
 
 #[derive(Debug, Error)]

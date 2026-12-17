@@ -217,6 +217,12 @@ pub enum Helper {
     /// function exit path (return / raise). `(spill_base, mask)`.
     #[strum(serialize = "xur_jit_drop_values")]
     DropValues,
+    /// Builds an owned ADT value `ctor(fields…)` (a `DefId` constructor) from
+    /// `n` marshalled field cells into spill slot `*slot` (bit `bit` of `*mask`
+    /// set). Infallible (`Value::adt` never fails), so no `out`/ok.
+    /// `(ctor, args, kinds, n, slot, mask, bit)`.
+    #[strum(serialize = "xur_jit_build_adt")]
+    BuildAdt,
     /// Positional projection `value.index` (a destructuring bind): element
     /// `index` of a tuple, ADT variant or list, with a *native* result. `value`
     /// is a borrowed `*const Value`; raises "no field {index}" out of range.
@@ -311,6 +317,7 @@ impl Helper {
             Helper::BuildRange => &[I64, I32, I64, I32, I32, Ptr, Ptr, I32],
             Helper::CloneSlot => &[Ptr, Ptr, I32, Ptr],
             Helper::DropValues => &[Ptr, Ptr],
+            Helper::BuildAdt => &[I32, Ptr, Ptr, I32, Ptr, Ptr, I32],
             Helper::Project => &[Ptr, Ptr, I32, Ptr, I32, Ptr],
             Helper::ProjectHeap => &[Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::IsCtor => &[Ptr, Ptr, I32],
@@ -368,6 +375,7 @@ impl Helper {
             | Helper::NewStr
             | Helper::NewBytes
             | Helper::Closure
+            | Helper::BuildAdt
             | Helper::BuildRange
             | Helper::CloneSlot
             | Helper::DropValues

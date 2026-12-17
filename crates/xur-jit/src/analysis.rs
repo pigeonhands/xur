@@ -588,6 +588,8 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 InstKind::List { dst, .. }
                 | InstKind::Tuple { dst, .. }
                 | InstKind::Map { dst, .. } => Some(dst.0),
+                // An ADT literal `ctor(fields…)` is a freshly-built owned value.
+                InstKind::Adt { dst, .. } => Some(dst.0),
                 // A closure is a freshly-built owned heap value.
                 InstKind::Closure { dst, .. } => Some(dst.0),
                 // A non-loop range is a freshly-built `Value::range`; a folded
@@ -811,6 +813,24 @@ fn register_types(
                     | InstKind::Tuple { dst, .. }
                     | InstKind::Map { dst, .. } => unify!(dst.0 as usize, NativeTy::Heap),
                     InstKind::Closure { dst, .. } => unify!(dst.0 as usize, NativeTy::Heap),
+                    // An ADT value `ctor(fields…)` is an owned heap value; its
+                    // field args take the constructor's declared field types,
+                    // the way a call's args take the callee's param types. This
+                    // seeds a field whose value is otherwise untyped — e.g.
+                    // `Code(n + 1)`, where `n` is projected and `1` is an
+                    // untyped literal — so it gets a native type instead of
+                    // being misinferred as heap.
+                    InstKind::Adt { dst, ctor, fields } => {
+                        unify!(dst.0 as usize, NativeTy::Heap);
+                        let field_types = source.adt_field_types(ctor.as_u32());
+                        for (i, arg) in fields.iter().enumerate() {
+                            if let Some(Some(ty)) = field_types.get(i)
+                                && let Some(nt) = native_ty(ty)
+                            {
+                                unify!(arg.0 as usize, nt);
+                            }
+                        }
+                    }
                     // A field assignment produces the updated struct (heap).
                     InstKind::SetField { dst, .. } => unify!(dst.0 as usize, NativeTy::Heap),
                     // A pattern-match predicate always produces a bool.
@@ -1023,6 +1043,10 @@ fn inst_supported(kind: &InstKind) -> bool {
         // dispatched to the VM's `project`. `analyze` requires `value` to be
         // heap; the element types by use like a field result.
         InstKind::Project { .. } => true,
+        // Building an ADT value `ctor(fields…)`: the field registers are
+        // marshalled as cells and the VM builds the owned `Value::adt` into the
+        // dst's spill slot. Infallible.
+        InstKind::Adt { .. } => true,
         _ => false,
     }
 }

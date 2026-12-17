@@ -882,6 +882,9 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
             function,
             captures,
         } => emit_closure(b, ctx, vars, *dst, *function, captures),
+        InstKind::Adt { dst, ctor, fields } => {
+            emit_build_adt(b, ctx, vars, *dst, ctor.as_u32(), fields)
+        }
         // A `check` against a register's own native type is a no-op natively.
         // A heap value's type is checked by the VM; any other `check` is
         // against the register's own native type, a no-op natively.
@@ -2214,6 +2217,35 @@ fn emit_closure(
         ctx.helper(Helper::Closure),
         &[
             ctx.interp, def_v, idx_v, args_addr, kinds_addr, n_v, slot_ptr, heap.mask, bit_v,
+        ],
+    );
+    // No `def_var`: the slot holds the value and the variable points at the slot.
+}
+
+/// Builds an owned ADT value `ctor(fields…)` into `dst`'s owned slot. The field
+/// registers are marshalled as trampoline cells and the VM builds the owned
+/// `Value::adt`. Infallible, so there is no bail path (like [`emit_closure`]).
+fn emit_build_adt(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    ctor: u32,
+    fields: &[Reg],
+) {
+    let heap = ctx
+        .heap
+        .expect("an ADT literal implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("an ADT literal dst is an owned slot");
+    let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, fields);
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let ctor_v = b.ins().iconst(types::I32, ctor as i64);
+    let n_v = b.ins().iconst(types::I32, fields.len() as i64);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    b.ins().call(
+        ctx.helper(Helper::BuildAdt),
+        &[
+            ctor_v, args_addr, kinds_addr, n_v, slot_ptr, heap.mask, bit_v,
         ],
     );
     // No `def_var`: the slot holds the value and the variable points at the slot.

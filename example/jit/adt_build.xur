@@ -1,0 +1,31 @@
+// Constructing enum/struct values — `ctor(fields…)` — now compiles under the
+// JIT. The field values (native or heap) are marshalled as cells and the VM
+// builds the owned ADT into a spill slot. Combined with matching and binding, a
+// compiled function can take an ADT apart and build a new one. The same code
+// runs identically in the interpreter.
+
+enum Shape {
+    Circle(f64)
+    Rect(f64, f64)
+}
+
+#[jit(always)]
+fn make_square(side: f64) -> Shape {
+    // Construction from native args, returned as an owned heap value.
+    Shape::Rect(side, side)
+}
+
+#[jit(always)]
+fn scale(s: Shape, k: f64) -> Shape {
+    // Match, bind, and construct: take the shape apart and build a bigger one.
+    match s {
+        Shape::Circle(r) => Shape::Circle(r * k),
+        Shape::Rect(w, h) => Shape::Rect(w * k, h * k),
+    }
+}
+
+fn main() {
+    std::io::println("{}", make_square(3.0)); // Rect(3, 3)
+    std::io::println("{}", scale(Shape::Circle(2.0), 3.0)); // Circle(6)
+    std::io::println("{}", scale(Shape::Rect(1.0, 2.0), 5.0)); // Rect(5, 10)
+}

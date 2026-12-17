@@ -652,4 +652,8 @@ impl xur_jit::FnSource for JitFns<'_> {
             .resolutions()
             .def_path(DefId::from_u32(def))
     }
+
+    fn adt_field_types(&self, ctor: u32) -> Vec<Option<xur_bytecode::RtType>> {
+        self.0.field_types(DefId::from_u32(ctor)).into_vec()
+    }
 }
