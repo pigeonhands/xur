@@ -1155,8 +1155,10 @@ fn re_dotnet_deob_passes_example_runs() {
         include_str!("../../../example/re/dotnet/deob_passes.xur"),
     )])
     .expect("deob_passes example runs");
-    // `without_pass("cleanup")` drops one of the five engine passes.
-    assert!(out.contains(r#"selected passes: ["inline", "mba", "cflow", "prune-locals"]"#));
+    // The deob binding surfaces hao-deob's full engine pass list.
+    assert!(out.contains(
+        r#"engine passes: ["inline", "mba", "unflatten", "cflow", "cleanup", "prune-locals"]"#
+    ));
     // rename_back restores both the type (`a` -> `App.Program`) and method.
     assert!(out.contains("renamed 2 symbol(s)"));
     assert!(out.contains("App.Program"));
