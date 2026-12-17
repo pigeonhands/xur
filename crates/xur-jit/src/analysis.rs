@@ -299,6 +299,9 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 | Terminator::Branch { .. }
                 | Terminator::BranchCmp { .. }
                 | Terminator::Return(_)
+                // `value?`: returns the propagated error after recording the
+                // `?` location, exactly like the interpreter.
+                | Terminator::TryReturn(_)
                 | Terminator::Next { .. }
                 // A failed match and dead-code tails: both raise a catchable
                 // runtime error (see codegen), matching the interpreter.
@@ -338,6 +341,10 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 // that is a string/struct/…); if no native use pinned it, it is
                 // an owned heap value.
                 | InstKind::Project { dst, .. } => Some(dst),
+                // The `?` test's unwrapped `inner` may be heap (the `#[try]`
+                // variant's payload); if no native use pinned it, it is owned
+                // heap. (Its `dst` flag is already pinned `Bool`.)
+                InstKind::IsTryUnwrap { inner, .. } => Some(inner),
                 // A non-loop range is a `Value::range`; a folded loop range's
                 // dst is a native counter, not a heap value, so exclude it.
                 InstKind::Range { dst, .. }
@@ -470,6 +477,7 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 | InstKind::IsList { value, .. }
                 | InstKind::IsRecord { value, .. }
                 | InstKind::RecordArity { value, .. }
+                | InstKind::IsTryUnwrap { value, .. }
                 | InstKind::Project { value, .. } => {
                     // A pattern-match predicate tests, and a projection reads
                     // from, a borrowed `*const Value`; a native scalar has none
@@ -584,6 +592,11 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 // A heap-result projection (a tuple/variant/list field that is
                 // itself a string/struct/…): `project` returns an owned clone.
                 InstKind::Project { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
+                // A heap `?`-inner (the `#[try]` payload is a string/struct/…):
+                // `is_try_unwrap` stores an owned clone into the inner's slot.
+                InstKind::IsTryUnwrap { inner, .. } if types[inner.0 as usize].is_heap() => {
+                    Some(inner.0)
+                }
                 // A collection literal is a freshly-built owned heap value.
                 InstKind::List { dst, .. }
                 | InstKind::Tuple { dst, .. }
@@ -845,12 +858,15 @@ fn register_types(
                     | InstKind::IsList { dst, .. }
                     | InstKind::IsRecord { dst, .. }
                     | InstKind::RecordArity { dst, .. } => unify!(dst.0 as usize, NativeTy::Bool),
+                    // The `?` test's flag is a bool; its `inner` is typed by use
+                    // (like a projection), joining the Heap fallback below.
+                    InstKind::IsTryUnwrap { dst, .. } => unify!(dst.0 as usize, NativeTy::Bool),
                     InstKind::CheckType { .. } => {}
                     _ => {}
                 }
             }
             match &block.term {
-                Terminator::Return(reg) => {
+                Terminator::Return(reg) | Terminator::TryReturn(reg) => {
                     if let Some(rt) = ret_native {
                         unify!(reg.0 as usize, rt);
                     }
@@ -1057,6 +1073,10 @@ fn inst_supported(kind: &InstKind) -> bool {
         // (checked against the Rust shape, fallible): the field names and values
         // are marshalled and the VM builds the owned record into the dst's slot.
         InstKind::RecordLit { .. } | InstKind::Record { .. } => true,
+        // The `?` test: reads a borrowed `*const Value`, writes a bool flag and
+        // the unwrapped inner (native or owned-heap); raises on a non-`#[try]`
+        // value. Its `TryReturn` partner is allowed in `term_ok`.
+        InstKind::IsTryUnwrap { .. } => true,
         _ => false,
     }
 }

@@ -519,6 +519,33 @@ pub(crate) fn build_inner(
                         b.ins().return_(&[ok, result]);
                     }
                 }
+                // `value?` propagated an error: lowers exactly like `Return`
+                // after recording the `?` location, so a JIT-propagated error
+                // carries the same trace as the interpreter. The propagated
+                // value has the function's (heap) return type.
+                Terminator::TryReturn(reg) => {
+                    let span = bytecode_block.term_span;
+                    let start = b.ins().iconst(types::I64, span.start as i64);
+                    let end = b.ins().iconst(types::I64, span.end as i64);
+                    b.ins()
+                        .call(ctx.helper(Helper::RecordTry), &[interp, start, end]);
+                    if ret_ty.is_heap() {
+                        let value_ptr = b.use_var(vars[reg.0 as usize]);
+                        b.ins()
+                            .call(ctx.helper(Helper::ReturnValue), &[err_out, value_ptr]);
+                        emit_drop_values(&mut b, ctx);
+                        b.ins().call(ctx.helper(Helper::Exit), &[interp]);
+                        let ok = b.ins().iconst(types::I8, 1);
+                        let dummy = typed_zero(&mut b, ret_ty);
+                        b.ins().return_(&[ok, dummy]);
+                    } else {
+                        let result = b.use_var(vars[reg.0 as usize]);
+                        emit_drop_values(&mut b, ctx);
+                        b.ins().call(ctx.helper(Helper::Exit), &[interp]);
+                        let ok = b.ins().iconst(types::I8, 1);
+                        b.ins().return_(&[ok, result]);
+                    }
+                }
                 // A recognised integer-range `for` loop: advance the native
                 // counter and branch to the body (with the next item) or done.
                 Terminator::Next {
@@ -567,7 +594,6 @@ pub(crate) fn build_inner(
                     emit_raise(&mut b, ctx, "reached code that should be unreachable");
                     emit_error_return(&mut b, ctx);
                 }
-                _ => unreachable!("is_supported restricts terminators"),
             }
         }
 
@@ -1020,6 +1046,15 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
         InstKind::RecordArity { dst, value, len } => {
             let l = b.ins().iconst(types::I32, *len as i64);
             emit_predicate(b, ctx, vars, *dst, *value, Helper::RecordArity, &[l]);
+        }
+        // The `?` test: writes the 0/1 unwrap flag to `dst` and, when it holds,
+        // the unwrapped inner to `inner` (native or owned-heap).
+        InstKind::IsTryUnwrap { dst, inner, value } => {
+            if ctx.heap.and_then(|h| h.slots[inner.0 as usize]).is_some() {
+                emit_is_try_unwrap_heap(b, ctx, vars, *dst, *inner, *value);
+            } else {
+                emit_is_try_unwrap_native(b, ctx, vars, *dst, *inner, *value);
+            }
         }
         _ => unreachable!("is_supported restricts the instructions"),
     }
@@ -1989,6 +2024,97 @@ fn emit_project_heap(
     emit_error_return(b, ctx);
     b.switch_to_block(cont);
     // No `def_var`: the slot holds the value and the variable points at the slot.
+}
+
+/// Emits the `?` test with a *native* unwrapped inner. The helper writes the
+/// 0/1 flag and the inner's bits into two stack slots; a raise (``?`` on a
+/// non-`#[try]` value) bails like a call. On a false flag the `inner` slot is
+/// garbage, but the `?` desugaring only reads `inner` on the true branch (it
+/// `TryReturn`s otherwise), so defining it unconditionally is safe.
+fn emit_is_try_unwrap_native(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    inner: Reg,
+    value: Reg,
+) {
+    let value_ptr = b.use_var(vars[value.0 as usize]);
+    let bool_slot =
+        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let inner_slot =
+        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let bool_addr = b.ins().stack_addr(ctx.ptr_ty, bool_slot, 0);
+    let inner_addr = b.ins().stack_addr(ctx.ptr_ty, inner_slot, 0);
+    let inner_ty = ctx.ty(inner);
+    let ik_v = b.ins().iconst(types::I32, inner_ty.tag() as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::IsTryUnwrap),
+        &[
+            ctx.interp,
+            value_ptr,
+            bool_addr,
+            inner_addr,
+            ik_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let flag = b.ins().stack_load(ctx.ptr_ty, types::I64, bool_slot, 0);
+    let inner_val = read_native_result(b, ctx, inner_slot, inner_ty);
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    b.def_var(vars[dst.0 as usize], flag);
+    b.def_var(vars[inner.0 as usize], inner_val);
+}
+
+/// Emits the `?` test with an *owned heap* inner: the helper stores the inner
+/// into `inner`'s owned slot when the flag holds; a false flag leaves the slot's
+/// bit clear (the `?` desugaring never reads `inner` on that branch).
+fn emit_is_try_unwrap_heap(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    inner: Reg,
+    value: Reg,
+) {
+    let heap = ctx
+        .heap
+        .expect("a heap `?`-inner implies an owned-heap spill area");
+    let bit = heap.slots[inner.0 as usize].expect("a heap `?`-inner is an owned slot");
+    let value_ptr = b.use_var(vars[value.0 as usize]);
+    let slot_ptr = b.use_var(vars[inner.0 as usize]);
+    let bool_slot =
+        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let bool_addr = b.ins().stack_addr(ctx.ptr_ty, bool_slot, 0);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::IsTryUnwrapHeap),
+        &[
+            ctx.interp,
+            value_ptr,
+            bool_addr,
+            slot_ptr,
+            heap.mask,
+            bit_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let flag = b.ins().stack_load(ctx.ptr_ty, types::I64, bool_slot, 0);
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    b.def_var(vars[dst.0 as usize], flag);
+    // No `def_var` for `inner`: its slot holds the value, its variable the slot.
 }
 
 /// Emits an index read `base[index]` with a *native* result, dispatched to the

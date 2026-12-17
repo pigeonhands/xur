@@ -274,6 +274,26 @@ pub enum Helper {
     /// fields. `(interp, value, len) -> is`.
     #[strum(serialize = "xur_jit_record_arity")]
     RecordArity,
+    /// Records a `?` early-return at the source span `[start, end)` in the
+    /// current frame, so a JIT-propagated error carries the same `?`-location
+    /// trace as the interpreter (via `Interp::record_try`). Only meaningful when
+    /// tracing is on. `(interp, start, end)`.
+    #[strum(serialize = "xur_jit_record_try")]
+    RecordTry,
+    /// The `?` test (`Interp::is_try_unwrap`) with a *native* unwrapped inner:
+    /// writes the 0/1 "unwrap" flag to `*bool_out` and, when it holds, the inner
+    /// value's bits to `*inner_out` per `inner_kind`. Raises when `?` is applied
+    /// to a non-`#[try]` value. On a false flag `*inner_out` is left untouched
+    /// (the JIT never reads it on that branch). `(interp, value, bool_out,
+    /// inner_out, inner_kind, out) -> ok`.
+    #[strum(serialize = "xur_jit_is_try_unwrap")]
+    IsTryUnwrap,
+    /// Like [`IsTryUnwrap`](Self::IsTryUnwrap) but for an *owned heap* inner:
+    /// when the flag holds, the inner is stored into spill slot `*slot` (bit
+    /// `bit` of `*mask` set); on a false flag the slot's bit stays clear.
+    /// `(interp, value, bool_out, slot, mask, bit, out) -> ok`.
+    #[strum(serialize = "xur_jit_is_try_unwrap_heap")]
+    IsTryUnwrapHeap,
     /// Rounds half away from zero (`f64::round`). `(x) -> x`.
     #[strum(serialize = "xur_jit_fround")]
     Fround,
@@ -335,6 +355,9 @@ impl Helper {
             Helper::BuildAdt => &[I32, Ptr, Ptr, I32, Ptr, Ptr, I32],
             Helper::BuildRecordLit => &[Ptr, Ptr, Ptr, I32, Ptr, Ptr, I32],
             Helper::BuildRecord => &[Ptr, I32, I32, I8, Ptr, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
+            Helper::RecordTry => &[Ptr, I64, I64],
+            Helper::IsTryUnwrap => &[Ptr, Ptr, Ptr, Ptr, I32, Ptr],
+            Helper::IsTryUnwrapHeap => &[Ptr, Ptr, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::Project => &[Ptr, Ptr, I32, Ptr, I32, Ptr],
             Helper::ProjectHeap => &[Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::IsCtor => &[Ptr, Ptr, I32],
@@ -381,6 +404,8 @@ impl Helper {
             | Helper::IsList
             | Helper::IsRecord
             | Helper::RecordArity
+            | Helper::IsTryUnwrap
+            | Helper::IsTryUnwrapHeap
             | Helper::Enter => Some(AbiTy::I8),
             Helper::ReturnInt
             | Helper::ReturnFloat
@@ -395,6 +420,7 @@ impl Helper {
             | Helper::Closure
             | Helper::BuildAdt
             | Helper::BuildRecordLit
+            | Helper::RecordTry
             | Helper::BuildRange
             | Helper::CloneSlot
             | Helper::DropValues

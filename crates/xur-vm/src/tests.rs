@@ -2413,6 +2413,81 @@ fn jit_compiles_native_record() {
     assert_eq!(run(jit), run(&interp));
 }
 
+#[test]
+fn jit_example_try_operator_runs() {
+    let src = include_str!("../../../example/jit/try_operator.xur");
+    assert_eq!(
+        run(src),
+        Ok("Ok(42)\nOverflow\nGot(\"go!\")\nMissing\n".into())
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_compiles_try_operator() {
+    // `?` compiled both ways: `bump`'s payload is a native i64 (the `Ok` field
+    // type seeds the `?`-inner), `shout`'s is an owned string. Each `?` either
+    // unwraps the payload or early-returns the other variant (`TryReturn`).
+    let jit = "#[try(unwrap = \"Ok\")] enum Count { Ok(i64) Overflow }
+        #[jit(always)] fn bump(c: Count) -> Count { let n = c?; Count::Ok(n + 1) }
+        #[try(unwrap = \"Got\")] enum Load { Got(str) Missing }
+        #[jit(always)] fn shout(l: Load) -> Load { let s = l?; Load::Got(s + \"!\") }
+        fn main() {
+            let io = std::io;
+            io::println(\"{} {} {} {}\",
+                bump(Count::Ok(41)), bump(Count::Overflow), shout(Load::Got(\"go\")), shout(Load::Missing));
+        }";
+    let interp = jit.replace("#[jit(always)] ", "");
+    let (out, vm) = run_and_vm(jit);
+    assert_eq!(out, Ok("Ok(42) Overflow Got(\"go!\") Missing\n".into()));
+    assert!(compiled_fn(&vm, "bump"), "bump (native `?`) should compile");
+    assert!(compiled_fn(&vm, "shout"), "shout (heap `?`) should compile");
+    assert_eq!(run(jit), run(&interp));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_try_return_records_the_same_trace_as_the_interpreter() {
+    // A `?` that early-returns out of *compiled* code must record its source
+    // location exactly as the interpreter does, so the error trace is identical
+    // whether or not the function was JIT-compiled. `step` is `#[jit(always)]`
+    // and its `?`-inner is a heap string (so it compiles); the error propagates
+    // through its compiled `TryReturn` and then main's interpreted `?`.
+    let src = "#[jit(always)] fn step(r: Result<str, str>) -> Result<str, str> {
+            let s = r?;
+            Ok(s + \"!\")
+        }
+        fn main() -> Result<(), str> { step(Err(\"boom\"))?; Ok(()) }";
+    let registry = Arc::new(xur_std::registry());
+    let (program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(MemoryFileLoader::new([("main.xur", src)])),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:?}");
+    let vm = Vm::new(program, registry, Box::new(Output::default()));
+    vm.set_tracing(true);
+    let error = vm.run_main().unwrap_err();
+    assert!(compiled_fn(&vm, "step"), "step should compile");
+    assert_eq!(error.message(), "main returned an error: boom");
+    // Innermost `?` first: the one inside compiled `step`, then main's.
+    assert_eq!(error.notes().len(), 2, "{:?}", error.notes());
+    assert!(
+        error.notes().iter().all(|note| note.contains("`?`")),
+        "{:?}",
+        error.notes()
+    );
+    // The first note comes from the compiled `TryReturn` in `step` (line 2); it
+    // must name `step`'s `?`, proving the compiled path recorded the span.
+    assert!(
+        error.notes()[0].contains("main.xur:2:"),
+        "compiled `?` note should point into `step`: {:?}",
+        error.notes()
+    );
+}
+
 #[cfg(feature = "jit")]
 #[test]
 fn jit_runs_numeric_intrinsics() {

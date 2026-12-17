@@ -899,6 +899,89 @@ extern "C" fn build_record(
     }
 }
 
+/// Records a `?` early-return at source span `[start, end)` in the current
+/// frame (`Interp::record_try`), so a JIT-propagated error carries the same
+/// trace as the interpreter. A no-op unless tracing is on.
+///
+/// # Safety
+/// `interp` is the live `*mut Interp` the VM passed for this compiled call.
+extern "C" fn record_try(interp: *mut u8, start: i64, end: i64) {
+    let interp = unsafe { &mut *(interp as *mut Interp) };
+    interp.record_try(Span::new(start as usize, end as usize));
+}
+
+/// The `?` test for a *native* unwrapped inner (`Interp::is_try_unwrap`):
+/// writes the 0/1 flag to `*bool_out`, and when it holds the inner value's bits
+/// to `*inner_out` per `inner_kind`. Raises when `?` is applied to a value whose
+/// type has no `#[try(unwrap)]`.
+///
+/// # Safety
+/// `interp`/`value`/`bool_out`/`inner_out`/`out` are valid as the JIT's `?`
+/// lowering guarantees; `value` is a borrowed `*const Value`.
+#[allow(clippy::too_many_arguments)]
+extern "C" fn is_try_unwrap(
+    interp: *mut u8,
+    value: *const Value,
+    bool_out: *mut i64,
+    inner_out: *mut i64,
+    inner_kind: u32,
+    out: *mut u8,
+) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*value };
+    match interp.is_try_unwrap(value) {
+        Ok((is, inner)) => {
+            // SAFETY: `bool_out` is the JIT's 0/1 flag slot.
+            unsafe { *bool_out = is as i64 };
+            match inner {
+                Some(v) => write_native_result(inner_out, inner_kind, v, out),
+                None => 1,
+            }
+        }
+        Err(e) => {
+            // SAFETY: `out` is the caller's result slot; it returns at once.
+            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+            0
+        }
+    }
+}
+
+/// Like [`is_try_unwrap`] but for an *owned heap* inner: when the flag holds the
+/// inner is stored into owned-heap spill slot `*slot` (bit `bit` of `*mask`
+/// set); a false flag leaves the slot's bit clear.
+///
+/// # Safety
+/// As [`is_try_unwrap`]; `slot`/`mask` as in [`jit_store_slot`].
+#[allow(clippy::too_many_arguments)]
+extern "C" fn is_try_unwrap_heap(
+    interp: *mut u8,
+    value: *const Value,
+    bool_out: *mut i64,
+    slot: *mut u8,
+    mask: *mut u64,
+    bit: u32,
+    out: *mut u8,
+) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*value };
+    match interp.is_try_unwrap(value) {
+        Ok((is, inner)) => {
+            // SAFETY: `bool_out` is the JIT's 0/1 flag slot.
+            unsafe { *bool_out = is as i64 };
+            if let Some(v) = inner {
+                // SAFETY: the JIT passes an owned slot + its mask.
+                unsafe { jit_store_slot(slot, mask, bit, v) };
+            }
+            1
+        }
+        Err(e) => {
+            // SAFETY: `out` is the caller's result slot; it returns at once.
+            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+            0
+        }
+    }
+}
+
 /// Builds a collection literal — `coll` selects list (0), tuple (1) or map
 /// (2) — from `n` item cells into owned-heap spill slot `*slot` (bit `bit` of
 /// `*mask` set). A map's cells are interleaved keys and values; a bad map key
@@ -1251,6 +1334,12 @@ pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         (Helper::IsList.name(), is_list as *const u8),
         (Helper::IsRecord.name(), is_record as *const u8),
         (Helper::RecordArity.name(), record_arity as *const u8),
+        (Helper::RecordTry.name(), record_try as *const u8),
+        (Helper::IsTryUnwrap.name(), is_try_unwrap as *const u8),
+        (
+            Helper::IsTryUnwrapHeap.name(),
+            is_try_unwrap_heap as *const u8,
+        ),
         (Helper::Fround.name(), fround as *const u8),
         (Helper::Frem.name(), frem as *const u8),
         (Helper::Enter.name(), enter as *const u8),

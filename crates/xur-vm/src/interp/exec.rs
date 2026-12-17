@@ -505,7 +505,7 @@ impl Interp<'_> {
         element.ok_or_else(|| RuntimeError::new(format!("no field {index}")))
     }
 
-    fn is_try_unwrap(&self, value: &Value) -> RunResult<(bool, Option<Value>)> {
+    pub(crate) fn is_try_unwrap(&self, value: &Value) -> RunResult<(bool, Option<Value>)> {
         let Value::Adt(adt) = value else {
             return Err(RuntimeError::new(format!(
                 "cannot apply `?` to {}",
