@@ -131,7 +131,7 @@ impl FnCtxt<'_, '_> {
                     Some(otherwise) => {
                         let then_ty = self.check_block(then, expected);
                         let else_ty = self.check_expr(otherwise, expected.or(Some(&then_ty)));
-                        self.join(then_ty, else_ty)
+                        self.join(then_ty, else_ty, otherwise.span)
                     }
                 }
             }
@@ -144,7 +144,7 @@ impl FnCtxt<'_, '_> {
                         .cloned()
                         .or_else(|| (!matches!(result, Ty::Never)).then(|| result.clone()));
                     let ty = self.check_expr(&arm.body, want.as_ref());
-                    result = self.join(result, ty);
+                    result = self.join(result, ty, arm.body.span);
                 }
                 result
             }
@@ -233,15 +233,30 @@ impl FnCtxt<'_, '_> {
 
     /// The type of two branches that meet, as an `if`'s or a `match`'s:
     /// `_` if they disagree, as nothing makes branches agree at runtime.
-    fn join(&mut self, a: Ty, b: Ty) -> Ty {
+    /// Strict, that's an error at `b`, unless one is `()`: an `if` or
+    /// `match` whose value isn't used.
+    fn join(&mut self, a: Ty, b: Ty, b_span: Span) -> Ty {
         if matches!(self.table.shallow(&a), Ty::Never) {
             return b;
         }
         if self.table.unify(&a, &b) {
-            a
-        } else {
-            Ty::Unknown
+            return a;
         }
+        let unit = |t: &Ty| matches!(t, Ty::Unit);
+        if self.env.options.strict
+            && !unit(&self.table.shallow(&a))
+            && !unit(&self.table.shallow(&b))
+            && !self.compatible(&a, &b, Conv::Xur)
+        {
+            self.error(
+                b_span,
+                TypeErrorKind::Mismatch {
+                    expected: a,
+                    found: b,
+                },
+            );
+        }
+        Ty::Unknown
     }
 
     /// The type the expressions `elems` share, each guided by `hint`: `hint`
@@ -250,7 +265,7 @@ impl FnCtxt<'_, '_> {
         let mut joined = Ty::Never;
         for elem in elems {
             let ty = self.check_expr(elem, Some(hint));
-            joined = self.join(joined, ty);
+            joined = self.join(joined, ty, elem.span);
         }
         match joined {
             Ty::Never => hint.clone(),
@@ -271,6 +286,9 @@ impl FnCtxt<'_, '_> {
                 };
                 if let Some(written) = self.written.get(&id).cloned() {
                     self.require(value.span, &written, &value_ty, Conv::Xur);
+                } else if self.env.options.strict {
+                    // Strict, a variable keeps the type of its first value.
+                    self.require(value.span, &place_ty, &value_ty, Conv::Xur);
                 } else if !self.compatible(&place_ty, &value_ty, Conv::Xur) {
                     self.locals.insert(id, Ty::Unknown);
                 }

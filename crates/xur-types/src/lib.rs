@@ -38,7 +38,28 @@ pub use ty::{DisplayCx, Ty, TyDisplay, TyVid};
 
 /// Infers the types in every function and constant of `program`.
 pub fn check_program(program: &Program, items: &ItemIndex, registry: &Registry) -> TypeckResults {
-    let env = env::Env::new(program, items, registry);
+    check_program_with(program, items, registry, Options::default())
+}
+
+/// How strictly to check.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Also report what is only suspicious, not sure to fail: a variable
+    /// without a written type given a value of another type than its
+    /// first, and branches or list elements of different types. By
+    /// default these make the variable or value `_`, as at runtime.
+    pub strict: bool,
+}
+
+/// [`check_program`] with `options`.
+pub fn check_program_with(
+    program: &Program,
+    items: &ItemIndex,
+    registry: &Registry,
+    options: Options,
+) -> TypeckResults {
+    let mut env = env::Env::new(program, items, registry);
+    env.options = options;
     for body in env.bodies.clone() {
         env.ensure_checked(body.def());
     }

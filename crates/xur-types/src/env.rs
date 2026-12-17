@@ -81,6 +81,7 @@ pub(crate) struct Env<'p> {
     pub body_of: HashMap<DefId, Body>,
     /// The `#[repr(..)]` enums, Xur and native, whose values are integers.
     pub repr_enums: HashSet<ReprEnum>,
+    pub options: crate::Options,
     pub state: RefCell<State>,
 }
 
@@ -133,6 +134,7 @@ impl<'p> Env<'p> {
             bodies: indexer.bodies,
             body_of,
             repr_enums,
+            options: crate::Options::default(),
             state: RefCell::default(),
         }
     }

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use xur_resolve::{ItemIndex, Program};
 use xur_span::MemoryFileLoader;
 
-use crate::{DisplayCx, TypeckResults, check_program};
+use crate::{DisplayCx, Options, TypeckResults, check_program, check_program_with};
 
 struct Checked {
     program: Program,
@@ -13,6 +13,10 @@ struct Checked {
 }
 
 fn check(src: &str) -> Checked {
+    check_with(src, Options::default())
+}
+
+fn check_with(src: &str, options: Options) -> Checked {
     let loader = Box::new(MemoryFileLoader::new([("/main.xur", src)]));
     let registry = Arc::new(xur_std::registry());
     let natives = Box::new(Arc::clone(&registry));
@@ -30,7 +34,7 @@ fn check(src: &str) -> Checked {
         .collect();
     assert!(errors.is_empty(), "the test program has errors: {errors:?}");
     let items = ItemIndex::new(&program);
-    let results = check_program(&program, &items, &registry);
+    let results = check_program_with(&program, &items, &registry, options);
     Checked {
         program,
         registry,
@@ -369,7 +373,11 @@ fn collect_xur(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 
 /// The type errors in a program, as `line:col: message`.
 fn errors(src: &str) -> Vec<String> {
-    let checked = check(src);
+    errors_with(src, Options::default())
+}
+
+fn errors_with(src: &str, options: Options) -> Vec<String> {
+    let checked = check_with(src, options);
     error_lines(&checked.program, &checked.registry, &checked.results)
         .into_iter()
         .map(|line| line.trim_start_matches("/main.xur:").to_owned())
@@ -461,6 +469,27 @@ fn variables_without_a_written_type_take_anything() {
     let z = match 3 { 1 => \"one\", _ => 2 };
 }",
         &[],
+    );
+}
+
+#[test]
+fn strict_variables_keep_their_first_type_and_branches_agree() {
+    let src = "fn main() {
+    let x = 1;
+    x = \"now a string\";
+    let y = if true { 1 } else { \"two\" };
+    let z = match 3 { 1 => \"one\", _ => 2 };
+    let xs = [1, \"a\"];
+    if true { 1 } else { () };
+}";
+    assert_eq!(
+        errors_with(src, Options { strict: true }),
+        [
+            "3:9: expected `i64`, found `str`",
+            "4:32: expected `i64`, found `str`",
+            "5:40: expected `str`, found `i64`",
+            "6:18: expected `i64`, found `str`",
+        ],
     );
 }
 
