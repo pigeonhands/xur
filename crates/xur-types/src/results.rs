@@ -68,6 +68,9 @@ pub enum TypeErrorKind {
     },
     /// A call of a value of type `callee`, which isn't a function.
     NotCallable { callee: Ty },
+    /// An untyped list (its items differ) where the program wrote the list
+    /// type `expected`, which takes only lists of its element type.
+    UntypedList { expected: Ty },
 }
 
 impl TypeErrorKind {
@@ -79,6 +82,9 @@ impl TypeErrorKind {
                 expected.display(cx),
                 found.display(cx)
             ),
+            TypeErrorKind::UntypedList { expected } => {
+                format!("expected `{}`, found an untyped list", expected.display(cx))
+            }
             TypeErrorKind::NoMethod { receiver, name, .. } => {
                 format!("no method `{name}` on `{}`", receiver.display(cx))
             }
@@ -119,12 +125,17 @@ impl TypeErrorKind {
                 n => format!("called with {n} arguments"),
             },
             TypeErrorKind::NotCallable { .. } => "not a function".to_owned(),
+            TypeErrorKind::UntypedList { .. } => "its items are of different types".to_owned(),
         }
     }
 
     /// A hint at the fix, if there is one.
-    fn note(&self) -> Option<String> {
+    fn note(&self, cx: &DisplayCx<'_>) -> Option<String> {
         match self {
+            TypeErrorKind::UntypedList { expected } => Some(format!(
+                "convert it with `as {}`, which checks each item",
+                expected.display(cx)
+            )),
             TypeErrorKind::NoMethod {
                 similar: Some(similar),
                 ..
@@ -143,7 +154,8 @@ impl TypeErrorKind {
             TypeErrorKind::Mismatch { expected, found } => vec![expected, found],
             TypeErrorKind::NoMethod { receiver: ty, .. }
             | TypeErrorKind::NoField { base: ty, .. }
-            | TypeErrorKind::NotCallable { callee: ty } => vec![ty],
+            | TypeErrorKind::NotCallable { callee: ty }
+            | TypeErrorKind::UntypedList { expected: ty } => vec![ty],
             TypeErrorKind::ArgCount { .. } => Vec::new(),
         }
     }
@@ -208,7 +220,7 @@ impl TypeckResults {
             .map(|error| {
                 let diag = xur_errors::Diag::new(level, error.kind.message(&cx), error.span)
                     .with_label(error.span, error.kind.label(&cx));
-                match error.kind.note() {
+                match error.kind.note(&cx) {
                     Some(note) => diag.with_note(note),
                     None => diag,
                 }

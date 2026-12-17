@@ -52,6 +52,10 @@ pub(crate) fn builtin_of(ty: &Ty) -> Option<BuiltinType> {
 
 impl FnCtxt<'_, '_> {
     pub(super) fn method_call_ty(&mut self, id: NodeId, call: &MethodCall) -> Ty {
+        /// The list methods that add an item, by the position of the item
+        /// among their arguments. (`extend` converts each item of the list
+        /// it's given, as a native function's argument.)
+        const LIST_ADDERS: &[(&str, usize)] = &[("push", 0), ("insert", 1)];
         let receiver = self.check_expr(&call.receiver, None);
         let receiver = self.int_or_float_default(&receiver);
         let turbofish = match &call.seg.args {
@@ -78,6 +82,15 @@ impl FnCtxt<'_, '_> {
         };
         let params = method.params.clone().unwrap_or_default();
         self.check_args(&call.args, &params, method.checked.as_deref(), method.conv);
+        // An item added to a list must be of its element type, as where
+        // that type is written.
+        if let Ty::List(elem) = self.table.shallow(&receiver)
+            && let Some(&(_, at)) = LIST_ADDERS.iter().find(|(m, _)| *m == name.as_str())
+            && let Some(item) = call.args.get(at)
+        {
+            let found = self.expr_ty_of(item);
+            self.require(item.span, &super::expr::known(*elem), &found, Conv::Xur);
+        }
         self.check_arity(call.span, name.as_str(), method.arity, call.args.len());
         self.record_method(
             id,
@@ -174,7 +187,7 @@ impl FnCtxt<'_, '_> {
     fn native_method(&mut self, id: NativeFnId, call: NativeCall, receiver: &Ty) -> Method {
         let mut np = self.fresh_native_params();
         match receiver {
-            Ty::List(elem) | Ty::Range(elem) => np.t = (**elem).clone(),
+            Ty::List(elem) | Ty::Range(elem) => np.t = super::expr::known((**elem).clone()),
             Ty::Map(k, v) => {
                 np.k = (**k).clone();
                 np.v = (**v).clone();

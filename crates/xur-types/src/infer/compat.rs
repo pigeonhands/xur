@@ -40,13 +40,21 @@ impl FnCtxt<'_, '_> {
     /// recording a mismatch at `span` if it can't be one.
     pub fn require(&mut self, span: Span, expected: &Ty, found: &Ty, conv: Conv) {
         if !self.compatible(expected, found, conv) {
-            self.error(
-                span,
+            let untyped = matches!(
+                (self.table.shallow(expected), self.table.shallow(found)),
+                (Ty::List(_), Ty::List(elem)) if *elem == Ty::Untyped
+            );
+            let kind = if untyped {
+                TypeErrorKind::UntypedList {
+                    expected: expected.clone(),
+                }
+            } else {
                 TypeErrorKind::Mismatch {
                     expected: expected.clone(),
                     found: found.clone(),
-                },
-            );
+                }
+            };
+            self.error(span, kind);
         }
     }
 
@@ -59,7 +67,8 @@ impl FnCtxt<'_, '_> {
     pub(crate) fn compatible(&mut self, expected: &Ty, found: &Ty, conv: Conv) -> bool {
         let e = self.table.shallow(expected);
         let f = self.table.shallow(found);
-        if matches!(e, Ty::Unknown | Ty::Never) || matches!(f, Ty::Unknown | Ty::Never) {
+        let any = |t: &Ty| matches!(t, Ty::Unknown | Ty::Never | Ty::Untyped);
+        if any(&e) || any(&f) {
             return true;
         }
         if (matches!(e, Ty::Var(_)) || matches!(f, Ty::Var(_))) && self.table.unify(&e, &f) {
@@ -101,6 +110,9 @@ impl FnCtxt<'_, '_> {
             (Ty::Prim(p), Ty::Prim(q)) => p == q,
             (Ty::Native(p), Ty::Native(q)) => p == q,
             (Ty::Param(p), Ty::Param(q)) => p == q,
+            // Xur takes a list only of the very element type it's written
+            // with; a native function converts each item.
+            (Ty::List(x), Ty::List(y)) if conv == Conv::Xur => self.same_elem(x, y),
             (Ty::List(x), Ty::List(y))
             | (Ty::Ptr(x), Ty::Ptr(y))
             | (Ty::Range(x), Ty::Range(y)) => self.compatible(x, y, conv),
@@ -128,6 +140,56 @@ impl FnCtxt<'_, '_> {
                     matches!(self.table.shallow(r1), Ty::Unit) || self.compatible(r1, r2, conv);
                 p1.len() == p2.len() && self.all_compatible(p2, p1, conv) && ret
             }
+            _ => false,
+        }
+    }
+
+    /// Whether a list of `found`s passes where a list of `expected`s is
+    /// written: the same type, as the runtime compares a list's element
+    /// type, but for parts not known here. An integer literal's type still
+    /// learns its width, as a list of integer literals does at runtime.
+    /// Structs and enums match by definition, functions and maps all match,
+    /// and floats of any width, as the runtime checks those.
+    fn same_elem(&mut self, expected: &Ty, found: &Ty) -> bool {
+        let e = self.table.shallow(expected);
+        let f = self.table.shallow(found);
+        if matches!(e, Ty::Unknown | Ty::Never) || matches!(f, Ty::Unknown | Ty::Never) {
+            return true;
+        }
+        // (A written `_` is a variable here, which takes an untyped list.)
+        if matches!(e, Ty::Var(_)) || matches!(f, Ty::Var(_)) {
+            return self.table.unify(&e, &f);
+        }
+        if f == Ty::Untyped {
+            return false;
+        }
+        if let Ty::Union(options) = &e {
+            return options.iter().any(|o| self.same_elem(o, &f));
+        }
+        if let Ty::Union(options) = &f {
+            return options.iter().any(|o| self.same_elem(&e, o));
+        }
+        match (&e, &f) {
+            (Ty::Prim(PrimTy::Float(_)), Ty::Prim(PrimTy::Float(_))) => true,
+            (Ty::Prim(p), Ty::Prim(q)) => p == q,
+            (Ty::Unit, Ty::Unit) | (Ty::Module, Ty::Module) => true,
+            (Ty::Native(p), Ty::Native(q)) => p == q,
+            (Ty::Param(p), Ty::Param(q)) => p == q,
+            (Ty::List(x), Ty::List(y)) => self.same_elem(x, y),
+            (Ty::Tuple(xs), Ty::Tuple(ys)) => {
+                xs.len() == ys.len() && {
+                    let mut ok = true;
+                    for (x, y) in xs.iter().zip(ys) {
+                        ok &= self.same_elem(x, y);
+                    }
+                    ok
+                }
+            }
+            (Ty::Adt { def: d1, .. }, Ty::Adt { def: d2, .. }) => d1 == d2,
+            (Ty::Map(..), Ty::Map(..))
+            | (Ty::Fn { .. }, Ty::Fn { .. })
+            | (Ty::Ptr(_), Ty::Ptr(_))
+            | (Ty::Range(_), Ty::Range(_)) => true,
             _ => false,
         }
     }

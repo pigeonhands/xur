@@ -26,7 +26,7 @@ fn parse(data: bytes) -> Result<[i64], str> {
         return Err("not a XUR! file");
     }
     let count = data.read_u16_le(6);
-    let entries = [];
+    let entries: [i64] = [];
     for i in 0..count {
         entries.push(data.read_u32_le(8 + i * 4));
     }

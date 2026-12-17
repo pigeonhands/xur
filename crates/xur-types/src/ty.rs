@@ -52,6 +52,10 @@ pub enum Ty {
     /// Any one of several types, `A | B`, as native functions take and
     /// return. Never empty or a single type.
     Union(Vec<Ty>),
+    /// The elements of an untyped list, one built from items of different
+    /// types: any value, like `Unknown`, except that the list passes for no
+    /// `[T]` but `[_]`.
+    Untyped,
     /// An inference variable. Never in a finished [`TypeckResults`]
     /// (crate::TypeckResults).
     Var(TyVid),
@@ -192,7 +196,7 @@ impl fmt::Display for TyDisplay<'_> {
             Ok(())
         };
         match self.ty {
-            Ty::Unknown | Ty::Var(_) => f.write_str("_"),
+            Ty::Unknown | Ty::Untyped | Ty::Var(_) => f.write_str("_"),
             Ty::Never => f.write_str("!"),
             Ty::Unit => f.write_str("()"),
             Ty::Prim(p) => f.write_str(p.name()),

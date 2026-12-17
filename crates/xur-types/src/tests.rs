@@ -4,6 +4,8 @@ use std::sync::Arc;
 use xur_resolve::{ItemIndex, Program};
 use xur_span::MemoryFileLoader;
 
+mod typed_lists;
+
 use crate::{DisplayCx, Options, TypeckResults, check_program, check_program_with};
 
 struct Checked {

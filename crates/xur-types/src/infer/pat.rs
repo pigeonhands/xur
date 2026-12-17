@@ -69,7 +69,7 @@ impl FnCtxt<'_, '_> {
             }
             PatKind::List(pats, _) => {
                 let elem = match self.table.shallow(expected) {
-                    Ty::List(elem) => *elem,
+                    Ty::List(elem) => super::expr::known(*elem),
                     _ => {
                         let elem = self.table.fresh();
                         self.hint(expected, &Ty::list(elem.clone()));

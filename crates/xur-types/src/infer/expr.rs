@@ -40,16 +40,7 @@ impl FnCtxt<'_, '_> {
                         .collect(),
                 )
             }
-            // The element types come from the elements; what the context
-            // expects only guides them (an integer literal's width).
-            ExprKind::List(elems) => {
-                let hint = match expected.map(|t| self.table.shallow(t)) {
-                    Some(Ty::List(elem)) => *elem,
-                    _ => self.table.fresh(),
-                };
-                let elem = self.elems_ty(elems.iter(), &hint);
-                Ty::list(elem)
-            }
+            ExprKind::List(elems) => self.list_ty(elems, expected),
             ExprKind::Map(entries) => {
                 let (k_hint, v_hint) = match expected.map(|t| self.table.shallow(t)) {
                     Some(Ty::Map(k, v)) => (*k, *v),
@@ -277,6 +268,58 @@ impl FnCtxt<'_, '_> {
         }
     }
 
+    /// The type of the list literal `[elems]`, as the runtime builds it.
+    ///
+    /// Where `[E]` is expected and every item can be an `E`, it's an `[E]`:
+    /// where `[E]` is written, the runtime builds it as one, converting each
+    /// item. Otherwise its type comes from its items: their own type if they
+    /// share one, or untyped if they differ. Integer literals share any
+    /// integer type, so a list of only integer literals waits for one, as
+    /// the runtime does; mixed with other items, they're `i64`s.
+    fn list_ty(&mut self, elems: &[Expr], expected: Option<&Ty>) -> Ty {
+        let hint = match expected.map(|t| self.table.shallow(t)) {
+            Some(Ty::List(elem)) => self.table.shallow(&elem),
+            _ => self.table.fresh(),
+        };
+        let known = !matches!(hint, Ty::Var(_) | Ty::Unknown | Ty::Never | Ty::Untyped);
+        // Without a type to guide them, the items are typed apart, so one
+        // doesn't decide another's through a shared hint.
+        let tys: Vec<Ty> = elems
+            .iter()
+            .map(|elem| self.check_expr(elem, known.then_some(&hint)))
+            .collect();
+        if tys.is_empty() {
+            return Ty::list(hint);
+        }
+        if known && tys.iter().all(|ty| self.compatible(&hint, ty, Conv::Xur)) {
+            return Ty::list(hint);
+        }
+        let all_int_literals = elems.iter().all(is_int_literal);
+        let mut joined = Ty::Never;
+        for (elem, ty) in elems.iter().zip(tys) {
+            let ty = if all_int_literals {
+                ty
+            } else {
+                self.int_or_float_default(&ty)
+            };
+            if matches!(self.table.shallow(&joined), Ty::Never) {
+                joined = ty;
+            } else if !self.table.unify(&joined, &ty) {
+                if self.env.options.strict {
+                    self.error(
+                        elem.span,
+                        TypeErrorKind::Mismatch {
+                            expected: joined,
+                            found: ty,
+                        },
+                    );
+                }
+                return Ty::list(Ty::Untyped);
+            }
+        }
+        Ty::list(joined)
+    }
+
     /// `place = value`. A variable or field with a written type requires
     /// the value to be one; a variable without one takes whatever it is
     /// given, so one given values of different types is `_` from there on.
@@ -303,12 +346,18 @@ impl FnCtxt<'_, '_> {
                     self.require(value.span, &written, &value_ty, Conv::Xur);
                 }
             }
+            // An item stored in a list must be of its element type.
+            ExprKind::Index(base, _) => {
+                if let Ty::List(elem) = self.table.shallow(&self.expr_ty_of(base)) {
+                    self.require(value.span, &elem, &value_ty, Conv::Xur);
+                }
+            }
             _ => {}
         }
     }
 
     /// The type already inferred for `expr`.
-    fn expr_ty_of(&self, expr: &Expr) -> Ty {
+    pub(super) fn expr_ty_of(&self, expr: &Expr) -> Ty {
         self.results
             .expr
             .get(&expr.id)
@@ -367,7 +416,7 @@ impl FnCtxt<'_, '_> {
     /// What `iterable` gives a `for` loop.
     pub fn elem_ty(&mut self, iterable: &Ty) -> Ty {
         match self.table.shallow(iterable) {
-            Ty::List(elem) | Ty::Range(elem) => *elem,
+            Ty::List(elem) | Ty::Range(elem) => known(*elem),
             Ty::Prim(PrimTy::Bytes) => Ty::U8,
             Ty::Prim(PrimTy::Str) => Ty::STR,
             _ => Ty::Unknown,
@@ -398,7 +447,7 @@ impl FnCtxt<'_, '_> {
         }
         match base {
             Ty::List(_) | Ty::Prim(PrimTy::Str | PrimTy::Bytes) if range => base,
-            Ty::List(elem) => *elem,
+            Ty::List(elem) => known(*elem),
             Ty::Prim(PrimTy::Str) => Ty::STR,
             Ty::Prim(PrimTy::Bytes) => Ty::U8,
             _ => Ty::Unknown,
@@ -788,5 +837,22 @@ fn not_callable(ty: &Ty) -> bool {
         Ty::Tuple(_) | Ty::List(_) | Ty::Map(..) | Ty::Range(_) | Ty::Adt { .. } => true,
         Ty::Native(_) => true,
         _ => false,
+    }
+}
+
+/// An integer literal, `5` or `-5`.
+fn is_int_literal(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Lit(lit) => matches!(lit.kind, xur_ast::LitKind::Int(_)),
+        ExprKind::Unary(UnOp::Neg, operand) => is_int_literal(operand),
+        _ => false,
+    }
+}
+
+/// The type of an item of a list of `elem`s: anything, if it's untyped.
+pub(crate) fn known(elem: Ty) -> Ty {
+    match elem {
+        Ty::Untyped => Ty::Unknown,
+        elem => elem,
     }
 }

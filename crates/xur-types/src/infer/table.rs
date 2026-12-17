@@ -71,7 +71,8 @@ impl Table {
         let a = self.shallow(a);
         let b = self.shallow(b);
         match (&a, &b) {
-            (Ty::Unknown | Ty::Never, _) | (_, Ty::Unknown | Ty::Never) => true,
+            (Ty::Unknown | Ty::Never | Ty::Untyped, _)
+            | (_, Ty::Unknown | Ty::Never | Ty::Untyped) => true,
             (Ty::Var(x), Ty::Var(y)) if x == y => true,
             (Ty::Var(x), Ty::Var(y)) => {
                 let kx = self.kind_of(*x);
