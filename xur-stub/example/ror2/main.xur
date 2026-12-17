@@ -5,6 +5,11 @@
 // present-hook overlay, which renders over D3D11/Vulkan/OpenGL). Press F1 to
 // toggle the menu: godmode and money.
 //
+// Item icons are the game's own sprites, loaded through RoR2's Addressables and
+// read back from the GPU with std::stub::mono::unity. That work must run on
+// Unity's main thread, which the trainer only reaches through a gameplay hook
+// (Run.FixedUpdate drains mono::dispatch), so icons fill in once a run is live.
+//
 // RoR2 is Windows-only (runs via Proton). Inject the Windows stub with a
 // generated proxy DLL:
 //
@@ -98,14 +103,16 @@ fn stub_main() {
                 state.set_catalog(c);
                 state.set_catalog_built(true);
                 // Seed the icon-load queue with every item index; load_icons
-                // below drains it a few per frame.
+                // below decodes them a batch at a time on the main thread.
                 let q = [];
                 for e in c { q.push(e.index); }
                 state.set_icon_queue(q);
             }
         }
 
-        // Decode + upload a few item icons per frame (no-op once drained).
+        // Item icons: hand a batch to the main thread to decode, upload any
+        // finished batch (no-op once drained). Decoding needs the main-thread
+        // pump, so icons fill in once a run is live.
         t.load_icons(ctx, state);
 
         // Walk master -> body -> health each frame (objects are recreated on

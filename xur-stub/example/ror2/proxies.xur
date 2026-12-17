@@ -16,7 +16,7 @@ use std::cell;
 use std::gui;
 use std::log;
 use std::fmt;
-use std::bytes;
+use std::sync;
 
 // ---------------------------------------------------------------------------
 // UI state
@@ -46,35 +46,11 @@ pub fn group_of(tier: i64) -> ItemGroup {
 // One catalogued item. `index` is its canonical ItemIndex (ItemDef.itemIndex),
 // the argument to GiveItem/GetItemCount. `tier` is the canonical ItemTier (via
 // get_tier()), used to group the list. Icons live in a separate index->Texture
-// map on UiState (filled in a few per frame by the readback pass).
+// map on UiState, filled by the icon pass (Trainer.load_icons).
 pub struct ItemEntry {
     index: i32   // enumeration position: the GetItemDef arg for display + icon
     name: str    // localized display name
     tier: i64
-}
-
-// A decoded icon ready to upload: RGBA8, top-down, width*height*4 bytes.
-struct IconData {
-    width: i32
-    height: i32
-    data: bytes
-}
-
-// Unity textures are stored bottom-up; egui wants the first row at the top, so
-// reverse the rows. `src` is width*height*4 RGBA bytes.
-fn flip_rows(src: bytes, width: i64, height: i64) -> bytes {
-    let stride = width * 4;
-    let out = bytes::zeroed(0);
-    let y = height - 1;
-    while y >= 0 {
-        let start = y * stride;
-        match src.slice(start, start + stride) {
-            Ok(row) => { out.extend(row); }
-            Err(_) => {}
-        }
-        y = y - 1;
-    }
-    out
 }
 
 pub struct UiState {
@@ -104,11 +80,18 @@ pub struct UiState {
     catalog_built: cell::Cell<bool>
     catalog_logged: cell::Cell<bool>
     icons: map
+    // Item indices still to decode, and whether a decode batch is out on the
+    // main thread. Decoded batches come back over `icon_rx` (a channel: the
+    // main-thread closure must not touch these render-thread cells).
     icon_queue: cell::Cell<[i32]>
+    icon_pending: cell::Cell<bool>
+    icon_tx: sync::Sender
+    icon_rx: sync::Receiver
 }
 
 impl UiState {
     pub fn new() -> UiState {
+        let (tx, rx) = sync::channel();
         UiState {
             tab: cell::new(Tab::Combat),
             godmode: cell::new(false),
@@ -135,6 +118,9 @@ impl UiState {
             catalog_logged: cell::new(false),
             icons: #{},
             icon_queue: cell::new([]),
+            icon_pending: cell::new(false),
+            icon_tx: tx,
+            icon_rx: rx,
         }
     }
     pub fn tab(self) -> Tab { self.tab.get() }
@@ -188,6 +174,10 @@ impl UiState {
     pub fn set_icon(self, index: i32, tex: gui::Texture) { self.icons.insert(fmt::format("{}", index), tex); }
     pub fn icon_queue(self) -> [i32] { self.icon_queue.get() }
     pub fn set_icon_queue(self, v: [i32]) { self.icon_queue.set(v); }
+    pub fn icon_pending(self) -> bool { self.icon_pending.get() }
+    pub fn set_icon_pending(self, v: bool) { self.icon_pending.set(v); }
+    pub fn icon_tx(self) -> sync::Sender { self.icon_tx }
+    pub fn icon_rx(self) -> sync::Receiver { self.icon_rx }
 }
 
 // ---------------------------------------------------------------------------
@@ -302,50 +292,44 @@ struct ItemDefP {
     // resolves it to the in-game display name ("Soldier's Syringe").
     #[mono_field="nameToken"]
     name_token_off: i64
-    // The item's UI sprite, read back to RGBA for the overlay icon grid.
-    #[mono_field="pickupIconSprite"]
-    icon_off: i64
 }
 
-// Unity texture plumbing for icon readback. Isolated in IconKit (resolved
-// optionally) so a missing Unity method never breaks the whole trainer.
-#[mono_proxy(asm="UnityEngine.CoreModule", ns="UnityEngine", class="Sprite")]
-struct SpriteP {
-    #[mono_method(name="get_texture", params=0)]
-    get_texture: mono::MethodPtr
+// Item icons. In this RoR2 build ItemDef.pickupIconSprite is usually null: the
+// sprite is an Addressables asset (pickupIconSpriteReference) loaded on demand.
+// The game's own loader goes through the item's PickupDef:
+//   ItemIndex -> PickupCatalog.FindPickupIndex -> GetPickupDef
+//     -> GetIcon() (already loaded) or GetIconAODR(..).WaitForCompletion()
+// and the resulting Sprite is read back with mono::unity::Sprite.read_rgba
+// (a GPU readback: the textures aren't CPU-readable). All of it is main-thread
+// only, so it runs from a mono::dispatch closure (see Trainer.load_icons).
+// Resolved optionally (IconKit) so a missing method only disables icons.
+#[mono_proxy(asm="RoR2", ns="RoR2", class="PickupCatalog")]
+struct PickupCat {
+    // Eight one-argument FindPickupIndex overloads (string, ItemIndex,
+    // EquipmentIndex, ...): picked by parameter type.
+    #[mono_method(name="FindPickupIndex", sig="RoR2.ItemIndex")]
+    find_pickup_index: mono::MethodPtr
+    #[mono_method(name="GetPickupDef", params=1)]
+    get_pickup_def: mono::MethodPtr
 }
 
-#[mono_proxy(asm="UnityEngine.CoreModule", ns="UnityEngine", class="Texture2D")]
-struct Tex2D {
-    #[mono_method(name="get_isReadable", params=0)]
-    is_readable: mono::MethodPtr
-    // GetPixels32() (the 0-arg overload) -> Color32[] in RGBA byte order,
-    // regardless of the texture's on-GPU format.
-    #[mono_method(name="GetPixels32", params=0)]
-    get_pixels32: mono::MethodPtr
-}
-
-// width/height are declared on the Texture base class, not Texture2D.
-#[mono_proxy(asm="UnityEngine.CoreModule", ns="UnityEngine", class="Texture")]
-struct TexBase {
-    #[mono_method(name="get_width", params=0)]
-    get_width: mono::MethodPtr
-    #[mono_method(name="get_height", params=0)]
-    get_height: mono::MethodPtr
+#[mono_proxy(asm="RoR2", ns="RoR2", class="PickupDef")]
+struct PickupDefP {
+    // The directly-referenced icon (iconSprite), when it is already loaded.
+    #[mono_method(name="GetIcon", params=0)]
+    get_icon: mono::MethodPtr
 }
 
 struct IconKit {
-    sprite: SpriteP
-    tex2d: Tex2D
-    texbase: TexBase
+    pickcat: PickupCat
+    pickdef: PickupDefP
 }
 
 impl IconKit {
     pub fn from_runtime(rt: mono::Runtime) -> Result<IconKit> {
         Ok(IconKit {
-            sprite: SpriteP::from_runtime(rt)?,
-            tex2d: Tex2D::from_runtime(rt)?,
-            texbase: TexBase::from_runtime(rt)?,
+            pickcat: PickupCat::from_runtime(rt)?,
+            pickdef: PickupDefP::from_runtime(rt)?,
         })
     }
 }
@@ -588,14 +572,14 @@ pub struct Trainer {
     team: TeamMgr
     rocoll: RoColl
     list: MonoList
-    // Optional: None when the Unity texture API didn't resolve (icons disabled,
+    // Optional: None when the pickup-icon API didn't resolve (icons disabled,
     // trainer otherwise fine).
     icons: Option<IconKit>
 }
 
 impl Trainer {
     pub fn init(rt: mono::Runtime) -> Result<Trainer> {
-        // Icons are best-effort: if the Unity texture API doesn't resolve, the
+        // Icons are best-effort: if the pickup-icon API doesn't resolve, the
         // trainer still works, just without pictures.
         let icons = match IconKit::from_runtime(rt) {
             Ok(k) => Some(k),
@@ -939,7 +923,7 @@ impl Trainer {
     // Enumerate every item once into a cached list. Static calls (no `this`):
     // get_itemCount()/GetItemDef(i). Call lazily once catalog_size() > 0. Skips
     // `hidden` defs (internal/display stand-ins) that crash when force-granted.
-    // With `verbose`, logs the first few items + a summary for diagnosis.
+    // With `verbose`, logs a summary for diagnosis.
     pub fn build_catalog(self, verbose: bool) -> [ItemEntry] {
         let out = [];
         let count = self.itemcat.get_item_count.call();
@@ -963,7 +947,6 @@ impl Trainer {
         }
 
         let i = 0;
-        let logged = 0;
         while i < count {
             let def = self.itemcat.get_item_def.call_ptr(i);
             if !def.is_null() {
@@ -985,30 +968,6 @@ impl Trainer {
                 // these are cut/disabled ItemCatalog entries, not real items.
                 let junk = display.contains("_NAME");
                 let tier = self.itemdef.get_tier.call(def);
-                if verbose && logged < 8 {
-                    // DIAGNOSTIC (icons): can this item's icon texture be read
-                    // back on the CPU? GetPixels32 needs a Read/Write-enabled
-                    // texture; if not, blank icons are expected (a GPU blit is
-                    // the fallback). Index resolution is logged at grant time.
-                    match self.icons {
-                        Some(kit) => {
-                            let sprite = def.deref(self.itemdef.icon_off);
-                            if sprite.is_null() { log::info("ror2 icon '{}': sprite null", asset); }
-                            else {
-                                let tex = kit.sprite.get_texture.call_ptr(sprite);
-                                if tex.is_null() { log::info("ror2 icon '{}': texture null", asset); }
-                                else {
-                                    let rd = kit.tex2d.is_readable.call(tex);
-                                    let w = kit.texbase.get_width.call(tex);
-                                    let h = kit.texbase.get_height.call(tex);
-                                    log::info("ror2 icon '{}': readable={} {}x{}", asset, rd, w, h);
-                                }
-                            }
-                        }
-                        None => { log::info("ror2 icon: IconKit unavailable"); }
-                    }
-                    logged = logged + 1;
-                }
                 if !hidden && !junk {
                     // `index` is the enumeration position = the GetItemDef arg,
                     // used for display and icon lookup. Grants resolve the real
@@ -1084,8 +1043,8 @@ impl Trainer {
     // which synchronously loads the item's display prefab through Addressables
     // (WaitForCompletion). That pump is only safe on Unity's main thread; from
     // the overlay's render thread it recurses into a stack overflow. So grants
-    // are queued with mono::dispatch and run when the CanExecute hook (which
-    // fires on the main thread) calls mono::drain. Each closure re-resolves the
+    // are queued with mono::dispatch and run when the Run.FixedUpdate hook
+    // (which fires on the main thread) calls mono::drain. Each closure re-resolves the
     // inventory, since the GC can move it between frames.
 
     pub fn queue_give(self, index: i32, count: i32) {
@@ -1139,64 +1098,104 @@ impl Trainer {
 
     // --- icons ---
 
-    // Decode one item's icon to top-down RGBA via Unity's readable-texture path.
-    // None if there's no kit/sprite/texture, or the texture isn't CPU-readable
-    // (GetPixels32 only works on textures with Read/Write enabled). The def is
-    // re-resolved by index each call, so it's safe across frames (no stale GC
-    // pointer) and spreads the readback cost over the upload budget.
-    fn read_icon_rgba(self, kit: IconKit, index: i32) -> Option<IconData> {
+    // The item's icon Sprite, or None. Main thread only: the Addressables load
+    // (WaitForCompletion) and the later readback both need Unity's main thread.
+    // The def is re-resolved by index each call, so no GC pointer is held
+    // across frames.
+    fn icon_sprite(self, kit: IconKit, index: i32) -> Option<mono::Object> {
         let def = self.itemcat.get_item_def.call_ptr(index);
         if def.is_null() { return None; }
-        let sprite = def.deref(self.itemdef.icon_off);
-        if sprite.is_null() { return None; }
-        let tex = kit.sprite.get_texture.call_ptr(sprite);
-        if tex.is_null() { return None; }
-        if kit.tex2d.is_readable.call(tex) == 0 { return None; }
-        let w = kit.texbase.get_width.call(tex);
-        let h = kit.texbase.get_height.call(tex);
-        if w <= 0 || h <= 0 || w * h > 262144 { return None; }
-        let colors = kit.tex2d.get_pixels32.call_ptr(tex);
-        if colors.is_null() { return None; }
-        // Color32[] is RGBA bytes; the managed-array payload starts at the usual
-        // array data offset, one 4-byte element per pixel.
-        let raw = match colors.read_bytes(ARRAY_DATA_OFFSET, w * h * 4) {
-            Ok(b) => b,
-            Err(_) => return None,
+        let name_obj = self.uobj.get_name.call_ptr(def);
+        if name_obj.is_null() { return None; }
+        // The real ItemIndex, by name (the enumerated defs read -1).
+        let item_index = self.itemcat.find_item_index.call(name_obj);
+        if item_index < 0 { return None; }
+        // PickupIndex is a one-int struct returned in a register: keep the low
+        // 32 bits (-1 = PickupIndex.none).
+        let pickup = self.icon_pickup_index(kit, item_index)?;
+        let pdef = kit.pickcat.get_pickup_def.call_ptr(pickup);
+        if pdef.is_null() { return None; }
+        let direct = kit.pickdef.get_icon.call_ptr(pdef);
+        if !direct.is_null() { return Some(direct); }
+        // Not loaded yet: the game's AssetOrDirectReference<Sprite> loads it
+        // synchronously. GetIconAODR(loadOnAssigned, onValid, onInvalid).
+        let aodr = match pdef.invoke("GetIconAODR", false, (), ()) {
+            Ok(o) => o.non_null()?,
+            Err(e) => { log::info("ror2 icon {}: GetIconAODR: {}", index, e); return None; }
         };
-        Some(IconData { width: w as i32, height: h as i32, data: flip_rows(raw, w, h) })
+        match aodr.invoke("WaitForCompletion") {
+            Ok(s) => s.non_null(),
+            Err(e) => { log::info("ror2 icon {}: WaitForCompletion: {}", index, e); None }
+        }
     }
 
-    // Upload up to a few queued icons per frame (each is a GPU submit, so spread
-    // them to avoid a hitch). Call every frame with the egui context; no-op once
-    // the queue drains or if icons are unavailable.
+    fn icon_pickup_index(self, kit: IconKit, item_index: i64) -> Option<i64> {
+        let raw = kit.pickcat.find_pickup_index.call(item_index) & 0xffffffff;
+        if raw == 0xffffffff { None } else { Some(raw) }
+    }
+
+    // The icon pass, called every frame from the overlay (render thread):
+    //   1. upload any batch the main thread has decoded (each upload is a GPU
+    //      submit, so batches stay small);
+    //   2. if no batch is out, hand the next few queued indices to the main
+    //      thread with mono::dispatch. They decode when the main-thread pump
+    //      (the Run.FixedUpdate hook) drains, i.e. while a run is live.
+    // A no-op once the queue drains, or if icons are unavailable.
     pub fn load_icons(self, ctx: gui::Ctx, state: UiState) {
         let kit = match self.icons {
             Some(k) => k,
             None => { return; }
         };
+        let rx = state.icon_rx();
+        let more = true;
+        while more {
+            match rx.try_recv() {
+                Some(batch) => {
+                    for (index, img) in batch {
+                        let name = fmt::format("item_{}", index);
+                        match ctx.load_texture_rgba(name, img.width(), img.height(), img.data()) {
+                            Ok(tex) => { state.set_icon(index, tex); }
+                            Err(e) => { log::info("ror2 icon {}: upload: {}", index, e); }
+                        }
+                    }
+                    state.set_icon_pending(false);
+                }
+                None => { more = false; }
+            }
+        }
+        if state.icon_pending() { return; }
         let queue = state.icon_queue();
         if queue.len() == 0 { return; }
         let budget = 6;
-        let done = 0;
+        let batch = [];
         let remaining = [];
         for index in queue {
-            if done >= budget {
-                remaining.push(index);
-            } else {
-                match self.read_icon_rgba(kit, index) {
-                    Some(icon) => {
-                        let name = fmt::format("item_{}", index);
-                        match ctx.load_texture_rgba(name, icon.width, icon.height, icon.data) {
-                            Ok(tex) => { state.set_icon(index, tex); }
-                            Err(_) => {}
+            if batch.len() < budget { batch.push(index); } else { remaining.push(index); }
+        }
+        let left = remaining.len();
+        state.set_icon_queue(remaining);
+        state.set_icon_pending(true);
+        // The closure captures plain values and the channel's sender only.
+        let tx = state.icon_tx();
+        mono::dispatch(|| {
+            let out = [];
+            for index in batch {
+                match self.icon_sprite(kit, index) {
+                    Some(sprite) => {
+                        match mono::unity::Sprite::from_object(sprite).read_rgba() {
+                            Ok(img) => { out.push((index, img)); }
+                            Err(e) => { log::info("ror2 icon {}: readback: {}", index, e); }
                         }
                     }
                     None => {}
                 }
-                done = done + 1;
             }
-        }
-        state.set_icon_queue(remaining);
+            log::info("ror2 icons: decoded {}/{} ({} queued)", out.len(), batch.len(), left);
+            match tx.send(out) {
+                Ok(_) => {}
+                Err(e) => { log::info("ror2 icon: {}", e); }
+            }
+        });
     }
 
     pub fn combined_health(self, health: mono::Object) -> f64 {

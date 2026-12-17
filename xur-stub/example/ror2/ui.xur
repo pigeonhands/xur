@@ -112,7 +112,7 @@ fn draw_stats(ui: gui::Ui, trainer: proxies::Trainer, state: proxies::UiState, m
 
 // Item panel: an Owned sub-tab plus one per tier group, each with its own
 // "Add all". Grants are queued to the main thread (see Trainer::queue_give).
-// Icons are wired in once the texture-readback path lands (None = blank cell).
+// Icons fill in as the main thread decodes them (None = not yet: blank cell).
 fn draw_items(
     ui: gui::Ui,
     trainer: proxies::Trainer,
