@@ -8,7 +8,7 @@ exclude = ["crates/xur-wasm"]
 default-members = ["xur"]
 
 [workspace.package]
-version = "0.1.14"
+version = "0.1.15"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/pigeonhands/xur"
@@ -34,21 +34,21 @@ ariadne = "0.5"
 clap = { version = "4.5", features = ["derive"] }
 facet = { version = "=0.50.0-rc.7", features = ["reflect"] }
 pewter = { version = "0.0.13", features = ["reflect"] }
-procodile = { version = "0.3.6", default-features = false, features = ["reflect", "inject"] }
+procodile = { version = "0.3.7", default-features = false, features = ["reflect", "inject"] }
 bitflags = "2.13"
-hao = { version = "0.0.23", features = ["reflect"] }
-hao-il2cpp = { version = "0.0.18", features = ["reflect"] }
-hao-runtime = { version = "0.0.20", features = ["reflect"] }
-hao-il2cpp-runtime = { version = "0.0.8", features = ["reflect"] }
-hao-il2cpp-unity = { version = "0.0.9", features = ["reflect"] }
-hao-godot = { version = "0.0.19", features = ["reflect"] }
-hao-vm = { version = "0.0.3" }
-hao-obf = { version = "0.0.3", default-features = false, features = ["reflect"] }
-hao-deob = { version = "0.0.3", features = ["reflect"] }
+hao = { version = "0.0.24", features = ["reflect"] }
+hao-il2cpp = { version = "0.0.19", features = ["reflect"] }
+hao-runtime = { version = "0.0.21", features = ["reflect"] }
+hao-il2cpp-runtime = { version = "0.0.9", features = ["reflect"] }
+hao-il2cpp-unity = { version = "0.0.10", features = ["reflect"] }
+hao-godot = { version = "0.0.20", features = ["reflect"] }
+hao-vm = { version = "0.0.4" }
+hao-obf = { version = "0.0.4", default-features = false, features = ["reflect"] }
+hao-deob = { version = "0.0.4", features = ["reflect"] }
 native = { version = "0.1" }
 rekit = { version = "0.1.0", default-features = false }
 unrealkit = { version = "0.1.0" }
-hooking = "0.8"
+hooking = "0.9"
 iced-x86 = "1.21"
 ureq = "3.0"
 regex = "1.13"
@@ -65,10 +65,10 @@ inquire = { version = "0.9", features = ["editor"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 pprof = { version = "0.15", default-features = false, features = ["flamegraph", "huge-depth"] }
-cranelift = "0.137"
-cranelift-native = "0.137"
-cranelift-jit = "0.137"
-cranelift-module = "0.137"
+cranelift = "0.138"
+cranelift-native = "0.138"
+cranelift-jit = "0.138"
+cranelift-module = "0.138"
 
 # The interpreter's hot path crosses crate boundaries (xur-vm -> xur-runtime
 # `Value`/`IntValue` ops, xur-bytecode), so link-time optimization — which lets
@@ -85,19 +85,3 @@ codegen-units = 1
 [profile.profiling]
 inherits = "release"
 debug = true
-
-
-# Dev-local patch: build against the hao checkout (new VM/obf/deob APIs that
-# aren't published yet, now merged to hao master). Temporary — a later full
-# release re-pins to published versions. See memory `feedback-dev-patch-not-a-blocker`.
-[patch.crates-io]
-hao = { path = "../hao/crates/hao" }
-hao-il2cpp = { path = "../hao/crates/hao-il2cpp" }
-hao-runtime = { path = "../hao/crates/hao-runtime" }
-hao-il2cpp-runtime = { path = "../hao/crates/hao-il2cpp-runtime" }
-hao-il2cpp-unity = { path = "../hao/crates/hao-il2cpp-unity" }
-hao-godot = { path = "../hao/crates/hao-godot" }
-hao-vm = { path = "../hao/crates/hao-vm" }
-hao-obf = { path = "../hao/crates/hao-obf" }
-hao-deob = { path = "../hao/crates/hao-deob" }
-native = { path = "../native" }

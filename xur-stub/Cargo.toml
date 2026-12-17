@@ -28,7 +28,7 @@ hao-runtime = { workspace = true, optional = true }
 hao-mono-unity = { version = "0.0.1", optional = true }
 libloading = { version = "0.9", optional = true }
 unrealkit = { workspace = true, optional = true }
-hao-egui-overlay = { version = "0.1.1", optional = true }
+hao-egui-overlay = { version = "0.1.3", optional = true }
 rust_decimal = "1.43.0"
 
 # The crash handler (crash_signal_handler) and the few other Unix-only paths use
