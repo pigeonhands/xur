@@ -36,9 +36,55 @@ impl std::fmt::Display for XurSkip {
     }
 }
 
+/// A script's hook: a plain detour to an address, or (on x86-64) a
+/// save-registers hook that owns its xur function detour.
+///
+/// Like a plain hook, an applied function hook keeps running after the
+/// script drops its `Hook` value: the hook (and its detour) are leaked then,
+/// and freed only if the script removed the hook first.
+enum HeldHook {
+    Detour(hooking::Hook<'static>),
+    #[cfg(target_arch = "x86_64")]
+    Function(std::mem::ManuallyDrop<hooking::SavedRegisterHook<'static>>),
+}
+
+impl Drop for HeldHook {
+    fn drop(&mut self) {
+        #[cfg(target_arch = "x86_64")]
+        if let HeldHook::Function(hook) = self
+            && !hook.is_applied()
+        {
+            // SAFETY: dropped once, here; the value isn't used after.
+            unsafe { std::mem::ManuallyDrop::drop(hook) }
+        }
+    }
+}
+
+impl std::ops::Deref for HeldHook {
+    type Target = hooking::Hook<'static>;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            HeldHook::Detour(hook) => hook,
+            #[cfg(target_arch = "x86_64")]
+            HeldHook::Function(hook) => hook,
+        }
+    }
+}
+
+impl std::ops::DerefMut for HeldHook {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            HeldHook::Detour(hook) => hook,
+            #[cfg(target_arch = "x86_64")]
+            HeldHook::Function(hook) => hook,
+        }
+    }
+}
+
 #[derive(Facet)]
 #[facet(opaque)]
-struct XurHook(Mutex<hooking::Hook<'static>>);
+struct XurHook(Mutex<HeldHook>);
 
 unsafe impl Send for XurHook {}
 unsafe impl Sync for XurHook {}
@@ -97,6 +143,16 @@ fn callback_entry(
     ))
 }
 
+/// Installs a function detour (built by [`callback_entry`]).
+#[cfg(target_arch = "x86_64")]
+fn install_function(
+    install: impl FnOnce() -> Result<hooking::SavedRegisterHook<'static>, String>,
+) -> Result<HeldHook, RuntimeError> {
+    install()
+        .map(|hook| HeldHook::Function(std::mem::ManuallyDrop::new(hook)))
+        .map_err(RuntimeError::new)
+}
+
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::stub::hooking", |m| {
         m.ty_named::<XurSkip>("Skip");
@@ -131,12 +187,14 @@ pub(crate) fn register(registry: &Registry) {
                         .to_usize()
                         .ok_or_else(|| RuntimeError::new("dest out of range"))?
                         as *mut u8;
-                    unsafe { hooking::Hook::create(target, dest) }
-                        .map_err(|e| RuntimeError::new(format!("{e}")))?
+                    HeldHook::Detour(
+                        unsafe { hooking::Hook::create(target, dest) }
+                            .map_err(|e| RuntimeError::new(format!("{e}")))?,
+                    )
                 }
                 Value::Fn(_) | Value::Closure(_) => {
                     let entry = callback_entry(cx, detour)?;
-                    native_hook::install(target, entry).map_err(RuntimeError::new)?
+                    install_function(|| native_hook::install(target, entry))?
                 }
                 _ => {
                     return Err(RuntimeError::new(
@@ -190,13 +248,18 @@ pub(crate) fn register(registry: &Registry) {
                         .to_usize()
                         .ok_or_else(|| RuntimeError::new("dest out of range"))?
                         as *mut u8;
-                    unsafe { hooking::Hook::by_name(module_cstr.as_deref(), &symbol_cstr, dest) }
-                        .map_err(|e| RuntimeError::new(format!("{e}")))?
+                    HeldHook::Detour(
+                        unsafe {
+                            hooking::Hook::by_name(module_cstr.as_deref(), &symbol_cstr, dest)
+                        }
+                        .map_err(|e| RuntimeError::new(format!("{e}")))?,
+                    )
                 }
                 Value::Fn(_) | Value::Closure(_) => {
                     let entry = callback_entry(cx, detour)?;
-                    native_hook::install_by_name(module_cstr.as_deref(), &symbol_cstr, entry)
-                        .map_err(RuntimeError::new)?
+                    install_function(|| {
+                        native_hook::install_by_name(module_cstr.as_deref(), &symbol_cstr, entry)
+                    })?
                 }
                 _ => {
                     return Err(RuntimeError::new(

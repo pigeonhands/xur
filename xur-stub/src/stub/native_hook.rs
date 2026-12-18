@@ -2,16 +2,14 @@
 //! (managed-method hooks) and `std::stub::hooking` (arbitrary-address / symbol
 //! hooks with a xur function as the detour).
 //!
-//! One generic `extern "C"` trampoline (from the `hooking` crate's
-//! `create_save_registers`) serves every hook: it saves the argument registers
-//! and calls [`save_registers_dispatch`], which looks the hook up in [`HOOKS`]
-//! by the original-function address and runs its [`HookEntry`]. A detour's
-//! argument layout is resolved from the xur callback's own declared parameter
-//! types ([`classify_params`]), so the callback is called with typed values.
+//! Each hook is a `hooking` signature-aware save-registers hook
+//! (`HookBuilder::save_registers_call`) that owns its [`HookEntry`]. The
+//! entry's [`ArgKind`]s, resolved from the xur callback's own declared
+//! parameter types ([`classify_params`]), become the hook's `Signature`, so
+//! hooking places every argument in its register for the platform and the
+//! callback is called with typed values.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
 
 use xur_runtime::Value;
 use xur_runtime::convert::ConvertCx;
@@ -27,10 +25,6 @@ use facet::Facet;
 use xur_runtime::convert::{from_value, into_value};
 #[cfg(feature = "hao-runtime")]
 use xur_std::decimal::XurDecimal;
-
-// ---------------------------------------------------------------------------
-// (moved from stub/coreclr.rs — faithful, behaviour-preserving)
-// ---------------------------------------------------------------------------
 
 #[derive(Clone)]
 pub(crate) enum HookEntry {
@@ -52,10 +46,10 @@ pub(crate) enum HookEntry {
     },
 }
 
-/// How one hooked-method parameter maps to the x86-64 SysV ABI, picked from the
-/// callback parameter's declared xur type. Integer-class args consume the next
-/// integer register (`rdi, rsi, rdx, rcx, r8, r9`); float-class args the next SSE
-/// register (`xmm0..`); a `Decimal` is a 16-byte value spanning two int regs.
+/// How one hooked-method parameter is passed and converted, picked from the
+/// callback parameter's declared xur type. Each maps to a `hooking::ArgClass`,
+/// which places it in its register for the platform; a `Decimal` is a 16-byte
+/// value (two integer registers on System V, by reference on Windows x64).
 #[derive(Clone, Copy)]
 pub(crate) enum ArgKind {
     Int,     // int reg  <-> xur int / bool / pointer
@@ -112,157 +106,121 @@ pub(crate) fn classify_params(handle: &xur_vm::SharedHandle, callback: &Value) -
         .unwrap_or_default()
 }
 
-/// Reads each hooked argument from its ABI register into a typed xur value.
-#[cfg(target_arch = "x86_64")]
-#[cfg_attr(not(feature = "hao-runtime"), allow(unused_variables))]
-unsafe fn marshal_in(
-    arg_kinds: &[ArgKind],
-    int_regs: *mut u64,
-    sse_regs: *mut [u8; 16],
-    handle: &xur_vm::SharedHandle,
-) -> Vec<Value> {
-    let read_int = |i: usize| -> u64 {
-        if i < 6 {
-            unsafe { *int_regs.add(i) }
-        } else {
-            0
-        }
-    };
-    let read_f64 = |i: usize| -> f64 {
-        if i < 8 {
-            unsafe { *(sse_regs.add(i) as *const f64) }
-        } else {
-            0.0
-        }
-    };
-    let read_f32 = |i: usize| -> f32 {
-        if i < 8 {
-            unsafe { *(sse_regs.add(i) as *const f32) }
-        } else {
-            0.0
-        }
-    };
-    let mut int_i = 0usize;
-    let mut sse_i = 0usize;
-    let mut out = Vec::with_capacity(arg_kinds.len());
-    for &kind in arg_kinds {
-        match kind {
-            ArgKind::Int => {
-                out.push(Value::int(read_int(int_i) as i64));
-                int_i += 1;
-            }
-            ArgKind::Float32 => {
-                out.push(Value::float(read_f32(sse_i) as f64));
-                sse_i += 1;
-            }
-            ArgKind::Float64 => {
-                out.push(Value::float(read_f64(sse_i)));
-                sse_i += 1;
-            }
+impl ArgKind {
+    /// How hooking passes a parameter of this kind.
+    #[cfg(target_arch = "x86_64")]
+    fn arg_class(self) -> hooking::ArgClass {
+        match self {
+            ArgKind::Int => hooking::ArgClass::Int,
+            ArgKind::Float32 => hooking::ArgClass::F32,
+            ArgKind::Float64 => hooking::ArgClass::F64,
             #[cfg(feature = "hao-runtime")]
-            ArgKind::Managed => {
-                let p = read_int(int_i) as usize;
-                out.push(into_value(handle, ManagedObject(p)).unwrap_or(Value::int(p as i64)));
-                int_i += 1;
-            }
+            ArgKind::Managed => hooking::ArgClass::Ptr,
             #[cfg(feature = "hao-runtime")]
-            ArgKind::Decimal => {
-                let d = XurDecimal::from_dotnet_regs([read_int(int_i), read_int(int_i + 1)]);
-                out.push(into_value(handle, d).unwrap_or(Value::Unit));
-                int_i += 2;
-            }
+            ArgKind::Decimal => hooking::ArgClass::IntPair,
         }
     }
-    out
 }
 
-/// Writes the callback's returned values back into the ABI argument registers.
+impl HookEntry {
+    /// The signature hooking reads each call through. The return class is
+    /// `Int`: these detours never call the original, and an override's
+    /// register comes from the value returned (see [`to_outcome`]).
+    #[cfg(target_arch = "x86_64")]
+    fn signature(&self) -> hooking::Signature {
+        let args: Vec<hooking::ArgClass> = match self {
+            HookEntry::Capture(_) => vec![hooking::ArgClass::Ptr],
+            HookEntry::Callback { arg_kinds, .. } | HookEntry::RewriteArgs { arg_kinds, .. } => {
+                arg_kinds.iter().map(|k| k.arg_class()).collect()
+            }
+        };
+        hooking::Signature::new(args, hooking::ReturnClass::Int)
+    }
+}
+
+/// Reads each hooked argument into a typed xur value. An argument passed on
+/// the stack (past the saved registers) reads as zero.
+#[cfg(target_arch = "x86_64")]
+#[cfg_attr(not(feature = "hao-runtime"), allow(unused_variables))]
+fn marshal_in(
+    arg_kinds: &[ArgKind],
+    call: &hooking::Call<'_>,
+    handle: &xur_vm::SharedHandle,
+) -> Vec<Value> {
+    use hooking::ArgValue;
+    arg_kinds
+        .iter()
+        .enumerate()
+        .map(|(i, &kind)| match (kind, call.arg(i)) {
+            (ArgKind::Int, Some(ArgValue::Int(n))) => Value::int(n as i64),
+            (ArgKind::Int, _) => Value::int(0),
+            (ArgKind::Float32, Some(ArgValue::F32(f))) => Value::float(f as f64),
+            (ArgKind::Float64, Some(ArgValue::F64(f))) => Value::float(f),
+            (ArgKind::Float32 | ArgKind::Float64, _) => Value::float(0.0),
+            #[cfg(feature = "hao-runtime")]
+            (ArgKind::Managed, arg) => {
+                let p = match arg {
+                    Some(ArgValue::Ptr(p)) => p,
+                    _ => 0,
+                };
+                into_value(handle, ManagedObject(p)).unwrap_or(Value::int(p as i64))
+            }
+            #[cfg(feature = "hao-runtime")]
+            (ArgKind::Decimal, arg) => {
+                let regs = match arg {
+                    Some(ArgValue::IntPair(r)) => r,
+                    _ => [0, 0],
+                };
+                into_value(handle, XurDecimal::from_dotnet_regs(regs)).unwrap_or(Value::Unit)
+            }
+        })
+        .collect()
+}
+
+/// Writes the callback's returned values back as the call's arguments.
 /// Only arguments the callback actually CHANGED are written; an argument returned
 /// unchanged (the same value it was given) is left untouched, so its register
 /// keeps its exact original bits rather than being round-tripped through a xur
 /// type (which can be lossy, e.g. a Decimal) and corrupting the original call.
 #[cfg(target_arch = "x86_64")]
 #[cfg_attr(not(feature = "hao-runtime"), allow(unused_variables))]
-unsafe fn marshal_out(
+fn marshal_out(
     arg_kinds: &[ArgKind],
     inputs: &[Value],
     rets: &[Value],
-    int_regs: *mut u64,
-    sse_regs: *mut [u8; 16],
+    call: &hooking::Call<'_>,
     handle: &xur_vm::SharedHandle,
 ) {
-    let write_int = |i: usize, v: u64| {
-        if i < 6 {
-            unsafe { *int_regs.add(i) = v }
-        }
-    };
-    let write_f64 = |i: usize, v: f64| {
-        if i < 8 {
-            unsafe { *(sse_regs.add(i) as *mut f64) = v }
-        }
-    };
-    let write_f32 = |i: usize, v: f32| {
-        if i < 8 {
-            unsafe { *(sse_regs.add(i) as *mut f32) = v }
-        }
-    };
-    let mut int_i = 0usize;
-    let mut sse_i = 0usize;
+    use hooking::ArgValue;
     for (i, &kind) in arg_kinds.iter().enumerate() {
-        let rv = rets.get(i);
         // Unchanged (callback returned the same value it received) -> leave the
         // register alone. Native values (ManagedObject/Decimal) compare by Arc
         // identity, so an untouched arg is recognised and preserved exactly.
-        let changed = match (rv, inputs.get(i)) {
-            (Some(r), Some(inp)) => r != inp,
-            _ => false,
-        };
-        match kind {
-            ArgKind::Int => {
-                if changed && let Some(Value::Int(n)) = rv {
-                    write_int(int_i, n.to_i128() as u64);
-                }
-                int_i += 1;
-            }
-            ArgKind::Float32 => {
-                if changed && let Some(Value::Float(f)) = rv {
-                    write_f32(sse_i, f.as_f32());
-                }
-                sse_i += 1;
-            }
-            ArgKind::Float64 => {
-                if changed && let Some(Value::Float(f)) = rv {
-                    write_f64(sse_i, f.as_f64());
-                }
-                sse_i += 1;
-            }
-            #[cfg(feature = "hao-runtime")]
-            ArgKind::Managed => {
-                if changed
-                    && let Some(v) = rv
-                    && let Ok(m) = from_value::<ManagedObject>(handle, v)
-                {
-                    write_int(int_i, m.0 as u64);
-                }
-                int_i += 1;
-            }
-            #[cfg(feature = "hao-runtime")]
-            ArgKind::Decimal => {
-                if changed
-                    && let Some(v) = rv
-                    && let Ok(d) = from_value::<XurDecimal>(handle, v)
-                {
-                    let r = d.to_dotnet_regs();
-                    write_int(int_i, r[0]);
-                    write_int(int_i + 1, r[1]);
-                }
-                int_i += 2;
-            }
+        let Some(rv) = rets.get(i) else { continue };
+        if inputs.get(i) == Some(rv) {
+            continue;
         }
+        let value = match (kind, rv) {
+            (ArgKind::Int, Value::Int(n)) => ArgValue::Int(n.to_i128() as u64),
+            (ArgKind::Float32, Value::Float(f)) => ArgValue::F32(f.as_f32()),
+            (ArgKind::Float64, Value::Float(f)) => ArgValue::F64(f.as_f64()),
+            #[cfg(feature = "hao-runtime")]
+            (ArgKind::Managed, v) => match from_value::<ManagedObject>(handle, v) {
+                Ok(m) => ArgValue::Ptr(m.0),
+                Err(_) => continue,
+            },
+            #[cfg(feature = "hao-runtime")]
+            (ArgKind::Decimal, v) => match from_value::<XurDecimal>(handle, v) {
+                Ok(d) => ArgValue::IntPair(d.to_dotnet_regs()),
+                Err(_) => continue,
+            },
+            // A value of another type than the parameter's is left unwritten.
+            (ArgKind::Int | ArgKind::Float32 | ArgKind::Float64, _) => continue,
+        };
+        // An argument on the stack can't be rewritten; the original gets it as is.
+        let _ = call.set_arg(i, value);
     }
 }
-
-static HOOKS: OnceLock<Mutex<HashMap<usize, HookEntry>>> = OnceLock::new();
 
 #[cfg(target_arch = "x86_64")]
 static PROTECT_PATCHER: hooking::patch::ProtectPatcher = hooking::patch::ProtectPatcher::new();
@@ -272,64 +230,43 @@ fn hook_writer() -> hooking::HookWriter<'static> {
     hooking::HookWriter::from_static().with_patcher(&PROTECT_PATCHER)
 }
 
-fn hooks() -> &'static Mutex<HashMap<usize, HookEntry>> {
-    HOOKS.get_or_init(|| Mutex::new(HashMap::new()))
+/// Runs `entry` for one call. A panic in the argument marshalling or the xur VM
+/// is caught and logged here (hooking would otherwise pass through silently),
+/// and the call passes through to the original.
+#[cfg(target_arch = "x86_64")]
+fn dispatch(entry: &HookEntry, call: &hooking::Call<'_>) -> hooking::Outcome {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dispatch_inner(entry, call)))
+        .unwrap_or_else(|e| {
+            let msg = e
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| e.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "<non-string panic>".to_string());
+            tracing::error!("hook dispatch panicked ({msg}); passing through");
+            hooking::Outcome::Passthrough
+        })
 }
 
 #[cfg(target_arch = "x86_64")]
-extern "C" fn save_registers_dispatch(
-    original: usize,
-    int_regs: *mut u64,
-    sse_regs: *mut [u8; 16],
-) -> hooking::DispatchResult {
-    // A panic must never unwind across this extern "C" boundary into the game's
-    // JIT code (that is UB and corrupts control flow). Any panic in the argument
-    // marshalling or the xur VM is caught here and turned into a safe passthrough,
-    // and logged so we can see what failed instead of crashing the game.
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        hook_dispatch_inner(original, int_regs, sse_regs)
-    }))
-    .unwrap_or_else(|e| {
-        let msg = e
-            .downcast_ref::<&str>()
-            .map(|s| (*s).to_string())
-            .or_else(|| e.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "<non-string panic>".to_string());
-        tracing::error!("coreclr hook dispatch panicked ({msg}); passing through");
-        hooking::DispatchResult::passthrough()
-    })
-}
-
-#[cfg(target_arch = "x86_64")]
-fn hook_dispatch_inner(
-    original: usize,
-    int_regs: *mut u64,
-    sse_regs: *mut [u8; 16],
-) -> hooking::DispatchResult {
-    let entry = {
-        let map = hooks().lock().unwrap_or_else(|e| e.into_inner());
-        map.get(&original).cloned()
-    };
-    let Some(entry) = entry else {
-        return hooking::DispatchResult::passthrough();
-    };
-    match &entry {
+fn dispatch_inner(entry: &HookEntry, call: &hooking::Call<'_>) -> hooking::Outcome {
+    match entry {
         HookEntry::Capture(slot) => {
-            let this_ptr = unsafe { *int_regs };
-            slot.store(this_ptr as usize, Ordering::Relaxed);
-            hooking::DispatchResult::passthrough()
+            if let Some(hooking::ArgValue::Ptr(this_ptr)) = call.arg(0) {
+                slot.store(this_ptr, Ordering::Relaxed);
+            }
+            hooking::Outcome::Passthrough
         }
         HookEntry::Callback {
             closure,
             handle,
             arg_kinds,
         } => {
-            let args = unsafe { marshal_in(arg_kinds, int_regs, sse_regs, handle) };
+            let args = marshal_in(arg_kinds, call, handle);
             match handle.call_closure(closure, &args) {
-                Ok(val) => interpret_hook_result(val, handle.lang(), int_regs),
+                Ok(val) => to_outcome(val, handle.lang()),
                 Err(e) => {
-                    tracing::error!("coreclr hook callback error: {}", e.message());
-                    hooking::DispatchResult::passthrough()
+                    tracing::error!("hook callback error: {}", e.message());
+                    hooking::Outcome::Passthrough
                 }
             }
         }
@@ -338,7 +275,7 @@ fn hook_dispatch_inner(
             handle,
             arg_kinds,
         } => {
-            let call_args = unsafe { marshal_in(arg_kinds, int_regs, sse_regs, handle) };
+            let call_args = marshal_in(arg_kinds, call, handle);
             match handle.call_closure(closure, &call_args) {
                 Ok(ret) => {
                     // The callback returns the (possibly modified) values: a tuple
@@ -347,51 +284,51 @@ fn hook_dispatch_inner(
                         Value::Tuple(items) => items.to_vec(),
                         other => vec![other],
                     };
-                    unsafe {
-                        marshal_out(arg_kinds, &call_args, &rets, int_regs, sse_regs, handle)
-                    };
+                    marshal_out(arg_kinds, &call_args, &rets, call, handle);
                 }
-                Err(e) => tracing::error!("coreclr hook_args callback error: {}", e.message()),
+                Err(e) => tracing::error!("hook_args callback error: {}", e.message()),
             }
-            hooking::DispatchResult::passthrough()
+            hooking::Outcome::Passthrough
         }
     }
 }
 
+/// A detour's `Option` result as hooking's [`Outcome`](hooking::Outcome):
+/// `None` runs the original; `Some(v)` returns `v` instead — a float in `xmm0`
+/// (at its own width), an int or bool in `rax`. Any other value returns 0.
 #[cfg(target_arch = "x86_64")]
-fn interpret_hook_result(
-    result: Value,
-    lang: &xur_resolve::LangItems,
-    _int_regs: *mut u64,
-) -> hooking::DispatchResult {
-    if let Value::Adt(ref adt) = result {
-        if adt.ctor == lang.none {
-            return hooking::DispatchResult::passthrough();
-        }
-        if adt.ctor == lang.some {
-            let val = match adt.fields.first() {
-                Some(Value::Int(v)) => v.to_i128() as u64,
-                _ => 0,
-            };
-            return hooking::DispatchResult::override_int(val);
-        }
+fn to_outcome(result: Value, lang: &xur_resolve::LangItems) -> hooking::Outcome {
+    use hooking::{Outcome, ReturnValue};
+    let Value::Adt(ref adt) = result else {
+        return Outcome::Passthrough;
+    };
+    if adt.ctor != lang.some {
+        return Outcome::Passthrough;
     }
-    hooking::DispatchResult::passthrough()
+    Outcome::Return(match adt.fields.first() {
+        Some(Value::Int(v)) => ReturnValue::Int(v.to_i128() as u64),
+        Some(Value::Bool(b)) => ReturnValue::Int(*b as u64),
+        Some(Value::Float(xur_runtime::FloatValue::F32(f))) => ReturnValue::F32(*f),
+        Some(Value::Float(xur_runtime::FloatValue::F64(f))) => ReturnValue::F64(*f),
+        _ => ReturnValue::Int(0),
+    })
 }
 
-/// Installs a signature-agnostic save-registers hook on `target`, dispatched to
-/// `entry` (keyed by the hooked function's original address). The returned
-/// `Hook` must be applied with `apply_hook()` and kept alive.
+/// Installs a signature-aware save-registers hook on `target`, running `entry`
+/// for every call. The returned hook owns the entry; it must be applied with
+/// `apply_hook()` and kept alive (or forgotten, to keep it for good).
 #[cfg(target_arch = "x86_64")]
-pub(crate) fn install(target: *mut u8, entry: HookEntry) -> Result<hooking::Hook<'static>, String> {
-    let hook = unsafe { hook_writer().create_save_registers(target, save_registers_dispatch) }
-        .map_err(|e| format!("{e}"))?;
-    let orig = hook.original_function().as_ptr() as usize;
-    hooks()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(orig, entry);
-    Ok(hook)
+pub(crate) fn install(
+    target: *mut u8,
+    entry: HookEntry,
+) -> Result<hooking::SavedRegisterHook<'static>, String> {
+    let signature = entry.signature();
+    unsafe {
+        hooking::HookBuilder::at(target)
+            .with_writer(hook_writer())
+            .save_registers_call(signature, move |call| dispatch(&entry, call))
+    }
+    .map_err(|e| format!("{e}"))
 }
 
 /// Like [`install`], but resolves the target by exported symbol name instead of
@@ -401,15 +338,16 @@ pub(crate) fn install_by_name(
     module: Option<&std::ffi::CStr>,
     symbol: &std::ffi::CStr,
     entry: HookEntry,
-) -> Result<hooking::Hook<'static>, String> {
-    let hook = unsafe {
-        hook_writer().create_save_registers_by_name(module, symbol, save_registers_dispatch)
+) -> Result<hooking::SavedRegisterHook<'static>, String> {
+    let signature = entry.signature();
+    let builder = match module {
+        Some(module) => hooking::HookBuilder::in_module(module, symbol),
+        None => hooking::HookBuilder::by_name(symbol),
+    };
+    unsafe {
+        builder
+            .with_writer(hook_writer())
+            .save_registers_call(signature, move |call| dispatch(&entry, call))
     }
-    .map_err(|e| format!("{e}"))?;
-    let orig = hook.original_function().as_ptr() as usize;
-    hooks()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(orig, entry);
-    Ok(hook)
+    .map_err(|e| format!("{e}"))
 }
