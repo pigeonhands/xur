@@ -7,7 +7,7 @@
 //! handle-register inference is needed. Its [`Analysis`] result is reused by the
 //! code generator (`codegen`), so nothing there re-derives types.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cranelift::prelude::*;
 use xur_bytecode::{
@@ -313,6 +313,12 @@ pub(crate) struct Analysis {
     /// Where the compiled code checks parameter types (see
     /// [`crate::param_checks`]).
     pub(crate) param_checks: crate::param_checks::ParamChecks,
+    /// The captured variables this closure body assigns, in register order.
+    /// When there are any, its compiled code takes the frame it was called
+    /// with and stores them back into it on every exit (an error included);
+    /// the caller writes the frame's captures back to the closure, as after an
+    /// interpreted call.
+    pub(crate) assigned_captures: Vec<u32>,
 }
 
 /// The native type a `CallStatic` to `def` yields. A fetchable callee is typed
@@ -456,18 +462,15 @@ pub(crate) fn analyze_with_captures(
     if function.captures as usize != captures.len() {
         return Err(Reject::Closure);
     }
-    // A capture assigned in the body must be written back to the closure
-    // after the call, which compiled code doesn't do.
-    for inst in function.blocks.iter().flat_map(|block| &block.insts) {
-        if let Some(&reg) = crate::static_types::defined_registers(&inst.kind)
-            .iter()
-            .find(|&&reg| reg < captures.len())
-        {
-            return Err(Reject::CaptureAssigned {
-                register: reg as u32,
-            });
-        }
-    }
+    // A capture assigned in the body is written back to the closure after the
+    // call (see `Analysis::writes_captures`).
+    let assigned_captures: HashSet<usize> = function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.insts)
+        .flat_map(|inst| crate::static_types::defined_registers(&inst.kind))
+        .filter(|&reg| reg < captures.len())
+        .collect();
     if (function.params as usize) != function.param_types.len() {
         return Err(Reject::ParamCount);
     }
@@ -876,11 +879,13 @@ pub(crate) fn analyze_with_captures(
     if n_heap_slots > 64 {
         return Err(Reject::TooManyHeapValues);
     }
-    // Every heap register must now be a param (borrowed) or an owned slot; a
-    // `Copy`-produced one was already rejected above, so anything else is an
-    // unhandled producer.
+    // Every heap register must now be an unassigned input (borrowed) or an
+    // owned slot; a `Copy`-produced one was already rejected above, so anything
+    // else is an unhandled producer. An assigned capture is owned: its slot is
+    // filled with a clone of the capture at entry, as for a mutated param.
     for (r, t) in types.iter().enumerate() {
-        if t.is_heap() && r >= inputs(function) && heap_slots[r].is_none() {
+        let borrowed = r < inputs(function) && !assigned_captures.contains(&r);
+        if t.is_heap() && !borrowed && heap_slots[r].is_none() {
             return Err(Reject::UnownedHeapValue { register: r as u32 });
         }
     }
@@ -924,6 +929,11 @@ pub(crate) fn analyze_with_captures(
         n_heap_slots,
         casts,
         param_checks,
+        assigned_captures: {
+            let mut assigned: Vec<u32> = assigned_captures.iter().map(|&r| r as u32).collect();
+            assigned.sort_unstable();
+            assigned
+        },
     })
 }
 

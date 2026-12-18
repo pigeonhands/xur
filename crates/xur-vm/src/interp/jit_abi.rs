@@ -1319,6 +1319,28 @@ extern "C" fn build_range(
     unsafe { jit_store_slot(slot, mask, bit, Value::range(range)) };
 }
 
+/// Stores a compiled closure's assigned captures back into the frame it was
+/// called with: register `regs[i]` becomes the value rebuilt from cell `i`.
+/// The caller then writes the frame's captures back to the closure.
+extern "C" fn store_captures(
+    frame: *mut u8,
+    regs: *const u32,
+    cells: *const i64,
+    kinds: *const u32,
+    n: u32,
+) {
+    // SAFETY: the JIT passes the live `*mut Frame` it was called with, `n`
+    // register indices, and `n` marshalled cells. Every cell is rebuilt (a
+    // heap one cloned from the value it points at, which may be one of these
+    // very registers) before any register is overwritten.
+    let values = unsafe { rebuild_args(cells, kinds, n) };
+    let frame = unsafe { &mut *(frame as *mut Frame) };
+    for (i, value) in values.into_iter().enumerate() {
+        let reg = unsafe { *regs.add(i) } as usize;
+        frame.regs[reg] = value;
+    }
+}
+
 /// Clones the `Value` at `*src` into owned-heap spill slot `*slot` (bit `bit`
 /// of `*mask` set). Lowers a heap `Copy`, so each owned register holds an
 /// independent value.
@@ -1500,6 +1522,7 @@ pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         (Helper::Closure.name(), closure as *const u8),
         (Helper::BuildRange.name(), build_range as *const u8),
         (Helper::CloneSlot.name(), clone_slot as *const u8),
+        (Helper::StoreCaptures.name(), store_captures as *const u8),
         (Helper::DropValues.name(), drop_values as *const u8),
         (Helper::Project.name(), project as *const u8),
         (Helper::ProjectHeap.name(), project_heap as *const u8),

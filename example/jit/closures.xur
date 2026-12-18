@@ -11,7 +11,8 @@
 // for the types its captures hold at that point: `threshold` below becomes a
 // native `i64`. Each call checks its captures still have those types, and
 // runs interpreted if not. A closure that assigns a captured variable
-// (`count = count + 1`) stays interpreted.
+// (`count = count + 1`) keeps the new value for its next call: captures are
+// by value, so the variable it captured from is unchanged.
 //
 // `xur run --jit-events` names each compiled closure after its parent, e.g.
 // `main::closure#0`.
@@ -57,4 +58,17 @@ fn main() {
     }
     let ys = xs.map(|x: i64| x * 2 + offset);
     std::io::println("{} {}", ys.len(), ys[299]); // 300 608
+
+    // A closure that assigns its captures: each call sees the last one's.
+    let calls = 0;
+    let seen = "";
+    let note = |word: str| {
+        calls = calls + 1;
+        seen = seen + word;
+        calls
+    };
+    for i in 0..200 {
+        note("ab");
+    }
+    std::io::println("{} {}", note("c"), calls); // 201 0
 }

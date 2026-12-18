@@ -37,8 +37,6 @@ pub enum Reject {
     },
     /// A float operation the JIT doesn't lower (e.g. a bitwise op on floats).
     FloatOp(String),
-    /// A closure body assigns one of its captured variables.
-    CaptureAssigned { register: u32 },
     /// An integer literal outside the range of the type it's inferred as.
     LiteralOutOfRange { value: i64, ty: &'static str },
     /// An operator other than `==`/`!=` on `()`.
@@ -87,10 +85,6 @@ impl fmt::Display for Reject {
                 write!(f, "an operator mixes {lhs} and {rhs} operands")
             }
             Reject::FloatOp(op) => write!(f, "`{op}` on floats isn't supported"),
-            Reject::CaptureAssigned { register } => write!(
-                f,
-                "the closure assigns a captured variable (register r{register})"
-            ),
             Reject::LiteralOutOfRange { value, ty } => {
                 write!(f, "the literal {value} doesn't fit its type `{ty}`")
             }

@@ -806,7 +806,8 @@ recursion, compiled as direct native calls. On a tight integer loop that's
 `benchmark/jit/`). Heap values (strings, lists, structs, enums) compile as
 opaque values passed back to the VM. A closure's body compiles once it is hot,
 for the types its captures hold then; a call whose captures have changed type
-interprets, as does a closure that assigns a captured variable.
+interprets. A closure that assigns a captured variable keeps the new value,
+as when interpreted.
 
 ## License
 

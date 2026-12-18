@@ -59,7 +59,7 @@ pub(crate) fn declare_member(
     analysis: &Analysis,
 ) -> Result<(FuncId, FuncId), JitError> {
     let inner_symbol = format!("xur::{name}#{unique}");
-    let inner_sig = inner_signature(module, &analysis.params, analysis.ret);
+    let inner_sig = inner_signature(module, analysis);
     let inner_id = module
         .declare_function(&inner_symbol, Linkage::Local, &inner_sig)
         .map_err(|e| JitError::Setup(e.to_string()))?;
@@ -85,17 +85,23 @@ fn symbol_name(module: &JITModule, id: FuncId) -> UserFuncName {
     }
 }
 
-/// The signature of an inner function: `fn(interp: ptr, err_out: ptr, a0..aN) ->
-/// (ok: i8, value)`, where each `aK` and `value` are i64 or f64 per the native
-/// types.
-fn inner_signature(module: &JITModule, params: &[NativeTy], ret: NativeTy) -> Signature {
+/// The signature of an inner function: `fn(interp: ptr, err_out: ptr, a0..aN)
+/// -> (ok: i8, value)`, where each `aK` and `value` are i64 or f64 per the
+/// native types. A closure that assigns its captures takes one more
+/// parameter, the frame it was called with, to store them back into (see
+/// [`Analysis::assigned_captures`](crate::analysis::Analysis)).
+fn inner_signature(module: &JITModule, analysis: &Analysis) -> Signature {
     let ptr = module.target_config().pointer_type();
     let mut sig = module.make_signature();
     sig.params.push(AbiParam::new(ptr)); // interp
     sig.params.push(AbiParam::new(ptr)); // err_out
-    for &p in params {
+    for &p in &analysis.params {
         sig.params.push(AbiParam::new(p.clif()));
     }
+    if !analysis.assigned_captures.is_empty() {
+        sig.params.push(AbiParam::new(ptr)); // frame
+    }
+    let ret = analysis.ret;
     sig.returns.push(AbiParam::new(types::I8)); // ok
     sig.returns.push(AbiParam::new(ret.clif())); // value
     sig
@@ -221,6 +227,20 @@ struct InnerCtx<'a> {
     /// `closures[idx]`. A pointer rather than a `DefId`, as a closure body
     /// (which can itself build closures) has none.
     owner: *const Function,
+    /// For a closure that assigns its captures: where every exit stores them.
+    capture_writeback: Option<CaptureWriteback<'a>>,
+}
+
+/// Where a closure's assigned captures go on each exit (see
+/// [`emit_capture_writeback`]).
+#[derive(Clone, Copy)]
+struct CaptureWriteback<'a> {
+    /// The frame the closure was called with.
+    frame: Value,
+    /// The assigned capture registers.
+    registers: &'a [u32],
+    /// Every register's variable, to read the captures' final values.
+    vars: &'a [Variable],
 }
 
 impl InnerCtx<'_> {
@@ -276,7 +296,7 @@ pub(crate) fn build_inner(
     let reg_types = &analysis.types;
     let ret_ty = analysis.ret;
 
-    ctx.func.signature = inner_signature(module, &analysis.params, ret_ty);
+    ctx.func.signature = inner_signature(module, analysis);
     ctx.func.name = symbol_name(module, inner_id);
 
     {
@@ -346,6 +366,8 @@ pub(crate) fn build_inner(
         // before the mutating `def_var` loop.
         let nparams = analysis.params.len();
         let params: Vec<Value> = b.block_params(entry)[2..2 + nparams].to_vec();
+        let capture_frame =
+            (!analysis.assigned_captures.is_empty()).then(|| b.block_params(entry)[2 + nparams]);
         for (&var, &arg) in vars.iter().zip(&params) {
             b.def_var(var, arg);
         }
@@ -444,6 +466,11 @@ pub(crate) fn build_inner(
             call_args: &analysis.param_checks.calls,
             layout,
             owner: function,
+            capture_writeback: capture_frame.map(|frame| CaptureWriteback {
+                frame,
+                registers: &analysis.assigned_captures,
+                vars: &vars,
+            }),
         };
         for (bi, (bytecode_block, &clir_block)) in
             function.blocks.iter().zip(&bytecode_blocks).enumerate()
@@ -533,6 +560,7 @@ pub(crate) fn build_inner(
                         let value_ptr = b.use_var(vars[reg.0 as usize]);
                         b.ins()
                             .call(ctx.helper(Helper::ReturnValue), &[err_out, value_ptr]);
+                        emit_capture_writeback(&mut b, ctx);
                         emit_drop_values(&mut b, ctx);
                         b.ins().call(ctx.helper(Helper::Exit), &[interp]);
                         let ok = b.ins().iconst(types::I8, 1);
@@ -542,6 +570,7 @@ pub(crate) fn build_inner(
                         // A native result: return it through the value register
                         // after dropping every live owned-heap slot.
                         let result = b.use_var(vars[reg.0 as usize]);
+                        emit_capture_writeback(&mut b, ctx);
                         emit_drop_values(&mut b, ctx);
                         b.ins().call(ctx.helper(Helper::Exit), &[interp]);
                         let ok = b.ins().iconst(types::I8, 1);
@@ -562,6 +591,7 @@ pub(crate) fn build_inner(
                         let value_ptr = b.use_var(vars[reg.0 as usize]);
                         b.ins()
                             .call(ctx.helper(Helper::ReturnValue), &[err_out, value_ptr]);
+                        emit_capture_writeback(&mut b, ctx);
                         emit_drop_values(&mut b, ctx);
                         b.ins().call(ctx.helper(Helper::Exit), &[interp]);
                         let ok = b.ins().iconst(types::I8, 1);
@@ -569,6 +599,7 @@ pub(crate) fn build_inner(
                         b.ins().return_(&[ok, dummy]);
                     } else {
                         let result = b.use_var(vars[reg.0 as usize]);
+                        emit_capture_writeback(&mut b, ctx);
                         emit_drop_values(&mut b, ctx);
                         b.ins().call(ctx.helper(Helper::Exit), &[interp]);
                         let ok = b.ins().iconst(types::I8, 1);
@@ -729,6 +760,10 @@ pub(crate) fn build_wrapper(
                 }
             };
             args.push(arg);
+        }
+        // A closure that assigns its captures stores them back into this frame.
+        if !analysis.assigned_captures.is_empty() {
+            args.push(frame);
         }
         let call = b.ins().call(inner_ref, &args);
         let ok = b.inst_results(call)[0];
@@ -2834,10 +2869,30 @@ fn emit_shift(
     }
 }
 
+/// For a closure that assigns its captures, stores their current values into
+/// the frame it was called with (cloning a heap one), so the caller can write
+/// them back to the closure. Runs on every exit, before the owned slots that
+/// hold them are dropped. Does nothing for any other function.
+fn emit_capture_writeback(b: &mut FunctionBuilder, ctx: InnerCtx<'_>) {
+    let Some(writeback) = ctx.capture_writeback else {
+        return;
+    };
+    let registers: Vec<Reg> = writeback.registers.iter().map(|&r| Reg(r)).collect();
+    let (cells, kinds) = marshal_trampoline_args(b, ctx, writeback.vars, &registers);
+    let regs = marshal_symbols(b, ctx, writeback.registers);
+    let n = b.ins().iconst(types::I32, registers.len() as i64);
+    b.ins().call(
+        ctx.helper(Helper::StoreCaptures),
+        &[writeback.frame, regs, cells, kinds, n],
+    );
+}
+
 /// Emits the error-propagation tail: decrement the depth counter and return
 /// `(ok = 0, value = <typed zero>)`. The error itself is already in `err_out`;
 /// the value is unused by callers but must match the signature's return type.
 fn emit_error_return(b: &mut FunctionBuilder, ctx: InnerCtx<'_>) {
+    // The interpreter keeps a closure's assigned captures when it raises too.
+    emit_capture_writeback(b, ctx);
     // A raise is an exit too: drop every live owned-heap slot first. The slot of
     // a method call that is itself raising never had its bit set, so it isn't
     // among them (no double drop).

@@ -485,22 +485,21 @@ impl<'s> Interp<'s> {
             .downcast::<Function>()
             .map_err(|_| RuntimeError::new("this closure was created by another engine"))?;
         let captures = lock(&closure.captures).clone();
-        // A hot closure runs as compiled code, with its captures then its
-        // arguments as inputs. A compiled closure never assigns a capture, so
-        // there is nothing to write back.
-        #[cfg(feature = "jit")]
-        if closure.type_args.is_empty()
-            && let Some(compiled) = self.closure_jit_decide(&function, &captures)
-        {
-            let inputs: Vec<Value> = captures.into_iter().chain(args.iter().cloned()).collect();
-            let result = self.run_compiled(&compiled.code, &function, &inputs);
-            if let Some(regs) = self.last_regs.take() {
-                self.recycle_regs(regs);
-            }
-            return result;
-        }
         let num_captures = captures.len();
-        let result = self.run(&function, captures, args, closure.type_args.clone());
+        // A hot closure runs as compiled code, with its captures then its
+        // arguments as inputs. Compiled code that assigns a capture stores it
+        // back into the frame, so the write-back below serves both.
+        #[cfg_attr(not(feature = "jit"), allow(unused_labels))]
+        let result = 'run: {
+            #[cfg(feature = "jit")]
+            if closure.type_args.is_empty()
+                && let Some(compiled) = self.closure_jit_decide(&function, &captures)
+            {
+                let inputs: Vec<Value> = captures.into_iter().chain(args.iter().cloned()).collect();
+                break 'run self.run_compiled(&compiled.code, &function, &inputs);
+            }
+            self.run(&function, captures, args, closure.type_args.clone())
+        };
         if let Some(mut frame_regs) = self.last_regs.take() {
             {
                 let mut caps = lock(&closure.captures);

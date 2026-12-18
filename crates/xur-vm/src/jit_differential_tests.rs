@@ -1214,16 +1214,76 @@ differential!(
 );
 
 differential!(
-    a_closure_assigning_its_capture_stays_interpreted,
-    [],
-    "200 20100\n",
+    a_closure_assigning_a_scalar_capture_keeps_it,
+    ["main::closure#0"],
+    "20100 0\n",
     r#"
     fn main() {
+        // Captured by value: `bump` keeps its own `count` across calls, and
+        // `main`'s stays 0.
         let count = 0;
         let bump = || { count = count + 1; count };
         let t = 0;
         for i in 0..200 { t = t + bump(); }
-        std::io::println("{} {}", count + 200, t);
+        std::io::println("{} {}", t, count);
+    }"#
+);
+
+differential!(
+    closures_assigning_float_and_heap_captures_keep_them,
+    ["main::closure#0", "main::closure#1", "main::closure#2"],
+    "150 600 300 [297, 298, 299]\n",
+    r#"
+    fn main() {
+        let total = 0.0;
+        let log = "";
+        let xs = [] as [i64];
+        let add = |x: f64| { total = total + x; total };
+        let note = |s: str| { log = log + s; log.len() };
+        let grow = |x: i64| { xs = xs + [x]; xs };
+        let a = 0.0;
+        let n = 0;
+        let g = [] as [i64];
+        for i in 0..300 { a = add(0.5); n = note("ab"); g = grow(i); }
+        std::io::println("{} {} {} {}", a, n, g.len(), g[297..]);
+    }"#
+);
+
+differential!(
+    a_closure_assigning_a_capture_on_some_paths,
+    ["main::closure#0"],
+    "100 200\n",
+    r#"
+    fn main() {
+        // The capture is assigned only on even calls, and returned early on
+        // odd ones: every exit keeps the latest value.
+        let evens = 0;
+        let calls = 0;
+        let step = |i: i64| {
+            if i % 2 == 1 { return evens; }
+            evens = evens + 1;
+            evens
+        };
+        let last = 0;
+        for i in 0..200 { last = step(i); calls = calls + 1; }
+        std::io::println("{} {}", last, calls);
+    }"#
+);
+
+differential!(
+    a_closure_assigning_a_capture_then_raising,
+    ["main::closure#0"],
+    "1500 200\n",
+    r#"
+    fn main() {
+        let xs = [10, 20] as [i64];
+        let seen = 0;
+        let at = |i: i64| { seen = seen + 1; xs[i] };
+        let t = 0;
+        for i in 0..100 { t = t + at(i % 2); }
+        for i in 0..100 { t = t + at(0) - at(1) + 10; }
+        std::io::println("{} {}", t, 200);
+        at(5);
     }"#
 );
 

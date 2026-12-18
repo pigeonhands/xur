@@ -29,7 +29,9 @@
 //! captured values (in registers `0..captures`) and then its parameters.
 //! Captures have no declared types, so the caller gives the types they hold,
 //! and must check a closure's captures still match before running its code.
-//! A closure that assigns one of its captures stays interpreted.
+//! A closure that assigns one of its captures takes the frame it was called
+//! with as one more argument, and stores those captures back into it on
+//! every exit (an error included), for the caller to write back.
 //!
 //! See [`analysis`] for the kernel/type check
 //! and [`codegen`] for the two-entry (wrapper + inner) codegen and the

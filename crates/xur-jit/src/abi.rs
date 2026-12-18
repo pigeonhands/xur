@@ -246,6 +246,11 @@ pub enum Helper {
     /// aliasing). `(slot, mask, bit, src)`.
     #[strum(serialize = "xur_jit_clone_slot")]
     CloneSlot,
+    /// Stores a closure's assigned captures back into the frame it was called
+    /// with, on each exit: register `regs[i]` of `*frame` becomes the value
+    /// rebuilt from trampoline cell `i`. `(frame, regs, cells, kinds, n)`.
+    #[strum(serialize = "xur_jit_store_captures")]
+    StoreCaptures,
     /// Drops every live owned-heap spill slot and clears the mask, on a
     /// function exit path (return / raise). `(spill_base, mask)`.
     #[strum(serialize = "xur_jit_drop_values")]
@@ -390,6 +395,7 @@ impl Helper {
             Helper::Closure => &[Ptr, I32, Ptr, Ptr, I32, Ptr, Ptr, I32],
             Helper::BuildRange => &[I64, I32, I64, I32, I32, Ptr, Ptr, I32],
             Helper::CloneSlot => &[Ptr, Ptr, I32, Ptr],
+            Helper::StoreCaptures => &[Ptr, Ptr, Ptr, Ptr, I32],
             Helper::DropValues => &[Ptr, Ptr],
             Helper::BuildAdt => &[I32, Ptr, Ptr, I32, Ptr, Ptr, I32],
             Helper::BuildRecordLit => &[Ptr, Ptr, Ptr, I32, Ptr, Ptr, I32],
@@ -468,6 +474,7 @@ impl Helper {
             | Helper::RecordTry
             | Helper::BuildRange
             | Helper::CloneSlot
+            | Helper::StoreCaptures
             | Helper::DropValues
             | Helper::Exit => None,
         }
