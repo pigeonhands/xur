@@ -1,4 +1,4 @@
-use rand::Rng;
+use rand::RngExt;
 use xur_runtime::TypeDesc;
 use xur_runtime::desc::{ListOf, T};
 use xur_runtime::registry::RawSig;

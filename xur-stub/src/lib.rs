@@ -144,7 +144,7 @@ struct Script {
     path: PathBuf,
 }
 
-#[cfg_attr(feature = "init", ctor::ctor)]
+#[cfg_attr(feature = "init", ctor::ctor(unsafe))]
 #[cfg_attr(not(feature = "init"), allow(dead_code))]
 fn init() {
     xur_std::set_invoked_by("stub");

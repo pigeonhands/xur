@@ -78,17 +78,17 @@ hao-deob = { workspace = true, optional = true }
 native = { workspace = true, optional = true }
 iced-x86 = { workspace = true, optional = true }
 ureq = { workspace = true, optional = true }
-miniz_oxide = { version = "0.8", optional = true, features = ["with-alloc"] }
+miniz_oxide = { version = "0.9", optional = true, features = ["with-alloc"] }
 regex = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
-eframe = { version = "0.37", optional = true, default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+eframe = { version = "0.38", optional = true, default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 winit = { version = "0.30", optional = true }
-rand = { version = "0.9", optional = true }
+rand = { version = "0.10", optional = true }
 sha2 = { version = "0.11", optional = true }
 md-5 = { version = "0.11", optional = true }
 crc32fast = { version = "1", optional = true }
 rekit = { workspace = true, features = ["demangle", "pattern"], optional = true }
-egui = { version = "0.37", optional = true }
+egui = { version = "0.38", optional = true }
 rust_decimal = { version = "1.43.0", optional = true }
 # Cross-platform crates (previously grouped under cfg(unix) when the stub was
 # Linux-only). They must build on Windows too, so the core stub can.
@@ -108,7 +108,7 @@ strum = { workspace = true, features = ["derive"] }
 libc = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.60", features = ["Win32_System_Memory"], optional = true }
+windows-sys = { version = "0.101", features = ["Win32_System_Memory"], optional = true }
 
 [dev-dependencies]
 xur-runtime = { workspace = true, features = ["testing"] }
