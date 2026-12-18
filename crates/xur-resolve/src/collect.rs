@@ -309,6 +309,9 @@ impl Resolver<'_> {
                 continue;
             };
             let res = self.create_def(fn_item, DefKind::Fn, func.ident, ty);
+            if let Res::Def(_, def) = res {
+                self.collect_attributes(AttrTarget::Item(def), &fn_item.attrs);
+            }
             let binding = Binding {
                 res,
                 vis: vis(fn_item.vis),

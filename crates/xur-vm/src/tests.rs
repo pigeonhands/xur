@@ -2039,6 +2039,26 @@ fn jit_compiles_a_direct_call() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_attribute_on_a_method_is_honoured() {
+    // `#[jit(always)]` on an impl method compiles it on its first call, like on
+    // a free function: the attribute is recorded for methods too.
+    let src = "
+        struct S { x: i64 }
+        impl S {
+            #[jit(always)]
+            fn twice(self) -> i64 { self.x * 2 }
+        }
+        fn main() { std::io::println(\"{}\", S { x: 21 }.twice()); }";
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("42\n".into()));
+    assert!(
+        any_compiled(&vm),
+        "S::twice should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_runs_compiled_recursion() {
     // Recursive fib: each level re-enters `run_compiled` through the call
     // helper, so this is native all the way down and matches the interpreter.
