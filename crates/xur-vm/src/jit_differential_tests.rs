@@ -1,0 +1,825 @@
+//! Differential tests for the JIT: each program runs twice, once with its
+//! `#[jit(always)]` functions compiled and once with them interpreted
+//! (`#[jit(never)]`), and must print the same output and raise the same error.
+//!
+//! Each case also names the functions that must compile, so a silent fallback
+//! to the interpreter can't make a case pass without testing the JIT.
+
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use xur_resolve::Program;
+use xur_span::MemoryFileLoader;
+
+use crate::{JitEvent, JitOutcome, Vm};
+
+#[derive(Clone, Default)]
+struct Output(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Output {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What one run of a program did: its printed output, its error (if `main`
+/// raised), and the JIT's decisions as `name compiled` / `name fallback: why`.
+struct RunOutcome {
+    printed: String,
+    error: Option<String>,
+    events: Vec<String>,
+}
+
+/// Runs `src` on a thread with a large stack: the interpreter recurses on the
+/// host stack, and a deep-recursion case must reach its own depth limit.
+fn run_program(src: &str) -> RunOutcome {
+    let src = src.to_owned();
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || run_program_here(&src))
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+fn run_program_here(src: &str) -> RunOutcome {
+    let registry = Arc::new(xur_std::registry());
+    let loader = MemoryFileLoader::new([("main.xur", src)]);
+    let (program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(loader),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:?}\n{src}");
+    let output = Output::default();
+    let vm = Vm::new(program, registry, Box::new(output.clone()));
+    let events: Arc<Mutex<Vec<String>>> = Arc::default();
+    let collected = Arc::clone(&events);
+    vm.set_jit_events(Box::new(move |event: &JitEvent| {
+        let tag = match &event.outcome {
+            JitOutcome::Compiled => "compiled".to_owned(),
+            JitOutcome::Fallback { reason } => format!("fallback: {reason}"),
+        };
+        collected
+            .lock()
+            .unwrap()
+            .push(format!("{} {tag}", event.name));
+    }));
+    let error = vm.run_main().err().map(|e| e.into_message());
+    let printed = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+    let events = events.lock().unwrap().clone();
+    RunOutcome {
+        printed,
+        error,
+        events,
+    }
+}
+
+/// Runs `src` compiled and interpreted, asserts both behave the same and that
+/// every function in `must_compile` was compiled; returns the printed output.
+fn same_compiled_and_interpreted(src: &str, must_compile: &[&str]) -> String {
+    let compiled = run_program(src);
+    let interpreted = run_program(&src.replace("#[jit(always)]", "#[jit(never)]"));
+    assert!(
+        interpreted.events.is_empty(),
+        "the interpreted run compiled something: {:?}",
+        interpreted.events
+    );
+    for name in must_compile {
+        assert!(
+            compiled
+                .events
+                .iter()
+                .any(|e| e == &format!("{name} compiled")),
+            "`{name}` should compile; events: {:?}",
+            compiled.events
+        );
+    }
+    assert_eq!(
+        (&compiled.printed, &compiled.error),
+        (&interpreted.printed, &interpreted.error),
+        "compiled (left) and interpreted (right) runs differ; events: {:?}",
+        compiled.events
+    );
+    compiled.printed
+}
+
+/// Declares a differential test: the program, the functions that must compile,
+/// and the output both runs must print.
+macro_rules! differential {
+    ($name:ident, [$($compiled:literal),* $(,)?], $expected:expr, $src:expr $(,)?) => {
+        #[test]
+        fn $name() {
+            let printed = same_compiled_and_interpreted($src, &[$($compiled),*]);
+            assert_eq!(printed, $expected);
+        }
+    };
+}
+
+// ---- integer arithmetic ---------------------------------------------------
+
+differential!(
+    signed_division_and_remainder_round_toward_zero,
+    ["f"],
+    "-3 -1 3 1 -3 1\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64, b: i64) -> str { std::fmt::format("{} {}", a / b, a % b) }
+    fn main() {
+        std::io::println("{} {} {}", f(-7, 2), f(7, 2), f(7, -2));
+    }"#
+);
+
+differential!(
+    division_by_zero_raises,
+    ["f"],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(a: i64, b: i64) -> i64 { a / b }
+    fn main() { std::io::println("{}", f(1, 0)); }"#
+);
+
+differential!(
+    remainder_by_zero_raises,
+    ["f"],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(a: i64, b: i64) -> i64 { a % b }
+    fn main() { std::io::println("{}", f(1, 0)); }"#
+);
+
+differential!(
+    i64_min_divided_by_minus_one,
+    ["f"],
+    "-9223372036854775808\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64, b: i64) -> i64 { a / b }
+    fn main() { std::io::println("{}", f(-9223372036854775807 - 1, -1)); }"#
+);
+
+differential!(
+    i64_add_overflow,
+    ["f"],
+    "-9223372036854775808\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64) -> i64 { a + 1 }
+    fn main() { std::io::println("{}", f(9223372036854775807)); }"#
+);
+
+differential!(
+    i64_mul_overflow,
+    ["f"],
+    "0\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64) -> i64 { a * a }
+    fn main() { std::io::println("{}", f(4294967296)); }"#
+);
+
+differential!(
+    narrow_signed_arithmetic,
+    ["f"],
+    "-56\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i8, b: i8) -> i8 { a + b }
+    fn main() { std::io::println("{}", f(100 as i8, 100 as i8)); }"#
+);
+
+differential!(
+    narrow_unsigned_arithmetic_in_range,
+    ["f"],
+    "250\n",
+    r#"
+    #[jit(always)]
+    fn f(a: u8, b: u8) -> u8 { a + b }
+    fn main() { std::io::println("{}", f(200 as u8, 50 as u8)); }"#
+);
+
+differential!(
+    unsigned_subtraction_below_zero,
+    ["f"],
+    "4294967295\n",
+    r#"
+    #[jit(always)]
+    fn f(a: u32, b: u32) -> u32 { a - b }
+    fn main() { std::io::println("{}", f(1 as u32, 2 as u32)); }"#
+);
+
+differential!(
+    u64_above_i64_max,
+    ["f"],
+    "18446744073709551615 true\n",
+    r#"
+    #[jit(always)]
+    fn f(a: u64) -> str { std::fmt::format("{} {}", a, a > (1 as u64)) }
+    fn main() { std::io::println("{}", f((0 as u64) - (1 as u64))); }"#
+);
+
+differential!(
+    unsigned_division_and_comparison,
+    ["f"],
+    "2147483647 1 true\n",
+    r#"
+    #[jit(always)]
+    fn f(a: u32, b: u32) -> str { std::fmt::format("{} {} {}", a / b, a % b, a > b) }
+    fn main() { std::io::println("{}", f(4294967295 as u32, 2 as u32)); }"#
+);
+
+differential!(
+    bitwise_and_shifts,
+    ["f"],
+    "8 14 6 -16 -1 -1\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64, b: i64) -> str {
+        std::fmt::format("{} {} {} {} {} {}", a & b, a | b, a ^ b, -1 << 4, -8 >> 3, -1 as u64 >> 2)
+    }
+    fn main() { std::io::println("{}", f(12, 10)); }"#
+);
+
+differential!(
+    shift_by_large_amounts,
+    ["f"],
+    "-9223372036854775808 1\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64, s: i64) -> i64 { a << s }
+    fn main() { std::io::println("{} {}", f(1, 63), f(1, 64)); }"#
+);
+
+differential!(
+    unary_negation_and_not,
+    ["f"],
+    "-5 false 5\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64, b: bool) -> str { std::fmt::format("{} {} {}", -a, !b, -(-a)) }
+    fn main() { std::io::println("{}", f(5, true)); }"#
+);
+
+differential!(
+    negating_i64_min,
+    ["f"],
+    "-9223372036854775808\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64) -> i64 { -a }
+    fn main() { std::io::println("{}", f(-9223372036854775807 - 1)); }"#
+);
+
+differential!(
+    negating_an_unsigned_value_gives_a_signed_one,
+    ["f"],
+    "-1 -1 false -200\n",
+    r#"
+    #[jit(always)]
+    fn f(a: u64, b: u8) -> str {
+        let n = -a;
+        std::fmt::format("{} {} {} {}", n, n >> 2, n > 0, -(b as i64))
+    }
+    fn main() { std::io::println("{}", f(1 as u64, 200 as u8)); }"#
+);
+
+// ---- casts ----------------------------------------------------------------
+
+differential!(
+    integer_casts_between_widths,
+    ["f"],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(a: i64) -> str {
+        std::fmt::format("{} {} {} {}", a as u8, a as i8, a as u16, a as i32)
+    }
+    fn main() { std::io::println("{}", f(300)); std::io::println("{}", f(-1)); }"#
+);
+
+differential!(
+    integer_casts_in_range,
+    ["f"],
+    "100 100 100 100\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64) -> str {
+        std::fmt::format("{} {} {} {}", a as u8, a as i8, a as u16, a as i32)
+    }
+    fn main() { std::io::println("{}", f(100)); }"#
+);
+
+differential!(
+    float_to_int_and_back,
+    [],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(x: f64) -> str { std::fmt::format("{} {}", x as i64, (x as i64) as f64) }
+    fn main() {
+        std::io::println("{}", f(3.9));
+        std::io::println("{}", f(-3.9));
+        std::io::println("{}", f(1000000000000000000000000000000.0));
+    }"#
+);
+
+// ---- floats ---------------------------------------------------------------
+
+differential!(
+    float_arithmetic_and_comparison,
+    ["f"],
+    "4 -1 3.75 0.6 true false\n",
+    r#"
+    #[jit(always)]
+    fn f(a: f64, b: f64) -> str {
+        std::fmt::format("{} {} {} {} {} {}", a + b, a - b, a * b, a / b, a < b, a == b)
+    }
+    fn main() { std::io::println("{}", f(1.5, 2.5)); }"#
+);
+
+differential!(
+    float_division_by_zero_and_nan,
+    ["f"],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(a: f64, b: f64) -> str {
+        let n = (a - a) / (b - b);
+        std::fmt::format("{} {} {} {} {}", a / (b - b), -a / (b - b), n == n, n != n, n < 1.0)
+    }
+    fn main() { std::io::println("{}", f(1.0, 2.0)); }"#
+);
+
+differential!(
+    float_remainder,
+    ["f"],
+    "1.5 -1.5\n",
+    r#"
+    #[jit(always)]
+    fn f(a: f64, b: f64) -> f64 { a % b }
+    fn main() { std::io::println("{} {}", f(7.5, 2.0), f(-7.5, 2.0)); }"#
+);
+
+differential!(
+    f32_arithmetic_rounds_to_f32,
+    ["f"],
+    "0.4\n",
+    r#"
+    #[jit(always)]
+    fn f(a: f32, b: f32) -> f32 { a * b + a }
+    fn main() { std::io::println("{}", f(0.1 as f32, 3.0 as f32)); }"#
+);
+
+// ---- booleans and control flow -------------------------------------------
+
+differential!(
+    short_circuit_skips_the_right_side,
+    ["f"],
+    "false true\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64, b: i64) -> str {
+        let x = b != 0 && a / b > 0;
+        let y = b == 0 || a / b > 0;
+        std::fmt::format("{} {}", x, y)
+    }
+    fn main() { std::io::println("{}", f(1, 0)); }"#
+);
+
+differential!(
+    while_with_break_and_continue,
+    ["f"],
+    "25\n",
+    r#"
+    #[jit(always)]
+    fn f(n: i64) -> i64 {
+        let i = 0;
+        let total = 0;
+        while true {
+            i = i + 1;
+            if i > n { break; }
+            if i % 2 == 0 { continue; }
+            total = total + i;
+        }
+        total
+    }
+    fn main() { std::io::println("{}", f(9)); }"#
+);
+
+differential!(
+    nested_range_loops,
+    ["f"],
+    "85 0 6\n",
+    r#"
+    #[jit(always)]
+    fn f(n: i64) -> str {
+        let a = 0;
+        for i in 0..n { for j in 0..i { a = a + i * j; } }
+        let b = 0;
+        for i in n..0 { b = b + i; }
+        let c = 0;
+        for i in 1..=3 { c = c + i; }
+        std::fmt::format("{} {} {}", a, b, c)
+    }
+    fn main() { std::io::println("{}", f(6)); }"#
+);
+
+differential!(
+    early_return_from_inside_a_loop,
+    ["f"],
+    "7 -1\n",
+    r#"
+    #[jit(always)]
+    fn f(target: i64) -> i64 {
+        for i in 0..10 { if i * i > target { return i; } }
+        -1
+    }
+    fn main() { std::io::println("{} {}", f(40), f(1000)); }"#
+);
+
+differential!(
+    recursion,
+    ["fib"],
+    "6765\n",
+    r#"
+    #[jit(always)]
+    fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+    fn main() { std::io::println("{}", fib(20)); }"#
+);
+
+differential!(
+    mutual_recursion,
+    ["is_even"],
+    "true false\n",
+    r#"
+    #[jit(always)]
+    fn is_even(n: i64) -> bool { if n == 0 { true } else { is_odd(n - 1) } }
+    #[jit(always)]
+    fn is_odd(n: i64) -> bool { if n == 0 { false } else { is_even(n - 1) } }
+    fn main() { std::io::println("{} {}", is_even(10), is_even(7)); }"#
+);
+
+differential!(
+    deep_recursion_raises_the_same_error,
+    [],
+    "",
+    r#"
+    #[jit(always)]
+    fn down(n: i64) -> i64 { if n == 0 { 0 } else { 1 + down(n - 1) } }
+    fn main() { std::io::println("{}", down(1000000)); }"#
+);
+
+// ---- unit -----------------------------------------------------------------
+
+differential!(
+    unit_values_compare_and_print,
+    ["f"],
+    "() true false\n",
+    r#"
+    fn nothing() {}
+    #[jit(always)]
+    fn f() -> str {
+        let u = nothing();
+        std::fmt::format("{} {} {}", u, u == (), u != ())
+    }
+    fn main() { std::io::println("{}", f()); }"#
+);
+
+differential!(
+    unit_function_with_side_effects_runs_once,
+    ["f"],
+    "a\na\n2\n",
+    r#"
+    fn say() { std::io::println("a"); }
+    #[jit(always)]
+    fn f() -> i64 { say(); say(); 2 }
+    fn main() { std::io::println("{}", f()); }"#
+);
+
+differential!(
+    untyped_function_returning_a_float,
+    ["f"],
+    "2.5\n",
+    r#"
+    fn half() { 0.5 }
+    #[jit(always)]
+    fn f() -> f64 { half() + 2.0 }
+    fn main() { std::io::println("{}", f()); }"#
+);
+
+differential!(
+    untyped_function_returning_a_string,
+    [],
+    "hi!\n",
+    r#"
+    fn greet() { "hi" }
+    #[jit(always)]
+    fn f() -> str { greet() + "!" }
+    fn main() { std::io::println("{}", f()); }"#
+);
+
+differential!(
+    untyped_function_with_mixed_returns,
+    [],
+    "1\n()\n",
+    r#"
+    fn pick(x: i64) { if x > 0 { return 1; } }
+    #[jit(always)]
+    fn f(x: i64) -> str { std::fmt::format("{}", pick(x)) }
+    fn main() { std::io::println("{}", f(1)); std::io::println("{}", f(-1)); }"#
+);
+
+// ---- strings --------------------------------------------------------------
+
+differential!(
+    string_building_and_comparison,
+    ["f"],
+    "ab-ab true false 5\n",
+    r#"
+    #[jit(always)]
+    fn f(a: str, b: str) -> str {
+        let s = a + b + "-" + a + b;
+        std::fmt::format("{} {} {} {}", s, a < b, a == b, s.len())
+    }
+    fn main() { std::io::println("{}", f("a", "b")); }"#
+);
+
+differential!(
+    string_match,
+    ["f"],
+    "1 2 0\n",
+    r#"
+    #[jit(always)]
+    fn f(s: str) -> i64 { match s { "one" => 1, "two" => 2, _ => 0 } }
+    fn main() { std::io::println("{} {} {}", f("one"), f("two"), f("zz")); }"#
+);
+
+// ---- lists ----------------------------------------------------------------
+
+differential!(
+    list_indexing_and_mutation,
+    [],
+    "[1, 20, 3] 24 3\n",
+    r#"
+    #[jit(always)]
+    fn f(n: i64) -> str {
+        let xs = [1, 2, 3];
+        xs[1] = xs[1] * 10;
+        let total = 0;
+        for x in xs { total = total + x; }
+        std::fmt::format("{} {} {}", xs, total, xs.len())
+    }
+    fn main() { std::io::println("{}", f(0)); }"#
+);
+
+differential!(
+    list_index_out_of_bounds,
+    ["f"],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(i: i64) -> i64 { let xs = [1, 2, 3]; xs[i] }
+    fn main() { std::io::println("{}", f(3)); }"#
+);
+
+differential!(
+    list_negative_index,
+    ["f"],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(i: i64) -> i64 { let xs = [1, 2, 3]; xs[i] }
+    fn main() { std::io::println("{}", f(-1)); }"#
+);
+
+differential!(
+    list_slices,
+    ["f"],
+    "[2, 3]\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64, b: i64) -> str { let xs = [1, 2, 3, 4, 5]; std::fmt::format("{}", xs[a..b]) }
+    fn main() {
+        std::io::println("{}", f(1, 3));
+        std::io::println("{}", f(3, 1));
+    }"#
+);
+
+differential!(
+    list_aliasing_after_copy,
+    ["f"],
+    "[9, 2] [9, 2]\n",
+    r#"
+    #[jit(always)]
+    fn f() -> str {
+        let a = [1, 2];
+        let b = a;
+        a[0] = 9;
+        std::fmt::format("{} {}", a, b)
+    }
+    fn main() { std::io::println("{}", f()); }"#
+);
+
+// ---- structs, enums, tuples ----------------------------------------------
+
+differential!(
+    struct_params_are_by_value,
+    [],
+    "2 1\n",
+    r#"
+    struct P { x: i64 }
+    #[jit(always)]
+    fn bump(p: P) -> i64 { let q = p; q.x = q.x + 1; q.x }
+    fn main() {
+        let p = P { x: 1 };
+        let r = bump(p);
+        std::io::println("{} {}", r, p.x);
+    }"#
+);
+
+differential!(
+    struct_field_mutation_through_mut_param_copy,
+    ["f"],
+    "2 7\n",
+    r#"
+    struct P { x: i64, y: i64 }
+    #[jit(always)]
+    fn f(p: P) -> P { p.x = p.y; p.y = 7; p }
+    fn main() { let q = f(P { x: 1, y: 2 }); std::io::println("{} {}", q.x, q.y); }"#
+);
+
+differential!(
+    enum_match_with_guards_and_bindings,
+    ["area"],
+    "12 3 0 -1\n",
+    r#"
+    enum Shape { Rect(i64, i64), Square(i64), Empty }
+    #[jit(always)]
+    fn area(s: Shape) -> i64 {
+        match s {
+            Shape::Rect(w, h) => if w < 0 || h < 0 { -1 } else { w * h },
+            Shape::Square(n) => n,
+            Shape::Empty => 0,
+        }
+    }
+    fn main() {
+        std::io::println("{} {} {} {}",
+            area(Shape::Rect(3, 4)), area(Shape::Square(3)), area(Shape::Empty), area(Shape::Rect(-1, 2)));
+    }"#
+);
+
+differential!(
+    nested_option_match,
+    ["f"],
+    "3 -1 -2\n",
+    r#"
+    #[jit(always)]
+    fn f(o: Option<Option<i64>>) -> i64 {
+        match o { Some(Some(n)) => n, Some(None) => -1, None => -2 }
+    }
+    fn main() { std::io::println("{} {} {}", f(Some(Some(3))), f(Some(None)), f(None)); }"#
+);
+
+differential!(
+    tuples_build_and_destructure,
+    ["f"],
+    "3 1\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64, b: i64) -> (i64, i64) { let t = (a, b); let (x, y) = t; (y, x) }
+    fn main() { let (p, q) = f(1, 3); std::io::println("{} {}", p, q); }"#
+);
+
+differential!(
+    match_with_early_return_arms,
+    ["f"],
+    "3 -1 -2\n",
+    r#"
+    struct K { x: i64 }
+    #[jit(always)]
+    fn f(a: Option<K>, b: Option<K>) -> i64 {
+        let x = match a { Some(k) => k, None => return -1 };
+        let y = match b { Some(k) => k, None => return -2 };
+        x.x + y.x
+    }
+    fn main() {
+        std::io::println("{} {} {}",
+            f(Some(K { x: 1 }), Some(K { x: 2 })), f(None, Some(K { x: 2 })), f(Some(K { x: 1 }), None));
+    }"#
+);
+
+differential!(
+    non_exhaustive_match_raises,
+    [],
+    "10\n",
+    r#"
+    #[jit(always)]
+    fn f(x: i64) -> i64 { match x { 1 => 10, 2 => 20 } }
+    fn main() { std::io::println("{}", f(1)); std::io::println("{}", f(3)); }"#
+);
+
+// ---- Result and ? ---------------------------------------------------------
+
+differential!(
+    question_mark_propagates,
+    [],
+    "Ok(6)\nErr(\"negative\")\nErr(\"negative\")\n",
+    r#"
+    fn parse(x: i64) -> Result<i64, str> { if x < 0 { Err("negative") } else { Ok(x * 2) } }
+    #[jit(always)]
+    fn f(a: i64, b: i64) -> Result<i64, str> { let x = parse(a)?; let y = parse(b)?; Ok(x + y) }
+    fn main() {
+        std::io::println("{}", f(1, 2));
+        std::io::println("{}", f(-1, 2));
+        std::io::println("{}", f(1, -2));
+    }"#
+);
+
+differential!(
+    unwrap_on_none_raises,
+    ["f"],
+    "2\n",
+    r#"
+    #[jit(always)]
+    fn f(o: Option<i64>) -> i64 { o.unwrap() + 1 }
+    fn main() { std::io::println("{}", f(Some(1))); std::io::println("{}", f(None)); }"#
+);
+
+// ---- closures, generics, methods -----------------------------------------
+
+differential!(
+    closures_capture_by_value,
+    ["f"],
+    "6 100\n",
+    r#"
+    #[jit(always)]
+    fn f(n: i64) -> str {
+        let k = n;
+        let add = |x: i64| x + k;
+        k = 100;
+        std::fmt::format("{} {}", add(1), k)
+    }
+    fn main() { std::io::println("{}", f(5)); }"#
+);
+
+differential!(
+    generic_identity_over_many_types,
+    ["id"],
+    "1 2.5 s true [1, 2]\n",
+    r#"
+    #[jit(always)]
+    fn id<T>(x: T) -> T { x }
+    fn main() {
+        std::io::println("{} {} {} {} {}", id(1), id(2.5), id("s"), id(true), id([1, 2]));
+    }"#
+);
+
+differential!(
+    methods_on_self_and_chaining,
+    ["Counter::add", "Counter::total"],
+    "6\n",
+    r#"
+    struct Counter { n: i64 }
+    impl Counter {
+        #[jit(always)]
+        fn add(self, k: i64) -> Counter { Counter { n: self.n + k } }
+        #[jit(always)]
+        fn total(self) -> i64 { self.n }
+    }
+    fn main() { std::io::println("{}", Counter { n: 1 }.add(2).add(3).total()); }"#
+);
+
+differential!(
+    constants_inside_compiled_code,
+    ["f"],
+    "x12\n",
+    r#"
+    const SCALE: i64 = 3;
+    const NAME: str = "x";
+    #[jit(always)]
+    fn f(n: i64) -> str { std::fmt::format("{}{}", NAME, n * SCALE) }
+    fn main() { std::io::println("{}", f(4)); }"#
+);
+
+// ---- hot paths: the adaptive JIT compiling mid-run -------------------------
+
+differential!(
+    compiled_callee_in_a_hot_loop,
+    ["drive", "step"],
+    "234408\n",
+    r#"
+    #[jit(always)]
+    fn step(acc: i64, i: i64) -> i64 { (acc * 31 + i) % 1000003 }
+    #[jit(always)]
+    fn drive(n: i64) -> i64 { let a = 7; for i in 0..n { a = step(a, i); } a }
+    fn main() { std::io::println("{}", drive(5000)); }"#
+);

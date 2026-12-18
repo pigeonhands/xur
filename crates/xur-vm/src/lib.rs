@@ -16,6 +16,8 @@ mod reflect;
 mod repr;
 mod types;
 
+#[cfg(all(test, feature = "jit"))]
+mod jit_differential_tests;
 #[cfg(test)]
 mod tests;
 
