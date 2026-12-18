@@ -92,6 +92,40 @@ impl std::ops::DerefMut for HeldHook {
 #[facet(opaque)]
 struct XurHook(std::sync::Arc<Mutex<HeldHook>>);
 
+/// A script's `HookGuard`: the hook it guards, applied, and removed when the
+/// last handle to the guard is dropped (unless removed or unguarded first).
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+struct XurHookGuard {
+    hook: XurHook,
+    guard: std::sync::Arc<Mutex<Option<hooking::HookGuard<XurHook>>>>,
+}
+
+impl std::fmt::Display for XurHookGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HookGuard")
+    }
+}
+
+impl XurHook {
+    /// Applies the hook and guards it.
+    fn guard(&self) -> Result<XurHookGuard, HookError> {
+        // The guard holds its own handle, applying and removing through it.
+        let guard = unsafe {
+            hooking::HookGuard::apply_with(
+                self.clone(),
+                |hook| xur_runtime::lock(&hook.0).apply_hook(),
+                |hook| xur_runtime::lock(&hook.0).remove_hook(),
+            )
+        }
+        .map_err(|e| HookError::ApplyFailed(e.to_string()))?;
+        Ok(XurHookGuard {
+            hook: self.clone(),
+            guard: std::sync::Arc::new(Mutex::new(Some(guard))),
+        })
+    }
+}
+
 impl std::fmt::Display for XurHook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Hook")
@@ -251,6 +285,34 @@ pub(crate) fn register(registry: &Registry) {
         ty.method("target", |h: &XurHook| -> Result<usize, HookError> {
             let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
             Ok(guard.data.symbol_address.as_ptr() as usize)
+        });
+
+        // `guard()`: apply the hook, and remove it when the guard goes away.
+        ty.method("guard", |h: &XurHook| -> Result<XurHookGuard, HookError> {
+            h.guard()
+        });
+
+        let mut guard_ty = m.ty_named::<XurHookGuard>("HookGuard");
+
+        guard_ty.method("hook", |g: &XurHookGuard| -> XurHook { g.hook.clone() });
+
+        // Remove the hook now, reporting a failure (dropping can't). Removing
+        // a guard already removed or unguarded does nothing.
+        guard_ty.method("remove", |g: &XurHookGuard| -> Result<(), HookError> {
+            match xur_runtime::lock(&g.guard).take() {
+                Some(guard) => unsafe { guard.remove() }
+                    .map(drop)
+                    .map_err(|e| HookError::RemoveFailed(e.to_string())),
+                None => Ok(()),
+            }
+        });
+
+        // Stop guarding: the hook stays applied, and is returned.
+        guard_ty.method("unguard", |g: &XurHookGuard| -> XurHook {
+            if let Some(guard) = xur_runtime::lock(&g.guard).take() {
+                drop(guard.unguard());
+            }
+            g.hook.clone()
         });
     });
 }

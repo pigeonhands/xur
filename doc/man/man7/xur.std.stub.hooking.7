@@ -104,6 +104,28 @@ Get the address of the trampoline that calls the original function.
 .TP
 .B target() -> Result<i64, HookError>
 Get the target address being hooked.
+.TP
+.B guard() -> Result<HookGuard, HookError>
+Apply the hook and return a
+.B HookGuard
+that removes it when the last handle to the guard is dropped (for a guard
+held in a function, when it returns). A
+.B Hook
+value itself doesn't remove the hook when dropped: an applied hook keeps
+running. Fails with
+.B HookError::ApplyFailed
+if the hook can't be applied.
+.SH HOOKGUARD METHODS
+.TP
+.B hook() -> Hook
+The guarded hook.
+.TP
+.B remove() -> Result<(), HookError>
+Remove the hook now, reporting a failure (which dropping the guard can't).
+Does nothing if the guard was already removed or unguarded.
+.TP
+.B unguard() -> Hook
+Stop guarding: the hook stays applied, and is returned.
 .SH EXAMPLES
 .nf
 use std::io;
@@ -137,6 +159,10 @@ fn install() -> Result<()> {
     // let hook = hooking::create(0x7f0001000, log_getenv)?;
     // Or only within one library:
     // let hook = hooking::in_module("libc.so.6", "getenv", log_getenv)?;
+
+    // A scoped hook: removed when `guard` is dropped.
+    let guard = hooking::by_name("cos", half_cos)?.guard()?;
+    guard.remove()?;               // or remove it now
 
     let orig = hook.original()?;   // the relocated original
     hook.remove()?;               // restore when done

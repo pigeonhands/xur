@@ -35,6 +35,21 @@ fn half_cos(x: f64) -> Option<f64> {
     if x == 0.0 { Some(0.5) } else { None }
 }
 
+fn cos_of_zero() -> f64 {
+    match native::open("libm.so.6") {
+        Ok(libm) => libm.bind::<fn(f64) -> f64>("cos").call(0.0),
+        Err(_) => -1.0,
+    }
+}
+
+// A scoped hook: `guard()` applies it, and the hook is removed when the guard
+// goes away — here, when this function returns.
+fn with_cos_overridden() -> Result<()> {
+    let _guard = hooking::by_name("cos", half_cos)?.guard()?;
+    io::println("[hooking] guarded: cos(0) = {}", cos_of_zero());
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let hook = hooking::by_name("getenv", log_getenv)?;
     hook.apply()?;
@@ -48,12 +63,17 @@ fn main() -> Result<()> {
     cos_hook.remove()?;
     io::println("[hooking] unhooked: cos(0) = {}", cos.call(0.0));
 
+    with_cos_overridden()?;
+    io::println("[hooking] guard gone: cos(0) = {}", cos.call(0.0));
+
     // Other forms:
     //   hooking::create(target_addr, log_getenv)             — hook by address
     //   hooking::in_module("libc.so.6", "getenv", log_getenv) — within a module
     //   hooking::by_name("getenv", detour_addr)              — detour is an address
     //
-    // Keep `hook` alive while the detour should run; `hook.remove()?` restores
-    // the original code, and `hook.original()?` is the relocated original.
+    // An applied hook keeps running after its `Hook` value is dropped (like
+    // `getenv` here); `hook.remove()?` restores the original code, and
+    // `hook.original()?` is the relocated original. To tie a hook to a scope,
+    // use `hook.guard()?` instead (`unguard()` it to keep it applied).
     Ok(())
 }
