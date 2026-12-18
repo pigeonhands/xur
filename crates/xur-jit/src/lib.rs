@@ -29,6 +29,7 @@ mod analysis;
 mod codegen;
 mod event;
 mod loops;
+mod prune;
 mod reject;
 
 use std::collections::{HashMap, HashSet};
@@ -249,9 +250,11 @@ impl Jit {
             .map(|&def| {
                 (
                     def,
-                    source
-                        .get(def)
-                        .expect("collect_group kept only fetchable fns"),
+                    prune::prune_unreachable(
+                        source
+                            .get(def)
+                            .expect("collect_group kept only fetchable fns"),
+                    ),
                 )
             })
             .collect();
@@ -337,7 +340,9 @@ fn collect_group(entry: u32, source: &dyn FnSource) -> Result<Vec<u32>, JitError
         if !seen.insert(def) {
             continue;
         }
-        let Some(function) = source.get(def) else {
+        // Dead blocks must not constrain types (see `prune`); the compile
+        // below prunes the same way, so it sees what was checked here.
+        let Some(function) = source.get(def).map(prune::prune_unreachable) else {
             if def == entry {
                 return Err(JitError::NoBody(source.name(entry)));
             }

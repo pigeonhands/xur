@@ -1872,6 +1872,57 @@ fn jit_compiled_unwrap_of_none_raises_like_the_interpreter() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_ignores_dead_blocks_when_typing() {
+    // `None => return 0` leaves a dead block assigning `()` to the match
+    // result. It must not type that result (the heap `K`) as a native int,
+    // or the projection of the `Some` payload fails at runtime.
+    let src = "
+        struct K { x: i64 }
+        impl K { fn twice(self, n: i64) -> i64 { self.x * n } }
+        #[jit(always)]
+        fn f(o: Option<K>, n: i64) -> i64 {
+            let k = match o { Some(k) => k, None => return 0 };
+            k.twice(n)
+        }
+        fn main() { std::io::println(\"{} {}\", f(Some(K { x: 4 }), 2), f(None, 2)); }";
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("8 0\n".into()));
+    assert!(any_compiled(&vm), "f should have run as native JIT code");
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_compiles_an_early_return_match_on_a_self_field() {
+    // The shape that failed in a game script: match a field of `self` with an
+    // early return, call a method on the payload, read a cell through it.
+    let src = "
+        use std::cell;
+        struct Stats { health: cell::Cell }
+        struct Kit { x: i64 }
+        impl Kit { fn bind(self, n: i64) -> Stats { Stats { health: cell::new(1.5) } } }
+        struct Trainer { stats: Option<Kit> }
+        impl Trainer {
+            #[jit(always)]
+            fn current(self, n: i64, key: str) -> f64 {
+                let k = match self.stats { Some(k) => k, None => return 0.0 };
+                let b = k.bind(n);
+                if key == \"health\" { b.health.get() } else { 0.0 }
+            }
+        }
+        fn main() {
+            let t = Trainer { stats: Some(Kit { x: 1 }) };
+            std::io::println(\"{} {}\", t.current(1, \"health\"), t.current(1, \"other\"));
+        }";
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("1.5 0\n".into()));
+    assert!(
+        any_compiled(&vm),
+        "Trainer::current should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_compiles_a_generic_function() {
     // A `T` value is held as a whole `Value`, so one compiled `id` returns an
     // int and a string alike.

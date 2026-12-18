@@ -33,7 +33,7 @@ impl fmt::Debug for BlockId {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Function {
     /// The function's path, e.g. `Shape::area`, or `<closure>`.
     pub name: String,
@@ -70,7 +70,7 @@ pub struct Function {
     pub span: Span,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Block {
     pub insts: Vec<Inst>,
     pub term: Terminator,
@@ -92,7 +92,7 @@ pub enum LitElem {
     Written(RtType),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Inst {
     pub kind: InstKind,
     pub span: Span,
@@ -186,7 +186,7 @@ pub enum TypeArg {
     Record,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum InstKind {
     Const {
         dst: Reg,
@@ -401,7 +401,7 @@ pub enum InstKind {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Terminator {
     Goto(BlockId),
     Branch {
