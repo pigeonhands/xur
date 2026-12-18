@@ -169,6 +169,36 @@ impl Frame<'_> {
     }
 }
 
+/// What one call into the VM from native code leaves for the next on the same
+/// thread (each runs in a fresh [`Interp`]): register files to reuse and, for
+/// the VM it ran in, the settled decisions about closures, so a callback
+/// doesn't consult the shared table on every call.
+#[derive(Default)]
+pub(crate) struct CallPool {
+    regs: Vec<Vec<Value>>,
+    /// Keyed by closure body address, so only valid in the VM they came from.
+    #[cfg(feature = "jit")]
+    closure_jit: Option<(
+        std::sync::Weak<Shared>,
+        std::collections::HashMap<usize, closure_jit::ClosureDecision>,
+    )>,
+}
+
+impl CallPool {
+    /// Keeps what a finished call leaves, over what this holds: the larger
+    /// set of register files (a reentrant call took this one's and gives back
+    /// its own), and the newest closure decisions.
+    pub(crate) fn keep(&mut self, newer: CallPool) {
+        if self.regs.len() < newer.regs.len() {
+            self.regs = newer.regs;
+        }
+        #[cfg(feature = "jit")]
+        {
+            self.closure_jit = newer.closure_jit;
+        }
+    }
+}
+
 impl<'s> Interp<'s> {
     pub(crate) fn new(shared: &'s Arc<Shared>) -> Self {
         Self {
@@ -196,15 +226,25 @@ impl<'s> Interp<'s> {
 
     /// Like [`new`](Self::new) but seeded with a register-file pool to reuse, so
     /// repeated out-of-band calls share buffers (see `SharedHandle::call_closure`).
-    pub(crate) fn new_pooled(shared: &'s Arc<Shared>, pool: Vec<Vec<Value>>) -> Self {
+    pub(crate) fn new_pooled(shared: &'s Arc<Shared>, pool: CallPool) -> Self {
         let mut interp = Self::new(shared);
-        interp.reg_pool = pool;
+        interp.reg_pool = pool.regs;
+        #[cfg(feature = "jit")]
+        if let Some(closure_jit) = pool.closure_jit
+            && closure_jit.0.ptr_eq(&Arc::downgrade(shared))
+        {
+            interp.closure_jit = closure_jit.1;
+        }
         interp
     }
 
-    /// Takes back the register-file pool for a later run to reuse.
-    pub(crate) fn into_pool(self) -> Vec<Vec<Value>> {
-        self.reg_pool
+    /// Takes back the state a later call on this thread can reuse.
+    pub(crate) fn into_pool(self) -> CallPool {
+        CallPool {
+            regs: self.reg_pool,
+            #[cfg(feature = "jit")]
+            closure_jit: Some((Arc::downgrade(self.shared), self.closure_jit)),
+        }
     }
 
     /// The lowered code for `def`, via a one-entry cache over `shared.code`.
@@ -450,11 +490,26 @@ impl<'s> Interp<'s> {
         function: &Function,
         args: &[Value],
     ) -> RunResult<Value> {
+        self.run_compiled_inputs(compiled, function, Vec::new(), args)
+    }
+
+    /// [`Self::run_compiled`] for a closure: its `captures` fill the first
+    /// registers and `args` the ones after.
+    fn run_compiled_inputs(
+        &mut self,
+        compiled: &xur_jit::CompiledFn,
+        function: &Function,
+        captures: Vec<Value>,
+        args: &[Value],
+    ) -> RunResult<Value> {
         // The recursion-depth guard lives in the compiled code itself (the
         // `xur_jit_enter`/`exit` helpers around each inner function), so it
         // covers native-to-native recursion too; `run_compiled` doesn't guard.
         let mut regs = self.take_regs(function.registers as usize);
-        for (reg, value) in regs.iter_mut().zip(args.iter().cloned()) {
+        for (reg, value) in regs
+            .iter_mut()
+            .zip(captures.into_iter().chain(args.iter().cloned()))
+        {
             *reg = value;
         }
         let mut frame = Frame {
@@ -495,8 +550,7 @@ impl<'s> Interp<'s> {
             if closure.type_args.is_empty()
                 && let Some(compiled) = self.closure_jit_decide(&function, &captures, args)
             {
-                let inputs: Vec<Value> = captures.into_iter().chain(args.iter().cloned()).collect();
-                break 'run self.run_compiled(&compiled.code, &function, &inputs);
+                break 'run self.run_compiled_inputs(&compiled.code, &function, captures, args);
             }
             self.run(&function, captures, args, closure.type_args.clone())
         };

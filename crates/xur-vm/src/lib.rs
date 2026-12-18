@@ -363,8 +363,8 @@ thread_local! {
     /// Register files reused across callback invocations (`Shared::call`) on a
     /// thread, so a callback invoked in a loop (e.g. `list.map`) doesn't allocate a
     /// fresh register file each call. Separate from the main interpreter's own pool.
-    static CALL_POOL: std::cell::RefCell<Vec<Vec<Value>>> =
-        const { std::cell::RefCell::new(Vec::new()) };
+    static CALL_POOL: std::cell::RefCell<interp::CallPool> =
+        std::cell::RefCell::new(interp::CallPool::default());
 }
 
 impl xur_runtime::convert::CallHandle for Shared {
@@ -376,12 +376,7 @@ impl xur_runtime::convert::CallHandle for Shared {
         let mut interp = Interp::new_pooled(&self, pool);
         let result = interp.call_value(callee, args, Vec::new(), xur_span::Span::default());
         let pool = interp.into_pool();
-        CALL_POOL.with(|c| {
-            let mut slot = c.borrow_mut();
-            if slot.len() < pool.len() {
-                *slot = pool;
-            }
-        });
+        CALL_POOL.with(|c| c.borrow_mut().keep(pool));
         result
     }
 
