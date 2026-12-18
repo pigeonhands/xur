@@ -116,6 +116,19 @@ pub enum Helper {
     /// of `*mask` set. `(interp, sym, base, slot, mask, bit, out) -> ok`.
     #[strum(serialize = "xur_jit_field_heap")]
     FieldHeap,
+    /// Loads the item a `Def` instruction names (a function, constructor,
+    /// constant, module or native function) with a *native* result: only a
+    /// numeric/bool constant has one. The `DefRef` is passed as
+    /// `DefRef::to_abi`'s `(kind, id)`. `(interp, kind, id, result,
+    /// result_kind, out) -> ok`.
+    #[strum(serialize = "xur_jit_def")]
+    Def,
+    /// Like [`Def`](Self::Def) but for an *owned heap* result (a function,
+    /// constructor, module or native function value, or a heap constant):
+    /// stored into spill slot `*slot` with bit `bit` of `*mask` set.
+    /// `(interp, kind, id, slot, mask, bit, out) -> ok`.
+    #[strum(serialize = "xur_jit_def_heap")]
+    DefHeap,
     /// An index read `base[index]`, dispatched to the VM's `index`. The two
     /// operands are marshalled as trampoline cells (the base first, the index
     /// second) exactly like a method call's args, so any index type — an int, a
@@ -340,6 +353,8 @@ impl Helper {
             Helper::BinaryHeap => &[Ptr, I32, Ptr, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::Field => &[Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::FieldHeap => &[Ptr, I32, Ptr, Ptr, Ptr, I32, Ptr],
+            Helper::Def => &[Ptr, I32, I32, Ptr, I32, Ptr],
+            Helper::DefHeap => &[Ptr, I32, I32, Ptr, Ptr, I32, Ptr],
             Helper::Index => &[Ptr, Ptr, I32, Ptr, I32, Ptr],
             Helper::IndexHeap => &[Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::SetIndex => &[Ptr, Ptr, Ptr, I32, Ptr],
@@ -390,6 +405,8 @@ impl Helper {
             | Helper::BinaryHeap
             | Helper::Field
             | Helper::FieldHeap
+            | Helper::Def
+            | Helper::DefHeap
             | Helper::Index
             | Helper::IndexHeap
             | Helper::SetIndex

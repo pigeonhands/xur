@@ -1,0 +1,48 @@
+// Calls to native functions, and items used as values, compile under the JIT.
+//
+// `std::fmt::format(..)` loads the native function as a value (a `Def`
+// instruction) and calls it; the JIT does both, so a function that formats,
+// logs or panics no longer stays interpreted. The same goes for a Xur
+// function or a constructor used as a value, and for constants.
+//
+// Run with `--jit-events` to see the decisions:
+//
+//     xur run --jit-events example/jit/native_calls.xur
+//
+// Without the `jit` feature the same code runs in the interpreter, identically.
+
+const LIMIT: i64 = 3;
+
+struct Pair(i64, i64);
+
+fn square(x: i64) -> i64 { x * x }
+
+#[jit(always)]
+fn label(n: i64) -> str {
+    // A native function call.
+    std::fmt::format("item #{}", n)
+}
+
+#[jit(always)]
+fn capped(n: i64) -> i64 {
+    // A constant used natively.
+    if n > LIMIT { LIMIT } else { n }
+}
+
+#[jit(always)]
+fn apply(n: i64) -> Pair {
+    // A Xur function and a constructor, each used as a value.
+    let f = square;
+    let mk = Pair;
+    mk(n, f(n))
+}
+
+fn main() -> Result<()> {
+    std::io::println("{}", label(7));     // item #7
+    std::io::println("{}", capped(10));   // 3
+    let p = apply(4);
+    std::io::println("{} {}", p.0, p.1);  // 4 16
+    // Option::unwrap compiles too: its `None` arm calls `std::panic`.
+    std::io::println("{}", Some(5).unwrap()); // 5
+    Ok(())
+}

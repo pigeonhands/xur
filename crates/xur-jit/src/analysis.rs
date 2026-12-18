@@ -374,6 +374,10 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Result<Anal
                 InstKind::MethodCall { dst, .. }
                 | InstKind::Call { dst, .. }
                 | InstKind::Field { dst, .. }
+                // An item loaded as a value: a function/constructor/module/
+                // native-function value is heap; a numeric constant is pinned
+                // native by its uses.
+                | InstKind::Def { dst, .. }
                 | InstKind::Index { dst, .. }
                 // A projection's element may be heap (a tuple/variant/list field
                 // that is a string/struct/…); if no native use pinned it, it is
@@ -630,6 +634,10 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Result<Anal
                 // A heap-result field read (a field that is a string/struct):
                 // `Interp::field` returns an owned clone.
                 InstKind::Field { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
+                // A heap-result `Def` (a function/constructor/module/native
+                // function value, or a heap constant): the VM builds the owned
+                // `Value`.
+                InstKind::Def { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
                 // A heap-result index read (a list/string element, a slice):
                 // the VM's `index` returns an owned clone.
                 InstKind::Index { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
@@ -1057,6 +1065,12 @@ fn inst_supported(kind: &InstKind) -> bool {
         // `analyze` requires `base` to be heap (you can't take a field of a
         // native scalar); the result types by use like a method result.
         InstKind::Field { .. } => true,
+        // An item loaded as a value (`std::panic`, a function used as a value,
+        // a constructor, a constant), dispatched to the VM's `def_value`, so
+        // decorators run and constants are computed exactly as when
+        // interpreted. The result types by use like a field result; calling it
+        // goes through the dynamic `Call`.
+        InstKind::Def { .. } => true,
         // An index read `base[index]`, dispatched to the VM's `index` (operands
         // marshalled as trampoline cells). Like `Field`, `analyze` requires a
         // heap `base`; the result types by use.

@@ -4,6 +4,7 @@
 use super::{Frame, Interp};
 use crate::records::RecordArgs;
 use std::sync::{Arc, Mutex};
+use xur_bytecode::DefRef;
 use xur_resolve::{DefId, NativeTypeId};
 use xur_runtime::{Closure, Record, RunResult, RuntimeError, Value};
 use xur_span::{Span, Symbol};
@@ -634,6 +635,66 @@ extern "C" fn field_heap(
         }
         Err(e) => {
             // SAFETY: as in `field`.
+            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+            0
+        }
+    }
+}
+
+/// The value of the `Def` that `(kind, id)` encodes (see `DefRef::to_abi`),
+/// via the interpreter's own `Interp::def_value`. An encoding the JIT never
+/// produces raises rather than guessing.
+fn def_value_from_abi(interp: &mut Interp, kind: u32, id: u32) -> RunResult<Value> {
+    let def = DefRef::from_abi(kind, id)
+        .ok_or_else(|| RuntimeError::new(format!("jit: bad Def kind {kind}")))?;
+    interp.def_value(def)
+}
+
+/// A `Def` (an item loaded as a value) with a *native* result: a numeric or
+/// bool constant. Result and raise as in [`field`].
+extern "C" fn def(
+    interp: *mut u8,
+    kind: u32,
+    id: u32,
+    result: *mut i64,
+    result_kind: u32,
+    out: *mut u8,
+) -> u8 {
+    // SAFETY: `interp` is the live `*mut Interp` the compiled code was given.
+    let interp = unsafe { &mut *(interp as *mut Interp) };
+    match def_value_from_abi(interp, kind, id) {
+        Ok(value) => write_native_result(result, result_kind, value, out),
+        Err(e) => {
+            // SAFETY: `out` is the caller's result slot; it returns at once.
+            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+            0
+        }
+    }
+}
+
+/// Like [`def`] but for an *owned heap* result (a function, constructor,
+/// module or native-function value, or a heap constant): stored into spill
+/// slot `*slot` (bit `bit` of `*mask` set), as in [`field_heap`]. A raise
+/// leaves the bit clear.
+extern "C" fn def_heap(
+    interp: *mut u8,
+    kind: u32,
+    id: u32,
+    slot: *mut u8,
+    mask: *mut u64,
+    bit: u32,
+    out: *mut u8,
+) -> u8 {
+    // SAFETY: as in `def`.
+    let interp = unsafe { &mut *(interp as *mut Interp) };
+    match def_value_from_abi(interp, kind, id) {
+        Ok(value) => {
+            // SAFETY: the JIT passes an owned slot + its mask.
+            unsafe { jit_store_slot(slot, mask, bit, value) };
+            1
+        }
+        Err(e) => {
+            // SAFETY: as in `def`.
             unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
             0
         }
@@ -1309,6 +1370,8 @@ pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         (Helper::BinaryHeap.name(), binary_heap as *const u8),
         (Helper::Field.name(), field as *const u8),
         (Helper::FieldHeap.name(), field_heap as *const u8),
+        (Helper::Def.name(), def as *const u8),
+        (Helper::DefHeap.name(), def_heap as *const u8),
         (Helper::Index.name(), index as *const u8),
         (Helper::IndexHeap.name(), index_heap as *const u8),
         (Helper::SetIndex.name(), set_index as *const u8),

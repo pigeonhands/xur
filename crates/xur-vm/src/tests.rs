@@ -1778,6 +1778,100 @@ fn jit_fallback_events_say_why() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_compiles_a_native_function_call() {
+    // `std::fmt::format` is a `Def` of a native function, then a dynamic call.
+    let src = "
+        #[jit(always)]
+        fn show(x: i64) -> str { std::fmt::format(\"<{}>\", x) }
+        fn main() { std::io::println(\"{}\", show(7)); }";
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("<7>\n".into()));
+    assert!(any_compiled(&vm), "show should have run as native JIT code");
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_compiles_a_numeric_constant() {
+    // A `Def` of an i64 constant used natively unboxes to a native i64.
+    let src = "
+        const LIMIT: i64 = 10;
+        #[jit(always)]
+        fn over(x: i64) -> bool { x > LIMIT }
+        fn main() { std::io::println(\"{} {}\", over(11), over(3)); }";
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("true false\n".into()));
+    assert!(any_compiled(&vm), "over should have run as native JIT code");
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_compiles_function_and_constructor_values() {
+    // A Xur function and a tuple-struct constructor, each loaded as a value
+    // and called through it.
+    let src = "
+        struct Point(i64, i64);
+        fn double(x: i64) -> i64 { x * 2 }
+        #[jit(always)]
+        fn via_value(x: i64) -> i64 { let f = double; f(x) }
+        #[jit(always)]
+        fn make(a: i64) -> Point { let mk = Point; mk(a, a + 1) }
+        fn main() {
+            let p = make(1);
+            std::io::println(\"{} {} {}\", via_value(21), p.0, p.1);
+        }";
+    let events = jit_events(src);
+    for name in ["via_value", "make"] {
+        assert!(
+            events.iter().any(|e| *e == format!("{name} compiled")),
+            "expected `{name} compiled`, got {events:?}"
+        );
+    }
+    assert_eq!(run(src), Ok("42 1 2\n".into()));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_runs_a_decorated_function_value_through_its_decorator() {
+    // Loading a decorated function as a value goes through `def_value`, so the
+    // decorator wraps it exactly as when interpreted.
+    let src = "
+        fn plus_one(f: fn(i64) -> i64) -> fn(i64) -> i64 { |x| f(x) + 1 }
+        #[decorate(plus_one)]
+        fn base(x: i64) -> i64 { x * 10 }
+        #[jit(always)]
+        fn call_it(x: i64) -> i64 { let f = base; f(x) }
+        fn main() { std::io::println(\"{}\", call_it(4)); }";
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("41\n".into()));
+    assert!(
+        any_compiled(&vm),
+        "call_it should have run as native JIT code"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_compiled_unwrap_of_none_raises_like_the_interpreter() {
+    // `Option::unwrap` now compiles (its `std::panic` is a `Def`); unwrapping
+    // `None` in compiled code raises the interpreter's exact error.
+    // 200 calls make `unwrap` hot, so it is compiled before the `None` call.
+    let src = "
+        fn main() {
+            let total = 0;
+            for i in 0..200 { total = total + Some(i).unwrap(); }
+            let none: Option<i64> = None;
+            none.unwrap();
+        }";
+    let (events, result) = run_with_jit_events(src);
+    assert!(
+        events.iter().any(|e| e == "Option::unwrap compiled"),
+        "expected `Option::unwrap compiled`, got {events:?}"
+    );
+    assert_eq!(result, Err("called `unwrap` on `None`".into()));
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_compiles_a_generic_function() {
     // A `T` value is held as a whole `Value`, so one compiled `id` returns an
     // int and a string alike.
@@ -1813,9 +1907,18 @@ fn jit_compiles_option_predicates() {
 }
 
 /// Runs `src`'s `main` with a JIT event sink installed and returns each event
-/// as `"<name> compiled"` or `"<name> fallback: <reason>"`.
+/// as `"<name> compiled"` or `"<name> fallback: <reason>"`. `main` must succeed.
 #[cfg(feature = "jit")]
 fn jit_events(src: &str) -> Vec<String> {
+    let (events, result) = run_with_jit_events(src);
+    assert_eq!(result, Ok(()));
+    events
+}
+
+/// Runs `src`'s `main` with a JIT event sink installed; returns the events (as
+/// in [`jit_events`]) and `main`'s result as its error message, if it raised.
+#[cfg(feature = "jit")]
+fn run_with_jit_events(src: &str) -> (Vec<String>, Result<(), String>) {
     let registry = Arc::new(xur_std::registry());
     let loader = MemoryFileLoader::new([("main.xur", src)]);
     let (program, diags) = Program::load(
@@ -1840,8 +1943,9 @@ fn jit_events(src: &str) -> Vec<String> {
             .unwrap()
             .push(format!("{} {tag}", event.name));
     }));
-    assert_eq!(vm.run_main().map(|_| ()), Ok(()));
-    events.lock().unwrap().clone()
+    let result = vm.run_main().map(|_| ()).map_err(|e| e.into_message());
+    let events = events.lock().unwrap().clone();
+    (events, result)
 }
 
 #[cfg(feature = "jit")]

@@ -121,6 +121,34 @@ pub enum DefRef {
     Native(NativeFnId),
 }
 
+impl DefRef {
+    /// `(kind, raw id)`, for passing a `DefRef` across the JIT's native ABI,
+    /// where compiled code can only hold integers. [`DefRef::from_abi`] inverts
+    /// it; both live here so the JIT and the VM agree on the numbering.
+    pub fn to_abi(self) -> (u32, u32) {
+        match self {
+            DefRef::Fn(def) => (0, def.as_u32()),
+            DefRef::Ctor(def) => (1, def.as_u32()),
+            DefRef::Const(def) => (2, def.as_u32()),
+            DefRef::Module(def) => (3, def.as_u32()),
+            DefRef::Native(id) => (4, id.0),
+        }
+    }
+
+    /// The `DefRef` that [`DefRef::to_abi`] encoded as `(kind, id)`, or `None`
+    /// for a kind it never produces.
+    pub fn from_abi(kind: u32, id: u32) -> Option<DefRef> {
+        Some(match kind {
+            0 => DefRef::Fn(DefId::from_u32(id)),
+            1 => DefRef::Ctor(DefId::from_u32(id)),
+            2 => DefRef::Const(DefId::from_u32(id)),
+            3 => DefRef::Module(DefId::from_u32(id)),
+            4 => DefRef::Native(NativeFnId(id)),
+            _ => return None,
+        })
+    }
+}
+
 pub use xur_resolve::RtType;
 
 /// A decorator applied to a function: `#[decorate(wrapper)]` or

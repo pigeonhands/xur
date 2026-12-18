@@ -561,3 +561,22 @@ fn signature_stops_at_recursive_structs() {
     ));
     assert_eq!(sig.ret, crate::TypeSig::Unit);
 }
+
+#[test]
+fn def_ref_round_trips_through_the_abi_encoding() {
+    use crate::ir::DefRef;
+    use xur_resolve::{DefId, NativeFnId};
+
+    let def = DefId::from_u32(7);
+    for def_ref in [
+        DefRef::Fn(def),
+        DefRef::Ctor(def),
+        DefRef::Const(def),
+        DefRef::Module(def),
+        DefRef::Native(NativeFnId(7)),
+    ] {
+        let (kind, id) = def_ref.to_abi();
+        assert_eq!(DefRef::from_abi(kind, id), Some(def_ref));
+    }
+    assert_eq!(DefRef::from_abi(99, 0), None);
+}

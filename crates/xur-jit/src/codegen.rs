@@ -29,7 +29,8 @@ use cranelift_jit::JITModule;
 use cranelift_module::{FuncId, Linkage, Module};
 use strum::{EnumCount, IntoEnumIterator};
 use xur_bytecode::{
-    BinOpKind, Constant, Function, InstKind, LitElem, RecordFields, Reg, RtType, Terminator, UnOp,
+    BinOpKind, Constant, DefRef, Function, InstKind, LitElem, RecordFields, Reg, RtType,
+    Terminator, UnOp,
 };
 use xur_span::Symbol;
 
@@ -871,6 +872,15 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
                 emit_field_heap(b, ctx, vars, *dst, *base, *field);
             } else {
                 emit_field_native(b, ctx, vars, *dst, *base, *field);
+            }
+        }
+        InstKind::Def { dst, def } => {
+            if ctx.heap.and_then(|h| h.slots[dst.0 as usize]).is_some() {
+                // A function/constructor/module/native value or heap constant:
+                // land it in the dst's slot.
+                emit_def_heap(b, ctx, vars, *dst, *def);
+            } else {
+                emit_def_native(b, ctx, vars, *dst, *def);
             }
         }
         InstKind::Project { dst, value, index } => {
@@ -1939,6 +1949,82 @@ fn emit_field_heap(
             ctx.interp,
             sym_v,
             base_ptr,
+            slot_ptr,
+            heap.mask,
+            bit_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    // No `def_var`: the slot holds the value and the variable points at the slot.
+}
+
+/// Emits a `Def` (an item loaded as a value) with a *native* result: a numeric
+/// or bool constant. Like [`emit_field_native`], with the `DefRef` passed as
+/// its `(kind, id)` ABI encoding instead of a field name and base.
+fn emit_def_native(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    def: DefRef,
+) {
+    let (kind, id) = def.to_abi();
+    let result_slot =
+        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
+    let kind_v = b.ins().iconst(types::I32, kind as i64);
+    let id_v = b.ins().iconst(types::I32, id as i64);
+    let result_ty = ctx.ty(dst);
+    let rk_v = b.ins().iconst(types::I32, result_ty.tag() as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::Def),
+        &[ctx.interp, kind_v, id_v, result_addr, rk_v, ctx.err_out],
+    );
+    let ok = b.inst_results(call)[0];
+    let value = read_native_result(b, ctx, result_slot, result_ty);
+
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    b.def_var(vars[dst.0 as usize], value);
+}
+
+/// Emits a `Def` whose result is an *owned heap* `Value` (a function,
+/// constructor, module or native-function value, or a heap constant): like
+/// [`emit_field_heap`], the VM stores it into `dst`'s spill slot. A raise (a
+/// failing decorator or constant) leaves the slot's bit clear.
+fn emit_def_heap(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    def: DefRef,
+) {
+    let heap = ctx
+        .heap
+        .expect("a heap-result def implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("a heap def dst is an owned slot");
+    let (kind, id) = def.to_abi();
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let kind_v = b.ins().iconst(types::I32, kind as i64);
+    let id_v = b.ins().iconst(types::I32, id as i64);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::DefHeap),
+        &[
+            ctx.interp,
+            kind_v,
+            id_v,
             slot_ptr,
             heap.mask,
             bit_v,
