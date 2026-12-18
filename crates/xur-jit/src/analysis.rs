@@ -261,15 +261,30 @@ pub(crate) struct Analysis {
 fn call_result_ty(def: u32, source: &dyn FnSource) -> Result<NativeTy, Reject> {
     match source.get(def) {
         None => Ok(NativeTy::I64),
-        Some(callee) => {
-            callee
-                .ret_type
+        // A generic callee's `-> T` (lowered as no type) returns a whole
+        // `Value`, which the caller holds as heap.
+        Some(callee) => match &callee.ret_type {
+            None | Some(RtType::Any) if !callee.type_params.is_empty() => Ok(NativeTy::Heap),
+            ret => ret
                 .as_ref()
                 .and_then(native_ty)
                 .ok_or_else(|| Reject::UntypedCallResult {
                     callee: source.name(def),
-                })
-        }
+                }),
+        },
+    }
+}
+
+/// The native type a parameter declared as `ty` is held in. A type parameter
+/// (`x: T`, lowered as no type) is held as `Heap`: a heap register is a whole
+/// `Value` slot, so it holds whatever the caller passes, an int included, as
+/// long as no native operation uses it (one that does pins the register to a
+/// native type, and the conflict rejects the function). `None` for a declared
+/// type the JIT can't hold (a raw pointer, unit).
+fn param_native_ty(ty: Option<&RtType>) -> Option<NativeTy> {
+    match ty {
+        None | Some(RtType::Any) => Some(NativeTy::Heap),
+        Some(ty) => native_ty(ty),
     }
 }
 
@@ -280,7 +295,7 @@ fn signature_types_from(function: &Function, types: &[NativeTy]) -> (Vec<NativeT
     let params = function
         .param_types
         .iter()
-        .map(|t| t.as_ref().and_then(native_ty).unwrap_or(NativeTy::I64))
+        .map(|t| param_native_ty(t.as_ref()).unwrap_or(NativeTy::I64))
         .collect();
     (params, return_native_ty(function, types))
 }
@@ -295,15 +310,13 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Result<Anal
     if function.captures != 0 {
         return Err(Reject::Closure);
     }
-    if !function.type_params.is_empty() {
-        return Err(Reject::Generic);
-    }
     if (function.params as usize) != function.param_types.len() {
         return Err(Reject::ParamCount);
     }
-    // Every parameter must have a native type (an int, float, bool or heap value).
+    // Every parameter must have a native type (an int, float, bool or heap
+    // value; a type parameter is heap).
     for (index, ty) in function.param_types.iter().enumerate() {
-        if ty.as_ref().and_then(native_ty).is_none() {
+        if param_native_ty(ty.as_ref()).is_none() {
             return Err(Reject::UntypedParam { index });
         }
     }
@@ -724,11 +737,7 @@ fn register_types(
     let n = function.registers as usize;
     let mut types: Vec<Option<NativeTy>> = vec![None; n];
     for (index, ty) in function.param_types.iter().enumerate() {
-        types[index] = Some(
-            ty.as_ref()
-                .and_then(native_ty)
-                .ok_or(Reject::UntypedParam { index })?,
-        );
+        types[index] = Some(param_native_ty(ty.as_ref()).ok_or(Reject::UntypedParam { index })?);
     }
     let ret_native = function.ret_type.as_ref().and_then(native_ty);
 

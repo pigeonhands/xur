@@ -8,8 +8,11 @@
 //! heap operations it can marshal across a runtime trampoline — field/index/
 //! method access, collection and closure building, collection and
 //! integer-range loops, pattern matching and ADT/record construction, and the
-//! `?` operator. A function that uses anything outside the kernel gets
-//! [`JitError::Unsupported`], so the VM interprets it. Native scalars compile
+//! `?` operator. Methods compile like free functions (`self` has the impl's
+//! type), and generic functions compile with each type-parameter value held as
+//! an opaque heap value. A function that uses anything outside the kernel gets
+//! [`JitError::Unsupported`], whose [`Reject`] says why, and the VM interprets
+//! it. Native scalars compile
 //! to real Cranelift IR; every heap value is an opaque cell the compiled code
 //! hands back to the VM through the helper ABI.
 //!

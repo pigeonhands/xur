@@ -1764,13 +1764,52 @@ fn jit_fallback_events_say_why() {
     let events = jit_events(
         "
         #[jit(always)]
-        fn first<T>(x: T, y: T) -> T { x }
-        fn main() { std::io::println(\"{}\", first(1, 2)); }",
+        fn bump<T>(x: T) -> i64 { x + 1 }
+        fn main() { std::io::println(\"{}\", bump(1)); }",
     );
     assert!(
-        events.iter().any(|e| e == "first fallback: it is generic"),
-        "expected a reasoned `first` fallback, got {events:?}"
+        events
+            .iter()
+            .any(|e| e.starts_with("bump fallback: register r")
+                && e.ends_with("is used as both a heap value and i64")),
+        "expected a reasoned `bump` fallback, got {events:?}"
     );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_compiles_a_generic_function() {
+    // A `T` value is held as a whole `Value`, so one compiled `id` returns an
+    // int and a string alike.
+    let src = "
+        #[jit(always)]
+        fn id<T>(x: T) -> T { x }
+        fn main() { std::io::println(\"{} {}\", id(5), id(\"five\")); }";
+    let (out, vm) = run_and_vm(src);
+    assert_eq!(out, Ok("5 five\n".into()));
+    assert!(any_compiled(&vm), "id should have run as native JIT code");
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_compiles_option_predicates() {
+    // `Option::is_some`/`is_none` are generic methods with a typed `self`.
+    let events = jit_events(
+        "
+        fn main() {
+            let some = Some(3);
+            let none: Option<i64> = None;
+            let hits = 0;
+            for i in 0..200 { if some.is_some() && none.is_none() { hits = hits + 1; } }
+            std::io::println(\"{}\", hits);
+        }",
+    );
+    for name in ["Option::is_some", "Option::is_none"] {
+        assert!(
+            events.iter().any(|e| *e == format!("{name} compiled")),
+            "expected `{name} compiled`, got {events:?}"
+        );
+    }
 }
 
 /// Runs `src`'s `main` with a JIT event sink installed and returns each event

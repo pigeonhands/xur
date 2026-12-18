@@ -1,0 +1,38 @@
+// Methods and generic functions compile under the JIT.
+//
+// A method's bare `self` has the impl's type (it reads as `self: Self`), so a
+// method compiles like a free function taking that struct. A type parameter's
+// value (`x: T`) is held as a whole value: one compiled `first` returns an int
+// or a string alike, as long as nothing does native arithmetic on the `T`.
+//
+// Run with `--jit-events` to see each decision, and the reason for any
+// function that stays interpreted:
+//
+//     xur run --jit-events example/jit/methods_and_generics.xur
+//
+// Without the `jit` feature the same code runs in the interpreter, identically.
+
+struct Counter { start: i64 step: i64 }
+
+impl Counter {
+    #[jit(always)]
+    fn nth(self, n: i64) -> i64 {
+        self.start + self.step * n
+    }
+}
+
+#[jit(always)]
+fn first<T>(a: T, b: T) -> T {
+    a
+}
+
+fn main() -> Result<()> {
+    let c = Counter { start: 10, step: 4 };
+    std::io::println("{}", c.nth(8));               // 42
+    std::io::println("{}", first(1, 2));            // 1
+    std::io::println("{}", first("left", "right")); // left
+    // Option's predicates are generic methods too.
+    let some = Some(3);
+    std::io::println("{}", some.is_some());         // true
+    Ok(())
+}

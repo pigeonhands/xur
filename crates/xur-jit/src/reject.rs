@@ -12,8 +12,6 @@ use std::fmt;
 pub enum Reject {
     /// A closure body (it reads captured values).
     Closure,
-    /// A generic function (it has type parameters).
-    Generic,
     /// The parameter count and the declared parameter types disagree.
     ParamCount,
     /// Parameter `index` has no type the JIT can hold.
@@ -61,7 +59,6 @@ impl fmt::Display for Reject {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Reject::Closure => f.write_str("it is a closure body"),
-            Reject::Generic => f.write_str("it is generic"),
             Reject::ParamCount => f.write_str("its parameter types don't match its parameters"),
             Reject::UntypedParam { index } => {
                 write!(f, "parameter {index} has no type the JIT can hold")
