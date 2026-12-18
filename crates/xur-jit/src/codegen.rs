@@ -834,7 +834,7 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
             receiver,
             method,
             args,
-            // Empty here: `is_supported` sends a turbofish method to the interpreter.
+            // Empty here: `analyze` sends a turbofish method to the interpreter.
             type_args: _,
         } => {
             if ctx.heap.and_then(|h| h.slots[dst.0 as usize]).is_some() {
@@ -1056,7 +1056,7 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
                 emit_is_try_unwrap_native(b, ctx, vars, *dst, *inner, *value);
             }
         }
-        _ => unreachable!("is_supported restricts the instructions"),
+        _ => unreachable!("analyze restricts the instructions"),
     }
 }
 
@@ -1349,7 +1349,7 @@ fn emit_int_binary(
             let bit = b.ins().icmp(cc, l, r);
             b.ins().uextend(types::I64, bit)
         }
-        _ => unreachable!("is_supported restricts the ops"),
+        _ => unreachable!("analyze restricts the ops"),
     }
 }
 

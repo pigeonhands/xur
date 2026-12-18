@@ -1744,11 +1744,40 @@ fn jit_always_still_produces_the_right_answer() {
 #[test]
 fn jit_events_report_compiled_functions() {
     // With a sink installed, the JIT reports what it compiled, by name.
-    let registry = Arc::new(xur_std::registry());
-    let src = "
+    let events = jit_events(
+        "
         #[jit(always)]
         fn poly(x: i64) -> i64 { x * x + 3 * x - 1 }
-        fn main() { std::io::println(\"{}\", poly(5)); }";
+        fn main() { std::io::println(\"{}\", poly(5)); }",
+    );
+    assert!(
+        events.iter().any(|e| e == "poly compiled"),
+        "expected a `poly compiled` event, got {events:?}"
+    );
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn jit_fallback_events_say_why() {
+    // A fallback names the function once and gives the reason, not a repeat
+    // of the name.
+    let events = jit_events(
+        "
+        #[jit(always)]
+        fn first<T>(x: T, y: T) -> T { x }
+        fn main() { std::io::println(\"{}\", first(1, 2)); }",
+    );
+    assert!(
+        events.iter().any(|e| e == "first fallback: it is generic"),
+        "expected a reasoned `first` fallback, got {events:?}"
+    );
+}
+
+/// Runs `src`'s `main` with a JIT event sink installed and returns each event
+/// as `"<name> compiled"` or `"<name> fallback: <reason>"`.
+#[cfg(feature = "jit")]
+fn jit_events(src: &str) -> Vec<String> {
+    let registry = Arc::new(xur_std::registry());
     let loader = MemoryFileLoader::new([("main.xur", src)]);
     let (program, diags) = Program::load(
         Path::new("main.xur"),
@@ -1773,14 +1802,7 @@ fn jit_events_report_compiled_functions() {
             .push(format!("{} {tag}", event.name));
     }));
     assert_eq!(vm.run_main().map(|_| ()), Ok(()));
-
-    let events = events.lock().unwrap();
-    assert!(
-        events
-            .iter()
-            .any(|e| e.contains("poly") && e.contains("compiled")),
-        "expected a `poly compiled` event, got {events:?}"
-    );
+    events.lock().unwrap().clone()
 }
 
 #[cfg(feature = "jit")]

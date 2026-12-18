@@ -17,6 +17,7 @@ use xur_bytecode::{
 
 use crate::FnSource;
 use crate::loops::{RangeLoops, recognize_range_loops};
+use crate::reject::{Reject, variant_name};
 
 /// The native representation of a register: an integer of a given width and
 /// signedness (booleans live as a signed 64-bit `0`/`1`), or a 32-/64-bit
@@ -56,6 +57,24 @@ impl NativeTy {
             NativeTy::I64 | NativeTy::U64 | NativeTy::Bool | NativeTy::Heap => types::I64,
             NativeTy::F32 => types::F32,
             NativeTy::F64 => types::F64,
+        }
+    }
+
+    /// The xur name of this representation, for [`Reject`] messages.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            NativeTy::I8 => "i8",
+            NativeTy::I16 => "i16",
+            NativeTy::I32 => "i32",
+            NativeTy::I64 => "i64",
+            NativeTy::U8 => "u8",
+            NativeTy::U16 => "u16",
+            NativeTy::U32 => "u32",
+            NativeTy::U64 => "u64",
+            NativeTy::F32 => "f32",
+            NativeTy::F64 => "f64",
+            NativeTy::Bool => "bool",
+            NativeTy::Heap => "a heap value",
         }
     }
 
@@ -232,13 +251,6 @@ pub(crate) struct Analysis {
     pub(crate) casts: HashMap<u32, Cast>,
 }
 
-/// Whether the JIT can compile `function` (see [`analyze`]). This is a
-/// per-function check; whether a given `Call` becomes a direct native call or a
-/// trampoline is decided per call site at build time (by group membership).
-pub(crate) fn is_supported(function: &Function, source: &dyn FnSource) -> bool {
-    analyze(function, source).is_some()
-}
-
 /// The native type a `CallStatic` to `def` yields. A fetchable callee is typed
 /// by its **declared** return type (so an `f64`-returning callee gives an `f64`
 /// result); an absent or non-native declared return means the caller can't type
@@ -246,10 +258,18 @@ pub(crate) fn is_supported(function: &Function, source: &dyn FnSource) -> bool {
 /// `#[jit(never)]` / missing) goes through the trampoline, whose result is taken
 /// as `i64` unless the caller's own inference says otherwise — so default to
 /// `i64` here (the common case) and let a mismatch surface at runtime.
-fn call_result_ty(def: u32, source: &dyn FnSource) -> Option<NativeTy> {
+fn call_result_ty(def: u32, source: &dyn FnSource) -> Result<NativeTy, Reject> {
     match source.get(def) {
-        None => Some(NativeTy::I64),
-        Some(callee) => callee.ret_type.as_ref().and_then(native_ty),
+        None => Ok(NativeTy::I64),
+        Some(callee) => {
+            callee
+                .ret_type
+                .as_ref()
+                .and_then(native_ty)
+                .ok_or_else(|| Reject::UntypedCallResult {
+                    callee: source.name(def),
+                })
+        }
     }
 }
 
@@ -271,19 +291,24 @@ fn signature_types_from(function: &Function, types: &[NativeTy]) -> (Vec<NativeT
 /// operands of a binary op share a type, and `f64` only appears in the ops it
 /// supports. `f64` values may cross calls (args and results), so a float-using
 /// function may call and be called.
-pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Analysis> {
-    if function.captures != 0 || !function.type_params.is_empty() {
-        return None;
+pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Result<Analysis, Reject> {
+    if function.captures != 0 {
+        return Err(Reject::Closure);
+    }
+    if !function.type_params.is_empty() {
+        return Err(Reject::Generic);
     }
     if (function.params as usize) != function.param_types.len() {
-        return None;
+        return Err(Reject::ParamCount);
     }
-    // Every parameter must have a native type (i64 or f64).
-    for ty in &function.param_types {
-        native_ty(ty.as_ref()?)?;
+    // Every parameter must have a native type (an int, float, bool or heap value).
+    for (index, ty) in function.param_types.iter().enumerate() {
+        if ty.as_ref().and_then(native_ty).is_none() {
+            return Err(Reject::UntypedParam { index });
+        }
     }
     if function.blocks.is_empty() {
-        return None;
+        return Err(Reject::NoBody);
     }
     // Fold integer-range `for` loops into native counters. The recognised
     // `Range`/`IterStart` instructions and `Next` terminators are then allowed
@@ -309,14 +334,14 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 | Terminator::Unreachable
         );
         if !term_ok {
-            return None;
+            return Err(Reject::Terminator(variant_name(&block.term)));
         }
         for (ii, inst) in block.insts.iter().enumerate() {
             if range_loops.consumed.contains(&(bi, ii)) {
                 continue; // a folded `Range`/`IterStart`
             }
             if !inst_supported(&inst.kind) {
-                return None;
+                return Err(Reject::Instruction(variant_name(&inst.kind)));
             }
         }
     }
@@ -412,7 +437,10 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                     // Binary operands must share a native type (no mixing).
                     let (lt, rt) = (types[lhs.0 as usize], types[rhs.0 as usize]);
                     if lt != rt {
-                        return None;
+                        return Err(Reject::MixedOperands {
+                            lhs: lt.name(),
+                            rhs: rt.name(),
+                        });
                     }
                     // A heap operator (string/list `+`, a heap comparison, …)
                     // dispatches to the VM's `binary` (which also raises the
@@ -422,18 +450,18 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                         continue;
                     }
                     if lt.is_float() && !float_binop_ok(*op) {
-                        return None;
+                        return Err(Reject::FloatOp(variant_name(op)));
                     }
                     // Float `%` uses an f64 helper; f32 `%` would need f32
                     // rounding, so it falls back for now.
                     if lt == NativeTy::F32 && *op == BinOpKind::Rem {
-                        return None;
+                        return Err(Reject::FloatOp("f32 %".to_owned()));
                     }
                 }
                 InstKind::Unary { op, src, .. } => {
                     // `~`/`!` are int-only; `-` works on either.
                     if matches!(op, UnOp::BitNot | UnOp::Not) && types[src.0 as usize].is_float() {
-                        return None;
+                        return Err(Reject::FloatOp(variant_name(op)));
                     }
                 }
                 InstKind::Field { base, .. } => {
@@ -441,7 +469,7 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                     // `*const Value`; a native scalar has no `*const Value` to
                     // pass (and no fields), so bail unless `base` is heap.
                     if !types[base.0 as usize].is_heap() {
-                        return None;
+                        return Err(Reject::ScalarBase("a field read"));
                     }
                 }
                 InstKind::Index { base, .. } => {
@@ -449,27 +477,27 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                     // operand can be any type the trampoline marshals (an int, a
                     // range, a heap map key), so it needs no constraint here.
                     if !types[base.0 as usize].is_heap() {
-                        return None;
+                        return Err(Reject::ScalarBase("an index read"));
                     }
                 }
                 InstKind::SetIndex { base, .. } => {
                     // The base must be a heap collection; index and value are any
                     // marshalled type.
                     if !types[base.0 as usize].is_heap() {
-                        return None;
+                        return Err(Reject::ScalarBase("an index assignment"));
                     }
                 }
                 InstKind::SetField { base, .. } => {
                     // The base must be a heap struct; the value is any marshalled
                     // type.
                     if !types[base.0 as usize].is_heap() {
-                        return None;
+                        return Err(Reject::ScalarBase("a field assignment"));
                     }
                 }
                 InstKind::Call { callee, .. } => {
                     // The callee is a closure/fn value — a heap value.
                     if !types[callee.0 as usize].is_heap() {
-                        return None;
+                        return Err(Reject::ScalarBase("a call"));
                     }
                 }
                 InstKind::IsCtor { value, .. }
@@ -485,7 +513,7 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                     // matched by `BranchCmp`, not a predicate, and has no
                     // positional fields.)
                     if !types[value.0 as usize].is_heap() {
-                        return None;
+                        return Err(Reject::ScalarBase("a pattern test"));
                     }
                 }
                 InstKind::IterStart { dst, iterable }
@@ -493,7 +521,7 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                 {
                     // A collection iterator's source must be a heap value.
                     if !types[iterable.0 as usize].is_heap() {
-                        return None;
+                        return Err(Reject::ScalarBase("a loop"));
                     }
                 }
                 InstKind::Range {
@@ -504,7 +532,7 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                     for bound in [start, end].into_iter().flatten() {
                         let t = types[bound.0 as usize];
                         if t.is_heap() || t.is_float() {
-                            return None;
+                            return Err(Reject::RangeBound);
                         }
                     }
                 }
@@ -516,12 +544,12 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
                     } else if types[value.0 as usize].is_heap() && *coerce {
                         // An `as` on a heap value may make a new one (`xs as
                         // [u8]` copies), which the kernel has nowhere to put.
-                        return None;
+                        return Err(Reject::HeapCoercion);
                     } else if native_ty(ty) != Some(types[value.0 as usize]) {
                         // Otherwise a `check` is a no-op only if the target
                         // matches the register's native type; a real coercion we
                         // don't model falls back.
-                        return None;
+                        return Err(Reject::Coercion);
                     }
                 }
                 _ => {}
@@ -532,14 +560,17 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
         if let Terminator::BranchCmp { lhs, rhs, .. } = &block.term
             && types[lhs.0 as usize] != types[rhs.0 as usize]
         {
-            return None;
+            return Err(Reject::MixedOperands {
+                lhs: types[lhs.0 as usize].name(),
+                rhs: types[rhs.0 as usize].name(),
+            });
         }
         // A collection loop's `iter` must be a heap `Value::iterator`.
         if let Terminator::Next { iter, .. } = &block.term
             && !range_loops.by_iter.contains_key(&iter.0)
             && !types[iter.0 as usize].is_heap()
         {
-            return None;
+            return Err(Reject::ScalarBase("a loop"));
         }
     }
     // Each recognised loop's bounds and item must be i64 (a range iterates
@@ -550,7 +581,7 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
             || types[lp.end.0 as usize] != NativeTy::I64
             || types[lp.item.0 as usize] != NativeTy::I64
         {
-            return None;
+            return Err(Reject::RangeLoopType);
         }
     }
     let (params, ret) = signature_types_from(function, &types);
@@ -643,14 +674,14 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
     }
     // The liveness mask is a `u64`.
     if n_heap_slots > 64 {
-        return None;
+        return Err(Reject::TooManyHeapValues);
     }
     // Every heap register must now be a param (borrowed) or an owned slot; a
     // `Copy`-produced one was already rejected above, so anything else is an
     // unhandled producer.
     for (r, t) in types.iter().enumerate() {
         if t.is_heap() && r >= function.params as usize && heap_slots[r].is_none() {
-            return None;
+            return Err(Reject::UnownedHeapValue { register: r as u32 });
         }
     }
 
@@ -661,11 +692,11 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Option<Anal
     for cast in casts.values() {
         let src = types[cast.src.0 as usize];
         if src.is_float() || src.is_heap() || src == NativeTy::Bool {
-            return None;
+            return Err(Reject::CastSource(src.name()));
         }
     }
 
-    Some(Analysis {
+    Ok(Analysis {
         types,
         params,
         ret,
@@ -689,11 +720,15 @@ fn register_types(
     function: &Function,
     source: &dyn FnSource,
     casts: &HashMap<u32, Cast>,
-) -> Option<Vec<Option<NativeTy>>> {
+) -> Result<Vec<Option<NativeTy>>, Reject> {
     let n = function.registers as usize;
     let mut types: Vec<Option<NativeTy>> = vec![None; n];
-    for (i, ty) in function.param_types.iter().enumerate() {
-        types[i] = Some(native_ty(ty.as_ref()?)?);
+    for (index, ty) in function.param_types.iter().enumerate() {
+        types[index] = Some(
+            ty.as_ref()
+                .and_then(native_ty)
+                .ok_or(Reject::UntypedParam { index })?,
+        );
     }
     let ret_native = function.ret_type.as_ref().and_then(native_ty);
 
@@ -709,13 +744,19 @@ fn register_types(
 
     loop {
         let mut changed = false;
-        // Set `types[reg] = ty`, or signal a conflict. Written as a closure so
-        // each call can early-return `None` from `register_types` on conflict.
+        // Set `types[reg] = ty`, or signal a conflict. Written as a macro so
+        // each use can early-return the conflict from `register_types`.
         macro_rules! unify {
             ($reg:expr, $ty:expr) => {{
                 let (reg, ty) = ($reg, $ty);
                 match types[reg] {
-                    Some(existing) if existing != ty => return None,
+                    Some(existing) if existing != ty => {
+                        return Err(Reject::TypeConflict {
+                            register: reg as u32,
+                            first: existing.name(),
+                            second: ty.name(),
+                        });
+                    }
                     Some(_) => {}
                     None => {
                         types[reg] = Some(ty);
@@ -882,7 +923,7 @@ fn register_types(
             break;
         }
     }
-    Some(types)
+    Ok(types)
 }
 
 /// Recognises the `as` cast pattern: a `CheckType { value, ty: int, .. }`
@@ -925,7 +966,7 @@ fn find_casts(function: &Function) -> HashMap<u32, Cast> {
 
 /// The `DefId` indices this function calls directly (each `CallStatic` names
 /// its callee). Empty if `function` makes no calls; used to grow the compile
-/// group. Assumes [`is_supported`] held.
+/// group. Assumes [`analyze`] accepted `function`.
 pub(crate) fn direct_callees(function: &Function) -> Vec<u32> {
     let mut callees: Vec<u32> = function
         .blocks

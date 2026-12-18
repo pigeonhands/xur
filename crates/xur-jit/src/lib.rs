@@ -26,6 +26,7 @@ mod analysis;
 mod codegen;
 mod event;
 mod loops;
+mod reject;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -38,6 +39,7 @@ use xur_bytecode::{Function, RtType};
 
 pub use abi::{AbiTy, Helper};
 pub use event::{JitEmitter, JitEvent, JitEventSink, JitOutcome};
+pub use reject::Reject;
 
 /// Supplies the bytecode of functions the JIT may pull into a compile group, by
 /// their `DefId` index. `None` means a call to that function must go through the
@@ -65,8 +67,11 @@ pub trait FnSource {
 
 #[derive(Debug, Error)]
 pub enum JitError {
-    #[error("the JIT can't compile `{0}` yet")]
-    Unsupported(String),
+    #[error("the JIT can't compile `{name}` yet: {reason}")]
+    Unsupported { name: String, reason: Reject },
+    /// The function's body isn't available to the JIT (it is native or missing).
+    #[error("the JIT can't compile `{0}`: its body isn't available")]
+    NoBody(String),
     #[error("couldn't set up the JIT for this machine: {0}")]
     Setup(String),
 }
@@ -217,7 +222,11 @@ impl Jit {
                     name: source.name(entry),
                     def: entry,
                     outcome: JitOutcome::Fallback {
-                        reason: e.to_string(),
+                        // The event already names the function; give just why.
+                        reason: match e {
+                            JitError::Unsupported { reason, .. } => reason.to_string(),
+                            other => other.to_string(),
+                        },
                     },
                 }),
             }
@@ -249,7 +258,8 @@ impl Jit {
         let analyses: Vec<analysis::Analysis> = members
             .iter()
             .map(|(_, f)| {
-                analysis::analyze(f, source).expect("collect_group kept only supported fns")
+                analysis::analyze(f, source)
+                    .unwrap_or_else(|_| unreachable!("collect_group kept only supported fns"))
             })
             .collect();
 
@@ -326,13 +336,16 @@ fn collect_group(entry: u32, source: &dyn FnSource) -> Result<Vec<u32>, JitError
         }
         let Some(function) = source.get(def) else {
             if def == entry {
-                return Err(JitError::Unsupported(format!("function #{entry}")));
+                return Err(JitError::NoBody(source.name(entry)));
             }
             continue;
         };
-        if !analysis::is_supported(&function, source) {
+        if let Err(reason) = analysis::analyze(&function, source) {
             if def == entry {
-                return Err(JitError::Unsupported(function.name.clone()));
+                return Err(JitError::Unsupported {
+                    name: function.name.clone(),
+                    reason,
+                });
             }
             continue;
         }
@@ -638,7 +651,7 @@ mod tests {
         let source = TestFns(HashMap::from([(0u32, function)]));
         assert_eq!(
             jit.compile_group(0, &source).err().map(|e| e.to_string()),
-            Some("the JIT can't compile `f` yet".to_owned())
+            Some("the JIT can't compile `f` yet: it has no body".to_owned())
         );
     }
 }

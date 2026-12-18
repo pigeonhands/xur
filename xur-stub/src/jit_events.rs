@@ -18,7 +18,7 @@ pub(crate) fn install(vm: &Vm, script: &Path) {
     vm.set_jit_events(Box::new(move |event: &JitEvent| match &event.outcome {
         JitOutcome::Compiled => crate::log(format_args!("{script}: jit: compiled {}", event.name)),
         JitOutcome::Fallback { reason } => crate::log(format_args!(
-            "{script}: jit: {} stays interpreted ({reason})",
+            "{script}: jit: {} stays interpreted: {reason}",
             event.name
         )),
     }));

@@ -119,7 +119,7 @@ fn install_jit_events(vm: &Vm, enabled: bool) {
     vm.set_jit_events(Box::new(|event: &xur_vm::JitEvent| match &event.outcome {
         xur_vm::JitOutcome::Compiled => eprintln!("jit: compiled {}", event.name),
         xur_vm::JitOutcome::Fallback { reason } => {
-            eprintln!("jit: {} stays interpreted ({reason})", event.name)
+            eprintln!("jit: {} stays interpreted: {reason}", event.name)
         }
     }));
 }
