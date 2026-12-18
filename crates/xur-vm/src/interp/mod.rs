@@ -489,6 +489,19 @@ impl<'s> Interp<'s> {
         Ok(value)
     }
 
+    /// The value a `Def` instruction loads: the function (decorated, if it has
+    /// decorators), constructor, constant (computed on first use), module or
+    /// native function `def` names.
+    pub(crate) fn def_value(&mut self, def: DefRef) -> RunResult<Value> {
+        Ok(match def {
+            DefRef::Fn(def) => self.maybe_decorated(def)?,
+            DefRef::Ctor(def) => Value::Ctor(def),
+            DefRef::Const(def) => self.constant(def)?,
+            DefRef::Module(def) => Value::Module(def),
+            DefRef::Native(id) => Value::NativeFn(id),
+        })
+    }
+
     /// Returns the function value for `def`, applying decorators if present.
     fn maybe_decorated(&mut self, def: DefId) -> RunResult<Value> {
         if let Some((cached, value)) = &self.decorated_cache

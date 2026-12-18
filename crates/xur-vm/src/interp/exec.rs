@@ -159,13 +159,7 @@ impl Interp<'_> {
     fn exec_cold(&mut self, frame: &mut Frame<'_>, inst: &InstKind, span: Span) -> RunResult<()> {
         match inst {
             InstKind::Def { dst, def } => {
-                let value = match *def {
-                    DefRef::Fn(def) => self.maybe_decorated(def)?,
-                    DefRef::Ctor(def) => Value::Ctor(def),
-                    DefRef::Const(def) => self.constant(def)?,
-                    DefRef::Module(def) => Value::Module(def),
-                    DefRef::Native(id) => Value::NativeFn(id),
-                };
+                let value = self.def_value(*def)?;
                 frame.set(*dst, value);
             }
             InstKind::Unary { dst, op, src } => {
