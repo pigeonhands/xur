@@ -356,7 +356,7 @@ fn call_result_ty(def: u32, source: &dyn FnSource) -> Result<NativeTy, Reject> {
         // `Value`, which the caller holds as heap.
         None | Some(RtType::Any) if !callee.type_params.is_empty() => Ok(NativeTy::Heap),
         None => {
-            let callee = crate::prune::prune_unreachable(callee);
+            let callee = crate::devirtualize::prepare(callee, source, &[]);
             match inferred_return(def, &callee, source) {
                 InferredReturn::Native { ret, .. } => Ok(ret),
                 _ if returns_unit(&callee) => Ok(NativeTy::Unit),
@@ -383,7 +383,7 @@ fn call_returns_untyped(def: u32, source: &dyn FnSource) -> bool {
     if callee.ret_type.is_some() || !callee.type_params.is_empty() {
         return false;
     }
-    let callee = crate::prune::prune_unreachable(callee);
+    let callee = crate::devirtualize::prepare(callee, source, &[]);
     matches!(
         inferred_return(def, &callee, source),
         InferredReturn::Native { untyped: true, .. }

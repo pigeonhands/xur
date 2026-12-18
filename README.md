@@ -820,7 +820,9 @@ The JIT compiles a numeric kernel to native code and falls back to the
 interpreter for everything else: integer arithmetic (`+ - * / %`), bitwise ops
 and shifts, `f64` arithmetic and comparisons, control flow (loops, branches),
 and direct calls to statically-known functions — including self- and mutual
-recursion, compiled as direct native calls. On a tight integer loop that's
+recursion, compiled as direct native calls. A method call on a value declared as
+a struct or enum (`game.bonus()` with `game: Game`) is such a direct call too,
+when the type has that method and it isn't generic. On a tight integer loop that's
 ~100×+ faster than interpreting, and recursive `fib` runs native too (see
 `benchmark/jit/`). Heap values (strings, lists, structs, enums) compile as
 opaque values passed back to the VM. A closure's body compiles once it is hot,

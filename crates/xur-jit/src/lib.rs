@@ -43,6 +43,7 @@
 mod abi;
 mod analysis;
 mod codegen;
+mod devirtualize;
 mod event;
 mod loops;
 mod param_checks;
@@ -486,10 +487,16 @@ impl Jit {
             .map(|&def| {
                 (
                     def,
-                    prune::prune_unreachable(
+                    devirtualize::prepare(
                         source
                             .get(def)
                             .expect("collect_group kept only fetchable fns"),
+                        source,
+                        if def == entry {
+                            entry_inputs.capture_types
+                        } else {
+                            &[]
+                        },
                     ),
                 )
             })
@@ -609,16 +616,19 @@ fn collect_group(
         }
         // Dead blocks must not constrain types (see `prune`); the compile
         // below prunes the same way, so it sees what was checked here.
-        let Some(function) = source.get(def).map(prune::prune_unreachable) else {
-            if def == entry {
-                return Err(JitError::NoBody(source.name(entry)));
-            }
-            continue;
-        };
         let inputs = if def == entry {
             entry_inputs
         } else {
             EntryInputs::NONE
+        };
+        let Some(function) = source
+            .get(def)
+            .map(|function| devirtualize::prepare(function, source, inputs.capture_types))
+        else {
+            if def == entry {
+                return Err(JitError::NoBody(source.name(entry)));
+            }
+            continue;
         };
         if let Err(reason) = analysis::analyze_with_captures(
             &function,

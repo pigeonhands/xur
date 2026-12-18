@@ -1819,3 +1819,90 @@ differential!(
     }
     fn main() { let w = wraps(2); std::io::println("{} {}", w, type_of(w)); }"#
 );
+
+// ---- method calls on declared structs and enums ------------------------------
+
+differential!(
+    a_struct_method_call_is_a_direct_call,
+    ["run", "Game::bonus", "Game::depth"],
+    "4500 120\n",
+    r#"
+    // `game` is declared `Game`, so `game.bonus()` is `Game::bonus(game)`,
+    // compiled into `run`'s group and called natively, recursion included.
+    struct Game { gold: i64 }
+    impl Game {
+        fn bonus(self) -> i64 { self.gold * 2 }
+        fn depth(self, n: i64) -> i64 { if n == 0 { 0 } else { self.gold + self.depth(n - 1) } }
+    }
+    #[jit(always)]
+    fn run(game: Game) -> i64 {
+        let t = 0;
+        for i in 0..300 { t = t + game.bonus() + game.gold; }
+        t
+    }
+    fn main() {
+        let g = Game { gold: 5 };
+        std::io::println("{} {}", run(g), run_depth(g));
+    }
+    #[jit(always)]
+    fn run_depth(game: Game) -> i64 { game.depth(24) }"#
+);
+
+differential!(
+    an_enum_method_call_is_a_direct_call,
+    ["area", "Shape::area"],
+    "12 3\n",
+    r#"
+    enum Shape { Rect(i64, i64), Line(i64) }
+    impl Shape {
+        fn area(self) -> i64 {
+            match self { Shape::Rect(w, h) => w * h, Shape::Line(n) => n }
+        }
+    }
+    #[jit(always)]
+    fn area(shape: Shape) -> i64 { shape.area() }
+    fn main() {
+        std::io::println("{} {}", area(Shape::Rect(3, 4)), area(Shape::Line(3)));
+    }"#
+);
+
+differential!(
+    a_builtin_struct_method_stays_dynamic,
+    ["size"],
+    "8\n",
+    r#"
+    // `byte_size` isn't `P`'s own method: the VM's builtin struct method.
+    struct P { x: i64 }
+    #[jit(always)]
+    fn size(p: P) -> i64 { p.byte_size() }
+    fn main() { std::io::println("{}", size(P { x: 1 })); }"#
+);
+
+differential!(
+    a_method_call_with_the_wrong_arity_raises,
+    ["bad"],
+    "",
+    r#"
+    struct Game { gold: i64 }
+    impl Game { fn bonus(self) -> i64 { self.gold * 2 } }
+    #[jit(always)]
+    fn bad(g: Game) -> i64 { g.bonus(1) }
+    fn main() { std::io::println("{}", bad(Game { gold: 5 })); }"#
+);
+
+differential!(
+    a_method_call_on_a_captured_struct,
+    ["main::closure#0", "Game::bonus"],
+    "1990\n",
+    r#"
+    struct Game { gold: i64 }
+    impl Game { fn bonus(self, by: i64) -> i64 { self.gold * by } }
+    fn main() {
+        let game: Game = Game { gold: 10 };
+        let score = |by| game.bonus(by);
+        let last = 0;
+        let i = 0;
+        while i < 200 { last = score(i); i = i + 1; }
+        std::io::println("{}", last);
+    }"#
+);
