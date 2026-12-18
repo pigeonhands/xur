@@ -213,6 +213,17 @@ pub enum Helper {
     /// `(interp, args, kinds, n, slot, mask, bit, out)`.
     #[strum(serialize = "xur_jit_call_dynamic_heap")]
     CallDynamicHeap,
+    /// Like [`Call`] but the result is an owned heap value, moved into spill
+    /// slot `*slot` (bit `bit` of `*mask` set). `(interp, def, args, n, kinds,
+    /// slot, mask, bit, out) -> ok`.
+    #[strum(serialize = "xur_jit_call_heap")]
+    CallHeap,
+    /// Finishes a direct call to a compiled function returning a heap value,
+    /// which wrote its `RunResult<Value>` into `*result`: moves an `Ok` value
+    /// into spill slot `*slot` (bit `bit` of `*mask` set), or an `Err` into
+    /// `*out`. `(result, slot, mask, bit, out) -> ok`.
+    #[strum(serialize = "xur_jit_take_call_result")]
+    TakeCallResult,
     /// Starts iterating a collection (a non-range `for` loop): builds a
     /// `Value::iterator` from `*iterable` into spill slot `*slot` (bit `bit` of
     /// `*mask` set). Fallible — iterating a non-iterable raises.
@@ -356,6 +367,8 @@ impl Helper {
             Helper::MethodCallHeap => &[Ptr, I32, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::CallDynamic => &[Ptr, Ptr, Ptr, I32, Ptr, I32, Ptr],
             Helper::CallDynamicHeap => &[Ptr, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
+            Helper::CallHeap => &[Ptr, I32, Ptr, I32, Ptr, Ptr, Ptr, I32, Ptr],
+            Helper::TakeCallResult => &[Ptr, Ptr, Ptr, I32, Ptr],
             Helper::IterStart => &[Ptr, Ptr, Ptr, I32, Ptr],
             Helper::IterNext => &[Ptr, Ptr, I32],
             Helper::IterNextHeap => &[Ptr, Ptr, Ptr, I32],
@@ -409,6 +422,8 @@ impl Helper {
             | Helper::MethodCallHeap
             | Helper::CallDynamic
             | Helper::CallDynamicHeap
+            | Helper::CallHeap
+            | Helper::TakeCallResult
             | Helper::IterStart
             | Helper::IterNext
             | Helper::IterNextHeap

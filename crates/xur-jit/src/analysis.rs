@@ -320,13 +320,14 @@ pub(crate) struct Analysis {
 /// result). A callee declared without `-> T` returns whatever its body does:
 /// its own analysis says what that is (and is what its compiled code returns,
 /// so an in-group direct call agrees with it); a callee that can't compile is
-/// typed `()` only if every return is a `()` literal. A non-fetchable callee
-/// (native / `#[jit(never)]` / missing) goes through the trampoline, whose
+/// typed `()` only if every return is a `()` literal. A `#[jit(never)]` callee
+/// is typed by its signature too. A callee with no body (a missing one) goes
+/// through the trampoline, whose
 /// result is taken as `i64` unless the caller's own inference says otherwise —
 /// so default to `i64` here (the common case) and let a mismatch surface at
 /// runtime.
 fn call_result_ty(def: u32, source: &dyn FnSource) -> Result<NativeTy, Reject> {
-    let Some(callee) = source.get(def) else {
+    let Some(callee) = source.signature(def) else {
         return Ok(NativeTy::I64);
     };
     let untyped = || Reject::UntypedCallResult {
@@ -753,10 +754,9 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Result<Anal
     // passed in as the inner's `err_out`) and the wrapper skips its boxing step
     // (see codegen). The returned register is a heap register, so the
     // heap-register check below guarantees it is an owned slot or a borrowed
-    // param — either way a valid `*const Value` to clone. This is sound *only*
-    // because a function with a heap `CallStatic` dst still bails (see the final
-    // check), so a heap-returning function is never the target of an in-group
-    // direct call that would mishandle its result as an `i64`.
+    // param — either way a valid `*const Value` to clone. A direct call to such
+    // a function gives it a result slot of its own and moves the value out of
+    // it (see codegen's `emit_call`).
 
     // Classify every heap register and give each *owned* one a spill slot.
     // Owned = produced by a heap-result method call, a string literal, or a
@@ -764,8 +764,7 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Result<Anal
     // owned register holds an independent `Value`). Owned slots live in the
     // native spill area and are dropped on exit. A heap *param* is borrowed (a
     // `*const Value` into the frame) and gets no slot. Any other heap register
-    // (e.g. a heap value returned by a call, or a field access) is a producer we
-    // don't handle — fall back below.
+    // is a producer we don't handle — fall back below.
     let mut heap_slots: Vec<Option<u32>> = vec![None; types.len()];
     let mut n_heap_slots: u32 = 0;
     for block in &function.blocks {
@@ -774,6 +773,8 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Result<Anal
                 InstKind::MethodCall { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
                 // A dynamic call whose result is a heap value.
                 InstKind::Call { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
+                // A direct call whose result is a heap value.
+                InstKind::CallStatic { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
                 InstKind::Copy { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
                 // A heap-result binary operator (string/list `+` concatenation).
                 InstKind::Binary { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
@@ -925,7 +926,7 @@ fn register_types(
     // The declared native param types of a callee, for typing a call's args.
     let param_native = |def: u32, i: usize| -> Option<NativeTy> {
         source
-            .get(def)?
+            .signature(def)?
             .param_types
             .get(i)?
             .as_ref()

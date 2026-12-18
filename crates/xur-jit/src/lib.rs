@@ -57,6 +57,14 @@ pub trait FnSource {
     /// A function's human-readable name, for JIT event reporting. Defaults to
     /// the raw def number; the VM overrides it with the resolved path. Only
     /// called when a [`JitEmitter`] sink is installed.
+    /// The function `def`, for its declared types (parameters, return)
+    /// rather than to compile it: unlike [`get`](Self::get), also a function
+    /// that must not be compiled (`#[jit(never)]`), whose calls still need
+    /// typing. Defaults to [`get`](Self::get).
+    fn signature(&self, def: u32) -> Option<Arc<Function>> {
+        self.get(def)
+    }
+
     fn name(&self, def: u32) -> String {
         def.to_string()
     }
@@ -117,6 +125,36 @@ impl CompiledFn {
     }
 }
 
+/// The memory layout of the VM's `Value` and of a call's result
+/// (`RunResult<Value>`), which the JIT can't name (it doesn't depend on the
+/// runtime): compiled code keeps owned values in `Value`-sized stack slots, and
+/// gives a callee returning a heap value a result-sized slot to write it to.
+#[derive(Clone, Copy, Debug)]
+pub struct ValueLayout {
+    pub value_size: u32,
+    pub value_align: u32,
+    pub result_size: u32,
+    pub result_align: u32,
+}
+
+impl ValueLayout {
+    /// The layout of `Value` and of `CallResult`, the VM's value and call
+    /// result types.
+    ///
+    /// ```
+    /// let layout = xur_jit::ValueLayout::of::<u64, Result<u64, String>>();
+    /// assert_eq!(layout.value_size, 8);
+    /// ```
+    pub fn of<Value, CallResult>() -> Self {
+        Self {
+            value_size: std::mem::size_of::<Value>() as u32,
+            value_align: std::mem::align_of::<Value>() as u32,
+            result_size: std::mem::size_of::<CallResult>() as u32,
+            result_align: std::mem::align_of::<CallResult>() as u32,
+        }
+    }
+}
+
 /// Compiles bytecode functions to machine code for the host.
 pub struct Jit {
     module: JITModule,
@@ -124,10 +162,8 @@ pub struct Jit {
     builder_ctx: FunctionBuilderContext,
     /// Makes each compiled function's symbol name unique.
     next_func: u32,
-    /// `size_of::<Value>()` / `align_of::<Value>()` as the VM reports them, for
-    /// sizing the owned-heap spill area (the JIT can't name the VM's `Value`).
-    value_size: u32,
-    value_align: u32,
+    /// The VM's value and call-result layout.
+    layout: ValueLayout,
     /// Reports each compile decision to a debugging sink, if one is installed.
     emitter: JitEmitter,
     /// The types compiled code checks heap values against, which it holds
@@ -142,13 +178,8 @@ pub struct Jit {
 impl Jit {
     /// Prepares to compile for the host. `symbols` are the runtime helpers the
     /// compiled code calls, by their [`Helper::name`]s, with their addresses.
-    /// `value_size`/`value_align` are the VM's `Value` layout (`size_of`/
-    /// `align_of`), used to size the owned-heap spill area.
-    pub fn new(
-        symbols: &[(&str, *const u8)],
-        value_size: usize,
-        value_align: usize,
-    ) -> Result<Self, JitError> {
+    /// `layout` is the VM's value and call-result layout.
+    pub fn new(symbols: &[(&str, *const u8)], layout: ValueLayout) -> Result<Self, JitError> {
         let mut flags = settings::builder();
         flags
             .set("use_colocated_libcalls", "false")
@@ -171,8 +202,7 @@ impl Jit {
             ctx,
             builder_ctx: FunctionBuilderContext::new(),
             next_func: 0,
-            value_size: value_size as u32,
-            value_align: value_align as u32,
+            layout,
             emitter: JitEmitter::default(),
             checked_types: Vec::new(),
         })
@@ -317,10 +347,7 @@ impl Jit {
                 inner_ids[def],
                 &inner_ids,
                 analysis,
-                codegen::HeapLayout {
-                    value_size: self.value_size,
-                    value_align: self.value_align,
-                },
+                self.layout,
                 &checked_types,
                 &param_types,
                 &mut self.ctx,
@@ -475,6 +502,15 @@ mod tests {
         1
     }
 
+    fn test_layout() -> ValueLayout {
+        ValueLayout {
+            value_size: 16,
+            value_align: 8,
+            result_size: 24,
+            result_align: 8,
+        }
+    }
+
     fn jit() -> Jit {
         Jit::new(
             &[
@@ -488,9 +524,8 @@ mod tests {
                 (Helper::MethodCall.name(), test_method_call as *const u8),
             ],
             // The compile-only tests here never produce owned heap values, so the
-            // spill layout is unused; any plausible size/align works.
-            16,
-            8,
+            // layout is unused; any plausible size/align works.
+            test_layout(),
         )
         .expect("the host is supported by Cranelift")
     }
@@ -665,7 +700,7 @@ mod tests {
 
     #[test]
     fn an_empty_function_is_unsupported() {
-        let mut jit = Jit::new(&[], 16, 8).expect("the host is supported by Cranelift");
+        let mut jit = Jit::new(&[], test_layout()).expect("the host is supported by Cranelift");
         let function = Arc::new(Function {
             name: "f".to_owned(),
             module: xur_resolve::ModuleIdx(0),

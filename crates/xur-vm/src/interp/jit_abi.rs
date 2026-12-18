@@ -274,19 +274,88 @@ extern "C" fn call(
     // SAFETY: `interp` is the live `*mut Interp` the VM passed for this
     // compiled call; it is not otherwise borrowed during the call.
     let interp = unsafe { &mut *(interp as *mut Interp) };
-    // SAFETY: `args`/`kinds` point at `n` cells (see the JIT's `Call` lowering).
-    let args = unsafe { rebuild_args(args, kinds, n) };
-    let def = DefId::from_u32(def);
-    // `maybe_decorated` + `call_value` reproduce a bytecode `Def` + `Call`
-    // exactly (including decorators), so this matches the interpreter.
-    let outcome = match interp.maybe_decorated(def) {
-        Ok(callee) => interp.call_value(&callee, &args, Vec::new(), Span::default()),
-        Err(e) => Err(e),
-    };
-    match outcome {
+    // SAFETY: as the caller guarantees (see the JIT's `Call` lowering).
+    match unsafe { do_call(interp, def, args, kinds, n) } {
         Ok(value) => write_native_result(result, result_kind, value, out),
         // SAFETY: `out` is the caller's result slot; it returns at once.
         Err(e) => {
+            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+            0
+        }
+    }
+}
+
+/// Calls the function `def` with the `n` marshalled argument cells.
+/// `maybe_decorated` + `call_value` reproduce a bytecode `Def` + `Call` exactly
+/// (including decorators), so this matches the interpreter.
+///
+/// # Safety
+/// `args`/`kinds` point at `n` valid cells, any heap cell at a live
+/// `*const Value` (as the JIT's lowering guarantees).
+unsafe fn do_call(
+    interp: &mut Interp,
+    def: u32,
+    args: *const i64,
+    kinds: *const u32,
+    n: u32,
+) -> RunResult<Value> {
+    let args = unsafe { rebuild_args(args, kinds, n) };
+    let callee = interp.maybe_decorated(DefId::from_u32(def))?;
+    interp.call_value(&callee, &args, Vec::new(), Span::default())
+}
+
+/// The trampoline for a call to `def` with an owned heap result, stored into
+/// spill slot `*slot` (bit `bit` of `*mask` set).
+#[allow(clippy::too_many_arguments)]
+extern "C" fn call_heap(
+    interp: *mut u8,
+    def: u32,
+    args: *const i64,
+    n: u32,
+    kinds: *const u32,
+    slot: *mut u8,
+    mask: *mut u64,
+    bit: u32,
+    out: *mut u8,
+) -> u8 {
+    // SAFETY: as in `call`.
+    let interp = unsafe { &mut *(interp as *mut Interp) };
+    match unsafe { do_call(interp, def, args, kinds, n) } {
+        Ok(value) => {
+            // SAFETY: the JIT passes an owned slot + its mask (see `emit_call`).
+            unsafe { jit_store_slot(slot, mask, bit, value) };
+            1
+        }
+        Err(e) => {
+            // SAFETY: `out` is the caller's result slot; it returns at once.
+            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+            0
+        }
+    }
+}
+
+/// Finishes a direct call to a compiled function returning a heap value. The
+/// callee wrote its `RunResult<Value>` (its value, or its error) into
+/// `*result`; this moves it out: a value into spill slot `*slot` (bit `bit` of
+/// `*mask` set), an error into the caller's result slot `*out`.
+extern "C" fn take_call_result(
+    result: *mut u8,
+    slot: *mut u8,
+    mask: *mut u64,
+    bit: u32,
+    out: *mut u8,
+) -> u8 {
+    // SAFETY: every exit of a compiled function writes its result slot once
+    // (a heap return, a raise, or the depth guard), so `*result` holds an
+    // initialised `RunResult<Value>`, read (moved out) exactly once here.
+    match unsafe { std::ptr::read(result as *const RunResult<Value>) } {
+        Ok(value) => {
+            // SAFETY: the JIT passes an owned slot + its mask (see `emit_call`).
+            unsafe { jit_store_slot(slot, mask, bit, value) };
+            1
+        }
+        Err(e) => {
+            // SAFETY: `out` is the caller's result slot; it returns at once.
             unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
             0
         }
@@ -1402,6 +1471,8 @@ pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         (Helper::RaiseInt.name(), raise_int as *const u8),
         (Helper::RaiseCast.name(), raise_cast as *const u8),
         (Helper::Call.name(), call as *const u8),
+        (Helper::CallHeap.name(), call_heap as *const u8),
+        (Helper::TakeCallResult.name(), take_call_result as *const u8),
         (Helper::MethodCall.name(), method_call as *const u8),
         (Helper::CallDynamic.name(), call_dynamic as *const u8),
         (

@@ -1053,3 +1053,114 @@ differential!(
         std::io::println("{}", outer(Holder { p: P { x: 7 }, names: names }, names));
     }"#
 );
+
+// ---- direct calls whose result is a heap value ----------------------------
+
+differential!(
+    a_compiled_callee_returning_a_string,
+    ["caller", "greet"],
+    "hi bob! hi ann!\n",
+    r#"
+    #[jit(always)]
+    fn greet(name: str) -> str { "hi " + name + "!" }
+    #[jit(always)]
+    fn caller(a: str, b: str) -> str { greet(a) + " " + greet(b) }
+    fn main() { std::io::println("{}", caller("bob", "ann")); }"#
+);
+
+differential!(
+    a_compiled_callee_returning_a_struct,
+    ["caller", "make"],
+    "P { x: 3, y: 4 } 7\n",
+    r#"
+    struct P { x: i64, y: i64 }
+    #[jit(always)]
+    fn make(x: i64) -> P { P { x: x, y: x + 1 } }
+    #[jit(always)]
+    fn caller(x: i64) -> str { let p = make(x); std::fmt::format("{} {}", p, p.x + p.y) }
+    fn main() { std::io::println("{}", caller(3)); }"#
+);
+
+differential!(
+    a_generic_callee_returning_its_argument,
+    ["caller", "id"],
+    "s [1, 2]\n",
+    r#"
+    #[jit(always)]
+    fn id<T>(x: T) -> T { x }
+    #[jit(always)]
+    fn caller(s: str, xs: [i64]) -> str { std::fmt::format("{} {}", id(s), id(xs)) }
+    fn main() { std::io::println("{}", caller("s", [1, 2] as [i64])); }"#
+);
+
+differential!(
+    a_heap_returning_callee_that_raises,
+    ["caller", "pick"],
+    "b\n",
+    r#"
+    #[jit(always)]
+    fn pick(xs: [str], i: i64) -> str { xs[i] }
+    #[jit(always)]
+    fn caller(xs: [str], i: i64) -> str { pick(xs, i) + "" }
+    fn main() {
+        let xs = ["a", "b"] as [str];
+        std::io::println("{}", caller(xs, 1));
+        std::io::println("{}", caller(xs, 5));
+    }"#
+);
+
+differential!(
+    an_interpreted_callee_returning_a_string,
+    ["caller"],
+    "<x>\n",
+    r#"
+    #[jit(never)]
+    fn wrap(s: str) -> str { "<" + s + ">" }
+    #[jit(always)]
+    fn caller(s: str) -> str { wrap(s) }
+    fn main() { std::io::println("{}", caller("x")); }"#
+);
+
+differential!(
+    a_heap_result_through_the_wrapper,
+    ["caller", "relabel"],
+    "L { name: \"r\" }\n",
+    r#"
+    struct L { name: str }
+    #[jit(always)]
+    fn relabel(l: L) -> L { L { name: l.name } }
+    #[jit(always)]
+    fn caller(r: record) -> str { std::fmt::format("{}", relabel(r)) }
+    fn main() { std::io::println("{}", caller(@{ name: "r" })); }"#
+);
+
+differential!(
+    heap_results_overwritten_in_a_loop,
+    ["caller", "label"],
+    "item 9 45\n",
+    r#"
+    #[jit(always)]
+    fn label(i: i64) -> str { std::fmt::format("item {}", i) }
+    #[jit(always)]
+    fn caller(n: i64) -> str {
+        let last = "";
+        let total = 0;
+        for i in 0..n { last = label(i); total = total + i; }
+        std::fmt::format("{} {}", last, total)
+    }
+    fn main() { std::io::println("{}", caller(10)); }"#
+);
+
+differential!(
+    a_recursive_function_building_a_list,
+    ["build"],
+    "[3, 2, 1]\n",
+    r#"
+    #[jit(always)]
+    fn build(n: i64, out: [i64]) -> [i64] {
+        if n == 0 { return out; }
+        out.push(n);
+        build(n - 1, out)
+    }
+    fn main() { std::io::println("{}", build(3, [] as [i64])); }"#
+);

@@ -4,6 +4,8 @@
 // VM's result slot and still drops every owned heap temporary on the way out.
 // This works whether the returned value is an owned temporary (a method result
 // or a chain), a borrowed parameter returned unchanged, or a string literal.
+// A compiled function can call another that returns a heap value: the callee
+// writes its result to a slot the caller gives it, and the caller keeps it.
 // Without the `jit` feature the same code runs in the interpreter, identically.
 
 #[jit(always)]
@@ -32,9 +34,16 @@ fn banner() -> str {
     "xur"
 }
 
+#[jit(always)]
+fn headline(s: str) -> str {
+    // Calls to compiled functions returning strings.
+    shout(s) + " / " + normalize(s)
+}
+
 fn main() {
     std::io::println("{}", shout("hello"));        // HELLO
     std::io::println("[{}]", normalize("  HI  ")); // [hi]
     std::io::println("{}", echo("unchanged"));     // unchanged
     std::io::println("{}", banner());              // xur
+    std::io::println("{}", headline(" Mixed "));   //  MIXED  / mixed
 }

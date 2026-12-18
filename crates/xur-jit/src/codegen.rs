@@ -34,11 +34,11 @@ use xur_bytecode::{
 };
 use xur_span::Symbol;
 
-use crate::JitError;
 use crate::abi::{AbiTy, Helper};
 use crate::analysis::{Analysis, Cast, NativeTy};
 use crate::loops::RangeLoops;
 use crate::param_checks::CallArgs;
+use crate::{JitError, ValueLayout};
 
 /// The error message the interpreter (`xur-vm` `ops.rs`) raises for `x / 0`.
 const DIV_BY_ZERO_MSG: &str = "attempt to divide by zero";
@@ -159,14 +159,6 @@ impl HelperRefs {
 
 /// The helper refs and threaded pointers an inner function's instructions need.
 /// All fields are `Copy` (the map borrows are shared references).
-/// The VM's `Value` memory layout, for sizing the owned-heap spill area. The
-/// JIT can't name `Value` (no runtime dependency), so the VM passes this in.
-#[derive(Clone, Copy)]
-pub struct HeapLayout {
-    pub value_size: u32,
-    pub value_align: u32,
-}
-
 /// The owned-heap spill area of a compiled function: a native stack region of
 /// `Value`-sized slots plus a `u64` liveness mask. Every unsafe `Value`
 /// write/drop happens in a VM helper; the JIT only passes these pointers and a
@@ -222,6 +214,8 @@ struct InnerCtx<'a> {
     param_types: &'a [*const RtType],
     /// How each direct call passes its arguments, by `(block, instruction)`.
     call_args: &'a HashMap<(usize, usize), CallArgs>,
+    /// The VM's value and call-result layout.
+    layout: ValueLayout,
     /// This function's own `DefId` index. A `Closure` resolves its code from
     /// this function's `closures[idx]` at runtime (via the VM's code cache), so
     /// the helper is given `def` rather than a borrowed pointer into the body.
@@ -271,7 +265,7 @@ pub(crate) fn build_inner(
     inner_id: FuncId,
     group_inner_ids: &HashMap<u32, FuncId>,
     analysis: &Analysis,
-    layout: HeapLayout,
+    layout: ValueLayout,
     checked_types: &HashMap<*const RtType, *const RtType>,
     param_types: &[*const RtType],
     ctx: &mut cranelift::codegen::Context,
@@ -448,6 +442,7 @@ pub(crate) fn build_inner(
             checked_types,
             param_types,
             call_args: &analysis.param_checks.calls,
+            layout,
             def,
         };
         for (bi, (bytecode_block, &clir_block)) in
@@ -1523,6 +1518,10 @@ fn emit_call(
     } else {
         ctx.inner_refs.get(&callee_def).copied()
     };
+    if ctx.ty(dst).is_heap() {
+        emit_call_heap(b, ctx, vars, dst, callee_def, args, direct);
+        return;
+    }
     let (ok, value) = if let Some(inner_ref) = direct {
         // Direct native call: pass interp + err_out + the argument registers.
         let mut call_args = vec![ctx.interp, ctx.err_out];
@@ -1571,6 +1570,73 @@ fn emit_call(
 
     b.switch_to_block(cont);
     b.def_var(vars[dst.0 as usize], value);
+}
+
+/// Emits a call to `callee_def` whose result is an owned heap value, stored
+/// into `dst`'s spill slot. A compiled callee (`direct`) writes its whole
+/// `RunResult<Value>` into the result slot it is given, so it gets a fresh one
+/// here, which `TakeCallResult` then empties: the value into `dst`'s slot, or
+/// the error into this function's own result slot. Any other callee goes
+/// through the `CallHeap` trampoline.
+fn emit_call_heap(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    callee_def: u32,
+    args: &[Reg],
+    direct: Option<FuncRef>,
+) {
+    let heap = ctx
+        .heap
+        .expect("a heap call result implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("a heap call result is an owned slot");
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    let ok = if let Some(inner_ref) = direct {
+        let result_slot = b.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            ctx.layout.result_size,
+            ctx.layout.result_align.trailing_zeros() as u8,
+        ));
+        let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
+        let mut call_args = vec![ctx.interp, result_addr];
+        for arg in args {
+            call_args.push(b.use_var(vars[arg.0 as usize]));
+        }
+        // The callee's `ok` flag is also in the result it wrote.
+        b.ins().call(inner_ref, &call_args);
+        let take = b.ins().call(
+            ctx.helper(Helper::TakeCallResult),
+            &[result_addr, slot_ptr, heap.mask, bit_v, ctx.err_out],
+        );
+        b.inst_results(take)[0]
+    } else {
+        let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, args);
+        let def_v = b.ins().iconst(types::I32, callee_def as i64);
+        let n_v = b.ins().iconst(types::I32, args.len() as i64);
+        let call = b.ins().call(
+            ctx.helper(Helper::CallHeap),
+            &[
+                ctx.interp,
+                def_v,
+                args_addr,
+                n_v,
+                kinds_addr,
+                slot_ptr,
+                heap.mask,
+                bit_v,
+                ctx.err_out,
+            ],
+        );
+        b.inst_results(call)[0]
+    };
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
 }
 
 /// Spills `args` into a stack slot of 8-byte cells plus a parallel `u32`

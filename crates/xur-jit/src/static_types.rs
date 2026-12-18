@@ -116,7 +116,7 @@ fn definition(
             dst.0 as usize,
             known(
                 source
-                    .get(def.as_u32())
+                    .signature(def.as_u32())
                     .and_then(|callee| callee.type_params.is_empty().then_some(callee))
                     .and_then(|callee| callee.ret_type.clone()),
             ),

@@ -139,8 +139,10 @@ impl Vm {
             jit: Mutex::new(
                 xur_jit::Jit::new(
                     &crate::interp::jit_abi::symbols(),
-                    std::mem::size_of::<xur_runtime::Value>(),
-                    std::mem::align_of::<xur_runtime::Value>(),
+                    xur_jit::ValueLayout::of::<
+                        xur_runtime::Value,
+                        xur_runtime::RunResult<xur_runtime::Value>,
+                    >(),
                 )
                 .ok(),
             ),
@@ -647,6 +649,10 @@ impl xur_jit::FnSource for JitFns<'_> {
             return None;
         }
         self.0.code(def).ok()
+    }
+
+    fn signature(&self, def: u32) -> Option<Arc<Function>> {
+        self.0.code(DefId::from_u32(def)).ok()
     }
 
     fn name(&self, def: u32) -> String {
