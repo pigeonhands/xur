@@ -174,12 +174,9 @@ impl Sigs<'_> {
             TyKind::Tuple(tys) => TypeSig::Tuple(tys.iter().map(|ty| self.ty(ty)).collect()),
             TyKind::Paren(ty) => self.ty(ty),
             TyKind::List(ty) => TypeSig::List(Box::new(self.ty(ty))),
-            TyKind::Ptr(_)
-            | TyKind::Fn { .. }
-            | TyKind::Record
-            | TyKind::Infer
-            | TyKind::ImplicitSelf
-            | TyKind::Err => TypeSig::Any,
+            TyKind::Ptr(_) | TyKind::Fn { .. } | TyKind::Record | TyKind::Infer | TyKind::Err => {
+                TypeSig::Any
+            }
         }
     }
 

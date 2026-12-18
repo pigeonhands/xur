@@ -6,7 +6,7 @@ use xur_ast::{
     TyKind, UseTree, Variant, VariantData, Visibility,
 };
 use xur_errors::Diag;
-use xur_span::{Span, SpecialIdent};
+use xur_span::{Ident, Span, SpecialIdent};
 
 use super::expected::Expected;
 use super::{PResult, Parser, PathStyle};
@@ -273,13 +273,15 @@ impl Parser<'_> {
 
     fn parse_fn_param(&mut self) -> PResult<Param> {
         let lo = self.token.span;
-        // `self` alone, as the first parameter of a method.
+        // `self` alone, as the first parameter of a method: its type is the
+        // impl's type, so it reads as `self: Self`.
         if self.token.kind == TokenKind::Ident(SpecialIdent::SelfValue.as_ref())
             && matches!(self.look_ahead(1), TokenKind::Comma | TokenKind::RParen)
         {
             let pat = self.parse_pat()?;
+            let path = Path::single(self.next_id(), Ident::self_type(pat.span));
             let ty = Ty {
-                kind: TyKind::ImplicitSelf,
+                kind: TyKind::Path(path),
                 span: pat.span,
             };
             return Ok(Param { pat, ty, span: lo });

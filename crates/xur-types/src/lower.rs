@@ -50,7 +50,6 @@ impl Env<'_> {
                 params.iter().map(|t| self.lower_ty(t, self_ty)).collect(),
                 ret.as_ref().map_or(Ty::Unit, |t| self.lower_ty(t, self_ty)),
             ),
-            TyKind::ImplicitSelf => self_ty.cloned().unwrap_or(Ty::Unknown),
             TyKind::Infer | TyKind::Err => Ty::Unknown,
         }
     }

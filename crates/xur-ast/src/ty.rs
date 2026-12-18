@@ -31,8 +31,6 @@ pub enum TyKind {
         params: Vec<Ty>,
         ret: Option<Box<Ty>>,
     },
-    /// The type of a `self` parameter written without one; `Self`.
-    ImplicitSelf,
     /// A type that failed to parse; the error has already been reported.
     Err,
 }

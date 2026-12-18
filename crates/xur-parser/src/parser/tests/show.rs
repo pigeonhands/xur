@@ -8,6 +8,7 @@ use xur_ast::{
     ItemKind, Lit, LitKind, Local, MetaItem, MetaItemInner, MetaItemKind, Pat, PatKind, Path,
     RangeLimits, Stmt, StmtKind, Ty, TyKind, VariantData, Visibility,
 };
+use xur_span::SpecialIdent;
 
 pub(super) trait Show {
     fn show(&self) -> String;
@@ -74,7 +75,6 @@ impl Show for Ty {
             TyKind::Ptr(inner) => format!("*{}", inner.show()),
             TyKind::Record => "@".to_owned(),
             TyKind::Infer => "_".to_owned(),
-            TyKind::ImplicitSelf => "Self".to_owned(),
             TyKind::Err => "<err>".to_owned(),
         }
     }
@@ -312,8 +312,11 @@ impl Show for Item {
                     .decl
                     .inputs
                     .iter()
-                    .map(|param| match param.ty.kind {
-                        TyKind::ImplicitSelf => param.pat.show(),
+                    .map(|param| match &param.pat.kind {
+                        // `self` is `self: Self`; show it as written.
+                        PatKind::Ident(ident) if ident.name == SpecialIdent::SelfValue.symbol() => {
+                            param.pat.show()
+                        }
                         _ => format!("{}: {}", param.pat.show(), param.ty.show()),
                     })
                     .collect();

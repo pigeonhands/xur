@@ -51,6 +51,47 @@ fn lower_fn(src: &str, name: &str) -> crate::ir::Function {
     lower(&program, &items, def).expect("a function")
 }
 
+/// Lowers the method `ty::name` (a function in an `impl` of the root-level `ty`).
+fn lower_method(src: &str, ty: &str, name: &str) -> crate::ir::Function {
+    let loader = MemoryFileLoader::new([("main.xur", src)]);
+    let (program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(loader),
+        Box::new(xur_std::registry()),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:#?}");
+    let resolutions = program.resolutions();
+    let root = resolutions.module_defs[program.krate.root.0];
+    let Some(Res::Def(DefKind::Struct | DefKind::Enum, ty_def)) =
+        resolutions.lookup(root, Namespace::Type, Symbol::intern(ty))
+    else {
+        panic!("no type `{ty}`");
+    };
+    let Some(Res::Def(DefKind::Fn, def)) = resolutions.assoc_fn(ty_def, Symbol::intern(name))
+    else {
+        panic!("no method `{ty}::{name}`");
+    };
+    let items = ItemIndex::new(&program);
+    lower(&program, &items, def).expect("a function")
+}
+
+#[test]
+fn a_bare_self_param_has_the_impl_type() {
+    use xur_resolve::RtType;
+
+    let src = "struct S { x: i64 }\n\
+               impl S { fn get(self) -> i64 { self.x } }\n\
+               fn main() {}";
+    let function = lower_method(src, "S", "get");
+    assert!(
+        matches!(&function.param_types[0], Some(RtType::Adt { name, .. }) if name == "S"),
+        "{:?}",
+        function.param_types
+    );
+}
+
 #[test]
 fn turbofish_carries_structured_function_type() {
     use crate::ir::{InstKind, TypeArg};

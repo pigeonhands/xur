@@ -48,7 +48,7 @@ fn rt_type_or_any(resolutions: &Resolutions, ty: &Ty) -> RtType {
             }),
         },
         TyKind::Record => RtType::Prim(PrimTy::Record),
-        TyKind::Infer | TyKind::ImplicitSelf | TyKind::Err => RtType::Any,
+        TyKind::Infer | TyKind::Err => RtType::Any,
     }
 }
 
@@ -81,7 +81,7 @@ pub fn type_name(resolutions: &Resolutions, ty: &Ty) -> String {
             format!("fn({}) -> {}", params.join(", "), ret)
         }
         TyKind::Record => "@".to_owned(),
-        TyKind::Infer | TyKind::ImplicitSelf | TyKind::Err => "_".to_owned(),
+        TyKind::Infer | TyKind::Err => "_".to_owned(),
     }
 }
 

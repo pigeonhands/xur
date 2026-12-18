@@ -343,7 +343,23 @@ impl LateResolver<'_, '_> {
         self.with_ribs(kind, |this| {
             this.declare_generics(item, &func.generics);
             for param in &func.decl.inputs {
-                this.visit_ty(&param.ty);
+                if is_bare_self(param)
+                    && this
+                        .resolve_ident(Namespace::Type, SpecialIdent::SelfType.symbol())
+                        .is_none()
+                {
+                    // `self` is `self: Self`, so outside an impl there is no
+                    // `Self` to name; say what is actually wrong.
+                    this.r.report(
+                        Diag::error(
+                            "`self` is only allowed as the first parameter of a method",
+                            param.pat.span,
+                        )
+                        .with_label(param.pat.span, "not inside an `impl` block"),
+                    );
+                } else {
+                    this.visit_ty(&param.ty);
+                }
                 this.resolve_pattern(&param.pat);
             }
             if let FnRetTy::Ty(ty) = &func.decl.output {
@@ -567,6 +583,14 @@ impl<'ast> Visitor<'ast> for LateResolver<'_, '_> {
         }
         visit::walk_ty(self, ty);
     }
+}
+
+/// Whether `param` is a `self` parameter (`self`, typed `Self` by the parser).
+fn is_bare_self(param: &xur_ast::Param) -> bool {
+    let named_self = matches!(&param.pat.kind, PatKind::Ident(ident) if ident.name == SpecialIdent::SelfValue.symbol());
+    let typed_self = matches!(&param.ty.kind, TyKind::Path(path)
+        if path.as_ident().is_some_and(|ident| ident.name == SpecialIdent::SelfType.symbol()));
+    named_self && typed_self
 }
 
 /// "cannot find value `x` in this scope"

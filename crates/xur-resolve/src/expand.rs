@@ -323,7 +323,6 @@ fn ty_to_string(ty: &xur_ast::Ty) -> String {
             }
         }
         TyKind::Infer => "_".to_owned(),
-        TyKind::ImplicitSelf => "self".to_owned(),
         TyKind::Record => "@".to_owned(),
         TyKind::Err => "_".to_owned(),
     }

@@ -22,8 +22,12 @@ fn self_and_self_type() {
     let resolved = resolve_src(SHAPE);
     resolved.assert_no_errors();
     assert_eq!(resolved.res_of("Self"), "enum Shape");
+    // A bare `self` is `self: Self`: the parameter's type, written at the
+    // same place as the parameter, is the impl's type.
+    assert_eq!(resolved.res_of_nth("self", 1), "enum Shape");
+    // The use of `self` in the body is the parameter.
     assert_eq!(
-        resolved.res_of_nth("self", 1),
+        resolved.res_of_nth("self", 2),
         "local self at main.xur:4:13"
     );
 }
@@ -73,5 +77,13 @@ fn impl_errors() {
     assert_eq!(
         resolve_src("struct S;\nfn f() { impl S {} }").errors,
         ["`impl` blocks are only allowed at the top level of a module"]
+    );
+}
+
+#[test]
+fn self_outside_an_impl_is_an_error() {
+    assert_eq!(
+        resolve_src("fn free(self) -> i64 { 1 }").errors,
+        ["`self` is only allowed as the first parameter of a method"]
     );
 }
