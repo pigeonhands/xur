@@ -13,6 +13,8 @@
 use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(feature = "il2cpp-unity")]
+mod dispatch;
 mod proxy;
 mod runtime;
 #[cfg(any(feature = "egui", feature = "il2cpp-unity"))]
@@ -890,6 +892,8 @@ pub(crate) fn register(registry: &Registry) {
     unity::register(registry);
     registry.lazy_module("std::stub::il2cpp", |m| {
         m.ty::<Error>();
+        #[cfg(feature = "il2cpp-unity")]
+        dispatch::register(m);
         m.register_macro("il2cpp_proxy", proxy::Il2CppProxyExpander);
 
         // --- loaded() ---
