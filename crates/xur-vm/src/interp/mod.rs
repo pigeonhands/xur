@@ -493,7 +493,7 @@ impl<'s> Interp<'s> {
         let result = 'run: {
             #[cfg(feature = "jit")]
             if closure.type_args.is_empty()
-                && let Some(compiled) = self.closure_jit_decide(&function, &captures)
+                && let Some(compiled) = self.closure_jit_decide(&function, &captures, args)
             {
                 let inputs: Vec<Value> = captures.into_iter().chain(args.iter().cloned()).collect();
                 break 'run self.run_compiled(&compiled.code, &function, &inputs);

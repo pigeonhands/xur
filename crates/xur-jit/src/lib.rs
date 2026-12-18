@@ -27,10 +27,11 @@
 //! A closure body compiles the same way through [`Jit::compile_closure`], as
 //! the entry of a group under an id no function has. Its inputs are its
 //! captured values (in registers `0..captures`) and then its parameters.
-//! The caller gives the types the captures are guaranteed to have (the
-//! VM uses a scalar's own type and a heap value's declared type, which
-//! [`Function::capture_types`] records), and must check a closure's
-//! captures still have them before running its code.
+//! The caller gives the types the captures, and any parameters written
+//! without a type, are guaranteed to have (the VM uses a scalar's own type,
+//! and a heap value's declared type, which [`Function::capture_types`]
+//! records, or else its own), and must check a closure's inputs still have
+//! them before running its code.
 //! A closure that assigns one of its captures takes the frame it was called
 //! with as one more argument, and stores those captures back into it on
 //! every exit (an error included), for the caller to write back.
@@ -350,12 +351,16 @@ impl Jit {
         self.compile_and_report(entry, source, &[])
     }
 
-    /// Compiles the closure body `body` for captured values of `capture_types`,
-    /// with the functions it calls directly. Each is a type the capture is
-    /// guaranteed to have: a scalar's exact type, a heap value's type (which
-    /// types a method call or field read on it), or `None` for a heap value of
-    /// any type. The compiled code relies on them: the caller checks a
-    /// closure's captures still have them before running it.
+    /// Compiles the closure body `body` for captured values of `capture_types`
+    /// and arguments of `param_types`, with the functions it calls directly.
+    ///
+    /// Each capture type is one the capture is guaranteed to have: a scalar's
+    /// exact type, a heap value's type (which types a method call or field
+    /// read on it), or `None` for a heap value of any type. Each parameter
+    /// type is the same for a parameter written without one (`|x| x % 2`),
+    /// or `None` to keep its declared type, which the compiled code checks on
+    /// entry. The compiled code relies on the given types: the caller checks
+    /// a closure's captures and arguments still have them before running it.
     ///
     /// Reports to the installed [`JitEmitter`] sink as
     /// [`compile_group`](Self::compile_group) does, with no `def` for the
@@ -364,11 +369,26 @@ impl Jit {
         &mut self,
         body: &Arc<Function>,
         capture_types: &[Option<RtType>],
+        param_types: &[Option<RtType>],
         source: &dyn FnSource,
     ) -> Result<CompiledClosure, JitError> {
+        // Compile a copy whose untyped parameters have the given types, so
+        // they are typed exactly as declared ones (with no entry check: an
+        // untyped parameter has no `check` instruction).
+        let body = if param_types.iter().any(Option::is_some) {
+            let mut typed = Function::clone(body);
+            for (declared, given) in typed.param_types.iter_mut().zip(param_types) {
+                if let Some(given) = given {
+                    *declared = Some(given.clone());
+                }
+            }
+            Arc::new(typed)
+        } else {
+            Arc::clone(body)
+        };
         let overlay = ClosureSource {
             outer: source,
-            body: Arc::clone(body),
+            body,
         };
         let mut members = self.compile_and_report(CLOSURE_ENTRY, &overlay, capture_types)?;
         let at = members

@@ -16,6 +16,8 @@
 //
 // A captured variable with a declared type (a parameter, or `let p: Point`)
 // keeps it in the closure, so `p.sum()` below is typed by `sum`'s `-> i64`.
+// Any other capture, and a parameter written without a type (`|x| x % 2`),
+// takes the type of the value it holds when the closure gets hot.
 //
 // `xur run --jit-events` names each compiled closure after its parent, e.g.
 // `main::closure#0`.
@@ -80,7 +82,7 @@ fn main() {
     for i in 0..300 {
         xs.push(i);
     }
-    let ys = xs.map(|x: i64| x * 2 + offset);
+    let ys = xs.map(|x| x * 2 + offset);
     std::io::println("{} {}", ys.len(), ys[299]); // 300 608
 
     // A closure that assigns its captures: each call sees the last one's.

@@ -1498,3 +1498,78 @@ differential!(
     }
     "#
 );
+
+// ---- untyped closure parameters, typed by the arguments they get ------------
+
+differential!(
+    untyped_callback_parameters_compile,
+    [
+        "main::closure#0",
+        "main::closure#1",
+        "main::closure#2",
+        "main::closure#3"
+    ],
+    "150 300 2.5 true\n",
+    r#"
+    fn main() {
+        let xs = [] as [i64];
+        for i in 0..300 { xs.push(i); }
+        let threshold = 149;
+        let evens = xs.filter(|x| x % 2 == 0);
+        let above = xs.filter(|x| x > threshold);
+        let halves = xs.map(|x| x.to_float() / 2.0);
+        let any_big = xs.any(|x| x >= 299);
+        std::io::println("{} {} {} {}", evens.len(), above.len() * 2, halves[5], any_big);
+    }"#
+);
+
+differential!(
+    an_untyped_parameter_of_a_struct_resolves_its_methods,
+    ["main::closure#0"],
+    "44850\n",
+    r#"
+    struct P { x: i64 }
+    impl P { fn twice(self) -> i64 { self.x * 2 } }
+    fn main() {
+        let ps = [] as [P];
+        for i in 0..300 { ps.push(P { x: i }); }
+        let total = 0;
+        let add = |p| p.twice() + 1;
+        for p in ps { total = total + add(p) - 1; }
+        std::io::println("{}", total / 2);
+    }"#
+);
+
+differential!(
+    an_untyped_parameter_given_another_type_interprets,
+    ["main::closure#0"],
+    "39800 abab 3\n",
+    r#"
+    fn main() {
+        let f = |x| x + x;
+        let t = 0;
+        for i in 0..200 { t = t + f(i); }
+        // Compiled for an `i64` argument: a string or a float interprets.
+        std::io::println("{} {} {}", t, f("ab"), f(1.5));
+    }"#
+);
+
+differential!(
+    a_capture_from_an_unannotated_let_has_its_value_s_type,
+    ["main::closure#0"],
+    "20300\n",
+    r#"
+    struct State { base: i64 }
+    impl State {
+        fn new() -> State { State { base: 1 } }
+        fn offset(self) -> i64 { self.base }
+    }
+    fn main() {
+        // No type written: the capture is typed by the value it holds.
+        let state = State::new();
+        let f = |x: i64| x + state.offset();
+        let t = 0;
+        for i in 0..200 { t = t + f(i); }
+        std::io::println("{}", t + 200 - 100 * 2 + 200);
+    }"#
+);
