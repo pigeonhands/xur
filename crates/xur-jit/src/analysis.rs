@@ -85,6 +85,26 @@ impl NativeTy {
         }
     }
 
+    /// The type of `-x` for an `x` of this type: the signed integer of the same
+    /// width for an unsigned one, otherwise unchanged.
+    pub(crate) fn negated(self) -> NativeTy {
+        match self {
+            NativeTy::U8 => NativeTy::I8,
+            NativeTy::U16 => NativeTy::I16,
+            NativeTy::U32 => NativeTy::I32,
+            NativeTy::U64 => NativeTy::I64,
+            NativeTy::I8
+            | NativeTy::I16
+            | NativeTy::I32
+            | NativeTy::I64
+            | NativeTy::F32
+            | NativeTy::F64
+            | NativeTy::Bool
+            | NativeTy::Unit
+            | NativeTy::Heap => self,
+        }
+    }
+
     pub(crate) fn is_heap(self) -> bool {
         matches!(self, NativeTy::Heap)
     }
@@ -435,6 +455,23 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Result<Anal
     }
     let casts = find_casts(function);
     let inferred = register_types(function, source, &casts)?;
+    // An integer literal is a number whatever its uses say: one typed `()` or
+    // `bool` (a `return 1` beside a `()` return) would compile to the wrong
+    // value.
+    for inst in function.blocks.iter().flat_map(|block| &block.insts) {
+        if let InstKind::Const {
+            dst,
+            value: Constant::Int(_),
+        } = &inst.kind
+            && let Some(ty @ (NativeTy::Unit | NativeTy::Bool)) = inferred[dst.0 as usize]
+        {
+            return Err(Reject::TypeConflict {
+                register: dst.0,
+                first: "an integer",
+                second: ty.name(),
+            });
+        }
+    }
 
     // A method call's result register that inference couldn't pin to a native
     // type is an *owned heap value*: it's used only as a receiver/arg (no native
@@ -830,6 +867,10 @@ fn register_types(
     // Each callee's result type, worked out once: an untyped callee's comes
     // from analysing it, which the fixpoint loop below would otherwise repeat.
     let mut call_results: HashMap<u32, Result<NativeTy, Reject>> = HashMap::new();
+    let first_return = function.blocks.iter().find_map(|block| match block.term {
+        Terminator::Return(reg) | Terminator::TryReturn(reg) => Some(reg.0 as usize),
+        _ => None,
+    });
 
     // The declared native param types of a callee, for typing a call's args.
     let param_native = |def: u32, i: usize| -> Option<NativeTy> {
@@ -916,13 +957,20 @@ fn register_types(
                         // surfaces as a type conflict (the function then falls
                         // back, as the interpreter would raise), and a method
                         // result feeding `!x` marshals as a bool cell rather
-                        // than defaulting to i64. `~`/`-` keep the operand's
-                        // width (so the two registers share a type).
+                        // than defaulting to i64. `~` keeps the operand's type;
+                        // `-` keeps its width but is always signed (negating a
+                        // `u8` gives an `i8`, as the interpreter does).
                         UnOp::Not => {
                             unify!(dst.0 as usize, NativeTy::Bool);
                             unify!(src.0 as usize, NativeTy::Bool);
                         }
-                        UnOp::BitNot | UnOp::Neg => equate!(dst.0 as usize, src.0 as usize),
+                        UnOp::BitNot => equate!(dst.0 as usize, src.0 as usize),
+                        UnOp::Neg => match types[src.0 as usize] {
+                            Some(operand) => unify!(dst.0 as usize, operand.negated()),
+                            // An operand typed only by the result (`-5` as an
+                            // `i8`): take the result's type.
+                            None => equate!(dst.0 as usize, src.0 as usize),
+                        },
                     },
                     InstKind::Binary { dst, op, lhs, rhs } => {
                         // Operands always share a type.
@@ -1013,6 +1061,12 @@ fn register_types(
                 Terminator::Return(reg) | Terminator::TryReturn(reg) => {
                     if let Some(rt) = ret_native {
                         unify!(reg.0 as usize, rt);
+                    }
+                    // With no `-> T` the returns still share one type (the
+                    // compiled function boxes its result one way): `return 1`
+                    // on one path and `()` on another conflicts.
+                    if let Some(first) = first_return {
+                        equate!(first, reg.0 as usize);
                     }
                 }
                 Terminator::Branch { cond, .. } => unify!(cond.0 as usize, NativeTy::Bool),
