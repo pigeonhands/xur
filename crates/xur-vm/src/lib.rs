@@ -659,4 +659,14 @@ impl xur_jit::FnSource for JitFns<'_> {
     fn adt_field_types(&self, ctor: u32) -> Vec<Option<xur_bytecode::RtType>> {
         self.0.field_types(DefId::from_u32(ctor)).into_vec()
     }
+
+    fn field_type(&self, adt: u32, field: Symbol) -> Option<xur_bytecode::RtType> {
+        let adt = DefId::from_u32(adt);
+        let index = self
+            .0
+            .field_names(adt)?
+            .iter()
+            .position(|name| *name == field)?;
+        self.0.field_type(adt, index)
+    }
 }

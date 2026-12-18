@@ -1,0 +1,194 @@
+//! The declared type of each register, where the program states one.
+//!
+//! Inference types a register by how it is used, which leaves a field or index
+//! read used only in arithmetic with nothing to go on: in `q.x + 1` both
+//! operands are typed by each other. The declared types fill that gap: `q` is
+//! a parameter of type `P`, so `q.x` has the type `P` declares for `x`.
+//!
+//! This is sound because the VM keeps values to their declared types: a struct
+//! field is checked when the struct is built and when the field is assigned,
+//! and a list carries its element type. A register given two different
+//! declared types (a reused temporary) has none.
+
+use xur_bytecode::{Function, InstKind, LitElem, RtType};
+
+use crate::FnSource;
+
+/// A register's declared type, as far as this pass can tell.
+#[derive(Clone, PartialEq)]
+enum Declared {
+    /// No definition seen yet.
+    Unseen,
+    Known(RtType),
+    /// Defined with no stated type, or with two different ones.
+    Unknown,
+}
+
+/// The declared type of each of `function`'s registers, `None` where there is
+/// none (or it is unclear).
+pub(crate) fn declared_types(function: &Function, source: &dyn FnSource) -> Vec<Option<RtType>> {
+    let mut types = vec![Declared::Unseen; function.registers as usize];
+    for (reg, ty) in function.param_types.iter().enumerate() {
+        types[reg] = match ty {
+            Some(ty) if *ty != RtType::Any => Declared::Known(ty.clone()),
+            _ => Declared::Unknown,
+        };
+    }
+    // A copy can come before its source's definition in block order (a loop
+    // back edge), so repeat until nothing changes.
+    loop {
+        let mut changed = false;
+        for inst in function.blocks.iter().flat_map(|block| &block.insts) {
+            for (dst, ty) in definition(&inst.kind, &types, source) {
+                let merged = match (&types[dst], ty) {
+                    (Declared::Unseen, ty) => ty,
+                    (Declared::Known(a), Declared::Known(b)) if *a == b => continue,
+                    (Declared::Unknown, _) => continue,
+                    // Still waiting on its source: keep what is known so far.
+                    (_, Declared::Unseen) => continue,
+                    _ => Declared::Unknown,
+                };
+                if types[dst] != merged {
+                    types[dst] = merged;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    types
+        .into_iter()
+        .map(|ty| match ty {
+            Declared::Known(ty) => Some(ty),
+            Declared::Unseen | Declared::Unknown => None,
+        })
+        .collect()
+}
+
+/// The registers `inst` defines, each with the declared type it gives it.
+/// Instructions with no rule here give theirs `Unknown`.
+fn definition(
+    inst: &InstKind,
+    types: &[Declared],
+    source: &dyn FnSource,
+) -> Vec<(usize, Declared)> {
+    let of = |reg: &xur_bytecode::Reg| types[reg.0 as usize].clone();
+    let known = |ty: Option<RtType>| match ty {
+        Some(ty) if ty != RtType::Any => Declared::Known(ty),
+        _ => Declared::Unknown,
+    };
+    vec![match inst {
+        InstKind::Copy { dst, src } => (dst.0 as usize, of(src)),
+        // A field assignment yields the same struct.
+        InstKind::SetField { dst, base, .. } => (dst.0 as usize, of(base)),
+        InstKind::Field { dst, base, field } => {
+            let ty = match of(base) {
+                Declared::Known(RtType::Adt { def, .. }) => {
+                    known(source.field_type(def.as_u32(), *field))
+                }
+                Declared::Unseen => Declared::Unseen,
+                Declared::Known(_) | Declared::Unknown => Declared::Unknown,
+            };
+            (dst.0 as usize, ty)
+        }
+        InstKind::Index { dst, base, index } => {
+            let ty = match (of(base), of(index)) {
+                // An element: the index is an integer, not a range.
+                (Declared::Known(RtType::List(elem)), Declared::Known(RtType::Prim(_))) => {
+                    known(Some(*elem))
+                }
+                (Declared::Unseen, _) | (_, Declared::Unseen) => Declared::Unseen,
+                _ => Declared::Unknown,
+            };
+            (dst.0 as usize, ty)
+        }
+        InstKind::List {
+            dst,
+            elem: LitElem::Written(elem),
+            ..
+        } => (
+            dst.0 as usize,
+            Declared::Known(RtType::List(Box::new(elem.clone()))),
+        ),
+        InstKind::CallStatic { dst, def, .. } => (
+            dst.0 as usize,
+            known(
+                source
+                    .get(def.as_u32())
+                    .and_then(|callee| callee.type_params.is_empty().then_some(callee))
+                    .and_then(|callee| callee.ret_type.clone()),
+            ),
+        ),
+        InstKind::Const { dst, value } => (dst.0 as usize, constant_type(value)),
+        // `coerce r: T` converts `r` in place.
+        InstKind::CheckType {
+            value,
+            ty,
+            coerce: true,
+        } => (value.0 as usize, Declared::Known(ty.clone())),
+        other => {
+            return defined_registers(other)
+                .into_iter()
+                .map(|reg| (reg, Declared::Unknown))
+                .collect();
+        }
+    }]
+}
+
+/// Every register `inst` writes. Exhaustive on purpose: a register written by
+/// an instruction this misses could keep a declared type it no longer has.
+fn defined_registers(inst: &InstKind) -> Vec<usize> {
+    match inst {
+        InstKind::Const { dst, .. }
+        | InstKind::Copy { dst, .. }
+        | InstKind::Def { dst, .. }
+        | InstKind::Unary { dst, .. }
+        | InstKind::Binary { dst, .. }
+        | InstKind::Call { dst, .. }
+        | InstKind::CallStatic { dst, .. }
+        | InstKind::MethodCall { dst, .. }
+        | InstKind::Field { dst, .. }
+        | InstKind::SetField { dst, .. }
+        | InstKind::Index { dst, .. }
+        | InstKind::Tuple { dst, .. }
+        | InstKind::List { dst, .. }
+        | InstKind::Map { dst, .. }
+        | InstKind::Adt { dst, .. }
+        | InstKind::Range { dst, .. }
+        | InstKind::Closure { dst, .. }
+        | InstKind::IsCtor { dst, .. }
+        | InstKind::RecordLit { dst, .. }
+        | InstKind::Record { dst, .. }
+        | InstKind::IsRecord { dst, .. }
+        | InstKind::RecordArity { dst, .. }
+        | InstKind::IsTuple { dst, .. }
+        | InstKind::IsList { dst, .. }
+        | InstKind::Project { dst, .. }
+        | InstKind::IterStart { dst, .. }
+        | InstKind::TyParamCall { dst, .. }
+        | InstKind::TypeLiteral { dst, .. }
+        | InstKind::Deref { dst, .. } => vec![dst.0 as usize],
+        InstKind::IsTryUnwrap { dst, inner, .. } => vec![dst.0 as usize, inner.0 as usize],
+        // `check r: T` without coercion only tests `r`; `x[i] = v` changes an
+        // element, not the list's type.
+        InstKind::CheckType { .. } | InstKind::SetIndex { .. } | InstKind::Error { .. } => {
+            Vec::new()
+        }
+    }
+}
+
+/// The declared type of a constant: an integer literal's width is decided by
+/// its use, so only the self-evident ones count.
+fn constant_type(value: &xur_bytecode::Constant) -> Declared {
+    use xur_bytecode::{Constant, PrimTy};
+    match value {
+        Constant::Bool(_) => Declared::Known(RtType::Prim(PrimTy::Bool)),
+        Constant::Str(_) => Declared::Known(RtType::Prim(PrimTy::Str)),
+        Constant::Unit => Declared::Known(RtType::Unit),
+        // An integer is a valid list index whatever its width.
+        Constant::Int(_) => Declared::Known(RtType::Prim(PrimTy::Int(xur_bytecode::IntKind::I64))),
+        _ => Declared::Unknown,
+    }
+}

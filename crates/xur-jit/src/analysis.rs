@@ -882,6 +882,9 @@ fn register_types(
             .and_then(native_ty)
     };
 
+    // A field or index read takes the type its struct or list declares.
+    let declared = crate::static_types::declared_types(function, source);
+
     loop {
         let mut changed = false;
         // Set `types[reg] = ty`, or signal a conflict. Written as a macro so
@@ -920,6 +923,11 @@ fn register_types(
         for block in &function.blocks {
             for inst in &block.insts {
                 match &inst.kind {
+                    InstKind::Field { dst, .. } | InstKind::Index { dst, .. } => {
+                        if let Some(ty) = declared[dst.0 as usize].as_ref().and_then(native_ty) {
+                            unify!(dst.0 as usize, ty);
+                        }
+                    }
                     InstKind::Const { dst, value } => match value {
                         Constant::Float(_) => unify!(dst.0 as usize, NativeTy::F64),
                         Constant::Bool(_) => unify!(dst.0 as usize, NativeTy::Bool),

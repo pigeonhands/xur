@@ -33,6 +33,7 @@ mod event;
 mod loops;
 mod prune;
 mod reject;
+mod static_types;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -68,6 +69,13 @@ pub trait FnSource {
     /// VM overrides it.
     fn adt_field_types(&self, _ctor: u32) -> Vec<Option<xur_bytecode::RtType>> {
         Vec::new()
+    }
+
+    /// The declared type of the named field `field` of the struct `adt`, if
+    /// it is written and concrete. Lets a field read used only in arithmetic
+    /// (`p.x + 1`) be typed natively. Defaults to `None`; the VM overrides it.
+    fn field_type(&self, _adt: u32, _field: xur_span::Symbol) -> Option<xur_bytecode::RtType> {
+        None
     }
 }
 

@@ -6,10 +6,15 @@
 // spill area and dropped automatically, like a heap method result), and can
 // chain into a method such as `.len()`.
 //
+// A field takes the type its struct declares, so a read used only with a
+// literal (`c.hits + 1`) still compiles, and a narrow field (`u8`) wraps at
+// its own width, as it does when interpreted.
+//
 // Without the `jit` feature the same code runs in the interpreter, identically.
 
 struct Point { x: i64 y: i64 }
 struct Named { label: str n: i64 }
+struct Counter { hits: i64 small: u8 }
 
 #[jit(always)]
 fn manhattan(p: Point) -> i64 {
@@ -29,10 +34,24 @@ fn label_len(nm: Named) -> i64 {
     nm.label.len()
 }
 
+#[jit(always)]
+fn next_hits(c: Counter) -> i64 {
+    // The field's declared type types the arithmetic.
+    c.hits + 1
+}
+
+#[jit(always)]
+fn small_doubled(c: Counter) -> u8 {
+    c.small * (2 as u8)
+}
+
 fn main() {
     let p = Point { x: 10, y: 32 };
     let nm = Named { label: "hello", n: 7 };
     std::io::println("{}", manhattan(p));  // 42
     std::io::println("{}", greeting(nm));  // hello
     std::io::println("{}", label_len(nm)); // 5
+    let c = Counter { hits: 41, small: 200 as u8 };
+    std::io::println("{}", next_hits(c));     // 42
+    std::io::println("{}", small_doubled(c)); // 144 (wraps at u8)
 }
