@@ -30,7 +30,7 @@ Return \fBSome(hooking::Skip())\fR from a
 callback to skip the original without supplying a return value
 (the caller sees 0).
 .TP
-.B create(target: i64, detour: i64 | fn(..) -> Option<i64 | f32 | f64>) -> Hook
+.B create(target: i64, detour: Detour) -> Result<Hook, HookError>
 Create a hook that redirects calls from the
 .I target
 address to
@@ -58,19 +58,31 @@ A float parameter
 is read from the float registers, any other from the integer registers.
 The hook is not active until
 .BR apply() " is called."
-Raises a runtime error if the target can't be hooked.
+Fails with
+.B HookError::CreateFailed
+if the target can't be hooked.
+.B Detour
+is either form:
+.BR i64 " or " "fn(..) -> Option<i64 | f32 | f64>" .
 .TP
-.B by_name(module_or_symbol: str, symbol_or_detour: str | i64 | fn, detour?: i64 | fn) -> Hook
-Create a hook by looking up a symbol: \fBby_name(symbol, detour)\fR searches
-every loaded library, \fBby_name(module, symbol, detour)\fR only
-.IR module .
+.B by_name(symbol: str, detour: Detour) -> Result<Hook, HookError>
+Create a hook on the exported
+.IR symbol ,
+searched for in every loaded library.
 .I detour
 is an address or a xur function, exactly as for
 .BR create() .
-Returns a bare
-.B Hook
-(not a Result) and raises a runtime error if the symbol isn't found or
-the arguments don't fit either form.
+Fails with
+.B HookError::CreateFailed
+if the symbol isn't found or can't be hooked.
+.TP
+.B in_module(module: str, symbol: str, detour: Detour) -> Result<Hook, HookError>
+Like
+.BR by_name() ,
+but looks
+.I symbol
+up only in
+.IR module .
 .SH HOOK METHODS
 These return a
 .B Result
@@ -94,6 +106,7 @@ Get the address of the trampoline that calls the original function.
 Get the target address being hooked.
 .SH EXAMPLES
 .nf
+use std::io;
 use std::stub::hooking;
 
 // A xur-function detour: the hooked arguments are read into its declared
@@ -110,12 +123,20 @@ fn half_cos(x: f64) -> Option<f64> {
 
 fn install() -> Result<()> {
     // Hook an exported symbol with a xur function.
-    let hook = hooking::by_name("getenv", log_getenv);
+    let hook = hooking::by_name("getenv", log_getenv)?;
     hook.apply()?;
-    hooking::by_name("cos", half_cos).apply()?;
+    hooking::by_name("cos", half_cos)?.apply()?;
+
+    // A missing symbol is an Err, not a crash.
+    match hooking::by_name("no_such_symbol", log_getenv) {
+        Ok(_) => {}
+        Err(e) => io::println("not hooked: {}", e),
+    }
 
     // Or hook by address; the detour may also be a raw address.
-    // let hook = hooking::create(0x7f0001000, log_getenv);
+    // let hook = hooking::create(0x7f0001000, log_getenv)?;
+    // Or only within one library:
+    // let hook = hooking::in_module("libc.so.6", "getenv", log_getenv)?;
 
     let orig = hook.original()?;   // the relocated original
     hook.remove()?;               // restore when done

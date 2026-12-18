@@ -1,7 +1,9 @@
 // Inline function hooking — detour a function with a xur function.
 //
-// `hooking::by_name` / `hooking::create` take a detour that is either an
-// address (i64) or a xur function. For a function detour, the hooked
+// `hooking::by_name` / `hooking::in_module` / `hooking::create` return a
+// `Result<Hook, HookError>` (a missing symbol is an `Err`). Each takes a
+// detour that is either an address (i64) or a xur function. For a function
+// detour, the hooked
 // arguments are read into the function's declared parameters, and its
 // `Option` return overrides the result: `None` runs the original, `Some(v)`
 // returns `v` instead — no separate type list needed. A float `v` is returned
@@ -34,13 +36,13 @@ fn half_cos(x: f64) -> Option<f64> {
 }
 
 fn main() -> Result<()> {
-    let hook = hooking::by_name("getenv", log_getenv);
+    let hook = hooking::by_name("getenv", log_getenv)?;
     hook.apply()?;
     io::println("[hooking] getenv hooked at {}", hook.target()?);
 
     let libm = native::open("libm.so.6")?;
     let cos = libm.bind::<fn(f64) -> f64>("cos");
-    let cos_hook = hooking::by_name("cos", half_cos);
+    let cos_hook = hooking::by_name("cos", half_cos)?;
     cos_hook.apply()?;
     io::println("[hooking] cos(0) = {} (overridden), cos(1) = {}", cos.call(0.0), cos.call(1.0));
     cos_hook.remove()?;
@@ -48,7 +50,7 @@ fn main() -> Result<()> {
 
     // Other forms:
     //   hooking::create(target_addr, log_getenv)             — hook by address
-    //   hooking::by_name("libc.so.6", "getenv", log_getenv)  — within a module
+    //   hooking::in_module("libc.so.6", "getenv", log_getenv) — within a module
     //   hooking::by_name("getenv", detour_addr)              — detour is an address
     //
     // Keep `hook` alive while the detour should run; `hook.remove()?` restores
