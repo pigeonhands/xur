@@ -1659,3 +1659,24 @@ differential!(
         std::io::println("{} {} {}", show(fetch_user(1)), show(fetch_user(0)), show(fetch_user(5)));
     }"#
 );
+
+differential!(
+    a_literal_beside_an_untyped_method_result,
+    ["main::closure#0", "main::closure#1"],
+    "100 200\n",
+    r#"
+    use std::cell;
+    fn main() {
+        // `w.len()` and `counter.get()` have no declared result type, so the
+        // literals beside them are heap values too.
+        let long = 0;
+        let is_long = |w| w.len() > 10;
+        let counter = cell::Cell::new(0);
+        let bump = || { let prev = counter.get(); counter.set(prev + 1); };
+        for i in 0..200 {
+            if is_long(if i % 2 == 0 { "bbbbbbbbbbbbb" } else { "a" }) { long = long + 1; }
+            bump();
+        }
+        std::io::println("{} {}", long, counter.get());
+    }"#
+);

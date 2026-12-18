@@ -620,24 +620,39 @@ pub(crate) fn analyze_with_captures(
             resolved[item.0 as usize] = Some(NativeTy::Heap);
         }
     }
+    // Spread those defaults to the registers that must share a type with
+    // them and are still untyped: a `Copy`'s two sides, a binary operator's
+    // operands (`w.len() > 10` compares the literal with a heap result), an
+    // arithmetic result, and a fused compare's operands.
     loop {
         let mut changed = false;
+        let mut share = |a: usize, b: usize| match (resolved[a], resolved[b]) {
+            (Some(NativeTy::Heap), None) => {
+                resolved[b] = Some(NativeTy::Heap);
+                changed = true;
+            }
+            (None, Some(NativeTy::Heap)) => {
+                resolved[a] = Some(NativeTy::Heap);
+                changed = true;
+            }
+            _ => {}
+        };
         for block in &function.blocks {
             for inst in &block.insts {
-                if let InstKind::Copy { dst, src } = &inst.kind {
-                    let (d, s) = (dst.0 as usize, src.0 as usize);
-                    match (resolved[d], resolved[s]) {
-                        (Some(NativeTy::Heap), None) => {
-                            resolved[s] = Some(NativeTy::Heap);
-                            changed = true;
+                match &inst.kind {
+                    InstKind::Copy { dst, src } => share(dst.0 as usize, src.0 as usize),
+                    InstKind::Binary { dst, op, lhs, rhs } => {
+                        share(lhs.0 as usize, rhs.0 as usize);
+                        if !is_comparison(*op) {
+                            share(dst.0 as usize, lhs.0 as usize);
+                            share(dst.0 as usize, rhs.0 as usize);
                         }
-                        (None, Some(NativeTy::Heap)) => {
-                            resolved[d] = Some(NativeTy::Heap);
-                            changed = true;
-                        }
-                        _ => {}
                     }
+                    _ => {}
                 }
+            }
+            if let Terminator::BranchCmp { lhs, rhs, .. } = &block.term {
+                share(lhs.0 as usize, rhs.0 as usize);
             }
         }
         if !changed {
