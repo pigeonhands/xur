@@ -110,7 +110,8 @@ fn definition(
             (dst.0 as usize, ty)
         }
         // A method of a struct or enum written in xur returns its declared
-        // return type (which its body checks).
+        // return type (which its body checks); a native method, its
+        // registered one.
         InstKind::MethodCall {
             dst,
             receiver,
@@ -124,8 +125,11 @@ fn definition(
                         .and_then(|method| source.signature(method))
                         .and_then(|method| method.ret_type.clone()),
                 ),
+                // A builtin or registered type's method is native: its
+                // registered return type, when that is fixed.
+                Declared::Known(receiver) => known(source.native_method_result(&receiver, *method)),
                 Declared::Unseen => Declared::Unseen,
-                Declared::Known(_) | Declared::Unknown => Declared::Unknown,
+                Declared::Unknown => Declared::Unknown,
             };
             (dst.0 as usize, ty)
         }

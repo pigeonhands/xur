@@ -1681,6 +1681,63 @@ differential!(
     }"#
 );
 
+// ---- native method results and range bounds ---------------------------------
+
+differential!(
+    a_range_loop_bounded_by_a_native_u16_result,
+    ["parse"],
+    "[57005, 48879, 1337]\n",
+    r#"
+    #[jit(always)]
+    fn parse(data: bytes) -> [i64] {
+        let count = data.read_u16_le(0);
+        let entries: [i64] = [];
+        for i in 0..count {
+            entries.push(data.read_u32_le(2 + i * 4));
+        }
+        entries
+    }
+    fn main() {
+        let data = b"\x03\x00\xad\xde\x00\x00\xef\xbe\x00\x00\x39\x05\x00\x00";
+        std::io::println("{}", parse(data));
+    }"#
+);
+
+differential!(
+    a_range_loop_with_a_negative_narrow_bound,
+    ["span_sum"],
+    "-2 -5\n",
+    r#"
+    #[jit(always)]
+    fn span_sum(lo: i8, hi: u8) -> i64 {
+        let total = 0;
+        for i in lo..hi { total = total + i; }
+        total
+    }
+    fn main() { std::io::println("{} {}", span_sum(-2, 2), span_sum(-5, 0) + 10); }"#
+);
+
+differential!(
+    arithmetic_on_a_narrow_native_result,
+    ["scaled", "longest"],
+    "40000 5\n",
+    r#"
+    #[jit(always)]
+    fn scaled(data: bytes) -> i64 {
+        let b = data.read_u8(0);
+        b * 200
+    }
+    #[jit(always)]
+    fn longest(words: [str]) -> i64 {
+        let best = 0;
+        for w in words { if w.len() > best { best = w.len(); } }
+        best
+    }
+    fn main() {
+        std::io::println("{} {}", scaled(b"\xc8"), longest(["ab", "abcde", "abc"]));
+    }"#
+);
+
 // ---- integer literals in arithmetic ------------------------------------------
 
 differential!(

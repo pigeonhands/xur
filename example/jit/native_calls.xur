@@ -37,6 +37,18 @@ fn apply(n: i64) -> Pair {
     mk(n, f(n))
 }
 
+#[jit(always)]
+fn entries(data: bytes) -> [i64] {
+    // A native method's result has its registered type: `count` is a u16,
+    // and the loop over it counts natively in i64.
+    let count = data.read_u16_le(0);
+    let out: [i64] = [];
+    for i in 0..count {
+        out.push(data.read_u32_le(2 + i * 4));
+    }
+    out
+}
+
 fn main() -> Result<()> {
     std::io::println("{}", label(7));     // item #7
     std::io::println("{}", capped(10));   // 3
@@ -44,5 +56,7 @@ fn main() -> Result<()> {
     std::io::println("{} {}", p.0, p.1);  // 4 16
     // Option::unwrap compiles too: its `None` arm calls `std::panic`.
     std::io::println("{}", Some(5).unwrap()); // 5
+    let data = b"\x02\x00\x0a\x00\x00\x00\x14\x00\x00\x00";
+    std::io::println("{}", entries(data)); // [10, 20]
     Ok(())
 }

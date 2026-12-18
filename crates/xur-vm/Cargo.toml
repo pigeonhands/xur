@@ -16,6 +16,7 @@ path = "src/lib.rs"
 jit = ["dep:xur-jit"]
 
 [dependencies]
+facet.workspace = true
 xur-ast.workspace = true
 xur-bytecode.workspace = true
 xur-errors.workspace = true
@@ -25,5 +26,4 @@ xur-runtime.workspace = true
 xur-span.workspace = true
 
 [dev-dependencies]
-facet.workspace = true
 xur-std.workspace = true

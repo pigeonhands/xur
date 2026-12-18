@@ -109,6 +109,19 @@ pub trait FnSource {
     fn method(&self, _adt: u32, _method: xur_span::Symbol) -> Option<u32> {
         None
     }
+
+    /// The type every call of the native method `receiver.method(..)`
+    /// returns, for a receiver of type `receiver` (`bytes.read_u16_le(..)`
+    /// is a `u16`), or `None` when it isn't a native method or its result
+    /// type isn't fixed. Lets the result stay in a native register. Defaults
+    /// to `None`; the VM overrides it from its registry.
+    fn native_method_result(
+        &self,
+        _receiver: &RtType,
+        _method: xur_span::Symbol,
+    ) -> Option<RtType> {
+        None
+    }
 }
 
 #[derive(Debug, Error)]
@@ -230,6 +243,10 @@ impl FnSource for ClosureSource<'_> {
 
     fn method(&self, adt: u32, method: xur_span::Symbol) -> Option<u32> {
         self.outer.method(adt, method)
+    }
+
+    fn native_method_result(&self, receiver: &RtType, method: xur_span::Symbol) -> Option<RtType> {
+        self.outer.native_method_result(receiver, method)
     }
 }
 

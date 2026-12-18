@@ -809,8 +809,11 @@ for the types its inputs have then: a captured variable with a declared type
 (a parameter, or `let game: Game`) keeps it, any other capture and any
 parameter written without a type (`xs.filter(|x| x % 2 == 0)`) takes the type
 of the value it holds, so arithmetic and method calls on it compile as they
-would on a typed value. A call whose inputs have changed type interprets. A closure that assigns a captured variable keeps the new value,
-as when interpreted.
+would on a typed value. A call whose inputs have changed type interprets. A
+closure that assigns a captured variable keeps the new value, as when
+interpreted. A native method's result has the type it is registered with
+(`data.read_u16_le(0)` is a `u16`, `s.len()` an `i64`), so arithmetic on it and
+a `for i in 0..count` loop over it stay native.
 
 ## License
 

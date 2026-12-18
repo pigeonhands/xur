@@ -829,12 +829,13 @@ pub(crate) fn analyze_with_captures(
             return Err(Reject::ScalarBase("a loop"));
         }
     }
-    // Each recognised loop's bounds and item must be i64 (a range iterates
-    // integers; a float range would raise at runtime, so leave it to the
-    // interpreter).
+    // A range loop yields i64 items whatever its bounds' width (`0..count`
+    // with a `u16` count counts in i64), so its item must be i64 and each
+    // bound an integer that widens to i64 exactly. A float range raises at
+    // runtime and a u64 bound may not fit, so those stay interpreted.
     for lp in range_loops.by_iter.values() {
-        if types[lp.start.0 as usize] != NativeTy::I64
-            || types[lp.end.0 as usize] != NativeTy::I64
+        if !types[lp.start.0 as usize].widens_to_i64()
+            || !types[lp.end.0 as usize].widens_to_i64()
             || types[lp.item.0 as usize] != NativeTy::I64
         {
             return Err(Reject::RangeLoopType);

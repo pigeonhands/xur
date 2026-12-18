@@ -1092,8 +1092,12 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
                 let iter = ctx.range_loops.iterable_to_iter[&dst.0];
                 let lp = &ctx.range_loops.by_iter[&iter];
                 let (current, end_var, exhausted) = ctx.loop_state[&iter];
-                let s = b.use_var(vars[lp.start.0 as usize]);
-                let e = b.use_var(vars[lp.end.0 as usize]);
+                // The counter is i64: widen a narrower bound (analysis only
+                // accepts bounds whose values all fit).
+                let start = b.use_var(vars[lp.start.0 as usize]);
+                let end = b.use_var(vars[lp.end.0 as usize]);
+                let s = widen_to_i64(b, start, ctx.ty(lp.start));
+                let e = widen_to_i64(b, end, ctx.ty(lp.end));
                 let zero = b.ins().iconst(types::I64, 0);
                 b.def_var(current, s);
                 b.def_var(end_var, e);

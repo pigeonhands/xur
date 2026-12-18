@@ -18,6 +18,8 @@ mod types;
 
 #[cfg(all(test, feature = "jit"))]
 mod jit_differential_tests;
+#[cfg(feature = "jit")]
+mod jit_native_results;
 #[cfg(test)]
 mod tests;
 
@@ -698,6 +700,14 @@ impl xur_jit::FnSource for JitFns<'_> {
             Res::Def(DefKind::Fn, def) => Some(def.as_u32()),
             _ => None,
         }
+    }
+
+    fn native_method_result(
+        &self,
+        receiver: &xur_bytecode::RtType,
+        method: Symbol,
+    ) -> Option<xur_bytecode::RtType> {
+        jit_native_results::native_method_result(&self.0.registry, receiver, method)
     }
 
     fn field_type(&self, adt: u32, field: Symbol) -> Option<xur_bytecode::RtType> {
