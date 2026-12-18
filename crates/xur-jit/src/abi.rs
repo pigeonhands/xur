@@ -167,6 +167,13 @@ pub enum Helper {
     /// raises. `(interp, coll, args, kinds, n, slot, mask, bit, out) -> ok`.
     #[strum(serialize = "xur_jit_build_collection")]
     BuildCollection,
+    /// A list literal where `[elem]` is written, built from `n` item cells
+    /// into owned-heap spill slot `*slot` (bit `bit` of `*mask` set), each item
+    /// checked (and an integer retyped) as the interpreter does; a mismatch
+    /// raises. `elem` is a `*const RtType` the JIT keeps alive.
+    /// `(interp, elem, args, kinds, n, slot, mask, bit, out) -> ok`.
+    #[strum(serialize = "xur_jit_build_typed_list")]
+    BuildTypedList,
     /// A field assignment `base.field = value`, via `Interp::set_field` (which
     /// returns the *updated* struct, leaving `base` untouched). `sym` is the
     /// field's `Symbol` id; `base` is a borrowed `*const Value`; `value` is one
@@ -389,6 +396,7 @@ impl Helper {
             Helper::CheckType => &[Ptr, Ptr, Ptr, Ptr],
             Helper::CheckParam => &[Ptr, Ptr, I32, Ptr, Ptr],
             Helper::BuildCollection => &[Ptr, I32, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
+            Helper::BuildTypedList => &[Ptr, Ptr, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::SetField => &[Ptr, I32, Ptr, Ptr, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::NewStr => &[Ptr, Ptr, I32, I32],
             Helper::NewBytes => &[Ptr, Ptr, I32, Ptr, I32],
@@ -445,6 +453,7 @@ impl Helper {
             | Helper::CheckType
             | Helper::CheckParam
             | Helper::BuildCollection
+            | Helper::BuildTypedList
             | Helper::SetField
             | Helper::BuildRecord
             | Helper::Project

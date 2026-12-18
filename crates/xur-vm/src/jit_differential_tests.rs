@@ -1573,3 +1573,44 @@ differential!(
         std::io::println("{}", t + 200 - 100 * 2 + 200);
     }"#
 );
+
+// ---- list literals with a written element type -------------------------------
+
+differential!(
+    a_list_literal_with_a_written_type,
+    ["triple", "bytes_of", "words"],
+    "[3, 4, 7] [1, 200] [\"a\", \"b\"]\n",
+    r#"
+    #[jit(always)]
+    fn triple(a: i64, b: i64) -> [i64] { [a, b, a + b] }
+    #[jit(always)]
+    fn bytes_of(a: i64, b: i64) -> [u8] { [a, b] }
+    #[jit(always)]
+    fn words(a: str) -> [str] { [a, "b"] }
+    fn main() {
+        std::io::println("{} {} {}", triple(3, 4), bytes_of(1, 200), words("a"));
+    }"#
+);
+
+differential!(
+    a_list_literal_item_out_of_range_raises,
+    ["bytes_of"],
+    "",
+    r#"
+    #[jit(always)]
+    fn bytes_of(a: i64) -> [u8] { [a, 1] }
+    fn main() { std::io::println("{}", bytes_of(300)); }"#
+);
+
+differential!(
+    a_list_literal_item_of_the_wrong_type_raises,
+    ["ints_of"],
+    "[1, 2]\n",
+    r#"
+    #[jit(always)]
+    fn ints_of(a: _) -> [i64] { [1, a] }
+    fn main() {
+        std::io::println("{}", ints_of(2));
+        std::io::println("{}", ints_of("two"));
+    }"#
+);

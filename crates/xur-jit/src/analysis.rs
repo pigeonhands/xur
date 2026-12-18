@@ -11,8 +11,8 @@ use std::collections::{HashMap, HashSet};
 
 use cranelift::prelude::*;
 use xur_bytecode::{
-    BinOpKind, Constant, FloatKind, Function, InstKind, IntKind, LitElem, PrimTy, Reg, RtType,
-    Terminator, UnOp,
+    BinOpKind, Constant, FloatKind, Function, InstKind, IntKind, PrimTy, Reg, RtType, Terminator,
+    UnOp,
 };
 
 use crate::FnSource;
@@ -1364,18 +1364,9 @@ fn inst_supported(kind: &InstKind) -> bool {
         // A collection literal (`[..]`, a tuple, `#{..}`): the item registers
         // are marshalled as trampoline cells and the VM builds the owned heap
         // value into the dst's spill slot.
-        // A list literal built as a written `[T]` checks its items in the VM,
-        // so it stays interpreted.
-        InstKind::List {
-            elem: LitElem::Items | LitElem::Ints,
-            ..
-        }
-        | InstKind::Tuple { .. }
-        | InstKind::Map { .. } => true,
-        InstKind::List {
-            elem: LitElem::Written(_),
-            ..
-        } => false,
+        // A list literal built as a written `[T]` has the VM check (and
+        // retype) each item as it goes in, raising on a mismatch.
+        InstKind::List { .. } | InstKind::Tuple { .. } | InstKind::Map { .. } => true,
         // A field assignment `base.field = value`, via the VM's `set_field`
         // (which returns the updated struct — it does not mutate `base`). The
         // result lands in the dst's owned slot; when dst == base, that is base's

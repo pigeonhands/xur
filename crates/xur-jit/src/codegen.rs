@@ -992,6 +992,11 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
         // Collection literals: `coll` selects the kind (0 list, 1 tuple, 2 map);
         // a map's `entries` are interleaved keys and values.
         // (3 is a list of integer literals, its width left undecided.)
+        InstKind::List {
+            dst,
+            items,
+            elem: LitElem::Written(elem),
+        } => emit_build_typed_list(b, ctx, vars, *dst, elem, items),
         InstKind::List { dst, items, elem } => {
             let coll = if *elem == LitElem::Ints { 3 } else { 0 };
             emit_build_collection(b, ctx, vars, *dst, coll, items)
@@ -2569,6 +2574,54 @@ fn emit_build_collection(
         &[
             ctx.interp,
             coll_v,
+            args_addr,
+            kinds_addr,
+            n_v,
+            slot_ptr,
+            heap.mask,
+            bit_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+    // No `def_var`: the slot holds the value and the variable points at the slot.
+}
+
+/// Builds a list literal whose element type `elem` is written (`[a, b] as
+/// [i64]`) into `dst`'s owned slot: the VM checks each item against `elem`
+/// as the interpreter does, and a mismatch bails with its error.
+fn emit_build_typed_list(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    elem: &RtType,
+    items: &[Reg],
+) {
+    let heap = ctx
+        .heap
+        .expect("a list literal implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("a list literal dst is an owned slot");
+    let pinned = *ctx
+        .checked_types
+        .get(&(elem as *const RtType))
+        .expect("a written list element type is pinned with the checked types");
+    let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, items);
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let elem_v = b.ins().iconst(ctx.ptr_ty, pinned as i64);
+    let n_v = b.ins().iconst(types::I32, items.len() as i64);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::BuildTypedList),
+        &[
+            ctx.interp,
+            elem_v,
             args_addr,
             kinds_addr,
             n_v,

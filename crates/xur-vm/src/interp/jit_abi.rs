@@ -1205,6 +1205,41 @@ extern "C" fn build_collection(
     }
 }
 
+/// A list literal with a written element type, built as the interpreter
+/// builds one (`Interp::typed_list`: each item checked, an integer retyped).
+///
+/// # Safety
+/// As [`build_collection`]; `elem` is a `*const RtType` the JIT keeps alive.
+#[allow(clippy::too_many_arguments)]
+extern "C" fn build_typed_list(
+    interp: *mut u8,
+    elem: *const u8,
+    args: *const i64,
+    kinds: *const u32,
+    n: u32,
+    slot: *mut u8,
+    mask: *mut u64,
+    bit: u32,
+    out: *mut u8,
+) -> u8 {
+    // SAFETY: as in `build_collection`; `elem` is a pinned `RtType`.
+    let interp = unsafe { &*(interp as *const Interp) };
+    let elem = unsafe { &*(elem as *const xur_resolve::RtType) };
+    let items = unsafe { rebuild_args(args, kinds, n) };
+    match interp.typed_list(items, elem) {
+        Ok(value) => {
+            // SAFETY: the JIT passes an owned slot + its mask.
+            unsafe { jit_store_slot(slot, mask, bit, value) };
+            1
+        }
+        Err(e) => {
+            // SAFETY: `out` is the caller's result slot; it returns at once.
+            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+            0
+        }
+    }
+}
+
 /// A field assignment `base.field = value`, via `Interp::set_field` — which
 /// returns the *updated* struct (leaving `base` untouched) and raises the
 /// exact no-such-field error. `base` is a borrowed `*const Value`; `value`
@@ -1522,6 +1557,7 @@ pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         (Helper::Closure.name(), closure as *const u8),
         (Helper::BuildRange.name(), build_range as *const u8),
         (Helper::CloneSlot.name(), clone_slot as *const u8),
+        (Helper::BuildTypedList.name(), build_typed_list as *const u8),
         (Helper::StoreCaptures.name(), store_captures as *const u8),
         (Helper::DropValues.name(), drop_values as *const u8),
         (Helper::Project.name(), project as *const u8),

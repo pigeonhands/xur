@@ -311,13 +311,21 @@ impl Jit {
     fn pin_checked_types(&mut self, function: &Function) -> HashMap<*const RtType, *const RtType> {
         let mut pinned = HashMap::new();
         for inst in function.blocks.iter().flat_map(|block| &block.insts) {
-            if let xur_bytecode::InstKind::CheckType { ty, .. } = &inst.kind
-                && analysis::checks_heap_type(ty)
-            {
-                let copy = Box::new(ty.clone());
-                pinned.insert(ty as *const RtType, &*copy as *const RtType);
-                self.checked_types.push(copy);
-            }
+            let ty = match &inst.kind {
+                xur_bytecode::InstKind::CheckType { ty, .. } if analysis::checks_heap_type(ty) => {
+                    ty
+                }
+                // A list literal's written element type, which the VM checks
+                // each item against.
+                xur_bytecode::InstKind::List {
+                    elem: xur_bytecode::LitElem::Written(elem),
+                    ..
+                } => elem,
+                _ => continue,
+            };
+            let copy = Box::new(ty.clone());
+            pinned.insert(ty as *const RtType, &*copy as *const RtType);
+            self.checked_types.push(copy);
         }
         pinned
     }
