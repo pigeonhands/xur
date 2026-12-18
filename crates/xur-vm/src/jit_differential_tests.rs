@@ -1030,3 +1030,26 @@ differential!(
     fn sum(x: Acc, y: Acc) -> i64 { x.total() + y.total() }
     fn main() { std::io::println("{}", sum(Acc { a: 1, b: 2 }, Acc { a: 3, b: 9 })); }"#
 );
+
+differential!(
+    proven_arguments_pass_without_checks,
+    ["outer", "count", "px"],
+    "2 7\n",
+    r#"
+    struct P { x: i64 }
+    struct Holder { p: P, names: [str] }
+    #[jit(always)]
+    fn count(xs: [str]) -> i64 { xs.len() }
+    #[jit(always)]
+    fn px(p: P) -> i64 { p.x }
+    #[jit(always)]
+    fn outer(h: Holder, names: [str]) -> str {
+        // A parameter passed on and a field of the parameter's type: each is
+        // already known to have the type.
+        std::fmt::format("{} {}", count(names), px(h.p))
+    }
+    fn main() {
+        let names = ["a", "b"] as [str];
+        std::io::println("{}", outer(Holder { p: P { x: 7 }, names: names }, names));
+    }"#
+);

@@ -11,7 +11,10 @@
 //!   scalar is already of the parameter's type; a heap value of a type that
 //!   never coerces (a string, list, …) is checked as it is passed; one that may
 //!   need coercing (a struct, enum or `record`) goes through the callee's
-//!   wrapper instead, which can store the coerced value.
+//!   wrapper instead, which can store the coerced value. An argument whose
+//!   declared type in the caller is the parameter's type (a parameter passed
+//!   on, a field of that type, a call's declared result) needs no check at all:
+//!   that type was enforced where the value came from.
 //!
 //! So the callee's body skips its entry checks ([`ParamChecks::entry_count`]).
 
@@ -80,6 +83,7 @@ pub(crate) fn plan(function: &Function, source: &dyn FnSource, types: &[NativeTy
     let mut checks = ParamChecks::default();
     let entry = entry_checks(function);
     checks.entry_count = entry.len();
+    let declared = crate::static_types::declared_types(function, source);
     for (reg, ty) in entry {
         let pinned = checks.pin(ty);
         checks.entry.push((reg, pinned));
@@ -92,7 +96,7 @@ pub(crate) fn plan(function: &Function, source: &dyn FnSource, types: &[NativeTy
             let Some(callee) = source.get(def.as_u32()) else {
                 continue;
             };
-            let call = call_args(&callee, args, types, &mut checks);
+            let call = call_args(&callee, args, types, &declared, &mut checks);
             checks.calls.insert((block_index, inst_index), call);
         }
     }
@@ -104,6 +108,7 @@ fn call_args(
     callee: &Function,
     args: &[xur_bytecode::Reg],
     types: &[NativeTy],
+    declared: &[Option<RtType>],
     checks: &mut ParamChecks,
 ) -> CallArgs {
     let mut arg_checks = Vec::new();
@@ -111,6 +116,10 @@ fn call_args(
         let Some(arg) = args.get(param as usize) else {
             continue;
         };
+        if declared[arg.0 as usize].as_ref() == Some(ty) {
+            // Proven: the caller's value already has the parameter's type.
+            continue;
+        }
         let held = types[arg.0 as usize];
         if !held.is_heap() {
             // A native scalar: inference gave the argument the parameter's own
