@@ -56,6 +56,9 @@ fn stub_main() {
         ctx.window("overlay::draw", |ui| {
             show_esp.set(ui.checkbox(show_esp.get(), "ESP boxes"));
             show_crosshair.set(ui.checkbox(show_crosshair.get(), "crosshair"));
+            if ui.button("stop drawing") {
+                overlay::clear();
+            }
         });
     });
 }

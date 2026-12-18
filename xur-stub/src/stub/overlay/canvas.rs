@@ -1,10 +1,11 @@
 //! `std::stub::overlay`: shapes and text drawn straight onto the game's screen,
 //! under every egui window, such as ESP boxes and labels.
 //!
-//! A script registers one draw function with `draw`. The `egui::run` frame
-//! loop calls it each frame on the script thread, just before the egui
-//! function, with a [`Canvas`] on that frame's egui context: the render thread
-//! waits for the script meanwhile, so the shapes land in the same frame.
+//! A script registers one draw function with `draw` (a later call replaces it;
+//! `clear` removes it). The `egui::run` frame loop calls it each frame on the
+//! script thread, just before the egui function, with a [`Canvas`] on that
+//! frame's egui context: the render thread waits for the script meanwhile, so
+//! the shapes land in the same frame.
 
 use std::sync::Mutex;
 
@@ -217,6 +218,9 @@ fn register_draw(m: &mut ModuleBuilder<'_>) {
         }
         *DRAW.lock().unwrap_or_else(|e| e.into_inner()) = Some(draw.clone());
         Ok(Value::Unit)
+    });
+    m.function("clear", || {
+        *DRAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
     });
 }
 
