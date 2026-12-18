@@ -28,6 +28,10 @@ impl ConvertCx for Interp<'_> {
         let handle: std::sync::Arc<dyn xur_runtime::convert::CallHandle> = shared;
         Some(handle)
     }
+
+    fn type_args(&self) -> &[TypeRef] {
+        &self.native_type_args
+    }
 }
 
 impl Context for Interp<'_> {
@@ -67,10 +71,6 @@ impl Context for Interp<'_> {
 
     fn display(&self, value: &Value) -> String {
         self.display_value(value)
-    }
-
-    fn type_args(&self) -> &[TypeRef] {
-        &self.native_type_args
     }
 
     fn call(&mut self, callee: &Value, args: &[Value]) -> RunResult<Value> {

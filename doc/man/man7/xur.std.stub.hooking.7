@@ -117,8 +117,10 @@ the original and then act on its result. The untyped counterpart is
 .BR original_builder .
 Mirrors
 .BR native::bind_at .
-Raises on a missing/invalid turbofish. The hook must be kept alive while the
-returned caller is used.
+Raises on a missing/invalid turbofish. The trampoline lives in the stub's
+static hook arena, so the returned caller stays valid even after the
+.B Hook
+is dropped.
 .TP
 .B original_builder() -> Result<Builder, HookError>
 A dynamic

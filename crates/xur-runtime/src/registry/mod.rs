@@ -49,7 +49,7 @@ use xur_span::{Span, Symbol};
 
 use crate::convert::{Builder, ConvertCx, reflect_error};
 use crate::value::NativeObject;
-use crate::{AdtInfo, BuiltinType, RunResult, RuntimeError, TypeDesc, TypeRef, Value};
+use crate::{AdtInfo, BuiltinType, RunResult, RuntimeError, TypeDesc, Value};
 
 pub use builder::{
     BuiltinBuilder, ElemHint, ModuleBuilder, ReturnHint, Returns, TypeBuilder, XurType,
@@ -70,9 +70,8 @@ pub trait Context: ConvertCx {
     fn import(&mut self, path: &str) -> RunResult<Value>;
     /// Formats `value` as `{}` does in format strings.
     fn display(&self, value: &Value) -> String;
-    /// The generic arguments the native function was called with, as in
-    /// `type_name::<T>()`.
-    fn type_args(&self) -> &[TypeRef];
+    // `type_args` is inherited from `ConvertCx` (so `FromArg` conversions, which
+    // only see `&dyn ConvertCx`, can read a turbofish too).
     /// Writes `text` to the program's standard output.
     fn print(&mut self, text: &str) -> RunResult<()>;
     /// Writes `text` to the program's standard error. By default this is the

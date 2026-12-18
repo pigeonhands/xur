@@ -36,11 +36,11 @@ fn main() -> Result<()> {
 
     // size_t strlen(const char *s): the `str` maps to a C-string pointer, the
     // `u64` return to an unsigned word.
-    let strlen = libc.bind::<fn(str) -> u64>("strlen");
+    let strlen = libc.bind::<fn(str) -> u64>("strlen")?;
     io::println("strlen(\"hello\") = {}", strlen.call("hello"));
 
     // int abs(int x).
-    let abs = libc.bind::<fn(i32) -> i32>("abs");
+    let abs = libc.bind::<fn(i32) -> i32>("abs")?;
     io::println("abs(-42) = {}", abs.call(-42));
     io::println("  abs has signature {}", abs.signature());
 

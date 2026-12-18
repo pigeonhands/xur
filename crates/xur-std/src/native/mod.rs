@@ -45,6 +45,8 @@ use std::sync::{Arc, Mutex};
 
 use facet::Facet;
 use xur_resolve::RtType;
+use xur_runtime::convert::ConvertCx;
+use xur_runtime::marshal::{FromArg, Raise};
 use xur_runtime::registry::RawSig;
 use xur_runtime::{Context, FloatValue, IntValue, Registry, RunResult, RuntimeError, Value};
 
@@ -189,14 +191,6 @@ fn from_native(v: ffi::Value) -> Value {
     }
 }
 
-/// Clones the `Lib` out of a receiver value (first arg of a raw method).
-fn lib_of(v: &Value) -> Option<ffi::Library> {
-    match v {
-        Value::Native(o) => o.with::<Lib, _>(|l| l.0.clone()),
-        _ => None,
-    }
-}
-
 /// Maps a xur [`RtType`] (from a `bind::<fn(..) -> ..>` turbofish) to the native
 /// C [`Type`](ffi::Type) it marshals as, mirroring [`to_native`]/[`from_native`]
 /// (a `str`/`bytes`/`*T` is passed as a pointer, a `bool` as an `i32`).
@@ -265,6 +259,62 @@ pub fn func_at_addr(addr: usize, params: &[RtType], ret: &RtType) -> Result<Func
     Ok(Func(func))
 }
 
+/// A typed callable [`Func`] for a resolved library symbol: like [`func_at_addr`]
+/// but resolving `name` in `lib` first. Shared by the `bind` method.
+fn func_in_lib(
+    lib: &ffi::Library,
+    name: &str,
+    params: &[RtType],
+    ret: &RtType,
+) -> Result<Func, String> {
+    let mut fb = lib.function(name).map_err(|e| e.to_string())?;
+    for p in params {
+        fb = fb.arg(rt_to_native_type(p).map_err(|e| e.to_string())?);
+    }
+    let func = fb
+        .ret(rt_to_native_type(ret).map_err(|e| e.to_string())?)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(Func(func))
+}
+
+/// A function signature supplied by a `::<fn(A, ..) -> R>` turbofish, read from
+/// the call's type arguments rather than a value argument. As a function/method
+/// parameter it is *injected* — the caller passes no value for it — which is
+/// what lets `bind`/`bind_at`/`Hook.original_fn` take a signature turbofish and
+/// still be ordinary typed functions instead of `raw`.
+pub struct FnSig {
+    /// The parameter types, in order.
+    pub params: Vec<RtType>,
+    /// The return type.
+    pub ret: RtType,
+}
+
+impl FromArg for FnSig {
+    // Injected, not consumed from the argument list: it reads the turbofish.
+    const REQUIRED: bool = false;
+    fn type_desc() -> TypeDesc {
+        // Shown as a bare function type `fn` — it is the `fn(..) -> ..` turbofish,
+        // supplied as a type argument rather than a value.
+        TypeDesc::Callback {
+            ret: Box::new(TypeDesc::Unknown),
+        }
+    }
+    fn from_arg(cx: &dyn ConvertCx, _value: Option<&Value>) -> RunResult<Self> {
+        let (params, ret) = cx
+            .type_args()
+            .first()
+            .and_then(|t| t.fn_signature())
+            .ok_or_else(|| {
+                RuntimeError::new("needs a function-type turbofish, e.g. ::<fn(A, ..) -> R>")
+            })?;
+        Ok(FnSig {
+            params: params.to_vec(),
+            ret: ret.clone(),
+        })
+    }
+}
+
 /// Shared body of `call` / `call_variadic`: marshal the trailing args against
 /// the function's fixed parameter types and invoke it.
 fn do_call(args: &[Value], variadic: bool) -> RunResult<Value> {
@@ -329,73 +379,29 @@ pub(crate) fn register(registry: &Registry) {
     m.named_function("at", &["addr"], |addr: i64| -> Builder {
         builder_at_addr(addr as usize)
     })
-    .raw_function_sig(
+    .named_function(
         "bind_at",
-        RawSig::new()
-            .param("addr", TypeDesc::of::<i64>())
-            .returns(TypeDesc::of::<Func>()),
-        |cx: &mut dyn Context, args: &[Value]| -> RunResult<Value> {
-            let Some(Value::Int(addr)) = args.first() else {
-                return Err(RuntimeError::new(
-                    "bind_at(addr): `addr` must be an integer",
-                ));
-            };
-            let addr = addr
-                .to_usize()
-                .ok_or_else(|| RuntimeError::new("addr out of range"))?;
-            let (params, ret) = cx
-                .type_args()
-                .first()
-                .and_then(|t| t.fn_signature())
-                .ok_or_else(|| {
-                    RuntimeError::new(
-                        "bind_at::<fn(A, ..) -> R>(addr): needs a function-type turbofish",
-                    )
-                })?;
-            let func = func_at_addr(addr, params, ret).map_err(RuntimeError::new)?;
-            xur_runtime::convert::into_value(cx, func)
+        &["addr", "signature"],
+        |addr: i64, sig: FnSig| -> Raise<Func> {
+            Raise(func_at_addr(addr as usize, &sig.params, &sig.ret).map_err(RuntimeError::new))
         },
     );
 
     {
         let mut lib = m.ty::<Lib>();
-        // Typed form: the signature is the `fn(..) -> ..` turbofish, read from
-        // `cx.type_args()` (carried through structured since the turbofish-types
-        // change). Each param/return `RtType` maps to a native `Type`, so the
-        // call site needs no `.arg()`/`.ret()` chain. Raw, because it needs the
-        // `Context` for the type args; raises on a missing symbol or a type with
-        // no FFI representation.
-        lib.raw_method_sig(
+        // Typed form: the signature is the `fn(..) -> ..` turbofish, injected as a
+        // `FnSig` parameter (read from the call's type arguments). Each param and
+        // the return `RtType` maps to a native `Type`, so the call site needs no
+        // `.arg()`/`.ret()` chain. Sugar for `function(name)?.arg(..).ret(..).build()`,
+        // so it returns the same recoverable `Result` that chain does (a missing
+        // symbol or an un-representable type is an `Err` a script can handle); a
+        // *malformed* turbofish (missing, or not a `fn(..) -> ..`) is a bug and
+        // raises earlier, in `FnSig`'s own argument conversion.
+        lib.named_method(
             "bind",
-            RawSig::new()
-                .param("name", TypeDesc::STR)
-                .returns(TypeDesc::of::<Func>()),
-            |cx: &mut dyn Context, args: &[Value]| -> RunResult<Value> {
-                let lib = lib_of(&args[0])
-                    .ok_or_else(|| RuntimeError::new("the receiver is not a native Library"))?;
-                let Some(Value::Str(name)) = args.get(1) else {
-                    return Err(RuntimeError::new("bind(name): `name` must be a string"));
-                };
-                let (params, ret) = cx
-                    .type_args()
-                    .first()
-                    .and_then(|t| t.fn_signature())
-                    .ok_or_else(|| {
-                        RuntimeError::new(
-                            "bind::<fn(A, ..) -> R>(name): needs a function-type turbofish",
-                        )
-                    })?;
-                let mut fb = lib
-                    .function(&**name)
-                    .map_err(|e| RuntimeError::new(e.to_string()))?;
-                for p in params {
-                    fb = fb.arg(rt_to_native_type(p)?);
-                }
-                let func = fb
-                    .ret(rt_to_native_type(ret)?)
-                    .build()
-                    .map_err(|e| RuntimeError::new(e.to_string()))?;
-                xur_runtime::convert::into_value(cx, Func(func))
+            &["name", "signature"],
+            |l: &Lib, name: xur_runtime::XurStr, sig: FnSig| -> Result<Func, String> {
+                func_in_lib(&l.0, &name, &sig.params, &sig.ret)
             },
         )
         .named_method(

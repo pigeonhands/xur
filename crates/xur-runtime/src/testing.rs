@@ -55,6 +55,10 @@ impl ConvertCx for TestCx<'_> {
     fn registry(&self) -> &Registry {
         self.registry
     }
+
+    fn type_args(&self) -> &[TypeRef] {
+        &self.type_args
+    }
 }
 
 impl Context for TestCx<'_> {
@@ -71,10 +75,6 @@ impl Context for TestCx<'_> {
             Value::Float(f) => f.to_string(),
             other => format!("{other:?}"),
         }
-    }
-
-    fn type_args(&self) -> &[TypeRef] {
-        &self.type_args
     }
 
     fn print(&mut self, text: &str) -> RunResult<()> {

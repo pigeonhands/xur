@@ -40,6 +40,16 @@ pub trait ConvertCx {
     fn call_handle(&self) -> Option<Arc<dyn CallHandle>> {
         None
     }
+    /// The generic arguments the native call was made with, as in
+    /// `type_name::<T>()` or a turbofish such as `bind::<fn(..) -> ..>`. Empty for
+    /// contexts without a running interpreter (conversion/test harnesses). Lets a
+    /// typed argument read the turbofish during its own conversion, which only
+    /// sees `&dyn ConvertCx` (e.g. [`FromArg`](crate::marshal::FromArg) types that
+    /// carry a signature). The richer [`Context`](crate::registry::Context)
+    /// inherits this.
+    fn type_args(&self) -> &[crate::TypeRef] {
+        &[]
+    }
 }
 
 /// A thread-safe handle for invoking a xur callable (`Value::Fn`/closure) outside

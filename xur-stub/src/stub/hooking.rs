@@ -21,9 +21,9 @@ use std::ffi::CString;
 use std::sync::Mutex;
 
 use facet::Facet;
-use xur_runtime::registry::{Context, RawSig};
-use xur_runtime::{OneOf, Registry, RuntimeError, TypeDesc, Value, XurCallback, one_of};
-use xur_std::native::{Builder, Func, builder_at_addr, func_at_addr};
+use xur_runtime::marshal::Raise;
+use xur_runtime::{OneOf, Registry, RuntimeError, XurCallback, one_of};
+use xur_std::native::{Builder, FnSig, Func, builder_at_addr, func_at_addr};
 
 use super::native_hook;
 
@@ -299,26 +299,17 @@ pub(crate) fn register(registry: &Registry) {
         // result. Two forms, mirroring `std::native`: typed (the signature is a
         // `fn(..) -> ..` turbofish) and dynamic (a `Builder` to describe the
         // signature at runtime). The trampoline lives in the stub's static hook
-        // arena, so the returned caller stays valid even after the Hook is dropped.
-        ty.raw_method_sig(
+        // arena and `Hook` has no revert-on-drop, so the returned caller stays
+        // valid even after the `Hook` handle is dropped.
+        ty.named_method(
             "original_fn",
-            RawSig::new().returns(TypeDesc::of::<Func>()),
-            |cx: &mut dyn Context, args: &[Value]| -> Result<Value, RuntimeError> {
-                let [this] = args else {
-                    return Err(RuntimeError::new("`original_fn` takes no arguments"));
+            &["signature"],
+            |h: &XurHook, sig: FnSig| -> Raise<Func> {
+                let addr = match h.0.lock() {
+                    Ok(g) => g.original_function().as_ptr() as usize,
+                    Err(_) => return Raise(Err(RuntimeError::new("hook lock poisoned"))),
                 };
-                let addr = hook_original_addr(this)?;
-                let (params, ret) = cx
-                    .type_args()
-                    .first()
-                    .and_then(|t| t.fn_signature())
-                    .ok_or_else(|| {
-                        RuntimeError::new(
-                            "original_fn::<fn(A, ..) -> R>(): needs a function-type turbofish",
-                        )
-                    })?;
-                let func = func_at_addr(addr, params, ret).map_err(RuntimeError::new)?;
-                xur_runtime::convert::into_value(cx, func)
+                Raise(func_at_addr(addr, &sig.params, &sig.ret).map_err(RuntimeError::new))
             },
         )
         .method(
@@ -355,18 +346,4 @@ pub(crate) fn register(registry: &Registry) {
             g.hook.clone()
         });
     });
-}
-
-/// The trampoline (original-function) address of the `XurHook` in `v`, for the
-/// `original_fn`/`original_builder` methods (which take their receiver raw).
-fn hook_original_addr(v: &Value) -> Result<usize, RuntimeError> {
-    let Value::Native(o) = v else {
-        return Err(RuntimeError::new("the receiver is not a Hook"));
-    };
-    o.with::<XurHook, _>(|h| {
-        h.0.lock()
-            .map(|g| g.original_function().as_ptr() as usize)
-            .map_err(|_| RuntimeError::new("hook lock poisoned"))
-    })
-    .ok_or_else(|| RuntimeError::new("the receiver is not a Hook"))?
 }

@@ -8,7 +8,7 @@ use std::native;
 let libc = native::open("libc.so.6")?;
 
 // typed: the signature is the turbofish
-let strlen = libc.bind::<fn(str) -> u64>("strlen");
+let strlen = libc.bind::<fn(str) -> u64>("strlen")?;
 io::println("{}", strlen.call("hello"));   // 5
 
 // dynamic: the signature is built at runtime
@@ -70,23 +70,37 @@ with no library symbol \(em e.g. a hook trampoline from
 The dynamic form of a bare-address caller.
 .TP
 .B bind_at::<fn(A, ..) -> R>(addr: int) -> Function
-As
-.BR bind ,
-but for a bare code address rather than a resolved symbol: the signature is the
-turbofish. The typed form of a bare-address caller. The caller guarantees
+The typed form of a bare-address caller: like
+.B bind
+but for a bare code address rather than a resolved symbol, with the signature
+given in the turbofish. The caller guarantees
 .I addr
 is a function matching the declared signature and convention (unsound otherwise,
-as in any FFI).
+as in any FFI). Unlike
+.BR bind ,
+it returns the
+.B Function
+directly and
+.I raises
+on failure: a bare address has no \(lqnot found\(rq to recover from, so every
+failure \(em a malformed turbofish, an un-representable type, a bad signature \(em
+is a bug.
 .SH "Library METHODS"
 .TP
-.B bind::<fn(A, ..) -> R>(name: str) -> Function
+.B bind::<fn(A, ..) -> R>(name: str) -> Result<Function>
 Resolve
 .I name
 with the signature given in the turbofish, mapping each parameter and the
 return type to its native C type (a
 .B str
-passes as a pointer). The one-liner form; raises if the symbol is missing or a
-type has no FFI representation.
+passes as a pointer). The one-liner equivalent of
+.B function(name)?.arg(..).ret(..).build()
+\(em and like that chain it returns
+.B Err
+for a missing symbol or an un-representable type. A malformed turbofish (missing,
+or not a
+.BR "fn(..) -> .." )
+is a bug and raises instead.
 .TP
 .B function(name: str) -> Result<Builder>
 Resolve the symbol
