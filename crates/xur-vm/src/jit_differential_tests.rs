@@ -1,6 +1,7 @@
 //! Differential tests for the JIT: each program runs twice, once with its
-//! `#[jit(always)]` functions compiled and once with them interpreted
-//! (`#[jit(never)]`), and must print the same output and raise the same error.
+//! `#[jit(always)]` functions (and any hot closure) compiled and once with
+//! nothing compiled (`#![disable_jit]`), and must print the same output and
+//! raise the same error.
 //!
 //! Each case also names the functions that must compile, so a silent fallback
 //! to the interpreter can't make a case pass without testing the JIT.
@@ -86,7 +87,11 @@ fn run_program_here(src: &str) -> RunOutcome {
 /// every function in `must_compile` was compiled; returns the printed output.
 fn same_compiled_and_interpreted(src: &str, must_compile: &[&str]) -> String {
     let compiled = run_program(src);
-    let interpreted = run_program(&src.replace("#[jit(always)]", "#[jit(never)]"));
+    // `#![disable_jit]` also stops hot closures and functions compiling.
+    let interpreted = run_program(&format!(
+        "#![disable_jit]\n{}",
+        src.replace("#[jit(always)]", "#[jit(never)]")
+    ));
     assert!(
         interpreted.events.is_empty(),
         "the interpreted run compiled something: {:?}",
@@ -1163,4 +1168,107 @@ differential!(
         build(n - 1, out)
     }
     fn main() { std::io::println("{}", build(3, [] as [i64])); }"#
+);
+
+// ---- closures ---------------------------------------------------------------
+
+differential!(
+    closures_with_scalar_and_heap_captures,
+    ["main::closure#0", "main::closure#1", "main::closure#2"],
+    "19900 40800 500\n",
+    r#"
+    fn main() {
+        let k = 5;
+        let scale = 2.5;
+        let name = "xur";
+        let add = |x: i64| x + k;
+        let named = |n: i64| name.len() + n * 2;
+        let mul = |y: f64| y * scale;
+        let a = 0;
+        let b = 0;
+        let f = 0.0;
+        for i in 0..200 { a = a + add(i) - k; b = b + named(i) - 3 + k; f = f + mul(1.0); }
+        std::io::println("{} {} {}", a, b, f);
+    }"#
+);
+
+differential!(
+    a_closure_calling_functions_and_nesting_closures,
+    [
+        "main::closure#0",
+        "main::closure#0::closure#0",
+        "twice",
+        "apply"
+    ],
+    "40400\n",
+    r#"
+    fn twice(x: i64) -> i64 { x * 2 }
+    fn apply(f: fn(i64) -> i64, x: i64) -> i64 { f(x) }
+    fn main() {
+        let k = 3;
+        let outer = |x: i64| { let inner = |y: i64| twice(y) + k; apply(inner, x) };
+        let t = 0;
+        for i in 0..200 { t = t + outer(i); }
+        std::io::println("{}", t);
+    }"#
+);
+
+differential!(
+    a_closure_assigning_its_capture_stays_interpreted,
+    [],
+    "200 20100\n",
+    r#"
+    fn main() {
+        let count = 0;
+        let bump = || { count = count + 1; count };
+        let t = 0;
+        for i in 0..200 { t = t + bump(); }
+        std::io::println("{} {}", count + 200, t);
+    }"#
+);
+
+differential!(
+    a_closure_reused_with_other_capture_types,
+    ["make::closure#0"],
+    "690 s7 17\n",
+    r#"
+    fn make(k: _) -> fn(i64) -> str { |x: i64| std::fmt::format("{}{}", k, x) }
+    fn main() {
+        let ints = make(1);
+        let t = 0;
+        for i in 0..200 { t = t + ints(i).len(); }
+        // The same code with a string capture: the compiled code expects an
+        // int, so this call is interpreted.
+        let strs = make("s");
+        std::io::println("{} {} {}", t, strs(7), ints(7));
+    }"#
+);
+
+differential!(
+    a_compiled_closure_that_raises,
+    ["main::closure#0"],
+    "3000\n",
+    r#"
+    fn main() {
+        let xs = [10, 20] as [i64];
+        let at = |i: i64| xs[i];
+        let t = 0;
+        for i in 0..200 { t = t + at(i % 2); }
+        std::io::println("{}", t);
+        std::io::println("{}", at(5));
+    }"#
+);
+
+differential!(
+    closures_called_by_native_code,
+    ["main::closure#0"],
+    "300 605\n",
+    r#"
+    fn main() {
+        let offset = 7;
+        let xs = [] as [i64];
+        for i in 0..300 { xs.push(i); }
+        let ys = xs.map(|x: i64| x * 2 + offset);
+        std::io::println("{} {}", ys.len(), ys[299]);
+    }"#
 );

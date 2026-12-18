@@ -28,7 +28,12 @@ enum Declared {
 /// none (or it is unclear).
 pub(crate) fn declared_types(function: &Function, source: &dyn FnSource) -> Vec<Option<RtType>> {
     let mut types = vec![Declared::Unseen; function.registers as usize];
-    for (reg, ty) in function.param_types.iter().enumerate() {
+    // A closure's captures come first; their types aren't declared.
+    for capture in types.iter_mut().take(function.captures as usize) {
+        *capture = Declared::Unknown;
+    }
+    for (index, ty) in function.param_types.iter().enumerate() {
+        let reg = function.captures as usize + index;
         types[reg] = match ty {
             Some(ty) if *ty != RtType::Any => Declared::Known(ty.clone()),
             _ => Declared::Unknown,
@@ -139,7 +144,7 @@ fn definition(
 
 /// Every register `inst` writes. Exhaustive on purpose: a register written by
 /// an instruction this misses could keep a declared type it no longer has.
-fn defined_registers(inst: &InstKind) -> Vec<usize> {
+pub(crate) fn defined_registers(inst: &InstKind) -> Vec<usize> {
     match inst {
         InstKind::Const { dst, .. }
         | InstKind::Copy { dst, .. }

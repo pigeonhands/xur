@@ -84,6 +84,9 @@ struct Shared {
     /// tried and couldn't (so we don't retry and just interpret).
     #[cfg(feature = "jit")]
     jit_code: RwLock<HashMap<DefId, Option<Arc<xur_jit::CompiledFn>>>>,
+    /// Compiled closure bodies, by code (see [`interp::closure_jit`]).
+    #[cfg(feature = "jit")]
+    closure_jit: Mutex<interp::closure_jit::ClosureJitTable>,
     /// Whether a function with no `#[jit]` attribute is auto-compiled once it
     /// becomes hot (see [`Interp::jit_decide`]). On unless `XUR_JIT=off`,
     /// `#![disable_auto_jit]`, or `#![disable_jit]`; explicit
@@ -148,6 +151,8 @@ impl Vm {
             ),
             #[cfg(feature = "jit")]
             jit_code: RwLock::new(HashMap::new()),
+            #[cfg(feature = "jit")]
+            closure_jit: Mutex::new(HashMap::new()),
             #[cfg(feature = "jit")]
             adaptive_jit: std::env::var("XUR_JIT").as_deref() != Ok("off")
                 && !auto_jit_off
@@ -590,6 +595,20 @@ impl Shared {
     /// The terminal JIT decision already cached for `def`: `Some(Some(c))` = run
     /// native, `Some(None)` = interpret (decided un-compilable); `None` = not yet
     /// decided (still counting / not seen).
+    #[cfg(feature = "jit")]
+    /// Caches functions compiled as part of another's group (a closure's
+    /// callees), so calling them runs their compiled code.
+    #[cfg(feature = "jit")]
+    fn record_compiled(&self, members: Vec<(u32, xur_jit::CompiledFn)>) {
+        let mut cache = self
+            .jit_code
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        for (def, compiled) in members {
+            cache.insert(DefId::from_u32(def), Some(Arc::new(compiled)));
+        }
+    }
+
     #[cfg(feature = "jit")]
     fn jit_decided(&self, def: DefId) -> Option<Option<Arc<xur_jit::CompiledFn>>> {
         self.jit_code

@@ -20,8 +20,9 @@ pub enum JitOutcome {
 pub struct JitEvent {
     /// The function's resolved path, e.g. `mymod::fib`.
     pub name: String,
-    /// Its definition id as a raw number (stable within one run).
-    pub def: u32,
+    /// Its definition id as a raw number (stable within one run); `None` for a
+    /// closure body, which has none.
+    pub def: Option<u32>,
     /// What the JIT decided for it.
     pub outcome: JitOutcome,
 }

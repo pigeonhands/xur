@@ -72,7 +72,7 @@ pub(crate) fn entry_checks(function: &Function) -> Vec<(u32, &RtType)> {
                 value,
                 ty,
                 coerce: false,
-            } if value.0 < function.params => Some((value.0, ty)),
+            } if (value.0 as usize) < crate::analysis::inputs(function) => Some((value.0, ty)),
             _ => None,
         })
         .collect()

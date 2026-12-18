@@ -1,5 +1,7 @@
 //! Executing bytecode.
 
+#[cfg(feature = "jit")]
+pub(crate) mod closure_jit;
 mod exec;
 #[cfg(feature = "jit")]
 pub(crate) mod jit_abi;
@@ -90,6 +92,10 @@ pub(crate) struct Interp<'s> {
     /// the shared `jit_code`.
     #[cfg(feature = "jit")]
     jit_counts: std::collections::HashMap<DefId, u32>,
+    /// What this thread has decided for each closure's code (see
+    /// [`closure_jit`]).
+    #[cfg(feature = "jit")]
+    closure_jit: std::collections::HashMap<usize, closure_jit::ClosureDecision>,
     /// What `receiver.method()` resolved to, by receiver type and name.
     pub(crate) method_cache: MethodCache,
     /// Native functions already fetched from the registry, by id.
@@ -181,6 +187,8 @@ impl<'s> Interp<'s> {
             jit_cache: None,
             #[cfg(feature = "jit")]
             jit_counts: std::collections::HashMap::new(),
+            #[cfg(feature = "jit")]
+            closure_jit: std::collections::HashMap::new(),
             method_cache: MethodCache::default(),
             native_fns: NativeFns::default(),
         }
@@ -477,6 +485,20 @@ impl<'s> Interp<'s> {
             .downcast::<Function>()
             .map_err(|_| RuntimeError::new("this closure was created by another engine"))?;
         let captures = lock(&closure.captures).clone();
+        // A hot closure runs as compiled code, with its captures then its
+        // arguments as inputs. A compiled closure never assigns a capture, so
+        // there is nothing to write back.
+        #[cfg(feature = "jit")]
+        if closure.type_args.is_empty()
+            && let Some(compiled) = self.closure_jit_decide(&function, &captures)
+        {
+            let inputs: Vec<Value> = captures.into_iter().chain(args.iter().cloned()).collect();
+            let result = self.run_compiled(&compiled.code, &function, &inputs);
+            if let Some(regs) = self.last_regs.take() {
+                self.recycle_regs(regs);
+            }
+            return result;
+        }
         let num_captures = captures.len();
         let result = self.run(&function, captures, args, closure.type_args.clone());
         if let Some(mut frame_regs) = self.last_regs.take() {

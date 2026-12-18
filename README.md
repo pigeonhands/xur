@@ -803,7 +803,10 @@ and shifts, `f64` arithmetic and comparisons, control flow (loops, branches),
 and direct calls to statically-known functions — including self- and mutual
 recursion, compiled as direct native calls. On a tight integer loop that's
 ~100×+ faster than interpreting, and recursive `fib` runs native too (see
-`benchmark/jit/`). Float `%`, `f32`, closures, and heap values still interpret.
+`benchmark/jit/`). Heap values (strings, lists, structs, enums) compile as
+opaque values passed back to the VM. A closure's body compiles once it is hot,
+for the types its captures hold then; a call whose captures have changed type
+interprets, as does a closure that assigns a captured variable.
 
 ## License
 

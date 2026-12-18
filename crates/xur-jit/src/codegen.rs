@@ -344,7 +344,7 @@ pub(crate) fn build_inner(
         }
         // The argument block params follow interp + err_out; copy them out
         // before the mutating `def_var` loop.
-        let nparams = function.params as usize;
+        let nparams = analysis.params.len();
         let params: Vec<Value> = b.block_params(entry)[2..2 + nparams].to_vec();
         for (&var, &arg) in vars.iter().zip(&params) {
             b.def_var(var, arg);

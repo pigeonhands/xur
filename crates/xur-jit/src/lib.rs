@@ -22,7 +22,16 @@
 //! function and pulls in the transitive set of compilable functions it calls
 //! directly (via a [`FnSource`]), so calls between them become direct native
 //! calls with no VM re-entry. A call to a function that isn't compilable falls
-//! back to the runtime trampoline. See [`analysis`] for the kernel/type check
+//! back to the runtime trampoline.
+//!
+//! A closure body compiles the same way through [`Jit::compile_closure`], as
+//! the entry of a group under an id no function has. Its inputs are its
+//! captured values (in registers `0..captures`) and then its parameters.
+//! Captures have no declared types, so the caller gives the types they hold,
+//! and must check a closure's captures still match before running its code.
+//! A closure that assigns one of its captures stays interpreted.
+//!
+//! See [`analysis`] for the kernel/type check
 //! and [`codegen`] for the two-entry (wrapper + inner) codegen and the
 //! runtime-helper ABI ([`Helper`]).
 
@@ -38,6 +47,8 @@ mod static_types;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+use crate::analysis::NativeTy;
 
 use cranelift::prelude::*;
 use cranelift_jit::{JITBuilder, JITModule};
@@ -152,6 +163,57 @@ impl ValueLayout {
             result_size: std::mem::size_of::<CallResult>() as u32,
             result_align: std::mem::align_of::<CallResult>() as u32,
         }
+    }
+}
+
+/// The id a closure body is compiled under: it has no `DefId`, and real ones
+/// are dense from 0, so the top of the range is free.
+const CLOSURE_ENTRY: u32 = u32::MAX;
+
+/// A compiled closure body, with the functions it calls that were compiled
+/// with it (by `DefId` index, as [`Jit::compile_group`] returns them).
+pub struct CompiledClosure {
+    pub closure: CompiledFn,
+    pub callees: Vec<(u32, CompiledFn)>,
+}
+
+/// A [`FnSource`] that also has a closure body, under [`CLOSURE_ENTRY`].
+struct ClosureSource<'a> {
+    outer: &'a dyn FnSource,
+    body: Arc<Function>,
+}
+
+impl FnSource for ClosureSource<'_> {
+    fn get(&self, def: u32) -> Option<Arc<Function>> {
+        if def == CLOSURE_ENTRY {
+            Some(Arc::clone(&self.body))
+        } else {
+            self.outer.get(def)
+        }
+    }
+
+    fn signature(&self, def: u32) -> Option<Arc<Function>> {
+        if def == CLOSURE_ENTRY {
+            Some(Arc::clone(&self.body))
+        } else {
+            self.outer.signature(def)
+        }
+    }
+
+    fn name(&self, def: u32) -> String {
+        if def == CLOSURE_ENTRY {
+            self.body.name.clone()
+        } else {
+            self.outer.name(def)
+        }
+    }
+
+    fn adt_field_types(&self, ctor: u32) -> Vec<Option<RtType>> {
+        self.outer.adt_field_types(ctor)
+    }
+
+    fn field_type(&self, adt: u32, field: xur_span::Symbol) -> Option<RtType> {
+        self.outer.field_type(adt, field)
     }
 }
 
@@ -270,21 +332,70 @@ impl Jit {
         entry: u32,
         source: &dyn FnSource,
     ) -> Result<Vec<(u32, CompiledFn)>, JitError> {
-        let result = self.compile_group_inner(entry, source);
+        self.compile_and_report(entry, source, &[])
+    }
+
+    /// Compiles the closure body `body` for captured values of `capture_types`
+    /// (each a value's own type, `None` for a heap value), with the functions
+    /// it calls directly. The compiled code expects captures of exactly those
+    /// types: the caller checks a closure's captures still match before
+    /// running it.
+    ///
+    /// Reports to the installed [`JitEmitter`] sink as
+    /// [`compile_group`](Self::compile_group) does, with no `def` for the
+    /// closure itself.
+    pub fn compile_closure(
+        &mut self,
+        body: &Arc<Function>,
+        capture_types: &[Option<RtType>],
+        source: &dyn FnSource,
+    ) -> Result<CompiledClosure, JitError> {
+        let captures: Vec<NativeTy> = capture_types
+            .iter()
+            .map(|ty| {
+                ty.as_ref()
+                    .and_then(analysis::native_ty)
+                    .unwrap_or(NativeTy::Heap)
+            })
+            .collect();
+        let overlay = ClosureSource {
+            outer: source,
+            body: Arc::clone(body),
+        };
+        let mut members = self.compile_and_report(CLOSURE_ENTRY, &overlay, &captures)?;
+        let at = members
+            .iter()
+            .position(|(def, _)| *def == CLOSURE_ENTRY)
+            .expect("the entry is always a member of its group");
+        let (_, closure) = members.swap_remove(at);
+        Ok(CompiledClosure {
+            closure,
+            callees: members,
+        })
+    }
+
+    fn compile_and_report(
+        &mut self,
+        entry: u32,
+        source: &dyn FnSource,
+        entry_captures: &[NativeTy],
+    ) -> Result<Vec<(u32, CompiledFn)>, JitError> {
+        let result = self.compile_group_inner(entry, source, entry_captures);
+        let event_def = |def: u32| (def != CLOSURE_ENTRY).then_some(def);
         if self.emitter.is_enabled() {
             match &result {
                 Ok(members) => {
                     for (def, _) in members {
                         self.emitter.emit(&JitEvent {
                             name: source.name(*def),
-                            def: *def,
+                            def: event_def(*def),
                             outcome: JitOutcome::Compiled,
                         });
                     }
                 }
                 Err(e) => self.emitter.emit(&JitEvent {
                     name: source.name(entry),
-                    def: entry,
+                    def: event_def(entry),
                     outcome: JitOutcome::Fallback {
                         // The event already names the function; give just why.
                         reason: match e {
@@ -302,8 +413,9 @@ impl Jit {
         &mut self,
         entry: u32,
         source: &dyn FnSource,
+        entry_captures: &[NativeTy],
     ) -> Result<Vec<(u32, CompiledFn)>, JitError> {
-        let group = collect_group(entry, source)?;
+        let group = collect_group(entry, source, entry_captures)?;
         // Hold the bodies for the whole compile (the source borrow ends here).
         let members: Vec<(u32, Arc<Function>)> = group
             .iter()
@@ -323,8 +435,9 @@ impl Jit {
         // `collect_group`, so this is `Some`).
         let analyses: Vec<analysis::Analysis> = members
             .iter()
-            .map(|(_, f)| {
-                analysis::analyze(f, source)
+            .map(|(def, f)| {
+                let captures = if *def == entry { entry_captures } else { &[] };
+                analysis::analyze_with_captures(f, source, captures)
                     .unwrap_or_else(|_| unreachable!("collect_group kept only supported fns"))
             })
             .collect();
@@ -393,7 +506,11 @@ impl Jit {
 /// reaches through direct calls that are themselves compilable. A callee that
 /// can't be fetched or isn't in the kernel is left out (its call sites use the
 /// trampoline). Errors only if `entry` itself isn't compilable.
-fn collect_group(entry: u32, source: &dyn FnSource) -> Result<Vec<u32>, JitError> {
+fn collect_group(
+    entry: u32,
+    source: &dyn FnSource,
+    entry_captures: &[NativeTy],
+) -> Result<Vec<u32>, JitError> {
     let mut group = Vec::new();
     let mut seen = HashSet::new();
     let mut work = vec![entry];
@@ -409,7 +526,8 @@ fn collect_group(entry: u32, source: &dyn FnSource) -> Result<Vec<u32>, JitError
             }
             continue;
         };
-        if let Err(reason) = analysis::analyze(&function, source) {
+        let captures = if def == entry { entry_captures } else { &[] };
+        if let Err(reason) = analysis::analyze_with_captures(&function, source, captures) {
             if def == entry {
                 return Err(JitError::Unsupported {
                     name: function.name.clone(),

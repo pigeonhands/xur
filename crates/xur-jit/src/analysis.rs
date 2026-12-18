@@ -414,14 +414,23 @@ fn returns_unit(function: &Function) -> bool {
     returns > 0
 }
 
-/// The native types of a function's parameters (from their declared types) and
-/// its return value (from the first `Return`). Assumes `types` is from
-/// [`register_types`] for the same function.
-fn signature_types_from(function: &Function, types: &[NativeTy]) -> (Vec<NativeTy>, NativeTy) {
-    let params = function
-        .param_types
+/// The native types of a function's inputs (a closure's captures, then the
+/// parameters from their declared types) and its return value (from the first
+/// `Return`). Assumes `types` is from [`register_types`] for the same function.
+fn signature_types_from(
+    function: &Function,
+    types: &[NativeTy],
+    captures: &[NativeTy],
+) -> (Vec<NativeTy>, NativeTy) {
+    let params = captures
         .iter()
-        .map(|t| param_native_ty(t.as_ref()).unwrap_or(NativeTy::I64))
+        .copied()
+        .chain(
+            function
+                .param_types
+                .iter()
+                .map(|t| param_native_ty(t.as_ref()).unwrap_or(NativeTy::I64)),
+        )
         .collect();
     (params, return_native_ty(function, types))
 }
@@ -433,8 +442,31 @@ fn signature_types_from(function: &Function, types: &[NativeTy]) -> (Vec<NativeT
 /// supports. `f64` values may cross calls (args and results), so a float-using
 /// function may call and be called.
 pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Result<Analysis, Reject> {
-    if function.captures != 0 {
+    analyze_with_captures(function, source, &[])
+}
+
+/// [`analyze`] for a closure body, whose `captures` hold values of the given
+/// native types. A closure's inputs are its captures (registers
+/// `0..captures`) followed by its parameters.
+pub(crate) fn analyze_with_captures(
+    function: &Function,
+    source: &dyn FnSource,
+    captures: &[NativeTy],
+) -> Result<Analysis, Reject> {
+    if function.captures as usize != captures.len() {
         return Err(Reject::Closure);
+    }
+    // A capture assigned in the body must be written back to the closure
+    // after the call, which compiled code doesn't do.
+    for inst in function.blocks.iter().flat_map(|block| &block.insts) {
+        if let Some(&reg) = crate::static_types::defined_registers(&inst.kind)
+            .iter()
+            .find(|&&reg| reg < captures.len())
+        {
+            return Err(Reject::CaptureAssigned {
+                register: reg as u32,
+            });
+        }
     }
     if (function.params as usize) != function.param_types.len() {
         return Err(Reject::ParamCount);
@@ -485,7 +517,7 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Result<Anal
         }
     }
     let casts = find_casts(function);
-    let inferred = register_types(function, source, &casts)?;
+    let inferred = register_types(function, source, &casts, captures)?;
     // An integer literal is a number whatever its uses say: one typed `()` or
     // `bool` (a `return 1` beside a `()` return) would compile to the wrong
     // value.
@@ -748,7 +780,7 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Result<Anal
             return Err(Reject::RangeLoopType);
         }
     }
-    let (params, ret) = signature_types_from(function, &types);
+    let (params, ret) = signature_types_from(function, &types, captures);
     // A heap *return* (`-> str`) is compiled: the inner clones the returned
     // register's `Value` into the result slot (which is the wrapper's `out`,
     // passed in as the inner's `err_out`) and the wrapper skips its boxing step
@@ -848,7 +880,7 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Result<Anal
     // `Copy`-produced one was already rejected above, so anything else is an
     // unhandled producer.
     for (r, t) in types.iter().enumerate() {
-        if t.is_heap() && r >= function.params as usize && heap_slots[r].is_none() {
+        if t.is_heap() && r >= inputs(function) && heap_slots[r].is_none() {
             return Err(Reject::UnownedHeapValue { register: r as u32 });
         }
     }
@@ -908,11 +940,16 @@ fn register_types(
     function: &Function,
     source: &dyn FnSource,
     casts: &HashMap<u32, Cast>,
+    captures: &[NativeTy],
 ) -> Result<Vec<Option<NativeTy>>, Reject> {
     let n = function.registers as usize;
     let mut types: Vec<Option<NativeTy>> = vec![None; n];
+    for (reg, ty) in captures.iter().enumerate() {
+        types[reg] = Some(*ty);
+    }
     for (index, ty) in function.param_types.iter().enumerate() {
-        types[index] = Some(param_native_ty(ty.as_ref()).ok_or(Reject::UntypedParam { index })?);
+        types[captures.len() + index] =
+            Some(param_native_ty(ty.as_ref()).ok_or(Reject::UntypedParam { index })?);
     }
     let ret_native = function.ret_type.as_ref().and_then(native_ty);
     // Each callee's result type, worked out once: an untyped callee's comes
@@ -1178,6 +1215,12 @@ fn find_casts(function: &Function) -> HashMap<u32, Cast> {
         }
     }
     casts
+}
+
+/// How many registers a call fills before the body runs: a closure's captures,
+/// then the parameters.
+pub(crate) fn inputs(function: &Function) -> usize {
+    (function.captures + function.params) as usize
 }
 
 /// The `DefId` indices this function calls directly (each `CallStatic` names

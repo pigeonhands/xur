@@ -1,10 +1,20 @@
-// Closures compile under the JIT. A `|..| ..` literal is a `Closure` that
-// captures the current values of the registers it closes over. The JIT
-// marshals those captures as trampoline cells and the VM builds an owned
-// `closure` value into the function's spill area, resolving the body from the
-// compiled function's own `closures[idx]`. The closure's body runs interpreted
-// when it is later invoked (here, inside `filter`) — only *building* it stays
-// native, so a hot function that builds closures no longer bails wholesale.
+// Closures under the JIT, in two parts.
+//
+// Building one: a `|..| ..` literal in a compiled function is a `Closure`
+// that captures the current values of the registers it closes over. The VM
+// builds the owned `closure` value from the compiled function's own
+// `closures[idx]`, so a function that builds closures still compiles.
+//
+// Running one: a closure's body compiles once it gets hot (100 calls), however
+// it is called: directly, or from native code like `filter`/`map` or a GUI
+// callback. Captured variables have no declared types, so the body compiles
+// for the types its captures hold at that point: `threshold` below becomes a
+// native `i64`. Each call checks its captures still have those types, and
+// runs interpreted if not. A closure that assigns a captured variable
+// (`count = count + 1`) stays interpreted.
+//
+// `xur run --jit-events` names each compiled closure after its parent, e.g.
+// `main::closure#0`.
 //
 // Without the `jit` feature the same code runs in the interpreter, identically.
 
@@ -16,11 +26,35 @@ fn evens(xs: [i64]) -> [i64] {
 
 #[jit(always)]
 fn above(xs: [i64], threshold: i64) -> [i64] {
-    // A capturing closure — `threshold` is captured by value.
+    // A capturing closure: `threshold` is captured by value.
     xs.filter(|x| x > threshold)
+}
+
+fn square(x: i64) -> i64 {
+    x * x
 }
 
 fn main() {
     std::io::println("{}", evens([1, 2, 3, 4, 5, 6])); // [2, 4, 6]
     std::io::println("{}", above([1, 5, 2, 9, 3], 3));  // [5, 9]
+
+    // Hot closures: each body runs 1000 times, so it compiles, with `square`
+    // as a direct call.
+    let offset = 10;
+    let label = "n";
+    let shifted = |x: i64| square(x) + offset;
+    let tagged = |x: i64| label.len() + x;
+    let total = 0;
+    for i in 0..1000 {
+        total = total + shifted(i) + tagged(i);
+    }
+    std::io::println("{}", total); // 333344000
+
+    // A closure called from native code compiles too.
+    let xs = [] as [i64];
+    for i in 0..300 {
+        xs.push(i);
+    }
+    let ys = xs.map(|x: i64| x * 2 + offset);
+    std::io::println("{} {}", ys.len(), ys[299]); // 300 608
 }
