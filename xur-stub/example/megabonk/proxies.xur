@@ -369,10 +369,17 @@ fn enum_entries(cls: il2cpp::Class) -> _ {
     entries
 }
 
-fn load_icons(entries: [EnumEntry], list_obj: il2cpp::Object, enum_field: il2cpp::Field, icon_field: il2cpp::Field) {
+/// Attach each data object in `list_obj` (a DataManager `unsorted*` list) to
+/// its enum entry, with its icon. The unsorted lists also hold data the game
+/// never registered (e.g. the `Balance` tome): only entries whose enum value is
+/// a key of `registered` (the DataManager lookup dictionary) are attached, since
+/// the game's own lookups (InventoryHud.Refresh -> DataManager.GetTome) throw
+/// KeyNotFoundException on the rest once they are in the inventory.
+fn load_icons(entries: [EnumEntry], list_obj: il2cpp::Object, registered: il2cpp::Object, enum_field: il2cpp::Field, icon_field: il2cpp::Field) {
     let list_cls = list_obj.class();
     let get_count = list_cls.method("get_Count", 0)?;
     let get_item = list_cls.method("get_Item", 1)?;
+    let contains_key = registered.class().method("ContainsKey", 1)?;
     let count: i32 = get_count.invoke(list_obj);
     log::debug("loading {} data entries from {}", count, list_cls.name());
     let j = 0;
@@ -381,6 +388,11 @@ fn load_icons(entries: [EnumEntry], list_obj: il2cpp::Object, enum_field: il2cpp
         j = j + 1;
         if data_obj.is_null() { continue; }
         let enum_val: i32 = enum_field.read(data_obj);
+        let is_registered: bool = contains_key.invoke(registered, enum_val);
+        if !is_registered {
+            log::debug("skipping unregistered {} {}", list_cls.name(), enum_val);
+            continue;
+        }
         let tex = icon_field.read(data_obj);
         let tex_id = if !tex.is_null() {
             match egui::register_texture(tex) { Ok(t) => Some(t), Err(_) => None }
@@ -458,6 +470,9 @@ pub struct GameRuntime {
     dm_unsorted_weapons: il2cpp::Field
     dm_unsorted_tomes: il2cpp::Field
     dm_unsorted_items: il2cpp::Field
+    dm_weapons: il2cpp::Field
+    dm_tome_data: il2cpp::Field
+    dm_item_data: il2cpp::Field
 }
 
 impl GameRuntime {
@@ -589,6 +604,9 @@ impl GameRuntime {
         let dm_unsorted_weapons = dm_cls.field("unsortedWeapons")?;
         let dm_unsorted_tomes = dm_cls.field("unsortedTomes")?;
         let dm_unsorted_items = dm_cls.field("unsortedItems")?;
+        let dm_weapons = dm_cls.field("weapons")?;
+        let dm_tome_data = dm_cls.field("tomeData")?;
+        let dm_item_data = dm_cls.field("itemData")?;
 
 
         Ok(GameRuntime {
@@ -637,6 +655,9 @@ impl GameRuntime {
             dm_unsorted_weapons,
             dm_unsorted_tomes,
             dm_unsorted_items,
+            dm_weapons,
+            dm_tome_data,
+            dm_item_data,
         })
     }
 
@@ -645,12 +666,18 @@ impl GameRuntime {
         let dm = self.data_manager();
         if dm.is_null() { return; }
         let wl = self.dm_unsorted_weapons.read(dm);
-        if wl.is_null() { return; }
-        load_icons(self.weapons, wl, self.weapon_enum_field, self.weapon_icon_field);
         let tl = self.dm_unsorted_tomes.read(dm);
-        if !tl.is_null() { load_icons(self.tomes, tl, self.tome_enum_field, self.tome_icon_field); }
         let il = self.dm_unsorted_items.read(dm);
-        if !il.is_null() { load_icons(self.items, il, self.item_enum_field, self.item_icon_field); }
+        let wd = self.dm_weapons.read(dm);
+        let td = self.dm_tome_data.read(dm);
+        let id = self.dm_item_data.read(dm);
+        // The DataManager fills these while it loads: wait for all of them.
+        if wl.is_null() || tl.is_null() || il.is_null() || wd.is_null() || td.is_null() || id.is_null() {
+            return;
+        }
+        load_icons(self.weapons, wl, wd, self.weapon_enum_field, self.weapon_icon_field);
+        load_icons(self.tomes, tl, td, self.tome_enum_field, self.tome_icon_field);
+        load_icons(self.items, il, id, self.item_enum_field, self.item_icon_field);
         self.icons_loaded.set(true);
         log::info("loaded icons");
     }
