@@ -3,11 +3,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use facet::Facet;
 use runga::egui;
-use xur_runtime::convert::into_value;
-use xur_runtime::registry::RawSig;
-use xur_runtime::{Registry, RuntimeError, Value, XurStr};
+use xur_runtime::{Raise, Registry, RunResult, RuntimeError, XurFn, XurStr};
 
-use xur_runtime::TypeDesc;
 use xur_std::gui::EguiCtx;
 
 #[derive(Facet)]
@@ -146,67 +143,59 @@ pub(crate) fn register(registry: &Registry) {
 }
 
 fn register_run(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
-    let run = RawSig::new().param(
-        "draw",
-        TypeDesc::func([TypeDesc::of::<xur_std::gui::EguiCtx>()], TypeDesc::UNIT),
-    );
-    m.raw_function_sig("run", run, move |cx, args| {
-        let [draw] = args else {
-            return Err(RuntimeError::new("`run` takes a draw function"));
+    m.named_function("run", &["draw"], |draw: XurFn<fn(EguiCtx)>| -> Raise<()> {
+        Raise(run_frames(&draw))
+    });
+}
+
+/// Hand each frame's egui context to the script until the overlay shuts down:
+/// first the `overlay::draw` shapes (under the windows), then `draw`.
+fn run_frames(draw: &XurFn<fn(EguiCtx)>) -> RunResult<()> {
+    let bridge = BRIDGE
+        .get()
+        .ok_or_else(|| RuntimeError::new("egui not initialised (call egui::init() in ctor)"))?;
+
+    tracing::info!("overlay::egui: run() called, marking ready");
+    bridge.ready.store(true, Ordering::Relaxed);
+
+    let mut frame_n = 0u64;
+    loop {
+        let ctx = {
+            let mut state = bridge.mu.lock().unwrap();
+            while state.ctx.is_none() && !state.shutdown {
+                state = bridge.cv.wait(state).unwrap();
+            }
+            if state.shutdown {
+                tracing::info!("overlay::egui: shutdown received");
+                return Ok(());
+            }
+            state.ctx.take().unwrap()
         };
-        if !matches!(draw, Value::Closure(_) | Value::Fn(_)) {
-            return Err(RuntimeError::new("`draw` must be a function or closure"));
+
+        if frame_n == 0 {
+            tracing::info!("overlay::egui: first draw dispatch to script");
+        }
+        frame_n += 1;
+
+        if let Err(message) = super::canvas::run_draw(&ctx) {
+            show_script_error(&ctx, "overlay draw error", &message);
+        }
+        if let Err(error) = draw.call(EguiCtx::from_ctx(&ctx)) {
+            show_script_error(&ctx, "draw error", &draw.describe_error(&error));
         }
 
-        let draw = draw.clone();
-        let bridge = BRIDGE
-            .get()
-            .ok_or_else(|| RuntimeError::new("egui not initialised (call egui::init() in ctor)"))?;
-
-        tracing::info!("overlay::egui: run() called, marking ready");
-        bridge.ready.store(true, Ordering::Relaxed);
-
-        let mut frame_n = 0u64;
-        loop {
-            let ctx = {
-                let mut state = bridge.mu.lock().unwrap();
-                while state.ctx.is_none() && !state.shutdown {
-                    state = bridge.cv.wait(state).unwrap();
-                }
-                if state.shutdown {
-                    tracing::info!("overlay::egui: shutdown received");
-                    return Ok(Value::Unit);
-                }
-                state.ctx.take().unwrap()
-            };
-
-            if frame_n == 0 {
-                tracing::info!("overlay::egui: first draw dispatch to script");
-            }
-            frame_n += 1;
-
-            // The overlay::draw shapes first: under the egui windows.
-            if let Err(e) = super::canvas::run_draw(cx, &ctx) {
-                let msg = crate::stub::script_error(&*cx, &e);
-                tracing::error!("overlay draw error: {msg}");
-                egui::Window::new("xur error").show(&ctx, |ui| {
-                    ui.colored_label(egui::Color32::RED, format!("overlay draw error: {msg}"));
-                });
-            }
-            let ctx_val = into_value(cx, EguiCtx::from_ctx(&ctx)).expect("EguiCtx registered");
-            if let Err(e) = cx.call(&draw, &[ctx_val]) {
-                let msg = crate::stub::script_error(&*cx, &e);
-                tracing::error!("draw error: {msg}");
-                egui::Window::new("xur error").show(&ctx, |ui| {
-                    ui.colored_label(egui::Color32::RED, format!("draw error: {msg}"));
-                });
-            }
-
-            {
-                let mut state = bridge.mu.lock().unwrap();
-                state.done = true;
-                bridge.cv.notify_one();
-            }
+        {
+            let mut state = bridge.mu.lock().unwrap();
+            state.done = true;
+            bridge.cv.notify_one();
         }
+    }
+}
+
+/// Log a script error and show it in an egui window on the overlay.
+fn show_script_error(ctx: &egui::Context, what: &str, message: &str) {
+    tracing::error!("{what}: {message}");
+    egui::Window::new("xur error").show(ctx, |ui| {
+        ui.colored_label(egui::Color32::RED, format!("{what}: {message}"));
     });
 }

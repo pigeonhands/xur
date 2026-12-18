@@ -45,7 +45,7 @@ use xur_resolve::{
     macros::MacroExpander,
 };
 
-use xur_span::{Span, Symbol};
+use xur_span::Symbol;
 
 use crate::convert::{Builder, ConvertCx, reflect_error};
 use crate::value::NativeObject;
@@ -104,10 +104,6 @@ pub trait Context: ConvertCx {
         let _ = list;
         Ok(item)
     }
-    /// A `file:line:col` location for `span`, for reporting errors raised inside
-    /// a native callback (e.g. an egui draw function) where the span would
-    /// otherwise be lost. Returns an empty string if it can't be resolved.
-    fn describe_span(&self, span: Span) -> String;
     /// The runtime type of `value` as a type value, preserving int/float width
     /// (`reflect::type_of`).
     fn type_of(&self, value: &Value) -> RtType;

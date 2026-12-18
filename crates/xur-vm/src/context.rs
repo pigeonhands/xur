@@ -32,6 +32,10 @@ impl ConvertCx for Interp<'_> {
     fn type_args(&self) -> &[TypeRef] {
         &self.native_type_args
     }
+
+    fn describe_span(&self, span: Span) -> String {
+        self.shared.describe_span(span)
+    }
 }
 
 impl Context for Interp<'_> {
@@ -114,10 +118,6 @@ impl Context for Interp<'_> {
         item: Value,
     ) -> RunResult<Value> {
         Interp::admit(self, list, item)
-    }
-
-    fn describe_span(&self, span: Span) -> String {
-        self.shared.program().krate.source_map.describe_pos(span)
     }
 
     fn type_of(&self, value: &Value) -> xur_resolve::RtType {

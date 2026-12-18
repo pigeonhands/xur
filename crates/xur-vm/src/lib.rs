@@ -359,6 +359,10 @@ impl xur_runtime::convert::ConvertCx for Shared {
     fn registry(&self) -> &Registry {
         &self.registry
     }
+
+    fn describe_span(&self, span: xur_span::Span) -> String {
+        self.program().krate.source_map.describe_pos(span)
+    }
 }
 
 thread_local! {

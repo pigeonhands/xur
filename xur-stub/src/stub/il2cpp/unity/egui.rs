@@ -6,14 +6,11 @@ use hao_egui::Context;
 use hao_il2cpp_unity::egui as hao_egui;
 use hao_il2cpp_unity::egui::TextureId;
 use hao_il2cpp_unity::{KeyCode, input};
-use xur_runtime::convert::into_value;
-use xur_runtime::registry::RawSig;
-use xur_runtime::{Registry, RuntimeError, Value, XurStr};
+use xur_runtime::{Raise, Registry, RunResult, RuntimeError, XurFn, XurStr};
 
 use xur_std::gui::{EguiCtx, Texture};
 
 use crate::stub::il2cpp::XurUnityObject;
-use xur_runtime::TypeDesc;
 
 #[derive(Facet)]
 #[repr(C)]
@@ -181,53 +178,45 @@ pub(crate) fn register(registry: &Registry) {
 }
 
 fn register_run(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
-    let run = RawSig::new().param(
-        "draw",
-        TypeDesc::func([TypeDesc::of::<xur_std::gui::EguiCtx>()], TypeDesc::UNIT),
-    );
-    m.raw_function_sig("run", run, move |cx, args| {
-        let [draw] = args else {
-            return Err(RuntimeError::new("`run` takes a draw function"));
-        };
-        if !matches!(draw, Value::Closure(_) | Value::Fn(_)) {
-            return Err(RuntimeError::new("`draw` must be a function or closure"));
-        }
-
-        let draw = draw.clone();
-        let bridge = BRIDGE
-            .get()
-            .ok_or_else(|| RuntimeError::new("egui not initialised (call egui::init() in ctor)"))?;
-
-        bridge.ready.store(true, Ordering::Relaxed);
-
-        loop {
-            let ctx = {
-                let mut state = bridge.mu.lock().unwrap();
-                while state.ctx.is_none() && !state.shutdown {
-                    state = bridge.cv.wait(state).unwrap();
-                }
-                if state.shutdown {
-                    return Ok(Value::Unit);
-                }
-                state.ctx.take().unwrap()
-            };
-
-            let ctx_val = into_value(cx, EguiCtx::from_ctx(&ctx)).expect("EguiCtx registered");
-            if let Err(e) = cx.call(&draw, &[ctx_val]) {
-                let msg = crate::stub::script_error(&*cx, &e);
-                tracing::error!("draw error: {msg}");
-                hao_egui::Window::new("xur error").show(&ctx, |ui| {
-                    ui.colored_label(hao_egui::Color32::RED, format!("draw error: {msg}"));
-                });
-            }
-
-            {
-                let mut state = bridge.mu.lock().unwrap();
-                state.done = true;
-                bridge.cv.notify_one();
-            }
-        }
+    m.named_function("run", &["draw"], |draw: XurFn<fn(EguiCtx)>| -> Raise<()> {
+        Raise(run_frames(&draw))
     });
+}
+
+/// Hand each frame's egui context to `draw` until the game shuts down.
+fn run_frames(draw: &XurFn<fn(EguiCtx)>) -> RunResult<()> {
+    let bridge = BRIDGE
+        .get()
+        .ok_or_else(|| RuntimeError::new("egui not initialised (call egui::init() in ctor)"))?;
+
+    bridge.ready.store(true, Ordering::Relaxed);
+
+    loop {
+        let ctx = {
+            let mut state = bridge.mu.lock().unwrap();
+            while state.ctx.is_none() && !state.shutdown {
+                state = bridge.cv.wait(state).unwrap();
+            }
+            if state.shutdown {
+                return Ok(());
+            }
+            state.ctx.take().unwrap()
+        };
+
+        if let Err(error) = draw.call(EguiCtx::from_ctx(&ctx)) {
+            let message = draw.describe_error(&error);
+            tracing::error!("draw error: {message}");
+            hao_egui::Window::new("xur error").show(&ctx, |ui| {
+                ui.colored_label(hao_egui::Color32::RED, format!("draw error: {message}"));
+            });
+        }
+
+        {
+            let mut state = bridge.mu.lock().unwrap();
+            state.done = true;
+            bridge.cv.notify_one();
+        }
+    }
 }
 
 fn parse_keycode(name: &str) -> Option<KeyCode> {

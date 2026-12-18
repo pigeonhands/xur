@@ -11,12 +11,14 @@ use std::sync::Mutex;
 
 use facet::Facet;
 use runga::egui;
-use xur_runtime::convert::into_value;
-use xur_runtime::registry::{Context, ModuleBuilder, RawSig};
-use xur_runtime::{Registry, RuntimeError, TypeDesc, Value, XurStr};
+use xur_runtime::registry::ModuleBuilder;
+use xur_runtime::{Registry, XurFn, XurStr};
+
+/// A script function painting one frame.
+type CanvasDraw = XurFn<fn(Canvas)>;
 
 /// The script's draw function, from `draw`: run each frame by `egui::run`.
-static DRAW: Mutex<Option<Value>> = Mutex::new(None);
+static DRAW: Mutex<Option<CanvasDraw>> = Mutex::new(None);
 
 /// What a draw function paints with: the frame's egui context, valid only
 /// during the call. Shapes go on egui's background layer, under every window.
@@ -205,19 +207,8 @@ fn register_canvas(m: &mut ModuleBuilder<'_>) {
 }
 
 fn register_draw(m: &mut ModuleBuilder<'_>) {
-    let sig = RawSig::new().param(
-        "draw",
-        TypeDesc::func([TypeDesc::of::<Canvas>()], TypeDesc::UNIT),
-    );
-    m.raw_function_sig("draw", sig, |_cx, args| {
-        let [draw] = args else {
-            return Err(RuntimeError::new("`draw` takes a draw function"));
-        };
-        if !matches!(draw, Value::Closure(_) | Value::Fn(_)) {
-            return Err(RuntimeError::new("`draw` must be a function or closure"));
-        }
-        *DRAW.lock().unwrap_or_else(|e| e.into_inner()) = Some(draw.clone());
-        Ok(Value::Unit)
+    m.named_function("draw", &["draw"], |draw: CanvasDraw| {
+        *DRAW.lock().unwrap_or_else(|e| e.into_inner()) = Some(draw);
     });
     m.function("clear", || {
         *DRAW.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -226,10 +217,13 @@ fn register_draw(m: &mut ModuleBuilder<'_>) {
 
 /// Run the script's draw function, if it set one, on `ctx`'s frame. Called by
 /// the `egui::run` loop on the script thread while the render thread waits.
-pub(super) fn run_draw(cx: &mut dyn Context, ctx: &egui::Context) -> Result<(), RuntimeError> {
+/// An error comes back described, with its script location.
+pub(super) fn run_draw(ctx: &egui::Context) -> Result<(), String> {
+    // Cloned out so the lock is free while the script runs: it may call
+    // `draw` or `clear` itself.
     let Some(draw) = DRAW.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
         return Ok(());
     };
-    let canvas = into_value(cx, Canvas::new(ctx))?;
-    cx.call(&draw, &[canvas]).map(|_| ())
+    draw.call(Canvas::new(ctx))
+        .map_err(|error| draw.describe_error(&error))
 }

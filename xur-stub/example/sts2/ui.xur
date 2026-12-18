@@ -131,7 +131,7 @@ fn draw_pile_cards(ui: gui::Ui, ch: proxies::CardHelper, cat: catalog::CardCatal
         return;
     }
     ui.label(fmt::format("{} ({})", label, cards.len()));
-    ui.scroll(label, 200.0, |scroll| {
+    ui.scroll_with_id(label, 200.0, |scroll| {
         scroll.grid(grid_id, 2, |g| {
             for card in cards {
                 // Portraits are preloaded from the stable catalog and keyed by
@@ -262,7 +262,7 @@ pub fn draw_relics(ui: gui::Ui, rh: proxies::RelicHelper, rc: catalog::RelicCata
     if current.len() == 0 {
         ui.small("no relics");
     } else {
-        ui.scroll("current_relics", 150.0, |scroll| {
+        ui.scroll_with_id("current_relics", 150.0, |scroll| {
             scroll.grid("cur_relics_grid", 2, |g| {
                 for relic in current {
                     match state.find_relic_icon(relic.id) {
@@ -309,7 +309,7 @@ pub fn draw_relics(ui: gui::Ui, rh: proxies::RelicHelper, rc: catalog::RelicCata
         ui.small("Loading relic catalog...");
         return;
     }
-    ui.scroll("all_relics", 250.0, |scroll| {
+    ui.scroll_with_id("all_relics", 250.0, |scroll| {
         scroll.grid("all_relics_grid", 3, |g| {
             for relic in all {
                 if filter != "" && !relic.name.to_lower().contains(filter_lower) {

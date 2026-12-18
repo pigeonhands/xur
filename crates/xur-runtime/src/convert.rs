@@ -22,7 +22,7 @@ use facet::{
     UserType,
 };
 use xur_resolve::NativeTypeId;
-use xur_span::Symbol;
+use xur_span::{Span, Symbol};
 
 use crate::value::{Adt, FloatValue, IntValue, NativeObject, Record, lock};
 use crate::{LangItems, Registry, RunResult, RuntimeError, Value};
@@ -49,6 +49,15 @@ pub trait ConvertCx {
     /// inherits this.
     fn type_args(&self) -> &[crate::TypeRef] {
         &[]
+    }
+    /// A `file:line:col` location for `span`, for reporting errors raised inside
+    /// a native callback (e.g. an egui draw function) where the span would
+    /// otherwise be lost. Empty if it can't be resolved, as in contexts without
+    /// a program (conversion/test harnesses). A stored callback
+    /// ([`XurFn`](crate::marshal::XurFn)) reaches it through its call handle.
+    fn describe_span(&self, span: Span) -> String {
+        let _ = span;
+        String::new()
     }
 }
 

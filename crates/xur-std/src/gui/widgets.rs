@@ -7,123 +7,44 @@ use egui::{
     Color32, ColorImage, Frame, Grid, Image, ImageData, ScrollArea, Slider, TextureHandle,
     TextureId, TextureOptions, Vec2, Window,
 };
-use xur_runtime::convert::into_value;
-use xur_runtime::registry::{Context, ModuleBuilder, RawSig};
-use xur_runtime::{Registry, RuntimeError, Value, XurStr};
+use xur_runtime::desc::T;
+use xur_runtime::registry::ModuleBuilder;
+use xur_runtime::{Dyn, Opt, Registry, XurStr};
 
-use super::types::{EguiCtx, EguiUi, Texture, with_ctx, with_ui};
-use xur_runtime::TypeDesc;
+use super::body::{Body, ErrorDisplay, run_body, run_body_or_unit, show_window};
+use super::types::{EguiCtx, EguiUi, Texture};
 
 static TEXTURES: Mutex<Option<HashMap<u64, TextureHandle>>> = Mutex::new(None);
 
-/// A widget-callback error with its source location appended, so logs point at
-/// the offending line (e.g. `expected i64, found float (at main.xur:42:9)`)
-/// instead of just the bare message. Falls back to the message when the error
-/// carries no span.
-fn located(cx: &dyn Context, e: &RuntimeError) -> String {
-    match e.span() {
-        Some(span) => format!("{} (at {})", e.message(), cx.describe_span(span)),
-        None => e.message().to_owned(),
-    }
+/// The frame `window` and `window_sized` draw their windows in.
+fn window_frame(ctx: &egui::Context) -> Frame {
+    Frame::window(&ctx.style_of(ctx.theme())).fill(Color32::from_rgb(24, 24, 28))
 }
 
 pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'_>) {
     let mut ty = m.ty_named::<EguiCtx>("Ctx");
 
-    ty.raw_method_sig(
+    ty.named_method(
         "window",
-        RawSig::new()
-            .param("title", TypeDesc::STR)
-            .param(
-                "body",
-                TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::T),
-            )
-            .returns(TypeDesc::option(TypeDesc::T)),
-        |cx, args| {
-            let [this, Value::Str(title), body] = args else {
-                return Err(RuntimeError::new(
-                    "`window` takes (title: str, body: fn(ui))",
-                ));
-            };
-            if !matches!(body, Value::Closure(_) | Value::Fn(_)) {
-                return Err(RuntimeError::new("body must be a function"));
-            }
-            let body = body.clone();
-            let title = title.clone();
-            let cx_ptr = cx as *mut dyn xur_runtime::registry::Context;
-            with_ctx(this, |ctx| {
-                let frame =
-                    Frame::window(&ctx.style_of(ctx.theme())).fill(Color32::from_rgb(24, 24, 28));
-                // Some(what the body returned), or None when it didn't run.
-                let mut ret = None;
-                Window::new(title.as_ref())
-                    .frame(frame)
-                    .default_width(400.0)
-                    .show(ctx, |ui| {
-                        let cx = unsafe { &mut *cx_ptr };
-                        let ui_val =
-                            into_value(cx, EguiUi::from_ui(ui)).expect("EguiUi registered");
-                        match cx.call(&body, &[ui_val]) {
-                            Ok(val) => ret = Some(val),
-                            Err(e) => {
-                                let msg = located(cx, &e);
-                                tracing::error!("{msg}");
-                                ui.colored_label(Color32::RED, format!("error: {msg}"));
-                            }
-                        }
-                    });
-                Ok(crate::option(cx, ret))
-            })
+        &["title", "body"],
+        |ctx: &EguiCtx, title: XurStr, body: Body| -> Opt<Dyn<T>> {
+            let window = Window::new(&*title)
+                .frame(window_frame(ctx.ctx()))
+                .default_width(400.0);
+            show_window(ctx.ctx(), window, &body)
         },
     );
 
-    ty.raw_method_sig(
+    ty.named_method(
         "window_sized",
-        RawSig::new()
-            .param("title", TypeDesc::STR)
-            .param("width", TypeDesc::of::<f64>())
-            .param(
-                "body",
-                TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::T),
-            )
-            .returns(TypeDesc::option(TypeDesc::T)),
-        |cx, args| {
-            let [this, Value::Str(title), Value::Float(width), body] = args else {
-                return Err(RuntimeError::new(
-                    "`window_sized` takes (title: str, width: float, body: fn(ui))",
-                ));
-            };
-            if !matches!(body, Value::Closure(_) | Value::Fn(_)) {
-                return Err(RuntimeError::new("body must be a function"));
-            }
-            let body = body.clone();
-            let title = title.clone();
-            let w = width.as_f32();
-            let cx_ptr = cx as *mut dyn xur_runtime::registry::Context;
-            with_ctx(this, |ctx| {
-                let frame =
-                    Frame::window(&ctx.style_of(ctx.theme())).fill(Color32::from_rgb(24, 24, 28));
-                // Some(what the body returned), or None when it didn't run.
-                let mut ret = None;
-                Window::new(title.as_ref())
-                    .frame(frame)
-                    .default_width(w)
-                    .max_width(w)
-                    .show(ctx, |ui| {
-                        let cx = unsafe { &mut *cx_ptr };
-                        let ui_val =
-                            into_value(cx, EguiUi::from_ui(ui)).expect("EguiUi registered");
-                        match cx.call(&body, &[ui_val]) {
-                            Ok(val) => ret = Some(val),
-                            Err(e) => {
-                                let msg = located(cx, &e);
-                                tracing::error!("{msg}");
-                                ui.colored_label(Color32::RED, format!("error: {msg}"));
-                            }
-                        }
-                    });
-                Ok(crate::option(cx, ret))
-            })
+        &["title", "width", "body"],
+        |ctx: &EguiCtx, title: XurStr, width: f64, body: Body| -> Opt<Dyn<T>> {
+            let width = width as f32;
+            let window = Window::new(&*title)
+                .frame(window_frame(ctx.ctx()))
+                .default_width(width)
+                .max_width(width);
+            show_window(ctx.ctx(), window, &body)
         },
     );
 
@@ -258,253 +179,83 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
         },
     );
 
-    ty.raw_method_sig(
+    ty.named_method(
         "horizontal",
-        RawSig::new()
-            .param(
-                "body",
-                TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::T),
-            )
-            .returns(TypeDesc::T),
-        |cx, args| {
-            let [this, body] = args else {
-                return Err(RuntimeError::new("`horizontal` takes a function"));
-            };
-            if !matches!(body, Value::Closure(_) | Value::Fn(_)) {
-                return Err(RuntimeError::new("body must be a function"));
-            }
-            let body = body.clone();
-            let cx_ptr = cx as *mut dyn xur_runtime::registry::Context;
-            with_ui(this, |ui| {
-                let mut ret = Value::Unit;
-                ui.horizontal(|inner_ui| {
-                    let cx = unsafe { &mut *cx_ptr };
-                    let inner =
-                        into_value(cx, EguiUi::from_ui(inner_ui)).expect("EguiUi registered");
-                    match cx.call(&body, &[inner]) {
-                        Ok(val) => ret = val,
-                        Err(e) => {
-                            tracing::error!("gui callback error: {}", located(cx, &e));
-                        }
-                    }
-                });
-                Ok(ret)
-            })
+        &["body"],
+        |row: &EguiUi, body: Body| -> Dyn<T> {
+            row.ui()
+                .horizontal(|inner| run_body_or_unit(&body, inner))
+                .inner
         },
     );
 
-    ty.raw_method_sig(
+    ty.named_method(
         "vertical",
-        RawSig::new()
-            .param(
-                "body",
-                TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::T),
-            )
-            .returns(TypeDesc::T),
-        |cx, args| {
-            let [this, body] = args else {
-                return Err(RuntimeError::new("`vertical` takes a function"));
-            };
-            if !matches!(body, Value::Closure(_) | Value::Fn(_)) {
-                return Err(RuntimeError::new("body must be a function"));
-            }
-            let body = body.clone();
-            let cx_ptr = cx as *mut dyn xur_runtime::registry::Context;
-            with_ui(this, |ui| {
-                let mut ret = Value::Unit;
-                ui.vertical(|inner_ui| {
-                    let cx = unsafe { &mut *cx_ptr };
-                    let inner =
-                        into_value(cx, EguiUi::from_ui(inner_ui)).expect("EguiUi registered");
-                    match cx.call(&body, &[inner]) {
-                        Ok(val) => ret = val,
-                        Err(e) => {
-                            tracing::error!("gui callback error: {}", located(cx, &e));
-                        }
-                    }
-                });
-                Ok(ret)
-            })
+        &["body"],
+        |column: &EguiUi, body: Body| -> Dyn<T> {
+            column
+                .ui()
+                .vertical(|inner| run_body_or_unit(&body, inner))
+                .inner
         },
     );
 
-    ty.raw_method_sig(
+    ty.named_method(
         "collapsing",
-        RawSig::new()
-            .param("heading", TypeDesc::STR)
-            .param(
-                "body",
-                TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::T),
-            )
-            .returns(TypeDesc::option(TypeDesc::T)),
-        |cx, args| {
-            let [this, Value::Str(heading), body] = args else {
-                return Err(RuntimeError::new(
-                    "`collapsing` takes (heading: str, body: fn)",
-                ));
-            };
-            if !matches!(body, Value::Closure(_) | Value::Fn(_)) {
-                return Err(RuntimeError::new("body must be a function"));
-            }
-            let body = body.clone();
-            let heading = heading.clone();
-            let cx_ptr = cx as *mut dyn xur_runtime::registry::Context;
-            with_ui(this, |ui| {
-                // Some(what the body returned), or None when it didn't run.
-                let mut ret = None;
-                ui.collapsing(heading.as_ref(), |inner_ui| {
-                    let cx = unsafe { &mut *cx_ptr };
-                    let inner =
-                        into_value(cx, EguiUi::from_ui(inner_ui)).expect("EguiUi registered");
-                    match cx.call(&body, &[inner]) {
-                        Ok(val) => ret = Some(val),
-                        Err(e) => {
-                            tracing::error!("gui callback error: {}", located(cx, &e));
-                        }
-                    }
-                });
-                Ok(crate::option(cx, ret))
-            })
+        &["heading", "body"],
+        |parent: &EguiUi, heading: XurStr, body: Body| -> Opt<Dyn<T>> {
+            // Some(what the body returned), or None when it's collapsed or failed.
+            let shown = parent.ui().collapsing(&*heading, |inner| {
+                run_body(&body, inner, ErrorDisplay::LogOnly)
+            });
+            Opt(shown.body_returned.flatten())
         },
     );
 
-    ty.raw_method_sig(
+    ty.named_method(
         "hover_text",
-        RawSig::new()
-            .param("tip", TypeDesc::STR)
-            .param(
-                "body",
-                TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::T),
-            )
-            .returns(TypeDesc::T),
-        |cx, args| {
-            let [this, Value::Str(tip), body] = args else {
-                return Err(RuntimeError::new("`hover_text` takes (tip: str, body: fn)"));
-            };
-            if !matches!(body, Value::Closure(_) | Value::Fn(_)) {
-                return Err(RuntimeError::new("body must be a function"));
+        &["tip", "body"],
+        |parent: &EguiUi, tip: XurStr, body: Body| -> Dyn<T> {
+            let ui = parent.ui();
+            // scope() groups the body's widgets so the tooltip covers the whole
+            // cell. In egui 0.37 the scope's response only *remembers* the rect
+            // (it doesn't sense hover), so re-register an interactive hover region
+            // over that rect — otherwise on_hover_text never fires.
+            let scoped = ui.scope(|inner| run_body_or_unit(&body, inner));
+            if !tip.is_empty() {
+                let id = scoped.response.id.with("hover_text");
+                ui.interact(scoped.response.rect, id, egui::Sense::hover())
+                    .on_hover_text(&*tip);
             }
-            let body = body.clone();
-            let tip = tip.clone();
-            let cx_ptr = cx as *mut dyn xur_runtime::registry::Context;
-            with_ui(this, |ui| {
-                let mut ret = Value::Unit;
-                // scope() groups the body's widgets so the tooltip covers the whole
-                // cell. In egui 0.37 the scope's response only *remembers* the rect
-                // (it doesn't sense hover), so re-register an interactive hover region
-                // over that rect — otherwise on_hover_text never fires.
-                let scoped = ui.scope(|inner_ui| {
-                    let cx = unsafe { &mut *cx_ptr };
-                    let inner =
-                        into_value(cx, EguiUi::from_ui(inner_ui)).expect("EguiUi registered");
-                    match cx.call(&body, &[inner]) {
-                        Ok(val) => ret = val,
-                        Err(e) => {
-                            tracing::error!("gui callback error: {}", located(cx, &e));
-                        }
-                    }
-                });
-                if !tip.is_empty() {
-                    let id = scoped.response.id.with("hover_text");
-                    ui.interact(scoped.response.rect, id, egui::Sense::hover())
-                        .on_hover_text(tip.as_ref());
-                }
-                Ok(ret)
-            })
+            scoped.inner
         },
     );
 
-    ty.raw_method_sig(
+    ty.named_method(
         "scroll",
-        RawSig::new()
-            .optional("id", TypeDesc::STR)
-            .optional("max_height", TypeDesc::of::<f64>())
-            .param("body", TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::T))
-            .returns(TypeDesc::T),
-        |cx, args| {
-            let cx_ptr = cx as *mut dyn xur_runtime::registry::Context;
-            let (this_val, id_salt, max_height, body_fn) = match args {
-                [this_val, Value::Str(id), Value::Float(h), b] if matches!(b, Value::Closure(_) | Value::Fn(_)) => {
-                    (this_val, Some(id.clone()), Some(h.as_f32()), b.clone())
-                }
-                [this_val, Value::Str(id), b] if matches!(b, Value::Closure(_) | Value::Fn(_)) => {
-                    (this_val, Some(id.clone()), None, b.clone())
-                }
-                [this_val, Value::Float(h), b] if matches!(b, Value::Closure(_) | Value::Fn(_)) => {
-                    (this_val, None, Some(h.as_f32()), b.clone())
-                }
-                [this_val, b] if matches!(b, Value::Closure(_) | Value::Fn(_)) => {
-                    (this_val, None, None, b.clone())
-                }
-                _ => {
-                    return Err(RuntimeError::new(
-                        "`scroll` takes fn(ui), (max_height, fn(ui)), (id, fn(ui)), or (id, max_height, fn(ui))"
-                    ));
-                }
-            };
-            with_ui(this_val, |ui| {
-                let mut scroll = ScrollArea::vertical().auto_shrink([false, true]);
-                if let Some(id) = &id_salt {
-                    scroll = scroll.id_salt(&**id);
-                }
-                if let Some(h) = max_height {
-                    scroll = scroll.max_height(h);
-                }
-                let mut ret = Value::Unit;
-                scroll.show(ui, |inner_ui| {
-                    let cx = unsafe { &mut *cx_ptr };
-                    let inner = into_value(cx, EguiUi::from_ui(inner_ui)).expect("EguiUi registered");
-                    match cx.call(&body_fn, &[inner]) {
-                        Ok(val) => ret = val,
-                        Err(e) => { tracing::error!("gui callback error: {}", located(cx, &e)); }
-                    }
-                });
-                Ok(ret)
-            })
+        &["max_height", "body"],
+        |parent: &EguiUi, max_height: f64, body: Body| -> Dyn<T> {
+            show_scroll(parent.ui(), None, max_height, &body)
         },
     );
 
-    ty.raw_method_sig(
+    ty.named_method(
+        "scroll_with_id",
+        &["id", "max_height", "body"],
+        |parent: &EguiUi, id: XurStr, max_height: f64, body: Body| -> Dyn<T> {
+            show_scroll(parent.ui(), Some(&id), max_height, &body)
+        },
+    );
+
+    ty.named_method(
         "grid",
-        RawSig::new()
-            .param("id", TypeDesc::STR)
-            .param("columns", TypeDesc::of::<i64>())
-            .param(
-                "body",
-                TypeDesc::func([TypeDesc::of::<EguiUi>()], TypeDesc::T),
-            )
-            .returns(TypeDesc::T),
-        |cx, args| {
-            let [this, Value::Str(id), Value::Int(cols), body] = args else {
-                return Err(RuntimeError::new(
-                    "`grid` takes (id: str, columns: int, body: fn(ui))",
-                ));
-            };
-            if !matches!(body, Value::Closure(_) | Value::Fn(_)) {
-                return Err(RuntimeError::new("body must be a function"));
-            }
-            let id = id.clone();
-            let cols = cols.to_usize().unwrap_or(1);
-            let body = body.clone();
-            let cx_ptr = cx as *mut dyn xur_runtime::registry::Context;
-            with_ui(this, |ui| {
-                let mut ret = Value::Unit;
-                Grid::new(id.as_ref())
-                    .num_columns(cols)
-                    .striped(true)
-                    .show(ui, |grid_ui| {
-                        let cx = unsafe { &mut *cx_ptr };
-                        let inner =
-                            into_value(cx, EguiUi::from_ui(grid_ui)).expect("EguiUi registered");
-                        match cx.call(&body, &[inner]) {
-                            Ok(val) => ret = val,
-                            Err(e) => {
-                                tracing::error!("gui callback error: {}", located(cx, &e));
-                            }
-                        }
-                    });
-                Ok(ret)
-            })
+        &["id", "columns", "body"],
+        |parent: &EguiUi, id: XurStr, columns: i64, body: Body| -> Dyn<T> {
+            Grid::new(&*id)
+                .num_columns(usize::try_from(columns).unwrap_or(1))
+                .striped(true)
+                .show(parent.ui(), |inner| run_body_or_unit(&body, inner))
+                .inner
         },
     );
 
@@ -546,4 +297,16 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
             ui.add(Image::new(sized));
         },
     );
+}
+
+/// A vertical scroll area up to `max_height` tall with `body` inside. `id`
+/// tells apart scroll areas that would otherwise share one (same parent).
+fn show_scroll(ui: &mut egui::Ui, id: Option<&str>, max_height: f64, body: &Body) -> Dyn<T> {
+    let mut scroll = ScrollArea::vertical()
+        .auto_shrink([false, true])
+        .max_height(max_height as f32);
+    if let Some(id) = id {
+        scroll = scroll.id_salt(id);
+    }
+    scroll.show(ui, |inner| run_body_or_unit(body, inner)).inner
 }

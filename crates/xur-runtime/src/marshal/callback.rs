@@ -43,6 +43,31 @@ pub struct XurCallback {
     handle: Arc<dyn CallHandle>,
 }
 
+/// `error` with its script location and `?`-trace notes, as
+/// `message (at main.xur:42:9)` followed by one indented line per note.
+fn describe_error(cx: &dyn ConvertCx, error: &RuntimeError) -> String {
+    let mut text = error.message().to_owned();
+    if let Some(span) = error.span() {
+        let location = cx.describe_span(span);
+        if !location.is_empty() {
+            text.push_str(&format!(" (at {location})"));
+        }
+    }
+    for note in error.notes() {
+        text.push_str("\n  ");
+        text.push_str(note);
+    }
+    text
+}
+
+impl<Sig> XurFn<Sig> {
+    /// An error the callback raised, with its script location and notes, for
+    /// reporting it where the native caller can't return it (a log, a UI label).
+    pub fn describe_error(&self, error: &RuntimeError) -> String {
+        describe_error(&*self.handle, error)
+    }
+}
+
 /// Validates `value` is callable and grabs an invocation handle from `cx`.
 fn capture(cx: &dyn ConvertCx, value: &Value) -> RunResult<(Value, Arc<dyn CallHandle>)> {
     if !value.is_callable() {
@@ -71,6 +96,12 @@ impl XurCallback {
     /// The underlying callable value.
     pub fn value(&self) -> &Value {
         &self.callee
+    }
+
+    /// An error the callback raised, with its script location and notes, for
+    /// reporting it where the native caller can't return it (a log, a UI label).
+    pub fn describe_error(&self, error: &RuntimeError) -> String {
+        describe_error(&*self.handle, error)
     }
 
     /// The conversion context the callback was captured with, for converting

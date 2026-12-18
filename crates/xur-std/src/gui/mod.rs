@@ -1,3 +1,4 @@
+mod body;
 #[cfg(feature = "gui")]
 mod desktop;
 mod types;

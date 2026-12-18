@@ -8,6 +8,7 @@ use xur_span::{MemoryFileLoader, RealFileLoader};
 use crate::Vm;
 
 mod builtin_type_names;
+mod callbacks;
 mod repr_casts;
 mod typed_lists;
 
@@ -29,7 +30,15 @@ impl Write for Output {
 /// Runs the program made of `files` (the first is the root), returning
 /// what it printed, or the runtime error.
 fn run_files(files: &[(&str, &str)]) -> Result<String, String> {
-    let registry = Arc::new(xur_std::registry());
+    run_files_with(xur_std::registry(), files)
+}
+
+/// `run_files` over `registry`, for tests that register their own natives.
+fn run_files_with(
+    registry: xur_runtime::Registry,
+    files: &[(&str, &str)],
+) -> Result<String, String> {
+    let registry = Arc::new(registry);
     let loader = MemoryFileLoader::new(files.iter().copied());
     let (program, diags) = Program::load(
         Path::new(files[0].0),
