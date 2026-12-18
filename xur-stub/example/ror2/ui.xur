@@ -27,6 +27,7 @@ pub fn draw(
     trainer: proxies::Trainer,
     state: proxies::UiState,
     master: Option<mono::Object>,
+    body: Option<mono::Object>,
     health: Option<mono::Object>,
 ) {
     ui.heading("RoR2 Trainer");
@@ -60,7 +61,7 @@ pub fn draw(
 
     match state.tab() {
         proxies::Tab::Combat => draw_combat(ui, state),
-        proxies::Tab::Stats => draw_stats(ui, trainer, state, m),
+        proxies::Tab::Stats => draw_stats(ui, trainer, state, m, body),
         proxies::Tab::Items => draw_items(ui, trainer, state, m),
     }
 }
@@ -92,7 +93,13 @@ fn draw_combat(ui: gui::Ui, state: proxies::UiState) {
     if ui.button("Reset speed") { state.set_timescale(1.0); }
 }
 
-fn draw_stats(ui: gui::Ui, trainer: proxies::Trainer, state: proxies::UiState, master: mono::Object) {
+fn draw_stats(
+    ui: gui::Ui,
+    trainer: proxies::Trainer,
+    state: proxies::UiState,
+    master: mono::Object,
+    body: Option<mono::Object>,
+) {
     // Money.
     let amount = ui.slider_int("Money", state.money_amount(), 0, 99999);
     state.set_money_amount(amount);
@@ -108,6 +115,38 @@ fn draw_stats(ui: gui::Ui, trainer: proxies::Trainer, state: proxies::UiState, m
     ui.horizontal(|row| {
         if row.button("Set level") { trainer.set_level(master, lvl); }
     });
+
+    ui.separator();
+    // Editable character stats. Each row sets a value and a Hold toggle; while
+    // Hold is on, the RecalculateStats detour forces that value back after every
+    // recompute, so it survives item pickups and level-ups (see install_hooks).
+    // "Current" is the live recalculated value. Needs a body (so, a live run).
+    ui.small("Character stats — tick Hold to lock a value");
+    match body {
+        Some(b) => {
+            ui.scroll(260.0, |scroll| {
+                scroll.grid("stats_table", 4, |grid| {
+                    grid.label("Stat");
+                    grid.label("Value");
+                    grid.label("Hold");
+                    grid.label("Current");
+                    grid.end_row();
+                    for d in proxies::stat_table() {
+                        let cur = trainer.stat_current(b, d.key);
+                        grid.label(d.label);
+                        // Slider seeds from the stored override, falling back to
+                        // the live value before the user first touches it.
+                        let v = grid.slider_float("", state.stat_val_or(d.key, cur), d.min, d.max);
+                        state.set_stat_val(d.key, v);
+                        state.set_stat_hold(d.key, grid.checkbox(state.stat_hold(d.key), "Hold"));
+                        grid.label(fmt::format("{}", cur));
+                        grid.end_row();
+                    }
+                });
+            });
+        }
+        None => { ui.small("(not in a run)"); }
+    }
 }
 
 // Item panel: an Owned sub-tab plus one per tier group, each with its own

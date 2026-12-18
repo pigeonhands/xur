@@ -12,6 +12,8 @@
 
 use std::stub::mono;
 use std::stub::mono::mono_proxy;
+use std::stub::hooking;
+use std::native;
 use std::cell;
 use std::gui;
 use std::log;
@@ -70,6 +72,11 @@ pub struct UiState {
     // The local player's GameObject address, refreshed each sim step by the
     // pump hook; lets the per-bullet range hook check ownership in O(1).
     player_go: cell::Cell<i64>
+    // The local player's CharacterBody address (distinct from player_go, the
+    // GameObject), also refreshed by the pump hook; the RecalculateStats detour
+    // compares the recalculated body against it so it only forces the player's
+    // stats, never an enemy's.
+    player_body_addr: cell::Cell<i64>
     attack_speed: cell::Cell<f64>
     money_amount: cell::Cell<i32>
     level_amount: cell::Cell<i32>
@@ -80,6 +87,11 @@ pub struct UiState {
     catalog_built: cell::Cell<bool>
     catalog_logged: cell::Cell<bool>
     icons: map
+    // Stats-tab overrides, keyed by StatDesc.key: the chosen value and whether
+    // it is held. A held value is re-forced into the computed field by the
+    // RecalculateStats detour (see Trainer::install_hooks), not per frame.
+    stat_val: map
+    stat_hold: map
     // Item indices still to decode, and whether a decode batch is out on the
     // main thread. Decoded batches come back over `icon_rx` (a channel: the
     // main-thread closure must not touch these render-thread cells).
@@ -107,6 +119,7 @@ impl UiState {
             timescale: cell::new(1.0),
             ts_overriding: cell::new(false),
             player_go: cell::new(0),
+            player_body_addr: cell::new(0),
             attack_speed: cell::new(6.0),
             money_amount: cell::new(10000),
             level_amount: cell::new(20),
@@ -117,6 +130,8 @@ impl UiState {
             catalog_built: cell::new(false),
             catalog_logged: cell::new(false),
             icons: #{},
+            stat_val: #{},
+            stat_hold: #{},
             icon_queue: cell::new([]),
             icon_pending: cell::new(false),
             icon_tx: tx,
@@ -149,6 +164,8 @@ impl UiState {
     pub fn set_ts_overriding(self, v: bool) { self.ts_overriding.set(v); }
     pub fn player_go(self) -> i64 { self.player_go.get() }
     pub fn set_player_go(self, v: i64) { self.player_go.set(v); }
+    pub fn player_body_addr(self) -> i64 { self.player_body_addr.get() }
+    pub fn set_player_body_addr(self, v: i64) { self.player_body_addr.set(v); }
     pub fn no_transform(self) -> bool { self.no_transform.get() }
     pub fn set_no_transform(self, v: bool) { self.no_transform.set(v); }
     pub fn attack_speed(self) -> f64 { self.attack_speed.get() }
@@ -178,6 +195,21 @@ impl UiState {
     pub fn set_icon_pending(self, v: bool) { self.icon_pending.set(v); }
     pub fn icon_tx(self) -> sync::Sender { self.icon_tx }
     pub fn icon_rx(self) -> sync::Receiver { self.icon_rx }
+
+    // Stats-tab overrides, keyed by StatDesc.key.
+    pub fn stat_hold(self, key: str) -> bool {
+        match self.stat_hold.get(key) { Some(v) => v, None => false }
+    }
+    pub fn set_stat_hold(self, key: str, v: bool) { self.stat_hold.insert(key, v); }
+    pub fn stat_val(self, key: str) -> f64 {
+        match self.stat_val.get(key) { Some(v) => v, None => 0.0 }
+    }
+    pub fn set_stat_val(self, key: str, v: f64) { self.stat_val.insert(key, v); }
+    // The stored value, or `fallback` (the live stat) if none is set yet — so a
+    // slider starts at the current value instead of zero.
+    pub fn stat_val_or(self, key: str, fallback: f64) -> f64 {
+        match self.stat_val.get(key) { Some(v) => v, None => fallback }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -387,6 +419,69 @@ struct Body {
     base_attack_speed: mono::FieldOf<f32>
     #[mono_field="<attackSpeed>k__BackingField"]
     attack_speed: mono::FieldOf<f32>
+    // RecalculateStats() recomputes every stat (base + level + items + buffs)
+    // on any change. We detour it to force held overrides into the computed
+    // fields *after* the game recalculates them — see Trainer::install_hooks.
+    #[mono_method(name="RecalculateStats", params=0)]
+    recalc: mono::MethodPtr
+}
+
+// The player's recalculated stats, shown read-only on the Stats tab. RoR2
+// recomputes these in CharacterBody.RecalculateStats each change, folding in
+// every item's contribution — including "stat items" (e.g. DLC
+// AttackSpeedAndMoveSpeed / BarrierOnCooldown) that have no item-bar icon, so
+// their only visible effect is a moved stat here. Each is the C# auto-property's
+// `<name>k__BackingField`, an R4 float (names confirmed by reflecting RoR2.dll).
+// Resolved optionally (see Trainer::init) so a renamed field only disables this
+// readout, never the rest of the trainer.
+#[mono_proxy(asm="RoR2", ns="RoR2", class="CharacterBody")]
+struct BodyStats {
+    #[mono_field="<level>k__BackingField"]
+    level: mono::FieldOf<f32>
+    #[mono_field="<maxHealth>k__BackingField"]
+    max_health: mono::FieldOf<f32>
+    #[mono_field="<regen>k__BackingField"]
+    regen: mono::FieldOf<f32>
+    #[mono_field="<maxShield>k__BackingField"]
+    max_shield: mono::FieldOf<f32>
+    #[mono_field="<maxBarrier>k__BackingField"]
+    max_barrier: mono::FieldOf<f32>
+    #[mono_field="<moveSpeed>k__BackingField"]
+    move_speed: mono::FieldOf<f32>
+    #[mono_field="<damage>k__BackingField"]
+    damage: mono::FieldOf<f32>
+    #[mono_field="<attackSpeed>k__BackingField"]
+    attack_speed: mono::FieldOf<f32>
+    #[mono_field="<crit>k__BackingField"]
+    crit: mono::FieldOf<f32>
+    #[mono_field="<armor>k__BackingField"]
+    armor: mono::FieldOf<f32>
+}
+
+// One editable stat row: `key` is what stat_current/set_stat switch on and what
+// the UiState override maps are keyed by; `label` names it (and labels the
+// slider); `min`/`max` bound the slider. Add a stat by adding one entry here.
+pub struct StatDesc {
+    key: str
+    label: str
+    min: f64
+    max: f64
+}
+
+// The stats shown in the editable table, in display order. Level is omitted —
+// it has its own control (team XP). Keys match stat_current / set_stat.
+pub fn stat_table() -> [StatDesc] {
+    [
+        StatDesc { key: "max_health", label: "Max Health", min: 1.0, max: 100000.0 },
+        StatDesc { key: "regen", label: "Regen", min: 0.0, max: 1000.0 },
+        StatDesc { key: "max_shield", label: "Max Shield", min: 0.0, max: 100000.0 },
+        StatDesc { key: "max_barrier", label: "Max Barrier", min: 0.0, max: 100000.0 },
+        StatDesc { key: "move_speed", label: "Move Speed", min: 0.0, max: 50.0 },
+        StatDesc { key: "damage", label: "Damage", min: 0.0, max: 1000.0 },
+        StatDesc { key: "attack_speed", label: "Attack Speed", min: 0.0, max: 30.0 },
+        StatDesc { key: "crit", label: "Crit %", min: 0.0, max: 100.0 },
+        StatDesc { key: "armor", label: "Armor", min: 0.0, max: 1000.0 },
+    ]
 }
 
 // No skill cooldowns, done as a hook. ExecuteIfReady() is `if CanExecute() then
@@ -575,6 +670,9 @@ pub struct Trainer {
     // Optional: None when the pickup-icon API didn't resolve (icons disabled,
     // trainer otherwise fine).
     icons: Option<IconKit>
+    // Optional: None when a stat backing field didn't resolve (Stats-tab readout
+    // disabled, trainer otherwise fine).
+    stats: Option<BodyStats>
 }
 
 impl Trainer {
@@ -584,6 +682,12 @@ impl Trainer {
         let icons = match IconKit::from_runtime(rt) {
             Ok(k) => Some(k),
             Err(e) => { log::info("ror2: icons disabled ({})", e); None }
+        };
+        // Stats readout is best-effort too: a renamed backing field only drops
+        // the Stats-tab panel, not the rest of the trainer.
+        let stats = match BodyStats::from_runtime(rt) {
+            Ok(k) => Some(k),
+            Err(e) => { log::info("ror2: stats disabled ({})", e); None }
         };
         Ok(Trainer {
             pcmc: Pcmc::from_runtime(rt)?,
@@ -611,6 +715,7 @@ impl Trainer {
             rocoll: RoColl::from_runtime(rt)?,
             list: MonoList::from_runtime(rt)?,
             icons: icons,
+            stats: stats,
         })
     }
 
@@ -653,6 +758,52 @@ impl Trainer {
     // The HealthComponent of a CharacterBody, or None.
     pub fn health_of(self, body: mono::Object) -> Option<mono::Object> {
         self.body.get_health.call_ptr(body).non_null()
+    }
+
+    // The live recalculated value of stat `key` (0.0 if the stat proxy didn't
+    // resolve or the key is unknown). These backing fields are what the game
+    // reads, so item contributions are already folded in.
+    pub fn stat_current(self, body: mono::Object, key: str) -> f64 {
+        let k = match self.stats { Some(k) => k, None => return 0.0 };
+        let b = k.bind(body);
+        if key == "max_health" { b.max_health.get() }
+        else if key == "regen" { b.regen.get() }
+        else if key == "max_shield" { b.max_shield.get() }
+        else if key == "max_barrier" { b.max_barrier.get() }
+        else if key == "move_speed" { b.move_speed.get() }
+        else if key == "damage" { b.damage.get() }
+        else if key == "attack_speed" { b.attack_speed.get() }
+        else if key == "crit" { b.crit.get() }
+        else if key == "armor" { b.armor.get() }
+        else { 0.0 }
+    }
+
+    // Force stat `key` to `value` by writing its recalculated backing field.
+    // The game recomputes stats on each RecalculateStats, so this is called from
+    // the detour right after the original recalculates (force_held_stats), which
+    // makes the written value exact and persistent until the next recalc. No-op
+    // if the stat proxy didn't resolve.
+    pub fn set_stat(self, body: mono::Object, key: str, value: f64) {
+        let k = match self.stats { Some(k) => k, None => return };
+        let b = k.bind(body);
+        if key == "max_health" { b.max_health.set(value); }
+        else if key == "regen" { b.regen.set(value); }
+        else if key == "max_shield" { b.max_shield.set(value); }
+        else if key == "max_barrier" { b.max_barrier.set(value); }
+        else if key == "move_speed" { b.move_speed.set(value); }
+        else if key == "damage" { b.damage.set(value); }
+        else if key == "attack_speed" { b.attack_speed.set(value); }
+        else if key == "crit" { b.crit.set(value); }
+        else if key == "armor" { b.armor.set(value); }
+    }
+
+    // Force every held stat override into the computed backing fields. Called
+    // from the RecalculateStats detour (after the original recomputes), so the
+    // held value is exactly what the game then uses until the next recalc.
+    pub fn force_held_stats(self, body: mono::Object, state: UiState) {
+        for d in stat_table() {
+            if state.stat_hold(d.key) { self.set_stat(body, d.key, state.stat_val(d.key)); }
+        }
     }
 
     // --- cheats ---
@@ -744,6 +895,7 @@ impl Trainer {
                 Some(cb) => {
                     let go = comp.get_game_object.call_ptr(cb);
                     state.set_player_go(go.address());
+                    state.set_player_body_addr(cb.address());
                     if state.autoshoot() {
                         let sl = body.get_skill_locator.call_ptr(cb);
                         if !sl.is_null() {
@@ -752,7 +904,7 @@ impl Trainer {
                         }
                     }
                 }
-                None => { state.set_player_go(0); }
+                None => { state.set_player_go(0); state.set_player_body_addr(0); }
             }
             None
         });
@@ -875,6 +1027,51 @@ impl Trainer {
                 None
             }
         });
+
+        // (6) Editable stats: detour CharacterBody.RecalculateStats so held
+        // overrides survive the game's own recompute. RecalculateStats rebuilds
+        // every stat from base + level + items + buffs, clobbering anything we
+        // pre-set, so a pre-hook can't hold a value. Instead we run the original
+        // first (through this hook's trampoline) and then force the held values
+        // into the computed fields — for the player's body only, so enemies keep
+        // their normal stats. Unlike the mono `.hook()` hooks above (fire-and-
+        // forget pre-hooks), this needs the full `hooking` API for the trampoline.
+        //
+        // The caller for the original is built once, here. The detour and the
+        // cell it captures live in the stub's global hook table, and the patch has
+        // no revert-on-drop, so the returned Hook needn't be kept alive. Installed
+        // only when the stat proxy resolved (otherwise there is nothing to force).
+        match self.stats {
+            Some(_) => {
+                let orig: cell::Cell<Option<native::Func>> = cell::new(None);
+                let hook = hooking::create(
+                    self.body.recalc.address(),
+                    |this: i64| -> Option<i64> {
+                        match orig.get() {
+                            // Run the game's RecalculateStats, then overwrite the
+                            // just-computed fields for the player with held values.
+                            Some(f) => {
+                                f.call(this);
+                                if this == state.player_body_addr() {
+                                    me.force_held_stats(mono::from_address(this), state);
+                                }
+                                Some(0)
+                            }
+                            // Caller not built yet (can't happen after install, but
+                            // keeps the detour safe if it ever fires early): just
+                            // let the original run.
+                            None => None,
+                        }
+                    },
+                );
+                orig.set(Some(hook.original_fn::<fn(i64)>()));
+                match hook.apply() {
+                    Ok(_) => { log::info("ror2: editable stats installed"); }
+                    Err(e) => { log::info("ror2: editable stats disabled (apply failed: {})", e); }
+                }
+            }
+            None => { log::info("ror2: editable stats disabled (stat proxy unresolved)"); }
+        }
     }
 
     pub fn money(self, master: mono::Object) -> i64 {
