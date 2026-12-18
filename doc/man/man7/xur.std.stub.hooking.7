@@ -14,6 +14,11 @@ and whose
 return overrides the result \(em no separate type list needed. The hook places
 each argument in its register for the platform's calling convention (System V
 on Linux, Windows x64 on Windows).
+To run the original function from a detour (and then act on its result), build a
+caller for the trampoline with
+.BR Hook.original_fn " (typed) or " Hook.original_builder " (dynamic),"
+which bridge to
+.BR xur.std.native (7).
 For Il2Cpp method hooking, prefer
 .BR Method.hook() " or " Method.hook_void_block()
 from
@@ -102,6 +107,30 @@ Remove the hook and restore the original code.
 .B original() -> Result<i64, HookError>
 Get the address of the trampoline that calls the original function.
 .TP
+.B original_fn::<fn(A, ..) -> R>() -> Function
+A typed caller (a
+.BR native " " Function ,
+see
+.BR xur.std.native (7))
+for the trampoline, built from the turbofish signature \(em so a detour can run
+the original and then act on its result. The untyped counterpart is
+.BR original_builder .
+Mirrors
+.BR native::bind_at .
+Raises on a missing/invalid turbofish. The hook must be kept alive while the
+returned caller is used.
+.TP
+.B original_builder() -> Result<Builder, HookError>
+A dynamic
+.B native
+.B Builder
+for the trampoline
+.RB ( arg / ret / conv / build );
+the runtime-signature counterpart of
+.BR original_fn .
+Mirrors
+.BR native::at .
+.TP
 .B target() -> Result<i64, HookError>
 Get the target address being hooked.
 .TP
@@ -170,6 +199,7 @@ fn install() -> Result<()> {
 }
 .fi
 .SH SEE ALSO
+.BR xur.std.native (7),
 .BR xur.std.stub.coreclr (7),
 .BR xur.std.stub.il2cpp (7),
 .BR xur.std.stub.mono (7)
