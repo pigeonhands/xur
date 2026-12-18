@@ -190,38 +190,19 @@ pub fn draw_weapons(ui: gui::Ui, game: proxies::GameRuntime, state: proxies::UiS
         }
     }
 
-    if state.adding_all_weapons.get() {
-        let found = false;
-        for entry in game.weapons {
-            if entry.data_obj.is_none() { continue; }
-            if game.get_weapon_lvl(entry.value) == 0 {
-                game.unlock_weapon_cap();
-                game.unlock_weapon_cap();
-                game.add_weapon(entry.data_obj?);
-                found = true;
-                break;
-            }
-        }
-        if !found {
-            state.adding_all_weapons.set(false);
-        }
-    }
-
     ui.horizontal(|row| {
-        if state.adding_all_weapons.get() {
-            if row.button("Stop") {
-                state.adding_all_weapons.set(false);
-            }
-        } else {
-            if row.button("Add all") {
-                state.adding_all_weapons.set(true);
-            }
+        if row.button("Add all") {
+            game.add_all_weapons();
         }
         if row.button("+100 all") {
+            let data_objs = [];
             for entry in owned {
-                game.unlock_weapon_cap();
-                game.add_weapon_n(entry.data_obj?, 100);
+                match entry.data_obj {
+                    Some(data_obj) => { data_objs.push(data_obj); }
+                    None => {}
+                }
             }
+            game.add_weapons_n(data_objs, 100);
         }
         if game.can_remove_all_weapons() {
             if row.button("Remove all") {
@@ -252,11 +233,9 @@ pub fn draw_weapons(ui: gui::Ui, game: proxies::GameRuntime, state: proxies::UiS
                             game.add_weapon(entry.data_obj?);
                         }
                         if g.button("+10") {
-                            game.unlock_weapon_cap();
                             game.add_weapon_n(entry.data_obj?, 10);
                         }
                         if g.button("+100") {
-                            game.unlock_weapon_cap();
                             game.add_weapon_max(entry.data_obj?);
                         }
                         g.end_row();
@@ -303,30 +282,9 @@ pub fn draw_tomes(ui: gui::Ui, game: proxies::GameRuntime, state: proxies::UiSta
         }
     }
 
-    if state.adding_all_tomes.get() {
-        let found = false;
-        for entry in game.tomes {
-            if entry.data_obj.is_none() { continue; }
-            if !game.has_tome(entry.value) {
-                game.add_tome(entry.data_obj?);
-                found = true;
-                break;
-            }
-        }
-        if !found {
-            state.adding_all_tomes.set(false);
-        }
-    }
-
     ui.horizontal(|row| {
-        if state.adding_all_tomes.get() {
-            if row.button("Stop") {
-                state.adding_all_tomes.set(false);
-            }
-        } else {
-            if row.button("Add all") {
-                state.adding_all_tomes.set(true);
-            }
+        if row.button("Add all") {
+            game.add_all_tomes();
         }
     });
 
@@ -391,21 +349,14 @@ pub fn draw_items(ui: gui::Ui, game: proxies::GameRuntime, state: proxies::UiSta
 
     ui.horizontal(|row| {
         if row.button("Add all") {
-            let pass = 0;
-            while pass < 2 {
-                for entry in game.items {
-                    if entry.data_obj.is_none() { continue; }
-                    if game.get_item_count(entry.value) == 0 {
-                        game.add_item(entry.value);
-                    }
-                }
-                pass += 1;
-            }
+            game.add_all_items();
         }
         if row.button("+100 all") {
+            let values = [];
             for entry in owned {
-                game.add_item_n(entry.value, 100);
+                values.push(entry.value);
             }
+            game.add_items_n(values, 100);
         }
         if row.button("Remove all") {
             game.remove_all_items();

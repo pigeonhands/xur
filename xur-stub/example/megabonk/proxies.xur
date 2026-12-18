@@ -60,8 +60,6 @@ pub struct UiState {
     weapon_tab: cell::Cell<OwnedOrAdd>
     tome_tab: cell::Cell<OwnedOrAdd>
     item_tab: cell::Cell<OwnedOrAdd>
-    adding_all_tomes: cell::Cell<bool>
-    adding_all_weapons: cell::Cell<bool>
 }
 
 impl UiState {
@@ -78,8 +76,6 @@ impl UiState {
             weapon_tab: cell::new(OwnedOrAdd::Owned),
             tome_tab: cell::new(OwnedOrAdd::Owned),
             item_tab: cell::new(OwnedOrAdd::Owned),
-            adding_all_tomes: cell::new(false),
-            adding_all_weapons: cell::new(false),
         }
     }
 }
@@ -886,6 +882,32 @@ impl GameRuntime {
         self.item_inv.add_item.invoke_on_main(ii, value);
     }
 
+    /// Adds one of every item not yet held, in one main-thread batch. Two
+    /// passes: some items only become addable once another is held.
+    pub fn add_all_items(self) {
+        il2cpp::dispatch_call(|| {
+            let pass = 0;
+            while pass < 2 {
+                for entry in self.items {
+                    if entry.data_obj.is_none() { continue; }
+                    if self.get_item_count(entry.value) == 0 {
+                        self.add_item(entry.value);
+                    }
+                }
+                pass += 1;
+            }
+        });
+    }
+
+    /// Adds `n` of each of `values`, in one main-thread batch.
+    pub fn add_items_n(self, values: [i32], n: i32) {
+        il2cpp::dispatch_call(|| {
+            for value in values {
+                self.add_item_n(value, n);
+            }
+        });
+    }
+
     fn add_item_n(self, value: i32, n: i32) {
         let ii = self.item_inv_obj();
         if ii.is_null() { return; }
@@ -935,12 +957,42 @@ impl GameRuntime {
         self.weapon_inv.get_weapon_level.invoke(wi, value)
     }
 
+    /// Adds `data_obj`'s weapon `n` times, in one main-thread batch.
     fn add_weapon_n(self, data_obj: il2cpp::Object, n: i32) {
-        let i = 0;
-        while i < n {
-            self.add_weapon(data_obj);
-            i += 1;
-        }
+        il2cpp::dispatch_call(|| {
+            let i = 0;
+            while i < n {
+                self.unlock_weapon_cap();
+                self.add_weapon(data_obj);
+                i += 1;
+            }
+        });
+    }
+
+    /// Adds every weapon not yet held, in one main-thread batch.
+    pub fn add_all_weapons(self) {
+        il2cpp::dispatch_call(|| {
+            for entry in self.weapons {
+                match entry.data_obj {
+                    Some(data_obj) => {
+                        if self.get_weapon_lvl(entry.value) == 0 {
+                            self.unlock_weapon_cap();
+                            self.add_weapon(data_obj);
+                        }
+                    }
+                    None => {}
+                }
+            }
+        });
+    }
+
+    /// Adds `n` levels to each weapon in `data_objs`, in one main-thread batch.
+    pub fn add_weapons_n(self, data_objs: [il2cpp::Object], n: i32) {
+        il2cpp::dispatch_call(|| {
+            for data_obj in data_objs {
+                self.add_weapon_n(data_obj, n);
+            }
+        });
     }
 
     fn add_weapon_max(self, data_obj: il2cpp::Object) {
@@ -966,6 +1018,22 @@ impl GameRuntime {
         let ti = self.tome_inv_obj();
         if ti.is_null() { return; }
         self.tome_inv.add_maxed_tome.invoke_on_main(ti, data_obj);
+    }
+
+    /// Adds every tome not yet held, maxed, in one main-thread batch.
+    pub fn add_all_tomes(self) {
+        il2cpp::dispatch_call(|| {
+            for entry in self.tomes {
+                match entry.data_obj {
+                    Some(data_obj) => {
+                        if !self.has_tome(entry.value) {
+                            self.add_tome(data_obj);
+                        }
+                    }
+                    None => {}
+                }
+            }
+        });
     }
 
     fn has_tome(self, value: i32) -> bool {
