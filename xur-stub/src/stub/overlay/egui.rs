@@ -185,6 +185,14 @@ fn register_run(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
             }
             frame_n += 1;
 
+            // The overlay::draw shapes first: under the egui windows.
+            if let Err(e) = super::canvas::run_draw(cx, &ctx) {
+                let msg = crate::stub::script_error(&*cx, &e);
+                tracing::error!("overlay draw error: {msg}");
+                egui::Window::new("xur error").show(&ctx, |ui| {
+                    ui.colored_label(egui::Color32::RED, format!("overlay draw error: {msg}"));
+                });
+            }
             let ctx_val = into_value(cx, EguiCtx::from_ctx(&ctx)).expect("EguiCtx registered");
             if let Err(e) = cx.call(&draw, &[ctx_val]) {
                 let msg = crate::stub::script_error(&*cx, &e);

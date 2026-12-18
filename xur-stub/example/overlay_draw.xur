@@ -1,0 +1,61 @@
+// Shapes and text drawn straight onto any game's screen, under the egui
+// windows: a crosshair, ESP-style boxes and a label, plus a small egui window
+// that toggles them. Works with every renderer runga hooks (OpenGL, Vulkan,
+// Direct3D 9/11/12), so any game, or glxgears, will do.
+//
+//     cargo build --release -p xur-stub
+//     XUR_STUB_PATH=xur-stub/example/overlay_draw.xur \
+//         LD_PRELOAD=target/release/libxur_stub.so glxgears
+//
+// `overlay::draw` sets the draw function; the `egui::run` frame loop calls it
+// each frame, before the egui function, so the shapes sit under the windows.
+// The two functions share their toggles through cells: closures capture copies.
+
+use std::cell;
+use std::fmt;
+use std::stub::overlay;
+use std::stub::overlay::egui;
+
+fn ctor() {
+    egui::init();
+}
+
+fn stub_main() {
+    let show_esp = cell::new(true);
+    let show_crosshair = cell::new(true);
+    let green = overlay::rgb(61, 220, 132);
+    let red = overlay::rgba(248, 81, 73, 220);
+    let shade = overlay::rgba(0, 0, 0, 90);
+
+    overlay::draw(|canvas| {
+        let cx = canvas.width() / 2.0;
+        let cy = canvas.height() / 2.0;
+
+        if show_crosshair.get() {
+            canvas.line(cx - 10.0, cy, cx + 10.0, cy, green, 2.0);
+            canvas.line(cx, cy - 10.0, cx, cy + 10.0, green, 2.0);
+            canvas.circle(cx, cy, 16.0, green, 1.0);
+        }
+
+        if show_esp.get() {
+            // Stand-ins for enemy positions a real trainer would read from
+            // the game.
+            let targets = [(cx - 220.0, cy - 40.0), (cx + 140.0, cy + 30.0)];
+            for (x, y) in targets {
+                canvas.rect_filled(x, y, 60.0, 120.0, shade);
+                canvas.rect(x, y, 60.0, 120.0, red, 2.0);
+                canvas.line(cx, canvas.height(), x + 30.0, y + 120.0, red, 1.0);
+                canvas.text(x, y - 16.0, "enemy", red, 13.0);
+            }
+        }
+
+        canvas.text(8.0, canvas.height() - 24.0, fmt::format("xur overlay  {} x {}", canvas.width(), canvas.height()), green, 14.0);
+    });
+
+    egui::run(|ctx| {
+        ctx.window("overlay::draw", |ui| {
+            show_esp.set(ui.checkbox(show_esp.get(), "ESP boxes"));
+            show_crosshair.set(ui.checkbox(show_crosshair.get(), "crosshair"));
+        });
+    });
+}
