@@ -8,6 +8,7 @@ use xur_ast::visit::{self, Visitor};
 use xur_ast::{ConstItem, Fn, Generics, Impl, Item, ItemKind, PatKind};
 use xur_resolve::{DefId, DefKind, ItemIndex, NativeTypeId, Program, Resolutions};
 use xur_runtime::Registry;
+use xur_span::SpecialIdent;
 
 use crate::TypeckResults;
 use crate::ty::Ty;
@@ -213,7 +214,7 @@ impl<'p> Env<'p> {
             })
             .collect();
         let has_self = item.decl.inputs.first().is_some_and(
-            |p| matches!(&p.pat.kind, PatKind::Ident(ident) if ident.name.as_str() == "self"),
+            |p| matches!(&p.pat.kind, PatKind::Ident(ident) if ident.name == SpecialIdent::SelfValue.symbol()),
         );
         let ret = match &item.decl.output {
             xur_ast::FnRetTy::Ty(ty) => self.lower_ty(ty, self_ty.as_ref()),

@@ -6,7 +6,7 @@ use xur_ast::{
     TyKind, UseTree, Variant, VariantData, Visibility,
 };
 use xur_errors::Diag;
-use xur_span::Span;
+use xur_span::{Span, SpecialIdent};
 
 use super::expected::Expected;
 use super::{PResult, Parser, PathStyle};
@@ -213,7 +213,7 @@ impl Parser<'_> {
             // `path::self` (e.g. the `self` in `use a::b::{self, c}`) imports the
             // prefix path itself, binding its last segment. It is a leaf, so stop
             // here and emit the prefix as the import path.
-            if ident.name.as_str() == "self" && !segments.is_empty() {
+            if ident.name == SpecialIdent::SelfValue.symbol() && !segments.is_empty() {
                 break;
             }
             segments.push(PathSegment { ident, args: None });
@@ -274,7 +274,7 @@ impl Parser<'_> {
     fn parse_fn_param(&mut self) -> PResult<Param> {
         let lo = self.token.span;
         // `self` alone, as the first parameter of a method.
-        if self.token.kind == TokenKind::Ident("self")
+        if self.token.kind == TokenKind::Ident(SpecialIdent::SelfValue.as_ref())
             && matches!(self.look_ahead(1), TokenKind::Comma | TokenKind::RParen)
         {
             let pat = self.parse_pat()?;

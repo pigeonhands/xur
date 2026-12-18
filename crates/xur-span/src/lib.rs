@@ -12,4 +12,4 @@ pub use source_map::{
     FileLoader, LineCol, MemoryFileLoader, OverlayFileLoader, RealFileLoader, SourceFile, SourceMap,
 };
 pub use span::Span;
-pub use symbol::{Ident, Symbol};
+pub use symbol::{Ident, SpecialIdent, Symbol};

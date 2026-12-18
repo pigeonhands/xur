@@ -3,7 +3,7 @@ use std::marker::PhantomData;
 
 use facet::{Facet, Shape};
 use xur_resolve::{NativeFnId, NativeTypeId};
-use xur_span::Symbol;
+use xur_span::{SpecialIdent, Symbol};
 
 use super::hooks::TypeHooks;
 use super::into_native::{
@@ -759,7 +759,7 @@ fn owned(names: &[&str]) -> Vec<String> {
 /// Parameter names for a native type's method, whose signature includes the
 /// receiver: `self` and then `params`.
 fn with_self(params: &[&str]) -> Vec<String> {
-    std::iter::once("self")
+    std::iter::once(SpecialIdent::SelfValue.as_ref())
         .chain(params.iter().copied())
         .map(String::from)
         .collect()

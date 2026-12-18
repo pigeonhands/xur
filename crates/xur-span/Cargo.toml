@@ -11,3 +11,4 @@ name = "xur_span"
 path = "src/lib.rs"
 
 [dependencies]
+strum.workspace = true

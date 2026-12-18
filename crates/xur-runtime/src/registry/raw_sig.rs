@@ -3,6 +3,7 @@
 //! hovers, inlay hints and generated docs.
 
 use facet::Facet;
+use xur_span::SpecialIdent;
 
 use super::builder::{BuiltinBuilder, ModuleBuilder, ReturnHint, TypeBuilder, XurType};
 use super::{Context, Registry};
@@ -127,7 +128,7 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
         sig: RawSig,
         f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
     ) -> &mut Self {
-        let names = std::iter::once("self".to_string())
+        let names = std::iter::once(SpecialIdent::SelfValue.as_ref().to_string())
             .chain(sig.names())
             .collect();
         let id = self.add_raw(name, names, Box::new(f));

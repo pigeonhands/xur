@@ -10,7 +10,7 @@ use tower_lsp::lsp_types::*;
 use xur_ast::visit::{self, Visitor};
 use xur_ast::{Expr, ExprKind, Local, Pat, PatKind, TyKind};
 use xur_resolve::{DefKind, Res};
-use xur_span::{SourceFile, Span};
+use xur_span::{SourceFile, Span, SpecialIdent};
 use xur_types::Ty;
 
 use crate::state::AnalysisState;
@@ -77,7 +77,7 @@ impl Collector<'_> {
                     Some(Res::Local(id)) if *id == pat.id
                 );
                 if binds
-                    && ident.name.as_str() != "self"
+                    && ident.name != SpecialIdent::SelfValue.symbol()
                     && let Some(ty) = self.shown(self.state.types.pat_ty(pat.id))
                 {
                     self.push(pat.span.end, format!(": {ty}"), InlayHintKind::TYPE);

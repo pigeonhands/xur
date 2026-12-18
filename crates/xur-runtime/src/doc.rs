@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use facet::{PointerType, StructType, Type, UserType};
 
 use xur_resolve::{NativeFnId, NativeTypeId};
+use xur_span::SpecialIdent;
 
 use crate::BuiltinType;
 use crate::TypeDesc;
@@ -328,7 +329,7 @@ fn describe_type(
                 *first == shape
                     || matches!(first.ty, Type::Pointer(PointerType::Reference(p)) if p.target() == shape)
             }),
-            None => f.param_names.first().is_some_and(|n| n == "self"),
+            None => f.param_names.first().is_some_and(|n| n == SpecialIdent::SelfValue.as_ref()),
         };
         if is_method {
             methods.push(describe_fn(registry, decl.id, Receiver::Included));

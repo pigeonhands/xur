@@ -14,7 +14,7 @@ use xur_ast::{
     PatKind, Path, StmtKind, Ty, TyKind,
 };
 use xur_errors::Diag;
-use xur_span::{Ident, Span, Symbol};
+use xur_span::{Ident, Span, SpecialIdent, Symbol};
 
 use crate::Resolver;
 use crate::def::{DefData, DefId, DefKind, Namespace, PrimTy, Res};
@@ -369,7 +369,8 @@ impl LateResolver<'_, '_> {
                 res: self_res,
                 module: None,
             };
-            rib.bindings.insert(Symbol::intern("Self"), binding);
+            rib.bindings
+                .insert(SpecialIdent::SelfType.symbol(), binding);
 
             // The type's path was resolved when the impl was collected;
             // only its generic arguments are left.

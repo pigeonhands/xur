@@ -9,9 +9,39 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
+use strum::{AsRefStr, EnumIter, IntoEnumIterator};
+
 use crate::Span;
 
-static INTERNER: LazyLock<Mutex<Interner>> = LazyLock::new(Default::default);
+/// The process-wide string table. It is created on first use already holding
+/// every [`SpecialIdent`] (see [`Interner::new`]).
+static INTERNER: LazyLock<Mutex<Interner>> = LazyLock::new(|| Mutex::new(Interner::new()));
+
+/// Identifiers the compiler gives a special meaning. Unlike the parser's
+/// keywords they lex as ordinary identifiers (`self` is a normal binding,
+/// `Self` a normal path); this only gives them fixed, named symbols.
+///
+/// The interner is seeded with every variant, in declaration order, before any
+/// other string is interned, so a variant's discriminant is the index of its
+/// text. Add a variant by appending it with the next discriminant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, AsRefStr, EnumIter)]
+#[repr(u32)]
+pub enum SpecialIdent {
+    /// `self`, the receiver parameter of a method.
+    #[strum(serialize = "self")]
+    SelfValue = 0,
+    /// `Self`, the type an `impl` block is for.
+    #[strum(serialize = "Self")]
+    SelfType = 1,
+}
+
+impl SpecialIdent {
+    /// This identifier's symbol: equal to `Symbol::intern(self.as_ref())`,
+    /// without taking the interner lock.
+    pub const fn symbol(self) -> Symbol {
+        Symbol(self as u32)
+    }
+}
 
 /// An interned string.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -65,6 +95,11 @@ impl Ident {
     pub fn new(name: Symbol, span: Span) -> Self {
         Self { name, span }
     }
+
+    /// The type name `Self` written at `span`, as in a method's `self: Self`.
+    pub fn self_type(span: Span) -> Self {
+        Self::new(SpecialIdent::SelfType.symbol(), span)
+    }
 }
 
 impl fmt::Debug for Ident {
@@ -86,6 +121,17 @@ struct Interner {
 }
 
 impl Interner {
+    /// A table that already holds every [`SpecialIdent`], each at the index
+    /// equal to its discriminant.
+    fn new() -> Self {
+        let mut interner = Self::default();
+        for special in SpecialIdent::iter() {
+            let symbol = interner.intern(special.as_ref());
+            debug_assert_eq!(symbol, special.symbol(), "SpecialIdent out of order");
+        }
+        interner
+    }
+
     fn intern(&mut self, string: &str) -> Symbol {
         if let Some(&symbol) = self.symbols.get(string) {
             return symbol;
@@ -110,6 +156,14 @@ fn interner() -> MutexGuard<'static, Interner> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn special_idents_have_their_seeded_symbols() {
+        for special in SpecialIdent::iter() {
+            assert_eq!(Symbol::intern(special.as_ref()), special.symbol());
+            assert_eq!(special.symbol().as_str(), special.as_ref());
+        }
+    }
 
     #[test]
     fn interning_is_idempotent() {

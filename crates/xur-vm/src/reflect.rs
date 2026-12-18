@@ -6,6 +6,7 @@ use xur_ast::{PatKind, VariantData};
 use xur_bytecode::ItemRef;
 use xur_resolve::{DefId, DefKind};
 use xur_runtime::{AdtInfo, FieldInfo, TypeRef, Value};
+use xur_span::SpecialIdent;
 
 use crate::interp::Interp;
 
@@ -83,14 +84,14 @@ impl Interp<'_> {
             .into_iter()
             .filter(|&(_, def)| match items.get(def) {
                 Some(ItemRef::Fn { item, .. }) => item.decl.inputs.first().is_some_and(
-                    |param| matches!(param.pat.kind, PatKind::Ident(ident) if ident.name.as_str() == "self"),
+                    |param| matches!(param.pat.kind, PatKind::Ident(ident) if ident.name == SpecialIdent::SelfValue.symbol()),
                 ),
                 _ => {
                     let def_data = resolutions.defs.get(def);
                     match def_data.kind {
                         DefKind::NativeFn(id) => {
                             let f = registry.function(id);
-                            f.param_names.first().is_some_and(|n| n == "self")
+                            f.param_names.first().is_some_and(|n| n == SpecialIdent::SelfValue.as_ref())
                         }
                         _ => true,
                     }

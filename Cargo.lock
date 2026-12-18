@@ -6022,6 +6022,9 @@ dependencies = [
 [[package]]
 name = "xur-span"
 version = "0.1.16"
+dependencies = [
+ "strum 0.27.2",
+]
 
 [[package]]
 name = "xur-std"
