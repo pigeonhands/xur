@@ -13,6 +13,14 @@
 //! log::debug("value: {}", 42);
 //! log::warn("something to watch");
 //! ```
+//!
+//! The JIT's code generator (Cranelift) logs each compiled function's whole IR
+//! at INFO, so its targets are held at WARN at any level. A filter that names
+//! one turns it back on, e.g. to inspect the code the JIT emits:
+//!
+//! ```text
+//! log::subscriber().with_filter("debug,cranelift_jit=info").init();
+//! ```
 
 use std::sync::Arc;
 
@@ -175,6 +183,8 @@ fn init_subscriber(config: &SubscriberConfig) -> RunResult<()> {
         return init_subscriber_envfilter(config);
     }
 
+    use tracing_subscriber::prelude::*;
+
     let level = parse_level(&config.max_level).unwrap_or(tracing::Level::INFO);
 
     macro_rules! apply_common {
@@ -192,18 +202,24 @@ fn init_subscriber(config: &SubscriberConfig) -> RunResult<()> {
             Format::Full => {
                 apply_common!(tracing_subscriber::fmt(), config)
                     .with_max_level(level)
+                    .finish()
+                    .with(quiet_dependency_targets(level))
                     .try_init()
                     .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
             }
             Format::Pretty => {
                 apply_common!(tracing_subscriber::fmt().pretty(), config)
                     .with_max_level(level)
+                    .finish()
+                    .with(quiet_dependency_targets(level))
                     .try_init()
                     .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
             }
             Format::Compact => {
                 apply_common!(tracing_subscriber::fmt().compact(), config)
                     .with_max_level(level)
+                    .finish()
+                    .with(quiet_dependency_targets(level))
                     .try_init()
                     .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
             }
@@ -215,6 +231,8 @@ fn init_subscriber(config: &SubscriberConfig) -> RunResult<()> {
                     .with_line_number(config.with_line_number)
                     .with_ansi(config.with_ansi)
                     .with_max_level(level)
+                    .finish()
+                    .with(quiet_dependency_targets(level))
                     .try_init()
                     .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
             }
@@ -238,6 +256,8 @@ fn init_subscriber(config: &SubscriberConfig) -> RunResult<()> {
                         .with_line_number(config.with_line_number)
                         .with_ansi(false)
                         .with_max_level(level)
+                        .finish()
+                        .with(quiet_dependency_targets(level))
                         .try_init()
                         .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
                 }
@@ -250,6 +270,8 @@ fn init_subscriber(config: &SubscriberConfig) -> RunResult<()> {
                         .with_line_number(config.with_line_number)
                         .with_ansi(false)
                         .with_max_level(level)
+                        .finish()
+                        .with(quiet_dependency_targets(level))
                         .try_init()
                         .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
                 }
@@ -262,6 +284,8 @@ fn init_subscriber(config: &SubscriberConfig) -> RunResult<()> {
                         .with_line_number(config.with_line_number)
                         .with_ansi(false)
                         .with_max_level(level)
+                        .finish()
+                        .with(quiet_dependency_targets(level))
                         .try_init()
                         .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
                 }
@@ -274,6 +298,8 @@ fn init_subscriber(config: &SubscriberConfig) -> RunResult<()> {
                         .with_line_number(config.with_line_number)
                         .with_ansi(false)
                         .with_max_level(level)
+                        .finish()
+                        .with(quiet_dependency_targets(level))
                         .try_init()
                         .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
                 }
@@ -291,6 +317,50 @@ fn init_subscriber(config: &SubscriberConfig) -> RunResult<()> {
     Ok(())
 }
 
+/// Dependencies whose own logging is noise in a script's log: Cranelift
+/// prints every JIT-compiled function's whole IR at INFO. They are held at
+/// WARN unless a filter names them (`.with_filter("cranelift_jit=info")`).
+const QUIET_DEPENDENCY_TARGETS: &[&str] = &[
+    "cranelift_codegen",
+    "cranelift_frontend",
+    "cranelift_jit",
+    "cranelift_module",
+    "regalloc2",
+];
+
+/// A static filter passing everything at `level` except the
+/// [`QUIET_DEPENDENCY_TARGETS`], which pass at WARN (or `level`, if stricter).
+/// Static, so callsite interest stays cached (see `init_subscriber`).
+fn quiet_dependency_targets(level: tracing::Level) -> tracing_subscriber::filter::Targets {
+    let quiet_level = level.min(tracing::Level::WARN);
+    tracing_subscriber::filter::Targets::new()
+        .with_default(level)
+        .with_targets(
+            QUIET_DEPENDENCY_TARGETS
+                .iter()
+                .map(|&target| (target, quiet_level)),
+        )
+}
+
+/// Adds a `target=warn` directive for each [`QUIET_DEPENDENCY_TARGETS`] entry
+/// that neither the script's filter nor `RUST_LOG` mentions.
+fn quiet_dependency_directives(
+    mut env_filter: tracing_subscriber::EnvFilter,
+    script_filter: Option<&str>,
+) -> tracing_subscriber::EnvFilter {
+    let rust_log = std::env::var("RUST_LOG").unwrap_or_default();
+    for &target in QUIET_DEPENDENCY_TARGETS {
+        let named = |filter: &str| filter.contains(target);
+        if named(&rust_log) || script_filter.is_some_and(named) {
+            continue;
+        }
+        if let Ok(directive) = format!("{target}=warn").parse() {
+            env_filter = env_filter.add_directive(directive);
+        }
+    }
+    env_filter
+}
+
 /// EnvFilter path — used only when RUST_LOG or a custom filter is set.
 fn init_subscriber_envfilter(config: &SubscriberConfig) -> RunResult<()> {
     use tracing_subscriber::prelude::*;
@@ -306,6 +376,7 @@ fn init_subscriber_envfilter(config: &SubscriberConfig) -> RunResult<()> {
         None => tracing_subscriber::EnvFilter::try_from_default_env()
             .unwrap_or_else(|_| config.max_level.clone().into()),
     };
+    let env_filter = quiet_dependency_directives(env_filter, config.filter.as_deref());
 
     macro_rules! apply_common {
         ($layer:expr, $config:expr) => {
@@ -558,5 +629,37 @@ fn log_message(cx: &mut dyn Context, args: &[Value]) -> RunResult<String> {
         Ok(template.to_string())
     } else {
         fmt::format(cx, template, rest)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tracing::Level;
+
+    use super::*;
+
+    #[test]
+    fn cranelift_is_held_at_warn_by_default() {
+        let targets = quiet_dependency_targets(Level::DEBUG);
+        assert!(!targets.would_enable("cranelift_jit::backend", &Level::INFO));
+        assert!(targets.would_enable("cranelift_jit::backend", &Level::WARN));
+        // Everything else still passes at the script's level.
+        assert!(targets.would_enable("xur_stub", &Level::DEBUG));
+    }
+
+    #[test]
+    fn a_stricter_level_also_applies_to_cranelift() {
+        let targets = quiet_dependency_targets(Level::ERROR);
+        assert!(!targets.would_enable("cranelift_jit", &Level::WARN));
+        assert!(targets.would_enable("cranelift_jit", &Level::ERROR));
+    }
+
+    #[test]
+    fn a_filter_naming_cranelift_keeps_its_level() {
+        let base: tracing_subscriber::EnvFilter = "info,cranelift_jit=info".parse().unwrap();
+        let filter = quiet_dependency_directives(base, Some("info,cranelift_jit=info"));
+        let shown = filter.to_string();
+        assert!(!shown.contains("cranelift_jit=warn"), "{shown}");
+        assert!(shown.contains("cranelift_codegen=warn"), "{shown}");
     }
 }

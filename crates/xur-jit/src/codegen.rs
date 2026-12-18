@@ -44,23 +44,22 @@ const DIV_BY_ZERO_MSG: &str = "attempt to divide by zero";
 /// appends `": {count}"`, reproducing `"invalid shift amount: {b}"`.
 const BAD_SHIFT_MSG: &str = "invalid shift amount";
 
-/// Declares the inner and wrapper functions for group member `def`, returning
-/// `(inner_id, wrapper_id)`. `unique` keeps the symbol names distinct. Call this
-/// for every group member before defining any, so a member's `build_inner` can
-/// reference the others' inner ids.
+/// Declares the inner and wrapper functions for the group member named `name`
+/// (its xur path), returning `(inner_id, wrapper_id)`. The symbols are
+/// `xur::<name>#<unique>` and `…::wrap`, so IR dumps, perf maps and backtraces
+/// show the xur function; `unique` keeps a recompiled function's symbols
+/// distinct. Call this for every group member before defining any, so a
+/// member's `build_inner` can reference the others' inner ids.
 pub(crate) fn declare_member(
     module: &mut JITModule,
-    def: u32,
+    name: &str,
     unique: u32,
     analysis: &Analysis,
 ) -> Result<(FuncId, FuncId), JitError> {
+    let inner_symbol = format!("xur::{name}#{unique}");
     let inner_sig = inner_signature(module, &analysis.params, analysis.ret);
     let inner_id = module
-        .declare_function(
-            &format!("xur_inner_{def}_{unique}"),
-            Linkage::Local,
-            &inner_sig,
-        )
+        .declare_function(&inner_symbol, Linkage::Local, &inner_sig)
         .map_err(|e| JitError::Setup(e.to_string()))?;
 
     let ptr = module.target_config().pointer_type();
@@ -69,14 +68,19 @@ pub(crate) fn declare_member(
     wrap_sig.params.push(AbiParam::new(ptr)); // frame
     wrap_sig.params.push(AbiParam::new(ptr)); // out
     let wrapper_id = module
-        .declare_function(
-            &format!("xur_wrap_{def}_{unique}"),
-            Linkage::Export,
-            &wrap_sig,
-        )
+        .declare_function(&format!("{inner_symbol}::wrap"), Linkage::Export, &wrap_sig)
         .map_err(|e| JitError::Setup(e.to_string()))?;
 
     Ok((inner_id, wrapper_id))
+}
+
+/// The declared symbol of `id` as the IR function's name, so an IR dump reads
+/// `function "xur::fib#0"(...)` rather than `function u0:3(...)`.
+fn symbol_name(module: &JITModule, id: FuncId) -> UserFuncName {
+    match &module.declarations().get_function_decl(id).name {
+        Some(name) => UserFuncName::testcase(name),
+        None => UserFuncName::user(0, id.as_u32()),
+    }
 }
 
 /// The signature of an inner function: `fn(interp: ptr, err_out: ptr, a0..aN) ->
@@ -271,7 +275,7 @@ pub(crate) fn build_inner(
     let ret_ty = analysis.ret;
 
     ctx.func.signature = inner_signature(module, &analysis.params, ret_ty);
-    ctx.func.name = UserFuncName::user(0, inner_id.as_u32());
+    ctx.func.name = symbol_name(module, inner_id);
 
     {
         let mut b = FunctionBuilder::new(&mut ctx.func, builder_ctx);
@@ -630,7 +634,7 @@ pub(crate) fn build_wrapper(
     sig.params.push(AbiParam::new(ptr)); // out
 
     ctx.func.signature = sig;
-    ctx.func.name = UserFuncName::user(0, wrapper_id.as_u32());
+    ctx.func.name = symbol_name(module, wrapper_id);
 
     {
         let mut b = FunctionBuilder::new(&mut ctx.func, builder_ctx);

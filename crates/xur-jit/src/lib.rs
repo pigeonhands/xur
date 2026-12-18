@@ -271,7 +271,7 @@ impl Jit {
             let unique = self.next_func;
             self.next_func += 1;
             let (inner_id, wrapper_id) =
-                codegen::declare_member(&mut self.module, *def, unique, analysis)?;
+                codegen::declare_member(&mut self.module, &source.name(*def), unique, analysis)?;
             inner_ids.insert(*def, inner_id);
             wrapper_ids.insert(*def, wrapper_id);
         }

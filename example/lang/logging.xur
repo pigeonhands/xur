@@ -1,6 +1,12 @@
 // Logging with std::log
 //
 //     xur run example/lang/logging.xur
+//
+// Even at Debug, the JIT's code generator (Cranelift) only logs warnings: it
+// would otherwise print every compiled function's IR. To see that IR, name
+// its target in a filter instead of setting a max level:
+//
+//     log::subscriber().with_filter("debug,cranelift_jit=info").init();
 
 use std::log;
 use std::io;
