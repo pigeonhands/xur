@@ -284,8 +284,12 @@ impl<'s> Interp<'s> {
         regs
     }
 
-    /// Return a finished register file to the pool for reuse.
-    fn recycle_regs(&mut self, regs: Vec<Value>) {
+    /// Return a finished register file to the pool for reuse. Its values are
+    /// dropped now, as the frame returns: a value a function held (a lock
+    /// guard, a hook guard, a file) is released when the function returns, not
+    /// whenever a later call happens to reuse the register file.
+    fn recycle_regs(&mut self, mut regs: Vec<Value>) {
+        regs.clear();
         // Cap the pool so a deep one-off recursion doesn't hold memory forever.
         if self.reg_pool.len() < 256 {
             self.reg_pool.push(regs);

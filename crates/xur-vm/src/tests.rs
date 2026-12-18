@@ -4002,3 +4002,67 @@ fn a_missing_method_still_fails_after_other_types_are_cached() {
     let error = run(src).unwrap_err();
     assert!(error.contains("no method `get`"), "{error}");
 }
+
+#[test]
+fn a_returning_function_drops_its_values() {
+    use facet::Facet;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static DROPPED: AtomicUsize = AtomicUsize::new(0);
+
+    /// Counts a drop when the last clone of a token goes away.
+    struct Flag;
+    impl Drop for Flag {
+        fn drop(&mut self) {
+            DROPPED.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[derive(Facet, Clone)]
+    #[facet(opaque)]
+    // The flag is held only for its drop.
+    struct Token(#[allow(dead_code)] Arc<Flag>);
+
+    impl std::fmt::Display for Token {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "Token")
+        }
+    }
+
+    let registry = Arc::new(xur_std::registry());
+    {
+        let mut m = registry.module("drops");
+        m.ty_named::<Token>("Token");
+        m.function("token", || -> Token { Token(Arc::new(Flag)) });
+        m.function("dropped", || -> i64 {
+            DROPPED.load(Ordering::SeqCst) as i64
+        });
+    }
+
+    // The token is dropped when `hold` returns: the native `dropped()` call
+    // right after sees it, with no other xur call in between to reuse the
+    // returned frame.
+    let src = r#"
+        use std::assert;
+        use drops;
+        fn hold() -> i64 {
+            let token = drops::token();
+            drops::dropped()
+        }
+        fn main() {
+            assert::is_eq(hold(), 0);
+            assert::is_eq(drops::dropped(), 1);
+        }
+    "#;
+    let loader = MemoryFileLoader::new([("main.xur", src)]);
+    let (program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(loader),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:#?}");
+    let vm = Vm::new(program, registry, Box::new(Output::default()));
+    vm.run_main().map_err(|e| e.into_message()).unwrap();
+}
