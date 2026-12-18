@@ -42,13 +42,34 @@ libc.workspace = true
 procodile = { version = "0.3.8" }
 
 [features]
+default = ["core", "jit"]
+core = [
+    "init",
+    "il2cpp-runtime",
+    "il2cpp-unity",
+    "godot",
+    "mono",
+    "hooking",
+    "unreal",
+    "egui",
+    "overlay",
+    "xur-http",
+    "xur-regex",
+    "xur-datetime",
+    "xur-json",
+    "xur-re",
+    "xur-gui",
+    "xur-random",
+    "xur-hash",
+    "xur-decimal",
+]
+
 # Start the stub when it's loaded (the #[ctor] initializer). Off for xur-doc,
 # which links the stub as a library to document its modules.
 init = ["dep:ctor"]
 # Cranelift JIT for script code, off by default (heavy), as in `xur`. When on,
 # every JIT decision (compiled / left interpreted) is logged to the stub log.
 jit = ["xur-vm/jit"]
-default = ["init", "il2cpp-runtime", "il2cpp-unity", "godot", "mono", "hooking", "unreal", "egui", "overlay", "xur-http", "xur-regex", "xur-datetime", "xur-json", "xur-re", "xur-gui", "xur-random", "xur-hash", "xur-decimal"]
 hooking = ["dep:hooking", "xur-re-asm"]
 hao-runtime = ["dep:hao-runtime", "hooking"]
 # Embedded-Mono runtime binding (`std::stub::mono`), for Unity games that use
@@ -58,25 +79,29 @@ il2cpp-runtime = ["dep:hao-il2cpp-runtime", "dep:libloading", "hooking"]
 il2cpp-unity = ["dep:hao-il2cpp-unity", "il2cpp-runtime"]
 godot = ["dep:hao-godot", "hao-runtime"]
 egui = ["hao-il2cpp-unity/egui", "xur-std/egui-widgets"]
-xur-http              = ["xur-std/http"]
-xur-regex             = ["xur-std/regex"]
-xur-datetime          = ["xur-std/datetime"]
-xur-json              = ["xur-std/json"]
-xur-re-image          = ["xur-std/re-image"]
-xur-re-proc           = ["xur-std/re-proc"]
-xur-re-asm            = ["xur-std/re-asm"]
-xur-re-dotnet         = ["xur-std/re-dotnet"]
-xur-re-dotnet-il2cpp  = ["xur-std/re-dotnet-il2cpp"]
+xur-http = ["xur-std/http"]
+xur-regex = ["xur-std/regex"]
+xur-datetime = ["xur-std/datetime"]
+xur-json = ["xur-std/json"]
+xur-re-image = ["xur-std/re-image"]
+xur-re-proc = ["xur-std/re-proc"]
+xur-re-asm = ["xur-std/re-asm"]
+xur-re-dotnet = ["xur-std/re-dotnet"]
+xur-re-dotnet-il2cpp = ["xur-std/re-dotnet-il2cpp"]
 xur-re-dotnet-runtime = ["xur-std/re-dotnet-runtime"]
-xur-re-dotnet-vm      = ["xur-std/re-dotnet-vm"]
-xur-re-dotnet-obf     = ["xur-std/re-dotnet-obf"]
-xur-re-dotnet-deob    = ["xur-std/re-dotnet-deob"]
-xur-re-demangle       = ["xur-std/re-demangle"]
-xur-re-unreal         = ["xur-std/re-unreal"]
-xur-re                = ["xur-std/re"]
-xur-gui               = ["xur-std/gui"]
-xur-random            = ["xur-std/random"]
-xur-hash              = ["xur-std/hash"]
-xur-decimal           = ["xur-std/rust_decimal"]
-unreal                = ["dep:unrealkit", "xur-re-unreal"]
-overlay = ["dep:hao-egui-overlay", "hao-egui-overlay/hooking", "xur-std/egui-widgets"]
+xur-re-dotnet-vm = ["xur-std/re-dotnet-vm"]
+xur-re-dotnet-obf = ["xur-std/re-dotnet-obf"]
+xur-re-dotnet-deob = ["xur-std/re-dotnet-deob"]
+xur-re-demangle = ["xur-std/re-demangle"]
+xur-re-unreal = ["xur-std/re-unreal"]
+xur-re = ["xur-std/re"]
+xur-gui = ["xur-std/gui"]
+xur-random = ["xur-std/random"]
+xur-hash = ["xur-std/hash"]
+xur-decimal = ["xur-std/rust_decimal"]
+unreal = ["dep:unrealkit", "xur-re-unreal"]
+overlay = [
+    "dep:hao-egui-overlay",
+    "hao-egui-overlay/hooking",
+    "xur-std/egui-widgets",
+]
