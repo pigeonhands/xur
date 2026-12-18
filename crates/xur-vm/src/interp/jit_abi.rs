@@ -1272,8 +1272,7 @@ extern "C" fn new_bytes(slot: *mut u8, mask: *mut u64, bit: u32, src: *const u8,
 /// compiles non-generic functions, so the closure's type arguments are empty.
 #[allow(clippy::too_many_arguments)]
 extern "C" fn closure(
-    interp: *mut u8,
-    def: u32,
+    owner: *const u8,
     idx: u32,
     cap_args: *const i64,
     cap_kinds: *const u32,
@@ -1282,13 +1281,10 @@ extern "C" fn closure(
     mask: *mut u64,
     bit: u32,
 ) {
-    // SAFETY: `interp` is the live `*mut Interp`; the capture cells are valid
-    // as the JIT's marshalling guarantees.
-    let interp = unsafe { &*(interp as *const Interp) };
-    let function = interp
-        .shared
-        .code(DefId::from_u32(def))
-        .expect("the running function's body is cached");
+    // SAFETY: `owner` is the compiled function's body, which the JIT keeps
+    // alive as long as its code; the capture cells are valid as the JIT's
+    // marshalling guarantees.
+    let function = unsafe { &*(owner as *const xur_bytecode::Function) };
     let code = Arc::clone(&function.closures[idx as usize]);
     let captures = unsafe { rebuild_args(cap_args, cap_kinds, n) };
     let closure = Closure {

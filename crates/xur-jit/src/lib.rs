@@ -173,6 +173,10 @@ pub struct Jit {
         reason = "compiled code points at each type, so it mustn't move when the Vec grows"
     )]
     checked_types: Vec<Box<RtType>>,
+    /// The bodies of the functions compiled so far: compiled code points into
+    /// them (a closure is built from its function's `closures`), so they are
+    /// kept as long as the code.
+    bodies: Vec<Arc<Function>>,
 }
 
 impl Jit {
@@ -205,6 +209,7 @@ impl Jit {
             layout,
             emitter: JitEmitter::default(),
             checked_types: Vec::new(),
+            bodies: Vec::new(),
         })
     }
 
@@ -342,7 +347,6 @@ impl Jit {
             let checked_types = self.pin_checked_types(function);
             let param_types = self.pin_types(&analysis.param_checks.pinned);
             codegen::build_inner(
-                *def,
                 function,
                 inner_ids[def],
                 &inner_ids,
@@ -365,6 +369,8 @@ impl Jit {
             )?;
         }
 
+        self.bodies
+            .extend(members.iter().map(|(_, function)| Arc::clone(function)));
         self.module
             .finalize_definitions()
             .map_err(|e| JitError::Setup(e.to_string()))?;

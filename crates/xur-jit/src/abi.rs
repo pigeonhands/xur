@@ -187,12 +187,12 @@ pub enum Helper {
     /// and sets bit `bit` of `*mask`. `(slot, mask, bit, src, len)`.
     #[strum(serialize = "xur_jit_new_bytes")]
     NewBytes,
-    /// Builds an owned `Value::closure` for `closures[idx]` of the function with
-    /// `DefId` `def` (resolved via the VM's code cache), capturing the `n`
-    /// marshalled values, into spill slot `*slot` (dropping any live prior
-    /// value) and setting bit `bit` of `*mask`. The closure's type arguments are
-    /// empty — the JIT only compiles non-generic functions.
-    /// `(interp, def, idx, cap_args, cap_kinds, n, slot, mask, bit)`.
+    /// Builds an owned `Value::closure` for `closures[idx]` of the function at
+    /// `owner` (a `*const Function` the JIT keeps alive as long as its code),
+    /// capturing the `n` marshalled values, into spill slot `*slot` (dropping
+    /// any live prior value) and setting bit `bit` of `*mask`. The closure's
+    /// type arguments are empty — the JIT only compiles non-generic functions.
+    /// `(owner, idx, cap_args, cap_kinds, n, slot, mask, bit)`.
     #[strum(serialize = "xur_jit_closure")]
     Closure,
     /// Builds an owned `Value::range` (a slice bound, not a folded loop range)
@@ -387,7 +387,7 @@ impl Helper {
             Helper::SetField => &[Ptr, I32, Ptr, Ptr, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::NewStr => &[Ptr, Ptr, I32, I32],
             Helper::NewBytes => &[Ptr, Ptr, I32, Ptr, I32],
-            Helper::Closure => &[Ptr, I32, I32, Ptr, Ptr, I32, Ptr, Ptr, I32],
+            Helper::Closure => &[Ptr, I32, Ptr, Ptr, I32, Ptr, Ptr, I32],
             Helper::BuildRange => &[I64, I32, I64, I32, I32, Ptr, Ptr, I32],
             Helper::CloneSlot => &[Ptr, Ptr, I32, Ptr],
             Helper::DropValues => &[Ptr, Ptr],

@@ -216,10 +216,11 @@ struct InnerCtx<'a> {
     call_args: &'a HashMap<(usize, usize), CallArgs>,
     /// The VM's value and call-result layout.
     layout: ValueLayout,
-    /// This function's own `DefId` index. A `Closure` resolves its code from
-    /// this function's `closures[idx]` at runtime (via the VM's code cache), so
-    /// the helper is given `def` rather than a borrowed pointer into the body.
-    def: u32,
+    /// The function being compiled, which the [`Jit`](crate::Jit) keeps alive
+    /// as long as its code: a `Closure` builds its value from this function's
+    /// `closures[idx]`. A pointer rather than a `DefId`, as a closure body
+    /// (which can itself build closures) has none.
+    owner: *const Function,
 }
 
 impl InnerCtx<'_> {
@@ -260,7 +261,6 @@ fn typed_zero(b: &mut FunctionBuilder, ty: NativeTy) -> Value {
 /// `DefId` index to its inner `FuncId` (for direct calls).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_inner(
-    def: u32,
     function: &Function,
     inner_id: FuncId,
     group_inner_ids: &HashMap<u32, FuncId>,
@@ -443,7 +443,7 @@ pub(crate) fn build_inner(
             param_types,
             call_args: &analysis.param_checks.calls,
             layout,
-            def,
+            owner: function,
         };
         for (bi, (bytecode_block, &clir_block)) in
             function.blocks.iter().zip(&bytecode_blocks).enumerate()
@@ -2554,8 +2554,8 @@ fn emit_build_collection(
 }
 
 /// Builds a closure value into `dst`'s owned slot. The captured registers are
-/// marshalled as trampoline cells; the VM resolves `closures[function]` of the
-/// current function (by this inner's `def`) and builds the owned
+/// marshalled as trampoline cells; the VM takes `closures[function]` of the
+/// function being compiled ([`InnerCtx::owner`]) and builds the owned
 /// `Value::closure`. Infallible, so there is no bail path.
 fn emit_closure(
     b: &mut FunctionBuilder,
@@ -2571,14 +2571,14 @@ fn emit_closure(
     let bit = heap.slots[dst.0 as usize].expect("a closure dst is an owned slot");
     let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, captures);
     let slot_ptr = b.use_var(vars[dst.0 as usize]);
-    let def_v = b.ins().iconst(types::I32, ctx.def as i64);
+    let owner_v = b.ins().iconst(ctx.ptr_ty, ctx.owner as i64);
     let idx_v = b.ins().iconst(types::I32, function as i64);
     let n_v = b.ins().iconst(types::I32, captures.len() as i64);
     let bit_v = b.ins().iconst(types::I32, bit as i64);
     b.ins().call(
         ctx.helper(Helper::Closure),
         &[
-            ctx.interp, def_v, idx_v, args_addr, kinds_addr, n_v, slot_ptr, heap.mask, bit_v,
+            owner_v, idx_v, args_addr, kinds_addr, n_v, slot_ptr, heap.mask, bit_v,
         ],
     );
     // No `def_var`: the slot holds the value and the variable points at the slot.
