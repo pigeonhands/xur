@@ -880,6 +880,13 @@ pub(crate) fn analyze_with_captures(
                     dst,
                     value: Constant::Str(_) | Constant::Bytes(_),
                 } => Some(dst.0),
+                // A scalar literal whose register holds heap values (`id == 1`
+                // with an untyped `id`) is built as an owned `Value`.
+                InstKind::Const {
+                    dst,
+                    value:
+                        Constant::Unit | Constant::Bool(_) | Constant::Int(_) | Constant::Float(_),
+                } if types[dst.0 as usize].is_heap() => Some(dst.0),
                 _ => None,
             };
             if let Some(d) = owned_dst
@@ -1009,6 +1016,12 @@ fn register_types(
     // A field or index read takes the type its struct or list declares.
     let declared = crate::static_types::declared_types(function, source, capture_types);
 
+    // Registers holding only a float or bool literal (their sole definition).
+    // Such a literal compared with, or combined with, a heap value becomes a
+    // heap value itself (`x == 0.5` with an untyped `x`), built as the same
+    // `Value` the interpreter would build.
+    let scalar_literals = scalar_literal_registers(function);
+
     loop {
         let mut changed = false;
         // Set `types[reg] = ty`, or signal a conflict. Written as a macro so
@@ -1052,6 +1065,9 @@ fn register_types(
                             unify!(dst.0 as usize, ty);
                         }
                     }
+                    // A literal already made a heap value (below) stays one.
+                    InstKind::Const { dst, .. }
+                        if types[dst.0 as usize] == Some(NativeTy::Heap) => {}
                     InstKind::Const { dst, value } => match value {
                         Constant::Float(_) => unify!(dst.0 as usize, NativeTy::F64),
                         Constant::Bool(_) => unify!(dst.0 as usize, NativeTy::Bool),
@@ -1105,6 +1121,18 @@ fn register_types(
                         },
                     },
                     InstKind::Binary { dst, op, lhs, rhs } => {
+                        // A float/bool literal beside a heap operand is a heap
+                        // value too, rather than a conflict.
+                        for (literal, other) in [(rhs, lhs), (lhs, rhs)] {
+                            let literal = literal.0 as usize;
+                            if scalar_literals.contains(&literal)
+                                && types[other.0 as usize] == Some(NativeTy::Heap)
+                                && types[literal] != Some(NativeTy::Heap)
+                            {
+                                types[literal] = Some(NativeTy::Heap);
+                                changed = true;
+                            }
+                        }
                         // Operands always share a type.
                         equate!(lhs.0 as usize, rhs.0 as usize);
                         if is_comparison(*op) {
@@ -1427,4 +1455,30 @@ fn return_native_ty(function: &Function, types: &[NativeTy]) -> NativeTy {
         }
     }
     NativeTy::I64
+}
+
+/// The registers whose only definition is a float or bool literal.
+fn scalar_literal_registers(function: &Function) -> HashSet<usize> {
+    let mut definitions = vec![0u32; function.registers as usize];
+    let mut literals = HashSet::new();
+    for block in &function.blocks {
+        if let Terminator::Next { item, .. } = &block.term {
+            definitions[item.0 as usize] += 1;
+        }
+    }
+    for inst in function.blocks.iter().flat_map(|block| &block.insts) {
+        for r in crate::static_types::defined_registers(&inst.kind) {
+            definitions[r] += 1;
+        }
+        if let InstKind::Const {
+            dst,
+            value: Constant::Float(_) | Constant::Bool(_),
+        } = &inst.kind
+        {
+            literals.insert(dst.0 as usize);
+        }
+    }
+    // Inputs (captures and params) are defined on entry, never literal-only.
+    literals.retain(|&r| definitions[r] == 1 && r >= inputs(function));
+    literals
 }

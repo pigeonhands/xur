@@ -34,7 +34,7 @@ use xur_bytecode::{
 };
 use xur_span::Symbol;
 
-use crate::abi::{AbiTy, Helper};
+use crate::abi::{AbiTy, Helper, ScalarConst};
 use crate::analysis::{Analysis, Cast, NativeTy};
 use crate::loops::RangeLoops;
 use crate::param_checks::CallArgs;
@@ -812,6 +812,38 @@ pub(crate) fn build_wrapper(
     Ok(())
 }
 
+/// Builds a scalar literal as an owned `Value` in `dst`'s spill slot, for a
+/// literal whose register holds heap values (see [`Helper::NewScalar`]).
+fn emit_heap_scalar_const(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    value: &Constant,
+) {
+    let (kind, bits) = match value {
+        Constant::Unit => (ScalarConst::Unit, 0),
+        Constant::Bool(x) => (ScalarConst::Bool, *x as i64),
+        Constant::Int(n) => (ScalarConst::Int, *n),
+        Constant::Float(f) => (ScalarConst::Float, f.to_bits() as i64),
+        Constant::Str(_) | Constant::Bytes(_) => {
+            unreachable!("string and bytes literals have their own helpers")
+        }
+    };
+    let heap = ctx
+        .heap
+        .expect("a heap scalar const implies an owned-heap spill area");
+    let bit = heap.slots[dst.0 as usize].expect("a heap scalar const dst is an owned slot");
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let bit_v = b.ins().iconst(types::I32, bit as i64);
+    let kind_v = b.ins().iconst(types::I32, kind as i64);
+    let bits_v = b.ins().iconst(types::I64, bits);
+    b.ins().call(
+        ctx.helper(Helper::NewScalar),
+        &[slot_ptr, heap.mask, bit_v, kind_v, bits_v],
+    );
+}
+
 fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], ctx: InnerCtx<'_>) {
     match kind {
         InstKind::CallStatic { dst, def, args, .. } => {
@@ -862,6 +894,13 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
                     ctx.helper(Helper::NewBytes),
                     &[slot_ptr, heap.mask, bit_v, buf_ptr, len_v],
                 );
+            }
+            // A scalar literal in a heap register: build the `Value` the
+            // interpreter would into the register's owned slot.
+            Constant::Unit | Constant::Bool(_) | Constant::Int(_) | Constant::Float(_)
+                if ctx.ty(*dst).is_heap() =>
+            {
+                emit_heap_scalar_const(b, ctx, vars, *dst, value)
             }
             _ => {
                 let v = match value {

@@ -5,6 +5,7 @@ use super::{Frame, Interp};
 use crate::records::RecordArgs;
 use std::sync::{Arc, Mutex};
 use xur_bytecode::DefRef;
+use xur_jit::ScalarConst;
 use xur_resolve::{DefId, NativeTypeId};
 use xur_runtime::{Closure, Record, RunResult, RuntimeError, Value};
 use xur_span::{Span, Symbol};
@@ -1301,6 +1302,21 @@ extern "C" fn new_bytes(slot: *mut u8, mask: *mut u64, bit: u32, src: *const u8,
     unsafe { jit_store_slot(slot, mask, bit, Value::bytes(bytes)) };
 }
 
+/// Builds an owned scalar `Value` for a literal whose register holds heap
+/// values, into owned-heap spill slot `*slot`, setting bit `bit` of `*mask`.
+/// Matches what the interpreter builds for the same constant.
+extern "C" fn new_scalar(slot: *mut u8, mask: *mut u64, bit: u32, kind: u32, bits: i64) {
+    let value = match ScalarConst::from_u32(kind) {
+        Some(ScalarConst::Unit) => Value::Unit,
+        Some(ScalarConst::Bool) => Value::Bool(bits != 0),
+        Some(ScalarConst::Int) => Value::int(bits),
+        Some(ScalarConst::Float) => Value::float(f64::from_bits(bits as u64)),
+        None => unreachable!("the JIT passes a ScalarConst kind, got {kind}"),
+    };
+    // SAFETY: the JIT passes an owned slot + its mask (see the heap `Const` lowering).
+    unsafe { jit_store_slot(slot, mask, bit, value) };
+}
+
 /// Builds an owned `Value::closure` for `closures[idx]` of the function
 /// `def` (its body is already cached — the JIT is running it), capturing the
 /// `n` marshalled values, into owned-heap spill slot `*slot`. The JIT only
@@ -1554,6 +1570,7 @@ pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         (Helper::SetField.name(), set_field as *const u8),
         (Helper::NewStr.name(), new_str as *const u8),
         (Helper::NewBytes.name(), new_bytes as *const u8),
+        (Helper::NewScalar.name(), new_scalar as *const u8),
         (Helper::Closure.name(), closure as *const u8),
         (Helper::BuildRange.name(), build_range as *const u8),
         (Helper::CloneSlot.name(), clone_slot as *const u8),

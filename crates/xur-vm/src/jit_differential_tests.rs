@@ -1614,3 +1614,48 @@ differential!(
         std::io::println("{}", ints_of("two"));
     }"#
 );
+
+// ---- scalar literals in heap registers ---------------------------------------
+
+differential!(
+    a_literal_compared_with_an_untyped_value,
+    ["classify", "is_half", "is_on"],
+    "one zero other true false true\n",
+    r#"
+    #[jit(always)]
+    fn classify(id: _) -> str {
+        if id == 1 { "one" } else if id == 0 { "zero" } else { "other" }
+    }
+    #[jit(always)]
+    fn is_half(x: _) -> bool { x == 0.5 }
+    #[jit(always)]
+    fn is_on(flag: _) -> bool { flag == true }
+    fn main() {
+        std::io::println("{} {} {} {} {} {}",
+            classify(1), classify(0), classify(7), is_half(0.5), is_half(1.5), is_on(true));
+    }"#
+);
+
+differential!(
+    an_enum_built_beside_an_untyped_param,
+    ["fetch_user"],
+    "alice none limited\n",
+    r#"
+    enum ApiResult<T> { Success(T), NotFound, RateLimited(i64) }
+    #[jit(always)]
+    fn fetch_user(id: _) -> ApiResult<str> {
+        if id == 1 { ApiResult::Success("alice") }
+        else if id == 0 { ApiResult::NotFound }
+        else { ApiResult::RateLimited(60) }
+    }
+    fn show(r: ApiResult<str>) -> str {
+        match r {
+            ApiResult::Success(name) => name,
+            ApiResult::NotFound => "none",
+            ApiResult::RateLimited(_) => "limited",
+        }
+    }
+    fn main() {
+        std::io::println("{} {} {}", show(fetch_user(1)), show(fetch_user(0)), show(fetch_user(5)));
+    }"#
+);

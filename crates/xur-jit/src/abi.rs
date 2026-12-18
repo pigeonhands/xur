@@ -194,6 +194,13 @@ pub enum Helper {
     /// and sets bit `bit` of `*mask`. `(slot, mask, bit, src, len)`.
     #[strum(serialize = "xur_jit_new_bytes")]
     NewBytes,
+    /// Builds an owned scalar `Value` from a literal whose register is a heap
+    /// value (a literal compared with or stored beside an untyped value) into
+    /// spill slot `*slot` (dropping any live prior value) and sets bit `bit` of
+    /// `*mask`. `kind` is a [`ScalarConst`]; `bits` is the literal (an `f64`'s
+    /// bit pattern for a float). `(slot, mask, bit, kind, bits)`.
+    #[strum(serialize = "xur_jit_new_scalar")]
+    NewScalar,
     /// Builds an owned `Value::closure` for `closures[idx]` of the function at
     /// `owner` (a `*const Function` the JIT keeps alive as long as its code),
     /// capturing the `n` marshalled values, into spill slot `*slot` (dropping
@@ -400,6 +407,7 @@ impl Helper {
             Helper::SetField => &[Ptr, I32, Ptr, Ptr, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::NewStr => &[Ptr, Ptr, I32, I32],
             Helper::NewBytes => &[Ptr, Ptr, I32, Ptr, I32],
+            Helper::NewScalar => &[Ptr, Ptr, I32, I32, I64],
             Helper::Closure => &[Ptr, I32, Ptr, Ptr, I32, Ptr, Ptr, I32],
             Helper::BuildRange => &[I64, I32, I64, I32, I32, Ptr, Ptr, I32],
             Helper::CloneSlot => &[Ptr, Ptr, I32, Ptr],
@@ -477,6 +485,7 @@ impl Helper {
             | Helper::RaiseCast
             | Helper::NewStr
             | Helper::NewBytes
+            | Helper::NewScalar
             | Helper::Closure
             | Helper::BuildAdt
             | Helper::BuildRecordLit
@@ -486,6 +495,30 @@ impl Helper {
             | Helper::StoreCaptures
             | Helper::DropValues
             | Helper::Exit => None,
+        }
+    }
+}
+
+/// Which scalar a [`Helper::NewScalar`] call builds: the `kind` argument the JIT
+/// passes and the VM decodes, so both sides agree on the numbering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ScalarConst {
+    Unit = 0,
+    Bool = 1,
+    Int = 2,
+    Float = 3,
+}
+
+impl ScalarConst {
+    /// Decodes a `kind` argument; `None` for a number no [`ScalarConst`] has.
+    pub fn from_u32(kind: u32) -> Option<ScalarConst> {
+        match kind {
+            0 => Some(ScalarConst::Unit),
+            1 => Some(ScalarConst::Bool),
+            2 => Some(ScalarConst::Int),
+            3 => Some(ScalarConst::Float),
+            _ => None,
         }
     }
 }
