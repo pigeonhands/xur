@@ -18,43 +18,34 @@
 
 use std::sync::Mutex;
 
-use xur_runtime::TypeDesc;
-use xur_runtime::registry::{ModuleBuilder, RawSig};
-use xur_runtime::{RuntimeError, Value};
+use xur_runtime::marshal::XurFn;
+use xur_runtime::registry::ModuleBuilder;
 
 /// Closures queued by `dispatch`, run and cleared by `drain`. `FnOnce + Send`
 /// so a render-thread caller can hand work to the main thread.
 static QUEUE: Mutex<Vec<Box<dyn FnOnce() + Send>>> = Mutex::new(Vec::new());
 
-pub(super) fn register(m: &mut ModuleBuilder<'_>) {
-    let dispatch = RawSig::new().param("callback", TypeDesc::func([], TypeDesc::UNIT));
-    m.raw_function_sig("dispatch", dispatch, |cx, args| {
-        let [callback] = args else {
-            return Err(RuntimeError::new("`dispatch` takes a callback"));
-        };
-        let callback = callback.clone();
-        let handle: Box<xur_vm::SharedHandle> = cx
-            .shared_handle()
-            .and_then(|h| h.downcast().ok())
-            .ok_or_else(|| RuntimeError::new("dispatch requires VM support"))?;
-        let handle = *handle;
-
-        QUEUE.lock().unwrap().push(Box::new(move || {
-            if let Err(e) = handle.call_closure(&callback, &[]) {
-                tracing::error!("mono dispatch callback error: {}", e.message());
-            }
-        }));
-        Ok(Value::Unit)
-    });
-
-    m.raw_function_sig("drain", RawSig::new(), |_cx, _args| {
-        // Take the queue under the lock, then release it before running the
-        // callbacks so a callback that enqueues more work (for the next drain)
-        // doesn't deadlock.
-        let pending: Vec<Box<dyn FnOnce() + Send>> = std::mem::take(&mut *QUEUE.lock().unwrap());
-        for cb in pending {
-            cb();
+/// Queues `callback` for the next `drain`. An error it raises is logged.
+fn dispatch(callback: XurFn<fn()>) {
+    QUEUE.lock().unwrap().push(Box::new(move || {
+        if let Err(e) = callback.call() {
+            tracing::error!("mono dispatch callback error: {}", e.message());
         }
-        Ok(Value::Unit)
-    });
+    }));
+}
+
+/// Runs everything queued so far on the calling thread.
+fn drain() {
+    // Take the queue under the lock, then release it before running the
+    // callbacks so a callback that enqueues more work (for the next drain)
+    // doesn't deadlock.
+    let pending: Vec<Box<dyn FnOnce() + Send>> = std::mem::take(&mut *QUEUE.lock().unwrap());
+    for cb in pending {
+        cb();
+    }
+}
+
+pub(super) fn register(m: &mut ModuleBuilder<'_>) {
+    m.named_function("dispatch", &["callback"], dispatch);
+    m.named_function("drain", &[], drain);
 }
