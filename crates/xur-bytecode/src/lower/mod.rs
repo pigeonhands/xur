@@ -36,7 +36,7 @@ pub fn lower(program: &Program, items: &ItemIndex, def: DefId) -> Option<Functio
             module,
             impl_generics,
         } => {
-            let mut lowerer = Lowerer::new(program, items, module);
+            let mut lowerer = Lowerer::new(program, items, module, name);
             let impl_type_param_count = if let Some(generics) = impl_generics {
                 for param in &generics.params {
                     lowerer.type_params.push(resolutions.node_defs[&param.id]);
@@ -61,16 +61,16 @@ pub fn lower(program: &Program, items: &ItemIndex, def: DefId) -> Option<Functio
             lowerer.ret(value, item.body.span);
             let params = item.decl.inputs.len() as u32;
             let decorators = extract_decorators(resolutions, module, attrs);
-            let mut func = lowerer.finish(name, 0, params, item.body.span);
+            let mut func = lowerer.finish(0, params, item.body.span);
             func.decorators = decorators;
             Some(func)
         }
         ItemRef::Const { item, module } => {
-            let mut lowerer = Lowerer::new(program, items, module);
+            let mut lowerer = Lowerer::new(program, items, module, name);
             let ty = item.ty.as_ref().and_then(|ty| lowerer.rt_type(ty));
             let value = lowerer.expr_typed(&item.expr, ty.as_ref());
             lowerer.terminate(Terminator::Return(value), item.expr.span);
-            Some(lowerer.finish(name, 0, 0, item.expr.span))
+            Some(lowerer.finish(0, 0, item.expr.span))
         }
         ItemRef::Ctor { .. } | ItemRef::Enum { .. } => None,
     }
@@ -91,6 +91,9 @@ struct LoopScope {
 }
 
 struct Lowerer<'a> {
+    /// The function's path, e.g. `mymod::f`; a closure's is its parent's
+    /// followed by `::closure#<index>`.
+    name: String,
     program: &'a Program,
     resolutions: &'a Resolutions,
     items: &'a ItemIndex,
@@ -119,8 +122,9 @@ struct Lowerer<'a> {
 }
 
 impl<'a> Lowerer<'a> {
-    fn new(program: &'a Program, items: &'a ItemIndex, module: ModuleIdx) -> Self {
+    fn new(program: &'a Program, items: &'a ItemIndex, module: ModuleIdx, name: String) -> Self {
         let mut lowerer = Self {
+            name,
             program,
             resolutions: program.resolutions(),
             items,
@@ -145,7 +149,7 @@ impl<'a> Lowerer<'a> {
         lowerer
     }
 
-    fn finish(self, name: String, captures: u32, params: u32, span: Span) -> Function {
+    fn finish(self, captures: u32, params: u32, span: Span) -> Function {
         let blocks = self
             .blocks
             .into_iter()
@@ -159,7 +163,7 @@ impl<'a> Lowerer<'a> {
             })
             .collect();
         Function {
-            name,
+            name: self.name,
             module: self.module,
             captures,
             params,

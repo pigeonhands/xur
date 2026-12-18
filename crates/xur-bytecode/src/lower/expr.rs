@@ -1058,7 +1058,9 @@ impl Lowerer<'_> {
             .filter(|binding| self.locals.contains_key(binding))
             .collect();
 
-        let mut inner = Lowerer::new(self.program, self.items, self.module);
+        let index = self.closures.len() as u32;
+        let name = format!("{}::closure#{index}", self.name);
+        let mut inner = Lowerer::new(self.program, self.items, self.module, name);
         inner.type_params = self.type_params.clone();
         inner.type_param_names = self.type_param_names.clone();
         if let xur_ast::FnRetTy::Ty(ty) = &closure.decl.output {
@@ -1072,9 +1074,7 @@ impl Lowerer<'_> {
         let value = inner.expr(&closure.body);
         inner.terminate(Terminator::Return(value), closure.body.span);
         let params = closure.decl.inputs.len() as u32;
-        let function = inner.finish("<closure>".to_owned(), captured.len() as u32, params, span);
-
-        let index = self.closures.len() as u32;
+        let function = inner.finish(captured.len() as u32, params, span);
         self.closures.push(Arc::new(function));
         let captures = captured
             .iter()
