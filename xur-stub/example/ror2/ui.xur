@@ -80,11 +80,13 @@ fn draw_combat(ui: gui::Ui, state: proxies::UiState) {
     state.set_infinite_range(ui.checkbox(state.infinite_range(), "Infinite attack range (hitscan + auto-aim)"));
     state.set_full_aim_fov(ui.checkbox(state.full_aim_fov(), "Full aim FOV (auto-aim targets any direction)"));
     state.set_quiet_firing(ui.checkbox(state.quiet_firing(), "Quiet firing (mute your shots + muzzle flash)"));
+    state.set_no_gravity(ui.checkbox(state.no_gravity(), "Disable gravity (float in place)"));
     ui.separator();
-    // Camera zoom-out via field of view (higher = see more around you).
+    // Camera zoom-out by moving the camera back from the player (1.0 = normal,
+    // higher = further away / wider view).
     state.set_zoom_out(ui.checkbox(state.zoom_out(), "Zoom out camera"));
     if state.zoom_out() {
-        state.set_camera_fov(ui.slider_float("Camera FOV", state.camera_fov(), 60.0, 140.0));
+        state.set_zoom_distance(ui.slider_float("Camera distance", state.zoom_distance(), 12.0, 80.0));
     }
     ui.separator();
     // Global game speed. 1.0 = normal (and hands control back to the game, so the
@@ -115,6 +117,19 @@ fn draw_stats(
     ui.horizontal(|row| {
         if row.button("Set level") { trainer.set_level(master, lvl); }
     });
+
+    ui.separator();
+    // Difficulty coefficient: the single number that scales enemy
+    // health/damage/gold (Drizzle/Rainstorm/Monsoon only feed it a multiplier
+    // that grows with elapsed time, so the tier barely matters early — this is
+    // the direct knob). Tick Hold to pin it; the game recomputes it each
+    // wave/stage, so the pump re-applies the held value every tick.
+    ui.small(fmt::format("Live difficulty coefficient: {}", trainer.difficulty_coeff()));
+    state.set_diff_coeff(ui.slider_float("Difficulty coefficient", state.diff_coeff(), 1.0, 100.0));
+    state.set_diff_hold(ui.checkbox(state.diff_hold(), "Hold difficulty coefficient"));
+    ui.separator();
+    // Instant teleporter charge (fills the active teleporter's holdout zone).
+    if ui.button("Charge teleporter now") { trainer.charge_teleporter(); }
 
     ui.separator();
     // Editable character stats. Each row sets a value and a Hold toggle; while
@@ -171,6 +186,12 @@ fn draw_items(
     let amount = ui.slider_int("Count", state.item_amount(), 1, 100);
     state.set_item_amount(amount);
 
+    // DLC items (e.g. Mocha, Bolstering Lantern) are "expansion-locked" on a run
+    // whose expansion isn't enabled: the grant is silently dropped. This clears
+    // the lock (Run.expansionLockedItems) so they can be granted and counted.
+    // Turn it on first, then add the item.
+    state.set_enable_dlc(ui.checkbox(state.enable_dlc(), "Allow DLC items (enable, then add the item)"));
+
     // Tier sub-tabs (one row — the window is wide enough to fit them).
     let g = state.item_group();
     ui.horizontal(|row| {
@@ -217,7 +238,8 @@ fn draw_owned(
                     Some(id) => { grid.image(id, 32.0, 32.0); }
                     None => { grid.label(""); }
                 }
-                grid.label(fmt::format("{} x{}", entry.name, count));
+                // Hover the name for the item's pickup description (tooltip).
+                grid.hover_text(entry.desc, |cell| { cell.label(fmt::format("{} x{}", entry.name, count)); });
                 if grid.button("+") { trainer.queue_give(entry.index, state.item_amount()); }
                 if grid.button("x") { trainer.queue_remove(entry.index); }
                 grid.end_row();
@@ -259,11 +281,9 @@ fn draw_group(
                     Some(id) => { grid.image(id, 32.0, 32.0); }
                     None => { grid.label(""); }
                 }
-                if have > 0 {
-                    grid.label(fmt::format("{} x{}", entry.name, have));
-                } else {
-                    grid.label(entry.name);
-                }
+                let label = if have > 0 { fmt::format("{} x{}", entry.name, have) } else { entry.name };
+                // Hover the name for the item's pickup description (tooltip).
+                grid.hover_text(entry.desc, |cell| { cell.label(label); });
                 if grid.button("+") { trainer.queue_give(entry.index, state.item_amount()); }
                 grid.end_row();
             }

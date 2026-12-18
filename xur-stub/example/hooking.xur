@@ -37,7 +37,10 @@ fn half_cos(x: f64) -> Option<f64> {
 
 fn cos_of_zero() -> f64 {
     match native::open("libm.so.6") {
-        Ok(libm) => libm.bind::<fn(f64) -> f64>("cos").call(0.0),
+        Ok(libm) => match libm.bind::<fn(f64) -> f64>("cos") {
+            Ok(cos) => cos.call(0.0),
+            Err(_) => -1.0,
+        },
         Err(_) => -1.0,
     }
 }
@@ -56,7 +59,7 @@ fn main() -> Result<()> {
     io::println("[hooking] getenv hooked at {}", hook.target()?);
 
     let libm = native::open("libm.so.6")?;
-    let cos = libm.bind::<fn(f64) -> f64>("cos");
+    let cos = libm.bind::<fn(f64) -> f64>("cos")?;
     let cos_hook = hooking::by_name("cos", half_cos)?;
     cos_hook.apply()?;
     io::println("[hooking] cos(0) = {} (overridden), cos(1) = {}", cos.call(0.0), cos.call(1.0));

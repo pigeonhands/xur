@@ -91,15 +91,12 @@ fn stub_main() {
         // Enumerate the item catalog once, as soon as ItemCatalog is populated
         // (it fills during startup, so this may not be ready at the main menu).
         if !state.catalog_built() && t.catalog_size() > 0 {
-            let first = !state.catalog_logged();
-            let c = t.build_catalog(first);
+            let c = t.build_catalog();
             // Retry on empty: ItemCatalog reports a count before SetItemDefs has
             // assigned indices/tiers, so build_catalog returns empty until it's
-            // actually ready. Only mark "logged"/"built" on a real snapshot, so
-            // the one-shot diagnostics fire on the ready catalog, not an early
+            // actually ready. Only mark "built" on a real snapshot, not an early
             // not-ready attempt.
             if c.len() > 0 {
-                state.set_catalog_logged(true);
                 state.set_catalog(c);
                 state.set_catalog_built(true);
                 // Seed the icon-load queue with every item index; load_icons

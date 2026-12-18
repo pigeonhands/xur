@@ -12,8 +12,10 @@
 
 use std::stub::mono;
 use std::stub::mono::mono_proxy;
+use std::stub::mono::unity;
 use std::stub::hooking;
 use std::native;
+use std::math;
 use std::cell;
 use std::gui;
 use std::log;
@@ -53,6 +55,7 @@ pub struct ItemEntry {
     index: i32   // enumeration position: the GetItemDef arg for display + icon
     name: str    // localized display name
     tier: i64
+    desc: str    // localized pickup description (hover tooltip)
 }
 
 pub struct UiState {
@@ -66,9 +69,26 @@ pub struct UiState {
     full_aim_fov: cell::Cell<bool>
     quiet_firing: cell::Cell<bool>
     zoom_out: cell::Cell<bool>
-    camera_fov: cell::Cell<f64>
+    // Items tab: when on, the pump un-gates disabled/DLC items (RemoveItemDisabler)
+    // so they contribute to stats. `dlc_applied` tracks the last value the pump
+    // acted on, so a change triggers one un-gate (or re-gate) pass + recalc.
+    enable_dlc: cell::Cell<bool>
+    dlc_applied: cell::Cell<bool>
+    // Real ItemIndex values we un-gated (removed a disabler from) while the DLC
+    // toggle is on, so turning it off re-gates exactly those and nothing else.
+    dlc_removed: cell::Cell<[i32]>
+    // Camera zoom-out: how far (world units) to hold the scene camera from the
+    // player. The game's default is ~12; larger pulls back. Applied in the
+    // LateUpdate detour; see CameraRig / zoom_camera.
+    zoom_distance: cell::Cell<f64>
     timescale: cell::Cell<f64>
     ts_overriding: cell::Cell<bool>
+    // Combat tab: the difficulty-coefficient override. While `diff_hold` is on the
+    // pump forces `diff_coeff` onto the run each tick (the game recomputes it).
+    diff_coeff: cell::Cell<f64>
+    diff_hold: cell::Cell<bool>
+    // When on, the pump keeps the player body's gravity disabled each tick.
+    no_gravity: cell::Cell<bool>
     // The local player's GameObject address, refreshed each sim step by the
     // pump hook; lets the per-bullet range hook check ownership in O(1).
     player_go: cell::Cell<i64>
@@ -77,6 +97,14 @@ pub struct UiState {
     // compares the recalculated body against it so it only forces the player's
     // stats, never an enemy's.
     player_body_addr: cell::Cell<i64>
+    // The held-stat "signature" last applied by the pump. When the UI changes a
+    // held value or toggles Hold, this differs from the live signature and the
+    // pump triggers one RecalculateStats so the change takes effect immediately
+    // (RecalculateStats is event-driven, so a slider alone wouldn't fire one).
+    stat_sig: cell::Cell<str>
+    // The player's real baseMaxHealth, saved when max-health hold first writes
+    // over it, so unticking restores it (−1 = nothing saved). See sync_base_health.
+    base_health_saved: cell::Cell<f64>
     attack_speed: cell::Cell<f64>
     money_amount: cell::Cell<i32>
     level_amount: cell::Cell<i32>
@@ -85,7 +113,6 @@ pub struct UiState {
     item_amount: cell::Cell<i32>
     catalog: cell::Cell<[ItemEntry]>
     catalog_built: cell::Cell<bool>
-    catalog_logged: cell::Cell<bool>
     icons: map
     // Stats-tab overrides, keyed by StatDesc.key: the chosen value and whether
     // it is held. A held value is re-forced into the computed field by the
@@ -115,11 +142,19 @@ impl UiState {
             full_aim_fov: cell::new(false),
             quiet_firing: cell::new(false),
             zoom_out: cell::new(false),
-            camera_fov: cell::new(90.0),
+            enable_dlc: cell::new(false),
+            dlc_applied: cell::new(false),
+            dlc_removed: cell::new([]),
+            zoom_distance: cell::new(25.0),
             timescale: cell::new(1.0),
             ts_overriding: cell::new(false),
+            diff_coeff: cell::new(10.0),
+            diff_hold: cell::new(false),
+            no_gravity: cell::new(false),
             player_go: cell::new(0),
             player_body_addr: cell::new(0),
+            stat_sig: cell::new(""),
+            base_health_saved: cell::new(-1.0),
             attack_speed: cell::new(6.0),
             money_amount: cell::new(10000),
             level_amount: cell::new(20),
@@ -128,7 +163,6 @@ impl UiState {
             item_amount: cell::new(1),
             catalog: cell::new([]),
             catalog_built: cell::new(false),
-            catalog_logged: cell::new(false),
             icons: #{},
             stat_val: #{},
             stat_hold: #{},
@@ -156,16 +190,32 @@ impl UiState {
     pub fn set_quiet_firing(self, v: bool) { self.quiet_firing.set(v); }
     pub fn zoom_out(self) -> bool { self.zoom_out.get() }
     pub fn set_zoom_out(self, v: bool) { self.zoom_out.set(v); }
-    pub fn camera_fov(self) -> f64 { self.camera_fov.get() }
-    pub fn set_camera_fov(self, v: f64) { self.camera_fov.set(v); }
+    pub fn enable_dlc(self) -> bool { self.enable_dlc.get() }
+    pub fn set_enable_dlc(self, v: bool) { self.enable_dlc.set(v); }
+    pub fn dlc_applied(self) -> bool { self.dlc_applied.get() }
+    pub fn set_dlc_applied(self, v: bool) { self.dlc_applied.set(v); }
+    pub fn dlc_removed(self) -> [i32] { self.dlc_removed.get() }
+    pub fn set_dlc_removed(self, v: [i32]) { self.dlc_removed.set(v); }
+    pub fn zoom_distance(self) -> f64 { self.zoom_distance.get() }
+    pub fn set_zoom_distance(self, v: f64) { self.zoom_distance.set(v); }
     pub fn timescale(self) -> f64 { self.timescale.get() }
     pub fn set_timescale(self, v: f64) { self.timescale.set(v); }
     pub fn ts_overriding(self) -> bool { self.ts_overriding.get() }
     pub fn set_ts_overriding(self, v: bool) { self.ts_overriding.set(v); }
+    pub fn diff_coeff(self) -> f64 { self.diff_coeff.get() }
+    pub fn set_diff_coeff(self, v: f64) { self.diff_coeff.set(v); }
+    pub fn diff_hold(self) -> bool { self.diff_hold.get() }
+    pub fn set_diff_hold(self, v: bool) { self.diff_hold.set(v); }
+    pub fn no_gravity(self) -> bool { self.no_gravity.get() }
+    pub fn set_no_gravity(self, v: bool) { self.no_gravity.set(v); }
     pub fn player_go(self) -> i64 { self.player_go.get() }
     pub fn set_player_go(self, v: i64) { self.player_go.set(v); }
     pub fn player_body_addr(self) -> i64 { self.player_body_addr.get() }
     pub fn set_player_body_addr(self, v: i64) { self.player_body_addr.set(v); }
+    pub fn stat_sig(self) -> str { self.stat_sig.get() }
+    pub fn set_stat_sig(self, v: str) { self.stat_sig.set(v); }
+    pub fn base_health_saved(self) -> f64 { self.base_health_saved.get() }
+    pub fn set_base_health_saved(self, v: f64) { self.base_health_saved.set(v); }
     pub fn no_transform(self) -> bool { self.no_transform.get() }
     pub fn set_no_transform(self, v: bool) { self.no_transform.set(v); }
     pub fn attack_speed(self) -> f64 { self.attack_speed.get() }
@@ -184,8 +234,6 @@ impl UiState {
     pub fn set_catalog(self, v: [ItemEntry]) { self.catalog.set(v); }
     pub fn catalog_built(self) -> bool { self.catalog_built.get() }
     pub fn set_catalog_built(self, v: bool) { self.catalog_built.set(v); }
-    pub fn catalog_logged(self) -> bool { self.catalog_logged.get() }
-    pub fn set_catalog_logged(self, v: bool) { self.catalog_logged.set(v); }
     // Icons: keyed by the item's (stringified) ItemIndex.
     pub fn icon(self, index: i32) -> Option<gui::Texture> { self.icons.get(fmt::format("{}", index)) }
     pub fn set_icon(self, index: i32, tex: gui::Texture) { self.icons.insert(fmt::format("{}", index), tex); }
@@ -288,9 +336,25 @@ struct Inv {
     get_item_count: mono::MethodPtr
     // GiveItemString(itemString, count): FindItemIndex(name) + GiveItemPermanent.
     // Grants by the game's own name->index map, so it can't desync from display.
-    // Server-gated (NetworkServer.active) — fine for a single-player host.
+    // Server-gated (NetworkServer.active) — fine for a single-player host. The
+    // grant funnels through ChangeItemStacksCount, which silently drops the item
+    // if Run.IsItemExpansionLocked(idx) — that's the DLC gate (see Trainer's
+    // enable_dlc_items, which clears the lock on Run.expansionLockedItems).
     #[mono_method(name="GiveItemString", params=2)]
     give_item_string: mono::MethodPtr
+}
+
+// RoR2.ItemMask is a set of ItemIndex (backed by a bool[]); Run.expansionLockedItems
+// and Inventory._disabledItems are both ItemMasks. Contains/Remove/Add each take
+// one ItemIndex; we clear a lock by Remove and restore it by Add.
+#[mono_proxy(asm="RoR2", ns="RoR2", class="ItemMask")]
+struct ItemMaskP {
+    #[mono_method(name="Contains", params=1)]
+    contains: mono::MethodPtr
+    #[mono_method(name="Remove", params=1)]
+    remove: mono::MethodPtr
+    #[mono_method(name="Add", params=1)]
+    add: mono::MethodPtr
 }
 
 // UnityEngine.Object.get_name gives an ItemDef's asset name (ItemDef derives
@@ -324,6 +388,10 @@ struct ItemDefP {
     // resolves it to the in-game display name ("Soldier's Syringe").
     #[mono_field="nameToken"]
     name_token_off: i64
+    // pickupToken is the short pickup description ("ITEM_SYRINGE_PICKUP"); shown
+    // as a hover tooltip on the item in the catalog. Language resolves it.
+    #[mono_field="pickupToken"]
+    pickup_token_off: i64
 }
 
 // Item icons. In this RoR2 build ItemDef.pickupIconSprite is usually null: the
@@ -391,6 +459,47 @@ struct DmgInfo {
 struct RunTick {
     #[mono_method(name="FixedUpdate", params=0)]
     fixed_update: mono::MethodPtr
+    #[mono_method(name="get_instance", params=0)]
+    get_instance: mono::MethodPtr
+    // The run difficulty is the continuous `difficultyCoefficient` — the single
+    // number that scales enemy health/damage/gold. selectedDifficulty only feeds
+    // it a per-tier multiplier that is itself multiplied by elapsed minutes, so
+    // changing the tier does almost nothing early in a run; writing the
+    // coefficient directly is the honest knob. RecalculateDifficultyCoefficent
+    // recomputes it, so a held override is re-applied each pump tick.
+    #[mono_field="difficultyCoefficient"]
+    diff_coeff: mono::FieldOf<f32>
+    // The DLC/expansion gate: Run.IsItemExpansionLocked(idx) =
+    // expansionLockedItems.Contains(idx). ChangeItemStacksCount drops any grant of
+    // a locked item, so DLC items can't even be added. Built in Awake /
+    // OnRuleBookUpdated (run start / rulebook change), stable during play — so
+    // removing an item from this mask lets it be granted and counted.
+    #[mono_field="expansionLockedItems"]
+    expansion_locked_off: i64
+}
+
+// The active teleporter and its holdout (charge) zone. FullyChargeHoldoutZone()
+// snaps the charge to 100% — "instant teleporter charge".
+#[mono_proxy(asm="RoR2", ns="RoR2", class="TeleporterInteraction")]
+struct Tele {
+    #[mono_method(name="get_instance", params=0)]
+    get_instance: mono::MethodPtr
+    #[mono_method(name="get_holdoutZoneController", params=0)]
+    get_holdout: mono::MethodPtr
+}
+#[mono_proxy(asm="RoR2", ns="RoR2", class="HoldoutZoneController")]
+struct Holdout {
+    #[mono_method(name="FullyChargeHoldoutZone", params=0)]
+    fully_charge: mono::MethodPtr
+}
+
+// The player's CharacterMotor drives gravity. set_useGravity(false) makes the
+// body float; the game re-asserts it, so the pump re-applies while the toggle is
+// on (see disable_gravity in the pump).
+#[mono_proxy(asm="RoR2", ns="RoR2", class="CharacterMotor")]
+struct Motor {
+    #[mono_method(name="set_useGravity", params=1)]
+    set_use_gravity: mono::MethodPtr
 }
 
 // PrepareTransformation() runs when a body gains a complete transformation set
@@ -410,6 +519,9 @@ struct Body {
     get_is_player_controlled: mono::MethodPtr
     #[mono_method(name="get_skillLocator", params=0)]
     get_skill_locator: mono::MethodPtr
+    // The body's CharacterMotor (gravity/movement), used by the no-gravity toggle.
+    #[mono_method(name="get_characterMotor", params=0)]
+    get_character_motor: mono::MethodPtr
     // Attack speed is a float (R4) stat. baseAttackSpeed feeds RecalculateStats;
     // the backing field is the computed value BaseState.OnEnter reads to scale
     // skill-state durations. Both are typed f32 fields, bound to the body and set
@@ -440,6 +552,13 @@ struct BodyStats {
     level: mono::FieldOf<f32>
     #[mono_field="<maxHealth>k__BackingField"]
     max_health: mono::FieldOf<f32>
+    // Not a computed backing field: the base health RecalculateStats grows from.
+    // Held max-health writes this too, so the *computed* max it recomputes next
+    // cycle matches the forced value. Otherwise RecalculateStats' end-of-method
+    // Heal(newMax - oldMax) term sees our forced value as `oldMax`, computes the
+    // low natural max, and drains the difference (the "regen to max then drop").
+    #[mono_field="baseMaxHealth"]
+    base_max_health: mono::FieldOf<f32>
     #[mono_field="<regen>k__BackingField"]
     regen: mono::FieldOf<f32>
     #[mono_field="<maxShield>k__BackingField"]
@@ -589,10 +708,16 @@ struct Huntress {
 // EarlyUpdate (before the per-frame FOV blend) widens the view = "zoom out".
 #[mono_proxy(asm="RoR2", ns="RoR2", class="CameraRigController")]
 struct CameraRig {
-    #[mono_method(name="EarlyUpdate", params=0)]
-    early_update: mono::MethodPtr
-    #[mono_field="baseFov"]
-    base_fov: mono::FieldOf<f32>
+    // LateUpdate computes currentCameraState and calls SetCameraState, which
+    // writes the scene camera's transform — so it is the last word on where the
+    // camera sits each frame. We detour it, run the original, then push the
+    // camera back along its view direction for a true zoom-out (changing baseFov
+    // does nothing: the per-frame state blend overwrites it).
+    #[mono_method(name="LateUpdate", params=0)]
+    late_update: mono::MethodPtr
+    // The world-view Camera (UnityEngine.Camera); its transform is the one we move.
+    #[mono_field="sceneCam"]
+    scene_cam_off: i64
 }
 
 #[mono_proxy(asm="RoR2", ns="RoR2", class="HealthComponent")]
@@ -667,6 +792,10 @@ pub struct Trainer {
     team: TeamMgr
     rocoll: RoColl
     list: MonoList
+    imask: ItemMaskP
+    tele: Tele
+    holdout: Holdout
+    motor: Motor
     // Optional: None when the pickup-icon API didn't resolve (icons disabled,
     // trainer otherwise fine).
     icons: Option<IconKit>
@@ -714,6 +843,10 @@ impl Trainer {
             team: TeamMgr::from_runtime(rt)?,
             rocoll: RoColl::from_runtime(rt)?,
             list: MonoList::from_runtime(rt)?,
+            imask: ItemMaskP::from_runtime(rt)?,
+            tele: Tele::from_runtime(rt)?,
+            holdout: Holdout::from_runtime(rt)?,
+            motor: Motor::from_runtime(rt)?,
             icons: icons,
             stats: stats,
         })
@@ -786,7 +919,7 @@ impl Trainer {
     pub fn set_stat(self, body: mono::Object, key: str, value: f64) {
         let k = match self.stats { Some(k) => k, None => return };
         let b = k.bind(body);
-        if key == "max_health" { b.max_health.set(value); }
+        if key == "max_health" { b.max_health.set(value); b.base_max_health.set(value); }
         else if key == "regen" { b.regen.set(value); }
         else if key == "max_shield" { b.max_shield.set(value); }
         else if key == "max_barrier" { b.max_barrier.set(value); }
@@ -803,6 +936,65 @@ impl Trainer {
     pub fn force_held_stats(self, body: mono::Object, state: UiState) {
         for d in stat_table() {
             if state.stat_hold(d.key) { self.set_stat(body, d.key, state.stat_val(d.key)); }
+        }
+    }
+
+    // Whether any stat is currently held. The RecalculateStats detour uses this
+    // to stay a pure passthrough when nothing is overridden, so the hook has no
+    // effect on normal stat computation unless the player is actively holding a
+    // value.
+    pub fn any_stat_held(self, state: UiState) -> bool {
+        for d in stat_table() {
+            if state.stat_hold(d.key) { return true; }
+        }
+        false
+    }
+
+    // A string capturing which stats are held and at what value. The pump compares
+    // it to the last applied one to detect a UI change.
+    pub fn held_signature(self, state: UiState) -> str {
+        let s = "";
+        for d in stat_table() {
+            if state.stat_hold(d.key) {
+                s = fmt::format("{}{}={};", s, d.key, state.stat_val(d.key));
+            }
+        }
+        s
+    }
+
+    // Called each sim step from the pump (on the game's own thread, which is where
+    // RecalculateStats is safe to call). When the held set/values changed since we
+    // last applied them, trigger one RecalculateStats on the player body: the
+    // detour then forces the new values in (or, when nothing is held, restores the
+    // game's natural values). This is what makes a slider/Hold change take effect
+    // at once, instead of waiting for the next item pickup or level-up.
+    pub fn apply_held_if_changed(self, body: mono::Object, state: UiState) {
+        let sig = self.held_signature(state);
+        if sig != state.stat_sig() {
+            state.set_stat_sig(sig);
+            self.sync_base_health(body, state);
+            self.body.recalc.call(body);
+        }
+    }
+
+    // Save/restore the player's real baseMaxHealth around a max-health hold.
+    // set_stat overwrites baseMaxHealth so RecalculateStats grows the max from
+    // the held value (no drain) — but that's sticky, so we snapshot the original
+    // when the hold starts and write it back when the hold ends, letting the game
+    // reclaim its natural health. Called on each held-signature change, before the
+    // recalc, so the snapshot is taken before set_stat clobbers the field.
+    fn sync_base_health(self, body: mono::Object, state: UiState) {
+        let k = match self.stats { Some(k) => k, None => return };
+        let b = k.bind(body);
+        if state.stat_hold("max_health") {
+            if state.base_health_saved() < 0.0 {
+                state.set_base_health_saved(b.base_max_health.get());
+            }
+        } else {
+            if state.base_health_saved() >= 0.0 {
+                b.base_max_health.set(state.base_health_saved());
+                state.set_base_health_saved(-1.0);
+            }
         }
     }
 
@@ -881,6 +1073,11 @@ impl Trainer {
             if body.get_is_player_controlled.call(cb) != 0 { Some(1) } else { None }
         });
 
+        // The DLC gate is handled by data, not a hook: the pump un-gates disabled
+        // items via Inventory.RemoveItemDisabler when the toggle changes (see
+        // enable_dlc_items / disable_dlc_items). Hooking IsItemDisabled does not
+        // work — the rebuild inlines it — so there is no hook to install here.
+
         // (2) Main-thread pump: Run.FixedUpdate runs every simulation step on
         // the main thread, so draining here applies queued item grants reliably
         // (not just when a skill is evaluated).
@@ -896,6 +1093,21 @@ impl Trainer {
                     let go = comp.get_game_object.call_ptr(cb);
                     state.set_player_go(go.address());
                     state.set_player_body_addr(cb.address());
+                    // Apply any slider/Hold change on this (sim) thread, where
+                    // RecalculateStats is safe to call.
+                    me.apply_held_if_changed(cb, state);
+                    // DLC gate toggled: unlock (or re-lock) expansion-locked items
+                    // so DLC items can be granted and counted.
+                    if state.enable_dlc() != state.dlc_applied() {
+                        let want = state.enable_dlc();
+                        state.set_dlc_applied(want);
+                        if want { me.enable_dlc_items(cb, state); }
+                        else { me.disable_dlc_items(cb, state); }
+                    }
+                    // Hold the difficulty coefficient (the game recomputes it).
+                    if state.diff_hold() { me.set_difficulty_coeff(state.diff_coeff()); }
+                    // Keep gravity disabled while the toggle is on.
+                    if state.no_gravity() { me.set_body_gravity(cb, false); }
                     if state.autoshoot() {
                         let sl = body.get_skill_locator.call_ptr(cb);
                         if !sl.is_null() {
@@ -980,15 +1192,36 @@ impl Trainer {
             }
         });
 
-        // Camera zoom-out: overwrite baseFov on the rig each EarlyUpdate (before
-        // the per-frame FOV blend) with the chosen field of view.
-        self.camerarig.early_update.hook(|rig_addr: i64| -> Option<i64> {
-            if state.zoom_out() {
-                let rig = mono::from_address(rig_addr);
-                camerarig.base_fov.bind(rig).set(state.camera_fov());
+        // Camera zoom-out, done the way the game can't fight: detour LateUpdate
+        // (which finalises the camera's transform via SetCameraState), run the
+        // original, then push the scene camera further back along its own view
+        // direction. Inert (pass through) unless the toggle is on. Same
+        // run-original-then-adjust shape as the RecalculateStats detour below.
+        let cam_orig: cell::Cell<Option<native::Func>> = cell::new(None);
+        match hooking::create(
+            self.camerarig.late_update.address(),
+            |rig_addr: i64| -> Option<i64> {
+                if !state.zoom_out() { return None; }
+                match cam_orig.get() {
+                    Some(f) => {
+                        f.call(rig_addr);
+                        let pb = state.player_body_addr();
+                        if pb != 0 { me.zoom_camera(rig_addr, pb, state.zoom_distance()); }
+                        Some(0)
+                    }
+                    None => None,
+                }
+            },
+        ) {
+            Ok(hook) => {
+                cam_orig.set(Some(hook.original_fn::<fn(i64)>()));
+                match hook.apply() {
+                    Ok(_) => { log::info("ror2: camera zoom installed"); }
+                    Err(e) => { log::info("ror2: camera zoom disabled (apply failed: {})", e); }
+                }
             }
-            None
-        });
+            Err(e) => { log::info("ror2: camera zoom disabled (hook create failed: {})", e); }
+        }
 
         // (3) Godmode via the real damage path: skip TakeDamage for the player's
         // HealthComponent, and log what hit us so environmental / "The Planet"
@@ -1044,30 +1277,38 @@ impl Trainer {
         match self.stats {
             Some(_) => {
                 let orig: cell::Cell<Option<native::Func>> = cell::new(None);
-                let hook = hooking::create(
+                match hooking::create(
                     self.body.recalc.address(),
                     |this: i64| -> Option<i64> {
+                        // Inert unless the player's body is recalculating AND a stat
+                        // is held: otherwise pass through so the stub runs the
+                        // original normally, with no effect on real stat values.
+                        if this != state.player_body_addr() || !me.any_stat_held(state) {
+                            return None;
+                        }
                         match orig.get() {
-                            // Run the game's RecalculateStats, then overwrite the
-                            // just-computed fields for the player with held values.
+                            // Run the game's RecalculateStats through the trampoline,
+                            // then overwrite the just-computed fields with the held
+                            // values so they survive the recompute.
                             Some(f) => {
+                                let body = mono::from_address(this);
                                 f.call(this);
-                                if this == state.player_body_addr() {
-                                    me.force_held_stats(mono::from_address(this), state);
-                                }
+                                me.force_held_stats(body, state);
                                 Some(0)
                             }
-                            // Caller not built yet (can't happen after install, but
-                            // keeps the detour safe if it ever fires early): just
-                            // let the original run.
+                            // Caller not built yet: pass through rather than suppress.
                             None => None,
                         }
                     },
-                );
-                orig.set(Some(hook.original_fn::<fn(i64)>()));
-                match hook.apply() {
-                    Ok(_) => { log::info("ror2: editable stats installed"); }
-                    Err(e) => { log::info("ror2: editable stats disabled (apply failed: {})", e); }
+                ) {
+                    Ok(hook) => {
+                        orig.set(Some(hook.original_fn::<fn(i64)>()));
+                        match hook.apply() {
+                            Ok(_) => { log::info("ror2: editable stats installed"); }
+                            Err(e) => { log::info("ror2: editable stats disabled (apply failed: {})", e); }
+                        }
+                    }
+                    Err(e) => { log::info("ror2: editable stats disabled (hook create failed: {})", e); }
                 }
             }
             None => { log::info("ror2: editable stats disabled (stat proxy unresolved)"); }
@@ -1105,6 +1346,69 @@ impl Trainer {
         self.team.set_team_experience.call(tm, team, xp);
     }
 
+    // The live difficulty coefficient (the number that scales enemy
+    // health/damage/gold), or -1 when there is no active run.
+    pub fn difficulty_coeff(self) -> f64 {
+        let run = self.runtick.get_instance.call_ptr();
+        if run.is_null() { return -1.0; }
+        self.runtick.diff_coeff.bind(run).get()
+    }
+
+    // Force the difficulty coefficient to `value` on the current run. The game
+    // recomputes it periodically, so the pump re-applies while the hold is on.
+    pub fn set_difficulty_coeff(self, value: f64) {
+        let run = self.runtick.get_instance.call_ptr();
+        if run.is_null() { return; }
+        self.runtick.diff_coeff.bind(run).set(value);
+    }
+
+    // Instantly charge the active teleporter's holdout zone (100%).
+    pub fn charge_teleporter(self) {
+        let tp = self.tele.get_instance.call_ptr();
+        if tp.is_null() { return; }
+        let hz = self.tele.get_holdout.call_ptr(tp);
+        if hz.is_null() { return; }
+        self.holdout.fully_charge.call(hz);
+    }
+
+    // Turn the player body's gravity off (or back on). The motor re-asserts it,
+    // so the pump re-applies while the toggle is on.
+    pub fn set_body_gravity(self, body_obj: mono::Object, on: bool) {
+        let motor = self.body.get_character_motor.call_ptr(body_obj);
+        if motor.is_null() { return; }
+        self.motor.set_use_gravity.call(motor, if on { 1 } else { 0 });
+    }
+
+    // Place the scene camera a fixed `distance` from the player, along the view
+    // direction the game just chose: new_cam = player + normalize(cam - player) *
+    // distance. Called from the LateUpdate detour, after the game placed the
+    // camera. A *fixed* distance (not a multiple of the current one) is important:
+    // RoR2 lerps the camera from its current position, so a multiplicative offset
+    // feeds back on itself and runs away (the camera flies off, screen goes
+    // white). Anchoring to an absolute distance from the player is self-correcting
+    // instead. `rig_addr` is the CameraRigController, `body_addr` the player
+    // CharacterBody (both Components, so Unity gives their Transforms).
+    pub fn zoom_camera(self, rig_addr: i64, body_addr: i64, distance: f64) -> Result<()> {
+        let rig = mono::from_address(rig_addr);
+        let cam_obj = rig.deref(self.camerarig.scene_cam_off);
+        if cam_obj.is_null() { return Ok(()); }
+        let cam_t = unity::Component::from_address(cam_obj.address()).transform()?;
+        let cam = cam_t.position()?;
+        let ply = unity::Component::from_address(body_addr).transform()?.position()?;
+        let dx = cam.x() - ply.x();
+        let dy = cam.y() - ply.y();
+        let dz = cam.z() - ply.z();
+        let len = math::sqrt(dx * dx + dy * dy + dz * dz);
+        if len < 0.01 { return Ok(()); }
+        let s = distance / len;
+        cam_t.set_position(unity::Vector3::new(
+            ply.x() + dx * s,
+            ply.y() + dy * s,
+            ply.z() + dz * s,
+        ))?;
+        Ok(())
+    }
+
     // --- items ---
 
     // The local player's Inventory (held by the CharacterMaster), or None.
@@ -1120,8 +1424,7 @@ impl Trainer {
     // Enumerate every item once into a cached list. Static calls (no `this`):
     // get_itemCount()/GetItemDef(i). Call lazily once catalog_size() > 0. Skips
     // `hidden` defs (internal/display stand-ins) that crash when force-granted.
-    // With `verbose`, logs a summary for diagnosis.
-    pub fn build_catalog(self, verbose: bool) -> [ItemEntry] {
+    pub fn build_catalog(self) -> [ItemEntry] {
         let out = [];
         let count = self.itemcat.get_item_count.call();
 
@@ -1166,17 +1469,22 @@ impl Trainer {
                 let junk = display.contains("_NAME");
                 let tier = self.itemdef.get_tier.call(def);
                 if !hidden && !junk {
+                    // Pickup description via Language.GetString(pickupToken); "" if
+                    // the token is missing/unloaded (then no tooltip is shown).
+                    let desc_token = def.deref(self.itemdef.pickup_token_off);
+                    let desc = if desc_token.is_null() {
+                        ""
+                    } else {
+                        self.lang.get_string.call_string(desc_token)
+                    };
                     // `index` is the enumeration position = the GetItemDef arg,
                     // used for display and icon lookup. Grants resolve the real
                     // ItemIndex by name at action time (see give_item), since
                     // ItemDef._itemIndex reads -1 on the enumerated defs.
-                    out.push(ItemEntry { index: i as i32, name: display, tier: tier });
+                    out.push(ItemEntry { index: i as i32, name: display, tier: tier, desc: desc });
                 }
             }
             i = i + 1;
-        }
-        if verbose {
-            log::info("ror2 catalog: count={} listed={}", count, out.len());
         }
         out
     }
@@ -1203,16 +1511,64 @@ impl Trainer {
         if ri < 0 { 0 } else { self.inv.get_item_count.call(inventory, ri) }
     }
 
+    // The Run's expansion-lock mask (Run.expansionLockedItems), or None.
+    fn expansion_lock_mask(self) -> Option<mono::Object> {
+        let run = self.runtick.get_instance.call_ptr();
+        if run.is_null() { return None; }
+        run.deref(self.runtick.expansion_locked_off).non_null()
+    }
+
+    // Un-gate DLC items by clearing them from Run.expansionLockedItems, so
+    // ChangeItemStacksCount stops dropping their grants. We scan the whole
+    // ItemIndex space (0..itemCount — these are the real indices) and remember
+    // every index we removed so the toggle can re-gate exactly those. The mask is
+    // only rebuilt on a rulebook change, so this sticks for the run. Recompute
+    // stats so anything already held (or granted while on) takes effect.
+    pub fn enable_dlc_items(self, body_obj: mono::Object, state: UiState) {
+        let mask = match self.expansion_lock_mask() {
+            Some(m) => m,
+            None => {
+                log::info("ror2 dlc: no active run (expansion lock unavailable)");
+                return;
+            }
+        };
+        let count = self.itemcat.get_item_count.call() as i32;
+        let removed = [];
+        let i = 0;
+        while i < count {
+            if self.imask.contains.call(mask, i) != 0 {
+                self.imask.remove.call(mask, i);
+                removed = removed + [i];
+            }
+            i = i + 1;
+        }
+        state.set_dlc_removed(removed);
+        self.body.recalc.call(body_obj);
+        log::info("ror2 dlc: unlocked {} expansion-locked items (now grantable)", removed.len());
+    }
+
+    // Re-gate exactly the items enable_dlc_items removed (add them back to the
+    // expansion-lock mask), then recompute.
+    pub fn disable_dlc_items(self, body_obj: mono::Object, state: UiState) {
+        let mask = match self.expansion_lock_mask() {
+            Some(m) => m,
+            None => return,
+        };
+        let removed = state.dlc_removed();
+        for i in removed { self.imask.add.call(mask, i); }
+        state.set_dlc_removed([]);
+        self.body.recalc.call(body_obj);
+        log::info("ror2 dlc: re-locked {} items", removed.len());
+    }
+
+    // Grant `count` of the item shown at display `index`. We resolve the item by
+    // its asset name through the game's own name->index map (GiveItemString), so
+    // it can't desync from the displayed name regardless of ItemCatalog layout.
     pub fn give_item(self, inventory: mono::Object, index: i32, count: i32) {
         let def = self.itemcat.get_item_def.call_ptr(index);
         if def.is_null() { return; }
         let name_obj = self.uobj.get_name.call_ptr(def);
         if name_obj.is_null() { return; }
-        // Decisive diagnostic: does the game resolve this name at grant time
-        // (in a live run), when the early catalog build saw every index as -1?
-        let asset = self.uobj.get_name.call_string(def);
-        let ri = self.itemcat.find_item_index.call(name_obj);
-        log::info("ror2 give: pos={} asset='{}' findIdx(in-run)={} count={}", index, asset, ri, count);
         self.inv.give_item_string.call(inventory, name_obj, count);
     }
 
