@@ -495,6 +495,7 @@ impl<'s> Interp<'s> {
 
     /// [`Self::run_compiled`] for a closure: its `captures` fill the first
     /// registers and `args` the ones after.
+    #[cfg(feature = "jit")]
     fn run_compiled_inputs(
         &mut self,
         compiled: &xur_jit::CompiledFn,
