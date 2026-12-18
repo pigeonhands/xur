@@ -1377,3 +1377,56 @@ differential!(
         std::io::println("{}", a + 2);
     }"#
 );
+
+// ---- method results typed by the method's declared return type --------------
+
+differential!(
+    a_method_result_takes_its_declared_type,
+    ["bump"],
+    "1005 2.5\n",
+    r#"
+    struct G { gold: i64, rate: f64 }
+    impl G {
+        fn get_gold(self) -> i64 { self.gold }
+        fn scaled(self, by: f64) -> f64 { self.rate * by }
+        fn report(self, v: i64, f: f64) { std::io::println("{} {}", v, f); }
+    }
+    #[jit(always)]
+    fn bump(g: G) { g.report(g.get_gold() + 1000, g.scaled(2.0) + 0.5); }
+    fn main() { bump(G { gold: 5, rate: 1.0 }); }
+    "#
+);
+
+differential!(
+    a_method_on_an_enum_and_one_returning_a_struct,
+    ["total"],
+    "17\n",
+    r#"
+    struct P { x: i64, y: i64 }
+    enum Shape { Dot(i64), Line(i64, i64) }
+    impl Shape {
+        fn weight(self) -> i64 { match self { Shape::Dot(w) => w, Shape::Line(a, b) => a + b } }
+        fn corner(self) -> P { P { x: self.weight(), y: 2 } }
+    }
+    #[jit(always)]
+    fn total(s: Shape) -> i64 { s.weight() + s.corner().x - s.corner().y + 1 }
+    fn main() { std::io::println("{}", total(Shape::Line(3, 6))); }
+    "#
+);
+
+differential!(
+    a_generic_or_unknown_method_result_stays_untyped,
+    [],
+    "3 5\n",
+    r#"
+    struct Box2<T> { v: T }
+    impl<T> Box2<T> { fn get(self) -> T { self.v } }
+    struct Plain { n: i64 }
+    impl Plain { fn get(self) { self.n } }
+    #[jit(always)]
+    fn sum(b: Box2<i64>, p: Plain) -> str {
+        std::fmt::format("{} {}", b.get(), p.get())
+    }
+    fn main() { std::io::println("{}", sum(Box2 { v: 3 }, Plain { n: 5 })); }
+    "#
+);

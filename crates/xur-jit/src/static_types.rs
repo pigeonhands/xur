@@ -98,6 +98,26 @@ fn definition(
             };
             (dst.0 as usize, ty)
         }
+        // A method of a struct or enum written in xur returns its declared
+        // return type (which its body checks).
+        InstKind::MethodCall {
+            dst,
+            receiver,
+            method,
+            ..
+        } => {
+            let ty = match of(receiver) {
+                Declared::Known(RtType::Adt { def, .. }) => known(
+                    source
+                        .method(def.as_u32(), *method)
+                        .and_then(|method| source.signature(method))
+                        .and_then(|method| method.ret_type.clone()),
+                ),
+                Declared::Unseen => Declared::Unseen,
+                Declared::Known(_) | Declared::Unknown => Declared::Unknown,
+            };
+            (dst.0 as usize, ty)
+        }
         InstKind::Index { dst, base, index } => {
             let ty = match (of(base), of(index)) {
                 // An element: the index is an integer, not a range.

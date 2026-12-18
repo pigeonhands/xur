@@ -492,6 +492,19 @@ impl Shared {
         self.tracing.load(Ordering::Relaxed)
     }
 
+    /// What `method` names among the `impl` functions of the struct or enum
+    /// that `ctor` (the struct, or one of the enum's variants) belongs to.
+    fn adt_method_res(&self, ctor: DefId, method: Symbol) -> Option<Res> {
+        let program = self.program();
+        let resolutions = program.resolutions();
+        let def = resolutions.defs.get(ctor);
+        let ty = match def.kind {
+            DefKind::Variant => def.parent?,
+            _ => ctor,
+        };
+        resolutions.assoc_fn(ty, method)
+    }
+
     /// The runtime check for the declared type of field `index` of the
     /// struct or variant `ctor`, if it is written and concrete. Used to
     /// check assignments to a field, as a struct literal checks its fields.
@@ -683,6 +696,13 @@ impl xur_jit::FnSource for JitFns<'_> {
 
     fn adt_field_types(&self, ctor: u32) -> Vec<Option<xur_bytecode::RtType>> {
         self.0.field_types(DefId::from_u32(ctor)).into_vec()
+    }
+
+    fn method(&self, adt: u32, method: Symbol) -> Option<u32> {
+        match self.0.adt_method_res(DefId::from_u32(adt), method)? {
+            Res::Def(DefKind::Fn, def) => Some(def.as_u32()),
+            _ => None,
+        }
     }
 
     fn field_type(&self, adt: u32, field: Symbol) -> Option<xur_bytecode::RtType> {

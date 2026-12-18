@@ -163,14 +163,7 @@ impl Interp<'_> {
 
     /// The `impl` function `method` of the struct or enum `ctor` belongs to.
     fn adt_method(&self, ctor: DefId, method: Symbol) -> Option<Value> {
-        let program = self.shared.program();
-        let resolutions = program.resolutions();
-        let def = resolutions.defs.get(ctor);
-        let ty = match def.kind {
-            DefKind::Variant => def.parent?,
-            _ => ctor,
-        };
-        match resolutions.assoc_fn(ty, method)? {
+        match self.shared.adt_method_res(ctor, method)? {
             Res::Def(DefKind::Fn, def) => Some(Value::Fn(def)),
             Res::Def(DefKind::NativeFn(id), _) => Some(Value::NativeFn(id)),
             _ => None,

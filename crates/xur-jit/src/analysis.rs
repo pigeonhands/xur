@@ -1123,8 +1123,10 @@ fn register_types(
                         }
                     }
                     // A numeric intrinsic (`to_float`/`sqrt`/…) has a known
-                    // result type. Any other method dispatches through the VM;
-                    // its result type is pinned by how the result is used (the
+                    // result type, as does a method written in xur on a
+                    // receiver of known struct or enum type (its declared
+                    // return type, from `static_types`). Any other method's
+                    // result type is pinned by how the result is used (the
                     // backward rules above), not known here.
                     InstKind::MethodCall {
                         dst,
@@ -1133,7 +1135,9 @@ fn register_types(
                         args,
                         type_args: _,
                     } => {
-                        if args.is_empty()
+                        if let Some(ty) = declared[dst.0 as usize].as_ref().and_then(native_ty) {
+                            unify!(dst.0 as usize, ty);
+                        } else if args.is_empty()
                             && let Some(recv) = types[receiver.0 as usize]
                             && let Some(result) = numeric_intrinsic(recv, method.as_str())
                         {

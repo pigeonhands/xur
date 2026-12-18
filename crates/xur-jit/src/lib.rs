@@ -99,6 +99,15 @@ pub trait FnSource {
     fn field_type(&self, _adt: u32, _field: xur_span::Symbol) -> Option<xur_bytecode::RtType> {
         None
     }
+
+    /// The xur function `receiver.method(..)` runs for a receiver of the
+    /// struct or enum `adt`: its `impl` function named `method`, if it has
+    /// one written in xur. Lets a method call's result be typed by the
+    /// method's declared return type. Defaults to `None`; the VM overrides
+    /// it.
+    fn method(&self, _adt: u32, _method: xur_span::Symbol) -> Option<u32> {
+        None
+    }
 }
 
 #[derive(Debug, Error)]
@@ -216,6 +225,10 @@ impl FnSource for ClosureSource<'_> {
 
     fn field_type(&self, adt: u32, field: xur_span::Symbol) -> Option<RtType> {
         self.outer.field_type(adt, field)
+    }
+
+    fn method(&self, adt: u32, method: xur_span::Symbol) -> Option<u32> {
+        self.outer.method(adt, method)
     }
 }
 
