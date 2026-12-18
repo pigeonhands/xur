@@ -3,14 +3,16 @@
 //! The bytecode was designed for this: a [`Function`] is already a control-flow
 //! graph of basic blocks over virtual registers, which is how Cranelift's IR is
 //! shaped. It compiles a **kernel** of the bytecode: native scalar work
-//! (`i8`..`u64`/`usize`, `f32`/`f64`, `bool`) — arithmetic, comparisons,
+//! (`i8`..`u64`/`usize`, `f32`/`f64`, `bool`, `()`) — arithmetic, comparisons,
 //! bitwise ops, casts — plus control flow, direct and dynamic calls, and the
 //! heap operations it can marshal across a runtime trampoline — field/index/
 //! method access, collection and closure building, collection and
 //! integer-range loops, pattern matching and ADT/record construction, and the
 //! `?` operator. Methods compile like free functions (`self` has the impl's
 //! type), and generic functions compile with each type-parameter value held as
-//! an opaque heap value. A function that uses anything outside the kernel gets
+//! an opaque heap value. A call to a function written without `-> T` takes
+//! the type its body returns (`()` for one ending in a statement). A function
+//! that uses anything outside the kernel gets
 //! [`JitError::Unsupported`], whose [`Reject`] says why, and the VM interprets
 //! it. Native scalars compile
 //! to real Cranelift IR; every heap value is an opaque cell the compiled code

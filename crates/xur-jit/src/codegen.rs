@@ -703,6 +703,8 @@ pub(crate) fn build_wrapper(
             // to box here.
         } else if ret_ty == NativeTy::Bool {
             b.ins().call(helpers.get(Helper::ReturnBool), &[out, value]);
+        } else if ret_ty == NativeTy::Unit {
+            b.ins().call(helpers.get(Helper::ReturnUnit), &[out]);
         } else if ret_ty == NativeTy::F32 {
             b.ins().call(ret_f32_ref, &[out, value]);
         } else if ret_ty.is_float() {

@@ -1872,6 +1872,36 @@ fn jit_compiled_unwrap_of_none_raises_like_the_interpreter() {
 
 #[cfg(feature = "jit")]
 #[test]
+fn jit_compiles_calls_to_unit_functions() {
+    // Functions without `-> T` whose bodies end in a statement or an `if`
+    // return `()`; a caller (like a UI draw routine) can call them.
+    let src = "
+        struct S { n: i64 }
+        fn bump(s: S) { s.n; }
+        fn maybe(s: S, x: i64) { bump(s); if x > 1 { bump(s); } }
+        fn forward(s: S) { bump(s) }
+        fn five() { 5 }
+        #[jit(always)]
+        fn draw(s: S, x: i64) -> i64 { maybe(s, x); forward(s); five() + x }
+        #[jit(always)]
+        fn unit_of(s: S) -> bool { maybe(s, 3) == () }
+        fn main() {
+            let s = S { n: 1 };
+            std::io::println(\"{} {} {}\", draw(s, 2), unit_of(s), maybe(s, 0) == ());
+        }";
+    let (out, _) = run_and_vm(src);
+    assert_eq!(out, Ok("7 true true\n".into()));
+    let events = jit_events(src);
+    for name in ["draw", "unit_of", "maybe", "forward", "five"] {
+        assert!(
+            events.iter().any(|e| e == &format!("{name} compiled")),
+            "{name} should compile: {events:?}"
+        );
+    }
+}
+
+#[cfg(feature = "jit")]
+#[test]
 fn jit_ignores_dead_blocks_when_typing() {
     // `None => return 0` leaves a dead block assigning `()` to the match
     // result. It must not type that result (the heap `K`) as a native int,

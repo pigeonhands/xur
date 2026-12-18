@@ -39,6 +39,10 @@ pub(crate) enum NativeTy {
     /// need no special handling), but boxed/unboxed as `Value::Bool` at the VM
     /// boundary — distinct from `I64` only there.
     Bool,
+    /// The unit value `()`. Held as a `0` `i64` in registers, like a `Bool`,
+    /// and boxed/unboxed as `Value::Unit` at the VM boundary. Only `==`/`!=`
+    /// apply to it natively.
+    Unit,
     /// An opaque heap `Value` (string, list, struct, …) the kernel never
     /// inspects natively. In increment B1 it is always a `*const Value`
     /// **borrowed** from the live call frame; its only use is as the receiver or
@@ -54,7 +58,9 @@ impl NativeTy {
             NativeTy::I8 | NativeTy::U8 => types::I8,
             NativeTy::I16 | NativeTy::U16 => types::I16,
             NativeTy::I32 | NativeTy::U32 => types::I32,
-            NativeTy::I64 | NativeTy::U64 | NativeTy::Bool | NativeTy::Heap => types::I64,
+            NativeTy::I64 | NativeTy::U64 | NativeTy::Bool | NativeTy::Unit | NativeTy::Heap => {
+                types::I64
+            }
             NativeTy::F32 => types::F32,
             NativeTy::F64 => types::F64,
         }
@@ -74,6 +80,7 @@ impl NativeTy {
             NativeTy::F32 => "f32",
             NativeTy::F64 => "f64",
             NativeTy::Bool => "bool",
+            NativeTy::Unit => "()",
             NativeTy::Heap => "a heap value",
         }
     }
@@ -100,7 +107,12 @@ impl NativeTy {
             NativeTy::I8 | NativeTy::U8 => 8,
             NativeTy::I16 | NativeTy::U16 => 16,
             NativeTy::I32 | NativeTy::U32 | NativeTy::F32 => 32,
-            NativeTy::I64 | NativeTy::U64 | NativeTy::F64 | NativeTy::Bool | NativeTy::Heap => 64,
+            NativeTy::I64
+            | NativeTy::U64
+            | NativeTy::F64
+            | NativeTy::Bool
+            | NativeTy::Unit
+            | NativeTy::Heap => 64,
         }
     }
 
@@ -125,6 +137,7 @@ impl NativeTy {
             NativeTy::F64 => 9,
             NativeTy::Bool => 10,
             NativeTy::Heap => 11,
+            NativeTy::Unit => 12,
         }
     }
 }
@@ -167,6 +180,7 @@ fn native_ty(ty: &RtType) -> Option<NativeTy> {
         // A boolean is a 0/1 i64 in registers but its own native type, so it
         // boxes/unboxes as `Value::Bool` at the VM boundary.
         RtType::Prim(PrimTy::Bool) => Some(NativeTy::Bool),
+        RtType::Unit => Some(NativeTy::Unit),
         // Heap values: the kernel holds them opaquely (as a borrowed pointer in
         // B1) and only passes them to method-call dispatch.
         RtType::Prim(PrimTy::Str | PrimTy::Bytes | PrimTy::Map | PrimTy::Record | PrimTy::Type)
@@ -175,8 +189,8 @@ fn native_ty(ty: &RtType) -> Option<NativeTy> {
         | RtType::Adt { .. }
         | RtType::Native { .. }
         | RtType::Fn { .. } => Some(NativeTy::Heap),
-        // `*T` raw pointers, `_`/type params (`Any`), and `unit` aren't handled.
-        RtType::Ptr | RtType::Any | RtType::Unit => None,
+        // `*T` raw pointers and `_`/type params (`Any`) aren't handled.
+        RtType::Ptr | RtType::Any => None,
     }
 }
 
@@ -253,26 +267,62 @@ pub(crate) struct Analysis {
 
 /// The native type a `CallStatic` to `def` yields. A fetchable callee is typed
 /// by its **declared** return type (so an `f64`-returning callee gives an `f64`
-/// result); an absent or non-native declared return means the caller can't type
-/// the result, so it isn't compilable. A non-fetchable callee (native /
-/// `#[jit(never)]` / missing) goes through the trampoline, whose result is taken
-/// as `i64` unless the caller's own inference says otherwise — so default to
-/// `i64` here (the common case) and let a mismatch surface at runtime.
+/// result). A callee declared without `-> T` returns whatever its body does:
+/// its own analysis says what that is (and is what its compiled code returns,
+/// so an in-group direct call agrees with it); a callee that can't compile is
+/// typed `()` only if every return is a `()` literal. A non-fetchable callee
+/// (native / `#[jit(never)]` / missing) goes through the trampoline, whose
+/// result is taken as `i64` unless the caller's own inference says otherwise —
+/// so default to `i64` here (the common case) and let a mismatch surface at
+/// runtime.
 fn call_result_ty(def: u32, source: &dyn FnSource) -> Result<NativeTy, Reject> {
-    match source.get(def) {
-        None => Ok(NativeTy::I64),
+    let Some(callee) = source.get(def) else {
+        return Ok(NativeTy::I64);
+    };
+    let untyped = || Reject::UntypedCallResult {
+        callee: source.name(def),
+    };
+    match &callee.ret_type {
         // A generic callee's `-> T` (lowered as no type) returns a whole
         // `Value`, which the caller holds as heap.
-        Some(callee) => match &callee.ret_type {
-            None | Some(RtType::Any) if !callee.type_params.is_empty() => Ok(NativeTy::Heap),
-            ret => ret
-                .as_ref()
-                .and_then(native_ty)
-                .ok_or_else(|| Reject::UntypedCallResult {
-                    callee: source.name(def),
-                }),
-        },
+        None | Some(RtType::Any) if !callee.type_params.is_empty() => Ok(NativeTy::Heap),
+        None => {
+            let callee = crate::prune::prune_unreachable(callee);
+            match inferred_return(def, &callee, source) {
+                Some(ret) => Ok(ret),
+                None if returns_unit(&callee) => Ok(NativeTy::Unit),
+                None => Err(untyped()),
+            }
+        }
+        Some(ret) => native_ty(ret).ok_or_else(untyped),
     }
+}
+
+thread_local! {
+    /// The callees whose return type is being inferred on this thread, so a
+    /// recursive function without `-> T` stops instead of looping.
+    static INFERRING_RETURN: std::cell::RefCell<Vec<u32>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The native type `function` (the body of `def`) returns, from its own
+/// analysis; `None` if it can't compile or is already being inferred (a
+/// recursive call).
+fn inferred_return(def: u32, function: &Function, source: &dyn FnSource) -> Option<NativeTy> {
+    let entered = INFERRING_RETURN.with(|stack| {
+        let mut stack = stack.borrow_mut();
+        if stack.contains(&def) {
+            return false;
+        }
+        stack.push(def);
+        true
+    });
+    if !entered {
+        return None;
+    }
+    let ret = analyze(function, source).ok().map(|analysis| analysis.ret);
+    INFERRING_RETURN.with(|stack| stack.borrow_mut().pop());
+    ret
 }
 
 /// The native type a parameter declared as `ty` is held in. A type parameter
@@ -284,8 +334,33 @@ fn call_result_ty(def: u32, source: &dyn FnSource) -> Result<NativeTy, Reject> {
 fn param_native_ty(ty: Option<&RtType>) -> Option<NativeTy> {
     match ty {
         None | Some(RtType::Any) => Some(NativeTy::Heap),
+        // The wrapper has no loader for a `()` argument (and one is rare).
+        Some(RtType::Unit) => None,
         Some(ty) => native_ty(ty),
     }
+}
+
+/// Whether every `return` in `function` returns a `()` literal, as a body with
+/// no tail value lowers (`r = (); return r`). Used to type a call to a
+/// function declared without `-> T`, whose result is otherwise unknown:
+/// `fn f() { 5 }` returns 5, but `fn f() { g(); }` returns `()`.
+fn returns_unit(function: &Function) -> bool {
+    let mut returns = 0;
+    for block in &function.blocks {
+        let Terminator::Return(reg) = block.term else {
+            continue;
+        };
+        returns += 1;
+        let defined_as_unit = block.insts.iter().rev().find_map(|inst| match &inst.kind {
+            InstKind::Const { dst, value } if *dst == reg => Some(matches!(value, Constant::Unit)),
+            InstKind::Copy { dst, .. } if *dst == reg => Some(false),
+            _ => None,
+        });
+        if defined_as_unit != Some(true) {
+            return false;
+        }
+    }
+    returns > 0
 }
 
 /// The native types of a function's parameters (from their declared types) and
@@ -465,6 +540,10 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Result<Anal
                     // the float checks below don't apply.
                     if lt.is_heap() {
                         continue;
+                    }
+                    // `()` only compares equal to itself.
+                    if lt == NativeTy::Unit && !matches!(op, BinOpKind::Eq | BinOpKind::Ne) {
+                        return Err(Reject::UnitOp(variant_name(op)));
                     }
                     if lt.is_float() && !float_binop_ok(*op) {
                         return Err(Reject::FloatOp(variant_name(op)));
@@ -712,7 +791,7 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Result<Anal
     // interpreter by bailing the whole function.
     for cast in casts.values() {
         let src = types[cast.src.0 as usize];
-        if src.is_float() || src.is_heap() || src == NativeTy::Bool {
+        if src.is_float() || src.is_heap() || matches!(src, NativeTy::Bool | NativeTy::Unit) {
             return Err(Reject::CastSource(src.name()));
         }
     }
@@ -748,6 +827,9 @@ fn register_types(
         types[index] = Some(param_native_ty(ty.as_ref()).ok_or(Reject::UntypedParam { index })?);
     }
     let ret_native = function.ret_type.as_ref().and_then(native_ty);
+    // Each callee's result type, worked out once: an untyped callee's comes
+    // from analysing it, which the fixpoint loop below would otherwise repeat.
+    let mut call_results: HashMap<u32, Result<NativeTy, Reject>> = HashMap::new();
 
     // The declared native param types of a callee, for typing a call's args.
     let param_native = |def: u32, i: usize| -> Option<NativeTy> {
@@ -809,7 +891,7 @@ fn register_types(
                         // with it as a fixed i64 would.
                         Constant::Int(_) => {}
                         // Unit is a dead placeholder (clif i64), never read.
-                        Constant::Unit => unify!(dst.0 as usize, NativeTy::I64),
+                        Constant::Unit => unify!(dst.0 as usize, NativeTy::Unit),
                         // String and bytes literals are owned heap values.
                         Constant::Str(_) | Constant::Bytes(_) => {
                             unify!(dst.0 as usize, NativeTy::Heap)
@@ -856,7 +938,11 @@ fn register_types(
                     // A call's result takes the callee's declared return native
                     // type; its args take the callee's param types.
                     InstKind::CallStatic { dst, def, args, .. } => {
-                        unify!(dst.0 as usize, call_result_ty(def.as_u32(), source)?);
+                        let result = call_results
+                            .entry(def.as_u32())
+                            .or_insert_with(|| call_result_ty(def.as_u32(), source))
+                            .clone()?;
+                        unify!(dst.0 as usize, result);
                         for (i, arg) in args.iter().enumerate() {
                             if let Some(t) = param_native(def.as_u32(), i) {
                                 unify!(arg.0 as usize, t);

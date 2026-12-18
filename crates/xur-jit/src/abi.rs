@@ -55,6 +55,9 @@ pub enum Helper {
     /// Boxes a bool result (`v != 0`). `(out, v)`.
     #[strum(serialize = "xur_jit_return_bool")]
     ReturnBool,
+    /// Boxes a unit result as `Value::Unit`. `(out)`.
+    #[strum(serialize = "xur_jit_return_unit")]
+    ReturnUnit,
     /// Writes a heap result: clones the `Value` at `*value_ptr` into the result
     /// slot as `Ok(..)`. `value_ptr` is the returned register's live `Value` (an
     /// owned spill slot or a borrowed frame param — a clone is right for both,
@@ -337,6 +340,7 @@ impl Helper {
             Helper::ReturnFloat => &[Ptr, F64],
             Helper::ReturnF32 => &[Ptr, F32],
             Helper::ReturnBool => &[Ptr, I64],
+            Helper::ReturnUnit => &[Ptr],
             Helper::ReturnValue => &[Ptr, Ptr],
             Helper::Raise => &[Ptr, Ptr, Ptr],
             Helper::RaiseInt => &[Ptr, Ptr, Ptr, I64],
@@ -428,6 +432,7 @@ impl Helper {
             | Helper::ReturnFloat
             | Helper::ReturnF32
             | Helper::ReturnBool
+            | Helper::ReturnUnit
             | Helper::ReturnValue
             | Helper::Raise
             | Helper::RaiseInt

@@ -1,0 +1,41 @@
+// Functions written without `-> T` compile under the JIT, and so do calls to
+// them.
+//
+// A body that ends in a statement (or an `if` without `else`) returns `()`,
+// like a UI routine that only draws. The JIT works out what such a function
+// returns from its body, so a caller that runs a list of them compiles too.
+// One that ends in a value returns that value: `fn five() { 5 }` returns 5.
+//
+// Run with `--jit-events` to see the decisions:
+//
+//     xur run --jit-events example/jit/unit_calls.xur
+//
+// Without the `jit` feature the same code runs in the interpreter, identically.
+
+struct Panel { width: i64 }
+
+fn draw_border(p: Panel) {
+    std::fmt::format("border {}", p.width);
+}
+
+fn draw_title(p: Panel, wide: bool) {
+    draw_border(p);
+    if wide { draw_border(p); }
+}
+
+fn five() { 5 }
+
+#[jit(always)]
+fn draw(p: Panel) -> i64 {
+    // Two `()` calls, then a call whose result is used.
+    draw_title(p, true);
+    draw_title(p, false);
+    p.width + five()
+}
+
+fn main() -> Result<()> {
+    let p = Panel { width: 10 };
+    std::io::println("{}", draw(p));               // 15
+    std::io::println("{}", draw_title(p, true) == ()); // true
+    Ok(())
+}

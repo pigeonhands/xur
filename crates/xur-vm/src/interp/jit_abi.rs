@@ -73,6 +73,12 @@ extern "C" fn return_bool(out: *mut u8, v: i64) {
     unsafe { (out as *mut RunResult<Value>).write(Ok(Value::Bool(v != 0))) };
 }
 
+/// Writes `Ok(Value::Unit)` into the result slot, for a function returning `()`.
+extern "C" fn return_unit(out: *mut u8) {
+    // SAFETY: as in `return_int`.
+    unsafe { (out as *mut RunResult<Value>).write(Ok(Value::Unit)) };
+}
+
 /// Writes a heap result — `Ok((*value_ptr).clone())` — into the result slot,
 /// for a function that returns a heap `Value` (`-> str`). `value_ptr` is the
 /// returned register's live `Value`: an owned spill slot or a borrowed frame
@@ -173,6 +179,7 @@ unsafe fn rebuild_value(raw: i64, tag: u32) -> Value {
             f64::from_bits(raw as u64) as f32
         )),
         None if tag == 10 => Value::Bool(raw != 0),
+        None if tag == 12 => Value::Unit,
         // SAFETY: the caller guarantees a live borrowed `*const Value`.
         None if tag == 11 => unsafe { (*(raw as usize as *const Value)).clone() },
         None => Value::float(f64::from_bits(raw as u64)), // tag 9
@@ -195,8 +202,13 @@ unsafe fn rebuild_args(args: *const i64, kinds: *const u32, n: u32) -> Vec<Value
 fn write_native_result(result: *mut i64, result_kind: u32, value: Value, out: *mut u8) -> u8 {
     let is_float = matches!(result_kind, 8 | 9);
     let is_bool = result_kind == 10;
+    let is_unit = result_kind == 12;
     match value {
-        Value::Int(iv) if !is_float && !is_bool => {
+        Value::Unit if is_unit => {
+            unsafe { *result = 0 };
+            1
+        }
+        Value::Int(iv) if !is_float && !is_bool && !is_unit => {
             // SAFETY: `result` is the caller's result slot; it narrows the
             // i64 bits to the result width.
             unsafe { *result = iv.to_i128() as i64 };
@@ -211,7 +223,9 @@ fn write_native_result(result: *mut i64, result_kind: u32, value: Value, out: *m
             1
         }
         _ => {
-            let expected = if is_float {
+            let expected = if is_unit {
+                "a unit"
+            } else if is_float {
                 "a float"
             } else if is_bool {
                 "a bool"
@@ -1351,6 +1365,7 @@ pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         (Helper::ReturnFloat.name(), return_float as *const u8),
         (Helper::ReturnF32.name(), return_f32 as *const u8),
         (Helper::ReturnBool.name(), return_bool as *const u8),
+        (Helper::ReturnUnit.name(), return_unit as *const u8),
         (Helper::ReturnValue.name(), return_value as *const u8),
         (Helper::Raise.name(), raise as *const u8),
         (Helper::RaiseInt.name(), raise_int as *const u8),
