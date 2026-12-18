@@ -51,10 +51,10 @@ impl Interp<'_> {
                         }
                     }
                 }
-                Terminator::Return(value) => return Ok(frame.take(*value)),
+                Terminator::Return(value) => return Ok(frame.take_returned(*value)),
                 Terminator::TryReturn(value) => {
                     self.record_try(span);
-                    return Ok(frame.take(*value));
+                    return Ok(frame.take_returned(*value));
                 }
                 Terminator::Next {
                     iter,

@@ -4332,3 +4332,19 @@ fn a_returning_function_drops_its_values() {
     let vm = Vm::new(program, registry, Box::new(Output::default()));
     vm.run_main().map_err(|e| e.into_message()).unwrap();
 }
+
+#[test]
+fn a_closure_returning_its_captured_variable_keeps_it() {
+    // `return count` returns the capture itself; it is still written back to
+    // the closure, so the next call sees the updated value.
+    let src = "
+        fn main() {
+            let count = 0;
+            let bump = || { count = count + 1; count };
+            let a = bump();
+            let b = bump();
+            let c = bump();
+            std::io::println(\"{} {} {}\", a, b, c);
+        }";
+    assert_eq!(run(src), Ok("1 2 3\n".into()));
+}

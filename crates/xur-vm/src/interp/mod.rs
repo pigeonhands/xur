@@ -149,6 +149,18 @@ impl Frame<'_> {
         // SAFETY: see `get`.
         unsafe { std::mem::replace(self.regs.get_unchecked_mut(idx), Value::Unit) }
     }
+
+    /// The value a `return` of `reg` yields. Moved out (see [`Self::take`]),
+    /// except from a closure's captured variable, which is written back to the
+    /// closure after the call and so must keep its value.
+    #[inline]
+    fn take_returned(&mut self, reg: Reg) -> Value {
+        if reg.0 < self.function.captures {
+            self.get(reg).clone()
+        } else {
+            self.take(reg)
+        }
+    }
 }
 
 impl<'s> Interp<'s> {
