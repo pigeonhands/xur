@@ -560,7 +560,7 @@ the payload. The stub adds extra modules for game engines:
 | `std::stub::mono::unity` | `mono` | common UnityEngine wrappers for Mono games (`Transform`, `GameObject`, `Component`, `Vector3`, …) |
 | `std::stub::godot` | `godot` | live Godot node/object access + engine reflection |
 | `std::stub::coreclr` | `hao-runtime` | CoreCLR/.NET runtime reflection and method hooks |
-| `std::stub::overlay::egui` | `overlay` | egui overlay rendering (hao-egui-overlay) |
+| `std::stub::overlay::egui` | `overlay` | egui overlay rendering (runga) |
 | `std::stub::hooking` | `hooking` | inline function hooking (a xur function or address as the detour) |
 | `std::stub::unreal` | `unreal` | Unreal Engine introspection |
 

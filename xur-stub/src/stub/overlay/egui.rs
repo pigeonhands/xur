@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use facet::Facet;
-use hao_egui_overlay::egui;
+use runga::egui;
 use xur_runtime::convert::into_value;
 use xur_runtime::registry::RawSig;
 use xur_runtime::{Registry, RuntimeError, Value, XurStr};
@@ -57,7 +57,15 @@ fn init_early() {
     let bridge = get_or_init_bridge();
     let render_bridge = Arc::clone(&bridge);
 
-    hao_egui_overlay::on_frame(move |ctx| {
+    let overlay = match runga::init() {
+        Ok(overlay) => overlay,
+        Err(e) => {
+            tracing::error!("overlay::egui: runga::init failed: {e}");
+            return;
+        }
+    };
+    let ui = overlay.set_ui(runga::EguiUi::new());
+    ui.on_frame(move |ctx| {
         let n = render_bridge.frames.fetch_add(1, Ordering::Relaxed);
         if n == 0 {
             tracing::info!("overlay: first frame from render thread");
@@ -87,8 +95,6 @@ fn init_early() {
         }
     });
 
-    tracing::info!("overlay::egui: calling hao_egui_overlay::init()");
-    hao_egui_overlay::init();
     tracing::info!("overlay::egui: init complete");
 }
 
@@ -108,7 +114,8 @@ pub(crate) fn register(registry: &Registry) {
                 if f <= 0.0 {
                     return Err(EguiError::InvalidScale);
                 }
-                hao_egui_overlay::set_scale(f);
+                let overlay = runga::overlay().ok_or(EguiError::NotInitialized)?;
+                overlay.set_scale(f);
                 Ok(())
             },
         );

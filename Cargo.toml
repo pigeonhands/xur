@@ -104,6 +104,7 @@ debug = true
 # against the same hao. hooking is patched to the local hooking-rs checkout,
 # whose master has the signature-aware hooks and HookGuard xur-stub uses, and
 # stubbing to the local checkout hooking-rs builds against, so there is one.
+# runga, the game overlay, is unpublished: the local checkout.
 # (A worktree under ~/src/claude-worktrees resolves these through symlinks
 # there to the local checkouts.)
 [patch.crates-io]
@@ -115,7 +116,7 @@ hao-il2cpp-runtime = { path = "../hao/game/hao-il2cpp-runtime" }
 hao-il2cpp-unity = { path = "../hao/game/hao-il2cpp-unity" }
 hao-godot = { path = "../hao/game/hao-godot" }
 hao-mono-unity = { path = "../hao/game/hao-mono-unity" }
-hao-egui-overlay = { path = "../hao/game/hao-egui-overlay" }
+runga = { path = "../runga" }
 hao-vm = { path = "../hao/tools/hao-vm" }
 hao-obf = { path = "../hao/tools/hao-obf" }
 hao-deob = { path = "../hao/tools/hao-deob" }

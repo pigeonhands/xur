@@ -2033,20 +2033,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hao-egui-overlay"
-version = "0.1.4"
-dependencies = [
- "ash",
- "egui",
- "egui_glow",
- "glow",
- "hooking",
- "libc",
- "tracing",
- "windows",
-]
-
-[[package]]
 name = "hao-godot"
 version = "0.0.21"
 dependencies = [
@@ -3913,6 +3899,20 @@ dependencies = [
  "signature",
  "spki",
  "zeroize",
+]
+
+[[package]]
+name = "runga"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "egui",
+ "epaint",
+ "glow",
+ "hooking",
+ "libc",
+ "tracing",
+ "windows",
 ]
 
 [[package]]
@@ -6078,7 +6078,6 @@ version = "0.1.16"
 dependencies = [
  "ctor 0.4.3",
  "facet",
- "hao-egui-overlay",
  "hao-godot",
  "hao-il2cpp-runtime",
  "hao-il2cpp-unity",
@@ -6088,6 +6087,7 @@ dependencies = [
  "libc",
  "libloading 0.9.1",
  "procodile",
+ "runga",
  "rust_decimal",
  "tracing",
  "tracing-subscriber",
