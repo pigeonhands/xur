@@ -3,6 +3,7 @@ mod body;
 mod desktop;
 mod types;
 mod widgets;
+mod window;
 
 pub use types::{EguiCtx, EguiUi, Texture, with_ctx, with_ui};
 
@@ -14,6 +15,7 @@ pub(crate) fn register(registry: &Registry) {
         m.ty::<Texture>();
         widgets::register_ctx_methods(registry, m);
         widgets::register_ui_methods(registry, m);
+        window::register_window(m);
         #[cfg(feature = "gui")]
         desktop::register_desktop(m);
     });

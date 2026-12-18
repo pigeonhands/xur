@@ -4,8 +4,8 @@ use std::sync::Mutex;
 use std::sync::Arc;
 
 use egui::{
-    Color32, ColorImage, Frame, Grid, Image, ImageData, ScrollArea, Slider, TextureHandle,
-    TextureId, TextureOptions, Vec2, Window,
+    Color32, ColorImage, Grid, Image, ImageData, ScrollArea, Slider, TextureHandle, TextureId,
+    TextureOptions, Vec2, Window,
 };
 use xur_runtime::desc::T;
 use xur_runtime::registry::ModuleBuilder;
@@ -16,11 +16,6 @@ use super::types::{EguiCtx, EguiUi, Texture};
 
 static TEXTURES: Mutex<Option<HashMap<u64, TextureHandle>>> = Mutex::new(None);
 
-/// The frame `window` and `window_sized` draw their windows in.
-fn window_frame(ctx: &egui::Context) -> Frame {
-    Frame::window(&ctx.style_of(ctx.theme())).fill(Color32::from_rgb(24, 24, 28))
-}
-
 pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'_>) {
     let mut ty = m.ty_named::<EguiCtx>("Ctx");
 
@@ -28,9 +23,7 @@ pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'
         "window",
         &["title", "body"],
         |ctx: &EguiCtx, title: XurStr, body: Body| -> Opt<Dyn<T>> {
-            let window = Window::new(&*title)
-                .frame(window_frame(ctx.ctx()))
-                .default_width(400.0);
+            let window = Window::new(&*title).default_width(400.0);
             show_window(ctx.ctx(), window, &body)
         },
     );
@@ -40,10 +33,7 @@ pub(crate) fn register_ctx_methods(_registry: &Registry, m: &mut ModuleBuilder<'
         &["title", "width", "body"],
         |ctx: &EguiCtx, title: XurStr, width: f64, body: Body| -> Opt<Dyn<T>> {
             let width = width as f32;
-            let window = Window::new(&*title)
-                .frame(window_frame(ctx.ctx()))
-                .default_width(width)
-                .max_width(width);
+            let window = Window::new(&*title).default_width(width).max_width(width);
             show_window(ctx.ctx(), window, &body)
         },
     );

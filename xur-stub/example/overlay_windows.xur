@@ -1,0 +1,66 @@
+// Several egui windows on a game, each placed and configured differently,
+// plus an undecorated HUD area. Works with every renderer runga hooks, so any
+// game, or glxgears, will do.
+//
+//     cargo build --release -p xur-stub
+//     XUR_STUB_PATH=xur-stub/example/overlay_windows.xur \
+//         LD_PRELOAD=target/release/libxur_stub.so glxgears
+//
+// `ctx.window(title, body)` is the quick form. `gui::Window::new(title)`
+// describes one with options (position, anchor, size, close button, ...),
+// and `ctx.show(window, body)` draws it. `ctx.area(name, x, y, body)` places
+// widgets with no window around them.
+
+use std::cell;
+use std::fmt;
+use std::gui;
+use std::stub::overlay::egui;
+
+fn ctor() {
+    egui::init();
+}
+
+fn stub_main() {
+    // Shared between frames and with the close button: closures capture
+    // copies, cells share.
+    let stats_open = cell::new(true);
+    let clicks = cell::new(0);
+
+    egui::run(|ctx| {
+        // Undecorated text at a fixed spot, clear of the windows.
+        ctx.area("hud", 480.0, 12.0, |ui| {
+            ui.label(fmt::format("frame {}", egui::frame_count()));
+        });
+
+        // The quick form: a window wherever egui puts it.
+        ctx.window("menu", |ui| {
+            if ui.button("count") {
+                clicks.set(clicks.get() + 1);
+            }
+            ui.label(fmt::format("clicked {} times", clicks.get()));
+            if !stats_open.get() && ui.button("reopen stats") {
+                stats_open.set(true);
+            }
+        });
+
+        // Pinned to the top right, fixed size, with a close button.
+        let stats = gui::Window::new("stats")
+            .anchor(gui::Anchor::TopRight, -12.0, 12.0)
+            .fixed_size(220.0, 90.0)
+            .collapsible(false)
+            .open(stats_open);
+        ctx.show(stats, |ui| {
+            ui.label(fmt::format("clicks: {}", clicks.get()));
+            ui.label("close me with the x");
+        });
+
+        // A fixed spot and no title bar: a panel the player can't drag.
+        let status = gui::Window::new("status")
+            .fixed_position(12.0, 200.0)
+            .title_bar(false)
+            .resizable(false);
+        ctx.show(status, |ui| {
+            ui.label("status: ok");
+        });
+    });
+}

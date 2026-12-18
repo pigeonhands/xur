@@ -12,6 +12,18 @@ use xur_runtime::{Context, Dyn, NativeObject, Registry, RunResult, RuntimeError,
 #[facet(opaque)]
 pub struct Cell(Arc<RwLock<Value>>);
 
+impl Cell {
+    /// The value held, for native code sharing a script's cell.
+    pub(crate) fn value(&self) -> Value {
+        self.0.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Replace the value held; the script sees it through its own handle.
+    pub(crate) fn set_value(&self, value: Value) {
+        *self.0.write().unwrap_or_else(|p| p.into_inner()) = value;
+    }
+}
+
 /// Builds a `Cell<T>` from one argument, taking `T` from the value's type.
 /// Shared by the freestanding `cell::new` and the associated `Cell::new`, so
 /// both construct identically.

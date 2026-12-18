@@ -790,6 +790,10 @@ fn main() {}
             "overlay_draw.xur",
             include_str!("../example/overlay_draw.xur"),
         );
+        compile(
+            "overlay_windows.xur",
+            include_str!("../example/overlay_windows.xur"),
+        );
         // Same coreclr + godot + egui surface as sts2, in a single file.
         compile(
             "godot_scene.xur",
