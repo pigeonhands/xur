@@ -346,9 +346,16 @@ fn call_result_ty(def: u32, source: &dyn FnSource) -> Result<NativeTy, Reject> {
         None => {
             let callee = crate::prune::prune_unreachable(callee);
             match inferred_return(def, &callee, source) {
-                Some(ret) => Ok(ret),
-                None if returns_unit(&callee) => Ok(NativeTy::Unit),
-                None => Err(untyped()),
+                InferredReturn::Native(ret) => Ok(ret),
+                _ if returns_unit(&callee) => Ok(NativeTy::Unit),
+                // A callee that can't compile is never in the caller's group,
+                // so the call goes through the VM, which hands back a whole
+                // `Value`: hold it as heap. A use as a native value conflicts
+                // and rejects there.
+                InferredReturn::Uncompilable => Ok(NativeTy::Heap),
+                // A recursive callee may compile into this very group and
+                // return natively, so its type can't be guessed.
+                InferredReturn::InProgress => Err(untyped()),
             }
         }
         Some(ret) => native_ty(ret).ok_or_else(untyped),
@@ -362,10 +369,19 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// What analysing an untyped callee says about its result.
+enum InferredReturn {
+    /// It compiles, returning this native type.
+    Native(NativeTy),
+    /// It can't compile, so it always runs in the VM.
+    Uncompilable,
+    /// It is already being inferred: a recursive call.
+    InProgress,
+}
+
 /// The native type `function` (the body of `def`) returns, from its own
-/// analysis; `None` if it can't compile or is already being inferred (a
-/// recursive call).
-fn inferred_return(def: u32, function: &Function, source: &dyn FnSource) -> Option<NativeTy> {
+/// analysis.
+fn inferred_return(def: u32, function: &Function, source: &dyn FnSource) -> InferredReturn {
     let entered = INFERRING_RETURN.with(|stack| {
         let mut stack = stack.borrow_mut();
         if stack.contains(&def) {
@@ -375,9 +391,12 @@ fn inferred_return(def: u32, function: &Function, source: &dyn FnSource) -> Opti
         true
     });
     if !entered {
-        return None;
+        return InferredReturn::InProgress;
     }
-    let ret = analyze(function, source).ok().map(|analysis| analysis.ret);
+    let ret = match analyze(function, source) {
+        Ok(analysis) => InferredReturn::Native(analysis.ret),
+        Err(_) => InferredReturn::Uncompilable,
+    };
     INFERRING_RETURN.with(|stack| stack.borrow_mut().pop());
     ret
 }

@@ -1332,3 +1332,48 @@ differential!(
         std::io::println("{} {}", ys.len(), ys[299]);
     }"#
 );
+
+// ---- calls to untyped functions that can't compile ---------------------------
+
+differential!(
+    an_uncompilable_untyped_callee_is_called_through_the_vm,
+    ["main::closure#0"],
+    "45150\n",
+    r#"
+    fn noisy(n: i64) {
+        // Can't compile (`as` builds a list), and ends in a match of
+        // statements, so its result isn't a `()` literal.
+        let xs = [] as [i64];
+        xs.push(n);
+        match n % 3 {
+            0 => { xs.push(0); }
+            1 => { xs.push(1); }
+            _ => { xs.push(2); }
+        }
+    }
+    fn main() {
+        let t = 0;
+        let f = |i: i64| { noisy(i); i + 1 };
+        for i in 0..300 { t = t + f(i); }
+        std::io::println("{}", t);
+    }"#
+);
+
+differential!(
+    an_uncompilable_untyped_callee_used_as_a_number,
+    [],
+    "4\n",
+    r#"
+    fn count(n: i64) {
+        let xs = [] as [i64];
+        for i in 0..n { xs.push(i); }
+        xs.len()
+    }
+    // `count`'s result is held whole, so using it as a number can't compile:
+    // `main` falls back rather than guess its type.
+    #[jit(always)]
+    fn main() {
+        let a = count(2);
+        std::io::println("{}", a + 2);
+    }"#
+);
