@@ -870,6 +870,9 @@ impl Lowerer<'_> {
             },
             local.span,
         );
+        if let Some(ty) = &local.ty {
+            self.record_binding_type(&local.pat, ty);
+        }
         if try_bind {
             self.bind_try(&local.pat, value);
         } else {
@@ -1069,6 +1072,12 @@ impl Lowerer<'_> {
         for &binding in &captured {
             let reg = inner.new_reg();
             inner.locals.insert(binding, reg);
+            let ty = self.local_types.get(&binding).cloned();
+            if let Some(ty) = &ty {
+                // A closure nested in this one that captures it again.
+                inner.local_types.insert(binding, ty.clone());
+            }
+            inner.capture_types.push(ty);
         }
         inner.params(&closure.decl.inputs);
         let value = inner.expr(&closure.body);

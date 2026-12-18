@@ -91,6 +91,12 @@ struct LoopScope {
 }
 
 struct Lowerer<'a> {
+    /// The declared type of each local binding that has one written (on its
+    /// `let` or parameter), by binding; a closure records the types of those
+    /// it captures.
+    local_types: HashMap<NodeId, RtType>,
+    /// For a closure body, the declared types of its captures, in order.
+    capture_types: Vec<Option<RtType>>,
     /// The function's path, e.g. `mymod::f`; a closure's is its parent's
     /// followed by `::closure#<index>`.
     name: String,
@@ -142,6 +148,8 @@ impl<'a> Lowerer<'a> {
             param_type_params: Vec::new(),
             param_names: Vec::new(),
             param_types: Vec::new(),
+            local_types: HashMap::new(),
+            capture_types: Vec::new(),
             ret_ty: None,
             hint_type_arg: None,
         };
@@ -174,6 +182,7 @@ impl<'a> Lowerer<'a> {
             param_type_params: self.param_type_params,
             param_names: self.param_names,
             param_types: self.param_types,
+            capture_types: self.capture_types,
             ret_type: self.ret_ty,
             decorators: Vec::new(),
             blocks,
@@ -195,8 +204,21 @@ impl<'a> Lowerer<'a> {
             };
             self.param_names.push(name);
             self.param_types.push(self.rt_type(&param.ty));
+            self.record_binding_type(&param.pat, &param.ty);
             self.check_type(reg, &param.ty, param.span);
             self.bind_irrefutable(&param.pat, reg);
+        }
+    }
+
+    /// Remembers `ty` as the declared type of the variable `pat` binds, when
+    /// `pat` is a plain name, for a closure that captures it.
+    fn record_binding_type(&mut self, pat: &xur_ast::Pat, ty: &Ty) {
+        if let xur_ast::PatKind::Ident(_) = &pat.kind
+            && let Some(Res::Local(binding)) = self.resolutions.res.get(&pat.id).copied()
+            && binding == pat.id
+            && let Some(ty) = self.rt_type(ty)
+        {
+            self.local_types.insert(binding, ty);
         }
     }
 

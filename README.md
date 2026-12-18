@@ -805,7 +805,9 @@ recursion, compiled as direct native calls. On a tight integer loop that's
 ~100×+ faster than interpreting, and recursive `fib` runs native too (see
 `benchmark/jit/`). Heap values (strings, lists, structs, enums) compile as
 opaque values passed back to the VM. A closure's body compiles once it is hot,
-for the types its captures hold then; a call whose captures have changed type
+for the types its captures hold then: a captured variable with a declared type
+(a parameter, or `let game: Game`) keeps it, so a method call on it compiles
+as it would outside the closure. A call whose captures have changed type
 interprets. A closure that assigns a captured variable keeps the new value,
 as when interpreted.
 

@@ -79,11 +79,16 @@ pub(crate) fn entry_checks(function: &Function) -> Vec<(u32, &RtType)> {
 }
 
 /// Plans `function`'s parameter checks, given its registers' native types.
-pub(crate) fn plan(function: &Function, source: &dyn FnSource, types: &[NativeTy]) -> ParamChecks {
+pub(crate) fn plan(
+    function: &Function,
+    source: &dyn FnSource,
+    types: &[NativeTy],
+    captures: &[Option<RtType>],
+) -> ParamChecks {
     let mut checks = ParamChecks::default();
     let entry = entry_checks(function);
     checks.entry_count = entry.len();
-    let declared = crate::static_types::declared_types(function, source);
+    let declared = crate::static_types::declared_types(function, source, captures);
     for (reg, ty) in entry {
         let pinned = checks.pin(ty);
         checks.entry.push((reg, pinned));

@@ -234,7 +234,7 @@ impl Interp<'_> {
         })
     }
 
-    fn has_type(&self, value: &Value, ty: &RtType) -> bool {
+    pub(crate) fn has_type(&self, value: &Value, ty: &RtType) -> bool {
         match (ty, value) {
             (RtType::Any, _) => true,
             (RtType::Prim(p), v) => Self::prim_matches(*p, v),

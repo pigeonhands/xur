@@ -27,8 +27,10 @@
 //! A closure body compiles the same way through [`Jit::compile_closure`], as
 //! the entry of a group under an id no function has. Its inputs are its
 //! captured values (in registers `0..captures`) and then its parameters.
-//! Captures have no declared types, so the caller gives the types they hold,
-//! and must check a closure's captures still match before running its code.
+//! The caller gives the types the captures are guaranteed to have (the
+//! VM uses a scalar's own type and a heap value's declared type, which
+//! [`Function::capture_types`] records), and must check a closure's
+//! captures still have them before running its code.
 //! A closure that assigns one of its captures takes the frame it was called
 //! with as one more argument, and stores those captures back into it on
 //! every exit (an error included), for the caller to write back.
@@ -49,8 +51,6 @@ mod static_types;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-
-use crate::analysis::NativeTy;
 
 use cranelift::prelude::*;
 use cranelift_jit::{JITBuilder, JITModule};
@@ -350,11 +350,12 @@ impl Jit {
         self.compile_and_report(entry, source, &[])
     }
 
-    /// Compiles the closure body `body` for captured values of `capture_types`
-    /// (each a value's own type, `None` for a heap value), with the functions
-    /// it calls directly. The compiled code expects captures of exactly those
-    /// types: the caller checks a closure's captures still match before
-    /// running it.
+    /// Compiles the closure body `body` for captured values of `capture_types`,
+    /// with the functions it calls directly. Each is a type the capture is
+    /// guaranteed to have: a scalar's exact type, a heap value's type (which
+    /// types a method call or field read on it), or `None` for a heap value of
+    /// any type. The compiled code relies on them: the caller checks a
+    /// closure's captures still have them before running it.
     ///
     /// Reports to the installed [`JitEmitter`] sink as
     /// [`compile_group`](Self::compile_group) does, with no `def` for the
@@ -365,19 +366,11 @@ impl Jit {
         capture_types: &[Option<RtType>],
         source: &dyn FnSource,
     ) -> Result<CompiledClosure, JitError> {
-        let captures: Vec<NativeTy> = capture_types
-            .iter()
-            .map(|ty| {
-                ty.as_ref()
-                    .and_then(analysis::native_ty)
-                    .unwrap_or(NativeTy::Heap)
-            })
-            .collect();
         let overlay = ClosureSource {
             outer: source,
             body: Arc::clone(body),
         };
-        let mut members = self.compile_and_report(CLOSURE_ENTRY, &overlay, &captures)?;
+        let mut members = self.compile_and_report(CLOSURE_ENTRY, &overlay, capture_types)?;
         let at = members
             .iter()
             .position(|(def, _)| *def == CLOSURE_ENTRY)
@@ -393,7 +386,7 @@ impl Jit {
         &mut self,
         entry: u32,
         source: &dyn FnSource,
-        entry_captures: &[NativeTy],
+        entry_captures: &[Option<RtType>],
     ) -> Result<Vec<(u32, CompiledFn)>, JitError> {
         let result = self.compile_group_inner(entry, source, entry_captures);
         let event_def = |def: u32| (def != CLOSURE_ENTRY).then_some(def);
@@ -428,7 +421,7 @@ impl Jit {
         &mut self,
         entry: u32,
         source: &dyn FnSource,
-        entry_captures: &[NativeTy],
+        entry_captures: &[Option<RtType>],
     ) -> Result<Vec<(u32, CompiledFn)>, JitError> {
         let group = collect_group(entry, source, entry_captures)?;
         // Hold the bodies for the whole compile (the source borrow ends here).
@@ -524,7 +517,7 @@ impl Jit {
 fn collect_group(
     entry: u32,
     source: &dyn FnSource,
-    entry_captures: &[NativeTy],
+    entry_captures: &[Option<RtType>],
 ) -> Result<Vec<u32>, JitError> {
     let mut group = Vec::new();
     let mut seen = HashSet::new();
@@ -594,6 +587,7 @@ mod tests {
             param_type_params: vec![None; params as usize],
             param_names: vec![None; params as usize],
             param_types: vec![Some(i64_type()); params as usize],
+            capture_types: Vec::new(),
             ret_type: Some(i64_type()),
             decorators: Vec::new(),
             blocks: vec![Block {
@@ -852,6 +846,7 @@ mod tests {
             param_type_params: Vec::new(),
             param_names: Vec::new(),
             param_types: Vec::new(),
+            capture_types: Vec::new(),
             ret_type: None,
             decorators: Vec::new(),
             blocks: Vec::new(),

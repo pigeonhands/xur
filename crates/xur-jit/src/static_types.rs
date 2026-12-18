@@ -25,12 +25,23 @@ enum Declared {
 }
 
 /// The declared type of each of `function`'s registers, `None` where there is
-/// none (or it is unclear).
-pub(crate) fn declared_types(function: &Function, source: &dyn FnSource) -> Vec<Option<RtType>> {
+/// none (or it is unclear). A closure body's captures (its first registers)
+/// have the types in `captures`, which the caller guarantees.
+pub(crate) fn declared_types(
+    function: &Function,
+    source: &dyn FnSource,
+    captures: &[Option<RtType>],
+) -> Vec<Option<RtType>> {
     let mut types = vec![Declared::Unseen; function.registers as usize];
-    // A closure's captures come first; their types aren't declared.
-    for capture in types.iter_mut().take(function.captures as usize) {
-        *capture = Declared::Unknown;
+    for (reg, capture) in types
+        .iter_mut()
+        .take(function.captures as usize)
+        .enumerate()
+    {
+        *capture = match captures.get(reg) {
+            Some(Some(ty)) if *ty != RtType::Any => Declared::Known(ty.clone()),
+            _ => Declared::Unknown,
+        };
     }
     for (index, ty) in function.param_types.iter().enumerate() {
         let reg = function.captures as usize + index;

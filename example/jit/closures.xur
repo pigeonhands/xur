@@ -14,6 +14,9 @@
 // (`count = count + 1`) keeps the new value for its next call: captures are
 // by value, so the variable it captured from is unchanged.
 //
+// A captured variable with a declared type (a parameter, or `let p: Point`)
+// keeps it in the closure, so `p.sum()` below is typed by `sum`'s `-> i64`.
+//
 // `xur run --jit-events` names each compiled closure after its parent, e.g.
 // `main::closure#0`.
 //
@@ -33,6 +36,27 @@ fn above(xs: [i64], threshold: i64) -> [i64] {
 
 fn square(x: i64) -> i64 {
     x * x
+}
+
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+impl Point {
+    fn sum(self) -> i64 {
+        self.x + self.y
+    }
+}
+
+fn weigh(p: Point) -> i64 {
+    // `p` is a typed parameter, so `p.sum() * x` compiles inside the closure.
+    let weighted = |x: i64| p.sum() * x;
+    let total = 0;
+    for i in 0..200 {
+        total = total + weighted(i);
+    }
+    total
 }
 
 fn main() {
@@ -71,4 +95,6 @@ fn main() {
         note("ab");
     }
     std::io::println("{} {}", note("c"), calls); // 201 0
+
+    std::io::println("{}", weigh(Point { x: 3, y: 4 })); // 139300
 }

@@ -470,14 +470,20 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Result<Anal
     analyze_with_captures(function, source, &[])
 }
 
-/// [`analyze`] for a closure body, whose `captures` hold values of the given
-/// native types. A closure's inputs are its captures (registers
-/// `0..captures`) followed by its parameters.
+/// [`analyze`] for a closure body, whose `capture_types` are the types its
+/// captured values are guaranteed to have (`None` for a heap value of any
+/// type). A closure's inputs are its captures (registers `0..captures`)
+/// followed by its parameters.
 pub(crate) fn analyze_with_captures(
     function: &Function,
     source: &dyn FnSource,
-    captures: &[NativeTy],
+    capture_types: &[Option<RtType>],
 ) -> Result<Analysis, Reject> {
+    let captures: Vec<NativeTy> = capture_types
+        .iter()
+        .map(|ty| ty.as_ref().and_then(native_ty).unwrap_or(NativeTy::Heap))
+        .collect();
+    let captures = captures.as_slice();
     if function.captures as usize != captures.len() {
         return Err(Reject::Closure);
     }
@@ -539,7 +545,7 @@ pub(crate) fn analyze_with_captures(
         }
     }
     let casts = find_casts(function);
-    let inferred = register_types(function, source, &casts, captures)?;
+    let inferred = register_types(function, source, &casts, captures, capture_types)?;
     // An integer literal is a number whatever its uses say: one typed `()` or
     // `bool` (a `return 1` beside a `()` return) would compile to the wrong
     // value.
@@ -938,7 +944,7 @@ pub(crate) fn analyze_with_captures(
         }
     }
 
-    let param_checks = crate::param_checks::plan(function, source, &types);
+    let param_checks = crate::param_checks::plan(function, source, &types, capture_types);
     Ok(Analysis {
         types,
         params,
@@ -970,6 +976,7 @@ fn register_types(
     source: &dyn FnSource,
     casts: &HashMap<u32, Cast>,
     captures: &[NativeTy],
+    capture_types: &[Option<RtType>],
 ) -> Result<Vec<Option<NativeTy>>, Reject> {
     let n = function.registers as usize;
     let mut types: Vec<Option<NativeTy>> = vec![None; n];
@@ -1000,7 +1007,7 @@ fn register_types(
     };
 
     // A field or index read takes the type its struct or list declares.
-    let declared = crate::static_types::declared_types(function, source);
+    let declared = crate::static_types::declared_types(function, source, capture_types);
 
     loop {
         let mut changed = false;

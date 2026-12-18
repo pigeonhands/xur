@@ -61,6 +61,11 @@ pub struct Function {
     pub param_names: Vec<Option<Symbol>>,
     /// The declared type of each parameter, for reflection.
     pub param_types: Vec<Option<RtType>>,
+    /// For a closure, the declared type of each captured variable (`None`
+    /// where it has none): the type written on the `let` or parameter that
+    /// introduced it. Not checked when a variable is assigned, so a user of
+    /// it checks the captured value first.
+    pub capture_types: Vec<Option<RtType>>,
     /// The declared return type, for reflection.
     pub ret_type: Option<RtType>,
     pub decorators: Vec<Decorator>,

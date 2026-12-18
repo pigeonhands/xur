@@ -1430,3 +1430,71 @@ differential!(
     fn main() { std::io::println("{}", sum(Box2 { v: 3 }, Plain { n: 5 })); }
     "#
 );
+
+// ---- captures typed by their variables' declared types ----------------------
+
+differential!(
+    a_closure_calls_methods_on_a_captured_parameter,
+    ["draw::closure#0"],
+    "20900\n",
+    r#"
+    struct G { gold: i64 }
+    impl G {
+        fn get_gold(self) -> i64 { self.gold }
+        fn set_gold(self, v: i64) -> G { G { gold: v } }
+    }
+    fn draw(game: G) -> i64 {
+        let total = 0;
+        let row = |x: i64| { let g = game.set_gold(game.get_gold() + x); g.gold };
+        for i in 0..200 { total = total + row(i); }
+        total
+    }
+    fn main() { std::io::println("{}", draw(G { gold: 5 })); }
+    "#
+);
+
+differential!(
+    nested_closures_see_a_let_declared_capture_type,
+    ["main::closure#0", "main::closure#0::closure#0"],
+    "61100\n",
+    r#"
+    struct P { x: i64, y: i64 }
+    impl P { fn sum(self) -> i64 { self.x + self.y } }
+    fn main() {
+        let p: P = P { x: 3, y: 4 };
+        let outer = |i: i64| {
+            let inner = |j: i64| p.sum() + p.x * j;
+            // A dynamic call's result has no static type, so `outer` only
+            // passes it on.
+            inner(i)
+        };
+        let t = 0;
+        for i in 0..200 { t = t + outer(i); }
+        std::io::println("{}", t);
+    }
+    "#
+);
+
+differential!(
+    a_capture_no_longer_of_its_declared_type_interprets,
+    ["make::closure#0"],
+    "20100\n",
+    r#"
+    struct G { gold: i64 }
+    impl G { fn get_gold(self) -> i64 { self.gold } }
+    fn make(n: i64) -> fn(i64) -> i64 {
+        let g: G = G { gold: n };
+        // A declared type isn't checked on assignment.
+        if n > 100 { g = "not a G"; }
+        |x: i64| g.get_gold() + x
+    }
+    fn main() {
+        let good = make(1);
+        let t = 0;
+        for i in 0..200 { t = t + good(i); }
+        std::io::println("{}", t);
+        let bad = make(500);
+        std::io::println("{}", bad(1));
+    }
+    "#
+);

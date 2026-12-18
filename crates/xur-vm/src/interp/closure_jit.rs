@@ -9,10 +9,14 @@
 //! later calls skip the lock. The table also holds the body, so its address
 //! can't be reused by another closure.
 //!
-//! Captured variables have no declared types, so the closure is compiled for
-//! the types its captures hold when it gets hot: a captured `i64` is a native
-//! `i64` in the compiled code. Every call checks its captures still have those
-//! types first, and interprets the call if not.
+//! The closure is compiled for the types its captures have when it gets hot.
+//! A scalar capture has the type its value holds: a captured `i64` is a
+//! native `i64` in the compiled code. A heap capture has its variable's
+//! declared type (`let game: GameRuntime`, or a parameter's), when the value
+//! has it, so the compiled code can type a method call or field read on it.
+//! A declared type isn't checked when a variable is assigned, so every call
+//! checks its captures still have the types compiled for first, and
+//! interprets the call if not.
 
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError};
@@ -30,8 +34,8 @@ const HOTNESS_THRESHOLD: u32 = 100;
 /// A closure's code compiled for one set of capture types.
 pub(crate) struct CompiledClosure {
     pub(crate) code: xur_jit::CompiledFn,
-    /// The type each capture held when it was compiled; `None` for a heap
-    /// value.
+    /// The type each capture is compiled for: a scalar's own type, a heap
+    /// value's declared type, or `None` for a heap value of any type.
     capture_types: Vec<Option<RtType>>,
 }
 
@@ -72,14 +76,38 @@ fn capture_type(value: &Value) -> Option<RtType> {
 }
 
 impl CompiledClosure {
-    /// Whether `captures` hold the types this code was compiled for.
-    fn accepts(&self, captures: &[Value]) -> bool {
+    /// Whether `captures` have the types this code was compiled for.
+    fn accepts(&self, interp: &Interp<'_>, captures: &[Value]) -> bool {
         captures.len() == self.capture_types.len()
-            && captures
-                .iter()
-                .zip(&self.capture_types)
-                .all(|(value, ty)| capture_type(value) == *ty)
+            && captures.iter().zip(&self.capture_types).all(|(value, ty)| {
+                match (capture_type(value), ty) {
+                    // A scalar: exactly the type compiled for.
+                    (Some(held), _) => Some(held) == *ty,
+                    // A heap value: of its declared type, if compiled for one.
+                    (None, Some(declared)) => interp.has_type(value, declared),
+                    (None, None) => true,
+                }
+            })
     }
+}
+
+/// The types to compile a closure `body` for, given the `captures` it holds
+/// now (see [`CompiledClosure::capture_types`]). A heap capture's declared
+/// type is used only if its value has it now.
+fn compile_types(interp: &Interp<'_>, body: &Function, captures: &[Value]) -> Vec<Option<RtType>> {
+    captures
+        .iter()
+        .enumerate()
+        .map(|(i, value)| {
+            capture_type(value).or_else(|| {
+                body.capture_types
+                    .get(i)
+                    .cloned()
+                    .flatten()
+                    .filter(|declared| interp.has_type(value, declared))
+            })
+        })
+        .collect()
 }
 
 impl Interp<'_> {
@@ -97,23 +125,24 @@ impl Interp<'_> {
         let compiled = match self.closure_jit.get(&key) {
             Some(decision) => decision.clone(),
             None => {
-                let settled = self.shared.count_closure_call(body, captures)?;
+                let capture_types = || compile_types(self, body, captures);
+                let settled = self.shared.count_closure_call(body, capture_types)?;
                 self.closure_jit.insert(key, settled.clone());
                 settled
             }
         };
-        compiled.filter(|compiled| compiled.accepts(captures))
+        compiled.filter(|compiled| compiled.accepts(self, captures))
     }
 }
 
 impl Shared {
-    /// Counts a call to the closure body `body`, compiling it for the types
-    /// `captures` hold once it is hot. `Some(outcome)` once settled (compiled,
-    /// or `None` if it can't be); `None` while still counting.
+    /// Counts a call to the closure body `body`, compiling it for
+    /// `capture_types()` once it is hot. `Some(outcome)` once settled
+    /// (compiled, or `None` if it can't be); `None` while still counting.
     fn count_closure_call(
         &self,
         body: &Arc<Function>,
-        captures: &[Value],
+        capture_types: impl FnOnce() -> Vec<Option<RtType>>,
     ) -> Option<ClosureDecision> {
         let key = code_key(body);
         {
@@ -138,7 +167,7 @@ impl Shared {
                 }
             }
         }
-        let compiled = self.compile_closure(body, captures);
+        let compiled = self.compile_closure(body, capture_types());
         if let Some(entry) = self
             .closure_jit
             .lock()
@@ -150,14 +179,13 @@ impl Shared {
         Some(compiled)
     }
 
-    /// Compiles the closure body `body` for the types `captures` hold, with
-    /// the functions it calls; `None` if it can't be.
+    /// Compiles the closure body `body` for `capture_types`, with the
+    /// functions it calls; `None` if it can't be.
     fn compile_closure(
         &self,
         body: &Arc<Function>,
-        captures: &[Value],
+        capture_types: Vec<Option<RtType>>,
     ) -> Option<Arc<CompiledClosure>> {
-        let capture_types: Vec<Option<RtType>> = captures.iter().map(capture_type).collect();
         let outcome = {
             let source = JitFns(self);
             let mut jit = self.jit.lock().unwrap_or_else(PoisonError::into_inner);
