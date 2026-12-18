@@ -15,6 +15,7 @@
 // Function.call then marshals the arguments by that signature and the return
 // value back.
 
+use std::assert;
 use std::env;
 use std::io;
 use std::native;
@@ -54,6 +55,24 @@ fn main() -> Result<()> {
 
     // A raw symbol address (nonzero once resolved).
     io::println("strlen resolves to an address: {}", libc.symbol("strlen")? != 0);
+
+    // --- bare address: call a raw code address, with no library symbol ---
+    //
+    // The same two forms work on a plain address: native::at(addr) is the
+    // dynamic builder, native::bind_at::<fn(..) -> ..>(addr) the typed one-liner.
+    // Here we use strlen's own address so we can check they agree with the
+    // symbol-bound call above. (A real use is a hook trampoline from
+    // std::stub::hooking — see Hook.original_fn / original_builder.)
+    let addr = libc.symbol("strlen")?;
+    let strlen_dyn = native::at(addr)
+        .arg(native::Type::Pointer)
+        .ret(native::Type::U64)
+        .build()?;
+    let strlen_typed = native::bind_at::<fn(str) -> u64>(addr);
+    io::println("via at(addr):      strlen(\"hello\") = {}", strlen_dyn.call("hello"));
+    io::println("via bind_at(addr): strlen(\"hello\") = {}", strlen_typed.call("hello"));
+    assert::is_eq(strlen_dyn.call("hello"), 5);
+    assert::is_eq(strlen_typed.call("hello"), strlen.call("hello"));
 
     Ok(())
 }

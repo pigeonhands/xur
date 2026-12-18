@@ -61,6 +61,22 @@ The library if it is already loaded, without loading it.
 .TP
 .B current() -> Result<Library>
 The main program itself.
+.TP
+.B at(addr: int) -> Builder
+Start a runtime signature builder for a function at the bare code address
+.IR addr ,
+with no library symbol \(em e.g. a hook trampoline from
+.BR xur.std.stub.hooking (7).
+The dynamic form of a bare-address caller.
+.TP
+.B bind_at::<fn(A, ..) -> R>(addr: int) -> Function
+As
+.BR bind ,
+but for a bare code address rather than a resolved symbol: the signature is the
+turbofish. The typed form of a bare-address caller. The caller guarantees
+.I addr
+is a function matching the declared signature and convention (unsound otherwise,
+as in any FFI).
 .SH "Library METHODS"
 .TP
 .B bind::<fn(A, ..) -> R>(name: str) -> Function

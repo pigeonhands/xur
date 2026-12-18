@@ -15,7 +15,16 @@
 //!     .arg(native::Type::F64).arg(native::Type::F64).ret(native::Type::F64)
 //!     .build()?;
 //! io::println("pow(2, 10) = {}", pow.call(2.0, 10.0));   // 1024.0
+//!
+//! // a bare code address (no library symbol) — e.g. a hook trampoline from
+//! // std::stub::hooking — in the same two forms:
+//! let f = native::at(addr).arg(native::Type::F64).ret(native::Type::F64).build()?;
+//! let g = native::bind_at::<fn(f64) -> f64>(addr);
 //! ```
+//!
+//! A function with no library symbol — a bare code address — is called with
+//! [`at`] (dynamic) or `bind_at::<fn(..) -> ..>` (typed); the caller guarantees
+//! the address and the declared signature match (see [`builder_at_addr`]).
 //!
 //! A library is opened with [`open`] (and friends). A `Function` is described
 //! either by [`bind`](Lib)'s `fn(..) -> ..` turbofish (each type mapped to a
@@ -228,6 +237,34 @@ fn rt_to_native_type(ty: &RtType) -> Result<ffi::Type, RuntimeError> {
     })
 }
 
+/// A [`Builder`] for a function at a bare code address (e.g. a hook trampoline
+/// from `std::stub::hooking`), rather than a resolved library symbol. The
+/// signature is then declared with `arg`/`ret`/`conv` as usual.
+///
+/// # Safety contract
+/// This is `unsafe` in spirit: the caller guarantees `addr` is the entry point of
+/// a real function and that the signature it goes on to declare matches that
+/// function's actual signature and calling convention. A mismatch is undefined
+/// behaviour, exactly as with a wrong `arg`/`ret` on a resolved symbol.
+pub fn builder_at_addr(addr: usize) -> Builder {
+    builder(unsafe { ffi::Function::builder_at(addr as *const c_void) })
+}
+
+/// A typed callable [`Func`] for a bare code address: `params`/`ret` are the xur
+/// [`RtType`]s of a `fn(A, ..) -> R` signature, each mapped to its native type.
+/// Same safety contract as [`builder_at_addr`].
+pub fn func_at_addr(addr: usize, params: &[RtType], ret: &RtType) -> Result<Func, String> {
+    let mut fb = unsafe { ffi::Function::builder_at(addr as *const c_void) };
+    for p in params {
+        fb = fb.arg(rt_to_native_type(p).map_err(|e| e.to_string())?);
+    }
+    let func = fb
+        .ret(rt_to_native_type(ret).map_err(|e| e.to_string())?)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(Func(func))
+}
+
 /// Shared body of `call` / `call_variadic`: marshal the trailing args against
 /// the function's fixed parameter types and invoke it.
 fn do_call(args: &[Value], variadic: bool) -> RunResult<Value> {
@@ -284,6 +321,41 @@ pub(crate) fn register(registry: &Registry) {
         .function("current", || -> Result<Lib, String> {
             ffi::Library::current().map(Lib).map_err(|e| e.to_string())
         });
+
+    // Bare-address callers (no library symbol): `at` builds a dynamic `Builder`
+    // at `addr`, `bind_at` a typed `Func` from a `fn(..) -> ..` turbofish. For
+    // calling a raw code address such as a hook trampoline — see the safety
+    // contract on `builder_at_addr`.
+    m.named_function("at", &["addr"], |addr: i64| -> Builder {
+        builder_at_addr(addr as usize)
+    })
+    .raw_function_sig(
+        "bind_at",
+        RawSig::new()
+            .param("addr", TypeDesc::of::<i64>())
+            .returns(TypeDesc::of::<Func>()),
+        |cx: &mut dyn Context, args: &[Value]| -> RunResult<Value> {
+            let Some(Value::Int(addr)) = args.first() else {
+                return Err(RuntimeError::new(
+                    "bind_at(addr): `addr` must be an integer",
+                ));
+            };
+            let addr = addr
+                .to_usize()
+                .ok_or_else(|| RuntimeError::new("addr out of range"))?;
+            let (params, ret) = cx
+                .type_args()
+                .first()
+                .and_then(|t| t.fn_signature())
+                .ok_or_else(|| {
+                    RuntimeError::new(
+                        "bind_at::<fn(A, ..) -> R>(addr): needs a function-type turbofish",
+                    )
+                })?;
+            let func = func_at_addr(addr, params, ret).map_err(RuntimeError::new)?;
+            xur_runtime::convert::into_value(cx, func)
+        },
+    );
 
     {
         let mut lib = m.ty::<Lib>();

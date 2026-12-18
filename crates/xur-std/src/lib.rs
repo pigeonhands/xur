@@ -37,7 +37,7 @@ mod map;
 mod math;
 mod mem;
 #[cfg(feature = "native")]
-mod native;
+pub mod native;
 mod native_enum_test;
 #[cfg(feature = "net")]
 mod net;
