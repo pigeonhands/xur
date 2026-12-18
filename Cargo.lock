@@ -2223,8 +2223,6 @@ dependencies = [
 [[package]]
 name = "hooking"
 version = "0.9.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5017af273e822c28ed2e19e9504a88e5978a2918aa89a5d6a171ead57c1e6842"
 dependencies = [
  "ctor 1.0.15",
  "hooking_macros",
@@ -2235,8 +2233,6 @@ dependencies = [
 [[package]]
 name = "hooking_macros"
 version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6789a85e8623e5e8361f94817530a3bbfa2a7ba048257d75120f39a49ec56ac6"
 dependencies = [
  "darling 0.23.0",
  "proc-macro2",
@@ -4422,8 +4418,6 @@ dependencies = [
 [[package]]
 name = "stubbing"
 version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db8826e820a6bd2a51813cec45c9bd16f28542f501052eb107610c543ba23baa"
 dependencies = [
  "iced-x86",
  "libc",

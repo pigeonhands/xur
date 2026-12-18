@@ -101,7 +101,11 @@ debug = true
 # Local development: build against the local hao checkout, whose master carries
 # the Mono invoke path and hao-mono-unity texture readback, until they're
 # published. The whole hao family is patched together so each crate builds
-# against the same hao.
+# against the same hao. hooking is patched to the local hooking-rs checkout,
+# whose master has the signature-aware hooks and HookGuard xur-stub uses, and
+# stubbing to the local checkout hooking-rs builds against, so there is one.
+# (A worktree under ~/src/claude-worktrees resolves these through symlinks
+# there to the local checkouts.)
 [patch.crates-io]
 hao = { path = "../hao/core/hao" }
 hao-macros = { path = "../hao/core/hao-macros" }
@@ -115,3 +119,5 @@ hao-egui-overlay = { path = "../hao/game/hao-egui-overlay" }
 hao-vm = { path = "../hao/tools/hao-vm" }
 hao-obf = { path = "../hao/tools/hao-obf" }
 hao-deob = { path = "../hao/tools/hao-deob" }
+hooking = { path = "../hooking-rs/hooking" }
+stubbing = { path = "../stubbing" }
