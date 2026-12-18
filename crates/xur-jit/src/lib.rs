@@ -31,6 +31,7 @@ mod analysis;
 mod codegen;
 mod event;
 mod loops;
+mod param_checks;
 mod prune;
 mod reject;
 mod static_types;
@@ -180,6 +181,20 @@ impl Jit {
     /// Keeps a copy of each heap type `function` checks a value against, for
     /// its compiled code to point at; by the address of the type in
     /// `function`.
+    /// Keeps a copy of each of `types` for compiled code to point at, for as
+    /// long as the code lives; returns their addresses in order.
+    fn pin_types(&mut self, types: &[RtType]) -> Vec<*const RtType> {
+        types
+            .iter()
+            .map(|ty| {
+                let copy = Box::new(ty.clone());
+                let address = &*copy as *const RtType;
+                self.checked_types.push(copy);
+                address
+            })
+            .collect()
+    }
+
     fn pin_checked_types(&mut self, function: &Function) -> HashMap<*const RtType, *const RtType> {
         let mut pinned = HashMap::new();
         for inst in function.blocks.iter().flat_map(|block| &block.insts) {
@@ -295,6 +310,7 @@ impl Jit {
         // Define each member's inner, then its wrapper.
         for ((def, function), analysis) in members.iter().zip(&analyses) {
             let checked_types = self.pin_checked_types(function);
+            let param_types = self.pin_types(&analysis.param_checks.pinned);
             codegen::build_inner(
                 *def,
                 function,
@@ -306,6 +322,7 @@ impl Jit {
                     value_align: self.value_align,
                 },
                 &checked_types,
+                &param_types,
                 &mut self.ctx,
                 &mut self.builder_ctx,
                 &mut self.module,
@@ -314,6 +331,7 @@ impl Jit {
                 inner_ids[def],
                 wrapper_ids[def],
                 analysis,
+                &param_types,
                 &mut self.ctx,
                 &mut self.builder_ctx,
                 &mut self.module,

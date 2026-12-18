@@ -105,6 +105,33 @@ impl NativeTy {
         }
     }
 
+    /// Whether this is an integer type (not a float, bool, unit or heap value).
+    pub(crate) fn is_integer(self) -> bool {
+        matches!(
+            self,
+            NativeTy::I8
+                | NativeTy::I16
+                | NativeTy::I32
+                | NativeTy::I64
+                | NativeTy::U8
+                | NativeTy::U16
+                | NativeTy::U32
+                | NativeTy::U64
+        )
+    }
+
+    /// Whether the integer `value` is in this integer type's range.
+    pub(crate) fn holds(self, value: i64) -> bool {
+        let value = i128::from(value);
+        let bits = u32::from(self.bits());
+        if self.is_signed() {
+            let max = (1i128 << (bits - 1)) - 1;
+            (-max - 1..=max).contains(&value)
+        } else {
+            (0..=(1i128 << bits) - 1).contains(&value)
+        }
+    }
+
     pub(crate) fn is_heap(self) -> bool {
         matches!(self, NativeTy::Heap)
     }
@@ -192,7 +219,7 @@ pub(crate) fn checks_heap_type(ty: &RtType) -> bool {
 
 /// The native type of an `RtType` the kernel can hold, or `None` for anything
 /// else (strings, heap types, raw pointers — all unsupported).
-fn native_ty(ty: &RtType) -> Option<NativeTy> {
+pub(crate) fn native_ty(ty: &RtType) -> Option<NativeTy> {
     match ty {
         RtType::Prim(PrimTy::Int(k)) => Some(int_native_ty(*k)),
         RtType::Prim(PrimTy::Float(FloatKind::F64)) => Some(NativeTy::F64),
@@ -283,6 +310,9 @@ pub(crate) struct Analysis {
     /// land in. The dst is typed as the cast's target and its defining `Copy` is
     /// lowered as a checked conversion (see [`find_casts`] and codegen).
     pub(crate) casts: HashMap<u32, Cast>,
+    /// Where the compiled code checks parameter types (see
+    /// [`crate::param_checks`]).
+    pub(crate) param_checks: crate::param_checks::ParamChecks,
 }
 
 /// The native type a `CallStatic` to `def` yields. A fetchable callee is typed
@@ -833,6 +863,25 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Result<Anal
         }
     }
 
+    // An integer literal must fit the type it's inferred as: `300` passed to a
+    // `u8` parameter raises when interpreted, so leave that to the interpreter.
+    for inst in function.blocks.iter().flat_map(|block| &block.insts) {
+        if let InstKind::Const {
+            dst,
+            value: Constant::Int(value),
+        } = &inst.kind
+        {
+            let ty = types[dst.0 as usize];
+            if ty.is_integer() && !ty.holds(*value) {
+                return Err(Reject::LiteralOutOfRange {
+                    value: *value,
+                    ty: ty.name(),
+                });
+            }
+        }
+    }
+
+    let param_checks = crate::param_checks::plan(function, source, &types);
     Ok(Analysis {
         types,
         params,
@@ -841,6 +890,7 @@ pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Result<Anal
         heap_slots,
         n_heap_slots,
         casts,
+        param_checks,
     })
 }
 

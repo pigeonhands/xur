@@ -869,6 +869,37 @@ extern "C" fn check_type(interp: *mut u8, ty: *const u8, value: *const u8, out: 
     }
 }
 
+/// Runs parameter `reg`'s entry check on the frame in place, as the
+/// interpreter's `check rN: T` does: the checked value (an int retyped to the
+/// parameter's width, a record coerced into the struct) replaces the register.
+extern "C" fn check_param(
+    interp: *mut u8,
+    frame: *mut u8,
+    reg: u32,
+    ty: *const u8,
+    out: *mut u8,
+) -> u8 {
+    // SAFETY: `interp` is the live `*mut Interp`; `frame` the live `*mut Frame`
+    // of this compiled call, not otherwise borrowed while the wrapper runs its
+    // checks; `ty` an `RtType` the JIT keeps as long as its code.
+    let interp = unsafe { &*(interp as *const Interp) };
+    let frame = unsafe { &mut *(frame as *mut Frame) };
+    let ty = unsafe { &*(ty as *const xur_resolve::RtType) };
+    let value = &mut frame.regs[reg as usize];
+    match interp.strict_check_type(value, ty) {
+        Ok(Some(checked)) => {
+            *value = checked;
+            1
+        }
+        Ok(None) => 1,
+        Err(e) => {
+            // SAFETY: `out` is the caller's result slot; it returns at once.
+            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+            0
+        }
+    }
+}
+
 /// Builds an owned ADT value `ctor(fields…)` from `n` marshalled field cells
 /// into owned-heap spill slot `*slot` (bit `bit` of `*mask` set). Infallible.
 ///
@@ -1391,6 +1422,7 @@ pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         (Helper::IndexHeap.name(), index_heap as *const u8),
         (Helper::SetIndex.name(), set_index as *const u8),
         (Helper::CheckType.name(), check_type as *const u8),
+        (Helper::CheckParam.name(), check_param as *const u8),
         (
             Helper::BuildCollection.name(),
             build_collection as *const u8,

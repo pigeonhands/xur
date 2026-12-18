@@ -38,6 +38,7 @@ use crate::JitError;
 use crate::abi::{AbiTy, Helper};
 use crate::analysis::{Analysis, Cast, NativeTy};
 use crate::loops::RangeLoops;
+use crate::param_checks::CallArgs;
 
 /// The error message the interpreter (`xur-vm` `ops.rs`) raises for `x / 0`.
 const DIV_BY_ZERO_MSG: &str = "attempt to divide by zero";
@@ -216,6 +217,11 @@ struct InnerCtx<'a> {
     /// address of each in the bytecode: a copy the [`Jit`](crate::Jit) keeps
     /// for as long as the compiled code, which the helper is given.
     checked_types: &'a HashMap<*const RtType, *const RtType>,
+    /// The types this function's parameter checks name, by
+    /// [`ParamChecks::pinned`](crate::param_checks::ParamChecks) index.
+    param_types: &'a [*const RtType],
+    /// How each direct call passes its arguments, by `(block, instruction)`.
+    call_args: &'a HashMap<(usize, usize), CallArgs>,
     /// This function's own `DefId` index. A `Closure` resolves its code from
     /// this function's `closures[idx]` at runtime (via the VM's code cache), so
     /// the helper is given `def` rather than a borrowed pointer into the body.
@@ -267,6 +273,7 @@ pub(crate) fn build_inner(
     analysis: &Analysis,
     layout: HeapLayout,
     checked_types: &HashMap<*const RtType, *const RtType>,
+    param_types: &[*const RtType],
     ctx: &mut cranelift::codegen::Context,
     builder_ctx: &mut FunctionBuilderContext,
     module: &mut JITModule,
@@ -439,13 +446,35 @@ pub(crate) fn build_inner(
             heap,
             casts: &analysis.casts,
             checked_types,
+            param_types,
+            call_args: &analysis.param_checks.calls,
             def,
         };
         for (bi, (bytecode_block, &clir_block)) in
             function.blocks.iter().zip(&bytecode_blocks).enumerate()
         {
             b.switch_to_block(clir_block);
-            for inst in &bytecode_block.insts {
+            for (ii, inst) in bytecode_block.insts.iter().enumerate() {
+                // The parameter checks ran where the arguments entered (see
+                // `param_checks`).
+                if bi == 0 && ii < analysis.param_checks.entry_count {
+                    continue;
+                }
+                if let InstKind::CallStatic { dst, def, args, .. } = &inst.kind
+                    && let Some(call) = ctx.call_args.get(&(bi, ii))
+                {
+                    let via_wrapper = match call {
+                        CallArgs::Direct(checks) => {
+                            for &(reg, ty) in checks {
+                                emit_check_type(&mut b, ctx, &vars, Reg(reg), ctx.param_types[ty]);
+                            }
+                            false
+                        }
+                        CallArgs::ViaWrapper => true,
+                    };
+                    emit_call(&mut b, ctx, &vars, *dst, def.as_u32(), args, via_wrapper);
+                    continue;
+                }
                 translate_inst(&mut b, &inst.kind, &vars, ctx);
             }
             match bytecode_block.term {
@@ -621,6 +650,7 @@ pub(crate) fn build_wrapper(
     inner_id: FuncId,
     wrapper_id: FuncId,
     analysis: &Analysis,
+    param_types: &[*const RtType],
     ctx: &mut cranelift::codegen::Context,
     builder_ctx: &mut FunctionBuilderContext,
     module: &mut JITModule,
@@ -653,6 +683,25 @@ pub(crate) fn build_wrapper(
         let interp = b.block_params(entry)[0];
         let frame = b.block_params(entry)[1];
         let out = b.block_params(entry)[2];
+
+        // Run each parameter's check on the frame, as the interpreter does on
+        // entry (retyping an int, coercing a record); a failure returns its
+        // error, already written to `out`.
+        for &(reg, ty) in &analysis.param_checks.entry {
+            let reg_v = b.ins().iconst(types::I32, reg as i64);
+            let ty_v = b.ins().iconst(ptr, param_types[ty] as i64);
+            let call = b.ins().call(
+                helpers.get(Helper::CheckParam),
+                &[interp, frame, reg_v, ty_v, out],
+            );
+            let ok = b.inst_results(call)[0];
+            let checked = b.create_block();
+            let failed = b.create_block();
+            b.ins().brif(ok, checked, &[], failed, &[]);
+            b.switch_to_block(failed);
+            b.ins().return_(&[]);
+            b.switch_to_block(checked);
+        }
 
         // The inner function's err_out is this wrapper's out slot. Read each
         // parameter from the frame and narrow it to the parameter's width (the
@@ -736,7 +785,7 @@ pub(crate) fn build_wrapper(
 fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], ctx: InnerCtx<'_>) {
     match kind {
         InstKind::CallStatic { dst, def, args, .. } => {
-            emit_call(b, ctx, vars, *dst, def.as_u32(), args)
+            emit_call(b, ctx, vars, *dst, def.as_u32(), args, false)
         }
         InstKind::Const { dst, value } => match value {
             // A string literal is an owned heap value: build it into this
@@ -1467,8 +1516,14 @@ fn emit_call(
     dst: Reg,
     callee_def: u32,
     args: &[Reg],
+    via_wrapper: bool,
 ) {
-    let (ok, value) = if let Some(&inner_ref) = ctx.inner_refs.get(&callee_def) {
+    let direct = if via_wrapper {
+        None
+    } else {
+        ctx.inner_refs.get(&callee_def).copied()
+    };
+    let (ok, value) = if let Some(inner_ref) = direct {
         // Direct native call: pass interp + err_out + the argument registers.
         let mut call_args = vec![ctx.interp, ctx.err_out];
         for arg in args {

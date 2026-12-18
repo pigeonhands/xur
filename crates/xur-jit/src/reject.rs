@@ -37,6 +37,8 @@ pub enum Reject {
     },
     /// A float operation the JIT doesn't lower (e.g. a bitwise op on floats).
     FloatOp(String),
+    /// An integer literal outside the range of the type it's inferred as.
+    LiteralOutOfRange { value: i64, ty: &'static str },
     /// An operator other than `==`/`!=` on `()`.
     UnitOp(String),
     /// A field, index or pattern read on a native scalar, which has no fields.
@@ -83,6 +85,9 @@ impl fmt::Display for Reject {
                 write!(f, "an operator mixes {lhs} and {rhs} operands")
             }
             Reject::FloatOp(op) => write!(f, "`{op}` on floats isn't supported"),
+            Reject::LiteralOutOfRange { value, ty } => {
+                write!(f, "the literal {value} doesn't fit its type `{ty}`")
+            }
             Reject::UnitOp(op) => write!(f, "`{op}` on `()` isn't supported"),
             Reject::ScalarBase(what) => write!(f, "{what} on a native scalar"),
             Reject::HeapCoercion => f.write_str("an `as` that builds a new heap value"),

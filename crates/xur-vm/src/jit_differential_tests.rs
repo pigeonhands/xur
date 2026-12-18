@@ -931,3 +931,102 @@ differential!(
     }
     fn main() { std::io::println("{}", Acc { total: 10, step: 3 }.add(4)); }"#
 );
+
+// ---- parameter checks where values enter compiled code ------------------
+
+differential!(
+    a_wrong_struct_through_a_function_value_raises,
+    ["get_a"],
+    "7\n",
+    r#"
+    struct A { x: i64 }
+    struct B { x: i64 }
+    #[jit(always)]
+    fn get_a(a: A) -> i64 { a.x }
+    fn main() {
+        let f = get_a;
+        std::io::println("{}", f(A { x: 7 }));
+        std::io::println("{}", f(B { x: 7 }));
+    }"#
+);
+
+differential!(
+    an_out_of_range_int_param_from_the_interpreter_raises,
+    ["small"],
+    "200\n",
+    r#"
+    #[jit(always)]
+    fn small(n: u8) -> u8 { n }
+    fn main() {
+        let ok = 200;
+        std::io::println("{}", small(ok));
+        let big = 300;
+        std::io::println("{}", small(big));
+    }"#
+);
+
+differential!(
+    an_out_of_range_literal_to_a_compiled_callee_raises,
+    ["small"],
+    "",
+    r#"
+    #[jit(always)]
+    fn small(n: u8) -> u8 { n }
+    #[jit(always)]
+    fn caller() -> u8 { small(300) }
+    fn main() { std::io::println("{}", caller()); }"#
+);
+
+differential!(
+    a_record_param_is_coerced_to_the_struct,
+    ["show"],
+    "P { x: 5 } 5\n",
+    r#"
+    struct P { x: i64 }
+    #[jit(always)]
+    fn show(p: P) -> str { std::fmt::format("{} {}", p, p.x) }
+    fn main() { std::io::println("{}", show(@{ x: 5 })); }"#
+);
+
+differential!(
+    a_record_passed_by_a_compiled_caller_is_coerced,
+    ["caller", "show"],
+    "P { x: 5 }\n6\n",
+    r#"
+    struct P { x: i64 }
+    #[jit(always)]
+    fn show(p: P) -> i64 { std::io::println("{}", p); p.x + 1 }
+    #[jit(always)]
+    fn caller(r: record) -> i64 { show(r) }
+    fn main() { std::io::println("{}", caller(@{ x: 5 })); }"#
+);
+
+differential!(
+    a_wrongly_typed_list_from_a_compiled_caller_raises,
+    ["caller", "count"],
+    "1\n",
+    r#"
+    #[jit(always)]
+    fn count(xs: [str]) -> i64 { xs.len() }
+    #[jit(always)]
+    fn caller(v: _) -> i64 { count(v) }
+    fn main() {
+        std::io::println("{}", caller(["a"] as [str]));
+        std::io::println("{}", caller([1] as [i64]));
+    }"#
+);
+
+differential!(
+    structs_pass_between_compiled_functions,
+    ["Acc::total", "sum"],
+    "15\n",
+    r#"
+    struct Acc { a: i64, b: i64 }
+    impl Acc {
+        #[jit(always)]
+        fn total(self) -> i64 { self.a + self.b }
+    }
+    #[jit(always)]
+    fn sum(x: Acc, y: Acc) -> i64 { x.total() + y.total() }
+    fn main() { std::io::println("{}", sum(Acc { a: 1, b: 2 }, Acc { a: 3, b: 9 })); }"#
+);

@@ -155,6 +155,12 @@ pub enum Helper {
     /// borrowed `*const Value`. `(interp, ty, value, out) -> ok`.
     #[strum(serialize = "xur_jit_check_type")]
     CheckType,
+    /// Runs a parameter's `check` on frame register `reg` in place, exactly as
+    /// the interpreter does on entry: an integer is range-checked and retyped,
+    /// an untyped record becomes the struct. `ty` is a `*const RtType` the JIT
+    /// keeps alive. `(interp, frame, reg, ty, out) -> ok`.
+    #[strum(serialize = "xur_jit_check_param")]
+    CheckParam,
     /// A collection literal (`coll` selects list / tuple / map) built from `n`
     /// item cells into owned-heap spill slot `*slot` (bit `bit` of `*mask` set).
     /// For a map the cells are interleaved keys and values. A map with a bad key
@@ -363,6 +369,7 @@ impl Helper {
             Helper::IndexHeap => &[Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::SetIndex => &[Ptr, Ptr, Ptr, I32, Ptr],
             Helper::CheckType => &[Ptr, Ptr, Ptr, Ptr],
+            Helper::CheckParam => &[Ptr, Ptr, I32, Ptr, Ptr],
             Helper::BuildCollection => &[Ptr, I32, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::SetField => &[Ptr, I32, Ptr, Ptr, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::NewStr => &[Ptr, Ptr, I32, I32],
@@ -415,6 +422,7 @@ impl Helper {
             | Helper::IndexHeap
             | Helper::SetIndex
             | Helper::CheckType
+            | Helper::CheckParam
             | Helper::BuildCollection
             | Helper::SetField
             | Helper::BuildRecord
