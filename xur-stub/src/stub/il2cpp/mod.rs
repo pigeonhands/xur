@@ -75,8 +75,6 @@ impl std::fmt::Display for XurUnitySdk {
     }
 }
 
-use super::hooking::XurSkip;
-
 #[derive(Facet, Clone)]
 #[facet(opaque)]
 struct XurUnityClass(usize); // rt::Class doesn't impl Clone, store the raw pointer
@@ -218,7 +216,9 @@ struct XurHookContext {
     params: Vec<rt::GenericParam>,
     return_element: i32,
     handle: xur_vm::SharedHandle,
-    called: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// What `ctx.call()` returned, once it has run the original: the hook
+    /// then never lets the original run again.
+    returned: std::sync::Arc<Mutex<Option<hooking::ReturnValue>>>,
 }
 
 unsafe impl Send for XurHookContext {}
@@ -753,84 +753,127 @@ fn write_arg_to_regs(regs: &hooking::SavedRegs, param: &rt::GenericParam, val: &
     }
 }
 
+/// The register a method with this managed return type returns in.
 #[cfg(target_arch = "x86_64")]
-fn value_to_override(val: Value, return_element: i32) -> hooking::DispatchResult {
-    use rt::element;
-    match val {
-        Value::Unit => hooking::DispatchResult::OverrideInt(0),
-        Value::Bool(b) => hooking::DispatchResult::OverrideInt(b as u64),
-        Value::Int(i) => match return_element {
-            element::R4 => hooking::DispatchResult::OverrideFloat((i.as_f64() as f32) as f64),
-            element::R8 => hooking::DispatchResult::OverrideFloat(i.as_f64()),
-            _ => hooking::DispatchResult::OverrideInt(i.to_i128() as u64),
-        },
-        Value::Float(f) => hooking::DispatchResult::OverrideFloat(f.as_f64()),
-        Value::Native(ref n) => {
-            if n.with(|_: &XurSkip| ()).is_some() {
-                hooking::DispatchResult::OverrideInt(0)
-            } else if let Some(ptr) = n.with(|o: &XurUnityObject| o.0 as u64) {
-                hooking::DispatchResult::OverrideInt(ptr)
-            } else {
-                hooking::DispatchResult::OverrideInt(0)
-            }
-        }
-        _ => hooking::DispatchResult::OverrideInt(0),
-    }
-}
-
-/// Interprets the hook callback's return value as a HookAction.
-/// None → Passthrough, Some(value) → override.
-#[cfg(target_arch = "x86_64")]
-fn interpret_hook_result(
-    result: Value,
-    return_element: i32,
-    lang: &xur_resolve::LangItems,
-) -> hooking::DispatchResult {
-    if let Value::Adt(ref adt) = result {
-        if adt.ctor == lang.none {
-            return hooking::DispatchResult::Passthrough;
-        }
-        if adt.ctor == lang.some {
-            let inner = adt.fields.first().cloned().unwrap_or(Value::Unit);
-            return value_to_override(inner, return_element);
-        }
-    }
-    // Backwards compat: bare Unit still means passthrough
-    if matches!(result, Value::Unit) {
-        return hooking::DispatchResult::Passthrough;
-    }
-    value_to_override(result, return_element)
-}
-
-/// Marshals the return value from calling the original function.
-#[cfg(target_arch = "x86_64")]
-fn marshal_call_result(
-    cx: &dyn ConvertCx,
-    call_result: &hooking::CallResult,
-    return_element: i32,
-) -> Value {
+fn return_class(return_element: i32) -> hooking::ReturnClass {
     use rt::element;
     match return_element {
-        0x01 => Value::Unit, // void
-        element::BOOLEAN => Value::Bool(call_result.int_val != 0),
-        element::I1 => Value::Int((call_result.int_val as i8).into()),
-        element::U1 => Value::Int((call_result.int_val as u8).into()),
-        element::I2 => Value::Int((call_result.int_val as i16).into()),
-        element::U2 => Value::Int((call_result.int_val as u16).into()),
-        element::I4 | element::VALUETYPE => Value::Int((call_result.int_val as i32).into()),
-        element::U4 => Value::Int((call_result.int_val as u32).into()),
-        element::I8 => Value::Int((call_result.int_val as i64).into()),
-        element::U8 => Value::Int(call_result.int_val.into()),
-        element::R4 => Value::Float(FloatValue::F32(call_result.float_val as f32)),
-        element::R8 => Value::Float(FloatValue::F64(call_result.float_val)),
+        element::VOID => hooking::ReturnClass::Void,
+        element::R4 => hooking::ReturnClass::F32,
+        element::R8 => hooking::ReturnClass::F64,
         element::STRING
         | element::CLASS
         | element::OBJECT
         | element::GENERICINST
         | element::SZARRAY
-        | element::ARRAY => into_value(cx, XurUnityObject(call_result.int_val as usize))
-            .unwrap_or_else(|_| Value::int(call_result.int_val as i64)),
-        _ => Value::int(call_result.int_val as i64),
+        | element::ARRAY => hooking::ReturnClass::Ptr,
+        _ => hooking::ReturnClass::Int,
+    }
+}
+
+/// A hook's override value as the method's return value: numbers convert to
+/// its return class (an `f32` stays an `f32` in `xmm0`), an object returns its
+/// pointer, and `Skip` or `()` return zero.
+#[cfg(target_arch = "x86_64")]
+fn value_to_return(val: Value, return_element: i32) -> hooking::ReturnValue {
+    use hooking::{ReturnClass, ReturnValue};
+    let class = return_class(return_element);
+    let int = |n: u64| match class {
+        ReturnClass::Ptr => ReturnValue::Ptr(n as usize),
+        ReturnClass::Void | ReturnClass::Int | ReturnClass::F32 | ReturnClass::F64 => {
+            ReturnValue::Int(n)
+        }
+    };
+    match val {
+        Value::Unit => int(0),
+        Value::Bool(b) => int(b as u64),
+        Value::Int(i) => match class {
+            ReturnClass::F32 => ReturnValue::F32(i.as_f64() as f32),
+            ReturnClass::F64 => ReturnValue::F64(i.as_f64()),
+            ReturnClass::Void | ReturnClass::Int | ReturnClass::Ptr => int(i.to_i128() as u64),
+        },
+        Value::Float(f) => match class {
+            ReturnClass::F32 => ReturnValue::F32(f.as_f32()),
+            ReturnClass::Void | ReturnClass::Int | ReturnClass::Ptr | ReturnClass::F64 => {
+                ReturnValue::F64(f.as_f64())
+            }
+        },
+        Value::Native(ref n) => match n.with(|o: &XurUnityObject| o.0 as u64) {
+            Some(ptr) => int(ptr),
+            // `Skip`, or another native value: return zero.
+            None => int(0),
+        },
+        _ => int(0),
+    }
+}
+
+/// Interprets the hook callback's return value: `Some(v)` overrides the
+/// return with `v`; `None` (or a bare `()`) lets the original run — or, if
+/// the hook already ran it with `ctx.call()`, returns what that returned.
+#[cfg(target_arch = "x86_64")]
+fn interpret_hook_result(
+    result: Value,
+    return_element: i32,
+    lang: &xur_resolve::LangItems,
+    returned: Option<hooking::ReturnValue>,
+) -> hooking::DispatchResult {
+    let pass_through = || pass_through_after(returned);
+    if let Value::Adt(ref adt) = result {
+        if adt.ctor == lang.none {
+            return pass_through();
+        }
+        if adt.ctor == lang.some {
+            let inner = adt.fields.first().cloned().unwrap_or(Value::Unit);
+            return value_to_return(inner, return_element).into_dispatch();
+        }
+    }
+    // Backwards compat: bare Unit still means passthrough
+    if matches!(result, Value::Unit) {
+        return pass_through();
+    }
+    value_to_return(result, return_element).into_dispatch()
+}
+
+/// Passing through: the original runs, unless the hook already ran it with
+/// `ctx.call()`, in which case that result is returned (it never runs twice).
+#[cfg(target_arch = "x86_64")]
+fn pass_through_after(returned: Option<hooking::ReturnValue>) -> hooking::DispatchResult {
+    returned
+        .map(hooking::ReturnValue::into_dispatch)
+        .unwrap_or(hooking::DispatchResult::Passthrough)
+}
+
+/// The original's return value as a xur value, by the managed return type.
+#[cfg(target_arch = "x86_64")]
+fn marshal_call_result(
+    cx: &dyn ConvertCx,
+    returned: hooking::ReturnValue,
+    return_element: i32,
+) -> Value {
+    use hooking::ReturnValue;
+    use rt::element;
+    let int_val = match returned {
+        ReturnValue::Int(n) => n,
+        ReturnValue::Ptr(p) => p as u64,
+        ReturnValue::Void | ReturnValue::F32(_) | ReturnValue::F64(_) => 0,
+    };
+    match (return_element, returned) {
+        (_, ReturnValue::Void) => Value::Unit,
+        (_, ReturnValue::F32(f)) => Value::Float(FloatValue::F32(f)),
+        (_, ReturnValue::F64(f)) => Value::Float(FloatValue::F64(f)),
+        (element::BOOLEAN, _) => Value::Bool(int_val != 0),
+        (element::I1, _) => Value::Int((int_val as i8).into()),
+        (element::U1, _) => Value::Int((int_val as u8).into()),
+        (element::I2, _) => Value::Int((int_val as i16).into()),
+        (element::U2, _) => Value::Int((int_val as u16).into()),
+        (element::I4 | element::VALUETYPE, _) => Value::Int((int_val as i32).into()),
+        (element::U4, _) => Value::Int((int_val as u32).into()),
+        (element::I8, _) => Value::Int((int_val as i64).into()),
+        (element::U8, _) => Value::Int(int_val.into()),
+        (_, ReturnValue::Ptr(p)) => {
+            into_value(cx, XurUnityObject(p)).unwrap_or_else(|_| Value::int(p as i64))
+        }
+        _ => Value::int(int_val as i64),
     }
 }
 
@@ -1213,8 +1256,7 @@ pub(crate) fn register(registry: &Registry) {
                                 arg_pairs.push((param.name.clone(), val));
                             }
 
-                            let called =
-                                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                            let returned = std::sync::Arc::new(Mutex::new(None));
                             let ctx = XurHookContext {
                                 args: arg_pairs,
                                 modified: std::sync::Arc::new(Mutex::new(Vec::new())),
@@ -1225,7 +1267,7 @@ pub(crate) fn register(registry: &Registry) {
                                 params: meta.params.clone(),
                                 return_element,
                                 handle: handle.clone(),
-                                called: called.clone(),
+                                returned: returned.clone(),
                             };
                             let ctx_val = match into_value(&handle, ctx) {
                                 Ok(v) => v,
@@ -1243,7 +1285,8 @@ pub(crate) fn register(registry: &Registry) {
                             };
 
                             // Write back modified args (unless ctx.call() already did).
-                            if !called.load(std::sync::atomic::Ordering::Relaxed)
+                            let returned = *xur_runtime::lock(&returned);
+                            if returned.is_none()
                                 && let Value::Native(ref n) = ctx_val
                                 && let Some(mods) = n.with(|c: &XurHookContext| {
                                     xur_runtime::lock(&c.modified).clone()
@@ -1257,7 +1300,7 @@ pub(crate) fn register(registry: &Registry) {
                             }
 
                             let lang = handle.lang();
-                            interpret_hook_result(result, return_element, lang)
+                            interpret_hook_result(result, return_element, lang, returned)
                         })
                         .map_err(rt_err)?;
 
@@ -1364,8 +1407,15 @@ pub(crate) fn register(registry: &Registry) {
             })
             .method("call", |ctx: &XurHookContext| -> Raise<Value> {
                 Raise((|| {
-                    if ctx.called.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                        return Err(RuntimeError::new("ctx.call() can only be called once"));
+                    // The original runs at most once: a second call returns
+                    // the first one's result.
+                    let mut returned = xur_runtime::lock(&ctx.returned);
+                    if let Some(earlier) = *returned {
+                        return Ok(marshal_call_result(
+                            &ctx.handle,
+                            earlier,
+                            ctx.return_element,
+                        ));
                     }
 
                     // Write back any modified args before calling the original.
@@ -1382,14 +1432,15 @@ pub(crate) fn register(registry: &Registry) {
                         }
                     }
 
-                    let result = unsafe {
+                    let raw = unsafe {
                         hooking::call_with_saved_regs(ctx.original, ctx.int_regs, ctx.sse_regs)
                     };
-                    Ok(marshal_call_result(
-                        &ctx.handle,
-                        &result,
-                        ctx.return_element,
-                    ))
+                    let result = hooking::ReturnValue::from_call_result(
+                        &raw,
+                        return_class(ctx.return_element),
+                    );
+                    *returned = Some(result);
+                    Ok(marshal_call_result(&ctx.handle, result, ctx.return_element))
                 })())
             });
 
@@ -1484,4 +1535,60 @@ fn extract_object(val: &Value) -> Result<rt::Object, RuntimeError> {
     };
     obj.with(|o: &XurUnityObject| o.obj())
         .ok_or_else(|| RuntimeError::new("expected an `Object`"))
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+    use hooking::{DispatchResult, ReturnClass, ReturnValue};
+
+    #[test]
+    fn return_classes_follow_the_managed_return_type() {
+        assert_eq!(return_class(rt::element::VOID), ReturnClass::Void);
+        assert_eq!(return_class(rt::element::R4), ReturnClass::F32);
+        assert_eq!(return_class(rt::element::R8), ReturnClass::F64);
+        assert_eq!(return_class(rt::element::STRING), ReturnClass::Ptr);
+        assert_eq!(return_class(rt::element::I4), ReturnClass::Int);
+    }
+
+    #[test]
+    fn a_float_override_of_a_float_method_keeps_its_width() {
+        // An R4 method reads only xmm0's low 32 bits: they must hold the f32.
+        let returned = value_to_return(Value::float(1.5), rt::element::R4);
+        assert_eq!(returned, ReturnValue::F32(1.5));
+        let DispatchResult::OverrideFloat(bits) = returned.into_dispatch() else {
+            panic!("not a float override");
+        };
+        assert_eq!(f32::from_bits(bits.to_bits() as u32), 1.5);
+        // An integer for a float method converts too.
+        assert_eq!(
+            value_to_return(Value::int(2), rt::element::R8),
+            ReturnValue::F64(2.0)
+        );
+    }
+
+    #[test]
+    fn integer_and_object_overrides_return_in_rax() {
+        assert_eq!(
+            value_to_return(Value::int(7), rt::element::I4),
+            ReturnValue::Int(7)
+        );
+        assert_eq!(
+            value_to_return(Value::Bool(true), rt::element::BOOLEAN),
+            ReturnValue::Int(1)
+        );
+        assert_eq!(
+            value_to_return(Value::Unit, rt::element::VOID),
+            ReturnValue::Int(0)
+        );
+    }
+
+    #[test]
+    fn passing_through_after_calling_the_original_returns_its_result() {
+        assert_eq!(pass_through_after(None), DispatchResult::Passthrough);
+        assert_eq!(
+            pass_through_after(Some(ReturnValue::Int(42))),
+            DispatchResult::OverrideInt(42)
+        );
+    }
 }

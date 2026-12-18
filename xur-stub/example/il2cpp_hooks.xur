@@ -77,6 +77,8 @@ fn main() -> Result<()> {
     // --- Pattern 5: Conditional override ------------------------------
     //
     // Call the original, inspect the result, decide whether to change it.
+    // Returning None after ctx.call() keeps that result: the original has
+    // already run, so it doesn't run again.
 
     let loot_roll = rt.class(asm, "Game", "LootTable")?
         .method("Roll", 1)?;
@@ -84,10 +86,10 @@ fn main() -> Result<()> {
     let always_legendary = cell::new(false);
     loot_roll.hook(|ctx| {
         let result = ctx.call();
-        if always_legendary.get() {
+        if always_legendary.get() || result < 2 {
             Some(5)  // legendary tier
         } else {
-            Some(result)  // unchanged
+            None  // keep what the original returned
         }
     });
 

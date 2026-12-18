@@ -116,7 +116,9 @@ Hook this method (x86_64 only). The callback receives a
 .B HookContext
 with the call's arguments, and returns
 .B None
-to run the original or
+to run the original (or, after
+.BR ctx.call() ,
+to return what it returned) or
 .B Some(value)
 to skip it and return
 .I value
@@ -163,7 +165,14 @@ The hooked method's signature string.
 .TP
 .B call() -> any
 Call the original method with the (possibly modified) arguments and
-return its result. Raises if called more than once per hook invocation.
+return its result. The original runs at most once per hooked call: calling
+again returns the same result, and returning
+.B None
+from the callback afterwards returns it to the caller rather than running
+the original a second time.
+A float result (a C#
+.BR float " or " double )
+reads back, and overrides return, at the method's own width.
 .SH OBJECT METHODS
 .TP
 .B address() -> i64
