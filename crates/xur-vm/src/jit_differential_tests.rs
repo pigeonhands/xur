@@ -1680,3 +1680,54 @@ differential!(
         std::io::println("{} {}", long, counter.get());
     }"#
 );
+
+// ---- integer literals in arithmetic ------------------------------------------
+
+differential!(
+    a_literal_promotes_narrow_arithmetic_to_i64,
+    ["scale", "mask", "below", "grow"],
+    "40000 i64 255 -1 i64 -1 i64\n",
+    r#"
+    use std::any::type_of;
+    // An integer literal is an i64: `x * 200` with a u8 `x` is the i64
+    // 40000, not a wrapped u8.
+    #[jit(always)]
+    fn scale(x: u8) -> i64 { x * 200 }
+    #[jit(always)]
+    fn mask(x: u16) -> i64 { x & 255 }
+    #[jit(always)]
+    fn below(x: u32) -> i64 { x - 1 }
+    #[jit(always)]
+    fn grow(x: u64) -> i64 { x + 0 }
+    fn main() {
+        let s = scale(200);
+        // u64::MAX + 0 is promoted to i64, so it wraps to -1.
+        let g = grow(b"\xff\xff\xff\xff\xff\xff\xff\xff".read_u64_le(0));
+        std::io::println("{} {} {} {} {} {} {}",
+            s, type_of(s), mask(65535), below(0), type_of(below(0)), g, type_of(g));
+    }"#
+);
+
+differential!(
+    a_promoted_result_returned_as_a_narrow_type_raises,
+    [],
+    "",
+    r#"
+    #[jit(always)]
+    fn bump(x: u8) -> u8 { x + 100 }
+    fn main() { std::io::println("{}", bump(200)); }"#
+);
+
+differential!(
+    a_literal_retyped_by_its_let_stays_narrow,
+    ["wraps"],
+    "144 u8\n",
+    r#"
+    use std::any::type_of;
+    #[jit(always)]
+    fn wraps(y: u8) -> u8 {
+        let x: u8 = 200;
+        x * y
+    }
+    fn main() { let w = wraps(2); std::io::println("{} {}", w, type_of(w)); }"#
+);

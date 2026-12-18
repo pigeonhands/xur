@@ -2120,20 +2120,19 @@ fn compiled_fn(vm: &Vm, name: &str) -> bool {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_compiles_unsigned_and_narrow_int_literal_arithmetic() {
-    // An integer literal adopts the width of the operand it is combined with,
-    // so arithmetic mixing a literal with a u64/usize/narrow value compiles
-    // (it does not conflict as a fixed-i64 literal once did). Each result is
-    // bit-identical to the interpreter, including wrapping at the narrow width.
+    // An integer literal is an i64, so `n + 1` with a u64/usize/narrow `n`
+    // is promoted to i64, as the interpreter computes it: a u8 255 + 1 is
+    // the i64 256, not a wrapped 0. It compiles, widening `n` first.
     for (ty, arg, expect) in [
         ("usize", "41", "42"),
         ("u64", "41", "42"),
         ("u8", "200", "201"),
-        ("u8", "255", "0"), // 255 + 1 wraps to 0 at 8 bits
+        ("u8", "255", "256"),
         ("i32", "41", "42"),
     ] {
         let src = format!(
             "#[jit(always)]
-             fn f(n: {ty}) -> {ty} {{ n + 1 }}
+             fn f(n: {ty}) -> i64 {{ n + 1 }}
              fn main() {{ std::io::println(\"{{}}\", f({arg})); }}"
         );
         let (out, vm) = run_and_vm(&src);
@@ -3873,8 +3872,8 @@ fn jit_narrow_signed_vs_unsigned() {
 fn jit_usize_round_trips() {
     let src = "
         #[jit(always)]
-        fn f(n: usize) -> usize { n + 1 }
-        fn main() { std::io::println(\"{}\", f(41)); }";
+        fn f(n: usize, m: usize) -> usize { n + m }
+        fn main() { std::io::println(\"{}\", f(41, 1)); }";
     let (out, vm) = run_and_vm(src);
     assert_eq!(out, Ok("42\n".into()));
     assert!(any_compiled(&vm), "f should have run as native JIT code");

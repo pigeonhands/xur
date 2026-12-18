@@ -132,6 +132,12 @@ impl NativeTy {
         }
     }
 
+    /// Whether every value of this type is an `i64` too: a signed integer,
+    /// or an unsigned one narrower than 64 bits.
+    pub(crate) fn widens_to_i64(self) -> bool {
+        self.is_integer() && (self.is_signed() || self.bits() < 64)
+    }
+
     pub(crate) fn is_heap(self) -> bool {
         matches!(self, NativeTy::Heap)
     }
@@ -668,10 +674,21 @@ pub(crate) fn analyze_with_captures(
     for block in &function.blocks {
         for inst in &block.insts {
             match &inst.kind {
-                InstKind::Binary { op, lhs, rhs, .. } => {
-                    // Binary operands must share a native type (no mixing).
+                InstKind::Binary { dst, op, lhs, rhs } => {
+                    // Binary operands must share a native type, except an
+                    // i64 literal promoting a narrower integer (inference made
+                    // the result i64). Codegen widens that operand exactly,
+                    // which `/` and `%` need: a u64 or usize operand may not
+                    // fit in an i64, so its quotient would change.
                     let (lt, rt) = (types[lhs.0 as usize], types[rhs.0 as usize]);
-                    if lt != rt {
+                    let promoted = promotes_operands(*op)
+                        && types[dst.0 as usize] == NativeTy::I64
+                        && lt.is_integer()
+                        && rt.is_integer()
+                        && (lt == NativeTy::I64 || rt == NativeTy::I64)
+                        && (!matches!(op, BinOpKind::Div | BinOpKind::Rem)
+                            || (lt.widens_to_i64() && rt.widens_to_i64()));
+                    if lt != rt && !promoted {
                         return Err(Reject::MixedOperands {
                             lhs: lt.name(),
                             rhs: rt.name(),
@@ -1035,7 +1052,13 @@ fn register_types(
     // Such a literal compared with, or combined with, a heap value becomes a
     // heap value itself (`x == 0.5` with an untyped `x`), built as the same
     // `Value` the interpreter would build.
-    let scalar_literals = scalar_literal_registers(function);
+    let scalar_literals = literal_registers(function, |c| {
+        matches!(c, Constant::Float(_) | Constant::Bool(_))
+    });
+    // Registers holding only an integer literal. In arithmetic such a literal
+    // is an `i64`, not the other operand's width: `x * 200` with a `u8` `x`
+    // is the `i64` 40000, as the interpreter computes it.
+    let int_literals = literal_registers(function, |c| matches!(c, Constant::Int(_)));
 
     loop {
         let mut changed = false;
@@ -1146,6 +1169,21 @@ fn register_types(
                             {
                                 types[literal] = Some(NativeTy::Heap);
                                 changed = true;
+                            }
+                        }
+                        // A bare integer literal beside a narrower or unsigned
+                        // integer: the literal stays i64 and the result is
+                        // promoted to i64; codegen widens the other operand.
+                        if promotes_operands(*op) {
+                            let promoted = [(lhs, rhs), (rhs, lhs)].into_iter().find(|(l, o)| {
+                                int_literals.contains(&(l.0 as usize))
+                                    && !int_literals.contains(&(o.0 as usize))
+                                    && literal_promotes(types[o.0 as usize])
+                            });
+                            if let Some((literal, _)) = promoted {
+                                unify!(literal.0 as usize, NativeTy::I64);
+                                unify!(dst.0 as usize, NativeTy::I64);
+                                continue;
                             }
                         }
                         // Operands always share a type.
@@ -1472,10 +1510,12 @@ fn return_native_ty(function: &Function, types: &[NativeTy]) -> NativeTy {
     NativeTy::I64
 }
 
-/// The registers whose only definition is a float or bool literal.
-fn scalar_literal_registers(function: &Function) -> HashSet<usize> {
+/// The registers whose only definition is a literal `is_kind` accepts, and
+/// which no `check` retypes (`let x: u8 = 5` makes its literal a `u8`).
+fn literal_registers(function: &Function, is_kind: fn(&Constant) -> bool) -> HashSet<usize> {
     let mut definitions = vec![0u32; function.registers as usize];
     let mut literals = HashSet::new();
+    let mut checked = HashSet::new();
     for block in &function.blocks {
         if let Terminator::Next { item, .. } = &block.term {
             definitions[item.0 as usize] += 1;
@@ -1485,15 +1525,41 @@ fn scalar_literal_registers(function: &Function) -> HashSet<usize> {
         for r in crate::static_types::defined_registers(&inst.kind) {
             definitions[r] += 1;
         }
-        if let InstKind::Const {
-            dst,
-            value: Constant::Float(_) | Constant::Bool(_),
-        } = &inst.kind
-        {
-            literals.insert(dst.0 as usize);
+        match &inst.kind {
+            InstKind::Const { dst, value } if is_kind(value) => {
+                literals.insert(dst.0 as usize);
+            }
+            InstKind::CheckType { value, .. } => {
+                checked.insert(value.0 as usize);
+            }
+            _ => {}
         }
     }
     // Inputs (captures and params) are defined on entry, never literal-only.
-    literals.retain(|&r| definitions[r] == 1 && r >= inputs(function));
+    literals.retain(|&r| definitions[r] == 1 && r >= inputs(function) && !checked.contains(&r));
     literals
+}
+
+/// Whether `op` is arithmetic or bitwise, whose integer result the
+/// interpreter gives the wider operand's width, signed if either is.
+fn promotes_operands(op: BinOpKind) -> bool {
+    matches!(
+        op,
+        BinOpKind::Add
+            | BinOpKind::Sub
+            | BinOpKind::Mul
+            | BinOpKind::Div
+            | BinOpKind::Rem
+            | BinOpKind::BitAnd
+            | BinOpKind::BitOr
+            | BinOpKind::BitXor
+    )
+}
+
+/// For a promoting op (see [`promotes_operands`]) of a bare integer literal
+/// and an operand of type `other`: whether the two have different types. The
+/// literal is an `i64` value, so the result is promoted to `i64`; `other`
+/// must be an integer that isn't already `i64`.
+fn literal_promotes(other: Option<NativeTy>) -> bool {
+    other.is_some_and(|t| t.is_integer() && t != NativeTy::I64)
 }

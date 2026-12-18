@@ -812,6 +812,16 @@ pub(crate) fn build_wrapper(
     Ok(())
 }
 
+/// `value`, an integer of type `ty`, as an i64: sign-extended if `ty` is
+/// signed, zero-extended if not, and unchanged if it already is 64 bits.
+fn widen_to_i64(b: &mut FunctionBuilder, value: Value, ty: NativeTy) -> Value {
+    match ty.bits() {
+        64 => value,
+        _ if ty.is_signed() => b.ins().sextend(types::I64, value),
+        _ => b.ins().uextend(types::I64, value),
+    }
+}
+
 /// Builds a scalar literal as an owned `Value` in `dst`'s spill slot, for a
 /// literal whose register holds heap values (see [`Helper::NewScalar`]).
 fn emit_heap_scalar_const(
@@ -1133,6 +1143,12 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
                 let r = b.use_var(vars[rhs.0 as usize]);
                 let v = if ctx.ty(*lhs).is_float() {
                     emit_float_binary(b, ctx, *op, l, r)
+                } else if ctx.ty(*lhs) != ctx.ty(*rhs) {
+                    // An i64 literal and a narrower integer: the result is
+                    // promoted to i64 (analysis checked), so widen both.
+                    let l = widen_to_i64(b, l, ctx.ty(*lhs));
+                    let r = widen_to_i64(b, r, ctx.ty(*rhs));
+                    emit_int_binary(b, ctx, *op, l, r, NativeTy::I64)
                 } else {
                     emit_int_binary(b, ctx, *op, l, r, ctx.ty(*lhs))
                 };
