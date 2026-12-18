@@ -1619,10 +1619,12 @@ fn integer_width_arithmetic_wraps_and_preserves_type() {
             // width, so 1u8 << 9 == 1u8 << 1 == 2 : u8 (not a widened 512).
             assert::is_eq(d[2] << 9, 2);
             assert::is_eq(u8, any::type_of(d[2] << 9));
-            // Bitwise uses the same signedness rule as arithmetic (signed if
-            // either operand is), so -1 | 0u8 is signed -1 : i64 (not u64::MAX).
-            assert::is_eq(-1 | d[3], -1);
-            assert::is_eq(i64, any::type_of(-1 | d[3]));
+            // A literal takes its typed operand's type: d[0] * 2 is u8
+            // arithmetic (400 wraps to 144), and d[0] | 1 is the u8 201.
+            assert::is_eq(d[0] * 2, 144);
+            assert::is_eq(u8, any::type_of(d[0] * 2));
+            assert::is_eq(d[0] | 1, 201);
+            assert::is_eq(u8, any::type_of(d[0] | 1));
         }
     "#;
     assert_eq!(run(src), Ok(String::new()));
@@ -2129,19 +2131,19 @@ fn compiled_fn(vm: &Vm, name: &str) -> bool {
 #[cfg(feature = "jit")]
 #[test]
 fn jit_compiles_unsigned_and_narrow_int_literal_arithmetic() {
-    // An integer literal is an i64, so `n + 1` with a u64/usize/narrow `n`
-    // is promoted to i64, as the interpreter computes it: a u8 255 + 1 is
-    // the i64 256, not a wrapped 0. It compiles, widening `n` first.
+    // An integer literal takes the type of the operand it meets, so `n + 1`
+    // with a u64/usize/narrow `n` is arithmetic in that type, wrapping at its
+    // width, and compiles. Each result is the interpreter's.
     for (ty, arg, expect) in [
         ("usize", "41", "42"),
         ("u64", "41", "42"),
         ("u8", "200", "201"),
-        ("u8", "255", "256"),
+        ("u8", "255", "0"), // 255 + 1 wraps to 0 at 8 bits
         ("i32", "41", "42"),
     ] {
         let src = format!(
             "#[jit(always)]
-             fn f(n: {ty}) -> i64 {{ n + 1 }}
+             fn f(n: {ty}) -> {ty} {{ n + 1 }}
              fn main() {{ std::io::println(\"{{}}\", f({arg})); }}"
         );
         let (out, vm) = run_and_vm(&src);
@@ -4355,4 +4357,39 @@ fn a_closure_returning_its_captured_variable_keeps_it() {
             std::io::println(\"{} {} {}\", a, b, c);
         }";
     assert_eq!(run(src), Ok("1 2 3\n".into()));
+}
+
+#[test]
+fn an_integer_literal_takes_the_type_it_meets() {
+    let src = r#"
+        use std::assert;
+        use std::any;
+        fn bump(x: u8) -> u8 { x + 1 }
+        fn bump_via_let(x: u8) -> u8 { let y = x + 1; y }
+        fn main() {
+            // Returned directly or through a `let`, x + 1 is u8 arithmetic.
+            assert::is_eq(bump(255), 0);
+            assert::is_eq(bump_via_let(255), 0);
+            // Two literals stay untyped (reading as i64) until a type check.
+            let a = 1 + 2;
+            assert::is_eq(i64, any::type_of(a));
+            let b: u16 = a * 1000;
+            assert::is_eq(u16, any::type_of(b));
+            assert::is_eq(i64, any::type_of(-5));
+            // Untyped overflow wraps like i64.
+            assert::is_eq(9223372036854775807 + 1, -9223372036854775807 - 1);
+            // A literal finds the same map key as a typed integer.
+            let m = #{1: "one"};
+            let k: u8 = 1;
+            assert::is_eq(m[k], "one");
+        }
+    "#;
+    assert_eq!(run(src), Ok(String::new()));
+}
+
+#[test]
+fn an_integer_literal_that_does_not_fit_its_operand_raises() {
+    let src = "fn f(x: u8) -> u8 { x + 300 } fn main() { f(1); }";
+    let err = run(src).unwrap_err();
+    assert!(err.contains("expected `u8`, found 300"), "{err}");
 }

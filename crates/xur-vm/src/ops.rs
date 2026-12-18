@@ -2,10 +2,14 @@
 //!
 //! Integers and floats don't mix. Integer arithmetic WRAPS to the result's
 //! width on overflow (like Rust's release mode); division by zero is still an
-//! error. A binary op's result type is the wider of the two operands and signed
-//! if either is; a shift keeps the left operand's type and masks the count to
-//! its width; floats keep their width (f32 ⊕ f32 stays f32). Strings, lists and
-//! bytes can be concatenated with `+`, and indexed with a range to slice them.
+//! error. An integer literal is untyped until it meets a typed integer: then
+//! it takes that type (`x * 2` with a u8 `x` is u8 arithmetic, and a literal
+//! that doesn't fit raises), and two untyped integers compute as i64 and stay
+//! untyped. Otherwise a binary op's result type is the wider of the two
+//! operands and signed if either is; a shift keeps the left operand's type
+//! and masks the count to its width; floats keep their width (f32 ⊕ f32 stays
+//! f32). Strings, lists and bytes can be concatenated with `+`, and indexed
+//! with a range to slice them.
 
 use std::cmp::Ordering;
 
@@ -53,9 +57,9 @@ impl Interp<'_> {
         if let (Value::Int(a), Value::Int(b)) = (lhs, rhs) {
             match op {
                 Add | Sub | Mul | Div | Rem => return int_arith(op, *a, *b),
-                BitAnd => return Ok(int_bitwise(*a, *b, |x, y| x & y)),
-                BitOr => return Ok(int_bitwise(*a, *b, |x, y| x | y)),
-                BitXor => return Ok(int_bitwise(*a, *b, |x, y| x ^ y)),
+                BitAnd => return int_bitwise(*a, *b, |x, y| x & y),
+                BitOr => return int_bitwise(*a, *b, |x, y| x | y),
+                BitXor => return int_bitwise(*a, *b, |x, y| x ^ y),
                 Shl => return shift_left(*a, *b),
                 Shr => return shift_right(*a, *b),
                 Eq => return Ok(Value::Bool(a == b)),
@@ -91,9 +95,9 @@ impl Interp<'_> {
             (Add | Sub | Mul | Div | Rem, Value::Int(a), Value::Int(b)) => {
                 Some(int_arith(op, *a, *b)?)
             }
-            (BitAnd, Value::Int(a), Value::Int(b)) => Some(int_bitwise(*a, *b, |x, y| x & y)),
-            (BitOr, Value::Int(a), Value::Int(b)) => Some(int_bitwise(*a, *b, |x, y| x | y)),
-            (BitXor, Value::Int(a), Value::Int(b)) => Some(int_bitwise(*a, *b, |x, y| x ^ y)),
+            (BitAnd, Value::Int(a), Value::Int(b)) => Some(int_bitwise(*a, *b, |x, y| x & y)?),
+            (BitOr, Value::Int(a), Value::Int(b)) => Some(int_bitwise(*a, *b, |x, y| x | y)?),
+            (BitXor, Value::Int(a), Value::Int(b)) => Some(int_bitwise(*a, *b, |x, y| x ^ y)?),
             (Shl, Value::Int(a), Value::Int(b)) => Some(shift_left(*a, *b)?),
             (Shr, Value::Int(a), Value::Int(b)) => Some(shift_right(*a, *b)?),
             (Add | Sub | Mul | Div | Rem, Value::Float(a), Value::Float(b)) => {
@@ -162,7 +166,64 @@ impl Interp<'_> {
     }
 }
 
+/// The two operands of an integer op with any untyped literal settled: one
+/// beside a typed integer takes its type (raising, as a type check does, if
+/// it doesn't fit), and two untyped ones are computed as i64. `untyped` says
+/// the result should be untyped again.
+struct Settled {
+    a: IntValue,
+    b: IntValue,
+    untyped: bool,
+}
+
+fn settle(a: IntValue, b: IntValue) -> RunResult<Settled> {
+    let adopt = |literal: IntValue, typed: IntValue| {
+        literal.adopt(typed.kind()).ok_or_else(|| {
+            RuntimeError::new(format!(
+                "expected `{}`, found {literal}",
+                typed.kind().name()
+            ))
+        })
+    };
+    Ok(match (a, b) {
+        (IntValue::Untyped(x), IntValue::Untyped(y)) => Settled {
+            a: IntValue::I64(x),
+            b: IntValue::I64(y),
+            untyped: true,
+        },
+        (IntValue::Untyped(_), typed) => Settled {
+            a: adopt(a, typed)?,
+            b,
+            untyped: false,
+        },
+        (typed, IntValue::Untyped(_)) => Settled {
+            a,
+            b: adopt(b, typed)?,
+            untyped: false,
+        },
+        _ => Settled {
+            a,
+            b,
+            untyped: false,
+        },
+    })
+}
+
+/// `value`, an i64 computed from two untyped integers, as untyped again.
+fn untyped_again(value: Value) -> Value {
+    match value {
+        Value::Int(IntValue::I64(v)) => Value::untyped_int(v),
+        other => other,
+    }
+}
+
 fn int_arith(op: BinOpKind, a: IntValue, b: IntValue) -> RunResult<Value> {
+    let Settled { a, b, untyped } = settle(a, b)?;
+    let value = typed_int_arith(op, a, b)?;
+    Ok(if untyped { untyped_again(value) } else { value })
+}
+
+fn typed_int_arith(op: BinOpKind, a: IntValue, b: IntValue) -> RunResult<Value> {
     use IntValue::*;
     // Fast path: same-width operands do native wrapping arithmetic on the
     // concrete Rust type, skipping the i128 widen -> promote_type -> wrap
@@ -212,10 +273,12 @@ fn int_arith(op: BinOpKind, a: IntValue, b: IntValue) -> RunResult<Value> {
     Ok(Value::Int(IntValue::wrap(result, signed, width)))
 }
 
-fn int_bitwise(a: IntValue, b: IntValue, op: impl FnOnce(i128, i128) -> i128) -> Value {
+fn int_bitwise(a: IntValue, b: IntValue, op: impl FnOnce(i128, i128) -> i128) -> RunResult<Value> {
+    let Settled { a, b, untyped } = settle(a, b)?;
     let result = op(a.to_i128(), b.to_i128());
     let (signed, width) = IntValue::promote_type(a, b);
-    Value::Int(IntValue::wrap(result, signed, width))
+    let value = Value::Int(IntValue::wrap(result, signed, width));
+    Ok(if untyped { untyped_again(value) } else { value })
 }
 
 fn float_arith(op: BinOpKind, a: FloatValue, b: FloatValue) -> FloatValue {
@@ -254,7 +317,7 @@ fn shift_left(a: IntValue, b: IntValue) -> RunResult<Value> {
     let shift = shift_amount(a, b)?;
     // Result keeps the LEFT operand's type; the count never influences it.
     let result = a.to_i128().wrapping_shl(shift);
-    Ok(Value::Int(IntValue::wrap(result, a.is_signed(), a.width())))
+    Ok(shifted(a, result))
 }
 
 fn shift_right(a: IntValue, b: IntValue) -> RunResult<Value> {
@@ -262,7 +325,18 @@ fn shift_right(a: IntValue, b: IntValue) -> RunResult<Value> {
     // to_i128 sign/zero-extends per the left type, so `>>` is arithmetic for a
     // signed operand and logical for an unsigned one; wrap back to the left type.
     let result = a.to_i128() >> shift;
-    Ok(Value::Int(IntValue::wrap(result, a.is_signed(), a.width())))
+    Ok(shifted(a, result))
+}
+
+/// A shift's `result` in the left operand `a`'s type: an untyped left
+/// operand gives an untyped result.
+fn shifted(a: IntValue, result: i128) -> Value {
+    let value = Value::Int(IntValue::wrap(result, a.is_signed(), a.width()));
+    if a.is_untyped() {
+        untyped_again(value)
+    } else {
+        value
+    }
 }
 
 fn compare(lhs: &Value, rhs: &Value) -> Option<Ordering> {

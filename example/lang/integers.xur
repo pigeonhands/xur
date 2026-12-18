@@ -1,0 +1,36 @@
+// Integer widths and literals.
+//
+// Integers have widths, and arithmetic wraps at the width. A literal has no
+// width of its own until it meets a typed integer or a written type: then it
+// takes that type, so `x * 2` with a u8 `x` is u8 arithmetic.
+
+use std::io;
+use std::assert;
+use std::any::type_of;
+
+fn next_byte(b: u8) -> u8 { b + 1 }
+
+fn main() -> Result<()> {
+    let x: u8 = 200;
+
+    // A literal takes its operand's type: u8 arithmetic, wrapping.
+    assert::is_eq(x * 2, 144);
+    assert::is_eq(u8, type_of(x * 2));
+    let y = x + 1;
+    assert::is_eq(u8, type_of(y));
+    assert::is_eq(next_byte(255), 0);
+
+    // Literals on their own stay literals, read as i64, until a type is
+    // written for them.
+    let n = 1 + 2;
+    assert::is_eq(i64, type_of(n));
+    let w: u16 = n * 1000;
+    assert::is_eq(u16, type_of(w));
+
+    // Two typed integers of different widths give the wider type.
+    let big: u16 = 1000;
+    assert::is_eq(u16, type_of(x + big));
+
+    io::println("integers: all assertions passed");
+    Ok(())
+}

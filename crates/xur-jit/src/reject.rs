@@ -57,6 +57,12 @@ pub enum Reject {
     UnownedHeapValue { register: u32 },
     /// An `as` cast from a float, bool or heap value.
     CastSource(&'static str),
+    /// An input holding an untyped integer is used with a narrower integer,
+    /// whose type it would take, range-checked, at that operation.
+    UntypedIntInput { register: u32, ty: &'static str },
+    /// A function without `-> T` returns an untyped integer on some paths and
+    /// a typed one on others.
+    MixedIntReturn,
 }
 
 impl fmt::Display for Reject {
@@ -85,6 +91,12 @@ impl fmt::Display for Reject {
                 write!(f, "an operator mixes {lhs} and {rhs} operands")
             }
             Reject::FloatOp(op) => write!(f, "`{op}` on floats isn't supported"),
+            Reject::UntypedIntInput { register, ty } => {
+                write!(f, "input r{register} holds an untyped integer used as {ty}")
+            }
+            Reject::MixedIntReturn => {
+                f.write_str("it returns an untyped integer on some paths only")
+            }
             Reject::LiteralOutOfRange { value, ty } => {
                 write!(f, "the literal {value} doesn't fit its type `{ty}`")
             }

@@ -110,6 +110,14 @@ fn int_literal_takes_its_width_from_context() {
 }
 
 #[test]
+fn int_literal_in_arithmetic_takes_the_other_operands_type() {
+    assert_vars(
+        "fn f(x: u8) { let y = x * 2; let z = 3 | x; let w = 1 + 2; }",
+        &[("y", "u8"), ("z", "u8"), ("w", "i64")],
+    );
+}
+
+#[test]
 fn generic_prelude_methods_keep_type_arguments() {
     assert_vars(
         "fn main() {

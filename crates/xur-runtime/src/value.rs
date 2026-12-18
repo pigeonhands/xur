@@ -58,6 +58,10 @@ pub enum IntValue {
     U64(u64),
     Usize(usize),
     Isize(isize),
+    /// An integer literal that hasn't met a typed integer or a type check
+    /// yet. It takes the type of the first one it meets (`x * 2` with a u8
+    /// `x` is u8 arithmetic) and otherwise reads as an `i64`.
+    Untyped(i64),
 }
 
 impl IntValue {
@@ -73,6 +77,7 @@ impl IntValue {
             Self::U64(v) => v as i128,
             Self::Usize(v) => v as i128,
             Self::Isize(v) => v as i128,
+            Self::Untyped(v) => v as i128,
         }
     }
 
@@ -99,7 +104,12 @@ impl IntValue {
     pub fn is_signed(self) -> bool {
         matches!(
             self,
-            Self::I8(_) | Self::I16(_) | Self::I32(_) | Self::I64(_) | Self::Isize(_)
+            Self::I8(_)
+                | Self::I16(_)
+                | Self::I32(_)
+                | Self::I64(_)
+                | Self::Isize(_)
+                | Self::Untyped(_)
         )
     }
 
@@ -112,7 +122,7 @@ impl IntValue {
             Self::I8(_) | Self::U8(_) => 1,
             Self::I16(_) | Self::U16(_) => 2,
             Self::I32(_) | Self::U32(_) => 4,
-            Self::I64(_) | Self::U64(_) | Self::Usize(_) | Self::Isize(_) => 8,
+            Self::I64(_) | Self::U64(_) | Self::Usize(_) | Self::Isize(_) | Self::Untyped(_) => 8,
         }
     }
 
@@ -140,8 +150,12 @@ impl IntValue {
 
     /// Negation, preserving width and wrapping on overflow. The result is signed
     /// (negating a value yields a signed value).
+    /// An untyped literal stays untyped (`-5` is a literal too).
     pub fn wrapping_neg(self) -> Self {
-        Self::wrap(self.to_i128().wrapping_neg(), true, self.width())
+        match self {
+            Self::Untyped(v) => Self::Untyped(v.wrapping_neg()),
+            typed => Self::wrap(typed.to_i128().wrapping_neg(), true, typed.width()),
+        }
     }
 
     /// This value's integer kind (its width and signedness as one enum).
@@ -157,6 +171,22 @@ impl IntValue {
             Self::U64(_) => IntKind::U64,
             Self::Usize(_) => IntKind::Usize,
             Self::Isize(_) => IntKind::Isize,
+            // Read as an i64 wherever a width is asked for.
+            Self::Untyped(_) => IntKind::I64,
+        }
+    }
+
+    /// Whether this is an untyped literal (see [`IntValue::Untyped`]).
+    pub fn is_untyped(self) -> bool {
+        matches!(self, Self::Untyped(_))
+    }
+
+    /// An untyped literal given the type `kind`, or `None` if it doesn't fit;
+    /// a typed value is returned unchanged.
+    pub fn adopt(self, kind: IntKind) -> Option<Self> {
+        match self {
+            Self::Untyped(v) => Self::as_type(i128::from(v), kind),
+            typed => Some(typed),
         }
     }
 
@@ -177,6 +207,7 @@ impl IntValue {
             Self::U64(v) => Self::U64(!v),
             Self::Usize(v) => Self::Usize(!v),
             Self::Isize(v) => Self::Isize(!v),
+            Self::Untyped(v) => Self::Untyped(!v),
         }
     }
 
@@ -237,6 +268,7 @@ impl fmt::Display for IntValue {
             Self::U64(v) => write!(f, "{v}"),
             Self::Usize(v) => write!(f, "{v}"),
             Self::Isize(v) => write!(f, "{v}"),
+            Self::Untyped(v) => write!(f, "{v}"),
         }
     }
 }
@@ -695,6 +727,12 @@ impl Value {
     /// Convenience: `Value::int(42)` creates `Value::Int(IntValue::I64(42))`.
     pub fn int(v: i64) -> Self {
         Self::Int(IntValue::I64(v))
+    }
+
+    /// An integer literal: untyped until it meets a typed integer or a type
+    /// check (see [`IntValue::Untyped`]).
+    pub fn untyped_int(v: i64) -> Self {
+        Self::Int(IntValue::Untyped(v))
     }
 
     pub fn float(v: f64) -> Self {

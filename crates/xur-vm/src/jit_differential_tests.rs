@@ -1720,10 +1720,10 @@ differential!(
 differential!(
     arithmetic_on_a_narrow_native_result,
     ["scaled", "longest"],
-    "40000 5\n",
+    "64 5\n",
     r#"
     #[jit(always)]
-    fn scaled(data: bytes) -> i64 {
+    fn scaled(data: bytes) -> u8 {
         let b = data.read_u8(0);
         b * 200
     }
@@ -1741,38 +1741,69 @@ differential!(
 // ---- integer literals in arithmetic ------------------------------------------
 
 differential!(
-    a_literal_promotes_narrow_arithmetic_to_i64,
-    ["scale", "mask", "below", "grow"],
-    "40000 i64 255 -1 i64 -1 i64\n",
+    a_literal_takes_its_operands_type,
+    ["scale", "mask", "below", "grow", "count_up"],
+    "64 u8 255 4294967295 0 i64\n",
     r#"
     use std::any::type_of;
-    // An integer literal is an i64: `x * 200` with a u8 `x` is the i64
-    // 40000, not a wrapped u8.
+    // An integer literal takes the type of the operand it meets: `x * 200`
+    // with a u8 `x` is u8 arithmetic, wrapping (40000 is 64 at 8 bits).
     #[jit(always)]
-    fn scale(x: u8) -> i64 { x * 200 }
+    fn scale(x: u8) -> u8 { x * 200 }
     #[jit(always)]
-    fn mask(x: u16) -> i64 { x & 255 }
+    fn mask(x: u16) -> u16 { x & 255 }
     #[jit(always)]
-    fn below(x: u32) -> i64 { x - 1 }
+    fn below(x: u32) -> u32 { x - 1 }
     #[jit(always)]
-    fn grow(x: u64) -> i64 { x + 0 }
+    fn grow(x: u64) -> u64 { x + 1 }
+    // Literals only: untyped, returned as one (reading as i64).
+    #[jit(always)]
+    fn count_up() {
+        let i = 0;
+        while i < 10 { i = i + 1; }
+        i - 10
+    }
     fn main() {
         let s = scale(200);
-        // u64::MAX + 0 is promoted to i64, so it wraps to -1.
-        let g = grow(b"\xff\xff\xff\xff\xff\xff\xff\xff".read_u64_le(0));
-        std::io::println("{} {} {} {} {} {} {}",
-            s, type_of(s), mask(65535), below(0), type_of(below(0)), g, type_of(g));
+        let max = b"\xff\xff\xff\xff\xff\xff\xff\xff".read_u64_le(0);
+        let c = count_up();
+        std::io::println("{} {} {} {} {} {}",
+            s, type_of(s), mask(65535), below(0), grow(max), type_of(c));
     }"#
 );
 
 differential!(
-    a_promoted_result_returned_as_a_narrow_type_raises,
+    a_literal_that_does_not_fit_its_operand_raises,
     [],
     "",
     r#"
     #[jit(always)]
-    fn bump(x: u8) -> u8 { x + 100 }
-    fn main() { std::io::println("{}", bump(200)); }"#
+    fn bump(x: u8) -> u8 { x + 300 }
+    fn main() { std::io::println("{}", bump(1)); }"#
+);
+
+differential!(
+    an_untyped_result_takes_the_type_it_meets_later,
+    ["five", "main::closure#0"],
+    "15 u8 212 u8\n",
+    r#"
+    use std::any::type_of;
+    // `five` returns an untyped literal, and the closure adds an untyped
+    // capture to untyped arguments, so both results meet the u8 as literals
+    // do: they take its type.
+    #[jit(always)]
+    fn five() { 5 }
+    fn main() {
+        let byte: u8 = 10;
+        let n = 3;
+        let add_n = |x| x + n;
+        let last = 0;
+        let i = 0;
+        while i < 200 { last = add_n(i); i = i + 1; }
+        let sum = byte + five();
+        let late = byte + last;
+        std::io::println("{} {} {} {}", sum, type_of(sum), late, type_of(late));
+    }"#
 );
 
 differential!(

@@ -21,7 +21,7 @@
 //! validating ops (shifts) emit a guard that raises exactly as the interpreter
 //! does, as do ordered float comparisons on a NaN operand.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cranelift::codegen::ir::{FuncRef, UserFuncName};
 use cranelift::prelude::*;
@@ -34,7 +34,7 @@ use xur_bytecode::{
 };
 use xur_span::Symbol;
 
-use crate::abi::{AbiTy, Helper, ScalarConst};
+use crate::abi::{AbiTy, Helper, ScalarConst, UNTYPED_INT_TAG};
 use crate::analysis::{Analysis, Cast, NativeTy};
 use crate::loops::RangeLoops;
 use crate::param_checks::CallArgs;
@@ -229,6 +229,9 @@ struct InnerCtx<'a> {
     owner: *const Function,
     /// For a closure that assigns its captures: where every exit stores them.
     capture_writeback: Option<CaptureWriteback<'a>>,
+    /// The `i64` registers holding untyped integers, boxed as untyped when
+    /// marshalled (see [`Analysis::untyped_ints`](crate::analysis::Analysis)).
+    untyped_ints: &'a HashSet<usize>,
 }
 
 /// Where a closure's assigned captures go on each exit (see
@@ -471,6 +474,7 @@ pub(crate) fn build_inner(
                 registers: &analysis.assigned_captures,
                 vars: &vars,
             }),
+            untyped_ints: &analysis.untyped_ints,
         };
         for (bi, (bytecode_block, &clir_block)) in
             function.blocks.iter().zip(&bytecode_blocks).enumerate()
@@ -788,6 +792,9 @@ pub(crate) fn build_wrapper(
             b.ins().call(ret_f32_ref, &[out, value]);
         } else if ret_ty.is_float() {
             b.ins().call(ret_float_ref, &[out, value]);
+        } else if analysis.returns_untyped {
+            b.ins()
+                .call(helpers.get(Helper::ReturnUntypedInt), &[out, value]);
         } else {
             let bits = extend_to_i64(&mut b, value, ret_ty);
             let bw = b.ins().iconst(types::I32, ret_ty.byte_width() as i64);
@@ -1147,12 +1154,6 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
                 let r = b.use_var(vars[rhs.0 as usize]);
                 let v = if ctx.ty(*lhs).is_float() {
                     emit_float_binary(b, ctx, *op, l, r)
-                } else if ctx.ty(*lhs) != ctx.ty(*rhs) {
-                    // An i64 literal and a narrower integer: the result is
-                    // promoted to i64 (analysis checked), so widen both.
-                    let l = widen_to_i64(b, l, ctx.ty(*lhs));
-                    let r = widen_to_i64(b, r, ctx.ty(*rhs));
-                    emit_int_binary(b, ctx, *op, l, r, NativeTy::I64)
                 } else {
                     emit_int_binary(b, ctx, *op, l, r, ctx.ty(*lhs))
                 };
@@ -1772,7 +1773,12 @@ fn marshal_trampoline_args(
         };
         b.ins()
             .stack_store(ctx.ptr_ty, cell, args_slot, (i * 8) as i32);
-        let tag = b.ins().iconst(types::I32, arg_ty.tag() as i64);
+        let tag = if ctx.untyped_ints.contains(&(arg.0 as usize)) {
+            UNTYPED_INT_TAG
+        } else {
+            arg_ty.tag()
+        };
+        let tag = b.ins().iconst(types::I32, tag as i64);
         b.ins()
             .stack_store(ctx.ptr_ty, tag, kinds_slot, (i * 4) as i32);
     }

@@ -325,6 +325,12 @@ pub(crate) struct Analysis {
     /// the caller writes the frame's captures back to the closure, as after an
     /// interpreted call.
     pub(crate) assigned_captures: Vec<u32>,
+    /// The `i64` registers holding untyped integers (see `untyped_ints`),
+    /// boxed as untyped when they leave native code.
+    pub(crate) untyped_ints: HashSet<usize>,
+    /// Whether the function, written without `-> T`, returns an untyped
+    /// integer.
+    pub(crate) returns_untyped: bool,
 }
 
 /// The native type a `CallStatic` to `def` yields. A fetchable callee is typed
@@ -352,7 +358,7 @@ fn call_result_ty(def: u32, source: &dyn FnSource) -> Result<NativeTy, Reject> {
         None => {
             let callee = crate::prune::prune_unreachable(callee);
             match inferred_return(def, &callee, source) {
-                InferredReturn::Native(ret) => Ok(ret),
+                InferredReturn::Native { ret, .. } => Ok(ret),
                 _ if returns_unit(&callee) => Ok(NativeTy::Unit),
                 // A callee that can't compile is never in the caller's group,
                 // so the call goes through the VM, which hands back a whole
@@ -368,6 +374,22 @@ fn call_result_ty(def: u32, source: &dyn FnSource) -> Result<NativeTy, Reject> {
     }
 }
 
+/// Whether a direct call to `def` returns an untyped integer: it is written
+/// without `-> T` and returns one (see `untyped_ints`).
+fn call_returns_untyped(def: u32, source: &dyn FnSource) -> bool {
+    let Some(callee) = source.signature(def) else {
+        return false;
+    };
+    if callee.ret_type.is_some() || !callee.type_params.is_empty() {
+        return false;
+    }
+    let callee = crate::prune::prune_unreachable(callee);
+    matches!(
+        inferred_return(def, &callee, source),
+        InferredReturn::Native { untyped: true, .. }
+    )
+}
+
 thread_local! {
     /// The callees whose return type is being inferred on this thread, so a
     /// recursive function without `-> T` stops instead of looping.
@@ -377,8 +399,9 @@ thread_local! {
 
 /// What analysing an untyped callee says about its result.
 enum InferredReturn {
-    /// It compiles, returning this native type.
-    Native(NativeTy),
+    /// It compiles, returning this native type (an untyped integer, if
+    /// `untyped`).
+    Native { ret: NativeTy, untyped: bool },
     /// It can't compile, so it always runs in the VM.
     Uncompilable,
     /// It is already being inferred: a recursive call.
@@ -400,7 +423,10 @@ fn inferred_return(def: u32, function: &Function, source: &dyn FnSource) -> Infe
         return InferredReturn::InProgress;
     }
     let ret = match analyze(function, source) {
-        Ok(analysis) => InferredReturn::Native(analysis.ret),
+        Ok(analysis) => InferredReturn::Native {
+            ret: analysis.ret,
+            untyped: analysis.returns_untyped,
+        },
         Err(_) => InferredReturn::Uncompilable,
     };
     INFERRING_RETURN.with(|stack| stack.borrow_mut().pop());
@@ -473,18 +499,22 @@ fn signature_types_from(
 /// supports. `f64` values may cross calls (args and results), so a float-using
 /// function may call and be called.
 pub(crate) fn analyze(function: &Function, source: &dyn FnSource) -> Result<Analysis, Reject> {
-    analyze_with_captures(function, source, &[])
+    analyze_with_captures(function, source, &[], &[])
 }
 
 /// [`analyze`] for a closure body, whose `capture_types` are the types its
 /// captured values are guaranteed to have (`None` for a heap value of any
 /// type). A closure's inputs are its captures (registers `0..captures`)
-/// followed by its parameters.
+/// followed by its parameters. `untyped_int_inputs` are the inputs the VM
+/// observed holding untyped integers: they take their type from their uses,
+/// as a literal does.
 pub(crate) fn analyze_with_captures(
     function: &Function,
     source: &dyn FnSource,
     capture_types: &[Option<RtType>],
+    untyped_int_inputs: &[u32],
 ) -> Result<Analysis, Reject> {
+    let untyped_inputs: HashSet<usize> = untyped_int_inputs.iter().map(|&r| r as usize).collect();
     let captures: Vec<NativeTy> = capture_types
         .iter()
         .map(|ty| ty.as_ref().and_then(native_ty).unwrap_or(NativeTy::Heap))
@@ -551,7 +581,24 @@ pub(crate) fn analyze_with_captures(
         }
     }
     let casts = find_casts(function);
-    let inferred = register_types(function, source, &casts, captures, capture_types)?;
+    let inferred = register_types(
+        function,
+        source,
+        &casts,
+        captures,
+        capture_types,
+        &untyped_inputs,
+    )?;
+    // An untyped input used with a narrower integer would take its type at
+    // that operation, range-checked, which the compiled code doesn't do.
+    for &input in &untyped_inputs {
+        if let Some(ty) = inferred[input].filter(|&ty| ty != NativeTy::I64) {
+            return Err(Reject::UntypedIntInput {
+                register: input as u32,
+                ty: ty.name(),
+            });
+        }
+    }
     // An integer literal is a number whatever its uses say: one typed `()` or
     // `bool` (a `return 1` beside a `()` return) would compile to the wrong
     // value.
@@ -674,21 +721,12 @@ pub(crate) fn analyze_with_captures(
     for block in &function.blocks {
         for inst in &block.insts {
             match &inst.kind {
-                InstKind::Binary { dst, op, lhs, rhs } => {
-                    // Binary operands must share a native type, except an
-                    // i64 literal promoting a narrower integer (inference made
-                    // the result i64). Codegen widens that operand exactly,
-                    // which `/` and `%` need: a u64 or usize operand may not
-                    // fit in an i64, so its quotient would change.
+                InstKind::Binary { op, lhs, rhs, .. } => {
+                    // Binary operands must share a native type (no mixing). An
+                    // integer literal has its operand's type, as when
+                    // interpreted (it is untyped until it meets one).
                     let (lt, rt) = (types[lhs.0 as usize], types[rhs.0 as usize]);
-                    let promoted = promotes_operands(*op)
-                        && types[dst.0 as usize] == NativeTy::I64
-                        && lt.is_integer()
-                        && rt.is_integer()
-                        && (lt == NativeTy::I64 || rt == NativeTy::I64)
-                        && (!matches!(op, BinOpKind::Div | BinOpKind::Rem)
-                            || (lt.widens_to_i64() && rt.widens_to_i64()));
-                    if lt != rt && !promoted {
+                    if lt != rt {
                         return Err(Reject::MixedOperands {
                             lhs: lt.name(),
                             rhs: rt.name(),
@@ -984,6 +1022,31 @@ pub(crate) fn analyze_with_captures(
         }
     }
 
+    let untyped_ints =
+        crate::untyped_ints::untyped_int_registers(function, &types, &untyped_inputs, |def| {
+            call_returns_untyped(def, source)
+        });
+    // A function without `-> T` returns its value as it is, untyped or not;
+    // the compiled code boxes every return one way.
+    let returns_untyped = if function.ret_type.is_none() {
+        let returned: Vec<bool> = function
+            .blocks
+            .iter()
+            .filter_map(|block| match block.term {
+                Terminator::Return(reg) | Terminator::TryReturn(reg) => {
+                    Some(untyped_ints.contains(&(reg.0 as usize)))
+                }
+                _ => None,
+            })
+            .collect();
+        if returned.iter().any(|&u| u) && !returned.iter().all(|&u| u) {
+            return Err(Reject::MixedIntReturn);
+        }
+        returned.first().copied().unwrap_or(false)
+    } else {
+        false
+    };
+
     let param_checks = crate::param_checks::plan(function, source, &types, capture_types);
     Ok(Analysis {
         types,
@@ -999,6 +1062,8 @@ pub(crate) fn analyze_with_captures(
             assigned.sort_unstable();
             assigned
         },
+        untyped_ints,
+        returns_untyped,
     })
 }
 
@@ -1017,6 +1082,7 @@ fn register_types(
     casts: &HashMap<u32, Cast>,
     captures: &[NativeTy],
     capture_types: &[Option<RtType>],
+    untyped_inputs: &HashSet<usize>,
 ) -> Result<Vec<Option<NativeTy>>, Reject> {
     let n = function.registers as usize;
     let mut types: Vec<Option<NativeTy>> = vec![None; n];
@@ -1026,6 +1092,10 @@ fn register_types(
     for (index, ty) in function.param_types.iter().enumerate() {
         types[captures.len() + index] =
             Some(param_native_ty(ty.as_ref()).ok_or(Reject::UntypedParam { index })?);
+    }
+    // An untyped integer input starts with no type, like a literal.
+    for &input in untyped_inputs {
+        types[input] = None;
     }
     let ret_native = function.ret_type.as_ref().and_then(native_ty);
     // Each callee's result type, worked out once: an untyped callee's comes
@@ -1056,10 +1126,6 @@ fn register_types(
     let scalar_literals = literal_registers(function, |c| {
         matches!(c, Constant::Float(_) | Constant::Bool(_))
     });
-    // Registers holding only an integer literal. In arithmetic such a literal
-    // is an `i64`, not the other operand's width: `x * 200` with a `u8` `x`
-    // is the `i64` 40000, as the interpreter computes it.
-    let int_literals = literal_registers(function, |c| matches!(c, Constant::Int(_)));
 
     loop {
         let mut changed = false;
@@ -1170,21 +1236,6 @@ fn register_types(
                             {
                                 types[literal] = Some(NativeTy::Heap);
                                 changed = true;
-                            }
-                        }
-                        // A bare integer literal beside a narrower or unsigned
-                        // integer: the literal stays i64 and the result is
-                        // promoted to i64; codegen widens the other operand.
-                        if promotes_operands(*op) {
-                            let promoted = [(lhs, rhs), (rhs, lhs)].into_iter().find(|(l, o)| {
-                                int_literals.contains(&(l.0 as usize))
-                                    && !int_literals.contains(&(o.0 as usize))
-                                    && literal_promotes(types[o.0 as usize])
-                            });
-                            if let Some((literal, _)) = promoted {
-                                unify!(literal.0 as usize, NativeTy::I64);
-                                unify!(dst.0 as usize, NativeTy::I64);
-                                continue;
                             }
                         }
                         // Operands always share a type.
@@ -1539,28 +1590,4 @@ fn literal_registers(function: &Function, is_kind: fn(&Constant) -> bool) -> Has
     // Inputs (captures and params) are defined on entry, never literal-only.
     literals.retain(|&r| definitions[r] == 1 && r >= inputs(function) && !checked.contains(&r));
     literals
-}
-
-/// Whether `op` is arithmetic or bitwise, whose integer result the
-/// interpreter gives the wider operand's width, signed if either is.
-fn promotes_operands(op: BinOpKind) -> bool {
-    matches!(
-        op,
-        BinOpKind::Add
-            | BinOpKind::Sub
-            | BinOpKind::Mul
-            | BinOpKind::Div
-            | BinOpKind::Rem
-            | BinOpKind::BitAnd
-            | BinOpKind::BitOr
-            | BinOpKind::BitXor
-    )
-}
-
-/// For a promoting op (see [`promotes_operands`]) of a bare integer literal
-/// and an operand of type `other`: whether the two have different types. The
-/// literal is an `i64` value, so the result is promoted to `i64`; `other`
-/// must be an integer that isn't already `i64`.
-fn literal_promotes(other: Option<NativeTy>) -> bool {
-    other.is_some_and(|t| t.is_integer() && t != NativeTy::I64)
 }

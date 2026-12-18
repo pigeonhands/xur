@@ -49,6 +49,7 @@ mod param_checks;
 mod prune;
 mod reject;
 mod static_types;
+mod untyped_ints;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -59,7 +60,7 @@ use cranelift_module::{Module, default_libcall_names};
 use thiserror::Error;
 use xur_bytecode::{Function, RtType};
 
-pub use abi::{AbiTy, Helper, ScalarConst};
+pub use abi::{AbiTy, Helper, ScalarConst, UNTYPED_INT_TAG};
 pub use event::{JitEmitter, JitEvent, JitEventSink, JitOutcome};
 pub use reject::Reject;
 
@@ -373,7 +374,7 @@ impl Jit {
         entry: u32,
         source: &dyn FnSource,
     ) -> Result<Vec<(u32, CompiledFn)>, JitError> {
-        self.compile_and_report(entry, source, &[])
+        self.compile_and_report(entry, source, EntryInputs::NONE)
     }
 
     /// Compiles the closure body `body` for captured values of `capture_types`
@@ -387,6 +388,11 @@ impl Jit {
     /// entry. The compiled code relies on the given types: the caller checks
     /// a closure's captures and arguments still have them before running it.
     ///
+    /// `untyped_int_inputs` are the input registers (captures, then
+    /// parameters) holding untyped integer literals, whose type comes from
+    /// their uses; the caller checks they still hold untyped integers, and
+    /// the other integer inputs typed ones.
+    ///
     /// Reports to the installed [`JitEmitter`] sink as
     /// [`compile_group`](Self::compile_group) does, with no `def` for the
     /// closure itself.
@@ -395,6 +401,7 @@ impl Jit {
         body: &Arc<Function>,
         capture_types: &[Option<RtType>],
         param_types: &[Option<RtType>],
+        untyped_int_inputs: &[u32],
         source: &dyn FnSource,
     ) -> Result<CompiledClosure, JitError> {
         // Compile a copy whose untyped parameters have the given types, so
@@ -415,7 +422,11 @@ impl Jit {
             outer: source,
             body,
         };
-        let mut members = self.compile_and_report(CLOSURE_ENTRY, &overlay, capture_types)?;
+        let inputs = EntryInputs {
+            capture_types,
+            untyped_ints: untyped_int_inputs,
+        };
+        let mut members = self.compile_and_report(CLOSURE_ENTRY, &overlay, inputs)?;
         let at = members
             .iter()
             .position(|(def, _)| *def == CLOSURE_ENTRY)
@@ -431,9 +442,9 @@ impl Jit {
         &mut self,
         entry: u32,
         source: &dyn FnSource,
-        entry_captures: &[Option<RtType>],
+        entry_inputs: EntryInputs<'_>,
     ) -> Result<Vec<(u32, CompiledFn)>, JitError> {
-        let result = self.compile_group_inner(entry, source, entry_captures);
+        let result = self.compile_group_inner(entry, source, entry_inputs);
         let event_def = |def: u32| (def != CLOSURE_ENTRY).then_some(def);
         if self.emitter.is_enabled() {
             match &result {
@@ -466,9 +477,9 @@ impl Jit {
         &mut self,
         entry: u32,
         source: &dyn FnSource,
-        entry_captures: &[Option<RtType>],
+        entry_inputs: EntryInputs<'_>,
     ) -> Result<Vec<(u32, CompiledFn)>, JitError> {
-        let group = collect_group(entry, source, entry_captures)?;
+        let group = collect_group(entry, source, entry_inputs)?;
         // Hold the bodies for the whole compile (the source borrow ends here).
         let members: Vec<(u32, Arc<Function>)> = group
             .iter()
@@ -489,9 +500,18 @@ impl Jit {
         let analyses: Vec<analysis::Analysis> = members
             .iter()
             .map(|(def, f)| {
-                let captures = if *def == entry { entry_captures } else { &[] };
-                analysis::analyze_with_captures(f, source, captures)
-                    .unwrap_or_else(|_| unreachable!("collect_group kept only supported fns"))
+                let inputs = if *def == entry {
+                    entry_inputs
+                } else {
+                    EntryInputs::NONE
+                };
+                analysis::analyze_with_captures(
+                    f,
+                    source,
+                    inputs.capture_types,
+                    inputs.untyped_ints,
+                )
+                .unwrap_or_else(|_| unreachable!("collect_group kept only supported fns"))
             })
             .collect();
 
@@ -559,10 +579,26 @@ impl Jit {
 /// reaches through direct calls that are themselves compilable. A callee that
 /// can't be fetched or isn't in the kernel is left out (its call sites use the
 /// trampoline). Errors only if `entry` itself isn't compilable.
+/// What a compile group's entry knows about its inputs beyond their declared
+/// types: a closure's captured values' types, and which inputs hold untyped
+/// integers. A plain function has neither.
+#[derive(Clone, Copy)]
+struct EntryInputs<'a> {
+    capture_types: &'a [Option<RtType>],
+    untyped_ints: &'a [u32],
+}
+
+impl EntryInputs<'_> {
+    const NONE: EntryInputs<'static> = EntryInputs {
+        capture_types: &[],
+        untyped_ints: &[],
+    };
+}
+
 fn collect_group(
     entry: u32,
     source: &dyn FnSource,
-    entry_captures: &[Option<RtType>],
+    entry_inputs: EntryInputs<'_>,
 ) -> Result<Vec<u32>, JitError> {
     let mut group = Vec::new();
     let mut seen = HashSet::new();
@@ -579,8 +615,17 @@ fn collect_group(
             }
             continue;
         };
-        let captures = if def == entry { entry_captures } else { &[] };
-        if let Err(reason) = analysis::analyze_with_captures(&function, source, captures) {
+        let inputs = if def == entry {
+            entry_inputs
+        } else {
+            EntryInputs::NONE
+        };
+        if let Err(reason) = analysis::analyze_with_captures(
+            &function,
+            source,
+            inputs.capture_types,
+            inputs.untyped_ints,
+        ) {
             if def == entry {
                 return Err(JitError::Unsupported {
                     name: function.name.clone(),

@@ -5,7 +5,7 @@ use super::{Frame, Interp};
 use crate::records::RecordArgs;
 use std::sync::{Arc, Mutex};
 use xur_bytecode::DefRef;
-use xur_jit::ScalarConst;
+use xur_jit::{ScalarConst, UNTYPED_INT_TAG};
 use xur_resolve::{DefId, NativeTypeId};
 use xur_runtime::{Closure, Record, RunResult, RuntimeError, Value};
 use xur_span::{Span, Symbol};
@@ -51,6 +51,13 @@ extern "C" fn return_int(out: *mut u8, bits: i64, byte_width: u32, signed: u8) {
     // SAFETY: `out` is the uninitialized `RunResult<Value>` slot the VM set
     // up in `run_compiled`; the compiled code initializes it exactly once.
     unsafe { (out as *mut RunResult<Value>).write(Ok(Value::Int(iv))) };
+}
+
+/// Writes an untyped integer literal's value into the uninitialized result
+/// slot (see `IntValue::Untyped`).
+extern "C" fn return_untyped_int(out: *mut u8, bits: i64) {
+    // SAFETY: as in `return_int`.
+    unsafe { (out as *mut RunResult<Value>).write(Ok(Value::untyped_int(bits))) };
 }
 
 /// Writes `Ok(Value::float(v))` into the uninitialized result slot.
@@ -155,7 +162,7 @@ fn jit_int_kind(tag: u32) -> Option<(bool, u8)> {
         5 => Some((false, 2)),
         6 => Some((false, 4)),
         7 => Some((false, 8)),
-        _ => None, // 8/9 = f32/f64, 10 = bool, 11 = heap
+        _ => None, // 8/9 = f32/f64, 10 = bool, 11 = heap, 12 = unit, 13 = untyped int
     }
 }
 
@@ -181,6 +188,7 @@ unsafe fn rebuild_value(raw: i64, tag: u32) -> Value {
         )),
         None if tag == 10 => Value::Bool(raw != 0),
         None if tag == 12 => Value::Unit,
+        None if tag == UNTYPED_INT_TAG => Value::untyped_int(raw),
         // SAFETY: the caller guarantees a live borrowed `*const Value`.
         None if tag == 11 => unsafe { (*(raw as usize as *const Value)).clone() },
         None => Value::float(f64::from_bits(raw as u64)), // tag 9
@@ -1309,7 +1317,7 @@ extern "C" fn new_scalar(slot: *mut u8, mask: *mut u64, bit: u32, kind: u32, bit
     let value = match ScalarConst::from_u32(kind) {
         Some(ScalarConst::Unit) => Value::Unit,
         Some(ScalarConst::Bool) => Value::Bool(bits != 0),
-        Some(ScalarConst::Int) => Value::int(bits),
+        Some(ScalarConst::Int) => Value::untyped_int(bits),
         Some(ScalarConst::Float) => Value::float(f64::from_bits(bits as u64)),
         None => unreachable!("the JIT passes a ScalarConst kind, got {kind}"),
     };
@@ -1532,6 +1540,10 @@ pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         (Helper::RegValuePtr.name(), reg_value_ptr as *const u8),
         (Helper::ReturnInt.name(), return_int as *const u8),
         (Helper::ReturnFloat.name(), return_float as *const u8),
+        (
+            Helper::ReturnUntypedInt.name(),
+            return_untyped_int as *const u8,
+        ),
         (Helper::ReturnF32.name(), return_f32 as *const u8),
         (Helper::ReturnBool.name(), return_bool as *const u8),
         (Helper::ReturnUnit.name(), return_unit as *const u8),

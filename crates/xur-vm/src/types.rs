@@ -103,7 +103,8 @@ impl Interp<'_> {
         };
         // Fast path: already exactly this type (the common case — e.g. an `i64`
         // arg to an `i64` parameter on every call), a plain enum comparison.
-        if i.kind() == *target {
+        // An untyped literal always takes the target type, even i64.
+        if i.kind() == *target && !i.is_untyped() {
             return Some(Ok(None));
         }
         IntValue::as_type(i.to_i128(), *target).map(|v| Ok(Some(Value::Int(v))))

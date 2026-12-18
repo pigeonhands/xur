@@ -50,6 +50,10 @@ pub(crate) struct CompiledClosure {
 struct InputTypes {
     captures: Vec<Option<RtType>>,
     params: Vec<Option<RtType>>,
+    /// The inputs (captures, then parameters) holding untyped integer
+    /// literals (`IntValue::Untyped`), whose type comes from their uses.
+    /// Their entry in `captures`/`params` is `i64`, as they read.
+    untyped_ints: Vec<u32>,
 }
 
 /// The shared state of a closure's code.
@@ -88,14 +92,25 @@ fn scalar_type(value: &Value) -> Option<RtType> {
 }
 
 /// Whether `value` has the input type `ty` compiled for.
-fn has_input_type(interp: &Interp<'_>, value: &Value, ty: &Option<RtType>) -> bool {
+fn has_input_type(
+    interp: &Interp<'_>,
+    value: &Value,
+    ty: &Option<RtType>,
+    untyped_int: bool,
+) -> bool {
     match (scalar_type(value), ty) {
-        // A scalar: exactly the type compiled for.
-        (Some(held), _) => Some(held) == *ty,
+        // A scalar: exactly the type compiled for, an integer untyped exactly
+        // when compiled for an untyped one.
+        (Some(held), _) => Some(held) == *ty && is_untyped_int(value) == untyped_int,
         // A heap value: of its type, if compiled for one.
         (None, Some(ty)) => interp.has_type(value, ty),
         (None, None) => true,
     }
+}
+
+/// Whether `value` is an untyped integer literal.
+fn is_untyped_int(value: &Value) -> bool {
+    matches!(value, Value::Int(int) if int.is_untyped())
 }
 
 /// The type to compile an input holding `value` for: its scalar type, else
@@ -111,7 +126,7 @@ impl InputTypes {
     /// The types to compile `body` for, from the `captures` and `args` of the
     /// call that made it hot.
     fn observe(interp: &Interp<'_>, body: &Function, captures: &[Value], args: &[Value]) -> Self {
-        let captures = captures
+        let capture_types = captures
             .iter()
             .enumerate()
             .map(|(i, value)| {
@@ -119,30 +134,49 @@ impl InputTypes {
                 input_type(interp, value, declared)
             })
             .collect();
-        let params = body
-            .param_types
+        let declared_param =
+            |i: usize| matches!(body.param_types.get(i), Some(Some(ty)) if *ty != RtType::Any);
+        let param_types = args
             .iter()
-            .zip(args)
-            .map(|(declared, value)| match declared {
-                Some(ty) if *ty != RtType::Any => None,
-                _ => input_type(interp, value, None),
-            })
+            .enumerate()
+            .map(|(i, value)| (!declared_param(i)).then(|| input_type(interp, value, None))?)
             .collect();
-        Self { captures, params }
+        // A declared parameter's `check` types its value on entry, so only an
+        // undeclared input can stay untyped.
+        let untyped_ints = captures
+            .iter()
+            .chain(args)
+            .enumerate()
+            .filter(|&(input, value)| {
+                is_untyped_int(value)
+                    && (input < captures.len() || !declared_param(input - captures.len()))
+            })
+            .map(|(input, _)| input as u32)
+            .collect();
+        Self {
+            captures: capture_types,
+            params: param_types,
+            untyped_ints,
+        }
     }
 
     /// Whether `captures` and `args` have these types.
     fn accept(&self, interp: &Interp<'_>, captures: &[Value], args: &[Value]) -> bool {
+        let untyped = |input: usize| self.untyped_ints.contains(&(input as u32));
         captures.len() == self.captures.len()
             && args.len() == self.params.len()
             && captures
                 .iter()
                 .zip(&self.captures)
-                .all(|(value, ty)| has_input_type(interp, value, ty))
+                .enumerate()
+                .all(|(i, (value, ty))| has_input_type(interp, value, ty, untyped(i)))
             && args
                 .iter()
                 .zip(&self.params)
-                .all(|(value, ty)| ty.is_none() || has_input_type(interp, value, ty))
+                .enumerate()
+                .all(|(i, (value, ty))| {
+                    ty.is_none() || has_input_type(interp, value, ty, untyped(captures.len() + i))
+                })
     }
 }
 
@@ -226,8 +260,15 @@ impl Shared {
         let outcome = {
             let source = JitFns(self);
             let mut jit = self.jit.lock().unwrap_or_else(PoisonError::into_inner);
-            jit.as_mut()
-                .map(|jit| jit.compile_closure(body, &inputs.captures, &inputs.params, &source))
+            jit.as_mut().map(|jit| {
+                jit.compile_closure(
+                    body,
+                    &inputs.captures,
+                    &inputs.params,
+                    &inputs.untyped_ints,
+                    &source,
+                )
+            })
         };
         match outcome {
             Some(Ok(compiled)) => {

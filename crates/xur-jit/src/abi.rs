@@ -46,6 +46,10 @@ pub enum Helper {
     /// Boxes an integer result. `(out, bits, byte_width, signed)`.
     #[strum(serialize = "xur_jit_return_int")]
     ReturnInt,
+    /// Boxes an untyped integer literal's value (see `IntValue::Untyped`).
+    /// `(out, bits)`.
+    #[strum(serialize = "xur_jit_return_untyped_int")]
+    ReturnUntypedInt,
     /// Boxes an f64 result. `(out, v)`.
     #[strum(serialize = "xur_jit_return_float")]
     ReturnFloat,
@@ -374,6 +378,7 @@ impl Helper {
             Helper::RegI64 | Helper::RegF64 | Helper::RegValuePtr => &[Ptr, I32],
             Helper::ReturnInt => &[Ptr, I64, I32, I8],
             Helper::ReturnFloat => &[Ptr, F64],
+            Helper::ReturnUntypedInt => &[Ptr, I64],
             Helper::ReturnF32 => &[Ptr, F32],
             Helper::ReturnBool => &[Ptr, I64],
             Helper::ReturnUnit => &[Ptr],
@@ -476,6 +481,7 @@ impl Helper {
             | Helper::Enter => Some(AbiTy::I8),
             Helper::ReturnInt
             | Helper::ReturnFloat
+            | Helper::ReturnUntypedInt
             | Helper::ReturnF32
             | Helper::ReturnBool
             | Helper::ReturnUnit
@@ -522,3 +528,8 @@ impl ScalarConst {
         }
     }
 }
+
+/// The kind tag of a marshalled argument cell holding an untyped integer
+/// literal (see `IntValue::Untyped`): its `i64` bits, rebuilt as untyped. The
+/// other tags are `NativeTy`'s, 0 to 12.
+pub const UNTYPED_INT_TAG: u32 = 13;

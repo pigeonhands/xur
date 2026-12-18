@@ -152,6 +152,23 @@ Xur has Rust-like syntax — `let`, `fn`, `struct`, `enum`, `impl`, `match`,
 `if`/`else`, closures, generics — but is dynamically checked: types you
 write are enforced when a value arrives, leave them out and anything goes.
 
+### Integer literals take the type they meet
+
+Integers have widths (`u8` … `i64`, `usize`), and arithmetic wraps at the
+width. A literal has none of its own until it meets a typed integer or a
+written type, so arithmetic with it stays in the other operand's type:
+
+```rust
+let x: u8 = 200;
+let y = x * 2;           // a u8: 400 wraps to 144
+let z = x + 300;         // error: expected `u8`, found 300
+let n = 1 + 2;           // still a literal, read as an i64
+let w: u16 = n * 1000;   // a u16
+```
+
+Two typed integers of different widths give the wider type, signed if
+either is.
+
 ### Lists know their type
 
 A list's element type comes from its items, so a written `[T]` is checked
@@ -398,6 +415,7 @@ There are complete programs in [`example/`](example):
 | [`lang/decorators.xur`](example/lang/decorators.xur) | decorator syntax |
 | [`lang/pointers.xur`](example/lang/pointers.xur) | pointer types and arithmetic |
 | [`lang/bitwise.xur`](example/lang/bitwise.xur) | bitwise operators and masks |
+| [`lang/integers.xur`](example/lang/integers.xur) | integer widths, and literals taking the type they meet |
 | [`lang/repr_enums.xur`](example/lang/repr_enums.xur) | repr enums |
 | [`lang/enum_methods.xur`](example/lang/enum_methods.xur) | enum `to_str`, `from_str`, `len`, `values` |
 | [`lang/try_custom.xur`](example/lang/try_custom.xur) | custom `#[try(unwrap)]` enums |
