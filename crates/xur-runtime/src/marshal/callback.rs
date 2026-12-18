@@ -72,6 +72,12 @@ impl XurCallback {
     pub fn value(&self) -> &Value {
         &self.callee
     }
+
+    /// The conversion context the callback was captured with, for converting
+    /// its arguments and result (it outlives the call that captured it).
+    pub fn cx(&self) -> &dyn ConvertCx {
+        &*self.handle
+    }
 }
 
 impl FromValue for XurCallback {

@@ -22,7 +22,7 @@ use std::sync::Mutex;
 
 use facet::Facet;
 use xur_runtime::registry::{Context, RawSig};
-use xur_runtime::{Registry, RuntimeError, TypeDesc, Value};
+use xur_runtime::{FromValue, Registry, RuntimeError, TypeDesc, Value, XurCallback};
 
 use super::native_hook;
 
@@ -119,18 +119,8 @@ fn callback_entry(
     cx: &dyn Context,
     detour: &Value,
 ) -> Result<native_hook::HookEntry, RuntimeError> {
-    let handle: Box<xur_vm::SharedHandle> = cx
-        .shared_handle()
-        .and_then(|h| h.downcast().ok())
-        .ok_or_else(|| RuntimeError::new("a function detour requires VM support"))?;
-    let handle = *handle;
-    let detour = detour.clone();
-    let arg_kinds = native_hook::classify_params(&handle, &detour);
-    Ok(native_hook::HookEntry::Callback {
-        closure: detour,
-        handle,
-        arg_kinds,
-    })
+    let detour = <XurCallback as FromValue>::from_value(cx, detour)?;
+    Ok(native_hook::HookEntry::callback(detour))
 }
 
 #[cfg(not(target_arch = "x86_64"))]

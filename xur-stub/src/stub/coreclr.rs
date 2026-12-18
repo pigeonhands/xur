@@ -25,12 +25,12 @@ use facet::Facet;
 
 use xur_runtime::convert::into_value;
 use xur_runtime::registry::{ModuleBuilder, RawSig};
-use xur_runtime::{Raise, Registry, RuntimeError, TypeDesc, Value, XurStr};
+use xur_runtime::{FromValue, Raise, Registry, RuntimeError, TypeDesc, Value, XurCallback, XurStr};
 
 use super::managed::{
     self, Error, ObjAddr, PtrVal, call_sig, extract_ptr, marshal_int_args, read_managed_string,
 };
-use super::native_hook::{self, classify_params};
+use super::native_hook;
 
 // Re-exported for `godot::init`, which attaches CoreCLR and returns the handle.
 pub(crate) use super::managed::RUNTIME;
@@ -317,24 +317,13 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                     return Err(RuntimeError::new("`hook` takes a callback closure"));
                 };
                 let ptr = extract_ptr::<MethodPtr>(this)?;
-                let callback = callback.clone();
-
-                let handle: Box<xur_vm::SharedHandle> = cx
-                    .shared_handle()
-                    .and_then(|h| h.downcast().ok())
-                    .ok_or_else(|| RuntimeError::new("hook requires VM support"))?;
-                let handle = *handle;
-                let arg_kinds = classify_params(&handle, &callback);
+                let callback = <XurCallback as FromValue>::from_value(cx, callback)?;
 
                 #[cfg(target_arch = "x86_64")]
                 {
                     let mut hook = native_hook::install(
                         ptr.0 as *mut u8,
-                        native_hook::HookEntry::Callback {
-                            closure: callback,
-                            handle,
-                            arg_kinds,
-                        },
+                        native_hook::HookEntry::callback(callback),
                     )
                     .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
                     unsafe { hook.apply_hook() }
@@ -361,24 +350,13 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                     return Err(RuntimeError::new("`hook_args` takes a callback closure"));
                 };
                 let ptr = extract_ptr::<MethodPtr>(this)?;
-                let callback = callback.clone();
-
-                let handle: Box<xur_vm::SharedHandle> = cx
-                    .shared_handle()
-                    .and_then(|h| h.downcast().ok())
-                    .ok_or_else(|| RuntimeError::new("hook requires VM support"))?;
-                let handle = *handle;
-                let arg_kinds = classify_params(&handle, &callback);
+                let callback = <XurCallback as FromValue>::from_value(cx, callback)?;
 
                 #[cfg(target_arch = "x86_64")]
                 {
                     let mut hook = native_hook::install(
                         ptr.0 as *mut u8,
-                        native_hook::HookEntry::RewriteArgs {
-                            closure: callback,
-                            handle,
-                            arg_kinds,
-                        },
+                        native_hook::HookEntry::rewrite_args(callback),
                     )
                     .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
                     unsafe { hook.apply_hook() }

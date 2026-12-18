@@ -11,8 +11,8 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use xur_runtime::Value;
 use xur_runtime::convert::ConvertCx;
+use xur_runtime::{Value, XurCallback};
 
 // Managed-object and System.Decimal marshalling is only meaningful for the
 // CoreCLR method hooks (`hao-runtime` feature); the generic address/symbol hooks
@@ -30,8 +30,7 @@ use xur_std::decimal::XurDecimal;
 pub(crate) enum HookEntry {
     Capture(&'static AtomicUsize),
     Callback {
-        closure: Value,
-        handle: xur_vm::SharedHandle,
+        callback: XurCallback,
         arg_kinds: Vec<ArgKind>,
     },
     // Argument-rewriting hook. The callback's declared parameter types drive
@@ -40,10 +39,31 @@ pub(crate) enum HookEntry {
     // written back before the original runs. `arg_kinds[i]` is how parameter i
     // maps to the ABI. Fully generic: any arg rewrite lives in the callback.
     RewriteArgs {
-        closure: Value,
-        handle: xur_vm::SharedHandle,
+        callback: XurCallback,
         arg_kinds: Vec<ArgKind>,
     },
+}
+
+impl HookEntry {
+    /// A detour hook: `callback` gets the arguments, read by its declared
+    /// parameter types, and its `Option` result overrides the return value.
+    pub(crate) fn callback(callback: XurCallback) -> Self {
+        let arg_kinds = classify_params(&callback);
+        HookEntry::Callback {
+            callback,
+            arg_kinds,
+        }
+    }
+
+    /// An argument-rewriting hook: `callback` returns the (possibly changed)
+    /// arguments, which are written back before the original runs.
+    pub(crate) fn rewrite_args(callback: XurCallback) -> Self {
+        let arg_kinds = classify_params(&callback);
+        HookEntry::RewriteArgs {
+            callback,
+            arg_kinds,
+        }
+    }
 }
 
 /// How one hooked-method parameter is passed and converted, picked from the
@@ -64,16 +84,16 @@ pub(crate) enum ArgKind {
 /// Maps each declared parameter of `callback` to its ABI slot, from the xur type
 /// the parameter was written as. Native types are matched by registry id (robust
 /// vs the type's def-path string). Shared by `hook` and `hook_args`.
-pub(crate) fn classify_params(handle: &xur_vm::SharedHandle, callback: &Value) -> Vec<ArgKind> {
+fn classify_params(callback: &XurCallback) -> Vec<ArgKind> {
     // Resolve by the Rust shape, not a display name: a name match fails open
     // (a rename or a same-named type in another module → wrong id or None → the
     // arg silently classifies as `Int`), whereas the shape is the type's identity.
     #[cfg(feature = "hao-runtime")]
-    let managed_id = handle.registry().type_of_shape(ManagedObject::SHAPE);
+    let managed_id = callback.cx().registry().type_of_shape(ManagedObject::SHAPE);
     #[cfg(feature = "hao-runtime")]
-    let decimal_id = handle.registry().type_of_shape(XurDecimal::SHAPE);
-    handle
-        .callee_param_types(callback)
+    let decimal_id = callback.cx().registry().type_of_shape(XurDecimal::SHAPE);
+    callback
+        .param_types()
         .map(|types| {
             types
                 .iter()
@@ -142,11 +162,7 @@ impl HookEntry {
 /// the stack (past the saved registers) reads as zero.
 #[cfg(target_arch = "x86_64")]
 #[cfg_attr(not(feature = "hao-runtime"), allow(unused_variables))]
-fn marshal_in(
-    arg_kinds: &[ArgKind],
-    call: &hooking::Call<'_>,
-    handle: &xur_vm::SharedHandle,
-) -> Vec<Value> {
+fn marshal_in(arg_kinds: &[ArgKind], call: &hooking::Call<'_>, cx: &dyn ConvertCx) -> Vec<Value> {
     use hooking::ArgValue;
     arg_kinds
         .iter()
@@ -163,7 +179,7 @@ fn marshal_in(
                     Some(ArgValue::Ptr(p)) => p,
                     _ => 0,
                 };
-                into_value(handle, ManagedObject(p)).unwrap_or(Value::int(p as i64))
+                into_value(cx, ManagedObject(p)).unwrap_or(Value::int(p as i64))
             }
             #[cfg(feature = "hao-runtime")]
             (ArgKind::Decimal, arg) => {
@@ -171,7 +187,7 @@ fn marshal_in(
                     Some(ArgValue::IntPair(r)) => r,
                     _ => [0, 0],
                 };
-                into_value(handle, XurDecimal::from_dotnet_regs(regs)).unwrap_or(Value::Unit)
+                into_value(cx, XurDecimal::from_dotnet_regs(regs)).unwrap_or(Value::Unit)
             }
         })
         .collect()
@@ -189,7 +205,7 @@ fn marshal_out(
     inputs: &[Value],
     rets: &[Value],
     call: &hooking::Call<'_>,
-    handle: &xur_vm::SharedHandle,
+    cx: &dyn ConvertCx,
 ) {
     use hooking::ArgValue;
     for (i, &kind) in arg_kinds.iter().enumerate() {
@@ -205,12 +221,12 @@ fn marshal_out(
             (ArgKind::Float32, Value::Float(f)) => ArgValue::F32(f.as_f32()),
             (ArgKind::Float64, Value::Float(f)) => ArgValue::F64(f.as_f64()),
             #[cfg(feature = "hao-runtime")]
-            (ArgKind::Managed, v) => match from_value::<ManagedObject>(handle, v) {
+            (ArgKind::Managed, v) => match from_value::<ManagedObject>(cx, v) {
                 Ok(m) => ArgValue::Ptr(m.0),
                 Err(_) => continue,
             },
             #[cfg(feature = "hao-runtime")]
-            (ArgKind::Decimal, v) => match from_value::<XurDecimal>(handle, v) {
+            (ArgKind::Decimal, v) => match from_value::<XurDecimal>(cx, v) {
                 Ok(d) => ArgValue::IntPair(d.to_dotnet_regs()),
                 Err(_) => continue,
             },
@@ -257,13 +273,12 @@ fn dispatch_inner(entry: &HookEntry, call: &hooking::Call<'_>) -> hooking::Outco
             hooking::Outcome::Passthrough
         }
         HookEntry::Callback {
-            closure,
-            handle,
+            callback,
             arg_kinds,
         } => {
-            let args = marshal_in(arg_kinds, call, handle);
-            match handle.call_closure(closure, &args) {
-                Ok(val) => to_outcome(val, handle.lang()),
+            let args = marshal_in(arg_kinds, call, callback.cx());
+            match callback.call(&args) {
+                Ok(val) => to_outcome(val, callback.cx().lang()),
                 Err(e) => {
                     tracing::error!("hook callback error: {}", e.message());
                     hooking::Outcome::Passthrough
@@ -271,12 +286,11 @@ fn dispatch_inner(entry: &HookEntry, call: &hooking::Call<'_>) -> hooking::Outco
             }
         }
         HookEntry::RewriteArgs {
-            closure,
-            handle,
+            callback,
             arg_kinds,
         } => {
-            let call_args = marshal_in(arg_kinds, call, handle);
-            match handle.call_closure(closure, &call_args) {
+            let call_args = marshal_in(arg_kinds, call, callback.cx());
+            match callback.call(&call_args) {
                 Ok(ret) => {
                     // The callback returns the (possibly modified) values: a tuple
                     // for several params, or a single value for one.
@@ -284,7 +298,7 @@ fn dispatch_inner(entry: &HookEntry, call: &hooking::Call<'_>) -> hooking::Outco
                         Value::Tuple(items) => items.to_vec(),
                         other => vec![other],
                     };
-                    marshal_out(arg_kinds, &call_args, &rets, call, handle);
+                    marshal_out(arg_kinds, &call_args, &rets, call, callback.cx());
                 }
                 Err(e) => tracing::error!("hook_args callback error: {}", e.message()),
             }

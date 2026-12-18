@@ -23,7 +23,9 @@ mod unity;
 
 use xur_runtime::convert::{from_value, into_value};
 use xur_runtime::registry::{Context, ModuleBuilder, RawSig};
-use xur_runtime::{OptionalArg, Raise, Registry, RuntimeError, TypeDesc, Value, XurStr};
+use xur_runtime::{
+    FromValue, OptionalArg, Raise, Registry, RuntimeError, TypeDesc, Value, XurCallback, XurStr,
+};
 
 use hao_runtime::{MonoOptions, Runtime};
 
@@ -31,7 +33,7 @@ use super::managed::{
     self, Error, ObjAddr, PtrVal, RUNTIME, call_sig, extract_ptr, marshal_int_args,
     read_managed_string,
 };
-use super::native_hook::{self, classify_params};
+use super::native_hook;
 
 /// The embedded-Mono library names to try when a script calls `attach()` with
 /// no explicit path. Opening by bare name returns the instance Unity already
@@ -455,29 +457,14 @@ fn install_hook(
         return Err(RuntimeError::new("hook takes a callback closure"));
     };
     let ptr = extract_ptr::<MonoMethodPtr>(this)?;
-    let callback = callback.clone();
-
-    let handle: Box<xur_vm::SharedHandle> = cx
-        .shared_handle()
-        .and_then(|h| h.downcast().ok())
-        .ok_or_else(|| RuntimeError::new("hook requires VM support"))?;
-    let handle = *handle;
-    let arg_kinds = classify_params(&handle, &callback);
+    let callback = <XurCallback as FromValue>::from_value(cx, callback)?;
 
     #[cfg(target_arch = "x86_64")]
     {
         let entry = if rewrite_args {
-            native_hook::HookEntry::RewriteArgs {
-                closure: callback,
-                handle,
-                arg_kinds,
-            }
+            native_hook::HookEntry::rewrite_args(callback)
         } else {
-            native_hook::HookEntry::Callback {
-                closure: callback,
-                handle,
-                arg_kinds,
-            }
+            native_hook::HookEntry::callback(callback)
         };
         let mut hook = native_hook::install(ptr.0 as *mut u8, entry)
             .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
@@ -488,7 +475,7 @@ fn install_hook(
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
-        let _ = (ptr, callback, handle, arg_kinds, rewrite_args);
+        let _ = (ptr, callback, rewrite_args);
         Err(RuntimeError::new("hook only supported on x86_64"))
     }
 }
