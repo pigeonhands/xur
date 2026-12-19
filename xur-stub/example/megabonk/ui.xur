@@ -42,6 +42,12 @@ pub fn draw_combat(ui: gui::Ui, game: proxies::GameRuntime, state: proxies::UiSt
         game.skip_offers.set(new_skip_levelup);
     }
 
+    let esp = game.esp.get();
+    let new_esp = ui.checkbox(esp, "Show objective marker (box over exit/boss)");
+    if new_esp != esp {
+        game.esp.set(new_esp);
+    }
+
     match game.read_health() {
         Some(h) => {
             ui.separator();

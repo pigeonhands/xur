@@ -750,11 +750,19 @@ fn main() {}
 
     #[test]
     #[cfg(feature = "egui")]
-    fn egui_examples_compile() {
+    fn egui_overlay_example_compiles() {
         compile(
             "egui_overlay.xur",
             include_str!("../example/egui_overlay.xur"),
         );
+    }
+
+    // The Megabonk trainer draws the objective box with the typed Unity bindings
+    // (il2cpp-unity) onto the shape Canvas (overlay), so it needs all three
+    // surfaces registered to resolve.
+    #[test]
+    #[cfg(all(feature = "egui", feature = "il2cpp-unity", feature = "overlay"))]
+    fn megabonk_trainer_compiles() {
         compile_files(&[
             (
                 "megabonk/main.xur",

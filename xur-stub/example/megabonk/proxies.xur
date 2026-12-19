@@ -448,6 +448,15 @@ pub struct GameRuntime {
     freeze_timer: cell::Cell<bool>
     noclip: cell::Cell<bool>
     extended_zoom: cell::Cell<bool>
+    // Objective marker: an ESP box over the stage-progression interactable — the
+    // thing you activate to advance (a portal on normal stages, the boss spawner
+    // on boss stages). `esp` toggles it. Each instance is captured on its Awake
+    // and dropped on OnDestroy; `get_transform` (UnityEngine.Component) reads the
+    // captured object's world position each frame.
+    esp: cell::Cell<bool>
+    portal_instance: cell::Cell<il2cpp::Object>
+    boss_spawner_instance: cell::Cell<il2cpp::Object>
+    get_transform: il2cpp::Method
     pc_offset3rd_z_off: i64
     // RemoveWeapon() takes 0 params — clears all weapons at once
     remove_all_weapons_method: Option<il2cpp::Method>
@@ -545,6 +554,40 @@ impl GameRuntime {
             None
         });
 
+        // Track the stage-progression interactable — the thing you activate to
+        // advance. On normal stages that's an InteractablePortal; on boss stages,
+        // the InteractableBossSpawner. Both are BaseInteractable MonoBehaviours
+        // with no transform field, so capture the instance on Awake (dropped on
+        // OnDestroy, matched by address so a sibling's destruction can't wipe a
+        // live one) and read its world position via Component.get_transform.
+        let get_transform = rt.class("UnityEngine.CoreModule", "UnityEngine", "Component")?.method("get_transform", 0)?;
+
+        let portal_instance = cell::new(il2cpp::null());
+        let portal_class = rt.class("Assembly-CSharp", "", "InteractablePortal")?;
+        portal_class.method("Awake", 0)?.hook(|ctx| {
+            portal_instance.set(ctx.arg(0));
+            None
+        });
+        portal_class.method("OnDestroy", 0)?.hook(|ctx| {
+            if ctx.arg(0).address() == portal_instance.get().address() {
+                portal_instance.set(il2cpp::null());
+            }
+            None
+        });
+
+        let boss_spawner_instance = cell::new(il2cpp::null());
+        let boss_spawner_class = rt.class("Assembly-CSharp", "", "InteractableBossSpawner")?;
+        boss_spawner_class.method("Awake", 0)?.hook(|ctx| {
+            boss_spawner_instance.set(ctx.arg(0));
+            None
+        });
+        boss_spawner_class.method("OnDestroy", 0)?.hook(|ctx| {
+            if ctx.arg(0).address() == boss_spawner_instance.get().address() {
+                boss_spawner_instance.set(il2cpp::null());
+            }
+            None
+        });
+
         let no_max_level = HookState::default();
         let skip_offers = cell::new(false);
         let health_hooks = health.setup_hooks(None);
@@ -636,6 +679,10 @@ impl GameRuntime {
             freeze_timer: cell::new(false),
             noclip: cell::new(false),
             extended_zoom: cell::new(false),
+            esp: cell::new(false),
+            portal_instance,
+            boss_spawner_instance,
+            get_transform,
             pc_offset3rd_z_off,
             remove_all_weapons_method,
             weapons,
@@ -684,6 +731,26 @@ impl GameRuntime {
 
     fn in_game(self) -> bool {
         !self.player_obj().is_null()
+    }
+
+    /// The Transform of the stage-progression interactable the box tracks — the
+    /// portal you enter, or the boss spawner you activate, to advance — or `None`
+    /// when neither is currently in the scene.
+    pub fn objective_target(self) -> Option<il2cpp::Object> {
+        let interactable = self.progression_interactable()?;
+        let transform: il2cpp::Object = self.get_transform.invoke(interactable);
+        if transform.is_null() { return None; }
+        Some(transform)
+    }
+
+    // The live progression interactable: an InteractablePortal if one has spawned,
+    // otherwise an InteractableBossSpawner, else none.
+    fn progression_interactable(self) -> Option<il2cpp::Object> {
+        let portal = self.portal_instance.get();
+        if !portal.is_null() { return Some(portal); }
+        let spawner = self.boss_spawner_instance.get();
+        if !spawner.is_null() { return Some(spawner); }
+        None
     }
 
     fn inventory_obj(self) -> il2cpp::Object {

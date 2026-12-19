@@ -16,6 +16,7 @@
 
 use std::gui;
 use std::stub::il2cpp::unity::egui;
+use std::stub::il2cpp::bindings;
 use std::log;
 
 const proxies = std::import("./proxies.xur");
@@ -51,6 +52,26 @@ fn draw_inventory(ui: gui::Ui, game: proxies::GameRuntime, state: proxies::UiSta
 }
 
 // ---------------------------------------------------------------------------
+// Objective ESP box
+// ---------------------------------------------------------------------------
+
+// Draws a red box and label over the current objective (the stage portal, or
+// the boss) using the typed Unity bindings to project its world position to the
+// overlay. Returns Option so `?` bails out cleanly at each step — no runtime,
+// no objective, behind the camera, or the ESP toggle off — leaving the frame
+// untouched.
+fn draw_objective_box(ctx: gui::Ctx, rt: Option<proxies::GameRuntime>) -> Option<()> {
+    let game = rt?;
+    if !game.esp.get() || !game.in_game() { return None; }
+    let p = bindings::world_to_overlay(game.objective_target()?)?;
+    let canvas = ctx.canvas();
+    let red = egui::rgb(248, 81, 73);
+    canvas.rect(p.x - 24.0, p.y - 24.0, 48.0, 48.0, red, 2.0);
+    canvas.text(p.x - 24.0, p.y - 42.0, "OBJECTIVE", red, 13.0);
+    Some(())
+}
+
+// ---------------------------------------------------------------------------
 // Entry points
 // ---------------------------------------------------------------------------
 
@@ -78,8 +99,8 @@ fn stub_main() {
         }
         f1_down = f1;
 
-        if !visible { return; }
-
+        // Set up the runtime before the visibility gate so its hooks install and
+        // the objective box keeps drawing while the menu is hidden.
         if rt.is_none() && rt_error.is_none() {
             match proxies::GameRuntime::init() {
                 Ok(game) => { rt = Some(game); }
@@ -89,6 +110,10 @@ fn stub_main() {
                 }
             }
         }
+
+        draw_objective_box(ctx, rt);
+
+        if !visible { return; }
 
         ctx.window_sized("Megabonk Trainer", 380.0, |win| {
             match rt_error {
