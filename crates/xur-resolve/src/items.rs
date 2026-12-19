@@ -29,6 +29,9 @@ pub enum ItemRef {
         attrs: &'static [Attribute],
         /// For `#[repr(inttype)]` enum variants, the integer discriminant.
         repr_value: Option<i64>,
+        /// The type parameters of the struct, or of a variant's enum, which
+        /// the fields' types may name.
+        generics: &'static Generics,
     },
     /// An enum definition: its attributes (e.g. `#[try(unwrap = Ok)]`).
     Enum { attrs: &'static [Attribute] },
@@ -60,6 +63,7 @@ impl ItemIndex {
                 items: &mut self.items,
                 current_impl: None,
                 current_repr: None,
+                current_enum_generics: None,
             };
             indexer.visit_module(module.ast);
         }
@@ -130,6 +134,8 @@ struct Indexer<'a> {
     /// When inside a `#[repr(inttype)]` enum, the next auto-assigned
     /// discriminant value.
     current_repr: Option<i64>,
+    /// When inside an enum, its type parameters.
+    current_enum_generics: Option<&'static Generics>,
 }
 
 impl Indexer<'_> {
@@ -165,7 +171,7 @@ impl Visitor<'static> for Indexer<'_> {
                     module,
                 },
             ),
-            ItemKind::Struct(_, _, data) => {
+            ItemKind::Struct(_, generics, data) => {
                 let attrs = &item.attrs;
                 self.add(
                     item.id,
@@ -173,14 +179,17 @@ impl Visitor<'static> for Indexer<'_> {
                         data,
                         attrs,
                         repr_value: None,
+                        generics,
                     },
                 );
             }
-            ItemKind::Enum(..) => {
+            ItemKind::Enum(_, generics, _) => {
                 self.add(item.id, ItemRef::Enum { attrs: &item.attrs });
                 self.current_repr = find_repr_attr(&item.attrs);
+                self.current_enum_generics = Some(generics);
                 visit::walk_item(self, item);
                 self.current_repr = None;
+                self.current_enum_generics = None;
                 return;
             }
             ItemKind::Impl(imp) => {
@@ -220,6 +229,9 @@ impl Visitor<'static> for Indexer<'_> {
                 data,
                 attrs,
                 repr_value,
+                generics: self
+                    .current_enum_generics
+                    .expect("a variant is indexed inside its enum"),
             },
         );
         visit::walk_variant(self, variant);

@@ -45,6 +45,7 @@ mod analysis;
 mod codegen;
 mod devirtualize;
 mod event;
+mod guarded_variants;
 mod loops;
 mod param_checks;
 mod prune;
@@ -93,6 +94,14 @@ pub trait FnSource {
     /// instead of being misinferred as heap. Defaults to empty (no seeding); the
     /// VM overrides it.
     fn adt_field_types(&self, _ctor: u32) -> Vec<Option<xur_bytecode::RtType>> {
+        Vec::new()
+    }
+
+    /// For each field of the struct or variant `ctor`, which of its type's
+    /// parameters the field's type is, when it is a bare one (`Some(T)`'s
+    /// payload). A checked `Option<Game>` has a `Game` there. Defaults to
+    /// empty; the VM overrides it.
+    fn field_type_params(&self, _ctor: u32) -> Vec<Option<usize>> {
         Vec::new()
     }
 
@@ -237,6 +246,10 @@ impl FnSource for ClosureSource<'_> {
 
     fn adt_field_types(&self, ctor: u32) -> Vec<Option<RtType>> {
         self.outer.adt_field_types(ctor)
+    }
+
+    fn field_type_params(&self, ctor: u32) -> Vec<Option<usize>> {
+        self.outer.field_type_params(ctor)
     }
 
     fn field_type(&self, adt: u32, field: xur_span::Symbol) -> Option<RtType> {

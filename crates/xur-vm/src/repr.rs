@@ -24,7 +24,7 @@ impl Interp<'_> {
                     ))),
                 }
             }
-            (Value::Int(n), RtType::Adt { def, name }) => {
+            (Value::Int(n), RtType::Adt { def, name, .. }) => {
                 let program = self.shared.program();
                 let resolutions = program.resolutions();
                 let variants: Vec<DefId> = resolutions

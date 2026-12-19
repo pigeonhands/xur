@@ -17,7 +17,7 @@ pub use ir::{
 };
 pub use lower::lower;
 pub use signature::{FieldSig, FnSig, ParamSig, TypeSig, VariantSig, fn_signature};
-pub use types::{rt_type, type_def, type_name};
+pub use types::{field_type_param, rt_type, type_def, type_name};
 pub use xur_ast::{BinOpKind, UnOp};
 pub use xur_resolve::{FloatKind, IntKind, PrimTy};
 pub use xur_resolve::{ItemIndex, ItemRef};

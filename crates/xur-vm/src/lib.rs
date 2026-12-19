@@ -489,6 +489,25 @@ impl Shared {
             .collect()
     }
 
+    /// For each field of the struct or variant `ctor`, which of its type's
+    /// parameters the field's type is, when it is a bare one (`T`): the
+    /// fields a type argument (`Option<Game>`) checks.
+    fn field_type_params(&self, ctor: DefId) -> Vec<Option<usize>> {
+        let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(xur_resolve::ItemRef::Ctor { data, generics, .. }) = items.get(ctor) else {
+            return Vec::new();
+        };
+        let fields: &[xur_ast::FieldDef] = match data {
+            xur_ast::VariantData::Struct(fields) | xur_ast::VariantData::Tuple(fields) => fields,
+            xur_ast::VariantData::Unit => &[],
+        };
+        let program = self.program();
+        fields
+            .iter()
+            .map(|field| xur_bytecode::field_type_param(program.resolutions(), generics, &field.ty))
+            .collect()
+    }
+
     fn tracing(&self) -> bool {
         self.tracing.load(Ordering::Relaxed)
     }
@@ -697,6 +716,10 @@ impl xur_jit::FnSource for JitFns<'_> {
 
     fn adt_field_types(&self, ctor: u32) -> Vec<Option<xur_bytecode::RtType>> {
         self.0.field_types(DefId::from_u32(ctor)).into_vec()
+    }
+
+    fn field_type_params(&self, ctor: u32) -> Vec<Option<usize>> {
+        self.0.field_type_params(DefId::from_u32(ctor))
     }
 
     fn method(&self, adt: u32, method: Symbol) -> Option<u32> {

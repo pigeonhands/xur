@@ -4360,6 +4360,25 @@ fn a_closure_returning_its_captured_variable_keeps_it() {
 }
 
 #[test]
+fn a_type_argument_checks_the_fields_of_its_parameter() {
+    let ok = run(
+        "struct Game { gold: i64 }
+         struct W<T> { v: T, n: i64 }
+         fn f(o: Option<Game>) -> i64 { match o { Some(g) => g.gold, None => 0 } }
+         fn w(x: W<u8>) -> u8 { x.v }
+         fn main() {
+             std::io::println(\"{} {} {}\", f(Some(Game { gold: 3 })), f(None), w(W { v: 7, n: 1 }));
+         }",
+    );
+    assert_eq!(ok, Ok("3 0 7\n".to_string()));
+    let err = run("struct Game { gold: i64 }
+         fn f(o: Option<Game>) -> i64 { 0 }
+         fn main() { f(Some(5)); }")
+    .unwrap_err();
+    assert!(err.contains("expected `Option<Game>`"), "{err}");
+}
+
+#[test]
 fn an_integer_literal_takes_the_type_it_meets() {
     let src = r#"
         use std::assert;

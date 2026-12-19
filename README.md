@@ -185,6 +185,11 @@ let wide = data as [i64];          // a converted copy
 
 An empty list, or one of integer literals, waits: the first item added or
 list type written for it decides its type.
+
+A struct's or enum's type arguments are checked too: `o: Option<Game>`
+takes `Some(game)` or `None`, but not `Some(5)`. The check looks at the
+fields written as a bare type parameter (`Some(T)`'s payload), so it costs
+as much as the written type is deep, whatever the value holds.
 [`example/lang/typed_lists.xur`](example/lang/typed_lists.xur) has the rules.
 
 ### Modules are values
@@ -822,7 +827,8 @@ and shifts, `f64` arithmetic and comparisons, control flow (loops, branches),
 and direct calls to statically-known functions — including self- and mutual
 recursion, compiled as direct native calls. A method call on a value declared as
 a struct or enum (`game.bonus()` with `game: Game`) is such a direct call too,
-when the type has that method and it isn't generic. On a tight integer loop that's
+when the type has that method and it isn't generic, and so is one on a
+`match` arm's payload: with `o: Option<Game>`, `Some(game) => game.bonus()`. On a tight integer loop that's
 ~100×+ faster than interpreting, and recursive `fib` runs native too (see
 `benchmark/jit/`). Heap values (strings, lists, structs, enums) compile as
 opaque values passed back to the VM. A closure's body compiles once it is hot,

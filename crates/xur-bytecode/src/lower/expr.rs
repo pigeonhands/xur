@@ -316,7 +316,11 @@ impl Lowerer<'_> {
                     self.emit(
                         InstKind::TypeLiteral {
                             dst,
-                            ty: RtType::Adt { def, name },
+                            ty: RtType::Adt {
+                                def,
+                                name,
+                                args: Vec::new(),
+                            },
                         },
                         span,
                     );
@@ -340,7 +344,11 @@ impl Lowerer<'_> {
                 self.emit(
                     InstKind::TypeLiteral {
                         dst,
-                        ty: RtType::Adt { def, name },
+                        ty: RtType::Adt {
+                            def,
+                            name,
+                            args: Vec::new(),
+                        },
                     },
                     span,
                 );

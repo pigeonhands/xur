@@ -154,7 +154,11 @@ impl Context for Interp<'_> {
     fn try_cast(&self, value: &Value, target: DefId) -> RunResult<Value> {
         let program = self.shared.program();
         let name = program.resolutions().def_path(target);
-        let ty = xur_bytecode::RtType::Adt { def: target, name };
+        let ty = xur_bytecode::RtType::Adt {
+            def: target,
+            name,
+            args: Vec::new(),
+        };
         match self.check_type(value, &ty)? {
             Some(coerced) => Ok(coerced),
             None => Ok(value.clone()),

@@ -256,7 +256,7 @@ fn match_tests_each_arm() {
         ),
         "fn f (captures: 0, params: 1, registers: 7)
   bb0:
-    check r0: Option
+    check r0: Option<i64>
     r2 = r0 is Option::Some
     branch r2 ? bb3 : bb2
   bb1:
@@ -288,7 +288,7 @@ fn try_returns_errors_early() {
         ),
         "fn f (captures: 0, params: 1, registers: 7)
   bb0:
-    check r0: Result
+    check r0: Result<i64, i64>
     r1, r2 = try_unwrap r0
     branch r1 ? bb1 : bb2
   bb1:
@@ -300,7 +300,7 @@ fn try_returns_errors_early() {
     r4 = 1
     r5 = r3 + r4
     r6 = Result::Ok(r5)
-    check r6: Result
+    check r6: Result<i64, i64>
     return r6",
     );
 }

@@ -20,10 +20,14 @@ pub enum RtType {
     /// knows its element type, so a check compares that rather than the
     /// elements, in time independent of the list's length.
     List(Box<RtType>),
-    /// A struct or enum defined in Xur, by its definition.
+    /// A struct or enum defined in Xur, by its definition, with the type
+    /// arguments written for its type parameters (`Option<Game>`), each
+    /// checked against the fields of that parameter's type. Empty when
+    /// none are written or none can be checked.
     Adt {
         def: DefId,
         name: String,
+        args: Vec<RtType>,
     },
     Native {
         id: NativeTypeId,
@@ -50,6 +54,10 @@ impl std::fmt::Display for RtType {
             }
             Self::Ptr => f.write_str("*_"),
             Self::List(elem) => write!(f, "[{elem}]"),
+            Self::Adt { name, args, .. } if !args.is_empty() => {
+                let args: Vec<_> = args.iter().map(ToString::to_string).collect();
+                write!(f, "{name}<{}>", args.join(", "))
+            }
             Self::Adt { name, .. } | Self::Native { name, .. } => f.write_str(name),
             Self::Fn { params, ret } => {
                 let params: Vec<_> = params.iter().map(ToString::to_string).collect();

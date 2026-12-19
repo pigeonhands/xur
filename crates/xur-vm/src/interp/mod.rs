@@ -758,6 +758,7 @@ impl<'s> Interp<'s> {
             let ty = xur_bytecode::RtType::Adt {
                 def: expected_def,
                 name,
+                args: Vec::new(),
             };
             match self.check_type(arg, &ty) {
                 Ok(Some(coerced)) => *arg = coerced,

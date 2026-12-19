@@ -1906,3 +1906,65 @@ differential!(
         std::io::println("{}", last);
     }"#
 );
+
+// ---- type arguments ----------------------------------------------------------
+
+differential!(
+    a_matched_payload_has_its_type_argument,
+    ["total", "Game::bonus"],
+    "1500 0 30 -1 10\n",
+    r#"
+    // `o: Option<Game>` is checked down to the payload, so `game` in the
+    // `Some` arm is a `Game` and `game.bonus()` a direct call.
+    struct Game { gold: i64 }
+    impl Game { fn bonus(self) -> i64 { self.gold * 2 } }
+    #[jit(always)]
+    fn total(o: Option<Game>) -> i64 {
+        let t = 0;
+        for i in 0..100 { t = t + match o { Some(game) => game.bonus() + game.gold, None => 0 }; }
+        t
+    }
+    #[jit(always)]
+    fn either(r: Result<Game, str>) -> i64 {
+        match r { Ok(game) => game.bonus(), Err(e) => -1 }
+    }
+    #[jit(always)]
+    fn nested(o: Option<Option<Game>>) -> i64 {
+        match o { Some(Some(game)) => game.bonus(), Some(None) => 1, None => 0 }
+    }
+    fn main() {
+        let g = Game { gold: 5 };
+        std::io::println("{} {} {} {} {}", total(Some(g)), total(None),
+            either(Ok(Game { gold: 15 })), either(Err("no")), nested(Some(Some(g))));
+    }"#
+);
+
+differential!(
+    a_list_typed_from_its_items_meets_a_type_argument,
+    ["first"],
+    "7\n",
+    r#"
+    // The list's element type comes from its items (`Option`); a written
+    // `[Option<Game>]` accepts it, so an element isn't trusted to hold a Game.
+    struct Game { gold: i64 }
+    impl Game { fn bonus(self) -> i64 { self.gold + 2 } }
+    #[jit(always)]
+    fn first(xs: [Option<Game>]) -> i64 {
+        match xs[0] { Some(game) => game.bonus(), None => 0 }
+    }
+    fn main() {
+        let xs = [Some(Game { gold: 5 })];
+        std::io::println("{}", first(xs));
+    }"#
+);
+
+differential!(
+    a_payload_of_the_wrong_type_raises,
+    ["gold"],
+    "",
+    r#"
+    struct Game { gold: i64 }
+    #[jit(always)]
+    fn gold(o: Option<Game>) -> i64 { match o { Some(g) => g.gold, None => 0 } }
+    fn main() { std::io::println("{}", gold(Some(5))); }"#
+);

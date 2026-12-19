@@ -180,6 +180,7 @@ impl Interp<'_> {
                 RtType::Adt {
                     def: tdef,
                     name: program.resolutions().def_path(tdef),
+                    args: Vec::new(),
                 }
             }
             Value::Native(o) => RtType::Native {

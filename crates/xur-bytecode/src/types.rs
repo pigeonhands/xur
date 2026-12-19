@@ -21,6 +21,7 @@ fn rt_type_or_any(resolutions: &Resolutions, ty: &Ty) -> RtType {
             Some(&Res::Def(DefKind::Struct | DefKind::Enum, def)) => RtType::Adt {
                 def,
                 name: resolutions.def_path(def),
+                args: type_args(resolutions, path),
             },
             Some(&Res::Def(DefKind::NativeType(id), def)) => RtType::Native {
                 id,
@@ -50,6 +51,46 @@ fn rt_type_or_any(resolutions: &Resolutions, ty: &Ty) -> RtType {
         TyKind::Record => RtType::Prim(PrimTy::Record),
         TyKind::Infer | TyKind::Err => RtType::Any,
     }
+}
+
+/// The checks for the type arguments written on `path` (`Option<Game>`),
+/// empty when there are none or none of them can be checked.
+fn type_args(resolutions: &Resolutions, path: &xur_ast::Path) -> Vec<RtType> {
+    let args: Vec<RtType> = path
+        .segments
+        .last()
+        .and_then(|segment| segment.args.as_ref())
+        .map(|args| {
+            args.args
+                .iter()
+                .map(|ty| rt_type_or_any(resolutions, ty))
+                .collect()
+        })
+        .unwrap_or_default();
+    if args.iter().all(|ty| *ty == RtType::Any) {
+        Vec::new()
+    } else {
+        args
+    }
+}
+
+/// Which of `generics`' type parameters `field_ty` names, if it is a bare
+/// type parameter (`T`): the field a type argument checks.
+pub fn field_type_param(
+    resolutions: &Resolutions,
+    generics: &xur_ast::Generics,
+    field_ty: &Ty,
+) -> Option<usize> {
+    let TyKind::Path(path) = &field_ty.kind else {
+        return None;
+    };
+    let Some(&Res::Def(DefKind::TyParam, param)) = resolutions.res.get(&path.id) else {
+        return None;
+    };
+    generics
+        .params
+        .iter()
+        .position(|declared| resolutions.node_defs.get(&declared.id) == Some(&param))
 }
 
 pub(crate) fn prim_rt_type(prim: PrimTy) -> RtType {

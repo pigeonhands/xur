@@ -130,7 +130,7 @@ impl Interp<'_> {
                 _ => None,
             });
         }
-        let RtType::Adt { def, name } = ty else {
+        let RtType::Adt { def, name, .. } = ty else {
             return Ok(None);
         };
         let option_def = self.shared.option_def();
@@ -248,14 +248,14 @@ impl Interp<'_> {
                         .zip(items.iter())
                         .all(|(ty, item)| self.has_type(item, ty))
             }
-            (RtType::Adt { def, .. }, Value::Adt(adt)) => {
+            (RtType::Adt { def, args, .. }, Value::Adt(adt)) => {
                 let program = self.shared.program();
                 let ctor = program.resolutions().defs.get(adt.ctor);
                 let ty = match ctor.kind {
                     DefKind::Variant => ctor.parent,
                     _ => Some(adt.ctor),
                 };
-                ty == Some(*def)
+                ty == Some(*def) && (args.is_empty() || self.fields_have_type_args(adt, args))
             }
             (RtType::Native { id, .. }, Value::Native(object)) => object.ty == *id,
             (RtType::Native { id, .. }, Value::NativeEnum(ne)) => ne.object.ty == *id,
@@ -266,6 +266,20 @@ impl Interp<'_> {
             ) => true,
             _ => false,
         }
+    }
+
+    /// Whether each field of `adt` whose type is one of its type's
+    /// parameters (`Some(T)`'s payload) has that parameter's argument in
+    /// `args`. Only bare parameters are checked, so the cost follows the
+    /// written type, not the size of the value.
+    fn fields_have_type_args(&self, adt: &xur_runtime::Adt, args: &[RtType]) -> bool {
+        let params = self.shared.field_type_params(adt.ctor);
+        params.iter().zip(adt.fields.iter()).all(|(param, field)| {
+            match param.and_then(|param| args.get(param)) {
+                Some(arg) => self.has_type(field, arg),
+                None => true,
+            }
+        })
     }
 
     /// Whether `value` is of the primitive type `p`. Exhaustive over `PrimTy`

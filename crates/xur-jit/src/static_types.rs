@@ -52,10 +52,18 @@ pub(crate) fn declared_types(
     }
     // A copy can come before its source's definition in block order (a loop
     // back edge), so repeat until nothing changes.
+    let variants = crate::guarded_variants::guarded_variants(function);
     loop {
         let mut changed = false;
-        for inst in function.blocks.iter().flat_map(|block| &block.insts) {
-            for (dst, ty) in definition(&inst.kind, &types, source) {
+        let positioned = function.blocks.iter().enumerate().flat_map(|(block, b)| {
+            b.insts
+                .iter()
+                .enumerate()
+                .map(move |(index, inst)| ((block, index), inst))
+        });
+        for (position, inst) in positioned {
+            let variant = variants.get(&position).copied();
+            for (dst, ty) in definition(&inst.kind, &types, source, variant) {
                 let merged = match (&types[dst], ty) {
                     (Declared::Unseen, ty) => ty,
                     (Declared::Known(a), Declared::Known(b)) if *a == b => continue,
@@ -89,6 +97,7 @@ fn definition(
     inst: &InstKind,
     types: &[Declared],
     source: &dyn FnSource,
+    variant: Option<u32>,
 ) -> Vec<(usize, Declared)> {
     let of = |reg: &xur_bytecode::Reg| types[reg.0 as usize].clone();
     let known = |ty: Option<RtType>| match ty {
@@ -136,8 +145,10 @@ fn definition(
         InstKind::Index { dst, base, index } => {
             let ty = match (of(base), of(index)) {
                 // An element: the index is an integer, not a range.
+                // A list's element type is checked as written only down to
+                // each struct's or enum's definition, not its type arguments.
                 (Declared::Known(RtType::List(elem)), Declared::Known(RtType::Prim(_))) => {
-                    known(Some(*elem))
+                    known(Some(without_type_args(*elem)))
                 }
                 (Declared::Unseen, _) | (_, Declared::Unseen) => Declared::Unseen,
                 _ => Declared::Unknown,
@@ -162,6 +173,23 @@ fn definition(
             ),
         ),
         InstKind::Const { dst, value } => (dst.0 as usize, constant_type(value)),
+        // An element of a tuple, or a field of a struct or of the variant a
+        // `match` arm tested (see `guarded_variants`).
+        InstKind::Project { dst, value, index } => {
+            let index = *index as usize;
+            let ty = match of(value) {
+                Declared::Known(RtType::Tuple(items)) => known(items.get(index).cloned()),
+                Declared::Known(RtType::Adt { def, args, .. }) => known(projected_field(
+                    source,
+                    variant.unwrap_or(def.as_u32()),
+                    index,
+                    &args,
+                )),
+                Declared::Unseen => Declared::Unseen,
+                Declared::Known(_) | Declared::Unknown => Declared::Unknown,
+            };
+            (dst.0 as usize, ty)
+        }
         // `coerce r: T` converts `r` in place.
         InstKind::CheckType {
             value,
@@ -175,6 +203,40 @@ fn definition(
                 .collect();
         }
     }]
+}
+
+/// The declared type of field `index` of the struct or variant `ctor`, in a
+/// value whose type has the arguments `args`: a field of type `T` has `T`'s
+/// argument.
+fn projected_field(
+    source: &dyn FnSource,
+    ctor: u32,
+    index: usize,
+    args: &[RtType],
+) -> Option<RtType> {
+    let param = source.field_type_params(ctor).get(index).copied().flatten();
+    match param {
+        Some(param) => args.get(param).cloned(),
+        None => source.adt_field_types(ctor).get(index).cloned().flatten(),
+    }
+}
+
+/// `ty` with every struct's and enum's type arguments dropped.
+fn without_type_args(ty: RtType) -> RtType {
+    match ty {
+        RtType::Adt { def, name, .. } => RtType::Adt {
+            def,
+            name,
+            args: Vec::new(),
+        },
+        RtType::List(elem) => RtType::List(Box::new(without_type_args(*elem))),
+        RtType::Tuple(items) => RtType::Tuple(items.into_iter().map(without_type_args).collect()),
+        RtType::Fn { params, ret } => RtType::Fn {
+            params: params.into_iter().map(without_type_args).collect(),
+            ret: Box::new(without_type_args(*ret)),
+        },
+        RtType::Prim(_) | RtType::Any | RtType::Unit | RtType::Native { .. } | RtType::Ptr => ty,
+    }
 }
 
 /// Every register `inst` writes. Exhaustive on purpose: a register written by

@@ -53,7 +53,7 @@ fn reachable_blocks(function: &Function) -> Vec<bool> {
 }
 
 /// The blocks `term` can jump to.
-fn successors(term: &Terminator) -> Vec<usize> {
+pub(crate) fn successors(term: &Terminator) -> Vec<usize> {
     match term {
         Terminator::Goto(target) => vec![target.0 as usize],
         Terminator::Branch {
