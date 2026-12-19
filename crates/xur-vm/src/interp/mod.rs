@@ -2,10 +2,12 @@
 
 #[cfg(feature = "jit")]
 pub(crate) mod closure_jit;
+mod def_cache;
 mod exec;
 #[cfg(feature = "jit")]
 pub(crate) mod jit_abi;
 
+use def_cache::DefCache;
 use exec::constant_to_value;
 
 use std::cell::{Cell, RefCell};
@@ -60,13 +62,12 @@ pub(crate) struct Interp<'s> {
     /// `Vec` per call. Calls form a LIFO stack on one interpreter, so this
     /// bounds register-file allocations by recursion depth, not call count.
     reg_pool: Vec<Vec<Value>>,
-    /// One-entry cache of the most recently looked-up lowered function, so a
-    /// hot or recursive call to the same `def` skips the `shared.code`
-    /// RwLock + HashMap each time (100% hit for self-recursion / tight loops).
-    code_cache: Option<(DefId, Arc<Function>)>,
-    /// One-entry cache of the most recent `maybe_decorated` result, to skip the
-    /// `decorated` Mutex + HashMap for a repeated `Def` of the same function.
-    decorated_cache: Option<(DefId, Value)>,
+    /// Recently looked-up lowered functions, so a hot call skips the
+    /// `shared.code` RwLock + HashMap, also when it alternates callees.
+    code_cache: DefCache<Arc<Function>>,
+    /// Recent `maybe_decorated` results, to skip the `decorated` Mutex +
+    /// HashMap for a repeated call or `Def` of a function.
+    decorated_cache: DefCache<Value>,
     /// One-entry cache of the most recent struct/variant's named fields, so
     /// repeated field access to the same type skips the `shared.items` RwLock +
     /// HashMap (100% hit for a tight loop over one struct). The slice is
@@ -209,8 +210,8 @@ impl<'s> Interp<'s> {
             try_trail: Vec::new(),
             last_regs: None,
             reg_pool: Vec::new(),
-            code_cache: None,
-            decorated_cache: None,
+            code_cache: DefCache::new(),
+            decorated_cache: DefCache::new(),
             field_cache: Cell::new(None),
             field_type_cache: RefCell::new(None),
             #[cfg(feature = "jit")]
@@ -249,13 +250,11 @@ impl<'s> Interp<'s> {
 
     /// The lowered code for `def`, via a one-entry cache over `shared.code`.
     fn code(&mut self, def: DefId) -> RunResult<Arc<Function>> {
-        if let Some((cached, function)) = &self.code_cache
-            && *cached == def
-        {
+        if let Some(function) = self.code_cache.get(def) {
             return Ok(Arc::clone(function));
         }
         let function = self.shared.code(def)?;
-        self.code_cache = Some((def, Arc::clone(&function)));
+        self.code_cache.insert(def, Arc::clone(&function));
         Ok(function)
     }
 
@@ -592,13 +591,11 @@ impl<'s> Interp<'s> {
 
     /// Returns the function value for `def`, applying decorators if present.
     fn maybe_decorated(&mut self, def: DefId) -> RunResult<Value> {
-        if let Some((cached, value)) = &self.decorated_cache
-            && *cached == def
-        {
+        if let Some(value) = self.decorated_cache.get(def) {
             return Ok(value.clone());
         }
         if let Some(value) = lock(&self.shared.decorated).get(&def) {
-            self.decorated_cache = Some((def, value.clone()));
+            self.decorated_cache.insert(def, value.clone());
             return Ok(value.clone());
         }
         let function = self.code(def)?;
@@ -608,7 +605,7 @@ impl<'s> Interp<'s> {
             // function skip the Mutex + lookup entirely.
             let value = Value::Fn(def);
             lock(&self.shared.decorated).insert(def, value.clone());
-            self.decorated_cache = Some((def, value.clone()));
+            self.decorated_cache.insert(def, value.clone());
             return Ok(value);
         }
         let mut value = Value::Fn(def);
