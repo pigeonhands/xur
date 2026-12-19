@@ -1,0 +1,35 @@
+// Call benchmark: stresses the fixed cost of a call, not its body. Each
+// iteration makes three calls to small functions: two with typed integer
+// parameters and one taking a struct, alternating callees as real code does.
+//
+// Kept modular so the running sum stays within i64 (matching Python, whose ints
+// are arbitrary-precision): this compares call speed, not numerics.
+use std::io;
+
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+fn add(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+fn twice(a: i64) -> i64 {
+    a * 2
+}
+
+fn norm(p: Point) -> i64 {
+    p.x + p.y
+}
+
+fn main() {
+    let p = Point { x: 3, y: 4 };
+    let i = 0;
+    let sum = 0;
+    while i < 2000000 {
+        sum = (sum + add(i, 1) + twice(i) + norm(p)) % 1000000007;
+        i = i + 1;
+    }
+    io::println("sum = {}", sum);
+}
