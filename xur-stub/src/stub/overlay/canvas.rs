@@ -25,7 +25,7 @@ static DRAW: Mutex<Option<CanvasDraw>> = Mutex::new(None);
 /// Positions and sizes are in points, which the overlay's scale applies to.
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-struct Canvas(usize);
+pub(crate) struct Canvas(usize);
 
 // SAFETY: a Canvas only points at the frame's egui::Context while the render
 // thread waits for the script (see the module docs); egui::Context is itself
@@ -34,7 +34,7 @@ unsafe impl Send for Canvas {}
 unsafe impl Sync for Canvas {}
 
 impl Canvas {
-    fn new(ctx: &egui::Context) -> Self {
+    pub(crate) fn new(ctx: &egui::Context) -> Self {
         Self(ctx as *const egui::Context as usize)
     }
 
@@ -99,30 +99,38 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> egui::Rect {
     )
 }
 
+/// Registers the shape vocabulary — `Color`, `rgb`/`rgba`, and the [`Canvas`]
+/// type with its drawing methods — into `m`. Shared by this runga overlay and
+/// the Unity egui overlay ([`crate::stub::il2cpp::unity::egui`]), which each hand
+/// a script a `Canvas` on its own frame's egui context.
+pub(crate) fn register_shapes(m: &mut ModuleBuilder<'_>) {
+    m.ty::<Color>();
+    m.named_function(
+        "rgb",
+        &["red", "green", "blue"],
+        |red: i64, green: i64, blue: i64| Color {
+            red: channel(red),
+            green: channel(green),
+            blue: channel(blue),
+            alpha: 255,
+        },
+    );
+    m.named_function(
+        "rgba",
+        &["red", "green", "blue", "alpha"],
+        |red: i64, green: i64, blue: i64, alpha: i64| Color {
+            red: channel(red),
+            green: channel(green),
+            blue: channel(blue),
+            alpha: channel(alpha),
+        },
+    );
+    register_canvas(m);
+}
+
 pub(super) fn register(registry: &Registry) {
     registry.lazy_module("std::stub::overlay", |m| {
-        m.ty::<Color>();
-        m.named_function(
-            "rgb",
-            &["red", "green", "blue"],
-            |red: i64, green: i64, blue: i64| Color {
-                red: channel(red),
-                green: channel(green),
-                blue: channel(blue),
-                alpha: 255,
-            },
-        );
-        m.named_function(
-            "rgba",
-            &["red", "green", "blue", "alpha"],
-            |red: i64, green: i64, blue: i64, alpha: i64| Color {
-                red: channel(red),
-                green: channel(green),
-                blue: channel(blue),
-                alpha: channel(alpha),
-            },
-        );
-        register_canvas(m);
+        register_shapes(m);
         register_draw(m);
     });
 }

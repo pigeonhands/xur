@@ -164,6 +164,11 @@ pub(crate) fn register(registry: &Registry) {
 
         register_run(m);
 
+        // The shape vocabulary (Color, rgb/rgba, Canvas) is shared with the runga
+        // overlay; here it paints on this frame's Unity egui context.
+        #[cfg(feature = "overlay")]
+        crate::stub::overlay::canvas::register_shapes(m);
+
         m.function("frame_count", || -> i64 {
             BRIDGE.get().map_or(0, |b| b.frames.load(Ordering::Relaxed)) as i64
         });
@@ -174,6 +179,15 @@ pub(crate) fn register(registry: &Registry) {
             // overlay egui `key` and the `if f1 && !f1_down` toggle pattern.
             parse_keycode(&name).is_some_and(|code| input::key(code).unwrap_or(false))
         });
+        // A Canvas on this frame's context, for shapes under every egui window
+        // (ESP boxes, labels). Valid only during the draw callback.
+        #[cfg(feature = "overlay")]
+        ty.method(
+            "canvas",
+            |ctx: &EguiCtx| -> crate::stub::overlay::canvas::Canvas {
+                crate::stub::overlay::canvas::Canvas::new(ctx.ctx())
+            },
+        );
     });
 }
 

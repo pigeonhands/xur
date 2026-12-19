@@ -1,4 +1,4 @@
-mod canvas;
+pub(crate) mod canvas;
 mod egui;
 
 use xur_runtime::Registry;
