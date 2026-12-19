@@ -4412,3 +4412,75 @@ fn an_integer_literal_that_does_not_fit_its_operand_raises() {
     let err = run(src).unwrap_err();
     assert!(err.contains("expected `u8`, found 300"), "{err}");
 }
+
+// Frames run in windows of one register stack; these exercise its edges.
+
+#[test]
+fn deep_recursion_crosses_register_stack_chunks() {
+    // Each frame holds a few dozen registers, so 400 levels span several
+    // 4096-register chunks; every caller's registers must survive its callees.
+    let out = run(r#"
+        fn down(n: i64, tag: str) -> i64 {
+            let a = n + 1; let b = a * 2; let c = b - a; let d = c + n;
+            let s = tag + "!";
+            if n == 0 { return s.len(); }
+            let below = down(n - 1, tag);
+            below + d - c
+        }
+        fn main() { std::io::println("{}", down(400, "x")); }
+    "#)
+    .unwrap();
+    assert_eq!(out.trim(), "80202");
+}
+
+#[test]
+fn a_closure_mutating_a_capture_in_a_loop() {
+    let out = run(r#"
+        fn main() {
+            let total = 0;
+            // The closure keeps its own copy of `total` between calls.
+            let add = |x| { total = total + x; total };
+            let i = 0;
+            let last = 0;
+            while i < 10 { last = add(i); i = i + 1; }
+            std::io::println("{}", last);
+        }
+    "#)
+    .unwrap();
+    assert_eq!(out.trim(), "45");
+}
+
+#[test]
+fn a_native_callback_recursing_into_the_vm() {
+    // `map` calls back into the VM, which recurses and maps again.
+    let out = run(r#"
+        fn depth(n: i64) -> i64 {
+            if n == 0 { return 0; }
+            [n].map(|x| depth(x - 1) + 1)[0]
+        }
+        fn main() { std::io::println("{}", depth(50)); }
+    "#)
+    .unwrap();
+    assert_eq!(out.trim(), "50");
+}
+
+#[test]
+fn an_error_deep_in_calls_leaves_the_caller_running() {
+    // An error raised many frames down unwinds through every window; calls
+    // made afterwards still find their registers intact.
+    let out = run(r#"
+        fn fail(n: i64) -> Result<i64> {
+            if n == 0 { return Err("bottom"); }
+            let r = fail(n - 1)?;
+            Ok(r + 1)
+        }
+        fn main() {
+            let kept = "kept";
+            let r = fail(30);
+            let again = fail(5);
+            std::io::println("{} {} {}", r.is_err(), again.is_err(), kept);
+        }
+    "#)
+    .unwrap();
+    assert_eq!(out.trim(), "true true kept");
+}

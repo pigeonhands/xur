@@ -6,9 +6,11 @@ mod def_cache;
 mod exec;
 #[cfg(feature = "jit")]
 pub(crate) mod jit_abi;
+mod stack;
 
 use def_cache::DefCache;
 use exec::constant_to_value;
+use stack::{RegisterStack, Window};
 
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
@@ -55,13 +57,9 @@ pub(crate) struct Interp<'s> {
     /// call depth each fired at, innermost first. Only recorded while the
     /// program's tracing is on; read if an error reaches `main`.
     try_trail: Vec<(usize, Span)>,
-    /// Registers from the last completed `run`, so `call_closure` can write
-    /// back mutated captures.
-    last_regs: Option<Vec<Value>>,
-    /// Freed register files, reused across calls instead of allocating a fresh
-    /// `Vec` per call. Calls form a LIFO stack on one interpreter, so this
-    /// bounds register-file allocations by recursion depth, not call count.
-    reg_pool: Vec<Vec<Value>>,
+    /// The registers of every running frame: a call opens a window at the
+    /// top and closes it on return.
+    stack: RegisterStack,
     /// Recently looked-up lowered functions, so a hot call skips the
     /// `shared.code` RwLock + HashMap, also when it alternates callees.
     code_cache: DefCache<Arc<Function>>,
@@ -106,7 +104,7 @@ pub(crate) struct Interp<'s> {
 /// The registers of a running function.
 struct Frame<'f> {
     function: &'f Function,
-    regs: Vec<Value>,
+    regs: Window,
     type_args: Vec<TypeRef>,
 }
 
@@ -117,7 +115,7 @@ impl Frame<'_> {
         debug_assert!(idx < self.regs.len(), "register r{idx} out of range");
         // SAFETY: the bytecode lowerer sizes `function.registers` to cover every
         // `Reg` it emits, and `regs` is allocated to exactly that length (see
-        // `Interp::take_regs` / `run`), so `idx` is always in bounds. Bounds-
+        // `RegisterStack::push` opens exactly that many), so `idx` is always in bounds. Bounds-
         // checked indexing here was ~69% of a tight loop's time.
         unsafe { self.regs.get_unchecked(idx) }
     }
@@ -171,12 +169,12 @@ impl Frame<'_> {
 }
 
 /// What one call into the VM from native code leaves for the next on the same
-/// thread (each runs in a fresh [`Interp`]): register files to reuse and, for
+/// thread (each runs in a fresh [`Interp`]): its register stack to reuse and, for
 /// the VM it ran in, the settled decisions about closures, so a callback
 /// doesn't consult the shared table on every call.
 #[derive(Default)]
 pub(crate) struct CallPool {
-    regs: Vec<Vec<Value>>,
+    stack: RegisterStack,
     /// Keyed by closure body address, so only valid in the VM they came from.
     #[cfg(feature = "jit")]
     closure_jit: Option<(
@@ -187,11 +185,11 @@ pub(crate) struct CallPool {
 
 impl CallPool {
     /// Keeps what a finished call leaves, over what this holds: the larger
-    /// set of register files (a reentrant call took this one's and gives back
-    /// its own), and the newest closure decisions.
+    /// register stack (a reentrant call took this one's and gives back its
+    /// own), and the newest closure decisions.
     pub(crate) fn keep(&mut self, newer: CallPool) {
-        if self.regs.len() < newer.regs.len() {
-            self.regs = newer.regs;
+        if self.stack.capacity() < newer.stack.capacity() {
+            self.stack = newer.stack;
         }
         #[cfg(feature = "jit")]
         {
@@ -208,8 +206,7 @@ impl<'s> Interp<'s> {
             native_type_args: Vec::new(),
             depth: 0,
             try_trail: Vec::new(),
-            last_regs: None,
-            reg_pool: Vec::new(),
+            stack: RegisterStack::default(),
             code_cache: DefCache::new(),
             decorated_cache: DefCache::new(),
             field_cache: Cell::new(None),
@@ -225,11 +222,11 @@ impl<'s> Interp<'s> {
         }
     }
 
-    /// Like [`new`](Self::new) but seeded with a register-file pool to reuse, so
-    /// repeated out-of-band calls share buffers (see `SharedHandle::call_closure`).
+    /// Like [`new`](Self::new) but seeded with a register stack to reuse, so
+    /// repeated out-of-band calls share its chunks (see `SharedHandle::call_closure`).
     pub(crate) fn new_pooled(shared: &'s Arc<Shared>, pool: CallPool) -> Self {
         let mut interp = Self::new(shared);
-        interp.reg_pool = pool.regs;
+        interp.stack = pool.stack;
         #[cfg(feature = "jit")]
         if let Some(closure_jit) = pool.closure_jit
             && closure_jit.0.ptr_eq(&Arc::downgrade(shared))
@@ -242,7 +239,7 @@ impl<'s> Interp<'s> {
     /// Takes back the state a later call on this thread can reuse.
     pub(crate) fn into_pool(self) -> CallPool {
         CallPool {
-            regs: self.reg_pool,
+            stack: self.stack,
             #[cfg(feature = "jit")]
             closure_jit: Some((Arc::downgrade(self.shared), self.closure_jit)),
         }
@@ -332,29 +329,6 @@ impl<'s> Interp<'s> {
         Ok(())
     }
 
-    /// A register file of `len` `Unit`s, reused from the pool when possible.
-    fn take_regs(&mut self, len: usize) -> Vec<Value> {
-        let mut regs = self.reg_pool.pop().unwrap_or_default();
-        regs.clear();
-        // `resize_with` constructs each `Unit` in place; `resize(.., Unit)`
-        // instead clones a template `Value` per slot, which profiled as a hot
-        // out-of-line `Value::clone` (the register file is refilled every call).
-        regs.resize_with(len, || Value::Unit);
-        regs
-    }
-
-    /// Return a finished register file to the pool for reuse. Its values are
-    /// dropped now, as the frame returns: a value a function held (a lock
-    /// guard, a hook guard, a file) is released when the function returns, not
-    /// whenever a later call happens to reuse the register file.
-    fn recycle_regs(&mut self, mut regs: Vec<Value>) {
-        regs.clear();
-        // Cap the pool so a deep one-off recursion doesn't hold memory forever.
-        if self.reg_pool.len() < 256 {
-            self.reg_pool.push(regs);
-        }
-    }
-
     /// Records a `?` early-return at `span` in the current frame. A new
     /// propagation (one not continuing to unwind to a shallower frame)
     /// clears the trail first.
@@ -396,15 +370,13 @@ impl<'s> Interp<'s> {
         if type_args.is_empty()
             && let Some(compiled) = self.jit_decide(def)
         {
-            let result = self.run_compiled(&compiled, &function, args);
-            if let Some(regs) = self.last_regs.take() {
-                self.recycle_regs(regs);
-            }
+            let (result, window) = self.run_compiled_inputs(&compiled, &function, Vec::new(), args);
+            self.stack.pop(window);
             return result;
         }
-        let result = self.run(&function, Vec::new(), args, type_args);
-        if let Some(regs) = self.last_regs.take() {
-            self.recycle_regs(regs);
+        let (result, window) = self.run(&function, Vec::new(), args, type_args);
+        if let Some(window) = window {
+            self.stack.pop(window);
         }
         result
     }
@@ -479,21 +451,11 @@ impl<'s> Interp<'s> {
         }
     }
 
-    /// Runs a JIT-compiled function: sets up the register file exactly as
-    /// [`Interp::run`] does, then calls the native entry point, which fills the
-    /// result slot via runtime helpers.
-    #[cfg(feature = "jit")]
-    fn run_compiled(
-        &mut self,
-        compiled: &xur_jit::CompiledFn,
-        function: &Function,
-        args: &[Value],
-    ) -> RunResult<Value> {
-        self.run_compiled_inputs(compiled, function, Vec::new(), args)
-    }
-
-    /// [`Self::run_compiled`] for a closure: its `captures` fill the first
-    /// registers and `args` the ones after.
+    /// Runs a JIT-compiled function: opens its registers exactly as
+    /// [`Interp::run`] does (`captures` first, then `args`), then calls the
+    /// native entry point, which fills the result slot via runtime helpers.
+    /// The window is returned open, for the caller to read captures from and
+    /// close.
     #[cfg(feature = "jit")]
     fn run_compiled_inputs(
         &mut self,
@@ -501,12 +463,13 @@ impl<'s> Interp<'s> {
         function: &Function,
         captures: Vec<Value>,
         args: &[Value],
-    ) -> RunResult<Value> {
+    ) -> (RunResult<Value>, Window) {
         // The recursion-depth guard lives in the compiled code itself (the
         // `xur_jit_enter`/`exit` helpers around each inner function), so it
-        // covers native-to-native recursion too; `run_compiled` doesn't guard.
-        let mut regs = self.take_regs(function.registers as usize);
+        // covers native-to-native recursion too; this doesn't guard.
+        let mut regs = self.stack.push(function.registers as usize);
         for (reg, value) in regs
+            .as_mut_slice()
             .iter_mut()
             .zip(captures.into_iter().chain(args.iter().cloned()))
         {
@@ -530,9 +493,8 @@ impl<'s> Interp<'s> {
                 out.as_mut_ptr().cast(),
             );
         }
-        self.last_regs = Some(frame.regs);
         // SAFETY: the compiled code initialized `out` on every path.
-        unsafe { out.assume_init() }
+        (unsafe { out.assume_init() }, frame.regs)
     }
 
     pub(crate) fn call_closure(&mut self, closure: &Closure, args: &[Value]) -> RunResult<Value> {
@@ -550,18 +512,22 @@ impl<'s> Interp<'s> {
             if closure.type_args.is_empty()
                 && let Some(compiled) = self.closure_jit_decide(&function, &captures, args)
             {
-                break 'run self.run_compiled_inputs(&compiled.code, &function, captures, args);
+                let (result, window) =
+                    self.run_compiled_inputs(&compiled.code, &function, captures, args);
+                break 'run (result, Some(window));
             }
             self.run(&function, captures, args, closure.type_args.clone())
         };
-        if let Some(mut frame_regs) = self.last_regs.take() {
+        let (result, window) = result;
+        if let Some(mut window) = window {
             {
                 let mut caps = lock(&closure.captures);
+                let frame_regs = window.as_mut_slice();
                 for i in 0..num_captures {
                     caps[i] = std::mem::replace(&mut frame_regs[i], Value::Unit);
                 }
             }
-            self.recycle_regs(frame_regs);
+            self.stack.pop(window);
         }
         result
     }
@@ -635,7 +601,35 @@ impl<'s> Interp<'s> {
         captures: Vec<Value>,
         args: &[Value],
         mut type_args: Vec<TypeRef>,
-    ) -> RunResult<Value> {
+    ) -> (RunResult<Value>, Option<Window>) {
+        let checked_args = match self.check_call(function, args, &mut type_args) {
+            Ok(checked_args) => checked_args,
+            Err(error) => return (Err(error), None),
+        };
+        let mut regs = self.stack.push(function.registers as usize);
+        let slots = regs.as_mut_slice().iter_mut();
+        match checked_args {
+            Some(owned) => slots
+                .zip(captures.into_iter().chain(owned))
+                .for_each(|(reg, value)| *reg = value),
+            None => slots
+                .zip(captures.into_iter().chain(args.iter().cloned()))
+                .for_each(|(reg, value)| *reg = value),
+        }
+        let (result, window) = self.run_in_window(function, regs, type_args);
+        (result, Some(window))
+    }
+
+    /// Checks a call's arguments against `function`: their number and, for a
+    /// generic function, its type arguments (inferred where missing). A
+    /// generic function's arguments may be converted by the check, so they
+    /// come back as `Some`; otherwise `None`, and `args` are used as given.
+    fn check_call(
+        &mut self,
+        function: &Function,
+        args: &[Value],
+        type_args: &mut Vec<TypeRef>,
+    ) -> RunResult<Option<Vec<Value>>> {
         if args.len() != function.params as usize {
             return Err(RuntimeError::new(format!(
                 "`{}` takes {} argument(s) but {} were supplied",
@@ -646,7 +640,7 @@ impl<'s> Interp<'s> {
         }
         if !function.type_params.is_empty() {
             if type_args.len() < function.type_params.len() {
-                self.infer_type_args(function, args, &mut type_args);
+                self.infer_type_args(function, args, type_args);
             }
             for (i, required) in function.type_param_required.iter().enumerate() {
                 if *required {
@@ -660,55 +654,26 @@ impl<'s> Interp<'s> {
                 }
             }
             let mut owned = args.to_vec();
-            self.check_generic_args(function, &mut owned, &type_args)?;
-            if self.depth >= MAX_DEPTH {
-                return Err(RuntimeError::new(format!(
-                    "calls nested more than {MAX_DEPTH} deep; is there infinite recursion?"
-                )));
-            }
-            self.depth += 1;
-            let caller_module = self.module.replace(function.module);
-
-            let mut regs = self.take_regs(function.registers as usize);
-            for (reg, value) in regs.iter_mut().zip(captures.into_iter().chain(owned)) {
-                *reg = value;
-            }
-            let mut frame = Frame {
-                function,
-                regs,
-                type_args,
-            };
-            let result = self.run_frame(&mut frame);
-
-            self.last_regs = Some(frame.regs);
-            self.module = caller_module;
-            self.depth -= 1;
-            return result;
+            self.check_generic_args(function, &mut owned, type_args)?;
+            return Ok(Some(owned));
         }
-        let mut regs = self.take_regs(function.registers as usize);
-        for (reg, value) in regs
-            .iter_mut()
-            .zip(captures.into_iter().chain(args.iter().cloned()))
-        {
-            *reg = value;
-        }
-        self.run_in_regs(function, regs, type_args)
+        Ok(None)
     }
 
     /// Runs `function` in `regs`, which already hold its captures and
-    /// arguments, guarding the call depth. Its registers are left in
-    /// `last_regs` for the caller to recycle.
-    fn run_in_regs(
+    /// arguments, guarding the call depth. The window is returned open, for
+    /// the caller to close.
+    fn run_in_window(
         &mut self,
         function: &Function,
-        regs: Vec<Value>,
+        regs: Window,
         type_args: Vec<TypeRef>,
-    ) -> RunResult<Value> {
+    ) -> (RunResult<Value>, Window) {
         if self.depth >= MAX_DEPTH {
-            self.recycle_regs(regs);
-            return Err(RuntimeError::new(format!(
+            let error = RuntimeError::new(format!(
                 "calls nested more than {MAX_DEPTH} deep; is there infinite recursion?"
-            )));
+            ));
+            return (Err(error), regs);
         }
         self.depth += 1;
         let caller_module = self.module.replace(function.module);
@@ -719,10 +684,9 @@ impl<'s> Interp<'s> {
         };
         let result = self.run_frame(&mut frame);
 
-        self.last_regs = Some(frame.regs);
         self.module = caller_module;
         self.depth -= 1;
-        result
+        (result, frame.regs)
     }
 
     /// Calls the function `def` with the values of the caller's registers
@@ -740,20 +704,17 @@ impl<'s> Interp<'s> {
         }
         #[cfg(feature = "jit")]
         if let Some(compiled) = self.jit_decide(def) {
-            let result = self.run_compiled(&compiled, &function, &caller.values(args));
-            if let Some(regs) = self.last_regs.take() {
-                self.recycle_regs(regs);
-            }
+            let (result, window) =
+                self.run_compiled_inputs(&compiled, &function, Vec::new(), &caller.values(args));
+            self.stack.pop(window);
             return result;
         }
-        let mut regs = self.take_regs(function.registers as usize);
-        for (reg, &arg) in regs.iter_mut().zip(args) {
+        let mut regs = self.stack.push(function.registers as usize);
+        for (reg, &arg) in regs.as_mut_slice().iter_mut().zip(args) {
             *reg = caller.get(arg).clone();
         }
-        let result = self.run_in_regs(&function, regs, Vec::new());
-        if let Some(regs) = self.last_regs.take() {
-            self.recycle_regs(regs);
-        }
+        let (result, window) = self.run_in_window(&function, regs, Vec::new());
+        self.stack.pop(window);
         result
     }
 
