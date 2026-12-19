@@ -218,9 +218,33 @@ fn untyped_again(value: Value) -> Value {
 }
 
 fn int_arith(op: BinOpKind, a: IntValue, b: IntValue) -> RunResult<Value> {
+    // Fast path for the common i64-wide cases: two untyped literals stay
+    // untyped; an untyped literal beside an i64 is one (any literal fits).
+    use IntValue::{I64, Untyped};
+    match (a, b) {
+        (Untyped(x), Untyped(y)) => return Ok(Value::Int(Untyped(i64_arith(op, x, y)?))),
+        (I64(x) | Untyped(x), I64(y)) | (I64(x), Untyped(y)) => {
+            return Ok(Value::Int(I64(i64_arith(op, x, y)?)));
+        }
+        _ => {}
+    }
     let Settled { a, b, untyped } = settle(a, b)?;
     let value = typed_int_arith(op, a, b)?;
     Ok(if untyped { untyped_again(value) } else { value })
+}
+
+/// `x op y` on i64s, wrapping; a division by zero raises.
+fn i64_arith(op: BinOpKind, x: i64, y: i64) -> RunResult<i64> {
+    Ok(match op {
+        BinOpKind::Div | BinOpKind::Rem if y == 0 => {
+            return Err(RuntimeError::new("attempt to divide by zero"));
+        }
+        BinOpKind::Add => x.wrapping_add(y),
+        BinOpKind::Sub => x.wrapping_sub(y),
+        BinOpKind::Mul => x.wrapping_mul(y),
+        BinOpKind::Div => x.wrapping_div(y),
+        _ => x.wrapping_rem(y),
+    })
 }
 
 fn typed_int_arith(op: BinOpKind, a: IntValue, b: IntValue) -> RunResult<Value> {
