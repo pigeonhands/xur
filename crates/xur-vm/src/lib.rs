@@ -568,6 +568,8 @@ impl Shared {
             xur_bytecode::lower(&program, &items, def)
                 .ok_or_else(|| RuntimeError::new("this definition has no code"))?
         };
+        let mut function = function;
+        xur_bytecode::fold_copies(&mut function);
         let function = Arc::new(function);
         let mut code = self.code.write().unwrap_or_else(PoisonError::into_inner);
         Ok(Arc::clone(code.entry(def).or_insert(function)))

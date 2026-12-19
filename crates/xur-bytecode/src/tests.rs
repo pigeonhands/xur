@@ -580,3 +580,78 @@ fn def_ref_round_trips_through_the_abi_encoding() {
     }
     assert_eq!(DefRef::from_abi(99, 0), None);
 }
+
+fn count(function: &crate::ir::Function, is: impl Fn(&crate::ir::InstKind) -> bool) -> usize {
+    function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.insts)
+        .filter(|inst| is(&inst.kind))
+        .count()
+}
+
+fn is_copy(kind: &crate::ir::InstKind) -> bool {
+    matches!(kind, crate::ir::InstKind::Copy { .. })
+}
+
+#[test]
+fn a_result_is_written_straight_into_its_variable() {
+    let mut function = lower_fn("fn f(a: i64, b: i64) -> i64 { let x = a + b; x * 2 }", "f");
+    assert!(
+        count(&function, is_copy) > 0,
+        "lowering copies the sum into `x`"
+    );
+    crate::fold_copies(&mut function);
+    assert_eq!(count(&function, is_copy), 0);
+}
+
+#[test]
+fn an_assignment_reading_its_own_variable_folds() {
+    let mut function = lower_fn(
+        "fn f() -> i64 { let s = 0; let i = 0; while i < 5 { s = s + i; i = i + 1; } s }",
+        "f",
+    );
+    crate::fold_copies(&mut function);
+    // `s = s + i` writes the sum into `s`'s own register.
+    let self_updates = count(
+        &function,
+        |kind| matches!(kind, crate::ir::InstKind::Binary { dst, lhs, .. } if dst == lhs),
+    );
+    assert_eq!(self_updates, 2, "both `s = s + i` and `i = i + 1`");
+}
+
+#[test]
+fn the_copy_of_a_cast_stays() {
+    // `as` lowers as a copy then a coercion; the copy marks the cast.
+    let mut function = lower_fn("fn f() -> u64 { let x = 1 as u64; x }", "f");
+    crate::fold_copies(&mut function);
+    let casts = count(&function, |kind| {
+        matches!(kind, crate::ir::InstKind::CheckType { coerce: true, .. })
+    });
+    assert_eq!(casts, 1);
+    assert!(count(&function, is_copy) >= 1, "the cast's copy stays");
+}
+
+#[test]
+fn unread_unit_results_are_dropped_but_a_returned_one_stays() {
+    let mut function = lower_fn("fn g() {} fn f() { g(); g(); g(); }", "f");
+    let is_unit = |kind: &crate::ir::InstKind| {
+        matches!(
+            kind,
+            crate::ir::InstKind::Const {
+                value: crate::ir::Constant::Unit,
+                ..
+            }
+        )
+    };
+    crate::fold_copies(&mut function);
+    let returned = function
+        .blocks
+        .iter()
+        .filter(|block| matches!(block.term, crate::ir::Terminator::Return(_)))
+        .count();
+    assert!(
+        count(&function, is_unit) <= returned,
+        "only a returned `()` is kept"
+    );
+}

@@ -134,7 +134,12 @@ fn bytecode(path: &Path) -> Result<()> {
     let mut out = BufWriter::new(io::stdout().lock());
     let listings = defs
         .into_iter()
-        .filter_map(|(_, def)| xur_bytecode::lower(&program, &items, def));
+        .filter_map(|(_, def)| xur_bytecode::lower(&program, &items, def))
+        // The code as the VM runs it.
+        .map(|mut function| {
+            xur_bytecode::fold_copies(&mut function);
+            function
+        });
     let write = |out: &mut BufWriter<_>| -> io::Result<()> {
         for function in listings {
             writeln!(

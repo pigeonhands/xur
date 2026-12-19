@@ -173,28 +173,25 @@ fn greet (captures: 0, params: 1, registers: 3)
     check r2: str
     return r2
 
-fn main (captures: 0, params: 0, registers: 14)
+fn main (captures: 0, params: 0, registers: 13)
   bb0:
     r0 = "Ada"
     r1 = "Grace"
-    r2 = [r0, r1]
-    r3 = r2
+    r3 = [r0, r1]
     r4 = iter r3
     goto bb1
   bb1:
     r5 = next r4 ? bb2 : bb3
   bb2:
-    r6 = ()
-    r7 = native #3
+    r7 = native #6
     r8 = "{}"
-    r9 = fn greet
-    r10 = call r9(r5)
-    r11 = call r7(r8, r10)
-    r12 = ()
+    r9 = call greet(r5)
+    r10 = call r7(r8, r9)
     goto bb1
   bb3:
-    r13 = ()
-    return r13
+    r12 = ()
+    return r12
+
 ```
 
 Lowering makes everything explicit:
@@ -206,6 +203,15 @@ Lowering makes everything explicit:
 - **Written types become `check` instructions.** Xur is checked at runtime
   where a type is written (`name: str` above); unwritten and generic types
   are never checked.
+
+Lowering computes each expression into a fresh register and copies it into
+the variable it is assigned to, and gives every statement a `()` result.
+Before the code is cached, `fold_copies` tidies that up: a result copied
+into a variable by the next instruction is written there directly
+(`r18 = r16 % r17; r7 = r18` becomes `r7 = r16 % r17`), and constants
+nothing reads are deleted, which is why the listing above has gaps in its
+register numbers. The copy in front of an `as` coercion stays, because it
+marks where the cast happens. `xur debug bytecode` shows the folded code.
 
 The registers hold dynamically typed values, but the shape of the code (a
 CFG of blocks over virtual registers) is Cranelift's, so a JIT can compile

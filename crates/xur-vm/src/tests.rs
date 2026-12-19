@@ -4484,3 +4484,20 @@ fn an_error_deep_in_calls_leaves_the_caller_running() {
     .unwrap();
     assert_eq!(out.trim(), "true true kept");
 }
+
+// Folded bytecode (results written straight into variables) runs the same.
+#[test]
+fn folded_assignments_keep_their_meaning() {
+    let out = run(r#"
+        fn main() {
+            let s = 0; let i = 0;
+            while i < 5 { s = s + i; i = i + 1; }
+            let a = 1; let b = 2;
+            let t = a; a = b; b = t;
+            let x = 3; x = x * x + x;
+            std::io::println("{} {} {} {}", s, a, b, x);
+        }
+    "#)
+    .unwrap();
+    assert_eq!(out.trim(), "10 2 1 12");
+}

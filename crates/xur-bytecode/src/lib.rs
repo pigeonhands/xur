@@ -5,12 +5,15 @@
 //! later compile the same code the interpreter runs.
 
 mod display;
+mod fold;
 pub mod ir;
+mod liveness;
 mod lower;
 mod signature;
 mod types;
 
 pub use display::display_function;
+pub use fold::fold_copies;
 pub use ir::{
     Block, BlockId, Constant, Decorator, DefRef, Function, Inst, InstKind, LitElem, RecordFields,
     Reg, RtType, Terminator, TypeArg,

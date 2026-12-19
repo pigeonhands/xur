@@ -634,13 +634,12 @@ the whole journey. `xur debug` shows each stage:
 
 ```console
 $ xur debug bytecode example/lang/math.xur
-fn div (captures: 0, params: 2, registers: 9)
+fn div (captures: 0, params: 2, registers: 8)
   bb0:
     check r0: u32
     check r1: u32
-    r2 = 0
-    r3 = r1 == r2
-    branch r3 ? bb1 : bb2
+    r3 = 0
+    branch r1 == r3 ? bb1 : bb2
   ...
 ```
 
