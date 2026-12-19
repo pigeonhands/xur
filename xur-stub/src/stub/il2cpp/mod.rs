@@ -14,6 +14,8 @@ use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
 
 #[cfg(feature = "il2cpp-unity")]
+mod bindings;
+#[cfg(feature = "il2cpp-unity")]
 mod dispatch;
 mod proxy;
 mod runtime;
@@ -240,7 +242,7 @@ unsafe impl Send for XurUnityObject {}
 unsafe impl Sync for XurUnityObject {}
 
 impl XurUnityObject {
-    fn from_obj(obj: rt::Object) -> Self {
+    pub(crate) fn from_obj(obj: rt::Object) -> Self {
         Self(obj.as_ptr() as usize)
     }
 
@@ -890,6 +892,9 @@ pub(crate) fn register(registry: &Registry) {
     // The UnityEngine reflected types + time/egui helpers (`std::stub::il2cpp::unity`).
     #[cfg(any(feature = "egui", feature = "il2cpp-unity"))]
     unity::register(registry);
+    // Typed Unity binding classes (`std::stub::il2cpp::bindings`).
+    #[cfg(feature = "il2cpp-unity")]
+    bindings::register(registry);
     registry.lazy_module("std::stub::il2cpp", |m| {
         m.ty::<Error>();
         #[cfg(feature = "il2cpp-unity")]
