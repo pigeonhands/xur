@@ -688,14 +688,6 @@ impl<'s> Interp<'s> {
             self.depth -= 1;
             return result;
         }
-        if self.depth >= MAX_DEPTH {
-            return Err(RuntimeError::new(format!(
-                "calls nested more than {MAX_DEPTH} deep; is there infinite recursion?"
-            )));
-        }
-        self.depth += 1;
-        let caller_module = self.module.replace(function.module);
-
         let mut regs = self.take_regs(function.registers as usize);
         for (reg, value) in regs
             .iter_mut()
@@ -703,6 +695,26 @@ impl<'s> Interp<'s> {
         {
             *reg = value;
         }
+        self.run_in_regs(function, regs, type_args)
+    }
+
+    /// Runs `function` in `regs`, which already hold its captures and
+    /// arguments, guarding the call depth. Its registers are left in
+    /// `last_regs` for the caller to recycle.
+    fn run_in_regs(
+        &mut self,
+        function: &Function,
+        regs: Vec<Value>,
+        type_args: Vec<TypeRef>,
+    ) -> RunResult<Value> {
+        if self.depth >= MAX_DEPTH {
+            self.recycle_regs(regs);
+            return Err(RuntimeError::new(format!(
+                "calls nested more than {MAX_DEPTH} deep; is there infinite recursion?"
+            )));
+        }
+        self.depth += 1;
+        let caller_module = self.module.replace(function.module);
         let mut frame = Frame {
             function,
             regs,
@@ -713,6 +725,38 @@ impl<'s> Interp<'s> {
         self.last_regs = Some(frame.regs);
         self.module = caller_module;
         self.depth -= 1;
+        result
+    }
+
+    /// Calls the function `def` with the values of the caller's registers
+    /// `args`, cloning each straight into the callee's registers. A generic
+    /// callee, a wrong number of arguments or compiled code take `call_fn`.
+    fn call_fn_from_frame(
+        &mut self,
+        def: DefId,
+        caller: &Frame<'_>,
+        args: &[Reg],
+    ) -> RunResult<Value> {
+        let function = self.code(def)?;
+        if !function.type_params.is_empty() || args.len() != function.params as usize {
+            return self.call_fn(def, &caller.values(args), Vec::new());
+        }
+        #[cfg(feature = "jit")]
+        if let Some(compiled) = self.jit_decide(def) {
+            let result = self.run_compiled(&compiled, &function, &caller.values(args));
+            if let Some(regs) = self.last_regs.take() {
+                self.recycle_regs(regs);
+            }
+            return result;
+        }
+        let mut regs = self.take_regs(function.registers as usize);
+        for (reg, &arg) in regs.iter_mut().zip(args) {
+            *reg = caller.get(arg).clone();
+        }
+        let result = self.run_in_regs(&function, regs, Vec::new());
+        if let Some(regs) = self.last_regs.take() {
+            self.recycle_regs(regs);
+        }
         result
     }
 

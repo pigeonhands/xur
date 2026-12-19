@@ -119,10 +119,18 @@ impl Interp<'_> {
                 // function value is materialised. Dispatch is identical (via
                 // `maybe_decorated` + `call_value`) so decorators and generic
                 // type-args behave exactly as the general call.
-                let args = frame.values(args);
-                let type_args = resolve_type_args(frame, type_args);
                 let callee = self.maybe_decorated(*def)?;
-                let value = self.call_value(&callee, &args, type_args, span)?;
+                // An undecorated, non-turbofish call: arguments go straight
+                // from this frame into the callee's registers.
+                let value = if type_args.is_empty()
+                    && matches!(callee, Value::Fn(fn_def) if fn_def == *def)
+                {
+                    self.call_fn_from_frame(*def, frame, args)?
+                } else {
+                    let args = frame.values(args);
+                    let type_args = resolve_type_args(frame, type_args);
+                    self.call_value(&callee, &args, type_args, span)?
+                };
                 frame.set(*dst, value);
             }
             InstKind::Field { dst, base, field } => {
