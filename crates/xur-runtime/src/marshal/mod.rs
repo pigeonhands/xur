@@ -162,6 +162,41 @@ impl<T> From<RunResult<T>> for Raise<T> {
     }
 }
 
+impl<T> Raise<T> {
+    /// Maps the success value, leaving a raised error untouched.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Raise<U> {
+        Raise(self.0.map(f))
+    }
+}
+
+/// Turns a foreign [`Result`] into a [`Raise`], tagging the error with context.
+///
+/// For a call into a host library (a game runtime, a hook) whose failure is a
+/// runtime error the script should not recover from: `camera.pixel_width()
+/// .raise("Camera.pixelWidth")` raises `"Camera.pixelWidth: <error>"`. See
+/// [`Raise`] for the runtime-vs-recoverable choice.
+pub trait RaiseExt<T> {
+    /// Raises on `Err`, prefixing the error's `Display` with `context`.
+    fn raise(self, context: impl std::fmt::Display) -> Raise<T>;
+
+    /// Like [`raise`](Self::raise), also mapping the success value — e.g. a host
+    /// handle into the script wrapper that carries it.
+    fn raise_with<U>(self, context: impl std::fmt::Display, map: impl FnOnce(T) -> U) -> Raise<U>;
+}
+
+impl<T, E: std::fmt::Display> RaiseExt<T> for Result<T, E> {
+    fn raise(self, context: impl std::fmt::Display) -> Raise<T> {
+        Raise(self.map_err(|e| RuntimeError::new(format!("{context}: {e}"))))
+    }
+
+    fn raise_with<U>(self, context: impl std::fmt::Display, map: impl FnOnce(T) -> U) -> Raise<U> {
+        Raise(
+            self.map(map)
+                .map_err(|e| RuntimeError::new(format!("{context}: {e}"))),
+        )
+    }
+}
+
 /// A typed-function return of an optional **dynamic** value, built as the
 /// prelude's `Some`/`None`. `Option<T>` works directly when `T: Facet`, but
 /// `Option<Value>` can't (same coherence collision), so this newtype carries it
@@ -317,4 +352,33 @@ macro_rules! one_of {
             }
         }
     };
+}
+
+#[cfg(test)]
+mod raise_tests {
+    use super::{Raise, RaiseExt};
+
+    #[test]
+    fn raise_prefixes_the_error() {
+        let raised: Raise<i32> = Err::<i32, _>("boom").raise("Thing.do");
+        assert_eq!(raised.0.unwrap_err().message(), "Thing.do: boom");
+    }
+
+    #[test]
+    fn raise_passes_ok_through() {
+        let raised: Raise<i32> = Ok::<i32, &str>(7).raise("Thing.do");
+        assert_eq!(raised.0.unwrap(), 7);
+    }
+
+    #[test]
+    fn raise_with_maps_the_value() {
+        let raised: Raise<i64> = Ok::<i32, &str>(7).raise_with("Thing.do", |v| v as i64 + 1);
+        assert_eq!(raised.0.unwrap(), 8);
+    }
+
+    #[test]
+    fn map_leaves_a_raised_error() {
+        let raised: Raise<i64> = Err::<i32, &str>("boom").raise("Thing.do").map(|v| v as i64);
+        assert_eq!(raised.0.unwrap_err().message(), "Thing.do: boom");
+    }
 }

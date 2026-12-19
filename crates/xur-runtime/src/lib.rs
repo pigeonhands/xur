@@ -15,7 +15,8 @@ pub use convert::{CallHandle, ConvertCx};
 pub use error::{RunResult, RuntimeError};
 pub use marshal::{
     Describe, Dyn, FromArg, FromValue, IntoXurValue, Nested, OneOf, OneOfVariants, Opt,
-    OptionalArg, Raise, Res, TypeDesc, XurBytes, XurCallback, XurFn, XurList, XurPtr, XurStr, desc,
+    OptionalArg, Raise, RaiseExt, Res, TypeDesc, XurBytes, XurCallback, XurFn, XurList, XurPtr,
+    XurStr, desc,
 };
 pub use reflect::{AdtInfo, FieldInfo, FnInfo, TypeRef};
 pub use registry::{Context, Registry};
