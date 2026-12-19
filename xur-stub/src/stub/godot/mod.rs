@@ -13,6 +13,7 @@
 //! let root = godot::root();  // root Window node
 //! ```
 
+mod bindings;
 mod dispatch;
 mod image;
 mod init;
@@ -32,6 +33,7 @@ pub(super) enum GodotError {
 }
 
 pub(crate) fn register(registry: &Registry) {
+    bindings::register(registry);
     registry.lazy_module("std::stub::godot", |m| {
         m.reflect_type(GodotError::SHAPE.type_identifier, GodotError::SHAPE);
 
