@@ -101,10 +101,7 @@ impl Interp<'_> {
         let RtType::Prim(PrimTy::Int(target)) = ty else {
             return None;
         };
-        // Fast path: already exactly this type (the common case — e.g. an `i64`
-        // arg to an `i64` parameter on every call), a plain enum comparison.
-        // An untyped literal always takes the target type, even i64.
-        if i.kind() == *target && !i.is_untyped() {
+        if is_exact_int(value, ty) {
             return Some(Ok(None));
         }
         IntValue::as_type(i.to_i128(), *target).map(|v| Ok(Some(Value::Int(v))))
@@ -489,4 +486,16 @@ fn elem_matches(want: &RtType, have: &RtType) -> bool {
         (RtType::Native { id: a, .. }, RtType::Native { id: b, .. }) => a == b,
         _ => false,
     }
+}
+
+/// Whether `value` is an int already tagged exactly as the int type `ty`, so a
+/// `check` of it changes nothing. This is the common case (an `i64` argument to
+/// an `i64` parameter on every call) and a plain enum comparison. An untyped
+/// literal is never exact: it always takes the target type, even `i64`.
+#[inline]
+pub(crate) fn is_exact_int(value: &Value, ty: &RtType) -> bool {
+    matches!(
+        (value, ty),
+        (Value::Int(i), RtType::Prim(PrimTy::Int(target))) if i.kind() == *target && !i.is_untyped()
+    )
 }

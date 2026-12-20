@@ -153,6 +153,14 @@ impl Interp<'_> {
                     frame.set(*dst, updated);
                 }
             }
+            // Every call checks its parameters and its result, so the
+            // already-exact int case is handled here, without leaving the hot
+            // loop. Everything else (retagging, coercion, errors) is cold.
+            InstKind::CheckType {
+                value,
+                ty,
+                coerce: false,
+            } if crate::types::is_exact_int(frame.get(*value), ty) => {}
             _ => return self.exec_cold(frame, inst, span),
         }
         Ok(())

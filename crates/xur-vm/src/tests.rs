@@ -4501,3 +4501,30 @@ fn folded_assignments_keep_their_meaning() {
     .unwrap();
     assert_eq!(out.trim(), "10 2 1 12");
 }
+
+#[test]
+fn parameter_and_result_checks_still_retag_and_reject() {
+    let out = run(r#"
+        fn small(x: u8) -> u8 { x }
+        fn same(x: i64) -> i64 { x + 1 }
+        fn main() {
+            let a = small(200);
+            let b = same(41);
+            std::io::println("{} {}", a, b);
+        }
+    "#)
+    .unwrap();
+    assert_eq!(out.trim(), "200 42");
+    let err = run(r#"
+        fn same(x: i64) -> i64 { x }
+        fn main() { same(true); }
+    "#)
+    .unwrap_err();
+    assert!(err.contains("expected `i64`"), "{err}");
+    let err = run(r#"
+        fn small(x: u8) -> u8 { x }
+        fn main() { small(300); }
+    "#)
+    .unwrap_err();
+    assert!(err.contains("expected `u8`"), "{err}");
+}
