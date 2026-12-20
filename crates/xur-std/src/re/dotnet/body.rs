@@ -170,6 +170,8 @@ pub(super) fn operand_text(op: &Operand, offsets: &[u32]) -> String {
         Operand::Local(idx) => format!("V_{idx}"),
         Operand::Arg(idx) => format!("A_{idx}"),
         Operand::String(s) => format!("\"{s}\""),
+        // A user string that isn't valid UTF-16, shown with the bad units replaced.
+        Operand::RawString(units) => format!("\"{}\"", String::from_utf16_lossy(units)),
         Operand::Sig(_) => "<sig>".into(),
         Operand::Token(t) => member_name(t),
     }

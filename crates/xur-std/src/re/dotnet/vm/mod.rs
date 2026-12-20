@@ -97,6 +97,7 @@ fn kind_of(v: &Value) -> &'static str {
         Value::BoxRef(_) => "box_ref",
         Value::BytePtr(_, _) => "byte_ptr",
         Value::TypedRef(_) => "typed_ref",
+        Value::Bcl(_) => "bcl",
         Value::Native(_) => "native",
         Value::Object(_) => "object",
         Value::FieldRef(_, _) => "field_ref",
