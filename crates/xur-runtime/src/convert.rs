@@ -24,6 +24,7 @@ use facet::{
 use xur_resolve::NativeTypeId;
 use xur_span::{Span, Symbol};
 
+use crate::registry::ShapeEntry;
 use crate::value::{Adt, FloatValue, IntValue, NativeObject, Record, lock};
 use crate::{LangItems, Registry, RunResult, RuntimeError, Value};
 
@@ -92,7 +93,8 @@ pub fn into_value<T: Facet<'static> + Send + 'static>(
     cx: &dyn ConvertCx,
     value: T,
 ) -> RunResult<Value> {
-    match cx.registry().type_of_shape(T::SHAPE) {
+    let entry = cx.registry().shape_entry(T::SHAPE);
+    match entry.native {
         Some(ty) if is_enum_shape(T::SHAPE) => {
             let (variant, fields) = peek_enum_fields(cx, Peek::new(&value))?;
             let object = NativeObject::new(ty, value);
@@ -103,7 +105,8 @@ pub fn into_value<T: Facet<'static> + Send + 'static>(
             }))
         }
         Some(ty) => Ok(Value::native(NativeObject::new(ty, value))),
-        None => to_value(cx, &value),
+        // Not a native type: convert by shape, with the entry already found.
+        None => peek_entry_to_value(cx, Peek::new(&value), entry),
     }
 }
 
@@ -161,9 +164,20 @@ pub fn native_object_to_record(
 
 /// Converts the value `peek` looks at, as [`to_value`] does.
 pub fn peek_to_value(cx: &dyn ConvertCx, peek: Peek<'_, 'static>) -> RunResult<Value> {
+    let entry = cx.registry().shape_entry(peek.shape());
+    peek_entry_to_value(cx, peek, entry)
+}
+
+/// [`peek_to_value`] with what the registry holds for the value's shape
+/// already looked up, so each conversion searches the registry once.
+fn peek_entry_to_value(
+    cx: &dyn ConvertCx,
+    peek: Peek<'_, 'static>,
+    entry: ShapeEntry,
+) -> RunResult<Value> {
     let shape = peek.shape();
     let registry = cx.registry();
-    if let Some(ty) = registry.type_of_shape(shape) {
+    if let Some(ty) = entry.native {
         if let Some(object) = registry.object_from_peek(ty, peek) {
             if is_enum_shape(shape) {
                 let (variant, fields) = peek_enum_fields(cx, peek)?;
@@ -183,7 +197,7 @@ pub fn peek_to_value(cx: &dyn ConvertCx, peek: Peek<'_, 'static>) -> RunResult<V
             return Err(unsupported(shape));
         }
     }
-    if let Some(convert) = registry.converter_of(shape) {
+    if let Some(convert) = entry.converter {
         return convert(cx, peek);
     }
     if let Some(scalar) = peek.scalar_type() {
@@ -225,7 +239,7 @@ pub fn peek_to_value(cx: &dyn ConvertCx, peek: Peek<'_, 'static>) -> RunResult<V
         }
         _ => {}
     }
-    let ty = registry.type_of_shape(shape);
+    let ty = entry.native;
     let record = |variant: Option<&str>, fields: &[facet::Field], values: Vec<Value>| {
         let fields = fields
             .iter()
@@ -771,5 +785,47 @@ pub use Option::None;
         });
         let label = Label { text: "hi".into() };
         assert_eq!(to_value(&cx, &label), Ok(Value::str("HI")));
+    }
+
+    #[test]
+    fn the_first_converter_for_a_shape_is_kept() {
+        let cx = cx();
+        cx.1.converter(Label::SHAPE, |_, _| Ok(Value::str("first")));
+        cx.1.converter(Label::SHAPE, |_, _| Ok(Value::str("second")));
+        let label = Label { text: "hi".into() };
+        assert_eq!(to_value(&cx, &label), Ok(Value::str("first")));
+        assert_eq!(into_value(&cx, label), Ok(Value::str("first")));
+    }
+
+    #[test]
+    fn the_first_native_type_for_a_shape_is_kept() {
+        let cx = cx();
+        let first = cx.1.type_of_shape(Point::SHAPE).unwrap();
+        cx.1.module("other").ty::<Point>();
+        assert_eq!(cx.1.type_of_shape(Point::SHAPE), Some(first));
+        let point = Point {
+            x: 1.0,
+            label: "a".into(),
+        };
+        let Ok(Value::Native(object)) = into_value(&cx, point) else {
+            panic!("expected a native object");
+        };
+        assert_eq!(object.ty, first);
+    }
+
+    #[test]
+    fn scalars_convert_without_a_registration() {
+        let cx = cx();
+        assert_eq!(into_value(&cx, 7i64), Ok(Value::Int(IntValue::I64(7))));
+        assert_eq!(into_value(&cx, 7u8), Ok(Value::Int(IntValue::U8(7))));
+        assert_eq!(into_value(&cx, 7usize), Ok(Value::Int(IntValue::Usize(7))));
+        assert_eq!(
+            into_value(&cx, 1.5f32),
+            Ok(Value::Float(FloatValue::F32(1.5)))
+        );
+        assert_eq!(into_value(&cx, true), Ok(Value::Bool(true)));
+        assert_eq!(into_value(&cx, 'x'), Ok(Value::str("x")));
+        assert_eq!(into_value(&cx, String::from("s")), Ok(Value::str("s")));
+        assert_eq!(to_value(&cx, &"s"), Ok(Value::str("s")));
     }
 }

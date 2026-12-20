@@ -242,8 +242,19 @@ struct Inner {
     modules: Vec<ModuleData>,
     /// Modules that are not submodules of another, like `std`.
     roots: Vec<usize>,
-    /// Conversions to Xur for shapes facet cannot see inside.
-    converters: Vec<(&'static Shape, Converter)>,
+    /// What is registered for each shape: its native type and its
+    /// conversion. Conversions are for shapes facet cannot see inside.
+    by_shape: HashMap<&'static Shape, ShapeEntry>,
+}
+
+/// What the registry knows about one shape. Both are the first registered,
+/// so a later registration for the same shape doesn't replace them.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ShapeEntry {
+    /// The native type registered with hooks for the shape.
+    pub(crate) native: Option<NativeTypeId>,
+    /// The conversion to Xur registered for the shape.
+    pub(crate) converter: Option<Converter>,
 }
 
 /// The fields a record of a type registered by shape is built with.
@@ -635,12 +646,12 @@ impl Registry {
 
     /// The native type registered for `shape`, if any.
     pub fn type_of_shape(&self, shape: &'static Shape) -> Option<NativeTypeId> {
-        let index = self
-            .read()
-            .types
-            .iter()
-            .position(|ty| ty.shape == shape && ty.hooks.is_some())?;
-        Some(NativeTypeId(index as u32))
+        self.shape_entry(shape).native
+    }
+
+    /// Everything registered for `shape`, in one lookup.
+    pub(crate) fn shape_entry(&self, shape: &'static Shape) -> ShapeEntry {
+        self.read().by_shape.get(shape).copied().unwrap_or_default()
     }
 
     /// Whether values of the native type `ty` borrow kept-alive memory, so
@@ -655,7 +666,12 @@ impl Registry {
     /// cannot see inside, such as opaque ones. Such values cannot be
     /// converted back.
     pub fn converter(&self, shape: &'static Shape, convert: Converter) {
-        self.write().converters.push((shape, convert));
+        self.write()
+            .by_shape
+            .entry(shape)
+            .or_default()
+            .converter
+            .get_or_insert(convert);
     }
 
     /// Whether a conversion is registered for `shape`.
@@ -665,9 +681,7 @@ impl Registry {
 
     /// The conversion registered for `shape`, if any.
     pub(crate) fn converter_of(&self, shape: &'static Shape) -> Option<Converter> {
-        let inner = self.read();
-        let (_, convert) = inner.converters.iter().find(|(s, _)| *s == shape)?;
-        Some(*convert)
+        self.shape_entry(shape).converter
     }
 
     /// How a value of the type `ty`, registered by shape, is built: the

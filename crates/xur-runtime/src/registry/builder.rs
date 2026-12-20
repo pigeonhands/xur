@@ -336,6 +336,12 @@ impl ModuleBuilder<'_> {
                 explicit_variants: None,
             });
             inner.modules[module].types.push(id);
+            inner
+                .by_shape
+                .entry(shape)
+                .or_default()
+                .native
+                .get_or_insert(id);
             id
         })
     }
