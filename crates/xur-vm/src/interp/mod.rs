@@ -62,7 +62,7 @@ pub(crate) struct Interp<'s> {
     stack: RegisterStack,
     /// Recently looked-up lowered functions, so a hot call skips the
     /// `shared.code` RwLock + HashMap, also when it alternates callees.
-    code_cache: DefCache<Arc<Function>>,
+    code_cache: DefCache<&'s Function>,
     /// Recent `maybe_decorated` results, to skip the `decorated` Mutex +
     /// HashMap for a repeated call or `Def` of a function.
     decorated_cache: DefCache<Value>,
@@ -245,13 +245,16 @@ impl<'s> Interp<'s> {
         }
     }
 
-    /// The lowered code for `def`, via a one-entry cache over `shared.code`.
-    fn code(&mut self, def: DefId) -> RunResult<Arc<Function>> {
-        if let Some(function) = self.code_cache.get(def) {
-            return Ok(Arc::clone(function));
+    /// The lowered code for `def`, via a small cache over `shared.code`. It
+    /// is borrowed from `shared` for the interpreter's whole life, so a call
+    /// holds it without counting a reference.
+    fn code(&mut self, def: DefId) -> RunResult<&'s Function> {
+        if let Some(&function) = self.code_cache.get(def) {
+            return Ok(function);
         }
-        let function = self.shared.code(def)?;
-        self.code_cache.insert(def, Arc::clone(&function));
+        let shared: &'s Shared = self.shared;
+        let function = shared.code_ref(def)?;
+        self.code_cache.insert(def, function);
         Ok(function)
     }
 
@@ -370,11 +373,11 @@ impl<'s> Interp<'s> {
         if type_args.is_empty()
             && let Some(compiled) = self.jit_decide(def)
         {
-            let (result, window) = self.run_compiled_inputs(&compiled, &function, Vec::new(), args);
+            let (result, window) = self.run_compiled_inputs(&compiled, function, Vec::new(), args);
             self.stack.pop(window);
             return result;
         }
-        let (result, window) = self.run(&function, Vec::new(), args, type_args);
+        let (result, window) = self.run(function, Vec::new(), args, type_args);
         if let Some(window) = window {
             self.stack.pop(window);
         }
@@ -738,7 +741,7 @@ impl<'s> Interp<'s> {
         if let Some(compiled) = self.jit_decide(def) {
             let values: Vec<Value> = registers().map(|reg| caller.get(reg).clone()).collect();
             let (result, window) =
-                self.run_compiled_inputs(&compiled, &function, Vec::new(), &values);
+                self.run_compiled_inputs(&compiled, function, Vec::new(), &values);
             self.stack.pop(window);
             return result;
         }
@@ -753,7 +756,7 @@ impl<'s> Interp<'s> {
         for (slot, &reg) in slots.iter_mut().zip(args) {
             *slot = caller.get(reg).clone();
         }
-        let (result, window) = self.run_in_window(&function, regs, Vec::new());
+        let (result, window) = self.run_in_window(function, regs, Vec::new());
         self.stack.pop(window);
         result
     }

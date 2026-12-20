@@ -63,7 +63,9 @@ struct Shared {
     items: RwLock<ItemIndex>,
     registry: Arc<Registry>,
     lang: LangItems,
-    /// Functions and constants lowered so far.
+    /// Functions and constants lowered so far. Entries are only ever
+    /// inserted, never replaced or removed, so each `Function` lives as long
+    /// as this `Shared`: [`Shared::code_ref`] relies on it.
     code: RwLock<HashMap<DefId, Arc<Function>>>,
     /// The values of constants evaluated so far.
     consts: Mutex<HashMap<DefId, Value>>,
@@ -573,6 +575,16 @@ impl Shared {
         let function = Arc::new(function);
         let mut code = self.code.write().unwrap_or_else(PoisonError::into_inner);
         Ok(Arc::clone(code.entry(def).or_insert(function)))
+    }
+
+    /// The lowered code for `def`, borrowed for as long as `self` lives, so a
+    /// caller can hold it across a call without counting a reference.
+    pub(crate) fn code_ref(&self, def: DefId) -> RunResult<&Function> {
+        let function = self.code(def)?;
+        // SAFETY: `self.code` keeps its own clone of this `Arc` until `self` is
+        // dropped (its entries are never replaced or removed, see the field),
+        // so the `Function` outlives the returned borrow of `self`.
+        Ok(unsafe { &*Arc::as_ptr(&function) })
     }
 
     /// Native code for `def`, compiling on first request. Compiles the whole
