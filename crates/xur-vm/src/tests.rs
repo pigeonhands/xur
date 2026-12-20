@@ -4528,3 +4528,49 @@ fn parameter_and_result_checks_still_retag_and_reject() {
     .unwrap_err();
     assert!(err.contains("expected `u8`"), "{err}");
 }
+
+#[test]
+fn methods_take_their_arguments_from_the_callers_registers() {
+    let out = run(r#"
+        struct Acc { base: i64 }
+        impl Acc {
+            fn get(self) -> i64 { self.base }
+            fn add(self, a: i64) -> i64 { self.base + a }
+            fn sum3(self, a: i64, b: i64, c: i64) -> i64 { self.base + a + b + c }
+            fn bumped(self) -> i64 { self.base = self.base + 100; self.base }
+            fn same<T>(self, x: T) -> T { x }
+        }
+        fn main() {
+            let acc = Acc { base: 1 };
+            let total = 0;
+            let i = 0;
+            while i < 3 {
+                total = total + acc.get() + acc.add(i) + acc.sum3(i, 2, 3);
+                i = i + 1;
+            }
+            let bumped = acc.bumped();
+            let xs = [1, 2, 3];
+            let scaled = xs.map(|x| acc.add(x));
+            xs.push(4);
+            std::io::println("{} {} {} {} {} {}", total, bumped, acc.base, scaled, xs.len(), acc.same::<i64>(9));
+        }
+    "#)
+    .unwrap();
+    // get: 1+1+1; add: 1+2+3; sum3: (1+0+5)+(1+1+5)+(1+2+5)
+    assert_eq!(out.trim(), "30 101 1 [2, 3, 4] 4 9");
+}
+
+#[test]
+fn an_error_inside_a_native_method_callback_reaches_the_caller() {
+    let err = run(r#"
+        struct Div { by: i64 }
+        impl Div { fn apply(self, x: i64) -> i64 { x / self.by } }
+        fn main() {
+            let d = Div { by: 0 };
+            let xs = [1, 2];
+            std::io::println("{}", xs.map(|x| d.apply(x)));
+        }
+    "#)
+    .unwrap_err();
+    assert!(err.contains("zero"), "{err}");
+}

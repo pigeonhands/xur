@@ -23,7 +23,7 @@ use xur_runtime::JitLevel;
 
 use crate::method_cache::{MethodCache, NativeFns};
 use crate::records::RecordArgs;
-use xur_resolve::{DefId, DefKind, ModuleIdx, Res};
+use xur_resolve::{DefId, DefKind, ModuleIdx, NativeFnId, Res};
 use xur_runtime::{
     Closure, Range, Record, RunResult, RuntimeError, TypeRef, Value, ValueIter, lock,
 };
@@ -698,22 +698,86 @@ impl<'s> Interp<'s> {
         caller: &Frame<'_>,
         args: &[Reg],
     ) -> RunResult<Value> {
+        self.call_fn_with_leading(def, caller, None, args)
+    }
+
+    /// Calls the method `def` on the caller's register `receiver`, with the
+    /// caller's registers `args`: the receiver is the first parameter, so this
+    /// is [`call_fn_from_frame`](Self::call_fn_from_frame) with one more
+    /// register in front.
+    fn call_fn_from_registers(
+        &mut self,
+        def: DefId,
+        caller: &Frame<'_>,
+        receiver: Reg,
+        args: &[Reg],
+    ) -> RunResult<Value> {
+        self.call_fn_with_leading(def, caller, Some(receiver), args)
+    }
+
+    /// Calls `def` with the caller's register `leading` (if any) followed by
+    /// its registers `args`, cloning each straight into the callee's
+    /// registers. A generic callee, a wrong number of arguments or compiled
+    /// code take `call_fn`.
+    #[inline]
+    fn call_fn_with_leading(
+        &mut self,
+        def: DefId,
+        caller: &Frame<'_>,
+        leading: Option<Reg>,
+        args: &[Reg],
+    ) -> RunResult<Value> {
+        let registers = || leading.into_iter().chain(args.iter().copied());
+        let count = usize::from(leading.is_some()) + args.len();
         let function = self.code(def)?;
-        if !function.type_params.is_empty() || args.len() != function.params as usize {
-            return self.call_fn(def, &caller.values(args), Vec::new());
+        if !function.type_params.is_empty() || count != function.params as usize {
+            let values: Vec<Value> = registers().map(|reg| caller.get(reg).clone()).collect();
+            return self.call_fn(def, &values, Vec::new());
         }
         #[cfg(feature = "jit")]
         if let Some(compiled) = self.jit_decide(def) {
+            let values: Vec<Value> = registers().map(|reg| caller.get(reg).clone()).collect();
             let (result, window) =
-                self.run_compiled_inputs(&compiled, &function, Vec::new(), &caller.values(args));
+                self.run_compiled_inputs(&compiled, &function, Vec::new(), &values);
             self.stack.pop(window);
             return result;
         }
         let mut regs = self.stack.push(function.registers as usize);
-        for (reg, &arg) in regs.as_mut_slice().iter_mut().zip(args) {
-            *reg = caller.get(arg).clone();
+        // The leading register into the first slot, then the rest as a plain
+        // slice-to-slice copy: the static-call path stays a simple loop.
+        let mut slots = regs.as_mut_slice();
+        if let Some(reg) = leading {
+            slots[0] = caller.get(reg).clone();
+            slots = &mut slots[1..];
+        }
+        for (slot, &reg) in slots.iter_mut().zip(args) {
+            *slot = caller.get(reg).clone();
         }
         let (result, window) = self.run_in_window(&function, regs, Vec::new());
+        self.stack.pop(window);
+        result
+    }
+
+    /// Calls the native function `id` on the caller's register `receiver`,
+    /// with its registers `args`. The arguments are cloned into a window on
+    /// the register stack rather than a heap `Vec`; a native that calls back
+    /// into Xur opens its windows above this one and closes them before it
+    /// returns, so this window is still the top one to close.
+    fn call_native_from_registers(
+        &mut self,
+        id: NativeFnId,
+        caller: &Frame<'_>,
+        receiver: Reg,
+        args: &[Reg],
+        type_args: Vec<TypeRef>,
+        span: Span,
+    ) -> RunResult<Value> {
+        let mut window = self.stack.push(1 + args.len());
+        let registers = std::iter::once(receiver).chain(args.iter().copied());
+        for (slot, reg) in window.as_mut_slice().iter_mut().zip(registers) {
+            *slot = caller.get(reg).clone();
+        }
+        let result = self.call_native(id, window.as_mut_slice(), type_args, span);
         self.stack.pop(window);
         result
     }

@@ -2,6 +2,7 @@
 //! instruction.
 
 use super::*;
+use crate::method_cache::Callee;
 use xur_resolve::NativeTypeId;
 
 impl Interp<'_> {
@@ -245,12 +246,33 @@ impl Interp<'_> {
                 args,
                 type_args,
             } => {
-                // The receiver followed by the arguments, as the callee takes them.
-                let mut full = Vec::with_capacity(1 + args.len());
-                full.push(frame.get(*receiver).clone());
-                full.extend(args.iter().map(|&reg| frame.get(reg).clone()));
-                let type_args = resolve_type_args(frame, type_args);
-                let value = self.call_method_with_receiver(full, *method, type_args, span)?;
+                // The callee depends only on the receiver's type, so it is
+                // found first and the arguments go where it takes them: an
+                // interpreted method's into its registers, a native's into a
+                // stack window. A module's members are called by value.
+                let callee = match frame.get(*receiver) {
+                    Value::Module(_) => None,
+                    value => Some(self.method_callee(value, *method, span)?),
+                };
+                let value = match callee {
+                    Some(Callee::Fn(def)) if type_args.is_empty() => {
+                        self.call_fn_from_registers(def, frame, *receiver, args)?
+                    }
+                    Some(Callee::Native(id)) => {
+                        let type_args = resolve_type_args(frame, type_args);
+                        self.call_native_from_registers(
+                            id, frame, *receiver, args, type_args, span,
+                        )?
+                    }
+                    Some(Callee::Fn(_)) | None => {
+                        // The receiver followed by the arguments.
+                        let mut full = Vec::with_capacity(1 + args.len());
+                        full.push(frame.get(*receiver).clone());
+                        full.extend(args.iter().map(|&reg| frame.get(reg).clone()));
+                        let type_args = resolve_type_args(frame, type_args);
+                        self.call_method_with_receiver(full, *method, type_args, span)?
+                    }
+                };
                 frame.set(*dst, value);
             }
             InstKind::Index { dst, base, index } => {

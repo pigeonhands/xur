@@ -1,6 +1,6 @@
 //! Calls, method calls and field access, dispatched on values at runtime.
 
-use xur_resolve::{DefId, DefKind, Namespace, Res, RtType};
+use xur_resolve::{DefId, DefKind, Namespace, NativeFnId, Res, RtType};
 use xur_runtime::{BuiltinType, Record, RunResult, RuntimeError, TypeRef, Value};
 use xur_span::{Span, Symbol};
 
@@ -26,13 +26,7 @@ impl Interp<'_> {
             Value::Fn(def) => self.call_fn(*def, args, type_args),
             Value::Closure(closure) => self.call_closure(closure, args),
             Value::Ctor(ctor) => Ok(Value::adt(*ctor, args.to_vec())),
-            Value::NativeFn(id) => {
-                let function = self.native_fns.get(&self.shared.registry, *id);
-                let caller_type_args = std::mem::replace(&mut self.native_type_args, type_args);
-                let result = function.call(self, args).map_err(|error| error.at(span));
-                self.native_type_args = caller_type_args;
-                result
-            }
+            Value::NativeFn(id) => self.call_native(*id, args, type_args, span),
             Value::Ptr(addr) => {
                 if *addr == 0 {
                     return Err(RuntimeError::new("cannot call null pointer"));
@@ -108,26 +102,56 @@ impl Interp<'_> {
             let member = self.module_member(module, method)?;
             return self.call_value(&member, &full[1..], type_args, span);
         }
+        let callee = self.method_callee(receiver, method, span)?;
+        self.call_value(&callee.to_value(), &full, type_args, span)
+    }
+
+    /// The function `receiver.method(..)` runs, from the method cache or
+    /// resolved and cached: it depends only on the receiver's type, so it is
+    /// known before any argument is built. `receiver` must not be a module,
+    /// whose members are called by value instead.
+    pub(crate) fn method_callee(
+        &mut self,
+        receiver: &Value,
+        method: Symbol,
+        span: Span,
+    ) -> RunResult<Callee> {
         let key = TypeKey::of(receiver);
         let epochs = self.shared.epochs();
-        let cached = key.and_then(|key| self.method_cache.get(epochs, key, method));
-        let function = match cached {
-            Some(callee) => callee.to_value(),
-            None => {
-                let Some(function) = self.resolve_method(receiver, method) else {
-                    return Err(RuntimeError::new(format!(
-                        "no method `{method}` on {}",
-                        self.describe_type(receiver)
-                    ))
-                    .at(span));
-                };
-                if let (Some(key), Some(callee)) = (key, Callee::from_value(&function)) {
-                    self.method_cache.insert(key, method, callee);
-                }
-                function
-            }
-        };
-        self.call_value(&function, &full, type_args, span)
+        if let Some(callee) = key.and_then(|key| self.method_cache.get(epochs, key, method)) {
+            return Ok(callee);
+        }
+        let callee = self
+            .resolve_method(receiver, method)
+            .as_ref()
+            .and_then(Callee::from_value)
+            .ok_or_else(|| {
+                RuntimeError::new(format!(
+                    "no method `{method}` on {}",
+                    self.describe_type(receiver)
+                ))
+                .at(span)
+            })?;
+        if let Some(key) = key {
+            self.method_cache.insert(key, method, callee);
+        }
+        Ok(callee)
+    }
+
+    /// Calls the native function `id` with `args`, making `type_args` the
+    /// type arguments it sees for the length of the call.
+    pub(crate) fn call_native(
+        &mut self,
+        id: NativeFnId,
+        args: &[Value],
+        type_args: Vec<TypeRef>,
+        span: Span,
+    ) -> RunResult<Value> {
+        let function = self.native_fns.get(&self.shared.registry, id);
+        let caller_type_args = std::mem::replace(&mut self.native_type_args, type_args);
+        let result = function.call(self, args).map_err(|error| error.at(span));
+        self.native_type_args = caller_type_args;
+        result
     }
 
     /// The function `receiver.method(..)` runs, looked up from scratch.
