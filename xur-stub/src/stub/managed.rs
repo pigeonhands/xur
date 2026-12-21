@@ -120,16 +120,27 @@ pub(crate) fn marshal_int_args<O: ObjAddr + facet::Facet<'static>>(
 }
 
 #[cfg(target_arch = "x86_64")]
-use hao_runtime::jit::{call_native, call_native_float};
-
-#[cfg(target_arch = "x86_64")]
 pub(crate) fn safe_call_native(ptr: usize, args: &[u64]) -> Result<u64, RuntimeError> {
-    unsafe { call_native(ptr, args) }.map_err(|e| RuntimeError::new(e.to_string()))
+    // Route through the runtime's exception-safe invoke so a managed exception
+    // the target throws comes back as an error instead of aborting the game.
+    // Script calls run from the game's _Process pump (cooperative mode), where a
+    // throw escaping a raw trampoline fail-fasts CoreCLR; `try_call_integers`
+    // interposes a managed try/catch (Hao.Loader::CoopInvokeI64). Warmed once at
+    // init (see godot::init) so the cooperative path is ready.
+    let rt = RUNTIME
+        .get()
+        .ok_or_else(|| RuntimeError::new("CoreCLR runtime not initialized"))?;
+    rt.try_call_integers(ptr, args)
+        .map_err(|e| RuntimeError::new(e.to_string()))
 }
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn safe_call_native_float(ptr: usize, args: &[u64]) -> Result<f64, RuntimeError> {
-    unsafe { call_native_float(ptr, args) }.map_err(|e| RuntimeError::new(e.to_string()))
+    let rt = RUNTIME
+        .get()
+        .ok_or_else(|| RuntimeError::new("CoreCLR runtime not initialized"))?;
+    rt.try_call_f64(ptr, args)
+        .map_err(|e| RuntimeError::new(e.to_string()))
 }
 
 /// Calls a void method whose arguments are `int_args` (integer/pointer slots,

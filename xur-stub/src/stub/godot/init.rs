@@ -52,6 +52,15 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
                 tracing::debug!("scene tree pump deferred (IL rewrite pending): {e}");
             }
 
+            // Warm the cooperative-mode try/catch invoke twins now, on this
+            // (preemptive) init thread, so managed calls made later from the
+            // _Process pump catch a thrown exception instead of aborting the
+            // game. Best-effort: a miss just leaves those calls on the uncaught
+            // direct path, as before.
+            if let Err(e) = rt.warm_try_call() {
+                tracing::debug!("warm_try_call deferred: {e}");
+            }
+
             RUNTIME.set(rt).ok();
 
             Ok(CoreClrRuntime)
