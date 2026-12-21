@@ -124,12 +124,12 @@ use hao_runtime::jit::{call_native, call_native_float};
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn safe_call_native(ptr: usize, args: &[u64]) -> Result<u64, RuntimeError> {
-    Ok(unsafe { call_native(ptr, args) })
+    unsafe { call_native(ptr, args) }.map_err(|e| RuntimeError::new(e.to_string()))
 }
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn safe_call_native_float(ptr: usize, args: &[u64]) -> Result<f64, RuntimeError> {
-    Ok(unsafe { call_native_float(ptr, args) })
+    unsafe { call_native_float(ptr, args) }.map_err(|e| RuntimeError::new(e.to_string()))
 }
 
 /// Calls a void method whose arguments are `int_args` (integer/pointer slots,
@@ -200,51 +200,57 @@ pub(crate) fn extract_ptr<P: PtrVal + facet::Facet<'static>>(
 // ---------------------------------------------------------------------------
 // Address read/write — thin adapters over `hao_runtime::memory`
 // ---------------------------------------------------------------------------
+//
+// SAFETY (all of the below): each address is derived from a live managed
+// object and a field offset the caller resolved; the raw read/write is the
+// game-memory access this RE layer exists to expose. hao made these primitives
+// `unsafe` to mark that the address is unchecked, which these adapters carry.
 
 /// Reads a managed `System.String`, choosing its layout from the live backend.
 pub(crate) fn read_managed_string(addr: usize) -> Result<String, String> {
-    hao_runtime::memory::read_managed_string(addr, backend()).map_err(|e| e.to_string())
+    unsafe { hao_runtime::memory::read_managed_string(addr, backend()) }.map_err(|e| e.to_string())
 }
 
 pub(crate) fn read_i64_at(base: usize, offset: i64) -> Result<i64, Error> {
     let addr = (base as isize + offset as isize) as usize;
-    hao_runtime::memory::read_at::<i64>(addr).map_err(to_mem)
+    unsafe { hao_runtime::memory::read_at::<i64>(addr) }.map_err(to_mem)
 }
 
 pub(crate) fn read_i32_at(base: usize, offset: i64) -> Result<i64, Error> {
     let addr = (base as isize + offset as isize) as usize;
-    Ok(hao_runtime::memory::read_at::<i32>(addr).map_err(to_mem)? as i64)
+    Ok(unsafe { hao_runtime::memory::read_at::<i32>(addr) }.map_err(to_mem)? as i64)
 }
 
 pub(crate) fn read_u8_at(base: usize, offset: i64) -> Result<i64, Error> {
     let addr = (base as isize + offset as isize) as usize;
-    Ok(hao_runtime::memory::read_at::<u8>(addr).map_err(to_mem)? as i64)
+    Ok(unsafe { hao_runtime::memory::read_at::<u8>(addr) }.map_err(to_mem)? as i64)
 }
 
 pub(crate) fn write_i32_at(base: usize, offset: i64, value: i64) -> Result<(), Error> {
     let addr = (base as isize + offset as isize) as usize;
-    hao_runtime::memory::write_at::<i32>(addr, value as i32).map_err(to_mem)
+    unsafe { hao_runtime::memory::write_at::<i32>(addr, value as i32) }.map_err(to_mem)
 }
 
 /// Reads a 32-bit IEEE-754 float field, widened to `f64` for the script side.
 pub(crate) fn read_f32_at(base: usize, offset: i64) -> Result<f64, Error> {
     let addr = (base as isize + offset as isize) as usize;
-    Ok(hao_runtime::memory::read_at::<f32>(addr).map_err(to_mem)? as f64)
+    Ok(unsafe { hao_runtime::memory::read_at::<f32>(addr) }.map_err(to_mem)? as f64)
 }
 
 /// Writes an `f64` into a 32-bit float field (narrowing to `f32`).
 pub(crate) fn write_f32_at(base: usize, offset: i64, value: f64) -> Result<(), Error> {
     let addr = (base as isize + offset as isize) as usize;
-    hao_runtime::memory::write_at::<f32>(addr, value as f32).map_err(to_mem)
+    unsafe { hao_runtime::memory::write_at::<f32>(addr, value as f32) }.map_err(to_mem)
 }
 
 /// Reads a pointer at `base + offset`. Returns the raw `usize` so the caller can
 /// wrap it in its own object type.
 pub(crate) fn deref_at(base: usize, offset: i64) -> Result<usize, RuntimeError> {
-    hao_runtime::memory::deref_at(base, offset)
+    unsafe { hao_runtime::memory::deref_at(base, offset) }
         .map_err(|e| RuntimeError::new(format!("deref: {e}")))
 }
 
 pub(crate) fn read_bytes_at(base: usize, offset: i64, count: i64) -> Result<Vec<u8>, Error> {
-    hao_runtime::memory::read_bytes_at(base, offset, count.max(0) as usize).map_err(to_mem)
+    unsafe { hao_runtime::memory::read_bytes_at(base, offset, count.max(0) as usize) }
+        .map_err(to_mem)
 }

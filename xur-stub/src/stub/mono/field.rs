@@ -107,26 +107,46 @@ impl Field {
     fn read_value(&self) -> Result<Value, Error> {
         let addr = self.addr();
         let mem = |e: hao_runtime::Error| Error::Memory(e.to_string());
-        Ok(match self.kind {
-            Kind::I8 => Value::int(hao_runtime::memory::read_at::<i8>(addr).map_err(mem)? as i64),
-            Kind::U8 => Value::int(hao_runtime::memory::read_at::<u8>(addr).map_err(mem)? as i64),
-            Kind::I16 => Value::int(hao_runtime::memory::read_at::<i16>(addr).map_err(mem)? as i64),
-            Kind::U16 => Value::int(hao_runtime::memory::read_at::<u16>(addr).map_err(mem)? as i64),
-            Kind::I32 => Value::int(hao_runtime::memory::read_at::<i32>(addr).map_err(mem)? as i64),
-            Kind::U32 => Value::int(hao_runtime::memory::read_at::<u32>(addr).map_err(mem)? as i64),
-            Kind::I64 => Value::int(hao_runtime::memory::read_at::<i64>(addr).map_err(mem)?),
-            Kind::U64 => Value::int(hao_runtime::memory::read_at::<u64>(addr).map_err(mem)? as i64),
-            Kind::Usize => {
-                Value::int(hao_runtime::memory::read_at::<usize>(addr).map_err(mem)? as i64)
+        // SAFETY: `addr` is this field's address on a live managed object; the
+        // raw read is the game-memory access this layer exists to perform.
+        Ok(unsafe {
+            match self.kind {
+                Kind::I8 => {
+                    Value::int(hao_runtime::memory::read_at::<i8>(addr).map_err(mem)? as i64)
+                }
+                Kind::U8 => {
+                    Value::int(hao_runtime::memory::read_at::<u8>(addr).map_err(mem)? as i64)
+                }
+                Kind::I16 => {
+                    Value::int(hao_runtime::memory::read_at::<i16>(addr).map_err(mem)? as i64)
+                }
+                Kind::U16 => {
+                    Value::int(hao_runtime::memory::read_at::<u16>(addr).map_err(mem)? as i64)
+                }
+                Kind::I32 => {
+                    Value::int(hao_runtime::memory::read_at::<i32>(addr).map_err(mem)? as i64)
+                }
+                Kind::U32 => {
+                    Value::int(hao_runtime::memory::read_at::<u32>(addr).map_err(mem)? as i64)
+                }
+                Kind::I64 => Value::int(hao_runtime::memory::read_at::<i64>(addr).map_err(mem)?),
+                Kind::U64 => {
+                    Value::int(hao_runtime::memory::read_at::<u64>(addr).map_err(mem)? as i64)
+                }
+                Kind::Usize => {
+                    Value::int(hao_runtime::memory::read_at::<usize>(addr).map_err(mem)? as i64)
+                }
+                Kind::Isize => {
+                    Value::int(hao_runtime::memory::read_at::<isize>(addr).map_err(mem)? as i64)
+                }
+                Kind::F32 => {
+                    Value::float(hao_runtime::memory::read_at::<f32>(addr).map_err(mem)? as f64)
+                }
+                Kind::F64 => Value::float(hao_runtime::memory::read_at::<f64>(addr).map_err(mem)?),
+                Kind::Bool => {
+                    Value::Bool(hao_runtime::memory::read_at::<u8>(addr).map_err(mem)? != 0)
+                }
             }
-            Kind::Isize => {
-                Value::int(hao_runtime::memory::read_at::<isize>(addr).map_err(mem)? as i64)
-            }
-            Kind::F32 => {
-                Value::float(hao_runtime::memory::read_at::<f32>(addr).map_err(mem)? as f64)
-            }
-            Kind::F64 => Value::float(hao_runtime::memory::read_at::<f64>(addr).map_err(mem)?),
-            Kind::Bool => Value::Bool(hao_runtime::memory::read_at::<u8>(addr).map_err(mem)? != 0),
         })
     }
 
@@ -151,25 +171,40 @@ impl Field {
                 _ => Err(Error::Clr("expected a number".into())),
             }
         };
-        match self.kind {
-            Kind::I8 => hao_runtime::memory::write_at::<i8>(addr, as_i64()? as i8).map_err(mem),
-            Kind::U8 => hao_runtime::memory::write_at::<u8>(addr, as_i64()? as u8).map_err(mem),
-            Kind::I16 => hao_runtime::memory::write_at::<i16>(addr, as_i64()? as i16).map_err(mem),
-            Kind::U16 => hao_runtime::memory::write_at::<u16>(addr, as_i64()? as u16).map_err(mem),
-            Kind::I32 => hao_runtime::memory::write_at::<i32>(addr, as_i64()? as i32).map_err(mem),
-            Kind::U32 => hao_runtime::memory::write_at::<u32>(addr, as_i64()? as u32).map_err(mem),
-            Kind::I64 => hao_runtime::memory::write_at::<i64>(addr, as_i64()?).map_err(mem),
-            Kind::U64 => hao_runtime::memory::write_at::<u64>(addr, as_i64()? as u64).map_err(mem),
-            Kind::Usize => {
-                hao_runtime::memory::write_at::<usize>(addr, as_i64()? as usize).map_err(mem)
-            }
-            Kind::Isize => {
-                hao_runtime::memory::write_at::<isize>(addr, as_i64()? as isize).map_err(mem)
-            }
-            Kind::F32 => hao_runtime::memory::write_at::<f32>(addr, as_f64()? as f32).map_err(mem),
-            Kind::F64 => hao_runtime::memory::write_at::<f64>(addr, as_f64()?).map_err(mem),
-            Kind::Bool => {
-                hao_runtime::memory::write_at::<u8>(addr, (as_i64()? != 0) as u8).map_err(mem)
+        // SAFETY: as in `read_value` — this field's address on a live object.
+        unsafe {
+            match self.kind {
+                Kind::I8 => hao_runtime::memory::write_at::<i8>(addr, as_i64()? as i8).map_err(mem),
+                Kind::U8 => hao_runtime::memory::write_at::<u8>(addr, as_i64()? as u8).map_err(mem),
+                Kind::I16 => {
+                    hao_runtime::memory::write_at::<i16>(addr, as_i64()? as i16).map_err(mem)
+                }
+                Kind::U16 => {
+                    hao_runtime::memory::write_at::<u16>(addr, as_i64()? as u16).map_err(mem)
+                }
+                Kind::I32 => {
+                    hao_runtime::memory::write_at::<i32>(addr, as_i64()? as i32).map_err(mem)
+                }
+                Kind::U32 => {
+                    hao_runtime::memory::write_at::<u32>(addr, as_i64()? as u32).map_err(mem)
+                }
+                Kind::I64 => hao_runtime::memory::write_at::<i64>(addr, as_i64()?).map_err(mem),
+                Kind::U64 => {
+                    hao_runtime::memory::write_at::<u64>(addr, as_i64()? as u64).map_err(mem)
+                }
+                Kind::Usize => {
+                    hao_runtime::memory::write_at::<usize>(addr, as_i64()? as usize).map_err(mem)
+                }
+                Kind::Isize => {
+                    hao_runtime::memory::write_at::<isize>(addr, as_i64()? as isize).map_err(mem)
+                }
+                Kind::F32 => {
+                    hao_runtime::memory::write_at::<f32>(addr, as_f64()? as f32).map_err(mem)
+                }
+                Kind::F64 => hao_runtime::memory::write_at::<f64>(addr, as_f64()?).map_err(mem),
+                Kind::Bool => {
+                    hao_runtime::memory::write_at::<u8>(addr, (as_i64()? != 0) as u8).map_err(mem)
+                }
             }
         }
     }

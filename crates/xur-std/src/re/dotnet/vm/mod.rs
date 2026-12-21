@@ -103,6 +103,7 @@ fn kind_of(v: &Value) -> &'static str {
         Value::FieldRef(_, _) => "field_ref",
         Value::StaticRef(_) => "static_ref",
         Value::Boxed(_) => "boxed",
+        Value::Type(_) => "type",
     }
 }
 

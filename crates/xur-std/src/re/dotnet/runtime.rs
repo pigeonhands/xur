@@ -116,7 +116,9 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             &["ptr", "args"],
             |r: &DotnetRuntime, ptr: i64, args: Vec<i64>| -> Result<i64, String> {
                 let args: Vec<u64> = args.iter().map(|&a| a as u64).collect();
-                r.0.invoke(ptr as usize, &args)
+                // SAFETY: `ptr` is a method entry the script resolved through this
+                // same runtime; the caller is responsible for its argument shape.
+                unsafe { r.0.invoke(ptr as usize, &args) }
                     .map(|v| v as i64)
                     .map_err(error_text)
             },
@@ -126,7 +128,9 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             &["ptr", "args"],
             |r: &DotnetRuntime, ptr: i64, args: Vec<i64>| -> Result<f64, String> {
                 let args: Vec<u64> = args.iter().map(|&a| a as u64).collect();
-                r.0.invoke_float(ptr as usize, &args).map_err(error_text)
+                // SAFETY: as for `invoke` above — a method entry the script
+                // resolved through this runtime.
+                unsafe { r.0.invoke_float(ptr as usize, &args) }.map_err(error_text)
             },
         )
         .named_method(

@@ -1208,7 +1208,9 @@ pub(crate) fn register(registry: &Registry) {
                 m.method().signature()
             })
             .method("code_address", |m: &XurUnityMethod| -> i64 {
-                m.method().code() as usize as i64
+                // `code()` became fallible upstream; a failed lookup means no
+                // native code is attached yet, which a null address (0) conveys.
+                m.method().code().map(|p| p as usize as i64).unwrap_or(0)
             })
             .method(
                 "hook_void_block",
