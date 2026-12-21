@@ -4574,3 +4574,52 @@ fn an_error_inside_a_native_method_callback_reaches_the_caller() {
     .unwrap_err();
     assert!(err.contains("zero"), "{err}");
 }
+
+#[test]
+fn field_sets_on_alternating_structs_still_coerce_and_reject() {
+    let out = run(r#"
+        struct A { x: i64, small: u8 }
+        struct B { u: i64, name: str }
+        fn main() {
+            let a = A { x: 0, small: 1 };
+            let b = B { u: 0, name: "b" };
+            let i = 0;
+            while i < 20 {
+                a.x = a.x + 1;
+                b.u = b.u + 2;
+                a.small = 7;
+                b.name = "n";
+                i = i + 1;
+            }
+            let k: u8 = 7;
+            std::io::println("{} {} {} {} {}", a.x, b.u, a.small, b.name, a.small == k);
+        }
+    "#)
+    .unwrap();
+    assert_eq!(out.trim(), "20 40 7 n true");
+    let err = run(r#"
+        struct A { x: i64 }
+        struct B { u: i64 }
+        fn main() {
+            let a = A { x: 0 };
+            let b = B { u: 0 };
+            a.x = 1;
+            b.u = 2;
+            a.x = "no";
+        }
+    "#)
+    .unwrap_err();
+    assert!(err.contains("expected `i64`"), "{err}");
+    let err = run(r#"
+        struct A { small: u8 }
+        struct B { u: i64 }
+        fn main() {
+            let a = A { small: 0 };
+            let b = B { u: 0 };
+            b.u = 2;
+            a.small = 300;
+        }
+    "#)
+    .unwrap_err();
+    assert!(err.contains("expected `u8`"), "{err}");
+}

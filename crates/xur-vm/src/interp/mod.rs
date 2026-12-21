@@ -12,7 +12,8 @@ use def_cache::DefCache;
 use exec::constant_to_value;
 use stack::{RegisterStack, Window};
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use xur_bytecode::{
@@ -35,15 +36,16 @@ use crate::Shared;
 /// overflowing the interpreter's own stack.
 const MAX_DEPTH: usize = 10_000;
 
-/// A cached named-field layout for one struct/variant: its `DefId` and its
-/// fields as a `&'static` slice (`None` = a positional/tuple ctor, indexed by
+/// A cached named-field layout for one struct/variant: its fields as a
+/// `&'static` slice (`None` = a positional/tuple ctor, indexed by
 /// number instead). `&'static` because module ASTs live for the process.
-type FieldLayout = (DefId, Option<&'static [xur_ast::FieldDef]>);
+type FieldLayout = Option<&'static [xur_ast::FieldDef]>;
 
-/// A cached set of declared field types for one struct/variant: its `DefId`
-/// and one resolved type per field in declaration order (`None` where the
-/// field's type is absent or non-concrete, i.e. not checked on assignment).
-type FieldTypes = (DefId, Box<[Option<RtType>]>);
+/// The declared field types of one struct/variant, one per field in
+/// declaration order (`None` where the field's type is absent or non-concrete,
+/// i.e. not checked on assignment). An `Rc` so a check can hold them while it
+/// runs code that may fill the cache again.
+type FieldTypes = Rc<[Option<RtType>]>;
 
 /// One thread's interpreter.
 pub(crate) struct Interp<'s> {
@@ -66,19 +68,17 @@ pub(crate) struct Interp<'s> {
     /// Recent `maybe_decorated` results, to skip the `decorated` Mutex +
     /// HashMap for a repeated call or `Def` of a function.
     decorated_cache: DefCache<Value>,
-    /// One-entry cache of the most recent struct/variant's named fields, so
-    /// repeated field access to the same type skips the `shared.items` RwLock +
-    /// HashMap (100% hit for a tight loop over one struct). The slice is
-    /// `&'static` because module ASTs live for the process, so no allocation or
-    /// `Arc` is needed. `Some((ctor, None))` records a positional/tuple ctor;
-    /// the outer `None` is an empty cache. A `Cell` so the `&self` `set_field`
-    /// path can update it too.
-    field_cache: Cell<Option<FieldLayout>>,
-    /// One-entry cache of the most recent struct/variant's declared field
-    /// types, so repeated `p.field = v` on the same type skips re-deriving the
-    /// type + the `items`/`program` locks (see `Shared::field_types`). A
-    /// `RefCell` because `RtType` is not `Copy`.
-    field_type_cache: RefCell<Option<FieldTypes>>,
+    /// The named fields of recently accessed structs/variants, by ctor, so
+    /// field access skips the `shared.items` RwLock + HashMap, also when code
+    /// alternates between several types. The slice is `&'static` because
+    /// module ASTs live for the process, so no allocation or `Arc` is needed.
+    /// `None` records a positional/tuple ctor. A `RefCell` so the `&self`
+    /// `set_field` path can update it too.
+    field_cache: RefCell<DefCache<FieldLayout>>,
+    /// The declared field types of recently assigned structs/variants, by
+    /// ctor, so `p.field = v` skips re-deriving the types and taking the
+    /// `items`/`program` locks (see `Shared::field_types`).
+    field_type_cache: RefCell<DefCache<FieldTypes>>,
     /// One-entry cache of the terminal JIT decision for the most recent `def`
     /// (mirrors `code_cache`): `Some(c)` runs native, `None` interprets. A
     /// still-counting function is not cached here. Lets a hot or recursive call
@@ -209,8 +209,8 @@ impl<'s> Interp<'s> {
             stack: RegisterStack::default(),
             code_cache: DefCache::new(),
             decorated_cache: DefCache::new(),
-            field_cache: Cell::new(None),
-            field_type_cache: RefCell::new(None),
+            field_cache: RefCell::new(DefCache::new()),
+            field_type_cache: RefCell::new(DefCache::new()),
             #[cfg(feature = "jit")]
             jit_cache: None,
             #[cfg(feature = "jit")]
@@ -259,37 +259,37 @@ impl<'s> Interp<'s> {
     }
 
     /// The named fields of struct/variant `ctor` as a borrowed `'static` slice,
-    /// via a one-entry cache over `shared.items`. `None` means `ctor` has
+    /// via a per-ctor cache over `shared.items`. `None` means `ctor` has
     /// positional (tuple) fields — index it by number instead. Allocates
     /// nothing (unlike [`Shared::field_names`]); callers scan the slice.
     pub(crate) fn named_fields_cached(&self, ctor: DefId) -> Option<&'static [xur_ast::FieldDef]> {
-        if let Some((cached, fields)) = self.field_cache.get()
-            && cached == ctor
-        {
+        if let Some(&fields) = self.field_cache.borrow().get(ctor) {
             return fields;
         }
         let fields = self.shared.named_fields_static(ctor);
-        self.field_cache.set(Some((ctor, fields)));
+        self.field_cache.borrow_mut().insert(ctor, fields);
         fields
     }
 
     /// Coerce `value` to the declared type of field `index` of `ctor` (as a
-    /// struct literal checks its fields), via a one-entry per-ctor cache of the
-    /// field types so repeated writes skip re-deriving the type and re-taking
+    /// struct literal checks its fields), via a per-ctor cache of the field
+    /// types so repeated writes skip re-deriving the type and re-taking
     /// the `items`/`program` locks. Returns the value unchanged when the field
     /// has no concrete declared type.
     pub(crate) fn coerce_field(&self, ctor: DefId, index: usize, value: Value) -> RunResult<Value> {
-        let stale = match &*self.field_type_cache.borrow() {
-            Some((cached, _)) => *cached != ctor,
-            None => true,
+        let cached = self.field_type_cache.borrow().get(ctor).cloned();
+        let types = match cached {
+            Some(types) => types,
+            None => {
+                let types: FieldTypes = self.shared.field_types(ctor).into();
+                self.field_type_cache
+                    .borrow_mut()
+                    .insert(ctor, Rc::clone(&types));
+                types
+            }
         };
-        if stale {
-            let types = self.shared.field_types(ctor);
-            *self.field_type_cache.borrow_mut() = Some((ctor, types));
-        }
-        let cache = self.field_type_cache.borrow();
-        let types = &cache.as_ref().expect("cache just filled").1;
         match types.get(index) {
+            Some(Some(ty)) if crate::types::is_exact_int(&value, ty) => Ok(value),
             Some(Some(ty)) => Ok(self.strict_check_type(&value, ty)?.unwrap_or(value)),
             _ => Ok(value),
         }
