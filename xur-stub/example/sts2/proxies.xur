@@ -85,6 +85,7 @@ pub enum Tab {
     Gold
     Player
     Relics
+    Map
 }
 
 struct CachedPortrait {
@@ -149,6 +150,8 @@ pub struct UiState {
     // builds (get_Description must NOT be called from the render thread).
     relic_descs: map
     relic_icons_pending: cell::Cell<[PendingRelicIcon]>
+    // Map tab: whether to draw a label next to each room on the act map.
+    map_labels: cell::Cell<bool>
 }
 
 impl GameState {
@@ -686,6 +689,7 @@ impl UiState {
             relic_icons: #{},
             relic_descs: #{},
             relic_icons_pending: cell::new([]),
+            map_labels: cell::new(false),
         }
     }
 

@@ -11,15 +11,18 @@
 //     xur stub inject xur-stub/example/sts2/main.xur --name <game-process>
 
 use std::gui;
+use std::stub::overlay;
 use std::stub::overlay::egui;
 use std::stub::godot;
 use std::stub::coreclr;
+use std::cell;
 use std::log;
 use std::fmt;
 
 const proxies = std::import("./proxies.xur");
 const draw = std::import("./ui.xur");
 const catalog = std::import("./catalog.xur");
+const map = std::import("./map.xur");
 use proxies::Tab;
 
 // The resolved game proxies, built once the CoreCLR runtime and game models
@@ -91,6 +94,40 @@ fn stub_main() {
     let trainer: Option<Trainer> = None;
     let init_error: Option<str> = None;
     let state = proxies::UiState::new();
+
+    // Act-map room labels. The build reads Godot scene-tree / Control methods,
+    // which Godot only allows on its main thread, so it runs in `on_process`
+    // (driven by the NRun._Process hook) — NOT in egui::run, which the overlay
+    // calls from the render thread. The draw pass only reads the shared buffer
+    // and emits egui shapes, so it stays on the overlay thread, rendering the
+    // labels under the trainer windows.
+    let map_labels_buf = cell::new([]);
+    // The map's design-resolution width (Godot content-scale width), read live
+    // from the map background; the draw pass scales design coords to overlay
+    // points with it. 0 until the map has been opened once.
+    let map_design_width = cell::new(0.0);
+    let map_overlay: Option<map::MapOverlay> = None;
+    godot::on_process(|| {
+        // Resolve the map overlay on the first tick, before any map is opened,
+        // whatever the toggle state. Its init warms the scene/Control bindings
+        // while the assembly list is still stable; deferring resolution to the
+        // moment the map opens (its toggle flipped mid-map) scans the list as the
+        // map screen loads its assemblies, which can fast-fail CoreCLR.
+        if map_overlay.is_none() {
+            match map::MapOverlay::init(rt) {
+                Ok(m) => { map_overlay = Some(m); }
+                Err(e) => { log::info(fmt::format("MapOverlay init error: {}", e)); }
+            }
+        }
+        let want_labels = state.map_labels.get();
+        match map_overlay {
+            Some(m) => { m.build(map_labels_buf, map_design_width, want_labels); }
+            None => {}
+        }
+    });
+    overlay::draw(|canvas| {
+        map::draw(canvas, map_labels_buf, map_design_width);
+    });
 
     egui::run(|ctx| {
         let f1 = ctx.key("f1");
@@ -196,6 +233,7 @@ fn stub_main() {
                 if row.selectable(tab == Tab::Gold,   "Gold")   { state.tab.set(Tab::Gold); }
                 if row.selectable(tab == Tab::Player, "Player") { state.tab.set(Tab::Player); }
                 if row.selectable(tab == Tab::Relics, "Relics") { state.tab.set(Tab::Relics); }
+                if row.selectable(tab == Tab::Map,    "Map")    { state.tab.set(Tab::Map); }
             });
             win.separator();
 
@@ -225,6 +263,7 @@ fn stub_main() {
                         None => { win.small("relic helper not available (check log)"); }
                     }
                 }
+                Tab::Map => { draw::draw_map(win, state); }
             }
         });
     });

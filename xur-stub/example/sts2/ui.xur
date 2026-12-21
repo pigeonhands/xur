@@ -333,3 +333,14 @@ pub fn draw_relics(ui: gui::Ui, rh: proxies::RelicHelper, rc: catalog::RelicCata
         });
     });
 }
+
+// Map tab: toggle the act-map room labels drawn on the overlay.
+pub fn draw_map(ui: gui::Ui, state: proxies::UiState) {
+    let on = state.map_labels.get();
+    let now = ui.checkbox(on, "Show room labels");
+    if now != on {
+        state.map_labels.set(now);
+    }
+    ui.small("A label is drawn next to each room on the act map:");
+    ui.small("the room's own tooltip text, else its scene-node name.");
+}

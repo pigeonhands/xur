@@ -1,0 +1,267 @@
+// Map-room labels for the StS2 trainer.
+//
+// A text label next to every room on the act map (chest, "?", monster, ...),
+// drawn on the overlay. The label is each room node's own tooltip text; when a
+// node has no tooltip it falls back to the node's scene name — no RoomType ->
+// string table lives in this script.
+//
+// The room positions come from the typed Godot bindings `Control.global_position`
+// and `Control.size` (Vector2 structs the raw coreclr call layer can't marshal)
+// via `std::stub::godot::bindings`; node liveness and scene names come from the
+// same layer (`Control.is_valid`/`Control.name`). Each label is centred on its
+// room icon (global position + half the node size) and scaled from the map's
+// design space to overlay points in the draw pass. The room nodes are the direct
+// children of the "Points" container (NMapScreen -> TheMap -> Points), located by
+// its real scene-tree name, so there are no raw field-offset guesses.
+//
+// Threading mirrors the rest of the trainer: the game thread rebuilds the label
+// buffer (from the NRun._Process-driven egui frame), the overlay thread draws it,
+// the two sharing a `cell`.
+
+use std::stub::godot;
+use std::stub::godot::bindings;
+use std::stub::coreclr;
+use std::stub::overlay;
+use std::cell;
+use std::log;
+use std::fmt;
+
+const ASSEMBLY = "sts2";
+const NMAP_SCREEN = "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen";
+
+// Depth bound for the scene-name search that locates the "Points" container.
+const MAX_DEPTH = 8;
+
+// One drawable label: an overlay-space position and its text.
+pub struct Label {
+    x: f64
+    y: f64
+    text: str
+}
+
+// Resolves the map screen once; its methods read the live map and (re)fill a
+// shared label buffer.
+pub struct MapOverlay {
+    get_instance: coreclr::MethodPtr
+    get_is_open: coreclr::MethodPtr
+    // Cached address of the "Points" container, so the scene-name search runs
+    // once per map-open instead of every frame (the search was the lag). 0 when
+    // not yet found; revalidated with IsInstanceValid each frame and re-found if
+    // the node was freed (map closed and reopened).
+    points_addr: cell::Cell<i64>
+}
+
+impl MapOverlay {
+    pub fn init(rt: coreclr::Runtime) -> Result<MapOverlay> {
+        log::info("resolving MapOverlay...");
+        let get_instance = rt.method(ASSEMBLY, NMAP_SCREEN, "get_Instance")?;
+        let get_is_open = rt.method(ASSEMBLY, NMAP_SCREEN, "get_IsOpen")?;
+        // Resolve the typed scene/Control bindings now, while the assembly list is
+        // stable (init runs at startup, before any map opens). Their lazy resolve
+        // scans the loaded-assembly list, and doing that the instant the map screen
+        // loads its own assemblies can fast-fail CoreCLR; warming here caches them
+        // so the per-frame build only ever hits the cache. This also warms the
+        // GodotObject.IsInstanceValid, Node.get_Name and StringName.ToString
+        // bindings that `alive` and `scene_name` use. Best-effort — a miss just
+        // means the first real call resolves it.
+        match bindings::warm() {
+            Ok(()) => {}
+            Err(e) => { log::info(fmt::format("map bindings warm error: {}", e)); }
+        }
+        log::info(fmt::format("  NMapScreen.get_Instance @ {}", get_instance.address()));
+        Ok(MapOverlay {
+            get_instance: get_instance,
+            get_is_open: get_is_open,
+            points_addr: cell::new(0),
+        })
+    }
+
+    // Whether `obj`'s native Godot object is still alive (not freed). Backed by
+    // GodotObject.IsInstanceValid, which reads the wrapper's cached native pointer
+    // (zeroed on free), so it is safe on a stale/freed object — unlike a real
+    // engine method, which throws ObjectDisposedException, and that throw can't
+    // unwind back through hao's native _Process detour, so CoreCLR aborts the
+    // whole process. This is the guard that keeps such a throw from happening.
+    fn alive(self, obj: coreclr::ManagedObject) -> bool {
+        bindings::Control::of(obj).is_valid()
+    }
+
+    // Game thread: rebuild `buf` with the current labels, or clear it when the
+    // feature is off / the map is closed. Errors are logged, not propagated, so
+    // one bad frame never tears down the overlay.
+    pub fn build(self, buf: cell::Cell<[Label]>, design_width: cell::Cell<f64>, enabled: bool) {
+        if !enabled {
+            buf.set([]);
+            return;
+        }
+        match self.build_labels(design_width) {
+            Ok(built) => { buf.set(built); }
+            Err(e) => { log::info(fmt::format("map-label build error: {}", e)); }
+        }
+    }
+
+    fn build_labels(self, design_width: cell::Cell<f64>) -> Result<[Label]> {
+        let out = [];
+        let screen = self.get_instance.call_ptr();
+        if screen.is_null() {
+            return Ok(out);  // no map screen yet (e.g. main menu)
+        }
+        // get_Instance hands back the singleton even after the map screen is
+        // freed, and the stale C# wrapper's get_IsOpen still reports true — so
+        // IsOpen alone is not safe. Ask Godot whether the native object is still
+        // alive before any scene call; a freed node makes GetChildCount throw
+        // ObjectDisposedException, which aborts the process through hao's native
+        // _Process detour (a managed calli can't catch it — only this guard
+        // prevents the throw in the first place). IsInstanceValid never throws.
+        if !self.alive(screen) {
+            return Ok(out);  // screen freed (map closed / torn down)
+        }
+        if self.get_is_open.call(screen) == 0 {
+            return Ok(out);  // alive but not open — nothing to label
+        }
+        // The room nodes are the direct children of the "Points" container
+        // (NMapScreen -> TheMap -> Points), each an NMapPoint (a Control). Find
+        // that container by its real scene name, then label its children — no
+        // RoomType -> string table, just the game's own tooltip / scene name.
+        let points = match self.points_container(screen) {
+            Some(p) => p,
+            None => {
+                return Ok(out);  // map not laid out yet
+            }
+        };
+        // The game places map elements at `_mapBgContainer.GetGlobalTransformWithCanvas()
+        // * mapLocalPosition`; with the container unscaled, a point's global
+        // position already is its map-local position (scroll included). The only
+        // remaining transform to the overlay is Godot's content-scale (design
+        // resolution -> physical window), a single uniform factor the draw pass
+        // applies as canvas.width() / design_width. The design width is the map
+        // background's width (it fills the viewport); read it once per open.
+        if design_width.get() == 0.0 {
+            match self.find_container(screen, "MapBg", 0) {
+                Some(bg) => { design_width.set(bindings::Control::of(bg).size().x); }
+                None => {}
+            }
+        }
+        let count = godot::child_count(points)?;
+        let i = 0;
+        while i < count {
+            let point = godot::child(points, i)?;
+            let control = bindings::Control::of(point);
+            if control.is_visible_in_tree() {
+                // A point's global position (scroll already folded in) is the
+                // top-left of its square icon; centre the label on the icon by
+                // adding half the node size. These are map-design coordinates;
+                // the draw pass scales them to overlay points.
+                let pos = control.global_position();
+                let sz = control.size();
+                out.push(Label {
+                    x: pos.x + sz.x / 2.0,
+                    y: pos.y + sz.y / 2.0,
+                    text: self.label_for(point, control)?,
+                });
+            }
+            i = i + 1;
+        }
+        Ok(out)
+    }
+
+    // The "Points" container, cached: returns the cached node while it is still
+    // alive, and only runs the scene-name search when the cache is empty or the
+    // node was freed. This keeps the expensive recursive search off the per-frame
+    // path (running it every frame was the lag).
+    fn points_container(self, screen: coreclr::ManagedObject) -> Option<coreclr::ManagedObject> {
+        let cached = self.points_addr.get();
+        if cached != 0 {
+            let obj = coreclr::from_address(cached);
+            if self.alive(obj) {
+                return Some(obj);
+            }
+        }
+        match self.find_container(screen, "Points", 0) {
+            Some(p) => {
+                self.points_addr.set(p.address());
+                log::info(fmt::format("map labels: Points container found @ {}", p.address()));
+                Some(p)
+            }
+            None => {
+                self.points_addr.set(0);
+                None
+            }
+        }
+    }
+
+    // The first descendant whose real scene name equals `target`, searched
+    // depth-first and bounded by MAX_DEPTH, or None.
+    fn find_container(self, node: coreclr::ManagedObject, target: str, depth: i64) -> Option<coreclr::ManagedObject> {
+        if depth >= MAX_DEPTH {
+            return None;
+        }
+        let count = match godot::child_count(node) {
+            Ok(c) => c,
+            Err(e) => { return None; }
+        };
+        let i = 0;
+        while i < count {
+            match godot::child(node, i) {
+                Ok(sub) => {
+                    if self.scene_name(sub) == target {
+                        return Some(sub);
+                    }
+                    match self.find_container(sub, target, depth + 1) {
+                        Some(found) => { return Some(found); }
+                        None => {}
+                    }
+                }
+                Err(e) => {}
+            }
+            i = i + 1;
+        }
+        None
+    }
+
+    // One point's label: its own tooltip text, else its scene name.
+    fn label_for(self, point: coreclr::ManagedObject, control: bindings::Control) -> Result<str> {
+        match control.tooltip_text() {
+            Some(text) => {
+                if text == "" { Ok(self.scene_name(point)) } else { Ok(text) }
+            }
+            None => Ok(self.scene_name(point)),
+        }
+    }
+
+    // A node's real scene-tree name (the editor name, e.g. "Points"), via the
+    // typed Control.name() binding (Node.get_Name -> StringName -> String). This
+    // is distinct from GodotObject.ToString ("<Control#id>"). "?" when unnamed.
+    fn scene_name(self, node: coreclr::ManagedObject) -> str {
+        match bindings::Control::of(node).name() {
+            Some(name) => name,
+            None => "?",
+        }
+    }
+
+}
+
+// Overlay thread: draw a shadowed white label at each point.
+//
+// Labels carry map-design coordinates (Godot's 1920-wide design space, scroll
+// already folded into them). Godot scales that design space to the physical
+// window by a uniform content-scale factor, and the overlay canvas measures
+// itself in that same physical space divided by its point density — so the one
+// factor that takes a design coordinate to an overlay point is the overlay's
+// own width over the design width, with no offset (both are top-left aligned,
+// same aspect). `design_width` is 0 until the map has been opened once.
+pub fn draw(canvas: overlay::Canvas, buf: cell::Cell<[Label]>, design_width: cell::Cell<f64>) {
+    let dw = design_width.get();
+    if dw <= 0.0 {
+        return;
+    }
+    let scale = canvas.width() / dw;
+    let white = overlay::rgb(255, 255, 255);
+    let shadow = overlay::rgba(0, 0, 0, 200);
+    for label in buf.get() {
+        let tx = label.x * scale;
+        let ty = label.y * scale;
+        canvas.text(tx + 1.0, ty + 1.0, label.text, shadow, 14.0);
+        canvas.text(tx, ty, label.text, white, 14.0);
+    }
+}

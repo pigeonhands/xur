@@ -808,6 +808,7 @@ fn main() {}
                 "sts2/catalog.xur",
                 include_str!("../example/sts2/catalog.xur"),
             ),
+            ("sts2/map.xur", include_str!("../example/sts2/map.xur")),
         ]);
         compile(
             "overlay_draw.xur",

@@ -5,18 +5,25 @@
 //! signature-checked bindings of [`hao_godot`] — `Control`, `Node2D` — surfaced
 //! as script types with methods. Their value over the raw path is marshalling a
 //! Godot `Vector2` by value (`coreclr::call` returns only a single integer, so a
-//! struct-by-value return like `Control.GlobalPosition` is out of its reach) and
-//! reading a control's own tooltip text, so a script can place an overlay label
-//! on a UI node:
+//! struct-by-value return like `Control.GlobalPosition` is out of its reach),
+//! reading a control's own tooltip text, and reading a node's name or checking it
+//! is still alive without the script wiring those methods up by hand — so a script
+//! can place an overlay label on a UI node:
 //!
 //! ```text
 //! let point = godot::child(map_screen, i)?;   // a ManagedObject from traversal
 //! let ctrl  = bindings::Control::of(point);
-//! if ctrl.is_visible_in_tree() {
-//!     let where = bindings::to_overlay(ctrl.global_position());
-//!     let label = ctrl.tooltip_text();         // the game's own text, or None
+//! if ctrl.is_valid() && ctrl.is_visible_in_tree() {
+//!     let pos   = ctrl.global_position();       // Vector2, viewport design px
+//!     let size  = ctrl.size();                  // Vector2
+//!     let label = ctrl.tooltip_text();          // the game's own text, or None
+//!     let name  = ctrl.name();                  // the scene-node name, or None
 //! }
 //! ```
+//!
+//! `name` and `is_valid` are `Node`/`GodotObject` methods (a `Control` is both),
+//! so they resolve through hao's [`node`](hao_godot::engine::node) and
+//! [`godot_object`](hao_godot::engine::godot_object) bindings.
 //!
 //! Each class is a `Copy` pointer wrapper over the managed object, bridged to and
 //! from the raw-reflection [`ManagedObject`] with `of`/`object`. hao resolves and
@@ -29,17 +36,7 @@ use hao_godot::Vector2;
 use xur_runtime::{Raise, RaiseExt, Registry};
 
 use crate::stub::coreclr::ManagedObject;
-
-/// A point in overlay points (the egui coordinate space the overlay `Canvas`
-/// draws in, top-left origin), from [`to_overlay`].
-#[derive(Facet, Clone, Copy)]
-#[repr(C)]
-struct ScreenPos {
-    /// Distance from the left edge, in overlay points.
-    x: f64,
-    /// Distance from the top edge, in overlay points.
-    y: f64,
-}
+use crate::stub::managed::Error;
 
 /// `Godot.Control` — a UI node with a position, size, visibility and tooltip.
 #[derive(Facet, Clone, Copy)]
@@ -83,19 +80,53 @@ fn control_is_visible_in_tree(ptr: usize) -> hao_runtime::Result<bool> {
     hao_godot::engine::control::is_visible_in_tree(runtime()?, ptr)
 }
 
+fn control_size(ptr: usize) -> hao_runtime::Result<Vector2> {
+    hao_godot::engine::control::get_size(runtime()?, ptr)
+}
+
+fn control_name(ptr: usize) -> hao_runtime::Result<Option<String>> {
+    hao_godot::engine::node::get_name_string(runtime()?, ptr)
+}
+
+fn control_is_valid(ptr: usize) -> hao_runtime::Result<bool> {
+    hao_godot::engine::godot_object::is_instance_valid(runtime()?, ptr)
+}
+
 fn node2d_global_position(ptr: usize) -> hao_runtime::Result<Vector2> {
     hao_godot::engine::node2d::get_global_position(runtime()?, ptr)
 }
 
+/// Resolve every binding the act-map label feature calls, so each is cached
+/// before first use.
+///
+/// A [`Binding`](hao_runtime::binding::Binding) resolves lazily on its first
+/// call by scanning the loaded-assembly list for its declaring type. Doing that
+/// *while the game is loading a screen's assemblies* — which is exactly when a
+/// map-only binding would first be touched — can hit a non-catchable CLR
+/// fast-fail and abort the process. Resolving them ahead of time, at a quiet
+/// moment (startup, before any map is opened), moves that scan to when the
+/// assembly list is stable; the later calls then hit the cache and never scan.
+fn warm_map_bindings() -> hao_runtime::Result<()> {
+    let rt = runtime()?;
+    hao_godot::engine::node::GET_CHILD_COUNT.resolve(rt)?;
+    hao_godot::engine::node::GET_CHILD.resolve(rt)?;
+    hao_godot::engine::node::GET_NAME.resolve(rt)?;
+    hao_godot::engine::string_name::TO_STRING.resolve(rt)?;
+    hao_godot::engine::godot_object::IS_INSTANCE_VALID.resolve(rt)?;
+    hao_godot::engine::control::GET_GLOBAL_POSITION.resolve(rt)?;
+    hao_godot::engine::control::GET_TOOLTIP_TEXT.resolve(rt)?;
+    hao_godot::engine::control::IS_VISIBLE_IN_TREE.resolve(rt)?;
+    hao_godot::engine::control::GET_SIZE.resolve(rt)?;
+    Ok(())
+}
+
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::stub::godot::bindings", |m| {
-        m.reflect_type(ScreenPos::SHAPE.type_identifier, ScreenPos::SHAPE);
-
         register_control(m);
         register_node2d(m);
 
-        m.named_function("to_overlay", &["global"], |global: Vector2| -> ScreenPos {
-            to_overlay(global)
+        m.named_function("warm", &[], || -> Result<(), Error> {
+            warm_map_bindings().map_err(|e| Error::Clr(e.to_string()))
         });
     });
 }
@@ -111,6 +142,9 @@ fn register_control(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
     ty.method("global_position", |control: &Control| -> Raise<Vector2> {
         control_global_position(control.0).raise("Control.get_GlobalPosition")
     });
+    ty.method("size", |control: &Control| -> Raise<Vector2> {
+        control_size(control.0).raise("Control.get_Size")
+    });
     ty.method(
         "tooltip_text",
         |control: &Control| -> Raise<Option<String>> {
@@ -119,6 +153,12 @@ fn register_control(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
     );
     ty.method("is_visible_in_tree", |control: &Control| -> Raise<bool> {
         control_is_visible_in_tree(control.0).raise("Control.IsVisibleInTree")
+    });
+    ty.method("name", |control: &Control| -> Raise<Option<String>> {
+        control_name(control.0).raise("Node.get_Name")
+    });
+    ty.method("is_valid", |control: &Control| -> Raise<bool> {
+        control_is_valid(control.0).raise("GodotObject.IsInstanceValid")
     });
 }
 
@@ -133,19 +173,4 @@ fn register_node2d(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
     ty.method("global_position", |node: &Node2D| -> Raise<Vector2> {
         node2d_global_position(node.0).raise("Node2D.get_GlobalPosition")
     });
-}
-
-/// Convert a Godot viewport position (`Control`/`Node2D` global position, in
-/// viewport pixels with a top-left origin) to the overlay's coordinate space.
-///
-/// Godot's UI origin is already top-left, like egui's, so there is no Y flip
-/// (unlike the Unity ESP path). The result is treated as overlay points 1:1 with
-/// viewport pixels, which holds when the overlay renders at the viewport scale
-/// (`pixels_per_point == 1`); under HiDPI scaling this is where a divide by the
-/// overlay scale would go.
-fn to_overlay(global: Vector2) -> ScreenPos {
-    ScreenPos {
-        x: global.x as f64,
-        y: global.y as f64,
-    }
 }
