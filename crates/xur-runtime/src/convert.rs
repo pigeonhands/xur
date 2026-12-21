@@ -113,6 +113,17 @@ pub fn into_value<T: Facet<'static> + Send + 'static>(
 /// Converts a Xur value to a Rust value of type `T`, failing with a runtime
 /// error if the value doesn't fit.
 pub fn from_value<T: Facet<'static>>(cx: &dyn ConvertCx, value: &Value) -> RunResult<T> {
+    // A scalar that isn't a registered native type converts straight into a
+    // `T`, through the same table `build` uses, with no `Partial` on the heap.
+    if let Some(scalar) = ScalarType::try_from_shape(T::SHAPE)
+        && cx.registry().type_of_shape(T::SHAPE).is_none()
+    {
+        let mut out = None;
+        convert_scalar(Direct(&mut out), T::SHAPE, scalar, value)?;
+        if let Some(converted) = out {
+            return Ok(converted);
+        }
+    }
     let partial = Partial::alloc_owned::<T>().map_err(reflect_error)?;
     let partial = build(cx, partial, value)?;
     let heap_value = partial.build().map_err(reflect_error)?;
@@ -513,6 +524,47 @@ fn build_fields<'v>(
 
 fn set_scalar(partial: Builder, scalar: ScalarType, value: &Value) -> RunResult<Builder> {
     let shape = partial.shape();
+    convert_scalar(partial, shape, scalar, value)
+}
+
+/// Where [`convert_scalar`] puts the Rust value it converts a Xur value to.
+trait ScalarSink {
+    type Out;
+    fn put<V: Facet<'static>>(self, value: V) -> RunResult<Self::Out>;
+}
+
+impl ScalarSink for Builder {
+    type Out = Builder;
+    fn put<V: Facet<'static>>(self, value: V) -> RunResult<Builder> {
+        self.set(value).map_err(reflect_error)
+    }
+}
+
+/// A sink that stores the converted value straight into a `T`. It is left
+/// `None` when the value converted is not a `T`, which happens only if
+/// `ScalarType` reports a shape as a scalar it is not; the caller then takes
+/// the general path.
+struct Direct<'a, T>(&'a mut Option<T>);
+
+impl<T: 'static> ScalarSink for Direct<'_, T> {
+    type Out = ();
+    fn put<V: Facet<'static>>(self, value: V) -> RunResult<()> {
+        let mut value = Some(value);
+        if let Some(slot) = (&mut value as &mut dyn std::any::Any).downcast_mut::<Option<T>>() {
+            *self.0 = slot.take();
+        }
+        Ok(())
+    }
+}
+
+/// Converts `value` to the Rust scalar `scalar` (of shape `shape`) and puts it
+/// in `sink`: the one table both [`build`] and [`from_value`] convert scalars by.
+fn convert_scalar<S: ScalarSink>(
+    sink: S,
+    shape: &Shape,
+    scalar: ScalarType,
+    value: &Value,
+) -> RunResult<S::Out> {
     macro_rules! int {
         ($ty:ty) => {{
             let wide = match *value {
@@ -523,18 +575,18 @@ fn set_scalar(partial: Builder, scalar: ScalarType, value: &Value) -> RunResult<
             let int = <$ty>::try_from(wide).map_err(|_| {
                 RuntimeError::new(format!("{wide} does not fit in `{}`", stringify!($ty)))
             })?;
-            partial.set(int)
+            sink.put(int)
         }};
     }
-    let result = match (scalar, value) {
-        (ScalarType::Unit, Value::Unit) => partial.set(()),
-        (ScalarType::Bool, &Value::Bool(b)) => partial.set(b),
-        (ScalarType::String, Value::Str(s)) => partial.set(s.to_string()),
+    match (scalar, value) {
+        (ScalarType::Unit, Value::Unit) => sink.put(()),
+        (ScalarType::Bool, &Value::Bool(b)) => sink.put(b),
+        (ScalarType::String, Value::Str(s)) => sink.put(s.to_string()),
         (ScalarType::Char, Value::Str(s)) if s.chars().count() == 1 => {
-            partial.set(s.chars().next().expect("one char"))
+            sink.put(s.chars().next().expect("one char"))
         }
-        (ScalarType::F64, Value::Float(f)) => partial.set(f.as_f64()),
-        (ScalarType::F32, Value::Float(f)) => partial.set(f.as_f32()),
+        (ScalarType::F64, Value::Float(f)) => sink.put(f.as_f64()),
+        (ScalarType::F32, Value::Float(f)) => sink.put(f.as_f32()),
         (ScalarType::U8, _) => int!(u8),
         (ScalarType::U16, _) => int!(u16),
         (ScalarType::U32, _) => int!(u32),
@@ -547,9 +599,8 @@ fn set_scalar(partial: Builder, scalar: ScalarType, value: &Value) -> RunResult<
         (ScalarType::I64, _) => int!(i64),
         (ScalarType::I128, _) => int!(i128),
         (ScalarType::ISize, _) => int!(isize),
-        _ => return Err(mismatch(shape, value)),
-    };
-    result.map_err(reflect_error)
+        _ => Err(mismatch(shape, value)),
+    }
 }
 
 fn mismatch(shape: &Shape, value: &Value) -> RuntimeError {
@@ -827,5 +878,59 @@ pub use Option::None;
         assert_eq!(into_value(&cx, 'x'), Ok(Value::str("x")));
         assert_eq!(into_value(&cx, String::from("s")), Ok(Value::str("s")));
         assert_eq!(to_value(&cx, &"s"), Ok(Value::str("s")));
+    }
+
+    #[test]
+    fn scalars_convert_from_xur_values_as_build_does() {
+        let cx = cx();
+        let int = |i: i64| Value::Int(IntValue::I64(i));
+        assert_eq!(from_value::<i64>(&cx, &int(-7)), Ok(-7));
+        assert_eq!(from_value::<u8>(&cx, &int(200)), Ok(200u8));
+        assert_eq!(from_value::<usize>(&cx, &Value::Ptr(16)), Ok(16usize));
+        assert_eq!(
+            from_value::<u32>(&cx, &Value::Int(IntValue::U8(3))),
+            Ok(3u32)
+        );
+        assert_eq!(
+            from_value::<f64>(&cx, &Value::Float(FloatValue::F64(1.5))),
+            Ok(1.5)
+        );
+        assert_eq!(
+            from_value::<f32>(&cx, &Value::Float(FloatValue::F64(2.5))),
+            Ok(2.5f32)
+        );
+        assert_eq!(from_value::<bool>(&cx, &Value::Bool(true)), Ok(true));
+        assert_eq!(from_value::<char>(&cx, &Value::str("x")), Ok('x'));
+        assert_eq!(
+            from_value::<String>(&cx, &Value::str("s")),
+            Ok("s".to_string())
+        );
+        assert_eq!(from_value::<()>(&cx, &Value::Unit), Ok(()));
+
+        let error = |result: RunResult<_>| result.map_err(|e: RuntimeError| e.to_string());
+        assert_eq!(
+            error(from_value::<u8>(&cx, &int(300)).map(|_| ())),
+            Err("300 does not fit in `u8`".to_string())
+        );
+        assert!(
+            error(from_value::<i64>(&cx, &Value::Float(FloatValue::F64(1.0))).map(|_| ()))
+                .unwrap_err()
+                .contains("expected `i64`")
+        );
+        assert!(
+            error(from_value::<f64>(&cx, &int(1)).map(|_| ()))
+                .unwrap_err()
+                .contains("expected `f64`")
+        );
+        assert!(
+            error(from_value::<char>(&cx, &Value::str("xy")).map(|_| ()))
+                .unwrap_err()
+                .contains("expected `char`")
+        );
+        // A non-scalar still takes the general path.
+        assert_eq!(
+            from_value::<Vec<i64>>(&cx, &Value::list(vec![int(1), int(2)])),
+            Ok(vec![1, 2])
+        );
     }
 }
