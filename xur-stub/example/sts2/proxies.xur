@@ -218,9 +218,9 @@ impl GameState {
 
     pub fn set_gold_to(self, amount: i32) -> Result<()> {
         let p = self.player()?;
-        if p.is_null() { return Ok(()); }
+        if !obj_ok("set_gold/player", p) { return Ok(()); }
         let setter = self.set_gold;
-        godot::dispatch(|| { setter.call(p, amount); });
+        godot::dispatch(|| { if obj_ok("set_gold/dispatch", p) { setter.call(p, amount); } });
         Ok(())
     }
 
@@ -232,9 +232,9 @@ impl GameState {
 
     pub fn set_max_energy_to(self, amount: i32) -> Result<()> {
         let p = self.player()?;
-        if p.is_null() { return Ok(()); }
+        if !obj_ok("set_max_energy/player", p) { return Ok(()); }
         let setter = self.set_max_energy;
-        godot::dispatch(|| { setter.call(p, amount); });
+        godot::dispatch(|| { if obj_ok("set_max_energy/dispatch", p) { setter.call(p, amount); } });
         Ok(())
     }
 }
@@ -351,7 +351,10 @@ impl Combat {
                             if addr != 0 {
                                 let player = coreclr::from_address(addr);
                                 godot::dispatch(|| {
-                                    draw_cmd.call(coreclr::null(), player);
+                                    if obj_ok("auto_draw/player", player) {
+                                        log::info(fmt::format("auto-draw: Draw(null, player@0x{:x})", player.address()));
+                                        draw_cmd.call(coreclr::null(), player);
+                                    }
                                 });
                             }
                         }
@@ -378,17 +381,17 @@ impl Combat {
     }
 
     pub fn full_heal(self, c: coreclr::ManagedObject) {
-        if c.is_null() { return; }
+        if !obj_ok("full_heal/creature", c) { return; }
         let max = self.get_max_hp.call(c);
         let setter = self.set_hp;
-        godot::dispatch(|| { setter.call(c, max); });
+        godot::dispatch(|| { if obj_ok("full_heal/set_hp", c) { setter.call(c, max); } });
     }
 
     pub fn add_block(self, c: coreclr::ManagedObject, amount: i32) {
-        if c.is_null() { return; }
+        if !obj_ok("add_block/creature", c) { return; }
         let cur = self.get_block.call(c);
         let setter = self.set_block;
-        godot::dispatch(|| { setter.call(c, cur + amount); });
+        godot::dispatch(|| { if obj_ok("add_block/set_block", c) { setter.call(c, cur + amount); } });
     }
 
     pub fn energy(self, pcs: coreclr::ManagedObject) -> i32 {
@@ -402,16 +405,16 @@ impl Combat {
     }
 
     pub fn set_energy(self, pcs: coreclr::ManagedObject, amount: i32) {
-        if pcs.is_null() { return; }
+        if !obj_ok("set_energy/pcs", pcs) { return; }
         let setter = self.set_energy;
-        godot::dispatch(|| { setter.call(pcs, amount); });
+        godot::dispatch(|| { if obj_ok("set_energy/dispatch", pcs) { setter.call(pcs, amount); } });
     }
 
     pub fn add_energy(self, pcs: coreclr::ManagedObject, amount: i32) {
-        if pcs.is_null() { return; }
+        if !obj_ok("add_energy/pcs", pcs) { return; }
         let cur = self.get_energy.call(pcs);
         let setter = self.set_energy;
-        godot::dispatch(|| { setter.call(pcs, cur + amount); });
+        godot::dispatch(|| { if obj_ok("add_energy/dispatch", pcs) { setter.call(pcs, cur + amount); } });
     }
 
     pub fn stars(self, pcs: coreclr::ManagedObject) -> i32 {
@@ -420,10 +423,10 @@ impl Combat {
     }
 
     pub fn add_stars(self, pcs: coreclr::ManagedObject, amount: i32) {
-        if pcs.is_null() { return; }
+        if !obj_ok("add_stars/pcs", pcs) { return; }
         let cur = self.get_stars.call(pcs);
         let setter = self.set_stars;
-        godot::dispatch(|| { setter.call(pcs, cur + amount); });
+        godot::dispatch(|| { if obj_ok("add_stars/dispatch", pcs) { setter.call(pcs, cur + amount); } });
     }
 
     fn pile_count(pile: coreclr::ManagedObject) -> Result<i32> {
@@ -786,6 +789,31 @@ impl UiState {
 
     pub fn mark_relic_icon_requested(self, id: str) {
         self.relic_icons_requested.insert(id, true);
+    }
+}
+
+// A managed-object address that looks like a live object: non-null, 8-aligned,
+// and canonical user-space (< 2^47). Catches the wild/stale `this` pointers that
+// crash a CLR call used as `this` — e.g. the non-canonical, unaligned
+// 0x2000001500000001 seen in the godmode-combat SIGSEGV we are hunting.
+fn plausible_obj(obj: coreclr::ManagedObject) -> bool {
+    let a = obj.address();
+    a > 0x10000 && (a & 7) == 0 && a < 0x800000000000
+}
+
+// Guards a managed object before it is used as `this` for a native call.
+// Null -> skip silently (the normal "not available" state). A non-null but
+// implausible address is logged WITH its label (so the next combat repro pins
+// which operation produced the wild pointer) and skipped, so it is recorded
+// instead of crashing the process.
+fn obj_ok(label: str, obj: coreclr::ManagedObject) -> bool {
+    if obj.is_null() {
+        false
+    } else if plausible_obj(obj) {
+        true
+    } else {
+        log::info(fmt::format("GUARD {}: implausible managed this 0x{:x} — skipping", label, obj.address()));
+        false
     }
 }
 
