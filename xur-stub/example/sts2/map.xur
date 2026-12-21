@@ -86,6 +86,25 @@ impl MapOverlay {
         bindings::Control::of(obj).is_valid()
     }
 
+    // Game thread: whether the map screen is genuinely open — the singleton
+    // exists, its native node is still alive (IsInstanceValid, never throws even
+    // on a stale/freed wrapper), and its IsOpen flag is set. All three checks are
+    // throw-safe (no indexed/allocating managed call), so this is safe to poll
+    // every frame. When it holds, the player is viewing the current act's map, so
+    // the run is in a settled, valid act — the precondition the forecast relies on
+    // before calling RunState.get_Act (which indexes Acts[CurrentActIndex] and
+    // would throw, aborting through the native _Process detour, on a stale index).
+    pub fn is_open(self) -> bool {
+        let screen = self.get_instance.call_ptr();
+        if screen.is_null() {
+            return false;
+        }
+        if !self.alive(screen) {
+            return false;
+        }
+        self.get_is_open.call(screen) != 0
+    }
+
     // Game thread: rebuild `buf` with the current labels, or clear it when the
     // feature is off / the map is closed. Errors are logged, not propagated, so
     // one bad frame never tears down the overlay.

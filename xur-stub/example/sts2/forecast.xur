@@ -7,7 +7,7 @@
 // what is coming before you walk into it.
 //
 // The whole chain is method calls — no field offsets (CoreCLR doesn't expose
-// field layout), and every call is throw-safe (verified by IL disassembly):
+// field layout):
 //   RunManager.get_Instance()            -> RunManager (static)
 //     .get_State()                       -> RunState
 //       .get_Act()                       -> ActModel   (Acts[CurrentActIndex])
@@ -17,6 +17,17 @@
 //           .get_NextEvent()             -> EventModel        so it never throws)
 //         .get_BossEncounter()           -> EncounterModel   (the fixed act boss)
 // A model's display name is ModelId.Entry via AbstractModel.get_Id().get_Entry().
+//
+// All but one link is throw-safe (static/field getters and the `% count` queue
+// reads, verified by IL disassembly). The exception is get_Act: it is
+// `Acts.get_Item(CurrentActIndex)`, an unguarded indexed access that throws
+// ArgumentOutOfRangeException when the index is stale (no run, between acts, a
+// run that has ended) — and that throw aborts the game through hao's native
+// _Process detour, where a .non_null() on the result cannot help (the call
+// throws before it returns). So `read` must only be called when the current act
+// is known valid; its caller gates on the game's map screen being open (see
+// main.xur / MapOverlay::is_open), the state in which the player is viewing this
+// act's map and Acts[CurrentActIndex] is therefore guaranteed to exist.
 
 use std::stub::coreclr;
 
@@ -68,13 +79,19 @@ impl RunForecast {
     }
 
     // The next content of each type plus the act boss, or None when there is no
-    // live run (no RunManager singleton / State / Act — e.g. the main menu).
+    // live run (no RunManager singleton / State — e.g. the main menu).
     //
-    // MUST be called on the game's main thread (from the NRun._Process pump),
-    // NOT the overlay/render thread: get_Act and the get_Next* getters run
-    // managed List<T> code that allocates, so calling them off-thread races the
-    // game's GC and crashes the main thread. (Trivial field getters like the
-    // trainer's get_Creature are render-thread-safe; these are not.)
+    // Two preconditions the caller must uphold:
+    //   1. MUST run on the game's main thread (from the NRun._Process pump), NOT
+    //      the overlay/render thread: get_Act and the get_Next* getters run
+    //      managed List<T> code that allocates, so calling them off-thread races
+    //      the game's GC and crashes the main thread. (Trivial field getters like
+    //      the trainer's get_Creature are render-thread-safe; these are not.)
+    //   2. MUST only be called when the current act is valid — in practice, when
+    //      the game's map screen is open (MapOverlay::is_open). get_Act indexes
+    //      Acts[CurrentActIndex] and throws on a stale index; a throw here aborts
+    //      the game (see the file header). The null guards below handle "no run"
+    //      (State null) but cannot catch that throw.
     pub fn read(self) -> Option<Forecast> {
         let rm = self.get_instance.call_ptr().non_null()?;
         let state = self.get_state.call_ptr(rm).non_null()?;

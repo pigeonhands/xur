@@ -137,14 +137,23 @@ fn stub_main() {
             Some(m) => { m.build(map_labels_buf, map_design_width, want_labels); }
             None => {}
         }
-        // Only refresh the forecast while the Map tab is the one being shown:
-        // that is the only time it is displayed, and it is the only game phase
-        // where the act and its room queues are guaranteed valid (so the chain
-        // cannot throw out of a stale/absent act under the native detour).
+        // Refresh the forecast only while the Map tab is shown AND the game's map
+        // screen is actually open. The Map tab alone is not enough: it can be
+        // selected during combat, between acts or after a run ends, when the live
+        // RunState is stale or absent and RunForecast::read's get_Act would index
+        // a bad act and throw — a throw that aborts the game through the native
+        // _Process detour. An open map screen means the current act is valid, so
+        // the read is safe. When it is closed we keep the last forecast.
         if state.tab.get() == Tab::Map {
-            match run_forecast {
-                Some(rf) => { forecast_buf.set(rf.read()); }
-                None => {}
+            let map_open = match map_overlay {
+                Some(mo) => mo.is_open(),
+                None => false,
+            };
+            if map_open {
+                match run_forecast {
+                    Some(rf) => { forecast_buf.set(rf.read()); }
+                    None => {}
+                }
             }
         }
     });
