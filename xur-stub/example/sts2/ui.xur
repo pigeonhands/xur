@@ -77,10 +77,10 @@ pub fn draw_combat(ui: gui::Ui, game: proxies::GameState, combat: proxies::Comba
         Ok(pcs) => {
             ui.horizontal(|row| {
                 if row.button("Max energy") {
-                    match combat.max_energy(pcs) {
-                        Ok(m) => { if m > 0 { combat.set_energy(pcs, m); } }
-                        Err(_) => {}
-                    }
+                    // max_energy returns a plain i32 (-1 when pcs is null), not a
+                    // Result — use it directly.
+                    let m = combat.max_energy(pcs);
+                    if m > 0 { combat.set_energy(pcs, m); }
                 }
                 if row.button("+5 Energy") { combat.add_energy(pcs, 5); }
                 if row.button("+99 Energy") { combat.add_energy(pcs, 99); }
