@@ -80,7 +80,7 @@ impl RegisterStack {
     /// returns), leaving `Unit`, and the top goes back to where it was.
     pub(super) fn pop(&mut self, mut window: Window) {
         for slot in window.as_mut_slice() {
-            *slot = Value::Unit;
+            clear(slot);
         }
         self.chunk = window.saved_chunk;
         self.top = window.saved_top;
@@ -152,6 +152,29 @@ impl IndexMut<usize> for Window {
         assert!(idx < self.len, "register r{idx} out of range");
         // SAFETY: checked above.
         unsafe { self.get_unchecked_mut(idx) }
+    }
+}
+
+/// Sets `slot` to `Unit`, dropping what it held. Most registers hold a plain
+/// scalar when a frame returns, which owns nothing, so those are overwritten
+/// without calling `Value`'s drop glue.
+#[inline]
+fn clear(slot: &mut Value) {
+    match slot {
+        Value::Unit
+        | Value::Bool(_)
+        | Value::Int(_)
+        | Value::Float(_)
+        | Value::Ptr(_)
+        | Value::Fn(_)
+        | Value::Ctor(_)
+        | Value::NativeFn(_)
+        | Value::Module(_) => {
+            // These variants own nothing, so forgetting the old value leaks
+            // nothing.
+            std::mem::forget(std::mem::replace(slot, Value::Unit));
+        }
+        _ => *slot = Value::Unit,
     }
 }
 
