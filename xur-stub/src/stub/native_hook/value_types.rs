@@ -1,0 +1,118 @@
+//! The native types a hook can pass by value: each one's native layout, and
+//! its conversion to and from a xur value. A hooked function's parameter (or
+//! return) of one of these types is described by its native type in the
+//! hook's signature, and arrives in the detour as the xur type.
+
+use std::ffi::c_void;
+
+use facet::{Facet, Shape};
+use hooking::native::{NativeType, Struct, Type};
+use xur_resolve::NativeTypeId;
+use xur_runtime::Value;
+use xur_runtime::convert::{ConvertCx, from_value, into_value};
+
+/// A native type a hook passes by value.
+pub(crate) struct ValueType {
+    /// The Rust type's shape, by which the xur type is recognised.
+    pub(crate) shape: &'static Shape,
+    /// Its native layout.
+    pub(crate) native: fn() -> Type,
+    /// Read one from native memory, as a xur value. The pointer holds a
+    /// value of [`native`](Self::native)'s type.
+    pub(crate) read: fn(&dyn ConvertCx, *const c_void) -> Value,
+    /// Write a xur value of this type to native memory, which has room for
+    /// [`native`](Self::native)'s type; `false` if the value isn't one.
+    pub(crate) write: fn(&dyn ConvertCx, &Value, *mut c_void) -> bool,
+}
+
+/// A [`NativeType`] that is also a xur native type, converted as itself.
+fn plain<T>() -> ValueType
+where
+    T: Facet<'static> + NativeType + Copy + Send + 'static,
+{
+    ValueType {
+        shape: T::SHAPE,
+        native: T::native_type,
+        read: |cx, at| {
+            // The caller's pointer holds a `T` (its native type is T's).
+            let value = unsafe { at.cast::<T>().read_unaligned() };
+            into_value(cx, value).unwrap_or(Value::Unit)
+        },
+        write: |cx, value, at| match from_value::<T>(cx, value) {
+            Ok(value) => {
+                // The caller's pointer has room for a `T`.
+                unsafe { at.cast::<T>().write_unaligned(value) };
+                true
+            }
+            Err(_) => false,
+        },
+    }
+}
+
+/// `System.Decimal`: 16 bytes of integers, which xur holds as its own decimal.
+#[cfg(feature = "hao-runtime")]
+fn decimal() -> ValueType {
+    use xur_std::decimal::XurDecimal;
+    ValueType {
+        shape: XurDecimal::SHAPE,
+        native: || {
+            Struct::builder()
+                .field(Type::U64)
+                .field(Type::U64)
+                .build()
+                .into()
+        },
+        read: |cx, at| {
+            // The caller's pointer holds the decimal's 16 bytes.
+            let halves = unsafe { at.cast::<[u64; 2]>().read_unaligned() };
+            into_value(cx, XurDecimal::from_dotnet_regs(halves)).unwrap_or(Value::Unit)
+        },
+        write: |cx, value, at| match from_value::<XurDecimal>(cx, value) {
+            Ok(decimal) => {
+                // The caller's pointer has room for the 16 bytes.
+                unsafe {
+                    at.cast::<[u64; 2]>()
+                        .write_unaligned(decimal.to_dotnet_regs())
+                };
+                true
+            }
+            Err(_) => false,
+        },
+    }
+}
+
+/// Every native type a hook can pass by value.
+fn all() -> Vec<ValueType> {
+    #[allow(unused_mut)]
+    let mut types = Vec::new();
+    #[cfg(feature = "hao-runtime")]
+    {
+        types.push(plain::<super::super::coreclr::ManagedObject>());
+        types.push(decimal());
+    }
+    #[cfg(feature = "mono")]
+    {
+        types.push(plain::<super::super::mono::MonoObject>());
+        types.push(plain::<super::super::mono::unity::Vector3>());
+    }
+    types
+}
+
+/// The value type the xur native type `id` is, if it is one.
+pub(crate) fn find(cx: &dyn ConvertCx, id: NativeTypeId) -> Option<&'static ValueType> {
+    static TYPES: std::sync::OnceLock<Vec<ValueType>> = std::sync::OnceLock::new();
+    TYPES
+        .get_or_init(all)
+        .iter()
+        .find(|ty| cx.registry().type_of_shape(ty.shape) == Some(id))
+}
+
+/// The names of the types [`find`] knows, for error messages.
+pub(crate) fn names() -> String {
+    let names: Vec<&str> = all().iter().map(|ty| ty.shape.type_identifier).collect();
+    if names.is_empty() {
+        "none in this build".to_owned()
+    } else {
+        names.join(", ")
+    }
+}

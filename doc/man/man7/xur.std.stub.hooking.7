@@ -14,6 +14,13 @@ and whose
 return overrides the result \(em no separate type list needed. The hook places
 each argument in its register for the platform's calling convention (System V
 on Linux, Windows x64 on Windows).
+A function that takes a struct by value, has more arguments than registers,
+or uses another calling convention is hooked with
+.BR create_as ,
+.BR by_name_as " or " in_module_as
+instead, which take its signature as a
+.B fn(..) -> R
+turbofish.
 To run the original function from a detour (and then act on its result), build a
 caller for the trampoline with
 .BR Hook.original_fn " (typed) or " Hook.original_builder " (dynamic),"
@@ -69,6 +76,13 @@ if the target can't be hooked.
 .B Detour
 is either form:
 .BR i64 " or " "fn(..) -> Option<i64 | f32 | f64>" .
+A parameter of a type the registers can't carry (a struct such as
+.BR mono::unity::Vector3 ,
+a list, ...) fails with
+.BR HookError::CreateFailed ,
+naming it: use
+.B create_as
+for such a function.
 .TP
 .B by_name(symbol: str, detour: Detour) -> Result<Hook, HookError>
 Create a hook on the exported
@@ -88,6 +102,44 @@ but looks
 .I symbol
 up only in
 .IR module .
+.TP
+.B create_as::<fn(A, ..) -> R>(target: i64, detour: fn(A, ..) -> Option<R>, conv: CallConv?) -> Result<Hook, HookError>
+Like
+.BR create() ,
+with the hooked function's signature declared as the turbofish, and
+.I conv
+its calling convention (a
+.BR native::CallConv ,
+see
+.BR xur.std.native (7);
+the platform's own when left out). Each argument is read where the
+convention puts it, whatever its type: an integer, float,
+.BR bool ,
+.B *T
+or a value type passed by value
+.RB ( mono::unity::Vector3 ,
+.BR coreclr::ManagedObject ,
+.BR decimal::Decimal ),
+in a register or on the stack.
+.I R
+is any of these or
+.BR () ;
+BSome(v)R returns
+.I v
+as an
+.IR R .
+The detour's parameters need no types of their own; any it declares must
+match the signature's, or creating the hook fails.
+.TP
+.B by_name_as::<fn(A, ..) -> R>(symbol: str, detour: fn(A, ..) -> Option<R>, conv: CallConv?) -> Result<Hook, HookError>
+.BR by_name() ,
+with a declared signature, as for
+.BR create_as() .
+.TP
+.B in_module_as::<fn(A, ..) -> R>(module: str, symbol: str, detour: fn(A, ..) -> Option<R>, conv: CallConv?) -> Result<Hook, HookError>
+.BR in_module() ,
+with a declared signature, as for
+.BR create_as() .
 .SH HOOK METHODS
 These return a
 .B Result
@@ -194,6 +246,13 @@ fn install() -> Result<()> {
     // A scoped hook: removed when `guard` is dropped.
     let guard = hooking::by_name("cos", half_cos)?.guard()?;
     guard.remove()?;               // or remove it now
+
+    // A declared signature: eight arguments (the last ones on the stack),
+    // and a 32-bit stdcall function.
+    // hooking::create_as::<fn(i64, i64, i64, i64, i64, i64, i64, i64) -> i64>(
+    //     sum8, |a, b, c, d, e, f, g, h| Some(h))?.apply()?;
+    // hooking::create_as::<fn(i32, i32) -> i32>(add, |a, b| Some(a * b),
+    //     native::CallConv::Stdcall)?.apply()?;
 
     let orig = hook.original()?;   // the relocated original
     hook.remove()?;               // restore when done

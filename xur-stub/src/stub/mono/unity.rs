@@ -50,10 +50,24 @@ fn clr<T>(r: hao_runtime::Result<T>) -> Result<T, Error> {
 /// A `UnityEngine.Vector3` value (three `f32`), used for positions and scales.
 #[derive(Facet, Clone, Copy)]
 #[facet(opaque)]
-pub(super) struct Vector3 {
+#[repr(C)]
+pub(crate) struct Vector3 {
     x: f32,
     y: f32,
     z: f32,
+}
+
+// SAFETY: Vector3 is repr(C) with exactly these three f32 fields.
+unsafe impl hooking::native::NativeType for Vector3 {
+    fn native_type() -> hooking::native::Type {
+        use hooking::native::{Struct, Type};
+        Struct::builder()
+            .field(Type::F32)
+            .field(Type::F32)
+            .field(Type::F32)
+            .build()
+            .into()
+    }
 }
 
 impl Vector3 {

@@ -16,16 +16,32 @@
 //! hook.apply()?;
 //! hook.remove()?;
 //! ```
+//!
+//! `create_as`/`by_name_as`/`in_module_as` take the hooked function's
+//! signature as a `fn(..) -> R` turbofish, and an optional calling
+//! convention, instead: for a struct by value, arguments on the stack, any
+//! return type, or another convention (x86 `stdcall`, `thiscall`, …).
+//!
+//! ```text
+//! use std::native;
+//! use std::stub::hooking;
+//!
+//! let hook = hooking::create_as::<fn(i32, i32) -> i32>(add, |a, b| Some(a * b),
+//!     native::CallConv::Stdcall)?;
+//! hook.apply()?;
+//! ```
 
 use std::ffi::CString;
 use std::sync::Mutex;
 
 use facet::Facet;
+use hooking::native::CallConv;
 use xur_runtime::marshal::Raise;
-use xur_runtime::{OneOf, Registry, RuntimeError, XurCallback, one_of};
+use xur_runtime::{OneOf, OptionalArg, Registry, RuntimeError, XurCallback, one_of};
 use xur_std::native::{Builder, FnSig, Func, builder_at_addr, func_at_addr};
 
 use super::native_hook;
+use super::native_hook::declared::{DeclaredHook, DeclaredTarget, Mode};
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
@@ -37,14 +53,16 @@ impl std::fmt::Display for XurSkip {
     }
 }
 
-/// A script's hook: a plain detour to an address, or (on x86-64) a
-/// save-registers hook that owns its xur function detour.
+/// A script's hook: a plain detour to an address, a native hook with a
+/// declared signature, or (on x86-64) a save-registers hook; the last two own
+/// their xur function detour.
 ///
 /// Like a plain hook, an applied function hook keeps running after the
 /// script drops its `Hook` value: the hook (and its detour) are leaked then,
 /// and freed only if the script removed the hook first.
 enum HeldHook {
     Detour(hooking::Hook<'static>),
+    Declared(std::mem::ManuallyDrop<hooking::NativeHook<'static>>),
     #[cfg(target_arch = "x86_64")]
     Function(std::mem::ManuallyDrop<hooking::SavedRegisterHook<'static>>),
 }
@@ -56,12 +74,21 @@ unsafe impl Sync for HeldHook {}
 
 impl Drop for HeldHook {
     fn drop(&mut self) {
-        #[cfg(target_arch = "x86_64")]
-        if let HeldHook::Function(hook) = self
-            && !hook.is_applied()
-        {
-            // SAFETY: dropped once, here; the value isn't used after.
-            unsafe { std::mem::ManuallyDrop::drop(hook) }
+        match self {
+            HeldHook::Detour(_) => {}
+            HeldHook::Declared(hook) => {
+                if !hook.is_applied() {
+                    // SAFETY: dropped once, here; the value isn't used after.
+                    unsafe { std::mem::ManuallyDrop::drop(hook) }
+                }
+            }
+            #[cfg(target_arch = "x86_64")]
+            HeldHook::Function(hook) => {
+                if !hook.is_applied() {
+                    // SAFETY: dropped once, here; the value isn't used after.
+                    unsafe { std::mem::ManuallyDrop::drop(hook) }
+                }
+            }
         }
     }
 }
@@ -72,6 +99,7 @@ impl std::ops::Deref for HeldHook {
     fn deref(&self) -> &Self::Target {
         match self {
             HeldHook::Detour(hook) => hook,
+            HeldHook::Declared(hook) => hook,
             #[cfg(target_arch = "x86_64")]
             HeldHook::Function(hook) => hook,
         }
@@ -82,6 +110,7 @@ impl std::ops::DerefMut for HeldHook {
     fn deref_mut(&mut self) -> &mut Self::Target {
         match self {
             HeldHook::Detour(hook) => hook,
+            HeldHook::Declared(hook) => hook,
             #[cfg(target_arch = "x86_64")]
             HeldHook::Function(hook) => hook,
         }
@@ -170,7 +199,9 @@ fn create_hook(
         Detour::Address(address) => to_address(address as *mut u8)
             .map(HeldHook::Detour)
             .map_err(|e| e.to_string()),
-        Detour::Function(callback) => to_function(native_hook::HookEntry::callback(callback)),
+        Detour::Function(callback) => {
+            native_hook::HookEntry::callback(callback).and_then(to_function)
+        }
     };
     hook.map(|hook| XurHook(std::sync::Arc::new(Mutex::new(hook))))
         .map_err(HookError::CreateFailed)
@@ -186,6 +217,28 @@ fn function_hook(
 #[cfg(not(target_arch = "x86_64"))]
 fn function_hook(_install: std::convert::Infallible) -> Result<HeldHook, String> {
     Err("function detours are only supported on x86_64".to_owned())
+}
+
+/// Creates a native hook at `target`, running `detour` for a function of the
+/// declared `signature`, called with `conv` (the platform's by default).
+fn declared_hook(
+    target: DeclaredTarget<'_>,
+    signature: FnSig,
+    detour: XurCallback,
+    conv: Option<CallConv>,
+) -> Result<XurHook, HookError> {
+    let hook = DeclaredHook::new(
+        detour,
+        Mode::Detour,
+        &signature.params,
+        &signature.ret,
+        conv.unwrap_or_default(),
+    )
+    .and_then(|hook| native_hook::declared::install(target, hook))
+    .map_err(HookError::CreateFailed)?;
+    Ok(XurHook(std::sync::Arc::new(Mutex::new(
+        HeldHook::Declared(std::mem::ManuallyDrop::new(hook)),
+    ))))
 }
 
 fn c_string(text: &str) -> Result<CString, HookError> {
@@ -217,11 +270,15 @@ fn hook_symbol(module: Option<&str>, symbol: &str, detour: Detour) -> Result<Xur
             }
         },
     );
-    // Name the symbol: the lookup's own error doesn't.
-    hook.map_err(|e| match e {
+    hook.map_err(|e| name_symbol(&name, e))
+}
+
+/// `error`, naming the symbol `name`: the lookup's own error doesn't.
+fn name_symbol(name: &str, error: HookError) -> HookError {
+    match error {
         HookError::CreateFailed(why) => HookError::CreateFailed(format!("{name}: {why}")),
         other => other,
-    })
+    }
 }
 
 pub(crate) fn register(registry: &Registry) {
@@ -264,6 +321,65 @@ pub(crate) fn register(registry: &Registry) {
             &["module", "symbol", "detour"],
             |module: String, symbol: String, detour: OneOf<Detour>| -> Result<XurHook, HookError> {
                 hook_symbol(Some(&module), &symbol, detour.0)
+            },
+        );
+
+        // The same, with the hooked function's signature declared as a
+        // `fn(..) -> R` turbofish and an optional calling convention: a native
+        // hook, which reads structs, stack arguments and any return type.
+        // The turbofish is read last: it takes no argument of its own.
+        m.named_function(
+            "create_as",
+            &["target", "detour", "conv", "signature"],
+            |target: usize,
+             detour: XurCallback,
+             conv: OptionalArg<CallConv>,
+             signature: FnSig|
+             -> Result<XurHook, HookError> {
+                declared_hook(
+                    DeclaredTarget::Address(target as *mut u8),
+                    signature,
+                    detour,
+                    conv.0,
+                )
+            },
+        );
+
+        m.named_function(
+            "by_name_as",
+            &["symbol", "detour", "conv", "signature"],
+            |symbol: String,
+             detour: XurCallback,
+             conv: OptionalArg<CallConv>,
+             signature: FnSig|
+             -> Result<XurHook, HookError> {
+                let symbol_name = c_string(&symbol)?;
+                let target = DeclaredTarget::Symbol {
+                    module: None,
+                    symbol: &symbol_name,
+                };
+                declared_hook(target, signature, detour, conv.0)
+                    .map_err(|e| name_symbol(&symbol, e))
+            },
+        );
+
+        m.named_function(
+            "in_module_as",
+            &["module", "symbol", "detour", "conv", "signature"],
+            |module: String,
+             symbol: String,
+             detour: XurCallback,
+             conv: OptionalArg<CallConv>,
+             signature: FnSig|
+             -> Result<XurHook, HookError> {
+                let module_name = c_string(&module)?;
+                let symbol_name = c_string(&symbol)?;
+                let target = DeclaredTarget::Symbol {
+                    module: Some(&module_name),
+                    symbol: &symbol_name,
+                };
+                declared_hook(target, signature, detour, conv.0)
+                    .map_err(|e| name_symbol(&format!("{module}!{symbol}"), e))
             },
         );
 

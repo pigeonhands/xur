@@ -585,7 +585,7 @@ the payload. The stub adds extra modules for game engines:
 | `std::stub::coreclr` | `hao-runtime` | CoreCLR/.NET runtime reflection and method hooks |
 | `std::stub::overlay` | `overlay` | `draw(fn(Canvas))` / `clear()`: shapes and text on the game's screen, under the egui windows (ESP boxes, crosshairs) |
 | `std::stub::overlay::egui` | `overlay` | egui overlay rendering (runga): `run(fn(ctx))` hands each frame's `std::gui` `Ctx`, for any number of windows and areas |
-| `std::stub::hooking` | `hooking` | inline function hooking (a xur function or address as the detour) |
+| `std::stub::hooking` | `hooking` | inline function hooking (a xur function or address as the detour; `create_as::<fn(..)>` for structs, stack arguments and other conventions) |
 | `std::stub::unreal` | `unreal` | Unreal Engine introspection |
 
 (Logging is `std::log` from xur-std, available to any script.) See

@@ -1,0 +1,421 @@
+//! Hooks with a declared signature: the script states the hooked function's
+//! parameter and return types (`hook_as::<fn(A, ..) -> R>`), and the hook is
+//! a `hooking` native hook, which reads each argument where the platform's
+//! convention puts it. So, unlike the register hooks in the parent module,
+//! these take structs by value, arguments on the stack, any return type and
+//! any calling convention (x86 `stdcall`, `thiscall`, …).
+//!
+//! Each declared type is converted between its native value and a xur value
+//! by a [`Param`]: integers, floats, `bool` and raw pointers directly, and
+//! the [value types](super::value_types) through their own layout.
+
+use std::ffi::{CStr, c_void};
+
+use hooking::native::{CallConv, DataModel, Signature, Type, Value};
+use hooking::{NativeCall, NativeHook};
+use xur_resolve::{FloatKind, IntKind, PrimTy, RtType};
+use xur_runtime::convert::ConvertCx;
+use xur_runtime::{FloatValue, IntValue, Value as XurValue, XurCallback};
+
+use super::value_types::{self, ValueType};
+
+/// What the detour does with each call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// The callback's `Option` result overrides the return value; `None`
+    /// runs the original.
+    Detour,
+    /// The callback returns the (possibly changed) arguments, and the
+    /// original runs with them.
+    RewriteArgs,
+}
+
+/// How a declared type converts between native and xur values.
+#[derive(Clone, Copy)]
+enum Conversion {
+    /// `()`: no value.
+    Unit,
+    /// An integer of the param's native type.
+    Int,
+    /// `bool`, passed as a native `i32`.
+    Bool,
+    /// `f32` or `f64`.
+    Float,
+    /// `*T`, a raw pointer.
+    Pointer,
+    /// A native value type, by its own layout.
+    Value(&'static ValueType),
+}
+
+/// One declared parameter (or the return): its native type and conversion.
+#[derive(Clone)]
+struct Param {
+    native: Type,
+    conversion: Conversion,
+}
+
+impl Param {
+    /// The param a declared xur type stands for, or why it can't be passed.
+    fn from_declared(cx: &dyn ConvertCx, declared: &RtType) -> Result<Self, String> {
+        let (native, conversion) = match declared {
+            RtType::Unit => (Type::Void, Conversion::Unit),
+            RtType::Ptr => (Type::Pointer, Conversion::Pointer),
+            RtType::Prim(PrimTy::Bool) => (Type::I32, Conversion::Bool),
+            RtType::Prim(PrimTy::Int(kind)) => (int_type(*kind), Conversion::Int),
+            RtType::Prim(PrimTy::Float(FloatKind::F32)) => (Type::F32, Conversion::Float),
+            RtType::Prim(PrimTy::Float(FloatKind::F64)) => (Type::F64, Conversion::Float),
+            RtType::Native { id, name } => match value_types::find(cx, *id) {
+                Some(value_type) => ((value_type.native)(), Conversion::Value(value_type)),
+                None => {
+                    return Err(format!(
+                        "`{name}` has no native layout (types passed by value: {})",
+                        value_types::names()
+                    ));
+                }
+            },
+            RtType::Prim(
+                PrimTy::Str | PrimTy::Bytes | PrimTy::Map | PrimTy::Record | PrimTy::Type,
+            )
+            | RtType::Any
+            | RtType::Tuple(_)
+            | RtType::List(_)
+            | RtType::Adt { .. }
+            | RtType::Fn { .. } => {
+                return Err(format!(
+                    "`{declared}` has no native layout: use an integer, float, bool, *T or a value type"
+                ));
+            }
+        };
+        Ok(Self { native, conversion })
+    }
+
+    /// `value`, of this param's native type, as a xur value.
+    fn to_xur(&self, cx: &dyn ConvertCx, value: &Value) -> XurValue {
+        match (self.conversion, value) {
+            (Conversion::Unit, _) => XurValue::Unit,
+            (Conversion::Int, value) => int_value(value)
+                .map(XurValue::Int)
+                .unwrap_or(XurValue::int(0)),
+            (Conversion::Bool, value) => {
+                XurValue::Bool(int_value(value).is_some_and(|n| n.to_i128() != 0))
+            }
+            (Conversion::Float, Value::F32(x)) => XurValue::Float(FloatValue::F32(*x)),
+            (Conversion::Float, Value::F64(x)) => XurValue::Float(FloatValue::F64(*x)),
+            (Conversion::Pointer, Value::Ptr(p)) => XurValue::Ptr(*p as usize as u64),
+            (Conversion::Value(value_type), value) => {
+                let mut bytes = vec![0u8; layout_size(&self.native)];
+                // SAFETY: `bytes` has room for the param's native type, which
+                // is `value`'s.
+                unsafe { value.write_to(bytes.as_mut_ptr().cast()) };
+                (value_type.read)(cx, bytes.as_ptr().cast())
+            }
+            (Conversion::Float | Conversion::Pointer, _) => XurValue::Unit,
+        }
+    }
+
+    /// `value` as a native value of this param's type, or `None` if it isn't
+    /// one of the declared type.
+    fn to_native(&self, cx: &dyn ConvertCx, value: &XurValue) -> Option<Value> {
+        Some(match (self.conversion, value) {
+            (Conversion::Unit, _) => Value::Void,
+            (Conversion::Int, XurValue::Int(n)) => int_native(&self.native, n.to_i128())?,
+            (Conversion::Bool, XurValue::Bool(b)) => Value::I32(i32::from(*b)),
+            (Conversion::Float, XurValue::Float(x)) => match self.native {
+                Type::F32 => Value::F32(x.as_f32()),
+                _ => Value::F64(x.as_f64()),
+            },
+            (Conversion::Float, XurValue::Int(n)) => match self.native {
+                Type::F32 => Value::F32(n.to_i128() as f32),
+                _ => Value::F64(n.to_i128() as f64),
+            },
+            (Conversion::Pointer, XurValue::Ptr(p)) => Value::Ptr(*p as usize as *mut c_void),
+            (Conversion::Pointer, XurValue::Int(n)) => {
+                Value::Ptr(n.to_i128() as usize as *mut c_void)
+            }
+            (Conversion::Value(value_type), value) => {
+                let mut bytes = vec![0u8; layout_size(&self.native)];
+                if !(value_type.write)(cx, value, bytes.as_mut_ptr().cast()) {
+                    return None;
+                }
+                // SAFETY: `bytes` now holds a value of the param's native type.
+                unsafe { Value::read(&self.native, bytes.as_ptr().cast()) }
+            }
+            (Conversion::Int | Conversion::Bool | Conversion::Float | Conversion::Pointer, _) => {
+                return None;
+            }
+        })
+    }
+}
+
+/// The native integer type of a xur integer kind.
+fn int_type(kind: IntKind) -> Type {
+    match kind {
+        IntKind::I8 => Type::I8,
+        IntKind::I16 => Type::I16,
+        IntKind::I32 => Type::I32,
+        IntKind::I64 => Type::I64,
+        IntKind::Isize => Type::isize(),
+        IntKind::U8 => Type::U8,
+        IntKind::U16 => Type::U16,
+        IntKind::U32 => Type::U32,
+        IntKind::U64 => Type::U64,
+        IntKind::Usize => Type::usize(),
+    }
+}
+
+/// A native integer as a xur integer.
+fn int_value(value: &Value) -> Option<IntValue> {
+    Some(match *value {
+        Value::I8(n) => IntValue::from(i64::from(n)),
+        Value::I16(n) => IntValue::from(i64::from(n)),
+        Value::I32(n) => IntValue::from(i64::from(n)),
+        Value::I64(n) => IntValue::from(n),
+        Value::U8(n) => IntValue::from(u64::from(n)),
+        Value::U16(n) => IntValue::from(u64::from(n)),
+        Value::U32(n) => IntValue::from(u64::from(n)),
+        Value::U64(n) => IntValue::from(n),
+        Value::Ptr(p) => IntValue::from(p as usize as u64),
+        Value::Void | Value::F32(_) | Value::F64(_) | Value::Struct(_) => return None,
+    })
+}
+
+/// `n` as a native integer of type `ty`, truncated to its width.
+fn int_native(ty: &Type, n: i128) -> Option<Value> {
+    Some(match ty {
+        Type::I8 => Value::I8(n as i8),
+        Type::I16 => Value::I16(n as i16),
+        Type::I32 => Value::I32(n as i32),
+        Type::I64 => Value::I64(n as i64),
+        Type::U8 => Value::U8(n as u8),
+        Type::U16 => Value::U16(n as u16),
+        Type::U32 => Value::U32(n as u32),
+        Type::U64 => Value::U64(n as u64),
+        Type::Pointer => Value::Ptr(n as usize as *mut c_void),
+        _ => return None,
+    })
+}
+
+/// Whether a callback parameter declared `callback_type` takes a value of
+/// `signature_type`. A native type is the same type however it was named.
+fn same_type(callback_type: &RtType, signature_type: &RtType) -> bool {
+    match (callback_type, signature_type) {
+        (RtType::Any, _) => true,
+        (
+            RtType::Native {
+                id: callback_id, ..
+            },
+            RtType::Native {
+                id: signature_id, ..
+            },
+        ) => callback_id == signature_id,
+        (callback_type, signature_type) => callback_type == signature_type,
+    }
+}
+
+/// The size of `ty` in this process.
+fn layout_size(ty: &Type) -> usize {
+    ty.layout(DataModel::host()).size
+}
+
+/// A hook whose signature the script declared.
+pub(crate) struct DeclaredHook {
+    callback: XurCallback,
+    mode: Mode,
+    params: Vec<Param>,
+    ret: Param,
+    conv: CallConv,
+}
+
+impl DeclaredHook {
+    /// A hook running `callback` for a function of the declared `params` and
+    /// `ret` types, called with `conv`. Fails, naming the parameter, if a
+    /// type can't be passed, or if `callback` declares a parameter of another
+    /// type or a different number of them.
+    pub(crate) fn new(
+        callback: XurCallback,
+        mode: Mode,
+        params: &[RtType],
+        ret: &RtType,
+        conv: CallConv,
+    ) -> Result<Self, String> {
+        let cx = callback.cx();
+        let declared = params
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| {
+                Param::from_declared(cx, ty).map_err(|why| format!("parameter {i}: {why}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let ret = Param::from_declared(cx, ret).map_err(|why| format!("return type: {why}"))?;
+        if let Some(callback_types) = callback.param_types() {
+            if callback_types.len() != params.len() {
+                return Err(format!(
+                    "the signature has {} parameters, the callback {}",
+                    params.len(),
+                    callback_types.len()
+                ));
+            }
+            for (i, (signature_type, callback_type)) in
+                params.iter().zip(&callback_types).enumerate()
+            {
+                if let Some(callback_type) = callback_type
+                    && !same_type(callback_type, signature_type)
+                {
+                    return Err(format!(
+                        "parameter {i} is `{signature_type}` in the signature but `{callback_type}` in the callback"
+                    ));
+                }
+            }
+        }
+        Ok(Self {
+            callback,
+            mode,
+            params: declared,
+            ret,
+            conv,
+        })
+    }
+
+    /// The native signature the hook reads each call through.
+    fn signature(&self) -> Result<Signature, String> {
+        Signature::builder()
+            .conv(self.conv)
+            .args(self.params.iter().map(|param| param.native.clone()))
+            .ret(self.ret.native.clone())
+            .build()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Runs the callback for one call, and returns the call's result.
+    fn dispatch(&self, call: &NativeCall<'_>) -> Value {
+        let cx = self.callback.cx();
+        let args = call.args();
+        let natives: Vec<Value> = (0..self.params.len()).map(|i| args.value(i)).collect();
+        let inputs: Vec<XurValue> = self
+            .params
+            .iter()
+            .zip(&natives)
+            .map(|(param, value)| param.to_xur(cx, value))
+            .collect();
+        let result = match self.callback.call(&inputs) {
+            Ok(result) => result,
+            Err(e) => {
+                tracing::error!("hook callback error: {}", e.message());
+                return call.call_original();
+            }
+        };
+        match self.mode {
+            Mode::Detour => self
+                .returned(cx, result)
+                .unwrap_or_else(|| call.call_original()),
+            Mode::RewriteArgs => {
+                let outputs: Vec<XurValue> = match result {
+                    XurValue::Tuple(items) => items.to_vec(),
+                    other => vec![other],
+                };
+                // An argument returned unchanged keeps its native value, bit for
+                // bit; one of another type than declared is left as it was.
+                let rewritten: Vec<Value> = natives
+                    .iter()
+                    .enumerate()
+                    .map(|(i, original)| match outputs.get(i) {
+                        Some(output) if inputs.get(i) != Some(output) => self.params[i]
+                            .to_native(cx, output)
+                            .unwrap_or_else(|| original.clone()),
+                        Some(_) | None => original.clone(),
+                    })
+                    .collect();
+                call.call_original_with(&rewritten).unwrap_or_else(|e| {
+                    tracing::error!("hook_args: calling the original failed: {e}");
+                    call.call_original()
+                })
+            }
+        }
+    }
+
+    /// The return value a detour's `Option` result asks for: `None` (and a
+    /// value not of the declared return type) runs the original.
+    fn returned(&self, cx: &dyn ConvertCx, result: XurValue) -> Option<Value> {
+        let XurValue::Adt(adt) = result else {
+            return None;
+        };
+        if adt.ctor != cx.lang().some {
+            return None;
+        }
+        match adt.fields.first() {
+            Some(value) => {
+                let native = self.ret.to_native(cx, value);
+                if native.is_none() {
+                    tracing::error!(
+                        "hook callback returned a value not of the declared return type"
+                    );
+                }
+                native
+            }
+            None => None,
+        }
+    }
+}
+
+/// Where a declared hook goes: an address, or an exported symbol.
+pub(crate) enum DeclaredTarget<'a> {
+    Address(*mut u8),
+    Symbol {
+        module: Option<&'a CStr>,
+        symbol: &'a CStr,
+    },
+}
+
+/// Installs `hook` at `target`. The returned hook owns it; it must be
+/// applied, and kept alive (or forgotten, to keep it for good).
+pub(crate) fn install(
+    target: DeclaredTarget<'_>,
+    hook: DeclaredHook,
+) -> Result<NativeHook<'static>, String> {
+    let signature = hook.signature()?;
+    let builder = match target {
+        DeclaredTarget::Address(address) => hooking::HookBuilder::at(address),
+        DeclaredTarget::Symbol {
+            module: Some(module),
+            symbol,
+        } => hooking::HookBuilder::in_module(module, symbol),
+        DeclaredTarget::Symbol {
+            module: None,
+            symbol,
+        } => hooking::HookBuilder::by_name(symbol),
+    };
+    // SAFETY: the script declared the target's signature, convention included.
+    unsafe {
+        builder
+            .with_writer(super::hook_writer())
+            .native(signature, move |call| hook.dispatch(call))
+    }
+    .map_err(|e| e.to_string())
+}
+
+/// Installs and applies, for good, a hook on the managed method at
+/// `method`, of the signature `signature` in the host's convention: what a
+/// method pointer's `hook_as` and `hook_args_as` do.
+pub(crate) fn hook_method_for_good(
+    method: *mut u8,
+    callback: XurCallback,
+    mode: Mode,
+    signature: &xur_std::native::FnSig,
+) -> Result<(), String> {
+    let hook = DeclaredHook::new(
+        callback,
+        mode,
+        &signature.params,
+        &signature.ret,
+        CallConv::default(),
+    )?;
+    let mut hook = install(DeclaredTarget::Address(method), hook)?;
+    // SAFETY: the script declared the method's signature.
+    unsafe { hook.apply_hook() }.map_err(|e| format!("apply hook failed: {e}"))?;
+    // Kept for good: the hook and its detour are leaked.
+    std::mem::forget(hook);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

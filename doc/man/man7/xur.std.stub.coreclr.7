@@ -183,6 +183,33 @@ written back before the original runs. Arguments returned unchanged are left
 exactly as they were. Use this to rewrite a call's arguments (e.g. zero a
 damage amount) while letting the method run and return a valid result.
 .TP
+.B hook_as::<fn(A, ..) -> R>(callback: fn(A, ..) -> Option<R>) -> Result<(), Error>
+Like
+.BR hook() ,
+with the method's native signature declared as the turbofish (for an
+instance method,
+.B this
+first): for a method that takes a struct by value (such as
+.BR mono::unity::Vector3 ),
+more arguments than registers, or returns a type of its own. Each argument is
+read where the platform's convention puts it, in a register or on the stack;
+see
+.BR create_as " in " xur.std.stub.hooking (7)
+for the types. BSome(v)R returns
+.I v
+as an
+.IR R .
+A
+.B hook()
+whose callback declares such a parameter fails, naming
+.BR hook_as .
+.TP
+.B hook_args_as::<fn(A, ..) -> R>(callback: fn(A, ..) -> (A, ..)) -> Result<(), Error>
+Like
+.BR hook_args() ,
+with a declared signature, as for
+.BR hook_as() .
+.TP
 .B peek_bytes(count: i64) -> Result<str, Error>
 A hex dump of
 .I count

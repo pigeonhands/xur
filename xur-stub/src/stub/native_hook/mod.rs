@@ -8,6 +8,13 @@
 //! parameter types ([`classify_params`]), become the hook's `Signature`, so
 //! hooking places every argument in its register for the platform and the
 //! callback is called with typed values.
+//!
+//! A hook whose arguments don't all fit in registers (a struct by value, an
+//! argument on the stack, an x86 convention) declares the hooked function's
+//! signature instead, and is a native hook: see [`declared`].
+
+pub(crate) mod declared;
+mod value_types;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -47,22 +54,22 @@ pub(crate) enum HookEntry {
 impl HookEntry {
     /// A detour hook: `callback` gets the arguments, read by its declared
     /// parameter types, and its `Option` result overrides the return value.
-    pub(crate) fn callback(callback: XurCallback) -> Self {
-        let arg_kinds = classify_params(&callback);
-        HookEntry::Callback {
+    pub(crate) fn callback(callback: XurCallback) -> Result<Self, String> {
+        let arg_kinds = classify_params(&callback)?;
+        Ok(HookEntry::Callback {
             callback,
             arg_kinds,
-        }
+        })
     }
 
     /// An argument-rewriting hook: `callback` returns the (possibly changed)
     /// arguments, which are written back before the original runs.
-    pub(crate) fn rewrite_args(callback: XurCallback) -> Self {
-        let arg_kinds = classify_params(&callback);
-        HookEntry::RewriteArgs {
+    pub(crate) fn rewrite_args(callback: XurCallback) -> Result<Self, String> {
+        let arg_kinds = classify_params(&callback)?;
+        Ok(HookEntry::RewriteArgs {
             callback,
             arg_kinds,
-        }
+        })
     }
 }
 
@@ -84,7 +91,11 @@ pub(crate) enum ArgKind {
 /// Maps each declared parameter of `callback` to its ABI slot, from the xur type
 /// the parameter was written as. Native types are matched by registry id (robust
 /// vs the type's def-path string). Shared by `hook` and `hook_args`.
-fn classify_params(callback: &XurCallback) -> Vec<ArgKind> {
+///
+/// A parameter of a type these hooks can't pass (a struct other than
+/// `Decimal`, a list, …) fails, naming it: such a hook declares the hooked
+/// function's signature instead.
+fn classify_params(callback: &XurCallback) -> Result<Vec<ArgKind>, String> {
     // Resolve by the Rust shape, not a display name: a name match fails open
     // (a rename or a same-named type in another module → wrong id or None → the
     // arg silently classifies as `Int`), whereas the shape is the type's identity.
@@ -97,8 +108,9 @@ fn classify_params(callback: &XurCallback) -> Vec<ArgKind> {
         .map(|types| {
             types
                 .iter()
-                .map(|t| match t {
-                    Some(xur_vm::RtType::Prim(p)) => match p {
+                .enumerate()
+                .map(|(i, t)| match t {
+                    Some(xur_vm::RtType::Prim(p)) => Ok(match p {
                         xur_vm::PrimTy::Float(xur_vm::FloatKind::F32) => ArgKind::Float32,
                         xur_vm::PrimTy::Float(xur_vm::FloatKind::F64) => ArgKind::Float64,
                         // Everything else arrives in an integer register. Listed
@@ -110,20 +122,32 @@ fn classify_params(callback: &XurCallback) -> Vec<ArgKind> {
                         | xur_vm::PrimTy::Map
                         | xur_vm::PrimTy::Record
                         | xur_vm::PrimTy::Type => ArgKind::Int,
-                    },
+                    }),
                     #[cfg(feature = "hao-runtime")]
                     Some(xur_vm::RtType::Native { id, .. }) if Some(*id) == managed_id => {
-                        ArgKind::Managed
+                        Ok(ArgKind::Managed)
                     }
                     #[cfg(feature = "hao-runtime")]
                     Some(xur_vm::RtType::Native { id, .. }) if Some(*id) == decimal_id => {
-                        ArgKind::Decimal
+                        Ok(ArgKind::Decimal)
                     }
-                    _ => ArgKind::Int,
+                    // Undeclared, `Any` or a pointer: an integer register.
+                    None | Some(xur_vm::RtType::Any | xur_vm::RtType::Ptr) => Ok(ArgKind::Int),
+                    Some(
+                        other @ (xur_vm::RtType::Native { .. }
+                        | xur_vm::RtType::Unit
+                        | xur_vm::RtType::Tuple(_)
+                        | xur_vm::RtType::List(_)
+                        | xur_vm::RtType::Adt { .. }
+                        | xur_vm::RtType::Fn { .. }),
+                    ) => Err(format!(
+                        "parameter {i} is a `{other}`, which this hook can't read from a register: \
+                         declare the hooked function's signature with `hook_as::<fn(..) -> R>`"
+                    )),
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_else(|| Ok(Vec::new()))
 }
 
 impl ArgKind {
@@ -238,10 +262,8 @@ fn marshal_out(
     }
 }
 
-#[cfg(target_arch = "x86_64")]
 static PROTECT_PATCHER: hooking::patch::ProtectPatcher = hooking::patch::ProtectPatcher::new();
 
-#[cfg(target_arch = "x86_64")]
 fn hook_writer() -> hooking::HookWriter<'static> {
     hooking::HookWriter::from_static().with_patcher(&PROTECT_PATCHER)
 }

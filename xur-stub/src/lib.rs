@@ -691,6 +691,35 @@ fn main() {{
         assert_eq!(i32::from_le_bytes(buf[20..24].try_into().unwrap()), -14);
     }
 
+    // Hooks with a declared signature, on CoreCLR and Mono method pointers:
+    // the turbofish is checked, and the callback's parameters take its types.
+    #[test]
+    #[cfg(all(feature = "mono", feature = "hao-runtime"))]
+    fn method_hook_as_resolves() {
+        compile(
+            "hook_as.xur",
+            r#"
+use std::stub::coreclr;
+use std::stub::mono;
+
+fn hook_clr(teleport: coreclr::MethodPtr) -> Result<()> {
+    teleport.hook_as::<fn(coreclr::ManagedObject, mono::unity::Vector3, f32) -> f32>(
+        |this, pos, yaw| if pos.y() < -100.0 { Some(0.0) } else { None })?;
+    teleport.hook_args_as::<fn(coreclr::ManagedObject, i32, i32, i32, i32, i32)>(
+        |this, a, b, c, d, e| (this, a, b, c, d, 0))?;
+    Ok(())
+}
+
+fn hook_mono(teleport: mono::MethodPtr) -> Result<()> {
+    teleport.hook_as::<fn(mono::Object, mono::unity::Vector3)>(|this, pos| Some(()))?;
+    Ok(())
+}
+
+fn main() {}
+"#,
+        );
+    }
+
     // Texture readback as script types: a Sprite / Texture2D reads back to an
     // Image whose width/height/data feed an overlay upload.
     #[test]

@@ -23,7 +23,7 @@ hao-il2cpp-unity = { workspace = true, optional = true }
 hao-godot = { workspace = true, optional = true }
 tracing.workspace = true
 tracing-subscriber.workspace = true
-hooking = { workspace = true, optional = true }
+hooking = { workspace = true, optional = true, features = ["native"] }
 hao-runtime = { workspace = true, optional = true }
 hao-mono-unity = { version = "0.0.2", optional = true }
 libloading = { version = "0.9", optional = true }

@@ -19,7 +19,7 @@ use facet::Facet;
 mod dispatch;
 mod field;
 mod proxy;
-mod unity;
+pub(crate) mod unity;
 
 use xur_runtime::convert::{from_value, into_value};
 use xur_runtime::registry::{Context, ModuleBuilder, RawSig};
@@ -34,6 +34,7 @@ use super::managed::{
     read_managed_string,
 };
 use super::native_hook;
+use xur_std::native::FnSig;
 
 /// The embedded-Mono library names to try when a script calls `attach()` with
 /// no explicit path. Opening by bare name returns the instance Unity already
@@ -81,7 +82,15 @@ impl std::fmt::Display for MonoMethodPtr {
 
 #[derive(Facet, Clone, Copy)]
 #[facet(opaque)]
-struct MonoObject(usize);
+#[repr(transparent)]
+pub(crate) struct MonoObject(usize);
+
+// SAFETY: a MonoObject is a transparent object address.
+unsafe impl hooking::native::NativeType for MonoObject {
+    fn native_type() -> hooking::native::Type {
+        hooking::native::Type::Pointer
+    }
+}
 
 unsafe impl Send for MonoObject {}
 unsafe impl Sync for MonoObject {}
@@ -424,6 +433,34 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             RawSig::new().param("callback", TypeDesc::callback(TypeDesc::ARGS)),
             |cx, args| install_hook(cx, args, true),
         )
+        // Hooks with the method's signature declared as a turbofish,
+        // `hook_as::<fn(A, ..) -> R>`: for a struct by value
+        // (`unity::Vector3`, …), an argument past the registers, or a return
+        // type of its own. Like `hook` and `hook_args` otherwise.
+        .named_method(
+            "hook_as",
+            &["callback", "signature"],
+            |p: &MonoMethodPtr, callback: XurCallback, signature: FnSig| -> Result<(), Error> {
+                hook_method_as(
+                    p.0,
+                    signature,
+                    callback,
+                    native_hook::declared::Mode::Detour,
+                )
+            },
+        )
+        .named_method(
+            "hook_args_as",
+            &["callback", "signature"],
+            |p: &MonoMethodPtr, callback: XurCallback, signature: FnSig| -> Result<(), Error> {
+                hook_method_as(
+                    p.0,
+                    signature,
+                    callback,
+                    native_hook::declared::Mode::RewriteArgs,
+                )
+            },
+        )
         .method("address", |p: &MonoMethodPtr| -> i64 { p.0 as i64 })
         .method("looks_jitted", |p: &MonoMethodPtr| -> bool {
             if p.0 == 0 {
@@ -448,6 +485,20 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
 /// Installs a return-override (`rewrite_args = false`) or argument-rewriting
 /// (`true`) native hook on the method pointer in `args[0]`, shared by `hook`
 /// and `hook_args` (mirrors the CoreCLR binding).
+/// Hooks the method at `method` with its declared `signature`, for good.
+fn hook_method_as(
+    method: usize,
+    signature: FnSig,
+    callback: XurCallback,
+    mode: native_hook::declared::Mode,
+) -> Result<(), Error> {
+    if method == 0 {
+        return Err(Error::NullPointer);
+    }
+    native_hook::declared::hook_method_for_good(method as *mut u8, callback, mode, &signature)
+        .map_err(|e| Error::Clr(format!("hook failed: {e}")))
+}
+
 fn install_hook(
     cx: &mut dyn Context,
     args: &[Value],
@@ -465,7 +516,8 @@ fn install_hook(
             native_hook::HookEntry::rewrite_args(callback)
         } else {
             native_hook::HookEntry::callback(callback)
-        };
+        }
+        .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
         let mut hook = native_hook::install(ptr.0 as *mut u8, entry)
             .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
         unsafe { hook.apply_hook() }

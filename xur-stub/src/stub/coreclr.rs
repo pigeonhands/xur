@@ -31,6 +31,7 @@ use super::managed::{
     self, Error, ObjAddr, PtrVal, call_sig, extract_ptr, marshal_int_args, read_managed_string,
 };
 use super::native_hook;
+use xur_std::native::FnSig;
 
 // Re-exported for `godot::init`, which attaches CoreCLR and returns the handle.
 pub(crate) use super::managed::RUNTIME;
@@ -70,7 +71,15 @@ impl std::fmt::Display for MethodPtr {
 
 #[derive(Facet, Clone, Copy)]
 #[facet(opaque)]
+#[repr(transparent)]
 pub(crate) struct ManagedObject(pub(crate) usize);
+
+// SAFETY: a ManagedObject is a transparent object address.
+unsafe impl hooking::native::NativeType for ManagedObject {
+    fn native_type() -> hooking::native::Type {
+        hooking::native::Type::Pointer
+    }
+}
 
 unsafe impl Send for ManagedObject {}
 unsafe impl Sync for ManagedObject {}
@@ -165,6 +174,20 @@ pub(crate) fn register(registry: &Registry) {
         register_managed_object(m);
         register_captured_ref(m);
     });
+}
+
+/// Hooks the method at `method` with its declared `signature`, for good.
+fn hook_method_as(
+    method: usize,
+    signature: FnSig,
+    callback: XurCallback,
+    mode: native_hook::declared::Mode,
+) -> Result<(), Error> {
+    if method == 0 {
+        return Err(Error::NullPointer);
+    }
+    native_hook::declared::hook_method_for_good(method as *mut u8, callback, mode, &signature)
+        .map_err(|e| Error::Clr(format!("hook failed: {e}")))
 }
 
 fn register_runtime(m: &mut ModuleBuilder<'_>) {
@@ -321,11 +344,10 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
 
                 #[cfg(target_arch = "x86_64")]
                 {
-                    let mut hook = native_hook::install(
-                        ptr.0 as *mut u8,
-                        native_hook::HookEntry::callback(callback),
-                    )
-                    .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
+                    let entry = native_hook::HookEntry::callback(callback)
+                        .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
+                    let mut hook = native_hook::install(ptr.0 as *mut u8, entry)
+                        .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
                     unsafe { hook.apply_hook() }
                         .map_err(|e| RuntimeError::new(format!("apply hook failed: {e:?}")))?;
                     std::mem::forget(hook);
@@ -354,11 +376,10 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
 
                 #[cfg(target_arch = "x86_64")]
                 {
-                    let mut hook = native_hook::install(
-                        ptr.0 as *mut u8,
-                        native_hook::HookEntry::rewrite_args(callback),
-                    )
-                    .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
+                    let entry = native_hook::HookEntry::rewrite_args(callback)
+                        .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
+                    let mut hook = native_hook::install(ptr.0 as *mut u8, entry)
+                        .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
                     unsafe { hook.apply_hook() }
                         .map_err(|e| RuntimeError::new(format!("apply hook failed: {e:?}")))?;
                     std::mem::forget(hook);
@@ -366,6 +387,34 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 }
                 #[cfg(not(target_arch = "x86_64"))]
                 Err(RuntimeError::new("hook_args only supported on x86_64"))
+            },
+        )
+        // Hooks with the method's signature declared as a turbofish,
+        // `hook_as::<fn(this: ManagedObject, A, ..) -> R>`: for a struct by
+        // value (`unity::Vector3`, …), an argument past the registers, or a
+        // return type of its own. Like `hook` and `hook_args` otherwise.
+        .named_method(
+            "hook_as",
+            &["callback", "signature"],
+            |p: &MethodPtr, callback: XurCallback, signature: FnSig| -> Result<(), Error> {
+                hook_method_as(
+                    p.0,
+                    signature,
+                    callback,
+                    native_hook::declared::Mode::Detour,
+                )
+            },
+        )
+        .named_method(
+            "hook_args_as",
+            &["callback", "signature"],
+            |p: &MethodPtr, callback: XurCallback, signature: FnSig| -> Result<(), Error> {
+                hook_method_as(
+                    p.0,
+                    signature,
+                    callback,
+                    native_hook::declared::Mode::RewriteArgs,
+                )
             },
         )
         .method("address", |p: &MethodPtr| -> i64 { p.0 as i64 })
