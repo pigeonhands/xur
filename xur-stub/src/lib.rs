@@ -110,6 +110,21 @@ unsafe extern "C" fn crash_signal_handler(
         }
     }
 
+    // Walk the faulting thread's stack. In a SIGABRT handler the live stack is
+    // abort -> raise -> <this handler>, so the frames below the handler are the
+    // code that called abort() (the CLR's fatal path, a native assert, etc.).
+    // The DWARF unwinder crosses the signal frame, so this reveals the real
+    // culprit the register dump alone can't. Built with debuginfo, our own and
+    // hao's frames resolve to name+file; stripped system libs show as addresses
+    // that the module/base line above lets us map with addr2line.
+    msg.push_str("[xur-stub]   --- backtrace (faulting thread) ---\n");
+    let bt = std::backtrace::Backtrace::force_capture();
+    for line in format!("{bt}").lines() {
+        msg.push_str("[xur-stub]   ");
+        msg.push_str(line);
+        msg.push('\n');
+    }
+
     let _ = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
