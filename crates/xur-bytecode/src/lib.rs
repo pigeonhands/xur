@@ -15,8 +15,8 @@ mod types;
 pub use display::display_function;
 pub use fold::fold_copies;
 pub use ir::{
-    Block, BlockId, Constant, Decorator, DefRef, Function, Inst, InstKind, LitElem, RecordFields,
-    Reg, RtType, Terminator, TypeArg,
+    Block, BlockId, Constant, Decorator, DefRef, FieldSlot, Function, Inst, InstKind, LitElem,
+    RecordFields, Reg, RtType, Terminator, TypeArg,
 };
 pub use lower::lower;
 pub use signature::{FieldSig, FnSig, ParamSig, TypeSig, VariantSig, fn_signature};

@@ -108,7 +108,9 @@ fn definition(
         InstKind::Copy { dst, src } => (dst.0 as usize, of(src)),
         // A field assignment yields the same struct.
         InstKind::SetField { dst, base, .. } => (dst.0 as usize, of(base)),
-        InstKind::Field { dst, base, field } => {
+        InstKind::Field {
+            dst, base, field, ..
+        } => {
             let ty = match of(base) {
                 Declared::Known(RtType::Adt { def, .. }) => {
                     known(source.field_type(def.as_u32(), *field))

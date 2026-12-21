@@ -134,8 +134,24 @@ impl Interp<'_> {
                 };
                 frame.set(*dst, value);
             }
-            InstKind::Field { dst, base, field } => {
-                let value = self.field(frame.get(*base), *field)?;
+            InstKind::Field {
+                dst,
+                base,
+                field,
+                slot,
+            } => {
+                // A struct of the type this instruction last met: index
+                // straight in. Anything else looks the name up.
+                let value = match frame.get(*base) {
+                    Value::Adt(adt)
+                        if let Some(value) = slot
+                            .index_for(adt.ctor)
+                            .and_then(|index| adt.fields.get(index)) =>
+                    {
+                        value.clone()
+                    }
+                    base => self.field_filling(base, *field, slot)?,
+                };
                 frame.set(*dst, value);
             }
             InstKind::SetField {
@@ -143,12 +159,13 @@ impl Interp<'_> {
                 base,
                 field,
                 value,
+                slot,
             } => {
                 let new = frame.get(*value).clone();
                 if dst == base {
                     // Assigning to a local's field (lowering guarantees dst ==
                     // base here): mutate the struct in place.
-                    self.set_field_in_place(frame, *base, *field, new)?;
+                    self.set_field_in_place(frame, *base, *field, slot, new)?;
                 } else {
                     let updated = self.set_field(frame.get(*base), *field, new)?;
                     frame.set(*dst, updated);

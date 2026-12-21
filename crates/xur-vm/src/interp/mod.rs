@@ -17,7 +17,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use xur_bytecode::{
-    Constant, DefRef, Function, InstKind, LitElem, RecordFields, Reg, RtType, Terminator, TypeArg,
+    Constant, DefRef, FieldSlot, Function, InstKind, LitElem, RecordFields, Reg, RtType,
+    Terminator, TypeArg,
 };
 #[cfg(feature = "jit")]
 use xur_runtime::JitLevel;
@@ -305,11 +306,19 @@ impl<'s> Interp<'s> {
         frame: &mut Frame<'_>,
         reg: Reg,
         field: Symbol,
+        slot: &FieldSlot,
         value: Value,
     ) -> RunResult<()> {
-        // Resolve ctor + index under a short shared borrow of the register.
+        // Resolve ctor + index under a short shared borrow of the register,
+        // from the instruction's cache when it was filled for this type.
         let resolved = if let Value::Adt(adt) = frame.get(reg) {
-            self.adt_field_index(adt.ctor, field, adt.fields.len())
+            slot.index_for(adt.ctor)
+                .filter(|&index| index < adt.fields.len())
+                .or_else(|| {
+                    let index = self.adt_field_index(adt.ctor, field, adt.fields.len())?;
+                    slot.remember(adt.ctor, index);
+                    Some(index)
+                })
                 .map(|index| (adt.ctor, index))
                 .ok_or(())
         } else {

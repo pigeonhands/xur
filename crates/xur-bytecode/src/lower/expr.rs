@@ -13,7 +13,7 @@ use xur_span::{Span, Symbol};
 
 use super::{LoopScope, Lowerer};
 use crate::ir::{
-    BlockId, Constant, DefRef, InstKind, LitElem, RecordFields, Reg, Terminator, TypeArg,
+    BlockId, Constant, DefRef, FieldSlot, InstKind, LitElem, RecordFields, Reg, Terminator, TypeArg,
 };
 use crate::types::prim_rt_type;
 use xur_resolve::ItemRef;
@@ -140,6 +140,7 @@ impl Lowerer<'_> {
                         dst,
                         base,
                         field: field.name,
+                        slot: FieldSlot::default(),
                     },
                     span,
                 );
@@ -688,6 +689,7 @@ impl Lowerer<'_> {
                             base: local,
                             field,
                             value,
+                            slot: FieldSlot::default(),
                         },
                         span,
                     );
@@ -700,6 +702,7 @@ impl Lowerer<'_> {
                             base: current,
                             field,
                             value,
+                            slot: FieldSlot::default(),
                         },
                         span,
                     );

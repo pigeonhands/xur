@@ -1,5 +1,6 @@
 //! Calls, method calls and field access, dispatched on values at runtime.
 
+use xur_bytecode::FieldSlot;
 use xur_resolve::{DefId, DefKind, Namespace, NativeFnId, Res, RtType};
 use xur_runtime::{BuiltinType, Record, RunResult, RuntimeError, TypeRef, Value};
 use xur_span::{Span, Symbol};
@@ -220,6 +221,25 @@ impl Interp<'_> {
                 .ok_or_else(missing),
             _ => Err(missing()),
         }
+    }
+
+    /// [`field`](Self::field) for a field instruction whose cache missed:
+    /// a struct's field index is remembered in `slot`, so the instruction's
+    /// next access to the same type indexes straight in.
+    #[inline(never)]
+    pub(crate) fn field_filling(
+        &mut self,
+        base: &Value,
+        field: Symbol,
+        slot: &FieldSlot,
+    ) -> RunResult<Value> {
+        if let Value::Adt(adt) = base
+            && let Some(index) = self.adt_field_index(adt.ctor, field, adt.fields.len())
+        {
+            slot.remember(adt.ctor, index);
+            return Ok(adt.fields[index].clone());
+        }
+        self.field(base, field)
     }
 
     /// The declaration-order index of `field` on an `Adt` with constructor

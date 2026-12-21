@@ -1003,7 +1003,9 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
                 emit_dynamic_call(b, ctx, vars, *dst, *callee, args);
             }
         }
-        InstKind::Field { dst, base, field } => {
+        InstKind::Field {
+            dst, base, field, ..
+        } => {
             if ctx.heap.and_then(|h| h.slots[dst.0 as usize]).is_some() {
                 // The field is itself a heap value: land it in the dst's slot.
                 emit_field_heap(b, ctx, vars, *dst, *base, *field);
@@ -1044,6 +1046,7 @@ fn translate_inst(b: &mut FunctionBuilder, kind: &InstKind, vars: &[Variable], c
             base,
             field,
             value,
+            ..
         } => emit_set_field(b, ctx, vars, *dst, *base, *field, *value),
         // Collection literals: `coll` selects the kind (0 list, 1 tuple, 2 map);
         // a map's `entries` are interleaved keys and values.

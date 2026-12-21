@@ -8,6 +8,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use xur_ast::{BinOpKind, UnOp};
 use xur_resolve::{DefId, ModuleIdx, NativeFnId, NativeTypeId};
@@ -191,6 +192,45 @@ pub enum TypeArg {
     Record,
 }
 
+/// The struct constructor a field instruction last met and the field's index
+/// in it, so the next access to the same type indexes straight in instead of
+/// looking the name up. A hit needs the value's constructor to equal the
+/// cached one, and a constructor's field order never changes, so the cache
+/// never needs invalidating. Lowered code is shared between threads, hence the
+/// atomic; a relaxed load costs the same as a plain one.
+#[derive(Default)]
+pub struct FieldSlot(AtomicU64);
+
+impl FieldSlot {
+    /// The cached index of the field, if the slot was filled for `ctor`.
+    #[inline]
+    pub fn index_for(&self, ctor: DefId) -> Option<usize> {
+        let packed = self.0.load(Ordering::Relaxed);
+        (packed >> 32 == u64::from(ctor.as_u32()) + 1).then_some(packed as u32 as usize)
+    }
+
+    /// Records that the field is at `index` in values built by `ctor`.
+    pub fn remember(&self, ctor: DefId, index: usize) {
+        let Ok(index) = u32::try_from(index) else {
+            return;
+        };
+        let packed = ((u64::from(ctor.as_u32()) + 1) << 32) | u64::from(index);
+        self.0.store(packed, Ordering::Relaxed);
+    }
+}
+
+impl Clone for FieldSlot {
+    fn clone(&self) -> Self {
+        Self(AtomicU64::new(self.0.load(Ordering::Relaxed)))
+    }
+}
+
+impl fmt::Debug for FieldSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FieldSlot")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum InstKind {
     Const {
@@ -251,6 +291,7 @@ pub enum InstKind {
         dst: Reg,
         base: Reg,
         field: Symbol,
+        slot: FieldSlot,
     },
     /// A copy of `base` with `field` set to `value`. Structs are values, so
     /// `p.x = 1` stores an updated copy back in `p`.
@@ -259,6 +300,7 @@ pub enum InstKind {
         base: Reg,
         field: Symbol,
         value: Reg,
+        slot: FieldSlot,
     },
     Index {
         dst: Reg,
@@ -442,4 +484,23 @@ pub enum Terminator {
     /// Never reached: the end of code after a `return`, `break` or
     /// `continue`.
     Unreachable,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_field_slot_hits_only_for_the_constructor_it_remembers() {
+        let slot = FieldSlot::default();
+        let (a, b) = (DefId::from_u32(0), DefId::from_u32(7));
+        assert_eq!(slot.index_for(a), None);
+        slot.remember(a, 2);
+        assert_eq!(slot.index_for(a), Some(2));
+        assert_eq!(slot.index_for(b), None);
+        slot.remember(b, 0);
+        assert_eq!(slot.index_for(b), Some(0));
+        assert_eq!(slot.index_for(a), None);
+        assert_eq!(slot.clone().index_for(b), Some(0));
+    }
 }

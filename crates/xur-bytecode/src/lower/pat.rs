@@ -6,7 +6,7 @@ use xur_resolve::{DefKind, Res};
 use xur_span::Symbol;
 
 use super::Lowerer;
-use crate::ir::{BlockId, Constant, DefRef, InstKind, Reg, Terminator};
+use crate::ir::{BlockId, Constant, DefRef, FieldSlot, InstKind, Reg, Terminator};
 
 impl Lowerer<'_> {
     /// Matches `value` against `pat`, binding its variables, and continues
@@ -323,6 +323,7 @@ impl Lowerer<'_> {
                 dst: field,
                 base: value,
                 field: name,
+                slot: FieldSlot::default(),
             },
             pat.span,
         );

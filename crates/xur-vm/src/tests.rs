@@ -4623,3 +4623,56 @@ fn field_sets_on_alternating_structs_still_coerce_and_reject() {
     .unwrap_err();
     assert!(err.contains("expected `u8`"), "{err}");
 }
+
+#[test]
+fn one_field_instruction_reads_and_writes_structs_of_different_layouts() {
+    // `read` and `bump` each run one `Field`/`SetField` instruction on an `A`
+    // (x at index 0) and a `B` (x at index 2) in turn, so each cached index
+    // must be checked against the value's type before use.
+    let out = run(r#"
+        struct A { x: i64, y: i64 }
+        struct B { y: i64, z: i64, x: i64 }
+        fn read<T>(p: T) -> i64 { p.x }
+        fn bump<T>(p: T) -> T { p.x = p.x + 1; p }
+        fn main() {
+            let a = A { x: 1, y: 2 };
+            let b = B { y: 3, z: 4, x: 5 };
+            let total = 0;
+            let i = 0;
+            while i < 4 {
+                total = total + read(a) + read(b);
+                a = bump(a);
+                b = bump(b);
+                i = i + 1;
+            }
+            std::io::println("{} {} {} {} {}", total, a.x, a.y, b.x, b.z);
+        }
+    "#)
+    .unwrap();
+    // read(a): 1+2+3+4; read(b): 5+6+7+8
+    assert_eq!(out.trim(), "36 5 2 9 4");
+}
+
+#[test]
+fn a_field_instruction_still_reads_records_and_reports_missing_fields() {
+    let out = run(r#"
+        struct A { x: i64 }
+        fn first<T>(p: T) -> i64 { p.x }
+        fn main() {
+            let r: record = A { x: 7 };
+            let parts = [first(A { x: 1 }), first(r), first(A { x: 2 })];
+            let t = (8, 9);
+            std::io::println("{} {}", parts, t.1);
+        }
+    "#)
+    .unwrap();
+    assert_eq!(out.trim(), "[1, 7, 2] 9");
+    let err = run(r#"
+        struct A { x: i64 }
+        struct B { y: i64 }
+        fn first<T>(p: T) -> i64 { p.x }
+        fn main() { first(A { x: 1 }); first(B { y: 2 }); }
+    "#)
+    .unwrap_err();
+    assert!(err.contains("no field `x`"), "{err}");
+}
