@@ -246,13 +246,14 @@ impl Interp<'_> {
                         .all(|(ty, item)| self.has_type(item, ty))
             }
             (RtType::Adt { def, args, .. }, Value::Adt(adt)) => {
-                let program = self.shared.program();
-                let ctor = program.resolutions().defs.get(adt.ctor);
-                let ty = match ctor.kind {
-                    DefKind::Variant => ctor.parent,
-                    _ => Some(adt.ctor),
+                // A struct's constructor is its type, so that case needs no
+                // lookup; a variant's type is its parent enum.
+                let same_type = adt.ctor == *def || {
+                    let program = self.shared.program();
+                    let ctor = program.resolutions().defs.get(adt.ctor);
+                    ctor.kind == DefKind::Variant && ctor.parent == Some(*def)
                 };
-                ty == Some(*def) && (args.is_empty() || self.fields_have_type_args(adt, args))
+                same_type && (args.is_empty() || self.fields_have_type_args(adt, args))
             }
             (RtType::Native { id, .. }, Value::Native(object)) => object.ty == *id,
             (RtType::Native { id, .. }, Value::NativeEnum(ne)) => ne.object.ty == *id,

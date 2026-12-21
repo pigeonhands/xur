@@ -4676,3 +4676,26 @@ fn a_field_instruction_still_reads_records_and_reports_missing_fields() {
     .unwrap_err();
     assert!(err.contains("no field `x`"), "{err}");
 }
+
+#[test]
+fn typed_parameters_still_tell_structs_and_enum_variants_apart() {
+    let out = run(r#"
+        struct P { x: i64 }
+        enum Shape { Dot, Line(i64) }
+        fn px(p: P) -> i64 { p.x }
+        fn len(s: Shape) -> i64 { match s { Shape::Dot => 0, Shape::Line(n) => n } }
+        fn main() {
+            std::io::println("{} {} {}", px(P { x: 3 }), len(Shape::Dot), len(Shape::Line(4)));
+        }
+    "#)
+    .unwrap();
+    assert_eq!(out.trim(), "3 0 4");
+    let err = run(r#"
+        struct P { x: i64 }
+        struct Q { x: i64 }
+        fn px(p: P) -> i64 { p.x }
+        fn main() { px(Q { x: 1 }); }
+    "#)
+    .unwrap_err();
+    assert!(err.contains("expected `P`"), "{err}");
+}
