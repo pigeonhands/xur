@@ -5,11 +5,17 @@
 
 use std::ffi::c_void;
 
-use facet::{Facet, Shape};
-use hooking::native::{NativeType, Struct, Type};
+use facet::Shape;
+use hooking::native::Type;
 use xur_resolve::NativeTypeId;
 use xur_runtime::Value;
-use xur_runtime::convert::{ConvertCx, from_value, into_value};
+use xur_runtime::convert::ConvertCx;
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+use {
+    facet::Facet,
+    hooking::native::NativeType,
+    xur_runtime::convert::{from_value, into_value},
+};
 
 /// A native type a hook passes by value.
 pub(crate) struct ValueType {
@@ -26,6 +32,7 @@ pub(crate) struct ValueType {
 }
 
 /// A [`NativeType`] that is also a xur native type, converted as itself.
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
 fn plain<T>() -> ValueType
 where
     T: Facet<'static> + NativeType + Copy + Send + 'static,
@@ -52,6 +59,7 @@ where
 /// `System.Decimal`: 16 bytes of integers, which xur holds as its own decimal.
 #[cfg(feature = "hao-runtime")]
 fn decimal() -> ValueType {
+    use hooking::native::Struct;
     use xur_std::decimal::XurDecimal;
     ValueType {
         shape: XurDecimal::SHAPE,
@@ -98,18 +106,28 @@ fn all() -> Vec<ValueType> {
     types
 }
 
+/// Every native type a hook can pass by value, made once.
+fn types() -> &'static [ValueType] {
+    static TYPES: std::sync::OnceLock<Vec<ValueType>> = std::sync::OnceLock::new();
+    TYPES.get_or_init(all)
+}
+
 /// The value type the xur native type `id` is, if it is one.
 pub(crate) fn find(cx: &dyn ConvertCx, id: NativeTypeId) -> Option<&'static ValueType> {
-    static TYPES: std::sync::OnceLock<Vec<ValueType>> = std::sync::OnceLock::new();
-    TYPES
-        .get_or_init(all)
+    types()
         .iter()
         .find(|ty| cx.registry().type_of_shape(ty.shape) == Some(id))
 }
 
+/// The value type laid out exactly as `native`, if there is one.
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+pub(crate) fn find_native(native: &Type) -> Option<&'static ValueType> {
+    types().iter().find(|ty| (ty.native)() == *native)
+}
+
 /// The names of the types [`find`] knows, for error messages.
 pub(crate) fn names() -> String {
-    let names: Vec<&str> = all().iter().map(|ty| ty.shape.type_identifier).collect();
+    let names: Vec<&str> = types().iter().map(|ty| ty.shape.type_identifier).collect();
     if names.is_empty() {
         "none in this build".to_owned()
     } else {

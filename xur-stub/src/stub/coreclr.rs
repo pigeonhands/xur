@@ -50,22 +50,49 @@ impl std::fmt::Display for CoreClrRuntime {
     }
 }
 
+/// A method's native entry point, and the method itself when the script
+/// resolved it by name, from whose metadata `hook` reads its signature.
 #[derive(Facet, Clone, Copy)]
 #[facet(opaque)]
-struct MethodPtr(usize);
+struct MethodPtr {
+    address: usize,
+    method: Option<&'static native_hook::metadata::ManagedMethod>,
+}
+
+impl MethodPtr {
+    /// The method `method` of `type_name` in `assembly`, at `address`.
+    fn resolved(
+        address: usize,
+        assembly: &str,
+        type_name: &str,
+        method: &str,
+        param_count: Option<usize>,
+    ) -> Self {
+        let method = native_hook::metadata::ManagedMethod {
+            assembly: assembly.to_owned(),
+            type_name: type_name.to_owned(),
+            method: method.to_owned(),
+            param_count,
+        };
+        Self {
+            address,
+            method: Some(method.intern()),
+        }
+    }
+}
 
 unsafe impl Send for MethodPtr {}
 unsafe impl Sync for MethodPtr {}
 
 impl PtrVal for MethodPtr {
     fn ptr(&self) -> usize {
-        self.0
+        self.address
     }
 }
 
 impl std::fmt::Display for MethodPtr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "MethodPtr(0x{:x})", self.0)
+        write!(f, "MethodPtr(0x{:x})", self.address)
     }
 }
 
@@ -203,7 +230,9 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
                 let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
                 rt.method_pointer_from_loaded(&assembly, &type_name, &method)
                     .or_else(|_| rt.method_pointer(&assembly, &type_name, &method))
-                    .map(|ptr| MethodPtr(ptr as usize))
+                    .map(|ptr| {
+                        MethodPtr::resolved(ptr as usize, &assembly, &type_name, &method, None)
+                    })
                     .map_err(|e| Error::Clr(e.to_string()))
             },
         )
@@ -220,7 +249,15 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
                 let pc = i32::try_from(param_count)
                     .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
                 rt.find_method_from_loaded(&assembly, &type_name, &method, pc)
-                    .map(|ptr| MethodPtr(ptr as usize))
+                    .map(|ptr| {
+                        MethodPtr::resolved(
+                            ptr as usize,
+                            &assembly,
+                            &type_name,
+                            &method,
+                            usize::try_from(pc).ok(),
+                        )
+                    })
                     .map_err(|e| Error::Clr(e.to_string()))
             },
         )
@@ -266,7 +303,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             let call_args = marshal_int_args::<ManagedObject>(&args[1..])?;
             #[cfg(target_arch = "x86_64")]
             {
-                let result = managed::safe_call_native(ptr.0, &call_args)?;
+                let result = managed::safe_call_native(ptr.address, &call_args)?;
                 Ok(Value::int(result as i64))
             }
             #[cfg(not(target_arch = "x86_64"))]
@@ -283,7 +320,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 let call_args = marshal_int_args::<ManagedObject>(&args[1..])?;
                 #[cfg(target_arch = "x86_64")]
                 {
-                    let result = managed::safe_call_native(ptr.0, &call_args)?;
+                    let result = managed::safe_call_native(ptr.address, &call_args)?;
                     into_value(cx, ManagedObject(result as usize))
                 }
                 #[cfg(not(target_arch = "x86_64"))]
@@ -301,7 +338,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 let call_args = marshal_int_args::<ManagedObject>(&args[1..])?;
                 #[cfg(target_arch = "x86_64")]
                 {
-                    let result = managed::safe_call_native_float(ptr.0, &call_args)?;
+                    let result = managed::safe_call_native_float(ptr.address, &call_args)?;
                     Ok(Value::float(result))
                 }
                 #[cfg(not(target_arch = "x86_64"))]
@@ -311,15 +348,17 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
         .method(
             "capture_this",
             |p: &MethodPtr| -> Result<CapturedRef, Error> {
-                if p.0 == 0 {
+                if p.address == 0 {
                     return Err(Error::NullPointer);
                 }
                 #[cfg(target_arch = "x86_64")]
                 {
                     let slot: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
-                    let mut hook =
-                        native_hook::install(p.0 as *mut u8, native_hook::HookEntry::Capture(slot))
-                            .map_err(|e| Error::Clr(format!("hook failed: {e}")))?;
+                    let mut hook = native_hook::install(
+                        p.address as *mut u8,
+                        native_hook::HookEntry::Capture(slot),
+                    )
+                    .map_err(|e| Error::Clr(format!("hook failed: {e}")))?;
                     unsafe { hook.apply_hook() }
                         .map_err(|e| Error::Clr(format!("apply hook failed: {e:?}")))?;
                     std::mem::forget(hook);
@@ -342,11 +381,21 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 let ptr = extract_ptr::<MethodPtr>(this)?;
                 let callback = <XurCallback as FromValue>::from_value(cx, callback)?;
 
+                match native_hook::metadata::hook_for_good(
+                    ptr.address,
+                    ptr.method,
+                    &callback,
+                    native_hook::declared::Mode::Detour,
+                ) {
+                    Ok(native_hook::metadata::FromMetadata::Hooked) => return Ok(Value::Unit),
+                    Ok(native_hook::metadata::FromMetadata::NoSignature) => {}
+                    Err(e) => return Err(RuntimeError::new(format!("hook failed: {e}"))),
+                }
                 #[cfg(target_arch = "x86_64")]
                 {
                     let entry = native_hook::HookEntry::callback(callback)
                         .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
-                    let mut hook = native_hook::install(ptr.0 as *mut u8, entry)
+                    let mut hook = native_hook::install(ptr.address as *mut u8, entry)
                         .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
                     unsafe { hook.apply_hook() }
                         .map_err(|e| RuntimeError::new(format!("apply hook failed: {e:?}")))?;
@@ -374,11 +423,21 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 let ptr = extract_ptr::<MethodPtr>(this)?;
                 let callback = <XurCallback as FromValue>::from_value(cx, callback)?;
 
+                match native_hook::metadata::hook_for_good(
+                    ptr.address,
+                    ptr.method,
+                    &callback,
+                    native_hook::declared::Mode::RewriteArgs,
+                ) {
+                    Ok(native_hook::metadata::FromMetadata::Hooked) => return Ok(Value::Unit),
+                    Ok(native_hook::metadata::FromMetadata::NoSignature) => {}
+                    Err(e) => return Err(RuntimeError::new(format!("hook failed: {e}"))),
+                }
                 #[cfg(target_arch = "x86_64")]
                 {
                     let entry = native_hook::HookEntry::rewrite_args(callback)
                         .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
-                    let mut hook = native_hook::install(ptr.0 as *mut u8, entry)
+                    let mut hook = native_hook::install(ptr.address as *mut u8, entry)
                         .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
                     unsafe { hook.apply_hook() }
                         .map_err(|e| RuntimeError::new(format!("apply hook failed: {e:?}")))?;
@@ -398,7 +457,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             &["callback", "signature"],
             |p: &MethodPtr, callback: XurCallback, signature: FnSig| -> Result<(), Error> {
                 hook_method_as(
-                    p.0,
+                    p.address,
                     signature,
                     callback,
                     native_hook::declared::Mode::Detour,
@@ -410,14 +469,14 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             &["callback", "signature"],
             |p: &MethodPtr, callback: XurCallback, signature: FnSig| -> Result<(), Error> {
                 hook_method_as(
-                    p.0,
+                    p.address,
                     signature,
                     callback,
                     native_hook::declared::Mode::RewriteArgs,
                 )
             },
         )
-        .method("address", |p: &MethodPtr| -> i64 { p.0 as i64 })
+        .method("address", |p: &MethodPtr| -> i64 { p.address as i64 })
         // True when the code at this address looks like a real JIT'd method body
         // (a normal prologue), not a precode or a shared CLR fixup thunk for a
         // method that hasn't been compiled yet. Those start with a jump/call
@@ -425,10 +484,10 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
         // thunk is shared and fires for unrelated methods. Use this to gate hook
         // installation until a method's JIT body actually exists.
         .method("looks_jitted", |p: &MethodPtr| -> bool {
-            if p.0 == 0 {
+            if p.address == 0 {
                 return false;
             }
-            let b = unsafe { *(p.0 as *const u8) };
+            let b = unsafe { *(p.address as *const u8) };
             !matches!(b, 0xe9 | 0xeb | 0xe8 | 0xff | 0xcc)
         })
         // `Option<MethodPtr>` — `None` when the pointer is null or doesn't resolve
@@ -436,13 +495,16 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
         // sentinel to remember to test. A not-yet-JIT'd method still resolves to a
         // thunk (`Some`); gate that with `.looks_jitted()`.
         .method("resolve_jit", |p: &MethodPtr| -> Option<MethodPtr> {
-            if p.0 == 0 {
+            if p.address == 0 {
                 return None;
             }
             #[cfg(target_arch = "x86_64")]
             {
-                let r = unsafe { hao_runtime::jit::resolve_jit(p.0) };
-                (r != 0).then_some(MethodPtr(r))
+                let r = unsafe { hao_runtime::jit::resolve_jit(p.address) };
+                (r != 0).then_some(MethodPtr {
+                    address: r,
+                    method: p.method,
+                })
             }
             #[cfg(not(target_arch = "x86_64"))]
             None
@@ -451,13 +513,16 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
         // CallCountingStub to the method's current native body. Hook this to get
         // the real code instead of the Tier0 call counter.
         .method("resolve_jit_body", |p: &MethodPtr| -> Option<MethodPtr> {
-            if p.0 == 0 {
+            if p.address == 0 {
                 return None;
             }
             #[cfg(target_arch = "x86_64")]
             {
-                let r = unsafe { hao_runtime::jit::resolve_jit_body(p.0) };
-                (r != 0).then_some(MethodPtr(r))
+                let r = unsafe { hao_runtime::jit::resolve_jit_body(p.address) };
+                (r != 0).then_some(MethodPtr {
+                    address: r,
+                    method: p.method,
+                })
             }
             #[cfg(not(target_arch = "x86_64"))]
             None
@@ -466,13 +531,15 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             "patch_precode_target",
             &["new_target"],
             |p: &MethodPtr, new_target: MethodPtr| -> Result<(), Error> {
-                if p.0 == 0 {
+                if p.address == 0 {
                     return Err(Error::NullPointer);
                 }
                 #[cfg(target_arch = "x86_64")]
                 {
-                    unsafe { hao_runtime::jit::patch_precode_target(p.0, new_target.0) }
-                        .map_err(|e| Error::Clr(e.to_string()))?;
+                    unsafe {
+                        hao_runtime::jit::patch_precode_target(p.address, new_target.address)
+                    }
+                    .map_err(|e| Error::Clr(e.to_string()))?;
                     Ok(())
                 }
                 #[cfg(not(target_arch = "x86_64"))]
@@ -487,7 +554,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             let call_args = marshal_int_args::<ManagedObject>(&args[1..])?;
             #[cfg(target_arch = "x86_64")]
             {
-                let result = managed::safe_call_native(ptr.0, &call_args)?;
+                let result = managed::safe_call_native(ptr.address, &call_args)?;
                 let s = read_managed_string(result as usize)
                     .map_err(|e| RuntimeError::new(format!("call_string: {e}")))?;
                 Ok(Value::str(&s))
@@ -499,22 +566,22 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             "peek_bytes",
             &["count"],
             |p: &MethodPtr, count: i64| -> Result<String, Error> {
-                if p.0 == 0 {
+                if p.address == 0 {
                     return Err(Error::NullPointer);
                 }
                 let n = count.max(0) as usize;
-                Ok(unsafe { hao_runtime::jit::peek_bytes(p.0, n) })
+                Ok(unsafe { hao_runtime::jit::peek_bytes(p.address, n) })
             },
         )
         .named_method(
             "read_bytes",
             &["count"],
             |p: &MethodPtr, count: i64| -> Result<Vec<u8>, Error> {
-                if p.0 == 0 {
+                if p.address == 0 {
                     return Err(Error::NullPointer);
                 }
                 let n = count.max(0) as usize;
-                Ok(unsafe { std::slice::from_raw_parts(p.0 as *const u8, n).to_vec() })
+                Ok(unsafe { std::slice::from_raw_parts(p.address as *const u8, n).to_vec() })
             },
         );
 }

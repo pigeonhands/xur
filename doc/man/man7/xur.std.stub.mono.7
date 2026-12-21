@@ -233,6 +233,26 @@ to skip it and return
 .I value
 instead.
 .TP
+.B Signature from metadata
+A method resolved by name
+.RB ( Runtime.method() ", " Runtime.find_method() )
+is hooked with its native signature read from its assembly's metadata (the
+assembly is loaded from the game's folders: Unity's
+.IR <Game>_Data/Managed ,
+a Godot export's
+.IR data_* ).
+Each argument is then read where the platform's convention puts it, in a
+register or on the stack, structs by value included, and
+.B Some(value)
+is returned as the method's own return type. The callback's parameters need
+no types, except a struct's, which is declared as its value type (such as
+.BR mono::unity::Vector3 );
+a declared type must fit the metadata's (an integer type for an integer or
+reference, a float type for a float, a value type of the struct's size), or
+hooking fails. A method whose metadata can't be read (its assembly isn't
+found, it has overloads with its parameter count, or the runtime chooses its
+layout) is hooked through the registers as described above.
+.TP
 .B hook_args(callback: fn(..) -> (..)) -> ()
 Like
 .BR hook() ,

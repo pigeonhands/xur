@@ -26,7 +26,8 @@ pub(crate) enum Mode {
     /// runs the original.
     Detour,
     /// The callback returns the (possibly changed) arguments, and the
-    /// original runs with them.
+    /// original runs with them. (Only method pointers make these.)
+    #[cfg_attr(not(any(feature = "hao-runtime", feature = "mono")), allow(dead_code))]
     RewriteArgs,
 }
 
@@ -45,6 +46,9 @@ enum Conversion {
     Pointer,
     /// A native value type, by its own layout.
     Value(&'static ValueType),
+    /// A struct of no type xur knows: no value converts to or from it.
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    Opaque,
 }
 
 /// One declared parameter (or the return): its native type and conversion.
@@ -109,6 +113,8 @@ impl Param {
                 unsafe { value.write_to(bytes.as_mut_ptr().cast()) };
                 (value_type.read)(cx, bytes.as_ptr().cast())
             }
+            #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+            (Conversion::Opaque, _) => XurValue::Unit,
             (Conversion::Float | Conversion::Pointer, _) => XurValue::Unit,
         }
     }
@@ -119,7 +125,7 @@ impl Param {
         Some(match (self.conversion, value) {
             (Conversion::Unit, _) => Value::Void,
             (Conversion::Int, XurValue::Int(n)) => int_native(&self.native, n.to_i128())?,
-            (Conversion::Bool, XurValue::Bool(b)) => Value::I32(i32::from(*b)),
+            (Conversion::Bool, XurValue::Bool(b)) => int_native(&self.native, i128::from(*b))?,
             (Conversion::Float, XurValue::Float(x)) => match self.native {
                 Type::F32 => Value::F32(x.as_f32()),
                 _ => Value::F64(x.as_f64()),
@@ -140,9 +146,85 @@ impl Param {
                 // SAFETY: `bytes` now holds a value of the param's native type.
                 unsafe { Value::read(&self.native, bytes.as_ptr().cast()) }
             }
+            #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+            (Conversion::Opaque, _) => return None,
             (Conversion::Int | Conversion::Bool | Conversion::Float | Conversion::Pointer, _) => {
                 return None;
             }
+        })
+    }
+}
+
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+impl Param {
+    /// The param for an argument (or return) of the native type `native`,
+    /// which the callback declared as `declared` (if it did): the declared
+    /// type must be one a value of `native` converts to.
+    fn from_native(
+        cx: &dyn ConvertCx,
+        native: &Type,
+        declared: Option<&RtType>,
+    ) -> Result<Self, String> {
+        let is_integer = matches!(
+            native,
+            Type::I8
+                | Type::I16
+                | Type::I32
+                | Type::I64
+                | Type::U8
+                | Type::U16
+                | Type::U32
+                | Type::U64
+                | Type::Pointer
+        );
+        let conversion = match declared {
+            None | Some(RtType::Any) => match native {
+                Type::Void => Conversion::Unit,
+                Type::F32 | Type::F64 => Conversion::Float,
+                Type::Struct(_) => match value_types::find_native(native) {
+                    Some(value_type) => Conversion::Value(value_type),
+                    None => {
+                        return Err(format!(
+                            "a struct of {} bytes: declare its type in the callback (types passed by value: {})",
+                            layout_size(native),
+                            value_types::names()
+                        ));
+                    }
+                },
+                _ if is_integer => Conversion::Int,
+                _ => return Err(format!("`{native:?}` has no xur type")),
+            },
+            Some(declared) => {
+                let param = Param::from_declared(cx, declared)?;
+                let compatible = match param.conversion {
+                    Conversion::Unit => *native == Type::Void,
+                    Conversion::Int | Conversion::Bool | Conversion::Pointer => is_integer,
+                    Conversion::Float => matches!(native, Type::F32 | Type::F64),
+                    // The value type reads and writes the argument's bytes.
+                    Conversion::Value(_) => layout_size(&param.native) == layout_size(native),
+                    Conversion::Opaque => false,
+                };
+                if !compatible {
+                    return Err(format!(
+                        "it is `{native:?}` in the method's metadata, not a `{declared}`"
+                    ));
+                }
+                param.conversion
+            }
+        };
+        Ok(Self {
+            native: native.clone(),
+            conversion,
+        })
+    }
+
+    /// The param for a return value of the native type `native`: a struct
+    /// of no value type xur knows can't be returned by a detour (`Some(v)`
+    /// runs the original instead), but its method can still be hooked.
+    fn returned(cx: &dyn ConvertCx, native: &Type) -> Self {
+        Self::from_native(cx, native, None).unwrap_or_else(|_| Self {
+            native: native.clone(),
+            conversion: Conversion::Opaque,
         })
     }
 }
@@ -276,6 +358,52 @@ impl DeclaredHook {
         })
     }
 
+    /// A hook running `callback` for a function of `signature` (from a
+    /// method's metadata). Each parameter the callback declares a type for
+    /// must take a value of the signature's type: an integer for an integer
+    /// or pointer, a float for a float, a value type of the struct's size.
+    /// An undeclared struct parameter fails, naming it.
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    pub(crate) fn from_signature(
+        callback: XurCallback,
+        mode: Mode,
+        signature: &Signature,
+    ) -> Result<Self, String> {
+        let cx = callback.cx();
+        let callback_types = callback.param_types();
+        if let Some(callback_types) = &callback_types
+            && callback_types.len() != signature.args().len()
+        {
+            return Err(format!(
+                "the method takes {} arguments ({}), the callback {}",
+                signature.args().len(),
+                "`this` counts as the first of an instance method's",
+                callback_types.len()
+            ));
+        }
+        let params = signature
+            .args()
+            .iter()
+            .enumerate()
+            .map(|(i, native)| {
+                let declared = callback_types
+                    .as_ref()
+                    .and_then(|types| types.get(i))
+                    .and_then(Option::as_ref);
+                Param::from_native(cx, native, declared)
+                    .map_err(|why| format!("parameter {i}: {why}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let ret = Param::returned(cx, signature.ret());
+        Ok(Self {
+            callback,
+            mode,
+            params,
+            ret,
+            conv: signature.conv(),
+        })
+    }
+
     /// The native signature the hook reads each call through.
     fn signature(&self) -> Result<Signature, String> {
         Signature::builder()
@@ -396,6 +524,7 @@ pub(crate) fn install(
 /// Installs and applies, for good, a hook on the managed method at
 /// `method`, of the signature `signature` in the host's convention: what a
 /// method pointer's `hook_as` and `hook_args_as` do.
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
 pub(crate) fn hook_method_for_good(
     method: *mut u8,
     callback: XurCallback,
@@ -409,10 +538,17 @@ pub(crate) fn hook_method_for_good(
         &signature.ret,
         CallConv::default(),
     )?;
+    apply_for_good(method, hook)
+}
+
+/// Installs `hook` at `method` and applies it, for good: the hook and its
+/// detour are leaked.
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+pub(crate) fn apply_for_good(method: *mut u8, hook: DeclaredHook) -> Result<(), String> {
     let mut hook = install(DeclaredTarget::Address(method), hook)?;
-    // SAFETY: the script declared the method's signature.
+    // SAFETY: the hook's signature is the method's, declared or from its
+    // metadata.
     unsafe { hook.apply_hook() }.map_err(|e| format!("apply hook failed: {e}"))?;
-    // Kept for good: the hook and its detour are leaked.
     std::mem::forget(hook);
     Ok(())
 }

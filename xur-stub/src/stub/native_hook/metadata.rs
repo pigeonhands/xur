@@ -1,0 +1,174 @@
+//! A managed method's native signature, read from its assembly's metadata.
+//!
+//! A method pointer a script resolved by name (`rt.method(..)`,
+//! `rt.find_method(..)`) remembers that name as a [`ManagedMethod`]. Hooking
+//! it then needs no declared signature: the method's assembly is loaded from
+//! the game's folders with hao, and [`hao`'s native
+//! signature](hao::dotnet::native_signature) of the method is the hook's.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+use hao::dotnet::module::resolver::{AssemblyLoadResult, AssemblyResolver, PathAssemblyResolver};
+use hooking::native::Signature;
+
+/// A managed method, by the names a script resolved it with.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ManagedMethod {
+    /// The assembly's simple name, e.g. `Assembly-CSharp`.
+    pub(crate) assembly: String,
+    /// The declaring type's full name, `Namespace.Type` (`Outer+Inner` for
+    /// a nested type).
+    pub(crate) type_name: String,
+    /// The method's name.
+    pub(crate) method: String,
+    /// The number of parameters (not counting `this`), when the script named
+    /// it to pick an overload.
+    pub(crate) param_count: Option<usize>,
+}
+
+impl ManagedMethod {
+    /// This method, kept for the life of the process: method pointers hold
+    /// it by reference and are `Copy`. Each distinct method is kept once.
+    pub(crate) fn intern(self) -> &'static ManagedMethod {
+        static INTERNED: Mutex<Option<HashSet<&'static ManagedMethod>>> = Mutex::new(None);
+        let mut interned = xur_runtime::lock(&INTERNED);
+        let interned = interned.get_or_insert_with(HashSet::new);
+        if let Some(existing) = interned.get(&self) {
+            return existing;
+        }
+        let method: &'static ManagedMethod = Box::leak(Box::new(self));
+        interned.insert(method);
+        method
+    }
+}
+
+impl std::fmt::Display for ManagedMethod {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}::{}", self.type_name, self.method)
+    }
+}
+
+/// Loads assemblies and finds methods' signatures in them.
+pub(crate) struct Metadata {
+    resolver: PathAssemblyResolver,
+}
+
+impl Metadata {
+    /// Metadata from the assemblies in `search_paths`, searched in order.
+    pub(crate) fn new(search_paths: Vec<PathBuf>) -> Self {
+        let mut resolver = PathAssemblyResolver::with_search_paths(search_paths);
+        resolver.ignore_missing = true;
+        Self { resolver }
+    }
+
+    /// Metadata from this game's assemblies: the folders beside the
+    /// executable, as [`PathAssemblyResolver::for_game`] finds them.
+    fn for_this_game() -> Self {
+        let game_dir = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(PathBuf::from))
+            .unwrap_or_default();
+        Self::new(PathAssemblyResolver::for_game(&game_dir).search_paths)
+    }
+
+    /// The native signature `method`'s compiled code is called with, or why
+    /// there is none.
+    pub(crate) fn native_signature(&mut self, method: &ManagedMethod) -> Result<Signature, String> {
+        let module = match self.resolver.load(&method.assembly) {
+            Ok(AssemblyLoadResult::Loaded(module)) => module,
+            Ok(AssemblyLoadResult::Ignore) => {
+                return Err(format!(
+                    "assembly `{}` not found beside the game",
+                    method.assembly
+                ));
+            }
+            Err(e) => return Err(format!("loading assembly `{}`: {e}", method.assembly)),
+        };
+        // `Outer+Inner`: find the outer type, then each nested one.
+        let mut names = method.type_name.split(['+', '/']);
+        let outer = names.next().unwrap_or_default();
+        let (namespace, name) = outer.rsplit_once('.').unwrap_or(("", outer));
+        let mut ty = module.resolve_type(namespace, name).ok_or_else(|| {
+            format!(
+                "type `{}` not found in `{}`",
+                method.type_name, method.assembly
+            )
+        })?;
+        for nested in names {
+            let found = ty
+                .get()
+                .nested_types
+                .iter()
+                .find(|inner| inner.get().name == nested)
+                .cloned();
+            ty = found.ok_or_else(|| format!("type `{}` not found", method.type_name))?;
+        }
+        let ty = ty.get();
+        let mut candidates = ty.methods.iter().filter(|candidate| {
+            let candidate = candidate.get();
+            candidate.name == method.method
+                && method
+                    .param_count
+                    .is_none_or(|count| candidate.signature.params.len() == count)
+        });
+        let found = candidates
+            .next()
+            .ok_or_else(|| format!("method `{method}` not found in its type's metadata"))?;
+        if candidates.next().is_some() {
+            return Err(format!(
+                "`{method}` has overloads: resolve it with find_method and a parameter count"
+            ));
+        }
+        found.get().native_signature().map_err(|e| e.to_string())
+    }
+}
+
+/// [`Metadata::native_signature`] from this game's assemblies, loaded once
+/// and kept.
+pub(crate) fn native_signature(method: &ManagedMethod) -> Result<Signature, String> {
+    static METADATA: OnceLock<Mutex<Metadata>> = OnceLock::new();
+    let metadata = METADATA.get_or_init(|| Mutex::new(Metadata::for_this_game()));
+    xur_runtime::lock(metadata).native_signature(method)
+}
+
+/// What [`hook_for_good`] did.
+pub(crate) enum FromMetadata {
+    /// Hooked the method, with its signature from metadata.
+    Hooked,
+    /// The method has no signature in metadata to hook it with (why was
+    /// logged): hook it through the registers instead.
+    NoSignature,
+}
+
+/// Hooks the managed method at `address` (if a script resolved it by name,
+/// `method`) for good, with its native signature from metadata, running
+/// `callback` as `mode` says. Fails if the callback's declared parameters
+/// don't fit that signature.
+pub(crate) fn hook_for_good(
+    address: usize,
+    method: Option<&ManagedMethod>,
+    callback: &xur_runtime::XurCallback,
+    mode: super::declared::Mode,
+) -> Result<FromMetadata, String> {
+    let Some(method) = method else {
+        return Ok(FromMetadata::NoSignature);
+    };
+    let signature = match native_signature(method) {
+        Ok(signature) => signature,
+        Err(why) => {
+            tracing::debug!(
+                "{method}: no signature from metadata ({why}); hooking through the registers"
+            );
+            return Ok(FromMetadata::NoSignature);
+        }
+    };
+    let hook = super::declared::DeclaredHook::from_signature(callback.clone(), mode, &signature)
+        .map_err(|why| format!("{method}: {why}"))?;
+    super::declared::apply_for_good(address as *mut u8, hook)?;
+    Ok(FromMetadata::Hooked)
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,44 +1,7 @@
 //! Declared-signature hooks on local functions, installed from scripts.
 
+use super::super::test_scripts::{load, run_main, run_main_text};
 use std::hint::black_box;
-use std::path::Path;
-use std::sync::Arc;
-
-use xur_resolve::Program;
-use xur_span::MemoryFileLoader;
-use xur_vm::Vm;
-
-/// Loads `src` as `main.xur`, failing on any diagnostic.
-fn load(src: &str) -> Vm {
-    let registry = crate::make_registry();
-    let loader = MemoryFileLoader::new([("main.xur", src)]);
-    let (program, diags) = Program::load(
-        Path::new("main.xur"),
-        Box::new(loader),
-        Box::new(Arc::clone(&registry)),
-        Some(xur_std::PRELUDE),
-    )
-    .unwrap();
-    let messages: Vec<_> = diags.iter().map(|d| d.message.as_str()).collect();
-    assert!(diags.is_empty(), "{messages:#?}");
-    Vm::new(program, registry, Box::new(std::io::sink()))
-}
-
-/// Runs `main`, returning its value; a run error fails the test.
-fn run_main(vm: &Vm) -> xur_runtime::Value {
-    match vm.run_fn("main").expect("no main") {
-        Ok(value) => value,
-        Err(e) => panic!("{}", e.message()),
-    }
-}
-
-/// Runs `main`, which returns text.
-fn run_main_text(vm: &Vm) -> String {
-    match run_main(vm) {
-        xur_runtime::Value::Str(text) => text.to_string(),
-        other => panic!("main returned {}, not text", other.kind()),
-    }
-}
 
 // Eight integer arguments: two past the six System V registers, four past
 // the four Win64 ones.
@@ -178,11 +141,8 @@ fn main() -> fn(i64, mono::unity::Vector3, f32, i32, i32, i32, i32)
 }
 "#,
         );
-        let closure = run_main(&vm);
+        let callback = super::super::super::test_scripts::callback_from_main(&vm);
         let handle = vm.shared_handle();
-        let callback =
-            <xur_runtime::XurCallback as xur_runtime::FromValue>::from_value(&handle, &closure)
-                .unwrap();
         let registry = xur_runtime::convert::ConvertCx::registry(&handle);
         let vector3 = xur_resolve::RtType::Native {
             id: registry

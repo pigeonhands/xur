@@ -14,6 +14,10 @@
 //! signature instead, and is a native hook: see [`declared`].
 
 pub(crate) mod declared;
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+pub(crate) mod metadata;
+#[cfg(test)]
+mod test_scripts;
 mod value_types;
 
 use std::sync::atomic::{AtomicUsize, Ordering};

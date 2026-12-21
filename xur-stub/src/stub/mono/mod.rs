@@ -61,22 +61,49 @@ impl std::fmt::Display for MonoRuntime {
     }
 }
 
+/// A method's native entry point, and the method itself when the script
+/// resolved it by name, from whose metadata `hook` reads its signature.
 #[derive(Facet, Clone, Copy)]
 #[facet(opaque)]
-struct MonoMethodPtr(usize);
+struct MonoMethodPtr {
+    address: usize,
+    method: Option<&'static native_hook::metadata::ManagedMethod>,
+}
+
+impl MonoMethodPtr {
+    /// The method `method` of `type_name` in `assembly`, at `address`.
+    fn resolved(
+        address: usize,
+        assembly: &str,
+        type_name: &str,
+        method: &str,
+        param_count: Option<usize>,
+    ) -> Self {
+        let method = native_hook::metadata::ManagedMethod {
+            assembly: assembly.to_owned(),
+            type_name: type_name.to_owned(),
+            method: method.to_owned(),
+            param_count,
+        };
+        Self {
+            address,
+            method: Some(method.intern()),
+        }
+    }
+}
 
 unsafe impl Send for MonoMethodPtr {}
 unsafe impl Sync for MonoMethodPtr {}
 
 impl PtrVal for MonoMethodPtr {
     fn ptr(&self) -> usize {
-        self.0
+        self.address
     }
 }
 
 impl std::fmt::Display for MonoMethodPtr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "MethodPtr(0x{:x})", self.0)
+        write!(f, "MethodPtr(0x{:x})", self.address)
     }
 }
 
@@ -215,7 +242,9 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
              -> Result<MonoMethodPtr, Error> {
                 let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
                 rt.method_pointer_from_loaded(&assembly, &type_name, &method)
-                    .map(|ptr| MonoMethodPtr(ptr as usize))
+                    .map(|ptr| {
+                        MonoMethodPtr::resolved(ptr as usize, &assembly, &type_name, &method, None)
+                    })
                     .map_err(|e| Error::Clr(e.to_string()))
             },
         )
@@ -232,7 +261,15 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
                 let pc = i32::try_from(param_count)
                     .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
                 rt.find_method_from_loaded(&assembly, &type_name, &method, pc)
-                    .map(|ptr| MonoMethodPtr(ptr as usize))
+                    .map(|ptr| {
+                        MonoMethodPtr::resolved(
+                            ptr as usize,
+                            &assembly,
+                            &type_name,
+                            &method,
+                            usize::try_from(pc).ok(),
+                        )
+                    })
                     .map_err(|e| Error::Clr(e.to_string()))
             },
         )
@@ -250,8 +287,18 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
              -> Result<MonoMethodPtr, Error> {
                 let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
                 let params: Vec<&str> = param_types.iter().map(String::as_str).collect();
+                // Metadata picks the overload by its parameter count only: one
+                // sharing it with another is hooked through the registers.
                 rt.find_method_from_loaded_sig(&assembly, &type_name, &method, &params)
-                    .map(|ptr| MonoMethodPtr(ptr as usize))
+                    .map(|ptr| {
+                        MonoMethodPtr::resolved(
+                            ptr as usize,
+                            &assembly,
+                            &type_name,
+                            &method,
+                            Some(params.len()),
+                        )
+                    })
                     .map_err(|e| Error::Clr(e.to_string()))
             },
         )
@@ -313,7 +360,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             let call_args = marshal_int_args::<MonoObject>(&args[1..])?;
             #[cfg(target_arch = "x86_64")]
             {
-                let result = managed::safe_call_native(ptr.0, &call_args)?;
+                let result = managed::safe_call_native(ptr.address, &call_args)?;
                 Ok(Value::int(result as i64))
             }
             #[cfg(not(target_arch = "x86_64"))]
@@ -330,7 +377,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 let call_args = marshal_int_args::<MonoObject>(&args[1..])?;
                 #[cfg(target_arch = "x86_64")]
                 {
-                    let result = managed::safe_call_native(ptr.0, &call_args)?;
+                    let result = managed::safe_call_native(ptr.address, &call_args)?;
                     into_value(cx, MonoObject(result as usize))
                 }
                 #[cfg(not(target_arch = "x86_64"))]
@@ -348,7 +395,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 let call_args = marshal_int_args::<MonoObject>(&args[1..])?;
                 #[cfg(target_arch = "x86_64")]
                 {
-                    let result = managed::safe_call_native_float(ptr.0, &call_args)?;
+                    let result = managed::safe_call_native_float(ptr.address, &call_args)?;
                     Ok(Value::float(result))
                 }
                 #[cfg(not(target_arch = "x86_64"))]
@@ -363,7 +410,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             let call_args = marshal_int_args::<MonoObject>(&args[1..])?;
             #[cfg(target_arch = "x86_64")]
             {
-                let result = managed::safe_call_native(ptr.0, &call_args)?;
+                let result = managed::safe_call_native(ptr.address, &call_args)?;
                 let s = read_managed_string(result as usize)
                     .map_err(|e| RuntimeError::new(format!("call_string: {e}")))?;
                 Ok(Value::str(&s))
@@ -405,7 +452,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 #[cfg(target_arch = "x86_64")]
                 {
                     let int_args = marshal_int_args::<MonoObject>(&args[1..last])?;
-                    managed::safe_call_native_void_f32(ptr.0, &int_args, value)?;
+                    managed::safe_call_native_void_f32(ptr.address, &int_args, value)?;
                     Ok(Value::Unit)
                 }
                 #[cfg(not(target_arch = "x86_64"))]
@@ -442,7 +489,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             &["callback", "signature"],
             |p: &MonoMethodPtr, callback: XurCallback, signature: FnSig| -> Result<(), Error> {
                 hook_method_as(
-                    p.0,
+                    p.address,
                     signature,
                     callback,
                     native_hook::declared::Mode::Detour,
@@ -454,30 +501,30 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             &["callback", "signature"],
             |p: &MonoMethodPtr, callback: XurCallback, signature: FnSig| -> Result<(), Error> {
                 hook_method_as(
-                    p.0,
+                    p.address,
                     signature,
                     callback,
                     native_hook::declared::Mode::RewriteArgs,
                 )
             },
         )
-        .method("address", |p: &MonoMethodPtr| -> i64 { p.0 as i64 })
+        .method("address", |p: &MonoMethodPtr| -> i64 { p.address as i64 })
         .method("looks_jitted", |p: &MonoMethodPtr| -> bool {
-            if p.0 == 0 {
+            if p.address == 0 {
                 return false;
             }
-            let b = unsafe { *(p.0 as *const u8) };
+            let b = unsafe { *(p.address as *const u8) };
             !matches!(b, 0xe9 | 0xeb | 0xe8 | 0xff | 0xcc)
         })
         .named_method(
             "read_bytes",
             &["count"],
             |p: &MonoMethodPtr, count: i64| -> Result<Vec<u8>, Error> {
-                if p.0 == 0 {
+                if p.address == 0 {
                     return Err(Error::NullPointer);
                 }
                 let n = count.max(0) as usize;
-                Ok(unsafe { std::slice::from_raw_parts(p.0 as *const u8, n).to_vec() })
+                Ok(unsafe { std::slice::from_raw_parts(p.address as *const u8, n).to_vec() })
             },
         );
 }
@@ -510,6 +557,16 @@ fn install_hook(
     let ptr = extract_ptr::<MonoMethodPtr>(this)?;
     let callback = <XurCallback as FromValue>::from_value(cx, callback)?;
 
+    let mode = if rewrite_args {
+        native_hook::declared::Mode::RewriteArgs
+    } else {
+        native_hook::declared::Mode::Detour
+    };
+    match native_hook::metadata::hook_for_good(ptr.address, ptr.method, &callback, mode) {
+        Ok(native_hook::metadata::FromMetadata::Hooked) => return Ok(Value::Unit),
+        Ok(native_hook::metadata::FromMetadata::NoSignature) => {}
+        Err(e) => return Err(RuntimeError::new(format!("hook failed: {e}"))),
+    }
     #[cfg(target_arch = "x86_64")]
     {
         let entry = if rewrite_args {
@@ -518,7 +575,7 @@ fn install_hook(
             native_hook::HookEntry::callback(callback)
         }
         .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
-        let mut hook = native_hook::install(ptr.0 as *mut u8, entry)
+        let mut hook = native_hook::install(ptr.address as *mut u8, entry)
             .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
         unsafe { hook.apply_hook() }
             .map_err(|e| RuntimeError::new(format!("apply hook failed: {e:?}")))?;
