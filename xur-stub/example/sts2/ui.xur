@@ -7,6 +7,7 @@ use std::stub::godot;
 
 const proxies = std::import("./proxies.xur");
 const catalog = std::import("./catalog.xur");
+const forecast = std::import("./forecast.xur");
 
 pub fn draw_status(ui: gui::Ui, game: proxies::GameState, combat: proxies::Combat) {
     match game.creature() {
@@ -335,7 +336,22 @@ pub fn draw_relics(ui: gui::Ui, rh: proxies::RelicHelper, rc: catalog::RelicCata
 }
 
 // Map tab: toggle the act-map room labels drawn on the overlay.
-pub fn draw_map(ui: gui::Ui, state: proxies::UiState) {
+pub fn draw_map(ui: gui::Ui, state: proxies::UiState, fc: Option<forecast::Forecast>) {
+    // Seed-true "coming up": the next room of each type and the act boss, read
+    // live from the run's draw-queues. These are exact — the run is seeded — but
+    // are the *next* of each type, not pinned to specific map nodes.
+    ui.heading("Coming up");
+    match fc {
+        Some(f) => {
+            ui.label(fmt::format("Next fight:  {}", f.next_normal));
+            ui.label(fmt::format("Next elite:  {}", f.next_elite));
+            ui.label(fmt::format("Next event:  {}", f.next_event));
+            ui.label(fmt::format("Act boss:    {}", f.boss));
+        }
+        None => { ui.small("no active run"); }
+    }
+    ui.separator();
+
     let on = state.map_labels.get();
     let now = ui.checkbox(on, "Show room labels");
     if now != on {

@@ -1,0 +1,137 @@
+// Seed-true "coming up" forecast for the StS2 trainer.
+//
+// A run is fully seeded, so the next fight / elite / event and the act boss are
+// already decided. The game stores them as ordered draw-queues consumed in visit
+// order (not pinned to map nodes), and exposes the item at each queue's cursor
+// through getters on the live RoomSet. This reads them, so the trainer can show
+// what is coming before you walk into it.
+//
+// The whole chain is method calls — no field offsets (CoreCLR doesn't expose
+// field layout), and every call is throw-safe (verified by IL disassembly):
+//   RunManager.get_Instance()            -> RunManager (static)
+//     .get_State()                       -> RunState
+//       .get_Act()                       -> ActModel   (Acts[CurrentActIndex])
+//         .GetRoomsDebug()               -> RoomSet    (returns the _rooms field)
+//           .get_NextNormalEncounter()   -> EncounterModel   queue[visited % count]
+//           .get_NextEliteEncounter()    -> EncounterModel   (the `% count` wraps,
+//           .get_NextEvent()             -> EventModel        so it never throws)
+//         .get_BossEncounter()           -> EncounterModel   (the fixed act boss)
+// A model's display name is ModelId.Entry via AbstractModel.get_Id().get_Entry().
+
+use std::stub::coreclr;
+
+const ASSEMBLY = "sts2";
+const RUN_MANAGER = "MegaCrit.Sts2.Core.Runs.RunManager";
+const RUN_STATE = "MegaCrit.Sts2.Core.Runs.RunState";
+const ACT_MODEL = "MegaCrit.Sts2.Core.Models.ActModel";
+const ROOM_SET = "MegaCrit.Sts2.Core.Rooms.RoomSet";
+const ABSTRACT_MODEL = "MegaCrit.Sts2.Core.Models.AbstractModel";
+const MODEL_ID = "MegaCrit.Sts2.Core.Models.ModelId";
+
+// What is coming up next, each a display name ("—" when unknown/unreadable).
+pub struct Forecast {
+    next_normal: str
+    next_elite: str
+    next_event: str
+    boss: str
+}
+
+// The resolved getters for the live run; resolve once with `init`, read each
+// frame with `read`.
+pub struct RunForecast {
+    get_instance: coreclr::MethodPtr
+    get_state: coreclr::MethodPtr
+    get_act: coreclr::MethodPtr
+    get_rooms: coreclr::MethodPtr
+    get_boss: coreclr::MethodPtr
+    next_normal: coreclr::MethodPtr
+    next_elite: coreclr::MethodPtr
+    next_event: coreclr::MethodPtr
+    get_id: coreclr::MethodPtr
+    get_entry: coreclr::MethodPtr
+}
+
+impl RunForecast {
+    pub fn init(rt: coreclr::Runtime) -> Result<RunForecast> {
+        Ok(RunForecast {
+            get_instance: rt.method(ASSEMBLY, RUN_MANAGER, "get_Instance")?,
+            get_state: rt.method(ASSEMBLY, RUN_MANAGER, "get_State")?,
+            get_act: rt.method(ASSEMBLY, RUN_STATE, "get_Act")?,
+            get_rooms: rt.method(ASSEMBLY, ACT_MODEL, "GetRoomsDebug")?,
+            get_boss: rt.method(ASSEMBLY, ACT_MODEL, "get_BossEncounter")?,
+            next_normal: rt.method(ASSEMBLY, ROOM_SET, "get_NextNormalEncounter")?,
+            next_elite: rt.method(ASSEMBLY, ROOM_SET, "get_NextEliteEncounter")?,
+            next_event: rt.method(ASSEMBLY, ROOM_SET, "get_NextEvent")?,
+            get_id: rt.method(ASSEMBLY, ABSTRACT_MODEL, "get_Id")?,
+            get_entry: rt.method(ASSEMBLY, MODEL_ID, "get_Entry")?,
+        })
+    }
+
+    // The next content of each type plus the act boss, or None when there is no
+    // live run (no RunManager singleton / State / Act — e.g. the main menu).
+    //
+    // MUST be called on the game's main thread (from the NRun._Process pump),
+    // NOT the overlay/render thread: get_Act and the get_Next* getters run
+    // managed List<T> code that allocates, so calling them off-thread races the
+    // game's GC and crashes the main thread. (Trivial field getters like the
+    // trainer's get_Creature are render-thread-safe; these are not.)
+    pub fn read(self) -> Option<Forecast> {
+        let rm = self.get_instance.call_ptr().non_null()?;
+        let state = self.get_state.call_ptr(rm).non_null()?;
+        let act = self.get_act.call_ptr(state).non_null()?;
+        let rooms = self.get_rooms.call_ptr(act).non_null()?;
+        Some(Forecast {
+            next_normal: self.name_of(self.next_normal.call_ptr(rooms)),
+            next_elite: self.name_of(self.next_elite.call_ptr(rooms)),
+            next_event: self.name_of(self.next_event.call_ptr(rooms)),
+            boss: self.name_of(self.get_boss.call_ptr(act)),
+        })
+    }
+
+    // A model's display name: its ModelId.Entry, title-cased
+    // ("BYGONE_EFFIGY_ELITE" -> "Bygone Effigy Elite"). "—" when the model or its
+    // id is null or unreadable.
+    fn name_of(self, model: coreclr::ManagedObject) -> str {
+        match self.entry_of(model) {
+            Some(entry) => title_case(entry),
+            None => "—",
+        }
+    }
+
+    // The raw `ModelId.Entry` string of a model, or None if any link is null.
+    fn entry_of(self, model: coreclr::ManagedObject) -> Option<str> {
+        let m = model.non_null()?;
+        let id = self.get_id.call_ptr(m).non_null()?;
+        let entry = self.get_entry.call_ptr(id).non_null()?;
+        match entry.read_string() {
+            Ok(text) => Some(text),
+            Err(_) => None,
+        }
+    }
+}
+
+// A typed empty forecast, for seeding the shared cell before the first read.
+pub fn none() -> Option<Forecast> {
+    None
+}
+
+// "BYGONE_EFFIGY_ELITE" -> "Bygone Effigy Elite": split on underscores and
+// capitalise each word.
+fn title_case(id: str) -> str {
+    let out = "";
+    let first = true;
+    for word in id.split("_") {
+        let cap = if word.len() > 0 {
+            word.slice(0, 1).to_upper() + word.slice(1, word.len()).to_lower()
+        } else {
+            word
+        };
+        if first {
+            out = cap;
+            first = false;
+        } else {
+            out = out + " " + cap;
+        }
+    }
+    out
+}

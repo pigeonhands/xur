@@ -23,6 +23,7 @@ const proxies = std::import("./proxies.xur");
 const draw = std::import("./ui.xur");
 const catalog = std::import("./catalog.xur");
 const map = std::import("./map.xur");
+const forecast = std::import("./forecast.xur");
 use proxies::Tab;
 
 // The resolved game proxies, built once the CoreCLR runtime and game models
@@ -107,6 +108,12 @@ fn stub_main() {
     // points with it. 0 until the map has been opened once.
     let map_design_width = cell::new(0.0);
     let map_overlay: Option<map::MapOverlay> = None;
+    // The "coming up" forecast, read on the main thread into this buffer and
+    // rendered by the Map tab (egui thread). The forecast getters run managed
+    // List<T> code that allocates, so they MUST run here on the _Process pump
+    // (a GC-safe point), not from egui::run — see forecast.xur::read.
+    let run_forecast: Option<forecast::RunForecast> = None;
+    let forecast_buf = cell::new(forecast::none());
     godot::on_process(|| {
         // Resolve the map overlay on the first tick, before any map is opened,
         // whatever the toggle state. Its init warms the scene/Control bindings
@@ -119,10 +126,26 @@ fn stub_main() {
                 Err(e) => { log::info(fmt::format("MapOverlay init error: {}", e)); }
             }
         }
+        if run_forecast.is_none() {
+            match forecast::RunForecast::init(rt) {
+                Ok(f) => { run_forecast = Some(f); }
+                Err(e) => { log::info(fmt::format("RunForecast init error: {}", e)); }
+            }
+        }
         let want_labels = state.map_labels.get();
         match map_overlay {
             Some(m) => { m.build(map_labels_buf, map_design_width, want_labels); }
             None => {}
+        }
+        // Only refresh the forecast while the Map tab is the one being shown:
+        // that is the only time it is displayed, and it is the only game phase
+        // where the act and its room queues are guaranteed valid (so the chain
+        // cannot throw out of a stale/absent act under the native detour).
+        if state.tab.get() == Tab::Map {
+            match run_forecast {
+                Some(rf) => { forecast_buf.set(rf.read()); }
+                None => {}
+            }
         }
     });
     overlay::draw(|canvas| {
@@ -263,7 +286,11 @@ fn stub_main() {
                         None => { win.small("relic helper not available (check log)"); }
                     }
                 }
-                Tab::Map => { draw::draw_map(win, state); }
+                Tab::Map => {
+                    // Render the forecast produced on the main thread by the
+                    // on_process pump; this egui thread only reads the buffer.
+                    draw::draw_map(win, state, forecast_buf.get());
+                }
             }
         });
     });
