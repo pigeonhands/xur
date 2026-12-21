@@ -260,6 +260,13 @@ impl MapOverlay {
 
 }
 
+// A not-yet-resolved MapOverlay, for the shared cell the egui (preemptive)
+// thread fills with `init`'s result and the _Process pump then reads. Resolving
+// `MapOverlay` needs UCO Hao.Loader calls, which fault on the cooperative pump.
+pub fn unresolved() -> Option<MapOverlay> {
+    None
+}
+
 // Overlay thread: draw a shadowed white label at each point.
 //
 // Labels carry map-design coordinates (Godot's 1920-wide design space, scroll

@@ -132,6 +132,12 @@ pub fn none() -> Option<Forecast> {
     None
 }
 
+// A not-yet-resolved RunForecast, for the shared cell the egui (preemptive)
+// thread fills with `init`'s result and the _Process pump then reads.
+pub fn unresolved() -> Option<RunForecast> {
+    None
+}
+
 // "BYGONE_EFFIGY_ELITE" -> "Bygone Effigy Elite": split on underscores and
 // capitalise each word.
 fn title_case(id: str) -> str {

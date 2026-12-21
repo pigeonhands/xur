@@ -123,10 +123,13 @@ pub(crate) fn marshal_int_args<O: ObjAddr + facet::Facet<'static>>(
 pub(crate) fn safe_call_native(ptr: usize, args: &[u64]) -> Result<u64, RuntimeError> {
     // Route through the runtime's exception-safe invoke so a managed exception
     // the target throws comes back as an error instead of aborting the game.
-    // Script calls run from the game's _Process pump (cooperative mode), where a
-    // throw escaping a raw trampoline fail-fasts CoreCLR; `try_call_integers`
-    // interposes a managed try/catch (Hao.Loader::CoopInvokeI64). Warmed once at
-    // init (see godot::init) so the cooperative path is ready.
+    // `try_call_integers` picks the path by the calling thread's GC mode: the
+    // UCO invoke helper when preemptive (the egui/render thread), the direct
+    // Hao.Loader::CoopInvokeI64 twin when cooperative (the _Process pump, which
+    // runs inside the game's managed `_Process`). Both catch the throw. The twin
+    // is warmed once at init (see godot::init). Keeping this on the same mode
+    // flag as the Godot bindings is what stops a thread mixing direct and UCO
+    // calls (which fatal-errors).
     let rt = RUNTIME
         .get()
         .ok_or_else(|| RuntimeError::new("CoreCLR runtime not initialized"))?;
