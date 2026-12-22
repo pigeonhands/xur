@@ -98,3 +98,41 @@ fn main() {
     );
     assert_eq!(printed, "true true\n");
 }
+
+#[test]
+fn a_pipeline_without_cleanup_leaves_unprotected_methods_alone() {
+    let printed = common::output(
+        r#"use std::io;
+use std::re::dotnet;
+use std::re::dotnet::deob;
+use std::re::dotnet::OpCode;
+fn build() -> dotnet::Module {
+    let sig = dotnet::sig;
+    let app = dotnet::new("App", dotnet::ModuleKind::Dll);
+    let program = dotnet::static_class(app, "App", "Program");
+    app.add_type(program);
+    let e = dotnet::il::emitter();
+    e.ldc_i4(1);
+    e.ldc_i4(2);
+    e.op(OpCode::Add);
+    e.ret();
+    program.add_method(dotnet::public_static_method("Three", sig::method_static(sig::int32(), []), e.finish()));
+    app
+}
+fn length(app: dotnet::Module) -> i64 {
+    app.find_type("App.Program").unwrap().methods()[0].body().unwrap().instructions().len()
+}
+fn main() -> Result<()> {
+    let cleaned = build();
+    deob::new().run(cleaned);
+    let untouched = build();
+    deob::new().cleanup(false).run(untouched);
+    io::println("{} {}", length(cleaned), length(untouched));
+    io::println("{} {} {}", deob::vm_present(untouched), deob::remove_vm_interpreter(untouched), deob::has_module_initializer_guards(untouched));
+    Ok(())
+}"#,
+    );
+    // `1 + 2` is folded by the cleanup and kept without it; a plain module
+    // has neither an interpreter nor initializer guards.
+    assert_eq!(printed, "2 4\nfalse false false\n");
+}

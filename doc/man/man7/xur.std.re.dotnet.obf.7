@@ -115,6 +115,21 @@ Set the deterministic seed.
 .B with_marker(enabled: bool) -> Obfuscator
 Stamp an obfuscation marker attribute on the output.
 .TP
+.B with_shadow_heap() -> Obfuscator
+Write a second
+.B #Strings
+heap of decoy content ahead of the real one.
+The runtime reads the last heap of a name; a parser that takes the first reads
+the decoy. Applied by
+.BR write .
+.TP
+.B with_shrink_data_directories() -> Obfuscator
+Declare fewer PE data directories than reach the CLR header, so a tool that
+finds the metadata through that directory has to scan for it.
+Whether the image still loads depends on the runtime: check the output runs
+where it must. Applied by
+.BR write .
+.TP
 .B with_unsorted_tables() -> Obfuscator
 .TQ
 .B with_decoy_stream() -> Obfuscator

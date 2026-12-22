@@ -58,6 +58,9 @@ struct PipeSpec {
     max_rounds: Option<u32>,
     /// Whether a run leaves each method's debug info as it found it.
     keep_debug_info: bool,
+    /// Whether each round ends with the cleanup of every method; `None` is
+    /// the pipeline's own default (on).
+    cleanup: Option<bool>,
     /// The most bytes unpacking may inflate a packed payload to.
     max_inflated_bytes: Option<usize>,
 }
@@ -120,6 +123,9 @@ fn build(s: &PipeSpec) -> hao_deob::Pipeline {
     }
     if let Some(limit) = s.max_inflated_bytes {
         p = p.max_inflated_bytes(limit);
+    }
+    if let Some(cleanup) = s.cleanup {
+        p = p.cleanup(cleanup);
     }
     p.keep_debug_info(s.keep_debug_info)
 }
@@ -330,6 +336,32 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             hao_deob::engine::compressor::is_loader_stub(&lock(&module.0))
         },
     )
+    // Whether the module holds a virtual machine's interpreter, recognised by
+    // its structure alone.
+    .named_function(
+        "vm_present",
+        &["module"],
+        |module: super::DotnetModule| -> bool { hao_deob::engine::vm::present(&lock(&module.0)) },
+    )
+    // Removes the virtual machine's interpreter type, for after
+    // `devirtualize` has lifted every method that used it; whether a type
+    // was removed.
+    .named_function(
+        "remove_vm_interpreter",
+        &["module"],
+        |module: super::DotnetModule| -> bool {
+            hao_deob::engine::vm::remove_interpreter(&mut lock(&module.0))
+        },
+    )
+    // Whether the module initializer starts with anti-tamper or anti-debug
+    // guard calls.
+    .named_function(
+        "has_module_initializer_guards",
+        &["module"],
+        |module: super::DotnetModule| -> bool {
+            hao_deob::engine::guards::has_module_initializer_guards(&lock(&module.0))
+        },
+    )
     .named_function(
         "remove_unreachable_types",
         &["module"],
@@ -439,6 +471,17 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             &["keep"],
             |p: &Pipeline, keep: bool| -> Pipeline {
                 lock(&p.0).keep_debug_info = keep;
+                p.clone()
+            },
+        )
+        // Whether each round ends with the cleanup of every method (constant
+        // folding, branch simplification, dead code), protected or not. On
+        // by default; off, a run changes only what its deobfuscators touch.
+        .named_method(
+            "cleanup",
+            &["enabled"],
+            |p: &Pipeline, enabled: bool| -> Pipeline {
+                lock(&p.0).cleanup = Some(enabled);
                 p.clone()
             },
         )

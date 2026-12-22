@@ -92,6 +92,10 @@ struct ObfSpec {
     /// Write-time metadata tricks: leave tables unsorted / add a decoy `#Strings`.
     unsorted_tables: bool,
     decoy_stream: bool,
+    /// Write-time tricks: a decoy `#Strings` heap ahead of the real one, and
+    /// fewer PE data directories than reach the CLR header.
+    shadow_heap: bool,
+    shrink_data_directories: bool,
     passes: Vec<BuiltinProtection>,
     /// Scoped protections: each runs only against the methods its `ScopeKind`
     /// selects (see `add_for`).
@@ -188,6 +192,12 @@ fn build(s: &ObfSpec, pred_err: &Arc<Mutex<Option<String>>>) -> hao_obf::Obfusca
     }
     if s.decoy_stream {
         o = o.with_decoy_stream();
+    }
+    if s.shadow_heap {
+        o = o.with_shadow_heap();
+    }
+    if s.shrink_data_directories {
+        o = o.with_shrink_data_directories();
     }
     for pass in &s.passes {
         o = o.add_protection(pass.clone());
@@ -303,6 +313,23 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             lock(&o.0).decoy_stream = true;
             o.clone()
         })
+        // Write a second `#Strings` heap of decoy content ahead of the real
+        // one: the runtime reads the last heap of a name, a parser that takes
+        // the first reads the decoy.
+        .method("with_shadow_heap", |o: &Obfuscator| -> Obfuscator {
+            lock(&o.0).shadow_heap = true;
+            o.clone()
+        })
+        // Declare fewer PE data directories than reach the CLR header, so a
+        // tool that finds the metadata through that directory has to scan
+        // for it.
+        .method(
+            "with_shrink_data_directories",
+            |o: &Obfuscator| -> Obfuscator {
+                lock(&o.0).shrink_data_directories = true;
+                o.clone()
+            },
+        )
         .named_method(
             "add_xur_protection",
             &["name", "body"],

@@ -97,6 +97,18 @@ refuses a payload that inflates past
 .I max_inflated_bytes
 (the others use a built\-in limit); a negative limit raises.
 .TP
+.B vm_present(module: Module) -> bool
+Whether the module holds a virtual machine's interpreter, recognised by its
+structure alone.
+.TP
+.B remove_vm_interpreter(module: Module) -> bool
+Remove the virtual machine's interpreter type, for after
+.B devirtualize
+has lifted every method that used it; whether a type was removed.
+.TP
+.B has_module_initializer_guards(module: Module) -> bool
+Whether the module initializer runs anti\-tamper or anti\-debug guard calls.
+.TP
 .B remove_unreachable_types(module: Module) -> int
 Prune types nothing references; returns the count removed.
 .TP
@@ -172,6 +184,11 @@ A name no built\-in has raises.
 .B keep_debug_info(keep: bool) -> Pipeline
 Whether a run leaves each method's debug info (sequence points, local names)
 as it found it. Off by default. Chainable.
+.TP
+.B cleanup(enabled: bool) -> Pipeline
+Whether each round ends with the cleanup of every method (constant folding,
+branch simplification, dead code), protected or not.
+On by default; off, a run changes only what its deobfuscators touch. Chainable.
 .TP
 .B max_inflated_bytes(limit: int) -> Pipeline
 Cap what unpacking a packed module may inflate its payload to, in bytes, for
