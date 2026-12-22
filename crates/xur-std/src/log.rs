@@ -169,74 +169,15 @@ fn level_string(cx: &mut dyn Context, args: &[Value], pos: usize) -> RunResult<S
     }
 }
 
-/// Install the subscriber described by `config`.
-fn init_subscriber(config: &SubscriberConfig) -> RunResult<()> {
-    // EnvFilter returns Interest::sometimes() for all callsites, forcing
-    // the tracing dispatcher to re-check enabled() per event.  Under
-    // hook-heavy workloads (function detours, coreclr init, open/openat
-    // interception) the callsite Interest cache can go stale and silently
-    // drop events.  When the user only needs a simple max-level gate, we
-    // skip EnvFilter entirely and use the fmt subscriber's built-in
-    // with_max_level(), which yields Interest::always() — callsites below
-    // the level are permanently enabled and never re-checked.
-    if config.filter.is_some() || std::env::var_os("RUST_LOG").is_some() {
-        return init_subscriber_envfilter(config);
-    }
+/// The formatting layer `config` asks for, over a plain registry: its
+/// format, and its output with the colours that output can show. Boxed, so
+/// one function serves every format and output.
+fn format_layer(config: &SubscriberConfig) -> RunResult<BoxedLayer> {
+    use tracing_subscriber::Layer as _;
+    use tracing_subscriber::fmt::writer::BoxMakeWriter;
 
-    use tracing_subscriber::prelude::*;
-
-    let level = parse_level(&config.max_level).unwrap_or(tracing::Level::INFO);
-
-    macro_rules! apply_common {
-        ($layer:expr, $config:expr) => {
-            $layer
-                .with_target($config.with_target)
-                .with_file($config.with_file)
-                .with_line_number($config.with_line_number)
-                .with_ansi($config.with_ansi)
-        };
-    }
-
-    match &config.output {
-        Output::Stderr => match config.format {
-            Format::Full => {
-                apply_common!(tracing_subscriber::fmt(), config)
-                    .with_max_level(level)
-                    .finish()
-                    .with(quiet_dependency_targets(level))
-                    .try_init()
-                    .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
-            }
-            Format::Pretty => {
-                apply_common!(tracing_subscriber::fmt().pretty(), config)
-                    .with_max_level(level)
-                    .finish()
-                    .with(quiet_dependency_targets(level))
-                    .try_init()
-                    .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
-            }
-            Format::Compact => {
-                apply_common!(tracing_subscriber::fmt().compact(), config)
-                    .with_max_level(level)
-                    .finish()
-                    .with(quiet_dependency_targets(level))
-                    .try_init()
-                    .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
-            }
-            Format::Json => {
-                tracing_subscriber::fmt()
-                    .json()
-                    .with_target(config.with_target)
-                    .with_file(config.with_file)
-                    .with_line_number(config.with_line_number)
-                    .with_ansi(config.with_ansi)
-                    .with_max_level(level)
-                    .finish()
-                    .with(quiet_dependency_targets(level))
-                    .try_init()
-                    .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
-            }
-        },
+    let (writer, ansi) = match &config.output {
+        Output::Stderr => (BoxMakeWriter::new(std::io::stderr), config.with_ansi),
         Output::File(path) => {
             if config.truncate {
                 let _ = std::fs::write(path, b"");
@@ -246,66 +187,58 @@ fn init_subscriber(config: &SubscriberConfig) -> RunResult<()> {
                 .append(true)
                 .open(path)
                 .map_err(|e| RuntimeError::new(format!("log init: {e}")))?;
-            let writer = std::sync::Mutex::new(file);
-            match config.format {
-                Format::Full => {
-                    tracing_subscriber::fmt()
-                        .with_writer(writer)
-                        .with_target(config.with_target)
-                        .with_file(config.with_file)
-                        .with_line_number(config.with_line_number)
-                        .with_ansi(false)
-                        .with_max_level(level)
-                        .finish()
-                        .with(quiet_dependency_targets(level))
-                        .try_init()
-                        .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
-                }
-                Format::Pretty => {
-                    tracing_subscriber::fmt()
-                        .pretty()
-                        .with_writer(writer)
-                        .with_target(config.with_target)
-                        .with_file(config.with_file)
-                        .with_line_number(config.with_line_number)
-                        .with_ansi(false)
-                        .with_max_level(level)
-                        .finish()
-                        .with(quiet_dependency_targets(level))
-                        .try_init()
-                        .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
-                }
-                Format::Compact => {
-                    tracing_subscriber::fmt()
-                        .compact()
-                        .with_writer(writer)
-                        .with_target(config.with_target)
-                        .with_file(config.with_file)
-                        .with_line_number(config.with_line_number)
-                        .with_ansi(false)
-                        .with_max_level(level)
-                        .finish()
-                        .with(quiet_dependency_targets(level))
-                        .try_init()
-                        .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
-                }
-                Format::Json => {
-                    tracing_subscriber::fmt()
-                        .json()
-                        .with_writer(writer)
-                        .with_target(config.with_target)
-                        .with_file(config.with_file)
-                        .with_line_number(config.with_line_number)
-                        .with_ansi(false)
-                        .with_max_level(level)
-                        .finish()
-                        .with(quiet_dependency_targets(level))
-                        .try_init()
-                        .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
-                }
-            }
+            (BoxMakeWriter::new(std::sync::Mutex::new(file)), false)
         }
+    };
+    // The options go on after the format: `pretty()` turns the file and
+    // line on, and the script's choice has to win.
+    macro_rules! with_options {
+        ($layer:expr) => {
+            $layer
+                .with_target(config.with_target)
+                .with_file(config.with_file)
+                .with_line_number(config.with_line_number)
+                .with_ansi(ansi)
+                .boxed()
+        };
     }
+    let layer = tracing_subscriber::fmt::layer().with_writer(writer);
+    Ok(match config.format {
+        Format::Full => with_options!(layer),
+        Format::Pretty => with_options!(layer.pretty()),
+        Format::Compact => with_options!(layer.compact()),
+        Format::Json => with_options!(layer.json()),
+    })
+}
+
+type BoxedLayer =
+    Box<dyn tracing_subscriber::Layer<tracing_subscriber::Registry> + Send + Sync + 'static>;
+
+/// Install the subscriber described by `config`.
+fn init_subscriber(config: &SubscriberConfig) -> RunResult<()> {
+    use tracing_subscriber::prelude::*;
+
+    let layer = format_layer(config)?;
+    let installed = if config.filter.is_some() || std::env::var_os("RUST_LOG").is_some() {
+        tracing_subscriber::registry()
+            .with(layer)
+            .with(env_filter(config))
+            .try_init()
+    } else {
+        // EnvFilter returns Interest::sometimes() for all callsites, forcing
+        // the tracing dispatcher to re-check enabled() per event.  Under
+        // hook-heavy workloads (function detours, coreclr init, open/openat
+        // interception) the callsite Interest cache can go stale and silently
+        // drop events.  When the user only needs a simple max-level gate, a
+        // static filter is used instead, which yields Interest::always():
+        // callsites at the level are permanently enabled and never re-checked.
+        let level = parse_level(&config.max_level).unwrap_or(tracing::Level::INFO);
+        tracing_subscriber::registry()
+            .with(layer)
+            .with(quiet_dependency_targets(level))
+            .try_init()
+    };
+    installed.map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
 
     // Callsites registered before the subscriber was set get stale Interest
     // values (usually Interest::never). Rebuild the cache so every existing
@@ -361,10 +294,9 @@ fn quiet_dependency_directives(
     env_filter
 }
 
-/// EnvFilter path — used only when RUST_LOG or a custom filter is set.
-fn init_subscriber_envfilter(config: &SubscriberConfig) -> RunResult<()> {
-    use tracing_subscriber::prelude::*;
-
+/// The filter from `RUST_LOG`, or else the script's filter, or else its
+/// maximum level: used only when `RUST_LOG` or a custom filter is set.
+fn env_filter(config: &SubscriberConfig) -> tracing_subscriber::EnvFilter {
     let env_filter = match &config.filter {
         Some(filter) => {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
@@ -376,131 +308,7 @@ fn init_subscriber_envfilter(config: &SubscriberConfig) -> RunResult<()> {
         None => tracing_subscriber::EnvFilter::try_from_default_env()
             .unwrap_or_else(|_| config.max_level.clone().into()),
     };
-    let env_filter = quiet_dependency_directives(env_filter, config.filter.as_deref());
-
-    macro_rules! apply_common {
-        ($layer:expr, $config:expr) => {
-            $layer
-                .with_target($config.with_target)
-                .with_file($config.with_file)
-                .with_line_number($config.with_line_number)
-                .with_ansi($config.with_ansi)
-        };
-    }
-
-    match &config.output {
-        Output::Stderr => match config.format {
-            Format::Full => {
-                let layer = apply_common!(tracing_subscriber::fmt::layer(), config);
-                tracing_subscriber::registry()
-                    .with(env_filter)
-                    .with(layer)
-                    .try_init()
-                    .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
-            }
-            Format::Pretty => {
-                let layer = apply_common!(tracing_subscriber::fmt::layer().pretty(), config);
-                tracing_subscriber::registry()
-                    .with(env_filter)
-                    .with(layer)
-                    .try_init()
-                    .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
-            }
-            Format::Compact => {
-                let layer = apply_common!(tracing_subscriber::fmt::layer().compact(), config);
-                tracing_subscriber::registry()
-                    .with(env_filter)
-                    .with(layer)
-                    .try_init()
-                    .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
-            }
-            Format::Json => {
-                let layer = tracing_subscriber::fmt::layer()
-                    .json()
-                    .with_target(config.with_target)
-                    .with_file(config.with_file)
-                    .with_line_number(config.with_line_number)
-                    .with_ansi(config.with_ansi);
-                tracing_subscriber::registry()
-                    .with(env_filter)
-                    .with(layer)
-                    .try_init()
-                    .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
-            }
-        },
-        Output::File(path) => {
-            if config.truncate {
-                let _ = std::fs::write(path, b"");
-            }
-            let file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .map_err(|e| RuntimeError::new(format!("log init: {e}")))?;
-            let writer = std::sync::Mutex::new(file);
-            match config.format {
-                Format::Full => {
-                    let layer = tracing_subscriber::fmt::layer()
-                        .with_writer(writer)
-                        .with_target(config.with_target)
-                        .with_file(config.with_file)
-                        .with_line_number(config.with_line_number)
-                        .with_ansi(false);
-                    tracing_subscriber::registry()
-                        .with(env_filter)
-                        .with(layer)
-                        .try_init()
-                        .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
-                }
-                Format::Pretty => {
-                    let layer = tracing_subscriber::fmt::layer()
-                        .pretty()
-                        .with_writer(writer)
-                        .with_target(config.with_target)
-                        .with_file(config.with_file)
-                        .with_line_number(config.with_line_number)
-                        .with_ansi(false);
-                    tracing_subscriber::registry()
-                        .with(env_filter)
-                        .with(layer)
-                        .try_init()
-                        .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
-                }
-                Format::Compact => {
-                    let layer = tracing_subscriber::fmt::layer()
-                        .compact()
-                        .with_writer(writer)
-                        .with_target(config.with_target)
-                        .with_file(config.with_file)
-                        .with_line_number(config.with_line_number)
-                        .with_ansi(false);
-                    tracing_subscriber::registry()
-                        .with(env_filter)
-                        .with(layer)
-                        .try_init()
-                        .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
-                }
-                Format::Json => {
-                    let layer = tracing_subscriber::fmt::layer()
-                        .json()
-                        .with_writer(writer)
-                        .with_target(config.with_target)
-                        .with_file(config.with_file)
-                        .with_line_number(config.with_line_number)
-                        .with_ansi(false);
-                    tracing_subscriber::registry()
-                        .with(env_filter)
-                        .with(layer)
-                        .try_init()
-                        .map_err(|e| RuntimeError::new(format!("log init failed: {e}")))?;
-                }
-            }
-        }
-    }
-
-    tracing::callsite::rebuild_interest_cache();
-
-    Ok(())
+    quiet_dependency_directives(env_filter, config.filter.as_deref())
 }
 
 pub(crate) fn register(registry: &Registry) {
