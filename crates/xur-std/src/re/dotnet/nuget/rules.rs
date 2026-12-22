@@ -59,7 +59,9 @@ pub fn classify(name: &str) -> (Kind, Option<String>, Option<String>) {
 pub fn tfm_rank(tfm: &str) -> u32 {
     let tfm = tfm.to_lowercase();
     let version = |s: &str| {
-        let mut it = s.split('.').map(|n| n.parse::<u32>().unwrap_or(0));
+        // Two digits each for major and minor, so a version no framework
+        // has stays inside its family's range.
+        let mut it = s.split('.').map(|n| n.parse::<u32>().unwrap_or(0).min(99));
         it.next().unwrap_or(0) * 100 + it.next().unwrap_or(0)
     };
     if let Some(rest) = tfm.strip_prefix("netcoreapp") {
@@ -244,6 +246,13 @@ pub fn find<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_framework_with_a_huge_version_still_ranks() {
+        assert!(tfm_rank("net50000000.0") > tfm_rank("net8.0"));
+        assert!(tfm_rank("netcoreapp4294967295.4294967295") > tfm_rank("netcoreapp3.1"));
+        assert_eq!(tfm_rank("netstandard2.1"), 20_201);
+    }
 
     fn entry(name: &str) -> ZipEntry {
         ZipEntry {

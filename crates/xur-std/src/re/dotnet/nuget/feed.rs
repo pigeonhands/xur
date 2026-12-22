@@ -52,10 +52,12 @@ fn range(url: &str, from: u64, to: u64) -> Result<Vec<u8>, String> {
     if resp.status == 206 {
         return Ok(resp.body);
     }
-    let end = ((to + 1) as usize).min(resp.body.len());
-    Ok(resp
-        .body
-        .get(from as usize..end)
+    let end = usize::try_from(to.saturating_add(1))
+        .unwrap_or(usize::MAX)
+        .min(resp.body.len());
+    Ok(usize::try_from(from)
+        .ok()
+        .and_then(|from| resp.body.get(from..end))
         .unwrap_or_default()
         .to_vec())
 }
@@ -157,6 +159,9 @@ pub fn directory(url: &str) -> Result<Vec<ZipEntry>, String> {
     let count = u16_at(&tail, end + 10) as usize;
     let cd_size = u32_at(&tail, end + 12) as u64;
     let cd_offset = u32_at(&tail, end + 16) as u64;
+    if cd_size == 0 {
+        return Ok(Vec::new());
+    }
     let base = if cd_offset < tail_start {
         tail = range(url, cd_offset, cd_offset + cd_size - 1)?;
         0
@@ -172,7 +177,10 @@ pub fn directory(url: &str) -> Result<Vec<ZipEntry>, String> {
         let name_len = u16_at(&tail, at + 28) as usize;
         let extra = u16_at(&tail, at + 30) as usize;
         let comment = u16_at(&tail, at + 32) as usize;
-        let name = String::from_utf8_lossy(&tail[at + 46..at + 46 + name_len]).into_owned();
+        let Some(name) = tail.get(at + 46..at + 46 + name_len) else {
+            break;
+        };
+        let name = String::from_utf8_lossy(name).into_owned();
         entries.push(ZipEntry {
             name,
             method: u16_at(&tail, at + 10),
@@ -184,6 +192,9 @@ pub fn directory(url: &str) -> Result<Vec<ZipEntry>, String> {
     }
     Ok(entries)
 }
+
+/// The most one entry inflates to; its directory record can say less.
+const MAX_ENTRY_SIZE: u64 = 1 << 30;
 
 /// One entry of the package at `url`, uncompressed.
 pub fn extract(url: &str, entry: &ZipEntry) -> Result<Vec<u8>, String> {
@@ -198,8 +209,19 @@ pub fn extract(url: &str, entry: &ZipEntry) -> Result<Vec<u8>, String> {
     let data = range(url, start, start + entry.compressed - 1)?;
     match entry.method {
         0 => Ok(data),
-        8 => miniz_oxide::inflate::decompress_to_vec(&data)
-            .map_err(|e| format!("{}: {e:?}", entry.name)),
+        8 => {
+            let limit = usize::try_from(entry.size.min(MAX_ENTRY_SIZE)).unwrap_or(usize::MAX);
+            miniz_oxide::inflate::decompress_to_vec_with_limit(&data, limit).map_err(|e| {
+                match e.status {
+                    miniz_oxide::inflate::TINFLStatus::HasMoreOutput => format!(
+                        "{}: inflates to something larger than the {limit} byte(s) allowed for it",
+                        entry.name
+                    ),
+                    // The status alone: the error also carries what was inflated so far.
+                    status => format!("{}: {status:?}", entry.name),
+                }
+            })
+        }
         m => Err(format!("{}: zip method {m}", entry.name)),
     }
 }
@@ -307,6 +329,48 @@ mod tests {
         assert_eq!(entries[1].size, 5000);
         assert_eq!(extract(url, &entries[0]).unwrap(), b"stored bytes");
         assert_eq!(extract(url, &entries[1]).unwrap(), big);
+    }
+
+    #[test]
+    fn a_directory_record_cut_short_ends_the_list() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut package = zip(&[("lib/net8.0/A.dll", b"stored bytes", false)]);
+        // The record's name length says more than the file holds.
+        let record = package
+            .windows(4)
+            .position(|w| w == 0x0201_4b50u32.to_le_bytes())
+            .unwrap();
+        package[record + 28..record + 30].copy_from_slice(&u16::MAX.to_le_bytes());
+        set_transport(Arc::new(Serve(package)));
+        let entries = directory("https://feed.test/a/1.0.0/a.1.0.0.nupkg").unwrap();
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn an_empty_directory_before_the_tail_is_no_entries() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        // A file longer than the tail read, whose end record says the
+        // directory is empty and at offset 0.
+        let mut package = vec![0u8; 70_000];
+        package.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        package.extend_from_slice(&[0; 18]);
+        set_transport(Arc::new(Serve(package)));
+        let entries = directory("https://feed.test/a/1.0.0/a.1.0.0.nupkg").unwrap();
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn an_entry_that_inflates_past_its_declared_size_is_an_error() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let zeros = vec![0u8; 1 << 20];
+        let package = zip(&[("lib/net8.0/A.dll", &zeros, true)]);
+        set_transport(Arc::new(Serve(package)));
+        let url = "https://feed.test/a/1.0.0/a.1.0.0.nupkg";
+        let mut entries = directory(url).unwrap();
+        entries[0].size = 16;
+        let error = extract(url, &entries[0]).unwrap_err();
+        assert!(error.contains("larger than the 16 byte(s)"), "{error}");
+        assert!(error.len() < 200, "{}", error.len());
     }
 
     #[test]
