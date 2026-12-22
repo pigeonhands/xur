@@ -1,6 +1,7 @@
 mod api;
 mod check;
 mod debug;
+mod debug_jit;
 mod run;
 mod stub;
 

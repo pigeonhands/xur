@@ -181,4 +181,17 @@ pub enum DebugCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Print what the JIT would do with each function of a source file:
+    /// compile it, or leave it to the interpreter and why.
+    Jit {
+        /// The root `.xur` file of the program, a directory (`main.xur`
+        /// inside it), or `-` for stdin.
+        file: PathBuf,
+        /// Only the function known by this path, such as `main` or `Point::len`.
+        #[arg(long = "fn", value_name = "PATH")]
+        function: Option<String>,
+        /// Also compile each function and print the code generator's IR.
+        #[arg(long)]
+        ir: bool,
+    },
 }

@@ -33,6 +33,12 @@ xur \- run and inspect Xur programs
 .B xur debug api
 .RB [ \-\-json ]
 .br
+.B xur debug jit
+.RB [ \-\-fn
+.IR path ]
+.RB [ \-\-ir ]
+.I file
+.br
 .B xur lsp
 .RB [ \-\-stdio ]
 .br
@@ -282,6 +288,19 @@ methods, the methods of the built-in types, and the named unions signatures
 use. With
 .BR \-\-json ,
 the same as JSON for tools.
+.TP
+.B debug jit \fR[\fB\-\-fn\fR \fIpath\fR] [\fB\-\-ir\fR] \fIfile\fR
+Print what the JIT would do with each function of the file, without running
+the program: compile it, or leave it to the interpreter and why, and the same
+for each function it calls directly.
+.B \-\-fn
+keeps only the function known by
+.IR path .
+.B \-\-ir
+also compiles each function and prints the code generator's IR. Requires a
+build with the
+.B jit
+feature.
 .TP
 .B lsp \fR[\fB\-\-stdio\fR]
 Start the language server, communicating over stdio.

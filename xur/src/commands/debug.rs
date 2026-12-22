@@ -22,6 +22,9 @@ pub fn run(command: DebugCommand) -> Result<()> {
         DebugCommand::Resolve { file } => resolve(&source(file)?),
         DebugCommand::Bytecode { file } => bytecode(&source(file)?),
         DebugCommand::Api { json } => super::api::print(json),
+        DebugCommand::Jit { file, function, ir } => {
+            super::debug_jit::jit(&source(file)?, function.as_deref(), ir)
+        }
     }
 }
 
