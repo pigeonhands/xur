@@ -54,6 +54,7 @@ mod record;
 pub mod reflect;
 #[cfg(feature = "regex")]
 mod regex;
+mod sort;
 mod str;
 mod sync;
 #[cfg(feature = "thread")]

@@ -1,7 +1,6 @@
 //! Methods of lists, which are shared and change in place, like Python's:
 //! `let xs = [1, 2]; xs.push(3);`.
 
-use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
 use xur_runtime::desc::{Int, ListOf, Number, T, Tuple2, U};
@@ -167,24 +166,10 @@ pub(crate) fn register(registry: &Registry) {
             |list: &XurList, f: Comparer| -> Raise<Dyn<ListOf<T>>> {
                 Raise((|| {
                     let mut items = lock(&list.0).items.clone();
-                    let failed = Cell::new(false);
-                    let error: Cell<Option<RuntimeError>> = Cell::new(None);
-                    items.sort_by(|a, b| {
-                        if failed.get() {
-                            return std::cmp::Ordering::Equal;
-                        }
-                        match f.call(Dyn::new(a.clone()), Dyn::new(b.clone())) {
-                            Ok(n) => n.cmp(&0),
-                            Err(e) => {
-                                failed.set(true);
-                                error.set(Some(e));
-                                std::cmp::Ordering::Equal
-                            }
-                        }
-                    });
-                    if let Some(e) = error.take() {
-                        return Err(e);
-                    }
+                    crate::sort::try_sort_by(&mut items, |a, b| {
+                        f.call(Dyn::new(a.clone()), Dyn::new(b.clone()))
+                            .map(|order| order.cmp(&0))
+                    })?;
                     Ok(Dyn::new(like(&list.0, items)))
                 })())
             },
@@ -292,24 +277,13 @@ pub(crate) fn register(registry: &Registry) {
                 return arity(0);
             };
             let mut items = lock(list).items.clone();
-            let err = Cell::new(false);
-            items.sort_by(|a, b| {
-                if err.get() {
-                    return std::cmp::Ordering::Equal;
-                }
-                match compare(a, b) {
-                    Some(ord) => ord,
-                    None => {
-                        err.set(true);
-                        std::cmp::Ordering::Equal
-                    }
-                }
-            });
-            if err.get() {
-                return Err(RuntimeError::new(
-                    "sort: elements are not comparable (must be all Int, all Float, or all Str)",
-                ));
-            }
+            crate::sort::try_sort_by(&mut items, |a, b| {
+                compare(a, b).ok_or_else(|| {
+                    RuntimeError::new(
+                        "sort: elements are not comparable (must be all Int, all Float, or all Str)",
+                    )
+                })
+            })?;
             Ok(like(list, items))
         })
         .method(

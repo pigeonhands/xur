@@ -227,7 +227,10 @@ A sorted copy, ordered by
 which returns a negative integer when its first argument comes first,
 0 when they are equal and a positive integer otherwise:
 \fBxs.sort_by(|a, b| b - a)\fR sorts largest first. Equal items keep
-their order. A result that isn't an integer raises a runtime error.
+their order. A result that isn't an integer raises a runtime error. A
+.I compare
+that doesn't describe a consistent order still gives back every item, in
+some arrangement.
 .TP
 .B dedup() -> list<T>
 A copy without consecutive repeated items:
