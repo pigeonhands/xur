@@ -280,12 +280,7 @@ impl Lowerer<'_> {
     /// A path in value position.
     fn path(&mut self, path: &Path) -> Reg {
         let span = path.span;
-        let res = self
-            .resolutions
-            .res
-            .get(&path.id)
-            .copied()
-            .unwrap_or(Res::Err);
+        let res = self.resolutions.resolution_of(path.id).unwrap_or(Res::Err);
         let def = match res {
             Res::Local(binding) => match self.locals.get(&binding) {
                 Some(&reg) => return reg,
@@ -296,7 +291,7 @@ impl Lowerer<'_> {
             Res::Def(DefKind::Const, def) => DefRef::Const(def),
             Res::Def(DefKind::Mod, def) => DefRef::Module(def),
             Res::Def(DefKind::NativeVariant(_), def)
-                if self.resolutions.repr_values.contains_key(&def) =>
+                if self.resolutions.repr_value_of(def).is_some() =>
             {
                 let dst = self.new_reg();
                 self.emit(
@@ -311,7 +306,7 @@ impl Lowerer<'_> {
             }
             // A unit variant of a native enum; the VM rejects other kinds.
             Res::Def(DefKind::NativeVariant(ty), def) => {
-                let variant = Some(self.resolutions.defs.get(def).name);
+                let variant = Some(self.resolutions.definitions().get(def).name);
                 return self.record(ty, variant, RecordFields::Positional(Vec::new()), span);
             }
             Res::Def(DefKind::Struct | DefKind::Variant, def) => match self.ctor_shape(def) {
@@ -329,7 +324,7 @@ impl Lowerer<'_> {
                 }
                 Some(VariantData::Tuple(_)) => DefRef::Ctor(def),
                 _ => {
-                    let name = self.resolutions.defs.get(def).name.to_string();
+                    let name = self.resolutions.definitions().get(def).name.to_string();
                     let dst = self.new_reg();
                     self.emit(
                         InstKind::TypeLiteral {
@@ -357,7 +352,7 @@ impl Lowerer<'_> {
                 return dst;
             }
             Res::Def(DefKind::Enum, def) => {
-                let name = self.resolutions.defs.get(def).name.to_string();
+                let name = self.resolutions.definitions().get(def).name.to_string();
                 let dst = self.new_reg();
                 self.emit(
                     InstKind::TypeLiteral {
@@ -373,7 +368,7 @@ impl Lowerer<'_> {
                 return dst;
             }
             Res::Def(DefKind::NativeType(id), def) => {
-                let name = self.resolutions.defs.get(def).name.to_string();
+                let name = self.resolutions.definitions().get(def).name.to_string();
                 let dst = self.new_reg();
                 self.emit(
                     InstKind::TypeLiteral {
@@ -422,7 +417,7 @@ impl Lowerer<'_> {
     pub(super) fn native_ctor(&self, res: Res) -> Option<(NativeTypeId, Option<Symbol>)> {
         match res {
             Res::Def(DefKind::NativeVariant(ty), def) => {
-                Some((ty, Some(self.resolutions.defs.get(def).name)))
+                Some((ty, Some(self.resolutions.definitions().get(def).name)))
             }
             Res::Def(DefKind::NativeType(ty), _) => Some((ty, None)),
             _ => None,
@@ -445,12 +440,12 @@ impl Lowerer<'_> {
     ) -> Reg {
         // Calling a tuple constructor directly builds the value.
         if let ExprKind::Path(path) = &callee.kind
-            && let Some(&Res::Def(DefKind::Struct | DefKind::Variant, ctor)) =
-                self.resolutions.res.get(&path.id)
+            && let Some(Res::Def(DefKind::Struct | DefKind::Variant, ctor)) =
+                self.resolutions.resolution_of(path.id)
             && let Some(VariantData::Tuple(declared)) = self.ctor_shape(ctor)
         {
             if args.len() != declared.len() {
-                let name = self.resolutions.defs.get(ctor).name;
+                let name = self.resolutions.definitions().get(ctor).name;
                 let message = format!(
                     "`{name}` has {} field(s) but {} value(s) were supplied",
                     declared.len(),
@@ -474,15 +469,15 @@ impl Lowerer<'_> {
             return dst;
         }
         if let ExprKind::Path(path) = &callee.kind
-            && let Some(&Res::Def(DefKind::NativeVariant(ty), def)) =
-                self.resolutions.res.get(&path.id)
+            && let Some(Res::Def(DefKind::NativeVariant(ty), def)) =
+                self.resolutions.resolution_of(path.id)
         {
-            let variant = Some(self.resolutions.defs.get(def).name);
+            let variant = Some(self.resolutions.definitions().get(def).name);
             let fields = RecordFields::Positional(self.operands(args));
             return self.record(ty, variant, fields, span);
         }
         if let ExprKind::Path(path) = &callee.kind
-            && let Some(&Res::TyParamAssoc(param, method)) = self.resolutions.res.get(&path.id)
+            && let Some(Res::TyParamAssoc(param, method)) = self.resolutions.resolution_of(path.id)
         {
             let type_param = self
                 .type_params
@@ -524,8 +519,8 @@ impl Lowerer<'_> {
             _ => Vec::new(),
         };
         let static_fn = match &callee.kind {
-            ExprKind::Path(path) => match self.resolutions.res.get(&path.id) {
-                Some(&Res::Def(DefKind::Fn, def)) => Some(def),
+            ExprKind::Path(path) => match self.resolutions.resolution_of(path.id) {
+                Some(Res::Def(DefKind::Fn, def)) => Some(def),
                 _ => None,
             },
             _ => None,
@@ -701,7 +696,7 @@ impl Lowerer<'_> {
             return TypeArg::Record;
         }
         if let TyKind::Path(path) = &ty.kind
-            && let Some(&Res::Def(DefKind::TyParam, param)) = self.resolutions.res.get(&path.id)
+            && let Some(Res::Def(DefKind::TyParam, param)) = self.resolutions.resolution_of(path.id)
             && let Some(index) = self.type_params.iter().position(|&p| p == param)
         {
             return TypeArg::Param(index as u32);
@@ -767,7 +762,7 @@ impl Lowerer<'_> {
     /// the place an assignment can write into directly.
     pub(super) fn local_place(&self, expr: &Expr) -> Option<Reg> {
         if let ExprKind::Path(path) = &expr.kind
-            && let Some(Res::Local(binding)) = self.resolutions.res.get(&path.id).copied()
+            && let Some(Res::Local(binding)) = self.resolutions.resolution_of(path.id)
             && let Some(&reg) = self.locals.get(&binding)
         {
             Some(reg)
@@ -780,9 +775,9 @@ impl Lowerer<'_> {
     /// written, checked against the fields' types and stored in declaration
     /// order.
     fn struct_literal(&mut self, literal: &StructExpr, span: Span) -> Reg {
-        let ctor = match self.resolutions.res.get(&literal.path.id) {
-            Some(&Res::Def(DefKind::Struct | DefKind::Variant, ctor)) => ctor,
-            Some(&res @ Res::Def(DefKind::NativeType(_) | DefKind::NativeVariant(_), _)) => {
+        let ctor = match self.resolutions.resolution_of(literal.path.id) {
+            Some(Res::Def(DefKind::Struct | DefKind::Variant, ctor)) => ctor,
+            Some(res @ Res::Def(DefKind::NativeType(_) | DefKind::NativeVariant(_), _)) => {
                 let (ty, variant) = self.native_ctor(res).expect("matched a native ctor");
                 let fields = literal
                     .fields
@@ -980,10 +975,10 @@ impl Lowerer<'_> {
             | PatKind::List(..)
             | PatKind::Err => return false,
         };
-        let Some(&Res::Def(DefKind::Variant, variant)) = self.resolutions.res.get(&id) else {
+        let Some(Res::Def(DefKind::Variant, variant)) = self.resolutions.resolution_of(id) else {
             return false;
         };
-        let Some(enum_def) = self.resolutions.defs.get(variant).parent else {
+        let Some(enum_def) = self.resolutions.definitions().get(variant).parent else {
             return false;
         };
         matches!(self.items.get(enum_def), Some(ItemRef::Enum { .. }))
@@ -1210,7 +1205,7 @@ fn captures(closure: &Closure, resolutions: &xur_resolve::Resolutions) -> Vec<No
     }
     impl<'ast> Visitor<'ast> for Uses<'_> {
         fn visit_path(&mut self, path: &'ast Path) {
-            if let Some(&Res::Local(binding)) = self.resolutions.res.get(&path.id)
+            if let Some(Res::Local(binding)) = self.resolutions.resolution_of(path.id)
                 && !self.used.contains(&binding)
             {
                 self.used.push(binding);
@@ -1220,7 +1215,7 @@ fn captures(closure: &Closure, resolutions: &xur_resolve::Resolutions) -> Vec<No
 
         fn visit_pat(&mut self, pat: &'ast Pat) {
             if let PatKind::Ident(_) = pat.kind
-                && self.resolutions.res.get(&pat.id) == Some(&Res::Local(pat.id))
+                && self.resolutions.resolution_of(pat.id) == Some(Res::Local(pat.id))
             {
                 self.bound.insert(pat.id);
             }

@@ -16,14 +16,14 @@ pub fn rt_type(resolutions: &Resolutions, ty: &Ty) -> Option<RtType> {
 
 fn rt_type_or_any(resolutions: &Resolutions, ty: &Ty) -> RtType {
     match &ty.kind {
-        TyKind::Path(path) => match resolutions.res.get(&path.id) {
-            Some(Res::PrimTy(prim)) => prim_rt_type(*prim),
-            Some(&Res::Def(DefKind::Struct | DefKind::Enum, def)) => RtType::Adt {
+        TyKind::Path(path) => match resolutions.resolution_of(path.id) {
+            Some(Res::PrimTy(prim)) => prim_rt_type(prim),
+            Some(Res::Def(DefKind::Struct | DefKind::Enum, def)) => RtType::Adt {
                 def,
                 name: resolutions.def_path(def),
                 args: type_args(resolutions, path),
             },
-            Some(&Res::Def(DefKind::NativeType(id), def)) => RtType::Native {
+            Some(Res::Def(DefKind::NativeType(id), def)) => RtType::Native {
                 id,
                 name: resolutions.def_path(def),
             },
@@ -84,13 +84,13 @@ pub fn field_type_param(
     let TyKind::Path(path) = &field_ty.kind else {
         return None;
     };
-    let Some(&Res::Def(DefKind::TyParam, param)) = resolutions.res.get(&path.id) else {
+    let Some(Res::Def(DefKind::TyParam, param)) = resolutions.resolution_of(path.id) else {
         return None;
     };
     generics
         .params
         .iter()
-        .position(|declared| resolutions.node_defs.get(&declared.id) == Some(&param))
+        .position(|declared| resolutions.def_of_node(declared.id) == Some(param))
 }
 
 pub(crate) fn prim_rt_type(prim: PrimTy) -> RtType {
@@ -101,8 +101,8 @@ pub(crate) fn prim_rt_type(prim: PrimTy) -> RtType {
 /// `Point`, `[u8]`, or `_` for a type left to be inferred.
 pub fn type_name(resolutions: &Resolutions, ty: &Ty) -> String {
     match &ty.kind {
-        TyKind::Path(path) => match resolutions.res.get(&path.id) {
-            Some(Res::Def(_, def)) => resolutions.defs.get(*def).name.to_string(),
+        TyKind::Path(path) => match resolutions.resolution_of(path.id) {
+            Some(Res::Def(_, def)) => resolutions.definitions().get(def).name.to_string(),
             Some(Res::PrimTy(prim)) => prim.name().to_owned(),
             _ => "_".to_owned(),
         },
@@ -129,8 +129,8 @@ pub fn type_name(resolutions: &Resolutions, ty: &Ty) -> String {
 /// The struct, enum or native type a written type names, if any.
 pub fn type_def(resolutions: &Resolutions, ty: &Ty) -> Option<DefId> {
     match &ty.kind {
-        TyKind::Path(path) => match resolutions.res.get(&path.id)? {
-            &Res::Def(DefKind::Struct | DefKind::Enum | DefKind::NativeType(_), def) => Some(def),
+        TyKind::Path(path) => match resolutions.resolution_of(path.id)? {
+            Res::Def(DefKind::Struct | DefKind::Enum | DefKind::NativeType(_), def) => Some(def),
             _ => None,
         },
         TyKind::Paren(ty) => type_def(resolutions, ty),

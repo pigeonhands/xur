@@ -14,7 +14,7 @@ use crate::util::uri_to_path;
 /// The definition of the module the document `uri` is, in `program`.
 pub fn find_module_def(program: &Program, uri: &Url) -> Option<DefId> {
     let module = program.module_at(&uri_to_path(uri)?)?;
-    program.resolutions().module_defs.get(module.0).copied()
+    program.resolutions().module_defs().get(module.0).copied()
 }
 
 /// The completion items offered after the line `prefix` in file `uri`.
@@ -259,10 +259,10 @@ fn module_members(
         let span = module.ast.span;
         span.start <= offset && offset <= span.end
     })?;
-    let from = *resolutions.module_defs.get(index)?;
+    let from = *resolutions.module_defs().get(index)?;
     // A module is named as a value by the constant an import is bound to,
     // and as a scope by the same name.
-    let named = resolutions.res.get(&path.id).copied().or_else(|| {
+    let named = resolutions.resolution_of(path.id).or_else(|| {
         let [segment] = path.segments.as_slice() else {
             return None;
         };

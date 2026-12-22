@@ -46,7 +46,9 @@ pub fn lower(program: &Program, items: &ItemIndex, def: DefId) -> Option<(Functi
             let mut lowerer = Lowerer::new(program, items, module, name);
             let impl_type_param_count = if let Some(generics) = impl_generics {
                 for param in &generics.params {
-                    lowerer.type_params.push(resolutions.node_defs[&param.id]);
+                    lowerer
+                        .type_params
+                        .push(type_param_def(resolutions, param.id));
                     lowerer.type_param_names.push(param.ident.name);
                     lowerer.type_param_required.push(param.required);
                 }
@@ -56,7 +58,9 @@ pub fn lower(program: &Program, items: &ItemIndex, def: DefId) -> Option<(Functi
             };
             lowerer.impl_type_param_count = impl_type_param_count;
             for param in &item.generics.params {
-                lowerer.type_params.push(resolutions.node_defs[&param.id]);
+                lowerer
+                    .type_params
+                    .push(type_param_def(resolutions, param.id));
                 lowerer.type_param_names.push(param.ident.name);
                 lowerer.type_param_required.push(param.required);
             }
@@ -231,7 +235,7 @@ impl<'a> Lowerer<'a> {
     /// `pat` is a plain name, for a closure that captures it.
     fn record_binding_type(&mut self, pat: &xur_ast::Pat, ty: &Ty) {
         if let xur_ast::PatKind::Ident(_) = &pat.kind
-            && let Some(Res::Local(binding)) = self.resolutions.res.get(&pat.id).copied()
+            && let Some(Res::Local(binding)) = self.resolutions.resolution_of(pat.id)
             && binding == pat.id
             && let Some(ty) = self.rt_type(ty)
         {
@@ -242,7 +246,7 @@ impl<'a> Lowerer<'a> {
     /// If `ty` is a bare type parameter, returns its index.
     fn type_param_index(&self, ty: &Ty) -> Option<u32> {
         if let TyKind::Path(path) = &ty.kind
-            && let Some(&Res::Def(DefKind::TyParam, param)) = self.resolutions.res.get(&path.id)
+            && let Some(Res::Def(DefKind::TyParam, param)) = self.resolutions.resolution_of(path.id)
         {
             self.type_params
                 .iter()
@@ -389,6 +393,13 @@ impl<'a> Lowerer<'a> {
     }
 }
 
+/// The definition of the type parameter declared by `param`.
+fn type_param_def(resolutions: &Resolutions, param: NodeId) -> DefId {
+    resolutions
+        .def_of_node(param)
+        .expect("a type parameter is a definition")
+}
+
 /// The decorators of the function `def`, written in `module`: those whose
 /// path names a function there.
 fn decorators_of(
@@ -397,7 +408,7 @@ fn decorators_of(
     module: ModuleIdx,
     def: DefId,
 ) -> Vec<Decorator> {
-    let module_def = resolutions.module_defs[module.0];
+    let module_def = resolutions.module_def(module);
     items
         .builtin_attrs(def)
         .decorators()

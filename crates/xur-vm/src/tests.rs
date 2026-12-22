@@ -252,7 +252,7 @@ fn compiled_fn(vm: &Vm, name: &str) -> bool {
     use xur_span::Symbol;
     let program = vm.program();
     let resolutions = program.resolutions();
-    let root = resolutions.module_defs[program.krate.root.0];
+    let root = resolutions.module_def(program.krate.root);
     let Some(Res::Def(DefKind::Fn, def)) =
         resolutions.lookup(root, Namespace::Value, Symbol::intern(name))
     else {

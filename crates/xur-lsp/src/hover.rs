@@ -113,7 +113,7 @@ pub fn describe(
         Res::Def(DefKind::Fn, _) => resolutions.describe(res, sm).unwrap_or_default(),
         Res::Def(DefKind::NativeFn(_), def) => format!("fn {}(..)", resolutions.def_path(def)),
         Res::Def(DefKind::Struct | DefKind::NativeType(_), def) => {
-            let name = resolutions.defs.get(def).name;
+            let name = resolutions.definitions().get(def).name;
             if let Some(fields) = items.named_fields(def) {
                 if fields.is_empty() {
                     format!("struct {name}")
@@ -142,11 +142,11 @@ pub fn describe(
             }
         }
         Res::Def(DefKind::Variant | DefKind::NativeVariant(_), def) => {
-            let data = resolutions.defs.get(def);
+            let data = resolutions.definitions().get(def);
             let variant_name = data.name;
             let enum_name = data
                 .parent
-                .map(|p| resolutions.defs.get(p).name.to_string())
+                .map(|p| resolutions.definitions().get(p).name.to_string())
                 .unwrap_or_default();
             if let Some(ItemRef::Ctor { data: vdata, .. }) = items.get(def) {
                 match vdata {
@@ -181,7 +181,7 @@ pub fn describe(
             }
         }
         Res::Def(DefKind::Enum, def) => {
-            let name = resolutions.defs.get(def).name;
+            let name = resolutions.definitions().get(def).name;
             let variants = resolutions.scope_entries(def, xur_resolve::Namespace::Value);
             if variants.is_empty() {
                 format!("enum {name}")
@@ -205,7 +205,7 @@ pub fn doc_for(res: Res, resolutions: &Resolutions, registry: &Registry) -> Opti
     match res {
         Res::Def(DefKind::NativeType(id), _) => registry.type_doc(id),
         Res::Def(DefKind::NativeVariant(id), def) => {
-            let name = resolutions.defs.get(def).name;
+            let name = resolutions.definitions().get(def).name;
             registry.variant_doc(id, name.as_str())
         }
         _ => None,
@@ -267,11 +267,11 @@ pub fn hover_at(state: &AnalysisState, offset: usize) -> Option<(String, Span)> 
         Some(segment) => (segment.res?, segment.span),
         None => {
             let name = resolutions.name_at(offset)?;
-            (*resolutions.res.get(&name.id)?, name.span)
+            (resolutions.resolution_of(name.id)?, name.span)
         }
     };
     if let Res::Local(binding) = res {
-        let ident = resolutions.locals.get(&binding)?;
+        let ident = resolutions.local_of(binding)?;
         let ty = state
             .types
             .pat_ty(binding)

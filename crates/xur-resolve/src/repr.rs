@@ -3,7 +3,7 @@
 //! This is the one place that evaluates `Variant = value`, for the integer
 //! type [`BuiltinAttrs`](crate::BuiltinAttrs) read from the enum's
 //! `#[repr(..)]`; everything else looks the result up in
-//! [`Resolutions::repr_values`](crate::Resolutions::repr_values).
+//! [`Resolutions::repr_value_of`](crate::Resolutions::repr_value_of).
 
 use xur_ast::{BinOpKind, Expr, ExprKind, LitKind, UnOp, Variant};
 use xur_errors::Diag;

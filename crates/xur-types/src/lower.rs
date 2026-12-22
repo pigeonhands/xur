@@ -28,13 +28,13 @@ impl Env<'_> {
                 if is_self && let Some(self_ty) = self_ty {
                     return self_ty.clone();
                 }
-                match self.resolutions.res.get(&path.id) {
-                    Some(Res::PrimTy(prim)) => self.lower_prim(*prim, args),
-                    Some(&Res::Def(DefKind::Struct | DefKind::Enum, def)) => {
+                match self.resolutions.resolution_of(path.id) {
+                    Some(Res::PrimTy(prim)) => self.lower_prim(prim, args),
+                    Some(Res::Def(DefKind::Struct | DefKind::Enum, def)) => {
                         self.adt_with_args(def, args, self_ty)
                     }
-                    Some(&Res::Def(DefKind::NativeType(id), _)) => Ty::Native(id),
-                    Some(&Res::Def(DefKind::TyParam, def)) => Ty::Param(def),
+                    Some(Res::Def(DefKind::NativeType(id), _)) => Ty::Native(id),
+                    Some(Res::Def(DefKind::TyParam, def)) => Ty::Param(def),
                     // Not a type that is known statically: an associated
                     // type of a parameter, a path that failed to resolve
                     // (already reported), or one never resolved.

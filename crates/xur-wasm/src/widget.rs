@@ -143,7 +143,7 @@ fn native_shape(
     registry: &Registry,
     def: DefId,
 ) -> Option<&'static Shape> {
-    match resolutions.defs.get(def).kind {
+    match resolutions.definitions().get(def).kind {
         DefKind::NativeType(id) => Some(registry.type_shape(id)),
         _ => None,
     }

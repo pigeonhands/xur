@@ -93,7 +93,7 @@ impl Shared {
 /// Works out the facts about `ctor` from its definition.
 fn derive(program: &Program, items: &ItemIndex, ctor: DefId) -> CtorFacts {
     let resolutions = program.resolutions();
-    let def = resolutions.defs.get(ctor);
+    let def = resolutions.definitions().get(ctor);
     let is_variant = def.kind == DefKind::Variant;
     let enum_def = if is_variant { def.parent } else { None };
     let (shape, field_type_params, coerce_strict) = match items.get(ctor) {

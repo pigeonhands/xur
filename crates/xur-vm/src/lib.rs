@@ -220,7 +220,7 @@ impl Vm {
         let (jit_never, auto_jit_off) = {
             use xur_resolve::AttrTarget;
             let resolutions = program.resolutions();
-            let root = resolutions.module_defs[program.krate.root.0];
+            let root = resolutions.module_def(program.krate.root);
             let disabled = resolutions
                 .attribute::<xur_runtime::DisableJit>(AttrTarget::Module(root), "disable_jit")
                 .is_some();
@@ -354,7 +354,7 @@ impl Vm {
         let def = {
             let program = self.shared.program();
             let resolutions = program.resolutions();
-            let root = resolutions.module_defs[program.krate.root.0];
+            let root = resolutions.module_def(program.krate.root);
             match resolutions.lookup(root, Namespace::Value, Symbol::intern(name)) {
                 Some(Res::Def(DefKind::Fn, def)) => def,
                 _ => return None,
@@ -434,7 +434,7 @@ impl Vm {
     pub fn module_value(&self, module: ModuleIdx, name: &str) -> Option<DefId> {
         let program = self.shared.program();
         let resolutions = program.resolutions();
-        let module_def = *resolutions.module_defs.get(module.0)?;
+        let module_def = *resolutions.module_defs().get(module.0)?;
         match resolutions.lookup(module_def, Namespace::Value, Symbol::intern(name)) {
             Some(Res::Def(DefKind::Const | DefKind::Fn, def)) => Some(def),
             _ => None,
@@ -468,10 +468,7 @@ impl Vm {
     pub fn completions(&self) -> Vec<String> {
         let program = self.shared.program();
         let resolutions = program.resolutions();
-        let prelude = program
-            .krate
-            .prelude
-            .map(|idx| resolutions.module_defs[idx.0]);
+        let prelude = program.krate.prelude.map(|idx| resolutions.module_def(idx));
         let mut names: Vec<String> = Vec::new();
         for ns in [Namespace::Type, Namespace::Value] {
             names.extend(

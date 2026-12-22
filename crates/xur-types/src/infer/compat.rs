@@ -231,6 +231,6 @@ impl FnCtxt<'_, '_> {
     }
 
     fn is_kind(&self, def: DefId, kind: DefKind) -> bool {
-        self.env.resolutions.defs.get(def).kind == kind
+        self.env.resolutions.definitions().get(def).kind == kind
     }
 }

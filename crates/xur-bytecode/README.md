@@ -39,7 +39,7 @@ let items = ItemIndex::new(&program);
 
 // One function, as a VM lowers it the first time it is called.
 let resolutions = program.resolutions();
-let root = resolutions.module_defs[program.krate.root.0];
+let root = resolutions.module_def(program.krate.root);
 let name = Symbol::intern("double");
 let Some(Res::Def(DefKind::Fn, double)) = resolutions.lookup(root, Namespace::Value, name)
 else {

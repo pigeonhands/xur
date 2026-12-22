@@ -83,7 +83,12 @@ pub fn members(
 /// The names of the fields of `receiver`.
 pub(crate) fn field_names(env: &Env<'_>, receiver: &Ty) -> Vec<String> {
     match receiver {
-        Ty::Adt { def, .. } if matches!(env.resolutions.defs.get(*def).kind, DefKind::Struct) => {
+        Ty::Adt { def, .. }
+            if matches!(
+                env.resolutions.definitions().get(*def).kind,
+                DefKind::Struct
+            ) =>
+        {
             env.items
                 .named_fields(*def)
                 .unwrap_or(&[])

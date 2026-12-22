@@ -68,7 +68,7 @@ impl Interp<'_> {
             && fields != args.len()
         {
             let program = self.shared.program();
-            let name = program.resolutions().defs.get(ctor).name;
+            let name = program.resolutions().definitions().get(ctor).name;
             return Err(RuntimeError::of_kind(
                 RuntimeErrorKind::Type,
                 format!(

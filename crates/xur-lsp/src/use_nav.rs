@@ -86,7 +86,7 @@ pub fn definition_location(state: &AnalysisState, res: Res) -> Option<Location> 
     if let Res::Def(DefKind::Mod, module_def) = res {
         let resolutions = state.program.resolutions();
         let index = resolutions
-            .module_defs
+            .module_defs()
             .iter()
             .position(|def| *def == module_def)?;
         let module = state.program.krate.modules.get(index)?;

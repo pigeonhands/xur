@@ -103,7 +103,7 @@ pub struct VariantSig {
 /// module, or `None` if there is no such function.
 pub fn fn_signature(program: &Program, index: &ItemIndex, name: &str) -> Option<FnSig> {
     let resolutions = program.resolutions();
-    let root = resolutions.module_defs[program.krate.root.0];
+    let root = resolutions.module_def(program.krate.root);
     let Some(Res::Def(DefKind::Fn, def)) =
         resolutions.lookup(root, Namespace::Value, Symbol::intern(name))
     else {
@@ -158,11 +158,11 @@ impl Sigs<'_> {
                         .map(|args| args.args.as_slice())
                         .unwrap_or_default()
                 };
-                match self.resolutions.res.get(&path.id) {
-                    Some(Res::PrimTy(prim)) => prim_sig(*prim),
-                    Some(&Res::Def(DefKind::Struct, def)) => self.strukt(def),
-                    Some(&Res::Def(DefKind::Enum, def)) => self.enum_sig(def),
-                    Some(&Res::Def(DefKind::NativeType(_), def)) => TypeSig::Native {
+                match self.resolutions.resolution_of(path.id) {
+                    Some(Res::PrimTy(prim)) => prim_sig(prim),
+                    Some(Res::Def(DefKind::Struct, def)) => self.strukt(def),
+                    Some(Res::Def(DefKind::Enum, def)) => self.enum_sig(def),
+                    Some(Res::Def(DefKind::NativeType(_), def)) => TypeSig::Native {
                         def,
                         name: self.resolutions.def_path(def),
                         args: args().iter().map(|ty| self.ty(ty)).collect(),
@@ -217,7 +217,7 @@ impl Sigs<'_> {
         self.seen.push(def);
         let found: Vec<_> = self
             .resolutions
-            .defs
+            .definitions()
             .iter()
             .filter(|(_, data)| data.kind == DefKind::Variant && data.parent == Some(def))
             .map(|(variant, data)| (variant, data.name.to_string(), data.span))

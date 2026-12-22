@@ -51,7 +51,8 @@ let root = program.krate.module(program.krate.root);
 let position = root.ast.span.start + files[0].1.find("shapes::area").unwrap();
 let resolutions = program.resolutions();
 let name = resolutions.name_at(position).unwrap();
-let meaning = resolutions.describe(resolutions.res[&name.id], &program.krate.source_map);
+let res = resolutions.resolution_of(name.id).unwrap();
+let meaning = resolutions.describe(res, &program.krate.source_map);
 assert_eq!(meaning.as_deref(), Some("function shapes::area"));
 
 // The file a `use` loaded, and the files that load a file.

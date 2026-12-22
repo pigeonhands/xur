@@ -41,7 +41,7 @@ fn load(src: &str) -> (Program, Vec<String>) {
 
 fn item(program: &Program, namespace: Namespace, name: &str) -> AttrTarget {
     let resolutions = program.resolutions();
-    let root = resolutions.module_defs[program.krate.root.0];
+    let root = resolutions.module_def(program.krate.root);
     match resolutions.lookup(root, namespace, Symbol::intern(name)) {
         Some(Res::Def(DefKind::Fn | DefKind::Struct, def)) => AttrTarget::Item(def),
         other => panic!("`{name}` is {other:?}"),

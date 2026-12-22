@@ -18,7 +18,7 @@ fn listing(src: &str, name: &str) -> String {
     .unwrap();
     assert!(diags.is_empty(), "{diags:#?}");
     let resolutions = program.resolutions();
-    let root = resolutions.module_defs[program.krate.root.0];
+    let root = resolutions.module_def(program.krate.root);
     let Some(Res::Def(DefKind::Fn, def)) =
         resolutions.lookup(root, Namespace::Value, Symbol::intern(name))
     else {
@@ -41,7 +41,7 @@ fn lower_fn(src: &str, name: &str) -> crate::ir::Function {
     .unwrap();
     assert!(diags.is_empty(), "{diags:#?}");
     let resolutions = program.resolutions();
-    let root = resolutions.module_defs[program.krate.root.0];
+    let root = resolutions.module_def(program.krate.root);
     let Some(Res::Def(DefKind::Fn, def)) =
         resolutions.lookup(root, Namespace::Value, Symbol::intern(name))
     else {
@@ -63,7 +63,7 @@ fn lower_method(src: &str, ty: &str, name: &str) -> crate::ir::Function {
     .unwrap();
     assert!(diags.is_empty(), "{diags:#?}");
     let resolutions = program.resolutions();
-    let root = resolutions.module_defs[program.krate.root.0];
+    let root = resolutions.module_def(program.krate.root);
     let Some(Res::Def(DefKind::Struct | DefKind::Enum, ty_def)) =
         resolutions.lookup(root, Namespace::Type, Symbol::intern(ty))
     else {

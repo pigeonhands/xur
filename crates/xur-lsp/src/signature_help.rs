@@ -88,6 +88,6 @@ fn callee_signature(state: &AnalysisState, callee_end: usize) -> Option<FnSignat
     }
     let resolutions = program.resolutions();
     let name = resolutions.name_at(callee_end)?;
-    let res = *resolutions.res.get(&name.id)?;
+    let res = resolutions.resolution_of(name.id)?;
     hover::fn_signature(res, resolutions, &state.items, &state.registry)
 }

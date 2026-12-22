@@ -115,7 +115,7 @@ impl<'p> Env<'p> {
     pub fn new(program: &'p Program, items: &'p ItemIndex, registry: &'p Registry) -> Self {
         let resolutions = program.resolutions();
         let lang = program.lang_items();
-        let parent = |variant: DefId| resolutions.defs.get(variant).parent;
+        let parent = |variant: DefId| resolutions.definitions().get(variant).parent;
         let mut indexer = Indexer {
             resolutions,
             generics: HashMap::new(),
@@ -127,10 +127,9 @@ impl<'p> Env<'p> {
         }
         let body_of = indexer.bodies.iter().map(|b| (b.def(), *b)).collect();
         let repr_enums = resolutions
-            .repr_values
-            .keys()
-            .filter_map(|&variant| {
-                let def = resolutions.defs.get(variant);
+            .repr_variants()
+            .filter_map(|(variant, _)| {
+                let def = resolutions.definitions().get(variant);
                 match def.kind {
                     DefKind::NativeVariant(id) => Some(ReprEnum::Native(id)),
                     _ => def.parent.map(ReprEnum::Xur),
@@ -143,10 +142,7 @@ impl<'p> Env<'p> {
             registry,
             option: lang.and_then(|lang| parent(lang.some)),
             result: lang.and_then(|lang| parent(lang.ok)),
-            prelude: program
-                .krate
-                .prelude
-                .map(|idx| resolutions.module_defs[idx.0]),
+            prelude: program.krate.prelude.map(|idx| resolutions.module_def(idx)),
             generics: indexer.generics,
             bodies: indexer.bodies,
             body_of,
@@ -162,7 +158,7 @@ impl<'p> Env<'p> {
     /// own, or that of the type it is a function of. `None` for a function
     /// that belongs to no native module, such as an enum's built-in.
     pub fn native_fn_module(&self, id: NativeFnId) -> Option<DefId> {
-        let defs = &self.resolutions.defs;
+        let defs = &self.resolutions.definitions();
         let by_id = self.native_fn_defs.get_or_init(|| {
             defs.iter()
                 .filter_map(|(def, data)| match data.kind {
@@ -184,9 +180,9 @@ impl<'p> Env<'p> {
 
     /// The struct or enum a struct or variant constructs.
     pub fn adt_of(&self, def: DefId) -> Option<DefId> {
-        match self.resolutions.defs.get(def).kind {
+        match self.resolutions.definitions().get(def).kind {
             DefKind::Struct | DefKind::Enum => Some(def),
-            DefKind::Variant => self.resolutions.defs.get(def).parent,
+            DefKind::Variant => self.resolutions.definitions().get(def).parent,
             _ => None,
         }
     }
@@ -296,7 +292,7 @@ impl<'p> Env<'p> {
         generics
             .params
             .iter()
-            .filter_map(|p| self.resolutions.node_defs.get(&p.id).copied())
+            .filter_map(|p| self.resolutions.def_of_node(p.id))
             .collect()
     }
 
@@ -383,7 +379,7 @@ impl<'p> Indexer<'p> {
             .iter()
             .filter_map(|p| {
                 Some(GenericParam {
-                    def: *self.resolutions.node_defs.get(&p.id)?,
+                    def: self.resolutions.def_of_node(p.id)?,
                     default: p.default.as_ref(),
                 })
             })
@@ -394,7 +390,7 @@ impl<'p> Indexer<'p> {
 
 impl<'p> Visitor<'p> for Indexer<'p> {
     fn visit_item(&mut self, item: &'p Item) {
-        let def = self.resolutions.node_defs.get(&item.id).copied();
+        let def = self.resolutions.def_of_node(item.id);
         match &item.kind {
             ItemKind::Fn(func) => {
                 if let Some(def) = def {

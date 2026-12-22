@@ -239,7 +239,7 @@ impl fmt::Display for TyDisplay<'_> {
                 Ok(())
             }
             Ty::Adt { def, args } => {
-                f.write_str(cx.resolutions.defs.get(*def).name.as_str())?;
+                f.write_str(cx.resolutions.definitions().get(*def).name.as_str())?;
                 if !args.is_empty() {
                     f.write_str("<")?;
                     list(f, args)?;
@@ -248,7 +248,7 @@ impl fmt::Display for TyDisplay<'_> {
                 Ok(())
             }
             Ty::Native(id) => f.write_str(&cx.registry.type_name(*id)),
-            Ty::Param(def) => f.write_str(cx.resolutions.defs.get(*def).name.as_str()),
+            Ty::Param(def) => f.write_str(cx.resolutions.definitions().get(*def).name.as_str()),
             Ty::Module => f.write_str("module"),
             Ty::Union(tys) => {
                 for (i, ty) in tys.iter().enumerate() {

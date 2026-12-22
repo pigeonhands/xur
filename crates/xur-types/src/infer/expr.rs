@@ -338,7 +338,7 @@ impl FnCtxt<'_, '_> {
     fn assign(&mut self, place: &Expr, place_ty: &Ty, value_ty: &Ty, value_span: Span) {
         match &place.kind {
             ExprKind::Path(path) => {
-                let Some(&Res::Local(id)) = self.env.resolutions.res.get(&path.id) else {
+                let Some(Res::Local(id)) = self.env.resolutions.resolution_of(path.id) else {
                     return;
                 };
                 if let Some(written) = self.written.get(&id).cloned() {
@@ -468,7 +468,7 @@ impl FnCtxt<'_, '_> {
 
     /// The type of a path used as a value.
     pub fn path_ty(&mut self, path: &Path) -> Ty {
-        let Some(&res) = self.env.resolutions.res.get(&path.id) else {
+        let Some(res) = self.env.resolutions.resolution_of(path.id) else {
             return Ty::Unknown;
         };
         match res {
@@ -533,7 +533,11 @@ impl FnCtxt<'_, '_> {
             Some(xur_resolve::ItemRef::Ctor {
                 data: xur_ast::VariantData::Struct(_),
                 ..
-            }) if matches!(self.env.resolutions.defs.get(def).kind, DefKind::Struct) => {
+            }) if matches!(
+                self.env.resolutions.definitions().get(def).kind,
+                DefKind::Struct
+            ) =>
+            {
                 Ty::Prim(PrimTy::Type)
             }
             _ => ty,
@@ -621,8 +625,8 @@ impl FnCtxt<'_, '_> {
         // A native function with a turbofish but no known return type
         // returns what the turbofish names, as `json::parse::<User>(..)`.
         if let ExprKind::Path(path) = &callee.kind
-            && let Some(&Res::Def(DefKind::NativeFn(id), _)) =
-                self.env.resolutions.res.get(&path.id)
+            && let Some(Res::Def(DefKind::NativeFn(id), _)) =
+                self.env.resolutions.resolution_of(path.id)
         {
             let np = self.fresh_native_params();
             let sig = self.env.native_sig(id, NativeCall::Path, &np);
@@ -649,8 +653,8 @@ impl FnCtxt<'_, '_> {
         // A native enum's variant called as its constructor, as
         // `Protection::Constants(..)`, makes a value of the enum.
         if let ExprKind::Path(path) = &callee.kind
-            && let Some(&Res::Def(DefKind::NativeVariant(id) | DefKind::NativeType(id), _)) =
-                self.env.resolutions.res.get(&path.id)
+            && let Some(Res::Def(DefKind::NativeVariant(id) | DefKind::NativeType(id), _)) =
+                self.env.resolutions.resolution_of(path.id)
         {
             self.check_expr(callee, None);
             self.check_args(args, &[], None, Conv::Native);
@@ -712,7 +716,7 @@ impl FnCtxt<'_, '_> {
         let ExprKind::Path(path) = &callee.kind else {
             return None;
         };
-        match *self.env.resolutions.res.get(&path.id)? {
+        match self.env.resolutions.resolution_of(path.id)? {
             Res::Def(DefKind::Fn, def) => self.checked_params(def),
             Res::Def(DefKind::Variant | DefKind::Struct, def) => match self.env.items.get(def)? {
                 xur_resolve::ItemRef::Ctor {
@@ -742,7 +746,7 @@ impl FnCtxt<'_, '_> {
     }
 
     fn struct_lit_ty(&mut self, lit: &xur_ast::StructExpr) -> Ty {
-        let res = self.env.resolutions.res.get(&lit.path.id).copied();
+        let res = self.env.resolutions.resolution_of(lit.path.id);
         let def = match res {
             Some(Res::Def(DefKind::Struct | DefKind::Variant, def)) => def,
             Some(Res::Def(DefKind::NativeType(id) | DefKind::NativeVariant(id), _)) => {

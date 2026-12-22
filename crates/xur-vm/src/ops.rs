@@ -88,9 +88,8 @@ impl Interp<'_> {
             let program = self.shared.program();
             return program
                 .resolutions()
-                .repr_values
-                .get(&adt.ctor)
-                .map(|&v| Value::int(v));
+                .repr_value_of(adt.ctor)
+                .map(Value::int);
         }
         None
     }

@@ -38,9 +38,8 @@
 //!
 //! // The type of the variable `text`, which the program never writes.
 //! let resolutions = program.resolutions();
-//! let (&binding, _) = resolutions
-//!     .locals
-//!     .iter()
+//! let (binding, _) = resolutions
+//!     .local_bindings()
 //!     .find(|(_, name)| name.name.as_str() == "text")
 //!     .unwrap();
 //! let cx = DisplayCx {

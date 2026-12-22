@@ -36,7 +36,7 @@ impl Interp<'_> {
         Some(AdtInfo {
             name: resolutions.def_path(def),
             ctor: def,
-            is_variant: resolutions.defs.get(def).kind == DefKind::Variant,
+            is_variant: resolutions.definitions().get(def).kind == DefKind::Variant,
             attrs: attrs.to_vec(),
             fields,
         })
@@ -73,7 +73,7 @@ impl Interp<'_> {
                     |param| matches!(param.pat.kind, PatKind::Ident(ident) if ident.name == SpecialIdent::SelfValue.symbol()),
                 ),
                 _ => {
-                    let def_data = resolutions.defs.get(def);
+                    let def_data = resolutions.definitions().get(def);
                     match def_data.kind {
                         DefKind::NativeFn(id) => {
                             let f = registry.function(id);

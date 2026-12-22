@@ -15,7 +15,7 @@ impl Lowerer<'_> {
         let span = pat.span;
         match &pat.kind {
             PatKind::Wild => {}
-            PatKind::Ident(ident) => match self.resolutions.res.get(&pat.id).copied() {
+            PatKind::Ident(ident) => match self.resolutions.resolution_of(pat.id) {
                 Some(Res::Local(binding)) if binding == pat.id => {
                     let reg = self.new_reg();
                     self.emit(
@@ -31,7 +31,7 @@ impl Lowerer<'_> {
                     self.test_ctor(value, ctor, fail, span);
                 }
                 Some(Res::Def(DefKind::NativeVariant(_), def))
-                    if self.resolutions.repr_values.contains_key(&def) =>
+                    if self.resolutions.repr_value_of(def).is_some() =>
                 {
                     self.test_ctor(value, def, fail, span);
                 }
@@ -152,7 +152,7 @@ impl Lowerer<'_> {
     pub(super) fn bind_irrefutable(&mut self, pat: &Pat, value: Reg) {
         // The common case, a plain binding, needs no test or copy.
         if let PatKind::Ident(_) = pat.kind
-            && self.resolutions.res.get(&pat.id) == Some(&Res::Local(pat.id))
+            && self.resolutions.resolution_of(pat.id) == Some(Res::Local(pat.id))
         {
             self.locals.insert(pat.id, value);
             return;
@@ -176,12 +176,12 @@ impl Lowerer<'_> {
     }
 
     fn pat_path(&mut self, path: &Path, value: Reg, fail: BlockId) {
-        match self.resolutions.res.get(&path.id).copied() {
+        match self.resolutions.resolution_of(path.id) {
             Some(Res::Def(DefKind::Variant | DefKind::Struct, ctor)) => {
                 self.test_ctor(value, ctor, fail, path.span);
             }
             Some(Res::Def(DefKind::NativeVariant(_), def))
-                if self.resolutions.repr_values.contains_key(&def) =>
+                if self.resolutions.repr_value_of(def).is_some() =>
             {
                 self.test_ctor(value, def, fail, path.span);
             }
@@ -213,7 +213,7 @@ impl Lowerer<'_> {
     /// otherwise.
     fn tuple_pattern_fits(&mut self, path: &Path, len: usize) -> bool {
         let Some(Res::Def(DefKind::Variant | DefKind::Struct, ctor)) =
-            self.resolutions.res.get(&path.id).copied()
+            self.resolutions.resolution_of(path.id)
         else {
             // `pat_path` has reported it.
             return true;
@@ -230,7 +230,7 @@ impl Lowerer<'_> {
         if declared == len {
             return true;
         }
-        let name = self.resolutions.defs.get(ctor).name;
+        let name = self.resolutions.definitions().get(ctor).name;
         let message = format!("`{name}` has {declared} field(s) but the pattern has {len}");
         self.error(message, path.span);
         false
@@ -262,7 +262,7 @@ impl Lowerer<'_> {
         value: Reg,
         fail: BlockId,
     ) {
-        let declared = match self.resolutions.res.get(&path.id).copied() {
+        let declared = match self.resolutions.resolution_of(path.id) {
             Some(Res::Def(DefKind::Variant | DefKind::Struct, ctor)) => {
                 match self.ctor_shape(ctor) {
                     Some(VariantData::Struct(declared)) => declared,
@@ -314,7 +314,7 @@ impl Lowerer<'_> {
     }
 
     fn is_native_ctor(&self, path: &Path) -> bool {
-        let res = self.resolutions.res.get(&path.id).copied();
+        let res = self.resolutions.resolution_of(path.id);
         res.and_then(|res| self.native_ctor(res)).is_some()
     }
 

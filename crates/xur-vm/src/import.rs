@@ -37,6 +37,6 @@ impl Shared {
                 import.module
             }
         };
-        Ok(self.program().resolutions().module_defs[module.0])
+        Ok(self.program().resolutions().module_def(module))
     }
 }

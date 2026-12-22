@@ -33,7 +33,7 @@ fn a_registered_attribute_parses_and_is_queryable() {
     assert!(diags.is_empty(), "{diags:#?}");
 
     let resolutions = program.resolutions();
-    let root = resolutions.module_defs[program.krate.root.0];
+    let root = resolutions.module_def(program.krate.root);
     let Some(Res::Def(DefKind::Fn, def)) =
         resolutions.lookup(root, Namespace::Value, Symbol::intern("f"))
     else {
@@ -67,7 +67,7 @@ fn inner_attribute_is_collected_on_the_module() {
     assert!(diags.is_empty(), "{diags:#?}");
 
     let resolutions = program.resolutions();
-    let root = resolutions.module_defs[program.krate.root.0];
+    let root = resolutions.module_def(program.krate.root);
     // The marker parses (zero-field struct) and is queryable on the module.
     assert!(
         resolutions
@@ -173,7 +173,7 @@ fn registered_attributes_take_plain_literals_and_lists_on_fields() {
     .unwrap();
     assert!(diags.is_empty(), "{diags:#?}");
     let resolutions = program.resolutions();
-    let root = resolutions.module_defs[program.krate.root.0];
+    let root = resolutions.module_def(program.krate.root);
     let Some(Res::Def(DefKind::Struct, def)) =
         resolutions.lookup(root, Namespace::Type, Symbol::intern("S"))
     else {

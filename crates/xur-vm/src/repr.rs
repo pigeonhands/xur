@@ -35,7 +35,7 @@ impl Interp<'_> {
                         Res::Def(DefKind::Variant, variant) => Some(variant),
                         _ => None,
                     })
-                    .filter(|variant| resolutions.repr_values.contains_key(variant))
+                    .filter(|&variant| resolutions.repr_value_of(variant).is_some())
                     .collect();
                 // Not a repr enum: the usual error.
                 if variants.is_empty() {
@@ -45,7 +45,9 @@ impl Interp<'_> {
                 // has the lowest id, is the one the number stands for.
                 let found = variants
                     .into_iter()
-                    .filter(|variant| i128::from(resolutions.repr_values[variant]) == n.to_i128())
+                    .filter(|&variant| {
+                        resolutions.repr_value_of(variant).map(i128::from) == Some(n.to_i128())
+                    })
                     .min();
                 match found {
                     Some(variant) => Ok(Some(Value::adt(variant, Vec::new()))),
@@ -59,7 +61,7 @@ impl Interp<'_> {
     /// `Enum::Variant`, for messages.
     fn variant_name(&self, variant: DefId) -> String {
         let program = self.shared.program();
-        let defs = &program.resolutions().defs;
+        let defs = &program.resolutions().definitions();
         let data = defs.get(variant);
         match data.parent {
             Some(parent) => format!("{}::{}", defs.get(parent).name, data.name),

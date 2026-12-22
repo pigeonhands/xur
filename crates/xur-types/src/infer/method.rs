@@ -243,7 +243,7 @@ impl FnCtxt<'_, '_> {
         let env = self.env;
         match self.table.shallow(base) {
             Ty::Adt { def, .. } => {
-                matches!(env.resolutions.defs.get(def).kind, DefKind::Struct)
+                matches!(env.resolutions.definitions().get(def).kind, DefKind::Struct)
                     && env
                         .items
                         .fields(def)
@@ -271,7 +271,7 @@ impl FnCtxt<'_, '_> {
         let env = self.env;
         match self.table.shallow(base) {
             Ty::Adt { def, args } => {
-                if !matches!(env.resolutions.defs.get(def).kind, DefKind::Struct) {
+                if !matches!(env.resolutions.definitions().get(def).kind, DefKind::Struct) {
                     return Ty::Unknown;
                 }
                 let fields = env.items.fields(def).unwrap_or(&[]);

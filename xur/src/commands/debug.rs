@@ -84,9 +84,9 @@ fn write_resolutions(
         for name in xur_resolve::names(&module.ast) {
             let position = source_map.describe_pos(name.span);
             let text = source_map.slice(name.span);
-            let meaning = match resolutions.res.get(&name.id) {
-                Some(&Res::Local(id)) if id == name.id => "new local".to_owned(),
-                Some(&res) => resolutions
+            let meaning = match resolutions.resolution_of(name.id) {
+                Some(Res::Local(id)) if id == name.id => "new local".to_owned(),
+                Some(res) => resolutions
                     .describe(res, source_map)
                     .unwrap_or_else(|| "unknown".to_owned()),
                 None => "unresolved".to_owned(),

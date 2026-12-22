@@ -71,8 +71,8 @@ impl Collector<'_> {
         match &pat.kind {
             PatKind::Ident(ident) => {
                 let binds = matches!(
-                    self.state.program.resolutions().res.get(&pat.id),
-                    Some(Res::Local(id)) if *id == pat.id
+                    self.state.program.resolutions().resolution_of(pat.id),
+                    Some(Res::Local(id)) if id == pat.id
                 );
                 if binds
                     && ident.name != SpecialIdent::SelfValue.symbol()
@@ -122,8 +122,8 @@ impl Collector<'_> {
             return Vec::new();
         };
         let state = self.state;
-        match state.program.resolutions().res.get(&path.id) {
-            Some(&Res::Def(DefKind::Fn, def)) => match state.items.get(def) {
+        match state.program.resolutions().resolution_of(path.id) {
+            Some(Res::Def(DefKind::Fn, def)) => match state.items.get(def) {
                 Some(xur_resolve::ItemRef::Fn { item, .. }) => item
                     .decl
                     .inputs
@@ -135,7 +135,7 @@ impl Collector<'_> {
                     .collect(),
                 _ => Vec::new(),
             },
-            Some(&Res::Def(DefKind::NativeFn(id), _)) => {
+            Some(Res::Def(DefKind::NativeFn(id), _)) => {
                 let f = state.registry.function(id);
                 match &f.raw_sig {
                     Some(raw) if f.param_names.is_empty() => {

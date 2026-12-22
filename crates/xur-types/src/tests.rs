@@ -80,10 +80,9 @@ impl Checked {
             .expect("the main file");
         let in_main = |span: xur_span::Span| span.start >= main.start && span.start < main.end();
         let mut ids: Vec<_> = resolutions
-            .locals
-            .iter()
+            .local_bindings()
             .filter(|(_, ident)| ident.name.as_str() == name && in_main(ident.span))
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id)
             .collect();
         assert_eq!(ids.len(), 1, "`{name}` should be bound exactly once");
         ids.remove(0)

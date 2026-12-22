@@ -13,7 +13,7 @@ impl FnCtxt<'_, '_> {
         self.record_pat(pat.id, expected);
         match &pat.kind {
             PatKind::Wild | PatKind::Err => {}
-            PatKind::Ident(_) => match self.env.resolutions.res.get(&pat.id).copied() {
+            PatKind::Ident(_) => match self.env.resolutions.resolution_of(pat.id) {
                 Some(Res::Local(id)) if id == pat.id => {
                     self.locals.insert(pat.id, expected.clone());
                 }
@@ -25,7 +25,7 @@ impl FnCtxt<'_, '_> {
                 self.hint(expected, &ty);
             }
             PatKind::Path(path) => {
-                if let Some(&res) = self.env.resolutions.res.get(&path.id) {
+                if let Some(res) = self.env.resolutions.resolution_of(path.id) {
                     self.check_path_pat(res, expected);
                 }
             }
@@ -105,7 +105,7 @@ impl FnCtxt<'_, '_> {
     /// for positional ones) with their types, once the type it builds is
     /// unified with `expected`.
     fn ctor_fields(&mut self, path: &Path, expected: &Ty) -> Option<Vec<(Option<String>, Ty)>> {
-        let res = self.env.resolutions.res.get(&path.id).copied()?;
+        let res = self.env.resolutions.resolution_of(path.id)?;
         let def: DefId = match res {
             Res::Def(DefKind::Variant | DefKind::Struct, def) => def,
             Res::Def(DefKind::NativeVariant(id), _) => {

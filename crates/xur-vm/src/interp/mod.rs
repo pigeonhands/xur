@@ -1035,7 +1035,7 @@ impl<'s> Interp<'s> {
             Value::Adt(adt) => {
                 let def = self.ctor_facts(adt.ctor).ty;
                 let program = self.shared.program();
-                let name = program.resolutions().defs.get(def).name;
+                let name = program.resolutions().definitions().get(def).name;
                 Some(TypeRef {
                     name: name.to_string(),
                     def: Some(def),

@@ -11,8 +11,8 @@ use crate::state::AnalysisState;
 pub fn definition_span(state: &AnalysisState, res: Res) -> Option<Span> {
     let resolutions = state.program.resolutions();
     match res {
-        Res::Def(_, def_id) => resolutions.defs.get(def_id).span,
-        Res::Local(node_id) => resolutions.locals.get(&node_id).map(|id| id.span),
+        Res::Def(_, def_id) => resolutions.definitions().get(def_id).span,
+        Res::Local(node_id) => resolutions.local_of(node_id).map(|id| id.span),
         Res::PrimTy(_) | Res::TyParamAssoc(..) | Res::Err => None,
     }
 }
@@ -23,7 +23,7 @@ pub fn definition_span(state: &AnalysisState, res: Res) -> Option<Span> {
 pub fn definition_at(state: &AnalysisState, offset: usize) -> Option<Location> {
     let resolutions = state.program.resolutions();
     let name = resolutions.name_at(offset)?;
-    let res = *resolutions.res.get(&name.id)?;
+    let res = resolutions.resolution_of(name.id)?;
     Some(state.location(definition_span(state, res)?))
 }
 
@@ -46,7 +46,7 @@ pub fn references(
     let program = &state.program;
     let resolutions = program.resolutions();
     let name = resolutions.name_at(offset)?;
-    let &target_res = resolutions.res.get(&name.id)?;
+    let target_res = resolutions.resolution_of(name.id)?;
 
     let declaration = definition_span(state, target_res);
     let mut locations = Vec::new();
@@ -55,7 +55,7 @@ pub fn references(
         for candidate in names(&module.ast) {
             // The pattern that binds a variable is a name that resolves to
             // it, and is its declaration.
-            if let Some(&res) = resolutions.res.get(&candidate.id)
+            if let Some(res) = resolutions.resolution_of(candidate.id)
                 && same_target(res, target_res)
                 && Some(candidate.span) != declaration
             {

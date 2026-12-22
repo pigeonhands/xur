@@ -89,16 +89,16 @@ use scope::{Binding, Scope, Vis};
 /// The results of name resolution, keyed by AST node.
 #[derive(Debug)]
 pub struct Resolutions {
-    pub defs: Definitions,
+    pub(crate) defs: Definitions,
     /// What each path and each identifier pattern refers to. A pattern that
     /// binds a variable resolves to [`Res::Local`] of itself.
-    pub res: HashMap<NodeId, Res>,
+    pub(crate) res: HashMap<NodeId, Res>,
     /// The name of each local variable, by the pattern that binds it.
-    pub locals: HashMap<NodeId, Ident>,
+    pub(crate) locals: HashMap<NodeId, Ident>,
     /// The definition created for each item, variant and generic parameter.
-    pub node_defs: HashMap<NodeId, DefId>,
+    pub(crate) node_defs: HashMap<NodeId, DefId>,
     /// The module definition of each loaded file, by [`ModuleIdx`].
-    pub module_defs: Vec<DefId>,
+    pub(crate) module_defs: Vec<DefId>,
     /// File modules whose name is left out of [`Resolutions::def_path`]: the
     /// root module and the prelude.
     unnamed_modules: Vec<DefId>,
@@ -109,7 +109,7 @@ pub struct Resolutions {
     /// Lazy native modules not yet expanded, with their paths.
     lazy_natives: HashMap<DefId, Vec<String>>,
     /// Repr enum variants (native and xur-defined), keyed by their DefId.
-    pub repr_values: HashMap<DefId, i64>,
+    pub(crate) repr_values: HashMap<DefId, i64>,
     /// Parsed values of registered attributes, keyed by the node they are on
     /// and the attribute name. The value is the `#[derive(Facet)]` type the
     /// attribute was registered with, type-erased (downcast via
@@ -178,17 +178,60 @@ impl Resolutions {
         }
     }
 
-    /// Records the parsed value of a registered attribute on `target`.
-    pub fn set_attribute(
-        &mut self,
-        target: AttrTarget,
-        name: Symbol,
-        value: Arc<dyn Any + Send + Sync>,
-    ) {
-        self.attributes
-            .entry(target)
-            .or_default()
-            .insert(name, value);
+    /// Every definition of the program.
+    pub fn definitions(&self) -> &Definitions {
+        &self.defs
+    }
+
+    /// What the path or identifier pattern `node` refers to. A pattern that
+    /// binds a variable resolves to [`Res::Local`] of itself. `None` for a
+    /// node that is neither, and for a name that did not resolve.
+    pub fn resolution_of(&self, node: NodeId) -> Option<Res> {
+        self.res.get(&node).copied()
+    }
+
+    /// The name of the local variable bound by the pattern `binding`.
+    pub fn local_of(&self, binding: NodeId) -> Option<Ident> {
+        self.locals.get(&binding).copied()
+    }
+
+    /// Every local variable: the pattern that binds it and its name.
+    pub fn local_bindings(&self) -> impl Iterator<Item = (NodeId, Ident)> + '_ {
+        self.locals.iter().map(|(&binding, &name)| (binding, name))
+    }
+
+    /// The definition created for the item, variant or generic parameter
+    /// `node`.
+    pub fn def_of_node(&self, node: NodeId) -> Option<DefId> {
+        self.node_defs.get(&node).copied()
+    }
+
+    /// The module definition of the loaded file `module`.
+    ///
+    /// # Panics
+    ///
+    /// If `module` is not a module of the program these resolutions are of.
+    pub fn module_def(&self, module: ModuleIdx) -> DefId {
+        self.module_defs[module.0]
+    }
+
+    /// The module definition of each loaded file, by [`ModuleIdx`].
+    pub fn module_defs(&self) -> &[DefId] {
+        &self.module_defs
+    }
+
+    /// The integer value of the `#[repr(inttype)]` enum variant `variant`,
+    /// native or defined in a script.
+    pub fn repr_value_of(&self, variant: DefId) -> Option<i64> {
+        self.repr_values.get(&variant).copied()
+    }
+
+    /// Every `#[repr(inttype)]` enum variant with its integer value, in no
+    /// particular order.
+    pub fn repr_variants(&self) -> impl Iterator<Item = (DefId, i64)> + '_ {
+        self.repr_values
+            .iter()
+            .map(|(&variant, &value)| (variant, value))
     }
 
     /// The parsed value of attribute `name` on `target`, as its registered
@@ -280,7 +323,7 @@ impl Resolutions {
     /// everywhere by copying it into the prelude scope `prelude` as public.
     /// Used by the REPL so a later entry sees an earlier entry's definitions
     /// unqualified; re-binding a name overwrites the earlier one (shadowing).
-    pub fn promote_to_prelude(&mut self, from: DefId, prelude: DefId) {
+    pub(crate) fn promote_to_prelude(&mut self, from: DefId, prelude: DefId) {
         for ns in [Namespace::Type, Namespace::Value] {
             let entries: Vec<(Symbol, Binding)> = match self.scopes.get(&from) {
                 Some(scope) => scope.iter(ns).collect(),

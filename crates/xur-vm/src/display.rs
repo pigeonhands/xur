@@ -171,7 +171,7 @@ impl Interp<'_> {
             Value::Adt(adt) => {
                 let ty = self.ctor_facts(adt.ctor).ty;
                 let program = self.shared.program();
-                format!("`{}`", program.resolutions().defs.get(ty).name)
+                format!("`{}`", program.resolutions().definitions().get(ty).name)
             }
             Value::Native(object) => format!("`{}`", self.shared.registry.type_name(object.ty)),
             Value::NativeEnum(ne) => format!("`{}`", self.shared.registry.type_name(ne.object.ty)),
@@ -233,7 +233,7 @@ impl Interp<'_> {
         self.shared
             .program()
             .resolutions()
-            .defs
+            .definitions()
             .get(def)
             .name
             .to_string()

@@ -67,8 +67,8 @@ impl Lowerer<'_> {
     fn local_read_by(&self, expr: &Expr) -> Option<NodeId> {
         match &expr.kind {
             ExprKind::Paren(inner) => self.local_read_by(inner),
-            ExprKind::Path(path) => match self.resolutions.res.get(&path.id) {
-                Some(&Res::Local(binding)) => Some(binding),
+            ExprKind::Path(path) => match self.resolutions.resolution_of(path.id) {
+                Some(Res::Local(binding)) => Some(binding),
                 _ => None,
             },
             _ => None,
@@ -91,7 +91,7 @@ impl AssignmentSearch<'_> {
                 self.is_in_local(inner)
             }
             ExprKind::Path(path) => {
-                self.resolutions.res.get(&path.id) == Some(&Res::Local(self.local))
+                self.resolutions.resolution_of(path.id) == Some(Res::Local(self.local))
             }
             _ => false,
         }
