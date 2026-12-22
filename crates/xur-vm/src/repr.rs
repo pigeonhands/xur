@@ -1,5 +1,6 @@
 //! `as` between a `#[repr(..)]` enum and integers: a variant converts to
-//! its discriminant, and an integer to the variant with that value.
+//! its discriminant, and an integer to the first variant declared with
+//! that value.
 
 use xur_bytecode::{PrimTy, RtType};
 use xur_resolve::{DefId, DefKind, Namespace, Res};
@@ -40,9 +41,12 @@ impl Interp<'_> {
                 if variants.is_empty() {
                     return Ok(None);
                 }
+                // Variants may share a value: the one declared first, which
+                // has the lowest id, is the one the number stands for.
                 let found = variants
                     .into_iter()
-                    .find(|variant| i128::from(resolutions.repr_values[variant]) == n.to_i128());
+                    .filter(|variant| i128::from(resolutions.repr_values[variant]) == n.to_i128())
+                    .min();
                 match found {
                     Some(variant) => Ok(Some(Value::adt(variant, Vec::new()))),
                     None => Err(RuntimeError::new(format!("no variant of `{name}` is {n}"))),

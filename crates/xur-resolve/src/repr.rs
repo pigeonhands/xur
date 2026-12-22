@@ -4,13 +4,10 @@
 //! `Variant = value`; everything else looks the result up in
 //! [`Resolutions::repr_values`](crate::Resolutions::repr_values).
 
-use std::collections::HashMap;
-
 use xur_ast::{
     Attribute, BinOpKind, Expr, ExprKind, LitKind, MetaItemInner, MetaItemKind, UnOp, Variant,
 };
 use xur_errors::Diag;
-use xur_span::Span;
 
 /// The integer type an enum is declared to be represented as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,15 +60,15 @@ pub(crate) fn repr_of(attrs: &[Attribute]) -> Option<ReprInt> {
 
 /// The value of each of `variants`, in order, for an enum represented as
 /// `repr`: the one written after `=`, or one more than the variant before
-/// (zero for the first). A variant whose value is wrong has `None` and an
-/// error in `diags`, as do the variants counting on from it.
+/// (zero for the first). Variants may share a value. A variant whose value
+/// is wrong has `None` and an error in `diags`, as do the variants counting
+/// on from it.
 pub(crate) fn variant_values(
     repr: ReprInt,
     variants: &[Variant],
     diags: &mut Vec<Diag>,
 ) -> Vec<Option<i64>> {
     let mut next = Some(0i128);
-    let mut used: HashMap<i128, Span> = HashMap::new();
     let mut values = Vec::with_capacity(variants.len());
     for variant in variants {
         let (value, span) = match &variant.discriminant {
@@ -97,23 +94,6 @@ pub(crate) fn variant_values(
                 );
             }
             fits
-        });
-        let value = value.filter(|&value| match used.get(&value) {
-            Some(&previous) => {
-                diags.push(
-                    Diag::error(
-                        format!("the value `{value}` is given to two variants"),
-                        span,
-                    )
-                    .with_label(span, format!("`{}` is `{value}`", variant.ident.name))
-                    .with_label(previous, "and so is this variant"),
-                );
-                false
-            }
-            None => {
-                used.insert(value, span);
-                true
-            }
         });
         next = value.map(|value| value + 1);
         values.push(value.map(|value| value as i64));

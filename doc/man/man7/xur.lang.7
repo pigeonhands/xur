@@ -142,7 +142,21 @@ every variant is an integer: the value written after
 or one more than the variant before, starting at zero. A value is an
 integer literal or arithmetic on integer literals
 .RB ( "1 << 4" ),
-must fit the integer type, and may be used by one variant only.
+and must fit the integer type.
+.IP
+Variants may share a value:
+.B "#[repr(u8)] enum Key { Enter = 13, Return = 13 }"
+declares two variants that both convert to 13 with
+.BR as .
+They remain different values:
+.B Key::Enter == Key::Return
+is false, and a
+.B match
+arm for one does not match the other. Converting the number back,
+.BR "13 as Key" ,
+gives the variant declared first with that value,
+.BR Key::Enter .
+A number that no variant has is a runtime error.
 .TP
 .BI "impl " Type " { " functions " }"
 Functions of a struct or enum. A function whose first parameter is

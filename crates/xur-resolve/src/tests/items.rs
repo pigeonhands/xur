@@ -87,7 +87,15 @@ fn repr_enum_variants_count_on_from_the_value_before() {
 }
 
 #[test]
-fn repr_enum_values_must_fit_be_distinct_and_be_integers() {
+fn repr_enum_variants_may_share_a_value() {
+    assert_eq!(
+        variant_values("#[repr(u8)] enum E { A = 1, B = 1, C, D = 0, F }"),
+        (vec![Some(1), Some(1), Some(2), Some(0), Some(1)], vec![])
+    );
+}
+
+#[test]
+fn repr_enum_values_must_fit_and_be_integers() {
     let does_not_fit =
         |value: &str, ty: &str| format!("the value `{value}` does not fit this `{ty}` enum");
     assert_eq!(
@@ -111,13 +119,6 @@ fn repr_enum_values_must_fit_be_distinct_and_be_integers() {
         (
             vec![Some(i64::MAX), None],
             vec![does_not_fit("9223372036854775808", "i64")]
-        )
-    );
-    assert_eq!(
-        variant_values("#[repr(u8)] enum E { A = 1, B = 0, C }"),
-        (
-            vec![Some(1), Some(0), None],
-            vec!["the value `1` is given to two variants".to_owned()]
         )
     );
     let not_an_integer = "a variant's value must be an integer".to_owned();

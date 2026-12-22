@@ -83,3 +83,54 @@ fn compiled_code_converts_the_same() {
     );
     assert_eq!(run(&src), Ok("2 true\n".into()));
 }
+
+#[test]
+fn variants_may_share_a_value() {
+    let src = |body: &str| {
+        format!(
+            "#[repr(u8)]
+             enum Key {{ Enter = 13, Return = 13, Space = 32, Blank = 32, Gap = 32 }}
+             fn name(key: Key) -> str {{
+                 match key {{
+                     Key::Enter => \"enter\",
+                     Key::Return => \"return\",
+                     Key::Space => \"space\",
+                     Key::Blank => \"blank\",
+                     Key::Gap => \"gap\",
+                 }}
+             }}
+             fn main() {{ {body} }}"
+        )
+    };
+    // Each converts to the shared number.
+    assert_eq!(
+        run(&src(
+            "std::io::println(\"{} {} {}\", Key::Enter as u8, Key::Return as u8, Key::Gap as u8);"
+        )),
+        Ok("13 13 32\n".into())
+    );
+    // The number converts to the variant declared first with it.
+    assert_eq!(
+        run(&src(
+            "std::io::println(\"{} {}\", name(13 as Key), name(32 as Key));"
+        )),
+        Ok("enter space\n".into())
+    );
+    // The variants stay different values: each is itself in a `match` and
+    // equal only to itself.
+    assert_eq!(
+        run(&src("std::io::println(
+                 \"{} {} {} {} {}\",
+                 name(Key::Return),
+                 Key::Enter == Key::Return,
+                 Key::Return == Key::Return,
+                 Key::Enter as u8 == Key::Return as u8,
+                 (Key::Return as u8) as Key == Key::Enter,
+             );")),
+        Ok("return false true true true\n".into())
+    );
+    assert_eq!(
+        run(&src("33 as Key;")),
+        Err("no variant of `Key` is 33".into())
+    );
+}
