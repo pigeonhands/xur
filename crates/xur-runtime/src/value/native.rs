@@ -110,6 +110,29 @@ impl NativeObject {
     pub fn with_peek<R>(&self, f: impl FnOnce(Peek<'_, 'static>) -> R) -> R {
         f(lock(&self.value).peek())
     }
+
+    /// Calls `f` with a [`Peek`] over each of two different objects' values.
+    /// The objects are locked in the order of their addresses, whichever way
+    /// round they are passed, so two threads working on the same pair never
+    /// wait on each other.
+    pub(crate) fn with_peek_pair<R>(
+        left: &Self,
+        right: &Self,
+        f: impl FnOnce(Peek<'_, 'static>, Peek<'_, 'static>) -> R,
+    ) -> R {
+        debug_assert!(
+            !std::ptr::eq(left, right),
+            "one object can't be locked twice"
+        );
+        let (left_value, right_value) = if std::ptr::from_ref(left) < std::ptr::from_ref(right) {
+            let left_value = lock(&left.value);
+            (left_value, lock(&right.value))
+        } else {
+            let right_value = lock(&right.value);
+            (lock(&left.value), right_value)
+        };
+        f(left_value.peek(), right_value.peek())
+    }
 }
 
 impl fmt::Debug for NativeObject {

@@ -16,30 +16,65 @@ impl Interp<'_> {
     }
 
     fn repr(&self, value: &Value) -> String {
-        let list = |items: &[Value]| {
-            let items: Vec<_> = items.iter().map(|item| self.repr(item)).collect();
+        self.repr_within(value, &mut Vec::new())
+    }
+
+    /// `value` as it would be written. `showing` holds the lists and maps (by
+    /// address) this value is being shown inside of: lists and maps are
+    /// shared and mutable, so one can contain itself, and where it comes up
+    /// again inside itself it is shown as `[...]` or `#{...}`.
+    fn repr_within(&self, value: &Value, showing: &mut Vec<usize>) -> String {
+        fn joined(interp: &Interp<'_>, items: &[Value], showing: &mut Vec<usize>) -> String {
+            let items: Vec<_> = items
+                .iter()
+                .map(|item| interp.repr_within(item, showing))
+                .collect();
             items.join(", ")
-        };
+        }
         match value {
             Value::Unit => "()".to_owned(),
             Value::Bool(b) => b.to_string(),
             Value::Int(i) => i.to_string(),
             Value::Float(f) => f.to_string(),
             Value::Str(s) => format!("{s:?}"),
-            Value::Tuple(items) if items.len() == 1 => format!("({},)", self.repr(&items[0])),
-            Value::Tuple(items) => format!("({})", list(items)),
-            Value::List(items) => format!("[{}]", list(&lock(items))),
+            Value::Tuple(items) if items.len() == 1 => {
+                format!("({},)", self.repr_within(&items[0], showing))
+            }
+            Value::Tuple(items) => format!("({})", joined(self, items, showing)),
+            Value::List(list) => {
+                let address = std::sync::Arc::as_ptr(list) as usize;
+                if showing.contains(&address) {
+                    return "[...]".to_owned();
+                }
+                // Copied out, so the list isn't locked while its items (which
+                // may be the list again) are shown.
+                let items = lock(list).items.clone();
+                showing.push(address);
+                let shown = format!("[{}]", joined(self, &items, showing));
+                showing.pop();
+                shown
+            }
             Value::Map(map) => {
+                let address = std::sync::Arc::as_ptr(map) as usize;
+                if showing.contains(&address) {
+                    return "#{...}".to_owned();
+                }
                 let entries: Vec<_> = map
                     .iter()
-                    .map(|entry| {
+                    .map(|entry| (entry.key().0.clone(), entry.value().clone()))
+                    .collect();
+                showing.push(address);
+                let entries: Vec<_> = entries
+                    .iter()
+                    .map(|(key, value)| {
                         format!(
                             "{}: {}",
-                            self.repr(&entry.key().0),
-                            self.repr(entry.value())
+                            self.repr_within(key, showing),
+                            self.repr_within(value, showing)
                         )
                     })
                     .collect();
+                showing.pop();
                 format!("#{{{}}}", entries.join(", "))
             }
             Value::Bytes(bytes) => format!("b\"{}\"", lock(bytes).escape_ascii()),
@@ -52,11 +87,13 @@ impl Interp<'_> {
                     let fields: Vec<_> = names
                         .iter()
                         .zip(&adt.fields)
-                        .map(|(name, value)| format!("{name}: {}", self.repr(value)))
+                        .map(|(name, value)| {
+                            format!("{name}: {}", self.repr_within(value, showing))
+                        })
                         .collect();
                     format!("{name} {{ {} }}", fields.join(", "))
                 } else {
-                    format!("{name}({})", list(&adt.fields))
+                    format!("{name}({})", joined(self, &adt.fields, showing))
                 }
             }
             Value::Record(record) => {
@@ -76,8 +113,8 @@ impl Interp<'_> {
                     .fields
                     .iter()
                     .map(|(field, value)| match is_tuple {
-                        true => self.repr(value),
-                        false => format!("{field}: {}", self.repr(value)),
+                        true => self.repr_within(value, showing),
+                        false => format!("{field}: {}", self.repr_within(value, showing)),
                     })
                     .collect();
                 match (name.is_empty(), fields.is_empty(), is_tuple) {
@@ -103,8 +140,8 @@ impl Interp<'_> {
                         .fields
                         .iter()
                         .map(|(f, v)| match is_tuple {
-                            true => self.repr(v),
-                            false => format!("{f}: {}", self.repr(v)),
+                            true => self.repr_within(v, showing),
+                            false => format!("{f}: {}", self.repr_within(v, showing)),
                         })
                         .collect();
                     if is_tuple {

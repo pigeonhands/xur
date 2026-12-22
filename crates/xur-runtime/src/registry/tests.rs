@@ -481,3 +481,27 @@ fn every_change_advances_the_epoch() {
     registry.module("m").function("f", |x: i64| x);
     assert!(registry.epoch() > before);
 }
+
+#[test]
+fn comparing_two_objects_in_opposite_orders_on_two_threads_finishes() {
+    let registry = std::sync::Arc::new(registry());
+    let ty = registry.type_of_shape(Point::SHAPE).unwrap();
+    let object = || std::sync::Arc::new(NativeObject::new(ty, Point { x: 1.0, y: 2.0 }));
+    let (left, right) = (object(), object());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    for (a, b) in [(left.clone(), right.clone()), (right, left)] {
+        let registry = std::sync::Arc::clone(&registry);
+        let sender = sender.clone();
+        std::thread::spawn(move || {
+            for _ in 0..20_000 {
+                assert!(registry.native_eq(&a, &b));
+            }
+            let _ = sender.send(());
+        });
+    }
+    for _ in 0..2 {
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("both threads finished");
+    }
+}

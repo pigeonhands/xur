@@ -9,6 +9,7 @@ use crate::Vm;
 
 mod builtin_type_names;
 mod callbacks;
+mod cycles;
 mod repr_casts;
 mod typed_lists;
 

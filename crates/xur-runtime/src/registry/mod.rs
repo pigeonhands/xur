@@ -469,7 +469,7 @@ impl Registry {
         if std::ptr::eq(a, b) {
             return true;
         }
-        a.with_peek(|a| b.with_peek(|b| a == b))
+        NativeObject::with_peek_pair(a, b, |a, b| a == b)
     }
 
     /// A native object of the type registered for `T`, holding `value` and

@@ -31,10 +31,11 @@ pub fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Locks two shared values for reading without cloning. When they are the same
-/// value (aliased `Arc` — e.g. `xs.zip(xs)`), locks it once and hands the single
-/// guard to both sides; otherwise locks each. This avoids the deadlock a plain
-/// double `lock` of the same non-reentrant `Mutex` would hit.
+/// Locks two shared values and calls `f` with both. When they are the same
+/// value (an aliased `Arc`, as in `xs.zip(xs)`), it is locked once and `f`
+/// gets it for both sides. Otherwise the two are locked in the order of their
+/// addresses, whichever way round they are passed, so two threads working on
+/// the same pair never wait on each other.
 pub fn with_pair<T: ?Sized, R>(
     a: &Arc<Mutex<T>>,
     b: &Arc<Mutex<T>>,
@@ -43,12 +44,17 @@ pub fn with_pair<T: ?Sized, R>(
     if Arc::ptr_eq(a, b) {
         let g = lock(a);
         f(&g, &g)
-    } else {
+    } else if Arc::as_ptr(a).cast::<()>() < Arc::as_ptr(b).cast::<()>() {
         let ga = lock(a);
         let gb = lock(b);
         f(&ga, &gb)
+    } else {
+        let gb = lock(b);
+        let ga = lock(a);
+        f(&ga, &gb)
     }
 }
+
 #[derive(Debug, Clone)]
 pub enum Value {
     /// `()`, the value of expressions that produce nothing.
