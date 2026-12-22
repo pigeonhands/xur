@@ -6,6 +6,16 @@ use crate::ctor_facts::TryRole;
 use crate::method_cache::Callee;
 use xur_resolve::NativeTypeId;
 
+/// The error for a `match` none of whose arms matched.
+pub(super) fn no_pattern_matched() -> RuntimeError {
+    RuntimeError::of_kind(RuntimeErrorKind::NoMatch, "no pattern matched the value")
+}
+
+/// The error for running code the program says is never reached.
+pub(super) fn reached_unreachable() -> RuntimeError {
+    RuntimeError::new("reached code that should be unreachable")
+}
+
 impl Interp<'_> {
     pub(super) fn run_frame(&mut self, frame: &mut Frame<'_>) -> RunResult<Value> {
         let function = frame.function;
@@ -80,18 +90,8 @@ impl Interp<'_> {
                         None => *done,
                     }
                 }
-                Terminator::NoMatch => {
-                    let error = RuntimeError::of_kind(
-                        RuntimeErrorKind::NoMatch,
-                        "no pattern matched the value",
-                    );
-                    return Err(error.at(span));
-                }
-                Terminator::Unreachable => {
-                    return Err(
-                        RuntimeError::new("reached code that should be unreachable").at(span)
-                    );
-                }
+                Terminator::NoMatch => return Err(no_pattern_matched().at(span)),
+                Terminator::Unreachable => return Err(reached_unreachable().at(span)),
             };
             // A jump backwards is a loop going round: the place a program
             // that never calls anything can still be stopped.

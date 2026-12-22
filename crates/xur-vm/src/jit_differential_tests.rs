@@ -1,7 +1,7 @@
 //! Differential tests for the JIT: each program runs twice, once with its
 //! `#[jit(always)]` functions (and any hot closure) compiled and once with
 //! nothing compiled (`#![disable_jit]`), and must print the same output and
-//! raise the same error.
+//! raise the same error: its message, its kind, and the source it points at.
 //!
 //! Each case also names the functions that must compile, so a silent fallback
 //! to the interpreter can't make a case pass without testing the JIT.
@@ -32,8 +32,17 @@ impl Write for Output {
 /// raised), and the JIT's decisions as `name compiled` / `name fallback: why`.
 struct RunOutcome {
     printed: String,
-    error: Option<String>,
+    error: Option<Raised>,
     events: Vec<String>,
+}
+
+/// An error `main` raised, as a run is compared by.
+#[derive(Debug, PartialEq)]
+struct Raised {
+    message: String,
+    kind: xur_runtime::RuntimeErrorKind,
+    /// Where it happened, as `file:line:col`, and the source text there.
+    place: Option<(String, String)>,
 }
 
 /// Runs the program made of `files`, the first being the one with `main`,
@@ -81,7 +90,20 @@ fn run_files_here(files: &[(String, String)]) -> RunOutcome {
             .unwrap()
             .push(format!("{} {tag}", event.name));
     }));
-    let error = vm.run_main().err().map(|e| e.into_message());
+    let error = vm.run_main().err().map(|error| {
+        let program = vm.program();
+        let source_map = &program.krate.source_map;
+        Raised {
+            kind: error.kind(),
+            place: error.span().map(|span| {
+                (
+                    source_map.describe_pos(span),
+                    source_map.slice(span).to_owned(),
+                )
+            }),
+            message: error.into_message(),
+        }
+    });
     let printed = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
     let events = events.lock().unwrap().clone();
     RunOutcome {
@@ -106,12 +128,14 @@ fn same_compiled_and_interpreted_files(files: &[(&str, &str)], must_compile: &[&
         .collect();
     let compiled = run_files(&as_written);
     // `#![disable_jit]` also stops hot closures and functions compiling.
+    // Neither edit moves anything to another line or column (but on the
+    // first line), so both runs name the same places.
     let never_compiled: Vec<(&str, String)> = files
         .iter()
         .enumerate()
         .map(|(index, (path, src))| {
-            let src = src.replace("#[jit(always)]", "#[jit(never)]");
-            let prefix = if index == 0 { "#![disable_jit]\n" } else { "" };
+            let src = src.replace("#[jit(always)]", "#[jit(never)] ");
+            let prefix = if index == 0 { "#![disable_jit]" } else { "" };
             (*path, format!("{prefix}{src}"))
         })
         .collect();

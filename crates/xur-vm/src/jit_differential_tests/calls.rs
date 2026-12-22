@@ -162,3 +162,53 @@ fn a_direct_call_into_another_module_imports_relative_to_it() {
     let printed = same_compiled_and_interpreted_files(&files, &["f"]);
     assert_eq!(printed, "7\n");
 }
+
+// ---- where an error points -------------------------------------------------
+
+differential!(
+    a_wrong_argument_points_at_the_parameter,
+    ["f"],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(s: str) -> i64 { 1 }
+    fn main() { let g = f; std::io::println("{}", g(5)); }"#
+);
+
+differential!(
+    a_wrong_argument_of_a_direct_call_points_at_the_parameter,
+    ["f"],
+    "",
+    r#"
+    fn h(s: str) -> i64 { 1 }
+    #[jit(always)]
+    fn f(x: _) -> i64 { h(x) }
+    fn main() { std::io::println("{}", f(5)); }"#
+);
+
+differential!(
+    an_error_in_a_callee_points_into_the_callee,
+    ["f"],
+    "",
+    r#"
+    fn divide(a: i64, b: i64) -> i64 { a / b }
+    #[jit(always)]
+    fn f(a: i64) -> i64 {
+        let zero = a - a;
+        divide(a, zero)
+    }
+    fn main() { std::io::println("{}", f(5)); }"#
+);
+
+differential!(
+    a_failed_match_points_at_the_match,
+    ["f"],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(xs: [i64]) -> i64 {
+        let [a, b] = xs;
+        a + b
+    }
+    fn main() { std::io::println("{}", f([1, 2, 3])); }"#
+);

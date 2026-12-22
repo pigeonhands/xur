@@ -63,7 +63,7 @@ use cranelift_module::{Module, default_libcall_names};
 use thiserror::Error;
 use xur_bytecode::{Function, RtType};
 
-pub use abi::{AbiTy, Helper, ScalarConst, UNTYPED_INT_TAG};
+pub use abi::{AbiTy, Helper, Raised, ScalarConst, UNTYPED_INT_TAG};
 pub use event::{JitEmitter, JitEvent, JitEventSink, JitOutcome};
 pub use reject::Reject;
 
@@ -734,9 +734,16 @@ mod tests {
     // These arithmetic tests never hit the error path (proven against a real
     // `RunResult` in `xur-vm`) and pass a null interp, so the raise/enter/exit
     // stubs must not touch their pointers; `enter` returns 1 so the body runs.
-    extern "C" fn test_raise(_out: *mut u8, _ptr: *const u8, _len: usize) {}
-    extern "C" fn test_raise_int(_out: *mut u8, _ptr: *const u8, _len: usize, _n: i64) {}
-    extern "C" fn test_raise_cast(_out: *mut u8, _tag: u32, _n: i64, _signed: u8) {}
+    extern "C" fn test_raise(_interp: *mut u8, _out: *mut u8, _error: u32, _n: i64, _detail: u32) {}
+    extern "C" fn test_error_at(_out: *mut u8, _start: i64, _end: i64) {}
+    extern "C" fn test_raise_cast(
+        _interp: *mut u8,
+        _out: *mut u8,
+        _tag: u32,
+        _n: i64,
+        _signed: u8,
+    ) {
+    }
     extern "C" fn test_enter(_interp: *mut u8, _err_out: *mut u8) -> u8 {
         1
     }
@@ -773,7 +780,7 @@ mod tests {
                 (Helper::RegI64.name(), test_reg_i64 as *const u8),
                 (Helper::ReturnInt.name(), test_return_int as *const u8),
                 (Helper::Raise.name(), test_raise as *const u8),
-                (Helper::RaiseInt.name(), test_raise_int as *const u8),
+                (Helper::ErrorAt.name(), test_error_at as *const u8),
                 (Helper::RaiseCast.name(), test_raise_cast as *const u8),
                 (Helper::Enter.name(), test_enter as *const u8),
                 (Helper::Exit.name(), test_exit as *const u8),

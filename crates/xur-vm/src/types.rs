@@ -52,7 +52,7 @@ impl Interp<'_> {
     }
 
     /// "expected `ty`, found …" for a `value` that isn't a `ty`.
-    fn type_error(&self, value: &Value, ty: &RtType) -> RuntimeError {
+    pub(crate) fn type_error(&self, value: &Value, ty: &RtType) -> RuntimeError {
         let found = match value {
             Value::Int(i) if matches!(ty, RtType::Prim(PrimTy::Int(_))) => i.to_string(),
             Value::List(list) if self.list_elem(list) == ListElem::Untyped => {

@@ -46,7 +46,7 @@ pub(crate) fn build_wrapper(
         // Run each parameter's check on the frame, as the interpreter does on
         // entry (retyping an int, coercing a record); a failure returns its
         // error, already written to `out`.
-        for &(reg, ty) in &analysis.param_checks.entry {
+        for &(reg, ty, span) in &analysis.param_checks.entry {
             let reg_v = b.ins().iconst(types::I32, reg as i64);
             let ty_v = b.ins().iconst(ptr, param_types[ty] as i64);
             let call = b.ins().call(
@@ -58,6 +58,11 @@ pub(crate) fn build_wrapper(
             let failed = b.create_block();
             b.ins().brif(ok, checked, &[], failed, &[]);
             b.switch_to_block(failed);
+            // The error is the parameter's own check's, as when interpreted.
+            let start = b.ins().iconst(types::I64, span.start as i64);
+            let end = b.ins().iconst(types::I64, span.end as i64);
+            b.ins()
+                .call(helpers.get(Helper::ErrorAt), &[out, start, end]);
             b.ins().return_(&[]);
             b.switch_to_block(checked);
         }

@@ -302,3 +302,15 @@ differential!(
         std::io::println("{} {} {} {} {}", f(ten), g(one, 10), h(low, two), k(ten), 1 << ten);
     }"#
 );
+differential!(
+    a_shift_by_a_huge_unsigned_count_raises,
+    ["f"],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(x: i64, n: u64) -> i64 { x << n }
+    fn main() {
+        let huge: u64 = 18446744073709551615;
+        std::io::println("{}", f(1, huge));
+    }"#
+);

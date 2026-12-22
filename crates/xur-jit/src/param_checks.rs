@@ -21,6 +21,7 @@
 use std::collections::HashMap;
 
 use xur_bytecode::{Function, InstKind, RtType};
+use xur_span::Span;
 
 use crate::FnSource;
 use crate::analysis::{NativeTy, checks_heap_type, native_ty};
@@ -28,8 +29,8 @@ use crate::analysis::{NativeTy, checks_heap_type, native_ty};
 /// How a direct call passes its arguments.
 pub(crate) enum CallArgs {
     /// Call the callee's compiled body directly, first checking each listed
-    /// `(argument register, pinned type)`.
-    Direct(Vec<(u32, usize)>),
+    /// `(argument register, pinned type, span of the callee's own check)`.
+    Direct(Vec<(u32, usize, Span)>),
     /// Call through the callee's wrapper, which checks (and may coerce) every
     /// parameter: some argument may need a coercion.
     ViaWrapper,
@@ -39,8 +40,9 @@ pub(crate) enum CallArgs {
 /// into [`ParamChecks::pinned`], which the compiler keeps alive for the code.
 #[derive(Default)]
 pub(crate) struct ParamChecks {
-    /// Each typed parameter's `(register, pinned type)`, checked by the wrapper.
-    pub(crate) entry: Vec<(u32, usize)>,
+    /// Each typed parameter's `(register, pinned type, span of its check)`,
+    /// checked by the wrapper.
+    pub(crate) entry: Vec<(u32, usize, Span)>,
     /// How many leading instructions of the entry block are those checks, which
     /// the body skips.
     pub(crate) entry_count: usize,
@@ -59,8 +61,8 @@ impl ParamChecks {
 }
 
 /// The leading `check rN: T` instructions of `function`'s entry block that
-/// check a parameter, as `(register, type)`.
-pub(crate) fn entry_checks(function: &Function) -> Vec<(u32, &RtType)> {
+/// check a parameter, as `(register, type, span of the check)`.
+pub(crate) fn entry_checks(function: &Function) -> Vec<(u32, &RtType, Span)> {
     let Some(entry) = function.blocks.first() else {
         return Vec::new();
     };
@@ -72,7 +74,9 @@ pub(crate) fn entry_checks(function: &Function) -> Vec<(u32, &RtType)> {
                 value,
                 ty,
                 coerce: false,
-            } if (value.0 as usize) < crate::analysis::inputs(function) => Some((value.0, ty)),
+            } if (value.0 as usize) < crate::analysis::inputs(function) => {
+                Some((value.0, ty, inst.span))
+            }
             _ => None,
         })
         .collect()
@@ -89,9 +93,9 @@ pub(crate) fn plan(
     let entry = entry_checks(function);
     checks.entry_count = entry.len();
     let declared = crate::static_types::declared_types(function, source, captures);
-    for (reg, ty) in entry {
+    for (reg, ty, span) in entry {
         let pinned = checks.pin(ty);
-        checks.entry.push((reg, pinned));
+        checks.entry.push((reg, pinned, span));
     }
     for (block_index, block) in function.blocks.iter().enumerate() {
         for (inst_index, inst) in block.insts.iter().enumerate() {
@@ -117,7 +121,7 @@ fn call_args(
     checks: &mut ParamChecks,
 ) -> CallArgs {
     let mut arg_checks = Vec::new();
-    for (param, ty) in entry_checks(callee) {
+    for (param, ty, span) in entry_checks(callee) {
         let Some(arg) = args.get(param as usize) else {
             continue;
         };
@@ -137,7 +141,7 @@ fn call_args(
             return CallArgs::ViaWrapper;
         }
         let pinned = checks.pin(ty);
-        arg_checks.push((arg.0, pinned));
+        arg_checks.push((arg.0, pinned, span));
     }
     CallArgs::Direct(arg_checks)
 }

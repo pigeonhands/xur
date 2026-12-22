@@ -31,7 +31,7 @@ fn index_error(message: String) -> RuntimeError {
 }
 
 /// The error for `/` or `%` by zero.
-fn division_by_zero() -> RuntimeError {
+pub(crate) fn division_by_zero() -> RuntimeError {
     RuntimeError::of_kind(RuntimeErrorKind::Arithmetic, "attempt to divide by zero")
 }
 
@@ -368,13 +368,16 @@ fn float_arith(op: BinOpKind, a: FloatValue, b: FloatValue) -> RunResult<FloatVa
     })
 }
 
+/// The error for a shift by `count`, which is negative or too large.
+pub(crate) fn invalid_shift_amount(count: IntValue) -> RuntimeError {
+    RuntimeError::of_kind(
+        RuntimeErrorKind::Arithmetic,
+        format!("invalid shift amount: {count}"),
+    )
+}
+
 fn shift_amount(a: IntValue, b: IntValue) -> RunResult<u32> {
-    let count = b.to_u32().ok_or_else(|| {
-        RuntimeError::of_kind(
-            RuntimeErrorKind::Arithmetic,
-            format!("invalid shift amount: {b}"),
-        )
-    })?;
+    let count = b.to_u32().ok_or_else(|| invalid_shift_amount(b))?;
     // Mask the count to the left operand's bit width, as Rust's wrapping shifts do.
     Ok(count % (a.width() as u32 * 8))
 }

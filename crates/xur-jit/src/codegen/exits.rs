@@ -20,15 +20,32 @@ pub(super) fn emit_capture_writeback(b: &mut FunctionBuilder, ctx: InnerCtx<'_>)
     );
 }
 
-/// Emits the error-propagation tail: decrement the depth counter and return
-/// `(ok = 0, value = <typed zero>)`. The error itself is already in `err_out`;
-/// the value is unused by callers but must match the signature's return type.
+/// Ends the current block by leaving the function with the error already
+/// in `err_out`, which happened at the instruction being lowered
+/// ([`InnerCtx::span`]): a jump to the function's one error block (see
+/// [`emit_error_block`]).
 pub(super) fn emit_error_return(b: &mut FunctionBuilder, ctx: InnerCtx<'_>) {
-    // The interpreter keeps a closure's assigned captures when it raises too.
+    let start = b.ins().iconst(types::I64, ctx.span.start as i64);
+    let end = b.ins().iconst(types::I64, ctx.span.end as i64);
+    b.ins().jump(ctx.error_block, &[start.into(), end.into()]);
+}
+
+/// Builds the block every error leaves the function through. Its two
+/// parameters are the span of the instruction that failed, which the error
+/// takes as its place unless a callee already gave it one (as the interpreter
+/// does on its way out of each instruction). Then it leaves as a return does:
+/// stores a closure's assigned captures back (the interpreter keeps them when
+/// it raises too), drops every live owned slot (the slot of a call that is
+/// itself raising never had its bit set, so nothing is dropped twice), lowers
+/// the depth counter and returns `(ok = 0, value)`, the value a zero of the
+/// signature's type that no caller reads.
+pub(super) fn emit_error_block(b: &mut FunctionBuilder, ctx: InnerCtx<'_>) {
+    b.switch_to_block(ctx.error_block);
+    let start = b.append_block_param(ctx.error_block, types::I64);
+    let end = b.append_block_param(ctx.error_block, types::I64);
+    b.ins()
+        .call(ctx.helper(Helper::ErrorAt), &[ctx.err_out, start, end]);
     emit_capture_writeback(b, ctx);
-    // A raise is an exit too: drop every live owned-heap slot first. The slot of
-    // a method call that is itself raising never had its bit set, so it isn't
-    // among them (no double drop).
     emit_drop_values(b, ctx);
     b.ins().call(ctx.helper(Helper::Exit), &[ctx.interp]);
     let ok = b.ins().iconst(types::I8, 0);
@@ -45,24 +62,20 @@ pub(super) fn emit_drop_values(b: &mut FunctionBuilder, ctx: InnerCtx<'_>) {
     }
 }
 
-/// Emits a call to the raise helper with `msg` (a `&'static str` whose bytes
-/// live in this crate's rodata, so its address stays valid for the process).
-pub(super) fn emit_raise(b: &mut FunctionBuilder, ctx: InnerCtx<'_>, msg: &'static str) {
-    let ptr = b.ins().iconst(ctx.ptr_ty, msg.as_ptr() as usize as i64);
-    let len = b.ins().iconst(ctx.ptr_ty, msg.len() as i64);
-    b.ins()
-        .call(ctx.helper(Helper::Raise), &[ctx.err_out, ptr, len]);
-}
-
-/// Like [`emit_raise`], but the helper appends `": {n}"` to the message.
-pub(super) fn emit_raise_int(
+/// Emits a call to the raise helper for `error`, with the `value` and
+/// `detail` it takes (see [`Raised`]).
+pub(super) fn emit_raise(
     b: &mut FunctionBuilder,
     ctx: InnerCtx<'_>,
-    msg: &'static str,
-    n: Value,
+    error: Raised,
+    value: Option<Value>,
+    detail: u32,
 ) {
-    let ptr = b.ins().iconst(ctx.ptr_ty, msg.as_ptr() as usize as i64);
-    let len = b.ins().iconst(ctx.ptr_ty, msg.len() as i64);
-    b.ins()
-        .call(ctx.helper(Helper::RaiseInt), &[ctx.err_out, ptr, len, n]);
+    let error = b.ins().iconst(types::I32, error as u32 as i64);
+    let value = value.unwrap_or_else(|| b.ins().iconst(types::I64, 0));
+    let detail = b.ins().iconst(types::I32, detail as i64);
+    b.ins().call(
+        ctx.helper(Helper::Raise),
+        &[ctx.interp, ctx.err_out, error, value, detail],
+    );
 }

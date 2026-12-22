@@ -88,7 +88,7 @@ pub(super) fn emit_int_cast(
     let signed = b.ins().iconst(types::I8, src_ty.is_signed() as i64);
     b.ins().call(
         ctx.helper(Helper::RaiseCast),
-        &[ctx.err_out, tag, src_bits, signed],
+        &[ctx.interp, ctx.err_out, tag, src_bits, signed],
     );
     emit_error_return(b, ctx);
 
@@ -197,16 +197,6 @@ pub(super) fn emit_float_binary(
     }
 }
 
-/// The error the interpreter raises when an ordered comparison hits a NaN.
-pub(super) fn float_cmp_msg(op: BinOpKind) -> &'static str {
-    match op {
-        BinOpKind::Lt => "cannot apply `<` to float and float",
-        BinOpKind::Le => "cannot apply `<=` to float and float",
-        BinOpKind::Gt => "cannot apply `>` to float and float",
-        _ => "cannot apply `>=` to float and float",
-    }
-}
-
 /// Emits an ordered float comparison with the interpreter's NaN behaviour: if
 /// either operand is NaN (the operands are *unordered*), raise; otherwise the
 /// 0/1 i64 result of the comparison.
@@ -223,7 +213,7 @@ pub(super) fn emit_float_ordered(
     b.ins().brif(unordered, raise_block, &[], cont, &[]);
 
     b.switch_to_block(raise_block);
-    emit_raise(b, ctx, float_cmp_msg(op));
+    emit_raise(b, ctx, Raised::FloatCompare, None, op as u32);
     emit_error_return(b, ctx);
 
     b.switch_to_block(cont);
@@ -259,7 +249,7 @@ pub(super) fn emit_div_rem(
     b.ins().brif(is_zero, raise_block, &[], cont, &[]);
 
     b.switch_to_block(raise_block);
-    emit_raise(b, ctx, DIV_BY_ZERO_MSG);
+    emit_raise(b, ctx, Raised::DivideByZero, None, 0);
     emit_error_return(b, ctx);
 
     b.switch_to_block(cont);
@@ -310,7 +300,7 @@ pub(super) fn emit_shift(
     b.ins().brif(bad, raise_block, &[], cont, &[]);
 
     b.switch_to_block(raise_block);
-    emit_raise_int(b, ctx, BAD_SHIFT_MSG, count_i64);
+    emit_raise(b, ctx, Raised::ShiftAmount, Some(count_i64), count_ty.tag());
     emit_error_return(b, ctx);
 
     b.switch_to_block(cont);

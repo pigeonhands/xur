@@ -52,17 +52,11 @@ use xur_bytecode::{
 };
 use xur_span::Symbol;
 
-use crate::abi::{AbiTy, Helper, ScalarConst, UNTYPED_INT_TAG};
+use crate::abi::{AbiTy, Helper, Raised, ScalarConst, UNTYPED_INT_TAG};
 use crate::analysis::{Analysis, Cast, NativeTy};
 use crate::loops::RangeLoops;
 use crate::param_checks::CallArgs;
 use crate::{JitError, ValueLayout};
-
-/// The error message the interpreter (`xur-vm` `ops.rs`) raises for `x / 0`.
-const DIV_BY_ZERO_MSG: &str = "attempt to divide by zero";
-/// The prefix of the interpreter's out-of-range shift error; the raise helper
-/// appends `": {count}"`, reproducing `"invalid shift amount: {b}"`.
-const BAD_SHIFT_MSG: &str = "invalid shift amount";
 
 /// Declares the inner and wrapper functions for the group member named `name`
 /// (its xur path), returning `(inner_id, wrapper_id)`. The symbols are
@@ -250,6 +244,12 @@ struct InnerCtx<'a> {
     /// The `i64` registers holding untyped integers, boxed as untyped when
     /// marshalled (see [`Analysis::untyped_ints`](crate::analysis::Analysis)).
     untyped_ints: &'a HashSet<usize>,
+    /// The source span of the instruction or terminator being lowered, which
+    /// an error it raises takes as its place.
+    span: xur_span::Span,
+    /// The block every error leaves the function through (see
+    /// [`emit_error_block`]).
+    error_block: Block,
 }
 
 /// Where a closure's assigned captures go on each exit (see
@@ -497,12 +497,19 @@ pub(crate) fn build_inner(
                 vars: &vars,
             }),
             untyped_ints: &analysis.untyped_ints,
+            span: function.span,
+            error_block: b.create_block(),
         };
+        let function_ctx = ctx;
         for (bi, (bytecode_block, &clir_block)) in
             function.blocks.iter().zip(&bytecode_blocks).enumerate()
         {
             b.switch_to_block(clir_block);
             for (ii, inst) in bytecode_block.insts.iter().enumerate() {
+                let ctx = InnerCtx {
+                    span: inst.span,
+                    ..function_ctx
+                };
                 // The parameter checks ran where the arguments entered (see
                 // `param_checks`).
                 if bi == 0 && ii < analysis.param_checks.entry_count {
@@ -516,8 +523,11 @@ pub(crate) fn build_inner(
                     // the arguments its skipped entry checks would have.
                     let direct = match call {
                         CallArgs::Direct(checks) if direct_calls.contains(&(bi, ii)) => {
-                            for &(reg, ty) in checks {
-                                emit_check_type(&mut b, ctx, &vars, Reg(reg), ctx.param_types[ty]);
+                            // A failed check is the callee's parameter's.
+                            for &(reg, ty, span) in checks {
+                                let at_param = InnerCtx { span, ..ctx };
+                                let ty = ctx.param_types[ty];
+                                emit_check_type(&mut b, at_param, &vars, Reg(reg), ty);
                             }
                             true
                         }
@@ -528,6 +538,10 @@ pub(crate) fn build_inner(
                 }
                 translate_inst(&mut b, &inst.kind, &vars, ctx);
             }
+            let ctx = InnerCtx {
+                span: bytecode_block.term_span,
+                ..function_ctx
+            };
             match bytecode_block.term {
                 Terminator::Goto(target) => {
                     b.ins().jump(bytecode_blocks[target.0 as usize], &[]);
@@ -676,15 +690,17 @@ pub(crate) fn build_inner(
                 // (see `exec.rs`); `emit_error_return` drops owned slots, leaves
                 // the depth guard, and returns the error flag.
                 Terminator::NoMatch => {
-                    emit_raise(&mut b, ctx, "no pattern matched the value");
+                    emit_raise(&mut b, ctx, Raised::NoMatch, None, 0);
                     emit_error_return(&mut b, ctx);
                 }
                 Terminator::Unreachable => {
-                    emit_raise(&mut b, ctx, "reached code that should be unreachable");
+                    emit_raise(&mut b, ctx, Raised::Unreachable, None, 0);
                     emit_error_return(&mut b, ctx);
                 }
             }
         }
+
+        emit_error_block(&mut b, function_ctx);
 
         b.seal_all_blocks();
         let frontend_config = module.target_config();

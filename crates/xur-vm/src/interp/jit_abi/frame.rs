@@ -94,52 +94,79 @@ pub(super) extern "C" fn return_value(out: *mut u8, value_ptr: *const u8) {
     unsafe { (out as *mut RunResult<Value>).write(Ok(value)) };
 }
 
-/// Reconstructs the `&str` the compiled code passed as `(ptr, len)`.
-///
-/// # Safety
-/// `ptr`/`len` must describe a live, valid-UTF-8 byte range. The JIT only
-/// emits `&'static str` literals from its own rodata, so this holds.
-pub(super) unsafe fn message<'a>(ptr: *const u8, len: usize) -> &'a str {
-    // SAFETY: guaranteed by the caller (the JIT passes a `&'static str`).
-    unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr, len)) }
-}
-
-/// Writes `Err(RuntimeError::new(msg))` into the result slot. `msg` is a
-/// `(ptr, len)` pair into the JIT's rodata (see [`message`]).
-pub(super) extern "C" fn raise(out: *mut u8, ptr: *const u8, len: usize) {
-    // SAFETY: `out` is the uninitialized result slot; the compiled code
-    // returns immediately after this, so it is initialized exactly once.
-    let msg = unsafe { message(ptr, len) };
-    unsafe { (out as *mut RunResult<Value>).write(Err(RuntimeError::new(msg))) };
-}
-
-/// Like [`raise`] but appends `": {n}"`, reproducing messages that quote a
-/// runtime value (e.g. `"invalid shift amount: {n}"`).
-pub(super) extern "C" fn raise_int(out: *mut u8, ptr: *const u8, len: usize, n: i64) {
-    // SAFETY: as in `raise`.
-    let msg = unsafe { message(ptr, len) };
-    unsafe {
-        (out as *mut RunResult<Value>).write(Err(RuntimeError::new(format!("{msg}: {n}"))));
+/// Raises an error the compiled code detected itself: `error` is a
+/// [`Raised`](xur_jit::Raised), built by the function the interpreter raises
+/// it with, so the two agree on its message and kind.
+pub(super) extern "C" fn raise(interp: *mut u8, out: *mut u8, error: u32, value: i64, detail: u32) {
+    use xur_jit::Raised;
+    // SAFETY: `interp` is the live `*mut Interp`; only shared access is taken.
+    let interp = unsafe { &*(interp as *const Interp) };
+    let error = match Raised::from_repr(error) {
+        Some(Raised::DivideByZero) => crate::ops::division_by_zero(),
+        // SAFETY: a shift's count is a native integer, never a heap cell.
+        Some(Raised::ShiftAmount) => match unsafe { rebuild_value(value, detail) } {
+            Value::Int(count) => crate::ops::invalid_shift_amount(count),
+            other => RuntimeError::new(format!("jit: a shift count of kind {}", other.kind())),
+        },
+        // The interpreter's own error for comparing a NaN.
+        Some(Raised::FloatCompare) => xur_bytecode::BinOpKind::from_repr(detail)
+            .and_then(|op| {
+                let nan = Value::float(f64::NAN);
+                interp.binary(op, &nan, &nan).err()
+            })
+            .unwrap_or_else(|| RuntimeError::new(format!("jit: bad comparison {detail}"))),
+        Some(Raised::NoMatch) => crate::interp::exec::no_pattern_matched(),
+        Some(Raised::Unreachable) => crate::interp::exec::reached_unreachable(),
+        None => RuntimeError::new(format!("jit: unknown error {error}")),
     };
+    // SAFETY: `out` is the uninitialized result slot; the compiled code
+    // leaves right after this, so it is initialized exactly once.
+    unsafe { (out as *mut RunResult<Value>).write(Err(error)) };
 }
 
-/// Raises the exact out-of-range `as` error the interpreter produces,
-/// `` expected `{target}`, found {n} ``. `target_tag` is the target kind's
-/// `IntKind` discriminant (`IntKind::from_repr`, kept distinct for
-/// `isize`/`usize` so the message names the exact target); `n` is the source
-/// value's bits, printed signed iff `src_signed != 0` — reproducing the
-/// source `IntValue`'s own decimal.
-pub(super) extern "C" fn raise_cast(out: *mut u8, target_tag: u32, n: i64, src_signed: u8) {
-    let target = xur_bytecode::IntKind::from_repr(target_tag).expect("a valid cast target tag");
+/// Records `start..end` as where the error in `*out` happened, unless it has
+/// a place already: what the interpreter does as an error leaves each
+/// instruction.
+pub(super) extern "C" fn error_at(out: *mut u8, start: i64, end: i64) {
+    // SAFETY: the compiled code calls this only on an error path, after the
+    // helper or callee that failed wrote its `Err` to `*out`.
+    let out = unsafe { &mut *(out as *mut RunResult<Value>) };
+    if let Err(error) = out {
+        let span = Span::new(start as usize, end as usize);
+        let located = std::mem::replace(error, RuntimeError::new("")).at(span);
+        *error = located;
+    }
+}
+
+/// Raises the error of an out-of-range `as` cast to the integer type
+/// `target_tag` (its `IntKind` discriminant, `isize`/`usize` kept distinct so
+/// the message names the exact target). `n` is the source value's bits, read
+/// as signed iff `src_signed` != 0.
+pub(super) extern "C" fn raise_cast(
+    interp: *mut u8,
+    out: *mut u8,
+    target_tag: u32,
+    n: i64,
+    src_signed: u8,
+) {
+    // SAFETY: `interp` is the live `*mut Interp`; only shared access is taken.
+    let interp = unsafe { &*(interp as *const Interp) };
     let found: i128 = if src_signed != 0 {
         n as i128
     } else {
         (n as u64) as i128
     };
-    let msg = format!("expected `{}`, found {found}", target.name());
+    let source = Value::Int(xur_runtime::IntValue::wrap(found, src_signed != 0, 8));
+    let error = match xur_bytecode::IntKind::from_repr(target_tag) {
+        Some(target) => {
+            let target = xur_bytecode::RtType::Prim(xur_bytecode::PrimTy::Int(target));
+            interp.type_error(&source, &target)
+        }
+        None => RuntimeError::new(format!("jit: bad cast target {target_tag}")),
+    };
     // SAFETY: `out` is the uninitialised result slot; the compiled code
-    // returns immediately after, so it is written exactly once.
-    unsafe { (out as *mut RunResult<Value>).write(Err(RuntimeError::new(msg))) };
+    // leaves right after, so it is written exactly once.
+    unsafe { (out as *mut RunResult<Value>).write(Err(error)) };
 }
 
 /// A borrowed `*const Value` for frame register `reg`, for a heap receiver/

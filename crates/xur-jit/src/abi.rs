@@ -10,6 +10,25 @@
 //! name and a shape here, and both sides follow. (The VM's `extern "C"` bodies
 //! must still match the shape by hand — that is inherent to an FFI boundary.)
 
+/// An error compiled code detects itself and has the VM raise (see
+/// [`Helper::Raise`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, strum::FromRepr)]
+#[repr(u32)]
+pub enum Raised {
+    /// `/` or `%` by zero.
+    DivideByZero,
+    /// A shift by a count that is negative or too large: `value` is the
+    /// count's bits and `detail` its native kind tag.
+    ShiftAmount,
+    /// An ordered comparison of floats, one of them NaN: `detail` is the
+    /// operator's `BinOpKind` discriminant.
+    FloatCompare,
+    /// No arm of a `match` matched.
+    NoMatch,
+    /// Code the program says is never reached.
+    Unreachable,
+}
+
 /// A parameter or return type in a helper's C ABI. `Ptr` is the host pointer
 /// width — an opaque pointer or a `usize` length.
 #[derive(Clone, Copy)]
@@ -68,17 +87,20 @@ pub enum Helper {
     /// and an owned slot is still dropped on the way out). `(out, value_ptr)`.
     #[strum(serialize = "xur_jit_return_value")]
     ReturnValue,
-    /// Raises `RuntimeError::new(msg)` from a `(ptr, len)`. `(out, ptr, len)`.
+    /// Raises an error compiled code detects itself: `error` is a
+    /// [`Raised`], `value` and `detail` what that one needs. The VM builds the
+    /// error with the function its interpreter uses, so the message and kind
+    /// are the interpreter's. `(interp, out, error, value, detail)`.
     #[strum(serialize = "xur_jit_raise")]
     Raise,
-    /// Like [`Raise`](Self::Raise) but appends `": {n}"`. `(out, ptr, len, n)`.
-    #[strum(serialize = "xur_jit_raise_int")]
-    RaiseInt,
-    /// Raises an out-of-range `as` cast error, `` expected `{ty}`, found {n} ``,
-    /// built VM-side. `target_tag` is the target kind's `IntKind` discriminant
-    /// (`IntKind::from_repr`, keeping isize/usize distinct); `n` is the source
-    /// value's bits, printed as signed iff `src_signed` != 0 — reproducing the
-    /// source `IntValue`'s own decimal. `(out, target_tag, n, src_signed)`.
+    /// Records the source span `start..end` as where the error in `*out`
+    /// happened, unless it already has a place. `(out, start, end)`.
+    #[strum(serialize = "xur_jit_error_at")]
+    ErrorAt,
+    /// Raises the error of an out-of-range `as` cast to the integer type
+    /// `target_tag` (an `IntKind` discriminant, keeping isize/usize
+    /// distinct). `n` is the source value's bits, read as signed iff
+    /// `src_signed` != 0. `(interp, out, target_tag, n, src_signed)`.
     #[strum(serialize = "xur_jit_raise_cast")]
     RaiseCast,
     /// The call trampoline for an out-of-group callee.
@@ -390,9 +412,9 @@ impl Helper {
             Helper::ReturnBool => &[Ptr, I64],
             Helper::ReturnUnit => &[Ptr],
             Helper::ReturnValue => &[Ptr, Ptr],
-            Helper::Raise => &[Ptr, Ptr, Ptr],
-            Helper::RaiseInt => &[Ptr, Ptr, Ptr, I64],
-            Helper::RaiseCast => &[Ptr, I32, I64, I8],
+            Helper::Raise => &[Ptr, Ptr, I32, I64, I32],
+            Helper::ErrorAt => &[Ptr, I64, I64],
+            Helper::RaiseCast => &[Ptr, Ptr, I32, I64, I8],
             Helper::Call => &[Ptr, I32, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::MethodCall => &[Ptr, I32, Ptr, Ptr, I32, Ptr, I32, Ptr],
             Helper::MethodCallHeap => &[Ptr, I32, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
@@ -496,7 +518,7 @@ impl Helper {
             | Helper::ReturnUnit
             | Helper::ReturnValue
             | Helper::Raise
-            | Helper::RaiseInt
+            | Helper::ErrorAt
             | Helper::RaiseCast
             | Helper::NewStr
             | Helper::NewBytes
