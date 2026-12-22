@@ -8,6 +8,7 @@ mod iter;
 mod marshal;
 mod misc;
 mod ops;
+mod panics;
 
 use build::*;
 use calls::*;
@@ -16,6 +17,8 @@ use iter::*;
 use marshal::*;
 use misc::*;
 use ops::*;
+pub(super) use panics::take_panic;
+use panics::{guarded, guarded_infallible};
 
 use super::{Frame, Interp};
 use crate::records::RecordArgs;

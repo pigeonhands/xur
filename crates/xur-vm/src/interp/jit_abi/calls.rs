@@ -21,18 +21,20 @@ pub(super) extern "C" fn call(
     result_kind: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: `interp` is the live `*mut Interp` the VM passed for this
-    // compiled call; it is not otherwise borrowed during the call.
-    let interp = unsafe { &mut *(interp as *mut Interp) };
-    // SAFETY: as the caller guarantees (see the JIT's `Call` lowering).
-    match unsafe { do_call(interp, def, args, kinds, n) } {
-        Ok(value) => write_native_result(result, result_kind, value, out),
-        // SAFETY: `out` is the caller's result slot; it returns at once.
-        Err(e) => {
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
+    guarded(out, 0, || {
+        // SAFETY: `interp` is the live `*mut Interp` the VM passed for this
+        // compiled call; it is not otherwise borrowed during the call.
+        let interp = unsafe { &mut *(interp as *mut Interp) };
+        // SAFETY: as the caller guarantees (see the JIT's `Call` lowering).
+        match unsafe { do_call(interp, def, args, kinds, n) } {
+            Ok(value) => write_native_result(result, result_kind, value, out),
+            // SAFETY: `out` is the caller's result slot; it returns at once.
+            Err(e) => {
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-    }
+    })
 }
 
 /// Calls the function `def` with the `n` marshalled argument cells.
@@ -68,20 +70,22 @@ pub(super) extern "C" fn call_heap(
     bit: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: as in `call`.
-    let interp = unsafe { &mut *(interp as *mut Interp) };
-    match unsafe { do_call(interp, def, args, kinds, n) } {
-        Ok(value) => {
-            // SAFETY: the JIT passes an owned slot + its mask (see `emit_call`).
-            unsafe { jit_store_slot(slot, mask, bit, value) };
-            1
+    guarded(out, 0, || {
+        // SAFETY: as in `call`.
+        let interp = unsafe { &mut *(interp as *mut Interp) };
+        match unsafe { do_call(interp, def, args, kinds, n) } {
+            Ok(value) => {
+                // SAFETY: the JIT passes an owned slot + its mask (see `emit_call`).
+                unsafe { jit_store_slot(slot, mask, bit, value) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-        Err(e) => {
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
-        }
-    }
+    })
 }
 
 /// Finishes a direct call to a compiled function returning a heap value. The
@@ -95,21 +99,23 @@ pub(super) extern "C" fn take_call_result(
     bit: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: every exit of a compiled function writes its result slot once
-    // (a heap return, a raise, or the depth guard), so `*result` holds an
-    // initialised `RunResult<Value>`, read (moved out) exactly once here.
-    match unsafe { std::ptr::read(result as *const RunResult<Value>) } {
-        Ok(value) => {
-            // SAFETY: the JIT passes an owned slot + its mask (see `emit_call`).
-            unsafe { jit_store_slot(slot, mask, bit, value) };
-            1
+    guarded(out, 0, || {
+        // SAFETY: every exit of a compiled function writes its result slot once
+        // (a heap return, a raise, or the depth guard), so `*result` holds an
+        // initialised `RunResult<Value>`, read (moved out) exactly once here.
+        match unsafe { std::ptr::read(result as *const RunResult<Value>) } {
+            Ok(value) => {
+                // SAFETY: the JIT passes an owned slot + its mask (see `emit_call`).
+                unsafe { jit_store_slot(slot, mask, bit, value) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-        Err(e) => {
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
-        }
-    }
+    })
 }
 
 /// Dispatches `recv.<name>(args)` through the VM's method dispatch (the
@@ -150,16 +156,18 @@ pub(super) extern "C" fn method_call(
     result_kind: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: as in `call`.
-    let interp = unsafe { &mut *(interp as *mut Interp) };
-    match unsafe { do_method_call(interp, sym, args, kinds, n) } {
-        Ok(value) => write_native_result(result, result_kind, value, out),
-        Err(e) => {
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
+    guarded(out, 0, || {
+        // SAFETY: as in `call`.
+        let interp = unsafe { &mut *(interp as *mut Interp) };
+        match unsafe { do_method_call(interp, sym, args, kinds, n) } {
+            Ok(value) => write_native_result(result, result_kind, value, out),
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-    }
+    })
 }
 
 /// Like [`method_call`] but the result is an *owned* heap `Value`: on success
@@ -178,20 +186,22 @@ pub(super) extern "C" fn method_call_heap(
     bit: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: as in `call`.
-    let interp = unsafe { &mut *(interp as *mut Interp) };
-    match unsafe { do_method_call(interp, sym, args, kinds, n) } {
-        Ok(value) => {
-            // SAFETY: the JIT passes an owned slot + its mask (see `emit_method_heap`).
-            unsafe { jit_store_slot(slot, mask, bit, value) };
-            1
+    guarded(out, 0, || {
+        // SAFETY: as in `call`.
+        let interp = unsafe { &mut *(interp as *mut Interp) };
+        match unsafe { do_method_call(interp, sym, args, kinds, n) } {
+            Ok(value) => {
+                // SAFETY: the JIT passes an owned slot + its mask (see `emit_method_heap`).
+                unsafe { jit_store_slot(slot, mask, bit, value) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: as in `call`.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-        Err(e) => {
-            // SAFETY: as in `call`.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
-        }
-    }
+    })
 }
 
 /// Splits the marshalled cells into the callee (first) and its arguments,
@@ -223,16 +233,18 @@ pub(super) extern "C" fn call_dynamic(
     result_kind: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: as in `method_call`.
-    let interp = unsafe { &mut *(interp as *mut Interp) };
-    match unsafe { do_dynamic_call(interp, args, kinds, n) } {
-        Ok(value) => write_native_result(result, result_kind, value, out),
-        Err(e) => {
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
+    guarded(out, 0, || {
+        // SAFETY: as in `method_call`.
+        let interp = unsafe { &mut *(interp as *mut Interp) };
+        match unsafe { do_dynamic_call(interp, args, kinds, n) } {
+            Ok(value) => write_native_result(result, result_kind, value, out),
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-    }
+    })
 }
 
 /// Like [`call_dynamic`] but the result is an owned heap value, moved into
@@ -248,18 +260,20 @@ pub(super) extern "C" fn call_dynamic_heap(
     bit: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: as in `method_call_heap`.
-    let interp = unsafe { &mut *(interp as *mut Interp) };
-    match unsafe { do_dynamic_call(interp, args, kinds, n) } {
-        Ok(value) => {
-            // SAFETY: the JIT passes an owned slot + its mask (see `emit_call_heap`).
-            unsafe { jit_store_slot(slot, mask, bit, value) };
-            1
+    guarded(out, 0, || {
+        // SAFETY: as in `method_call_heap`.
+        let interp = unsafe { &mut *(interp as *mut Interp) };
+        match unsafe { do_dynamic_call(interp, args, kinds, n) } {
+            Ok(value) => {
+                // SAFETY: the JIT passes an owned slot + its mask (see `emit_call_heap`).
+                unsafe { jit_store_slot(slot, mask, bit, value) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: as in `method_call_heap`.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-        Err(e) => {
-            // SAFETY: as in `method_call_heap`.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
-        }
-    }
+    })
 }

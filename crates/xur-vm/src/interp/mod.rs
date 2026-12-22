@@ -606,7 +606,15 @@ impl<'s> Interp<'s> {
         }
         self.leave_function(caller);
         // SAFETY: the compiled code initialized `out` on every path.
-        (unsafe { out.assume_init() }, Some(frame.regs))
+        let result = unsafe { out.assume_init() };
+        // A panic under a helper waited for the compiled code to return;
+        // from here it unwinds as it would have from the interpreter.
+        if let Some(panic) = jit_abi::take_panic() {
+            drop(result);
+            drop(frame);
+            std::panic::resume_unwind(panic);
+        }
+        (result, Some(frame.regs))
     }
 
     /// What every call of a function written in Xur does before its body

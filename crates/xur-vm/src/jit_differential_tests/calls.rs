@@ -212,3 +212,59 @@ differential!(
     }
     fn main() { std::io::println("{}", f([1, 2, 3])); }"#
 );
+
+// ---- a panic in a native function ------------------------------------------
+
+/// Runs `src`, whose `main` calls the native `host::fail`, which panics;
+/// returns the panic's message and whether `f` was compiled.
+fn panic_of(src: &str) -> (String, bool) {
+    let registry = xur_std::registry();
+    registry.module("host").function("fail", |n: i64| -> i64 {
+        panic!("the host failed on {n}");
+    });
+    let registry = Arc::new(registry);
+    let loader = MemoryFileLoader::new([("main.xur", src)]);
+    let (program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(loader),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:?}");
+    let vm = Vm::new(program, registry, Box::new(Output::default()));
+    let compiled = Arc::new(Mutex::new(false));
+    let seen = Arc::clone(&compiled);
+    vm.set_jit_events(Box::new(move |event: &xur_jit::JitEvent| {
+        if event.name == "f" && matches!(event.outcome, xur_jit::JitOutcome::Compiled) {
+            *seen.lock().unwrap() = true;
+        }
+    }));
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vm.run_main()))
+        .expect_err("the native function's panic reaches the embedder");
+    let message = panic
+        .downcast_ref::<String>()
+        .cloned()
+        .unwrap_or_else(|| "a panic that is not a formatted message".to_owned());
+    let compiled = *compiled.lock().unwrap();
+    (message, compiled)
+}
+
+#[test]
+fn a_panic_in_a_native_function_unwinds_through_compiled_code() {
+    let src = r#"
+    #[jit(always)]
+    fn f(n: i64) -> i64 {
+        let label = "kept until the call returns";
+        let got = host::fail(n);
+        std::io::println("{}", label);
+        got
+    }
+    fn main() { f(7); }"#;
+    let (compiled_message, compiled) = panic_of(src);
+    assert!(compiled, "`f` should compile");
+    let interpreted_src = format!("#![disable_jit]{}", src.replace("#[jit(always)]", ""));
+    let (interpreted_message, _) = panic_of(&interpreted_src);
+    assert_eq!(compiled_message, "the host failed on 7");
+    assert_eq!(compiled_message, interpreted_message);
+}

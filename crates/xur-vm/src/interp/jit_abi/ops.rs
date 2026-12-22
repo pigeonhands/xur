@@ -17,20 +17,22 @@ pub(super) extern "C" fn binary(
     result_kind: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: `interp` is the live `*mut Interp`; `binary` only needs `&self`.
-    let interp = unsafe { &*(interp as *const Interp) };
-    let op = xur_bytecode::BinOpKind::from_repr(op).expect("a valid binop tag from the JIT");
-    // SAFETY: `lhs`/`rhs` are live borrowed `*const Value` (the JIT passes a
-    // heap register's slot address or frame pointer).
-    let (l, r) = unsafe { (&*(lhs as *const Value), &*(rhs as *const Value)) };
-    match interp.binary(op, l, r) {
-        Ok(value) => write_native_result(result, result_kind, value, out),
-        Err(e) => {
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
+    guarded(out, 0, || {
+        // SAFETY: `interp` is the live `*mut Interp`; `binary` only needs `&self`.
+        let interp = unsafe { &*(interp as *const Interp) };
+        let op = xur_bytecode::BinOpKind::from_repr(op).expect("a valid binop tag from the JIT");
+        // SAFETY: `lhs`/`rhs` are live borrowed `*const Value` (the JIT passes a
+        // heap register's slot address or frame pointer).
+        let (l, r) = unsafe { (&*(lhs as *const Value), &*(rhs as *const Value)) };
+        match interp.binary(op, l, r) {
+            Ok(value) => write_native_result(result, result_kind, value, out),
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-    }
+    })
 }
 
 /// Like [`binary`] but for an *owned heap* result (string/list `+`
@@ -47,22 +49,24 @@ pub(super) extern "C" fn binary_heap(
     bit: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: as in `binary`.
-    let interp = unsafe { &*(interp as *const Interp) };
-    let op = xur_bytecode::BinOpKind::from_repr(op).expect("a valid binop tag from the JIT");
-    let (l, r) = unsafe { (&*(lhs as *const Value), &*(rhs as *const Value)) };
-    match interp.binary(op, l, r) {
-        Ok(value) => {
-            // SAFETY: the JIT passes an owned slot + its mask.
-            unsafe { jit_store_slot(slot, mask, bit, value) };
-            1
+    guarded(out, 0, || {
+        // SAFETY: as in `binary`.
+        let interp = unsafe { &*(interp as *const Interp) };
+        let op = xur_bytecode::BinOpKind::from_repr(op).expect("a valid binop tag from the JIT");
+        let (l, r) = unsafe { (&*(lhs as *const Value), &*(rhs as *const Value)) };
+        match interp.binary(op, l, r) {
+            Ok(value) => {
+                // SAFETY: the JIT passes an owned slot + its mask.
+                unsafe { jit_store_slot(slot, mask, bit, value) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: as in `binary`.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-        Err(e) => {
-            // SAFETY: as in `binary`.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
-        }
-    }
+    })
 }
 
 /// A field/tuple-element read `base.field`, dispatched to `Interp::field` —
@@ -77,19 +81,21 @@ pub(super) extern "C" fn field(
     result_kind: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: `interp` is the live `*mut Interp`; `Interp::field` takes
-    // `&mut self`, and `base` is a live borrowed `*const Value` into the
-    // frame or spill area — disjoint from the interpreter's own state.
-    let interp = unsafe { &mut *(interp as *mut Interp) };
-    let base = unsafe { &*(base as *const Value) };
-    match interp.field(base, xur_span::Symbol::from_u32(sym)) {
-        Ok(value) => write_native_result(result, result_kind, value, out),
-        Err(e) => {
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
+    guarded(out, 0, || {
+        // SAFETY: `interp` is the live `*mut Interp`; `Interp::field` takes
+        // `&mut self`, and `base` is a live borrowed `*const Value` into the
+        // frame or spill area — disjoint from the interpreter's own state.
+        let interp = unsafe { &mut *(interp as *mut Interp) };
+        let base = unsafe { &*(base as *const Value) };
+        match interp.field(base, xur_span::Symbol::from_u32(sym)) {
+            Ok(value) => write_native_result(result, result_kind, value, out),
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-    }
+    })
 }
 
 /// Like [`field`] but for an *owned heap* result (a string/struct field):
@@ -105,21 +111,23 @@ pub(super) extern "C" fn field_heap(
     bit: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: as in `field`.
-    let interp = unsafe { &mut *(interp as *mut Interp) };
-    let base = unsafe { &*(base as *const Value) };
-    match interp.field(base, xur_span::Symbol::from_u32(sym)) {
-        Ok(value) => {
-            // SAFETY: the JIT passes an owned slot + its mask.
-            unsafe { jit_store_slot(slot, mask, bit, value) };
-            1
+    guarded(out, 0, || {
+        // SAFETY: as in `field`.
+        let interp = unsafe { &mut *(interp as *mut Interp) };
+        let base = unsafe { &*(base as *const Value) };
+        match interp.field(base, xur_span::Symbol::from_u32(sym)) {
+            Ok(value) => {
+                // SAFETY: the JIT passes an owned slot + its mask.
+                unsafe { jit_store_slot(slot, mask, bit, value) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: as in `field`.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-        Err(e) => {
-            // SAFETY: as in `field`.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
-        }
-    }
+    })
 }
 
 /// The value of the `Def` that `(kind, id)` encodes (see `DefRef::to_abi`),
@@ -141,16 +149,18 @@ pub(super) extern "C" fn def(
     result_kind: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: `interp` is the live `*mut Interp` the compiled code was given.
-    let interp = unsafe { &mut *(interp as *mut Interp) };
-    match def_value_from_abi(interp, kind, id) {
-        Ok(value) => write_native_result(result, result_kind, value, out),
-        Err(e) => {
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
+    guarded(out, 0, || {
+        // SAFETY: `interp` is the live `*mut Interp` the compiled code was given.
+        let interp = unsafe { &mut *(interp as *mut Interp) };
+        match def_value_from_abi(interp, kind, id) {
+            Ok(value) => write_native_result(result, result_kind, value, out),
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-    }
+    })
 }
 
 /// Like [`def`] but for an *owned heap* result (a function, constructor,
@@ -166,20 +176,22 @@ pub(super) extern "C" fn def_heap(
     bit: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: as in `def`.
-    let interp = unsafe { &mut *(interp as *mut Interp) };
-    match def_value_from_abi(interp, kind, id) {
-        Ok(value) => {
-            // SAFETY: the JIT passes an owned slot + its mask.
-            unsafe { jit_store_slot(slot, mask, bit, value) };
-            1
+    guarded(out, 0, || {
+        // SAFETY: as in `def`.
+        let interp = unsafe { &mut *(interp as *mut Interp) };
+        match def_value_from_abi(interp, kind, id) {
+            Ok(value) => {
+                // SAFETY: the JIT passes an owned slot + its mask.
+                unsafe { jit_store_slot(slot, mask, bit, value) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: as in `def`.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-        Err(e) => {
-            // SAFETY: as in `def`.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
-        }
-    }
+    })
 }
 
 /// A positional projection `*value.index` (a destructuring bind), dispatched to
@@ -193,17 +205,19 @@ pub(super) extern "C" fn project(
     result_kind: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: as in `field`.
-    let interp = unsafe { &*(interp as *const Interp) };
-    let value = unsafe { &*(value as *const Value) };
-    match interp.project(value, index) {
-        Ok(element) => write_native_result(result, result_kind, element, out),
-        Err(e) => {
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
+    guarded(out, 0, || {
+        // SAFETY: as in `field`.
+        let interp = unsafe { &*(interp as *const Interp) };
+        let value = unsafe { &*(value as *const Value) };
+        match interp.project(value, index) {
+            Ok(element) => write_native_result(result, result_kind, element, out),
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-    }
+    })
 }
 
 /// Like [`project`] but for an *owned heap* element: the owned clone is stored
@@ -218,21 +232,23 @@ pub(super) extern "C" fn project_heap(
     bit: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: as in `field`.
-    let interp = unsafe { &*(interp as *const Interp) };
-    let value = unsafe { &*(value as *const Value) };
-    match interp.project(value, index) {
-        Ok(element) => {
-            // SAFETY: the JIT passes an owned slot + its mask.
-            unsafe { jit_store_slot(slot, mask, bit, element) };
-            1
+    guarded(out, 0, || {
+        // SAFETY: as in `field`.
+        let interp = unsafe { &*(interp as *const Interp) };
+        let value = unsafe { &*(value as *const Value) };
+        match interp.project(value, index) {
+            Ok(element) => {
+                // SAFETY: the JIT passes an owned slot + its mask.
+                unsafe { jit_store_slot(slot, mask, bit, element) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: as in `field`.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-        Err(e) => {
-            // SAFETY: as in `field`.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
-        }
-    }
+    })
 }
 
 /// An index read `base[index]`, dispatched to `ops::index` (which produces
@@ -247,17 +263,19 @@ pub(super) extern "C" fn index(
     result_kind: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: `args`/`kinds` point at `n` (== 2) valid cells, a heap cell at
-    // a live `*const Value`, as the JIT's marshalling guarantees.
-    let vals = unsafe { rebuild_args(args, kinds, n) };
-    match crate::ops::index(&vals[0], &vals[1]) {
-        Ok(value) => write_native_result(result, result_kind, value, out),
-        Err(e) => {
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
+    guarded(out, 0, || {
+        // SAFETY: `args`/`kinds` point at `n` (== 2) valid cells, a heap cell at
+        // a live `*const Value`, as the JIT's marshalling guarantees.
+        let vals = unsafe { rebuild_args(args, kinds, n) };
+        match crate::ops::index(&vals[0], &vals[1]) {
+            Ok(value) => write_native_result(result, result_kind, value, out),
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-    }
+    })
 }
 
 /// Like [`index`] but for an *owned heap* result (a list/string element, a
@@ -272,20 +290,22 @@ pub(super) extern "C" fn index_heap(
     bit: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: as in `index`.
-    let vals = unsafe { rebuild_args(args, kinds, n) };
-    match crate::ops::index(&vals[0], &vals[1]) {
-        Ok(value) => {
-            // SAFETY: the JIT passes an owned slot + its mask.
-            unsafe { jit_store_slot(slot, mask, bit, value) };
-            1
+    guarded(out, 0, || {
+        // SAFETY: as in `index`.
+        let vals = unsafe { rebuild_args(args, kinds, n) };
+        match crate::ops::index(&vals[0], &vals[1]) {
+            Ok(value) => {
+                // SAFETY: the JIT passes an owned slot + its mask.
+                unsafe { jit_store_slot(slot, mask, bit, value) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: as in `index`.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-        Err(e) => {
-            // SAFETY: as in `index`.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
-        }
-    }
+    })
 }
 
 /// An index assignment `base[index] = value`, dispatched to `ops::set_index`
@@ -300,19 +320,21 @@ pub(super) extern "C" fn set_index(
     n: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: `interp` is the live `*mut Interp`; `args`/`kinds` point at
-    // `n` (== 3) valid cells, a heap cell at a live `*const Value`, as the
-    // JIT's marshalling guarantees.
-    let interp = unsafe { &*(interp as *const Interp) };
-    let vals = unsafe { rebuild_args(args, kinds, n) };
-    match crate::ops::set_index(interp, &vals[0], &vals[1], vals[2].clone()) {
-        Ok(()) => 1,
-        Err(e) => {
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
+    guarded(out, 0, || {
+        // SAFETY: `interp` is the live `*mut Interp`; `args`/`kinds` point at
+        // `n` (== 3) valid cells, a heap cell at a live `*const Value`, as the
+        // JIT's marshalling guarantees.
+        let interp = unsafe { &*(interp as *const Interp) };
+        let vals = unsafe { rebuild_args(args, kinds, n) };
+        match crate::ops::set_index(interp, &vals[0], &vals[1], vals[2].clone()) {
+            Ok(()) => 1,
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-    }
+    })
 }
 
 /// Checks the heap value at `value` against the type at `ty`, as a written
@@ -325,20 +347,22 @@ pub(super) extern "C" fn check_type(
     value: *const u8,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: `interp` is the live `*mut Interp`; `ty` points at an
-    // `RtType` the JIT keeps as long as its code; `value` is a live borrowed
-    // `*const Value`.
-    let interp = unsafe { &*(interp as *const Interp) };
-    let ty = unsafe { &*(ty as *const xur_resolve::RtType) };
-    let value = unsafe { &*(value as *const Value) };
-    match interp.strict_check_type(value, ty) {
-        Ok(_) => 1,
-        Err(e) => {
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
+    guarded(out, 0, || {
+        // SAFETY: `interp` is the live `*mut Interp`; `ty` points at an
+        // `RtType` the JIT keeps as long as its code; `value` is a live borrowed
+        // `*const Value`.
+        let interp = unsafe { &*(interp as *const Interp) };
+        let ty = unsafe { &*(ty as *const xur_resolve::RtType) };
+        let value = unsafe { &*(value as *const Value) };
+        match interp.strict_check_type(value, ty) {
+            Ok(_) => 1,
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-    }
+    })
 }
 
 /// Checks the value in owned spill slot `*slot` against the type at `ty`, as
@@ -353,33 +377,35 @@ pub(super) extern "C" fn check_slot(
     bit: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: `interp` is the live `*mut Interp`; `ty` points at an `RtType`
-    // the JIT keeps as long as its code; `mask` is the function's live mask.
-    let interp = unsafe { &*(interp as *const Interp) };
-    let ty = unsafe { &*(ty as *const xur_resolve::RtType) };
-    let live = unsafe { *mask } & (1u64 << bit) != 0;
-    let checked = if live {
-        // SAFETY: the set bit says `*slot` holds an initialised `Value`.
-        interp.strict_check_type(unsafe { &*(slot as *const Value) }, ty)
-    } else {
-        Err(RuntimeError::new(
-            "jit: a type check of a value not yet made",
-        ))
-    };
-    match checked {
-        Ok(Some(converted)) => {
-            // SAFETY: an owned slot and its mask; the borrow of the old value
-            // ended when the check returned.
-            unsafe { jit_store_slot(slot, mask, bit, converted) };
-            1
+    guarded(out, 0, || {
+        // SAFETY: `interp` is the live `*mut Interp`; `ty` points at an `RtType`
+        // the JIT keeps as long as its code; `mask` is the function's live mask.
+        let interp = unsafe { &*(interp as *const Interp) };
+        let ty = unsafe { &*(ty as *const xur_resolve::RtType) };
+        let live = unsafe { *mask } & (1u64 << bit) != 0;
+        let checked = if live {
+            // SAFETY: the set bit says `*slot` holds an initialised `Value`.
+            interp.strict_check_type(unsafe { &*(slot as *const Value) }, ty)
+        } else {
+            Err(RuntimeError::new(
+                "jit: a type check of a value not yet made",
+            ))
+        };
+        match checked {
+            Ok(Some(converted)) => {
+                // SAFETY: an owned slot and its mask; the borrow of the old value
+                // ended when the check returned.
+                unsafe { jit_store_slot(slot, mask, bit, converted) };
+                1
+            }
+            Ok(None) => 1,
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-        Ok(None) => 1,
-        Err(e) => {
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
-        }
-    }
+    })
 }
 
 /// Runs parameter `reg`'s entry check on the frame in place, as the
@@ -392,25 +418,27 @@ pub(super) extern "C" fn check_param(
     ty: *const u8,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: `interp` is the live `*mut Interp`; `frame` the live `*mut Frame`
-    // of this compiled call, not otherwise borrowed while the wrapper runs its
-    // checks; `ty` an `RtType` the JIT keeps as long as its code.
-    let interp = unsafe { &*(interp as *const Interp) };
-    let frame = unsafe { &mut *(frame as *mut Frame) };
-    let ty = unsafe { &*(ty as *const xur_resolve::RtType) };
-    let value = &mut frame.regs[reg as usize];
-    match interp.strict_check_type(value, ty) {
-        Ok(Some(checked)) => {
-            *value = checked;
-            1
+    guarded(out, 0, || {
+        // SAFETY: `interp` is the live `*mut Interp`; `frame` the live `*mut Frame`
+        // of this compiled call, not otherwise borrowed while the wrapper runs its
+        // checks; `ty` an `RtType` the JIT keeps as long as its code.
+        let interp = unsafe { &*(interp as *const Interp) };
+        let frame = unsafe { &mut *(frame as *mut Frame) };
+        let ty = unsafe { &*(ty as *const xur_resolve::RtType) };
+        let value = &mut frame.regs[reg as usize];
+        match interp.strict_check_type(value, ty) {
+            Ok(Some(checked)) => {
+                *value = checked;
+                1
+            }
+            Ok(None) => 1,
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-        Ok(None) => 1,
-        Err(e) => {
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
-        }
-    }
+    })
 }
 
 /// Records a `?` early-return at source span `[start, end)` in the current
@@ -441,23 +469,25 @@ pub(super) extern "C" fn is_try_unwrap(
     inner_kind: u32,
     out: *mut u8,
 ) -> u8 {
-    let interp = unsafe { &*(interp as *const Interp) };
-    let value = unsafe { &*value };
-    match interp.is_try_unwrap(value) {
-        Ok((is, inner)) => {
-            // SAFETY: `bool_out` is the JIT's 0/1 flag slot.
-            unsafe { *bool_out = is as i64 };
-            match inner {
-                Some(v) => write_native_result(inner_out, inner_kind, v, out),
-                None => 1,
+    guarded(out, 0, || {
+        let interp = unsafe { &*(interp as *const Interp) };
+        let value = unsafe { &*value };
+        match interp.is_try_unwrap(value) {
+            Ok((is, inner)) => {
+                // SAFETY: `bool_out` is the JIT's 0/1 flag slot.
+                unsafe { *bool_out = is as i64 };
+                match inner {
+                    Some(v) => write_native_result(inner_out, inner_kind, v, out),
+                    None => 1,
+                }
+            }
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
             }
         }
-        Err(e) => {
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
-        }
-    }
+    })
 }
 
 /// Like [`is_try_unwrap`] but for an *owned heap* inner: when the flag holds the
@@ -476,24 +506,26 @@ pub(super) extern "C" fn is_try_unwrap_heap(
     bit: u32,
     out: *mut u8,
 ) -> u8 {
-    let interp = unsafe { &*(interp as *const Interp) };
-    let value = unsafe { &*value };
-    match interp.is_try_unwrap(value) {
-        Ok((is, inner)) => {
-            // SAFETY: `bool_out` is the JIT's 0/1 flag slot.
-            unsafe { *bool_out = is as i64 };
-            if let Some(v) = inner {
-                // SAFETY: the JIT passes an owned slot + its mask.
-                unsafe { jit_store_slot(slot, mask, bit, v) };
+    guarded(out, 0, || {
+        let interp = unsafe { &*(interp as *const Interp) };
+        let value = unsafe { &*value };
+        match interp.is_try_unwrap(value) {
+            Ok((is, inner)) => {
+                // SAFETY: `bool_out` is the JIT's 0/1 flag slot.
+                unsafe { *bool_out = is as i64 };
+                if let Some(v) = inner {
+                    // SAFETY: the JIT passes an owned slot + its mask.
+                    unsafe { jit_store_slot(slot, mask, bit, v) };
+                }
+                1
             }
-            1
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-        Err(e) => {
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
-        }
-    }
+    })
 }
 
 /// A field assignment `base.field = value`, via `Interp::set_field` — which
@@ -515,26 +547,28 @@ pub(super) extern "C" fn set_field(
     bit: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: `interp` is the live `*mut Interp` (`set_field` takes `&self`);
-    // `base` is a live borrowed `*const Value`; `val_args`/`val_kinds` point
-    // at one valid cell, as the JIT's marshalling guarantees.
-    let interp = unsafe { &*(interp as *const Interp) };
-    let base = unsafe { &*(base as *const Value) };
-    let value = unsafe { rebuild_args(val_args, val_kinds, 1) }
-        .pop()
-        .expect("one value cell");
-    match interp.set_field(base, xur_span::Symbol::from_u32(sym), value) {
-        Ok(updated) => {
-            // SAFETY: the JIT passes an owned slot + its mask. `set_field`
-            // has returned, so the `&base` borrow is over before any drop of
-            // the (possibly same) slot.
-            unsafe { jit_store_slot(slot, mask, bit, updated) };
-            1
+    guarded(out, 0, || {
+        // SAFETY: `interp` is the live `*mut Interp` (`set_field` takes `&self`);
+        // `base` is a live borrowed `*const Value`; `val_args`/`val_kinds` point
+        // at one valid cell, as the JIT's marshalling guarantees.
+        let interp = unsafe { &*(interp as *const Interp) };
+        let base = unsafe { &*(base as *const Value) };
+        let value = unsafe { rebuild_args(val_args, val_kinds, 1) }
+            .pop()
+            .expect("one value cell");
+        match interp.set_field(base, xur_span::Symbol::from_u32(sym), value) {
+            Ok(updated) => {
+                // SAFETY: the JIT passes an owned slot + its mask. `set_field`
+                // has returned, so the `&base` borrow is over before any drop of
+                // the (possibly same) slot.
+                unsafe { jit_store_slot(slot, mask, bit, updated) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-        Err(e) => {
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
-        }
-    }
+    })
 }

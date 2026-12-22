@@ -75,22 +75,24 @@ pub(super) extern "C" fn frem(a: f64, b: f64) -> f64 {
 /// without bumping (so no matching [`exit`] is owed). This is the sole depth
 /// guard for compiled code, including native-to-native recursion.
 pub(super) extern "C" fn enter(interp: *mut u8, err_out: *mut u8) -> u8 {
-    // SAFETY: the VM passes a live `*mut Interp`, not otherwise borrowed
-    // during the compiled call.
-    let interp = unsafe { &mut *(interp as *mut Interp) };
-    let max_call_depth = interp.shared.max_call_depth;
-    if interp.depth >= max_call_depth {
-        // SAFETY: `err_out` is the result slot; the compiled code returns at
-        // once after a 0, so it is written exactly once.
-        unsafe {
-            (err_out as *mut RunResult<Value>)
-                .write(Err(crate::interp::depth_exceeded(max_call_depth)));
-        };
-        0
-    } else {
-        interp.depth += 1;
-        1
-    }
+    guarded(err_out, 0, || {
+        // SAFETY: the VM passes a live `*mut Interp`, not otherwise borrowed
+        // during the compiled call.
+        let interp = unsafe { &mut *(interp as *mut Interp) };
+        let max_call_depth = interp.shared.max_call_depth;
+        if interp.depth >= max_call_depth {
+            // SAFETY: `err_out` is the result slot; the compiled code returns at
+            // once after a 0, so it is written exactly once.
+            unsafe {
+                (err_out as *mut RunResult<Value>)
+                    .write(Err(crate::interp::depth_exceeded(max_call_depth)));
+            };
+            0
+        } else {
+            interp.depth += 1;
+            1
+        }
+    })
 }
 
 /// Leaves a compiled activation: drops the recursion-depth counter. Called

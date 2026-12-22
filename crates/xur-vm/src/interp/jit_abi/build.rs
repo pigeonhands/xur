@@ -73,27 +73,29 @@ pub(super) extern "C" fn build_record(
     bit: u32,
     out: *mut u8,
 ) -> u8 {
-    let interp = unsafe { &*(interp as *const Interp) };
-    let values = unsafe { rebuild_args(args, kinds, n) };
-    let args = if names.is_null() {
-        RecordArgs::Positional(values)
-    } else {
-        let names = unsafe { rebuild_names(names, n) };
-        RecordArgs::Named(names.into_iter().zip(values).collect())
-    };
-    let variant = (has_variant != 0).then(|| Symbol::from_u32(variant));
-    match interp.build_record(NativeTypeId(ty), variant, args) {
-        Ok(value) => {
-            // SAFETY: the JIT passes an owned slot + its mask.
-            unsafe { jit_store_slot(slot, mask, bit, value) };
-            1
+    guarded(out, 0, || {
+        let interp = unsafe { &*(interp as *const Interp) };
+        let values = unsafe { rebuild_args(args, kinds, n) };
+        let args = if names.is_null() {
+            RecordArgs::Positional(values)
+        } else {
+            let names = unsafe { rebuild_names(names, n) };
+            RecordArgs::Named(names.into_iter().zip(values).collect())
+        };
+        let variant = (has_variant != 0).then(|| Symbol::from_u32(variant));
+        match interp.build_record(NativeTypeId(ty), variant, args) {
+            Ok(value) => {
+                // SAFETY: the JIT passes an owned slot + its mask.
+                unsafe { jit_store_slot(slot, mask, bit, value) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-        Err(e) => {
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
-        }
-    }
+    })
 }
 
 /// Builds a collection literal — `coll` selects list (0), tuple (1) or map
@@ -112,36 +114,38 @@ pub(super) extern "C" fn build_collection(
     bit: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: `interp` is the live `*mut Interp`; `args`/`kinds` point at
-    // `n` valid cells, a heap cell at a live `*const Value`, as the JIT's
-    // marshalling guarantees.
-    let interp = unsafe { &*(interp as *const Interp) };
-    let items = unsafe { rebuild_args(args, kinds, n) };
-    let built = match coll {
-        0 => Ok(Value::list_with(interp.infer_elem(&items), items)),
-        3 => Ok(Value::list(items)),
-        1 => Ok(Value::tuple(items)),
-        // A map: the cells are interleaved keys and values.
-        _ => {
-            let pairs: Vec<(Value, Value)> = items
-                .chunks(2)
-                .map(|chunk| (chunk[0].clone(), chunk[1].clone()))
-                .collect();
-            Value::map(pairs)
+    guarded(out, 0, || {
+        // SAFETY: `interp` is the live `*mut Interp`; `args`/`kinds` point at
+        // `n` valid cells, a heap cell at a live `*const Value`, as the JIT's
+        // marshalling guarantees.
+        let interp = unsafe { &*(interp as *const Interp) };
+        let items = unsafe { rebuild_args(args, kinds, n) };
+        let built = match coll {
+            0 => Ok(Value::list_with(interp.infer_elem(&items), items)),
+            3 => Ok(Value::list(items)),
+            1 => Ok(Value::tuple(items)),
+            // A map: the cells are interleaved keys and values.
+            _ => {
+                let pairs: Vec<(Value, Value)> = items
+                    .chunks(2)
+                    .map(|chunk| (chunk[0].clone(), chunk[1].clone()))
+                    .collect();
+                Value::map(pairs)
+            }
+        };
+        match built {
+            Ok(value) => {
+                // SAFETY: the JIT passes an owned slot + its mask.
+                unsafe { jit_store_slot(slot, mask, bit, value) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-    };
-    match built {
-        Ok(value) => {
-            // SAFETY: the JIT passes an owned slot + its mask.
-            unsafe { jit_store_slot(slot, mask, bit, value) };
-            1
-        }
-        Err(e) => {
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
-        }
-    }
+    })
 }
 
 /// A list literal with a written element type, built as the interpreter
@@ -161,22 +165,24 @@ pub(super) extern "C" fn build_typed_list(
     bit: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: as in `build_collection`; `elem` is a pinned `RtType`.
-    let interp = unsafe { &*(interp as *const Interp) };
-    let elem = unsafe { &*(elem as *const xur_resolve::RtType) };
-    let items = unsafe { rebuild_args(args, kinds, n) };
-    match interp.typed_list(items, elem) {
-        Ok(value) => {
-            // SAFETY: the JIT passes an owned slot + its mask.
-            unsafe { jit_store_slot(slot, mask, bit, value) };
-            1
+    guarded(out, 0, || {
+        // SAFETY: as in `build_collection`; `elem` is a pinned `RtType`.
+        let interp = unsafe { &*(interp as *const Interp) };
+        let elem = unsafe { &*(elem as *const xur_resolve::RtType) };
+        let items = unsafe { rebuild_args(args, kinds, n) };
+        match interp.typed_list(items, elem) {
+            Ok(value) => {
+                // SAFETY: the JIT passes an owned slot + its mask.
+                unsafe { jit_store_slot(slot, mask, bit, value) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-        Err(e) => {
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
-        }
-    }
+    })
 }
 
 /// Builds an owned `Value::str` from an interned `Symbol` id into owned-heap
@@ -317,12 +323,16 @@ pub(super) extern "C" fn drop_values(spill_base: *mut u8, mask: *mut u64) {
     if m == 0 {
         return;
     }
+    // Cleared first: no slot is dropped twice, whatever a `Drop` does.
+    unsafe { *mask = 0 };
     let size = std::mem::size_of::<Value>();
     for i in 0..64usize {
         if m & (1u64 << i) != 0 {
             let slot = unsafe { spill_base.add(i * size) } as *mut Value;
-            unsafe { std::ptr::drop_in_place(slot) };
+            // A value's `Drop` can be a native type's own code: its panic
+            // waits for the compiled function to return, and the other
+            // slots are still dropped.
+            guarded_infallible(|| unsafe { std::ptr::drop_in_place(slot) });
         }
     }
-    unsafe { *mask = 0 };
 }

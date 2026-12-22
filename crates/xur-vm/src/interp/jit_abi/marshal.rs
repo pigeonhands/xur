@@ -184,7 +184,9 @@ pub(super) unsafe fn jit_store_slot(slot: *mut u8, mask: *mut u64, bit: u32, val
     let bitmask = 1u64 << bit;
     let m = unsafe { *mask };
     if m & bitmask != 0 {
-        unsafe { std::ptr::drop_in_place(slot) };
+        // Marked empty while the old value drops: its `Drop` can panic.
+        unsafe { *mask = m & !bitmask };
+        guarded_infallible(|| unsafe { std::ptr::drop_in_place(slot) });
     }
     unsafe { std::ptr::write(slot, value) };
     unsafe { *mask = m | bitmask };

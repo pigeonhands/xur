@@ -12,20 +12,22 @@ pub(super) extern "C" fn iter_start(
     bit: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: `iterable` is a live borrowed `*const Value`.
-    let iterable = unsafe { &*(iterable as *const Value) };
-    match crate::interp::exec::iterate(iterable) {
-        Ok(iter) => {
-            // SAFETY: the JIT passes an owned slot + its mask.
-            unsafe { jit_store_slot(slot, mask, bit, Value::iterator(iter)) };
-            1
+    guarded(out, 0, || {
+        // SAFETY: `iterable` is a live borrowed `*const Value`.
+        let iterable = unsafe { &*(iterable as *const Value) };
+        match crate::interp::exec::iterate(iterable) {
+            Ok(iter) => {
+                // SAFETY: the JIT passes an owned slot + its mask.
+                unsafe { jit_store_slot(slot, mask, bit, Value::iterator(iter)) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
         }
-        Err(e) => {
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
-            0
-        }
-    }
+    })
 }
 
 /// Advances an iterator for a native-typed item. Returns 1 and writes the
@@ -39,17 +41,19 @@ pub(super) extern "C" fn iter_next(
     result_kind: u32,
     out: *mut u8,
 ) -> u8 {
-    // SAFETY: `iter` points at the iterator's owned slot (a `Value::Iterator`).
-    let Value::Iterator(it) = (unsafe { &*(iter as *const Value) }) else {
-        return 0; // unreachable: `Next` only drives iterators
-    };
-    match it.next() {
-        Some(value) => match write_native_result(result, result_kind, value, out) {
-            0 => 2,
-            _ => 1,
-        },
-        None => 0,
-    }
+    guarded(out, 2, || {
+        // SAFETY: `iter` points at the iterator's owned slot (a `Value::Iterator`).
+        let Value::Iterator(it) = (unsafe { &*(iter as *const Value) }) else {
+            return 0; // unreachable: `Next` only drives iterators
+        };
+        match it.next() {
+            Some(value) => match write_native_result(result, result_kind, value, out) {
+                0 => 2,
+                _ => 1,
+            },
+            None => 0,
+        }
+    })
 }
 
 /// Like [`iter_next`] but the item is an owned heap value: on a next value it
@@ -61,18 +65,20 @@ pub(super) extern "C" fn iter_next_heap(
     slot: *mut u8,
     mask: *mut u64,
     bit: u32,
-    _out: *mut u8,
+    out: *mut u8,
 ) -> u8 {
-    // SAFETY: `iter` points at the iterator's owned slot (a `Value::Iterator`).
-    let Value::Iterator(it) = (unsafe { &*(iter as *const Value) }) else {
-        return 0; // unreachable: `Next` only drives iterators
-    };
-    match it.next() {
-        Some(value) => {
-            // SAFETY: the JIT passes an owned slot + its mask.
-            unsafe { jit_store_slot(slot, mask, bit, value) };
-            1
+    guarded(out, 2, || {
+        // SAFETY: `iter` points at the iterator's owned slot (a `Value::Iterator`).
+        let Value::Iterator(it) = (unsafe { &*(iter as *const Value) }) else {
+            return 0; // unreachable: `Next` only drives iterators
+        };
+        match it.next() {
+            Some(value) => {
+                // SAFETY: the JIT passes an owned slot + its mask.
+                unsafe { jit_store_slot(slot, mask, bit, value) };
+                1
+            }
+            None => 0,
         }
-        None => 0,
-    }
+    })
 }
