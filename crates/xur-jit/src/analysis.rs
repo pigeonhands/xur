@@ -1184,6 +1184,9 @@ fn register_types(
                         // picks up the operand's type instead of conflicting
                         // with it as a fixed i64 would.
                         Constant::Int(_) => {}
+                        // A literal above `i64::MAX` is a typed `u64` value,
+                        // which `inst_supported` leaves to the interpreter.
+                        Constant::UInt(_) => {}
                         // Unit is a dead placeholder (clif i64), never read.
                         Constant::Unit => unify!(dst.0 as usize, NativeTy::Unit),
                         // String and bytes literals are owned heap values.
@@ -1419,6 +1422,8 @@ fn inst_supported(kind: &InstKind) -> bool {
         // Int, float, bool and (dead) unit literals, plus string and bytes
         // literals (owned heap `Value`s: a string interned to a `Symbol`, a
         // bytes literal emitted as immediate stores into a stack buffer).
+        // Not `Constant::UInt`: a function using a literal above `i64::MAX`
+        // is interpreted.
         InstKind::Const {
             value:
                 Constant::Int(_)

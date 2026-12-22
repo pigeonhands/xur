@@ -92,3 +92,31 @@ fn non_literal() {
         ["expected literal, found `x`"]
     );
 }
+
+#[test]
+fn negative_numbers_where_only_a_literal_fits() {
+    assert_eq!(lit_ok("-42"), "-42");
+    assert_eq!(lit_ok("-9223372036854775808"), "-9223372036854775808");
+    assert_eq!(lit_ok("-0x10"), "-16");
+    let (float, _) = lit("-1_0.5");
+    assert_eq!(float.kind, LitKind::Float(Symbol::intern("-10.5")));
+    assert_eq!(float.span, Span::new(0, 6));
+
+    let (too_small, errors) = lit("-9223372036854775809");
+    assert_eq!(too_small.kind, LitKind::Err);
+    assert_eq!(errors, ["integer literal is too small"]);
+}
+
+#[test]
+fn float_exponents() {
+    for (src, digits) in [
+        ("1e10", "1e10"),
+        ("1.5e-3", "1.5e-3"),
+        ("2E+6", "2E+6"),
+        ("1_0e1_0", "10e10"),
+    ] {
+        let (lit, errors) = lit(src);
+        assert_eq!(errors, Vec::<String>::new(), "errors in {src:?}");
+        assert_eq!(lit.kind, LitKind::Float(Symbol::intern(digits)), "{src:?}");
+    }
+}

@@ -410,3 +410,31 @@ fn compound_assignment_keeps_one_copy_of_the_place() {
     assert_eq!(op.span, Span::new(6, 8));
     assert_eq!(place.span, Span::new(0, 5));
 }
+
+#[test]
+fn minus_before_an_integer_literal_is_part_of_the_literal() {
+    let literal = |src: &str| match parse_ok(src, Parser::parse_expr).kind {
+        xur_ast::ExprKind::Lit(lit) => Some(lit.kind),
+        _ => None,
+    };
+    assert_eq!(literal("-5"), Some(xur_ast::LitKind::Int(-5)));
+    assert_eq!(
+        literal("-9223372036854775808"),
+        Some(xur_ast::LitKind::Int(i128::from(i64::MIN)))
+    );
+    assert_eq!(
+        literal("18446744073709551615"),
+        Some(xur_ast::LitKind::Int(i128::from(u64::MAX)))
+    );
+    assert_eq!(parse_ok("-5", Parser::parse_expr).span, Span::new(0, 2));
+    // The sign stays an operator where the literal is not its whole operand.
+    assert_eq!(expr("-1.abs()"), "(-1.abs())");
+    assert_eq!(expr("-(1)"), "(-(1))");
+    assert_eq!(expr("--5"), "(--5)");
+    assert_eq!(expr("a - 5"), "(a - 5)");
+    assert_eq!(expr("-5 + 1"), "(-5 + 1)");
+    assert_eq!(
+        expr_errors("-9223372036854775809"),
+        ["integer literal is too small"]
+    );
+}

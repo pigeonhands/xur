@@ -218,7 +218,7 @@ impl Parser<'_> {
     }
 
     fn parse_meta_item_inner(&mut self) -> PResult<MetaItemInner> {
-        match self.parse_opt_lit() {
+        match self.parse_opt_signed_lit() {
             Some(lit) => Ok(MetaItemInner::Lit(lit)),
             None => Ok(MetaItemInner::MetaItem(self.parse_meta_item()?)),
         }

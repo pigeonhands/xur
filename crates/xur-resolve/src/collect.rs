@@ -402,6 +402,8 @@ fn attr_input(meta: &MetaItem) -> AttrInput {
 
 fn attr_lit(lit: &Lit) -> AttrLit {
     match &lit.kind {
+        // An attribute holds an `i64`: a literal above `i64::MAX` keeps its
+        // 64 bits, as the `u64` it is.
         LitKind::Int(n) => AttrLit::Int(*n as i64),
         LitKind::Str(s) => AttrLit::Str(s.to_string()),
         LitKind::Bool(b) => AttrLit::Bool(*b),

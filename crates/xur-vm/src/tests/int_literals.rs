@@ -1,0 +1,58 @@
+//! Integer literals cover every `i64` and every `u64`.
+
+use super::run;
+
+#[test]
+fn the_least_i64_can_be_written() {
+    let src = r#"
+    fn main() {
+        let least: i64 = -9223372036854775808;
+        std::io::println("{} {}", least, -9223372036854775808 + 1);
+    }"#;
+    assert_eq!(
+        run(src).unwrap(),
+        "-9223372036854775808 -9223372036854775807\n"
+    );
+}
+
+#[test]
+fn literals_above_the_greatest_i64_are_u64() {
+    let src = r#"
+    fn main() {
+        let all: u64 = 0xFFFF_FFFF_FFFF_FFFF;
+        let high = 9223372036854775808;
+        std::io::println("{} {} {}", all, high, std::any::type_of(high));
+        std::io::println("{}", all - 1);
+    }"#;
+    assert_eq!(
+        run(src).unwrap(),
+        "18446744073709551615 9223372036854775808 u64\n18446744073709551614\n"
+    );
+}
+
+#[test]
+fn negative_and_large_literal_patterns() {
+    let src = r#"
+    fn describe(n: i64) -> str {
+        match n { -1 => "minus one", -9223372036854775808 => "least", 0 => "zero", _ => "other" }
+    }
+    fn is_all(n: u64) -> bool {
+        match n { 18446744073709551615 => true, _ => false }
+    }
+    fn main() {
+        std::io::println("{} {} {} {}", describe(-1), describe(-9223372036854775808), describe(0), describe(1));
+        std::io::println("{} {}", is_all(18446744073709551615), is_all(9223372036854775807));
+        std::io::println("{}", (-1.5) is -1.5);
+    }"#;
+    assert_eq!(
+        run(src).unwrap(),
+        "minus one least zero other\ntrue false\ntrue\n"
+    );
+}
+
+#[test]
+fn float_exponents() {
+    let src = r#"
+    fn main() { std::io::println("{} {} {}", 1e3, 2.5e-1, 1E+2); }"#;
+    assert_eq!(run(src).unwrap(), "1000 0.25 100\n");
+}

@@ -94,6 +94,7 @@ impl Interp<'_> {
                     Constant::Unit => Value::Unit,
                     Constant::Bool(b) => Value::Bool(*b),
                     Constant::Int(i) => Value::untyped_int(*i),
+                    Constant::UInt(i) => Value::Int(xur_runtime::IntValue::U64(*i)),
                     Constant::Float(f) => Value::float(*f),
                     Constant::Str(s) => Value::str_shared(Arc::clone(s)),
                     // Each evaluation makes a new buffer, so changing one
@@ -681,6 +682,7 @@ pub(super) fn constant_to_value(c: &Constant) -> Value {
         Constant::Unit => Value::Unit,
         Constant::Bool(b) => Value::Bool(*b),
         Constant::Int(i) => Value::untyped_int(*i),
+        Constant::UInt(i) => Value::Int(xur_runtime::IntValue::U64(*i)),
         Constant::Float(f) => Value::float(*f),
         Constant::Str(s) => Value::str_shared(Arc::clone(s)),
         Constant::Bytes(b) => Value::bytes(b.to_vec()),

@@ -3,6 +3,7 @@
 //! A literal that fails to decode is reported here and becomes
 //! [`LitKind::Err`], so parsing carries on as if it were valid.
 
+use std::borrow::Cow;
 use std::num::IntErrorKind;
 
 use xur_ast::{Lit, LitKind};
@@ -16,7 +17,7 @@ use crate::unescape::{unescape_bytes, unescape_str};
 
 impl Parser<'_> {
     pub fn parse_lit(&mut self) -> PResult<Lit> {
-        match self.parse_opt_lit() {
+        match self.parse_opt_signed_lit() {
             Some(lit) => Ok(lit),
             None => {
                 self.expected(Expected::Lit);
@@ -30,7 +31,7 @@ impl Parser<'_> {
         let span = self.token.span;
         let kind = match self.token.kind {
             TokenKind::IntLit(text) => self.decode_int(text, span),
-            TokenKind::FloatLit(text) => LitKind::Float(Symbol::intern(&text.replace('_', ""))),
+            TokenKind::FloatLit(text) => LitKind::Float(Symbol::intern(&without_separators(text))),
             TokenKind::StringLit(text) => self.decode_str(text, span),
             TokenKind::ByteStrLit(text) => self.decode_bytes(text, span),
             TokenKind::Keyword(Keyword::True) => LitKind::Bool(true),
@@ -41,9 +42,46 @@ impl Parser<'_> {
         Some(Lit { kind, span })
     }
 
+    /// Like [`Self::parse_opt_lit`], also accepting a number with a `-` in
+    /// front: where no expression is parsed (patterns, attribute values) the
+    /// sign can only belong to the literal.
+    pub(super) fn parse_opt_signed_lit(&mut self) -> Option<Lit> {
+        let negative = self.token.kind == TokenKind::Minus
+            && matches!(
+                self.look_ahead(1),
+                TokenKind::IntLit(_) | TokenKind::FloatLit(_)
+            );
+        if !negative {
+            return self.parse_opt_lit();
+        }
+        let minus = self.token.span;
+        self.bump();
+        let lit = self.parse_opt_lit()?;
+        Some(self.negate_lit(lit, minus))
+    }
+
+    /// The literal `-lit`, for the number `lit` with a `-` at `minus` in
+    /// front of it.
+    pub(super) fn negate_lit(&mut self, lit: Lit, minus: Span) -> Lit {
+        let span = minus.to(lit.span);
+        let kind = match lit.kind {
+            LitKind::Int(value) if -value >= LitKind::INT_MIN => LitKind::Int(-value),
+            LitKind::Int(_) => {
+                self.report(
+                    Diag::error("integer literal is too small", span)
+                        .with_label(span, "does not fit in 64 bits"),
+                );
+                LitKind::Err
+            }
+            LitKind::Float(digits) => LitKind::Float(Symbol::intern(&format!("-{digits}"))),
+            other => other,
+        };
+        Lit { kind, span }
+    }
+
     /// Decodes a decimal, hex (`0x`), octal (`0o`) or binary (`0b`) integer.
     fn decode_int(&mut self, text: &str, span: Span) -> LitKind {
-        let digits = text.replace('_', "");
+        let digits = without_separators(text);
         let (radix, digits) = match digits.get(..2) {
             Some("0x") => (16, &digits[2..]),
             Some("0o") => (8, &digits[2..]),
@@ -51,7 +89,7 @@ impl Parser<'_> {
             _ => (10, &digits[..]),
         };
         let error = match u64::from_str_radix(digits, radix) {
-            Ok(value) => return LitKind::Int(value),
+            Ok(value) => return LitKind::Int(i128::from(value)),
             Err(error) => error,
         };
         let (message, label) = match error.kind() {
@@ -114,5 +152,14 @@ impl Parser<'_> {
         } else {
             LitKind::Err
         }
+    }
+}
+
+/// A number's text without its `_` separators; borrowed when it has none.
+fn without_separators(text: &str) -> Cow<'_, str> {
+    if text.contains('_') {
+        Cow::Owned(text.replace('_', ""))
+    } else {
+        Cow::Borrowed(text)
     }
 }

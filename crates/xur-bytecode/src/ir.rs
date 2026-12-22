@@ -108,10 +108,26 @@ pub struct Inst {
 pub enum Constant {
     Unit,
     Bool(bool),
+    /// An integer literal that fits an `i64`. Its value has no integer type
+    /// yet: it takes the type of what it first meets.
     Int(i64),
+    /// An integer literal above `i64::MAX`, which can only be a `u64`.
+    UInt(u64),
     Float(f64),
     Str(Arc<str>),
     Bytes(Arc<[u8]>),
+}
+
+impl Constant {
+    /// The constant for the integer literal `value`; this is the one place
+    /// a literal's value is narrowed. `None` if it is outside
+    /// `i64::MIN..=u64::MAX`, which the parser never produces.
+    pub fn int(value: i128) -> Option<Self> {
+        match i64::try_from(value) {
+            Ok(value) => Some(Self::Int(value)),
+            Err(_) => u64::try_from(value).ok().map(Self::UInt),
+        }
+    }
 }
 
 /// A definition used as a value.

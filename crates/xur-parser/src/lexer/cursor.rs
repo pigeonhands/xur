@@ -38,6 +38,10 @@ impl<'src> Cursor<'src> {
         chars.next()
     }
 
+    pub(super) fn peek_third(&self) -> Option<char> {
+        self.chars.clone().nth(2)
+    }
+
     pub(super) fn bump(&mut self) -> Option<char> {
         self.chars.next()
     }

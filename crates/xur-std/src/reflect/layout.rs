@@ -531,7 +531,9 @@ fn apply_struct_attr(data: &mut LayoutData, attr: &Attribute) -> RunResult<()> {
                     (Some("align"), MetaItemKind::List(args)) => {
                         let align = match args.as_slice() {
                             [MetaItemInner::Lit(lit)] => match lit.kind {
-                                LitKind::Int(n) if n.is_power_of_two() => n as usize,
+                                LitKind::Int(n) if n > 0 && (n as u128).is_power_of_two() => {
+                                    n as usize
+                                }
                                 _ => return Err(attr_error(attr, "alignments are powers of two")),
                             },
                             _ => return Err(attr_error(attr, "expected `align(n)`")),

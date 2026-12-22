@@ -22,7 +22,7 @@ impl Parser<'_> {
         let lo = self.token.span;
         let kind = if self.eat_noexpect(TokenKind::Underscore) {
             PatKind::Wild
-        } else if let Some(lit) = self.parse_opt_lit() {
+        } else if let Some(lit) = self.parse_opt_signed_lit() {
             PatKind::Lit(lit)
         } else if self.eat_noexpect(TokenKind::LParen) {
             let (mut pats, trailing_comma) =

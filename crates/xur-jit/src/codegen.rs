@@ -846,6 +846,7 @@ fn emit_heap_scalar_const(
         Constant::Str(_) | Constant::Bytes(_) => {
             unreachable!("string and bytes literals have their own helpers")
         }
+        Constant::UInt(_) => unreachable!("the analysis rejects literals above `i64::MAX`"),
     };
     let heap = ctx
         .heap

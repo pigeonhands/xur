@@ -250,6 +250,7 @@ impl<'src> Lexer<'src> {
             self.cursor.bump(); // '.'
             self.cursor.eat_while(is_digit);
         }
+        let is_float = self.lex_exponent() || is_float;
 
         let text = self.cursor.slice_from(start);
         if is_float {
@@ -257,6 +258,26 @@ impl<'src> Lexer<'src> {
         } else {
             TokenKind::IntLit(text)
         }
+    }
+
+    /// Consumes a float's exponent, `e10`, `E+3` or `e-3`, if one follows.
+    /// An `e` not followed by a digit is left alone (`1.e()` is a method
+    /// call, `2em` an error for the parser to report).
+    fn lex_exponent(&mut self) -> bool {
+        if !matches!(self.cursor.peek(), Some('e' | 'E')) {
+            return false;
+        }
+        let digits_after = match self.cursor.peek_second() {
+            Some('+' | '-') => self.cursor.peek_third(),
+            other => other,
+        };
+        if !digits_after.is_some_and(|c| c.is_ascii_digit()) {
+            return false;
+        }
+        self.cursor.bump(); // 'e'
+        self.cursor.bump(); // the sign or the first digit
+        self.cursor.eat_while(|c| c.is_ascii_digit() || c == '_');
+        true
     }
 
     fn lex_ident(&mut self, start: usize) -> TokenKind<'src> {

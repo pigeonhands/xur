@@ -9,9 +9,9 @@
 use std::ops::Bound;
 
 use xur_ast::{
-    Arm, BinOp, BinOpKind, Block, Closure, Expr, ExprField, ExprKind, Fixity, FnDecl, FnRetTy,
-    MethodCall, Param, Pat, PatKind, Path, PathSegment, Precedence, RangeLimits, StructExpr, Ty,
-    TyKind, UnOp,
+    Arm, BinOp, BinOpKind, Block, Closure, Expr, ExprField, ExprKind, Fixity, FnDecl, FnRetTy, Lit,
+    LitKind, MethodCall, Param, Pat, PatKind, Path, PathSegment, Precedence, RangeLimits,
+    StructExpr, Ty, TyKind, UnOp,
 };
 use xur_errors::Diag;
 use xur_span::{Ident, Span, Symbol};
@@ -354,6 +354,25 @@ impl Parser<'_> {
         };
         self.bump();
         let operand = self.nested(Self::parse_expr_prefix)?;
+        // `-5` is the literal -5, so that `-9223372036854775808` (whose
+        // digits alone exceed an `i64`) can be written. Only a bare literal
+        // is folded: in `-1.abs()` the method is called on `1`.
+        if op == UnOp::Neg
+            && let ExprKind::Lit(
+                lit @ Lit {
+                    kind: LitKind::Int(0..),
+                    ..
+                },
+            ) = operand.kind
+        {
+            let lit = self.negate_lit(lit, lo);
+            let span = lit.span;
+            return Ok(Expr {
+                id: operand.id,
+                kind: ExprKind::Lit(lit),
+                span,
+            });
+        }
         Ok(self.mk_expr(
             ExprKind::Unary(op, Box::new(operand)),
             lo.to(self.prev_token.span),

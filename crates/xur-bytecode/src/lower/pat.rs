@@ -57,7 +57,13 @@ impl Lowerer<'_> {
                 let constant = match &lit.kind {
                     LitKind::Str(s) => Constant::Str(s.as_str().into()),
                     LitKind::ByteStr(bytes) => Constant::Bytes(bytes.clone()),
-                    &LitKind::Int(i) => Constant::Int(i64::try_from(i).unwrap_or(i64::MAX)),
+                    &LitKind::Int(i) => match Constant::int(i) {
+                        Some(constant) => constant,
+                        None => {
+                            self.error(format!("{i} does not fit in a Xur integer"), span);
+                            return;
+                        }
+                    },
                     LitKind::Float(digits) => {
                         Constant::Float(digits.as_str().parse().unwrap_or(f64::NAN))
                     }

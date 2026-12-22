@@ -67,3 +67,14 @@ fn missing_pattern() {
         ["expected pattern, found `=>`"]
     );
 }
+
+#[test]
+fn negative_literal_patterns() {
+    assert_eq!(pat("-1"), "-1");
+    assert_eq!(pat("(-1, 2)"), "(-1, 2)");
+    assert_eq!(
+        pat("Some(-9223372036854775808)"),
+        "Some(-9223372036854775808)"
+    );
+    assert_eq!(pat("-1.5"), "-1.5");
+}

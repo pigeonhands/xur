@@ -37,9 +37,9 @@ impl Lowerer<'_> {
             ExprKind::Lit(lit) => match &lit.kind {
                 LitKind::Str(s) => self.constant(Constant::Str(s.as_str().into()), span),
                 LitKind::ByteStr(bytes) => self.constant(Constant::Bytes(Arc::clone(bytes)), span),
-                &LitKind::Int(i) => match i64::try_from(i) {
-                    Ok(i) => self.constant(Constant::Int(i), span),
-                    Err(_) => self.error(format!("{i} does not fit in a Xur integer"), span),
+                &LitKind::Int(i) => match Constant::int(i) {
+                    Some(constant) => self.constant(constant, span),
+                    None => self.error(format!("{i} does not fit in a Xur integer"), span),
                 },
                 LitKind::Float(digits) => match digits.as_str().parse() {
                     Ok(f) => self.constant(Constant::Float(f), span),

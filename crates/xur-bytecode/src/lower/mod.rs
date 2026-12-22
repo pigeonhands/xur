@@ -443,7 +443,7 @@ fn res_to_def_ref(res: Res) -> Option<DefRef> {
 fn lit_to_constant(lit: &xur_ast::Lit) -> Option<Constant> {
     match &lit.kind {
         LitKind::Bool(b) => Some(Constant::Bool(*b)),
-        LitKind::Int(i) => Some(Constant::Int(*i as i64)),
+        LitKind::Int(i) => Constant::int(*i),
         LitKind::Float(digits) => digits.as_str().parse().ok().map(Constant::Float),
         LitKind::Str(s) => Some(Constant::Str(s.as_str().into())),
         _ => None,
