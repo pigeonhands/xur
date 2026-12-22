@@ -10,7 +10,10 @@ mod diagnostics;
 mod goto;
 mod hover;
 mod inlay;
+mod locals;
+mod signature_help;
 mod state;
+mod symbols;
 mod use_completion;
 mod use_nav;
 mod util;
@@ -190,6 +193,11 @@ impl LanguageServer for Backend {
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
                 inlay_hint_provider: Some(OneOf::Left(true)),
                 references_provider: Some(OneOf::Left(true)),
+                document_symbol_provider: Some(OneOf::Left(true)),
+                signature_help_provider: Some(SignatureHelpOptions {
+                    trigger_characters: Some(vec!["(".into(), ",".into()]),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
             server_info: Some(ServerInfo {
@@ -306,11 +314,12 @@ impl LanguageServer for Backend {
         if let Some(items) = self.member_completions(&state, uri, position).await {
             return Ok(Some(CompletionResponse::Array(items)));
         }
-        let prefix = state.file(uri).and_then(|file| {
-            let offset = state.offset(uri, position)?;
-            Some(line_prefix(file, offset))
-        });
-        let items = completions(&state.program, uri, prefix);
+        let offset = state.offset(uri, position);
+        let prefix = state
+            .file(uri)
+            .zip(offset)
+            .map(|(file, offset)| line_prefix(file, offset));
+        let items = completions(&state, uri, prefix, offset);
         Ok(Some(CompletionResponse::Array(items)))
     }
 
@@ -320,6 +329,55 @@ impl LanguageServer for Backend {
             return Ok(None);
         };
         Ok(inlay::inlay_hints(&state, uri))
+    }
+
+    async fn document_symbol(
+        &self,
+        params: DocumentSymbolParams,
+    ) -> Result<Option<DocumentSymbolResponse>> {
+        let uri = &params.text_document.uri;
+        let Some(state) = self.shared.analysis(uri).await else {
+            return Ok(None);
+        };
+        Ok(symbols::document_symbols(&state, uri).map(DocumentSymbolResponse::Nested))
+    }
+
+    async fn signature_help(&self, params: SignatureHelpParams) -> Result<Option<SignatureHelp>> {
+        let uri = &params.text_document_position_params.text_document.uri;
+        let position = params.text_document_position_params.position;
+        let Some(state) = self.shared.analysis(uri).await else {
+            return Ok(None);
+        };
+        let Some((file, offset)) = state.file(uri).zip(state.offset(uri, position)) else {
+            return Ok(None);
+        };
+        let cursor = offset - file.start;
+        let Some(call) = signature_help::call_site_before(&file.src[..cursor]) else {
+            return Ok(None);
+        };
+        let callee_end = file.start + call.callee_end;
+        let help = signature_help::signature_at(&state, callee_end, call.active_parameter);
+        if help.is_some() {
+            return Ok(help);
+        }
+        // An unfinished call may not parse: close it, as a statement if
+        // that is not enough.
+        for closing in [")", ");"] {
+            let text = format!("{}{closing}{}", &file.src[..cursor], &file.src[cursor..]);
+            let Some(speculation) = self.shared.workspace().analysis_with(uri, text) else {
+                break;
+            };
+            let uri = uri.clone();
+            let help = tokio::task::spawn_blocking(move || {
+                let state = speculation.analyse()?;
+                let callee_end = state.file(&uri)?.start + call.callee_end;
+                signature_help::signature_at(&state, callee_end, call.active_parameter)
+            });
+            if let Ok(Some(help)) = help.await {
+                return Ok(Some(help));
+            }
+        }
+        Ok(None)
     }
 
     async fn shutdown(&self) -> Result<()> {

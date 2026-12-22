@@ -11,44 +11,67 @@ use xur_types::MethodRes;
 
 use crate::state::AnalysisState;
 
-pub fn describe(
+/// A function's or method's signature in parts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FnSignature {
+    /// `add`, `std::io::println` or `Option<str>.unwrap`.
+    pub name: String,
+    /// Each parameter as written: `name: i64`, or its type alone.
+    pub params: Vec<String>,
+    /// The return type, unless it is `()`.
+    pub ret: Option<String>,
+}
+
+impl FnSignature {
+    /// `fn add(a: i64, b: i64) -> i64`
+    pub fn label(&self) -> String {
+        let ret = self.ret.as_ref().map(|ret| format!(" -> {ret}"));
+        let (name, params) = (&self.name, self.params.join(", "));
+        format!("fn {name}({params}){}", ret.unwrap_or_default())
+    }
+}
+
+/// The signature of the function `res` is, if it is one whose parameters
+/// are known.
+pub fn fn_signature(
     res: Res,
     resolutions: &Resolutions,
     items: &ItemIndex,
     registry: &Registry,
-    sm: &SourceMap,
-) -> String {
+) -> Option<FnSignature> {
     match res {
         Res::Def(DefKind::Fn, def) => {
-            if let Some(ItemRef::Fn { item, .. }) = items.get(def) {
-                let name = resolutions.def_path(def);
-                let params: Vec<String> = item
-                    .decl
-                    .inputs
-                    .iter()
-                    .map(|p| {
-                        let ty = type_name(resolutions, &p.ty);
-                        if let PatKind::Ident(ident) = &p.pat.kind {
-                            format!("{ident}: {ty}")
-                        } else {
-                            ty
-                        }
-                    })
-                    .collect();
-                let ret = match &item.decl.output {
-                    FnRetTy::Ty(ty) => format!(" -> {}", type_name(resolutions, ty)),
-                    FnRetTy::Default(_) => String::new(),
-                };
-                format!("fn {name}({}){ret}", params.join(", "))
-            } else {
-                resolutions.describe(res, sm).unwrap_or_default()
-            }
+            let Some(ItemRef::Fn { item, .. }) = items.get(def) else {
+                return None;
+            };
+            let params = item
+                .decl
+                .inputs
+                .iter()
+                .map(|p| {
+                    let ty = type_name(resolutions, &p.ty);
+                    if let PatKind::Ident(ident) = &p.pat.kind {
+                        format!("{ident}: {ty}")
+                    } else {
+                        ty
+                    }
+                })
+                .collect();
+            let ret = match &item.decl.output {
+                FnRetTy::Ty(ty) => Some(type_name(resolutions, ty)),
+                FnRetTy::Default(_) => None,
+            };
+            Some(FnSignature {
+                name: resolutions.def_path(def),
+                params,
+                ret,
+            })
         }
         Res::Def(DefKind::NativeFn(id), def) => {
             let name = resolutions.def_path(def);
             let native_fn = registry.function(id);
             if let Some(sig) = native_fn.signature.as_ref() {
-                let params: Vec<String> = sig
+                let params = sig
                     .param_types
                     .iter()
                     .enumerate()
@@ -63,17 +86,32 @@ pub fn describe(
                     })
                     .collect();
                 let ret = registry.type_desc_name(&sig.ret_type);
-                if ret == "()" {
-                    format!("fn {name}({})", params.join(", "))
-                } else {
-                    format!("fn {name}({}) -> {ret}", params.join(", "))
-                }
-            } else if let Some(raw) = native_fn.raw_sig.as_ref() {
-                format!("fn {name}{}", raw_signature(raw, registry))
+                let ret = (ret != "()").then_some(ret);
+                Some(FnSignature { name, params, ret })
             } else {
-                format!("fn {name}(..)")
+                let raw = native_fn.raw_sig.as_ref()?;
+                let ret = raw.ret.as_ref().map(|ret| registry.type_desc_name(ret));
+                let params = raw_params(raw, registry);
+                Some(FnSignature { name, params, ret })
             }
         }
+        _ => None,
+    }
+}
+
+pub fn describe(
+    res: Res,
+    resolutions: &Resolutions,
+    items: &ItemIndex,
+    registry: &Registry,
+    sm: &SourceMap,
+) -> String {
+    if let Some(signature) = fn_signature(res, resolutions, items, registry) {
+        return signature.label();
+    }
+    match res {
+        Res::Def(DefKind::Fn, _) => resolutions.describe(res, sm).unwrap_or_default(),
+        Res::Def(DefKind::NativeFn(_), def) => format!("fn {}(..)", resolutions.def_path(def)),
         Res::Def(DefKind::Struct | DefKind::NativeType(_), def) => {
             let name = resolutions.defs.get(def).name;
             if let Some(fields) = items.named_fields(def) {
@@ -174,25 +212,17 @@ pub fn doc_for(res: Res, resolutions: &Resolutions, registry: &Registry) -> Opti
     }
 }
 
-/// `(a: T, b?: U, ..rest: V) -> R` for a raw function's declared signature.
-pub fn raw_signature(sig: &xur_runtime::registry::RawSig, registry: &Registry) -> String {
-    let params: Vec<String> = sig
-        .params
+/// `a: T`, `b?: U` and `..rest: V` for a raw function's declared
+/// parameters.
+fn raw_params(sig: &xur_runtime::registry::RawSig, registry: &Registry) -> Vec<String> {
+    sig.params
         .iter()
         .map(|p| {
             let dots = if p.rest { ".." } else { "" };
             let opt = if p.optional && !p.rest { "?" } else { "" };
             format!("{dots}{}{opt}: {}", p.name, registry.type_desc_name(&p.ty))
         })
-        .collect();
-    match &sig.ret {
-        Some(ret) => format!(
-            "({}) -> {}",
-            params.join(", "),
-            registry.type_desc_name(ret)
-        ),
-        None => format!("({})", params.join(", ")),
-    }
+        .collect()
 }
 
 /// What hovering at `offset` shows, as Markdown, and the span it is about:
@@ -206,7 +236,10 @@ pub fn hover_at(state: &AnalysisState, offset: usize) -> Option<(String, Span)> 
     match node_at(program, offset) {
         Some(Node::Method { id, name, span }) => {
             let method = state.types.method(id)?;
-            return Some((fenced(&method_signature(state, method, &name)), span));
+            return Some((
+                fenced(&method_signature(state, method, &name).label()),
+                span,
+            ));
         }
         Some(Node::Field {
             id,
@@ -267,8 +300,8 @@ fn fenced(code: &str) -> String {
 
 /// `fn Option<str>.unwrap() -> str`: the method with the receiver's type
 /// arguments filled in.
-fn method_signature(state: &AnalysisState, method: &MethodRes, name: &str) -> String {
-    let params: Vec<String> = method
+fn method_signature(state: &AnalysisState, method: &MethodRes, name: &str) -> FnSignature {
+    let params = method
         .params
         .iter()
         .enumerate()
@@ -279,10 +312,22 @@ fn method_signature(state: &AnalysisState, method: &MethodRes, name: &str) -> St
         .collect();
     let receiver = state.ty_str(&method.receiver);
     let ret = match method.ret {
-        xur_types::Ty::Unit => String::new(),
-        ref ty => format!(" -> {}", state.ty_str(ty)),
+        xur_types::Ty::Unit => None,
+        ref ty => Some(state.ty_str(ty)),
     };
-    format!("fn {receiver}.{name}({}){ret}", params.join(", "))
+    FnSignature {
+        name: format!("{receiver}.{name}"),
+        params,
+        ret,
+    }
+}
+
+/// The signature of the method whose name the global `offset` is in.
+pub fn method_at(state: &AnalysisState, offset: usize) -> Option<FnSignature> {
+    let Some(Node::Method { id, name, .. }) = node_at(&state.program, offset) else {
+        return None;
+    };
+    Some(method_signature(state, state.types.method(id)?, &name))
 }
 
 /// A method name or field name in an expression.

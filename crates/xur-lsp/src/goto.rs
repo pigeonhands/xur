@@ -48,23 +48,24 @@ pub fn references(
     let name = resolutions.name_at(offset)?;
     let &target_res = resolutions.res.get(&name.id)?;
 
+    let declaration = definition_span(state, target_res);
     let mut locations = Vec::new();
 
     for module in &program.krate.modules {
         for candidate in names(&module.ast) {
+            // The pattern that binds a variable is a name that resolves to
+            // it, and is its declaration.
             if let Some(&res) = resolutions.res.get(&candidate.id)
                 && same_target(res, target_res)
+                && Some(candidate.span) != declaration
             {
                 locations.push(state.location(candidate.span));
             }
         }
     }
 
-    if include_declaration && let Some(span) = definition_span(state, target_res) {
-        let location = state.location(span);
-        if !locations.contains(&location) {
-            locations.push(location);
-        }
+    if include_declaration && let Some(span) = declaration {
+        locations.push(state.location(span));
     }
 
     Some(locations)

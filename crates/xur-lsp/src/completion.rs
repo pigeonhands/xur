@@ -17,22 +17,31 @@ pub fn find_module_def(program: &Program, uri: &Url) -> Option<DefId> {
     program.resolutions().module_defs.get(module.0).copied()
 }
 
-/// The completion items offered for the line `prefix` in file `uri`.
+/// The completion items offered after the line `prefix` in file `uri`.
 ///
-/// After a `module::` prefix it offers the names reachable in that scope —
-/// for an imported module, only its public items, as only those can be named
-/// by a `module::item` path. Otherwise it offers the current module's items
-/// and the keywords.
-pub fn completions(program: &Program, uri: &Url, prefix: Option<&str>) -> Vec<CompletionItem> {
+/// After a `module::` path it offers the names reachable in that scope:
+/// for an imported module only its public items, as only those can be
+/// named by a `module::item` path. Otherwise it offers the variables in
+/// scope at the global `offset`, the current module's items and the
+/// keywords.
+pub fn completions(
+    state: &AnalysisState,
+    uri: &Url,
+    prefix: Option<&str>,
+    offset: Option<usize>,
+) -> Vec<CompletionItem> {
+    let program = &state.program;
     let resolutions = program.resolutions();
     let Some(module_def) = find_module_def(program, uri) else {
         return Vec::new();
     };
     let mut items = Vec::new();
 
-    let path_scope = prefix.and_then(|pfx| resolve_path_prefix(pfx, module_def, resolutions));
-
-    if let Some(scope) = path_scope {
+    let written_path = prefix.and_then(path_before);
+    if let Some(path) = written_path {
+        let Some(scope) = resolve_path(&path, module_def, resolutions) else {
+            return items;
+        };
         for ns in [Namespace::Value, Namespace::Type] {
             for (name, res) in resolutions.accessible_entries(scope, ns, module_def) {
                 items.push(CompletionItem {
@@ -43,6 +52,16 @@ pub fn completions(program: &Program, uri: &Url, prefix: Option<&str>) -> Vec<Co
             }
         }
     } else {
+        let locals = offset.map(|offset| crate::locals::locals_in_scope(state, offset));
+        for local in locals.into_iter().flatten().rev() {
+            let ty = state.types.pat_ty(local.pattern);
+            items.push(CompletionItem {
+                label: local.ident.name.as_str().to_owned(),
+                kind: Some(CompletionItemKind::VARIABLE),
+                detail: ty.map(|ty| state.ty_str(ty)),
+                ..Default::default()
+            });
+        }
         for ns in [Namespace::Value, Namespace::Type] {
             for (name, res) in resolutions.scope_entries(module_def, ns) {
                 items.push(CompletionItem {
@@ -89,28 +108,38 @@ pub fn line_prefix(file: &SourceFile, offset: usize) -> &str {
     &before[line_start..]
 }
 
-pub fn resolve_path_prefix(
-    prefix: &str,
+/// The segments of the `a::b::` path the name being typed at the end of
+/// `prefix` follows, wherever in an expression it is written: `["std",
+/// "fs"]` for `open(std::fs::re`. `None` if the name follows no path.
+pub fn path_before(prefix: &str) -> Option<Vec<&str>> {
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    let before_name = prefix.trim_end_matches(is_name);
+    let mut rest = before_name.strip_suffix("::")?;
+    let mut segments = Vec::new();
+    loop {
+        let before_segment = rest.trim_end_matches(is_name);
+        let segment = &rest[before_segment.len()..];
+        if segment.is_empty() {
+            return None;
+        }
+        segments.push(segment);
+        match before_segment.strip_suffix("::") {
+            Some(before) => rest = before,
+            None => break,
+        }
+    }
+    segments.reverse();
+    Some(segments)
+}
+
+/// The module or type the path `segments` names, written in the module
+/// `module_def`.
+pub fn resolve_path(
+    segments: &[&str],
     module_def: DefId,
     resolutions: &xur_resolve::Resolutions,
 ) -> Option<DefId> {
-    let trimmed = prefix.trim_start();
-    if !trimmed.ends_with("::") {
-        return None;
-    }
-    let path_str = trimmed.trim_end_matches("::");
-    let segments: Vec<&str> = path_str
-        .rsplit("::")
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    let first = segments.first()?;
-    let first = first.split_whitespace().last()?;
-    if first.is_empty() {
-        return None;
-    }
-
+    let (first, rest) = segments.split_first()?;
     let first_sym = Symbol::intern(first);
     let first_res = resolutions
         .lookup(module_def, Namespace::Type, first_sym)
@@ -120,12 +149,10 @@ pub fn resolve_path_prefix(
                 .map(|id| Res::Def(DefKind::Mod, id))
         })?;
     let mut scope = first_res.scope()?;
-
-    for &seg in &segments[1..] {
-        let res = resolutions.lookup(scope, Namespace::Type, Symbol::intern(seg))?;
+    for segment in rest {
+        let res = resolutions.lookup(scope, Namespace::Type, Symbol::intern(segment))?;
         scope = res.scope()?;
     }
-
     Some(scope)
 }
 

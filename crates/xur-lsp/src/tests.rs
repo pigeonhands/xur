@@ -129,9 +129,10 @@ fn completion_offers_only_public_items_of_an_imported_module() {
         ("/proj/math.xur", MATH),
     ]);
     let items = completions(
-        &state.program,
+        &state,
         &uri("/proj/main.xur"),
         Some("    let e = math::"),
+        None,
     );
     let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
     assert!(

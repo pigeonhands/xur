@@ -16,6 +16,7 @@ use tower_service::Service;
 
 use crate::Backend;
 
+mod features;
 mod positions;
 mod use_imports;
 mod workspace;
