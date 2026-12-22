@@ -36,6 +36,10 @@ pub struct Combat {
     get_discard_pile: coreclr::MethodPtr
     get_exhaust_pile: coreclr::MethodPtr
     draw_card_cmd: coreclr::MethodPtr
+    // CardPileCmd.Draw(ctx, decimal count, player, fromHandDraw): draws N.
+    draw_cards_cmd: coreclr::MethodPtr
+    // CardPile.MaxCardsInHand (static): the hand-size cap fill-hand draws up to.
+    get_max_hand: coreclr::MethodPtr
     godmode: cell::Cell<bool>
     player_creature_addr: cell::Cell<i64>
     lose_hp_raw: coreclr::MethodPtr
@@ -98,6 +102,16 @@ pub struct RelicInfo {
     pub id: str
 }
 
+// What the "draw on play" hook does each time the game checks the hand after a
+// card is played.
+pub enum AutoDraw {
+    Off
+    // Draw one card.
+    One
+    // Draw until the hand is at the game's hand-size cap.
+    FillHand
+}
+
 pub enum Tab {
     Combat
     Cards
@@ -156,7 +170,7 @@ pub struct UiState {
     energy_amount: cell::Cell<i32>
     // Combat tab: top energy up to max at the start of every player turn.
     refill_energy: cell::Cell<bool>
-    auto_draw: cell::Cell<bool>
+    auto_draw: cell::Cell<AutoDraw>
     // Combat tab: damage dealt to each enemy by "Hit all enemies".
     damage_amount: cell::Cell<i32>
     player_addr: cell::Cell<i64>
@@ -286,6 +300,8 @@ impl Combat {
         let get_discard_pile = rt.method(asm, pcs_t, "get_DiscardPile")?;
         let get_exhaust_pile = rt.method(asm, pcs_t, "get_ExhaustPile")?;
         let draw_card_cmd = rt.find_method(asm, "MegaCrit.Sts2.Core.Commands.CardPileCmd", "Draw", 2)?;
+        let draw_cards_cmd = rt.find_method(asm, "MegaCrit.Sts2.Core.Commands.CardPileCmd", "Draw", 4)?;
+        let get_max_hand = rt.method(asm, "MegaCrit.Sts2.Core.Entities.Cards.CardPile", "get_MaxCardsInHand")?;
 
         let godmode = cell::new(false);
         let player_creature_addr = cell::new(0);
@@ -301,7 +317,7 @@ impl Combat {
             get_block, get_hp, get_max_hp,
             set_energy, set_stars, set_block, set_hp, set_max_hp,
             get_hand, get_draw_pile, get_discard_pile, get_exhaust_pile,
-            draw_card_cmd, godmode, player_creature_addr,
+            draw_card_cmd, draw_cards_cmd, get_max_hand, godmode, player_creature_addr,
             lose_hp_raw, damage_block_raw, check_raw,
             lose_hp_body: cell::new(0),
             damage_block_body: cell::new(0),
@@ -373,19 +389,34 @@ impl Combat {
                 let auto_draw = state.auto_draw;
                 let player_addr = state.player_addr;
                 let draw_cmd = self.draw_card_cmd;
+                let draw_n_cmd = self.draw_cards_cmd;
+                let get_max_hand = self.get_max_hand;
+                let get_pcs = self.get_player_combat_state;
+                let get_hand = self.get_hand;
                 godot::dispatch(|| {
                     ck.hook(|_this| {
-                        if auto_draw.get() {
-                            let addr = player_addr.get();
-                            if addr != 0 {
-                                let player = coreclr::from_address(addr);
-                                godot::dispatch(|| {
-                                    if obj_ok("auto_draw/player", player) {
-                                        log::info(fmt::format("auto-draw: Draw(null, player@0x{:x})", player.address()));
-                                        draw_cmd.call(coreclr::null(), player);
-                                    }
-                                });
-                            }
+                        let mode = auto_draw.get();
+                        let addr = player_addr.get();
+                        if mode != AutoDraw::Off && addr != 0 {
+                            let player = coreclr::from_address(addr);
+                            godot::dispatch(|| {
+                                if !obj_ok("auto_draw/player", player) { return; }
+                                if mode == AutoDraw::One {
+                                    draw_cmd.call(coreclr::null(), player);
+                                    return;
+                                }
+                                // Fill hand: read the hand now (after the played
+                                // card has left it) and draw the shortfall in one
+                                // command.
+                                let pcs = get_pcs.call_ptr(player);
+                                if !obj_ok("auto_draw/pcs", pcs) { return; }
+                                let in_hand = match Combat::pile_count(get_hand.call_ptr(pcs)) { Ok(n) => n, Err(_) => return };
+                                let missing = get_max_hand.call() - in_hand;
+                                if missing > 0 {
+                                    log::info(fmt::format("auto-draw: fill hand, drawing {}", missing));
+                                    draw_n_cmd.call(coreclr::null(), decimal::from_int(missing), player, 0);
+                                }
+                            });
                         }
                         None
                     });
@@ -797,7 +828,7 @@ impl UiState {
             gold_amount: cell::new(9999),
             energy_amount: cell::new(10),
             refill_energy: cell::new(false),
-            auto_draw: cell::new(false),
+            auto_draw: cell::new(AutoDraw::Off),
             damage_amount: cell::new(999),
             player_addr: cell::new(0),
             portraits: #{},

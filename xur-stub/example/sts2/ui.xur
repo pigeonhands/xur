@@ -57,10 +57,12 @@ pub fn draw_combat(ui: gui::Ui, game: proxies::GameState, combat: proxies::Comba
     }
 
     let auto_draw = state.auto_draw.get();
-    let new_auto_draw = ui.checkbox(auto_draw, "Draw card on play");
-    if new_auto_draw != auto_draw {
-        state.auto_draw.set(new_auto_draw);
-    }
+    ui.horizontal(|row| {
+        row.label("Draw on play:");
+        if row.selectable(auto_draw == proxies::AutoDraw::Off, "Off") { state.auto_draw.set(proxies::AutoDraw::Off); }
+        if row.selectable(auto_draw == proxies::AutoDraw::One, "1 card") { state.auto_draw.set(proxies::AutoDraw::One); }
+        if row.selectable(auto_draw == proxies::AutoDraw::FillHand, "Fill hand") { state.auto_draw.set(proxies::AutoDraw::FillHand); }
+    });
 
     match game.creature() {
         Ok(c) => {
