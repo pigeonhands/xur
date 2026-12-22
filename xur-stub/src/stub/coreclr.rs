@@ -17,6 +17,11 @@
 //! let rt = godot::init(9)?;
 //! let method = rt.method("sts2", "Some.Type", "get_Value")?;
 //! let val = method.call(obj);
+//!
+//! // Overloads: pick by parameter count, and by first parameter type when
+//! // several overloads share a count.
+//! let draw = rt.find_method("sts2", "Some.Cmd", "Draw", 2)?;
+//! let attack = rt.find_method_typed("sts2", "Some.Cmd", "Attack", 1, "System.Decimal")?;
 //! ```
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -258,6 +263,41 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
                 let pc = i32::try_from(param_count)
                     .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
                 rt.find_method_from_loaded(&assembly, &type_name, &method, pc)
+                    .map(|ptr| {
+                        MethodPtr::resolved(
+                            ptr as usize,
+                            &assembly,
+                            &type_name,
+                            &method,
+                            usize::try_from(pc).ok(),
+                        )
+                    })
+                    .map_err(|e| Error::Clr(e.to_string()))
+            },
+        )
+        // Like `find_method`, but also requires the first parameter's type (by
+        // full name, e.g. "System.Decimal"), to tell apart overloads with the
+        // same parameter count.
+        .named_method(
+            "find_method_typed",
+            &[
+                "assembly",
+                "type_name",
+                "method",
+                "param_count",
+                "first_param",
+            ],
+            |_this: &CoreClrRuntime,
+             assembly: XurStr,
+             type_name: XurStr,
+             method: XurStr,
+             param_count: i64,
+             first_param: XurStr|
+             -> Result<MethodPtr, Error> {
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+                let pc = i32::try_from(param_count)
+                    .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
+                rt.find_method_from_loaded_typed(&assembly, &type_name, &method, pc, &first_param)
                     .map(|ptr| {
                         MethodPtr::resolved(
                             ptr as usize,
