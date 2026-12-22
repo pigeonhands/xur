@@ -6,6 +6,8 @@ mod def_cache;
 mod exec;
 #[cfg(feature = "jit")]
 pub(crate) mod jit_abi;
+#[cfg(feature = "jit")]
+mod loop_jit;
 mod stack;
 
 use def_cache::DefCache;

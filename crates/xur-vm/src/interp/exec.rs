@@ -26,6 +26,10 @@ impl Interp<'_> {
         let function = frame.function;
         let mut index = 0;
         let mut block = &function.blocks[0];
+        // How often this call has gone round a loop, and when it next asks
+        // whether that makes the function hot (see `loop_jit`).
+        #[cfg(feature = "jit")]
+        let (mut loop_rounds, mut next_loop_check) = (0u64, loop_jit::FIRST_LOOP_CHECK);
         loop {
             self.charge_instructions(block.insts.len() + 1)
                 .map_err(|error| error.at(block.term_span))?;
@@ -102,6 +106,13 @@ impl Interp<'_> {
             // that never calls anything can still be stopped.
             if next.0 <= index {
                 self.poll_interrupt().map_err(|error| error.at(span))?;
+                #[cfg(feature = "jit")]
+                {
+                    loop_rounds += 1;
+                    if loop_rounds == next_loop_check {
+                        next_loop_check = self.loop_went_round(function, loop_rounds);
+                    }
+                }
             }
             index = next.0;
             block = &function.blocks[next.0 as usize];

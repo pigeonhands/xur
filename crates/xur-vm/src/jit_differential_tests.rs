@@ -181,5 +181,6 @@ mod closures_and_untyped;
 mod control_flow_and_strings;
 mod data;
 mod literals_and_methods;
+mod loops;
 mod numbers;
 mod typed_values;

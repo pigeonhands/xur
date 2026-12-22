@@ -1,0 +1,138 @@
+//! A function its loops make hot: compiled while a call of it is running,
+//! and run compiled from the next call.
+
+use super::*;
+
+differential!(
+    a_function_called_a_few_times_with_a_long_loop_compiles,
+    ["work"],
+    "49995000 49995000 49995000\n",
+    r#"
+    fn work(n: i64) -> i64 {
+        let sum = 0;
+        let i = 0;
+        while i < n { sum = sum + i; i = i + 1; }
+        sum
+    }
+    fn main() { std::io::println("{} {} {}", work(10000), work(10000), work(10000)); }"#
+);
+
+differential!(
+    a_function_called_once_with_a_long_loop_finishes_interpreted,
+    ["once"],
+    "49995000\n",
+    r#"
+    fn once(n: i64) -> i64 {
+        let sum = 0;
+        for i in 0..n { sum = sum + i; }
+        sum
+    }
+    fn main() { std::io::println("{}", once(10000)); }"#
+);
+
+differential!(
+    an_error_in_the_call_after_a_loop_made_the_function_hot_keeps_its_place,
+    ["divide_after"],
+    "10\n",
+    r#"
+    fn divide_after(n: i64, by: i64) -> i64 {
+        let i = 0;
+        while i < n { i = i + 1; }
+        i / by
+    }
+    fn main() {
+        std::io::println("{}", divide_after(10000, 1000));
+        std::io::println("{}", divide_after(10000, 0));
+    }"#
+);
+
+differential!(
+    a_function_made_hot_by_a_loop_is_compiled_with_those_it_calls,
+    ["outer", "step"],
+    "20000 20000\n",
+    r#"
+    fn step(i: i64) -> i64 { i + 2 }
+    fn outer(n: i64) -> i64 {
+        let i = 0;
+        while i < n { i = step(i); }
+        i
+    }
+    fn main() { std::io::println("{} {}", outer(20000), outer(20000)); }"#
+);
+
+/// The JIT's decisions for `src`, run as written.
+fn events_of(src: &str) -> Vec<String> {
+    run_files(&[("main.xur", src.to_owned())]).events
+}
+
+#[test]
+fn a_short_loop_does_not_make_a_function_hot() {
+    let events = events_of(
+        r#"
+    fn work(n: i64) -> i64 {
+        let sum = 0;
+        let i = 0;
+        while i < n { sum = sum + i; i = i + 1; }
+        sum
+    }
+    fn main() { std::io::println("{} {}", work(2000), work(2000)); }"#,
+    );
+    assert!(events.is_empty(), "{events:?}");
+}
+
+#[test]
+fn a_loop_does_not_compile_a_function_marked_never() {
+    let events = events_of(
+        r#"
+    #[jit(never)]
+    fn work(n: i64) -> i64 {
+        let i = 0;
+        while i < n { i = i + 1; }
+        i
+    }
+    fn main() { std::io::println("{} {}", work(10000), work(10000)); }"#,
+    );
+    assert!(events.is_empty(), "{events:?}");
+}
+
+#[test]
+fn a_loop_compiles_nothing_when_only_marked_functions_are_compiled() {
+    let src = r#"
+    fn work(n: i64) -> i64 {
+        let i = 0;
+        while i < n { i = i + 1; }
+        i
+    }
+    fn main() { std::io::println("{} {}", work(10000), work(10000)); }"#;
+    let events = events_of(&format!("#![disable_auto_jit]{src}"));
+    assert!(events.is_empty(), "{events:?}");
+}
+
+#[test]
+fn a_function_a_loop_made_hot_is_decided_once() {
+    // A literal above `i64::MAX` keeps `work` interpreted: the loop asks
+    // once, and the later calls don't ask again.
+    let events = events_of(
+        r#"
+    fn work(n: i64) -> u64 {
+        let i = 0;
+        while i < n { i = i + 1; }
+        18446744073709551615
+    }
+    fn main() { std::io::println("{} {} {}", work(10000), work(10000), work(10000)); }"#,
+    );
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(events[0].starts_with("work fallback"), "{events:?}");
+}
+
+#[test]
+fn a_loop_in_a_closure_is_not_counted() {
+    let events = events_of(
+        r#"
+    fn main() {
+        let count = |n: i64| { let i = 0; while i < n { i = i + 1; } i };
+        std::io::println("{} {}", count(10000), count(10000));
+    }"#,
+    );
+    assert!(events.is_empty(), "{events:?}");
+}

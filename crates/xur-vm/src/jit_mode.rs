@@ -19,7 +19,10 @@ pub enum JitMode {
     /// Only functions marked `#[jit(always)]` or `#[jit(eager)]` are.
     ExplicitOnly,
     /// Those, and any other function or closure once it has been called
-    /// `call_threshold` times (`#[jit(never)]` excepted).
+    /// `call_threshold` times (`#[jit(never)]` excepted). A function is also
+    /// compiled once one call of it has gone round its loops 64 times for
+    /// each of those calls (6400 times at the default threshold); that call
+    /// finishes interpreted, and the next one runs the compiled code.
     Adaptive { call_threshold: u32 },
 }
 

@@ -921,7 +921,10 @@ The `jit` feature adds a Cranelift JIT, off by default. Functions opt in with a
 - `#[jit(never)]` — never compile.
 
 A function with no `#[jit]` attribute is compiled automatically once it gets
-hot (adaptive hotpath detection). Two inner attributes on the **entrypoint**
+hot (adaptive hotpath detection): after 100 calls, or when one call of it has
+gone round its loops 6400 times. In the second case the call that is running
+finishes interpreted and the next one runs the compiled code, so a function
+called once gains nothing. Two inner attributes on the **entrypoint**
 file turn this off program-wide (imported modules included):
 
 - `#![disable_jit]` — the JIT is off entirely; no function is ever compiled,
