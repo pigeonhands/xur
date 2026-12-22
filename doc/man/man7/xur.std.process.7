@@ -33,6 +33,9 @@ Kills the child (SIGKILL on Unix).
 .B wait() -> Result<i32, str>
 Waits for the child to exit and returns its exit code, or \-1 if it was
 killed by a signal.
+Another thread can
+.B kill
+the child while this waits.
 .TP
 .B try_wait() -> Result<Option<i32>, str>
 Like

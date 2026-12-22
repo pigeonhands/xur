@@ -1,6 +1,6 @@
 //! `std::sync`: channels for sending values between threads.
 
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, TryLockError, mpsc};
 
 use facet::Facet;
 use xur_runtime::desc::T;
@@ -36,11 +36,19 @@ pub(crate) fn register(registry: &Registry) {
             );
         module
             .ty::<Receiver>()
-            .method("recv", |receiver: &Receiver| -> Opt<Dyn<T>> {
+            // By value: the handle is not held while this waits.
+            .named_function("recv", &["self"], |receiver: Receiver| -> Opt<Dyn<T>> {
                 Opt(lock(&receiver.0).recv().ok().map(Dyn::new))
             })
             .method("try_recv", |receiver: &Receiver| -> Opt<Dyn<T>> {
-                Opt(lock(&receiver.0).try_recv().ok().map(Dyn::new))
+                // Locked means another thread is waiting in `recv`, which
+                // gets whatever arrives: there is nothing for this call.
+                let waiting = match receiver.0.try_lock() {
+                    Ok(waiting) => waiting,
+                    Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                    Err(TryLockError::WouldBlock) => return Opt(None),
+                };
+                Opt(waiting.try_recv().ok().map(Dyn::new))
             });
     });
 }

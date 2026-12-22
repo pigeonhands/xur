@@ -64,10 +64,13 @@ Rounds towards negative or positive infinity.
 Rounds to a whole number, halves to even
 .RB ( 2.5 " gives " 2 ", " 3.5 " gives " 4 ).
 .TP
-.B round_dp(dp: i64) -> Decimal
+.B round_dp(dp: u32) -> Decimal
 Rounds to
 .I dp
 decimal places, halves to even.
+A negative
+.I dp
+raises an error.
 .TP
 .B to_int() -> Result<i64, Error>
 The value truncated towards zero.

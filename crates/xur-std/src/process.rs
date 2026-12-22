@@ -8,7 +8,8 @@
 //! ```
 
 use std::process::Child;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use facet::Facet;
 use xur_runtime::convert::into_value;
@@ -19,9 +20,23 @@ use crate::{error_text, result};
 use xur_runtime::lock;
 
 /// A spawned child process.
-#[derive(Facet)]
+#[derive(Facet, Clone)]
 #[facet(opaque)]
-pub struct Process(Mutex<Child>);
+pub struct Process(Arc<Mutex<Child>>);
+
+/// Waits for `process` to exit, giving its exit code. It asks again and
+/// again instead of blocking in the OS with the child locked, so another
+/// thread can still `kill` the process being waited for.
+fn wait(process: &Process) -> Result<i32, String> {
+    let mut pause = Duration::from_micros(200);
+    loop {
+        if let Some(status) = lock(&process.0).try_wait().map_err(error_text)? {
+            return Ok(status.code().unwrap_or(-1));
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(10));
+    }
+}
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::process", |module| {
@@ -53,25 +68,19 @@ pub(crate) fn register(registry: &Registry) {
                         .spawn()
                     {
                         Ok(child) => {
-                            let value = into_value(cx, Process(Mutex::new(child)))?;
+                            let value = into_value(cx, Process(Arc::new(Mutex::new(child))))?;
                             Ok(result(cx, Ok(value)))
                         }
                         Err(error) => Ok(result(cx, Err(error_text(error)))),
                     }
                 },
             )
-            .ty_borrowing::<Process>("Process")
+            .ty::<Process>()
             .method("pid", |p: &Process| lock(&p.0).id())
-            .method_mut("kill", |p: &mut Process| {
-                lock(&p.0).kill().map_err(error_text)
-            })
-            .method_mut("wait", |p: &mut Process| {
-                lock(&p.0)
-                    .wait()
-                    .map(|status| status.code().unwrap_or(-1))
-                    .map_err(error_text)
-            })
-            .method_mut("try_wait", |p: &mut Process| {
+            .method("kill", |p: &Process| lock(&p.0).kill().map_err(error_text))
+            // By value: the handle is not held while this waits.
+            .named_function("wait", &["self"], |p: Process| wait(&p))
+            .method("try_wait", |p: &Process| {
                 lock(&p.0)
                     .try_wait()
                     .map(|status| status.map(|s| s.code().unwrap_or(-1)))

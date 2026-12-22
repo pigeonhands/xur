@@ -57,12 +57,27 @@ pub(crate) fn register(registry: &Registry) {
 
         module
             .ty::<Duration>()
-            .method("secs", |d: &Duration| d.0.as_secs() as i64)
-            .method("millis", |d: &Duration| d.0.as_millis() as i64)
-            .method("micros", |d: &Duration| d.0.as_micros() as i64)
-            .method("nanos", |d: &Duration| d.0.as_nanos() as i64)
+            .method("secs", |d: &Duration| {
+                count(d.0.as_secs().into(), "seconds")
+            })
+            .method("millis", |d: &Duration| {
+                count(d.0.as_millis(), "milliseconds")
+            })
+            .method("micros", |d: &Duration| {
+                count(d.0.as_micros(), "microseconds")
+            })
+            .method("nanos", |d: &Duration| count(d.0.as_nanos(), "nanoseconds"))
             .method("as_secs_f64", |d: &Duration| d.0.as_secs_f64());
     });
+}
+
+/// A duration's length in `unit` as a script integer.
+fn count(amount: u128, unit: &str) -> Raise<i64> {
+    Raise(i64::try_from(amount).map_err(|_| {
+        RuntimeError::new(format!(
+            "the duration is too long to count in {unit}: {amount} does not fit an integer"
+        ))
+    }))
 }
 
 // ── Instant ────────────────────────────────────────────────────────

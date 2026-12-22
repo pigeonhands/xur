@@ -100,7 +100,7 @@ pub(crate) fn register(registry: &Registry) {
         .named_method(
             "round_dp",
             &["dp"],
-            |d: &XurDecimal, dp: i64| -> XurDecimal { XurDecimal(d.0.round_dp(dp as u32)) },
+            |d: &XurDecimal, dp: u32| -> XurDecimal { XurDecimal(d.0.round_dp(dp)) },
         )
         .method("to_int", |d: &XurDecimal| -> Result<i64, Error> {
             use rust_decimal::prelude::ToPrimitive;

@@ -52,7 +52,18 @@ pub(crate) fn register(registry: &Registry) {
     registry.module("std::bytes").ty::<Error>();
     registry
         .module("std::bytes")
-        .named_function("zeroed", &["len"], |len: usize| vec![0u8; len])
+        .named_function("zeroed", &["len"], |len: usize| -> Raise<Vec<u8>> {
+            let mut bytes = Vec::new();
+            Raise(
+                bytes
+                    .try_reserve_exact(len)
+                    .map(|()| {
+                        bytes.resize(len, 0);
+                        bytes
+                    })
+                    .map_err(|_| RuntimeError::new(format!("not enough memory for {len} byte(s)"))),
+            )
+        })
         .named_function("from_list", &["bytes"], |bytes: Vec<u8>| bytes)
         .named_function("from_hex", &["hex"], |hex: XurStr| from_hex(&hex));
     registry
@@ -65,6 +76,7 @@ pub(crate) fn register(registry: &Registry) {
         .method("len", |bytes: &[u8]| -> i64 { bytes.len() as i64 })
         .method("is_empty", |bytes: &[u8]| -> bool { bytes.is_empty() })
         .named_method_mut("push", &["byte"], |bytes: &mut Vec<u8>, byte: i64| {
+            // Documented: the low 8 bits are kept.
             bytes.push(byte as u8);
         })
         .named_method("extend", &["other"], |bytes: &XurBytes, other: XurBytes| {

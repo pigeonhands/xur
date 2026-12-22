@@ -30,6 +30,7 @@ value instead:
 A new buffer of
 .I len
 zero bytes.
+Raises an error if there is not enough memory for it.
 .TP
 .B bytes::from_list(bytes: bytes) -> bytes
 A new buffer from a list of integers, each 0\(en255, or a copy of

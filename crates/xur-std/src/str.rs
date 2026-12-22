@@ -162,9 +162,9 @@ pub(crate) fn register(registry: &Registry) {
 /// Resolve a possibly-negative char index into a clamped `usize`.
 fn resolve_index(index: i64, len: usize) -> usize {
     if index < 0 {
-        len.saturating_sub((-index) as usize)
+        len.saturating_sub(usize::try_from(index.unsigned_abs()).unwrap_or(usize::MAX))
     } else {
-        (index as usize).min(len)
+        usize::try_from(index).unwrap_or(usize::MAX).min(len)
     }
 }
 

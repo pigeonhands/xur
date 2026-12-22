@@ -53,6 +53,9 @@ The whole seconds.
 .TQ
 .B nanos() -> i64
 The whole duration in milliseconds, microseconds or nanoseconds.
+A duration too long to count in an
+.B i64
+(about 292 years of nanoseconds) raises an error.
 .TP
 .B as_secs_f64() -> f64
 The duration in seconds, with a fraction.

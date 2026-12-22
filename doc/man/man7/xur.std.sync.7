@@ -36,6 +36,11 @@ once every sender is gone and nothing is left to receive.
 The next value if one is waiting, otherwise
 .B None
 without waiting.
+Also
+.B None
+while another thread waits in
+.B recv
+on the same receiver, which gets the next value.
 .SH EXAMPLES
 .nf
 use std::sync;
