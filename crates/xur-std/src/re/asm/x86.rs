@@ -109,6 +109,7 @@ pub(super) fn register(_registry: &Registry, asm: &mut ModuleBuilder<'_>) {
         create_mem,
     );
 
+    x86.ty_named::<MemOp>("MemOp");
     register_insn(&mut x86);
 }
 
@@ -206,14 +207,28 @@ fn register_insn(x86: &mut ModuleBuilder<'_>) {
         .method("code", |insn: &Insn| format!("{:?}", insn.0.code()))
         // ── operands ──
         .method("op_count", |insn: &Insn| insn.0.op_count())
-        .named_method("op_kind", &["n"], |insn: &Insn, n: u32| {
-            format!("{:?}", insn.0.op_kind(n))
+        .named_method("op_kind", &["n"], |insn: &Insn, n: u32| -> Raise<String> {
+            Raise(
+                insn.0
+                    .try_op_kind(n)
+                    .map(|kind| format!("{kind:?}"))
+                    .map_err(|_| no_operand(&insn.0, n)),
+            )
         })
-        .named_method("op_register", &["n"], |insn: &Insn, n: u32| {
-            format!("{:?}", insn.0.op_register(n))
-        })
+        .named_method(
+            "op_register",
+            &["n"],
+            |insn: &Insn, n: u32| -> Raise<String> {
+                Raise(
+                    insn.0
+                        .try_op_register(n)
+                        .map(|register| format!("{register:?}"))
+                        .map_err(|_| no_operand(&insn.0, n)),
+                )
+            },
+        )
         .named_method("immediate", &["n"], |insn: &Insn, n: u32| {
-            insn.0.immediate(n)
+            insn.0.try_immediate(n).unwrap_or(0)
         })
         .method("near_branch_target", |insn: &Insn| {
             insn.0.near_branch_target()
@@ -360,7 +375,10 @@ fn create_mem(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
             parse_reg(index)?,
             scale
                 .to_u32()
-                .ok_or_else(|| RuntimeError::new(format!("{scale} is not a valid scale")))?,
+                .filter(|scale| matches!(scale, 1 | 2 | 4 | 8))
+                .ok_or_else(|| {
+                    RuntimeError::new(format!("{scale} is not a scale: use 1, 2, 4 or 8"))
+                })?,
             disp.to_i64().ok_or_else(|| {
                 RuntimeError::new(format!("{disp} does not fit in an i64 displacement"))
             })?,
@@ -411,7 +429,7 @@ fn parse_operand(cx: &dyn Context, value: &Value) -> RunResult<Operand> {
 fn build1(cx: &dyn Context, code: Code, op0: &Value) -> RunResult<Instruction> {
     match parse_operand(cx, op0)? {
         Operand::Reg(r) => Instruction::with1(code, r).map_err(iced_err),
-        Operand::Imm(n) => Instruction::with1::<i32>(code, n as i32).map_err(iced_err),
+        Operand::Imm(n) => Instruction::with1::<i32>(code, imm32(n)?).map_err(iced_err),
         Operand::Mem(m) => Instruction::with1(code, m).map_err(iced_err),
     }
 }
@@ -424,11 +442,11 @@ fn build2(cx: &dyn Context, code: Code, op0: &Value, op1: &Value) -> RunResult<I
         (Operand::Reg(r), Operand::Imm(n)) => Instruction::with2::<_, i64>(code, r, n),
         (Operand::Reg(r), Operand::Mem(m)) => Instruction::with2(code, r, m),
         (Operand::Mem(m), Operand::Reg(r)) => Instruction::with2(code, m, r),
-        (Operand::Mem(m), Operand::Imm(n)) => Instruction::with2::<_, i32>(code, m, n as i32),
+        (Operand::Mem(m), Operand::Imm(n)) => Instruction::with2::<_, i32>(code, m, imm32(n)?),
         (Operand::Imm(a), Operand::Imm(b)) => {
-            Instruction::with2::<i32, i32>(code, a as i32, b as i32)
+            Instruction::with2::<i32, i32>(code, imm32(a)?, imm32(b)?)
         }
-        (Operand::Imm(n), Operand::Reg(r)) => Instruction::with2::<i32, _>(code, n as i32, r),
+        (Operand::Imm(n), Operand::Reg(r)) => Instruction::with2::<i32, _>(code, imm32(n)?, r),
         _ => return Err(RuntimeError::new("unsupported operand combination")),
     }
     .map_err(iced_err)
@@ -449,23 +467,38 @@ fn build3(
             Instruction::with3(code, r0, r1, r2)
         }
         (Operand::Reg(r0), Operand::Reg(r1), Operand::Imm(n)) => {
-            Instruction::with3::<_, _, i32>(code, r0, r1, n as i32)
+            Instruction::with3::<_, _, i32>(code, r0, r1, imm32(n)?)
         }
         (Operand::Reg(r0), Operand::Mem(m), Operand::Reg(r2)) => {
             Instruction::with3(code, r0, m, r2)
         }
         (Operand::Reg(r0), Operand::Mem(m), Operand::Imm(n)) => {
-            Instruction::with3::<_, _, i32>(code, r0, m, n as i32)
+            Instruction::with3::<_, _, i32>(code, r0, m, imm32(n)?)
         }
         (Operand::Mem(m), Operand::Reg(r1), Operand::Reg(r2)) => {
             Instruction::with3(code, m, r1, r2)
         }
         (Operand::Mem(m), Operand::Reg(r1), Operand::Imm(n)) => {
-            Instruction::with3::<_, _, i32>(code, m, r1, n as i32)
+            Instruction::with3::<_, _, i32>(code, m, r1, imm32(n)?)
         }
         _ => return Err(RuntimeError::new("unsupported 3-operand combination")),
     }
     .map_err(iced_err)
+}
+
+/// `value` as a 32-bit immediate, signed or unsigned.
+fn imm32(value: i64) -> RunResult<i32> {
+    i32::try_from(value)
+        .or_else(|_| u32::try_from(value).map(|unsigned| unsigned.cast_signed()))
+        .map_err(|_| RuntimeError::new(format!("{value} does not fit in a 32-bit immediate")))
+}
+
+/// The error for operand number `n` of an instruction with fewer operands.
+fn no_operand(insn: &Instruction, n: u32) -> RuntimeError {
+    RuntimeError::new(format!(
+        "no operand {n}: the instruction has {} operand(s)",
+        insn.op_count()
+    ))
 }
 
 fn iced_err(e: iced_x86::IcedError) -> RuntimeError {
@@ -480,12 +513,17 @@ fn parse_code(name: &str) -> RunResult<Code> {
 }
 
 fn int_to_code(n: i64) -> RunResult<Code> {
-    Code::try_from(n as usize).map_err(|_| RuntimeError::new(format!("invalid Code value `{n}`")))
+    usize::try_from(n)
+        .ok()
+        .and_then(|n| Code::try_from(n).ok())
+        .ok_or_else(|| RuntimeError::new(format!("invalid Code value `{n}`")))
 }
 
 fn int_to_reg(n: i64) -> RunResult<IcedRegister> {
-    IcedRegister::try_from(n as usize)
-        .map_err(|_| RuntimeError::new(format!("invalid Register value `{n}`")))
+    usize::try_from(n)
+        .ok()
+        .and_then(|n| IcedRegister::try_from(n).ok())
+        .ok_or_else(|| RuntimeError::new(format!("invalid Register value `{n}`")))
 }
 
 fn parse_reg(name: &str) -> RunResult<IcedRegister> {

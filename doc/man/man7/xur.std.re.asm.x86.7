@@ -86,7 +86,9 @@ from
 .BR mem() .
 An unknown code or register name raises an error; operands that don't fit the
 code give
-.BR Err .
+.BR Err ,
+as does an immediate that needs more than 32 bits where the code takes a
+32-bit one.
 .TP
 .B mem(base: str, ...args?: str | i64) -> MemOp
 Build a memory operand from register names:
@@ -99,8 +101,11 @@ for
 or
 .B mem(base, index, scale, disp)
 for
-.BR [base+index*scale+disp] .
-Other argument shapes raise an error.
+.BR [base+index*scale+disp] ,
+where
+.I scale
+is 1, 2, 4 or 8.
+Other argument shapes and other scales raise an error.
 .SH INSTRUCTION METHODS
 .TP
 .B ip() -> u64
@@ -143,6 +148,9 @@ such as
 .B \(dqImmediate32\(dq
 or
 .BR \(dqNearBranch64\(dq .
+An
+.I n
+past the last operand raises an error.
 .TP
 .B op_register(n: u32) -> str
 The register of operand
@@ -150,12 +158,16 @@ The register of operand
 or
 .B \(dqNone\(dq
 if it isn't a register operand.
+An
+.I n
+past the last operand raises an error.
 .TP
 .B immediate(n: u32) -> u64
 The value of immediate operand
 .IR n ,
 sign\- or zero\-extended to 64 bits as the encoding says.
-Gives 0 for an operand that isn't an immediate.
+Gives 0 for an operand that isn't an immediate, or that the instruction
+doesn't have.
 .TP
 .B near_branch_target() -> u64
 The target address of a near
