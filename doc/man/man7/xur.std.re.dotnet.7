@@ -461,6 +461,8 @@ type, which holds global fields and methods.
 .TP
 .B original_image() -> bytes
 The bytes the module was loaded from.
+Each call copies the whole image into a new buffer, so keep the result
+instead of asking again in a loop.
 .TP
 .B to_csharp() -> str
 Decompile the module to C# source.
