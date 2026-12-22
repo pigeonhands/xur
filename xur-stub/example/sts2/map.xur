@@ -14,6 +14,14 @@
 // children of the "Points" container (NMapScreen -> TheMap -> Points), located by
 // its real scene-tree name, so there are no raw field-offset guesses.
 //
+// Forecast: the room nodes that are the *next* of their type on some path ahead
+// get the seed-true forecast appended ("Monster → Jaw Worms"). The run draws
+// fights, elites and events from per-type queues in visit order, so the first
+// monster you reach — whichever path — is the queue's next fight. Those nodes
+// are found by walking the map graph (MapPoint.Children) forward from the
+// travelable points and stopping each path at the first node of each type.
+// The boss node always shows the act boss.
+//
 // Threading mirrors the rest of the trainer: the game thread rebuilds the label
 // buffer (from the NRun._Process-driven egui frame), the overlay thread draws it,
 // the two sharing a `cell`.
@@ -26,8 +34,20 @@ use std::cell;
 use std::log;
 use std::fmt;
 
+const forecast = std::import("./forecast.xur");
+
 const ASSEMBLY = "sts2";
 const NMAP_SCREEN = "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen";
+const NMAP_POINT = "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapPoint";
+const MAP_POINT = "MegaCrit.Sts2.Core.Map.MapPoint";
+
+// MapPointType values (MegaCrit.Sts2.Core.Map.MapPointType).
+const POINT_UNKNOWN = 1;
+const POINT_MONSTER = 5;
+const POINT_ELITE = 6;
+const POINT_BOSS = 7;
+// MapPointState.Travelable: the rooms the player can move to next.
+const STATE_TRAVELABLE = 1;
 
 // Depth bound for the scene-name search that locates the "Points" container.
 const MAX_DEPTH = 8;
@@ -37,6 +57,15 @@ pub struct Label {
     x: f64
     y: f64
     text: str
+    // Carries a forecast (drawn highlighted).
+    forecast: bool
+}
+
+// A map room that is the next of its type on some path ahead: the MapPoint's
+// address and its MapPointType.
+struct NextRoom {
+    point: i64
+    point_type: i64
 }
 
 // Resolves the map screen once; its methods read the live map and (re)fill a
@@ -49,6 +78,17 @@ pub struct MapOverlay {
     // not yet found; revalidated with IsInstanceValid each frame and re-found if
     // the node was freed (map closed and reopened).
     points_addr: cell::Cell<i64>
+    // NMapPoint -> MapPoint, its travel state, and the MapPoint's type and
+    // children, for the forecast walk.
+    get_point: coreclr::MethodPtr
+    get_state: coreclr::MethodPtr
+    get_point_type: coreclr::MethodPtr
+    get_children: coreclr::MethodPtr
+    // The last walk's result, and the map layout key it was computed from: the
+    // walk enumerates HashSets, so it only reruns when the layout key changes
+    // (the player moved, or a GC relocated a MapPoint).
+    next_rooms_key: cell::Cell<str>
+    next_rooms: cell::Cell<[NextRoom]>
 }
 
 impl MapOverlay {
@@ -73,6 +113,12 @@ impl MapOverlay {
             get_instance: get_instance,
             get_is_open: get_is_open,
             points_addr: cell::new(0),
+            get_point: rt.method(ASSEMBLY, NMAP_POINT, "get_Point")?,
+            get_state: rt.method(ASSEMBLY, NMAP_POINT, "get_State")?,
+            get_point_type: rt.method(ASSEMBLY, MAP_POINT, "get_PointType")?,
+            get_children: rt.method(ASSEMBLY, MAP_POINT, "get_Children")?,
+            next_rooms_key: cell::new(""),
+            next_rooms: cell::new([]),
         })
     }
 
@@ -108,18 +154,18 @@ impl MapOverlay {
     // Game thread: rebuild `buf` with the current labels, or clear it when the
     // feature is off / the map is closed. Errors are logged, not propagated, so
     // one bad frame never tears down the overlay.
-    pub fn build(self, buf: cell::Cell<[Label]>, design_width: cell::Cell<f64>, enabled: bool) {
+    pub fn build(self, buf: cell::Cell<[Label]>, design_width: cell::Cell<f64>, enabled: bool, fc: Option<forecast::Forecast>) {
         if !enabled {
             buf.set([]);
             return;
         }
-        match self.build_labels(design_width) {
+        match self.build_labels(design_width, fc) {
             Ok(built) => { buf.set(built); }
             Err(e) => { log::info(fmt::format("map-label build error: {}", e)); }
         }
     }
 
-    fn build_labels(self, design_width: cell::Cell<f64>) -> Result<[Label]> {
+    fn build_labels(self, design_width: cell::Cell<f64>, fc: Option<forecast::Forecast>) -> Result<[Label]> {
         let out = [];
         let screen = self.get_instance.call_ptr();
         if screen.is_null() {
@@ -161,27 +207,121 @@ impl MapOverlay {
                 None => {}
             }
         }
+        // The children of Points are all NMapPoints (NMapScreen.SetMap adds only
+        // map points there; paths live in a separate container), so the
+        // NMapPoint getters are safe on each of them.
         let count = godot::child_count(points)?;
+        let rooms = [];
+        let travelable = [];
+        // Every visible room's MapPoint address, with "*" on travelable ones: the
+        // cache key for the forecast walk. It changes when the player moves, and
+        // also when a compacting GC relocates any MapPoint, so the cached
+        // addresses can never go stale.
+        let layout = [];
         let i = 0;
         while i < count {
-            let point = godot::child(points, i)?;
-            let control = bindings::Control::of(point);
+            let node = godot::child(points, i)?;
+            let control = bindings::Control::of(node);
             if control.is_visible_in_tree() {
-                // A point's global position (scroll already folded in) is the
-                // top-left of its square icon; centre the label on the icon by
-                // adding half the node size. These are map-design coordinates;
-                // the draw pass scales them to overlay points.
-                let pos = control.global_position();
-                let sz = control.size();
-                out.push(Label {
-                    x: pos.x + sz.x / 2.0,
-                    y: pos.y + sz.y / 2.0,
-                    text: self.label_for(point, control)?,
-                });
+                let point = self.get_point.call_ptr(node);
+                if !point.is_null() {
+                    let is_travelable = self.get_state.call(node) == STATE_TRAVELABLE;
+                    if is_travelable { travelable.push(point); }
+                    layout.push(fmt::format("{:x}{}", point.address(), if is_travelable { "*" } else { "" }));
+                }
+                rooms.push(node);
             }
             i = i + 1;
         }
+        let next_rooms = match fc {
+            Some(_) => self.next_rooms_from(layout.join(","), travelable),
+            None => [],
+        };
+        for node in rooms {
+            let control = bindings::Control::of(node);
+            // A point's global position (scroll already folded in) is the
+            // top-left of its square icon; centre the label on the icon by
+            // adding half the node size. These are map-design coordinates; the
+            // draw pass scales them to overlay points.
+            let pos = control.global_position();
+            let sz = control.size();
+            let text = self.label_for(node, control)?;
+            let upcoming = self.forecast_for(self.get_point.call_ptr(node), next_rooms, fc);
+            out.push(Label {
+                x: pos.x + sz.x / 2.0,
+                y: pos.y + sz.y / 2.0,
+                text: match upcoming { Some(what) => text + " → " + what, None => text },
+                forecast: upcoming.is_some(),
+            });
+        }
         Ok(out)
+    }
+
+    // What the room at `point` will be, if it is the next of its type ahead (or
+    // the boss): the matching forecast name. None for every other room.
+    fn forecast_for(self, point: coreclr::ManagedObject, next_rooms: [NextRoom], fc: Option<forecast::Forecast>) -> Option<str> {
+        let f = fc?;
+        let p = point.non_null()?;
+        let point_type = self.get_point_type.call(p);
+        if point_type == POINT_BOSS {
+            return Some(f.boss);
+        }
+        let addr = p.address();
+        for room in next_rooms {
+            if room.point == addr {
+                if point_type == POINT_MONSTER { return Some(f.next_normal); }
+                if point_type == POINT_ELITE { return Some(f.next_elite); }
+                if point_type == POINT_UNKNOWN { return Some("event: " + f.next_event); }
+            }
+        }
+        None
+    }
+
+    // The rooms that are the first of their type (monster / elite / unknown) on
+    // some path from the travelable points, cached by the map layout `key`.
+    fn next_rooms_from(self, key: str, travelable: [coreclr::ManagedObject]) -> [NextRoom] {
+        if key == self.next_rooms_key.get() {
+            return self.next_rooms.get();
+        }
+        let found = [];
+        for point_type in [POINT_MONSTER, POINT_ELITE, POINT_UNKNOWN] {
+            for room in self.first_of_type(travelable, point_type) {
+                found.push(room);
+            }
+        }
+        log::info(fmt::format("map forecast: {} next rooms from {} travelable points", found.len(), travelable.len()));
+        self.next_rooms_key.set(key);
+        self.next_rooms.set(found);
+        found
+    }
+
+    // Breadth-first from `start` through MapPoint.Children, not expanding past a
+    // node of `point_type`: every such node reached is the first of its type on
+    // some path.
+    fn first_of_type(self, start: [coreclr::ManagedObject], point_type: i64) -> [NextRoom] {
+        let found = [];
+        let seen = #{};
+        let queue = start;
+        while queue.len() > 0 {
+            let next = [];
+            for point in queue {
+                let addr = point.address();
+                if seen.contains_key(addr) { continue; }
+                seen.insert(addr, true);
+                if self.get_point_type.call(point) == point_type {
+                    found.push(NextRoom { point: addr, point_type: point_type });
+                    continue;
+                }
+                let children = self.get_children.call_ptr(point);
+                if children.is_null() { continue; }
+                match coreclr::enumerate(children) {
+                    Ok(items) => { for child in items { if !child.is_null() { next.push(child); } } }
+                    Err(e) => { log::info(fmt::format("map forecast: children error: {}", e)); }
+                }
+            }
+            queue = next;
+        }
+        found
     }
 
     // The "Points" container, cached: returns the cached node while it is still
@@ -283,11 +423,12 @@ pub fn draw(canvas: overlay::Canvas, buf: cell::Cell<[Label]>, design_width: cel
     }
     let scale = canvas.width() / dw;
     let white = overlay::rgb(255, 255, 255);
+    let gold = overlay::rgb(255, 210, 90);
     let shadow = overlay::rgba(0, 0, 0, 200);
     for label in buf.get() {
         let tx = label.x * scale;
         let ty = label.y * scale;
         canvas.text(tx + 1.0, ty + 1.0, label.text, shadow, 14.0);
-        canvas.text(tx, ty, label.text, white, 14.0);
+        canvas.text(tx, ty, label.text, if label.forecast { gold } else { white }, 14.0);
     }
 }

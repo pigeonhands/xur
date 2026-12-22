@@ -384,4 +384,6 @@ pub fn draw_map(ui: gui::Ui, state: proxies::UiState, fc: Option<forecast::Forec
     }
     ui.small("A label is drawn next to each room on the act map:");
     ui.small("the room's own tooltip text, else its scene-node name.");
+    ui.small("The next fight / elite / ? room on each path ahead, and the");
+    ui.small("boss, also show what they will be (in gold).");
 }

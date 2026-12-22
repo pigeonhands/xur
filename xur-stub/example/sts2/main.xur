@@ -130,28 +130,27 @@ fn stub_main() {
         // below); here we only use the resolved handles. Resolving on this
         // cooperative-mode pump faults in the Hao.Loader UCO helpers.
         let want_labels = state.map_labels.get();
-        match map_overlay.get() {
-            Some(m) => { m.build(map_labels_buf, map_design_width, want_labels); }
-            None => {}
-        }
-        // Refresh the forecast only while the Map tab is shown AND the game's map
-        // screen is actually open. The Map tab alone is not enough: it can be
-        // selected during combat, between acts or after a run ends, when the live
-        // RunState is stale or absent and RunForecast::read's get_Act would index
-        // a bad act and throw — a throw that aborts the game through the native
-        // _Process detour. An open map screen means the current act is valid, so
-        // the read is safe. When it is closed we keep the last forecast.
-        if state.tab.get() == Tab::Map {
-            let map_open = match map_overlay.get() {
-                Some(mo) => mo.is_open(),
-                None => false,
-            };
-            if map_open {
-                match run_forecast.get() {
-                    Some(rf) => { forecast_buf.set(rf.read()); }
-                    None => {}
-                }
+        let map_open = match map_overlay.get() {
+            Some(mo) => mo.is_open(),
+            None => false,
+        };
+        // Refresh the forecast only while it is shown (the Map tab, or the map
+        // labels, which carry it) AND the game's map screen is actually open. The
+        // Map tab alone is not enough: it can be selected during combat, between
+        // acts or after a run ends, when the live RunState is stale or absent and
+        // RunForecast::read's get_Act would index a bad act and throw — a throw
+        // that aborts the game through the native _Process detour. An open map
+        // screen means the current act is valid, so the read is safe. When it is
+        // closed we keep the last forecast.
+        if map_open && (want_labels || state.tab.get() == Tab::Map) {
+            match run_forecast.get() {
+                Some(rf) => { forecast_buf.set(rf.read()); }
+                None => {}
             }
+        }
+        match map_overlay.get() {
+            Some(m) => { m.build(map_labels_buf, map_design_width, want_labels, forecast_buf.get()); }
+            None => {}
         }
     });
     overlay::draw(|canvas| {
