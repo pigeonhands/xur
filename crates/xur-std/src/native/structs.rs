@@ -32,6 +32,40 @@ impl std::fmt::Display for StructValue {
     }
 }
 
+/// What `Type::Struct(..)` holds, as a script reads it: the struct type as
+/// it was described. Two struct types described alike are equal.
+#[derive(Facet)]
+struct StructDescription {
+    /// The field types, in order.
+    fields: Vec<ffi::Type>,
+    /// The offset each field was given, for those given one.
+    offsets: Vec<Option<u64>>,
+    /// The most any field is aligned to, when the struct is packed.
+    pack: Option<u64>,
+    /// The least the struct is aligned to, when it is over-aligned.
+    align: Option<u64>,
+}
+
+/// Converts the struct type behind `peek` to its [`StructDescription`].
+pub(super) fn struct_description(
+    cx: &dyn xur_runtime::convert::ConvertCx,
+    peek: facet::Peek<'_, 'static>,
+) -> RunResult<Value> {
+    let ty: &ffi::Struct = peek.get().map_err(xur_runtime::convert::reflect_error)?;
+    let bytes = |bytes: usize| bytes as u64;
+    xur_runtime::convert::to_value(
+        cx,
+        &StructDescription {
+            fields: ty.fields().to_vec(),
+            offsets: (0..ty.fields().len())
+                .map(|index| ty.explicit_offset(index).map(bytes))
+                .collect(),
+            pack: ty.pack().map(bytes),
+            align: ty.min_align().map(bytes),
+        },
+    )
+}
+
 /// A power of two no larger than a page, as the packing and alignment of a
 /// struct must be.
 fn power_of_two(what: &str, bytes: i64) -> RunResult<usize> {

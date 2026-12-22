@@ -13,9 +13,11 @@
 //! | `Vec<u8>`, `&[u8]`, `[u8; N]`      | bytes                        |
 //! | registered types                   | native objects               |
 //! | other structs and enums            | records, named by a type registered for their shape |
+//! | `Box<T>`, `Rc<T>`, `Arc<T>`, `&T` | the value pointed at         |
 //! | opaque types of 1, 2, 4 or 8 bytes with no padding, like bitflags | their bits, as an integer |
 
 mod from_value;
+mod pointer;
 mod to_value;
 
 use std::sync::Arc;
@@ -244,7 +246,7 @@ pub use Option::None;
     }
 
     /// Registers `Point`; `Label` stays unregistered.
-    struct Cx(LangItems, Registry);
+    pub(super) struct Cx(pub(super) LangItems, pub(super) Registry);
 
     impl ConvertCx for Cx {
         fn lang(&self) -> &LangItems {
@@ -256,7 +258,7 @@ pub use Option::None;
         }
     }
 
-    fn cx() -> Cx {
+    pub(super) fn cx() -> Cx {
         let loader = MemoryFileLoader::new([("main.xur", "")]);
         let (program, _) = Program::load(
             Path::new("main.xur"),

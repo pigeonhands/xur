@@ -2,6 +2,7 @@
 
 use facet::{Def, Facet, Partial, ScalarType, Shape, StructKind, Type, UserType};
 
+use super::pointer::build_pointer;
 use super::{ConvertCx, mismatch, reflect_error, type_error};
 use crate::value::{Adt, lock};
 use crate::{RunResult, Value};
@@ -47,6 +48,13 @@ pub(crate) fn build(cx: &dyn ConvertCx, partial: Builder, value: &Value) -> RunR
         };
         return partial.set(bytes).map_err(reflect_error);
     }
+    let partial = match &shape.def {
+        Def::Pointer(pointer) => match build_pointer(cx, partial, pointer, value) {
+            Ok(built) => return built,
+            Err(partial) => partial,
+        },
+        _ => partial,
+    };
     let lang = cx.lang();
     match (&shape.def, value) {
         (Def::Option(_), Value::Adt(adt)) if adt.ctor == lang.some => {

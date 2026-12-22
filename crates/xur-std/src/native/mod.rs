@@ -236,6 +236,10 @@ pub(crate) fn register(registry: &Registry) {
     // `Type`, `CallConv` and `Flavor` are reflected enums: `native::Type::I32`,
     // `native::CallConv::SysV64`, matched and passed by value.
     m.ty::<ffi::Type>();
+    registry.converter(
+        <ffi::Struct as facet::Facet>::SHAPE,
+        structs::struct_description,
+    );
     m.ty::<ffi::CallConv>();
     m.ty::<ffi::abi::Flavor>();
     m

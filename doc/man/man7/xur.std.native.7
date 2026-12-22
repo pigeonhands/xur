@@ -352,6 +352,27 @@ is a reflected enum of C types:
 .B Type::Struct(..)\fR   (a struct passed by value)
 .fi
 .RE
+.PP
+What
+.B Type::Struct
+holds describes the struct, with the fields
+.B fields
+(the field types, in order),
+.B offsets
+(per field, the offset it was given with
+.BR field_at ,
+or
+.BR None ),
+.B pack
+and
+.B align
+(the bytes given to
+.B pack
+and
+.BR align ,
+or
+.BR None ).
+Two struct types described alike are equal.
 .SH CallConv
 .B CallConv
 is a reflected enum of calling conventions (e.g.

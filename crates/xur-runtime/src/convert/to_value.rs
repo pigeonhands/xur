@@ -5,6 +5,7 @@ use facet::{
 };
 use xur_span::Symbol;
 
+use super::pointer::pointee_to_value;
 use super::{ConvertCx, reflect_error, type_error, unsupported};
 use crate::registry::ShapeEntry;
 use crate::value::{FloatValue, IntValue, Record};
@@ -57,6 +58,11 @@ pub(super) fn peek_entry_to_value(
     }
     if let Some(bytes) = peek.as_bytes() {
         return Ok(Value::bytes(bytes.to_vec()));
+    }
+    if let Def::Pointer(pointer) = &shape.def
+        && let Some(pointee) = pointee_to_value(cx, peek, pointer)
+    {
+        return pointee;
     }
     let lang = cx.lang();
     match shape.def {

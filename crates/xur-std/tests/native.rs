@@ -90,10 +90,23 @@ fn struct_builders_lay_fields_out() {
     io::println("{} {} {}", native::size_of(packed), native::size_of(aligned), native::size_of(sparse));
     let value = native::struct_zeroed(sparse);
     value.set_field(1, 2.5);
-    io::println("{} {}", value.field(1), value.ty() == sparse);"#,
+    io::println("{} {}", value.field(1), value.ty() == sparse);
+    match packed {
+        Type::Struct(described) => io::println("{} {} {}", described.fields, described.pack, described.align),
+        _ => io::println("not a struct"),
+    }
+    match sparse {
+        Type::Struct(described) => io::println("{}", described.offsets),
+        _ => io::println("not a struct"),
+    }
+    io::println("{}", packed == native::struct_type([Type::U8, Type::U32]).pack(1).build());
+    io::println("{}", packed == native::struct_type([Type::U8, Type::U32]).build());"#,
     )
     .unwrap();
-    assert_eq!(printed, "5 16 24\n2.5 true\n");
+    assert_eq!(
+        printed,
+        "5 16 24\n2.5 true\n[Type::U8, Type::U32] Some(1) None\n[None, Some(16)]\ntrue\nfalse\n"
+    );
     let error = with_libc("    native::struct_type([Type::U8]).pack(3);").unwrap_err();
     assert!(error.contains("not a power of two"), "{error}");
     let error = with_libc("    native::struct_zeroed(Type::I32);").unwrap_err();

@@ -464,3 +464,27 @@ fn main() -> Result<()> {{
     ));
     assert_eq!(printed, "true\ntrue\n0 true\n");
 }
+
+#[test]
+fn a_boxed_field_of_a_reflected_value_is_the_value_in_the_box() {
+    use hao::dotnet::entries::CAValue;
+
+    let registry = xur_std::registry();
+    registry.module("fixture").function("argument", || {
+        CAValue::Boxed(Box::new(CAValue::Enum {
+            type_name: "System.AttributeTargets".to_owned(),
+            value: Box::new(CAValue::I4(4)),
+        }))
+    });
+    let printed = common::run_with(
+        registry,
+        r#"use std::io;
+fn main() {
+    let boxed = fixture::argument();
+    let argument = boxed.0;
+    io::println("{} {}", argument.type_name, argument.value.0 + 1);
+}"#,
+    )
+    .unwrap();
+    assert_eq!(printed, "System.AttributeTargets 5\n");
+}
