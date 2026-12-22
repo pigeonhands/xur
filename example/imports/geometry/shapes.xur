@@ -1,0 +1,26 @@
+// `self::` is this file's directory, example/imports/geometry.
+use self::units;
+
+pub struct Circle {
+    radius: i64
+}
+
+pub struct Square {
+    side: i64
+}
+
+pub fn name() -> str {
+    "shapes"
+}
+
+pub fn circle_area(circle: Circle) -> i64 {
+    3 * circle.radius * circle.radius
+}
+
+pub fn square_area(square: Square) -> i64 {
+    square.side * square.side
+}
+
+pub fn side_in_cm(square: Square) -> i64 {
+    units::to_cm(square.side)
+}

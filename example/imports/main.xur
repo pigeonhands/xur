@@ -1,0 +1,96 @@
+// Loading script files with `use`.
+//
+// A `use` path that starts with `::`, `self::` or `super::` names a script
+// file rather than something in scope:
+//
+//   ::        the project root: the directory of the script the program
+//             was started from
+//   self::    the directory of the file the `use` is written in
+//   super::   the directory above that one; `super::super::` one higher
+//
+// From there each name is the file `name.xur`, or else a directory to go
+// into; a directory on its own is the `lib.xur` inside it. What follows the
+// file is an item of it, which must be `pub`. Nothing in a file runs when it
+// is loaded, and a file is loaded once however many files use it and
+// however they spell its path.
+//
+// The examples are one project, started from the runner `example/main.xur`:
+//
+//     xur run example imports/main.xur
+//
+// so `::` here is the `example` directory. Started on its own this file
+// would be the root script, `::` would be `example/imports`, and its
+// `::imports::...` paths would name nothing: write `::` paths for the
+// script your program starts from.
+
+use std::io;
+use std::assert;
+
+// From the project root: example/imports/util/text.xur, as the module `text`.
+use ::imports::util::text;
+
+// The same file from this file's directory, under another name.
+use self::util::text as words;
+
+// A directory is its `lib.xur`: this is geometry/lib.xur. `self` binds the
+// module `geometry`; the other names are items of it, one of them renamed.
+use self::geometry::{self, Circle, area_of as area};
+
+// Files inside the directory, one renamed. `shapes.xur` is found before
+// `lib.xur` is asked for an item called `shapes`.
+use self::geometry::{shapes, units as measure};
+
+// An item of a file, and a group right after the base: every name in it is
+// a file or directory.
+use self::geometry::shapes::Square;
+use self::{util as tools};
+
+// Names in scope are renamed the same way.
+use std::fmt::format as text_of;
+
+fn main() -> Result<()> {
+    // A used file is a module: its public items are reached with `::`.
+    assert::is_eq(text::bracket("a"), "[a]");
+    assert::is_eq(measure::to_cm(2), 200);
+    assert::is_eq(tools::NAME, "util");
+
+    // Items imported by name, one under a new name.
+    let circle = Circle { radius: 2 };
+    let square = Square { side: 3 };
+    assert::is_eq(area(circle), 12);
+    assert::is_eq(shapes::square_area(square), 9);
+    assert::is_eq(text_of("{}-{}", 1, 2), "1-2");
+
+    // `geometry/lib.xur` re-exports with `pub use`, so its users need not
+    // know which file defines what: a type, a renamed function and a whole
+    // module.
+    assert::is_eq(geometry::area_of(geometry::Circle { radius: 1 }), 3);
+    assert::is_eq(geometry::text::bracket("b"), "[b]");
+    assert::is_eq(geometry::describe(square), "[square 9 = 90000 cm2]");
+
+    // However a file is reached it is one module: `::`, `self::`, a
+    // re-export and `std::import` of the same file all give it.
+    let imported = std::import("./util/text.xur");
+    assert::is_true(text == words);
+    assert::is_true(text == geometry::text);
+    assert::is_true(text == imported);
+
+    // Its constants are therefore computed once: `text.xur` counts how many
+    // times its `LOADED` constant was worked out.
+    assert::is_eq(text::LOADED, 1);
+    assert::is_eq(words::LOADED, 1);
+    assert::is_eq(imported.LOADED, 1);
+    assert::is_eq(text::times_loaded(), 1);
+
+    // A module is a value: it can be stored and its members called.
+    let modules = [shapes, measure];
+    assert::is_eq(modules[0].name(), "shapes");
+    assert::is_eq(modules[1].name(), "units");
+
+    // `shapes.xur` and `units.xur` use each other; cycles are fine.
+    assert::is_eq(shapes::side_in_cm(square), 300);
+    assert::is_eq(measure::square_metres_in_cm2(square), 90000);
+
+    io::println("{} {}", geometry::describe(square), text::bracket("ok"));
+    Ok(())
+}

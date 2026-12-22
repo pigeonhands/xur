@@ -34,7 +34,7 @@ use std::cell;
 use std::log;
 use std::fmt;
 
-const forecast = std::import("./forecast.xur");
+use ::forecast;
 
 const ASSEMBLY = "sts2";
 const NMAP_SCREEN = "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen";

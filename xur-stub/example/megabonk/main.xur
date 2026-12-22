@@ -19,9 +19,8 @@ use std::stub::il2cpp::unity::egui;
 use std::stub::il2cpp::bindings;
 use std::log;
 
-const proxies = std::import("./proxies.xur");
-const draw = std::import("./ui.xur");
-use proxies::{Tab, InvTab};
+use ::proxies::{self, Tab, InvTab};
+use ::ui as draw;
 
 // ---------------------------------------------------------------------------
 // Tab bar

@@ -27,8 +27,8 @@ use std::stub::overlay::egui;
 use std::log;
 use std::fmt;
 
-const proxies = std::import("./proxies.xur");
-const draw = std::import("./ui.xur");
+use ::proxies;
+use ::ui as draw;
 
 fn ctor() {
     log::subscriber().to_file("/tmp/ror2-trainer.log").truncate()

@@ -1,0 +1,19 @@
+// The module that `use self::geometry;` gives: a directory is loaded as the
+// `lib.xur` inside it, and is named after the directory.
+
+// `pub use` re-exports: whoever uses this module can write
+// `geometry::Circle` without knowing that `shapes.xur` defines it.
+pub use self::shapes::{Circle, Square};
+pub use self::shapes::circle_area as area_of;
+
+// A whole module can be re-exported too. `super::` is the directory above
+// this file's: example/imports.
+pub use super::util::text;
+
+// Without `pub` the names are for this file only.
+use self::{shapes, units};
+
+pub fn describe(square: Square) -> str {
+    let area = shapes::square_area(square);
+    text::bracket(std::fmt::format("square {} = {} cm2", area, units::to_cm2(area)))
+}

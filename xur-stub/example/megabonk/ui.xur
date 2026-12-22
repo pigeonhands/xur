@@ -7,8 +7,7 @@ use std::log;
 use std::stub::il2cpp::unity::egui;
 use std::stub::il2cpp::unity::time;
 
-const proxies = std::import("./proxies.xur");
-use proxies::OwnedOrAdd;
+use ::proxies::{self, OwnedOrAdd};
 
 pub fn draw_combat(ui: gui::Ui, game: proxies::GameRuntime, state: proxies::UiState) {
     let godmode = game.is_godmode();

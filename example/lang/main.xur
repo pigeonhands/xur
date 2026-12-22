@@ -1,6 +1,9 @@
 use std;
 
-const math = std::import("./math.xur"); // load a module
+// Load the script file math.xur beside this one as the module `math`.
+// (`use ::math;` would look in the directory of the script the program was
+// started from, which is `example` when the example runner starts this.)
+use self::math;
 
 #[repr(C)] // struct layout matches C ABI alignment & padding
 struct CPacked {
@@ -78,8 +81,10 @@ fn main() -> Result<()> {
         Err(_) => io::println("something else went wrong"),
     }
 
-    // `std::import` is an ordinary function: it takes any string, and the
-    // module it returns is a value that can be stored like anything else.
+    // `use ::math` loads the file before the program runs. `std::import` is
+    // an ordinary function that loads one while it runs: it takes any string,
+    // and gives the same module if the file is already loaded. A module is a
+    // value that can be stored like anything else.
     let plugin = "./math.xur";
     let modules = [math, std::import(plugin)];
     for m in modules {

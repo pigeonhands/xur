@@ -12,7 +12,7 @@ use std::stub::godot;
 use std::log;
 use std::fmt;
 
-const proxies = std::import("./proxies.xur");
+use ::proxies;
 
 pub struct CardCatalog {
     get_all_cards: coreclr::MethodPtr,

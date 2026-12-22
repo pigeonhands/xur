@@ -19,12 +19,9 @@ use std::cell;
 use std::log;
 use std::fmt;
 
-const proxies = std::import("./proxies.xur");
-const draw = std::import("./ui.xur");
-const catalog = std::import("./catalog.xur");
-const map = std::import("./map.xur");
-const forecast = std::import("./forecast.xur");
-use proxies::Tab;
+use ::proxies::{self, Tab};
+use ::ui as draw;
+use ::{catalog, map, forecast};
 
 // The resolved game proxies, built once the CoreCLR runtime and game models
 // are ready. GameState/Combat are required; the helpers are optional (a

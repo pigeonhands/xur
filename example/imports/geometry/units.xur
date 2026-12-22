@@ -1,0 +1,29 @@
+// This file and `shapes.xur` use each other. Nothing runs when a file is
+// loaded, so the order does not matter.
+use self::shapes::{self, Square};
+
+// `super::` may repeat: one is example/imports, two is example. From there
+// the path leads back down to the file `::imports::util::text` names.
+use super::super::imports::util::text;
+
+pub const CM_PER_METRE: i64 = 100;
+
+pub fn name() -> str {
+    "units"
+}
+
+pub fn to_cm(metres: i64) -> i64 {
+    metres * CM_PER_METRE
+}
+
+pub fn to_cm2(square_metres: i64) -> i64 {
+    square_metres * CM_PER_METRE * CM_PER_METRE
+}
+
+pub fn square_metres_in_cm2(square: Square) -> i64 {
+    to_cm2(shapes::square_area(square))
+}
+
+pub fn label(metres: i64) -> str {
+    text::bracket(std::fmt::format("{} cm", to_cm(metres)))
+}

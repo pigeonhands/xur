@@ -1,0 +1,2 @@
+// The module of the directory `util`.
+pub const NAME: str = "util";

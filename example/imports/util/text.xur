@@ -1,0 +1,21 @@
+use std::cell;
+
+// How often `LOADED` below was computed. A constant is worked out the first
+// time it is read, once for the module, and every `use` or `std::import` of
+// this file gives that one module.
+const COUNT = cell::new(0);
+
+pub const LOADED: i64 = count_a_load();
+
+fn count_a_load() -> i64 {
+    COUNT.set(COUNT.get() + 1);
+    COUNT.get()
+}
+
+pub fn times_loaded() -> i64 {
+    COUNT.get()
+}
+
+pub fn bracket(inner: str) -> str {
+    "[" + inner + "]"
+}

@@ -6,9 +6,7 @@ use std::stub::overlay::egui;
 use std::stub::godot;
 use std::cell;
 
-const proxies = std::import("./proxies.xur");
-const catalog = std::import("./catalog.xur");
-const forecast = std::import("./forecast.xur");
+use ::{proxies, catalog, forecast};
 
 pub fn draw_status(ui: gui::Ui, game: proxies::GameState, combat: proxies::Combat) {
     match game.creature() {
