@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use facet::Facet;
 use hao::dotnet::entries::ConstantValue;
-use hao_il2cpp::{FieldView, Game, MethodView, ParameterView, TypeView};
+use hao_il2cpp::{FieldView, Game, MethodView, ParameterView, PropertyView, TypeView};
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Registry, XurStr};
 
@@ -108,6 +108,27 @@ impl std::fmt::Display for Il2CppMethodInfo {
 // ---------------------------------------------------------------------------
 // Snapshot helpers — extract owned data from borrowed views
 // ---------------------------------------------------------------------------
+/// A property of a type: its name and accessors, snapshotted like a method.
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+struct Il2CppPropertyInfo {
+    name: String,
+    getter: Option<Il2CppMethodInfo>,
+    setter: Option<Il2CppMethodInfo>,
+}
+
+impl std::fmt::Display for Il2CppPropertyInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ty = self
+            .getter
+            .as_ref()
+            .map(|g| g.return_type.as_str())
+            .unwrap_or("?");
+        let get = if self.getter.is_some() { " get;" } else { "" };
+        let set = if self.setter.is_some() { " set;" } else { "" };
+        write!(f, "{ty} {} {{{get}{set} }}", self.name)
+    }
+}
 
 fn snapshot_type(game: &Arc<Game>, view: TypeView<'_>) -> Il2CppTypeView {
     Il2CppTypeView {
@@ -123,6 +144,14 @@ fn snapshot_field(view: FieldView<'_>) -> Il2CppFieldInfo {
         is_static: view.is_static(),
         special_name: view.special_name().map(|n| n.as_str().to_string()),
         constant: view.constant(),
+    }
+}
+
+fn snapshot_property(view: PropertyView<'_>) -> Il2CppPropertyInfo {
+    Il2CppPropertyInfo {
+        name: view.name().to_owned(),
+        getter: view.getter().map(snapshot_method),
+        setter: view.setter().map(snapshot_method),
     }
 }
 
@@ -354,6 +383,27 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 Some(view) => view.methods().map(snapshot_method).collect(),
                 None => Vec::new(),
             }
+        })
+        // The properties the type declares, each with its getter and setter.
+        .method(
+            "properties",
+            |tv: &Il2CppTypeView| -> Vec<Il2CppPropertyInfo> {
+                let types: Vec<_> = tv.game.types().collect();
+                match types.iter().find(|t| t.index() == tv.index) {
+                    Some(view) => view.properties().map(snapshot_property).collect(),
+                    None => Vec::new(),
+                }
+            },
+        )
+        // The interfaces the type implements directly, as C#-like names
+        // (`IEnumerable<int>`); inherited ones aren't listed.
+        .method("interface_names", |tv: &Il2CppTypeView| -> Vec<String> {
+            let types: Vec<_> = tv.game.types().collect();
+            types
+                .iter()
+                .find(|t| t.index() == tv.index)
+                .map(|t| t.interface_names())
+                .unwrap_or_default()
         });
 
     // --- FieldView / MethodView read-only accessors ---
@@ -389,6 +439,18 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             m.code_address.map(|a| a as i64)
         });
 
+    il2cpp
+        .ty_named::<Il2CppPropertyInfo>("PropertyView")
+        .method("name", |p: &Il2CppPropertyInfo| p.name.clone())
+        .method(
+            "getter",
+            |p: &Il2CppPropertyInfo| -> Option<Il2CppMethodInfo> { p.getter.clone() },
+        )
+        .method(
+            "setter",
+            |p: &Il2CppPropertyInfo| -> Option<Il2CppMethodInfo> { p.setter.clone() },
+        );
+
     // Walk the remaining reflected shapes (Binary, Metadata, GeneratedAssembly
     // and their reachable structs/enums).
     let skip = [
@@ -397,6 +459,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         <FieldView as Facet>::SHAPE,
         <MethodView as Facet>::SHAPE,
         <ParameterView as Facet>::SHAPE,
+        <PropertyView as Facet>::SHAPE,
     ];
     crate::reflect::walk::register(
         registry,

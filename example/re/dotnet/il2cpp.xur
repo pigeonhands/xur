@@ -2,7 +2,8 @@
 //
 //     xur run example/re/dotnet/il2cpp.xur -- path/to/game
 //
-// Opens the game folder and prints every type, its fields and methods.
+// Opens the game folder and prints every type: its base type and the
+// interfaces it implements, its fields, properties and methods.
 // Then generates .NET proxy assemblies into `out/`.
 
 use std::io;
@@ -27,6 +28,9 @@ fn main() -> Result<()> {
             Some(base) => io::println("  extends {}", base),
             None => (),
         }
+        for name in ty.interface_names() {
+            io::println("  implements {}", name);
+        }
         for nested in ty.nested_types() {
             io::println("  nested: {}", nested.full_name());
         }
@@ -42,6 +46,11 @@ fn main() -> Result<()> {
                 }
                 None => io::println("  field: {} {}", field.type_name(), field.name()),
             }
+        }
+        // A property prints C#-like (`int Length { get; }`); its getter and
+        // setter are MethodViews, with their code addresses.
+        for property in ty.properties() {
+            io::println("  property: {}", property);
         }
         for method in ty.methods() {
             io::println("  method: {}", method);
