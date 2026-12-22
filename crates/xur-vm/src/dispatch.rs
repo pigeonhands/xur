@@ -118,7 +118,21 @@ impl Interp<'_> {
                 "get_attr" => return self.module_get_attr(module, &full[1..]),
                 _ => {}
             }
-            let member = self.module_member(module, method)?;
+            // A plain function is remembered; anything else a module can
+            // hold (a decorated function, a constant holding a closure) is
+            // looked up each time, since its value isn't fixed by its name.
+            let key = TypeKey::Module(module);
+            let epochs = self.shared.epochs();
+            let member = match self.method_cache.get(epochs, key, method) {
+                Some(callee) => callee.to_value(),
+                None => {
+                    let member = self.module_member(module, method)?;
+                    if let Some(callee) = Callee::from_value(&member) {
+                        self.method_cache.insert(key, method, callee);
+                    }
+                    member
+                }
+            };
             return self.call_value(&member, &full[1..], type_args, span);
         }
         let callee = self.method_callee(receiver, method, span)?;

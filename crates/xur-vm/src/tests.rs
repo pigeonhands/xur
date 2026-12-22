@@ -22,6 +22,7 @@ mod operand_order;
 mod poisoned_locks;
 mod range_loops;
 mod repr_casts;
+mod string_concat;
 mod try_operator;
 mod tuple_ctors;
 mod typed_lets;

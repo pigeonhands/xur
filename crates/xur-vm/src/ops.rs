@@ -146,7 +146,7 @@ impl Interp<'_> {
             (Add | Sub | Mul | Div | Rem, Value::Float(a), Value::Float(b)) => {
                 Some(Value::Float(float_arith(op, *a, *b)?))
             }
-            (Add, Value::Str(a), Value::Str(b)) => Some(Value::str(&format!("{a}{b}"))),
+            (Add, Value::Str(a), Value::Str(b)) => Some(Value::str_shared(concat(a, b))),
             (Add, Value::List(a), Value::List(b)) => Some(Value::list(
                 [lock(a).items.clone(), lock(b).items.clone()].concat(),
             )),
@@ -531,6 +531,17 @@ fn position(index: i64, len: usize) -> RunResult<usize> {
 
 fn out_of_range(index: IntValue, len: usize) -> RuntimeError {
     index_error(format!("index {index} is out of range for length {len}"))
+}
+
+/// `first` followed by `second`, built in the one allocation the result
+/// lives in.
+fn concat(first: &str, second: &str) -> std::sync::Arc<str> {
+    // Both halves know their length, so collecting allocates once.
+    let bytes: std::sync::Arc<[u8]> = first.bytes().chain(second.bytes()).collect();
+    // SAFETY: the bytes are two valid UTF-8 strings end to end, which is
+    // valid UTF-8, and `str` has the layout of `[u8]`, so the pointer is to
+    // a valid `str` in an allocation `std::sync::Arc<str>` may own.
+    unsafe { std::sync::Arc::from_raw(std::sync::Arc::into_raw(bytes) as *const str) }
 }
 
 #[cfg(test)]

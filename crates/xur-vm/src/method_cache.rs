@@ -36,12 +36,14 @@ pub(crate) enum TypeKey {
     Record(Option<NativeTypeId>),
     /// Any other built-in value: `list`, `str`, `int`, ...
     Builtin(BuiltinType),
+    /// A module, whose "methods" are the functions it defines.
+    Module(DefId),
 }
 
 impl TypeKey {
-    /// The key for `receiver`, or `None` when its methods aren't cached
-    /// (modules, whose members are looked up separately, and values that have
-    /// no methods at all).
+    /// The key for a receiver whose methods come from its type, or `None`
+    /// for one that has none or is a module (whose functions are cached
+    /// under [`TypeKey::Module`] by the code that calls them).
     pub(crate) fn of(receiver: &Value) -> Option<Self> {
         Some(match receiver {
             Value::Adt(adt) => Self::Ctor(adt.ctor),

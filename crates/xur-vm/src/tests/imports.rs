@@ -124,3 +124,40 @@ fn a_thread_can_import_while_another_checks_types() {
         .expect("the importing and the checking thread wait on each other");
     assert_eq!(result.unwrap(), "300 20000\n");
 }
+
+#[test]
+fn a_module_function_called_many_times_stays_the_right_one() {
+    // Two modules with a function of the same name, a decorated one, and
+    // an import between the calls.
+    let files = [
+        (
+            "main.xur",
+            r#"fn main() {
+                let (a_name, b_name, c_name) = ("a.xur", "b.xur", "c.xur");
+                let a = std::import(a_name);
+                let b = std::import(b_name);
+                let out = [];
+                for round in 0..3 {
+                    out.push(a.value());
+                    out.push(b.value());
+                    out.push(a.grown(round));
+                    if round == 1 { out.push(std::import(c_name).value()); }
+                }
+                std::io::println("{}", out);
+            }"#,
+        ),
+        (
+            "a.xur",
+            r#"fn twice(f: fn(i64) -> i64) -> fn(i64) -> i64 { |x| f(f(x)) }
+            pub fn value() -> i64 { 1 }
+            #[decorate(twice)]
+            pub fn grown(x: i64) -> i64 { x + 10 }"#,
+        ),
+        ("b.xur", "pub fn value() -> i64 { 2 }"),
+        ("c.xur", "pub fn value() -> i64 { 3 }"),
+    ];
+    assert_eq!(
+        run_files(&files).unwrap(),
+        "[1, 2, 20, 1, 2, 21, 3, 1, 2, 22]\n"
+    );
+}
