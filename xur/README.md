@@ -16,6 +16,18 @@ cargo install xur
 xur run script.xur
 ```
 
+| Command | Does |
+| --- | --- |
+| `xur run [--no-trace] [--checked [--strict]] [--entry <fn>] [file] [args...]` | Runs a program's `main` (or the function named by `--entry`). `file` is a `.xur` file, a directory (its `main.xur`), or `-` for stdin. Ctrl-C stops the program with an error. |
+| `xur check [--strict] [file]` | Type-checks a program without running it. |
+| `xur repl` | An interactive read-eval-print loop. |
+| `xur lsp [--stdio]` | The language server, over stdio. |
+| `xur debug tokens\|ast\|resolve\|bytecode <file>` | Prints the output of one compiler stage. |
+| `xur debug api [--json]` | Lists every native module of the build with its functions and types. |
+| `xur stub inject\|path\|generate-proxy\|add-needed` | Gets the stub into another process. |
+
+`man xur` (`doc/man/man1/xur.1`) describes each in full.
+
 ## Library
 
 ```rust
@@ -35,6 +47,7 @@ behind a feature of that name:
 | `xur::runtime` | xur-runtime | `runtime` |
 | `xur::span` | xur-span | `span` |
 | `xur::std` | xur-std | `std` |
+| `xur::types` | xur-types | `types` |
 | `xur::vm` | xur-vm | `vm` |
 
 ## Features
@@ -42,15 +55,17 @@ behind a feature of that name:
 | Feature | Enables |
 | --- | --- |
 | `cli` *(default)* | The command-line binary: every member crate, the binary-only dependencies, and `xur-std`'s full default feature set. |
-| `wasm` | A wasm-friendly interpreter: the full pipeline plus the portable `xur-std` modules (`regex`, `json`, `hash`, `rust_decimal`, `random`, `datetime`, `re-asm`, `re-demangle`, `re-image`, `re-dotnet`) with `xur-std`'s defaults off, and none of the OS/GUI/HTTP, native RE backends, or CLI deps. |
+| `lsp-stub` *(default)* | `xur lsp` also knows the stub's modules (`std::stub::*`). Links the game-hooking stack the stub uses. |
+| `wasm` | A wasm-friendly interpreter: the full pipeline plus the portable `xur-std` modules (`regex`, `json`, `http-api`, `hash`, `rust_decimal`, `random`, `datetime`, `re-asm`, `re-demangle`, `re-image`, `re-dotnet`, `re-dotnet-il2cpp`, `re-dotnet-vm`, `re-dotnet-obf`, `re-dotnet-deob`, `re-dotnet-nuget`) with `xur-std`'s defaults off: no OS or GUI modules, HTTP through a transport the host sets, and none of the CLI's dependencies. |
 | `jit` | The opt-in Cranelift JIT (pulls in `xur-vm/jit` + cranelift). Functions marked `#[jit(...)]` compile to native code; off by default (heavy dependency). |
 | `profiling` | An in-process CPU profiler (`pprof`); set `XUR_PROFILE=<path>` to write a flamegraph/self-time report for a run. |
-| `ast`, `bytecode`, `errors`, `parser`, `resolve`, `runtime`, `span`, `std`, `vm` | Re-export just that one member crate. |
+| `ast`, `bytecode`, `errors`, `parser`, `resolve`, `runtime`, `span`, `std`, `types`, `vm` | Re-export just that one member crate. |
 
 `xur-std`'s own features pass through this crate (each also enables `std`): `os`,
 `http`, `regex`, `datetime`, `json`, `gui`, `random`, `hash`, `re`, `re-image`,
 `re-proc`, `re-asm`, `re-dotnet`, `re-dotnet-il2cpp`, `re-dotnet-runtime`,
-`re-demangle`. So an embedder compiles only what it needs:
+`re-dotnet-vm`, `re-dotnet-obf`, `re-dotnet-obf-integrity`, `re-dotnet-deob`,
+`re-dotnet-nuget`, `re-demangle`. So an embedder compiles only what it needs:
 
 ```toml
 # Only the .NET assembly reader and the pipeline to run scripts that use it:

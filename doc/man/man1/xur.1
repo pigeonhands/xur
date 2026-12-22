@@ -1,10 +1,13 @@
-.TH XUR 1 "2026-12-17" "xur 0.1.8" "Xur Manual"
+.TH XUR 1 "2026-12-23" "xur 0.1.16" "Xur Manual"
 .SH NAME
 xur \- run and inspect Xur programs
 .SH SYNOPSIS
 .B xur run
 .RB [ \-\-no\-trace ]
-.RB [ \-\-checked ]
+.RB [ \-\-checked
+.RB [ \-\-strict ]]
+.RB [ \-\-entry
+.IR fn ]
 .RI [ file ]
 .RB [ \-\- ]
 .RI [ args... ]
@@ -12,6 +15,8 @@ xur \- run and inspect Xur programs
 .B xur check
 .RB [ \-\-strict ]
 .RI [ file ]
+.br
+.B xur repl
 .br
 .B xur debug tokens
 .I file
@@ -25,7 +30,11 @@ xur \- run and inspect Xur programs
 .B xur debug bytecode
 .I file
 .br
+.B xur debug api
+.RB [ \-\-json ]
+.br
 .B xur lsp
+.RB [ \-\-stdio ]
 .br
 .B xur stub inject
 .RB ( \-\-pid
@@ -135,13 +144,34 @@ Type-check the program first, as
 does, printing type errors as warnings; the program still runs.
 Off by default: checking adds to every start-up (about 20 ms on a 7,000-line
 program).
+.TP
+.B \-\-strict
+With
+.BR \-\-checked ,
+also warn about what
+.B check \-\-strict
+reports.
+.TP
+.B \-\-entry \fIfn\fR
+Call the function
+.I fn
+of the root file, without arguments, instead of
+.BR main .
 .RE
+.IP
+An interrupt (Ctrl-C) asks the program to stop: it ends with an
+.B interrupted
+error where it is, what it printed is flushed, and
+.B xur
+exits with status 1. A second interrupt exits at once.
 .TP
 .B check \fR[\fB\-\-strict\fR] [\fIfile\fR]
 Type-check the program rooted at
 .I file
 (found as for
-.BR run )
+.BR run ,
+.B \-
+for stdin included)
 without running it, and exit with status 1 if it has type errors.
 Reported are only mistakes the program is sure to hit when it reaches them:
 a value of the wrong type where a type is written (a parameter, return type,
@@ -191,6 +221,47 @@ environment variable does), leaving an explicit
 .B #[jit(...)]
 free to compile.
 .TP
+.B repl
+Start an interactive read-eval-print loop. An expression is evaluated and
+its value shown; a trailing
+.B ;
+evaluates it for effect. A
+.B let
+binds a value that later lines can name, and a definition
+.RB ( fn ", " struct ", " enum ", " const ", " use ", " impl ,
+with or without attributes) stays defined. A line with an unclosed
+.BR { ,
+.B (
+or
+.B [
+continues on the next. Script files are used and imported from the current
+directory, which is the project root. Tab completes the names in scope,
+and history is kept in
+.B .xur_history
+in the home directory. Lines run on the same large stack as
+.BR run .
+Ctrl-C abandons the line being typed, or stops the one running and returns
+to the prompt; Ctrl-D exits. The commands
+.BR :help ,
+.B :reset
+(forget every definition) and
+.B :quit
+are not Xur code.
+.PP
+The
+.B debug
+stages take their
+.I file
+as
+.B run
+does: a
+.B .xur
+file, a directory
+.RB ( main.xur
+inside it), or
+.B \-
+for stdin.
+.TP
 .B debug tokens \fIfile\fR
 Print the token stream produced by the lexer, one token per line, with
 line:column, kind, and source text.
@@ -204,18 +275,34 @@ Print what every name in the program resolves to after following imports.
 .B debug bytecode \fIfile\fR
 Print the compiled bytecode of every function in the program.
 .TP
-.B lsp
+.B debug api \fR[\fB\-\-json\fR]
+Print every native module of this build: each module's functions with their
+parameters and return types, its types with their fields, variants and
+methods, the methods of the built-in types, and the named unions signatures
+use. With
+.BR \-\-json ,
+the same as JSON for tools.
+.TP
+.B lsp \fR[\fB\-\-stdio\fR]
 Start the language server, communicating over stdio.
+.B \-\-stdio
+is accepted because editors pass it; there is no other transport.
 Provides diagnostics (compile errors, and the type errors
 .B check
-reports), go-to-definition, hover, find-references,
-completions, type inlay hints, and parameter-name inlay hints.
+reports, including the mistakes found when code is lowered),
+go-to-definition, hover, find-references, completions, document symbols,
+signature help, type inlay hints, and parameter-name inlay hints.
+Positions are exchanged in UTF-16 code units.
 Types are inferred statically: hover shows a variable's or field's type
 and a method's signature for its receiver, inlay hints show the type of
 each binding and of each line of a split method chain, and completion
 after
 .B expr.
-offers the fields and methods of the value's type.
+offers the fields and methods of the value's type, or the public items of
+a module. Completion also offers the parameters and variables in scope, and
+the items after a
+.B a::b::
+path wherever it is written.
 Types that cannot be known statically are shown as
 .BR _ .
 The modules of the stub
@@ -230,8 +317,26 @@ with a string-literal path is resolved statically, so
 .B other::Item
 navigates, completes, and hovers into
 .IR other.xur ,
-and a missing file is flagged on the name or the literal. The project
-root of a file being edited is its own directory.
+and a missing file is flagged on the name or the literal.
+In a
+.B use
+path that names a file, each segment is navigated on its own: a directory
+leads nowhere, the file segment opens the file, an item segment goes to
+the item. After
+.BR "use ::" ,
+.B use self::
+or
+.B use super::
+completion lists the script files and directories that can come next, then
+the public items of the file the path has reached.
+.IP
+Each open file is analysed in the program it belongs to: that of another
+open file that reaches it through its imports, else its own, whose project
+root is the nearest directory above it that holds a
+.BR main.xur ,
+or its own directory if none does. Editing a file refreshes the diagnostics
+of the open programs that import it. Analysis starts a short pause after
+the last edit.
 Editors launch this as a subprocess.
 .SS Stub commands
 The
@@ -434,13 +539,26 @@ xur stub generate\-proxy \-\-out proxy/version.dll version.dll
 .SH FEATURE FLAGS
 Standard library modules backed by heavyweight crates are behind Cargo
 features so embedders only compile what they need.
-All features are enabled by default.
+All of these are enabled by default; the opt-in
+.B re-dotnet-obf-integrity
+and
+.B re-dotnet-obf-signing
+add the obfuscator's integrity protection and strong-name signing, which
+need crypto crates. The
+.B xur
+binary itself has two more:
+.B jit
+(the Cranelift JIT) and
+.B profiling
+(set
+.B XUR_PROFILE
+to a path for a flamegraph of a run).
 .PP
 .TS
 l l l .
 Feature	Modules	Crate
 _
-os	std::fs, process, env, net, thread, time, log, ptr; std::mem natives	libc, tracing
+os	std::fs, process, env, net, thread, time, log, ptr, native, mem	libc, tracing, native
 cli	std::cli	pico-args, inquire, comfy-table
 http	std::http	ureq
 regex	std::regex	regex
@@ -456,7 +574,11 @@ re-asm	std::re::asm	iced-x86
 re-dotnet	std::re::dotnet	hao
 re-dotnet-il2cpp	std::re::dotnet::il2cpp	hao-il2cpp
 re-dotnet-runtime	std::re::dotnet::runtime	hao-runtime
-re-demangle	std::re::demangle	rekit
+re-dotnet-vm	std::re::dotnet::vm	hao-vm
+re-dotnet-obf	std::re::dotnet::obf	hao-obf
+re-dotnet-deob	std::re::dotnet::deob	hao-deob
+re-dotnet-nuget	std::re::dotnet::nuget	miniz_oxide
+re-demangle	std::re (demangle)	rekit
 re	all re-* features
 .TE
 .SH EXIT STATUS
@@ -474,8 +596,14 @@ from
 .BR main ;
 for
 .BR check ,
-a type error.
+a type error; a program stopped by an interrupt.
+.TP
+.B 130
+Interrupted with no program running, or a second time.
 .SH FILES
+.TP
+.B ~/.xur_history
+The REPL's history.
 .TP
 .B /tmp/xur-stub.log
 The stub's log, in the process it runs in.
