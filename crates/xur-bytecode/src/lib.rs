@@ -1,8 +1,55 @@
 //! Xur's bytecode, and lowering resolved syntax to it.
 //!
 //! Each function becomes a control-flow graph of basic blocks over virtual
-//! registers (see [`ir`]). The shape is close to Cranelift's IR, so a JIT can
-//! later compile the same code the interpreter runs.
+//! registers (see [`ir`]): a [`Function`] is a list of [`Block`]s, each a
+//! run of [`Inst`]s ended by a [`Terminator`]. The interpreter runs this
+//! code and the JIT compiles the same code, so both agree on what a program
+//! means.
+//!
+//! [`lower`] lowers one function or constant, which is how a VM lowers code
+//! the first time it runs; [`lower_program`] lowers everything, for a
+//! checker. Both return the mistakes that only lowering finds (a struct
+//! literal missing a field, `break` outside a loop) as diagnostics, and
+//! lower the offending code to an instruction that raises the same message
+//! if it is run. [`fold_copies`] is the one optimisation: it removes the
+//! copies lowering leaves behind. [`display_function`] prints a function as
+//! text.
+//!
+//! # Lowering a function
+//!
+//! ```
+//! use std::path::Path;
+//!
+//! use xur_bytecode::{ItemIndex, display_function, fold_copies, lower};
+//! use xur_resolve::{DefKind, Namespace, Program, Res};
+//! use xur_span::{MemoryFileLoader, Symbol};
+//!
+//! let source = "fn double(x: i64) -> i64 { x * 2 }";
+//! let (program, diags) = Program::load(
+//!     Path::new("main.xur"),
+//!     Box::new(MemoryFileLoader::new([("main.xur", source)])),
+//!     Box::new(xur_std::registry()),
+//!     None,
+//! )
+//! .unwrap();
+//! assert!(diags.is_empty());
+//!
+//! let resolutions = program.resolutions();
+//! let root = resolutions.module_defs[program.krate.root.0];
+//! let name = Symbol::intern("double");
+//! let Some(Res::Def(DefKind::Fn, double)) = resolutions.lookup(root, Namespace::Value, name)
+//! else {
+//!     panic!("`double` is a function");
+//! };
+//!
+//! let items = ItemIndex::new(&program);
+//! let (mut function, diags) = lower(&program, &items, double).unwrap();
+//! assert!(diags.is_empty());
+//! fold_copies(&mut function);
+//! assert_eq!(function.params, 1);
+//! let listing = display_function(&function, resolutions);
+//! assert!(listing.contains("r0 * r"), "{listing}");
+//! ```
 
 mod display;
 mod fold;
@@ -27,3 +74,8 @@ pub use xur_resolve::{ItemIndex, ItemRef};
 
 #[cfg(test)]
 mod tests;
+
+/// Compiles the examples of the README as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;

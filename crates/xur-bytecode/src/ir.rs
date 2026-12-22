@@ -3,8 +3,8 @@
 //! A [`Function`] is a control-flow graph of [`Block`]s over virtual
 //! registers. Each block runs its instructions in order and ends in a
 //! [`Terminator`] that picks the next block. Registers hold dynamically
-//! typed values; nothing here assumes types, so the same code can be
-//! interpreted or, later, compiled by a JIT that specialises it.
+//! typed values; nothing here assumes types, so the same code is
+//! interpreted as it stands and compiled by a JIT that specialises it.
 
 use std::fmt;
 use std::sync::Arc;
@@ -447,7 +447,8 @@ pub enum InstKind {
         dst: Reg,
         ty: RtType,
     },
-    /// Dereferences a pointer: `*ptr`.
+    /// `*ptr`: the address a pointer holds, as an integer. Nothing is read
+    /// from memory; `ptr` not being a pointer is a runtime error.
     Deref {
         dst: Reg,
         ptr: Reg,

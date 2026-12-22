@@ -1,9 +1,55 @@
 //! Running Xur programs: an interpreter for the bytecode of
 //! [`xur_bytecode`].
 //!
-//! Functions are lowered to bytecode the first time they are called and
-//! cached. Each thread of a program runs its own [`Interp`] over the
-//! state in [`Shared`]; the bytecode is the same a JIT would compile.
+//! A [`Vm`] owns a resolved [`Program`] and the [`Registry`] of native
+//! functions it can call. Functions are lowered to bytecode the first time
+//! they are called and cached; each thread of a program runs its own
+//! interpreter over the state they share. With the `jit` feature, hot
+//! numeric and recursive functions are compiled to native code from the
+//! same bytecode.
+//!
+//! # Running a program
+//!
+//! ```
+//! use std::path::Path;
+//! use std::sync::Arc;
+//!
+//! use xur_resolve::Program;
+//! use xur_runtime::Value;
+//! use xur_span::MemoryFileLoader;
+//! use xur_vm::{Vm, VmOptions};
+//!
+//! let source = "fn double(x: i64) -> i64 { x * 2 }\nfn main() -> i64 { double(21) }";
+//! let registry = Arc::new(xur_std::registry());
+//! let (program, diags) = Program::load(
+//!     Path::new("main.xur"),
+//!     Box::new(MemoryFileLoader::new([("main.xur", source)])),
+//!     Box::new(Arc::clone(&registry)),
+//!     Some(xur_std::PRELUDE),
+//! )
+//! .unwrap();
+//! assert!(diags.is_empty());
+//!
+//! let vm = Vm::with_options(program, registry, VmOptions::default()).unwrap();
+//! assert_eq!(vm.run_main().unwrap(), Value::int(42));
+//! let doubled = vm.call_fn("double", vec![Value::int(4)]).unwrap();
+//! assert_eq!(doubled.unwrap(), Value::int(8));
+//! ```
+//!
+//! # Limits and stopping
+//!
+//! [`VmOptions`] sets where output goes, how deeply calls may nest and,
+//! optionally, how many instructions the program may run.
+//! [`Vm::interrupt_handle`] gives a handle that stops a running program
+//! from another thread. Either way the program ends with a
+//! [`RuntimeError`] whose [`kind`](RuntimeError::kind) says why.
+//!
+//! # Growing a program
+//!
+//! `std::import` loads a module while the program runs, and
+//! [`Vm::ingest`] adds one from a string, which is how a REPL runs
+//! each line. Diagnostics for modules loaded that way are collected by
+//! [`Vm::take_diagnostics`].
 
 mod context;
 mod ctor_facts;
@@ -57,12 +103,12 @@ pub const THREAD_STACK_SIZE: usize = 64 << 20;
 /// suits a thread with a stack of [`THREAD_STACK_SIZE`].
 pub const DEFAULT_MAX_CALL_DEPTH: usize = 10_000;
 
-/// A loaded program, ready to run.
 /// The JIT compilation event types, re-exported so consumers can install a
 /// [`Vm::set_jit_events`] sink without depending on `xur-jit` directly.
 #[cfg(feature = "jit")]
 pub use xur_jit::{JitEvent, JitEventSink, JitOutcome};
 
+/// A loaded program, ready to run.
 pub struct Vm {
     shared: Arc<Shared>,
 }
@@ -413,17 +459,18 @@ impl std::ops::Deref for ProgramRef<'_> {
     }
 }
 
-/// An opaque handle for calling xur closures from outside the normal
-/// execution path, such as from native hook callbacks. Cheap to clone
-/// (Arc).
+/// A handle for calling Xur closures from outside the normal execution
+/// path, such as from a native hook callback on any thread. Cheap to clone.
 ///
 /// ```no_run
-/// # use xur_vm::{Vm, SharedHandle};
-/// # fn example(vm: &Vm) {
-/// let handle = vm.shared_handle();
-/// // Later, from a hook callback on any thread:
-/// // handle.call_closure(&some_closure, &[arg1, arg2]);
-/// # }
+/// use xur_runtime::{RunResult, Value};
+/// use xur_vm::Vm;
+///
+/// fn call_later(vm: &Vm, closure: Value) -> RunResult<Value> {
+///     let handle = vm.shared_handle();
+///     // The handle can be moved to another thread and used there.
+///     handle.call_closure(&closure, &[Value::int(1)])
+/// }
 /// ```
 #[derive(Clone)]
 pub struct SharedHandle(pub(crate) Arc<Shared>);
@@ -809,3 +856,8 @@ impl xur_jit::FnSource for JitFns<'_> {
         self.0.field_type(adt, index)
     }
 }
+
+/// Compiles the examples of the README as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;
