@@ -44,14 +44,19 @@ struct Il2CppTypeView {
     index: i32,
 }
 
+impl Il2CppTypeView {
+    /// The game's view of this type. Types are listed in index order, so
+    /// the view is the `index`th one: no list of every type is built and
+    /// nothing is compared.
+    fn view(&self) -> Option<TypeView<'_>> {
+        let position = usize::try_from(self.index).ok()?;
+        self.game.types().nth(position)
+    }
+}
+
 impl std::fmt::Display for Il2CppTypeView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let name = self
-            .game
-            .types()
-            .find(|t| t.index() == self.index)
-            .map(|t| t.full_name())
-            .unwrap_or_default();
+        let name = self.view().map(|t| t.full_name()).unwrap_or_default();
         write!(f, "TypeView({})", name)
     }
 }
@@ -263,57 +268,29 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     il2cpp
         .ty_named::<Il2CppTypeView>("TypeView")
         .method("name", |tv: &Il2CppTypeView| -> String {
-            let types: Vec<_> = tv.game.types().collect();
-            types
-                .iter()
-                .find(|t| t.index() == tv.index)
-                .map(|t| t.name().to_owned())
-                .unwrap_or_default()
+            tv.view().map(|t| t.name().to_owned()).unwrap_or_default()
         })
         .method("namespace", |tv: &Il2CppTypeView| -> String {
-            let types: Vec<_> = tv.game.types().collect();
-            types
-                .iter()
-                .find(|t| t.index() == tv.index)
+            tv.view()
                 .map(|t| t.namespace().to_owned())
                 .unwrap_or_default()
         })
         .method("full_name", |tv: &Il2CppTypeView| -> String {
-            let types: Vec<_> = tv.game.types().collect();
-            types
-                .iter()
-                .find(|t| t.index() == tv.index)
-                .map(|t| t.full_name())
-                .unwrap_or_default()
+            tv.view().map(|t| t.full_name()).unwrap_or_default()
         })
         .method("image_name", |tv: &Il2CppTypeView| -> String {
-            let types: Vec<_> = tv.game.types().collect();
-            types
-                .iter()
-                .find(|t| t.index() == tv.index)
+            tv.view()
                 .map(|t| t.image_name().to_owned())
                 .unwrap_or_default()
         })
         .method("flags", |tv: &Il2CppTypeView| -> i64 {
-            let types: Vec<_> = tv.game.types().collect();
-            types
-                .iter()
-                .find(|t| t.index() == tv.index)
-                .map(|t| t.flags() as i64)
-                .unwrap_or(0)
+            tv.view().map(|t| t.flags() as i64).unwrap_or(0)
         })
         .method("base_type_name", |tv: &Il2CppTypeView| -> Option<String> {
-            let types: Vec<_> = tv.game.types().collect();
-            types
-                .iter()
-                .find(|t| t.index() == tv.index)
-                .and_then(|t| t.base_type_name())
+            tv.view().and_then(|t| t.base_type_name())
         })
         .method("enum_values", |tv: &Il2CppTypeView| -> Vec<(String, i64)> {
-            let types: Vec<_> = tv.game.types().collect();
-            types
-                .iter()
-                .find(|t| t.index() == tv.index)
+            tv.view()
                 .map(|t| {
                     t.enum_values()
                         .into_iter()
@@ -325,10 +302,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .method(
             "declaring_type",
             |tv: &Il2CppTypeView| -> Option<Il2CppTypeView> {
-                let types: Vec<_> = tv.game.types().collect();
-                types
-                    .iter()
-                    .find(|t| t.index() == tv.index)
+                tv.view()
                     .and_then(|t| t.declaring_type())
                     .map(|dt| snapshot_type(&tv.game, dt))
             },
@@ -336,8 +310,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .method(
             "nested_types",
             |tv: &Il2CppTypeView| -> Vec<Il2CppTypeView> {
-                let types: Vec<_> = tv.game.types().collect();
-                match types.iter().find(|t| t.index() == tv.index) {
+                match tv.view() {
                     Some(t) => t
                         .nested_types()
                         .map(|nt| snapshot_type(&tv.game, nt))
@@ -350,10 +323,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "find_field",
             &["name"],
             |tv: &Il2CppTypeView, name: String| -> Option<Il2CppFieldInfo> {
-                let types: Vec<_> = tv.game.types().collect();
-                types
-                    .iter()
-                    .find(|t| t.index() == tv.index)
+                tv.view()
                     .and_then(|t| t.find_field(&name))
                     .map(snapshot_field)
             },
@@ -362,24 +332,19 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "find_method",
             &["name"],
             |tv: &Il2CppTypeView, name: String| -> Option<Il2CppMethodInfo> {
-                let types: Vec<_> = tv.game.types().collect();
-                types
-                    .iter()
-                    .find(|t| t.index() == tv.index)
+                tv.view()
                     .and_then(|t| t.find_method(&name))
                     .map(snapshot_method)
             },
         )
         .method("fields", |tv: &Il2CppTypeView| -> Vec<Il2CppFieldInfo> {
-            let types: Vec<_> = tv.game.types().collect();
-            match types.iter().find(|t| t.index() == tv.index) {
+            match tv.view() {
                 Some(view) => view.fields().map(snapshot_field).collect(),
                 None => Vec::new(),
             }
         })
         .method("methods", |tv: &Il2CppTypeView| -> Vec<Il2CppMethodInfo> {
-            let types: Vec<_> = tv.game.types().collect();
-            match types.iter().find(|t| t.index() == tv.index) {
+            match tv.view() {
                 Some(view) => view.methods().map(snapshot_method).collect(),
                 None => Vec::new(),
             }
@@ -388,8 +353,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .method(
             "properties",
             |tv: &Il2CppTypeView| -> Vec<Il2CppPropertyInfo> {
-                let types: Vec<_> = tv.game.types().collect();
-                match types.iter().find(|t| t.index() == tv.index) {
+                match tv.view() {
                     Some(view) => view.properties().map(snapshot_property).collect(),
                     None => Vec::new(),
                 }
@@ -398,12 +362,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         // The interfaces the type implements directly, as C#-like names
         // (`IEnumerable<int>`); inherited ones aren't listed.
         .method("interface_names", |tv: &Il2CppTypeView| -> Vec<String> {
-            let types: Vec<_> = tv.game.types().collect();
-            types
-                .iter()
-                .find(|t| t.index() == tv.index)
-                .map(|t| t.interface_names())
-                .unwrap_or_default()
+            tv.view().map(|t| t.interface_names()).unwrap_or_default()
         });
 
     // --- FieldView / MethodView read-only accessors ---
