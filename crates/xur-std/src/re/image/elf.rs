@@ -115,6 +115,8 @@ fn register_image_def(elf: &mut ModuleBuilder<'_>) {
             def.write_file().map_err(error_text)
         });
 
+    // Whether `data` starts as an ELF file does.
+    elf.named_function("is_elf", &["data"], |data: Vec<u8>| ElfFile::is_elf(&data));
     elf.named_function(
         "dynamic_proxy",
         &["class", "machine", "soname", "needed"],

@@ -117,6 +117,24 @@ The section named
 .IR name ,
 with its header and raw data.
 .TP
+.B section_at_rva(rva: u32) -> Option<SectionRow>
+The section whose mapped range holds
+.IR rva .
+.TP
+.B rva_to_offset(rva: u32) -> Option<usize>
+The file offset of the byte mapped at
+.IR rva ;
+.B none
+when that byte has no file data (an unmapped RVA, or a section's zero\-filled
+tail).
+.TP
+.B offset_to_rva(offset: usize) -> Option<u32>
+The RVA the byte at file
+.I offset
+is mapped to;
+.B none
+outside the headers and every section's data.
+.TP
 .B exports() -> Result<Option<ExportTableDataDirectory>, str>
 The export table, or
 .B None

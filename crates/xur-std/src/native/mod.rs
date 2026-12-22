@@ -235,7 +235,11 @@ pub(crate) fn register(registry: &Registry) {
     let mut m = registry.module("std::native");
     // `Type`, `CallConv` and `Flavor` are reflected enums: `native::Type::I32`,
     // `native::CallConv::SysV64`, matched and passed by value.
-    m.ty::<ffi::Type>();
+    m.ty::<ffi::Type>()
+        // Whether the type is an integer or a pointer.
+        .method("is_integer", |ty: &ffi::Type| ty.is_integer())
+        .method("is_float", |ty: &ffi::Type| ty.is_float())
+        .method("is_signed", |ty: &ffi::Type| ty.is_signed());
     registry.converter(
         <ffi::Struct as facet::Facet>::SHAPE,
         structs::struct_description,

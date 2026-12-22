@@ -63,6 +63,26 @@ pub(super) fn register(registry: &Registry, pe: &mut ModuleBuilder<'_>) {
                 .find(|row| section_name(row) == *name)
                 .cloned()
         })
+        // The section whose mapped range holds `rva`.
+        .named_method(
+            "section_at_rva",
+            &["rva"],
+            |f: &PEFile<'static>, rva: u32| f.sections.find_rva(rva as usize).cloned(),
+        )
+        // The file offset of the byte mapped at `rva`; `none` when that byte
+        // has no file data.
+        .named_method(
+            "rva_to_offset",
+            &["rva"],
+            |f: &PEFile<'static>, rva: u32| f.rva_to_offset(rva),
+        )
+        // The RVA the byte at file `offset` is mapped to; `none` outside the
+        // headers and every section's data.
+        .named_method(
+            "offset_to_rva",
+            &["offset"],
+            |f: &PEFile<'static>, offset: usize| f.offset_to_rva(offset),
+        )
         .method("exports", |f: &PEFile<'static>| {
             f.read_export_table().map_err(error_text)
         })

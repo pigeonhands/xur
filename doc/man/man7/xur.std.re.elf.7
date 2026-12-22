@@ -69,6 +69,11 @@ The names of the segment flags set in
 for example in a program header's
 .BR flags .
 .TP
+.B is_elf(data: bytes) -> bool
+Whether
+.I data
+starts as an ELF file does.
+.TP
 .B dynamic_proxy(class: ElfClass, machine: ElfMachine, soname: str, needed: list<str>) -> Result<bytes, str>
 Build a minimal shared object named
 .I soname

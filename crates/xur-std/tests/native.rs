@@ -158,3 +158,22 @@ fn the_os_error_of_a_call_is_captured() {
     .unwrap();
     assert_eq!(printed, "-1 9\n");
 }
+
+#[test]
+fn a_type_says_whether_it_is_an_integer_a_float_and_signed() {
+    // A pointer counts as an integer; only integers are signed.
+    let printed = common::output(
+        r#"use std::io;
+use std::native;
+use std::native::Type;
+fn main() {
+    for ty in [Type::I32, Type::U64, Type::F32, Type::Pointer, Type::Void] {
+        io::println("{} {} {}", ty.is_integer(), ty.is_float(), ty.is_signed());
+    }
+}"#,
+    );
+    assert_eq!(
+        printed,
+        "true false true\ntrue false false\nfalse true false\ntrue false false\nfalse false false\n"
+    );
+}

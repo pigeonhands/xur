@@ -373,6 +373,18 @@ and
 or
 .BR None ).
 Two struct types described alike are equal.
+.TP
+.B is_integer() -> bool
+Whether the type is an integer or a pointer.
+.TP
+.B is_float() -> bool
+Whether it is
+.B F32
+or
+.BR F64 .
+.TP
+.B is_signed() -> bool
+Whether it is a signed integer.
 .SH CallConv
 .B CallConv
 is a reflected enum of calling conventions (e.g.
