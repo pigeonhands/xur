@@ -975,6 +975,8 @@ printed (with example names):
 - it holds the result of `f` as another type than that returns: the two are
   compiled together and disagree; give `f` a `-> T`.
 - it is generic and builds a closure
+- it negates a u8, which has no negative values: the interpreter raises the
+  error.
 
 An integer literal above `i64::MAX` is one of the unsupported instructions.
 Compiled code holds each number at one fixed type. Where nothing declares

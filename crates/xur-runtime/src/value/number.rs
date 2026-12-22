@@ -108,13 +108,19 @@ impl IntValue {
         }
     }
 
-    /// Negation, preserving width and wrapping on overflow. The result is signed
-    /// (negating a value yields a signed value).
-    /// An untyped literal stays untyped (`-5` is a literal too).
-    pub fn wrapping_neg(self) -> Self {
+    /// The value negated, in its own type, wrapping on overflow (`-i8::MIN`
+    /// is `i8::MIN`). `None` for a value of an unsigned type, which has no
+    /// negative values. An untyped literal stays untyped (`-5` is a literal
+    /// too).
+    pub fn negated(self) -> Option<Self> {
         match self {
-            Self::Untyped(v) => Self::Untyped(v.wrapping_neg()),
-            typed => Self::wrap(typed.to_i128().wrapping_neg(), true, typed.width()),
+            Self::Untyped(v) => Some(Self::Untyped(v.wrapping_neg())),
+            typed if typed.is_signed() => Some(Self::wrap(
+                typed.to_i128().wrapping_neg(),
+                true,
+                typed.width(),
+            )),
+            _ => None,
         }
     }
 
@@ -365,30 +371,28 @@ impl From<f64> for FloatValue {
 mod tests {
     use super::*;
 
-    /// Negating an unsigned integer gives the signed integer of the same
-    /// width, wrapping: `-(200u8)` is `56i8`, since -200 doesn't fit an `i8`.
+    /// A signed integer negates in its own type, wrapping; an unsigned one
+    /// has no negation.
     #[test]
-    fn negating_an_unsigned_integer_wraps_into_the_signed_type_of_its_width() {
-        assert!(matches!(IntValue::U8(200).wrapping_neg(), IntValue::I8(56)));
+    fn only_signed_integers_and_literals_negate() {
+        assert!(IntValue::U8(200).negated().is_none());
+        assert!(IntValue::U64(u64::MAX).negated().is_none());
+        assert!(IntValue::Usize(5).negated().is_none());
         assert!(matches!(
-            IntValue::U8(100).wrapping_neg(),
-            IntValue::I8(-100)
+            IntValue::I16(7).negated(),
+            Some(IntValue::I16(-7))
         ));
         assert!(matches!(
-            IntValue::U64(u64::MAX).wrapping_neg(),
-            IntValue::I64(1)
+            IntValue::Isize(7).negated(),
+            Some(IntValue::Isize(-7)) | Some(IntValue::I64(-7))
         ));
         assert!(matches!(
-            IntValue::Usize(5).wrapping_neg(),
-            IntValue::I64(-5)
+            IntValue::I8(i8::MIN).negated(),
+            Some(IntValue::I8(i8::MIN))
         ));
         assert!(matches!(
-            IntValue::I8(i8::MIN).wrapping_neg(),
-            IntValue::I8(i8::MIN)
-        ));
-        assert!(matches!(
-            IntValue::Untyped(200).wrapping_neg(),
-            IntValue::Untyped(-200)
+            IntValue::Untyped(200).negated(),
+            Some(IntValue::Untyped(-200))
         ));
     }
 }

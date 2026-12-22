@@ -63,7 +63,12 @@ fn not_arithmetic(op: BinOpKind) -> RuntimeError {
 
 pub(crate) fn unary(op: UnOp, value: &Value) -> RunResult<Value> {
     match (op, value) {
-        (UnOp::Neg, Value::Int(i)) => Ok(Value::Int(i.wrapping_neg())),
+        (UnOp::Neg, Value::Int(i)) => i.negated().map(Value::Int).ok_or_else(|| {
+            RuntimeError::of_kind(
+                RuntimeErrorKind::Arithmetic,
+                format!("cannot negate a `{}`", i.kind().name()),
+            )
+        }),
         (UnOp::Neg, Value::Float(f)) => Ok(Value::Float(f.negate())),
         (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
         (UnOp::BitNot, Value::Int(i)) => Ok(Value::Int(i.bit_not())),

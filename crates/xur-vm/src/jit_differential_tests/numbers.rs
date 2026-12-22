@@ -144,7 +144,7 @@ differential!(
     r#"
     #[jit(always)]
     fn f(a: i64, b: i64) -> str {
-        std::fmt::format("{} {} {} {} {} {}", a & b, a | b, a ^ b, -1 << 4, -8 >> 3, -1 as u64 >> 2)
+        std::fmt::format("{} {} {} {} {} {}", a & b, a | b, a ^ b, -1 << 4, -8 >> 3, -1 >> 2)
     }
     fn main() { std::io::println("{}", f(12, 10)); }"#
 );
@@ -180,13 +180,13 @@ differential!(
 );
 
 differential!(
-    negating_an_unsigned_value_gives_a_signed_one,
+    negating_a_widened_unsigned_value,
     ["f"],
     "-1 -1 false -200\n",
     r#"
     #[jit(always)]
     fn f(a: u64, b: u8) -> str {
-        let n = -a;
+        let n = -(a as i64);
         std::fmt::format("{} {} {} {}", n, n >> 2, n > 0, -(b as i64))
     }
     fn main() { std::io::println("{}", f(1 as u64, 200 as u8)); }"#
@@ -363,4 +363,40 @@ differential!(
     #[jit(always)]
     fn f(a: bool, b: bool) -> bool { a + b }
     fn main() { std::io::println("{}", f(false, true)); }"#
+);
+
+// ---- negating an unsigned integer ------------------------------------------
+
+differential!(
+    negating_an_unsigned_integer_raises,
+    [],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(a: u8) -> i8 { -a }
+    fn main() { let a: u8 = 200; std::io::println("{}", f(a)); }"#
+);
+
+differential!(
+    negating_a_usize_raises,
+    [],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(n: usize) { -n }
+    fn main() { let n: usize = 5; std::io::println("{}", f(n)); }"#
+);
+
+differential!(
+    negating_signed_integers_and_literals_still_works,
+    ["f"],
+    "-5 -7 3 -200\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64, b: i64) -> i64 { let c = -a; c + -b }
+    fn main() {
+        let a: i8 = 5;
+        let small: u8 = 3;
+        std::io::println("{} {} {} {}", -a, f(5, 2), small + -0, -200);
+    }"#
 );

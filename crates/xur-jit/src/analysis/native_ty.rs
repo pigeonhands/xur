@@ -68,26 +68,6 @@ impl NativeTy {
         }
     }
 
-    /// The type of `-x` for an `x` of this type: the signed integer of the same
-    /// width for an unsigned one, otherwise unchanged.
-    pub(crate) fn negated(self) -> NativeTy {
-        match self {
-            NativeTy::U8 => NativeTy::I8,
-            NativeTy::U16 => NativeTy::I16,
-            NativeTy::U32 => NativeTy::I32,
-            NativeTy::U64 => NativeTy::I64,
-            NativeTy::I8
-            | NativeTy::I16
-            | NativeTy::I32
-            | NativeTy::I64
-            | NativeTy::F32
-            | NativeTy::F64
-            | NativeTy::Bool
-            | NativeTy::Unit
-            | NativeTy::Heap => self,
-        }
-    }
-
     /// Whether this is an integer type (not a float, bool, unit or heap value).
     pub(crate) fn is_integer(self) -> bool {
         matches!(

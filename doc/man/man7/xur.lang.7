@@ -478,6 +478,9 @@ Arithmetic.
 .TP
 .BR \- "  " ! "  " ~ "  " *
 Prefix negation, logical not, bitwise not and pointer dereference.
+Negating a value of an unsigned integer type is a runtime error (an unsigned
+type has no negative values): convert it first, as in
+.BR "\-(n as i64)" .
 .TP
 .BR "f()" "  " ".m()" "  " ".field" "  " "[i]" "  " "?" "  " "as" "  " "is"
 Postfix operators.
@@ -501,7 +504,8 @@ directly before an integer literal belongs to the literal only when the
 literal is the whole operand:
 .B \-1 as u8
 is still
-.BR "\-(1 as u8)" .
+.BR "\-(1 as u8)" ,
+which negates an unsigned value and so raises.
 .SH BINDINGS
 In a function or closure parameter, a
 .B let

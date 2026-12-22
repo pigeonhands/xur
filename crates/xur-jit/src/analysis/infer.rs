@@ -148,20 +148,16 @@ pub(super) fn register_types(
                         // surfaces as a type conflict (the function then falls
                         // back, as the interpreter would raise), and a method
                         // result feeding `!x` marshals as a bool cell rather
-                        // than defaulting to i64. `~` keeps the operand's type;
-                        // `-` keeps its width but is always signed (negating a
-                        // `u8` gives an `i8`, as the interpreter does).
+                        // than defaulting to i64. `~` and `-` keep the
+                        // operand's type (an unsigned one has no `-`, which
+                        // the analysis turns down).
                         UnOp::Not => {
                             unify!(dst.0 as usize, NativeTy::Bool);
                             unify!(src.0 as usize, NativeTy::Bool);
                         }
-                        UnOp::BitNot => equate!(dst.0 as usize, src.0 as usize),
-                        UnOp::Neg => match types[src.0 as usize] {
-                            Some(operand) => unify!(dst.0 as usize, operand.negated()),
-                            // An operand typed only by the result (`-5` as an
-                            // `i8`): take the result's type.
-                            None => equate!(dst.0 as usize, src.0 as usize),
-                        },
+                        UnOp::BitNot | UnOp::Neg => {
+                            equate!(dst.0 as usize, src.0 as usize)
+                        }
                     },
                     InstKind::Binary { dst, op, lhs, rhs } => {
                         // A float/bool literal beside a heap operand is a heap

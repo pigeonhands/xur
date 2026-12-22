@@ -371,6 +371,11 @@ pub(crate) fn analyze_with_captures(
                     if matches!(op, UnOp::BitNot | UnOp::Not) && operand.is_float() {
                         return Err(Reject::FloatOp(variant_name(op)));
                     }
+                    // An unsigned integer has no negation: the
+                    // interpreter raises the error for it.
+                    if matches!(op, UnOp::Neg) && operand.is_integer() && !operand.is_signed() {
+                        return Err(Reject::UnsignedNeg(operand.name()));
+                    }
                     // A bool has `!` only, and `()` no unary operator.
                     if operand == NativeTy::Bool && !matches!(op, UnOp::Not) {
                         return Err(Reject::BoolOp(variant_name(op)));

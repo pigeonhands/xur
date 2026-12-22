@@ -43,6 +43,8 @@ pub enum Reject {
     UnitOp(String),
     /// An operator a bool does not have (`-a`, `a < b`, `a + b`).
     BoolOp(String),
+    /// `-x` with `x` of an unsigned integer type, which raises.
+    UnsignedNeg(&'static str),
     /// A field, index or pattern read on a native scalar, which has no fields.
     ScalarBase(&'static str),
     /// An `as` that builds a new heap value (e.g. `xs as [u8]`).
@@ -110,6 +112,7 @@ impl fmt::Display for Reject {
             }
             Reject::UnitOp(op) => write!(f, "`{op}` on `()` isn't supported"),
             Reject::BoolOp(op) => write!(f, "`{op}` on bools isn't supported"),
+            Reject::UnsignedNeg(ty) => write!(f, "it negates a {ty}, which has no negative values"),
             Reject::ScalarBase(what) => write!(f, "{what} on a native scalar"),
             Reject::HeapCoercion => f.write_str("an `as` that builds a new heap value"),
             Reject::Coercion => f.write_str("a type conversion the JIT doesn't model"),
@@ -150,7 +153,7 @@ mod tests {
     use super::*;
 
     /// How many reasons there are; [`position`] numbers them.
-    const REASONS: usize = 25;
+    const REASONS: usize = 26;
 
     /// A number for each reason, so that a new one cannot be added without
     /// this test learning of it.
@@ -181,6 +184,7 @@ mod tests {
             Reject::MixedIntReturn => 22,
             Reject::CallResultMismatch { .. } => 23,
             Reject::GenericClosure => 24,
+            Reject::UnsignedNeg(..) => 25,
         }
     }
 
@@ -229,6 +233,7 @@ mod tests {
                 callee: "f".to_owned(),
             },
             Reject::GenericClosure,
+            Reject::UnsignedNeg("u8"),
         ]
     }
 
