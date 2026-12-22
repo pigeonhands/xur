@@ -9,6 +9,9 @@
 //! [`Error`]. The raw read/write helpers below are thin adapters that delegate
 //! to `hao_runtime::memory` and widen to xur's `i64`/`f64` script types.
 
+pub(crate) mod method_ptr;
+pub(crate) mod object;
+
 use std::sync::OnceLock;
 
 use xur_runtime::registry::RawSig;
@@ -75,6 +78,9 @@ impl std::fmt::Display for Error {
 /// helper can read it regardless of which frontend owns the type.
 pub(crate) trait ObjAddr: Copy {
     fn addr(&self) -> usize;
+
+    /// The object at `address` (null for 0).
+    fn at(address: usize) -> Self;
 }
 
 /// Implemented by each frontend's method-pointer type (`coreclr::MethodPtr`,
@@ -117,6 +123,16 @@ pub(crate) fn marshal_int_args<O: ObjAddr + facet::Facet<'static>>(
         }
     }
     Ok(out)
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+pub(crate) fn safe_call_native(_ptr: usize, _args: &[u64]) -> Result<u64, RuntimeError> {
+    Err(RuntimeError::new("calls are only supported on x86_64"))
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+pub(crate) fn safe_call_native_float(_ptr: usize, _args: &[u64]) -> Result<f64, RuntimeError> {
+    Err(RuntimeError::new("calls are only supported on x86_64"))
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -180,21 +196,25 @@ pub(crate) fn safe_call_native_void_f32(
     Ok(())
 }
 
-/// A `MethodPtr` call signature: its arguments, each passed as a 64-bit integer
-/// (see [`marshal_int_args`]), and what the result is read as.
-pub(crate) fn call_sig(ret: impl Into<TypeDesc>) -> RawSig {
+/// The types a `MethodPtr` call takes as arguments, each passed as 64-bit
+/// integers (see [`marshal_int_args`]); `O` is the frontend's object type.
+pub(crate) fn call_argument_types<O: facet::Facet<'static>>() -> TypeDesc {
+    TypeDesc::union([
+        TypeDesc::of::<i64>(),
+        TypeDesc::of::<bool>(),
+        TypeDesc::of::<f64>(),
+        TypeDesc::of::<O>(),
+        #[cfg(feature = "xur-decimal")]
+        TypeDesc::of::<xur_std::decimal::XurDecimal>(),
+        TypeDesc::UNIT,
+    ])
+}
+
+/// A `MethodPtr` call signature: its arguments (see
+/// [`call_argument_types`]) and what the result is read as.
+pub(crate) fn call_sig<O: facet::Facet<'static>>(ret: impl Into<TypeDesc>) -> RawSig {
     RawSig::new()
-        .rest(
-            "args",
-            TypeDesc::union([
-                TypeDesc::of::<i64>(),
-                TypeDesc::of::<bool>(),
-                TypeDesc::of::<f64>(),
-                TypeDesc::of::<crate::stub::coreclr::ManagedObject>(),
-                TypeDesc::of::<xur_std::decimal::XurDecimal>(),
-                TypeDesc::UNIT,
-            ]),
-        )
+        .rest("args", call_argument_types::<O>())
         .returns(ret)
 }
 
