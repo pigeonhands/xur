@@ -1,12 +1,12 @@
 //! What checking every body needs: the program, its native registry, and
 //! indexes of generics, `impl` blocks and bodies built once up front.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use xur_ast::visit::{self, Visitor};
 use xur_ast::{ConstItem, Fn, Generics, Impl, Item, ItemKind, PatKind};
-use xur_resolve::{DefId, DefKind, ItemIndex, NativeTypeId, Program, Resolutions};
+use xur_resolve::{DefId, DefKind, ItemIndex, NativeFnId, NativeTypeId, Program, Resolutions};
 use xur_runtime::Registry;
 use xur_span::SpecialIdent;
 
@@ -99,6 +99,9 @@ pub(crate) struct Env<'p> {
     /// is for asking about types afterwards: nothing is inferred again, and
     /// what a body's type is comes from here.
     pub checked: Option<&'p TypeckResults>,
+    /// The definition of each native function, found the first time one is
+    /// asked for.
+    native_fn_defs: OnceCell<HashMap<NativeFnId, DefId>>,
 }
 
 /// An enum whose variants are integers.
@@ -151,7 +154,28 @@ impl<'p> Env<'p> {
             options: crate::Options::default(),
             state: RefCell::default(),
             checked: None,
+            native_fn_defs: OnceCell::new(),
         }
+    }
+
+    /// The native module the native function `id` is registered in: its
+    /// own, or that of the type it is a function of. `None` for a function
+    /// that belongs to no native module, such as an enum's built-in.
+    pub fn native_fn_module(&self, id: NativeFnId) -> Option<DefId> {
+        let defs = &self.resolutions.defs;
+        let by_id = self.native_fn_defs.get_or_init(|| {
+            defs.iter()
+                .filter_map(|(def, data)| match data.kind {
+                    DefKind::NativeFn(id) => Some((id, def)),
+                    _ => None,
+                })
+                .collect()
+        });
+        let mut owner = defs.get(*by_id.get(&id)?).parent?;
+        if let DefKind::NativeType(_) = defs.get(owner).kind {
+            owner = defs.get(owner).parent?;
+        }
+        (defs.get(owner).kind == DefKind::Mod && defs.get(owner).span.is_none()).then_some(owner)
     }
 
     pub fn params_of(&self, def: DefId) -> &[GenericParam<'p>] {

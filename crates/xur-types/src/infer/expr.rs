@@ -613,6 +613,7 @@ impl FnCtxt<'_, '_> {
             u: self.table.fresh(),
             k: self.table.fresh(),
             v: self.table.fresh(),
+            module: None,
         }
     }
 

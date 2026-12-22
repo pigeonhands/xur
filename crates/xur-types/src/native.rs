@@ -3,7 +3,7 @@
 //! return-type hints.
 
 use facet::{Def, Facet, PointerType, Shape, StructKind, StructType, Type, UserType};
-use xur_resolve::{DefKind, Namespace, NativeFnId, NativeTypeId, PrimTy, Res};
+use xur_resolve::{DefId, DefKind, Namespace, NativeFnId, NativeTypeId, PrimTy, Res};
 use xur_runtime::TypeDesc;
 use xur_runtime::registry::{ElemHint, ReturnHint, XurType};
 use xur_span::Symbol;
@@ -13,13 +13,17 @@ use crate::ty::Ty;
 
 /// What the type parameters in a native signature stand for: `T` is the
 /// receiver's element (a list's item), `K`/`V` a map's key and value, `U`
-/// one the call chooses (what a closure returns).
+/// one the call chooses (what a closure returns). And where its type names
+/// are looked up first.
 #[derive(Debug, Clone)]
 pub(crate) struct NativeParams {
     pub t: Ty,
     pub u: Ty,
     pub k: Ty,
     pub v: Ty,
+    /// The native module the signature's function is registered in, whose
+    /// types its names mean before any other module's.
+    pub module: Option<DefId>,
 }
 
 impl NativeParams {
@@ -30,6 +34,7 @@ impl NativeParams {
             u: Ty::Unknown,
             k: Ty::Unknown,
             v: Ty::Unknown,
+            module: None,
         }
     }
 
@@ -104,6 +109,10 @@ impl Env<'_> {
     /// The signature of the native function `id` called as `call`, without
     /// the receiver's parameter.
     pub fn native_sig(&self, id: NativeFnId, call: NativeCall, np: &NativeParams) -> NativeSig {
+        let np = &NativeParams {
+            module: self.native_fn_module(id),
+            ..np.clone()
+        };
         let f = self.registry.function(id);
         if let Some(sig) = &f.signature {
             let skip = match call {
@@ -289,6 +298,15 @@ impl Env<'_> {
                 PrimTy::Map => Ty::map(Ty::Unknown, Ty::Unknown),
                 other => Ty::Prim(other),
             };
+        }
+        // Modules may register different types under one name: the
+        // function's own module comes first.
+        if let Some(module) = np.module
+            && let Some(Res::Def(DefKind::NativeType(id), _)) =
+                self.resolutions
+                    .lookup(module, Namespace::Type, Symbol::intern(name))
+        {
+            return Ty::Native(id);
         }
         if let Some(id) = self.registry.type_id_by_name(name) {
             return Ty::Native(id);
