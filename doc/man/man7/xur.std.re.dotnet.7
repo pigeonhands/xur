@@ -1010,6 +1010,48 @@ become
 Edits change this copy: give it back with the method's
 .BR set_body .
 .TP
+.B cfg() -> Result<Cfg, str>
+The body as basic blocks (straight\-line runs entered only at the top) with
+their edges.
+.B Cfg
+has
+.B entry
+(always block 0),
+.B blocks
+and
+.BR regions .
+Each block has its
+.BR id ,
+the body indices
+.BR start .. end
+it covers, its
+.BR instructions ,
+its
+.B terminator
+.RB ( Terminator::Return ", " Branch ", " ConditionalBranch ", " Switch ", " Leave ,
+\&...), and its
+.B successors
+and
+.B predecessors
+by id.
+Each region is a
+.B try
+and its handler as block ranges
+.RB ( try_start ", " try_end ", " handler_start ", " handler_end ,
+end exclusive) with a
+.B handler
+of
+.BR CfgHandler::Catch(type_name) ", " "Filter { filter_start }" ", " Finally
+or
+.BR Fault .
+An error for an empty body, a branch past its end, or an exception handler
+whose range is out of bounds.
+.TP
+.B block_graph() -> Result<BlockGraph, str>
+The same graph as a handle that can be changed and laid out as a body again
+(see
+.BR "BLOCKGRAPH METHODS" ).
+.TP
 .B calls() -> list<i64>
 The indices of its call instructions
 .RB ( call ", " callvirt ", " newobj ", " calli ).
@@ -1043,6 +1085,42 @@ Every type, field and method its operands name.
 Work out its maximum stack depth again (after an edit);
 .I returns_value
 says whether the method returns a value.
+.SH BLOCKGRAPH METHODS
+From
+.BR MethodBody.block_graph() .
+Copies of the handle share one graph.
+.TP
+.B cfg() -> Cfg
+The graph as it stands, as the records
+.B MethodBody.cfg()
+gives.
+.TP
+.B to_body() -> Result<MethodBody, str>
+The graph laid out as a body: the blocks in order, branches pointing at their
+targets, and the exception regions as handlers.
+It has the original's locals and no debug information.
+An error when a block that must branch or fall through has nowhere to go.
+.TP
+.B remove_region(region_index: i64) -> Result<ExceptionRegion, str>
+Take exception region
+.I region_index
+(its place in
+.BR cfg().regions )
+out of the graph and return it.
+Its blocks stay, unprotected.
+An error when the graph has no such region.
+.TP
+.B push_region(region: ExceptionRegion) -> Result<i64, str>
+Add
+.I region
+after the graph's regions and return its index.
+An error when its
+.B try
+or handler range is empty or names a block the graph doesn't have.
+.TP
+.B ExceptionRegion.info() -> CfgRegion
+A removed region as block ranges, like an entry of
+.BR Cfg.regions .
 .SH MEMBERTOKEN METHODS
 .TP
 .B name() -> str

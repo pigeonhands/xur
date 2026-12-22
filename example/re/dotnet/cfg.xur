@@ -64,5 +64,17 @@ fn main() -> Result<()> {
             }
         }
     }
+
+    // block_graph() is the same graph as a handle that can be edited and laid
+    // out as a body again. Taking a region out leaves its code unprotected;
+    // pushing it back restores the handler.
+    let graph = method.body()?.block_graph()?;
+    if graph.cfg().regions.len() > 0 {
+        let region = graph.remove_region(0)?;
+        io::println("without {}: {} region(s), {} instructions",
+            region.info().handler, graph.cfg().regions.len(), graph.to_body()?.size());
+        graph.push_region(region)?;
+        io::println("put back: {} region(s)", graph.to_body()?.cfg()?.regions.len());
+    }
     Ok(())
 }

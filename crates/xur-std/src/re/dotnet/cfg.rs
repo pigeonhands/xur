@@ -9,15 +9,28 @@
 //! }
 //! ```
 //!
+//! `body.block_graph()` gives the same graph as a handle that can be changed
+//! and written back out as a body: its exception regions can be removed and
+//! put back, and `to_body` lays the blocks out again.
+//!
+//! ```text
+//! let graph = body.block_graph()?;
+//! let region = graph.remove_region(0)?;     // the code stays, unprotected
+//! method.set_body(graph.to_body()?);
+//! ```
+//!
 //! A block lies in exactly one protected region or handler, and starts at the
 //! first instruction, at every branch target, after every instruction that
 //! ends a block, and at every `try`/handler boundary. Its `instructions` are
 //! the body's own (same indices and offsets), so a block maps back to the
 //! body for editing.
 
+use std::sync::{Arc, Mutex};
+
 use facet::Facet;
 use hao::dotnet::il::cfg::{BlockGraph, ExceptionRegion, RegionHandler, Terminator};
 use hao::dotnet::il::instruction_offsets;
+use xur_runtime::lock;
 use xur_runtime::registry::ModuleBuilder;
 
 use super::body::{IlInstruction, info};
@@ -76,6 +89,48 @@ pub enum CfgHandler {
     },
     Finally,
     Fault,
+}
+
+/// A body's control-flow graph as a handle that can be edited, from
+/// `MethodBody.block_graph`. Copies of the handle share the graph.
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+pub struct DotnetBlockGraph(Arc<Mutex<GraphState>>);
+
+struct GraphState {
+    graph: BlockGraph,
+    /// The body the graph was made from, which the blocks' instruction
+    /// indices and offsets refer to.
+    body: hao::dotnet::il::MethodBody,
+}
+
+impl std::fmt::Display for DotnetBlockGraph {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = lock(&self.0);
+        write!(
+            f,
+            "BlockGraph({} blocks, {} regions)",
+            state.graph.len(),
+            state.graph.exception_regions().len()
+        )
+    }
+}
+
+/// An exception region taken out of a graph with `BlockGraph.remove_region`,
+/// which `push_region` puts into a graph.
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+pub struct DotnetExceptionRegion(ExceptionRegion);
+
+impl std::fmt::Display for DotnetExceptionRegion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let region = project_region(&self.0);
+        write!(
+            f,
+            "ExceptionRegion(try {}..{}, handler {}..{})",
+            region.try_start, region.try_end, region.handler_start, region.handler_end
+        )
+    }
 }
 
 fn project_region(region: &ExceptionRegion) -> CfgRegion {
@@ -149,5 +204,72 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         .method("cfg", |b: &DotnetMethodBody| -> Result<Cfg, String> {
             let graph = BlockGraph::from_body(&b.0).map_err(error_text)?;
             Ok(project(&b.0, &graph))
+        })
+        // The same graph as a handle that can be edited and turned back into
+        // a body. The errors are `cfg`'s.
+        .method(
+            "block_graph",
+            |b: &DotnetMethodBody| -> Result<DotnetBlockGraph, String> {
+                let graph = BlockGraph::from_body(&b.0).map_err(error_text)?;
+                Ok(DotnetBlockGraph(Arc::new(Mutex::new(GraphState {
+                    graph,
+                    body: b.0.clone(),
+                }))))
+            },
+        );
+
+    dotnet
+        .ty_named::<DotnetExceptionRegion>("ExceptionRegion")
+        // The region as block ranges, like an entry of `Cfg.regions`.
+        .method("info", |region: &DotnetExceptionRegion| -> CfgRegion {
+            project_region(&region.0)
         });
+    dotnet
+        .ty_named::<DotnetBlockGraph>("BlockGraph")
+        // The graph as it stands, as plain records.
+        .method("cfg", |g: &DotnetBlockGraph| -> Cfg {
+            let state = lock(&g.0);
+            project(&state.body, &state.graph)
+        })
+        // The graph laid out as a body again: the blocks in order, branches
+        // pointing at their targets' first instructions, and the exception
+        // regions as handlers. An error when a block that must branch or
+        // fall through has nowhere to go. The body has the original's
+        // locals and no debug information.
+        .method(
+            "to_body",
+            |g: &DotnetBlockGraph| -> Result<DotnetMethodBody, String> {
+                let state = lock(&g.0);
+                let body = state.graph.try_to_body().map_err(error_text)?;
+                Ok(DotnetMethodBody(body))
+            },
+        )
+        // Takes exception region `region_index` (its place in `cfg().regions`)
+        // out of the graph and returns it. Its blocks stay, unprotected.
+        .named_method(
+            "remove_region",
+            &["region_index"],
+            |g: &DotnetBlockGraph, region_index: i64| -> Result<DotnetExceptionRegion, String> {
+                let mut state = lock(&g.0);
+                let count = state.graph.exception_regions().len();
+                let index = usize::try_from(region_index)
+                    .ok()
+                    .filter(|&index| index < count)
+                    .ok_or_else(|| {
+                        format!("region {region_index} is not in a graph of {count} regions")
+                    })?;
+                Ok(DotnetExceptionRegion(state.graph.remove_region(index)))
+            },
+        )
+        // Adds `region` after the graph's exception regions and returns its
+        // index. An error when its `try` or handler range is empty or names
+        // a block the graph doesn't have.
+        .named_method(
+            "push_region",
+            &["region"],
+            |g: &DotnetBlockGraph, region: DotnetExceptionRegion| -> Result<i64, String> {
+                let index = lock(&g.0).graph.push_region(region.0).map_err(error_text)?;
+                Ok(index as i64)
+            },
+        );
 }

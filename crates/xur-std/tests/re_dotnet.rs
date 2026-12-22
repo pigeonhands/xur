@@ -385,3 +385,58 @@ fn main() -> Result<()> {{
     ));
     assert_eq!(printed, "Value Get\ntrue\nChanged true\n1 1\nValue\n");
 }
+
+#[test]
+fn a_block_graph_gives_up_a_region_takes_it_back_and_lays_out_a_body() {
+    // A body with a try/finally, built in Rust: scripts have no emitter
+    // method for exception regions.
+    use hao::dotnet::il::{Emitter, OpCode};
+    use hao::prelude::*;
+
+    let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let object = module.corlib_type("System.Object").unwrap();
+    let program = module.add_type(TypeDef::new_static_class("App", "Program", object));
+    let body = Emitter::build(|e| {
+        e.try_finally(
+            |e| {
+                e.op(OpCode::Nop);
+            },
+            |e| {
+                e.op(OpCode::Nop);
+            },
+        );
+        e.ret();
+    });
+    program.add_method(
+        Method::public_static("Run", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(body),
+    );
+    let image = module.write().unwrap();
+
+    let registry = xur_std::registry();
+    registry
+        .module("fixture")
+        .function("image", move || image.clone());
+    let printed = common::run_with(
+        registry,
+        r#"use std::io;
+use std::re::dotnet;
+fn main() -> Result<()> {
+    let body = dotnet::parse(fixture::image())?.find_method("App.Program", "Run")?.body()?;
+    let graph = body.block_graph()?;
+    io::println("{} {}", graph.cfg().regions.len(), graph.to_body()?.cfg()?.regions.len());
+    io::println("{}", graph.remove_region(5).is_err());
+    let region = graph.remove_region(0)?;
+    io::println("{} {}", region.info().handler, graph.cfg().regions.len());
+    let unprotected = graph.to_body()?;
+    io::println("{} {}", unprotected.disassemble().contains(".try"), unprotected.size() == body.size());
+    io::println("{}", graph.push_region(region)?);
+    io::println("{}", graph.to_body()?.disassemble().contains(".try"));
+    Ok(())
+}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        printed,
+        "1 1\ntrue\nCfgHandler::Finally 0\nfalse true\n0\ntrue\n"
+    );
+}
