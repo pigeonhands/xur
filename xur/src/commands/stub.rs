@@ -13,11 +13,10 @@ use pewter::elf::ElfFile;
 use procodile::{Access, Address, LoadMethod, Process, ProcessHandle};
 
 use xur::cli::StubCommand;
-
-/// The soname produced by `xur-stub/build.rs`.
-const STUB_SONAME: &str = "libxur_stub.so";
-/// The entry the injected stub exports (see `xur-stub/src/lib.rs`).
-const STUB_ENTRY: &str = "xur_stub_run";
+use xur_std::stub_install::{
+    ELF_LIBRARY_FILE_NAME as STUB_SONAME, LOG_FILE_PATH, PE_LIBRARY_FILE_NAME,
+    RUN_SCRIPT_SYMBOL as STUB_ENTRY, SYSTEM_LIBRARY_DIRECTORIES,
+};
 
 pub fn run(command: StubCommand) -> Result<()> {
     match command {
@@ -89,7 +88,7 @@ fn resolve_stub() -> Result<PathBuf> {
     {
         candidates.push(dir.join(STUB_SONAME));
     }
-    for base in ["/usr/lib", "/usr/local/lib", "/usr/lib/xur"] {
+    for base in SYSTEM_LIBRARY_DIRECTORIES {
         candidates.push(Path::new(base).join(STUB_SONAME));
     }
     if let Some(paths) = std::env::var_os("LD_LIBRARY_PATH") {
@@ -228,7 +227,7 @@ fn inject(
         .context("starting xur_stub_run in the target")?;
 
     println!("injected {} — running {}", stub.display(), script.display());
-    println!("logs: /tmp/xur-stub.log");
+    println!("logs: {LOG_FILE_PATH}");
     Ok(())
 }
 
@@ -327,8 +326,8 @@ fn build_proxy(
     };
     let payload = match stub {
         Some(name) => name.to_string(),
-        None if is_pe => "xur_stub.dll".to_string(),
-        None => "libxur_stub.so".to_string(),
+        None if is_pe => PE_LIBRARY_FILE_NAME.to_string(),
+        None => STUB_SONAME.to_string(),
     };
 
     let bytes = image

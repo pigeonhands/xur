@@ -17,7 +17,7 @@
 //!
 //! # The log
 //!
-//! `/tmp/xur-stub.log` is emptied when the stub loads and then gets a line
+//! [`LOG_FILE_PATH`] (`/tmp/xur-stub.log`) is emptied when the stub loads and then gets a line
 //! for each step (scripts compiled, started, their errors), each also written
 //! to stderr. An error that has no caller to return to (a hook's or a queued
 //! callback's) is written there too, and is a `tracing` error event for a
@@ -33,7 +33,9 @@
 //!
 //! Without the `init` feature nothing runs at load. A tool that documents or
 //! checks scripts links the crate and calls [`register_modules`] to get the
-//! same `std::stub` modules in its own registry.
+//! same `std::stub` modules in its own registry. The names the library is
+//! installed by ([`LOG_FILE_PATH`], [`ELF_LIBRARY_FILE_NAME`], …) are
+//! exported for tools that load it.
 
 use std::ffi::{CStr, c_void};
 use std::io;
@@ -52,20 +54,22 @@ mod stub;
 
 pub use stub::{MODULE_FEATURES, register as register_modules};
 
-const STACK_SIZE: usize = 256 << 20;
-/// The log file, as the crash handler opens it.
-const LOG_PATH_C: &CStr = c"/tmp/xur-stub.log";
-const LOG_PATH: &str = match LOG_PATH_C.to_str() {
-    Ok(path) => path,
-    Err(_) => panic!("the log path is not UTF-8"),
+/// The names this library is installed and found by, shared with the tools
+/// that load it: defined in [`xur_std::stub_install`], which a tool can read
+/// without linking the stub.
+pub use xur_std::stub_install::{
+    ELF_LIBRARY_FILE_NAME, LOG_FILE_PATH, LOG_FILE_PATH_C, PE_LIBRARY_FILE_NAME, RUN_SCRIPT_SYMBOL,
+    SCRIPT_PATH_VARIABLE, SYSTEM_LIBRARY_DIRECTORIES,
 };
+
+const STACK_SIZE: usize = 256 << 20;
 
 /// The log file, opened for appending on first use and kept open.
 static LOG_FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
 
 /// Empties the log file, so it holds this run only.
 fn init_logging() {
-    let _ = std::fs::write(LOG_PATH, b"");
+    let _ = std::fs::write(LOG_FILE_PATH, b"");
 }
 
 /// Writes one line to the log file and to stderr.
@@ -77,7 +81,7 @@ fn log(msg: std::fmt::Arguments<'_>) {
         *file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(LOG_PATH)
+            .open(LOG_FILE_PATH)
             .ok();
     }
     if let Some(file) = file.as_mut() {
@@ -106,7 +110,7 @@ fn init() {
     xur_std::set_invoked_by("stub");
     init_logging();
     crash::install_crash_handler();
-    // Log Rust panics (message, location, backtrace) to LOG_PATH. A panic that
+    // Log Rust panics (message, location, backtrace) to the log file. A panic that
     // crosses the FFI boundary (or panic=abort) ends in abort() → SIGABRT, where
     // the signal handler only has registers; this captures *what* panicked.
     std::panic::set_hook(Box::new(|info| {
@@ -295,12 +299,12 @@ fn run_main(script: &Script) -> Result<(), String> {
 }
 
 fn script_dir() -> Result<PathBuf, String> {
-    if let Ok(path) = std::env::var("XUR_STUB_PATH") {
+    if let Ok(path) = std::env::var(SCRIPT_PATH_VARIABLE) {
         let p = PathBuf::from(path);
         if p.is_dir() || p.is_file() {
             return Ok(p);
         }
-        return Err(format!("XUR_STUB_PATH={}: not found", p.display()));
+        return Err(format!("{SCRIPT_PATH_VARIABLE}={}: not found", p.display()));
     }
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let dir = exe.parent().ok_or("cannot determine exe directory")?;
@@ -341,7 +345,7 @@ fn resolve_from_dir(dir: &Path) -> Result<PathBuf, String> {
         Ok(xur_dir)
     } else {
         Err(format!(
-            "no scripts: set XUR_STUB_PATH, add a `xur-script` file, or create {}",
+            "no scripts: set {SCRIPT_PATH_VARIABLE}, add a `xur-script` file, or create {}",
             xur_dir.display()
         ))
     }

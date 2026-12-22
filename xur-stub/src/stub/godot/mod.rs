@@ -82,8 +82,8 @@ pub(crate) fn detect_lib_name() -> String {
             }
             return path.to_string();
         }
-        "libxur_stub.so".into()
+        crate::ELF_LIBRARY_FILE_NAME.into()
     }
     #[cfg(windows)]
-    return "xur_stub.dll".into();
+    return crate::PE_LIBRARY_FILE_NAME.into();
 }

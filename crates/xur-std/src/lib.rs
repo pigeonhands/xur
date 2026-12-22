@@ -58,6 +58,7 @@ pub mod reflect;
 mod regex;
 mod sort;
 mod str;
+pub mod stub_install;
 mod sync;
 #[cfg(feature = "thread")]
 mod thread;

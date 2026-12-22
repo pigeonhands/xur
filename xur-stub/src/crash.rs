@@ -190,7 +190,7 @@ mod unix {
         // SAFETY: the path is a NUL-terminated string.
         let log = unsafe {
             libc::open(
-                crate::LOG_PATH_C.as_ptr(),
+                crate::LOG_FILE_PATH_C.as_ptr(),
                 libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT | libc::O_CLOEXEC,
                 0o644,
             )

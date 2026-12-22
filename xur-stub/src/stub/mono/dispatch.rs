@@ -88,7 +88,7 @@ fn main() -> str {{
         ));
         assert_eq!(run_main_text(&vm), "first third drained nested");
         // The failed callback's error is in the stub log.
-        let log = std::fs::read_to_string(crate::LOG_PATH).unwrap();
+        let log = std::fs::read_to_string(crate::LOG_FILE_PATH).unwrap();
         assert!(log.contains(&marker), "no {marker} in the log");
     }
 }
