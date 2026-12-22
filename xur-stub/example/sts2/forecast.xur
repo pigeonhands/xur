@@ -25,6 +25,16 @@
 // it — a plain int write, located with `rt.field_offset`. Advancing skips the
 // entries in between; with the `% count` wrap they come round again later.
 //
+// The next treasure chest: its relic is the front of one rarity's list in the
+// run's shared relic grab bag, the rarity picked by one roll of the run's
+// treasure RNG (below 0.5 common, below 0.83 uncommon, else rare). That RNG is
+// a xoshiro256** generator whose next output depends only on its `_s1` word,
+// so the roll is computed here from a read of that field, without advancing
+// the generator:
+//   RunState.get_Rng().get_TreasureRoomRelics()  -> Rng   (._random -> MegaRandom)
+//   RunState.get_SharedRelicGrabBag().GetDeque(rarity) -> List<RelicModel>
+// Like the queues this is the *next* chest: opening one rolls again.
+//
 // All but one link is throw-safe (static/field getters and the `% count` queue
 // reads, verified by IL disassembly). The exception is get_Act: it is
 // `Acts.get_Item(CurrentActIndex)`, an unguarded indexed access that throws
@@ -47,6 +57,17 @@ const ACT_MODEL = "MegaCrit.Sts2.Core.Models.ActModel";
 const ROOM_SET = "MegaCrit.Sts2.Core.Rooms.RoomSet";
 const ABSTRACT_MODEL = "MegaCrit.Sts2.Core.Models.AbstractModel";
 const MODEL_ID = "MegaCrit.Sts2.Core.Models.ModelId";
+const RUN_RNG_SET = "MegaCrit.Sts2.Core.Runs.RunRngSet";
+const RELIC_GRAB_BAG = "MegaCrit.Sts2.Core.Runs.RelicGrabBag";
+const RNG = "MegaCrit.Sts2.Core.Random.Rng";
+const MEGA_RANDOM = "MegaCrit.Sts2.Core.Random.MegaRandom";
+
+// RelicRarity values a treasure chest rolls between, with their odds.
+const RARITY_COMMON = 2;
+const RARITY_UNCOMMON = 3;
+const RARITY_RARE = 4;
+const COMMON_BELOW = 0.5;
+const UNCOMMON_BELOW = 0.83;
 
 // How many upcoming entries of each queue are listed for the picker.
 const QUEUE_PREVIEW = 12;
@@ -76,6 +97,32 @@ pub struct Forecast {
     normal_queue: [str]
     elite_queue: [str]
     event_queue: [str]
+    // The relic in the next treasure chest, or None when it can't be read.
+    treasure: Option<Treasure>
+}
+
+// The next treasure chest's relic.
+pub struct Treasure {
+    // The relic the chest will give ("—" when no rarity has one left).
+    relic: str
+    // Its rarity: "Common", "Uncommon" or "Rare".
+    rarity: str
+    // The next relic of each rarity, as "Common: Anchor" lines, and which of
+    // them (by index) the chest's rarity roll picks.
+    options: [str]
+    picked: i64
+}
+
+// What reading the next treasure chest needs.
+struct TreasureFields {
+    get_rng: coreclr::MethodPtr
+    get_treasure_rng: coreclr::MethodPtr
+    get_grab_bag: coreclr::MethodPtr
+    get_deque: coreclr::MethodPtr
+    // Rng._random (the generator) and MegaRandom._s1 (the state word its next
+    // output is computed from).
+    rng_random: i64
+    random_s1: i64
 }
 
 // Where one queue lives in a RoomSet: the offsets of its List field and of its
@@ -101,6 +148,8 @@ pub struct RunForecast {
     normal_fields: QueueFields
     elite_fields: QueueFields
     event_fields: QueueFields
+    // None when the treasure chain didn't resolve; the rest still works.
+    treasure_fields: Option<TreasureFields>
 }
 
 impl RunForecast {
@@ -119,7 +168,61 @@ impl RunForecast {
             normal_fields: queue_fields(rt, "normalEncounters", "normalEncountersVisited")?,
             elite_fields: queue_fields(rt, "eliteEncounters", "eliteEncountersVisited")?,
             event_fields: queue_fields(rt, "events", "eventsVisited")?,
+            treasure_fields: match treasure_fields(rt) {
+                Ok(fields) => Some(fields),
+                Err(e) => {
+                    log::info(fmt::format("forecast: treasure not available: {}", e));
+                    None
+                }
+            },
         })
+    }
+
+    // The next treasure chest's relic. Same preconditions as `read`.
+    fn treasure(self, state: coreclr::ManagedObject) -> Option<Treasure> {
+        let fields = self.treasure_fields?;
+        let rng_set = fields.get_rng.call_ptr(state).non_null()?;
+        let rng = fields.get_treasure_rng.call_ptr(rng_set).non_null()?;
+        let random = rng.deref(fields.rng_random).non_null()?;
+        let bag = fields.get_grab_bag.call_ptr(state).non_null()?;
+        let roll = match random.read_i64(fields.random_s1) {
+            Ok(s1) => next_unit(s1),
+            Err(_) => return None,
+        };
+        let picked = if roll < COMMON_BELOW { 0 } else if roll < UNCOMMON_BELOW { 1 } else { 2 };
+
+        let rarities = [RARITY_COMMON, RARITY_UNCOMMON, RARITY_RARE];
+        let names = ["Common", "Uncommon", "Rare"];
+        let relics = [];
+        let options = [];
+        let i = 0;
+        while i < 3 {
+            let relic = self.front_relic(fields, bag, rarities[i]);
+            relics.push(relic);
+            options.push(fmt::format("{}: {}", names[i], match relic { Some(name) => name, None => "(none left)" }));
+            i = i + 1;
+        }
+        // A rarity with no relic left falls through to the next one up, as the
+        // game's own pull does.
+        let from = picked;
+        while from < 3 {
+            match relics[from] {
+                Some(name) => {
+                    return Some(Treasure { relic: name, rarity: names[from], options: options, picked: from });
+                }
+                None => { from = from + 1; }
+            }
+        }
+        Some(Treasure { relic: "—", rarity: names[picked], options: options, picked: picked })
+    }
+
+    // The name of the first relic in the grab bag's list for `rarity`.
+    fn front_relic(self, fields: TreasureFields, bag: coreclr::ManagedObject, rarity: i64) -> Option<str> {
+        let list = fields.get_deque.call_ptr(bag, rarity).non_null()?;
+        let count = match list.read_i32(16) { Ok(n) => n, Err(_) => 0 };
+        if count <= 0 { return None; }
+        let items = list.deref(8).non_null()?;
+        Some(title_case(self.entry_of(items.deref(16))?))
     }
 
     // The live RoomSet of the current act. Same preconditions as `read`.
@@ -200,6 +303,7 @@ impl RunForecast {
             normal_queue: if with_queues { self.queue(rooms, self.normal_fields) } else { [] },
             elite_queue: if with_queues { self.queue(rooms, self.elite_fields) } else { [] },
             event_queue: if with_queues { self.queue(rooms, self.event_fields) } else { [] },
+            treasure: self.treasure(state),
         })
     }
 
@@ -231,6 +335,29 @@ fn queue_fields(rt: coreclr::Runtime, list_field: str, visited_field: str) -> Re
         list: rt.field_offset(ASSEMBLY, ROOM_SET, list_field)?,
         visited: rt.field_offset(ASSEMBLY, ROOM_SET, visited_field)?,
     })
+}
+
+// The getters and field offsets the treasure forecast reads through.
+fn treasure_fields(rt: coreclr::Runtime) -> Result<TreasureFields> {
+    Ok(TreasureFields {
+        get_rng: rt.method(ASSEMBLY, RUN_STATE, "get_Rng")?,
+        get_treasure_rng: rt.method(ASSEMBLY, RUN_RNG_SET, "get_TreasureRoomRelics")?,
+        get_grab_bag: rt.method(ASSEMBLY, RUN_STATE, "get_SharedRelicGrabBag")?,
+        get_deque: rt.method(ASSEMBLY, RELIC_GRAB_BAG, "GetDeque")?,
+        rng_random: rt.field_offset(ASSEMBLY, RNG, "_random")?,
+        random_s1: rt.field_offset(ASSEMBLY, MEGA_RANDOM, "_s1")?,
+    })
+}
+
+// The next output of a xoshiro256** generator as a number in [0, 1), from its
+// `s1` state word: rotl(s1 * 5, 7) * 9, its top 53 bits scaled down. The
+// multiplications wrap, as 64-bit integer arithmetic does.
+fn next_unit(s1: i64) -> f64 {
+    let scrambled = s1 * 5;
+    let rotated = (scrambled << 7) | ((scrambled >> 57) & 0x7f);
+    let output = rotated * 9;
+    let top = (output >> 11) & 0x1fffffffffffff;
+    top.to_float() / 9007199254740992.0
 }
 
 // No pending "set next" request, for seeding the shared request cell.

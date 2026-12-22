@@ -388,6 +388,20 @@ fn draw_queue_picker(ui: gui::Ui, title: str, kind: forecast::RoomKind, queue: [
     });
 }
 
+// The next relic of each rarity, the one the next chest's roll lands on
+// highlighted. Shown, not chosen: the roll is the run's seeded RNG.
+fn draw_treasure_options(ui: gui::Ui, treasure: Option<forecast::Treasure>) {
+    let chest = match treasure { Some(t) => t, None => return };
+    ui.label("Treasure chest");
+    let i = 0;
+    for option in chest.options {
+        ui.selectable(i == chest.picked, option);
+        i = i + 1;
+    }
+    ui.small("The highlighted rarity is what the next chest rolls;");
+    ui.small("this one is shown only, it can't be changed.");
+}
+
 pub fn draw_map(ui: gui::Ui, state: proxies::UiState, fc: Option<forecast::Forecast>, set_next: cell::Cell<Option<forecast::SetNext>>) {
     // Seed-true "coming up": the next room of each type and the act boss, read
     // live from the run's draw-queues. These are exact — the run is seeded — but
@@ -399,22 +413,28 @@ pub fn draw_map(ui: gui::Ui, state: proxies::UiState, fc: Option<forecast::Forec
             ui.label(fmt::format("Next elite:  {}", f.next_elite));
             ui.label(fmt::format("Next event:  {}", f.next_event));
             ui.label(fmt::format("Act boss:    {}", f.boss));
+            match f.treasure {
+                Some(chest) => { ui.label(fmt::format("Next chest:  {} ({})", chest.relic, chest.rarity)); }
+                None => {}
+            }
         }
         None => { ui.small("no active run"); }
     }
     ui.separator();
 
-    // Pick what comes next. Only live while the game's map screen is open (the
-    // queues are read and the pick applied there).
+    // Pick what comes next, folded away until asked for. Only live while the
+    // game's map screen is open (the queues are read and the pick applied there).
     match fc {
         Some(f) => {
             if f.normal_queue.len() > 0 {
-                ui.heading("Choose next");
-                ui.small("Click an entry to make it next. The ones before it are");
-                ui.small("skipped for now and come round again later. Open the map.");
-                draw_queue_picker(ui, "Fights", forecast::RoomKind::Normal, f.normal_queue, set_next);
-                draw_queue_picker(ui, "Elites", forecast::RoomKind::Elite, f.elite_queue, set_next);
-                draw_queue_picker(ui, "Events", forecast::RoomKind::Event, f.event_queue, set_next);
+                ui.collapsing("Choose next", |fold| {
+                    fold.small("Click an entry to make it next. The ones before it are");
+                    fold.small("skipped for now and come round again later.");
+                    draw_queue_picker(fold, "Fights", forecast::RoomKind::Normal, f.normal_queue, set_next);
+                    draw_queue_picker(fold, "Elites", forecast::RoomKind::Elite, f.elite_queue, set_next);
+                    draw_queue_picker(fold, "Events", forecast::RoomKind::Event, f.event_queue, set_next);
+                    draw_treasure_options(fold, f.treasure);
+                });
                 ui.separator();
             }
         }
@@ -427,6 +447,6 @@ pub fn draw_map(ui: gui::Ui, state: proxies::UiState, fc: Option<forecast::Forec
         state.map_labels.set(now);
     }
     ui.small("A label is drawn under each room on the act map: its kind,");
-    ui.small("or in gold what it will be, for the next fight / elite / ?");
-    ui.small("room on each path ahead and the boss.");
+    ui.small("or in gold what it will be, for the next fight / elite / ? /");
+    ui.small("treasure room on each path ahead and the boss.");
 }

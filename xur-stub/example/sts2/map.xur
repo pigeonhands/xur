@@ -19,7 +19,8 @@
 // monster you reach — whichever path — is the queue's next fight. Those nodes
 // are found by walking the map graph (MapPoint.Children) forward from the
 // travelable points and stopping each path at the first node of each type.
-// The boss node always shows the act boss.
+// The boss node always shows the act boss, and the first treasure room on each
+// path the relic the next chest holds.
 //
 // Threading mirrors the rest of the trainer: the game thread rebuilds the label
 // buffer (from the NRun._Process-driven egui frame), the overlay thread draws it,
@@ -276,19 +277,21 @@ impl MapOverlay {
                 if point_type == POINT_MONSTER { return Some(f.next_normal); }
                 if point_type == POINT_ELITE { return Some(f.next_elite); }
                 if point_type == POINT_UNKNOWN { return Some(f.next_event); }
+                if point_type == POINT_TREASURE { return Some(f.treasure?.relic); }
             }
         }
         None
     }
 
-    // The rooms that are the first of their type (monster / elite / unknown) on
-    // some path from the travelable points, cached by the map layout `key`.
+    // The rooms that are the first of their type (monster / elite / unknown /
+    // treasure) on some path from the travelable points, cached by the map
+    // layout `key`.
     fn next_rooms_from(self, key: str, travelable: [coreclr::ManagedObject]) -> [NextRoom] {
         if key == self.next_rooms_key.get() {
             return self.next_rooms.get();
         }
         let found = [];
-        for point_type in [POINT_MONSTER, POINT_ELITE, POINT_UNKNOWN] {
+        for point_type in [POINT_MONSTER, POINT_ELITE, POINT_UNKNOWN, POINT_TREASURE] {
             for room in self.first_of_type(travelable, point_type) {
                 found.push(room);
             }
