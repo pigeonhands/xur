@@ -27,15 +27,34 @@ use crate::method_cache::{MethodCache, NativeFns};
 use crate::records::RecordArgs;
 use xur_resolve::{DefId, DefKind, ModuleIdx, NativeFnId, Res};
 use xur_runtime::{
-    Closure, Range, Record, RunResult, RuntimeError, TypeRef, Value, ValueIter, lock,
+    Closure, Range, Record, RunResult, RuntimeError, RuntimeErrorKind, TypeRef, Value, ValueIter,
+    lock,
 };
 use xur_span::{Span, Symbol};
 
 use crate::Shared;
 
-/// How deeply calls may nest before the program is stopped, rather than
-/// overflowing the interpreter's own stack.
-const MAX_DEPTH: usize = 10_000;
+thread_local! {
+    /// The call depth of the interpreter that is running a native function
+    /// on this thread, or 0 when none is. An interpreter created to run a
+    /// callback from that native function starts counting from here, so a
+    /// recursion that passes through native code still meets the depth limit.
+    static NATIVE_CALLER_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The call depth a new interpreter on this thread starts from: that of
+/// the interpreter whose native call it is nested in, if any.
+pub(crate) fn inherited_depth() -> usize {
+    NATIVE_CALLER_DEPTH.get()
+}
+
+/// The error for a call that would nest deeper than `max_call_depth`.
+pub(crate) fn depth_exceeded(max_call_depth: usize) -> RuntimeError {
+    RuntimeError::of_kind(
+        RuntimeErrorKind::DepthExceeded,
+        format!("calls nested more than {max_call_depth} deep; is there infinite recursion?"),
+    )
+}
 
 /// A cached named-field layout for one struct/variant: the names of its
 /// fields in declaration order (`None` = a positional/tuple ctor, indexed by
@@ -55,7 +74,9 @@ pub(crate) struct Interp<'s> {
     pub(crate) module: Option<ModuleIdx>,
     /// The type arguments of the native function being called.
     pub(crate) native_type_args: Vec<TypeRef>,
-    depth: usize,
+    /// How many calls are running, counting those of the interpreters this
+    /// one is nested in through native callbacks.
+    pub(crate) depth: usize,
     /// The `?` locations an in-flight error has propagated through, with the
     /// call depth each fired at, innermost first. Only recorded while the
     /// program's tracing is on; read if an error reaches `main`.
@@ -204,7 +225,7 @@ impl<'s> Interp<'s> {
             shared,
             module: None,
             native_type_args: Vec::new(),
-            depth: 0,
+            depth: inherited_depth(),
             try_trail: Vec::new(),
             stack: RegisterStack::default(),
             code_cache: DefCache::new(),
@@ -685,11 +706,8 @@ impl<'s> Interp<'s> {
         regs: Window,
         type_args: Vec<TypeRef>,
     ) -> (RunResult<Value>, Window) {
-        if self.depth >= MAX_DEPTH {
-            let error = RuntimeError::new(format!(
-                "calls nested more than {MAX_DEPTH} deep; is there infinite recursion?"
-            ));
-            return (Err(error), regs);
+        if self.depth >= self.shared.max_call_depth {
+            return (Err(depth_exceeded(self.shared.max_call_depth)), regs);
         }
         self.depth += 1;
         let caller_module = self.module.replace(function.module);
@@ -918,5 +936,18 @@ impl<'s> Interp<'s> {
             }
             _ => None,
         }
+    }
+}
+
+impl Interp<'_> {
+    /// Runs `native_call`, a call out to native code, with this
+    /// interpreter's call depth published for the interpreters that the
+    /// native code's callbacks run in.
+    #[inline]
+    pub(crate) fn while_in_native<R>(&mut self, native_call: impl FnOnce(&mut Self) -> R) -> R {
+        let outer = NATIVE_CALLER_DEPTH.replace(self.depth);
+        let result = native_call(self);
+        NATIVE_CALLER_DEPTH.set(outer);
+        result
     }
 }

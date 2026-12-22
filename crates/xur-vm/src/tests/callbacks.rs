@@ -43,3 +43,24 @@ fn main() {
     let described = lines.next().unwrap();
     assert!(described.contains("(at main.xur:8:"), "{described}");
 }
+
+#[test]
+fn recursion_through_a_callback_hits_the_depth_limit() {
+    // Each level calls back into the script from a native method. Run on a
+    // stack with room for an unoptimised build's frames, so the depth limit
+    // is what stops it.
+    let handle = std::thread::Builder::new()
+        .stack_size(8 * crate::THREAD_STACK_SIZE)
+        .spawn(|| {
+            let src = "
+                fn deep(n: i64) -> i64 { [n].map(|x| deep(x + 1))[0] }
+                fn main() { std::io::println(\"{}\", deep(0)); }";
+            super::run(src)
+        })
+        .unwrap();
+    let result = handle.join().unwrap();
+    assert!(
+        matches!(&result, Err(e) if e.contains("nested more than")),
+        "expected a depth-limit error, got {result:?}"
+    );
+}

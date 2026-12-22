@@ -44,6 +44,11 @@ pub use xur_bytecode::{FloatKind, IntKind, PrimTy, RtType};
 /// in the interpreter too.
 pub const THREAD_STACK_SIZE: usize = 64 << 20;
 
+/// How deeply calls may nest by default. A program that reaches the limit
+/// stops with an error instead of overflowing the native stack; the limit
+/// suits a thread with a stack of [`THREAD_STACK_SIZE`].
+pub const DEFAULT_MAX_CALL_DEPTH: usize = 10_000;
+
 /// A loaded program, ready to run.
 /// The JIT compilation event types, re-exported so consumers can install a
 /// [`Vm::set_jit_events`] sink without depending on `xur-jit` directly.
@@ -80,6 +85,9 @@ struct Shared {
     /// Whether to record where an error passed through `?`, shown if it
     /// reaches `main`. On by default; the runtime may turn it off.
     tracing: AtomicBool,
+    /// How deeply calls may nest before the program is stopped with an
+    /// error, rather than overflowing the native stack it runs on.
+    max_call_depth: usize,
     /// The Cranelift JIT, if the host supports it. `None` means the JIT is
     /// unavailable and everything interprets.
     #[cfg(feature = "jit")]
@@ -149,6 +157,7 @@ impl Vm {
             stderr: Mutex::new(Box::new(std::io::stderr())),
             diags: Mutex::new(Vec::new()),
             tracing: AtomicBool::new(true),
+            max_call_depth: DEFAULT_MAX_CALL_DEPTH,
             #[cfg(feature = "jit")]
             jit: Mutex::new(
                 xur_jit::Jit::new(

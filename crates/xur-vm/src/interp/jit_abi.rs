@@ -1505,14 +1505,12 @@ extern "C" fn enter(interp: *mut u8, err_out: *mut u8) -> u8 {
     // SAFETY: the VM passes a live `*mut Interp`, not otherwise borrowed
     // during the compiled call.
     let interp = unsafe { &mut *(interp as *mut Interp) };
-    if interp.depth >= super::MAX_DEPTH {
+    let max_call_depth = interp.shared.max_call_depth;
+    if interp.depth >= max_call_depth {
         // SAFETY: `err_out` is the result slot; the compiled code returns at
         // once after a 0, so it is written exactly once.
         unsafe {
-            (err_out as *mut RunResult<Value>).write(Err(RuntimeError::new(format!(
-                "calls nested more than {} deep; is there infinite recursion?",
-                super::MAX_DEPTH
-            ))));
+            (err_out as *mut RunResult<Value>).write(Err(super::depth_exceeded(max_call_depth)));
         };
         0
     } else {

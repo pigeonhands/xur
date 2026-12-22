@@ -144,7 +144,9 @@ impl Interp<'_> {
     ) -> RunResult<Value> {
         let function = self.native_fns.get(&self.shared.registry, id);
         let caller_type_args = std::mem::replace(&mut self.native_type_args, type_args);
-        let result = function.call(self, args).map_err(|error| error.at(span));
+        let result = self
+            .while_in_native(|interp| function.call(interp, args))
+            .map_err(|error| error.at(span));
         self.native_type_args = caller_type_args;
         result
     }
