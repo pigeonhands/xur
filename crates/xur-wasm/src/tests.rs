@@ -261,3 +261,25 @@ fn a_field_of_a_rust_type_given_the_wrong_kind_of_value_is_an_error() {
         reported(&out)
     );
 }
+
+#[test]
+fn a_directory_in_the_session_is_imported_as_a_module() {
+    let s = session(&[
+        (
+            "/app/main.xur",
+            "use ::geometry;\nuse ::geometry::shapes;\nfn main() { std::io::println(\"{} {}\", geometry::name(), shapes::sides()); }",
+        ),
+        ("/geometry/lib.xur", "pub fn name() -> str { \"geometry\" }"),
+        ("/geometry/shapes.xur", "pub fn sides() -> i64 { 4 }"),
+        (
+            "/dynamic.xur",
+            "fn main() { let g = std::import(\"/geometry\"); std::io::println(\"{}\", g.name()); }",
+        ),
+    ]);
+    let out = s.run("/app/main.xur");
+    assert!(out.ok, "{}", reported(&out));
+    assert_eq!(out.stdout, "geometry 4\n");
+    let out = s.run("/dynamic.xur");
+    assert!(out.ok, "{}", reported(&out));
+    assert_eq!(out.stdout, "geometry\n");
+}
