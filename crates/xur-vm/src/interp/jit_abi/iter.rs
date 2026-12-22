@@ -32,9 +32,9 @@ pub(super) extern "C" fn iter_start(
 
 /// Advances an iterator for a native-typed item. Returns 1 and writes the
 /// item's bits to `*result` if there is a next value, 0 when exhausted, and
-/// 2 with the error in `*out` when the item is not of `result_kind` (the
-/// loop variable's type was inferred from its uses, which nothing holds the
-/// collection to).
+/// 2 with the error in `*out`: the list was made longer or shorter under the
+/// loop, or the item is not of `result_kind` (the loop variable's type was
+/// inferred from its uses, which nothing holds the collection to).
 pub(super) extern "C" fn iter_next(
     iter: *const u8,
     result: *mut i64,
@@ -47,19 +47,24 @@ pub(super) extern "C" fn iter_next(
             return 0; // unreachable: `Next` only drives iterators
         };
         match it.next() {
-            Some(value) => match write_native_result(result, result_kind, value, out) {
+            Ok(Some(value)) => match write_native_result(result, result_kind, value, out) {
                 0 => 2,
                 _ => 1,
             },
-            None => 0,
+            Ok(None) => 0,
+            Err(changed) => {
+                // SAFETY: `out` is the caller's result slot; it leaves at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(changed)) };
+                2
+            }
         }
     })
 }
 
 /// Like [`iter_next`] but the item is an owned heap value: on a next value it
 /// is stored into spill slot `*slot` (returning 1), else returns 0 leaving
-/// the slot untouched. 2 is for an error in `*out`, which advancing a
-/// collection never gives.
+/// the slot untouched. 2 is for an error in `*out`: the list was made longer
+/// or shorter under the loop.
 pub(super) extern "C" fn iter_next_heap(
     iter: *const u8,
     slot: *mut u8,
@@ -73,12 +78,17 @@ pub(super) extern "C" fn iter_next_heap(
             return 0; // unreachable: `Next` only drives iterators
         };
         match it.next() {
-            Some(value) => {
+            Ok(Some(value)) => {
                 // SAFETY: the JIT passes an owned slot + its mask.
                 unsafe { jit_store_slot(slot, mask, bit, value) };
                 1
             }
-            None => 0,
+            Ok(None) => 0,
+            Err(changed) => {
+                // SAFETY: `out` is the caller's result slot; it leaves at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(changed)) };
+                2
+            }
         }
     })
 }

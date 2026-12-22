@@ -25,7 +25,7 @@ fn threads_sharing_a_range_iterator_each_get_different_integers() {
     let workers: Vec<_> = (0..4)
         .map(|_| {
             let iter = std::sync::Arc::clone(&iter);
-            std::thread::spawn(move || std::iter::from_fn(|| iter.next()).count())
+            std::thread::spawn(move || std::iter::from_fn(|| iter.next().unwrap()).count())
         })
         .collect();
     let taken: usize = workers.into_iter().map(|w| w.join().unwrap()).sum();

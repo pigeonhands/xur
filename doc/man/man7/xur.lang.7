@@ -427,6 +427,15 @@ leaves a loop, with a value from a
 .BR loop ;
 .B continue
 starts its next round.
+A
+.B for
+loop over a list or a byte string reads it in place, one item each round:
+an item replaced before the loop reaches it is the one the loop sees, and
+adding or removing items while the loop runs is a runtime error, raised when
+the loop asks for its next item ("the list changed while it was being
+iterated"). To change a list while going over what it held, loop over a
+copy:
+.BR "for x in xs[..] { }" .
 .TP
 .BI "return " expr
 Returns from the function.

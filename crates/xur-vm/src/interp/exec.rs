@@ -87,7 +87,7 @@ impl Interp<'_> {
                     let Value::Iterator(iter) = frame.get(*iter) else {
                         unreachable!("`next` is only used on iterators")
                     };
-                    match iter.next() {
+                    match iter.next().map_err(|error| error.at(span))? {
                         Some(value) => {
                             frame.set(*item, value);
                             *body
@@ -605,11 +605,9 @@ impl Interp<'_> {
 pub(super) fn iterate(value: &Value) -> RunResult<Arc<ValueIter>> {
     let iter = match value {
         Value::Iterator(iter) => return Ok(Arc::clone(iter)),
-        Value::List(items) => ValueIter::new(lock(items).items.clone().into_iter()),
-        Value::Bytes(bytes) => {
-            let bytes = lock(bytes).clone();
-            ValueIter::new(bytes.into_iter().map(|byte| Value::Int(byte.into())))
-        }
+        // Read in place, not copied: see `ValueIter::list`.
+        Value::List(items) => ValueIter::list(Arc::clone(items)),
+        Value::Bytes(bytes) => ValueIter::bytes(Arc::clone(bytes)),
         Value::Tuple(items) => {
             ValueIter::new(items.iter().cloned().collect::<Vec<_>>().into_iter())
         }

@@ -12,10 +12,10 @@ mod map_key;
 mod native;
 mod number;
 
-use crate::RuntimeError;
+use crate::{RunResult, RuntimeError, RuntimeErrorKind};
 use std::any::Any;
 use std::fmt;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dashmap::DashMap;
@@ -183,7 +183,29 @@ enum IterSource {
         next: AtomicI64,
         end: i64,
     },
+    /// The items of a list, read from the list itself one index at a time.
+    /// The list must still be `len` items long each time one is read.
+    List {
+        items: Arc<Mutex<ListData>>,
+        next: AtomicUsize,
+        len: usize,
+    },
+    /// The bytes of a byte string, read as the items of a list are.
+    Bytes {
+        bytes: Arc<Mutex<Vec<u8>>>,
+        next: AtomicUsize,
+        len: usize,
+    },
     Other(Mutex<Box<dyn Iterator<Item = Value> + Send>>),
+}
+
+/// The error for a collection that grew or shrank under a loop over it.
+#[cold]
+fn changed_while_iterated(what: &str) -> RuntimeError {
+    RuntimeError::of_kind(
+        RuntimeErrorKind::Index,
+        format!("{what} changed while it was being iterated"),
+    )
 }
 
 impl ValueIter {
@@ -200,10 +222,67 @@ impl ValueIter {
         })
     }
 
+    /// An iterator over the items of `items` as they are when each is
+    /// reached: nothing is copied, an item replaced before the loop gets to
+    /// it is seen, and a list that is longer or shorter than it was here
+    /// when the next item is asked for makes [`next`](Self::next) fail.
+    pub fn list(items: Arc<Mutex<ListData>>) -> Self {
+        let len = lock(&items).items.len();
+        Self(IterSource::List {
+            items,
+            next: AtomicUsize::new(0),
+            len,
+        })
+    }
+
+    /// An iterator over the bytes of `bytes`, as [`list`](Self::list) is
+    /// over a list's items.
+    pub fn bytes(bytes: Arc<Mutex<Vec<u8>>>) -> Self {
+        let len = lock(&bytes).len();
+        Self(IterSource::Bytes {
+            bytes,
+            next: AtomicUsize::new(0),
+            len,
+        })
+    }
+
+    /// The next value, `None` at the end. Fails only over a list or a byte
+    /// string whose length changed since the iterator was made.
     #[allow(clippy::should_implement_trait)] // it is shared, so `&self`
     #[inline]
-    pub fn next(&self) -> Option<Value> {
-        match &self.0 {
+    pub fn next(&self) -> RunResult<Option<Value>> {
+        Ok(match &self.0 {
+            IterSource::List { items, next, len } => {
+                let items = lock(items);
+                if items.items.len() != *len {
+                    return Err(changed_while_iterated("the list"));
+                }
+                // A list is never `usize::MAX` items long, so a finished
+                // iterator asked again does not wrap round to its start.
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                items.items.get(index).cloned()
+            }
+            IterSource::Bytes { bytes, next, len } => {
+                let bytes = lock(bytes);
+                if bytes.len() != *len {
+                    return Err(changed_while_iterated("the byte string"));
+                }
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                bytes.get(index).map(|byte| Value::Int((*byte).into()))
+            }
+            other => return Ok(other.next_infallible()),
+        })
+    }
+}
+
+impl IterSource {
+    /// The next value of a source that cannot fail.
+    #[inline]
+    fn next_infallible(&self) -> Option<Value> {
+        match self {
+            IterSource::List { .. } | IterSource::Bytes { .. } => {
+                unreachable!("read by `ValueIter::next`")
+            }
             IterSource::Ints { next, end } => {
                 let mut current = next.load(Ordering::Relaxed);
                 loop {

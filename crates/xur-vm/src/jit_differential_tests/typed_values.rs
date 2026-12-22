@@ -448,3 +448,103 @@ differential!(
         std::io::println("{}", f([1, 2, 3], huge));
     }"#
 );
+
+// ---- a loop reads the live list --------------------------------------------
+
+differential!(
+    growing_a_list_while_iterating_it_raises,
+    ["f"],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(xs: [i64]) -> i64 { let t = 0; for x in xs { t = t + x; xs.push(x); } t }
+    fn main() { std::io::println("{}", f([1, 2, 3])); }"#
+);
+
+differential!(
+    shrinking_a_list_while_iterating_it_raises,
+    ["f"],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(names: [str]) -> i64 { let n = 0; for name in names { n = n + name.len(); names.pop(); } n }
+    fn main() { std::io::println("{}", f(["a", "bc", "def"])); }"#
+);
+
+differential!(
+    replacing_an_item_while_iterating_is_seen,
+    ["f", "g"],
+    "111 [1, 10, 100] abZ\n",
+    r#"
+    #[jit(always)]
+    fn f(xs: [i64]) -> i64 {
+        let t = 0;
+        let i = 0;
+        for x in xs {
+            t = t + x;
+            if i + 1 < xs.len() { xs[i + 1] = x * 10; }
+            i = i + 1;
+        }
+        t
+    }
+    #[jit(always)]
+    fn g(names: [str]) -> str {
+        let all = "";
+        for name in names { all = all + name; names[2] = "Z"; }
+        all
+    }
+    fn main() {
+        let xs = [1, 2, 3];
+        std::io::println("{} {} {}", f(xs), xs, g(["a", "b", "c"]));
+    }"#
+);
+
+differential!(
+    a_list_iterated_to_its_end_and_again,
+    ["f"],
+    "12\n",
+    r#"
+    #[jit(always)]
+    fn f(xs: [i64]) -> i64 { let t = 0; for x in xs { t = t + x; } for x in xs { t = t + x; } t }
+    fn main() { std::io::println("{}", f([1, 2, 3])); }"#
+);
+
+differential!(
+    growing_bytes_while_iterating_them_raises,
+    ["f"],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(b: bytes) -> i64 { let t = 0; for x in b { t = t + 1; b.push(1); } t }
+    fn main() { std::io::println("{}", f(b"abc")); }"#
+);
+
+differential!(
+    a_copy_of_a_list_can_be_iterated_while_the_list_changes,
+    ["f"],
+    "[1, 2, 3, 1, 2, 3]\n",
+    r#"
+    #[jit(always)]
+    fn f(xs: [i64]) -> [i64] { for x in xs[..] { xs.push(x); } xs }
+    fn main() { std::io::println("{}", f([1, 2, 3])); }"#
+);
+
+#[test]
+fn a_list_changed_under_a_loop_raises_an_index_error_at_the_loop() {
+    for attribute in ["#[jit(always)]", "#[jit(never)]"] {
+        let src = format!(
+            "{attribute}
+fn f(xs: [i64]) -> i64 {{ let t = 0; for x in xs {{ t = t + x; xs.push(x); }} t }}
+fn main() {{ f([1, 2, 3]); }}"
+        );
+        let outcome = run_files(&[("main.xur", src)]);
+        let error = outcome.error.expect("the loop raises");
+        assert_eq!(
+            error.message,
+            "the list changed while it was being iterated"
+        );
+        assert_eq!(error.kind, xur_runtime::RuntimeErrorKind::Index);
+        let (place, _) = error.place.expect("the error is placed");
+        assert!(place.starts_with("main.xur:2:"), "{place}");
+    }
+}
