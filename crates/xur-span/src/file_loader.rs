@@ -42,8 +42,19 @@ pub trait FileLoader: Send + Sync {
     }
 }
 
-/// Reads files from disk.
+/// Reads files from disk. Relative paths are relative to the working
+/// directory, which the empty path names.
 pub struct RealFileLoader;
+
+/// `path`, or `.` for the empty path: a file in the working directory has
+/// the empty path as its parent, which the file system does not accept.
+fn directory_on_disk(path: &Path) -> &Path {
+    if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    }
+}
 
 impl FileLoader for RealFileLoader {
     fn read_file(&self, path: &Path) -> io::Result<String> {
@@ -55,12 +66,12 @@ impl FileLoader for RealFileLoader {
     }
 
     fn is_dir(&self, path: &Path) -> bool {
-        path.is_dir()
+        directory_on_disk(path).is_dir()
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
         let mut entries = Vec::new();
-        for entry in std::fs::read_dir(path)? {
+        for entry in std::fs::read_dir(directory_on_disk(path))? {
             let entry = entry?;
             entries.push(DirEntry {
                 name: entry.file_name().to_string_lossy().into_owned(),
@@ -284,6 +295,33 @@ mod tests {
             ]
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_empty_path_is_the_working_directory() {
+        assert!(RealFileLoader.is_dir(Path::new("")));
+        assert!(!RealFileLoader.is_file(Path::new("")));
+        assert_eq!(
+            RealFileLoader.read_dir(Path::new("")).unwrap(),
+            RealFileLoader.read_dir(Path::new(".")).unwrap()
+        );
+        let overlay = OverlayFileLoader::new(HashMap::from([(
+            PathBuf::from("unsaved.xur"),
+            String::new(),
+        )]));
+        assert!(overlay.is_dir(Path::new("")));
+        assert!(
+            overlay
+                .read_dir(Path::new(""))
+                .unwrap()
+                .contains(&entry("unsaved.xur", false))
+        );
+        let memory = MemoryFileLoader::new([("main.xur", "")]);
+        assert!(memory.is_dir(Path::new("")));
+        assert_eq!(
+            memory.read_dir(Path::new("")).unwrap(),
+            [entry("main.xur", false)]
+        );
     }
 
     #[test]

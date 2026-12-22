@@ -6,21 +6,32 @@
 //! files are reported before the program runs, and the module's names can
 //! be resolved statically. Other calls load their module at runtime.
 //!
-//! Paths are relative to the importing file, and each file is loaded once
-//! however often it is imported, so import cycles are fine.
+//! A `use` that names a script file (`use ::proxies;`, `use self::ui;`,
+//! `use super::util;`) is loaded here too: [`use_path`](crate::use_path)
+//! says which file it names, and the `use` then binds the same module a
+//! `std::import` of that file would.
+//!
+//! `std::import` paths are relative to the importing file; a `use` path
+//! starts at the project root, the importing file's directory or a parent
+//! of it. Each file is loaded once however often and however it is
+//! imported, so import cycles are fine. Nothing runs when a file is
+//! loaded.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use xur_ast::visit::{self, Visitor};
-use xur_ast::{Expr, ExprKind, Lit, LitKind, Module, NodeId, NodeIdGen};
+use xur_ast::{
+    Expr, ExprKind, ItemKind, Lit, LitKind, Module, NodeId, NodeIdGen, UseBase, UseTree,
+};
 use xur_errors::Diag;
 use xur_parser::parse_file;
 use xur_span::{FileLoader, SourceMap, Span, Symbol};
 
 use crate::parse_cache::{ParseCache, ParsedPrelude};
+use crate::use_path;
 
 /// Index of a module in [`Crate::modules`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -113,6 +124,33 @@ pub struct LoadedModule {
     /// The module loaded by each `std::import` call with a literal path,
     /// keyed by the node id of the call's `std::import` path.
     pub imports: HashMap<NodeId, ModuleIdx>,
+    /// The file each `use` that names a script file loads, keyed by the
+    /// node id of the [`UseTree`]'s path. A `use` whose file was not found
+    /// has no entry.
+    pub uses: HashMap<NodeId, UseFile>,
+    /// The file-naming `use` paths that were reported as naming no file.
+    pub(crate) unlocated_uses: HashSet<NodeId>,
+}
+
+impl LoadedModule {
+    /// Every module this one loads by a literal-path `std::import` or a
+    /// `use` of a script file, in no particular order and possibly
+    /// repeated.
+    pub fn dependencies(&self) -> impl Iterator<Item = ModuleIdx> + '_ {
+        let used = self.uses.values().map(|used| used.module);
+        self.imports.values().copied().chain(used)
+    }
+}
+
+/// The script file a `use` path names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UseFile {
+    /// The module loaded from the file.
+    pub module: ModuleIdx,
+    /// How many leading segments of the path name the file, directories on
+    /// the way included. The segments after them name an item in the
+    /// module; the segment at `file_segments - 1` is the module itself.
+    pub file_segments: usize,
 }
 
 /// A `std::import("path")` call with a literal path.
@@ -178,17 +216,28 @@ impl<'ast> Visitor<'ast> for ImportFinder {
 /// Loads files into a [`Crate`], remembering which are already loaded.
 pub(crate) struct Loader {
     file_loader: Box<dyn FileLoader>,
+    /// The directory `use ::name` paths start at, normalised.
+    project_root: PathBuf,
     by_path: HashMap<PathBuf, ModuleIdx>,
     pub(crate) ids: NodeIdGen,
 }
 
 impl Loader {
-    pub(crate) fn new(file_loader: Box<dyn FileLoader>) -> Self {
+    pub(crate) fn new(file_loader: Box<dyn FileLoader>, project_root: PathBuf) -> Self {
         Self {
             file_loader,
+            project_root,
             by_path: HashMap::new(),
             ids: NodeIdGen::default(),
         }
+    }
+
+    pub(crate) fn file_loader(&self) -> &dyn FileLoader {
+        self.file_loader.as_ref()
+    }
+
+    pub(crate) fn project_root(&self) -> &Path {
+        &self.project_root
     }
 
     pub(crate) fn read(&self, path: &Path) -> io::Result<String> {
@@ -211,7 +260,8 @@ impl Loader {
     }
 
     /// Adds the module at `path` with source `src` and, transitively, every
-    /// not yet loaded module it imports with a literal path.
+    /// not yet loaded module it imports with a literal path or names in a
+    /// `use`.
     pub(crate) fn add_tree(
         &mut self,
         krate: &mut Crate,
@@ -224,29 +274,106 @@ impl Loader {
         while let Some(idx) = pending.pop() {
             for mut import in find_imports(krate.module(idx)) {
                 import.path = self.module_file(import.path);
-                let target = match self.loaded(&import.path) {
-                    Some(loaded) => loaded,
-                    None => match self.read(&import.path) {
-                        Ok(src) => {
-                            let loaded = self.add_module(krate, import.path, src, diags);
-                            pending.push(loaded);
-                            loaded
-                        }
-                        Err(error) => {
-                            let message =
-                                format!("couldn't read `{}`: {error}", import.path.display());
-                            diags.push(
-                                Diag::error(message, import.span)
-                                    .with_label(import.span, "imported here"),
-                            );
-                            continue;
-                        }
-                    },
-                };
-                krate.modules[idx.0].imports.insert(import.callee, target);
+                let loaded = self.load_file(krate, import.path, &mut pending, diags);
+                match loaded {
+                    Ok(target) => {
+                        krate.modules[idx.0].imports.insert(import.callee, target);
+                    }
+                    Err((path, error)) => {
+                        let message = format!("couldn't read `{}`: {error}", path.display());
+                        diags.push(
+                            Diag::error(message, import.span)
+                                .with_label(import.span, "imported here"),
+                        );
+                    }
+                }
             }
+            self.load_used_files(krate, idx, &mut pending, diags);
         }
         first
+    }
+
+    /// The module of the file `path` (normalised), loading it if it is not
+    /// loaded yet, in which case it joins `pending`. On failure gives the
+    /// path back with the error.
+    fn load_file(
+        &mut self,
+        krate: &mut Crate,
+        path: PathBuf,
+        pending: &mut Vec<ModuleIdx>,
+        diags: &mut Vec<Diag>,
+    ) -> Result<ModuleIdx, (PathBuf, io::Error)> {
+        if let Some(loaded) = self.loaded(&path) {
+            return Ok(loaded);
+        }
+        match self.read(&path) {
+            Ok(src) => {
+                let loaded = self.add_module(krate, path, src, diags);
+                pending.push(loaded);
+                Ok(loaded)
+            }
+            Err(error) => Err((path, error)),
+        }
+    }
+
+    /// Loads the file every file-naming `use` of module `idx` names, and
+    /// records it in the module's [`LoadedModule::uses`]. A path that names
+    /// no file is reported on the segment the search stopped at.
+    fn load_used_files(
+        &mut self,
+        krate: &mut Crate,
+        idx: ModuleIdx,
+        pending: &mut Vec<ModuleIdx>,
+        diags: &mut Vec<Diag>,
+    ) {
+        let ast = Arc::clone(&krate.module(idx).ast);
+        let importer = krate.module(idx).path.clone();
+        for tree in file_uses(&ast) {
+            let located = use_path::locate(
+                self.file_loader.as_ref(),
+                &self.project_root,
+                &importer,
+                tree,
+            );
+            let id = tree.path.id;
+            let segments = &tree.path.segments;
+            let (file_segments, loaded) = match located {
+                Ok(located) => (
+                    located.file_segments,
+                    self.load_file(krate, located.file, pending, diags),
+                ),
+                Err(not_found) => {
+                    let segment = segments[not_found.segment].ident;
+                    diags.push(
+                        Diag::error(
+                            format!("unresolved import `{}`", use_path::written_path(tree)),
+                            segment.span,
+                        )
+                        .with_label(segment.span, "no such script file")
+                        .with_note(not_found.describe(segment.name.as_str())),
+                    );
+                    krate.modules[idx.0].unlocated_uses.insert(id);
+                    continue;
+                }
+            };
+            match loaded {
+                Ok(module) => {
+                    let used = UseFile {
+                        module,
+                        file_segments,
+                    };
+                    krate.modules[idx.0].uses.insert(id, used);
+                }
+                Err((path, error)) => {
+                    let segment = segments[file_segments - 1].ident;
+                    let message = format!("couldn't read `{}`: {error}", path.display());
+                    diags.push(
+                        Diag::error(message, segment.span).with_label(segment.span, "used here"),
+                    );
+                    krate.modules[idx.0].unlocated_uses.insert(id);
+                }
+            }
+        }
     }
 
     /// Parses `src` as the module at `path`.
@@ -272,6 +399,8 @@ impl Loader {
             path: path.clone(),
             ast,
             imports: HashMap::new(),
+            uses: HashMap::new(),
+            unlocated_uses: HashSet::new(),
         });
         self.by_path.insert(path, idx);
         idx
@@ -292,6 +421,19 @@ fn find_imports(module: &LoadedModule) -> Vec<Import> {
             ..import
         })
         .collect()
+}
+
+/// The top-level `use` paths of `module` that name a script file.
+fn file_uses(module: &Module) -> impl Iterator<Item = &UseTree> {
+    module
+        .items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ItemKind::Use(trees) => Some(trees),
+            _ => None,
+        })
+        .flatten()
+        .filter(|tree| matches!(tree.base, UseBase::File { .. }))
 }
 
 /// A module is named after its file: `math` for `lib/math.xur`.

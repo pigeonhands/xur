@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use xur_ast::NodeIdGen;
 use xur_ast::{
-    Attribute, Impl, Item, ItemKind, LitKind, MetaItemInner, MetaItemKind, Module, TyKind,
+    Attribute, Impl, Item, ItemKind, LitKind, MetaItemInner, MetaItemKind, Module, TyKind, UseBase,
     VariantData,
 };
 use xur_errors::Diag;
@@ -247,24 +247,27 @@ fn resolve_attr_path(
     }
 }
 
-/// Scans a module's `use` items to build a map from the last segment of
-/// each imported path to the full path segments. For example,
+/// Scans a module's `use` items to build a map from the name each one
+/// binds to the full path it imports. For example,
 /// `use std::stub::il2cpp::il2cpp_proxy;` maps `"il2cpp_proxy"` →
-/// `["std", "stub", "il2cpp", "il2cpp_proxy"]`.
+/// `["std", "stub", "il2cpp", "il2cpp_proxy"]`, and with `as proxy` it is
+/// `"proxy"` that maps to it. A `use` of a script file names no native
+/// attribute or macro and is left out.
 pub(crate) fn build_use_map(module: &Module) -> HashMap<String, Vec<String>> {
     let mut map = HashMap::new();
     for item in &module.items {
         if let ItemKind::Use(trees) = &item.kind {
             for tree in trees {
+                if tree.base != UseBase::Scope {
+                    continue;
+                }
                 let segments: Vec<String> = tree
                     .path
                     .segments
                     .iter()
                     .map(|s| s.ident.name.to_string())
                     .collect();
-                if let Some(last) = segments.last() {
-                    map.insert(last.clone(), segments);
-                }
+                map.insert(tree.binding().name.to_string(), segments);
             }
         }
     }

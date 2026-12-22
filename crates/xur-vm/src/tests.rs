@@ -18,6 +18,7 @@ mod imports;
 mod int_literals;
 mod repr_casts;
 mod typed_lists;
+mod use_files;
 
 /// Captures what a program prints.
 #[derive(Clone, Default)]

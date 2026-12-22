@@ -7,6 +7,7 @@ use xur_span::MemoryFileLoader;
 mod builtin_type_names;
 mod native_type_names;
 mod typed_lists;
+mod use_files;
 
 use crate::{DisplayCx, Options, TypeckResults, check_program, check_program_with};
 
@@ -21,7 +22,12 @@ fn check(src: &str) -> Checked {
 }
 
 fn check_with(src: &str, options: Options) -> Checked {
-    let loader = Box::new(MemoryFileLoader::new([("/main.xur", src)]));
+    check_files(&[("/main.xur", src)], options)
+}
+
+/// Checks the program made of `files`, whose root is `/main.xur`.
+fn check_files(files: &[(&str, &str)], options: Options) -> Checked {
+    let loader = Box::new(MemoryFileLoader::new(files.iter().copied()));
     let registry = Arc::new(xur_std::registry());
     let natives = Box::new(Arc::clone(&registry));
     let (program, diags) = Program::load(

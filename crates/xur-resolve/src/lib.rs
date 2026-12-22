@@ -3,8 +3,9 @@
 //! A [`Program`] is loaded from its root file and can grow at runtime as
 //! further modules are imported. Each batch of new modules is resolved in
 //! phases:
-//! 1. The modules reachable through literal-path `std::import`s are parsed,
-//!    their files found through the program's
+//! 1. The modules reachable through literal-path `std::import`s and through
+//!    `use`s of script files (`use ::proxies;`, see [`use_path`]) are
+//!    parsed, their files found through the program's
 //!    [`FileLoader`](xur_span::FileLoader).
 //! 2. Macros are expanded: the items an expander generates are parsed and
 //!    added to the module of the item that asked for them.
@@ -12,7 +13,8 @@
 //!    `#[repr(..)]` enum variants are worked out, and registered attributes
 //!    are parsed.
 //! 4. `use` declarations are resolved, repeatedly until no more make
-//!    progress, since one import may depend on another.
+//!    progress, since one import may depend on another. A `use` of a script
+//!    file binds the module loaded in step 1, or an item of it.
 //! 5. The functions of `impl` blocks are declared in their type's scope,
 //!    and each enum is given the built-in functions it does not define.
 //! 6. The names used inside items (bodies, types, patterns) are resolved
@@ -40,6 +42,7 @@ mod program;
 mod repr;
 mod rt_type;
 mod scope;
+pub mod use_path;
 
 #[cfg(test)]
 mod tests;
@@ -57,14 +60,14 @@ pub use attributes::{AttrError, AttrInput, AttrLit, AttrTarget, AttributeKind};
 pub use def::{DefData, DefId, DefKind, Definitions, Namespace, PrimTy, Res};
 pub use items::{ItemIndex, ItemRef};
 pub use lang::LangItems;
-pub use loader::{Crate, LoadedModule, ModuleIdx};
+pub use loader::{Crate, LoadedModule, ModuleIdx, UseFile};
 pub use names::{NameRef, names};
 pub use native::{
     NativeFnDecl, NativeFnId, NativeModule, NativeProvider, NativeTypeDecl, NativeTypeId,
     NativeVariantDecl, NativeVariantKind,
 };
 pub use parse_cache::ParseCache;
-pub use program::{Import, Program};
+pub use program::{Import, LoadOptions, Program};
 pub use rt_type::{FloatKind, IntKind, RtType};
 
 use imports::UseImport;
@@ -104,6 +107,9 @@ pub struct Resolutions {
     enum_builtins_checked: usize,
     /// Where every name is written, for [`Resolutions::name_at`].
     name_index: names::NameIndex,
+    /// What each segment of each `use` path resolved to, by the path's
+    /// node id, for [`Resolutions::use_segment_res`].
+    use_segments: HashMap<NodeId, Vec<Option<Res>>>,
 }
 
 impl Resolutions {
@@ -134,6 +140,7 @@ impl Resolutions {
             attributes: HashMap::new(),
             enum_builtins_checked: 0,
             name_index: names::NameIndex::default(),
+            use_segments: HashMap::new(),
         }
     }
 
@@ -154,6 +161,7 @@ impl Resolutions {
             attributes: HashMap::new(),
             enum_builtins_checked: 0,
             name_index: names::NameIndex::default(),
+            use_segments: HashMap::new(),
         }
     }
 
@@ -177,6 +185,21 @@ impl Resolutions {
             .get(&target)?
             .get(&Symbol::intern(name))?
             .downcast_ref::<T>()
+    }
+
+    /// What segment `segment` (from 0) of the `use` path with node id
+    /// `path` (a [`UseTree`](xur_ast::UseTree)'s `path.id`) names: `std`,
+    /// `std::io` and `std::io::println` for the three segments of
+    /// `use std::io::println;`.
+    ///
+    /// In a path that names a script file, the segment that names the file
+    /// is the file's module ([`UseFile::file_segments`] says which), the
+    /// segments after it are the items, and the directory segments before
+    /// it name nothing and give `None`. `None` also for a segment the
+    /// resolver did not reach because an earlier one failed, and for a
+    /// `path` that is not a `use` path.
+    pub fn use_segment_res(&self, path: NodeId, segment: usize) -> Option<Res> {
+        *self.use_segments.get(&path)?.get(segment)?
     }
 
     /// The path a definition is known by, e.g. `std::io::println`,
@@ -322,6 +345,7 @@ struct Resolver<'a> {
     attributes: HashMap<AttrTarget, HashMap<Symbol, Arc<dyn Any + Send + Sync>>>,
     enum_builtins_checked: usize,
     name_index: names::NameIndex,
+    use_segments: HashMap<NodeId, Vec<Option<Res>>>,
     /// What each module's `use` declarations import, by the name imported:
     /// where a bare attribute name is looked up.
     attribute_imports: HashMap<DefId, HashMap<String, Vec<String>>>,
@@ -349,6 +373,7 @@ impl<'a> Resolver<'a> {
             attributes,
             enum_builtins_checked,
             name_index,
+            use_segments,
         } = resolutions;
         Self {
             krate,
@@ -365,6 +390,7 @@ impl<'a> Resolver<'a> {
             attributes,
             enum_builtins_checked,
             name_index,
+            use_segments,
             attribute_imports: HashMap::new(),
             pending_imports: Vec::new(),
             impl_self_tys: HashMap::new(),
@@ -446,6 +472,7 @@ impl<'a> Resolver<'a> {
             attributes: self.attributes,
             enum_builtins_checked: self.enum_builtins_checked,
             name_index: self.name_index,
+            use_segments: self.use_segments,
         };
         (resolutions, self.diags)
     }

@@ -13,9 +13,13 @@ use crate::{Crate, LangItems, ModuleIdx, ParseCache, Resolutions, resolve_module
 /// A loaded, name-resolved program that can grow while it runs.
 ///
 /// [`Program::load`] loads the root file and every module it imports with
-/// a literal path. [`Program::import`] adds more modules later, as a
-/// dynamic `std::import` does; existing definitions, node ids and spans stay
-/// valid.
+/// a literal path or names in a `use`. [`Program::import`] adds more modules
+/// later, as a dynamic `std::import` does; existing definitions, node ids
+/// and spans stay valid.
+///
+/// Every file of a program shares one project root, the directory a
+/// `use ::name;` starts at: by default the directory of the root file, or
+/// the one given in [`LoadOptions::project_root`].
 pub struct Program {
     pub krate: Crate,
     natives: Box<dyn NativeProvider>,
@@ -26,6 +30,26 @@ pub struct Program {
     /// that had any. A module stays loaded whatever is wrong with it, so
     /// these are what a later import of it reports.
     module_errors: HashMap<ModuleIdx, Vec<Diag>>,
+}
+
+/// How [`Program::load_with_options`] loads a program. The default is what
+/// [`Program::load`] does without a prelude.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LoadOptions<'a> {
+    /// Source loaded as module 0, whose public items are in scope
+    /// everywhere: the standard library's `PRELUDE` constant, or a
+    /// replacement for it.
+    pub prelude: Option<&'a str>,
+    /// Shares the parsed prelude with the other programs loaded with this
+    /// cache and the same prelude text.
+    pub parse_cache: Option<&'a ParseCache>,
+    /// The directory `use ::name;` starts at, relative to the working
+    /// directory like every path of the program. `None` is the directory
+    /// of the root file. A host that loads a file which is not the entry
+    /// script of its project (an editor analysing one file of many, a
+    /// plugin directory run file by file) names the project's directory
+    /// here.
+    pub project_root: Option<&'a Path>,
 }
 
 /// What [`Program::import`] found or loaded.
@@ -57,7 +81,11 @@ impl Program {
         natives: Box<dyn NativeProvider>,
         prelude: Option<&str>,
     ) -> io::Result<(Self, Vec<Diag>)> {
-        Self::load_from(root, file_loader, natives, prelude, None)
+        let options = LoadOptions {
+            prelude,
+            ..LoadOptions::default()
+        };
+        Self::load_with_options(root, file_loader, natives, options)
     }
 
     /// Like [`Program::load`], sharing the parsed prelude with the other
@@ -70,18 +98,34 @@ impl Program {
         prelude: Option<&str>,
         cache: &ParseCache,
     ) -> io::Result<(Self, Vec<Diag>)> {
-        Self::load_from(root, file_loader, natives, prelude, Some(cache))
+        let options = LoadOptions {
+            prelude,
+            parse_cache: Some(cache),
+            ..LoadOptions::default()
+        };
+        Self::load_with_options(root, file_loader, natives, options)
     }
 
-    fn load_from(
+    /// Like [`Program::load`], with everything that can be chosen about
+    /// loading in `options`: the prelude, a parse cache and the project
+    /// root.
+    pub fn load_with_options(
         root: &Path,
         file_loader: Box<dyn FileLoader>,
         natives: Box<dyn NativeProvider>,
-        prelude: Option<&str>,
-        cache: Option<&ParseCache>,
+        options: LoadOptions<'_>,
     ) -> io::Result<(Self, Vec<Diag>)> {
+        let LoadOptions {
+            prelude,
+            parse_cache: cache,
+            project_root,
+        } = options;
+        let project_root = match project_root {
+            Some(project_root) => normalize(project_root),
+            None => normalize(root.parent().unwrap_or(Path::new(""))),
+        };
         let src = file_loader.read_file(root)?;
-        let mut loader = Loader::new(file_loader);
+        let mut loader = Loader::new(file_loader, project_root);
         let mut diags = Vec::new();
         let mut krate = match prelude {
             Some(prelude_src) => Crate::with_prelude(&mut loader, &mut diags, prelude_src, cache),
@@ -129,6 +173,43 @@ impl Program {
         self.resolutions
             .as_ref()
             .expect("resolutions are only taken while resolving")
+    }
+
+    /// The directory a `use ::name;` in any file of this program starts
+    /// at, normalised and relative to the working directory (empty for the
+    /// working directory itself): the directory of the root file, unless
+    /// the program was loaded with another
+    /// ([`LoadOptions::project_root`]). Modules imported later share it.
+    pub fn project_root(&self) -> &Path {
+        self.loader.project_root()
+    }
+
+    /// The loader this program reads files and probes directories with.
+    pub fn file_loader(&self) -> &dyn FileLoader {
+        self.loader.file_loader()
+    }
+
+    /// The module loaded from exactly the file `path` (relative to the
+    /// working directory; normalised here), if it is loaded. Unlike
+    /// [`Program::loaded`] a directory is not taken for its `lib.xur`.
+    pub fn module_at(&self, path: &Path) -> Option<ModuleIdx> {
+        self.loader.loaded(&normalize(path))
+    }
+
+    /// The files of the loaded modules that load the file `file` (as
+    /// [`Program::module_at`] takes it) with a `use` or a literal-path
+    /// `std::import`, in the order they were loaded. A file that imports
+    /// itself is included. Empty if `file` is not loaded.
+    pub fn importers_of(&self, file: &Path) -> Vec<&Path> {
+        let Some(target) = self.module_at(file) else {
+            return Vec::new();
+        };
+        self.krate
+            .modules
+            .iter()
+            .filter(|module| module.dependencies().any(|loaded| loaded == target))
+            .map(|module| module.path.as_path())
+            .collect()
     }
 
     /// The file `path` (relative to the working directory) names as a
@@ -216,7 +297,7 @@ impl Program {
     }
 
     /// The remembered errors of `module` and of every module it reaches
-    /// through literal-path imports.
+    /// through literal-path imports and `use`s of script files.
     fn errors_of(&self, module: ModuleIdx) -> Vec<Diag> {
         if self.module_errors.is_empty() {
             return Vec::new();
@@ -232,9 +313,9 @@ impl Program {
                     .flatten()
                     .cloned(),
             );
-            let mut imports: Vec<_> = self.krate.module(module).imports.values().collect();
+            let mut imports: Vec<_> = self.krate.module(module).dependencies().collect();
             imports.sort_by_key(|import| import.0);
-            pending.extend(imports.into_iter().filter(|&&import| seen.insert(import)));
+            pending.extend(imports.into_iter().filter(|&import| seen.insert(import)));
         }
         diags
     }

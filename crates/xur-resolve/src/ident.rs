@@ -106,13 +106,28 @@ impl Resolver<'_> {
         from: DefId,
         privacy: &mut Vec<Diag>,
     ) -> Lookup<DefId> {
+        self.resolve_prefix_segments(start, first, rest, from, privacy, &mut |_, _| {})
+    }
+
+    /// Like [`Self::resolve_prefix`], also telling `resolved` what each
+    /// segment of `rest` names, by its index in `rest`, as it is found.
+    pub(crate) fn resolve_prefix_segments(
+        &mut self,
+        start: Res,
+        first: Ident,
+        rest: &[PathSegment],
+        from: DefId,
+        privacy: &mut Vec<Diag>,
+        resolved: &mut dyn FnMut(usize, Res),
+    ) -> Lookup<DefId> {
         let mut scope = expect_scope(start, first)?;
-        for segment in rest {
+        for (index, segment) in rest.iter().enumerate() {
             self.expand_lazy(scope);
             let ident = segment.ident;
             let binding = self
                 .lookup_in_scope(scope, Namespace::Type, ident.name)
                 .ok_or_else(|| Some(self.not_found_in(scope, Namespace::Type, ident)))?;
+            resolved(index, binding.res);
             privacy.extend(self.privacy_error(scope, binding, ident, from));
             scope = expect_scope(binding.res, ident)?;
         }

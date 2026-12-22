@@ -3,6 +3,7 @@ mod impls;
 mod imports;
 mod items;
 mod program;
+mod use_files;
 
 use std::path::Path;
 
