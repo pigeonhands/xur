@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
 use facet::Facet;
-use xur_runtime::{Registry, XurStr};
+use xur_runtime::{Raise, Registry, RunResult, RuntimeError, XurStr};
 
 /// The operating system xur was built for, as `std::env::os()` reports it.
 #[derive(Facet, Clone, PartialEq, strum::EnumString, strum::Display)]
@@ -72,6 +72,18 @@ fn family() -> Family {
         .unwrap_or_else(|_| Family::Other(std::env::consts::FAMILY.to_owned()))
 }
 
+/// Whether the OS can hold a variable called `name`: not empty, and with no
+/// `=` or NUL in it.
+fn variable_name(name: &str) -> RunResult<()> {
+    if name.is_empty() || name.contains(['=', '\0']) {
+        return Err(RuntimeError::new(format!(
+            "`{}` is not an environment variable name: it must not be empty or hold `=` or a NUL",
+            name.escape_debug()
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn register(registry: &Registry) {
     let mut m = registry.module("std::env");
     m.ty::<Os>();
@@ -81,17 +93,41 @@ pub(crate) fn register(registry: &Registry) {
         .function("arch", arch)
         .function("family", family)
         .named_function("get", &["name"], |name: XurStr| std::env::var(&*name).ok())
-        .named_function("set", &["name", "value"], |name: XurStr, value: XurStr| {
-            // Safety: xur scripts control their own threading; this is the
-            // expected trade-off for a scripting language.
-            unsafe { std::env::set_var(&*name, &*value) };
+        .named_function(
+            "set",
+            &["name", "value"],
+            |name: XurStr, value: XurStr| -> Raise<()> {
+                Raise(variable_name(&name).and_then(|()| {
+                    if value.contains('\0') {
+                        return Err(RuntimeError::new(
+                            "an environment variable's value cannot hold a NUL character",
+                        ));
+                    }
+                    // SAFETY: changing the environment races with other
+                    // threads reading it. Scripts control their own
+                    // threading; this is the trade-off a scripting language
+                    // makes for having `env::set` at all.
+                    unsafe { std::env::set_var(&*name, &*value) };
+                    Ok(())
+                }))
+            },
+        )
+        .named_function("remove", &["name"], |name: XurStr| -> Raise<()> {
+            Raise(variable_name(&name).map(|()| {
+                // SAFETY: as for `set`.
+                unsafe { std::env::remove_var(&*name) };
+            }))
         })
-        .named_function("remove", &["name"], |name: XurStr| {
-            unsafe { std::env::remove_var(&*name) };
-        })
+        // A name or value that is not Unicode is shown with replacement
+        // characters rather than left out.
         .function("vars", || {
-            std::env::vars()
-                .map(|(k, v)| vec![k, v])
+            std::env::vars_os()
+                .map(|(name, value)| {
+                    vec![
+                        name.to_string_lossy().into_owned(),
+                        value.to_string_lossy().into_owned(),
+                    ]
+                })
                 .collect::<Vec<_>>()
         })
         .function("current_dir", || {

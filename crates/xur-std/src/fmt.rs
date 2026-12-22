@@ -1,8 +1,6 @@
 //! Format strings, as used by `std::io::print` and `println`.
 
-use std::fmt::Write;
-
-use xur_runtime::{Context, RunResult, RuntimeError, Value};
+use xur_runtime::{Context, IntValue, RunResult, RuntimeError, Value};
 
 /// Replaces each `{}` in `template` by the next argument, displayed; `{{`
 /// and `}}` write literal braces.  `{:x}` and `{:X}` format integers as
@@ -42,7 +40,7 @@ pub fn format(cx: &dyn Context, template: &str, args: &[Value]) -> RunResult<Str
                 })?;
                 match spec {
                     'x' => match arg {
-                        Value::Int(n) => write!(out, "{:x}", n.to_i128()).unwrap(),
+                        Value::Int(n) => out.push_str(&format!("{:x}", hex_bits(*n))),
                         _ => {
                             return Err(RuntimeError::new(
                                 "format spec `:x` requires an integer argument",
@@ -50,7 +48,7 @@ pub fn format(cx: &dyn Context, template: &str, args: &[Value]) -> RunResult<Str
                         }
                     },
                     'X' => match arg {
-                        Value::Int(n) => write!(out, "{:X}", n.to_i128()).unwrap(),
+                        Value::Int(n) => out.push_str(&format!("{:X}", hex_bits(*n))),
                         _ => {
                             return Err(RuntimeError::new(
                                 "format spec `:X` requires an integer argument",
@@ -78,6 +76,13 @@ pub fn format(cx: &dyn Context, template: &str, args: &[Value]) -> RunResult<Str
         ));
     }
     Ok(out)
+}
+
+/// The bits of `number` at its own width: a negative `i8` is two hex digits
+/// of two's complement, not the 32 of the widest integer.
+fn hex_bits(number: IntValue) -> u128 {
+    let bits = u32::from(number.width()) * 8;
+    (number.to_i128() as u128) & (u128::MAX >> (128 - bits))
 }
 
 #[cfg(test)]

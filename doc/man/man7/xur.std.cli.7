@@ -48,7 +48,11 @@ and an empty
 list. Returns
 .B Err
 naming any arguments left over. A missing required value or an option
-without its value is a runtime error.
+without its value is a runtime error, and so is a spec whose names are not
+a long
+.B \-\-name
+and (if given) a short
+.BR \-x .
 .TP
 .B table(headers: list<any>, rows: list<list<any>>) -> str
 A table with rounded box-drawing borders, as a string to print.

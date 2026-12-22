@@ -33,7 +33,15 @@ in the template is replaced by the next argument, displayed as a string.
 .B {:x}
 and
 .B {:X}
-format an integer argument as lowercase or uppercase hexadecimal.
+format an integer argument as lowercase or uppercase hexadecimal. A
+negative integer is shown in two's complement at its own width: \-1 as an
+.B i8
+is
+.BR ff ,
+as an
+.B i64
+(or an untyped integer) sixteen
+.BR f s.
 No other format specifiers exist.
 .PP
 Literal braces are written by doubling them:

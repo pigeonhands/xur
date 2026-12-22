@@ -1,5 +1,6 @@
 //! `std::cli`: argument parsing (pico-args) and interactive prompts (inquire).
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::sync::Mutex;
 
@@ -78,8 +79,20 @@ fn with_args<R>(object: &NativeObject, f: impl FnOnce(&Args) -> R) -> RunResult<
         .ok_or_else(|| RuntimeError::new("expected an `Args` object"))
 }
 
+/// `s` with a `'static` lifetime, which pico-args wants of a key. Each
+/// distinct key is leaked once and reused, so asking for the same flag again
+/// (every frame, every loop turn) costs no more memory.
 fn leak_str(s: &str) -> &'static str {
-    Box::leak(s.to_owned().into_boxed_str())
+    static KEYS: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let mut keys = lock(&KEYS);
+    match keys.get(s) {
+        Some(key) => key,
+        None => {
+            let key: &'static str = Box::leak(s.to_owned().into_boxed_str());
+            keys.insert(key);
+            key
+        }
+    }
 }
 
 fn drain_args(inner: &mut pico_args::Arguments) -> Vec<OsString> {
@@ -221,10 +234,7 @@ fn parse_spec(cx: &dyn xur_runtime::Context, args: &[Value]) -> RunResult<Value>
         };
         let field_name = long.trim_start_matches('-');
         let field_name = field_name.replace('-', "_");
-        let keys: pico_args::Keys = match short {
-            Some(s) => [leak_str(s), leak_str(long)].into(),
-            None => leak_str(long).into(),
-        };
+        let keys = keys_from(long, short)?;
         let value = match kind {
             "flag" => Value::Bool(pargs.contains(keys)),
             "option" => {
@@ -339,10 +349,7 @@ pub(crate) fn register(registry: &Registry) {
                 "contains",
                 &["key", "short"],
                 |a: &Args, key: XurStr, short: OptionalArg<XurStr>| -> Raise<bool> {
-                    Raise(
-                        keys_from(&key, short.0.as_deref())
-                            .map(|keys| a.0.lock().unwrap().contains(keys)),
-                    )
+                    Raise(keys_from(&key, short.0.as_deref()).map(|keys| lock(&a.0).contains(keys)))
                 },
             )
             .named_method(
@@ -352,8 +359,7 @@ pub(crate) fn register(registry: &Registry) {
                     // The value is returned directly as an Option; a malformed
                     // value (rare) raises.
                     Raise(keys_from(&key, short.0.as_deref()).and_then(|keys| {
-                        a.0.lock()
-                            .unwrap()
+                        lock(&a.0)
                             .opt_value_from_str(keys)
                             .map_err(|e| RuntimeError::new(error_text(e)))
                     }))
@@ -368,22 +374,19 @@ pub(crate) fn register(registry: &Registry) {
                  -> Raise<Result<String, Error>> {
                     // A malformed flag name raises; a missing or bad value is an Err.
                     Raise(keys_from(&key, short.0.as_deref()).map(|keys| {
-                        a.0.lock()
-                            .unwrap()
+                        lock(&a.0)
                             .value_from_str(keys)
                             .map_err(|e| Error::Arg(error_text(e)))
                     }))
                 },
             )
             .method("subcommand", |a: &Args| -> Result<Option<String>, Error> {
-                a.0.lock()
-                    .unwrap()
+                lock(&a.0)
                     .subcommand()
                     .map_err(|e| Error::Arg(error_text(e)))
             })
             .method("free", |a: &Args| -> Result<Option<String>, Error> {
-                a.0.lock()
-                    .unwrap()
+                lock(&a.0)
                     .opt_free_from_str()
                     .map_err(|e| Error::Arg(error_text(e)))
             })
@@ -396,7 +399,7 @@ pub(crate) fn register(registry: &Registry) {
                     let [Value::Native(object)] = args else {
                         return Err(RuntimeError::new("`remaining` takes no arguments"));
                     };
-                    let remaining = with_args(object, |a| drain_args(&mut a.0.lock().unwrap()))?;
+                    let remaining = with_args(object, |a| drain_args(&mut lock(&a.0)))?;
                     Ok(Value::list(
                         remaining
                             .into_iter()
@@ -406,7 +409,7 @@ pub(crate) fn register(registry: &Registry) {
                 },
             )
             .method("finish", |a: &Args| -> Result<(), Error> {
-                let remaining = drain_args(&mut a.0.lock().unwrap());
+                let remaining = drain_args(&mut lock(&a.0));
                 if remaining.is_empty() {
                     Ok(())
                 } else {
