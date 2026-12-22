@@ -1,5 +1,10 @@
 //! A stand-in for the interpreter, for unit-testing native functions
 //! without running a program. Enabled by the `testing` feature.
+//!
+//! [`TestCx`] is a [`Context`] that can convert values and call native
+//! functions (found by path with [`fn_id`]), and collects what they print.
+//! It cannot run Xur code: calling a script function or closure, importing
+//! and spawning are errors.
 
 use std::path::Path;
 
@@ -11,6 +16,7 @@ use crate::registry::Context;
 use crate::{AdtInfo, LangItems, Registry, RunResult, RuntimeError, TypeRef, Value};
 use xur_resolve::DefId;
 
+/// A [`Context`] with no program behind it.
 #[derive(Debug)]
 pub struct TestCx<'r> {
     pub registry: &'r Registry,
@@ -19,7 +25,27 @@ pub struct TestCx<'r> {
     pub stdout: Vec<u8>,
 }
 
+/// The least a prelude must define for conversions to work: `Option` and
+/// `Result`, which `Option<T>` and `Result<T, E>` convert to.
+pub const MINIMAL_PRELUDE: &str = "\
+#[try(unwrap = \"Ok\")]
+pub enum Result<T, E = str> { Ok(T) Err(E) }
+pub use Result::Ok;
+pub use Result::Err;
+#[try(unwrap = \"Some\")]
+pub enum Option<T> { Some(T) None }
+pub use Option::Some;
+pub use Option::None;
+";
+
 impl<'r> TestCx<'r> {
+    /// A context over `registry` whose prelude is [`MINIMAL_PRELUDE`].
+    pub fn with_minimal_prelude(registry: &'r Registry) -> Self {
+        Self::new(registry, MINIMAL_PRELUDE)
+    }
+
+    /// A context over `registry` whose `Option` and `Result` are the ones
+    /// the Xur source `prelude` defines.
     pub fn new(registry: &'r Registry, prelude: &str) -> Self {
         let loader = MemoryFileLoader::new([("main.xur", "")]);
         let (program, _) = Program::load(
@@ -37,6 +63,7 @@ impl<'r> TestCx<'r> {
         }
     }
 
+    /// Calls the native function `id` with `args`.
     pub fn call(&mut self, id: NativeFnId, args: &[Value]) -> RunResult<Value> {
         let registry = self.registry;
         registry.function(id).call(self, args)

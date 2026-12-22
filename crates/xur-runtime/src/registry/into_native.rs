@@ -64,17 +64,18 @@ fn receiver_copy_to_change<T: Facet<'static>>(
     )))
 }
 
-/// Methods taking `&T`, for [`TypeBuilder::method`].
+/// Methods taking `&T`, for [`TypeBuilder::method`](super::TypeBuilder::method).
 pub trait IntoNativeMethod<T, Marker> {
     fn into_native(self) -> (Signature, Box<CallFn>);
 }
 
-/// Methods taking `&mut T`, for [`TypeBuilder::method_mut`].
+/// Methods taking `&mut T`, for [`TypeBuilder::method_mut`](super::TypeBuilder::method_mut).
 pub trait IntoNativeMethodMut<T, Marker> {
     fn into_native(self) -> (Signature, Box<CallFn>);
 }
 
-/// Functions that can be registered with [`ModuleBuilder::function`]: any
+/// Functions that can be registered with
+/// [`ModuleBuilder::function`](super::ModuleBuilder::function): any
 /// `Fn(A, B, ...) -> R` (up to six arguments) whose types implement
 /// [`Facet`]. `Marker` only distinguishes the implementations.
 ///
@@ -321,13 +322,13 @@ impl BuiltinRecvMut for Vec<Value> {
 }
 
 /// Methods taking `&Recv` where `Recv: BuiltinRecv`, for
-/// [`BuiltinBuilder::method`].
+/// [`BuiltinBuilder::method`](super::BuiltinBuilder::method).
 pub trait IntoBuiltinMethod<Recv: ?Sized, Marker> {
     fn into_native(self) -> (Signature, Box<CallFn>);
 }
 
 /// Methods taking `&mut Recv` where `Recv: BuiltinRecvMut`, for
-/// [`BuiltinBuilder::method_mut`].
+/// [`BuiltinBuilder::method_mut`](super::BuiltinBuilder::method_mut).
 pub trait IntoBuiltinMethodMut<Recv, Marker> {
     fn into_native(self) -> (Signature, Box<CallFn>);
 }

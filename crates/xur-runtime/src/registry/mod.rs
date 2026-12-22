@@ -1,7 +1,16 @@
 //! Registering Rust functions and types as Xur modules.
 //!
-//! ```ignore
-//! let mut registry = Registry::new();
+//! ```
+//! use facet::Facet;
+//! use xur_runtime::Registry;
+//!
+//! #[derive(Facet, Clone)]
+//! struct Point {
+//!     x: f64,
+//!     y: f64,
+//! }
+//!
+//! let registry = Registry::new();
 //! registry
 //!     .module("std::math")
 //!     .function("sqrt", |x: f64| x.sqrt())
@@ -9,16 +18,25 @@
 //! registry
 //!     .module("geo")
 //!     .ty::<Point>()
-//!     .function("new", |x: f64, y: f64| Point { x, y }) // `Point::new(1.0, 2.0)`
-//!     .method("norm", |p: &Point| p.x.hypot(p.y)) //     `p.norm()`
-//!     .method_mut("scale", |p: &mut Point, k: f64| { p.x *= k; p.y *= k });
+//!     // `Point::new(1.0, 2.0)`
+//!     .function("new", |x: f64, y: f64| Point { x, y })
+//!     // `p.norm()`
+//!     .method("norm", |p: &Point| p.x.hypot(p.y))
+//!     // `p.scale(2.0)`
+//!     .method_mut("scale", |p: &mut Point, k: f64| {
+//!         p.x *= k;
+//!         p.y *= k;
+//!     });
+//! assert!(registry.type_id_in("geo", "Point").is_some());
 //! ```
 //!
 //! Any `Fn(A, B, ...) -> R` whose argument and return types implement
 //! [`Facet`] can be registered: arguments are converted from Xur values and
 //! the result back with [`convert`](crate::convert). Functions that need the
 //! running program itself, such as `std::import`, are registered with
-//! [`ModuleBuilder::raw_function`] and receive a [`Context`].
+//! [`ModuleBuilder::raw_function`] (or
+//! [`raw_function_sig`](ModuleBuilder::raw_function_sig), which also says
+//! what they take and return) and receive a [`Context`].
 //!
 //! Values of a registered type live in Xur as [`Value::Native`]: the Rust
 //! value itself, shared, so methods taking `&mut self` change it in place.

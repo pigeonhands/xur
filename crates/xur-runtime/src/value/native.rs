@@ -17,7 +17,7 @@ use crate::{RunResult, RuntimeError};
 /// `&mut self` change it in place, and every Xur value referring to it sees
 /// the change.
 ///
-/// The Rust value is held type-erased, as an [`ErasedValue`] keyed by its
+/// The Rust value is held type-erased, as an `ErasedValue` keyed by its
 /// facet shape, so the opaque path (`ty::<T>`, which knows the concrete `T`)
 /// and the reflected path (the walk, which has only a `&Shape`) store and read
 /// their values through exactly the same code.

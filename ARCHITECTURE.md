@@ -266,9 +266,11 @@ Rust functions and types reach Xur through a `Registry`, using
   type's shape with facet's `Partial`, and results back with `Peek`.
 - A registered `#[derive(Facet)]` type lives in Xur as the Rust value
   itself, so methods taking `&mut self` change it in place. This holds
-  whether you register it with the Rust type in hand (`ty::<T>()`) or with
-  only its shape (`reflect_type(name, shape)`, as the reflection walk
-  does) — one native representation either way, which scripts can also
+  whether you register it for its methods (`ty::<T>()`), by its fields
+  alone (`reflect_type::<T>(name)`), or with only its shape
+  (`reflect_shape(name, shape)`, as the reflection walk does; `unsafe`, as
+  a shape cannot show the type is `Send`) — one native representation
+  either way, which scripts can also
   construct with a `{ .. }` literal and pattern-match. A type whose shape
   isn't `Clone` falls back to a materialized record.
 - Functions that need the running program (`std::import`, `thread::spawn`)

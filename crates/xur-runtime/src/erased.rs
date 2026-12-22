@@ -9,22 +9,29 @@
 //! the shape, populated by the shape's `clone_into` vtable, dropped by its
 //! `drop_in_place` vtable, and read through [`facet::Peek`] — no `T` required.
 //!
-//! # `Send` safety — the provenance invariant
+//! # `Send` safety
 //!
-//! An [`ErasedValue`] is `Send` by an `unsafe impl`, justified not by a
-//! per-value check (facet's derive does not record `Send` in a shape's
-//! `marker_traits`, so there is nothing to check at runtime) but by **where the
-//! value comes from**. `Send` is structural: if a value is `Send`, every field
-//! and element reachable through it is `Send` too. Every value that becomes a
-//! native object enters Xur through a `Send`-bounded boundary
-//! ([`into_value`](crate::convert::into_value), which requires `T: Send`, and
-//! registered function returns), and the reflection walk only registers types
-//! reachable from those `Send` roots. An `ErasedValue` is therefore only ever a
-//! clone taken out of an already-`Send` value, so the owned clone is `Send` too.
-//! This mirrors the boxed native path, which likewise gets its `Send` guarantee
-//! from the `T: Send` bound at registration rather than a runtime check. Like
-//! that boxed value, an `ErasedValue` is always accessed behind the
-//! `NativeObject` mutex, so it needs `Send` but not `Sync`.
+//! An [`ErasedValue`] is `Send` by an `unsafe impl`. Nothing about a value
+//! can be checked for it at runtime (a derived shape does not record `Send`
+//! in its `marker_traits`), so the guarantee comes from how a type gets to
+//! be held this way at all: only values of a *registered* type are, and
+//! every way of registering one vouches for `Send`.
+//!
+//! - [`ty`](crate::registry::ModuleBuilder::ty),
+//!   [`ty_named`](crate::registry::ModuleBuilder::ty_named),
+//!   [`ty_borrowing`](crate::registry::ModuleBuilder::ty_borrowing) and
+//!   [`reflect_type`](crate::registry::ModuleBuilder::reflect_type) take the
+//!   type and require `T: Send`.
+//! - [`reflect_shape`](crate::registry::ModuleBuilder::reflect_shape) takes
+//!   only a shape and is `unsafe`: its caller promises the same. A walk over
+//!   a library's types relies on `Send` being structural, as every field and
+//!   element reachable through a `Send` value is `Send` too.
+//!
+//! So whichever way a value arrives ([`from_value`](ErasedValue::from_value)
+//! moving it in, or [`clone_from_peek`](ErasedValue::clone_from_peek)
+//! copying it out of a larger value), it is of a type known to be `Send`.
+//! Like a `Box<dyn Any + Send>`, an `ErasedValue` is only ever used behind
+//! the owning `NativeObject`'s mutex, so it needs `Send` but not `Sync`.
 
 use std::alloc::Layout;
 use std::ptr::NonNull;
@@ -39,11 +46,11 @@ pub struct ErasedValue {
     layout: Layout,
 }
 
-// SAFETY: by the provenance invariant (see the module docs) an `ErasedValue` is
-// only ever cloned out of a value that entered Xur through a `Send`-bounded
-// boundary, so the owned clone is `Send`. It is not `Sync`: like
-// `Box<dyn Any + Send>`, it is accessed only behind the owning `NativeObject`'s
-// mutex, never shared by reference.
+// SAFETY: an `ErasedValue` only ever holds a value of a registered type, and
+// registering a type requires (or, for `reflect_shape`, has the caller
+// promise) that it is `Send`; see the module docs. It is not `Sync`: it is
+// used only behind the owning `NativeObject`'s mutex, never shared by
+// reference.
 unsafe impl Send for ErasedValue {}
 
 impl std::fmt::Debug for ErasedValue {
@@ -57,8 +64,7 @@ impl ErasedValue {
     /// Unlike [`clone_from_peek`](Self::clone_from_peek) this needs no `Clone`
     /// — it takes ownership — so it is the constructor for the type-known
     /// boundary (`ty::<T>`, native-function returns) and for values that borrow
-    /// kept-alive memory. The `Send` bound is where the provenance invariant
-    /// (see the module docs) is actually enforced.
+    /// kept-alive memory.
     pub fn from_value<T: Facet<'static> + Send + 'static>(value: T) -> Self {
         let layout = Layout::new::<T>();
         let ptr = alloc_for(layout);
@@ -84,8 +90,8 @@ impl ErasedValue {
     /// Clones the value behind `peek` into a fresh owned allocation. Returns
     /// `None` — leaving the caller to fall back to a record — when the value
     /// cannot be held erased: its shape isn't `Sized`, or has no `Clone` in its
-    /// vtable. The caller must uphold the module's provenance invariant (only
-    /// call this for a value reachable from a `Send` boundary).
+    /// vtable. Only called for a value of a registered type, which is `Send`
+    /// (see the module docs).
     pub fn clone_from_peek(peek: Peek<'_, 'static>) -> Option<Self> {
         let shape = peek.shape();
         let ShapeLayout::Sized(layout) = shape.layout else {

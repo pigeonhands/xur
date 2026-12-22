@@ -311,16 +311,27 @@ impl<E: OneOfVariants> FromValue for OneOf<E> {
 /// `OneOf<Name>` tries the variants top-to-bottom and builds the first whose
 /// type matches the runtime value, so put the most specific types first.
 ///
-/// ```ignore
+/// ```
+/// use xur_runtime::{OneOf, Registry, XurStr, one_of};
+///
 /// one_of! {
-///     /// A CLI key: a positional index or a flag name.
+///     /// A command-line argument's key: a position or a flag's name.
 ///     pub enum ArgKey {
 ///         Index(i64),
 ///         Name(XurStr),
 ///     }
 /// }
-/// // fn arg(&self, key: OneOf<ArgKey>) -> ... { match key.0 { ArgKey::Index(i) => .., ArgKey::Name(n) => .. } }
+///
+/// Registry::new()
+///     .module("cli")
+///     .function("describe", |key: OneOf<ArgKey>| match key.0 {
+///         ArgKey::Index(index) => format!("argument {index}"),
+///         ArgKey::Name(name) => format!("--{}", &*name),
+///     });
 /// ```
+///
+/// A value that none of the variants takes is an error naming them all:
+/// `expected i64 or str, found float`.
 ///
 /// Docs show a union with more than a few options by its name; give it a
 /// friendlier one with `as`: `pub enum TypeNameArg as "TypeName" { .. }`.

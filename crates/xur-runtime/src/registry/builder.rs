@@ -285,7 +285,7 @@ impl ModuleBuilder<'_> {
     }
 
     /// [`repr_enum`](Self::repr_enum), giving the type's id, for signatures
-    /// that take or return it ([`TypeDesc::Native`]).
+    /// that take or return it ([`TypeDesc::Native`](crate::TypeDesc::Native)).
     pub fn repr_enum_type(&mut self, name: &str, variants: &[(&str, i64)]) -> NativeTypeId {
         let module = self.module;
         let variant_decls: Vec<NativeVariantDecl> = variants
@@ -522,7 +522,7 @@ impl<'r> BuiltinBuilder<'r> {
     /// `|bytes: &[u8], i: i64| -> Option<i64>`.
     ///
     /// `Recv` is `[u8]` for bytes or `str` for strings — any type that
-    /// implements [`BuiltinRecv`].
+    /// implements [`BuiltinRecv`](super::BuiltinRecv).
     pub fn method<Recv: ?Sized + 'static, Marker>(
         &mut self,
         name: &str,

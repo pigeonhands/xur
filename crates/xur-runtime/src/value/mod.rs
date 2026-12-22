@@ -418,7 +418,18 @@ impl Value {
             Self::Range(_) => BuiltinType::Range,
             Self::Record(_) => BuiltinType::Record,
             Self::Adt(_) => BuiltinType::Struct,
-            _ => return None,
+            // Native values have the methods registered for their type,
+            // and the rest have none.
+            Self::Unit
+            | Self::Native(_)
+            | Self::NativeEnum(_)
+            | Self::Fn(_)
+            | Self::Ctor(_)
+            | Self::NativeFn(_)
+            | Self::Closure(_)
+            | Self::Iterator(_)
+            | Self::Module(_)
+            | Self::Type(_) => return None,
         })
     }
 }

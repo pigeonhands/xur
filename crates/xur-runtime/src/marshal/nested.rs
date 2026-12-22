@@ -77,7 +77,25 @@ fn value_shape(cx: &dyn ConvertCx, value: &Value) -> Option<&'static Shape> {
         Value::Native(object) => object.ty,
         Value::NativeEnum(ne) => ne.object.ty,
         Value::Record(record) => record.ty?,
-        _ => return None,
+        Value::Unit
+        | Value::Bool(_)
+        | Value::Int(_)
+        | Value::Float(_)
+        | Value::Str(_)
+        | Value::Tuple(_)
+        | Value::List(_)
+        | Value::Map(_)
+        | Value::Bytes(_)
+        | Value::Ptr(_)
+        | Value::Adt(_)
+        | Value::Fn(_)
+        | Value::Ctor(_)
+        | Value::NativeFn(_)
+        | Value::Closure(_)
+        | Value::Iterator(_)
+        | Value::Module(_)
+        | Value::Range(_)
+        | Value::Type(_) => return None,
     };
     Some(cx.registry().type_shape(ty))
 }

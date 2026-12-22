@@ -10,7 +10,7 @@ use crate::registry::ShapeEntry;
 use crate::value::{FloatValue, IntValue, Record};
 use crate::{RunResult, Value};
 
-/// Converts the value `peek` looks at, as [`to_value`] does.
+/// Converts the value `peek` looks at, as [`to_value`](super::to_value) does.
 pub fn peek_to_value(cx: &dyn ConvertCx, peek: Peek<'_, 'static>) -> RunResult<Value> {
     let entry = cx.registry().shape_entry(peek.shape());
     peek_entry_to_value(cx, peek, entry)
