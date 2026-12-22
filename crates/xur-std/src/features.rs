@@ -17,7 +17,8 @@ const MODULE_FEATURES: &[(&str, &str)] = &[
     ("std::decimal", "rust_decimal"),
     ("std::env", "env"),
     ("std::fs", "fs"),
-    ("std::gui", "gui"),
+    // The widgets; the `gui` feature adds the desktop window on top.
+    ("std::gui", "egui-widgets"),
     ("std::hash", "hash"),
     ("std::http", "http-api"),
     ("std::json", "json"),
@@ -45,7 +46,25 @@ const MODULE_FEATURES: &[(&str, &str)] = &[
 
 #[cfg(test)]
 mod tests {
-    use super::module_feature;
+    use super::{MODULE_FEATURES, module_feature};
+
+    #[test]
+    fn every_listed_feature_is_one_the_crate_has() {
+        let manifest = include_str!("../Cargo.toml");
+        let features = manifest
+            .split_once("[features]")
+            .and_then(|(_, rest)| rest.split_once("[dependencies]"))
+            .map(|(features, _)| features)
+            .unwrap();
+        for (module, feature) in MODULE_FEATURES {
+            assert!(
+                features
+                    .lines()
+                    .any(|line| line.split('=').next().map(str::trim) == Some(*feature)),
+                "{module}: no feature `{feature}`"
+            );
+        }
+    }
 
     #[test]
     fn the_longest_prefix_wins() {
@@ -65,6 +84,7 @@ mod tests {
             Some("re-dotnet-deob")
         );
         assert_eq!(module_feature("std::native"), Some("native"));
+        assert_eq!(module_feature("std::gui"), Some("egui-widgets"));
         assert_eq!(module_feature("std::fmt"), None);
         assert_eq!(module_feature("std::fsx"), None);
     }
