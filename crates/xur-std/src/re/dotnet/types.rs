@@ -176,7 +176,34 @@ impl std::fmt::Display for DotnetMethodEntry {
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub struct DotnetMethodBody(pub(crate) hao::dotnet::il::MethodBody);
+pub struct DotnetMethodBody(
+    pub(crate) hao::dotnet::il::MethodBody,
+    /// The byte offset of each instruction, worked out on first use and
+    /// forgotten by [`edit`](Self::edit).
+    std::sync::OnceLock<std::sync::Arc<[u32]>>,
+);
+
+impl DotnetMethodBody {
+    pub(crate) fn new(body: hao::dotnet::il::MethodBody) -> Self {
+        Self(body, std::sync::OnceLock::new())
+    }
+
+    /// The byte offset of each instruction. Kept between calls, so asking
+    /// for instruction after instruction doesn't lay the body out each time.
+    pub(crate) fn offsets(&self) -> std::sync::Arc<[u32]> {
+        std::sync::Arc::clone(
+            self.1
+                .get_or_init(|| hao::dotnet::il::instruction_offsets(&self.0.instructions).into()),
+        )
+    }
+
+    /// The body, to change: every change goes through here, since it moves
+    /// the instructions the kept offsets describe.
+    pub(crate) fn edit(&mut self) -> &mut hao::dotnet::il::MethodBody {
+        self.1 = std::sync::OnceLock::new();
+        &mut self.0
+    }
+}
 
 impl std::fmt::Display for DotnetMethodBody {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -381,7 +381,7 @@ fn finish(emitter: &DotnetEmitter) -> RunResult<Result<DotnetMethodBody, String>
         .map_err(crate::error_text)
         .and_then(|body| {
             check_locals(&body)
-                .map(|()| DotnetMethodBody(body))
+                .map(|()| DotnetMethodBody::new(body))
                 .map_err(|error| error.message().to_owned())
         }))
 }

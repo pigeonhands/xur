@@ -440,3 +440,27 @@ fn main() -> Result<()> {
         "1 1\ntrue\nCfgHandler::Finally 0\nfalse true\n0\ntrue\n"
     );
 }
+
+#[test]
+fn offsets_follow_an_edit_to_the_body() {
+    let printed = common::output(&format!(
+        r#"use std::io;
+use std::re::dotnet;
+{INSERTED_BODY}
+fn main() -> Result<()> {{
+    let body = host();
+    let last = body.size() - 1;
+    let before = body.at(last).unwrap().offset;
+    body.insert(0, snippet())?;
+    let moved = body.at(body.size() - 1).unwrap().offset;
+    io::println("{{}}", moved > before);
+    body.remove(0, 1)?;
+    io::println("{{}}", body.at(body.size() - 1).unwrap().offset < moved);
+    let copy = body.at(0).unwrap().offset;
+    body.simplify_macros();
+    io::println("{{}} {{}}", copy, body.at(body.size() - 1).unwrap().offset == body.offsets()[body.size() - 1]);
+    Ok(())
+}}"#
+    ));
+    assert_eq!(printed, "true\ntrue\n0 true\n");
+}

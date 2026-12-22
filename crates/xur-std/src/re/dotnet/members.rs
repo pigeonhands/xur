@@ -214,7 +214,10 @@ pub(super) fn register_method_entry_methods(dotnet: &mut ModuleBuilder<'_>) {
         .method(
             "body",
             |m: &DotnetMethodEntry| -> Option<DotnetMethodBody> {
-                m.0.get().body.as_ref().map(|b| DotnetMethodBody(b.clone()))
+                m.0.get()
+                    .body
+                    .as_ref()
+                    .map(|b| DotnetMethodBody::new(b.clone()))
             },
         );
 

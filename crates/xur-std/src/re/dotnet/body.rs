@@ -6,9 +6,7 @@
 //! entries.
 
 use facet::Facet;
-use hao::dotnet::il::{
-    CallKind, Const, Instruction, MemberToken, Operand, SlotAccess, instruction_offsets,
-};
+use hao::dotnet::il::{CallKind, Const, Instruction, MemberToken, Operand, SlotAccess};
 use hao::prelude::*;
 use xur_runtime::OptionalArg;
 use xur_runtime::registry::ModuleBuilder;
@@ -377,7 +375,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         // exception handler.
         .method("disassemble", |b: &DotnetMethodBody| b.0.disassemble())
         .method("instructions", |b: &DotnetMethodBody| -> Vec<String> {
-            let offsets = instruction_offsets(&b.0.instructions);
+            let offsets = b.offsets();
             (0..b.0.instructions.len())
                 .filter_map(|i| info(&b.0, &offsets, i))
                 .map(|i| {
@@ -394,23 +392,20 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "at",
             &["index"],
             |b: &DotnetMethodBody, index: i64| -> Option<IlInstruction> {
-                let offsets = instruction_offsets(&b.0.instructions);
+                let offsets = b.offsets();
                 usize::try_from(index)
                     .ok()
                     .and_then(|i| info(&b.0, &offsets, i))
             },
         )
         .method("list", |b: &DotnetMethodBody| -> Vec<IlInstruction> {
-            let offsets = instruction_offsets(&b.0.instructions);
+            let offsets = b.offsets();
             (0..b.0.instructions.len())
                 .filter_map(|i| info(&b.0, &offsets, i))
                 .collect()
         })
         .method("offsets", |b: &DotnetMethodBody| -> Vec<i64> {
-            instruction_offsets(&b.0.instructions)
-                .into_iter()
-                .map(i64::from)
-                .collect()
+            b.offsets().iter().copied().map(i64::from).collect()
         })
         // The body's Portable PDB debug info (source document, sequence points,
         // local scopes), or `None` if the body carries none — present after a
@@ -445,7 +440,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "call_arguments",
             &["index"],
             |b: &DotnetMethodBody, index: i64| -> Option<Vec<CallArg>> {
-                let offsets = instruction_offsets(&b.0.instructions);
+                let offsets = b.offsets();
                 let args = b.0.call_arguments(usize::try_from(index).ok()?)?;
                 Some(
                     args.into_iter()
@@ -475,7 +470,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                     .ok()
                     .filter(|&i| i <= b.0.instructions.len())
                     .ok_or_else(|| format!("no instruction {index} to insert before"))?;
-                insert_body(&mut b.0, index, &other.0)?;
+                insert_body(b.edit(), index, &other.0)?;
                 Ok(())
             },
         )
@@ -490,7 +485,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                     .ok()
                     .filter(|&i| i < b.0.instructions.len())
                     .ok_or_else(|| format!("no instruction {index} to insert after"))?;
-                insert_body(&mut b.0, index + 1, &other.0)?;
+                insert_body(b.edit(), index + 1, &other.0)?;
                 Ok(())
             },
         )
@@ -505,7 +500,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                     .filter(|&i| i + count <= b.0.instructions.len())
                     .ok_or_else(|| format!("no {count} instruction(s) at {index}"))?;
                 for _ in 0..count {
-                    b.0.remove(index);
+                    b.edit().remove(index);
                 }
                 Ok(())
             },
@@ -524,9 +519,9 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                     .ok()
                     .filter(|&i| i + count <= b.0.instructions.len())
                     .ok_or_else(|| format!("no {count} instruction(s) at {index}"))?;
-                let added = insert_body(&mut b.0, at, &other.0)?;
+                let added = insert_body(b.edit(), at, &other.0)?;
                 for _ in 0..count {
-                    b.0.remove(at + added);
+                    b.edit().remove(at + added);
                 }
                 Ok(())
             },
@@ -537,7 +532,9 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "recompute_max_stack",
             &["returns_value"],
             |b: &mut DotnetMethodBody, returns_value: bool| -> Result<(), String> {
-                b.0.recompute_max_stack(returns_value).map_err(error_text)
+                b.edit()
+                    .recompute_max_stack(returns_value)
+                    .map_err(error_text)
             },
         )
         // The evaluation-stack height before each instruction (`None` where
@@ -555,16 +552,16 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         // Rewrites every instruction in its general form (`ldarg.1` -> `ldarg 1`,
         // `br.s` -> `br`), so a pattern matches one spelling.
         .method_mut("simplify_macros", |b: &mut DotnetMethodBody| {
-            b.0.simplify_macros();
+            b.edit().simplify_macros();
         })
         // Rewrites every instruction in its smallest encoding, branches included.
         .method_mut("optimize_macros", |b: &mut DotnetMethodBody| {
-            b.0.optimize_macros();
+            b.edit().optimize_macros();
         })
         // Uses the short form of every branch whose target is close enough,
         // and the long form of every other.
         .method_mut("optimize_branches", |b: &mut DotnetMethodBody| {
-            b.0.optimize_branches();
+            b.edit().optimize_branches();
         });
 }
 

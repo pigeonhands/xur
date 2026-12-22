@@ -241,7 +241,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             |g: &DotnetBlockGraph| -> Result<DotnetMethodBody, String> {
                 let state = lock(&g.0);
                 let body = state.graph.try_to_body().map_err(error_text)?;
-                Ok(DotnetMethodBody(body))
+                Ok(DotnetMethodBody::new(body))
             },
         )
         // Takes exception region `region_index` (its place in `cfg().regions`)
