@@ -1,10 +1,24 @@
 //! The Xur abstract syntax tree.
 //!
-//! Modelled on `rustc_ast`: every node is a struct pairing a `kind` enum with
-//! the [`Span`] it was parsed from, names are interned [`Ident`]s, and
-//! recursive children are boxed. The tree is a faithful record of the source
-//! (parentheses are kept, nothing is desugared), so later passes and a pretty
-//! printer can reproduce what the user wrote.
+//! Every node is a struct pairing a `kind` enum with the [`Span`] it was
+//! parsed from, names are interned [`Ident`]s, and recursive children are
+//! boxed. Nodes that later stages attach facts to carry a [`NodeId`],
+//! unique among everything one [`NodeIdGen`] numbered.
+//!
+//! The tree is close to the source: parentheses are kept
+//! ([`ExprKind::Paren`]) and a compound assignment is one node
+//! ([`ExprKind::AssignOp`]). The parser rewrites three things, so a tree
+//! does not always print back as written:
+//!
+//! * `if let P = e { a } else { b }` is a `match` on `e` with two arms;
+//! * a `-` directly before an integer or float literal is part of the
+//!   literal ([`LitKind::Int`] is signed), not a negation of it;
+//! * a `self` parameter is the parameter `self: Self`.
+//!
+//! Macro expansion adds the items a macro generates to the module they are
+//! for; they are ordinary nodes whose spans point into the generated text.
+//!
+//! [`visit`] walks a tree.
 //!
 //! [`Span`]: xur_span::Span
 //! [`Ident`]: xur_span::Ident

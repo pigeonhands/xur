@@ -1,14 +1,57 @@
-//! Read-only traversal of the AST, after `rustc_ast::visit`.
+//! Read-only traversal of the AST.
 //!
 //! Each `visit_*` method defaults to the matching `walk_*` function, which
-//! visits the node's children. As in rustc, the visitor is parameterised by
-//! the AST's lifetime `'ast`, so it can keep references to what it visits. A pass overrides the methods for the nodes it
-//! cares about and calls `walk_*` itself to keep descending.
+//! visits the node's children. The visitor is parameterised by the AST's
+//! lifetime `'ast`, so it can keep references to what it visits. A pass
+//! overrides the methods for the nodes it cares about and calls `walk_*`
+//! itself to keep descending.
+//!
+//! ```
+//! use xur_ast::visit::{self, Visitor};
+//! use xur_ast::{Expr, ExprKind};
+//!
+//! /// Counts the calls in whatever it visits.
+//! struct CallCounter(usize);
+//!
+//! impl<'ast> Visitor<'ast> for CallCounter {
+//!     fn visit_expr(&mut self, expr: &'ast Expr) {
+//!         if let ExprKind::Call(..) = expr.kind {
+//!             self.0 += 1;
+//!         }
+//!         visit::walk_expr(self, expr);
+//!     }
+//! }
+//!
+//! // The tree of `1(1(), 1)`, built by hand; the parser builds real ones.
+//! use xur_ast::{Lit, LitKind, NodeIdGen};
+//! use xur_span::Span;
+//!
+//! let mut node_ids = NodeIdGen::default();
+//! let mut expr = |kind| Expr {
+//!     id: node_ids.next_id(),
+//!     kind,
+//!     span: Span::new(0, 0),
+//! };
+//! let one = || {
+//!     ExprKind::Lit(Lit {
+//!         kind: LitKind::Int(1),
+//!         span: Span::new(0, 0),
+//!     })
+//! };
+//! let inner_call = ExprKind::Call(Box::new(expr(one())), Vec::new());
+//! let arguments = vec![expr(inner_call), expr(one())];
+//! let callee = Box::new(expr(one()));
+//! let outer_call = expr(ExprKind::Call(callee, arguments));
+//!
+//! let mut counter = CallCounter(0);
+//! counter.visit_expr(&outer_call);
+//! assert_eq!(counter.0, 2);
+//! ```
 
 use crate::{
-    Arm, Block, Expr, ExprKind, FieldDef, FnDecl, FnRetTy, GenericArgs, GenericParam, Generics,
-    Item, ItemKind, Local, Module, Param, Pat, PatKind, Path, Stmt, StmtKind, Ty, TyKind, Variant,
-    VariantData,
+    Arm, Attribute, Block, Expr, ExprKind, FieldDef, FnDecl, FnRetTy, GenericArgs, GenericParam,
+    Generics, Item, ItemKind, Local, Module, Param, Pat, PatKind, Path, Stmt, StmtKind, Ty, TyKind,
+    Variant, VariantData,
 };
 
 pub trait Visitor<'ast>: Sized {
@@ -64,16 +107,28 @@ pub trait Visitor<'ast>: Sized {
     fn visit_generic_args(&mut self, args: &'ast GenericArgs) {
         walk_generic_args(self, args);
     }
+    /// Called for every attribute of a module, item, field and variant,
+    /// before the node's other children. Does nothing by default, and an
+    /// attribute's contents are not walked: its path names an attribute,
+    /// not an item, so [`Visitor::visit_path`] is not for it.
+    fn visit_attribute(&mut self, _attribute: &'ast Attribute) {}
+}
+
+fn walk_attributes<'a, V: Visitor<'a>>(visitor: &mut V, attributes: &'a [Attribute]) {
+    for attribute in attributes {
+        visitor.visit_attribute(attribute);
+    }
 }
 
 pub fn walk_module<'a, V: Visitor<'a>>(visitor: &mut V, module: &'a Module) {
+    walk_attributes(visitor, &module.attrs);
     for item in &module.items {
         visitor.visit_item(item);
     }
 }
 
-/// Attributes are not walked: their paths name attributes, not items.
 pub fn walk_item<'a, V: Visitor<'a>>(visitor: &mut V, item: &'a Item) {
+    walk_attributes(visitor, &item.attrs);
     match &item.kind {
         ItemKind::Use(trees) => {
             for tree in trees {
@@ -146,6 +201,7 @@ pub fn walk_variant_data<'a, V: Visitor<'a>>(visitor: &mut V, data: &'a VariantD
 }
 
 pub fn walk_variant<'a, V: Visitor<'a>>(visitor: &mut V, variant: &'a Variant) {
+    walk_attributes(visitor, &variant.attrs);
     visitor.visit_variant_data(&variant.data);
     if let Some(value) = &variant.discriminant {
         visitor.visit_expr(value);
@@ -153,6 +209,7 @@ pub fn walk_variant<'a, V: Visitor<'a>>(visitor: &mut V, variant: &'a Variant) {
 }
 
 pub fn walk_field_def<'a, V: Visitor<'a>>(visitor: &mut V, field: &'a FieldDef) {
+    walk_attributes(visitor, &field.attrs);
     visitor.visit_ty(&field.ty);
 }
 

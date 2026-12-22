@@ -398,3 +398,57 @@ fn parsers_can_share_one_run_of_node_ids() {
     assert!(expr.id < node_ids.next_id());
     assert_eq!(expr.span, Span::new(second.start, second.end()));
 }
+
+#[test]
+fn the_visitor_reaches_attributes_and_variant_values() {
+    use xur_ast::visit::{self, Visitor};
+
+    #[derive(Default)]
+    struct Seen {
+        attributes: Vec<String>,
+        literals: Vec<i128>,
+    }
+
+    impl<'ast> Visitor<'ast> for Seen {
+        fn visit_attribute(&mut self, attribute: &'ast xur_ast::Attribute) {
+            let name = attribute
+                .meta
+                .path
+                .as_ident()
+                .expect("a one-word attribute");
+            self.attributes.push(name.name.to_string());
+        }
+
+        fn visit_expr(&mut self, expr: &'ast xur_ast::Expr) {
+            if let xur_ast::ExprKind::Lit(lit) = &expr.kind
+                && let xur_ast::LitKind::Int(value) = lit.kind
+            {
+                self.literals.push(value);
+            }
+            visit::walk_expr(self, expr);
+        }
+    }
+
+    let (module, diags) = parse_module_fresh(
+        "#![on_module]\n\
+         #[on_enum] #[repr(u8)] enum E { #[on_variant] A = 4, B = 2 + 3 }\n\
+         #[on_struct] struct S { #[on_field] x: i64 }\n\
+         impl S { #[on_method] fn f(self) { fn inner() {} } }",
+    );
+    assert!(diags.is_empty(), "{diags:#?}");
+    let mut seen = Seen::default();
+    seen.visit_module(&module);
+    assert_eq!(
+        seen.attributes,
+        [
+            "on_module",
+            "on_enum",
+            "repr",
+            "on_variant",
+            "on_struct",
+            "on_field",
+            "on_method"
+        ]
+    );
+    assert_eq!(seen.literals, [4, 2, 3]);
+}
