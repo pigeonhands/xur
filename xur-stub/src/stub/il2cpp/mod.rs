@@ -16,9 +16,11 @@ mod bindings;
 mod dispatch;
 mod field;
 mod hook;
+mod invoke;
 mod method;
 mod proxy;
 mod runtime;
+mod scalar;
 mod types;
 #[cfg(any(feature = "egui", feature = "il2cpp-unity"))]
 mod unity;

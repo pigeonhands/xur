@@ -3,7 +3,7 @@
 use std::ffi::c_void;
 
 use facet::Facet;
-use hao_il2cpp_runtime::{self as rt, Il2Cpp};
+use hao_il2cpp_runtime as rt;
 
 // ---------------------------------------------------------------------------
 // Opaque wrappers
@@ -21,24 +21,15 @@ impl std::fmt::Display for XurUnitySdk {
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub(super) struct XurUnityClass(pub(super) usize); // rt::Class doesn't impl Clone, store the raw pointer
-
-unsafe impl Send for XurUnityClass {}
-unsafe impl Sync for XurUnityClass {}
+pub(super) struct XurUnityClass(pub(super) rt::Class);
 
 impl XurUnityClass {
     pub(super) fn new(class: &rt::Class) -> Self {
-        Self(class.as_ptr() as usize)
+        Self(*class)
     }
 
     pub(super) fn class(&self) -> rt::Class {
-        // Reconstruct the Class from its pointer.
-        // SAFETY: Il2Cpp class pointers are valid for the process lifetime.
-        let il2cpp = Il2Cpp::get().unwrap();
-        // We need to reconstruct a Class from the raw pointer.
-        // Since Class { il2cpp, ptr } is the layout, and the fields are
-        // an &'static Il2Cpp and a Ptr, we can reconstruct it.
-        unsafe { std::mem::transmute((il2cpp as *const Il2Cpp, self.0 as *mut c_void)) }
+        self.0
     }
 }
 
@@ -51,19 +42,15 @@ impl std::fmt::Display for XurUnityClass {
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub(super) struct XurUnityField(pub(super) usize); // rt::Field raw pointer
-
-unsafe impl Send for XurUnityField {}
-unsafe impl Sync for XurUnityField {}
+pub(super) struct XurUnityField(pub(super) rt::Field);
 
 impl XurUnityField {
     pub(super) fn new(field: &rt::Field) -> Self {
-        Self(field.as_ptr() as usize)
+        Self(*field)
     }
 
     pub(super) fn field(&self) -> rt::Field {
-        let il2cpp = Il2Cpp::get().unwrap();
-        unsafe { std::mem::transmute((il2cpp as *const Il2Cpp, self.0 as *mut c_void)) }
+        self.0
     }
 }
 
@@ -76,19 +63,15 @@ impl std::fmt::Display for XurUnityField {
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub(super) struct XurUnityMethod(pub(super) usize); // rt::Method raw pointer
-
-unsafe impl Send for XurUnityMethod {}
-unsafe impl Sync for XurUnityMethod {}
+pub(super) struct XurUnityMethod(pub(super) rt::Method);
 
 impl XurUnityMethod {
     pub(super) fn new(method: &rt::Method) -> Self {
-        Self(method.as_ptr() as usize)
+        Self(*method)
     }
 
     pub(super) fn method(&self) -> rt::Method {
-        let il2cpp = Il2Cpp::get().unwrap();
-        unsafe { std::mem::transmute((il2cpp as *const Il2Cpp, self.0 as *mut c_void)) }
+        self.0
     }
 }
 
@@ -101,21 +84,15 @@ impl std::fmt::Display for XurUnityMethod {
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub(super) struct XurUnityImage(pub(super) usize); // rt::Image raw pointer (the Il2CppImage*)
-
-unsafe impl Send for XurUnityImage {}
-unsafe impl Sync for XurUnityImage {}
+pub(super) struct XurUnityImage(pub(super) rt::Image);
 
 impl XurUnityImage {
     pub(super) fn new(image: &rt::Image) -> Self {
-        // Image { il2cpp, ptr } — same layout as Class.
-        let (_, ptr): (&Il2Cpp, *mut c_void) = unsafe { std::mem::transmute_copy(image) };
-        Self(ptr as usize)
+        Self(*image)
     }
 
     pub(super) fn image(&self) -> rt::Image {
-        let il2cpp = Il2Cpp::get().unwrap();
-        unsafe { std::mem::transmute((il2cpp as *const Il2Cpp, self.0 as *mut c_void)) }
+        self.0
     }
 }
 
@@ -129,9 +106,6 @@ impl std::fmt::Display for XurUnityImage {
 #[derive(Facet, Clone)]
 #[facet(opaque)]
 pub(super) struct XurVoidBlockHook(pub(super) &'static std::sync::atomic::AtomicBool);
-
-unsafe impl Send for XurVoidBlockHook {}
-unsafe impl Sync for XurVoidBlockHook {}
 
 impl std::fmt::Display for XurVoidBlockHook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

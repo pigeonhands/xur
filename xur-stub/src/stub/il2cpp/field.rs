@@ -1,7 +1,5 @@
-//! Field reads and writes, instance and static, by Il2Cpp element type.
-
-use std::ffi::c_void;
-use std::sync::OnceLock;
+//! Field reads and writes, instance and static, by how the field's type is
+//! stored (see [`scalar`](super::scalar)).
 
 use hao_il2cpp_runtime::{self as rt, Il2Cpp};
 use xur_runtime::convert::into_value;
@@ -10,290 +8,125 @@ use xur_runtime::{RuntimeError, TypeDesc, Value};
 
 use super::extract_field;
 use super::extract_object;
+use super::scalar::{Scalar, Storage, storage_of};
 use super::types::{XurUnityField, XurUnityObject};
 
-// ---------------------------------------------------------------------------
-// Static-field API — not in hao's Api struct, loaded from the game binary.
-// GameAssembly.so/dll exports all il2cpp_* symbols; hao's Api struct omits
-// these two, so we resolve them at runtime via libloading.
-// ---------------------------------------------------------------------------
-
-pub(super) type StaticGetFn = unsafe extern "C" fn(field: *mut c_void, value: *mut c_void);
-pub(super) type StaticSetFn = unsafe extern "C" fn(field: *mut c_void, value: *const c_void);
-
-pub(super) struct StaticApi {
-    get: StaticGetFn,
-    set: StaticSetFn,
+/// Where a field's value lives.
+#[derive(Clone, Copy)]
+enum Place {
+    /// In this object, for an instance field.
+    Instance(rt::Object),
+    /// With the class, for a static field.
+    Static,
 }
 
-pub(super) static STATIC_API: OnceLock<Option<StaticApi>> = OnceLock::new();
+/// Checks that `field` can be accessed at `place`: a static field through
+/// either, an instance field only through a non-null object.
+fn check_place(field: &rt::Field, place: Place) -> Result<(), RuntimeError> {
+    match place {
+        Place::Static if !field.is_static() => Err(RuntimeError::new(format!(
+            "field `{}` is not static: read or write it on an object",
+            field.name()
+        ))),
+        Place::Instance(object) if object.is_null() && !field.is_static() => Err(
+            RuntimeError::new(format!("field `{}` of a null object", field.name())),
+        ),
+        Place::Static | Place::Instance(_) => Ok(()),
+    }
+}
 
-pub(super) fn static_api() -> Option<&'static StaticApi> {
-    STATIC_API
-        .get_or_init(|| {
-            let path = rt::loaded_game_assembly()?;
-            let lib = unsafe { libloading::Library::new(&path) }.ok()?;
-            let get: libloading::Symbol<StaticGetFn> =
-                unsafe { lib.get(b"il2cpp_field_static_get_value") }.ok()?;
-            let set: libloading::Symbol<StaticSetFn> =
-                unsafe { lib.get(b"il2cpp_field_static_set_value") }.ok()?;
-            let api = StaticApi {
-                get: *get,
-                set: *set,
+/// How `field`'s value is stored. A struct is accessed as its first 32-bit
+/// member.
+fn field_storage(field: &rt::Field) -> Result<Storage, RuntimeError> {
+    let il2cpp = Il2Cpp::get().ok_or_else(|| RuntimeError::new("il2cpp not loaded"))?;
+    // SAFETY: `field` is a `FieldInfo*` of the loaded runtime.
+    let field_type = unsafe { (il2cpp.api().il2cpp_field_get_type)(field.as_ptr()) };
+    match storage_of(il2cpp, field_type)? {
+        Storage::Struct => Ok(Storage::Scalar(Scalar::I32)),
+        Storage::Void => Err(RuntimeError::new("a field cannot be void")),
+        storage @ (Storage::Scalar(_) | Storage::Reference) => Ok(storage),
+    }
+}
+
+/// Reads a `T` from `field` at `place`.
+///
+/// # Safety
+/// `place` passed [`check_place`] and, for an instance, is an object of the
+/// field's class; `T` is no wider than the field.
+unsafe fn load<T: Copy>(field: &rt::Field, place: Place) -> T {
+    match place {
+        // SAFETY: the caller's contract is `Field::read`'s.
+        Place::Instance(object) => unsafe { field.read(object) },
+        // SAFETY: `check_place` made sure the field is static.
+        Place::Static => unsafe { field.read_static() },
+    }
+}
+
+/// Writes a `T` to `field` at `place`.
+///
+/// # Safety
+/// As for [`load`].
+unsafe fn store<T: Copy>(field: &rt::Field, place: Place, value: T) {
+    match place {
+        // SAFETY: the caller's contract is `Field::write`'s.
+        Place::Instance(object) => unsafe { field.write(object, value) },
+        // SAFETY: `check_place` made sure the field is static.
+        Place::Static => unsafe { field.write_static(value) },
+    }
+}
+
+fn read_field(
+    cx: &mut dyn xur_runtime::registry::Context,
+    field: &rt::Field,
+    place: Place,
+) -> Result<Value, RuntimeError> {
+    check_place(field, place)?;
+    // SAFETY (each read): `check_place` passed, the script vouches the object
+    // is an instance of the field's class, and the width read is the width
+    // the field's type is stored with.
+    match field_storage(field)? {
+        Storage::Scalar(scalar) => {
+            let bits = match scalar.width() {
+                1 => u64::from(unsafe { load::<u8>(field, place) }),
+                2 => u64::from(unsafe { load::<u16>(field, place) }),
+                4 => u64::from(unsafe { load::<u32>(field, place) }),
+                _ => unsafe { load::<u64>(field, place) },
             };
-            // The game assembly stays loaded for the process lifetime.
-            std::mem::forget(lib);
-            Some(api)
-        })
-        .as_ref()
+            Ok(scalar.decode(bits))
+        }
+        Storage::Reference => {
+            let object: rt::Object = unsafe { load(field, place) };
+            into_value(cx, XurUnityObject::from_obj(object))
+        }
+        Storage::Struct | Storage::Void => unreachable!("field_storage maps these away"),
+    }
 }
 
-// ---------------------------------------------------------------------------
-// Field read/write helpers — dispatch on the Il2Cpp element type
-// ---------------------------------------------------------------------------
-
-use rt::ElementType;
-
-pub(super) fn read_instance_field(
-    cx: &mut dyn xur_runtime::registry::Context,
-    field: &rt::Field,
-    object: rt::Object,
-) -> Result<Value, RuntimeError> {
-    let elem = field.element_type();
-    match elem {
-        ElementType::Boolean => {
-            let v: bool = unsafe { field.read(object) };
-            Ok(Value::Bool(v))
-        }
-        ElementType::I1 => {
-            let v: i8 = unsafe { field.read(object) };
-            Ok(Value::Int(v.into()))
-        }
-        ElementType::U1 => {
-            let v: u8 = unsafe { field.read(object) };
-            Ok(Value::Int(v.into()))
-        }
-        ElementType::I2 => {
-            let v: i16 = unsafe { field.read(object) };
-            Ok(Value::Int(v.into()))
-        }
-        ElementType::U2 => {
-            let v: u16 = unsafe { field.read(object) };
-            Ok(Value::Int(v.into()))
-        }
-        ElementType::I4 => {
-            let v: i32 = unsafe { field.read(object) };
-            Ok(Value::Int(v.into()))
-        }
-        ElementType::U4 => {
-            let v: u32 = unsafe { field.read(object) };
-            Ok(Value::Int(v.into()))
-        }
-        ElementType::I8 => {
-            let v: i64 = unsafe { field.read(object) };
-            Ok(Value::Int(v.into()))
-        }
-        ElementType::U8 => {
-            let v: u64 = unsafe { field.read(object) };
-            Ok(Value::Int(v.into()))
-        }
-        ElementType::R4 => {
-            let v: f32 = unsafe { field.read(object) };
-            Ok(Value::Float(v.into()))
-        }
-        ElementType::R8 => {
-            let v: f64 = unsafe { field.read(object) };
-            Ok(Value::Float(v.into()))
-        }
-        ElementType::String
-        | ElementType::Class
-        | ElementType::Object
-        | ElementType::GenericInst
-        | ElementType::SzArray => {
-            let v: rt::Object = unsafe { field.read(object) };
-            Ok(into_value(cx, XurUnityObject::from_obj(v))?)
-        }
-        ElementType::ValueType => {
-            let il2cpp_r = Il2Cpp::get().unwrap();
-            let api = il2cpp_r.api();
-            let ty = unsafe { (api.il2cpp_field_get_type)(field.as_ptr()) };
-            let class = unsafe { (api.il2cpp_type_get_class_or_element_class)(ty) };
-            if !class.is_null() && unsafe { (api.il2cpp_class_is_enum)(class) } {
-                let base_ty = unsafe { (api.il2cpp_class_enum_basetype)(class) };
-                let base_elem = unsafe { (api.il2cpp_type_get_type)(base_ty) };
-                return read_instance_field_by_elem(field, object, ElementType::from(base_elem));
+fn write_field(field: &rt::Field, place: Place, value: &Value) -> Result<(), RuntimeError> {
+    check_place(field, place)?;
+    // SAFETY (each write): as for the reads in `read_field`.
+    match field_storage(field)? {
+        Storage::Scalar(scalar) => {
+            let bits = scalar.encode(value).map_err(|e| {
+                RuntimeError::new(format!("field `{}`: {}", field.name(), e.message()))
+            })?;
+            match scalar.width() {
+                1 => unsafe { store(field, place, bits as u8) },
+                2 => unsafe { store(field, place, bits as u16) },
+                4 => unsafe { store(field, place, bits as u32) },
+                _ => unsafe { store(field, place, bits) },
             }
-            let v: i32 = unsafe { field.read(object) };
-            Ok(Value::Int(v.into()))
         }
-        _ => Err(RuntimeError::new(format!(
-            "unsupported field type (element {elem})",
-        ))),
-    }
-}
-
-pub(super) fn read_instance_field_by_elem(
-    field: &rt::Field,
-    object: rt::Object,
-    elem: ElementType,
-) -> Result<Value, RuntimeError> {
-    match elem {
-        ElementType::I1 => Ok(Value::Int(unsafe { field.read::<i8>(object) }.into())),
-        ElementType::U1 => Ok(Value::Int(unsafe { field.read::<u8>(object) }.into())),
-        ElementType::I2 => Ok(Value::Int(unsafe { field.read::<i16>(object) }.into())),
-        ElementType::U2 => Ok(Value::Int(unsafe { field.read::<u16>(object) }.into())),
-        ElementType::I4 => Ok(Value::Int(unsafe { field.read::<i32>(object) }.into())),
-        ElementType::U4 => Ok(Value::Int(unsafe { field.read::<u32>(object) }.into())),
-        ElementType::I8 => Ok(Value::Int(unsafe { field.read::<i64>(object) }.into())),
-        ElementType::U8 => Ok(Value::Int(unsafe { field.read::<u64>(object) }.into())),
-        _ => Ok(Value::Int(unsafe { field.read::<i32>(object) }.into())),
-    }
-}
-
-pub(super) fn write_instance_field(
-    field: &rt::Field,
-    object: rt::Object,
-    value: &Value,
-) -> Result<(), RuntimeError> {
-    let elem = field.element_type();
-    match (elem, value) {
-        (ElementType::Boolean, Value::Bool(v)) => unsafe { field.write(object, *v) },
-        (ElementType::I1, Value::Int(v)) => unsafe { field.write(object, v.to_i128() as i8) },
-        (ElementType::U1, Value::Int(v)) => unsafe { field.write(object, v.to_i128() as u8) },
-        (ElementType::I2, Value::Int(v)) => unsafe { field.write(object, v.to_i128() as i16) },
-        (ElementType::U2, Value::Int(v)) => unsafe { field.write(object, v.to_i128() as u16) },
-        (ElementType::I4, Value::Int(v)) => unsafe { field.write(object, v.to_i128() as i32) },
-        (ElementType::U4, Value::Int(v)) => unsafe { field.write(object, v.to_i128() as u32) },
-        (ElementType::I8, Value::Int(v)) => unsafe { field.write(object, v.to_i128() as i64) },
-        (ElementType::U8, Value::Int(v)) => unsafe { field.write(object, v.to_i128() as u64) },
-        (ElementType::R4, Value::Float(v)) => unsafe { field.write(object, v.as_f32()) },
-        (ElementType::R4, Value::Int(v)) => unsafe { field.write(object, v.as_f64() as f32) },
-        (ElementType::R8, Value::Float(v)) => unsafe { field.write(object, v.as_f64()) },
-        (ElementType::R8, Value::Int(v)) => unsafe { field.write(object, v.as_f64()) },
-        (ElementType::Boolean, Value::Int(v)) => unsafe { field.write(object, !v.is_zero()) },
-        (
-            ElementType::String
-            | ElementType::Class
-            | ElementType::Object
-            | ElementType::GenericInst
-            | ElementType::SzArray,
-            Value::Native(n),
-        ) => {
-            if let Some(obj) = n.with(|o: &XurUnityObject| o.obj()) {
-                unsafe { field.write(object, obj) };
-            } else {
+        Storage::Reference => {
+            let Value::Native(native) = value else {
                 return Err(RuntimeError::new("expected an Object"));
-            }
+            };
+            let object = native
+                .with(|o: &XurUnityObject| o.obj())
+                .ok_or_else(|| RuntimeError::new("expected an Object"))?;
+            unsafe { store(field, place, object) };
         }
-        (ElementType::ValueType, Value::Int(v)) => unsafe {
-            field.write(object, v.to_i128() as i32)
-        },
-        _ => {
-            return Err(RuntimeError::new(format!(
-                "cannot write value to field with element type {elem}",
-            )));
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn read_static_field(
-    cx: &mut dyn xur_runtime::registry::Context,
-    field: &rt::Field,
-) -> Result<Value, RuntimeError> {
-    let api = static_api()
-        .ok_or_else(|| RuntimeError::new("il2cpp_field_static_get_value not available"))?;
-
-    let elem = field.element_type();
-    match elem {
-        ElementType::Boolean => {
-            let mut v: bool = false;
-            unsafe { (api.get)(field.as_ptr(), &mut v as *mut bool as *mut c_void) };
-            Ok(Value::Bool(v))
-        }
-        ElementType::I4 | ElementType::ValueType => {
-            let mut v: i32 = 0;
-            unsafe { (api.get)(field.as_ptr(), &mut v as *mut i32 as *mut c_void) };
-            Ok(Value::Int(v.into()))
-        }
-        ElementType::U4 => {
-            let mut v: u32 = 0;
-            unsafe { (api.get)(field.as_ptr(), &mut v as *mut u32 as *mut c_void) };
-            Ok(Value::Int(v.into()))
-        }
-        ElementType::I8 => {
-            let mut v: i64 = 0;
-            unsafe { (api.get)(field.as_ptr(), &mut v as *mut i64 as *mut c_void) };
-            Ok(Value::Int(v.into()))
-        }
-        ElementType::R4 => {
-            let mut v: f32 = 0.0;
-            unsafe { (api.get)(field.as_ptr(), &mut v as *mut f32 as *mut c_void) };
-            Ok(Value::Float(v.into()))
-        }
-        ElementType::R8 => {
-            let mut v: f64 = 0.0;
-            unsafe { (api.get)(field.as_ptr(), &mut v as *mut f64 as *mut c_void) };
-            Ok(Value::Float(v.into()))
-        }
-        ElementType::String
-        | ElementType::Class
-        | ElementType::Object
-        | ElementType::GenericInst
-        | ElementType::SzArray => {
-            let mut v: *mut c_void = std::ptr::null_mut();
-            unsafe {
-                (api.get)(field.as_ptr(), &mut v as *mut *mut c_void as *mut c_void);
-            }
-            Ok(into_value(cx, XurUnityObject(v as usize))?)
-        }
-        _ => Err(RuntimeError::new(format!(
-            "unsupported static field type (element {elem})",
-        ))),
-    }
-}
-
-pub(super) fn write_static_field(field: &rt::Field, value: &Value) -> Result<(), RuntimeError> {
-    let api = static_api()
-        .ok_or_else(|| RuntimeError::new("il2cpp_field_static_set_value not available"))?;
-
-    let elem = field.element_type();
-    match (elem, value) {
-        (ElementType::Boolean, Value::Bool(v)) => unsafe {
-            (api.set)(field.as_ptr(), v as *const bool as *const c_void);
-        },
-        (ElementType::I4 | ElementType::ValueType, Value::Int(v)) => {
-            let v = v.to_i128() as i32;
-            unsafe { (api.set)(field.as_ptr(), &v as *const i32 as *const c_void) };
-        }
-        (ElementType::R4, Value::Float(v)) => {
-            let v = v.as_f32();
-            unsafe { (api.set)(field.as_ptr(), &v as *const f32 as *const c_void) };
-        }
-        (ElementType::R8, Value::Float(v)) => {
-            let v = v.as_f64();
-            unsafe { (api.set)(field.as_ptr(), &v as *const f64 as *const c_void) };
-        }
-        (
-            ElementType::String
-            | ElementType::Class
-            | ElementType::Object
-            | ElementType::GenericInst
-            | ElementType::SzArray,
-            Value::Native(n),
-        ) => {
-            if let Some(obj) = n.with(|o: &XurUnityObject| o.obj()) {
-                let ptr = obj.as_ptr();
-                unsafe { (api.set)(field.as_ptr(), &ptr as *const *mut c_void as *const c_void) };
-            } else {
-                return Err(RuntimeError::new("expected an Object"));
-            }
-        }
-        _ => {
-            return Err(RuntimeError::new(format!(
-                "cannot write value to static field with element type {elem}",
-            )));
-        }
+        Storage::Struct | Storage::Void => unreachable!("field_storage maps these away"),
     }
     Ok(())
 }
@@ -312,7 +145,7 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
                 };
                 let field = extract_field(this)?;
                 let object = extract_object(obj_val)?;
-                read_instance_field(cx, &field, object)
+                read_field(cx, &field, Place::Instance(object))
             },
         )
         .raw_method_sig(
@@ -326,7 +159,7 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
                 };
                 let field = extract_field(this)?;
                 let object = extract_object(obj_val)?;
-                write_instance_field(&field, object, value)?;
+                write_field(&field, Place::Instance(object), value)?;
                 Ok(Value::Unit)
             },
         )
@@ -338,7 +171,7 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
                     return Err(RuntimeError::new("`read_static` takes no arguments"));
                 };
                 let field = extract_field(this)?;
-                read_static_field(cx, &field)
+                read_field(cx, &field, Place::Static)
             },
         )
         .raw_method_sig(
@@ -349,7 +182,7 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
                     return Err(RuntimeError::new("`write_static` takes a value"));
                 };
                 let field = extract_field(this)?;
-                write_static_field(&field, value)?;
+                write_field(&field, Place::Static, value)?;
                 Ok(Value::Unit)
             },
         )
