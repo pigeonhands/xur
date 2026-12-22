@@ -1,7 +1,7 @@
 use std::ffi::{CStr, c_void};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use xur_resolve::Program;
@@ -23,21 +23,38 @@ const LOG_PATH: &str = match LOG_PATH_C.to_str() {
     Err(_) => panic!("the log path is not UTF-8"),
 };
 
+/// The log file, opened for appending on first use and kept open.
+static LOG_FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
+
+/// Empties the log file, so it holds this run only.
 fn init_logging() {
     let _ = std::fs::write(LOG_PATH, b"");
 }
 
+/// Writes one line to the log file and to stderr.
 fn log(msg: std::fmt::Arguments<'_>) {
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(LOG_PATH)
-    {
-        let _ = writeln!(f, "[xur-stub] {msg}");
-    }
-    tracing::info!("{msg}");
     eprintln!("[xur-stub] {msg}");
+    let mut file = LOG_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    if file.is_none() {
+        *file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(LOG_PATH)
+            .ok();
+    }
+    if let Some(file) = file.as_mut() {
+        let _ = writeln!(file, "[xur-stub] {msg}");
+    }
+}
+
+/// Reports an error nothing can return to its caller (a hook's or a queued
+/// callback's): a line in the stub log, which needs no set-up to be seen, and
+/// a `tracing` error event for a subscriber the script installed.
+#[cfg_attr(not(feature = "hooking"), allow(dead_code))]
+pub(crate) fn log_error(msg: std::fmt::Arguments<'_>) {
+    log(format_args!("error: {msg}"));
+    tracing::error!("{msg}");
 }
 
 /// Compiled script ready to run.

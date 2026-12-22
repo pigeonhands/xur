@@ -286,7 +286,7 @@ impl ScriptHook {
         {
             Ok(value) => value,
             Err(e) => {
-                tracing::error!("hook error: {}", e.message());
+                crate::log_error(format_args!("hook error: {}", e.message()));
                 return hooking::DispatchResult::Passthrough;
             }
         };
@@ -390,14 +390,14 @@ pub(super) fn write_arg_to_regs(regs: &hooking::SavedRegs, param: &rt::GenericPa
             }
             _ => {}
         },
-        rt::ParamSlot::Stack { offset } => tracing::error!(
+        rt::ParamSlot::Stack { offset } => crate::log_error(format_args!(
             "parameter `{}` is passed on the stack (offset {offset}): not rewritten",
             param.name
-        ),
-        other => tracing::error!(
+        )),
+        other => crate::log_error(format_args!(
             "parameter `{}` is passed in an unsupported slot ({other:?}): not rewritten",
             param.name
-        ),
+        )),
     }
 }
 
@@ -478,7 +478,7 @@ pub(super) fn interpret_hook_result(
     let override_with = |value: Value| match value_to_return(value, return_element) {
         Ok(value) => value.into_dispatch(),
         Err(why) => {
-            tracing::error!("hook override: {why}");
+            crate::log_error(format_args!("hook override: {why}"));
             pass_through()
         }
     };

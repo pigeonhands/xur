@@ -12,32 +12,29 @@
 //! });
 //! ```
 
-use xur_runtime::marshal::{Dyn, Raise, XurFn, desc};
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{RunResult, RuntimeError};
+use xur_runtime::{RunResult, Value};
 
-/// Queues `callback` to run on Unity's main thread and returns at once. An
-/// error the callback raises is logged.
-fn dispatch(callback: XurFn<fn()>) -> Raise<()> {
-    hao_il2cpp_unity::dispatch::queue(move || {
-        if let Err(e) = callback.call() {
-            tracing::error!("il2cpp dispatch callback error: {}", e.message());
-        }
-    })
-    .map_err(|e| RuntimeError::new(e.to_string()))
-    .into()
-}
+use crate::stub::main_thread::{self, MainThread};
 
-/// Runs `callback` on Unity's main thread, waits for it, and returns its result.
-fn dispatch_call(callback: XurFn<fn() -> Dyn<desc::T>>) -> Raise<Dyn<desc::T>> {
-    let result: RunResult<_> =
-        hao_il2cpp_unity::dispatch::call(move || callback.call().map(|value| value.0))
-            .map_err(|e| RuntimeError::new(e.to_string()))
-            .and_then(|result| result);
-    result.map(Dyn::new).into()
+/// Unity's main thread, which runs the queue once a frame.
+struct UnityMainThread;
+
+impl MainThread for UnityMainThread {
+    const ENGINE: &'static str = "il2cpp";
+    type Error = hao_il2cpp_runtime::Error;
+
+    fn queue(job: impl FnOnce() + Send + 'static) -> Result<(), Self::Error> {
+        hao_il2cpp_unity::dispatch::queue(job)
+    }
+
+    fn call(
+        job: impl FnOnce() -> RunResult<Value> + Send + 'static,
+    ) -> Result<RunResult<Value>, Self::Error> {
+        hao_il2cpp_unity::dispatch::call(job)
+    }
 }
 
 pub(super) fn register(m: &mut ModuleBuilder<'_>) {
-    m.named_function("dispatch", &["callback"], dispatch);
-    m.named_function("dispatch_call", &["callback"], dispatch_call);
+    main_thread::register::<UnityMainThread>(m);
 }

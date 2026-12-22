@@ -260,7 +260,9 @@ fn int_value(value: &Value) -> Option<IntValue> {
         Value::Ptr(p) => IntValue::from(p as usize as u64),
         Value::Void | Value::F32(_) | Value::F64(_) | Value::Struct(_) => return None,
         ref other => {
-            tracing::error!("native value {other:?} is of no known kind, so not an integer");
+            crate::log_error(format_args!(
+                "native value {other:?} is of no known kind, so not an integer"
+            ));
             return None;
         }
     })
@@ -444,7 +446,7 @@ impl DeclaredHook {
         let result = match self.callback.call(&inputs) {
             Ok(result) => result,
             Err(e) => {
-                tracing::error!("hook callback error: {}", e.message());
+                crate::log_error(format_args!("hook callback error: {}", e.message()));
                 return call.call_original();
             }
         };
@@ -470,7 +472,7 @@ impl DeclaredHook {
                     })
                     .collect();
                 call.call_original_with(&rewritten).unwrap_or_else(|e| {
-                    tracing::error!("hook_args: calling the original failed: {e}");
+                    crate::log_error(format_args!("hook_args: calling the original failed: {e}"));
                     call.call_original()
                 })
             }
@@ -490,9 +492,9 @@ impl DeclaredHook {
             Some(value) => {
                 let native = self.ret.to_native(cx, value);
                 if native.is_none() {
-                    tracing::error!(
+                    crate::log_error(format_args!(
                         "hook callback returned a value not of the declared return type"
-                    );
+                    ));
                 }
                 native
             }

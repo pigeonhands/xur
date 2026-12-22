@@ -219,7 +219,7 @@ fn run_frames(draw: &XurFn<fn(EguiCtx)>) -> RunResult<()> {
 
         if let Err(error) = draw.call(EguiCtx::from_ctx(&ctx)) {
             let message = draw.describe_error(&error);
-            tracing::error!("draw error: {message}");
+            crate::log_error(format_args!("draw error: {message}"));
             hao_egui::Window::new("xur error").show(&ctx, |ui| {
                 ui.colored_label(hao_egui::Color32::RED, format!("draw error: {message}"));
             });

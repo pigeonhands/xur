@@ -6,6 +6,8 @@ mod godot;
 pub(crate) mod hooking;
 #[cfg(feature = "il2cpp-runtime")]
 pub(crate) mod il2cpp;
+#[cfg(any(feature = "godot", feature = "il2cpp-unity"))]
+mod main_thread;
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 mod managed;
 #[cfg(feature = "mono")]

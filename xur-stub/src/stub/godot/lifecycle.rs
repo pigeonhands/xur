@@ -40,7 +40,10 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
 
         hao_godot::lifecycle::on_process(move || {
             if let Err(e) = handle.call_closure(&callback, &[]) {
-                tracing::error!("godot on_process callback error: {}", e.message());
+                crate::log_error(format_args!(
+                    "godot on_process callback error: {}",
+                    e.message()
+                ));
             }
         });
         Ok(Value::Unit)

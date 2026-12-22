@@ -57,7 +57,7 @@ fn init_early() {
     let overlay = match runga::init() {
         Ok(overlay) => overlay,
         Err(e) => {
-            tracing::error!("overlay::egui: runga::init failed: {e}");
+            crate::log_error(format_args!("overlay::egui: runga::init failed: {e}"));
             return;
         }
     };
@@ -194,7 +194,7 @@ fn run_frames(draw: &XurFn<fn(EguiCtx)>) -> RunResult<()> {
 
 /// Log a script error and show it in an egui window on the overlay.
 fn show_script_error(ctx: &egui::Context, what: &str, message: &str) {
-    tracing::error!("{what}: {message}");
+    crate::log_error(format_args!("{what}: {message}"));
     egui::Window::new("xur error").show(ctx, |ui| {
         ui.colored_label(egui::Color32::RED, format!("{what}: {message}"));
     });

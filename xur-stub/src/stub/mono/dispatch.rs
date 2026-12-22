@@ -16,36 +16,79 @@
 //! on the main thread — typically a hook on a method the game calls every
 //! frame (the RoR2 trainer drains from its `GenericSkill.CanExecute` hook).
 
-use std::sync::Mutex;
+//!
+//! A callback that raises is logged and one that panics is caught, and the
+//! rest of the batch still runs.
 
-use xur_runtime::marshal::XurFn;
+use hao_runtime::dispatch::MainThreadQueue;
+use xur_runtime::RuntimeError;
+use xur_runtime::marshal::{Raise, XurFn};
 use xur_runtime::registry::ModuleBuilder;
 
-/// Closures queued by `dispatch`, run and cleared by `drain`. `FnOnce + Send`
-/// so a render-thread caller can hand work to the main thread.
-static QUEUE: Mutex<Vec<Box<dyn FnOnce() + Send>>> = Mutex::new(Vec::new());
+/// Closures queued by `dispatch`, run by `drain`.
+static QUEUE: MainThreadQueue = MainThreadQueue::new();
 
 /// Queues `callback` for the next `drain`. An error it raises is logged.
-fn dispatch(callback: XurFn<fn()>) {
-    QUEUE.lock().unwrap().push(Box::new(move || {
-        if let Err(e) = callback.call() {
-            tracing::error!("mono dispatch callback error: {}", e.message());
-        }
-    }));
+fn dispatch(callback: XurFn<fn()>) -> Raise<()> {
+    // The script's own `drain` calls are what runs the queue, so work is
+    // accepted before the first of them.
+    QUEUE.mark_pump_installed();
+    QUEUE
+        .queue(move || {
+            if let Err(e) = callback.call() {
+                crate::log_error(format_args!(
+                    "mono dispatch callback error: {}",
+                    e.message()
+                ));
+            }
+        })
+        .map_err(|e| RuntimeError::new(e.to_string()))
+        .into()
 }
 
-/// Runs everything queued so far on the calling thread.
+/// Runs everything queued so far on the calling thread. A callback that
+/// queues more work leaves it for the next drain.
 fn drain() {
-    // Take the queue under the lock, then release it before running the
-    // callbacks so a callback that enqueues more work (for the next drain)
-    // doesn't deadlock.
-    let pending: Vec<Box<dyn FnOnce() + Send>> = std::mem::take(&mut *QUEUE.lock().unwrap());
-    for cb in pending {
-        cb();
-    }
+    QUEUE.run_pending();
 }
 
 pub(super) fn register(m: &mut ModuleBuilder<'_>) {
     m.named_function("dispatch", &["callback"], dispatch);
     m.named_function("drain", &[], drain);
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::stub::native_hook::test_scripts::{load, run_main_text};
+
+    #[test]
+    fn a_callback_that_fails_does_not_lose_the_rest_of_the_batch() {
+        let marker = format!("mono-dispatch-test-{}", std::process::id());
+        let vm = load(&format!(
+            r#"
+use std::stub::mono;
+
+fn main() -> str {{
+    let seen = [];
+    mono::dispatch(|| {{ seen.push("first"); }});
+    mono::dispatch(|| {{
+        let missing: Option<str> = None;
+        seen.push(missing.expect("{marker}"));
+    }});
+    mono::dispatch(|| {{ seen.push("third"); }});
+    mono::drain();
+    // Work queued by a drained callback waits for the next drain.
+    mono::dispatch(|| {{ mono::dispatch(|| {{ seen.push("nested"); }}); }});
+    mono::drain();
+    seen.push("drained");
+    mono::drain();
+    seen.join(" ")
+}}
+"#
+        ));
+        assert_eq!(run_main_text(&vm), "first third drained nested");
+        // The failed callback's error is in the stub log.
+        let log = std::fs::read_to_string(crate::LOG_PATH).unwrap();
+        assert!(log.contains(&marker), "no {marker} in the log");
+    }
 }

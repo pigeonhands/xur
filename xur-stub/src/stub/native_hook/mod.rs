@@ -296,7 +296,9 @@ fn dispatch(entry: &HookEntry, call: &hooking::Call<'_>) -> hooking::Outcome {
                 .map(|s| (*s).to_string())
                 .or_else(|| e.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "<non-string panic>".to_string());
-            tracing::error!("hook dispatch panicked ({msg}); passing through");
+            crate::log_error(format_args!(
+                "hook dispatch panicked ({msg}); passing through"
+            ));
             hooking::Outcome::Passthrough
         })
 }
@@ -318,7 +320,7 @@ fn dispatch_inner(entry: &HookEntry, call: &hooking::Call<'_>) -> hooking::Outco
             match callback.call(&args) {
                 Ok(val) => to_outcome(val, callback.cx().lang()),
                 Err(e) => {
-                    tracing::error!("hook callback error: {}", e.message());
+                    crate::log_error(format_args!("hook callback error: {}", e.message()));
                     hooking::Outcome::Passthrough
                 }
             }
@@ -338,7 +340,9 @@ fn dispatch_inner(entry: &HookEntry, call: &hooking::Call<'_>) -> hooking::Outco
                     };
                     marshal_out(arg_kinds, &call_args, &rets, call, callback.cx());
                 }
-                Err(e) => tracing::error!("hook_args callback error: {}", e.message()),
+                Err(e) => {
+                    crate::log_error(format_args!("hook_args callback error: {}", e.message()))
+                }
             }
             hooking::Outcome::Passthrough
         }
