@@ -16,6 +16,7 @@ mod callbacks;
 mod cycles;
 mod imports;
 mod int_literals;
+mod poisoned_locks;
 mod repr_casts;
 mod try_operator;
 mod typed_lets;

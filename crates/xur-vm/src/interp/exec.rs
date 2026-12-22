@@ -499,7 +499,7 @@ impl Interp<'_> {
     pub(crate) fn is_list(&self, value: &Value, len: u32, at_least: bool) -> bool {
         match value {
             Value::List(list) => {
-                let list = list.lock().unwrap();
+                let list = lock(list);
                 if at_least {
                     list.len() >= len as usize
                 } else {
@@ -554,7 +554,7 @@ impl Interp<'_> {
         let element = match value {
             Value::Tuple(items) => items.get(index).cloned(),
             Value::Adt(adt) => adt.fields.get(index).cloned(),
-            Value::List(list) => list.lock().unwrap().get(index).cloned(),
+            Value::List(list) => lock(list).get(index).cloned(),
             _ => None,
         };
         element.ok_or_else(|| RuntimeError::new(format!("no field {index}")))
