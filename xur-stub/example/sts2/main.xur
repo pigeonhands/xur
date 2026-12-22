@@ -294,7 +294,7 @@ fn stub_main() {
                     }
                 }
                 Tab::Gold   => { draw::draw_gold(win, g, state); }
-                Tab::Player => { draw::draw_player(win, g); }
+                Tab::Player => { draw::draw_player(win, g, state); }
                 Tab::Relics => {
                     match t.relics {
                         Some(rh) => {

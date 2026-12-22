@@ -44,6 +44,12 @@ pub struct Combat {
     lose_hp_body: cell::Cell<i64>
     damage_block_body: cell::Cell<i64>
     check_body: cell::Cell<i64>
+    // Turn-start energy reset (PlayerCombatState.ResetEnergy), hooked for
+    // "refill energy each turn", and the Player -> PlayerCombatState getter the
+    // hook uses to find the state to refill.
+    reset_energy_raw: coreclr::MethodPtr
+    reset_energy_body: cell::Cell<i64>
+    get_player_combat_state: coreclr::MethodPtr
 }
 
 pub struct CardHelper {
@@ -133,7 +139,10 @@ pub struct CatalogRelic {
 pub struct UiState {
     tab: cell::Cell<Tab>
     gold_amount: cell::Cell<i32>
+    // Combat/Player tabs: the max-energy value the slider sets.
     energy_amount: cell::Cell<i32>
+    // Combat tab: top energy up to max at the start of every player turn.
+    refill_energy: cell::Cell<bool>
     auto_draw: cell::Cell<bool>
     player_addr: cell::Cell<i64>
     portraits: map
@@ -269,6 +278,8 @@ impl Combat {
         let damage_block_raw = rt.method(asm, creature_t, "DamageBlockInternal")?;
         let cm_t = "MegaCrit.Sts2.Core.Combat.CombatManager";
         let check_raw = rt.find_method(asm, cm_t, "CheckForEmptyHand", 3)?;
+        let reset_energy_raw = rt.method(asm, pcs_t, "ResetEnergy")?;
+        let get_player_combat_state = rt.method(asm, "MegaCrit.Sts2.Core.Entities.Players.Player", "get_PlayerCombatState")?;
 
         Ok(Combat {
             get_energy, get_pcs_max_energy, get_stars,
@@ -280,6 +291,9 @@ impl Combat {
             lose_hp_body: cell::new(0),
             damage_block_body: cell::new(0),
             check_body: cell::new(0),
+            reset_energy_raw,
+            reset_energy_body: cell::new(0),
+            get_player_combat_state,
         })
     }
 
@@ -357,6 +371,40 @@ impl Combat {
                                     }
                                 });
                             }
+                        }
+                        None
+                    });
+                });
+            }
+        }
+
+        // Refill energy each turn: ResetEnergy runs at the start of the player's
+        // turn and sets energy to its base. A pre-hook can't override that (the
+        // original runs after it), so the hook dispatches the refill instead; the
+        // dispatch drains after ResetEnergy has returned, so max energy wins. The
+        // player's state is re-read from the tracked player address rather than
+        // taken from the hook's `this`, so the hook needs no argument marshalling.
+        if let Some(re) = self.reset_energy_raw.resolve_jit_body() {
+            if re.looks_jitted() && re.address() != self.reset_energy_body.get() {
+                self.reset_energy_body.set(re.address());
+                let prologue = disasm_prologue(re);
+                log::info(fmt::format("refill: hooking ResetEnergy at 0x{:x} insns=[{}]", re.address(), prologue));
+                let refill = state.refill_energy;
+                let player_addr = state.player_addr;
+                let get_pcs = self.get_player_combat_state;
+                let get_max = self.get_pcs_max_energy;
+                let set_energy = self.set_energy;
+                godot::dispatch(|| {
+                    re.hook(|_this| {
+                        if refill.get() && player_addr.get() != 0 {
+                            let player = coreclr::from_address(player_addr.get());
+                            godot::dispatch(|| {
+                                if !obj_ok("refill/player", player) { return; }
+                                let pcs = get_pcs.call_ptr(player);
+                                if !obj_ok("refill/pcs", pcs) { return; }
+                                let max = get_max.call(pcs);
+                                if max > 0 { set_energy.call(pcs, max); }
+                            });
                         }
                         None
                     });
@@ -678,6 +726,7 @@ impl UiState {
             tab: cell::new(Tab::Combat),
             gold_amount: cell::new(9999),
             energy_amount: cell::new(10),
+            refill_energy: cell::new(false),
             auto_draw: cell::new(false),
             player_addr: cell::new(0),
             portraits: #{},

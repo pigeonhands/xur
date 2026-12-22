@@ -85,6 +85,12 @@ pub fn draw_combat(ui: gui::Ui, game: proxies::GameState, combat: proxies::Comba
                 if row.button("+5 Energy") { combat.add_energy(pcs, 5); }
                 if row.button("+99 Energy") { combat.add_energy(pcs, 99); }
             });
+            draw_max_energy_setter(ui, game, state);
+            let refill = state.refill_energy.get();
+            let new_refill = ui.checkbox(refill, "Refill energy each turn");
+            if new_refill != refill {
+                state.refill_energy.set(new_refill);
+            }
 
             ui.horizontal(|row| {
                 if row.button("+10 Stars") { combat.add_stars(pcs, 10); }
@@ -201,18 +207,25 @@ pub fn draw_gold(ui: gui::Ui, game: proxies::GameState, state: proxies::UiState)
     }
 }
 
-pub fn draw_player(ui: gui::Ui, game: proxies::GameState) {
+pub fn draw_player(ui: gui::Ui, game: proxies::GameState, state: proxies::UiState) {
     match game.max_energy() {
         Ok(me) => {
             ui.label(fmt::format("Max Energy: {}", me));
-            ui.horizontal(|row| {
-                if row.button("Set 5") { game.set_max_energy_to(5); }
-                if row.button("Set 10") { game.set_max_energy_to(10); }
-                if row.button("Set 99") { game.set_max_energy_to(99); }
-            });
+            draw_max_energy_setter(ui, game, state);
         }
         Err(e) => { ui.small(fmt::format("energy error: {}", e)); }
     }
+}
+
+// Max-energy slider + Set. Player.MaxEnergy is the base the combat value is
+// derived from (PlayerCombatState.MaxEnergy = Hook.ModifyMaxEnergy(it)), so
+// setting it takes effect immediately, in or out of combat.
+fn draw_max_energy_setter(ui: gui::Ui, game: proxies::GameState, state: proxies::UiState) {
+    ui.horizontal(|row| {
+        let amount = row.slider_int("Max energy", state.energy_amount.get(), 1, 99);
+        state.energy_amount.set(amount);
+        if row.button("Set") { game.set_max_energy_to(amount); }
+    });
 }
 
 fn request_relic_icon(rc: catalog::RelicCatalog, relic: proxies::CatalogRelic, state: proxies::UiState) {
