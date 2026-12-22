@@ -20,9 +20,10 @@ use std::sync::{Arc, Mutex};
 use facet::Facet;
 use hao::dotnet::il::{Instruction, OpCode, instruction_offsets};
 use hao_vm::{Ctx, Emulator, Step, Vm, builtin_step};
-use xur_runtime::XurFn;
 use xur_runtime::registry::ModuleBuilder;
+use xur_runtime::{Raise, XurFn};
 
+use super::step::in_range;
 use super::{VmValue, project, value_of};
 use xur_runtime::lock;
 
@@ -77,6 +78,8 @@ struct OpState {
     args: Vec<VmValue>,
     locals: Vec<VmValue>,
     stack: Vec<VmValue>,
+    /// How many instructions the body has.
+    instructions: usize,
     set_args: Vec<(usize, VmValue)>,
     set_locals: Vec<(usize, VmValue)>,
 }
@@ -146,6 +149,7 @@ fn run_override(
         args: emu.args().iter().cloned().map(project).collect(),
         locals: emu.locals().iter().cloned().map(project).collect(),
         stack: emu.stack.iter().cloned().map(project).collect(),
+        instructions: ctx.code.len(),
         set_args: Vec::new(),
         set_locals: Vec::new(),
     };
@@ -172,7 +176,14 @@ fn run_override(
     }
     match &outcome.0 {
         StepKind::Advance => Step::Advance,
-        StepKind::Jump(n) => Step::Jump(*n),
+        // An `OpStep` can outlive the `Op` that checked it.
+        StepKind::Jump(n) => match in_range("instruction", *n, ctx.code.len(), "the body has") {
+            Ok(()) => Step::Jump(*n),
+            Err(e) => {
+                *error.borrow_mut() = Some(e.to_string());
+                Step::Bail
+            }
+        },
         StepKind::Return(v) => Step::Return(value_of(v)),
         StepKind::Bail => Step::Bail,
         StepKind::Default => unreachable!("handled above"),
@@ -264,22 +275,33 @@ pub(super) fn register(vm: &mut ModuleBuilder<'_>) {
         .named_method(
             "set_arg",
             &["index", "value"],
-            |o: &Op, i: usize, v: VmValue| {
-                lock(&o.0).set_args.push((i, v));
+            |o: &Op, i: usize, v: VmValue| -> Raise<()> {
+                let mut state = lock(&o.0);
+                Raise(
+                    in_range("argument", i, state.args.len(), "the frame has")
+                        .map(|()| state.set_args.push((i, v))),
+                )
             },
         )
         .named_method(
             "set_local",
             &["index", "value"],
-            |o: &Op, i: usize, v: VmValue| {
-                lock(&o.0).set_locals.push((i, v));
+            |o: &Op, i: usize, v: VmValue| -> Raise<()> {
+                let mut state = lock(&o.0);
+                Raise(
+                    in_range("local", i, state.locals.len(), "the frame has")
+                        .map(|()| state.set_locals.push((i, v))),
+                )
             },
         )
         // Fall through to the next instruction.
         .method("advance", |_o: &Op| OpStep(StepKind::Advance))
         // Jump to an absolute instruction index.
-        .named_method("jump", &["index"], |_o: &Op, i: usize| {
-            OpStep(StepKind::Jump(i))
+        .named_method("jump", &["index"], |o: &Op, i: usize| -> Raise<OpStep> {
+            Raise(
+                in_range("instruction", i, lock(&o.0).instructions, "the body has")
+                    .map(|()| OpStep(StepKind::Jump(i))),
+            )
         })
         // Return `value` from the method.
         .named_method("ret", &["value"], |_o: &Op, v: VmValue| {

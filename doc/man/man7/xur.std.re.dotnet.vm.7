@@ -612,6 +612,9 @@ if empty), or push a value.
 .TQ
 .B set_local(index: usize, value: Value)
 Change an argument or local.
+An index the frame doesn't have raises an error, as does a
+.B jump
+to an instruction the body doesn't have.
 .TP
 .B advance() -> OpStep
 .TQ
@@ -658,11 +661,13 @@ The frame's arguments (the receiver first), locals, and stack (bottom first).
 .TQ
 .B set_stack(index: usize, value: Value)
 Change an argument, local or stack slot.
+An index the frame doesn't have raises an error.
 .TP
 .B jump(index: usize)
 Go to instruction
 .I index
 next, instead of running this one.
+An index past the body's last instruction raises an error.
 .TP
 .B stop()
 End the run.

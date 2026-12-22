@@ -150,3 +150,60 @@ fn main() -> Result<()> {
         "Some(OpCode::Ldc_I4_2)\nSome(OpCode::Add)\nOk(Value::I32(5))\nOk(Value::I32(5))\ntrue\n"
     );
 }
+
+/// Runs `2 + 3` under `options` (a script expression) and prints the result.
+fn add_under(options: &str) -> String {
+    common::output(&format!(
+        r#"use std::io;
+use std::re::dotnet;
+use std::re::dotnet::{{vm, OpCode}};
+fn main() -> Result<()> {{
+    let add = {{ let e = dotnet::il::emitter(); e.ldc_i4(2); e.ldc_i4(3); e.op(OpCode::Add); e.ret(); e.finish() }};
+    io::println("{{}}", vm::eval_with(add, [], {options}));
+    Ok(())
+}}"#
+    ))
+}
+
+#[test]
+fn a_step_callback_cannot_change_a_slot_the_frame_does_not_have() {
+    assert_eq!(
+        add_under("vm::options().on_step(|f| f.set_local(99, vm::Value::I32(1)))"),
+        "Err(\"on_step: no local 99: the frame has 0\")\n"
+    );
+    assert_eq!(
+        add_under("vm::options().on_step(|f| f.set_arg(3, vm::Value::I32(1)))"),
+        "Err(\"on_step: no argument 3: the frame has 0\")\n"
+    );
+    assert_eq!(
+        add_under("vm::options().on_step(|f| f.set_stack(7, vm::Value::I32(1)))"),
+        "Err(\"on_step: no stack slot 7: the stack holds 0\")\n"
+    );
+    assert_eq!(
+        add_under("vm::options().on_step(|f| f.jump(1000))"),
+        "Err(\"on_step: no instruction 1000: the body has 4\")\n"
+    );
+}
+
+#[test]
+fn an_override_cannot_change_a_slot_or_jump_outside_the_body() {
+    let machine = |body: &str| {
+        format!("vm::options().machine(vm::machine().override_op(OpCode::Add, |op| {body}))")
+    };
+    assert_eq!(
+        add_under(&machine(
+            "{ op.set_local(99, vm::Value::I32(1)); op.advance() }"
+        )),
+        "Err(\"override_op: no local 99: the frame has 0\")\n"
+    );
+    assert_eq!(
+        add_under(&machine(
+            "{ op.set_arg(3, vm::Value::I32(1)); op.advance() }"
+        )),
+        "Err(\"override_op: no argument 3: the frame has 0\")\n"
+    );
+    assert_eq!(
+        add_under(&machine("op.jump(1000)")),
+        "Err(\"override_op: no instruction 1000: the body has 4\")\n"
+    );
+}

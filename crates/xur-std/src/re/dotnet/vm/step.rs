@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use facet::Facet;
 use hao::dotnet::il::instruction_offsets;
 use hao_vm::{DebugAction, DebugHook};
-use xur_runtime::XurFn;
 use xur_runtime::registry::ModuleBuilder;
+use xur_runtime::{Raise, RunResult, RuntimeError, XurFn};
 
 use super::{VmValue, project, value_of};
 use xur_runtime::lock;
@@ -32,6 +32,8 @@ struct FrameState {
     args: Vec<VmValue>,
     locals: Vec<VmValue>,
     stack: Vec<VmValue>,
+    /// How many instructions the body has.
+    instructions: usize,
     set_args: Vec<(usize, VmValue)>,
     set_locals: Vec<(usize, VmValue)>,
     set_stack: Vec<(usize, VmValue)>,
@@ -74,6 +76,7 @@ impl DebugHook for Stepper<'_> {
             args: frame.emu.args().iter().cloned().map(project).collect(),
             locals: frame.emu.locals().iter().cloned().map(project).collect(),
             stack: frame.emu.stack.iter().cloned().map(project).collect(),
+            instructions: frame.body.instructions.len(),
             ..FrameState::default()
         };
         let shared = Frame(Arc::new(Mutex::new(state)));
@@ -103,6 +106,19 @@ impl DebugHook for Stepper<'_> {
     }
 }
 
+/// An error unless `index` is one of the `count` things of this `kind` (an
+/// argument, a local, ...): a change to a slot that isn't there would
+/// otherwise be dropped without a word.
+pub(super) fn in_range(kind: &str, index: usize, count: usize, has: &str) -> RunResult<()> {
+    if index < count {
+        Ok(())
+    } else {
+        Err(RuntimeError::new(format!(
+            "no {kind} {index}: {has} {count}"
+        )))
+    }
+}
+
 fn values(list: &[VmValue]) -> Vec<VmValue> {
     list.to_vec()
 }
@@ -126,27 +142,43 @@ pub(super) fn register(vm: &mut ModuleBuilder<'_>) {
         .named_method(
             "set_arg",
             &["index", "value"],
-            |f: &Frame, i: usize, v: VmValue| {
-                lock(&f.0).set_args.push((i, v));
+            |f: &Frame, i: usize, v: VmValue| -> Raise<()> {
+                let mut state = lock(&f.0);
+                Raise(
+                    in_range("argument", i, state.args.len(), "the frame has")
+                        .map(|()| state.set_args.push((i, v))),
+                )
             },
         )
         .named_method(
             "set_local",
             &["index", "value"],
-            |f: &Frame, i: usize, v: VmValue| {
-                lock(&f.0).set_locals.push((i, v));
+            |f: &Frame, i: usize, v: VmValue| -> Raise<()> {
+                let mut state = lock(&f.0);
+                Raise(
+                    in_range("local", i, state.locals.len(), "the frame has")
+                        .map(|()| state.set_locals.push((i, v))),
+                )
             },
         )
         .named_method(
             "set_stack",
             &["index", "value"],
-            |f: &Frame, i: usize, v: VmValue| {
-                lock(&f.0).set_stack.push((i, v));
+            |f: &Frame, i: usize, v: VmValue| -> Raise<()> {
+                let mut state = lock(&f.0);
+                Raise(
+                    in_range("stack slot", i, state.stack.len(), "the stack holds")
+                        .map(|()| state.set_stack.push((i, v))),
+                )
             },
         )
         // Go to instruction `index` next (instead of running this one).
-        .named_method("jump", &["index"], |f: &Frame, i: usize| {
-            lock(&f.0).jump = Some(i);
+        .named_method("jump", &["index"], |f: &Frame, i: usize| -> Raise<()> {
+            let mut state = lock(&f.0);
+            Raise(
+                in_range("instruction", i, state.instructions, "the body has")
+                    .map(|()| state.jump = Some(i)),
+            )
         })
         // End the run (run_method_with gives "stopped by the debugger").
         .method("stop", |f: &Frame| {

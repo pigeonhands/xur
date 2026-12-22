@@ -134,6 +134,9 @@ struct Live {
     /// The stack as the hook found it, to undo a `run_default` the hook then
     /// overrides with its own answer.
     snapshot: Option<Vec<Value>>,
+    /// Set while `run_default` is inside the default handler, which then
+    /// holds the call exclusively.
+    running: bool,
     /// The default's real answer, once `run_default` ran.
     ran: Option<Intrinsic>,
     /// What that answer gives the call, projected for the script.
@@ -171,26 +174,36 @@ fn run_default(id: u64) -> RunResult<Answer> {
     // What the default needs, copied out so the slot isn't borrowed while it
     // runs; `None` when it already ran for this call.
     let todo = LIVE.with(|live| {
-        let live = live.borrow();
-        let slot = live.iter().rev().find(|l| l.id == id)?;
-        Some(slot.ran.is_none().then_some((
+        let mut live = live.borrow_mut();
+        let slot = live.iter_mut().rev().find(|l| l.id == id)?;
+        if slot.running {
+            return Some(Err(RuntimeError::new(
+                "run_default: the default for this call is still running",
+            )));
+        }
+        let todo = slot.ran.is_none().then_some((
             slot.call,
             slot.default,
             slot.method,
             slot.construct,
             slot.field,
-        )))
+        ));
+        slot.running = todo.is_some();
+        Some(Ok(todo))
     });
     let Some(todo) = todo else {
         return Err(outside());
     };
+    let todo = todo?;
     if let Some((call, default, method, construct, field)) = todo {
         // SAFETY: the slot exists only while the hook for this call runs, on
         // this thread (`hooked_call`/`static_field` push it before calling the
         // script and `LiveGuard` pops it when the hook returns), and the
         // `IntrinsicCall` and `DefaultIntrinsics` it points to outlive that
         // hook. `hooked_call` doesn't touch its `IntrinsicCall` while the
-        // script runs, so this is the only access.
+        // script runs, and `running` turns away a second `run_default` for
+        // the same call made from code the default itself runs, so this is
+        // the only access.
         let default = unsafe { &*default };
         let (snapshot, answer, value) = match (method, field) {
             (Some(method), _) => {
@@ -223,6 +236,7 @@ fn run_default(id: u64) -> RunResult<Answer> {
         };
         LIVE.with(|live| {
             if let Some(slot) = live.borrow_mut().iter_mut().rev().find(|l| l.id == id) {
+                slot.running = false;
                 slot.snapshot = snapshot;
                 slot.ran = Some(answer);
                 slot.ran_value = value;
@@ -275,6 +289,7 @@ impl ScriptIntrinsics<'_> {
                 field: None,
                 default: (self.default as *const DefaultIntrinsics<'_>).cast(),
                 snapshot: None,
+                running: false,
                 ran: None,
                 ran_value: None,
             })
@@ -366,6 +381,7 @@ impl Intrinsics for ScriptIntrinsics<'_> {
                 field: Some(field),
                 default: (self.default as *const DefaultIntrinsics<'_>).cast(),
                 snapshot: None,
+                running: false,
                 ran: None,
                 ran_value: None,
             })
