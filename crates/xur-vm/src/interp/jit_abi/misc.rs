@@ -79,6 +79,12 @@ pub(super) extern "C" fn enter(interp: *mut u8, err_out: *mut u8) -> u8 {
         // SAFETY: the VM passes a live `*mut Interp`, not otherwise borrowed
         // during the compiled call.
         let interp = unsafe { &mut *(interp as *mut Interp) };
+        // As the interpreter does on entering a function.
+        if let Err(stopped) = interp.poll_interrupt() {
+            // SAFETY: as for the depth error below.
+            unsafe { (err_out as *mut RunResult<Value>).write(Err(stopped)) };
+            return 0;
+        }
         let max_call_depth = interp.shared.max_call_depth;
         if interp.depth >= max_call_depth {
             // SAFETY: `err_out` is the result slot; the compiled code returns at
@@ -93,6 +99,21 @@ pub(super) extern "C" fn enter(interp: *mut u8, err_out: *mut u8) -> u8 {
             1
         }
     })
+}
+
+/// The address of the byte that is non-zero once the program has been asked
+/// to stop. It is the VM's, so it outlives every call into compiled code.
+pub(super) extern "C" fn interrupt_flag(interp: *mut u8) -> *const u8 {
+    // SAFETY: the VM passes a live `*mut Interp`; only shared access is taken.
+    let interp = unsafe { &*(interp as *const Interp) };
+    interp.interrupted.as_ptr().cast_const().cast()
+}
+
+/// Raises the error of a program that was asked to stop.
+pub(super) extern "C" fn interrupted(out: *mut u8) {
+    // SAFETY: `out` is the result slot; the compiled code leaves right after,
+    // so it is written exactly once.
+    unsafe { (out as *mut RunResult<Value>).write(Err(crate::interrupt::interrupted())) };
 }
 
 /// Leaves a compiled activation: drops the recursion-depth counter. Called

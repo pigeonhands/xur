@@ -111,6 +111,60 @@ fn an_interrupt_stops_recursion_without_loops() {
     assert_eq!(error.kind(), RuntimeErrorKind::Interrupted);
 }
 
+#[cfg(feature = "jit")]
+#[test]
+fn an_interrupt_stops_a_compiled_loop() {
+    for body in [
+        "let n = 0; while true { n = n + 1; }",
+        "let n = 0; loop { for i in 0..1000 { n = n + i; } }",
+        "let n = 0; loop { for x in xs { n = n + x; } }",
+    ] {
+        let src = format!(
+            "#[jit(always)]
+            fn spin(xs: [i64]) {{ {body} }}
+            fn run() {{ spin([1, 2, 3]) }}"
+        );
+        let vm = vm(&src);
+        let compiled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = std::sync::Arc::clone(&compiled);
+        vm.set_jit_events(Box::new(move |event: &crate::JitEvent| {
+            if event.name == "spin" && matches!(event.outcome, crate::JitOutcome::Compiled) {
+                seen.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }));
+        let handle = vm.interrupt_handle();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                handle.interrupt();
+            });
+            let error = vm.run_fn("run").unwrap().unwrap_err();
+            assert_eq!(error.kind(), RuntimeErrorKind::Interrupted, "{body}");
+            assert!(error.span().is_some(), "{body}");
+        });
+        assert!(
+            compiled.load(std::sync::atomic::Ordering::Relaxed),
+            "`spin` should compile: {body}"
+        );
+    }
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn an_interrupt_stops_compiled_recursion_without_loops() {
+    let src = "
+        #[jit(always)]
+        fn ping(n: i64) -> i64 { if n == 0 { 0 } else { pong(n - 1) } }
+        #[jit(always)]
+        fn pong(n: i64) -> i64 { if n == 0 { 0 } else { ping(n - 1) } }
+        #[jit(always)]
+        fn run() -> i64 { ping(10) }";
+    let vm = vm(src);
+    vm.interrupt_handle().interrupt();
+    let error = vm.run_fn("run").unwrap().unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::Interrupted);
+}
+
 #[test]
 fn an_instruction_budget_stops_the_program() {
     let options = VmOptions {

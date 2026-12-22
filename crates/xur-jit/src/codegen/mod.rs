@@ -175,6 +175,20 @@ impl HelperRefs {
     }
 }
 
+/// The blocks of `function` a backward jump lands on (a loop going round),
+/// each with the span of the first such jump.
+fn loop_heads(function: &Function) -> HashMap<usize, xur_span::Span> {
+    let mut heads = HashMap::new();
+    for (index, block) in function.blocks.iter().enumerate() {
+        for target in crate::prune::successors(&block.term) {
+            if target <= index {
+                heads.entry(target).or_insert(block.term_span);
+            }
+        }
+    }
+    heads
+}
+
 /// The helper refs and threaded pointers an inner function's instructions need.
 /// All fields are `Copy` (the map borrows are shared references).
 /// The owned-heap spill area of a compiled function: a native stack region of
@@ -250,6 +264,9 @@ struct InnerCtx<'a> {
     /// The block every error leaves the function through (see
     /// [`emit_error_block`]).
     error_block: Block,
+    /// The address of the program's stop request (see
+    /// [`Helper::InterruptFlag`]), in a function with a loop.
+    interrupt_flag: Option<Value>,
 }
 
 /// Where a closure's assigned captures go on each exit (see
@@ -472,6 +489,14 @@ pub(crate) fn build_inner(
                 }
             }
         }
+        // A loop reads the stop request each time round, at the block its
+        // backward jump lands on, and raises as the interpreter does at that
+        // jump. A function with no loop is stopped where it is entered.
+        let loop_heads = loop_heads(function);
+        let interrupt_flag = (!loop_heads.is_empty()).then(|| {
+            let call = b.ins().call(helpers.get(Helper::InterruptFlag), &[interp]);
+            b.inst_results(call)[0]
+        });
         b.ins().jump(bytecode_blocks[0], &[]);
 
         let ctx = InnerCtx {
@@ -499,12 +524,20 @@ pub(crate) fn build_inner(
             untyped_ints: &analysis.untyped_ints,
             span: function.span,
             error_block: b.create_block(),
+            interrupt_flag,
         };
         let function_ctx = ctx;
         for (bi, (bytecode_block, &clir_block)) in
             function.blocks.iter().zip(&bytecode_blocks).enumerate()
         {
             b.switch_to_block(clir_block);
+            if let Some(&jump_span) = loop_heads.get(&bi) {
+                let at_jump = InnerCtx {
+                    span: jump_span,
+                    ..function_ctx
+                };
+                emit_interrupt_poll(&mut b, at_jump);
+            }
             for (ii, inst) in bytecode_block.insts.iter().enumerate() {
                 let ctx = InnerCtx {
                     span: inst.span,

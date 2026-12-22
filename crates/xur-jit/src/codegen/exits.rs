@@ -62,6 +62,29 @@ pub(super) fn emit_drop_values(b: &mut FunctionBuilder, ctx: InnerCtx<'_>) {
     }
 }
 
+/// Reads the program's stop request and, if it is set, leaves with the error
+/// for it; otherwise carries on in a new block. One byte load and a branch.
+pub(super) fn emit_interrupt_poll(b: &mut FunctionBuilder, ctx: InnerCtx<'_>) {
+    let Some(flag) = ctx.interrupt_flag else {
+        return;
+    };
+    // Another thread sets the byte, so each time round reads it anew.
+    let flags = cranelift::codegen::ir::MemFlagsData::new()
+        .with_notrap()
+        .with_aligned(true)
+        .with_volatile(true);
+    let requested = b.ins().load(types::I8, flags, flag, 0);
+    let stop = b.create_block();
+    let carry_on = b.create_block();
+    b.set_cold_block(stop);
+    b.ins().brif(requested, stop, &[], carry_on, &[]);
+    b.switch_to_block(stop);
+    b.ins()
+        .call(ctx.helper(Helper::Interrupted), &[ctx.err_out]);
+    emit_error_return(b, ctx);
+    b.switch_to_block(carry_on);
+}
+
 /// Emits a call to the raise helper for `error`, with the `value` and
 /// `detail` it takes (see [`Raised`]).
 pub(super) fn emit_raise(

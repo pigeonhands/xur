@@ -51,6 +51,8 @@ pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         (Helper::ReturnValue.name(), return_value as *const u8),
         (Helper::Raise.name(), raise as *const u8),
         (Helper::ErrorAt.name(), error_at as *const u8),
+        (Helper::InterruptFlag.name(), interrupt_flag as *const u8),
+        (Helper::Interrupted.name(), interrupted as *const u8),
         (Helper::RaiseCast.name(), raise_cast as *const u8),
         (Helper::Call.name(), call as *const u8),
         (Helper::CallHeap.name(), call_heap as *const u8),

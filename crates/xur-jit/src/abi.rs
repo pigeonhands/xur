@@ -100,6 +100,13 @@ pub enum Helper {
     /// happened, unless it already has a place. `(out, start, end)`.
     #[strum(serialize = "xur_jit_error_at")]
     ErrorAt,
+    /// The address of the byte that is non-zero once the program has been
+    /// asked to stop, which a compiled loop reads each time round. `(interp)`.
+    #[strum(serialize = "xur_jit_interrupt_flag")]
+    InterruptFlag,
+    /// Raises the error of a program that was asked to stop. `(out)`.
+    #[strum(serialize = "xur_jit_interrupted")]
+    Interrupted,
     /// Raises the error of an out-of-range `as` cast to the integer type
     /// `target_tag` (an `IntKind` discriminant, keeping isize/usize
     /// distinct). `n` is the source value's bits, read as signed iff
@@ -419,6 +426,8 @@ impl Helper {
             Helper::ReturnValue => &[Ptr, Ptr],
             Helper::Raise => &[Ptr, Ptr, I32, I64, I32],
             Helper::ErrorAt => &[Ptr, I64, I64],
+            Helper::InterruptFlag => &[Ptr],
+            Helper::Interrupted => &[Ptr],
             Helper::RaiseCast => &[Ptr, Ptr, I32, I64, I8],
             Helper::Call => &[Ptr, I32, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::MethodCall => &[Ptr, I32, Ptr, Ptr, I32, Ptr, I32, Ptr],
@@ -478,7 +487,7 @@ impl Helper {
         match self {
             Helper::RegI64 => Some(AbiTy::I64),
             Helper::RegF64 | Helper::Fround | Helper::Frem => Some(AbiTy::F64),
-            Helper::RegValuePtr => Some(AbiTy::Ptr),
+            Helper::RegValuePtr | Helper::InterruptFlag => Some(AbiTy::Ptr),
             Helper::Call
             | Helper::MethodCall
             | Helper::MethodCallHeap
@@ -524,6 +533,7 @@ impl Helper {
             | Helper::ReturnValue
             | Helper::Raise
             | Helper::ErrorAt
+            | Helper::Interrupted
             | Helper::RaiseCast
             | Helper::NewStr
             | Helper::NewBytes
