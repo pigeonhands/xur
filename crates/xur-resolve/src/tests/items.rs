@@ -156,3 +156,17 @@ fn names_in_a_variants_value_are_resolved() {
         ]
     );
 }
+
+#[test]
+fn every_primitive_type_is_found_by_its_name() {
+    use crate::PrimTy;
+    use xur_span::Symbol;
+    let all: Vec<_> = PrimTy::all().collect();
+    assert_eq!(all.len(), 6 + 10 + 2);
+    for ty in all {
+        assert_eq!(PrimTy::from_name(Symbol::intern(ty.name())), Some(ty));
+    }
+    for other in ["i7", "string", "Str", "", "list"] {
+        assert_eq!(PrimTy::from_name(Symbol::intern(other)), None, "{other}");
+    }
+}

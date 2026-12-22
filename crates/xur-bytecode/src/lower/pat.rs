@@ -55,7 +55,7 @@ impl Lowerer<'_> {
             },
             PatKind::Lit(lit) => {
                 let constant = match &lit.kind {
-                    LitKind::Str(s) => Constant::Str(s.as_str().into()),
+                    LitKind::Str(s) => Constant::Str((**s).into()),
                     LitKind::ByteStr(bytes) => Constant::Bytes(bytes.clone()),
                     &LitKind::Int(i) => match Constant::int(i) {
                         Some(constant) => constant,
@@ -64,9 +64,7 @@ impl Lowerer<'_> {
                             return;
                         }
                     },
-                    LitKind::Float(digits) => {
-                        Constant::Float(digits.as_str().parse().unwrap_or(f64::NAN))
-                    }
+                    LitKind::Float(digits) => Constant::Float(digits.parse().unwrap_or(f64::NAN)),
                     &LitKind::Bool(b) => Constant::Bool(b),
                     LitKind::Err => Constant::Unit,
                 };

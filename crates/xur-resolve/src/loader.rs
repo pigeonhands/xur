@@ -94,7 +94,7 @@ struct Import {
 ///
 /// Imports are recognised by their syntax, since files must be loaded
 /// before names can be resolved.
-pub(crate) fn static_import(expr: &Expr) -> Option<(NodeId, Symbol, Span)> {
+pub(crate) fn static_import(expr: &Expr) -> Option<(NodeId, &str, Span)> {
     let ExprKind::Call(callee, args) = &expr.kind else {
         return None;
     };
@@ -119,7 +119,7 @@ pub(crate) fn static_import(expr: &Expr) -> Option<(NodeId, Symbol, Span)> {
                     }),
                 ..
             },
-        ] if is_std_import => Some((path.id, *relative, *span)),
+        ] if is_std_import => Some((path.id, relative, *span)),
         _ => None,
     }
 }
@@ -132,7 +132,7 @@ impl<'ast> Visitor<'ast> for ImportFinder {
         if let Some((callee, path, span)) = static_import(expr) {
             self.0.push(Import {
                 callee,
-                path: PathBuf::from(path.as_str()),
+                path: PathBuf::from(path),
                 span,
             });
         }

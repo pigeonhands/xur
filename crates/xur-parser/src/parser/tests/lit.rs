@@ -1,5 +1,5 @@
 use xur_ast::{Lit, LitKind};
-use xur_span::{Span, Symbol};
+use xur_span::Span;
 
 use super::parse_errors;
 use super::show::Show;
@@ -55,7 +55,7 @@ fn integer_overflow_is_reported_and_recovered() {
 #[test]
 fn floats_keep_their_digits() {
     let (lit, _) = lit("1_000.5_0");
-    assert_eq!(lit.kind, LitKind::Float(Symbol::intern("1000.50")));
+    assert_eq!(lit.kind, LitKind::Float("1000.50".into()));
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn negative_numbers_where_only_a_literal_fits() {
     assert_eq!(lit_ok("-9223372036854775808"), "-9223372036854775808");
     assert_eq!(lit_ok("-0x10"), "-16");
     let (float, _) = lit("-1_0.5");
-    assert_eq!(float.kind, LitKind::Float(Symbol::intern("-10.5")));
+    assert_eq!(float.kind, LitKind::Float("-10.5".into()));
     assert_eq!(float.span, Span::new(0, 6));
 
     let (too_small, errors) = lit("-9223372036854775809");
@@ -117,7 +117,7 @@ fn float_exponents() {
     ] {
         let (lit, errors) = lit(src);
         assert_eq!(errors, Vec::<String>::new(), "errors in {src:?}");
-        assert_eq!(lit.kind, LitKind::Float(Symbol::intern(digits)), "{src:?}");
+        assert_eq!(lit.kind, LitKind::Float(digits.into()), "{src:?}");
     }
 }
 
@@ -127,4 +127,16 @@ fn a_string_continues_over_a_line_ending_in_a_backslash() {
         lit_ok("\"first \\\n        second\""),
         lit_ok("\"first second\"")
     );
+}
+
+#[test]
+fn a_string_literal_owns_its_text() {
+    let (lit, errors) = lit("\"written once\"");
+    assert!(errors.is_empty());
+    let LitKind::Str(text) = lit.kind else {
+        panic!("not a string");
+    };
+    assert_eq!(&*text, "written once");
+    // Nothing else holds the text: it is freed with the tree.
+    assert_eq!(std::sync::Arc::strong_count(&text), 1);
 }

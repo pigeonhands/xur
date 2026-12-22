@@ -1,13 +1,15 @@
 //! Interned strings.
 //!
-//! As in rustc, every distinct name is stored once in a global interner and
-//! referred to by a small [`Symbol`] index, so names are `Copy` and cheap to
-//! compare and hash. Interned strings are leaked: they live for the rest of
-//! the process, which is exactly how long a compiler needs them.
+//! Every distinct name is stored once in a global interner and referred to
+//! by a small [`Symbol`] index, so names are `Copy` and cheap to compare and
+//! hash. Interned strings are leaked: they live for the rest of the process.
+//! That suits names, of which a program has a bounded set that it repeats;
+//! text that is written once, such as the contents of string literals,
+//! should not be interned.
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{LazyLock, PoisonError, RwLock};
 
 use strum::{AsRefStr, EnumIter, IntoEnumIterator};
 
@@ -15,7 +17,11 @@ use crate::Span;
 
 /// The process-wide string table. It is created on first use already holding
 /// every [`SpecialIdent`] (see [`Interner::new`]).
-static INTERNER: LazyLock<Mutex<Interner>> = LazyLock::new(|| Mutex::new(Interner::new()));
+///
+/// Reading a symbol's text is far more common than interning a new string,
+/// and happens on every thread that compiles or runs a program, so readers
+/// share the lock.
+static INTERNER: LazyLock<RwLock<Interner>> = LazyLock::new(|| RwLock::new(Interner::new()));
 
 /// Identifiers the compiler gives a special meaning. Unlike the parser's
 /// keywords they lex as ordinary identifiers (`self` is a normal binding,
@@ -49,11 +55,27 @@ pub struct Symbol(u32);
 
 impl Symbol {
     pub fn intern(string: &str) -> Self {
-        interner().intern(string)
+        // The interner is never left in an inconsistent state, so a panic
+        // in another thread while holding the lock does not invalidate it.
+        let known = INTERNER
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .symbols
+            .get(string)
+            .copied();
+        known.unwrap_or_else(|| {
+            INTERNER
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .intern(string)
+        })
     }
 
     pub fn as_str(self) -> &'static str {
-        interner().strings[self.0 as usize]
+        INTERNER
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .strings[self.0 as usize]
     }
 
     /// The symbol's raw interned index. Pair with [`Symbol::from_u32`] to carry a
@@ -145,14 +167,6 @@ impl Interner {
     }
 }
 
-fn interner() -> MutexGuard<'static, Interner> {
-    // The interner is never left in an inconsistent state, so a panic in
-    // another thread while holding the lock does not invalidate it.
-    INTERNER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +183,23 @@ mod tests {
     fn interning_is_idempotent() {
         assert_eq!(Symbol::intern("foo"), Symbol::intern("foo"));
         assert_ne!(Symbol::intern("foo"), Symbol::intern("bar"));
+    }
+
+    #[test]
+    fn threads_interning_the_same_strings_agree() {
+        let names: Vec<String> = (0..200).map(|i| format!("shared_name_{i}")).collect();
+        let per_thread: Vec<Vec<Symbol>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| names.iter().map(|name| Symbol::intern(name)).collect()))
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for symbols in &per_thread {
+            assert_eq!(symbols, &per_thread[0]);
+        }
+        for (symbol, name) in per_thread[0].iter().zip(&names) {
+            assert_eq!(symbol.as_str(), name);
+        }
     }
 
     #[test]

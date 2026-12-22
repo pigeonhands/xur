@@ -216,7 +216,7 @@ mod tests {
         assert!(diags.is_empty(), "{source:?}: {diags:#?}");
         match expr.kind {
             ExprKind::Lit(lit) => match lit.kind {
-                LitKind::Str(value) => value.as_str().to_owned(),
+                LitKind::Str(value) => value.to_string(),
                 other => panic!("{source:?} is not a string: {other:?}"),
             },
             other => panic!("{source:?} is not a literal: {other:?}"),

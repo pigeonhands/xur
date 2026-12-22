@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use xur_span::{Span, Symbol};
+use xur_span::Span;
 
 /// A literal whose value has been decoded from its token.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,8 +11,10 @@ pub struct Lit {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LitKind {
-    /// The string's value, with escape sequences resolved.
-    Str(Symbol),
+    /// The string's value, with escape sequences resolved. The text is
+    /// owned by the tree and freed with it; it is not interned, as most
+    /// strings in a program are written once.
+    Str(Arc<str>),
     /// A byte string's value, `b"..."`, with escape sequences resolved.
     ByteStr(Arc<[u8]>),
     /// An integer, with the sign of a literal written `-5`. The parser only
@@ -22,7 +24,7 @@ pub enum LitKind {
     /// The digits with `_` separators removed, after a `-` for a negative
     /// literal. Floats are kept as text until a type is known, so no
     /// precision is lost here.
-    Float(Symbol),
+    Float(Arc<str>),
     Bool(bool),
     /// A literal that failed to decode; the error has already been reported.
     Err,

@@ -8,7 +8,7 @@ use std::num::IntErrorKind;
 
 use xur_ast::{Lit, LitKind};
 use xur_errors::Diag;
-use xur_span::{Span, Symbol};
+use xur_span::Span;
 
 use super::expected::Expected;
 use super::{PResult, Parser};
@@ -31,7 +31,7 @@ impl Parser<'_> {
         let span = self.token.span;
         let kind = match self.token.kind {
             TokenKind::IntLit(text) => self.decode_int(text, span),
-            TokenKind::FloatLit(text) => LitKind::Float(Symbol::intern(&without_separators(text))),
+            TokenKind::FloatLit(text) => LitKind::Float(without_separators(text).into()),
             TokenKind::StringLit(text) => self.decode_str(text, span),
             TokenKind::ByteStrLit(text) => self.decode_bytes(text, span),
             TokenKind::Keyword(Keyword::True) => LitKind::Bool(true),
@@ -73,7 +73,7 @@ impl Parser<'_> {
                 );
                 LitKind::Err
             }
-            LitKind::Float(digits) => LitKind::Float(Symbol::intern(&format!("-{digits}"))),
+            LitKind::Float(digits) => LitKind::Float(format!("-{digits}").into()),
             other => other,
         };
         Lit { kind, span }
@@ -148,7 +148,7 @@ impl Parser<'_> {
             }
         });
         if valid {
-            LitKind::Str(Symbol::intern(&value))
+            LitKind::Str(value.into())
         } else {
             LitKind::Err
         }

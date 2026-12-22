@@ -98,7 +98,17 @@ impl RtType {
 
 /// A float type (`f32` or `f64`), the single source of truth for its name and
 /// width, so two float types compare as an enum rather than by string.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::IntoStaticStr, strum::EnumString)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    strum::IntoStaticStr,
+    strum::EnumString,
+    strum::EnumIter,
+)]
 #[strum(serialize_all = "lowercase")]
 pub enum FloatKind {
     F32,
@@ -136,6 +146,7 @@ impl FloatKind {
     Hash,
     strum::IntoStaticStr,
     strum::EnumString,
+    strum::EnumIter,
     strum::FromRepr,
 )]
 #[strum(serialize_all = "lowercase")]

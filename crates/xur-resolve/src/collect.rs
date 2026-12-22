@@ -452,7 +452,7 @@ fn attr_lit(lit: &Lit) -> AttrLit {
         LitKind::Int(n) => AttrLit::Int(*n as i64),
         LitKind::Str(s) => AttrLit::Str(s.to_string()),
         LitKind::Bool(b) => AttrLit::Bool(*b),
-        LitKind::Float(s) => AttrLit::Float(s.as_str().parse().unwrap_or(0.0)),
+        LitKind::Float(s) => AttrLit::Float(s.parse().unwrap_or(0.0)),
         LitKind::ByteStr(_) | LitKind::Err => AttrLit::Int(0),
     }
 }

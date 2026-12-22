@@ -1,6 +1,8 @@
 //! What names resolve to, after `rustc_hir::def`.
 
+use std::collections::HashMap;
 use std::fmt;
+use std::sync::LazyLock;
 
 use xur_ast::NodeId;
 
@@ -111,23 +113,32 @@ impl PrimTy {
         }
     }
 
+    /// Every primitive type.
+    pub fn all() -> impl Iterator<Item = Self> {
+        use strum::IntoEnumIterator as _;
+        [
+            Self::Bool,
+            Self::Str,
+            Self::Bytes,
+            Self::Map,
+            Self::Record,
+            Self::Type,
+        ]
+        .into_iter()
+        .chain(IntKind::iter().map(Self::Int))
+        .chain(FloatKind::iter().map(Self::Float))
+    }
+
+    /// The primitive type called `name`, if it names one. Asked of every
+    /// name bound and every type written, so the names are interned once
+    /// and found by symbol.
     pub fn from_name(name: Symbol) -> Option<Self> {
-        let s = name.as_str();
-        if let Ok(k) = s.parse::<IntKind>() {
-            return Some(Self::Int(k));
-        }
-        if let Ok(k) = s.parse::<FloatKind>() {
-            return Some(Self::Float(k));
-        }
-        Some(match s {
-            "bool" => Self::Bool,
-            "str" => Self::Str,
-            "bytes" => Self::Bytes,
-            "map" => Self::Map,
-            "record" => Self::Record,
-            "type" => Self::Type,
-            _ => return None,
-        })
+        static BY_NAME: LazyLock<HashMap<Symbol, PrimTy>> = LazyLock::new(|| {
+            PrimTy::all()
+                .map(|ty| (Symbol::intern(ty.name()), ty))
+                .collect()
+        });
+        BY_NAME.get(&name).copied()
     }
 }
 

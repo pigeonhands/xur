@@ -35,13 +35,13 @@ impl Lowerer<'_> {
         let span = expr.span;
         match &expr.kind {
             ExprKind::Lit(lit) => match &lit.kind {
-                LitKind::Str(s) => self.constant(Constant::Str(s.as_str().into()), span),
+                LitKind::Str(s) => self.constant(Constant::Str((**s).into()), span),
                 LitKind::ByteStr(bytes) => self.constant(Constant::Bytes(Arc::clone(bytes)), span),
                 &LitKind::Int(i) => match Constant::int(i) {
                     Some(constant) => self.constant(constant, span),
                     None => self.error(format!("{i} does not fit in a Xur integer"), span),
                 },
-                LitKind::Float(digits) => match digits.as_str().parse() {
+                LitKind::Float(digits) => match digits.parse() {
                     Ok(f) => self.constant(Constant::Float(f), span),
                     Err(_) => self.error("invalid float literal", span),
                 },

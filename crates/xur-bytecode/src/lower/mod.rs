@@ -444,8 +444,8 @@ fn lit_to_constant(lit: &xur_ast::Lit) -> Option<Constant> {
     match &lit.kind {
         LitKind::Bool(b) => Some(Constant::Bool(*b)),
         LitKind::Int(i) => Constant::int(*i),
-        LitKind::Float(digits) => digits.as_str().parse().ok().map(Constant::Float),
-        LitKind::Str(s) => Some(Constant::Str(s.as_str().into())),
+        LitKind::Float(digits) => digits.parse().ok().map(Constant::Float),
+        LitKind::Str(s) => Some(Constant::Str((**s).into())),
         _ => None,
     }
 }

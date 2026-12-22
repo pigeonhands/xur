@@ -629,7 +629,7 @@ fn find_try_unwrap_attr(attrs: &[xur_ast::Attribute]) -> Option<&str> {
                     && let MetaItemKind::NameValue(lit) = &meta.kind
                     && let LitKind::Str(name) = &lit.kind
                 {
-                    return Some(name.as_str());
+                    return Some(name);
                 }
             }
         }
