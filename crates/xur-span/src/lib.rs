@@ -4,12 +4,12 @@
 //! Human-readable line/column positions are computed on demand, so the lexer
 //! never has to track them.
 
+mod file_loader;
 mod source_map;
 mod span;
 mod symbol;
 
-pub use source_map::{
-    FileLoader, LineCol, MemoryFileLoader, OverlayFileLoader, RealFileLoader, SourceFile, SourceMap,
-};
+pub use file_loader::{FileLoader, MemoryFileLoader, OverlayFileLoader, RealFileLoader};
+pub use source_map::{LineCol, SourceFile, SourceMap};
 pub use span::Span;
 pub use symbol::{Ident, SpecialIdent, Symbol};
