@@ -46,8 +46,12 @@ pub fn register(registry: &Registry) {
                     })
                 },
             )
-            .named_function("from_millis", &["ms"], |ms: i64| {
-                Duration(StdDuration::from_millis(ms.max(0) as u64))
+            .named_function("from_millis", &["ms"], |ms: i64| -> Raise<Duration> {
+                Raise(
+                    u64::try_from(ms)
+                        .map(|ms| Duration(StdDuration::from_millis(ms)))
+                        .map_err(|_| RuntimeError::new(format!("{ms} is not a valid duration"))),
+                )
             });
 
         module

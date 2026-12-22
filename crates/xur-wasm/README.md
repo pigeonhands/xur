@@ -49,7 +49,7 @@ Build for `wasm32-unknown-unknown` with these flags, e.g. in
 rustflags = [
     # The interpreter recurses on the native stack; 1 MiB is far too small.
     "-C", "link-arg=-zstack-size=16777216",
-    # getrandom 0.3 needs its JS backend picked explicitly.
+    # getrandom (0.3 and later) needs its JS backend picked explicitly.
     "--cfg", 'getrandom_backend="wasm_js"',
 ]
 ```
@@ -131,6 +131,24 @@ interface Diagnostic {
 strip them: `s.replace(/\x1b\[[0-9;]*m/g, '')`). `file`/`from`/`to` mark the
 span in an editor.
 
+### Stopping a program
+
+A run blocks the thread it is on until the program returns, so a page
+cannot interrupt one from the same worker. Give the session an instruction
+budget and a program that never ends comes back by itself:
+
+```js
+session.set_instruction_budget(50_000_000);
+session.put('/main.xur', enc.encode('fn main() { while true {} }'));
+const out = session.run('/main.xur');
+console.log(out.ok); // false
+// A diagnostic (or stderr) says "the program used up its instruction budget".
+```
+
+The budget is for each run, not for the session. Endless recursion stops
+the same way, at the call depth limit, before it can overflow the module's
+stack.
+
 ### The session's methods
 
 | Method | |
@@ -147,7 +165,10 @@ span in an editor.
 | `call_widget(path, values)` | call `web_widget` with the form's values; a `RunOutput` |
 | `call(path, function, value)` | call the script's `function` with `value` as its arguments (a `web::action` link); a `RunOutput` |
 | `tokens(path)`, `ast(path)` | the lexer's / parser's output for one file: `{ text, diagnostics }` |
-| `bytecode(entry)` | the compiled program's bytecode: `{ text, diagnostics }` |
+| `bytecode(entry)` | the compiled program's bytecode, as the VM runs it: `{ text, diagnostics }` |
+| `check(entry, strict)` | type-checks the program without running it: a `Diagnostic[]`, empty if nothing is wrong. `strict` also reports what is only suspicious |
+| `set_instruction_budget(n)` | limits each run to `n` bytecode instructions; a run that uses them up stops with an error. `undefined` removes the limit (the default) |
+| `set_max_call_depth(n)` | how deeply calls may nest before a run stops with an error (1000 unless set, which suits the 16 MiB stack above) |
 | `XurSession.modules()` | the std modules this build provides |
 | `XurSession.version()` | the xur version |
 

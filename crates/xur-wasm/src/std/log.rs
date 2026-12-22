@@ -21,9 +21,22 @@ const ERROR: i64 = 4;
 #[facet(opaque)]
 struct SubscriberBuilder(i64);
 
-pub fn register(registry: &Registry) {
-    // Per registry (so per run): the minimum level that is printed.
+/// The minimum level a session's programs print, which a program sets
+/// with `subscriber().init()`.
+#[derive(Clone)]
+pub struct LogLevel(Arc<AtomicI64>);
+
+impl LogLevel {
+    /// Back to the level a program starts with, for the next run.
+    pub fn reset(&self) {
+        self.0.store(INFO, Ordering::Relaxed);
+    }
+}
+
+/// Registers `std::log`, returning the level its functions filter by.
+pub fn register(registry: &Registry) -> LogLevel {
     let max = Arc::new(AtomicI64::new(INFO));
+    let level = LogLevel(Arc::clone(&max));
     registry.lazy_module("std::log", move |module| {
         module.repr_enum(
             "Level",
@@ -103,6 +116,7 @@ pub fn register(registry: &Registry) {
             );
         }
     });
+    level
 }
 
 fn message(cx: &mut dyn Context, args: &[Value]) -> RunResult<String> {

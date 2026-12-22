@@ -10,7 +10,8 @@ use xur::std::io::Error as IoError;
 
 use crate::vfs::{SharedFs, normalize};
 
-/// An open file: a path plus, for reading, how far into it we are.
+/// An open file: a path, whether it is open for reading or for writing,
+/// and how far into it we are.
 #[derive(Facet, Clone)]
 #[facet(opaque)]
 pub struct File(Arc<Mutex<Handle>>);
@@ -18,8 +19,16 @@ pub struct File(Arc<Mutex<Handle>>);
 struct Handle {
     fs: SharedFs,
     path: String,
-    /// For files opened with `open`: the read position.
+    /// `create` opens a file for writing only and `open` for reading only,
+    /// as they do on disk.
+    writable: bool,
+    /// Where the next read starts or the next write goes.
     pos: usize,
+}
+
+/// The error of using a file the way it was not opened for.
+fn wrong_mode() -> IoError {
+    IoError::from(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
 }
 
 pub fn register(registry: &Registry, fs: &SharedFs) {
@@ -93,7 +102,7 @@ pub fn register(registry: &Registry, fs: &SharedFs) {
                 let path = normalize(&path);
                 // Fail now, as the native `open` does, if it can't be read.
                 open_fs.lock().read(&path).map_err(IoError::from)?;
-                Ok(File::new(&open_fs, path))
+                Ok(File::new(&open_fs, path, false))
             },
         )
         .named_function(
@@ -105,34 +114,51 @@ pub fn register(registry: &Registry, fs: &SharedFs) {
                     .lock()
                     .write(&path, Vec::new())
                     .map_err(IoError::from)?;
-                Ok(File::new(&create_fs, path))
+                Ok(File::new(&create_fs, path, true))
             },
         )
         .method("read_to_string", |file: &File| -> Result<String, IoError> {
             let mut handle = lock(&file.0);
+            if handle.writable {
+                return Err(wrong_mode());
+            }
             let data = handle.fs.lock().read(&handle.path)?;
             let rest = data.get(handle.pos..).unwrap_or_default();
             let text = String::from_utf8(rest.to_vec()).map_err(|_| IoError::InvalidInput)?;
             handle.pos = data.len();
             Ok(text)
         })
-        .named_method("write", &["contents"], |file: &File, contents: XurStr| {
-            let handle = lock(&file.0);
-            handle
-                .fs
-                .lock()
-                .append(&handle.path, contents.as_bytes())
-                .map_err(IoError::from)
-        });
+        .named_method(
+            "write",
+            &["contents"],
+            |file: &File, contents: XurStr| -> Result<(), IoError> {
+                let mut handle = lock(&file.0);
+                if !handle.writable {
+                    return Err(wrong_mode());
+                }
+                // At the handle's position, over what is there: the file
+                // may have been written through another handle since.
+                let mut data = handle.fs.lock().read(&handle.path).unwrap_or_default();
+                let end = handle.pos + contents.len();
+                if data.len() < end {
+                    data.resize(end, 0);
+                }
+                data[handle.pos..end].copy_from_slice(contents.as_bytes());
+                handle.fs.lock().write(&handle.path, data)?;
+                handle.pos = end;
+                Ok(())
+            },
+        );
 
     register_path(registry, fs);
 }
 
 impl File {
-    fn new(fs: &SharedFs, path: String) -> Self {
+    fn new(fs: &SharedFs, path: String, writable: bool) -> Self {
         Self(Arc::new(Mutex::new(Handle {
             fs: fs.clone(),
             path,
+            writable,
             pos: 0,
         })))
     }

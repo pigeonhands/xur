@@ -10,8 +10,12 @@ use xur::runtime::Registry;
 
 use crate::vfs::SharedFs;
 
-pub fn register(registry: &Registry, fs: &SharedFs) {
+pub use log::LogLevel;
+
+/// Registers the modules, returning the log level the session resets
+/// before each run.
+pub fn register(registry: &Registry, fs: &SharedFs) -> LogLevel {
     fs::register(registry, fs);
     time::register(registry);
-    log::register(registry);
+    log::register(registry)
 }

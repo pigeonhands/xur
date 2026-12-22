@@ -132,6 +132,7 @@ wasm = [
     "runtime",
     "span",
     "std",
+    "types",
     "vm",
     "xur-std/regex",
     "xur-std/json",

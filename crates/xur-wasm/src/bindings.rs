@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
-use crate::session::Session;
+use crate::session::{RunOutput, Session};
 use crate::web::{Event, EventSink};
 
 thread_local! {
@@ -56,6 +56,12 @@ const MODULES: &[&str] = &[
     "std::re::dotnet::nuget",
     "web",
 ];
+
+/// A value the page passed, as JSON. `Err` says why it is not: a function,
+/// a symbol, a number JSON has no way to write.
+fn from_js(value: JsValue, what: &str) -> Result<serde_json::Value, String> {
+    serde_wasm_bindgen::from_value(value).map_err(|error| format!("{what}: {error}"))
+}
 
 fn to_js(value: &impl Serialize) -> JsValue {
     value
@@ -128,18 +134,45 @@ impl XurSession {
     /// Calls the widget script's `web_widget` with `values` (an object by
     /// parameter name); returns a `RunOutput` whose last `html` is the node
     /// it returned.
+    ///
+    /// Values that are not plain data are an error in the output, and
+    /// nothing is called.
     pub fn call_widget(&self, path: &str, values: JsValue) -> JsValue {
-        let values: serde_json::Value =
-            serde_wasm_bindgen::from_value(values).unwrap_or(serde_json::Value::Null);
-        to_js(&self.0.call_widget(path, &values))
+        match from_js(values, "the form's values") {
+            Ok(values) => to_js(&self.0.call_widget(path, &values)),
+            Err(error) => to_js(&RunOutput::refused(&error)),
+        }
     }
 
     /// Calls the script's `function` with `value` as its arguments (what a
     /// `web::action` link carries); a `RunOutput`.
     pub fn call(&self, path: &str, function: &str, value: JsValue) -> JsValue {
-        let value: serde_json::Value =
-            serde_wasm_bindgen::from_value(value).unwrap_or(serde_json::Value::Null);
-        to_js(&self.0.call(path, function, &value))
+        match from_js(value, "the call's value") {
+            Ok(value) => to_js(&self.0.call(path, function, &value)),
+            Err(error) => to_js(&RunOutput::refused(&error)),
+        }
+    }
+
+    /// Type-checks the program rooted at `entry` without running it;
+    /// returns an array of `Diagnostic`, empty if nothing is wrong. With
+    /// `strict`, also what is suspicious rather than sure to fail.
+    pub fn check(&self, entry: &str, strict: bool) -> JsValue {
+        to_js(&self.0.check(entry, strict))
+    }
+
+    /// Limits each run to `budget` bytecode instructions, so a program
+    /// that never ends comes back with an error; `undefined` removes the
+    /// limit. A run blocks its thread, so this is the way to stop one.
+    pub fn set_instruction_budget(&mut self, budget: Option<f64>) {
+        // A count: whole and not negative.
+        let budget = budget.map(|budget| budget.max(0.0) as u64);
+        self.0.set_instruction_budget(budget);
+    }
+
+    /// How deeply a run's calls may nest before it stops with an error
+    /// instead of overflowing the module's stack.
+    pub fn set_max_call_depth(&mut self, depth: u32) {
+        self.0.set_max_call_depth(depth as usize);
     }
 
     pub fn tokens(&self, path: &str) -> JsValue {

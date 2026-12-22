@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::Value as Json;
 use xur::bytecode::{FnSig, TypeSig};
 use xur::resolve::{AttrTarget, DefId, DefKind, Resolutions};
-use xur::runtime::{Record, Registry, Value};
+use xur::runtime::{IntValue, Record, Registry, Value};
 use xur::span::Symbol;
 
 use crate::vfs::SharedFs;
@@ -572,7 +572,11 @@ fn value(cx: &Cx, ty: &TypeSig, json: &Json) -> Result<Value, String> {
             if n < *min || n > *max {
                 return Err(format!("{n} doesn't fit in a {name} ({min} to {max})"));
             }
-            Ok(Value::int(n as i64))
+            // Only the unsigned 64-bit types hold more than an `i64` does.
+            Ok(match i64::try_from(n) {
+                Ok(n) => Value::int(n),
+                Err(_) => Value::Int(IntValue::U64(n as u64)),
+            })
         }
         TypeSig::Float { .. } => json
             .as_f64()

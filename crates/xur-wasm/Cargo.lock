@@ -1404,6 +1404,7 @@ dependencies = [
  "xur-runtime",
  "xur-span",
  "xur-std",
+ "xur-types",
  "xur-vm",
 ]
 
@@ -1511,6 +1512,18 @@ dependencies = [
  "sha2",
  "strum 0.27.2",
  "xur-ast",
+ "xur-resolve",
+ "xur-runtime",
+ "xur-span",
+]
+
+[[package]]
+name = "xur-types"
+version = "0.1.16"
+dependencies = [
+ "facet",
+ "xur-ast",
+ "xur-errors",
  "xur-resolve",
  "xur-runtime",
  "xur-span",

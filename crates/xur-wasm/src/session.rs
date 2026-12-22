@@ -14,7 +14,7 @@ use xur::parser::Lexer;
 use xur::resolve::{LoadOptions, Program};
 use xur::runtime::{Registry, RuntimeError};
 use xur::span::{SourceMap, Span};
-use xur::vm::Vm;
+use xur::vm::{Vm, VmOptions};
 
 use crate::vfs::{Change, SharedFs, normalize};
 use crate::web::{self, Event, EventSink, Events, Render};
@@ -49,6 +49,22 @@ pub struct RunOutput {
     /// What the program sent with `web::emit`, in order.
     pub events: Vec<Event>,
     pub millis: f64,
+}
+
+impl RunOutput {
+    /// The output of a call that was not made, because of `error`.
+    pub fn refused(error: &str) -> Self {
+        Self {
+            ok: false,
+            stdout: String::new(),
+            stderr: format!("\x1b[31mError:\x1b[0m {error}\n"),
+            html: Vec::new(),
+            diagnostics: Vec::new(),
+            changes: Vec::new(),
+            events: Vec::new(),
+            millis: 0.0,
+        }
+    }
 }
 
 /// The form for a widget script, from [`Session::widget_schema`].
@@ -135,7 +151,21 @@ pub struct Session {
     /// The modules scripts see, built once; a host adds its own through
     /// [`Session::registry`].
     registry: Arc<Registry>,
+    /// The level `std::log` filters by, put back before each run.
+    log_level: crate::std::LogLevel,
+    /// How many instructions a run may execute: see
+    /// [`Session::set_instruction_budget`].
+    instruction_budget: Option<u64>,
+    /// How deeply a run's calls may nest: see
+    /// [`Session::set_max_call_depth`].
+    max_call_depth: usize,
 }
+
+/// How deeply calls may nest by default. Each level uses native stack, and
+/// a wasm module's is small and fixed when it is linked: this suits the 16
+/// MiB the README builds with, where the VM's own default suits the 64 MiB
+/// of a native thread.
+pub const DEFAULT_MAX_CALL_DEPTH: usize = 1_000;
 
 impl Default for Session {
     fn default() -> Self {
@@ -148,13 +178,16 @@ impl Default for Session {
         // The standard library as the browser has it: xur-std without its
         // host-OS modules, plus our replacements and `web`.
         let registry = xur::std::registry();
-        crate::std::register(&registry, &fs);
+        let log_level = crate::std::register(&registry, &fs);
         crate::web::register(&registry, &render, &events);
         Self {
             fs,
             render,
             events,
             registry: Arc::new(registry),
+            log_level,
+            instruction_budget: None,
+            max_call_depth: DEFAULT_MAX_CALL_DEPTH,
         }
     }
 }
@@ -176,11 +209,35 @@ impl Session {
         &self.registry
     }
 
+    /// The registry as the handle programs are loaded with.
+    pub(crate) fn shared_registry(&self) -> &Arc<Registry> {
+        &self.registry
+    }
+
+    /// Limits each run to `budget` bytecode instructions; one that uses
+    /// them up stops with an error. `None`, the default, is
+    /// no limit.
+    ///
+    /// A run blocks the thread it is on, so a page has no way to stop a
+    /// program that never ends (`while true {}`) except from outside its
+    /// worker: a budget is how such a program comes back on its own.
+    pub fn set_instruction_budget(&mut self, budget: Option<u64>) {
+        self.instruction_budget = budget;
+    }
+
+    /// How deeply a run's calls may nest before it stops with an error
+    /// instead of overflowing the stack: [`DEFAULT_MAX_CALL_DEPTH`] unless
+    /// set. A module linked with a larger or smaller stack than the README
+    /// gives it changes this to suit.
+    pub fn set_max_call_depth(&mut self, depth: usize) {
+        self.max_call_depth = depth;
+    }
+
     /// Loads the program rooted at the file `entry` (normalised) from the
     /// session's filesystem. Its project root, where `use ::name;` looks
     /// for `name.xur`, is the root of the filesystem whichever folder the
     /// entry is in: the files of a session are one project.
-    fn load_program(
+    pub(crate) fn load_program(
         &self,
         entry: &str,
         registry: Arc<Registry>,
@@ -261,6 +318,7 @@ impl Session {
         // Nothing from an earlier run (one that failed partway, say).
         render.clear();
         events.take();
+        self.log_level.reset();
         let registry = Arc::clone(&self.registry);
 
         let mut out = RunOutput {
@@ -323,8 +381,19 @@ impl Session {
         };
 
         let (stdout, stderr) = (Captured::default(), Captured::default());
-        let vm = Vm::new(program, registry, Box::new(stdout.clone()));
-        vm.set_stderr(Box::new(stderr.clone()));
+        let mut options = VmOptions::default();
+        options.stdout = Box::new(stdout.clone());
+        options.stderr = Box::new(stderr.clone());
+        options.max_call_depth = self.max_call_depth;
+        options.instruction_budget = self.instruction_budget;
+        let vm = match Vm::with_options(program, registry, options) {
+            Ok(vm) => vm,
+            Err(error) => {
+                out.stderr = format!("\x1b[31mError:\x1b[0m {error}\n");
+                out.millis = started.elapsed().as_secs_f64() * 1e3;
+                return out;
+            }
+        };
         let result = vm.call_fn(function, args).unwrap_or_else(|| {
             Err(RuntimeError::new(format!(
                 "the program has no `{function}` function"
@@ -428,7 +497,9 @@ impl Session {
         defs.sort_by_key(|(span, _)| span.start);
         let mut text = String::new();
         for (_, def) in defs {
-            if let Some((function, _)) = xur::bytecode::lower(&program, &items, def) {
+            if let Some((mut function, _)) = xur::bytecode::lower(&program, &items, def) {
+                // The code as the VM runs it.
+                xur::bytecode::fold_copies(&mut function);
                 text.push_str(&format!(
                     "{}\n",
                     xur::bytecode::display_function(&function, program.resolutions())
@@ -461,7 +532,7 @@ fn failed_inspection(path: &str, error: &io::Error) -> Inspection {
     }
 }
 
-fn diagnostics(source_map: &SourceMap, diags: &[Diag]) -> Vec<Diagnostic> {
+pub(crate) fn diagnostics(source_map: &SourceMap, diags: &[Diag]) -> Vec<Diagnostic> {
     let emitter = Emitter::new(source_map).with_color(true);
     diags
         .iter()

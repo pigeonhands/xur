@@ -6,6 +6,7 @@
 //! `std::log`, and the `web` module for rendering HTML. The wasm-bindgen
 //! API is in `bindings`; everything else is plain Rust and tested natively.
 
+mod check;
 #[cfg(target_arch = "wasm32")]
 mod http;
 pub mod session;
@@ -20,5 +21,8 @@ mod bindings;
 #[cfg(target_arch = "wasm32")]
 pub use bindings::XurSession;
 pub use session::{Diagnostic, Inspection, RunOutput, Session, WidgetSchema};
+
+#[cfg(test)]
+mod tests;
 /// The xur this crate is built with, for hosts adding modules ([`Session::registry`]).
 pub use xur;
