@@ -1,0 +1,280 @@
+//! Integer arithmetic, casts and floats.
+
+use super::*;
+
+// ---- integer arithmetic ---------------------------------------------------
+
+differential!(
+    signed_division_and_remainder_round_toward_zero,
+    ["f"],
+    "-3 -1 3 1 -3 1\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64, b: i64) -> str { std::fmt::format("{} {}", a / b, a % b) }
+    fn main() {
+        std::io::println("{} {} {}", f(-7, 2), f(7, 2), f(7, -2));
+    }"#
+);
+
+differential!(
+    compound_assignments,
+    ["f"],
+    "4 15 4 2\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64, xs: [i64]) -> i64 {
+        let i = 0;
+        a += 2; a -= 1; a *= 6; a /= 2; a %= 13; a <<= 3; a >>= 2;
+        xs[i] += a;
+        i += 1;
+        xs[i] *= 3;
+        a
+    }
+    fn main() {
+        let xs = [0, 5];
+        let a = f(4, xs);
+        std::io::println("{} {} {} {}", xs[0], xs[1], a, xs.len());
+    }"#
+);
+
+differential!(
+    division_by_zero_raises,
+    ["f"],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(a: i64, b: i64) -> i64 { a / b }
+    fn main() { std::io::println("{}", f(1, 0)); }"#
+);
+
+differential!(
+    remainder_by_zero_raises,
+    ["f"],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(a: i64, b: i64) -> i64 { a % b }
+    fn main() { std::io::println("{}", f(1, 0)); }"#
+);
+
+differential!(
+    i64_min_divided_by_minus_one,
+    ["f"],
+    "-9223372036854775808\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64, b: i64) -> i64 { a / b }
+    fn main() { std::io::println("{}", f(-9223372036854775807 - 1, -1)); }"#
+);
+
+differential!(
+    i64_add_overflow,
+    ["f"],
+    "-9223372036854775808\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64) -> i64 { a + 1 }
+    fn main() { std::io::println("{}", f(9223372036854775807)); }"#
+);
+
+differential!(
+    i64_mul_overflow,
+    ["f"],
+    "0\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64) -> i64 { a * a }
+    fn main() { std::io::println("{}", f(4294967296)); }"#
+);
+
+differential!(
+    narrow_signed_arithmetic,
+    ["f"],
+    "-56\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i8, b: i8) -> i8 { a + b }
+    fn main() { std::io::println("{}", f(100 as i8, 100 as i8)); }"#
+);
+
+differential!(
+    narrow_unsigned_arithmetic_in_range,
+    ["f"],
+    "250\n",
+    r#"
+    #[jit(always)]
+    fn f(a: u8, b: u8) -> u8 { a + b }
+    fn main() { std::io::println("{}", f(200 as u8, 50 as u8)); }"#
+);
+
+differential!(
+    unsigned_subtraction_below_zero,
+    ["f"],
+    "4294967295\n",
+    r#"
+    #[jit(always)]
+    fn f(a: u32, b: u32) -> u32 { a - b }
+    fn main() { std::io::println("{}", f(1 as u32, 2 as u32)); }"#
+);
+
+differential!(
+    u64_above_i64_max,
+    ["f"],
+    "18446744073709551615 true\n",
+    r#"
+    #[jit(always)]
+    fn f(a: u64) -> str { std::fmt::format("{} {}", a, a > (1 as u64)) }
+    fn main() { std::io::println("{}", f((0 as u64) - (1 as u64))); }"#
+);
+
+differential!(
+    unsigned_division_and_comparison,
+    ["f"],
+    "2147483647 1 true\n",
+    r#"
+    #[jit(always)]
+    fn f(a: u32, b: u32) -> str { std::fmt::format("{} {} {}", a / b, a % b, a > b) }
+    fn main() { std::io::println("{}", f(4294967295 as u32, 2 as u32)); }"#
+);
+
+differential!(
+    bitwise_and_shifts,
+    ["f"],
+    "8 14 6 -16 -1 -1\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64, b: i64) -> str {
+        std::fmt::format("{} {} {} {} {} {}", a & b, a | b, a ^ b, -1 << 4, -8 >> 3, -1 as u64 >> 2)
+    }
+    fn main() { std::io::println("{}", f(12, 10)); }"#
+);
+
+differential!(
+    shift_by_large_amounts,
+    ["f"],
+    "-9223372036854775808 1\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64, s: i64) -> i64 { a << s }
+    fn main() { std::io::println("{} {}", f(1, 63), f(1, 64)); }"#
+);
+
+differential!(
+    unary_negation_and_not,
+    ["f"],
+    "-5 false 5\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64, b: bool) -> str { std::fmt::format("{} {} {}", -a, !b, -(-a)) }
+    fn main() { std::io::println("{}", f(5, true)); }"#
+);
+
+differential!(
+    negating_i64_min,
+    ["f"],
+    "-9223372036854775808\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64) -> i64 { -a }
+    fn main() { std::io::println("{}", f(-9223372036854775807 - 1)); }"#
+);
+
+differential!(
+    negating_an_unsigned_value_gives_a_signed_one,
+    ["f"],
+    "-1 -1 false -200\n",
+    r#"
+    #[jit(always)]
+    fn f(a: u64, b: u8) -> str {
+        let n = -a;
+        std::fmt::format("{} {} {} {}", n, n >> 2, n > 0, -(b as i64))
+    }
+    fn main() { std::io::println("{}", f(1 as u64, 200 as u8)); }"#
+);
+
+// ---- casts ----------------------------------------------------------------
+
+differential!(
+    integer_casts_between_widths,
+    ["f"],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(a: i64) -> str {
+        std::fmt::format("{} {} {} {}", a as u8, a as i8, a as u16, a as i32)
+    }
+    fn main() { std::io::println("{}", f(300)); std::io::println("{}", f(-1)); }"#
+);
+
+differential!(
+    integer_casts_in_range,
+    ["f"],
+    "100 100 100 100\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64) -> str {
+        std::fmt::format("{} {} {} {}", a as u8, a as i8, a as u16, a as i32)
+    }
+    fn main() { std::io::println("{}", f(100)); }"#
+);
+
+differential!(
+    float_to_int_and_back,
+    [],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(x: f64) -> str { std::fmt::format("{} {}", x as i64, (x as i64) as f64) }
+    fn main() {
+        std::io::println("{}", f(3.9));
+        std::io::println("{}", f(-3.9));
+        std::io::println("{}", f(1000000000000000000000000000000.0));
+    }"#
+);
+
+// ---- floats ---------------------------------------------------------------
+
+differential!(
+    float_arithmetic_and_comparison,
+    ["f"],
+    "4 -1 3.75 0.6 true false\n",
+    r#"
+    #[jit(always)]
+    fn f(a: f64, b: f64) -> str {
+        std::fmt::format("{} {} {} {} {} {}", a + b, a - b, a * b, a / b, a < b, a == b)
+    }
+    fn main() { std::io::println("{}", f(1.5, 2.5)); }"#
+);
+
+differential!(
+    float_division_by_zero_and_nan,
+    ["f"],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(a: f64, b: f64) -> str {
+        let n = (a - a) / (b - b);
+        std::fmt::format("{} {} {} {} {}", a / (b - b), -a / (b - b), n == n, n != n, n < 1.0)
+    }
+    fn main() { std::io::println("{}", f(1.0, 2.0)); }"#
+);
+
+differential!(
+    float_remainder,
+    ["f"],
+    "1.5 -1.5\n",
+    r#"
+    #[jit(always)]
+    fn f(a: f64, b: f64) -> f64 { a % b }
+    fn main() { std::io::println("{} {}", f(7.5, 2.0), f(-7.5, 2.0)); }"#
+);
+
+differential!(
+    f32_arithmetic_rounds_to_f32,
+    ["f"],
+    "0.4\n",
+    r#"
+    #[jit(always)]
+    fn f(a: f32, b: f32) -> f32 { a * b + a }
+    fn main() { std::io::println("{}", f(0.1 as f32, 3.0 as f32)); }"#
+);

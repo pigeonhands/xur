@@ -1,0 +1,344 @@
+//! Reads typed by declarations, parameter checks and heap results of direct calls.
+
+use super::*;
+
+// ---- field and element reads typed by their declarations -----------------
+
+differential!(
+    narrow_field_arithmetic_wraps_at_its_width,
+    ["f"],
+    "-56 4294967295 44\n",
+    r#"
+    struct W { a: i8, b: u32, c: u8 }
+    #[jit(always)]
+    fn f(w: W) -> str { std::fmt::format("{} {} {}", w.a + w.a, w.b - (1 as u32), w.c * (2 as u8)) }
+    fn main() { std::io::println("{}", f(W { a: 100 as i8, b: 0 as u32, c: 150 as u8 })); }"#
+);
+
+differential!(
+    float_fields_in_arithmetic,
+    [],
+    "3.5 0.30000000000000004\n",
+    r#"
+    struct V { x: f64, y: f32 }
+    #[jit(always)]
+    fn f(v: V) -> str { std::fmt::format("{} {}", v.x * 2.0 + 1.0, v.y * (3.0 as f32)) }
+    fn main() { std::io::println("{}", f(V { x: 1.25, y: 0.1 as f32 })); }"#
+);
+
+differential!(
+    nested_struct_fields,
+    ["f"],
+    "42\n",
+    r#"
+    struct Inner { n: i64 }
+    struct Outer { inner: Inner, k: i64 }
+    #[jit(always)]
+    fn f(o: Outer) -> i64 { o.inner.n * 10 + o.k }
+    fn main() { std::io::println("{}", f(Outer { inner: Inner { n: 4 }, k: 2 })); }"#
+);
+
+differential!(
+    bool_field_in_a_condition,
+    ["f"],
+    "4 0\n",
+    r#"
+    struct Flags { on: bool, n: i64 }
+    #[jit(always)]
+    fn f(x: Flags) -> i64 { if x.on && x.n > 1 { x.n - 1 } else { 0 } }
+    fn main() { std::io::println("{} {}", f(Flags { on: true, n: 5 }), f(Flags { on: false, n: 5 })); }"#
+);
+
+differential!(
+    typed_list_param_elements,
+    ["f"],
+    "5\n-294967295\n",
+    r#"
+    #[jit(always)]
+    fn f(xs: [i32], i: i64) -> i32 { xs[i] * (2 as i32) + xs[0] }
+    fn main() {
+        std::io::println("{}", f([1, 2, 2000000000] as [i32], 1));
+        std::io::println("{}", f([1, 2, 2000000000] as [i32], 2));
+    }"#
+);
+
+differential!(
+    field_read_after_assignment,
+    ["f"],
+    "12\n",
+    r#"
+    struct P { x: i64, y: i64 }
+    #[jit(always)]
+    fn f(p: P) -> i64 { let q = p; q.x = q.y + 1; q.y = q.x * 2; q.x + q.y }
+    fn main() { std::io::println("{}", f(P { x: 0, y: 3 })); }"#
+);
+
+differential!(
+    fields_of_different_types_in_one_function,
+    ["f"],
+    "2 2.5 0 x!\n",
+    r#"
+    struct M { a: i64, b: f64, c: u8, s: str }
+    #[jit(always)]
+    fn f(m: M) -> str {
+        std::fmt::format("{} {} {} {}", m.a + 1, m.b + 1.0, m.c + (1 as u8), m.s + "!")
+    }
+    fn main() { std::io::println("{}", f(M { a: 1, b: 1.5, c: 255 as u8, s: "x" })); }"#
+);
+
+differential!(
+    generic_struct_field_is_not_guessed,
+    [],
+    "2\n",
+    r#"
+    struct Holder<T> { v: T }
+    #[jit(always)]
+    fn f(h: Holder<i64>) -> i64 { h.v + 1 }
+    fn main() { std::io::println("{}", f(Holder { v: 1 })); }"#
+);
+
+differential!(
+    method_on_self_field_arithmetic,
+    ["Acc::add"],
+    "22\n",
+    r#"
+    struct Acc { total: i64, step: i64 }
+    impl Acc {
+        #[jit(always)]
+        fn add(self, times: i64) -> i64 { self.total + self.step * times }
+    }
+    fn main() { std::io::println("{}", Acc { total: 10, step: 3 }.add(4)); }"#
+);
+
+// ---- parameter checks where values enter compiled code ------------------
+
+differential!(
+    a_wrong_struct_through_a_function_value_raises,
+    ["get_a"],
+    "7\n",
+    r#"
+    struct A { x: i64 }
+    struct B { x: i64 }
+    #[jit(always)]
+    fn get_a(a: A) -> i64 { a.x }
+    fn main() {
+        let f = get_a;
+        std::io::println("{}", f(A { x: 7 }));
+        std::io::println("{}", f(B { x: 7 }));
+    }"#
+);
+
+differential!(
+    an_out_of_range_int_param_from_the_interpreter_raises,
+    ["small"],
+    "200\n",
+    r#"
+    #[jit(always)]
+    fn small(n: u8) -> u8 { n }
+    fn main() {
+        let ok = 200;
+        std::io::println("{}", small(ok));
+        let big = 300;
+        std::io::println("{}", small(big));
+    }"#
+);
+
+differential!(
+    an_out_of_range_literal_to_a_compiled_callee_raises,
+    ["small"],
+    "",
+    r#"
+    #[jit(always)]
+    fn small(n: u8) -> u8 { n }
+    #[jit(always)]
+    fn caller() -> u8 { small(300) }
+    fn main() { std::io::println("{}", caller()); }"#
+);
+
+differential!(
+    a_record_param_is_coerced_to_the_struct,
+    ["show"],
+    "P { x: 5 } 5\n",
+    r#"
+    struct P { x: i64 }
+    #[jit(always)]
+    fn show(p: P) -> str { std::fmt::format("{} {}", p, p.x) }
+    fn main() { std::io::println("{}", show(@{ x: 5 })); }"#
+);
+
+differential!(
+    a_record_passed_by_a_compiled_caller_is_coerced,
+    ["caller", "show"],
+    "P { x: 5 }\n6\n",
+    r#"
+    struct P { x: i64 }
+    #[jit(always)]
+    fn show(p: P) -> i64 { std::io::println("{}", p); p.x + 1 }
+    #[jit(always)]
+    fn caller(r: record) -> i64 { show(r) }
+    fn main() { std::io::println("{}", caller(@{ x: 5 })); }"#
+);
+
+differential!(
+    a_wrongly_typed_list_from_a_compiled_caller_raises,
+    ["caller", "count"],
+    "1\n",
+    r#"
+    #[jit(always)]
+    fn count(xs: [str]) -> i64 { xs.len() }
+    #[jit(always)]
+    fn caller(v: _) -> i64 { count(v) }
+    fn main() {
+        std::io::println("{}", caller(["a"] as [str]));
+        std::io::println("{}", caller([1] as [i64]));
+    }"#
+);
+
+differential!(
+    structs_pass_between_compiled_functions,
+    ["Acc::total", "sum"],
+    "15\n",
+    r#"
+    struct Acc { a: i64, b: i64 }
+    impl Acc {
+        #[jit(always)]
+        fn total(self) -> i64 { self.a + self.b }
+    }
+    #[jit(always)]
+    fn sum(x: Acc, y: Acc) -> i64 { x.total() + y.total() }
+    fn main() { std::io::println("{}", sum(Acc { a: 1, b: 2 }, Acc { a: 3, b: 9 })); }"#
+);
+
+differential!(
+    proven_arguments_pass_without_checks,
+    ["outer", "count", "px"],
+    "2 7\n",
+    r#"
+    struct P { x: i64 }
+    struct Holder { p: P, names: [str] }
+    #[jit(always)]
+    fn count(xs: [str]) -> i64 { xs.len() }
+    #[jit(always)]
+    fn px(p: P) -> i64 { p.x }
+    #[jit(always)]
+    fn outer(h: Holder, names: [str]) -> str {
+        // A parameter passed on and a field of the parameter's type: each is
+        // already known to have the type.
+        std::fmt::format("{} {}", count(names), px(h.p))
+    }
+    fn main() {
+        let names = ["a", "b"] as [str];
+        std::io::println("{}", outer(Holder { p: P { x: 7 }, names: names }, names));
+    }"#
+);
+
+// ---- direct calls whose result is a heap value ----------------------------
+
+differential!(
+    a_compiled_callee_returning_a_string,
+    ["caller", "greet"],
+    "hi bob! hi ann!\n",
+    r#"
+    #[jit(always)]
+    fn greet(name: str) -> str { "hi " + name + "!" }
+    #[jit(always)]
+    fn caller(a: str, b: str) -> str { greet(a) + " " + greet(b) }
+    fn main() { std::io::println("{}", caller("bob", "ann")); }"#
+);
+
+differential!(
+    a_compiled_callee_returning_a_struct,
+    ["caller", "make"],
+    "P { x: 3, y: 4 } 7\n",
+    r#"
+    struct P { x: i64, y: i64 }
+    #[jit(always)]
+    fn make(x: i64) -> P { P { x: x, y: x + 1 } }
+    #[jit(always)]
+    fn caller(x: i64) -> str { let p = make(x); std::fmt::format("{} {}", p, p.x + p.y) }
+    fn main() { std::io::println("{}", caller(3)); }"#
+);
+
+differential!(
+    a_generic_callee_returning_its_argument,
+    ["caller", "id"],
+    "s [1, 2]\n",
+    r#"
+    #[jit(always)]
+    fn id<T>(x: T) -> T { x }
+    #[jit(always)]
+    fn caller(s: str, xs: [i64]) -> str { std::fmt::format("{} {}", id(s), id(xs)) }
+    fn main() { std::io::println("{}", caller("s", [1, 2] as [i64])); }"#
+);
+
+differential!(
+    a_heap_returning_callee_that_raises,
+    ["caller", "pick"],
+    "b\n",
+    r#"
+    #[jit(always)]
+    fn pick(xs: [str], i: i64) -> str { xs[i] }
+    #[jit(always)]
+    fn caller(xs: [str], i: i64) -> str { pick(xs, i) + "" }
+    fn main() {
+        let xs = ["a", "b"] as [str];
+        std::io::println("{}", caller(xs, 1));
+        std::io::println("{}", caller(xs, 5));
+    }"#
+);
+
+differential!(
+    an_interpreted_callee_returning_a_string,
+    ["caller"],
+    "<x>\n",
+    r#"
+    #[jit(never)]
+    fn wrap(s: str) -> str { "<" + s + ">" }
+    #[jit(always)]
+    fn caller(s: str) -> str { wrap(s) }
+    fn main() { std::io::println("{}", caller("x")); }"#
+);
+
+differential!(
+    a_heap_result_through_the_wrapper,
+    ["caller", "relabel"],
+    "L { name: \"r\" }\n",
+    r#"
+    struct L { name: str }
+    #[jit(always)]
+    fn relabel(l: L) -> L { L { name: l.name } }
+    #[jit(always)]
+    fn caller(r: record) -> str { std::fmt::format("{}", relabel(r)) }
+    fn main() { std::io::println("{}", caller(@{ name: "r" })); }"#
+);
+
+differential!(
+    heap_results_overwritten_in_a_loop,
+    ["caller", "label"],
+    "item 9 45\n",
+    r#"
+    #[jit(always)]
+    fn label(i: i64) -> str { std::fmt::format("item {}", i) }
+    #[jit(always)]
+    fn caller(n: i64) -> str {
+        let last = "";
+        let total = 0;
+        for i in 0..n { last = label(i); total = total + i; }
+        std::fmt::format("{} {}", last, total)
+    }
+    fn main() { std::io::println("{}", caller(10)); }"#
+);
+
+differential!(
+    a_recursive_function_building_a_list,
+    ["build"],
+    "[3, 2, 1]\n",
+    r#"
+    #[jit(always)]
+    fn build(n: i64, out: [i64]) -> [i64] {
+        if n == 0 { return out; }
+        out.push(n);
+        build(n - 1, out)
+    }
+    fn main() { std::io::println("{}", build(3, [] as [i64])); }"#
+);
