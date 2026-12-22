@@ -135,12 +135,14 @@ pub(crate) struct Interp<'s> {
     /// to the same function skip the `Shared` locks in [`Self::jit_decide`].
     #[cfg(feature = "jit")]
     jit_cache: Option<(DefId, Option<Arc<xur_jit::CompiledFn>>)>,
-    /// Per-function call counts for functions that have no `#[jit]` attribute,
-    /// until one gets hot and is compiled (adaptive JIT). Per-`Interp`, so no
-    /// lock on the counting path; a terminal decision moves to `jit_cache` +
-    /// the shared `jit_code`.
+    /// The call counters of the functions with no `#[jit]` attribute this
+    /// interpreter has called, until one gets hot and is compiled (adaptive
+    /// JIT). The counters are the VM's, shared by every interpreter of it (a
+    /// call from the host runs in one of its own); holding them here keeps
+    /// locks off the counting path. A terminal decision moves to `jit_cache`
+    /// and the shared `jit_code`.
     #[cfg(feature = "jit")]
-    jit_counts: std::collections::HashMap<DefId, u32>,
+    jit_counts: std::collections::HashMap<DefId, Arc<std::sync::atomic::AtomicU32>>,
     /// What this thread has decided for each closure's code (see
     /// [`closure_jit`]).
     #[cfg(feature = "jit")]
@@ -503,10 +505,11 @@ impl<'s> Interp<'s> {
         }
         // 2. Already counting this function: bump the count, and compile only
         //    once it gets hot. Purely local until then.
-        let counting_hot = self.jit_counts.get_mut(&def).map(|count| {
-            *count += 1;
-            *count >= HOTNESS_THRESHOLD
-        });
+        use std::sync::atomic::Ordering;
+        let counting_hot = self
+            .jit_counts
+            .get(&def)
+            .map(|count| count.fetch_add(1, Ordering::Relaxed) + 1 >= HOTNESS_THRESHOLD);
         match counting_hot {
             Some(false) => return None, // still warming up; interpret
             Some(true) => {
@@ -536,7 +539,14 @@ impl<'s> Interp<'s> {
                 None
             }
             None if self.shared.adaptive_jit => {
-                self.jit_counts.insert(def, 1); // this call interprets
+                // Other interpreters of this VM may have counted it already.
+                let count = self.shared.jit_call_counter(def);
+                if count.fetch_add(1, Ordering::Relaxed) + 1 >= HOTNESS_THRESHOLD {
+                    let compiled = self.shared.jit_compiled(def);
+                    self.jit_cache = Some((def, compiled.clone()));
+                    return compiled;
+                }
+                self.jit_counts.insert(def, count); // this call interprets
                 None
             }
             None => {

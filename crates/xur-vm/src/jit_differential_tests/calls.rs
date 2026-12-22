@@ -268,3 +268,39 @@ fn a_panic_in_a_native_function_unwinds_through_compiled_code() {
     assert_eq!(compiled_message, "the host failed on 7");
     assert_eq!(compiled_message, interpreted_message);
 }
+
+// ---- a function called from the host gets hot ------------------------------
+
+#[test]
+fn a_function_the_host_calls_often_is_compiled() {
+    if std::env::var("XUR_JIT").as_deref() == Ok("off") {
+        return;
+    }
+    let src = "fn step(n: i64) -> i64 { n + 1 }\nfn main() {}";
+    let registry = Arc::new(xur_std::registry());
+    let loader = MemoryFileLoader::new([("main.xur", src)]);
+    let (program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(loader),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:?}");
+    let vm = Vm::new(program, registry, Box::new(Output::default()));
+    let compiled = Arc::new(Mutex::new(false));
+    let seen = Arc::clone(&compiled);
+    vm.set_jit_events(Box::new(move |event: &xur_jit::JitEvent| {
+        if event.name == "step" && matches!(event.outcome, xur_jit::JitOutcome::Compiled) {
+            *seen.lock().unwrap() = true;
+        }
+    }));
+    // Each call from the host runs in an interpreter of its own.
+    for n in 0..300 {
+        let result = vm
+            .call_fn("step", vec![xur_runtime::Value::int(n)])
+            .expect("`step` exists");
+        assert!(matches!(result, Ok(xur_runtime::Value::Int(_))));
+    }
+    assert!(*compiled.lock().unwrap(), "`step` should get hot");
+}

@@ -153,6 +153,10 @@ struct Shared {
     /// tried and couldn't (so we don't retry and just interpret).
     #[cfg(feature = "jit")]
     jit_code: RwLock<HashMap<DefId, Option<Arc<xur_jit::CompiledFn>>>>,
+    /// How often each function with no `#[jit]` attribute has been called,
+    /// by every interpreter of this VM, until it is hot enough to compile.
+    #[cfg(feature = "jit")]
+    jit_call_counts: RwLock<HashMap<DefId, Arc<std::sync::atomic::AtomicU32>>>,
     /// Compiled closure bodies, by code (see [`interp::closure_jit`]).
     #[cfg(feature = "jit")]
     closure_jit: Mutex<interp::closure_jit::ClosureJitTable>,
@@ -253,6 +257,8 @@ impl Vm {
             ),
             #[cfg(feature = "jit")]
             jit_code: RwLock::new(HashMap::new()),
+            #[cfg(feature = "jit")]
+            jit_call_counts: RwLock::new(HashMap::new()),
             #[cfg(feature = "jit")]
             closure_jit: Mutex::new(HashMap::new()),
             #[cfg(feature = "jit")]
@@ -679,6 +685,26 @@ impl Shared {
         // dropped (its entries are never replaced or removed, see the field),
         // so the `Function` outlives the returned borrow of `self`.
         Ok(unsafe { &*Arc::as_ptr(&function) })
+    }
+
+    /// The VM-wide call counter of `def`, made on first use.
+    #[cfg(feature = "jit")]
+    fn jit_call_counter(&self, def: DefId) -> Arc<std::sync::atomic::AtomicU32> {
+        if let Some(count) = self
+            .jit_call_counts
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&def)
+        {
+            return Arc::clone(count);
+        }
+        Arc::clone(
+            self.jit_call_counts
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(def)
+                .or_default(),
+        )
     }
 
     /// Native code for `def`, compiling on first request. Compiles the whole
