@@ -52,6 +52,19 @@ pub struct Combat {
     get_player_combat_state: coreclr::MethodPtr
 }
 
+// Deals damage to every enemy through the game's own attack command, so deaths,
+// rewards and combat end all fire as for a real attack.
+pub struct EnemyStrike {
+    attack: coreclr::MethodPtr
+    set_attacker: coreclr::MethodPtr
+    set_damage_props: coreclr::MethodPtr
+    targeting_all_opponents: coreclr::MethodPtr
+    with_no_attacker_anim: coreclr::MethodPtr
+    execute: coreclr::MethodPtr
+    get_combat_state: coreclr::MethodPtr
+    run_safely: coreclr::MethodPtr
+}
+
 pub struct CardHelper {
     get_title: coreclr::MethodPtr
     get_portrait: coreclr::MethodPtr
@@ -144,6 +157,8 @@ pub struct UiState {
     // Combat tab: top energy up to max at the start of every player turn.
     refill_energy: cell::Cell<bool>
     auto_draw: cell::Cell<bool>
+    // Combat tab: damage dealt to each enemy by "Hit all enemies".
+    damage_amount: cell::Cell<i32>
     player_addr: cell::Cell<i64>
     portraits: map
     pending: cell::Cell<[PendingPortrait]>
@@ -543,6 +558,61 @@ impl Combat {
     }
 }
 
+// ValueProp flags for the strike: Unblockable (2) | Unpowered (4), so each enemy
+// loses exactly the chosen amount, ignoring block and strength/vulnerable.
+const STRIKE_PROPS = 6;
+
+impl EnemyStrike {
+    // The chain is DamageCmd.Attack(decimal) -> AttackCommand builder ->
+    // Execute(ctx) -> TaskHelper.RunSafely. The direct CreatureCmd.Damage
+    // overloads don't fit: the call path passes at most six integer slots, a
+    // Decimal takes two, and the overloads that fit share both arity and first
+    // parameter. Every link here fits. `Attack` has a CalculatedDamageVar twin
+    // with the same arity, so it is picked by its Decimal first parameter.
+    pub fn init(rt: coreclr::Runtime) -> Result<EnemyStrike> {
+        let asm = "sts2";
+        let cmd_t = "MegaCrit.Sts2.Core.Commands.Builders.AttackCommand";
+        log::info("resolving EnemyStrike...");
+        Ok(EnemyStrike {
+            attack: rt.find_method_typed(asm, "MegaCrit.Sts2.Core.Commands.DamageCmd", "Attack", 1, "System.Decimal")?,
+            set_attacker: rt.method(asm, cmd_t, "set_Attacker")?,
+            set_damage_props: rt.method(asm, cmd_t, "set_DamageProps")?,
+            targeting_all_opponents: rt.method(asm, cmd_t, "TargetingAllOpponents")?,
+            with_no_attacker_anim: rt.method(asm, cmd_t, "WithNoAttackerAnim")?,
+            execute: rt.method(asm, cmd_t, "Execute")?,
+            get_combat_state: rt.method(asm, "MegaCrit.Sts2.Core.Entities.Creatures.Creature", "get_CombatState")?,
+            run_safely: rt.method(asm, "MegaCrit.Sts2.Core.Helpers.TaskHelper", "RunSafely")?,
+        })
+    }
+
+    // Hits every enemy for `amount`, with the player's creature as attacker.
+    // Runs on the game thread (the command allocates and starts an async task).
+    pub fn hit_all(self, player_creature: coreclr::ManagedObject, amount: i32) {
+        if !obj_ok("strike/creature", player_creature) { return; }
+        godot::dispatch(|| {
+            if !obj_ok("strike/dispatch", player_creature) { return; }
+            match self.strike(player_creature, amount) {
+                Some(()) => { log::info(fmt::format("strike: hit all enemies for {}", amount)); }
+                None => { log::info("strike: no combat state / command (not in combat?)"); }
+            }
+        });
+    }
+
+    fn strike(self, attacker: coreclr::ManagedObject, amount: i32) -> Option<()> {
+        let combat_state = self.get_combat_state.call_ptr(attacker).non_null()?;
+        let command = self.attack.call_ptr(decimal::from_int(amount)).non_null()?;
+        self.set_attacker.call(command, attacker);
+        self.set_damage_props.call(command, STRIKE_PROPS);
+        let command = self.targeting_all_opponents.call_ptr(command, combat_state).non_null()?;
+        let command = self.with_no_attacker_anim.call_ptr(command).non_null()?;
+        // A null PlayerChoiceContext, as the auto-draw's CardPileCmd.Draw uses:
+        // the attack needs no player choice.
+        let task = self.execute.call_ptr(command, coreclr::null()).non_null()?;
+        self.run_safely.call(task);
+        Some(())
+    }
+}
+
 impl CardHelper {
     pub fn init(rt: coreclr::Runtime) -> Result<CardHelper> {
         let asm = "sts2";
@@ -728,6 +798,7 @@ impl UiState {
             energy_amount: cell::new(10),
             refill_energy: cell::new(false),
             auto_draw: cell::new(false),
+            damage_amount: cell::new(999),
             player_addr: cell::new(0),
             portraits: #{},
             pending: cell::new([]),

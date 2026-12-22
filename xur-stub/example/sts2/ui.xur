@@ -49,7 +49,7 @@ pub fn draw_status(ui: gui::Ui, game: proxies::GameState, combat: proxies::Comba
     }
 }
 
-pub fn draw_combat(ui: gui::Ui, game: proxies::GameState, combat: proxies::Combat, state: proxies::UiState) {
+pub fn draw_combat(ui: gui::Ui, game: proxies::GameState, combat: proxies::Combat, strike: Option<proxies::EnemyStrike>, state: proxies::UiState) {
     let godmode = combat.is_godmode();
     let new_godmode = ui.checkbox(godmode, "Godmode");
     if new_godmode != godmode {
@@ -69,6 +69,16 @@ pub fn draw_combat(ui: gui::Ui, game: proxies::GameState, combat: proxies::Comba
                 if row.button("+50 Block") { combat.add_block(c, 50); }
                 if row.button("+999 Block") { combat.add_block(c, 999); }
             });
+            match strike {
+                Some(st) => {
+                    ui.horizontal(|row| {
+                        let amount = row.slider_int("Damage", state.damage_amount.get(), 1, 9999);
+                        state.damage_amount.set(amount);
+                        if row.button("Hit all enemies") { st.hit_all(c, amount); }
+                    });
+                }
+                None => { ui.small("enemy strike not available (check log)"); }
+            }
         }
         Err(e) => { ui.small(fmt::format("creature error: {}", e)); }
     }

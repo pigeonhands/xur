@@ -36,6 +36,7 @@ struct Trainer {
     catalog: Option<catalog::CardCatalog>
     relics: Option<proxies::RelicHelper>
     relic_catalog: Option<catalog::RelicCatalog>
+    strike: Option<proxies::EnemyStrike>
 }
 
 impl Trainer {
@@ -65,9 +66,13 @@ impl Trainer {
             Ok(r) => Some(r),
             Err(e) => { log::info(fmt::format("RelicCatalog init error: {}", e)); None }
         };
+        let strike = match proxies::EnemyStrike::init(rt) {
+            Ok(s) => Some(s),
+            Err(e) => { log::info(fmt::format("EnemyStrike init error: {}", e)); None }
+        };
         Ok(Trainer {
             game: game, combat: combat, cards: cards, catalog: card_catalog,
-            relics: relics, relic_catalog: relic_catalog,
+            relics: relics, relic_catalog: relic_catalog, strike: strike,
         })
     }
 }
@@ -281,7 +286,7 @@ fn stub_main() {
             win.separator();
 
             match state.tab.get() {
-                Tab::Combat => { draw::draw_combat(win, g, c, state); }
+                Tab::Combat => { draw::draw_combat(win, g, c, t.strike, state); }
                 Tab::Cards  => {
                     match t.cards {
                         Some(ch) => {
