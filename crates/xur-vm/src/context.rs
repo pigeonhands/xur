@@ -8,7 +8,8 @@ use xur_bytecode::Function;
 use xur_resolve::{DefId, LangItems};
 use xur_runtime::convert::ConvertCx;
 use xur_runtime::{
-    AdtInfo, Context, FnInfo, Registry, RunResult, RuntimeError, TypeRef, Value, lock,
+    AdtInfo, Context, FnInfo, Registry, RunResult, RuntimeError, RuntimeErrorKind, TypeRef, Value,
+    lock,
 };
 use xur_span::{Span, Symbol};
 
@@ -54,7 +55,10 @@ impl Context for Interp<'_> {
             program.module_file(&dir.join(path))
         };
         let import = self.shared.program_mut().import(&path).map_err(|error| {
-            RuntimeError::new(format!("couldn't import `{}`: {error}", path.display()))
+            RuntimeError::of_kind(
+                RuntimeErrorKind::Import,
+                format!("couldn't import `{}`: {error}", path.display()),
+            )
         })?;
         let program = self.shared.program();
         if import.newly_loaded {
@@ -70,10 +74,10 @@ impl Context for Interp<'_> {
             if import.newly_loaded {
                 lock(&self.shared.diags).extend(import.diags);
             }
-            return Err(RuntimeError::new(format!(
-                "couldn't import `{}` because it has errors",
-                path.display()
-            )));
+            return Err(RuntimeError::of_kind(
+                RuntimeErrorKind::Import,
+                format!("couldn't import `{}` because it has errors", path.display()),
+            ));
         }
         Ok(Value::Module(
             program.resolutions().module_defs[import.module.0],

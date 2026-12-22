@@ -54,10 +54,10 @@ impl Interp<'_> {
                     )),
                 }
             }
-            other => Err(RuntimeError::new(format!(
-                "{} is not callable",
-                other.kind()
-            ))),
+            other => Err(RuntimeError::of_kind(
+                RuntimeErrorKind::Type,
+                format!("{} is not callable", other.kind()),
+            )),
         }
     }
 
@@ -145,10 +145,10 @@ impl Interp<'_> {
             .as_ref()
             .and_then(Callee::from_value)
             .ok_or_else(|| {
-                RuntimeError::new(format!(
-                    "no method `{method}` on {}",
-                    self.describe_type(receiver)
-                ))
+                RuntimeError::of_kind(
+                    RuntimeErrorKind::Type,
+                    format!("no method `{method}` on {}", self.describe_type(receiver)),
+                )
                 .at(span)
             })?;
         if let Some(key) = key {
@@ -219,10 +219,10 @@ impl Interp<'_> {
     /// tuple or struct by number, or a module's member.
     pub(crate) fn field(&mut self, base: &Value, field: Symbol) -> RunResult<Value> {
         let missing = || {
-            RuntimeError::new(format!(
-                "no field `{field}` on {}",
-                self.describe_type(base)
-            ))
+            RuntimeError::of_kind(
+                RuntimeErrorKind::Type,
+                format!("no field `{field}` on {}", self.describe_type(base)),
+            )
         };
         match base {
             Value::Module(module) => self.module_member(*module, field),
@@ -282,10 +282,10 @@ impl Interp<'_> {
     /// `value`.
     pub(crate) fn set_field(&self, base: &Value, field: Symbol, value: Value) -> RunResult<Value> {
         let missing = || {
-            RuntimeError::new(format!(
-                "no field `{field}` on {}",
-                self.describe_type(base)
-            ))
+            RuntimeError::of_kind(
+                RuntimeErrorKind::Type,
+                format!("no field `{field}` on {}", self.describe_type(base)),
+            )
         };
         let adt = match base {
             Value::Adt(adt) => adt,

@@ -15,6 +15,7 @@ mod builtin_type_names;
 mod callbacks;
 mod compiled_calls;
 mod cycles;
+mod error_kinds;
 mod imports;
 mod int_literals;
 mod poisoned_locks;

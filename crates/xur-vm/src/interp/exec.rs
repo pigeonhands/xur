@@ -27,7 +27,7 @@ impl Interp<'_> {
                     Value::Bool(false) => *otherwise,
                     other => {
                         let message = format!("expected a bool condition, found {}", other.kind());
-                        return Err(RuntimeError::new(message).at(span));
+                        return Err(RuntimeError::of_kind(RuntimeErrorKind::Type, message).at(span));
                     }
                 },
                 Terminator::BranchCmp {
@@ -49,7 +49,9 @@ impl Interp<'_> {
                         other => {
                             let message =
                                 format!("expected a bool condition, found {}", other.kind());
-                            return Err(RuntimeError::new(message).at(span));
+                            return Err(
+                                RuntimeError::of_kind(RuntimeErrorKind::Type, message).at(span)
+                            );
                         }
                     }
                 }
@@ -76,7 +78,11 @@ impl Interp<'_> {
                     }
                 }
                 Terminator::NoMatch => {
-                    return Err(RuntimeError::new("no pattern matched the value").at(span));
+                    let error = RuntimeError::of_kind(
+                        RuntimeErrorKind::NoMatch,
+                        "no pattern matched the value",
+                    );
+                    return Err(error.at(span));
                 }
                 Terminator::Unreachable => {
                     return Err(

@@ -11,7 +11,9 @@ use crate::interp::Interp;
 use std::sync::{Arc, Mutex};
 use xur_bytecode::{IntKind, PrimTy, RtType};
 
-use xur_runtime::{IntValue, ListData, ListElem, RunResult, RuntimeError, Value, lock};
+use xur_runtime::{
+    IntValue, ListData, ListElem, RunResult, RuntimeError, RuntimeErrorKind, Value, lock,
+};
 
 impl Interp<'_> {
     /// Checks that `value` matches `ty`, returning a coerced value when a
@@ -54,14 +56,20 @@ impl Interp<'_> {
         let found = match value {
             Value::Int(i) if matches!(ty, RtType::Prim(PrimTy::Int(_))) => i.to_string(),
             Value::List(list) if self.list_elem(list) == ListElem::Untyped => {
-                return RuntimeError::new(format!(
-                    "expected `{ty}`, found an untyped list (its items differ); \
-                     convert it with `as {ty}`"
-                ));
+                return RuntimeError::of_kind(
+                    RuntimeErrorKind::Type,
+                    format!(
+                        "expected `{ty}`, found an untyped list (its items differ); \
+                         convert it with `as {ty}`"
+                    ),
+                );
             }
             other => self.describe_type(other),
         };
-        RuntimeError::new(format!("expected `{ty}`, found {found}"))
+        RuntimeError::of_kind(
+            RuntimeErrorKind::Type,
+            format!("expected `{ty}`, found {found}"),
+        )
     }
 
     /// Type check that allows Record → Adt coercion but not Adt → Adt.

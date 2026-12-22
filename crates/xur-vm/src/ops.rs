@@ -14,9 +14,52 @@
 use std::cmp::Ordering;
 
 use xur_ast::{BinOpKind, UnOp};
-use xur_runtime::{FloatValue, IntValue, MapKey, Range, RunResult, RuntimeError, Value, lock};
+use xur_runtime::{
+    FloatValue, IntValue, MapKey, Range, RunResult, RuntimeError, RuntimeErrorKind, Value, lock,
+};
 
 use crate::interp::Interp;
+
+/// An error for operands of the wrong type.
+fn type_error(message: String) -> RuntimeError {
+    RuntimeError::of_kind(RuntimeErrorKind::Type, message)
+}
+
+/// An error for an index or key that isn't there.
+fn index_error(message: String) -> RuntimeError {
+    RuntimeError::of_kind(RuntimeErrorKind::Index, message)
+}
+
+/// The error for `/` or `%` by zero.
+fn division_by_zero() -> RuntimeError {
+    RuntimeError::of_kind(RuntimeErrorKind::Arithmetic, "attempt to divide by zero")
+}
+
+/// The operators that are not `+ - * / %`, as a pattern: an arithmetic
+/// function names them, so that a new operator has to be placed.
+macro_rules! not_arithmetic_kinds {
+    () => {
+        BinOpKind::BitAnd
+            | BinOpKind::BitOr
+            | BinOpKind::BitXor
+            | BinOpKind::Shl
+            | BinOpKind::Shr
+            | BinOpKind::And
+            | BinOpKind::Or
+            | BinOpKind::Eq
+            | BinOpKind::Ne
+            | BinOpKind::Lt
+            | BinOpKind::Le
+            | BinOpKind::Gt
+            | BinOpKind::Ge
+    };
+}
+
+/// The error for an arithmetic function handed an operator that isn't one.
+#[cold]
+fn not_arithmetic(op: BinOpKind) -> RuntimeError {
+    type_error(format!("`{op}` is not an arithmetic operator"))
+}
 
 pub(crate) fn unary(op: UnOp, value: &Value) -> RunResult<Value> {
     match (op, value) {
@@ -24,7 +67,7 @@ pub(crate) fn unary(op: UnOp, value: &Value) -> RunResult<Value> {
         (UnOp::Neg, Value::Float(f)) => Ok(Value::Float(f.negate())),
         (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
         (UnOp::BitNot, Value::Int(i)) => Ok(Value::Int(i.bit_not())),
-        _ => Err(RuntimeError::new(format!(
+        _ => Err(type_error(format!(
             "cannot apply `{}` to {}",
             op.as_str(),
             value.kind()
@@ -101,7 +144,7 @@ impl Interp<'_> {
             (Shl, Value::Int(a), Value::Int(b)) => Some(shift_left(*a, *b)?),
             (Shr, Value::Int(a), Value::Int(b)) => Some(shift_right(*a, *b)?),
             (Add | Sub | Mul | Div | Rem, Value::Float(a), Value::Float(b)) => {
-                Some(Value::Float(float_arith(op, *a, *b)))
+                Some(Value::Float(float_arith(op, *a, *b)?))
             }
             (Add, Value::Str(a), Value::Str(b)) => Some(Value::str(&format!("{a}{b}"))),
             (Add, Value::List(a), Value::List(b)) => Some(Value::list(
@@ -121,22 +164,16 @@ impl Interp<'_> {
             }
             (BitAnd, Value::Ptr(p), Value::Int(m)) => Some(Value::Ptr(p & m.to_i128() as u64)),
             (BitOr, Value::Ptr(p), Value::Int(m)) => Some(Value::Ptr(p | m.to_i128() as u64)),
-            (Lt | Le | Gt | Ge, _, _) => compare(lhs, rhs).map(|ordering| {
-                Value::Bool(match op {
-                    Lt => ordering.is_lt(),
-                    Le => ordering.is_le(),
-                    Gt => ordering.is_gt(),
-                    _ => ordering.is_ge(),
-                })
-            }),
-            (And | Or, Value::Bool(a), Value::Bool(b)) => Some(Value::Bool(match op {
-                And => *a && *b,
-                _ => *a || *b,
-            })),
+            (Lt, _, _) => compare(lhs, rhs).map(|ordering| Value::Bool(ordering.is_lt())),
+            (Le, _, _) => compare(lhs, rhs).map(|ordering| Value::Bool(ordering.is_le())),
+            (Gt, _, _) => compare(lhs, rhs).map(|ordering| Value::Bool(ordering.is_gt())),
+            (Ge, _, _) => compare(lhs, rhs).map(|ordering| Value::Bool(ordering.is_ge())),
+            (And, Value::Bool(a), Value::Bool(b)) => Some(Value::Bool(*a && *b)),
+            (Or, Value::Bool(a), Value::Bool(b)) => Some(Value::Bool(*a || *b)),
             _ => None,
         };
         result.ok_or_else(|| {
-            RuntimeError::new(format!(
+            type_error(format!(
                 "cannot apply `{op}` to {} and {}",
                 lhs.kind(),
                 rhs.kind()
@@ -179,7 +216,7 @@ struct Settled {
 fn settle(a: IntValue, b: IntValue) -> RunResult<Settled> {
     let adopt = |literal: IntValue, typed: IntValue| {
         literal.adopt(typed.kind()).ok_or_else(|| {
-            RuntimeError::new(format!(
+            type_error(format!(
                 "expected `{}`, found {literal}",
                 typed.kind().name()
             ))
@@ -237,13 +274,14 @@ fn int_arith(op: BinOpKind, a: IntValue, b: IntValue) -> RunResult<Value> {
 fn i64_arith(op: BinOpKind, x: i64, y: i64) -> RunResult<i64> {
     Ok(match op {
         BinOpKind::Div | BinOpKind::Rem if y == 0 => {
-            return Err(RuntimeError::new("attempt to divide by zero"));
+            return Err(division_by_zero());
         }
         BinOpKind::Add => x.wrapping_add(y),
         BinOpKind::Sub => x.wrapping_sub(y),
         BinOpKind::Mul => x.wrapping_mul(y),
         BinOpKind::Div => x.wrapping_div(y),
-        _ => x.wrapping_rem(y),
+        BinOpKind::Rem => x.wrapping_rem(y),
+        not_arithmetic_kinds!() => return Err(not_arithmetic(op)),
     })
 }
 
@@ -257,13 +295,14 @@ fn typed_int_arith(op: BinOpKind, a: IntValue, b: IntValue) -> RunResult<Value> 
         ($x:expr, $y:expr, $ctor:path) => {{
             let r = match op {
                 BinOpKind::Div | BinOpKind::Rem if $y == 0 => {
-                    return Err(RuntimeError::new("attempt to divide by zero"));
+                    return Err(division_by_zero());
                 }
                 BinOpKind::Add => $x.wrapping_add($y),
                 BinOpKind::Sub => $x.wrapping_sub($y),
                 BinOpKind::Mul => $x.wrapping_mul($y),
                 BinOpKind::Div => $x.wrapping_div($y),
-                _ => $x.wrapping_rem($y),
+                BinOpKind::Rem => $x.wrapping_rem($y),
+                not_arithmetic_kinds!() => return Err(not_arithmetic(op)),
             };
             return Ok(Value::Int($ctor(r)));
         }};
@@ -285,13 +324,14 @@ fn typed_int_arith(op: BinOpKind, a: IntValue, b: IntValue) -> RunResult<Value> 
     // narrow for operands up to 64 bits, matching Rust's `wrapping_*`.
     let result = match op {
         BinOpKind::Div | BinOpKind::Rem if bi == 0 => {
-            return Err(RuntimeError::new("attempt to divide by zero"));
+            return Err(division_by_zero());
         }
         BinOpKind::Add => ai.wrapping_add(bi),
         BinOpKind::Sub => ai.wrapping_sub(bi),
         BinOpKind::Mul => ai.wrapping_mul(bi),
         BinOpKind::Div => ai.wrapping_div(bi),
-        _ => ai.wrapping_rem(bi),
+        BinOpKind::Rem => ai.wrapping_rem(bi),
+        not_arithmetic_kinds!() => return Err(not_arithmetic(op)),
     };
     let (signed, width) = IntValue::promote_type(a, b);
     Ok(Value::Int(IntValue::wrap(result, signed, width)))
@@ -305,34 +345,36 @@ fn int_bitwise(a: IntValue, b: IntValue, op: impl FnOnce(i128, i128) -> i128) ->
     Ok(if untyped { untyped_again(value) } else { value })
 }
 
-fn float_arith(op: BinOpKind, a: FloatValue, b: FloatValue) -> FloatValue {
+fn float_arith(op: BinOpKind, a: FloatValue, b: FloatValue) -> RunResult<FloatValue> {
     use BinOpKind::*;
-    // Preserve width: f32 ⊕ f32 stays f32 (computed in f32); otherwise f64.
-    match (a, b) {
-        (FloatValue::F32(x), FloatValue::F32(y)) => FloatValue::F32(match op {
-            Add => x + y,
-            Sub => x - y,
-            Mul => x * y,
-            Div => x / y,
-            _ => x % y,
-        }),
-        _ => {
-            let (x, y) = (a.as_f64(), b.as_f64());
-            FloatValue::F64(match op {
-                Add => x + y,
-                Sub => x - y,
-                Mul => x * y,
-                Div => x / y,
-                _ => x % y,
-            })
-        }
+    macro_rules! compute {
+        ($x:expr, $y:expr) => {
+            match op {
+                Add => $x + $y,
+                Sub => $x - $y,
+                Mul => $x * $y,
+                Div => $x / $y,
+                Rem => $x % $y,
+                not_arithmetic_kinds!() => return Err(not_arithmetic(op)),
+            }
+        };
     }
+    // Preserve width: f32 ⊕ f32 stays f32 (computed in f32); otherwise f64.
+    Ok(match (a, b) {
+        (FloatValue::F32(x), FloatValue::F32(y)) => FloatValue::F32(compute!(x, y)),
+        (FloatValue::F32(_) | FloatValue::F64(_), FloatValue::F32(_) | FloatValue::F64(_)) => {
+            FloatValue::F64(compute!(a.as_f64(), b.as_f64()))
+        }
+    })
 }
 
 fn shift_amount(a: IntValue, b: IntValue) -> RunResult<u32> {
-    let count = b
-        .to_u32()
-        .ok_or_else(|| RuntimeError::new(format!("invalid shift amount: {b}")))?;
+    let count = b.to_u32().ok_or_else(|| {
+        RuntimeError::of_kind(
+            RuntimeErrorKind::Arithmetic,
+            format!("invalid shift amount: {b}"),
+        )
+    })?;
     // Mask the count to the left operand's bit width, as Rust's wrapping shifts do.
     Ok(count % (a.width() as u32 * 8))
 }
@@ -409,9 +451,9 @@ pub(crate) fn index(base: &Value, index: &Value) -> RunResult<Value> {
             let k = MapKey::new(key.clone())?;
             map.get(&k)
                 .map(|v| v.value().clone())
-                .ok_or_else(|| RuntimeError::new(format!("key not found: {}", index.kind())))
+                .ok_or_else(|| index_error(format!("key not found: {}", index.kind())))
         }
-        _ => Err(RuntimeError::new(format!(
+        _ => Err(type_error(format!(
             "cannot index {} with {}",
             base.kind(),
             index.kind()
@@ -437,9 +479,9 @@ pub(crate) fn set_index(
         (Value::Bytes(bytes), Value::Int(i)) => {
             let byte = match value {
                 Value::Int(n) => u8::try_from(n.to_i128())
-                    .map_err(|_| RuntimeError::new(format!("{n} is not a byte (0 to 255)")))?,
+                    .map_err(|_| type_error(format!("{n} is not a byte (0 to 255)")))?,
                 other => {
-                    return Err(RuntimeError::new(format!(
+                    return Err(type_error(format!(
                         "expected a byte, found {}",
                         other.kind()
                     )));
@@ -455,7 +497,7 @@ pub(crate) fn set_index(
             map.insert(MapKey::new(key.clone())?, value);
             Ok(())
         }
-        _ => Err(RuntimeError::new(format!(
+        _ => Err(type_error(format!(
             "cannot assign to an index of {}",
             base.kind()
         ))),
@@ -465,16 +507,15 @@ pub(crate) fn set_index(
 /// The positions a range covers in a sequence of length `len`: a missing
 /// start is 0 and a missing end is `len`.
 fn slice(range: &Range, len: usize) -> RunResult<std::ops::Range<usize>> {
-    let bound = |b: i64| {
-        usize::try_from(b).map_err(|_| RuntimeError::new(format!("{b} is not a valid index")))
-    };
+    let bound =
+        |b: i64| usize::try_from(b).map_err(|_| index_error(format!("{b} is not a valid index")));
     let start = range.start.map_or(Ok(0), bound)?;
     let end = match range.end {
         Some(end) => bound(end)? + usize::from(range.inclusive),
         None => len,
     };
     if start > end || end > len {
-        return Err(RuntimeError::new(format!(
+        return Err(index_error(format!(
             "range {start}..{end} is out of range for length {len}"
         )));
     }
@@ -485,11 +526,11 @@ fn position(index: i64, len: usize) -> RunResult<usize> {
     usize::try_from(index)
         .ok()
         .filter(|&i| i < len)
-        .ok_or_else(|| RuntimeError::new(format!("index {index} is out of range for length {len}")))
+        .ok_or_else(|| index_error(format!("index {index} is out of range for length {len}")))
 }
 
 fn out_of_range(index: IntValue, len: usize) -> RuntimeError {
-    RuntimeError::new(format!("index {index} is out of range for length {len}"))
+    index_error(format!("index {index} is out of range for length {len}"))
 }
 
 #[cfg(test)]
@@ -533,6 +574,14 @@ mod tests {
         // Different widths skip the fast path and promote to the wider type.
         assert_eq!(int(Add, I8(1), I64(2)), I64(3));
         assert_eq!(int(Mul, I32(1000), I64(1000)), I64(1_000_000));
+    }
+
+    #[test]
+    fn an_operator_that_is_not_arithmetic_is_refused() {
+        // Not computed as a remainder.
+        assert!(int_arith(Shl, I64(8), I64(3)).is_err()); // i64 fast path
+        assert!(int_arith(BitAnd, I8(8), I8(3)).is_err()); // same width
+        assert!(int_arith(Eq, I8(8), I64(3)).is_err()); // mixed widths
     }
 
     #[test]
