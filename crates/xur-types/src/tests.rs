@@ -738,3 +738,46 @@ fn main() {
         ],
     );
 }
+
+#[test]
+fn native_signatures_name_prelude_types_not_the_programs_own() {
+    use crate::env::Env;
+    use crate::native::NativeParams;
+    use crate::ty::Ty;
+
+    let checked = check("struct Shadow { x: i64 }\nenum Option2 { A }\nfn main() {}");
+    let items = ItemIndex::new(&checked.program);
+    let env = Env::new(&checked.program, &items, &checked.registry);
+    let named = |name: &str| env.name_ty(name, &NativeParams::unknown());
+    // A name no native type or prelude type has is unknown, even though the
+    // program declares a type called that.
+    assert!(matches!(named("Shadow"), Ty::Unknown));
+    assert!(matches!(named("Option2"), Ty::Unknown));
+    assert!(matches!(named("Option"), Ty::Adt { .. }));
+    assert!(matches!(named("Result"), Ty::Adt { .. }));
+}
+
+/// `count` functions without written return types, each returning what the
+/// next returns, ending in an `i64`; `main` binds `r` to the first's result.
+fn call_chain(count: usize) -> String {
+    let mut src = String::new();
+    for i in 0..count {
+        src.push_str(&format!("fn f{i}(x: i64) {{ f{}(x) }}\n", i + 1));
+    }
+    src.push_str(&format!("fn f{count}(x: i64) {{ x }}\n"));
+    src.push_str("fn main() { let r = f0(1); }\n");
+    src
+}
+
+#[test]
+fn return_types_are_inferred_through_calls() {
+    assert_eq!(check(&call_chain(20)).var("r"), "i64");
+}
+
+#[test]
+fn a_long_chain_of_inferred_return_types_does_not_exhaust_the_stack() {
+    let checked = check(&call_chain(6000));
+    assert_eq!(checked.results.errors.len(), 0);
+    // Too far from the function that says what the type is.
+    assert_eq!(checked.var("r"), "_");
+}

@@ -3,7 +3,7 @@
 //! return-type hints.
 
 use facet::{Def, Facet, PointerType, Shape, StructKind, StructType, Type, UserType};
-use xur_resolve::{NativeFnId, NativeTypeId, PrimTy};
+use xur_resolve::{DefKind, Namespace, NativeFnId, NativeTypeId, PrimTy, Res};
 use xur_runtime::TypeDesc;
 use xur_runtime::registry::{ElemHint, ReturnHint, XurType};
 use xur_span::Symbol;
@@ -293,8 +293,12 @@ impl Env<'_> {
         if let Some(id) = self.registry.type_id_by_name(name) {
             return Ty::Native(id);
         }
-        if let Some(def) = self.resolutions.find_type(name)
-            && self.adt_of(def).is_some()
+        // The only Xur types native code can name are the prelude's: a
+        // program's own type that happens to share the name is unrelated.
+        if let Some(prelude) = self.prelude
+            && let Some(Res::Def(DefKind::Struct | DefKind::Enum, def)) =
+                self.resolutions
+                    .lookup(prelude, Namespace::Type, Symbol::intern(name))
         {
             return self.adt_with_args(def, args.collect(), None);
         }

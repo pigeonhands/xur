@@ -227,16 +227,6 @@ impl Resolutions {
         self.native_roots.iter().map(|(&name, &def)| (name, def))
     }
 
-    /// The DefId of a struct or enum with the given name (e.g. `Result`),
-    /// searching all definitions.
-    pub fn find_type(&self, name: &str) -> Option<DefId> {
-        self.defs.iter().find_map(|(id, data)| {
-            matches!(data.kind, DefKind::Struct | DefKind::Enum)
-                .then(|| (data.name.as_str() == name).then_some(id))
-                .flatten()
-        })
-    }
-
     /// Make every top-level binding declared in module `from` visible
     /// everywhere by copying it into the prelude scope `prelude` as public.
     /// Used by the REPL so a later entry sees an earlier entry's definitions

@@ -57,6 +57,12 @@ pub(crate) struct PolySig {
     pub has_self: bool,
 }
 
+/// How many bodies may be being checked at once, each because the one
+/// before needs a type from it: a function without a written return type
+/// calling another such function, and so on. Each level uses stack, so a
+/// long enough chain of them would otherwise exhaust it.
+pub(crate) const MAX_BODY_DEPTH: usize = 64;
+
 #[derive(Default)]
 pub(crate) struct State {
     pub results: TypeckResults,
@@ -78,6 +84,8 @@ pub(crate) struct Env<'p> {
     /// whose prelude does not define them.
     pub option: Option<DefId>,
     pub result: Option<DefId>,
+    /// The prelude module, if the program has one.
+    pub prelude: Option<DefId>,
     /// The type parameters of each struct, enum and function.
     pub generics: HashMap<DefId, Vec<GenericParam<'p>>>,
     pub bodies: Vec<Body<'p>>,
@@ -127,6 +135,10 @@ impl<'p> Env<'p> {
             registry,
             option: lang.and_then(|lang| parent(lang.some)),
             result: lang.and_then(|lang| parent(lang.ok)),
+            prelude: program
+                .krate
+                .prelude
+                .map(|idx| resolutions.module_defs[idx.0]),
             generics: indexer.generics,
             bodies: indexer.bodies,
             body_of,
@@ -262,10 +274,17 @@ impl<'p> Env<'p> {
     }
 
     /// Checks the body of `def` unless it is done or being checked.
+    ///
+    /// Checking a body checks the bodies it needs the types of, and so on;
+    /// past [`MAX_BODY_DEPTH`] bodies deep, `def` is left for later and is
+    /// of unknown type to whoever asked, as inside a cycle.
     pub fn ensure_checked(&self, def: DefId) {
         {
             let state = self.state.borrow();
-            if state.done.contains(&def) || state.in_progress.contains(&def) {
+            if state.done.contains(&def)
+                || state.in_progress.contains(&def)
+                || state.in_progress.len() >= MAX_BODY_DEPTH
+            {
                 return;
             }
         }
