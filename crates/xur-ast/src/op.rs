@@ -134,7 +134,9 @@ pub enum Precedence {
     Sum,
     /// `a * b`, `a / b`, `a % b`
     Product,
-    /// `-a`, `!a`, `~a`
+    /// `a as T`, `a is Pattern`
+    Cast,
+    /// `-a`, `!a`, `~a`, `*a`
     Prefix,
     /// Calls, field access, `?`, literals, paths, blocks, ...
     Unambiguous,

@@ -485,36 +485,48 @@ Shifts.
 .BR * "  " / "  " %
 Arithmetic.
 .TP
+.BR as "  " is
+Conversion to a type and a test against a pattern.
+.TP
 .BR \- "  " ! "  " ~ "  " *
 Prefix negation, logical not, bitwise not and pointer dereference.
 Negating a value of an unsigned integer type is a runtime error (an unsigned
 type has no negative values): convert it first, as in
 .BR "\-(n as i64)" .
 .TP
-.BR "f()" "  " ".m()" "  " ".field" "  " "[i]" "  " "?" "  " "as" "  " "is"
+.BR "f()" "  " ".m()" "  " ".field" "  " "[i]" "  " "?"
 Postfix operators.
 .PP
+A prefix operator binds tighter than
 .B as
 and
-.B is
-are postfix operators, so they bind tighter than a prefix operator:
+.BR is :
 .B \-x as u8
 is
-.BR "\-(x as u8)" ,
-and
+.BR "(\-x) as u8" ,
 .B !x is Some(_)
 is
-.BR "!(x is Some(_))" .
+.BR "(!x) is Some(_)" ,
+and
+.B \-1.5 is \-1.5
+is
+.BR "(\-1.5) is (\-1.5)" .
 Write
-.B (\-x) as u8
-to convert the negated value. A
+.B \-(x as i64)
+to negate the converted value. A postfix operator after the type or
+pattern applies to the result:
+.B x as i64.abs()
+is
+.BR "(x as i64).abs()" .
+A
 .B \-
 directly before an integer literal belongs to the literal only when the
 literal is the whole operand:
-.B \-1 as u8
-is still
-.BR "\-(1 as u8)" ,
-which negates an unsigned value and so raises.
+.B \-1 as i8
+converts the literal \-1, and
+.B \-1.abs()
+is
+.BR "\-(1.abs())" .
 .SH BINDINGS
 In a function or closure parameter, a
 .B let

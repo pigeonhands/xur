@@ -501,13 +501,23 @@ fn a_method_call_binds_tighter_than_the_sign_before_it() {
 }
 
 #[test]
-fn as_and_is_bind_tighter_than_prefix_operators() {
-    assert_eq!(expr("-x as u8"), "(-(x as u8))");
-    assert_eq!(expr("-1 as u8"), "(-(1 as u8))");
+fn prefix_operators_bind_tighter_than_as_and_is() {
+    assert_eq!(expr("-x as u8"), "((-x) as u8)");
+    assert_eq!(expr("-1 as u8"), "(-1 as u8)");
     assert_eq!(expr("(-1) as u8"), "((-1) as u8)");
-    assert_eq!(expr("!x is Some(_)"), "(!(x is Some(_)))");
-    assert_eq!(expr("-1.5 is -1.5"), "(-(1.5 is -1.5))");
-    // Like the other postfix operators.
+    assert_eq!(expr("!x is Some(_)"), "((!x) is Some(_))");
+    assert_eq!(expr("-1.5 is -1.5"), "((-1.5) is -1.5)");
+    assert_eq!(expr("~x as u8 as i64"), "(((~x) as u8) as i64)");
+    assert_eq!(expr("*p as u8"), "((*p) as u8)");
+    assert_eq!(expr("- -x as u8"), "((-(-x)) as u8)");
+    // The operand of a prefix operator still takes the other postfix
+    // operators.
     assert_eq!(expr("-x.len()"), "(-x.len())");
+    assert_eq!(expr("-x.len() as u8"), "((-x.len()) as u8)");
+    // `as` and `is` bind tighter than every binary operator.
     assert_eq!(expr("a + b as u8 * c"), "(a + ((b as u8) * c))");
+    assert_eq!(expr("a * -b as u8"), "(a * ((-b) as u8))");
+    // What follows the type or pattern applies to the converted value.
+    assert_eq!(expr("x as i64.abs()"), "(x as i64).abs()");
+    assert_eq!(expr("-x as i64.abs()"), "((-x) as i64).abs()");
 }

@@ -19,6 +19,7 @@ impl Expr {
             ExprKind::Assign(..) | ExprKind::AssignOp(..) => Precedence::Assign,
             ExprKind::Range(..) => Precedence::Range,
             ExprKind::Binary(op, ..) => op.kind.precedence(),
+            ExprKind::Cast(..) | ExprKind::Is(..) => Precedence::Cast,
             ExprKind::Unary(..) | ExprKind::Deref(_) => Precedence::Prefix,
             ExprKind::Lit(_)
             | ExprKind::Path(_)
@@ -40,8 +41,6 @@ impl Expr {
             | ExprKind::While(..)
             | ExprKind::Loop(_)
             | ExprKind::Continue
-            | ExprKind::Cast(..)
-            | ExprKind::Is(..)
             | ExprKind::TypeLiteral(_)
             | ExprKind::Err => Precedence::Unambiguous,
         }

@@ -184,7 +184,7 @@ impl Parser<'_> {
         let lhs = if matches!(self.token.kind, TokenKind::DotDot | TokenKind::DotDotEq) {
             self.parse_expr_prefix_range()?
         } else {
-            self.parse_expr_prefix()?
+            self.parse_expr_cast()?
         };
         self.parse_expr_assoc_rest(min, lhs)
     }
@@ -334,6 +334,35 @@ impl Parser<'_> {
         Ok(None)
     }
 
+    /// A prefix expression followed by any number of `as Type` and
+    /// `is Pattern`, which bind looser than the prefix operators: `-x as u8`
+    /// converts `-x`. Postfix operators after the type or pattern apply to
+    /// the result: `x as i64.abs()` calls `abs` on the converted value.
+    fn parse_expr_cast(&mut self) -> PResult<Expr> {
+        let mut expr = self.parse_expr_prefix()?;
+        // Each `as` or `is` wraps `expr` in another node.
+        for chain_length in 0.. {
+            if self.restrictions.stmt_expr && expr.is_block_like() {
+                // `if c {} as_name` is an `if` statement and what follows it.
+                return Ok(expr);
+            }
+            self.check_chain_length(chain_length)?;
+            let lo = expr.span;
+            let kind = if self.eat(TokenKind::Keyword(Keyword::As)) {
+                let ty = self.parse_ty()?;
+                ExprKind::Cast(Box::new(expr), ty)
+            } else if self.eat(TokenKind::Keyword(Keyword::Is)) {
+                let pat = self.parse_pat_restricted()?;
+                ExprKind::Is(Box::new(expr), Box::new(pat))
+            } else {
+                return Ok(expr);
+            };
+            let converted = self.mk_expr(kind, lo.to(self.prev_token.span));
+            expr = self.parse_postfix_operators(converted)?;
+        }
+        unreachable!("the conversion loop only ends by returning")
+    }
+
     /// Prefix operators: `-x`, `!x`, `~x`, `*x` (deref).
     fn parse_expr_prefix(&mut self) -> PResult<Expr> {
         let lo = self.token.span;
@@ -380,7 +409,12 @@ impl Parser<'_> {
 
     /// A primary expression followed by any postfix operators.
     fn parse_expr_dot_or_call(&mut self) -> PResult<Expr> {
-        let mut expr = self.parse_expr_bottom()?;
+        let primary = self.parse_expr_bottom()?;
+        self.parse_postfix_operators(primary)
+    }
+
+    /// Continues `expr` with calls, member accesses, indexing and `?`.
+    fn parse_postfix_operators(&mut self, mut expr: Expr) -> PResult<Expr> {
         // Each postfix operator wraps `expr` in another node.
         for chain_length in 0.. {
             self.check_chain_length(chain_length)?;
@@ -400,12 +434,6 @@ impl Parser<'_> {
                 let index = self.parse_expr()?;
                 self.expect(TokenKind::RBracket)?;
                 ExprKind::Index(Box::new(expr), Box::new(index))
-            } else if self.eat(TokenKind::Keyword(Keyword::As)) {
-                let ty = self.parse_ty()?;
-                ExprKind::Cast(Box::new(expr), ty)
-            } else if self.eat(TokenKind::Keyword(Keyword::Is)) {
-                let pat = self.parse_pat_restricted()?;
-                ExprKind::Is(Box::new(expr), Box::new(pat))
             } else {
                 return Ok(expr);
             };

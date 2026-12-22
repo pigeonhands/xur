@@ -43,10 +43,11 @@
 //! * Compound assignment is `+=`, `-=`, `*=`, `/=`, `%=`, `<<=` and `>>=`.
 //!   Each is kept as one [`ExprKind::AssignOp`](xur_ast::ExprKind::AssignOp)
 //!   node, so the place assigned to is written, and later evaluated, once.
-//! * `as` and `is` are postfix operators, like `.field` and `?`, and bind
-//!   tighter than a prefix `-` or `!`: `-x as u8` is `-(x as u8)` and
-//!   `!x is Some(_)` is `!(x is Some(_))`. Write `(-x) as u8` to cast the
-//!   negated value.
+//! * `as` and `is` bind tighter than every binary operator and looser
+//!   than a prefix `-`, `!`, `~` or `*`: `-x as u8` is `(-x) as u8` and
+//!   `!x is Some(_)` is `(!x) is Some(_)`. Write `-(x as i64)` to negate the
+//!   cast value. A postfix operator after the type or pattern applies to
+//!   the result: `x as i64.abs()` is `(x as i64).abs()`.
 //! * In the condition of `if`, `while`, `match` and `for`, a `{` starts the
 //!   body, so a struct literal or struct pattern there needs parentheses:
 //!   `if p is (Point { x, y }) { .. }`.
