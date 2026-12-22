@@ -689,3 +689,91 @@ fn a_function_is_complete_when_it_is_first_handed_out() {
         Some(ReturnHint::Xur(XurType::Unit))
     ));
 }
+
+#[derive(Facet, Debug, Clone, PartialEq)]
+struct Thing {
+    n: u32,
+}
+
+#[derive(Facet, Debug, Clone, PartialEq)]
+struct Limit {
+    max: u32,
+}
+
+#[test]
+fn an_attribute_is_found_in_the_module_its_path_names() {
+    use xur_resolve::{AttrInput, AttrLit, AttributeKind, NativeProvider};
+    let registry = Registry::new();
+    registry
+        .module("first")
+        .register_attribute::<crate::DisableJit>("mark", AttributeKind::Module);
+    registry.lazy_module("second::inner", |m| {
+        m.register_attribute::<Limit>("mark", AttributeKind::Field);
+    });
+    assert_eq!(
+        registry.attribute_kind(&["first", "mark"]),
+        Some(AttributeKind::Module)
+    );
+    assert_eq!(
+        registry.attribute_kind(&["second", "inner", "mark"]),
+        Some(AttributeKind::Field)
+    );
+    assert_eq!(registry.attribute_kind(&["second", "mark"]), None);
+    assert_eq!(registry.attribute_kind(&["first", "other"]), None);
+    // A bare name is the first attribute registered under it.
+    assert_eq!(
+        registry.attribute_kind(&["mark"]),
+        Some(AttributeKind::Module)
+    );
+
+    let input = AttrInput {
+        pairs: vec![("max".into(), AttrLit::Int(9))],
+        ..AttrInput::default()
+    };
+    let parsed = registry
+        .parse_attribute(&["second", "inner", "mark"], &input)
+        .expect("the attribute is registered")
+        .expect("the arguments parse");
+    assert_eq!(parsed.downcast_ref::<Limit>(), Some(&Limit { max: 9 }));
+}
+
+#[test]
+fn a_bare_attribute_name_is_the_first_one_registered() {
+    use xur_resolve::{AttributeKind, NativeProvider};
+    let registry = Registry::new();
+    // `early` is created first, but `late` registers the attribute first.
+    registry.module("early");
+    registry
+        .module("late")
+        .register_attribute::<Limit>("mark", AttributeKind::Field);
+    registry
+        .module("early")
+        .register_attribute::<crate::DisableJit>("mark", AttributeKind::Module);
+    assert_eq!(
+        registry.attribute_kind(&["mark"]),
+        Some(AttributeKind::Field)
+    );
+}
+
+#[test]
+fn types_are_found_by_name_and_by_module() {
+    let registry = Registry::new();
+    registry.module("first").ty::<Thing>();
+    registry.lazy_module("second", |m| {
+        m.ty_named::<Limit>("Thing");
+        m.repr_enum("Mode", &[("On", 1)]);
+    });
+    let first = registry.type_id_by_name("Thing").unwrap();
+    assert_eq!(registry.type_of_shape(Thing::SHAPE), Some(first));
+    assert_eq!(registry.type_id_in("first", "Thing"), Some(first));
+    // The same name in another module is another type.
+    let second = registry.type_id_in("second", "Thing").unwrap();
+    assert_eq!(registry.type_of_shape(Limit::SHAPE), Some(second));
+    assert_ne!(first, second);
+    // The bare name stays the first registered.
+    assert_eq!(registry.type_id_by_name("Thing"), Some(first));
+    assert!(registry.type_id_by_name("Mode").is_some());
+    assert_eq!(registry.type_id_in("first", "Mode"), None);
+    assert_eq!(registry.type_id_in("nowhere", "Thing"), None);
+    assert_eq!(registry.type_id_by_name("Missing"), None);
+}

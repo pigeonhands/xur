@@ -8,8 +8,55 @@ use xur_resolve::{
     macros::MacroExpander,
 };
 
+use super::attribute::AttributeSpec;
 use super::{Context, ModuleBuilder, NativeFn, Registry};
 use crate::{RunResult, RuntimeError, Value};
+
+impl Registry {
+    /// The module `path` names, with the contents of each lazy module on the
+    /// way (and of the module itself) registered. `None` if there is no such
+    /// module, or `path` is empty.
+    pub(super) fn expanded_module(&self, path: &[&str]) -> Option<usize> {
+        let mut module: Option<usize> = None;
+        for name in path {
+            // Each lock is released before the next is taken: a lazy module's
+            // initializer registers through the builder, which locks.
+            let found = {
+                let inner = self.read();
+                let siblings = match module {
+                    Some(parent) => &inner.modules[parent].children,
+                    None => &inner.roots,
+                };
+                siblings
+                    .iter()
+                    .copied()
+                    .find(|&sibling| inner.modules[sibling].name == *name)?
+            };
+            let pending = self.read().modules[found].init.is_some();
+            if pending {
+                let init = self.write().modules[found].init.take();
+                if let Some(init) = init {
+                    init(&mut ModuleBuilder::new(self, found));
+                }
+            }
+            module = Some(found);
+        }
+        module
+    }
+
+    /// Reads the attribute `path` names. A path of several segments names
+    /// the attribute's module and then the attribute; a bare name is the
+    /// first attribute registered under it, in whichever module.
+    fn attribute<R>(&self, path: &[&str], read: impl FnOnce(&AttributeSpec) -> R) -> Option<R> {
+        let (name, module_path) = path.split_last()?;
+        let module = if module_path.is_empty() {
+            *self.read().attribute_modules.get(*name)?
+        } else {
+            self.expanded_module(module_path)?
+        };
+        self.read().modules[module].attributes.get(*name).map(read)
+    }
+}
 
 impl NativeProvider for Registry {
     fn modules(&self) -> Vec<NativeModule> {
@@ -21,47 +68,13 @@ impl NativeProvider for Registry {
     }
 
     fn macro_expander(&self, path: &[&str]) -> Option<Arc<dyn MacroExpander>> {
-        if path.is_empty() {
-            return None;
-        }
-        let (module_path, macro_name) = path.split_at(path.len() - 1);
-        let macro_name = macro_name[0];
-
-        // Walk the module tree, expanding lazy modules along the way.
-        // Each lock is acquired and released before the next to avoid
-        // deadlocking when a lazy init needs a write lock.
-        let mut module: Option<usize> = None;
-        for name in module_path {
-            let idx = {
-                let inner = self.read();
-                let siblings = match module {
-                    Some(parent) => &inner.modules[parent].children,
-                    None => &inner.roots,
-                };
-                siblings
-                    .iter()
-                    .find(|&&m| inner.modules[m].name == *name)
-                    .copied()?
-            };
-
-            let init = self.write().modules[idx].init.take();
-            if let Some(init) = init {
-                init(&mut ModuleBuilder::new(self, idx));
-            }
-            module = Some(idx);
-        }
-
-        let parent = module?;
-        self.read().modules[parent].macros.get(macro_name).cloned()
+        let (macro_name, module_path) = path.split_last()?;
+        let module = self.expanded_module(module_path)?;
+        self.read().modules[module].macros.get(*macro_name).cloned()
     }
 
     fn attribute_kind(&self, path: &[&str]) -> Option<AttributeKind> {
-        let name = *path.last()?;
-        let inner = self.read();
-        inner
-            .modules
-            .iter()
-            .find_map(|m| m.attributes.get(name).map(|spec| spec.kind))
+        self.attribute(path, |spec| spec.kind)
     }
 
     fn parse_attribute(
@@ -69,15 +82,8 @@ impl NativeProvider for Registry {
         path: &[&str],
         input: &AttrInput,
     ) -> Option<Result<Arc<dyn std::any::Any + Send + Sync>, AttrError>> {
-        let name = *path.last()?;
-        // Clone the parser so the lock is released before parsing.
-        let parse = {
-            let inner = self.read();
-            inner
-                .modules
-                .iter()
-                .find_map(|m| m.attributes.get(name).map(|spec| spec.parse.clone()))?
-        };
+        // The parser is cloned out, so the registry isn't locked while it runs.
+        let parse = self.attribute(path, |spec| Arc::clone(&spec.parse))?;
         Some(parse(input))
     }
 

@@ -144,6 +144,10 @@ impl ModuleBuilder<'_> {
     {
         let spec = super::attribute::spec::<T>(kind);
         self.registry.with_inner(|inner| {
+            inner
+                .attribute_modules
+                .entry(name.to_owned())
+                .or_insert(self.module);
             inner.modules[self.module]
                 .attributes
                 .insert(name.to_owned(), spec);
@@ -311,16 +315,15 @@ impl ModuleBuilder<'_> {
     ) -> NativeTypeId {
         let module = self.module;
         self.registry.with_inner(|inner| {
-            let id = NativeTypeId(inner.types.len() as u32);
-            inner.types.push(NativeType {
+            let ty = NativeType {
                 name: name.to_owned(),
                 shape,
                 functions: Vec::new(),
                 by_name: HashMap::new(),
                 hooks: Some(hooks),
                 explicit_variants: None,
-            });
-            inner.modules[module].types.push(id);
+            };
+            let id = inner.add_type(module, ty);
             inner
                 .by_shape
                 .entry(shape)
@@ -352,17 +355,15 @@ impl ModuleBuilder<'_> {
             })
             .collect();
         self.registry.with_inner(|inner| {
-            let id = NativeTypeId(inner.types.len() as u32);
-            inner.types.push(NativeType {
+            let ty = NativeType {
                 name: name.to_owned(),
                 shape: <()>::SHAPE,
                 functions: Vec::new(),
                 by_name: HashMap::new(),
                 hooks: None,
                 explicit_variants: Some(variant_decls),
-            });
-            inner.modules[module].types.push(id);
-            id
+            };
+            inner.add_type(module, ty)
         })
     }
 

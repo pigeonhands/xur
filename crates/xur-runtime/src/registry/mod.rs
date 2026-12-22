@@ -195,6 +195,11 @@ struct Inner {
     /// What is registered for each shape: its native type and its
     /// conversion. Conversions are for shapes facet cannot see inside.
     by_shape: HashMap<&'static Shape, ShapeEntry>,
+    /// Each type name's first registration, for lookups by bare name.
+    types_by_name: HashMap<String, NativeTypeId>,
+    /// The module of each attribute name's first registration, for lookups
+    /// by bare name.
+    attribute_modules: HashMap<String, usize>,
     /// The functions every enum defined in Xur has (`from_str`, `len`,
     /// `values`), by the enum's definition, so asking again for an enum
     /// already seen registers nothing.
@@ -391,14 +396,25 @@ impl Registry {
         crate::doc::doc_text(v.doc)
     }
 
-    /// The native type registered under `name`, if any.
+    /// The native type registered under `name`. When modules register
+    /// different types under one name, this is the first registered; use
+    /// [`type_id_in`](Self::type_id_in) to pick one by its module.
     pub fn type_id_by_name(&self, name: &str) -> Option<NativeTypeId> {
+        self.read().types_by_name.get(name).copied()
+    }
+
+    /// The native type registered as `name` in the module at `module_path`
+    /// (such as `std::io`), whose contents are registered first if the
+    /// module is lazy.
+    pub fn type_id_in(&self, module_path: &str, name: &str) -> Option<NativeTypeId> {
+        let path: Vec<&str> = module_path.split("::").collect();
+        let module = self.expanded_module(&path)?;
         let inner = self.read();
-        inner
+        inner.modules[module]
             .types
             .iter()
-            .enumerate()
-            .find_map(|(i, ty)| (ty.name == name).then_some(NativeTypeId(i as u32)))
+            .copied()
+            .find(|id| inner.types[id.0 as usize].name == name)
     }
 
     /// The native type registered for `shape`, if any.
@@ -661,6 +677,15 @@ impl Inner {
             .entry(Symbol::intern(&decl.name))
             .or_insert(decl.id);
         native.functions.push(decl);
+    }
+
+    /// Adds `ty` to `module`.
+    fn add_type(&mut self, module: usize, ty: NativeType) -> NativeTypeId {
+        let id = NativeTypeId(self.types.len() as u32);
+        self.types_by_name.entry(ty.name.clone()).or_insert(id);
+        self.types.push(ty);
+        self.modules[module].types.push(id);
+        id
     }
 
     fn module_at(&mut self, path: &str) -> usize {
