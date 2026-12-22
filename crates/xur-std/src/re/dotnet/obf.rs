@@ -319,10 +319,13 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 o.clone()
             },
         )
-        .named_method(
+        // Takes the obfuscator by value: a method on `&Obfuscator` would keep
+        // the script's obfuscator value locked for the whole run, and a
+        // callback that used it would hang.
+        .named_function(
             "obfuscate",
-            &["module"],
-            |o: &Obfuscator, module: super::DotnetModule| -> Result<(), String> {
+            &["self", "module"],
+            |o: Obfuscator, module: super::DotnetModule| -> Result<(), String> {
                 (|| {
                     // Clone the spec so the lock is released before the passes run.
                     let spec = lock(&o.0).clone();
@@ -331,7 +334,11 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     let pred_err = Arc::new(Mutex::new(None));
                     let built = build(&spec, &pred_err);
                     let report = {
-                        let mut m = lock(&module.0);
+                        // The module is taken out of its handle for the run and
+                        // put back when the run ends, however it ends, so a
+                        // callback that uses the module doesn't wait on its
+                        // lock; it sees an empty module until then.
+                        let mut m = TakenModule::from(&module);
                         // Always route through `obfuscate_with` (so the Report is
                         // captured); with no subscriber the sink is a no-op. A
                         // subscriber error is stashed — the sink can't abort
@@ -346,7 +353,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                             }
                         };
                         let report = built
-                            .obfuscate_with(&mut m, &mut sink)
+                            .obfuscate_with(&mut m.module, &mut sink)
                             .map_err(error_text)?;
                         if let Some(err) = cb_err {
                             return Err(err);
@@ -466,5 +473,27 @@ mod signing_tests {
     #[test]
     fn bad_signing_blob_is_rejected() {
         assert!(hao::dotnet::SnkKey::from_snk(b"not a key").is_err());
+    }
+}
+
+/// A module taken out of its shared handle, put back when this is dropped.
+/// Until then the handle is unlocked and reads as an empty module.
+struct TakenModule<'handle> {
+    handle: &'handle super::DotnetModule,
+    module: hao::Module,
+}
+
+impl<'handle> From<&'handle super::DotnetModule> for TakenModule<'handle> {
+    fn from(handle: &'handle super::DotnetModule) -> Self {
+        TakenModule {
+            handle,
+            module: std::mem::take(&mut *lock(&handle.0)),
+        }
+    }
+}
+
+impl Drop for TakenModule<'_> {
+    fn drop(&mut self) {
+        *lock(&self.handle.0) = std::mem::take(&mut self.module);
     }
 }

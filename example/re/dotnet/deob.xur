@@ -54,5 +54,19 @@ fn main() -> Result<()> {
     // detection doesn't recognize this plain module):
     deob::new().force_named("Xenocode").run(module)?;
     io::println("forced Xenocode pass: ok");
+
+    // Ask what a pipeline recognizes without changing the module, then run it
+    // with limits and read back what ran. keep_debug_info leaves sequence
+    // points alone; max_inflated_bytes caps what unpacking may inflate.
+    let pipeline = deob::with_builtins().keep_debug_info(true).max_inflated_bytes(64 * 1024 * 1024);
+    io::println("detected: {}", pipeline.detect(module).len());
+    let report = pipeline.run_reporting(module)?;
+    io::println("ran {} in {} round(s)", report.ran, report.rounds);
+
+    // The reporting forms of two single passes: every method left virtualized
+    // (with why) instead of an error at the first, and unpacking with a limit.
+    let devirt = deob::devirtualize_report(module);
+    io::println("lifted {} method(s), skipped {}", devirt.lifted, devirt.skipped.len());
+    io::println("layers unpacked: {}", deob::unpack_all_with_limit(module, 1024 * 1024)?);
     Ok(())
 }

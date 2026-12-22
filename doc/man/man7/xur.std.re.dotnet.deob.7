@@ -27,7 +27,11 @@ is how confidently a protector claims a module.
 .B Module
 is move\-only, so
 .BR deobfuscate "/" run
-replace the module behind its handle; on error the handle is left empty.
+take the module out of its handle for the run and put it back when the run
+ends, whether or not it completed: after an error the handle holds the work of
+every deobfuscator that finished.
+During the run the handle reads as an empty module, which is what a callback
+that looks at it sees.
 .PP
 Backed by
 .BR hao\-deob .
@@ -70,10 +74,15 @@ The identify\-only protectors (name a protection without undoing it).
 Run only the named block\-cleanup leaves over
 .IR module 's
 method bodies; returns whether anything changed.
+A name that isn't one of
+.B engine_passes()
+raises.
 .TP
 .B unpack(module: Module) -> Result<bool>
 .TQ
 .B unpack_all(module: Module) -> Result<int>
+.TQ
+.B unpack_all_with_limit(module: Module, max_inflated_bytes: int) -> Result<int>
 .TQ
 .B is_loader_stub(module: Module) -> bool
 Compressor unpacking: inflate a packed payload
@@ -83,6 +92,10 @@ once;
 to a fixpoint), or test whether
 .I module
 is a loader stub.
+.B unpack_all_with_limit
+refuses a payload that inflates past
+.I max_inflated_bytes
+(the others use a built\-in limit); a negative limit raises.
 .TP
 .B remove_unreachable_types(module: Module) -> int
 Prune types nothing references; returns the count removed.
@@ -95,6 +108,17 @@ Statically decrypt encrypted strings/constants; returns the count decrypted.
 .TP
 .B devirtualize(module: Module) -> Result<int>
 Reverse hao\-obf's VM protection (recover virtualized method bodies).
+.TP
+.B devirtualize_report(module: Module) -> DevirtualizeReport
+The same, listing each method it had to leave virtualized instead of failing
+at the first:
+.B interpreter
+(the full name of the interpreter type it recognised, if any),
+.B lifted
+(how many methods got their IL back) and
+.B skipped
+(a list of
+.BR "{ method, reason }" ).
 .TP
 .B rename_back(module: Module, map: str) -> int
 Restore original names from a
@@ -143,6 +167,16 @@ Add the built\-in deobfuscator called
 (one of
 .BR protectors() ),
 detection\-gated or run regardless. Chainable.
+A name no built\-in has raises.
+.TP
+.B keep_debug_info(keep: bool) -> Pipeline
+Whether a run leaves each method's debug info (sequence points, local names)
+as it found it. Off by default. Chainable.
+.TP
+.B max_inflated_bytes(limit: int) -> Pipeline
+Cap what unpacking a packed module may inflate its payload to, in bytes, for
+every deobfuscator of the run; a payload past the cap is left packed.
+A negative limit raises. Chainable.
 .TP
 .B on_progress(body: fn(ProgressEvent)) -> Pipeline
 Call
@@ -160,7 +194,8 @@ of
 .B DeobfuscateEnd { name }
 and
 .BR End .
-It only observes: it mustn't change the module. Chainable.
+It only observes: during the run the module's handle reads as an empty module.
+Chainable.
 .TP
 .B with_xur(name: str, body: fn(Module)) -> Pipeline
 Add a script\-defined deobfuscator; `body` is called with the module after the
@@ -173,7 +208,30 @@ The deobfuscators in the pipeline, in order.
 Run the pipeline over
 .I module
 in place; an error from it or from a callback is the
-.BR Err .
+.BR Err ,
+and the module keeps what the run did up to it.
+.TP
+.B run_reporting(module: Module) -> Result<PipelineReport>
+.BR run ,
+returning what ran:
+.B rounds
+(how many rounds ran),
+.B hit_round_limit
+(whether it stopped at
+.B max_rounds
+with the module still changing) and
+.B ran
+(the names of the deobfuscators that ran, in order).
+.TP
+.B detect(module: Module) -> [DetectionResult]
+Which of the pipeline's deobfuscators recognize
+.IR module ,
+in pipeline order, without changing it: each a
+.B name
+and a
+.B confidence
+.RB ( Detection ).
+A module packed inside a loader stub shows what recognizes the stub.
 .SH SEE ALSO
 .BR xur.std.re.dotnet (7),
 .BR xur.std.re.dotnet.vm (7),

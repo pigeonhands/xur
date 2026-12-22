@@ -12,15 +12,21 @@
 //!
 //! `hao_deob::Pipeline` holds `Box<dyn Deobfuscator>` (not thread-safe), so the
 //! binding stores a thread-safe spec and builds the pipeline inside `run`.
-//! `hao::Module` is move-only (`deobfuscate`/`run` take it by value), so the
-//! binding takes it out of the shared handle, cleans it, and writes it back —
-//! on error the module is left empty.
+//! `hao::Module` is move-only (a pipeline run takes it by value), so the
+//! binding takes it out of the shared handle, cleans it, and writes it back,
+//! whether or not the run completed: after an error the handle holds the work
+//! of every deobfuscator that finished. The handle's lock is not held during
+//! the run, so a progress callback that uses the module doesn't hang; it
+//! sees an empty module until the run ends.
 
 use std::sync::{Arc, Mutex};
 
 use facet::Facet;
+use hao::dotnet::il::MemberToken;
+use hao_deob::Deobfuscator;
+use hao_deob::pipeline::{DetectionResult, PipelineReport};
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{Registry, XurFn, XurStr};
+use xur_runtime::{Raise, Registry, RunResult, RuntimeError, XurFn, XurStr};
 
 use crate::error_text;
 use xur_runtime::lock;
@@ -35,32 +41,13 @@ type XurPass = XurFn<fn(super::DotnetModule)>;
 /// not touch the module being deobfuscated.
 type DeobProgress = XurFn<fn(hao_deob::pipeline::ProgressEvent)>;
 
-/// A typed built-in protector (each is a unit `Deobfuscator` in hao-deob).
-/// These are the ones with first-class methods (`with_confuser_ex`, …); any
-/// other bundled deobfuscator is reachable by name via `with_named`.
-#[derive(Clone, Copy)]
-enum Protector {
-    ConfuserEx,
-    HaoObf,
-    AgileNet,
-    Babel,
-}
-
-/// A typed-protector selection: which protector, and whether to `force` it
-/// (run even if detection doesn't recognize it).
-#[derive(Clone)]
-struct Entry {
-    protector: Protector,
-    forced: bool,
-}
-
 #[derive(Default, Clone)]
 struct PipeSpec {
     builtins: bool,
-    entries: Vec<Entry>,
-    /// Named built-in deobfuscators to add: `(name, forced)`. Selected from
-    /// `hao_deob::pipeline::builtins()` by name (e.g. "Xenocode", "Babel",
-    /// "Agile.NET", "ConfuserEx") — see [`protectors`].
+    /// Built-in deobfuscators to add, in the order they were picked:
+    /// `(name, forced)`. Each names one of `hao_deob::pipeline::builtins()`
+    /// (checked when it is picked); a forced one runs even if detection
+    /// doesn't recognize the module.
     named: Vec<(String, bool)>,
     /// Script-defined deobfuscators: `(name, callable)`, each called with the
     /// module after the built-in pipeline runs.
@@ -69,6 +56,10 @@ struct PipeSpec {
     on_progress: Option<DeobProgress>,
     /// Fixpoint cap: stop after this many pipeline re-run rounds.
     max_rounds: Option<u32>,
+    /// Whether a run leaves each method's debug info as it found it.
+    keep_debug_info: bool,
+    /// The most bytes unpacking may inflate a packed payload to.
+    max_inflated_bytes: Option<usize>,
 }
 
 /// A deobfuscation pipeline: start from [`new`] (empty) or [`with_builtins`],
@@ -87,11 +78,23 @@ fn pipeline(spec: PipeSpec) -> Pipeline {
     Pipeline(Arc::new(Mutex::new(spec)))
 }
 
-/// Record a typed-protector selection on the spec and return the (cloned,
-/// shared) pipeline so calls chain. Backs all `with_*`/`force_*` methods.
-fn push_protector(p: &Pipeline, protector: Protector, forced: bool) -> Pipeline {
-    lock(&p.0).entries.push(Entry { protector, forced });
-    p.clone()
+/// The built-in deobfuscator called `name`.
+fn builtin_named(name: &str) -> Option<Box<dyn Deobfuscator>> {
+    hao_deob::pipeline::builtins()
+        .into_iter()
+        .find(|deobfuscator| deobfuscator.name() == name)
+}
+
+/// Adds the built-in deobfuscator `name` to the spec and returns the (shared)
+/// pipeline so calls chain. A name no built-in has is the script's mistake.
+fn push_named(p: &Pipeline, name: &str, forced: bool) -> RunResult<Pipeline> {
+    if builtin_named(name).is_none() {
+        return Err(RuntimeError::new(format!(
+            "no built-in deobfuscator is named `{name}` (see deob::protectors())"
+        )));
+    }
+    lock(&p.0).named.push((name.to_owned(), forced));
+    Ok(p.clone())
 }
 
 fn build(s: &PipeSpec) -> hao_deob::Pipeline {
@@ -100,32 +103,14 @@ fn build(s: &PipeSpec) -> hao_deob::Pipeline {
     } else {
         hao_deob::Pipeline::new()
     };
-    for e in &s.entries {
-        // `with` runs the protector only if detection recognizes it; `force`
-        // runs it unconditionally. Each protector is a distinct type, so the
-        // two axes (which / forced) are a small match rather than data.
-        p = match (e.protector, e.forced) {
-            (Protector::ConfuserEx, false) => p.with(hao_deob::ConfuserEx),
-            (Protector::ConfuserEx, true) => p.force(hao_deob::ConfuserEx),
-            (Protector::HaoObf, false) => p.with(hao_deob::HaoObf),
-            (Protector::HaoObf, true) => p.force(hao_deob::HaoObf),
-            (Protector::AgileNet, false) => p.with(hao_deob::AgileNet),
-            (Protector::AgileNet, true) => p.force(hao_deob::AgileNet),
-            (Protector::Babel, false) => p.with(hao_deob::Babel),
-            (Protector::Babel, true) => p.force(hao_deob::Babel),
-        };
-    }
-    // Built-in deobfuscators picked by name (Xenocode / Phoenix / Dotfuscator /
-    // ConfuserEx / …) — matched against `hao_deob::builtins()`.
+    // `with` runs the deobfuscator only if detection recognizes the module;
+    // `force` runs it unconditionally. Names were checked when picked.
     for (name, forced) in &s.named {
-        if let Some(d) = hao_deob::pipeline::builtins()
-            .into_iter()
-            .find(|d| d.name() == name)
-        {
+        if let Some(deobfuscator) = builtin_named(name) {
             p = if *forced {
-                p.force_boxed(d)
+                p.force_boxed(deobfuscator)
             } else {
-                p.with_boxed(d)
+                p.with_boxed(deobfuscator)
             };
         }
     }
@@ -133,35 +118,99 @@ fn build(s: &PipeSpec) -> hao_deob::Pipeline {
     if let Some(rounds) = s.max_rounds {
         p = p.max_rounds(rounds);
     }
-    p
+    if let Some(limit) = s.max_inflated_bytes {
+        p = p.max_inflated_bytes(limit);
+    }
+    p.keep_debug_info(s.keep_debug_info)
 }
 
 /// The default block-cleanup leaves whose names are in `names`, as boxed
-/// deobfuscators (for [`simplify_methods_with`]). Unknown names are silently
-/// ignored — the caller can check against [`engine_passes`].
-fn leaves_named(names: &[String]) -> Vec<Box<dyn hao_deob::Deobfuscator>> {
-    hao_deob::default_block_leaves()
+/// deobfuscators (for `simplify_methods_with`). A name no leaf has is the
+/// script's mistake.
+fn leaves_named(names: &[String]) -> RunResult<Vec<Box<dyn Deobfuscator>>> {
+    let leaves = hao_deob::default_block_leaves();
+    if let Some(unknown) = names
+        .iter()
+        .find(|name| !leaves.iter().any(|leaf| leaf.name() == name.as_str()))
+    {
+        return Err(RuntimeError::new(format!(
+            "no cleanup pass is named `{unknown}` (see deob::engine_passes())"
+        )));
+    }
+    Ok(leaves
         .into_iter()
-        .filter(|leaf| names.iter().any(|n| n == leaf.name()))
-        .collect()
+        .filter(|leaf| names.iter().any(|name| name == leaf.name()))
+        .collect())
 }
 
-/// Takes the move-only `Module` out of the shared handle, applies `f`, and
-/// writes the cleaned module back. On error the handle is left empty (the API
-/// consumes the module and returns nothing on failure).
-fn in_place(
+/// Takes the move-only `Module` out of the shared handle, applies `step`
+/// with the handle unlocked, and puts back the module `step` returns. Until
+/// then the handle reads as an empty module.
+fn with_module_taken<R>(
     module: &super::DotnetModule,
-    f: impl FnOnce(hao::Module) -> hao_deob::Result<hao::Module>,
-) -> Result<(), String> {
-    let mut guard = lock(&module.0);
-    let taken = std::mem::take(&mut *guard);
-    match f(taken) {
-        Ok(clean) => {
-            *guard = clean;
-            Ok(())
-        }
-        Err(e) => Err(error_text(e)),
+    step: impl FnOnce(hao::Module) -> (hao::Module, R),
+) -> R {
+    let taken = std::mem::take(&mut *lock(&module.0));
+    let (module_after, result) = step(taken);
+    *lock(&module.0) = module_after;
+    result
+}
+
+/// Runs the pipeline `spec` describes over `module`, in place. The module is
+/// written back however the run ends; the report is of a run that completed.
+fn run_spec(spec: &PipeSpec, module: &super::DotnetModule) -> Result<PipelineReport, String> {
+    let mut built = build(spec);
+    // A progress-callback error is stashed (the sink can't abort mid-run)
+    // and returned once the run ends.
+    let mut callback_error: Option<String> = None;
+    let report = with_module_taken(module, |taken| {
+        let outcome = match &spec.on_progress {
+            Some(body) => {
+                let mut sink = |event: &hao_deob::pipeline::ProgressEvent| {
+                    if callback_error.is_none()
+                        && let Err(error) = body.call(event.clone())
+                    {
+                        callback_error = Some(error.to_string());
+                    }
+                };
+                built.run_reporting(taken, &mut sink)
+            }
+            None => built.run_reporting(taken, &mut hao_deob::NoProgress),
+        };
+        let report = match outcome.error {
+            Some(error) => Err(error_text(error)),
+            None => Ok(outcome.report),
+        };
+        (outcome.module, report)
+    })?;
+    if let Some(error) = callback_error {
+        return Err(error);
     }
+    for (name, body) in &spec.xur_passes {
+        body.call(module.clone())
+            .map_err(|error| format!("xur deobfuscator `{name}`: {error}"))?;
+    }
+    Ok(report)
+}
+
+/// A virtualized method `devirtualize_report` left as a stub, and why.
+#[derive(Facet, Clone)]
+pub struct SkippedMethod {
+    /// The method's full name.
+    pub method: String,
+    /// Why its bytecode didn't decode or lift.
+    pub reason: String,
+}
+
+/// What `devirtualize_report` did.
+#[derive(Facet, Clone)]
+pub struct DevirtualizeReport {
+    /// The full name of the interpreter type that was recognised, if one was.
+    pub interpreter: Option<String>,
+    /// How many stubs got their original IL back.
+    pub lifted: i64,
+    /// The stubs left in place.
+    pub skipped: Vec<SkippedMethod>,
 }
 
 fn submodule_of(shape: &facet::Shape) -> Option<&'static str> {
@@ -178,7 +227,11 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         "deobfuscate",
         &["module"],
         |module: super::DotnetModule| -> Result<(), String> {
-            in_place(&module, hao_deob::deobfuscate)
+            let spec = PipeSpec {
+                builtins: true,
+                ..Default::default()
+            };
+            run_spec(&spec, &module).map(|_report| ())
         },
     )
     .named_function(
@@ -223,8 +276,11 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     .named_function(
         "simplify_methods_with",
         &["module", "passes"],
-        |module: super::DotnetModule, passes: Vec<String>| -> bool {
-            hao_deob::simplify_methods_over(&mut lock(&module.0), &leaves_named(&passes))
+        |module: super::DotnetModule, passes: Vec<String>| -> Raise<bool> {
+            Raise(
+                leaves_named(&passes)
+                    .map(|leaves| hao_deob::simplify_methods_over(&mut lock(&module.0), &leaves)),
+            )
         },
     )
     // Individual module-wide passes, for targeted cleanup without a full
@@ -249,6 +305,22 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 Some(reason) => Err(reason),
                 None => Ok(report.layers),
             }
+        },
+    )
+    // `unpack_all`, refusing a payload that inflates past
+    // `max_inflated_bytes`.
+    .named_function(
+        "unpack_all_with_limit",
+        &["module", "max_inflated_bytes"],
+        |module: super::DotnetModule, max_inflated_bytes: i64| -> Raise<Result<usize, String>> {
+            use hao_deob::engine::compressor::unpack_all_with_limit;
+            Raise(byte_limit(max_inflated_bytes).map(|limit| {
+                let report = unpack_all_with_limit(&mut lock(&module.0), limit);
+                match report.unreadable {
+                    Some(reason) => Err(reason),
+                    None => Ok(report.layers),
+                }
+            }))
         },
     )
     .named_function(
@@ -286,6 +358,27 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             hao_deob::engine::vm::devirtualize(&mut lock(&module.0)).map_err(error_text)
         },
     )
+    // `devirtualize`, listing each method it had to leave virtualized
+    // instead of failing at the first.
+    .named_function(
+        "devirtualize_report",
+        &["module"],
+        |module: super::DotnetModule| -> DevirtualizeReport {
+            let report = hao_deob::engine::vm::devirtualize_reporting(&mut lock(&module.0));
+            DevirtualizeReport {
+                interpreter: report.interpreter.map(|ty| ty.get().full_name()),
+                lifted: report.lifted as i64,
+                skipped: report
+                    .skipped
+                    .into_iter()
+                    .map(|(method, reason)| SkippedMethod {
+                        method: MemberToken::Method(method).display_name(),
+                        reason,
+                    })
+                    .collect(),
+            }
+        },
+    )
     // Restore original names from a `symbols.map` (the `old\tnew` text an
     // `obf::Obfuscator.symbols_map()` produces). Returns the count renamed.
     .named_function(
@@ -297,33 +390,35 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         },
     );
 
+    deob.ty::<SkippedMethod>();
+    deob.ty::<DevirtualizeReport>();
     deob.ty::<Pipeline>()
         // Typed protectors: `with_*` runs only if detection recognizes the
         // target, `force_*` runs unconditionally. (Any other bundled protector
         // is reachable by name with `with_named`/`force_named`.)
         .method("with_confuser_ex", |p: &Pipeline| {
-            push_protector(p, Protector::ConfuserEx, false)
+            Raise(push_named(p, hao_deob::ConfuserEx.name(), false))
         })
         .method("force_confuser_ex", |p: &Pipeline| {
-            push_protector(p, Protector::ConfuserEx, true)
+            Raise(push_named(p, hao_deob::ConfuserEx.name(), true))
         })
         .method("with_hao_obf", |p: &Pipeline| {
-            push_protector(p, Protector::HaoObf, false)
+            Raise(push_named(p, hao_deob::HaoObf.name(), false))
         })
         .method("force_hao_obf", |p: &Pipeline| {
-            push_protector(p, Protector::HaoObf, true)
+            Raise(push_named(p, hao_deob::HaoObf.name(), true))
         })
         .method("with_agile_net", |p: &Pipeline| {
-            push_protector(p, Protector::AgileNet, false)
+            Raise(push_named(p, hao_deob::AgileNet.name(), false))
         })
         .method("force_agile_net", |p: &Pipeline| {
-            push_protector(p, Protector::AgileNet, true)
+            Raise(push_named(p, hao_deob::AgileNet.name(), true))
         })
         .method("with_babel", |p: &Pipeline| {
-            push_protector(p, Protector::Babel, false)
+            Raise(push_named(p, hao_deob::Babel.name(), false))
         })
         .method("force_babel", |p: &Pipeline| {
-            push_protector(p, Protector::Babel, true)
+            Raise(push_named(p, hao_deob::Babel.name(), true))
         })
         .method("names", |p: &Pipeline| -> Vec<String> {
             build(&lock(&p.0)).names().map(str::to_owned).collect()
@@ -337,23 +432,38 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 p.clone()
             },
         )
+        // Whether a run leaves each method's debug info (sequence points,
+        // local names) as it found it.
+        .named_method(
+            "keep_debug_info",
+            &["keep"],
+            |p: &Pipeline, keep: bool| -> Pipeline {
+                lock(&p.0).keep_debug_info = keep;
+                p.clone()
+            },
+        )
+        // Cap what unpacking a packed module may inflate its payload to.
+        .named_method(
+            "max_inflated_bytes",
+            &["limit"],
+            |p: &Pipeline, limit: i64| -> Raise<Pipeline> {
+                Raise(byte_limit(limit).map(|limit| {
+                    lock(&p.0).max_inflated_bytes = Some(limit);
+                    p.clone()
+                }))
+            },
+        )
         // Add a built-in deobfuscator by name (from `deob::protectors()`).
         .named_method(
             "with_named",
             &["name"],
-            |p: &Pipeline, name: XurStr| -> Pipeline {
-                lock(&p.0).named.push((name.to_string(), false));
-                p.clone()
-            },
+            |p: &Pipeline, name: XurStr| -> Raise<Pipeline> { Raise(push_named(p, &name, false)) },
         )
         // Like `with_named`, but run even if detection doesn't recognize it.
         .named_method(
             "force_named",
             &["name"],
-            |p: &Pipeline, name: XurStr| -> Pipeline {
-                lock(&p.0).named.push((name.to_string(), true));
-                p.clone()
-            },
+            |p: &Pipeline, name: XurStr| -> Raise<Pipeline> { Raise(push_named(p, &name, true)) },
         )
         // Subscribe to progress events (detections + per-pass counts).
         .named_method(
@@ -372,38 +482,35 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 p.clone()
             },
         )
+        // Which of the pipeline's deobfuscators recognize `module`, in
+        // pipeline order, without changing it.
         .named_method(
-            "run",
+            "detect",
             &["module"],
-            |p: &Pipeline, module: super::DotnetModule| -> Result<(), String> {
-                (|| {
-                    let spec = lock(&p.0).clone();
-                    let mut built = build(&spec);
-                    // A progress-callback error is stashed (the sink can't abort
-                    // mid-run) and surfaced once the run ends.
-                    let mut cb_err: Option<String> = None;
-                    in_place(&module, |m| match &spec.on_progress {
-                        Some(body) => {
-                            let mut sink = |e: &hao_deob::pipeline::ProgressEvent| {
-                                if cb_err.is_none()
-                                    && let Err(err) = body.call(e.clone())
-                                {
-                                    cb_err = Some(err.to_string());
-                                }
-                            };
-                            built.run_with(m, &mut sink)
-                        }
-                        None => built.run(m),
-                    })?;
-                    if let Some(err) = cb_err {
-                        return Err(err);
-                    }
-                    for (name, body) in &spec.xur_passes {
-                        body.call(module.clone())
-                            .map_err(|e| format!("xur deobfuscator `{name}`: {e}"))?;
-                    }
-                    Ok(())
-                })()
+            |p: &Pipeline, module: super::DotnetModule| -> Vec<DetectionResult> {
+                let built = build(&lock(&p.0));
+                built.detect(&lock(&module.0))
+            },
+        )
+        // `run` and `run_reporting` take the pipeline by value: a method on
+        // `&Pipeline` would keep the script's pipeline value locked for the
+        // whole run, and a callback that used it would hang.
+        .named_function(
+            "run",
+            &["self", "module"],
+            |p: Pipeline, module: super::DotnetModule| -> Result<(), String> {
+                let spec = lock(&p.0).clone();
+                run_spec(&spec, &module).map(|_report| ())
+            },
+        )
+        // `run`, returning what ran: the rounds, whether the round limit
+        // stopped it, and the deobfuscators that ran.
+        .named_function(
+            "run_reporting",
+            &["self", "module"],
+            |p: Pipeline, module: super::DotnetModule| -> Result<PipelineReport, String> {
+                let spec = lock(&p.0).clone();
+                run_spec(&spec, &module)
             },
         );
 
@@ -415,4 +522,10 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         submodule_of,
         &[],
     );
+}
+
+/// A byte count from a script, which can't be negative.
+fn byte_limit(limit: i64) -> RunResult<usize> {
+    usize::try_from(limit)
+        .map_err(|_| RuntimeError::new(format!("a byte limit can't be negative, got {limit}")))
 }

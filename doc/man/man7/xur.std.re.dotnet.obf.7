@@ -143,7 +143,8 @@ with each event of a run:
 .B ProtectionEnd { name }
 and
 .BR End .
-It only observes: it mustn't change the module. Chainable.
+It only observes: during the run the module's handle reads as an empty module.
+Chainable.
 .TP
 .B write(module: Module) -> bytes
 Serialize the module, applying the protections' writer hooks (prefer over
