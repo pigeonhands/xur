@@ -1,6 +1,6 @@
 //! Formatting values, as `{}` does.
 
-use xur_resolve::{DefKind, PrimTy, RtType};
+use xur_resolve::{PrimTy, RtType};
 use xur_runtime::{Value, lock};
 
 use crate::interp::Interp;
@@ -169,14 +169,9 @@ impl Interp<'_> {
     pub(crate) fn describe_type(&self, value: &Value) -> String {
         match value {
             Value::Adt(adt) => {
+                let ty = self.ctor_facts(adt.ctor).ty;
                 let program = self.shared.program();
-                let defs = &program.resolutions().defs;
-                let def = defs.get(adt.ctor);
-                let ty = match def.kind {
-                    DefKind::Variant => def.parent.map_or(def.name, |parent| defs.get(parent).name),
-                    _ => def.name,
-                };
-                format!("`{ty}`")
+                format!("`{}`", program.resolutions().defs.get(ty).name)
             }
             Value::Native(object) => format!("`{}`", self.shared.registry.type_name(object.ty)),
             Value::NativeEnum(ne) => format!("`{}`", self.shared.registry.type_name(ne.object.ty)),
@@ -207,13 +202,8 @@ impl Interp<'_> {
             Value::Type(_) => RtType::Prim(PrimTy::Type),
             Value::Tuple(items) => RtType::Tuple(items.iter().map(|v| self.type_of(v)).collect()),
             Value::Adt(adt) => {
+                let tdef = self.ctor_facts(adt.ctor).ty;
                 let program = self.shared.program();
-                let defs = &program.resolutions().defs;
-                let def = defs.get(adt.ctor);
-                let tdef = match def.kind {
-                    DefKind::Variant => def.parent.unwrap_or(adt.ctor),
-                    _ => adt.ctor,
-                };
                 RtType::Adt {
                     def: tdef,
                     name: program.resolutions().def_path(tdef),

@@ -66,13 +66,9 @@ impl Interp<'_> {
     }
 
     fn adt_methods(&self, ctor: DefId) -> Vec<String> {
+        let ty = self.ctor_facts(ctor).ty;
         let program = self.shared.program();
         let resolutions = program.resolutions();
-        let def = resolutions.defs.get(ctor);
-        let ty = match def.kind {
-            DefKind::Variant => def.parent.unwrap_or(ctor),
-            _ => ctor,
-        };
         let items = self
             .shared
             .items

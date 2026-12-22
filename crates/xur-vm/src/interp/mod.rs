@@ -23,6 +23,7 @@ use xur_bytecode::{
 #[cfg(feature = "jit")]
 use xur_runtime::JitLevel;
 
+use crate::ctor_facts::CtorFacts;
 use crate::method_cache::{MethodCache, NativeFns};
 use crate::records::RecordArgs;
 use xur_resolve::{DefId, DefKind, ModuleIdx, NativeFnId, Res};
@@ -100,6 +101,9 @@ pub(crate) struct Interp<'s> {
     /// ctor, so `p.field = v` skips re-deriving the types and taking the
     /// `items`/`program` locks (see `Shared::field_types`).
     field_type_cache: RefCell<DefCache<FieldTypes>>,
+    /// The facts about recently met structs and variants, so a type check or
+    /// a `?` takes no lock (see [`crate::ctor_facts`]).
+    ctor_facts_cache: RefCell<DefCache<&'s CtorFacts>>,
     /// One-entry cache of the terminal JIT decision for the most recent `def`
     /// (mirrors `code_cache`): `Some(c)` runs native, `None` interprets. A
     /// still-counting function is not cached here. Lets a hot or recursive call
@@ -232,6 +236,7 @@ impl<'s> Interp<'s> {
             decorated_cache: DefCache::new(),
             field_cache: RefCell::new(DefCache::new()),
             field_type_cache: RefCell::new(DefCache::new()),
+            ctor_facts_cache: RefCell::new(DefCache::new()),
             #[cfg(feature = "jit")]
             jit_cache: None,
             #[cfg(feature = "jit")]
@@ -277,6 +282,19 @@ impl<'s> Interp<'s> {
         let function = shared.code_ref(def)?;
         self.code_cache.insert(def, function);
         Ok(function)
+    }
+
+    /// The facts about the struct or variant `ctor`, through a small cache
+    /// over the shared table.
+    #[inline]
+    pub(crate) fn ctor_facts(&self, ctor: DefId) -> &'s CtorFacts {
+        if let Some(&facts) = self.ctor_facts_cache.borrow().get(ctor) {
+            return facts;
+        }
+        let shared: &'s Shared = self.shared;
+        let facts = shared.ctor_facts(ctor);
+        self.ctor_facts_cache.borrow_mut().insert(ctor, facts);
+        facts
     }
 
     /// Runs `inspect` on the names of the fields of struct/variant `ctor`,
@@ -902,16 +920,9 @@ impl<'s> Interp<'s> {
     fn type_ref_of(&self, value: &Value) -> Option<TypeRef> {
         match value {
             Value::Adt(adt) => {
+                let def = self.ctor_facts(adt.ctor).ty;
                 let program = self.shared.program();
-                let defs = &program.resolutions().defs;
-                let def_data = defs.get(adt.ctor);
-                let (name, def) = match def_data.kind {
-                    DefKind::Variant => {
-                        let parent = def_data.parent?;
-                        (defs.get(parent).name, parent)
-                    }
-                    _ => (def_data.name, adt.ctor),
-                };
+                let name = program.resolutions().defs.get(def).name;
                 Some(TypeRef {
                     name: name.to_string(),
                     def: Some(def),

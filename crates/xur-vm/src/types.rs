@@ -9,9 +9,7 @@
 
 use crate::interp::Interp;
 use std::sync::{Arc, Mutex};
-use xur_ast::MetaItemKind;
 use xur_bytecode::{IntKind, PrimTy, RtType};
-use xur_resolve::{DefId, DefKind};
 
 use xur_runtime::{IntValue, ListData, ListElem, RunResult, RuntimeError, Value, lock};
 
@@ -130,22 +128,16 @@ impl Interp<'_> {
         let RtType::Adt { def, name, .. } = ty else {
             return Ok(None);
         };
-        let option_def = self.shared.option_def();
+        let option_def = self.ctor_facts(self.shared.lang.none).ty;
         let some_ctor = self.shared.lang.some;
         let none_ctor = self.shared.lang.none;
 
         // value → Some(value): wrap a non-Option value into Option.
         if *def == option_def {
-            if let Value::Adt(adt) = value {
-                let program = self.shared.program();
-                let ctor_def = program.resolutions().defs.get(adt.ctor);
-                let parent = match ctor_def.kind {
-                    DefKind::Variant => ctor_def.parent,
-                    _ => Some(adt.ctor),
-                };
-                if parent == Some(option_def) {
-                    return Ok(None);
-                }
+            if let Value::Adt(adt) = value
+                && self.ctor_facts(adt.ctor).ty == option_def
+            {
+                return Ok(None);
             }
             return Ok(Some(Value::adt(some_ctor, vec![value.clone()])));
         }
@@ -159,7 +151,7 @@ impl Interp<'_> {
         let Some(target_names) = self.shared.field_names(*def) else {
             return Ok(None);
         };
-        let strict = self.has_coerce_strict(*def);
+        let strict = self.ctor_facts(*def).coerce_strict;
         let mut fields = Vec::with_capacity(target_names.len());
         for (i, expected_name) in target_names.iter().enumerate() {
             let source_value = source_fields
@@ -213,25 +205,6 @@ impl Interp<'_> {
         }
     }
 
-    /// Whether `def` has the `#[coerce(strict)]` attribute.
-    fn has_coerce_strict(&self, def: DefId) -> bool {
-        let is_strict = |attr: &xur_ast::Attribute| {
-            let meta = &attr.meta;
-            let name = meta.path.as_ident().map(|i| i.name.as_str());
-            matches!(
-                (name, &meta.kind),
-                (Some("coerce"), MetaItemKind::List(items))
-                    if items.iter().any(|item| matches!(item,
-                        xur_ast::MetaItemInner::MetaItem(m)
-                            if m.path.as_ident().is_some_and(|i| i.name.as_str() == "strict")
-                    ))
-            )
-        };
-        self.shared
-            .with_ctor_attrs(def, |attrs| attrs.iter().any(is_strict))
-            .unwrap_or(false)
-    }
-
     pub(crate) fn has_type(&self, value: &Value, ty: &RtType) -> bool {
         match (ty, value) {
             (RtType::Any, _) => true,
@@ -248,11 +221,7 @@ impl Interp<'_> {
             (RtType::Adt { def, args, .. }, Value::Adt(adt)) => {
                 // A struct's constructor is its type, so that case needs no
                 // lookup; a variant's type is its parent enum.
-                let same_type = adt.ctor == *def || {
-                    let program = self.shared.program();
-                    let ctor = program.resolutions().defs.get(adt.ctor);
-                    ctor.kind == DefKind::Variant && ctor.parent == Some(*def)
-                };
+                let same_type = adt.ctor == *def || self.ctor_facts(adt.ctor).ty == *def;
                 same_type && (args.is_empty() || self.fields_have_type_args(adt, args))
             }
             (RtType::Native { id, .. }, Value::Native(object)) => object.ty == *id,
@@ -271,7 +240,7 @@ impl Interp<'_> {
     /// `args`. Only bare parameters are checked, so the cost follows the
     /// written type, not the size of the value.
     fn fields_have_type_args(&self, adt: &xur_runtime::Adt, args: &[RtType]) -> bool {
-        let params = self.shared.field_type_params(adt.ctor);
+        let params = &self.ctor_facts(adt.ctor).field_type_params;
         params.iter().zip(adt.fields.iter()).all(|(param, field)| {
             match param.and_then(|param| args.get(param)) {
                 Some(arg) => self.has_type(field, arg),

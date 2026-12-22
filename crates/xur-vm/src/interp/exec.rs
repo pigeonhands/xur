@@ -2,6 +2,7 @@
 //! instruction.
 
 use super::*;
+use crate::ctor_facts::TryRole;
 use crate::method_cache::Callee;
 use xur_resolve::NativeTypeId;
 
@@ -567,79 +568,15 @@ impl Interp<'_> {
                 value.kind()
             )));
         };
-        let program = self.shared.program.read().unwrap();
-        let resolutions = program.resolutions();
-        let variant_def = resolutions.defs.get(adt.ctor);
-        let enum_def = variant_def
-            .parent
-            .ok_or_else(|| RuntimeError::new("cannot apply `?` to this value"))?;
-
-        let items = self.shared.items.read().unwrap();
-        let attrs = match items.get(enum_def) {
-            Some(xur_bytecode::ItemRef::Enum { attrs }) => attrs,
-            _ => {
-                return Err(RuntimeError::new(
-                    "cannot apply `?`: type has no #[try(unwrap)] attribute",
-                ));
+        match &self.ctor_facts(adt.ctor).try_role {
+            TryRole::Unwrap => {
+                let inner = adt.fields.first().cloned().unwrap_or(Value::Unit);
+                Ok((true, Some(inner)))
             }
-        };
-
-        let unwrap_name = find_try_unwrap_attr(attrs).ok_or_else(|| {
-            let name = resolutions.def_path(enum_def);
-            RuntimeError::new(format!(
-                "cannot apply `?` to `{name}`: add #[try(unwrap = VariantName)]"
-            ))
-        })?;
-
-        let unwrap_sym = xur_span::Symbol::intern(unwrap_name);
-        let unwrap_def = resolutions
-            .lookup(enum_def, xur_resolve::Namespace::Value, unwrap_sym)
-            .and_then(|res| match res {
-                xur_resolve::Res::Def(DefKind::Variant, def) => Some(def),
-                _ => None,
-            })
-            .ok_or_else(|| {
-                RuntimeError::new(format!(
-                    "`?` attribute names variant `{unwrap_name}` which does not exist"
-                ))
-            })?;
-
-        if adt.ctor == unwrap_def {
-            let inner = adt.fields.first().cloned().unwrap_or(Value::Unit);
-            Ok((true, Some(inner)))
-        } else {
-            Ok((false, None))
+            TryRole::Return => Ok((false, None)),
+            TryRole::Invalid(reason) => Err(RuntimeError::new(reason.clone())),
         }
     }
-}
-
-fn find_try_unwrap_attr(attrs: &[xur_ast::Attribute]) -> Option<&str> {
-    use xur_ast::{LitKind, MetaItemInner, MetaItemKind};
-    for attr in attrs {
-        let is_try = attr
-            .meta
-            .path
-            .as_ident()
-            .is_some_and(|id| id.name.as_str() == "try");
-        if !is_try {
-            continue;
-        }
-        if let MetaItemKind::List(items) = &attr.meta.kind {
-            for item in items {
-                if let MetaItemInner::MetaItem(meta) = item
-                    && meta
-                        .path
-                        .as_ident()
-                        .is_some_and(|id| id.name.as_str() == "unwrap")
-                    && let MetaItemKind::NameValue(lit) = &meta.kind
-                    && let LitKind::Str(name) = &lit.kind
-                {
-                    return Some(name);
-                }
-            }
-        }
-    }
-    None
 }
 
 /// An iterator over a list (a snapshot of it), a range or a string's

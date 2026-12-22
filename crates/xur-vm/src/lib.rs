@@ -6,6 +6,7 @@
 //! state in [`Shared`]; the bytecode is the same a JIT would compile.
 
 mod context;
+mod ctor_facts;
 mod dispatch;
 mod display;
 mod interp;
@@ -74,6 +75,8 @@ struct Shared {
     code: RwLock<HashMap<DefId, Arc<Function>>>,
     /// The values of constants evaluated so far.
     consts: Mutex<HashMap<DefId, Value>>,
+    /// What has been derived about each struct and variant so far.
+    ctor_facts: ctor_facts::CtorFactsTable,
     /// Decorated function values, cached after first application.
     decorated: Mutex<HashMap<DefId, Value>>,
     stdout: Mutex<Box<dyn Write + Send>>,
@@ -152,6 +155,7 @@ impl Vm {
             lang,
             code: RwLock::new(HashMap::new()),
             consts: Mutex::new(HashMap::new()),
+            ctor_facts: ctor_facts::CtorFactsTable::default(),
             decorated: Mutex::new(HashMap::new()),
             stdout: Mutex::new(stdout),
             stderr: Mutex::new(Box::new(std::io::stderr())),
@@ -450,7 +454,25 @@ impl SharedHandle {
     }
 }
 
+/// Locks `lock` for reading. A panic while it was held for writing doesn't
+/// make the data unreadable.
+pub(crate) fn read<T: ?Sized>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Locks `lock` for writing; see [`read`].
+pub(crate) fn write<T: ?Sized>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Shared {
+    /// Runs `inspect` on the program and the index of its items.
+    pub(crate) fn with_world<R>(&self, inspect: impl FnOnce(&Program, &ItemIndex) -> R) -> R {
+        let items = read(&self.items);
+        let program = self.program();
+        inspect(&program, &items)
+    }
+
     fn program(&self) -> RwLockReadGuard<'_, Program> {
         self.program.read().unwrap_or_else(PoisonError::into_inner)
     }
@@ -501,25 +523,6 @@ impl Shared {
             .collect()
     }
 
-    /// For each field of the struct or variant `ctor`, which of its type's
-    /// parameters the field's type is, when it is a bare one (`T`): the
-    /// fields a type argument (`Option<Game>`) checks.
-    fn field_type_params(&self, ctor: DefId) -> Vec<Option<usize>> {
-        let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
-        let Some(xur_resolve::ItemRef::Ctor { data, generics, .. }) = items.get(ctor) else {
-            return Vec::new();
-        };
-        let fields: &[xur_ast::FieldDef] = match data {
-            xur_ast::VariantData::Struct(fields) | xur_ast::VariantData::Tuple(fields) => fields,
-            xur_ast::VariantData::Unit => &[],
-        };
-        let program = self.program();
-        fields
-            .iter()
-            .map(|field| xur_bytecode::field_type_param(program.resolutions(), generics, &field.ty))
-            .collect()
-    }
-
     fn tracing(&self) -> bool {
         self.tracing.load(Ordering::Relaxed)
     }
@@ -527,14 +530,8 @@ impl Shared {
     /// What `method` names among the `impl` functions of the struct or enum
     /// that `ctor` (the struct, or one of the enum's variants) belongs to.
     fn adt_method_res(&self, ctor: DefId, method: Symbol) -> Option<Res> {
-        let program = self.program();
-        let resolutions = program.resolutions();
-        let def = resolutions.defs.get(ctor);
-        let ty = match def.kind {
-            DefKind::Variant => def.parent?,
-            _ => ctor,
-        };
-        resolutions.assoc_fn(ty, method)
+        let ty = self.ctor_facts(ctor).ty;
+        self.program().resolutions().assoc_fn(ty, method)
     }
 
     /// The runtime check for the declared type of field `index` of the
@@ -545,28 +542,6 @@ impl Shared {
         let ty = &items.fields(ctor)?.get(index)?.ty;
         let program = self.program();
         xur_bytecode::rt_type(program.resolutions(), ty)
-    }
-
-    /// Runs `inspect` on the attributes of the struct or variant `def`, or
-    /// returns `None` if `def` is neither.
-    fn with_ctor_attrs<R>(
-        &self,
-        def: DefId,
-        inspect: impl FnOnce(&[xur_ast::Attribute]) -> R,
-    ) -> Option<R> {
-        let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
-        items.attrs(def).map(inspect)
-    }
-
-    /// The DefId of the `Option` enum (parent of `None` and `Some`).
-    fn option_def(&self) -> DefId {
-        let program = self.program();
-        program
-            .resolutions()
-            .defs
-            .get(self.lang.none)
-            .parent
-            .unwrap()
     }
 
     /// The bytecode of the function or constant `def`, lowered on first use.
@@ -748,7 +723,8 @@ impl xur_jit::FnSource for JitFns<'_> {
     }
 
     fn field_type_params(&self, ctor: u32) -> Vec<Option<usize>> {
-        self.0.field_type_params(DefId::from_u32(ctor))
+        let facts = self.0.ctor_facts(DefId::from_u32(ctor));
+        facts.field_type_params.to_vec()
     }
 
     fn method(&self, adt: u32, method: Symbol) -> Option<u32> {
