@@ -18,6 +18,13 @@
 //         .get_BossEncounter()           -> EncounterModel   (the fixed act boss)
 // A model's display name is ModelId.Entry via AbstractModel.get_Id().get_Entry().
 //
+// Choosing what comes next: each queue is a public List on the RoomSet with an
+// int cursor beside it (`normalEncounters` / `normalEncountersVisited`, ...),
+// and the Next* getters return `list[visited % count]`. So the queue can be
+// listed from the cursor on, and any entry made next by advancing the cursor to
+// it — a plain int write, located with `rt.field_offset`. Advancing skips the
+// entries in between; with the `% count` wrap they come round again later.
+//
 // All but one link is throw-safe (static/field getters and the `% count` queue
 // reads, verified by IL disassembly). The exception is get_Act: it is
 // `Acts.get_Item(CurrentActIndex)`, an unguarded indexed access that throws
@@ -30,6 +37,8 @@
 // act's map and Acts[CurrentActIndex] is therefore guaranteed to exist.
 
 use std::stub::coreclr;
+use std::log;
+use std::fmt;
 
 const ASSEMBLY = "sts2";
 const RUN_MANAGER = "MegaCrit.Sts2.Core.Runs.RunManager";
@@ -39,12 +48,41 @@ const ROOM_SET = "MegaCrit.Sts2.Core.Rooms.RoomSet";
 const ABSTRACT_MODEL = "MegaCrit.Sts2.Core.Models.AbstractModel";
 const MODEL_ID = "MegaCrit.Sts2.Core.Models.ModelId";
 
+// How many upcoming entries of each queue are listed for the picker.
+const QUEUE_PREVIEW = 12;
+
+// The three draw-queues of a RoomSet.
+pub enum RoomKind {
+    Normal
+    Elite
+    Event
+}
+
+// A request to make the queue entry `steps` places after the cursor the next
+// one of its kind. Raised by the UI, applied on the game thread.
+pub struct SetNext {
+    kind: RoomKind
+    steps: i64
+}
+
 // What is coming up next, each a display name ("—" when unknown/unreadable).
 pub struct Forecast {
     next_normal: str
     next_elite: str
     next_event: str
     boss: str
+    // The upcoming entries of each queue, in order from the next one. Empty
+    // unless the read asked for them.
+    normal_queue: [str]
+    elite_queue: [str]
+    event_queue: [str]
+}
+
+// Where one queue lives in a RoomSet: the offsets of its List field and of its
+// int cursor.
+struct QueueFields {
+    list: i64
+    visited: i64
 }
 
 // The resolved getters for the live run; resolve once with `init`, read each
@@ -60,6 +98,9 @@ pub struct RunForecast {
     next_event: coreclr::MethodPtr
     get_id: coreclr::MethodPtr
     get_entry: coreclr::MethodPtr
+    normal_fields: QueueFields
+    elite_fields: QueueFields
+    event_fields: QueueFields
 }
 
 impl RunForecast {
@@ -75,7 +116,58 @@ impl RunForecast {
             next_event: rt.method(ASSEMBLY, ROOM_SET, "get_NextEvent")?,
             get_id: rt.method(ASSEMBLY, ABSTRACT_MODEL, "get_Id")?,
             get_entry: rt.method(ASSEMBLY, MODEL_ID, "get_Entry")?,
+            normal_fields: queue_fields(rt, "normalEncounters", "normalEncountersVisited")?,
+            elite_fields: queue_fields(rt, "eliteEncounters", "eliteEncountersVisited")?,
+            event_fields: queue_fields(rt, "events", "eventsVisited")?,
         })
+    }
+
+    // The live RoomSet of the current act. Same preconditions as `read`.
+    fn rooms(self) -> Option<coreclr::ManagedObject> {
+        let rm = self.get_instance.call_ptr().non_null()?;
+        let state = self.get_state.call_ptr(rm).non_null()?;
+        let act = self.get_act.call_ptr(state).non_null()?;
+        self.get_rooms.call_ptr(act).non_null()
+    }
+
+    fn fields_of(self, kind: RoomKind) -> QueueFields {
+        match kind {
+            RoomKind::Normal => self.normal_fields,
+            RoomKind::Elite => self.elite_fields,
+            RoomKind::Event => self.event_fields,
+        }
+    }
+
+    // The names of the next entries of one queue, starting at the cursor and
+    // wrapping like the game's own `visited % count`. Empty when unreadable.
+    fn queue(self, rooms: coreclr::ManagedObject, fields: QueueFields) -> [str] {
+        let names = [];
+        let list = rooms.deref(fields.list);
+        if list.is_null() { return names; }
+        let count = match list.read_i32(16) { Ok(n) => n, Err(_) => 0 };
+        let visited = match rooms.read_i32(fields.visited) { Ok(n) => n, Err(_) => 0 };
+        let items = list.deref(8);
+        if count <= 0 || visited < 0 || items.is_null() { return names; }
+        let shown = if count < QUEUE_PREVIEW { count } else { QUEUE_PREVIEW };
+        let i = 0;
+        while i < shown {
+            names.push(self.name_of(items.deref(16 + ((visited + i) % count) * 8)));
+            i = i + 1;
+        }
+        names
+    }
+
+    // Makes the entry `steps` places after the cursor the next one of its kind,
+    // by advancing the queue's cursor. Same preconditions as `read`.
+    pub fn set_next(self, request: SetNext) {
+        if request.steps <= 0 { return; }
+        let rooms = match self.rooms() { Some(r) => r, None => return };
+        let fields = self.fields_of(request.kind);
+        let visited = match rooms.read_i32(fields.visited) { Ok(n) => n, Err(_) => return };
+        match rooms.write_i32(fields.visited, visited + request.steps) {
+            Ok(()) => { log::info(fmt::format("forecast: cursor {} -> {}", visited, visited + request.steps)); }
+            Err(e) => { log::info(fmt::format("forecast: set_next error: {}", e)); }
+        }
     }
 
     // The next content of each type plus the act boss, or None when there is no
@@ -92,7 +184,10 @@ impl RunForecast {
     //      Acts[CurrentActIndex] and throws on a stale index; a throw here aborts
     //      the game (see the file header). The null guards below handle "no run"
     //      (State null) but cannot catch that throw.
-    pub fn read(self) -> Option<Forecast> {
+    //
+    // `with_queues` also lists each queue's upcoming entries (for the picker);
+    // that is a few dozen more calls, so ask only while they are shown.
+    pub fn read(self, with_queues: bool) -> Option<Forecast> {
         let rm = self.get_instance.call_ptr().non_null()?;
         let state = self.get_state.call_ptr(rm).non_null()?;
         let act = self.get_act.call_ptr(state).non_null()?;
@@ -102,6 +197,9 @@ impl RunForecast {
             next_elite: self.name_of(self.next_elite.call_ptr(rooms)),
             next_event: self.name_of(self.next_event.call_ptr(rooms)),
             boss: self.name_of(self.get_boss.call_ptr(act)),
+            normal_queue: if with_queues { self.queue(rooms, self.normal_fields) } else { [] },
+            elite_queue: if with_queues { self.queue(rooms, self.elite_fields) } else { [] },
+            event_queue: if with_queues { self.queue(rooms, self.event_fields) } else { [] },
         })
     }
 
@@ -125,6 +223,19 @@ impl RunForecast {
             Err(_) => None,
         }
     }
+}
+
+// The field offsets of one RoomSet queue: its List and its cursor.
+fn queue_fields(rt: coreclr::Runtime, list_field: str, visited_field: str) -> Result<QueueFields> {
+    Ok(QueueFields {
+        list: rt.field_offset(ASSEMBLY, ROOM_SET, list_field)?,
+        visited: rt.field_offset(ASSEMBLY, ROOM_SET, visited_field)?,
+    })
+}
+
+// No pending "set next" request, for seeding the shared request cell.
+pub fn no_request() -> Option<SetNext> {
+    None
 }
 
 // A typed empty forecast, for seeding the shared cell before the first read.

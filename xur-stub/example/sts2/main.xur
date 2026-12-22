@@ -125,6 +125,9 @@ fn stub_main() {
     // rendered by the Map tab (egui thread).
     let run_forecast = cell::new(forecast::unresolved());
     let forecast_buf = cell::new(forecast::none());
+    // A "make this the next fight/elite/event" pick from the Map tab, applied
+    // on the pump (it reads the live act, like the forecast) and then cleared.
+    let set_next_request = cell::new(forecast::no_request());
     godot::on_process(|| {
         // The overlay/forecast are resolved on the egui thread (see egui::run
         // below); here we only use the resolved handles. Resolving on this
@@ -142,9 +145,20 @@ fn stub_main() {
         // that aborts the game through the native _Process detour. An open map
         // screen means the current act is valid, so the read is safe. When it is
         // closed we keep the last forecast.
-        if map_open && (want_labels || state.tab.get() == Tab::Map) {
+        let on_map_tab = state.tab.get() == Tab::Map;
+        if map_open && (want_labels || on_map_tab) {
             match run_forecast.get() {
-                Some(rf) => { forecast_buf.set(rf.read()); }
+                Some(rf) => {
+                    match set_next_request.get() {
+                        Some(request) => {
+                            rf.set_next(request);
+                            set_next_request.set(forecast::no_request());
+                        }
+                        None => {}
+                    }
+                    // The queues feed the Map tab's picker only.
+                    forecast_buf.set(rf.read(on_map_tab));
+                }
                 None => {}
             }
         }
@@ -313,7 +327,7 @@ fn stub_main() {
                 Tab::Map => {
                     // Render the forecast produced on the main thread by the
                     // on_process pump; this egui thread only reads the buffer.
-                    draw::draw_map(win, state, forecast_buf.get());
+                    draw::draw_map(win, state, forecast_buf.get(), set_next_request);
                 }
             }
         });

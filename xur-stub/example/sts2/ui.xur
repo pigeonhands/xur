@@ -4,6 +4,7 @@ use std::log;
 use std::stub::coreclr;
 use std::stub::overlay::egui;
 use std::stub::godot;
+use std::cell;
 
 const proxies = std::import("./proxies.xur");
 const catalog = std::import("./catalog.xur");
@@ -361,7 +362,23 @@ pub fn draw_relics(ui: gui::Ui, rh: proxies::RelicHelper, rc: catalog::RelicCata
 }
 
 // Map tab: toggle the act-map room labels drawn on the overlay.
-pub fn draw_map(ui: gui::Ui, state: proxies::UiState, fc: Option<forecast::Forecast>) {
+// One queue's upcoming entries as a row of choices: the first is what is next;
+// clicking a later one asks the game thread to make it next.
+fn draw_queue_picker(ui: gui::Ui, title: str, kind: forecast::RoomKind, queue: [str], request: cell::Cell<Option<forecast::SetNext>>) {
+    if queue.len() == 0 { return; }
+    ui.label(title);
+    ui.scroll_with_id(title, 90.0, |scroll| {
+        let steps = 0;
+        for name in queue {
+            if scroll.selectable(steps == 0, fmt::format("{}. {}", steps + 1, name)) && steps > 0 {
+                request.set(Some(forecast::SetNext { kind: kind, steps: steps }));
+            }
+            steps = steps + 1;
+        }
+    });
+}
+
+pub fn draw_map(ui: gui::Ui, state: proxies::UiState, fc: Option<forecast::Forecast>, set_next: cell::Cell<Option<forecast::SetNext>>) {
     // Seed-true "coming up": the next room of each type and the act boss, read
     // live from the run's draw-queues. These are exact — the run is seeded — but
     // are the *next* of each type, not pinned to specific map nodes.
@@ -376,6 +393,23 @@ pub fn draw_map(ui: gui::Ui, state: proxies::UiState, fc: Option<forecast::Forec
         None => { ui.small("no active run"); }
     }
     ui.separator();
+
+    // Pick what comes next. Only live while the game's map screen is open (the
+    // queues are read and the pick applied there).
+    match fc {
+        Some(f) => {
+            if f.normal_queue.len() > 0 {
+                ui.heading("Choose next");
+                ui.small("Click an entry to make it next. The ones before it are");
+                ui.small("skipped for now and come round again later. Open the map.");
+                draw_queue_picker(ui, "Fights", forecast::RoomKind::Normal, f.normal_queue, set_next);
+                draw_queue_picker(ui, "Elites", forecast::RoomKind::Elite, f.elite_queue, set_next);
+                draw_queue_picker(ui, "Events", forecast::RoomKind::Event, f.event_queue, set_next);
+                ui.separator();
+            }
+        }
+        None => {}
+    }
 
     let on = state.map_labels.get();
     let now = ui.checkbox(on, "Show room labels");
