@@ -663,27 +663,79 @@ fn value(cx: &Cx, ty: &TypeSig, json: &Json) -> Result<Value, String> {
     }
 }
 
+/// The whole numbers a Rust integer type holds, or `None` for a scalar
+/// that is not an integer a form fills in.
+fn integer_range(scalar: ScalarType) -> Option<(i128, i128)> {
+    Some(match scalar {
+        ScalarType::U8 => (0, u8::MAX as i128),
+        ScalarType::U16 => (0, u16::MAX as i128),
+        ScalarType::U32 => (0, u32::MAX as i128),
+        ScalarType::U64 | ScalarType::USize => (0, u64::MAX as i128),
+        ScalarType::I8 => (i8::MIN as i128, i8::MAX as i128),
+        ScalarType::I16 => (i16::MIN as i128, i16::MAX as i128),
+        ScalarType::I32 => (i32::MIN as i128, i32::MAX as i128),
+        ScalarType::I64 | ScalarType::ISize => (i64::MIN as i128, i64::MAX as i128),
+        _ => return None,
+    })
+}
+
+/// A form value as a Rust scalar. A value left out or left blank is zero
+/// (false, the empty string); one of the wrong kind, or a number the type cannot hold,
+/// is an error.
+fn scalar_value(scalar: ScalarType, shape: &'static Shape, json: &Json) -> Result<Value, String> {
+    // A text box nothing was typed in sends the empty string.
+    let left_out = json.is_null() || json.as_str().is_some_and(|text| text.trim().is_empty());
+    match scalar {
+        ScalarType::Bool => match json.as_bool() {
+            Some(flag) => Ok(Value::Bool(flag)),
+            None if left_out => Ok(Value::Bool(false)),
+            None => Err(format!("expected true or false, got {json}")),
+        },
+        ScalarType::F32 | ScalarType::F64 => {
+            let number = json
+                .as_f64()
+                .or_else(|| json.as_str().and_then(|s| s.trim().parse().ok()));
+            match number {
+                Some(number) => Ok(Value::float(number)),
+                None if left_out => Ok(Value::float(0.0)),
+                None => Err(format!("expected a number, got {json}")),
+            }
+        }
+        ScalarType::Str | ScalarType::String | ScalarType::CowStr | ScalarType::Char => {
+            Ok(Value::str(&string(json)))
+        }
+        integer => {
+            let Some((min, max)) = integer_range(integer) else {
+                return Err(format!("a form can't fill in a {}", shape.type_identifier));
+            };
+            let number = json
+                .as_i64()
+                .map(i128::from)
+                .or_else(|| json.as_u64().map(i128::from))
+                .or_else(|| json.as_str().and_then(|s| s.trim().parse().ok()));
+            let number = match number {
+                Some(number) => number,
+                None if left_out => 0,
+                None => return Err(format!("expected a whole number, got {json}")),
+            };
+            if number < min || number > max {
+                let name = shape.type_identifier;
+                return Err(format!("{number} doesn't fit in a {name} ({min} to {max})"));
+            }
+            Ok(match i64::try_from(number) {
+                Ok(number) => Value::int(number),
+                Err(_) => Value::Int(IntValue::U64(number as u64)),
+            })
+        }
+    }
+}
+
 /// A form value as a value of Rust type `shape`: a scalar, or a record of
 /// the type (with its variant, for an enum), which the native function it's
 /// passed to converts. A field left out is zero.
 fn shape_value(registry: &Registry, shape: &'static Shape, json: &Json) -> Result<Value, String> {
     if let Some(scalar) = ScalarType::try_from_shape(shape) {
-        return Ok(match scalar {
-            ScalarType::Bool => Value::Bool(json.as_bool().unwrap_or(false)),
-            ScalarType::F32 | ScalarType::F64 => Value::float(
-                json.as_f64()
-                    .or_else(|| json.as_str().and_then(|s| s.trim().parse().ok()))
-                    .unwrap_or(0.0),
-            ),
-            ScalarType::Str | ScalarType::String | ScalarType::CowStr | ScalarType::Char => {
-                Value::str(&string(json))
-            }
-            _ => Value::int(
-                json.as_i64()
-                    .or_else(|| json.as_str().and_then(|s| s.trim().parse().ok()))
-                    .unwrap_or(0),
-            ),
-        });
+        return scalar_value(scalar, shape, json);
     }
     let fields_of =
         |fields: &'static [facet::Field], json: &Json| -> Result<Vec<(Symbol, Value)>, String> {

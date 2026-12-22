@@ -230,3 +230,34 @@ fn a_form_value_of_the_wrong_kind_for_a_rust_type_is_an_error() {
     assert!(!out.ok);
     assert!(out.stderr.contains("NoSuchMode"), "{}", reported(&out));
 }
+
+/// A widget whose options are a Rust type with boolean fields.
+const CONSTANTS_WIDGET: &str = r#"
+    use std::re::dotnet::obf;
+    fn web_widget(protections: [obf::Protection]) -> web::Node { web::text("ok") }
+"#;
+
+#[test]
+fn a_field_of_a_rust_type_left_out_of_a_form_is_zero() {
+    let s = session(&[("/widget/w.xur", CONSTANTS_WIDGET)]);
+    let values = serde_json::json!({ "protections": [
+        { "variant": "Constants", "fields": { "strings": true } },
+    ]});
+    let out = s.call_widget("/widget/w.xur", &values);
+    assert!(out.ok, "{}", reported(&out));
+}
+
+#[test]
+fn a_field_of_a_rust_type_given_the_wrong_kind_of_value_is_an_error() {
+    let s = session(&[("/widget/w.xur", CONSTANTS_WIDGET)]);
+    let values = serde_json::json!({ "protections": [
+        { "variant": "Constants", "fields": { "strings": "yes please" } },
+    ]});
+    let out = s.call_widget("/widget/w.xur", &values);
+    assert!(!out.ok);
+    assert!(
+        out.stderr.contains("strings: expected true or false"),
+        "{}",
+        reported(&out)
+    );
+}
