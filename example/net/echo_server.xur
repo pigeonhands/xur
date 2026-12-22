@@ -17,6 +17,9 @@ const ADDRESS = "127.0.0.1:7878";
 // Echoes lines back to one client until it disconnects.
 fn serve(client: std::net::TcpStream, peer: str) {
     std::io::println("{} connected", peer);
+    // A client that says nothing for five minutes is dropped: the read
+    // fails with a timeout error, which ends the loop below.
+    client.set_read_timeout(300.0).unwrap();
     loop {
         match client.read_line() {
             // An empty read means the client closed the connection.

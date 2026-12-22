@@ -35,9 +35,22 @@ The address the listener is bound to.
 .B TcpStream::connect(address: str) -> Result<TcpStream, Error>
 Connects to a TCP server.
 .TP
+.B TcpStream::connect_timeout(address: str, seconds: f64) -> Result<TcpStream, Error>
+Like
+.BR connect ,
+but gives up on an address after
+.I seconds
+(trying each address the name resolves to in turn). Zero waits as
+.B connect
+does.
+.TP
 .B write(text: str) -> Result<(), Error>
 Writes all of
 .IR text .
+.TP
+.B write_bytes(data: bytes) -> Result<(), Error>
+Writes all of
+.IR data .
 .TP
 .B read_line() -> Result<str, Error>
 Reads up to and including the next newline. Returns an empty string at
@@ -47,7 +60,28 @@ the end of the stream.
 Reads what is available, up to
 .I max
 bytes, waiting for at least one. Returns an empty string at the end of
-the stream.
+the stream. The bytes are decoded as UTF\-8: a character cut off at the
+end of what arrived is held back and returned whole by the next
+.BR read ,
+and bytes that are not UTF\-8 become U+FFFD. For binary data use
+.BR read_bytes .
+.TP
+.B read_bytes(max: u32) -> Result<bytes, Error>
+Reads what is available, up to
+.I max
+bytes, waiting for at least one. Returns empty
+.B bytes
+at the end of the stream.
+.TP
+.B set_read_timeout(seconds: f64) -> Result<(), Error>
+.TQ
+.B set_write_timeout(seconds: f64) -> Result<(), Error>
+How long a read or a write waits before it fails with an
+.BR Error .
+Zero (the default) waits for as long as it takes. A negative or
+non-finite
+.I seconds
+is a runtime error.
 .TP
 .B shutdown() -> Result<(), Error>
 Shuts down both directions of the connection.
@@ -64,11 +98,26 @@ as one datagram to
 .I address
 and returns the number of bytes sent.
 .TP
+.B send_bytes_to(data: bytes, address: str) -> Result<usize, Error>
+Sends
+.I data
+as one datagram.
+.TP
 .B recv_from(max: u32) -> Result<(str, str), Error>
 Waits for a datagram and returns its text and the sender's address. A
 datagram longer than
 .I max
 bytes is cut short.
+.TP
+.B recv_bytes_from(max: u32) -> Result<(bytes, str), Error>
+Like
+.BR recv_from ,
+returning the datagram's bytes.
+.TP
+.B set_read_timeout(seconds: f64) -> Result<(), Error>
+How long
+.B recv_from
+waits before it fails; zero waits for as long as it takes.
 .TP
 .B local_addr() -> Result<str, Error>
 The address the socket is bound to.
@@ -90,9 +139,17 @@ Connects to the Unix-domain socket at
 .TP
 .B write(text: str) -> Result<(), Error>
 .TQ
+.B write_bytes(data: bytes) -> Result<(), Error>
+.TQ
 .B read_line() -> Result<str, Error>
 .TQ
 .B read(max: u32) -> Result<str, Error>
+.TQ
+.B read_bytes(max: u32) -> Result<bytes, Error>
+.TQ
+.B set_read_timeout(seconds: f64) -> Result<(), Error>
+.TQ
+.B set_write_timeout(seconds: f64) -> Result<(), Error>
 .TQ
 .B shutdown() -> Result<(), Error>
 The same as for
