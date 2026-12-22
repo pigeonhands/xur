@@ -63,9 +63,10 @@ impl ConvertCx for TestCx<'_> {
 
 impl Context for TestCx<'_> {
     fn import(&mut self, path: &str) -> RunResult<Value> {
-        Err(RuntimeError::new(format!(
-            "cannot import `{path}` in tests"
-        )))
+        Err(RuntimeError::of_kind(
+            crate::RuntimeErrorKind::Import,
+            format!("cannot import `{path}` in tests"),
+        ))
     }
 
     fn display(&self, value: &Value) -> String {

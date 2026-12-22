@@ -25,7 +25,7 @@ use xur_resolve::NativeTypeId;
 use xur_span::Span;
 
 use crate::value::{NativeObject, Record};
-use crate::{LangItems, Registry, RunResult, RuntimeError, Value};
+use crate::{LangItems, Registry, RunResult, RuntimeError, RuntimeErrorKind, Value};
 
 pub(crate) use from_value::{Builder, build};
 use from_value::{Direct, convert_scalar};
@@ -178,15 +178,21 @@ pub fn native_object_to_record(
 }
 
 fn mismatch(shape: &Shape, value: &Value) -> RuntimeError {
-    RuntimeError::new(format!("expected `{shape}`, found {}", value.kind()))
+    type_error(format!("expected `{shape}`, found {}", value.kind()))
 }
 
 fn unsupported(shape: &Shape) -> RuntimeError {
-    RuntimeError::new(format!("`{shape}` cannot be converted to a Xur value"))
+    type_error(format!("`{shape}` cannot be converted to a Xur value"))
 }
 
 pub fn reflect_error(error: impl std::fmt::Display) -> RuntimeError {
-    RuntimeError::new(format!("conversion failed: {error}"))
+    type_error(format!("conversion failed: {error}"))
+}
+
+/// An error for a value of the wrong type, or one that doesn't fit the type
+/// asked for.
+pub(crate) fn type_error(message: impl Into<String>) -> RuntimeError {
+    RuntimeError::of_kind(RuntimeErrorKind::Type, message)
 }
 
 #[cfg(test)]

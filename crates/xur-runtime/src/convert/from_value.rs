@@ -2,9 +2,9 @@
 
 use facet::{Def, Facet, Partial, ScalarType, Shape, StructKind, Type, UserType};
 
-use super::{ConvertCx, mismatch, reflect_error};
+use super::{ConvertCx, mismatch, reflect_error, type_error};
 use crate::value::{Adt, lock};
-use crate::{RunResult, RuntimeError, Value};
+use crate::{RunResult, Value};
 use xur_span::Symbol;
 
 /// A value of some Rust type under construction.
@@ -39,7 +39,7 @@ pub(crate) fn build(cx: &dyn ConvertCx, partial: Builder, value: &Value) -> RunR
                 .iter()
                 .map(|item| match item {
                     Value::Int(i) => u8::try_from(i.to_i128())
-                        .map_err(|_| RuntimeError::new(format!("{i} does not fit in `u8`"))),
+                        .map_err(|_| type_error(format!("{i} does not fit in `u8`"))),
                     other => Err(mismatch(u8::SHAPE, other)),
                 })
                 .collect::<RunResult<_>>()?,
@@ -101,7 +101,7 @@ pub(crate) fn build(cx: &dyn ConvertCx, partial: Builder, value: &Value) -> RunR
                 .unwrap_or_default();
             for (i, field) in fields.iter().enumerate() {
                 let value = record.field(Symbol::intern(field.name)).ok_or_else(|| {
-                    RuntimeError::new(format!("missing field `{}` for `{shape}`", field.name))
+                    type_error(format!("missing field `{}` for `{shape}`", field.name))
                 })?;
                 let inner = partial.begin_nth_field(i).map_err(reflect_error)?;
                 partial = build(cx, inner, value)?.end().map_err(reflect_error)?;
@@ -116,7 +116,7 @@ pub(crate) fn build(cx: &dyn ConvertCx, partial: Builder, value: &Value) -> RunR
                 .iter()
                 .map(|field| {
                     record.field(Symbol::intern(field.name)).ok_or_else(|| {
-                        RuntimeError::new(format!("missing field `{}` for `{shape}`", field.name))
+                        type_error(format!("missing field `{}` for `{shape}`", field.name))
                     })
                 })
                 .collect::<RunResult<Vec<_>>>()?;
@@ -200,9 +200,8 @@ pub(super) fn convert_scalar<S: ScalarSink>(
                 Value::Ptr(p) => p as i128,
                 _ => return Err(mismatch(shape, value)),
             };
-            let int = <$ty>::try_from(wide).map_err(|_| {
-                RuntimeError::new(format!("{wide} does not fit in `{}`", stringify!($ty)))
-            })?;
+            let int = <$ty>::try_from(wide)
+                .map_err(|_| type_error(format!("{wide} does not fit in `{}`", stringify!($ty))))?;
             sink.put(int)
         }};
     }

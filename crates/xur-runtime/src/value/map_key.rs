@@ -36,7 +36,7 @@ impl MapKey {
             | Value::Iterator(_)
             | Value::Module(_)
             | Value::Range(_)
-            | Value::Type(_) => Err(RuntimeError::new(format!(
+            | Value::Type(_) => Err(crate::convert::type_error(format!(
                 "a {} can't be a map key (use a str, int, bool or unit enum variant)",
                 value.kind()
             ))),

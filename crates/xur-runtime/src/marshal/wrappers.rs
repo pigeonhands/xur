@@ -3,8 +3,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::convert::ConvertCx;
-use crate::{RunResult, RuntimeError, Value};
+use crate::convert::{ConvertCx, type_error};
+use crate::{RunResult, Value};
 
 use super::{FromValue, IntoXurValue, TypeDesc};
 
@@ -18,7 +18,7 @@ impl FromValue for XurList {
     fn from_value(_cx: &dyn ConvertCx, value: &Value) -> RunResult<Self> {
         match value {
             Value::List(arc) => Ok(XurList(Arc::clone(arc))),
-            _ => Err(RuntimeError::new("expected a list")),
+            _ => Err(type_error("expected a list")),
         }
     }
 }
@@ -49,7 +49,7 @@ impl FromValue for XurStr {
     fn from_value(_cx: &dyn ConvertCx, value: &Value) -> RunResult<Self> {
         match value {
             Value::Str(arc) => Ok(XurStr(Arc::clone(arc))),
-            _ => Err(RuntimeError::new("expected a string")),
+            _ => Err(type_error("expected a string")),
         }
     }
 }
@@ -73,7 +73,7 @@ impl FromValue for XurBytes {
     fn from_value(_cx: &dyn ConvertCx, value: &Value) -> RunResult<Self> {
         match value {
             Value::Bytes(arc) => Ok(XurBytes(Arc::clone(arc))),
-            _ => Err(RuntimeError::new("expected bytes")),
+            _ => Err(type_error("expected bytes")),
         }
     }
 }
@@ -103,7 +103,7 @@ impl FromValue for XurPtr {
     fn from_value(_cx: &dyn ConvertCx, value: &Value) -> RunResult<Self> {
         match value {
             Value::Ptr(addr) => Ok(XurPtr(*addr)),
-            _ => Err(RuntimeError::new("expected a pointer")),
+            _ => Err(type_error("expected a pointer")),
         }
     }
 }

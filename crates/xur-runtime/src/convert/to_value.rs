@@ -5,10 +5,10 @@ use facet::{
 };
 use xur_span::Symbol;
 
-use super::{ConvertCx, reflect_error, unsupported};
+use super::{ConvertCx, reflect_error, type_error, unsupported};
 use crate::registry::ShapeEntry;
 use crate::value::{FloatValue, IntValue, Record};
-use crate::{RunResult, RuntimeError, Value};
+use crate::{RunResult, Value};
 
 /// Converts the value `peek` looks at, as [`to_value`] does.
 pub fn peek_to_value(cx: &dyn ConvertCx, peek: Peek<'_, 'static>) -> RunResult<Value> {
@@ -205,7 +205,7 @@ fn scalar_to_value(peek: Peek<'_, 'static>, scalar: ScalarType) -> RunResult<Val
         ScalarType::U128 => {
             let v = get::<u128>(peek)?;
             let v = u64::try_from(v)
-                .map_err(|_| RuntimeError::new(format!("{v} does not fit in a Xur integer")))?;
+                .map_err(|_| type_error(format!("{v} does not fit in a Xur integer")))?;
             Value::Int(IntValue::U64(v))
         }
         ScalarType::USize => Value::Int(IntValue::Usize(get::<usize>(peek)?)),
@@ -216,7 +216,7 @@ fn scalar_to_value(peek: Peek<'_, 'static>, scalar: ScalarType) -> RunResult<Val
         ScalarType::I128 => {
             let v = get::<i128>(peek)?;
             let v = i64::try_from(v)
-                .map_err(|_| RuntimeError::new(format!("{v} does not fit in a Xur integer")))?;
+                .map_err(|_| type_error(format!("{v} does not fit in a Xur integer")))?;
             Value::Int(IntValue::I64(v))
         }
         ScalarType::ISize => Value::Int(IntValue::Isize(get::<isize>(peek)?)),

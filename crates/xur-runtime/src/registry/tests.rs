@@ -176,6 +176,11 @@ fn bad_calls_are_runtime_errors() {
         cx.call(double, &[Value::str("x")]).unwrap_err().message(),
         "expected `i64`, found string"
     );
+    // Both are the caller passing the wrong thing.
+    for args in [vec![], vec![Value::str("x")]] {
+        let kind = cx.call(double, &args).unwrap_err().kind();
+        assert_eq!(kind, crate::RuntimeErrorKind::Type);
+    }
 }
 
 #[test]

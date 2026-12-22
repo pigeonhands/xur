@@ -100,7 +100,7 @@ impl<T: FromValue> FromArg for T {
     fn from_arg(cx: &dyn ConvertCx, value: Option<&Value>) -> RunResult<Self> {
         match value {
             Some(value) => T::from_value(cx, value),
-            None => Err(RuntimeError::new("missing a required argument")),
+            None => Err(convert::type_error("missing a required argument")),
         }
     }
 }

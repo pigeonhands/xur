@@ -4,6 +4,7 @@ use facet::{Facet, Shape};
 use xur_resolve::NativeTypeId;
 
 use super::{CallFn, Context, Signature};
+use crate::convert::type_error;
 use crate::marshal::{FromArg, IntoXurValue, TypeDesc};
 use crate::{RuntimeError, Value};
 
@@ -15,9 +16,9 @@ fn shape_or_unit(s: Option<&'static Shape>) -> &'static Shape {
 /// are required or a range when some are optional.
 fn arity_error(min: usize, max: usize, found: usize) -> RuntimeError {
     if min == max {
-        RuntimeError::new(format!("expected {min} argument(s), found {found}"))
+        type_error(format!("expected {min} argument(s), found {found}"))
     } else {
-        RuntimeError::new(format!(
+        type_error(format!(
             "expected {min} to {max} argument(s), found {found}"
         ))
     }
@@ -32,7 +33,7 @@ fn held_receiver<T: Facet<'static>, R>(
 ) -> Result<R, RuntimeError> {
     match outcome {
         Ok(Some(result)) => Ok(result),
-        Ok(None) => Err(RuntimeError::new(format!(
+        Ok(None) => Err(type_error(format!(
             "expected `{}`, found another native type",
             T::SHAPE
         ))),
@@ -242,7 +243,7 @@ pub trait BuiltinRecv {
 impl BuiltinRecv for [u8] {
     fn with<R>(value: &Value, f: impl FnOnce(&[u8]) -> R) -> Result<R, RuntimeError> {
         let Value::Bytes(bytes) = value else {
-            return Err(RuntimeError::new(format!(
+            return Err(type_error(format!(
                 "expected bytes, found {}",
                 value.kind()
             )));
@@ -254,7 +255,7 @@ impl BuiltinRecv for [u8] {
 impl BuiltinRecv for str {
     fn with<R>(value: &Value, f: impl FnOnce(&str) -> R) -> Result<R, RuntimeError> {
         let Value::Str(s) = value else {
-            return Err(RuntimeError::new(format!(
+            return Err(type_error(format!(
                 "expected string, found {}",
                 value.kind()
             )));
@@ -266,10 +267,7 @@ impl BuiltinRecv for str {
 impl BuiltinRecv for [Value] {
     fn with<R>(value: &Value, f: impl FnOnce(&[Value]) -> R) -> Result<R, RuntimeError> {
         let Value::List(list) = value else {
-            return Err(RuntimeError::new(format!(
-                "expected list, found {}",
-                value.kind()
-            )));
+            return Err(type_error(format!("expected list, found {}", value.kind())));
         };
         Ok(f(&lock(list)))
     }
@@ -278,10 +276,7 @@ impl BuiltinRecv for [Value] {
 impl BuiltinRecv for crate::XurList {
     fn with<R>(value: &Value, f: impl FnOnce(&Self) -> R) -> Result<R, RuntimeError> {
         let Value::List(list) = value else {
-            return Err(RuntimeError::new(format!(
-                "expected list, found {}",
-                value.kind()
-            )));
+            return Err(type_error(format!("expected list, found {}", value.kind())));
         };
         Ok(f(&crate::XurList(Arc::clone(list))))
     }
@@ -290,7 +285,7 @@ impl BuiltinRecv for crate::XurList {
 impl BuiltinRecv for crate::XurBytes {
     fn with<R>(value: &Value, f: impl FnOnce(&Self) -> R) -> Result<R, RuntimeError> {
         let Value::Bytes(bytes) = value else {
-            return Err(RuntimeError::new(format!(
+            return Err(type_error(format!(
                 "expected bytes, found {}",
                 value.kind()
             )));
@@ -307,7 +302,7 @@ pub trait BuiltinRecvMut {
 impl BuiltinRecvMut for Vec<u8> {
     fn with_mut<R>(value: &Value, f: impl FnOnce(&mut Vec<u8>) -> R) -> Result<R, RuntimeError> {
         let Value::Bytes(bytes) = value else {
-            return Err(RuntimeError::new(format!(
+            return Err(type_error(format!(
                 "expected bytes, found {}",
                 value.kind()
             )));
@@ -319,10 +314,7 @@ impl BuiltinRecvMut for Vec<u8> {
 impl BuiltinRecvMut for Vec<Value> {
     fn with_mut<R>(value: &Value, f: impl FnOnce(&mut Vec<Value>) -> R) -> Result<R, RuntimeError> {
         let Value::List(list) = value else {
-            return Err(RuntimeError::new(format!(
-                "expected list, found {}",
-                value.kind()
-            )));
+            return Err(type_error(format!("expected list, found {}", value.kind())));
         };
         Ok(f(&mut lock(list)))
     }

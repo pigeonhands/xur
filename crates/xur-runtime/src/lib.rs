@@ -12,7 +12,7 @@ mod value;
 
 pub use attrs::{DisableAutoJit, DisableJit, JitLevel};
 pub use convert::{CallHandle, ConvertCx};
-pub use error::{RunResult, RuntimeError};
+pub use error::{RunResult, RuntimeError, RuntimeErrorKind};
 pub use marshal::{
     Describe, Dyn, FromArg, FromValue, IntoXurValue, Nested, OneOf, OneOfVariants, Opt,
     OptionalArg, Raise, RaiseExt, Res, TypeDesc, XurBytes, XurCallback, XurFn, XurList, XurPtr,
