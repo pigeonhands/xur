@@ -440,6 +440,67 @@ fn minus_before_an_integer_literal_is_part_of_the_literal() {
 }
 
 #[test]
+fn minus_between_two_operands_is_subtraction_however_it_is_spaced() {
+    let subtraction = |src: &str| match parse_ok(src, Parser::parse_expr).kind {
+        xur_ast::ExprKind::Binary(op, _, right) => {
+            assert_eq!(op.kind, xur_ast::BinOpKind::Sub, "{src}");
+            match right.kind {
+                xur_ast::ExprKind::Lit(lit) => lit.kind,
+                other => panic!("`{src}` subtracts {other:?}"),
+            }
+        }
+        other => panic!("`{src}` is {other:?}"),
+    };
+    // The literal subtracted is positive: the `-` is the operator.
+    for src in ["a - 1", "a -1", "a-1", "a\n    -1", "xs[2] -1", "f() -1"] {
+        assert_eq!(subtraction(src), xur_ast::LitKind::Int(1), "{src}");
+    }
+    assert_eq!(subtraction("a-1.5"), xur_ast::LitKind::Float("1.5".into()));
+    // A second `-` is the sign of the literal subtracted.
+    for src in ["a - -1", "a--1", "a - - 1"] {
+        assert_eq!(subtraction(src), xur_ast::LitKind::Int(-1), "{src}");
+    }
+    assert_eq!(expr("a - 1 - 2"), "((a - 1) - 2)");
+    assert_eq!(expr("2 * -3"), "(2 * -3)");
+}
+
+#[test]
+fn a_space_after_the_sign_does_not_change_a_negative_literal() {
+    let literal = |src: &str| match parse_ok(src, Parser::parse_expr).kind {
+        xur_ast::ExprKind::Lit(lit) => Some(lit.kind),
+        _ => None,
+    };
+    assert_eq!(literal("- 1"), Some(xur_ast::LitKind::Int(-1)));
+    assert_eq!(
+        literal("- 9223372036854775808"),
+        Some(xur_ast::LitKind::Int(i128::from(i64::MIN)))
+    );
+    // A float keeps its sign as an operator, spaced or not.
+    assert_eq!(literal("-1.5"), None);
+    assert_eq!(expr("-1.5"), expr("- 1.5"));
+}
+
+#[test]
+fn a_method_call_binds_tighter_than_the_sign_before_it() {
+    // The call is on the positive literal or the variable, and its result
+    // is negated.
+    for src in ["-1.abs()", "-1 .abs()", "-1.5.abs()", "-x.f()", "-x.field"] {
+        let parsed = parse_ok(src, Parser::parse_expr);
+        let xur_ast::ExprKind::Unary(xur_ast::UnOp::Neg, operand) = &parsed.kind else {
+            panic!("`{src}` is {parsed:?}");
+        };
+        assert!(
+            matches!(
+                operand.kind,
+                xur_ast::ExprKind::MethodCall(..) | xur_ast::ExprKind::Field(..)
+            ),
+            "`{src}` negates {operand:?}"
+        );
+    }
+    assert_eq!(expr("(-1).abs()"), "(-1).abs()");
+}
+
+#[test]
 fn as_and_is_bind_tighter_than_prefix_operators() {
     assert_eq!(expr("-x as u8"), "(-(x as u8))");
     assert_eq!(expr("-1 as u8"), "(-(1 as u8))");

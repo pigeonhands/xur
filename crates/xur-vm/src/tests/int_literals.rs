@@ -56,3 +56,20 @@ fn float_exponents() {
     fn main() { std::io::println("{} {} {}", 1e3, 2.5e-1, 1E+2); }"#;
     assert_eq!(run(src).unwrap(), "1000 0.25 100\n");
 }
+
+#[test]
+fn minus_after_an_operand_subtracts_and_a_sign_binds_looser_than_a_call() {
+    let src = r#"
+    fn main() {
+        let a = 5;
+        let xs = [1, 2, 3];
+        std::io::println("{} {} {} {}", a - 1, a -1, a-1, xs[2] -1);
+        std::io::println("{} {} {}", a - -1, a--1, - 1);
+        std::io::println("{} {} {}", -1.abs(), (-1).abs(), -a.abs());
+        std::io::println("{}", - 9223372036854775808);
+    }"#;
+    assert_eq!(
+        run(src).unwrap(),
+        "4 4 4 2\n6 6 -1\n-1 1 -5\n-9223372036854775808\n"
+    );
+}
