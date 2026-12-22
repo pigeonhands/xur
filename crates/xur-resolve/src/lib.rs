@@ -28,6 +28,7 @@ pub mod macros;
 mod names;
 mod native;
 mod natives;
+mod parse_cache;
 mod program;
 mod repr;
 mod rt_type;
@@ -55,6 +56,7 @@ pub use native::{
     NativeFnDecl, NativeFnId, NativeModule, NativeProvider, NativeTypeDecl, NativeTypeId,
     NativeVariantDecl, NativeVariantKind,
 };
+pub use parse_cache::ParseCache;
 pub use program::{Import, Program};
 pub use rt_type::{FloatKind, IntKind, RtType};
 

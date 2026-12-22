@@ -8,7 +8,7 @@ use xur_span::FileLoader;
 use crate::NativeProvider;
 
 use crate::loader::{Loader, normalize};
-use crate::{Crate, LangItems, ModuleIdx, Resolutions, resolve_modules};
+use crate::{Crate, LangItems, ModuleIdx, ParseCache, Resolutions, resolve_modules};
 
 /// A loaded, name-resolved program that can grow while it runs.
 ///
@@ -57,11 +57,34 @@ impl Program {
         natives: Box<dyn NativeProvider>,
         prelude: Option<&str>,
     ) -> io::Result<(Self, Vec<Diag>)> {
+        Self::load_from(root, file_loader, natives, prelude, None)
+    }
+
+    /// Like [`Program::load`], sharing the parsed prelude with the other
+    /// programs loaded with `cache` and the same prelude text. For tools
+    /// that load a program again and again, as on every edit of a file.
+    pub fn load_with_cache(
+        root: &Path,
+        file_loader: Box<dyn FileLoader>,
+        natives: Box<dyn NativeProvider>,
+        prelude: Option<&str>,
+        cache: &ParseCache,
+    ) -> io::Result<(Self, Vec<Diag>)> {
+        Self::load_from(root, file_loader, natives, prelude, Some(cache))
+    }
+
+    fn load_from(
+        root: &Path,
+        file_loader: Box<dyn FileLoader>,
+        natives: Box<dyn NativeProvider>,
+        prelude: Option<&str>,
+        cache: Option<&ParseCache>,
+    ) -> io::Result<(Self, Vec<Diag>)> {
         let src = file_loader.read_file(root)?;
         let mut loader = Loader::new(file_loader);
         let mut diags = Vec::new();
         let mut krate = match prelude {
-            Some(prelude_src) => Crate::with_prelude(&mut loader, &mut diags, prelude_src),
+            Some(prelude_src) => Crate::with_prelude(&mut loader, &mut diags, prelude_src, cache),
             None => Crate::without_prelude(),
         };
         let root = loader.add_tree(&mut krate, normalize(root), src, &mut diags);

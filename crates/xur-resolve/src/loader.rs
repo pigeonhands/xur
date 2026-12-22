@@ -20,6 +20,8 @@ use xur_errors::Diag;
 use xur_parser::parse_file;
 use xur_span::{FileLoader, SourceMap, Span, Symbol};
 
+use crate::parse_cache::{ParseCache, ParsedPrelude};
+
 /// Index of a module in [`Crate::modules`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ModuleIdx(pub usize);
@@ -39,7 +41,15 @@ impl Crate {
     /// A crate containing only the prelude, ready for its root module to be
     /// added next. The prelude source is provided by the caller (typically
     /// from the standard library's generated `PRELUDE` constant).
-    pub(crate) fn with_prelude(loader: &mut Loader, diags: &mut Vec<Diag>, prelude: &str) -> Self {
+    ///
+    /// With a `cache`, the prelude's tree is taken from it if it was parsed
+    /// from this same text, and left in it otherwise.
+    pub(crate) fn with_prelude(
+        loader: &mut Loader,
+        diags: &mut Vec<Diag>,
+        prelude: &str,
+        cache: Option<&ParseCache>,
+    ) -> Self {
         let mut krate = Self {
             source_map: SourceMap::new(),
             modules: Vec::new(),
@@ -47,7 +57,32 @@ impl Crate {
             root: ModuleIdx(1),
         };
         let path = PathBuf::from("<prelude>");
-        let idx = loader.add_tree(&mut krate, path, prelude.to_owned(), diags);
+        let idx = match cache.and_then(|cache| cache.prelude(prelude)) {
+            Some(parsed) => {
+                diags.extend(parsed.diags.iter().cloned());
+                loader.ids = parsed.node_ids.clone();
+                let file = krate
+                    .source_map
+                    .add_file(path.display().to_string(), prelude);
+                debug_assert_eq!(file.span(), parsed.ast.span);
+                loader.add_parsed(&mut krate, path, Arc::clone(&parsed.ast))
+            }
+            None => {
+                let first_diag = diags.len();
+                let idx = loader.add_tree(&mut krate, path, prelude.to_owned(), diags);
+                // A prelude that imports files is more than one tree, and
+                // the others are not kept.
+                if let (Some(cache), 1) = (cache, krate.modules.len()) {
+                    cache.set_prelude(ParsedPrelude {
+                        source: prelude.to_owned(),
+                        ast: Arc::clone(&krate.modules[idx.0].ast),
+                        node_ids: loader.ids.clone(),
+                        diags: diags[first_diag..].to_vec(),
+                    });
+                }
+                idx
+            }
+        };
         debug_assert_eq!(Some(idx), krate.prelude);
         krate.modules[idx.0].name = Symbol::intern("prelude");
         krate
@@ -225,12 +260,17 @@ impl Loader {
         let file = krate.source_map.add_file(path.display().to_string(), src);
         let (ast, parse_diags) = parse_file(&file, &mut self.ids);
         diags.extend(parse_diags);
+        self.add_parsed(krate, path, Arc::new(ast))
+    }
 
+    /// Adds the module at `path`, whose file is the last one added to the
+    /// source map and was parsed as `ast`.
+    fn add_parsed(&mut self, krate: &mut Crate, path: PathBuf, ast: Arc<Module>) -> ModuleIdx {
         let idx = ModuleIdx(krate.modules.len());
         krate.modules.push(LoadedModule {
             name: module_name(&path),
             path: path.clone(),
-            ast: Arc::new(ast),
+            ast,
             imports: HashMap::new(),
         });
         self.by_path.insert(path, idx);

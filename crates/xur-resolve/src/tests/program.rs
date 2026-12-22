@@ -518,3 +518,69 @@ fn a_list_of_native_modules_expands_a_lazy_one_to_its_contents() {
     .unwrap();
     assert!(diags.is_empty(), "{diags:#?}");
 }
+
+#[test]
+fn programs_loaded_with_one_cache_share_the_parsed_prelude() {
+    use std::sync::Arc;
+    let cache = crate::ParseCache::new();
+    let load = |src: &str, prelude: &str| {
+        Program::load_with_cache(
+            Path::new("main.xur"),
+            Box::new(MemoryFileLoader::new([("main.xur", src)])),
+            Box::new(natives()),
+            Some(prelude),
+            &cache,
+        )
+        .unwrap()
+    };
+    let prelude_of = |program: &Program| {
+        let prelude = program.krate.prelude.unwrap();
+        Arc::clone(&program.krate.module(prelude).ast)
+    };
+    let src = "fn f(x: Option<u32>) -> u32 { match x { Some(n) => n, None => 0 } }";
+
+    let (first, diags) = load(src, TEST_PRELUDE);
+    assert!(diags.is_empty(), "{diags:#?}");
+    let (second, diags) = load("fn g() -> Result<u32> { Ok(1) }", TEST_PRELUDE);
+    assert!(diags.is_empty(), "{diags:#?}");
+    assert!(Arc::ptr_eq(&prelude_of(&first), &prelude_of(&second)));
+
+    // A program loaded from the cache is the program loaded without it.
+    let (plain, _) = Program::load(
+        Path::new("main.xur"),
+        Box::new(MemoryFileLoader::new([("main.xur", src)])),
+        Box::new(natives()),
+        Some(TEST_PRELUDE),
+    )
+    .unwrap();
+    let (cached, _) = load(src, TEST_PRELUDE);
+    assert!(Arc::ptr_eq(&prelude_of(&first), &prelude_of(&cached)));
+    assert!(!Arc::ptr_eq(&prelude_of(&plain), &prelude_of(&cached)));
+    let root = |program: &Program| Arc::clone(&program.krate.module(program.krate.root).ast);
+    assert_eq!(root(&plain), root(&cached));
+    assert_eq!(prelude_of(&plain), prelude_of(&cached));
+    let resolved = |program: &Program| {
+        let resolutions = program.resolutions();
+        let mut all: Vec<_> = resolutions
+            .res
+            .iter()
+            .map(|(id, res)| {
+                let res = resolutions.describe(*res, &program.krate.source_map);
+                (*id, res)
+            })
+            .collect();
+        all.sort();
+        all
+    };
+    assert_eq!(resolved(&plain), resolved(&cached));
+
+    // Another prelude text is parsed for itself, errors and all, and its
+    // errors are reported to each program that uses it.
+    let broken = format!("{TEST_PRELUDE}\nfn broken( {{}}");
+    let (third, diags) = load("fn main() {}", &broken);
+    assert_eq!(diags.len(), 1, "{diags:#?}");
+    assert!(!Arc::ptr_eq(&prelude_of(&first), &prelude_of(&third)));
+    let (fourth, again) = load("fn main() {}", &broken);
+    assert_eq!(again, diags);
+    assert!(Arc::ptr_eq(&prelude_of(&third), &prelude_of(&fourth)));
+}

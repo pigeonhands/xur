@@ -10,13 +10,13 @@ mod util;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 use tower_lsp::{Client, LanguageServer, LspService, Server};
 
-use xur_resolve::Program;
+use xur_resolve::{ParseCache, Program};
 use xur_span::OverlayFileLoader;
 
 use completion::{completions, line_prefix};
@@ -137,7 +137,15 @@ fn load(
     let loader = Box::new(OverlayFileLoader::new(overrides));
     let registry = Arc::new(crate::state::registry());
     let natives = Box::new(Arc::clone(&registry));
-    let (program, diags) = Program::load(root, loader, natives, Some(xur_std::PRELUDE))?;
+    // The prelude is the same on every reload: parse it once.
+    static PARSED_PRELUDE: LazyLock<ParseCache> = LazyLock::new(ParseCache::new);
+    let (program, diags) = Program::load_with_cache(
+        root,
+        loader,
+        natives,
+        Some(xur_std::PRELUDE),
+        &PARSED_PRELUDE,
+    )?;
     Ok((program, diags, registry))
 }
 

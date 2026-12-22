@@ -1,7 +1,7 @@
 use std::fmt;
 
 /// Identifies an AST node that later passes record facts about, such as
-/// what a path resolves to (rustc's `NodeId`).
+/// what a path resolves to.
 ///
 /// Only nodes that define or refer to names carry one: items, enum variants,
 /// generic parameters, patterns and paths.
@@ -21,8 +21,10 @@ impl fmt::Debug for NodeId {
 }
 
 /// Hands out [`NodeId`]s. One generator is shared by every file parsed in a
-/// session so ids are unique across modules.
-#[derive(Debug, Default)]
+/// session so ids are unique across modules. A clone continues from the
+/// same id as the original, so only one of the two can go on being used
+/// for a given set of trees.
+#[derive(Debug, Default, Clone)]
 pub struct NodeIdGen {
     next: u32,
 }
