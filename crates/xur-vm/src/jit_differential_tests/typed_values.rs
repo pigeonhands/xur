@@ -342,3 +342,40 @@ differential!(
     }
     fn main() { std::io::println("{}", build(3, [] as [i64])); }"#
 );
+
+// ---- a `let` with a struct, enum or record type ---------------------------
+
+differential!(
+    a_typed_let_turns_a_record_into_the_struct,
+    ["f"],
+    "P { x: 3 }\n",
+    r#"
+    struct P { x: i64 }
+    #[jit(always)]
+    fn f(n: i64) -> str { let p: P = @{ x: n }; std::fmt::format("{}", p) }
+    fn main() { std::io::println("{}", f(3)); }"#
+);
+
+differential!(
+    a_typed_let_of_the_wrong_struct_raises,
+    ["f"],
+    "",
+    r#"
+    struct P { x: i64 }
+    struct Q { y: str }
+    fn make(n: i64) { if n > 0 { Q { y: "q" } } else { P { x: n } } }
+    #[jit(always)]
+    fn f(n: i64) -> i64 { let p: P = make(n); 1 }
+    fn main() { std::io::println("{}", f(3)); }"#
+);
+
+differential!(
+    a_typed_let_turns_a_struct_into_a_record,
+    ["f"],
+    "{ x: 3 }\n",
+    r#"
+    struct P { x: i64 }
+    #[jit(always)]
+    fn f(n: i64) -> str { let r: record = P { x: n }; std::fmt::format("{}", r) }
+    fn main() { std::io::println("{}", f(3)); }"#
+);

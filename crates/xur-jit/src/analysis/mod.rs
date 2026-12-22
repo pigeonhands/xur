@@ -579,6 +579,26 @@ pub(crate) fn analyze_with_captures(
         }
     }
 
+    // A `check` against a struct, enum or `record` may convert the value (a
+    // record into the struct, a struct into a record), and the converted
+    // value needs a slot of this function's to live in. A borrowed input has
+    // none; its leading entry checks run on the frame instead (see
+    // `param_checks`).
+    let entry_checks = crate::param_checks::entry_checks(function).len();
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        for (inst_index, inst) in block.insts.iter().enumerate() {
+            if let InstKind::CheckType { value, ty, .. } = &inst.kind
+                && !(block_index == 0 && inst_index < entry_checks)
+                && types[value.0 as usize].is_heap()
+                && !casts.contains_key(&value.0)
+                && !checks_heap_type(ty)
+                && heap_slots[value.0 as usize].is_none()
+            {
+                return Err(Reject::Coercion);
+            }
+        }
+    }
+
     // Every recognised cast must convert *from* a native integer. A non-integer
     // source (an `f64 as i32` float→int cast, or a `bool`/heap source) isn't a
     // checked int retag — xur's `as` raises on it, so leave it to the

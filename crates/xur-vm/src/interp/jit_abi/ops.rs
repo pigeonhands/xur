@@ -341,6 +341,47 @@ pub(super) extern "C" fn check_type(
     }
 }
 
+/// Checks the value in owned spill slot `*slot` against the type at `ty`, as
+/// the interpreter's `check rN: T` does: the value the check converts it to
+/// (a record made the struct, a struct made a record) replaces it. A slot
+/// holding nothing (bit `bit` of `*mask` clear) raises.
+pub(super) extern "C" fn check_slot(
+    interp: *mut u8,
+    ty: *const u8,
+    slot: *mut u8,
+    mask: *mut u64,
+    bit: u32,
+    out: *mut u8,
+) -> u8 {
+    // SAFETY: `interp` is the live `*mut Interp`; `ty` points at an `RtType`
+    // the JIT keeps as long as its code; `mask` is the function's live mask.
+    let interp = unsafe { &*(interp as *const Interp) };
+    let ty = unsafe { &*(ty as *const xur_resolve::RtType) };
+    let live = unsafe { *mask } & (1u64 << bit) != 0;
+    let checked = if live {
+        // SAFETY: the set bit says `*slot` holds an initialised `Value`.
+        interp.strict_check_type(unsafe { &*(slot as *const Value) }, ty)
+    } else {
+        Err(RuntimeError::new(
+            "jit: a type check of a value not yet made",
+        ))
+    };
+    match checked {
+        Ok(Some(converted)) => {
+            // SAFETY: an owned slot and its mask; the borrow of the old value
+            // ended when the check returned.
+            unsafe { jit_store_slot(slot, mask, bit, converted) };
+            1
+        }
+        Ok(None) => 1,
+        Err(e) => {
+            // SAFETY: `out` is the caller's result slot; it returns at once.
+            unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+            0
+        }
+    }
+}
+
 /// Runs parameter `reg`'s entry check on the frame in place, as the
 /// interpreter's `check rN: T` does: the checked value (an int retyped to the
 /// parameter's width, a record coerced into the struct) replaces the register.

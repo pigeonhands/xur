@@ -344,7 +344,9 @@ impl Jit {
         let mut pinned = HashMap::new();
         for inst in function.blocks.iter().flat_map(|block| &block.insts) {
             let ty = match &inst.kind {
-                xur_bytecode::InstKind::CheckType { ty, .. } if analysis::checks_heap_type(ty) => {
+                xur_bytecode::InstKind::CheckType { ty, .. }
+                    if analysis::native_ty(ty) == Some(analysis::NativeTy::Heap) =>
+                {
                     ty
                 }
                 // A list literal's written element type, which the VM checks

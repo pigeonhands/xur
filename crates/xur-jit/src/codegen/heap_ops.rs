@@ -542,6 +542,36 @@ pub(super) fn emit_check_type(
     b.switch_to_block(cont);
 }
 
+/// Emits a check of the heap value in `value`'s owned slot against the type
+/// at `ty` (a pointer the JIT keeps alive), storing back what the check
+/// converts it to. A mismatch raises.
+pub(super) fn emit_check_slot(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    value: Reg,
+    slot: u32,
+    ty: *const RtType,
+) {
+    let heap = ctx
+        .heap
+        .expect("an owned slot implies an owned-heap spill area");
+    let ty_v = b.ins().iconst(ctx.ptr_ty, ty as i64);
+    let slot_ptr = b.use_var(vars[value.0 as usize]);
+    let bit_v = b.ins().iconst(types::I32, slot as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::CheckSlot),
+        &[ctx.interp, ty_v, slot_ptr, heap.mask, bit_v, ctx.err_out],
+    );
+    let ok = b.inst_results(call)[0];
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+}
+
 /// Emits a field assignment `base.field = value`, via `Interp::set_field`
 /// (which returns the updated struct without mutating `base`). `base` crosses as
 /// a borrowed `*const Value` and `value` as one marshalled cell; the updated

@@ -266,14 +266,21 @@ pub(super) fn translate_inst(
             variant,
             fields,
         } => emit_build_record(b, ctx, vars, *dst, ty.0, *variant, fields),
-        // A `check` against a register's own native type is a no-op natively.
-        // A heap value's type is checked by the VM; any other `check` is
+        // A heap value's type is checked by the VM. In a slot this function
+        // owns, the check also stores what it converts the value to; a
+        // borrowed input is only checked against the types nothing converts
+        // to (the analysis rejects any other). Every other `check` is
         // against the register's own native type, a no-op natively.
         InstKind::CheckType { value, ty, .. }
             if ctx.ty(*value).is_heap() && !ctx.casts.contains_key(&value.0) =>
         {
-            if let Some(&pinned) = ctx.checked_types.get(&(ty as *const RtType)) {
-                emit_check_type(b, ctx, vars, *value, pinned);
+            let pinned = *ctx
+                .checked_types
+                .get(&(ty as *const RtType))
+                .expect("a heap check's type is pinned with the checked types");
+            match ctx.heap.and_then(|heap| heap.slots[value.0 as usize]) {
+                Some(slot) => emit_check_slot(b, ctx, vars, *value, slot, pinned),
+                None => emit_check_type(b, ctx, vars, *value, pinned),
             }
         }
         InstKind::CheckType { .. } => {}
