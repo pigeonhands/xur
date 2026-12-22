@@ -21,6 +21,7 @@ use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Registry, XurStr};
 
 use crate::error_text;
+use xur_runtime::lock;
 
 // ---------------------------------------------------------------------------
 // Opaque wrapper — Runtime holds Arc<Inner> internally, not Facet-derivable.
@@ -194,8 +195,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "load_module",
             &["module"],
             |r: &DotnetRuntime, module: super::DotnetModule| -> Result<(), String> {
-                r.0.load_module(&module.0.lock().unwrap())
-                    .map_err(error_text)
+                r.0.load_module(&lock(&module.0)).map_err(error_text)
             },
         )
         .named_method(

@@ -47,6 +47,7 @@ use xur_runtime::{Raise, RunResult, RuntimeError, XurFn};
 
 use super::super::DotnetTypeSig;
 use super::{VmValue, project, value_of};
+use xur_runtime::lock;
 
 /// A script hook for a call or `newobj`: `fn(IntrinsicCall) -> Intrinsic`.
 pub(super) type CallFn = XurFn<fn(Call) -> Answer>;
@@ -69,7 +70,7 @@ pub struct Handler(Arc<Mutex<HandlerSpec>>);
 impl Handler {
     /// A snapshot of the hooks, for `Options.intrinsics` to keep.
     pub(super) fn spec(&self) -> HandlerSpec {
-        self.0.lock().unwrap().clone()
+        lock(&self.0).clone()
     }
 }
 
@@ -425,7 +426,7 @@ pub(super) fn register(vm: &mut ModuleBuilder<'_>) {
     vm.ty_named::<Handler>("Intrinsics")
         // Answer every `call`/`callvirt` of a catalog method with `f(call)`.
         .named_method("on_call", &["f"], |h: &Handler, f: CallFn| -> Handler {
-            h.0.lock().unwrap().on_call = Some(f);
+            lock(&h.0).on_call = Some(f);
             h.clone()
         })
         // Answer every `newobj` of a catalog type with `f(call)`.
@@ -433,7 +434,7 @@ pub(super) fn register(vm: &mut ModuleBuilder<'_>) {
             "on_construct",
             &["f"],
             |h: &Handler, f: CallFn| -> Handler {
-                h.0.lock().unwrap().on_construct = Some(f);
+                lock(&h.0).on_construct = Some(f);
                 h.clone()
             },
         )
@@ -442,7 +443,7 @@ pub(super) fn register(vm: &mut ModuleBuilder<'_>) {
             "on_static_field",
             &["f"],
             |h: &Handler, f: FieldFn| -> Handler {
-                h.0.lock().unwrap().on_static_field = Some(f);
+                lock(&h.0).on_static_field = Some(f);
                 h.clone()
             },
         );

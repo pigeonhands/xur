@@ -8,6 +8,7 @@ use super::args::AnyWellKnownMethod;
 use super::body;
 use super::types::*;
 use crate::error_text;
+use xur_runtime::lock;
 
 pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     // --- type/method construction ---
@@ -16,7 +17,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         "static_class",
         &["module", "namespace", "name"],
         |module: DotnetModule, namespace: String, name: String| -> Raise<DotnetTypeDef> {
-            let base = match module.0.lock().unwrap().corlib_type("System.Object") {
+            let base = match lock(&module.0).corlib_type("System.Object") {
                 Ok(base) => base,
                 Err(e) => return Raise(Err(RuntimeError::new(error_text(e)))),
             };
@@ -60,7 +61,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         "class",
         &["module", "namespace", "name"],
         |module: DotnetModule, namespace: String, name: String| -> Raise<DotnetTypeDef> {
-            let base = match module.0.lock().unwrap().corlib_type("System.Object") {
+            let base = match lock(&module.0).corlib_type("System.Object") {
                 Ok(base) => base,
                 Err(e) => return Raise(Err(RuntimeError::new(error_text(e)))),
             };

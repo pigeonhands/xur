@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use facet::Facet;
 use hao::prelude::*;
+use xur_runtime::lock;
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
@@ -17,7 +18,7 @@ pub struct DotnetModule(pub(crate) Arc<Mutex<hao::Module>>);
 
 impl std::fmt::Display for DotnetModule {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Module({})", self.0.lock().unwrap().name())
+        write!(f, "Module({})", lock(&self.0).name())
     }
 }
 

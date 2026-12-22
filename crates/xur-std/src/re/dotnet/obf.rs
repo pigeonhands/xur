@@ -35,6 +35,7 @@ use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Registry, XurFn, XurStr};
 
 use crate::error_text;
+use xur_runtime::lock;
 
 /// A script-defined protection pass: `fn(module)`.
 type XurPass = XurFn<fn(super::DotnetModule)>;
@@ -126,7 +127,7 @@ fn spec(spec: ObfSpec) -> Obfuscator {
 }
 
 fn push(o: &Obfuscator, pass: BuiltinProtection) -> Obfuscator {
-    o.0.lock().unwrap().passes.push(pass);
+    lock(&o.0).passes.push(pass);
     o.clone()
 }
 
@@ -157,7 +158,7 @@ fn hao_scope(kind: &ScopeKind, pred_err: &Arc<Mutex<Option<String>>>) -> hao_obf
                 match body.call(info) {
                     Ok(matched) => matched,
                     Err(e) => {
-                        let mut slot = pred_err.lock().unwrap();
+                        let mut slot = lock(&pred_err);
                         if slot.is_none() {
                             *slot = Some(e.to_string());
                         }
@@ -257,7 +258,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "add_for",
             &["protection", "scope"],
             |o: &Obfuscator, p: BuiltinProtection, scope: Scope| -> Obfuscator {
-                o.0.lock().unwrap().scoped.push((p, scope.0));
+                lock(&o.0).scoped.push((p, scope.0));
                 o.clone()
             },
         )
@@ -271,7 +272,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             &["protection"],
             |o: &Obfuscator, p: BuiltinProtection| -> Obfuscator {
                 let kind = std::mem::discriminant(&p);
-                let mut s = o.0.lock().unwrap();
+                let mut s = lock(&o.0);
                 s.passes.retain(|x| std::mem::discriminant(x) != kind);
                 s.scoped.retain(|(x, _)| std::mem::discriminant(x) != kind);
                 drop(s);
@@ -279,7 +280,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             },
         )
         .named_method("with_seed", &["seed"], |o: &Obfuscator, seed: u64| {
-            o.0.lock().unwrap().seed = Some(seed);
+            lock(&o.0).seed = Some(seed);
             o.clone()
         })
         // Write an obfuscation marker attribute on the output (so a later tool —
@@ -288,28 +289,25 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "with_marker",
             &["enabled"],
             |o: &Obfuscator, enabled: bool| -> Obfuscator {
-                o.0.lock().unwrap().marker = Some(enabled);
+                lock(&o.0).marker = Some(enabled);
                 o.clone()
             },
         )
         // Write-time metadata tricks that trip naive parsers: leave the metadata
         // tables unsorted, and add a decoy `#Strings` heap.
         .method("with_unsorted_tables", |o: &Obfuscator| -> Obfuscator {
-            o.0.lock().unwrap().unsorted_tables = true;
+            lock(&o.0).unsorted_tables = true;
             o.clone()
         })
         .method("with_decoy_stream", |o: &Obfuscator| -> Obfuscator {
-            o.0.lock().unwrap().decoy_stream = true;
+            lock(&o.0).decoy_stream = true;
             o.clone()
         })
         .named_method(
             "add_xur_protection",
             &["name", "body"],
             |o: &Obfuscator, name: XurStr, body: XurPass| -> Obfuscator {
-                o.0.lock()
-                    .unwrap()
-                    .xur_passes
-                    .push((name.to_string(), body));
+                lock(&o.0).xur_passes.push((name.to_string(), body));
                 o.clone()
             },
         )
@@ -317,7 +315,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "on_progress",
             &["body"],
             |o: &Obfuscator, body: ObfProgress| -> Obfuscator {
-                o.0.lock().unwrap().on_progress = Some(body);
+                lock(&o.0).on_progress = Some(body);
                 o.clone()
             },
         )
@@ -327,13 +325,13 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             |o: &Obfuscator, module: super::DotnetModule| -> Result<(), String> {
                 (|| {
                     // Clone the spec so the lock is released before the passes run.
-                    let spec = o.0.lock().unwrap().clone();
+                    let spec = lock(&o.0).clone();
                     // A scoped `Matching` predicate can't abort hao mid-run, so its
                     // error is stashed here and surfaced once the run ends.
                     let pred_err = Arc::new(Mutex::new(None));
                     let built = build(&spec, &pred_err);
                     let report = {
-                        let mut m = module.0.lock().unwrap();
+                        let mut m = lock(&module.0);
                         // Always route through `obfuscate_with` (so the Report is
                         // captured); with no subscriber the sink is a no-op. A
                         // subscriber error is stashed — the sink can't abort
@@ -356,7 +354,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                         report
                     };
                     // A scope predicate that raised aborts the whole operation.
-                    if let Some(err) = pred_err.lock().unwrap().take() {
+                    if let Some(err) = lock(&pred_err).take() {
                         return Err(format!("scope predicate: {err}"));
                     }
                     // Then the script-defined protections, over the (unlocked) module.
@@ -365,7 +363,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                             .map_err(|e| format!("xur protection `{name}`: {e}"))?;
                     }
                     // Record the run's report for `report`/`symbols_map`.
-                    o.0.lock().unwrap().report = Some(report);
+                    lock(&o.0).report = Some(report);
                     Ok(())
                 })()
             },
@@ -377,22 +375,21 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 // `write` only runs the protections' write-time hooks, never a
                 // scope predicate, so the error stash here stays unused.
                 let pred_err = Arc::new(Mutex::new(None));
-                let built = build(&o.0.lock().unwrap(), &pred_err);
-                let m = module.0.lock().unwrap();
+                let built = build(&lock(&o.0), &pred_err);
+                let m = lock(&module.0);
                 built.write(&m).map_err(error_text)
             },
         )
         // The report of the last `obfuscate` run: the recorded name changes
         // (`report.symbols`, each with `.old`/`.new`). Empty before a run.
         .method("report", |o: &Obfuscator| -> hao_obf::Report {
-            o.0.lock().unwrap().report.clone().unwrap_or_default()
+            lock(&o.0).report.clone().unwrap_or_default()
         })
         // The rename map of the last run as `old\tnew` lines (the contents of a
         // `symbols.map` file), for a later `deob::rename_back`. Empty before a
         // run or when nothing was renamed.
         .method("symbols_map", |o: &Obfuscator| -> String {
-            o.0.lock()
-                .unwrap()
+            lock(&o.0)
                 .report
                 .as_ref()
                 .map(|r| r.symbols_map())
@@ -409,7 +406,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             &["snk"],
             |o: &Obfuscator, snk: Vec<u8>| -> Result<Obfuscator, String> {
                 let key = hao::dotnet::SnkKey::from_snk(&snk).map_err(error_text)?;
-                o.0.lock().unwrap().signing_key = Some(key);
+                lock(&o.0).signing_key = Some(key);
                 Ok(o.clone())
             },
         );

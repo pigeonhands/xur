@@ -16,6 +16,7 @@ use xur_runtime::registry::RawSig;
 use xur_runtime::{Registry, RunResult, RuntimeError, TypeDesc, Value};
 
 use crate::{error_text, result};
+use xur_runtime::lock;
 
 /// A spawned child process.
 #[derive(Facet)]
@@ -60,20 +61,18 @@ pub(crate) fn register(registry: &Registry) {
                 },
             )
             .ty_borrowing::<Process>("Process")
-            .method("pid", |p: &Process| p.0.lock().unwrap().id())
+            .method("pid", |p: &Process| lock(&p.0).id())
             .method_mut("kill", |p: &mut Process| {
-                p.0.lock().unwrap().kill().map_err(error_text)
+                lock(&p.0).kill().map_err(error_text)
             })
             .method_mut("wait", |p: &mut Process| {
-                p.0.lock()
-                    .unwrap()
+                lock(&p.0)
                     .wait()
                     .map(|status| status.code().unwrap_or(-1))
                     .map_err(error_text)
             })
             .method_mut("try_wait", |p: &mut Process| {
-                p.0.lock()
-                    .unwrap()
+                lock(&p.0)
                     .try_wait()
                     .map(|status| status.map(|s| s.code().unwrap_or(-1)))
                     .map_err(error_text)

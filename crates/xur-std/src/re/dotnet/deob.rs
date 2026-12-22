@@ -23,6 +23,7 @@ use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Registry, XurFn, XurStr};
 
 use crate::error_text;
+use xur_runtime::lock;
 
 /// A script-defined deobfuscator pass: `fn(module)`.
 type XurPass = XurFn<fn(super::DotnetModule)>;
@@ -89,10 +90,7 @@ fn pipeline(spec: PipeSpec) -> Pipeline {
 /// Record a typed-protector selection on the spec and return the (cloned,
 /// shared) pipeline so calls chain. Backs all `with_*`/`force_*` methods.
 fn push_protector(p: &Pipeline, protector: Protector, forced: bool) -> Pipeline {
-    p.0.lock()
-        .unwrap()
-        .entries
-        .push(Entry { protector, forced });
+    lock(&p.0).entries.push(Entry { protector, forced });
     p.clone()
 }
 
@@ -155,7 +153,7 @@ fn in_place(
     module: &super::DotnetModule,
     f: impl FnOnce(hao::Module) -> hao_deob::Result<hao::Module>,
 ) -> Result<(), String> {
-    let mut guard = module.0.lock().unwrap();
+    let mut guard = lock(&module.0);
     let taken = std::mem::take(&mut *guard);
     match f(taken) {
         Ok(clean) => {
@@ -187,7 +185,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         "simplify_methods",
         &["module"],
         |module: super::DotnetModule| {
-            hao_deob::simplify_methods(&mut module.0.lock().unwrap());
+            hao_deob::simplify_methods(&mut lock(&module.0));
         },
     )
     .function("new", || pipeline(PipeSpec::default()))
@@ -226,7 +224,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         "simplify_methods_with",
         &["module", "passes"],
         |module: super::DotnetModule, passes: Vec<String>| -> bool {
-            hao_deob::simplify_methods_over(&mut module.0.lock().unwrap(), &leaves_named(&passes))
+            hao_deob::simplify_methods_over(&mut lock(&module.0), &leaves_named(&passes))
         },
     )
     // Individual module-wide passes, for targeted cleanup without a full
@@ -236,7 +234,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         &["module"],
         |module: super::DotnetModule| -> Result<bool, String> {
             use hao_deob::engine::compressor::{DEFAULT_MAX_INFLATED_BYTES, unpack_with_limit};
-            unpack_with_limit(&mut module.0.lock().unwrap(), DEFAULT_MAX_INFLATED_BYTES)
+            unpack_with_limit(&mut lock(&module.0), DEFAULT_MAX_INFLATED_BYTES)
                 .into_result()
                 .map_err(error_text)
         },
@@ -246,8 +244,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         &["module"],
         |module: super::DotnetModule| -> Result<usize, String> {
             use hao_deob::engine::compressor::{DEFAULT_MAX_INFLATED_BYTES, unpack_all_with_limit};
-            let report =
-                unpack_all_with_limit(&mut module.0.lock().unwrap(), DEFAULT_MAX_INFLATED_BYTES);
+            let report = unpack_all_with_limit(&mut lock(&module.0), DEFAULT_MAX_INFLATED_BYTES);
             match report.unreadable {
                 Some(reason) => Err(reason),
                 None => Ok(report.layers),
@@ -258,35 +255,35 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         "is_loader_stub",
         &["module"],
         |module: super::DotnetModule| -> bool {
-            hao_deob::engine::compressor::is_loader_stub(&module.0.lock().unwrap())
+            hao_deob::engine::compressor::is_loader_stub(&lock(&module.0))
         },
     )
     .named_function(
         "remove_unreachable_types",
         &["module"],
         |module: super::DotnetModule| -> usize {
-            hao_deob::remove_unreachable_types(&mut module.0.lock().unwrap())
+            hao_deob::remove_unreachable_types(&mut lock(&module.0))
         },
     )
     .named_function(
         "inline_forwarders",
         &["module"],
         |module: super::DotnetModule| -> usize {
-            hao_deob::engine::proxies::inline_forwarders(&mut module.0.lock().unwrap())
+            hao_deob::engine::proxies::inline_forwarders(&mut lock(&module.0))
         },
     )
     .named_function(
         "decrypt_constants",
         &["module"],
         |module: super::DotnetModule| -> usize {
-            hao_deob::engine::constants::decrypt(&mut module.0.lock().unwrap())
+            hao_deob::engine::constants::decrypt(&mut lock(&module.0))
         },
     )
     .named_function(
         "devirtualize",
         &["module"],
         |module: super::DotnetModule| -> Result<usize, String> {
-            hao_deob::engine::vm::devirtualize(&mut module.0.lock().unwrap()).map_err(error_text)
+            hao_deob::engine::vm::devirtualize(&mut lock(&module.0)).map_err(error_text)
         },
     )
     // Restore original names from a `symbols.map` (the `old\tnew` text an
@@ -296,7 +293,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         &["module", "map"],
         |module: super::DotnetModule, map: XurStr| -> usize {
             let symbols = hao_deob::SymbolMap::parse(&map);
-            hao_deob::rename_back(&mut module.0.lock().unwrap(), &symbols)
+            hao_deob::rename_back(&mut lock(&module.0), &symbols)
         },
     );
 
@@ -329,17 +326,14 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             push_protector(p, Protector::Babel, true)
         })
         .method("names", |p: &Pipeline| -> Vec<String> {
-            build(&p.0.lock().unwrap())
-                .names()
-                .map(str::to_owned)
-                .collect()
+            build(&lock(&p.0)).names().map(str::to_owned).collect()
         })
         // Cap the pipeline re-run loop at `rounds` iterations.
         .named_method(
             "max_rounds",
             &["rounds"],
             |p: &Pipeline, rounds: u32| -> Pipeline {
-                p.0.lock().unwrap().max_rounds = Some(rounds);
+                lock(&p.0).max_rounds = Some(rounds);
                 p.clone()
             },
         )
@@ -348,7 +342,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "with_named",
             &["name"],
             |p: &Pipeline, name: XurStr| -> Pipeline {
-                p.0.lock().unwrap().named.push((name.to_string(), false));
+                lock(&p.0).named.push((name.to_string(), false));
                 p.clone()
             },
         )
@@ -357,7 +351,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "force_named",
             &["name"],
             |p: &Pipeline, name: XurStr| -> Pipeline {
-                p.0.lock().unwrap().named.push((name.to_string(), true));
+                lock(&p.0).named.push((name.to_string(), true));
                 p.clone()
             },
         )
@@ -366,7 +360,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "on_progress",
             &["body"],
             |p: &Pipeline, body: DeobProgress| -> Pipeline {
-                p.0.lock().unwrap().on_progress = Some(body);
+                lock(&p.0).on_progress = Some(body);
                 p.clone()
             },
         )
@@ -374,10 +368,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "with_xur",
             &["name", "body"],
             |p: &Pipeline, name: XurStr, body: XurPass| -> Pipeline {
-                p.0.lock()
-                    .unwrap()
-                    .xur_passes
-                    .push((name.to_string(), body));
+                lock(&p.0).xur_passes.push((name.to_string(), body));
                 p.clone()
             },
         )
@@ -386,7 +377,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             &["module"],
             |p: &Pipeline, module: super::DotnetModule| -> Result<(), String> {
                 (|| {
-                    let spec = p.0.lock().unwrap().clone();
+                    let spec = lock(&p.0).clone();
                     let mut built = build(&spec);
                     // A progress-callback error is stashed (the sink can't abort
                     // mid-run) and surfaced once the run ends.

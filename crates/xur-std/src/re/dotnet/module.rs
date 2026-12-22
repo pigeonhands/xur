@@ -13,6 +13,7 @@ use super::args::{AnyWellKnownMethod, AssemblyNameArg, TypeNameArg};
 use super::resolve;
 use super::types::*;
 use crate::error_text;
+use xur_runtime::lock;
 
 pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     // --- module creation / loading ---
@@ -113,13 +114,12 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
 
     dotnet
         .ty_named::<DotnetModule>("Module")
-        .method("name", |m: &DotnetModule| m.0.lock().unwrap().name())
+        .method("name", |m: &DotnetModule| lock(&m.0).name())
         .named_method(
             "find_method",
             &["ty", "name"],
             |m: &DotnetModule, ty: OneOf<TypeNameArg>, name: String| -> Option<DotnetMethodEntry> {
-                m.0.lock()
-                    .unwrap()
+                lock(&m.0)
                     .find_method(&ty.0.full_name(), &name)
                     .map(DotnetMethodEntry)
             },
@@ -128,8 +128,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "find_field",
             &["ty", "name"],
             |m: &DotnetModule, ty: OneOf<TypeNameArg>, name: String| -> Option<DotnetField> {
-                m.0.lock()
-                    .unwrap()
+                lock(&m.0)
                     .find_field(&ty.0.full_name(), &name)
                     .map(DotnetField)
             },
@@ -139,8 +138,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             &["ty"],
             |m: &DotnetModule, ty: OneOf<TypeNameArg>| -> Option<DotnetTypeDef> {
                 let (namespace, name) = ty.0.parts();
-                m.0.lock()
-                    .unwrap()
+                lock(&m.0)
                     .resolve_type(&namespace, &name)
                     .map(DotnetTypeDef)
             },
@@ -154,11 +152,10 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             resolve::load_dependencies,
         )
         .method("runtime_version", |m: &DotnetModule| {
-            m.0.lock().unwrap().runtime_version.clone()
+            lock(&m.0).runtime_version.clone()
         })
         .method("all_types", |m: &DotnetModule| -> Vec<DotnetTypeDef> {
-            m.0.lock()
-                .unwrap()
+            lock(&m.0)
                 .all_types()
                 .into_iter()
                 .map(DotnetTypeDef)
@@ -167,8 +164,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         .method(
             "all_methods",
             |m: &DotnetModule| -> Vec<DotnetMethodEntry> {
-                m.0.lock()
-                    .unwrap()
+                lock(&m.0)
                     .all_methods()
                     .into_iter()
                     .map(DotnetMethodEntry)
@@ -176,8 +172,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             },
         )
         .method("all_fields", |m: &DotnetModule| -> Vec<DotnetField> {
-            m.0.lock()
-                .unwrap()
+            lock(&m.0)
                 .all_fields()
                 .into_iter()
                 .map(DotnetField)
@@ -188,8 +183,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             &["ty"],
             |m: &DotnetModule, ty: OneOf<TypeNameArg>| -> Option<DotnetTypeDef> {
                 let (namespace, name) = ty.0.parts();
-                m.0.lock()
-                    .unwrap()
+                lock(&m.0)
                     .find_type((namespace.as_str(), name.as_str()))
                     .map(DotnetTypeDef)
             },
@@ -198,32 +192,26 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "find_type_by_full_name",
             &["ty"],
             |m: &DotnetModule, ty: OneOf<TypeNameArg>| -> Option<DotnetTypeDef> {
-                m.0.lock()
-                    .unwrap()
+                lock(&m.0)
                     .find_type_by_full_name(&ty.0.full_name())
                     .map(DotnetTypeDef)
             },
         )
         .method("global_type", |m: &DotnetModule| -> Option<DotnetTypeDef> {
-            m.0.lock().unwrap().global_type().map(DotnetTypeDef)
+            lock(&m.0).global_type().map(DotnetTypeDef)
         })
         .method("original_image", |m: &DotnetModule| {
-            m.0.lock().unwrap().original_image().to_vec()
+            lock(&m.0).original_image().to_vec()
         })
-        .method("to_csharp", |m: &DotnetModule| {
-            m.0.lock().unwrap().to_csharp()
-        })
+        .method("to_csharp", |m: &DotnetModule| lock(&m.0).to_csharp())
         .method("write", |m: &DotnetModule| -> Result<Vec<u8>, String> {
-            m.0.lock().unwrap().write().map_err(error_text)
+            lock(&m.0).write().map_err(error_text)
         })
         .named_method(
             "write_to_path",
             &["path"],
             |m: &DotnetModule, path: XurStr| -> Result<(), String> {
-                m.0.lock()
-                    .unwrap()
-                    .write_to_path(&*path)
-                    .map_err(error_text)
+                lock(&m.0).write_to_path(&*path).map_err(error_text)
             },
         )
         // Write the module and, alongside it, a standalone Portable PDB carrying
@@ -235,8 +223,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "write_pdb",
             &["pdb_path"],
             |m: &DotnetModule, pdb_path: XurStr| -> Result<DotnetWriteOutput, String> {
-                m.0.lock()
-                    .unwrap()
+                lock(&m.0)
                     .write_with_debug(WriterOptions::default().emit_pdb(&*pdb_path))
                     .map(DotnetWriteOutput)
                     .map_err(error_text)
@@ -250,14 +237,14 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "attach_pdb",
             &["pdb"],
             |m: &DotnetModule, pdb: Vec<u8>| -> Result<(), String> {
-                m.0.lock().unwrap().attach_pdb(&pdb).map_err(error_text)
+                lock(&m.0).attach_pdb(&pdb).map_err(error_text)
             },
         )
         .named_method(
             "add_assembly_ref",
             &["assembly"],
             |m: &DotnetModule, assembly: OneOf<AssemblyNameArg>| {
-                m.0.lock().unwrap().add_assembly_ref(assembly.0);
+                lock(&m.0).add_assembly_ref(assembly.0);
             },
         )
         .named_method(
@@ -269,7 +256,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
              method_name: String,
              sig: DotnetMethodSig|
              -> Result<DotnetToken, String> {
-                let mut module = m.0.lock().unwrap();
+                let mut module = lock(&m.0);
                 let ty = module
                     .import_type_from(assembly.0, type_name.0)
                     .map_err(error_text)?;
@@ -283,8 +270,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "corlib_type",
             &["ty"],
             |m: &DotnetModule, ty: OneOf<TypeNameArg>| -> Result<DotnetTypeRef, String> {
-                m.0.lock()
-                    .unwrap()
+                lock(&m.0)
                     .corlib_type(ty.0)
                     .map_err(error_text)
                     .map(DotnetTypeRef)
@@ -294,8 +280,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "import_well_known_method",
             &["method"],
             |m: &DotnetModule, method: AnyWellKnownMethod| -> Result<DotnetToken, String> {
-                m.0.lock()
-                    .unwrap()
+                lock(&m.0)
                     .import_well_known_method(method.0)
                     .map_err(error_text)
                     .map(DotnetToken)
@@ -307,8 +292,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "import_well_known_field",
             &["field"],
             |m: &DotnetModule, field: Nested<WellKnownField>| -> Result<DotnetToken, String> {
-                m.0.lock()
-                    .unwrap()
+                lock(&m.0)
                     .import_well_known_field(field.0)
                     .map_err(error_text)
                     .map(DotnetToken)
@@ -330,8 +314,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
              -> Result<DotnetToken, String> {
                 let type_args: Vec<_> = type_args.into_iter().map(|t| t.0).collect();
                 let method_args: Vec<_> = method_args.into_iter().map(|t| t.0).collect();
-                m.0.lock()
-                    .unwrap()
+                lock(&m.0)
                     .import_well_known_method_generic(method.0, &type_args, &method_args)
                     .map_err(error_text)
                     .map(DotnetToken)
@@ -349,11 +332,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
              type_args: Vec<DotnetTypeSig>|
              -> DotnetTypeRef {
                 let type_args: Vec<_> = type_args.into_iter().map(|t| t.0).collect();
-                DotnetTypeRef(
-                    m.0.lock()
-                        .unwrap()
-                        .import_generic_instance(generic_type.0, type_args),
-                )
+                DotnetTypeRef(lock(&m.0).import_generic_instance(generic_type.0, type_args))
             },
         )
         .named_method(
@@ -367,8 +346,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
              type_args: Vec<DotnetTypeSig>|
              -> Result<DotnetToken, String> {
                 let type_args: Vec<_> = type_args.into_iter().map(|t| t.0).collect();
-                m.0.lock()
-                    .unwrap()
+                lock(&m.0)
                     .import_method_spec(method.0, type_args)
                     .map_err(error_text)
                     .map(DotnetToken)
@@ -382,8 +360,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
              name: String,
              sig: DotnetMethodSig|
              -> Result<DotnetToken, String> {
-                m.0.lock()
-                    .unwrap()
+                lock(&m.0)
                     .import_corlib_method(ty.0, &name, sig.0)
                     .map_err(error_text)
                     .map(DotnetToken)
@@ -393,8 +370,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "import_well_known_type",
             &["ty"],
             |m: &DotnetModule, ty: WellKnown| -> Result<DotnetTypeRef, String> {
-                m.0.lock()
-                    .unwrap()
+                lock(&m.0)
                     .import_well_known_type(ty)
                     .map_err(error_text)
                     .map(DotnetTypeRef)
@@ -409,8 +385,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
              enclosing: DotnetTypeRef,
              nested_name: String|
              -> Result<DotnetTypeRef, String> {
-                m.0.lock()
-                    .unwrap()
+                lock(&m.0)
                     .import_nested_type(enclosing.0, &nested_name)
                     .map_err(error_text)
                     .map(DotnetTypeRef)
@@ -423,7 +398,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "well_known_method_sig",
             &["method"],
             |m: &DotnetModule, method: AnyWellKnownMethod| -> Result<DotnetMethodSig, String> {
-                let mut module = m.0.lock().unwrap();
+                let mut module = lock(&m.0);
                 method
                     .0
                     .method_sig(&mut module)
@@ -441,8 +416,8 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
              emitter: DotnetEmitter,
              method: AnyWellKnownMethod|
              -> Result<(), String> {
-                let mut module = m.0.lock().unwrap();
-                let mut guard = emitter.0.lock().unwrap();
+                let mut module = lock(&m.0);
+                let mut guard = lock(&emitter.0);
                 let e = guard
                     .as_mut()
                     .ok_or_else(|| "emitter already finished".to_string())?;
@@ -453,14 +428,14 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "add_type",
             &["typedef"],
             |m: &DotnetModule, typedef: DotnetTypeDef| {
-                m.0.lock().unwrap().types.push(typedef.0);
+                lock(&m.0).types.push(typedef.0);
             },
         )
         .named_method(
             "set_entry_point",
             &["method"],
             |m: &DotnetModule, method: DotnetMethodEntry| {
-                m.0.lock().unwrap().entry_point = Some(method.0);
+                lock(&m.0).entry_point = Some(method.0);
             },
         )
         // Add (or reuse) a reference to a native library, e.g. "kernel32.dll",
@@ -469,7 +444,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "add_module_ref",
             &["name"],
             |m: &DotnetModule, name: String| -> DotnetModuleRef {
-                DotnetModuleRef(m.0.lock().unwrap().add_module_ref(name))
+                DotnetModuleRef(lock(&m.0).add_module_ref(name))
             },
         );
 }

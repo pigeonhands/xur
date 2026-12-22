@@ -15,6 +15,7 @@ use xur_runtime::XurFn;
 use xur_runtime::registry::ModuleBuilder;
 
 use super::{VmValue, project, value_of};
+use xur_runtime::lock;
 
 /// A script callback that sees each instruction: `fn(frame)`.
 pub(super) type StepFn = XurFn<fn(Frame)>;
@@ -80,7 +81,7 @@ impl DebugHook for Stepper<'_> {
             *self.error.borrow_mut() = Some(e.to_string());
             return DebugAction::Stop;
         }
-        let state = shared.0.lock().unwrap();
+        let state = lock(&shared.0);
         for (i, v) in &state.set_args {
             frame.emu.set_arg(*i, value_of(v));
         }
@@ -109,46 +110,46 @@ fn values(list: &[VmValue]) -> Vec<VmValue> {
 pub(super) fn register(vm: &mut ModuleBuilder<'_>) {
     vm.ty_named::<Frame>("Frame")
         // `Ns.Type::Method`.
-        .method("method", |f: &Frame| f.0.lock().unwrap().method.clone())
+        .method("method", |f: &Frame| lock(&f.0).method.clone())
         // How deep in calls: 0 for the method the run started with.
-        .method("depth", |f: &Frame| f.0.lock().unwrap().depth)
+        .method("depth", |f: &Frame| lock(&f.0).depth)
         // The instruction's index in its body (what `jump` takes).
-        .method("index", |f: &Frame| f.0.lock().unwrap().index)
+        .method("index", |f: &Frame| lock(&f.0).index)
         // Its IL byte offset (`IL_000a` is 10).
-        .method("offset", |f: &Frame| f.0.lock().unwrap().offset)
-        .method("opcode", |f: &Frame| f.0.lock().unwrap().opcode.clone())
-        .method("operand", |f: &Frame| f.0.lock().unwrap().operand.clone())
-        .method("args", |f: &Frame| values(&f.0.lock().unwrap().args))
-        .method("locals", |f: &Frame| values(&f.0.lock().unwrap().locals))
+        .method("offset", |f: &Frame| lock(&f.0).offset)
+        .method("opcode", |f: &Frame| lock(&f.0).opcode.clone())
+        .method("operand", |f: &Frame| lock(&f.0).operand.clone())
+        .method("args", |f: &Frame| values(&lock(&f.0).args))
+        .method("locals", |f: &Frame| values(&lock(&f.0).locals))
         // Bottom first.
-        .method("stack", |f: &Frame| values(&f.0.lock().unwrap().stack))
+        .method("stack", |f: &Frame| values(&lock(&f.0).stack))
         .named_method(
             "set_arg",
             &["index", "value"],
             |f: &Frame, i: usize, v: VmValue| {
-                f.0.lock().unwrap().set_args.push((i, v));
+                lock(&f.0).set_args.push((i, v));
             },
         )
         .named_method(
             "set_local",
             &["index", "value"],
             |f: &Frame, i: usize, v: VmValue| {
-                f.0.lock().unwrap().set_locals.push((i, v));
+                lock(&f.0).set_locals.push((i, v));
             },
         )
         .named_method(
             "set_stack",
             &["index", "value"],
             |f: &Frame, i: usize, v: VmValue| {
-                f.0.lock().unwrap().set_stack.push((i, v));
+                lock(&f.0).set_stack.push((i, v));
             },
         )
         // Go to instruction `index` next (instead of running this one).
         .named_method("jump", &["index"], |f: &Frame, i: usize| {
-            f.0.lock().unwrap().jump = Some(i);
+            lock(&f.0).jump = Some(i);
         })
         // End the run (run_method_with gives "stopped by the debugger").
         .method("stop", |f: &Frame| {
-            f.0.lock().unwrap().stop = true;
+            lock(&f.0).stop = true;
         });
 }

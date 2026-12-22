@@ -24,6 +24,7 @@ use xur_runtime::XurFn;
 use xur_runtime::registry::ModuleBuilder;
 
 use super::{VmValue, project, value_of};
+use xur_runtime::lock;
 
 /// A script callback that runs one opcode: `fn(Op) -> OpStep`.
 pub(super) type OverrideFn = XurFn<fn(Op) -> OpStep>;
@@ -46,7 +47,7 @@ pub struct Machine(Arc<Mutex<MachineSpec>>);
 impl Machine {
     /// A thread-safe snapshot of the spec, for `Options.machine` to keep.
     pub(super) fn spec(&self) -> MachineSpec {
-        self.0.lock().unwrap().clone()
+        lock(&self.0).clone()
     }
 }
 
@@ -145,7 +146,7 @@ fn run_override(
         // emulator so semantics are exact.
         return builtin_step(insn, emu, ctx);
     }
-    let st = op.0.lock().unwrap();
+    let st = lock(&op.0);
     emu.stack = st.stack.iter().map(value_of).collect();
     for (i, v) in &st.set_args {
         emu.set_arg(*i, value_of(v));
@@ -184,7 +185,7 @@ pub(super) fn register(vm: &mut ModuleBuilder<'_>) {
             "override_op",
             &["opcode", "f"],
             |m: &Machine, opcode: OpCode, f: OverrideFn| -> Machine {
-                m.0.lock().unwrap().overrides.push((opcode, f));
+                lock(&m.0).overrides.push((opcode, f));
                 m.clone()
             },
         )
@@ -193,50 +194,45 @@ pub(super) fn register(vm: &mut ModuleBuilder<'_>) {
             "disable",
             &["opcode"],
             |m: &Machine, opcode: OpCode| -> Machine {
-                m.0.lock().unwrap().disabled.push(opcode);
+                lock(&m.0).disabled.push(opcode);
                 m.clone()
             },
         );
 
     vm.ty_named::<Op>("Op")
-        .method("opcode", |o: &Op| o.0.lock().unwrap().opcode.clone())
-        .method("operand", |o: &Op| o.0.lock().unwrap().operand.clone())
+        .method("opcode", |o: &Op| lock(&o.0).opcode.clone())
+        .method("operand", |o: &Op| lock(&o.0).operand.clone())
         // How deep in calls (0 for the method the run started with).
-        .method("depth", |o: &Op| o.0.lock().unwrap().depth)
+        .method("depth", |o: &Op| lock(&o.0).depth)
         // This instruction's index in its body.
-        .method("pc", |o: &Op| o.0.lock().unwrap().pc)
-        .method("args", |o: &Op| values(&o.0.lock().unwrap().args))
-        .method("locals", |o: &Op| values(&o.0.lock().unwrap().locals))
+        .method("pc", |o: &Op| lock(&o.0).pc)
+        .method("args", |o: &Op| values(&lock(&o.0).args))
+        .method("locals", |o: &Op| values(&lock(&o.0).locals))
         // The evaluation stack (bottom first), as this override has left it.
-        .method("stack", |o: &Op| values(&o.0.lock().unwrap().stack))
+        .method("stack", |o: &Op| values(&lock(&o.0).stack))
         // Pop the top of the stack (`unknown` if empty).
         .method("pop", |o: &Op| -> VmValue {
-            o.0.lock().unwrap().stack.pop().unwrap_or(VmValue::Unknown)
+            lock(&o.0).stack.pop().unwrap_or(VmValue::Unknown)
         })
         // The top of the stack without removing it (`unknown` if empty).
         .method("peek", |o: &Op| -> VmValue {
-            o.0.lock()
-                .unwrap()
-                .stack
-                .last()
-                .cloned()
-                .unwrap_or(VmValue::Unknown)
+            lock(&o.0).stack.last().cloned().unwrap_or(VmValue::Unknown)
         })
         .named_method("push", &["value"], |o: &Op, v: VmValue| {
-            o.0.lock().unwrap().stack.push(v);
+            lock(&o.0).stack.push(v);
         })
         .named_method(
             "set_arg",
             &["index", "value"],
             |o: &Op, i: usize, v: VmValue| {
-                o.0.lock().unwrap().set_args.push((i, v));
+                lock(&o.0).set_args.push((i, v));
             },
         )
         .named_method(
             "set_local",
             &["index", "value"],
             |o: &Op, i: usize, v: VmValue| {
-                o.0.lock().unwrap().set_locals.push((i, v));
+                lock(&o.0).set_locals.push((i, v));
             },
         )
         // Fall through to the next instruction.

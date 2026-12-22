@@ -41,6 +41,7 @@ use hao_vm::{
     DefaultIntrinsics, EnvProvider, FileIo, Host, Limit, ObjectBuilder, OnMissing,
     ResourceProvider, Run, StaticStore, Value, VmOptions, VmReport, VmString,
 };
+use xur_runtime::lock;
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Registry, XurFn, XurStr};
 
@@ -511,7 +512,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
          args: Vec<VmValue>,
          options: Options|
          -> Result<VmValue, String> {
-            let spec = options.0.lock().unwrap().clone();
+            let spec = lock(&options.0).clone();
             run_with(RunTarget::Method(&method), args, &spec)
         },
     )
@@ -526,7 +527,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
          args: Vec<VmValue>,
          options: Options|
          -> Result<Report, String> {
-            let spec = options.0.lock().unwrap().clone();
+            let spec = lock(&options.0).clone();
             run_report_with(RunTarget::Method(&method), args, &spec)
         },
     )
@@ -573,7 +574,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
          args: Vec<VmValue>,
          options: Options|
          -> Result<VmValue, String> {
-            let spec = options.0.lock().unwrap().clone();
+            let spec = lock(&options.0).clone();
             run_with(RunTarget::Body(&body), args, &spec)
         },
     )
@@ -585,7 +586,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
          args: Vec<VmValue>,
          options: Options|
          -> Result<Report, String> {
-            let spec = options.0.lock().unwrap().clone();
+            let spec = lock(&options.0).clone();
             run_report_with(RunTarget::Body(&body), args, &spec)
         },
     )
@@ -655,7 +656,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "file",
             &["path", "data"],
             |o: &Options, path: XurStr, data: Vec<u8>| -> Options {
-                o.0.lock().unwrap().files.insert(path.to_string(), data);
+                lock(&o.0).files.insert(path.to_string(), data);
                 o.clone()
             },
         )
@@ -664,7 +665,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "reader",
             &["read"],
             |o: &Options, read: Reader| -> Options {
-                o.0.lock().unwrap().reader = Some(read);
+                lock(&o.0).reader = Some(read);
                 o.clone()
             },
         )
@@ -675,7 +676,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "resources",
             &["read"],
             |o: &Options, read: Reader| -> Options {
-                o.0.lock().unwrap().resources = Some(read);
+                lock(&o.0).resources = Some(read);
                 o.clone()
             },
         )
@@ -685,13 +686,13 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "processor_count",
             &["n"],
             |o: &Options, n: i32| -> Options {
-                o.0.lock().unwrap().processor_count = Some(n);
+                lock(&o.0).processor_count = Some(n);
                 o.clone()
             },
         )
         // Runs static constructors on a type's first use, as .NET does.
         .named_method("cctor", &["run"], |o: &Options, run: bool| -> Options {
-            o.0.lock().unwrap().cctor = run;
+            lock(&o.0).cctor = run;
             o.clone()
         })
         // Calls `f` with the frame before every instruction the run executes
@@ -700,7 +701,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "on_step",
             &["f"],
             |o: &Options, f: step::StepFn| -> Options {
-                o.0.lock().unwrap().on_step = Some(f);
+                lock(&o.0).on_step = Some(f);
                 o.clone()
             },
         )
@@ -710,7 +711,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "budget",
             &["steps"],
             |o: &Options, steps: usize| -> Options {
-                o.0.lock().unwrap().budget = Some(steps);
+                lock(&o.0).budget = Some(steps);
                 o.clone()
             },
         )
@@ -719,14 +720,14 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "call_depth",
             &["depth"],
             |o: &Options, depth: usize| -> Options {
-                o.0.lock().unwrap().call_depth = Some(depth);
+                lock(&o.0).call_depth = Some(depth);
                 o.clone()
             },
         )
         // Largest `newarr` length still modeled as a real array; a larger known
         // length bails rather than allocating (a memory-exhaustion vector).
         .named_method("array_len", &["len"], |o: &Options, len: i32| -> Options {
-            o.0.lock().unwrap().array_len = Some(len);
+            lock(&o.0).array_len = Some(len);
             o.clone()
         })
         // Policy for a disabled opcode (needs a `machine`): `vm::OnMissing::Error`
@@ -735,7 +736,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "on_missing",
             &["policy"],
             |o: &Options, policy: OnMissing| -> Options {
-                o.0.lock().unwrap().on_missing = Some(policy);
+                lock(&o.0).on_missing = Some(policy);
                 o.clone()
             },
         )
@@ -746,7 +747,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "pinvoke",
             &["f"],
             |o: &Options, f: pinvoke::PinvokeFn| -> Options {
-                o.0.lock().unwrap().pinvoke = Some(f);
+                lock(&o.0).pinvoke = Some(f);
                 o.clone()
             },
         )
@@ -758,7 +759,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "intrinsics",
             &["handler"],
             |o: &Options, h: intrinsics::Handler| -> Options {
-                o.0.lock().unwrap().intrinsics = Some(h.spec());
+                lock(&o.0).intrinsics = Some(h.spec());
                 o.clone()
             },
         )
@@ -768,7 +769,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "machine",
             &["machine"],
             |o: &Options, m: machine::Machine| -> Options {
-                o.0.lock().unwrap().machine = Some(m.spec());
+                lock(&o.0).machine = Some(m.spec());
                 o.clone()
             },
         );

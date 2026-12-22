@@ -477,7 +477,7 @@ mod tests {
 
     impl HttpTransport for Fake {
         fn send(&self, request: &HttpRequest) -> Result<HttpResponse, String> {
-            self.seen.lock().unwrap().push(request.clone());
+            lock(&self.seen).push(request.clone());
             Ok(HttpResponse {
                 status: self.status,
                 status_text: "OK".into(),
@@ -519,7 +519,7 @@ mod tests {
         post.content_type = Some("application/json".into());
         execute_request(&post).unwrap();
         {
-            let seen = fake.seen.lock().unwrap();
+            let seen = lock(&fake.seen);
             assert_eq!(seen[0].url, "https://example.test/a?x=1&q=a%20b%26c");
             assert_eq!(seen[0].headers, vec![("Range".into(), "bytes=0-1".into())]);
             assert_eq!(seen[0].body, None);

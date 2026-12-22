@@ -31,6 +31,7 @@ pub use rules::{Candidate, Kind, Options, candidates, classify, find, tfm_rank};
 
 use super::DotnetModule;
 use super::resolve::AssemblyLoadResult;
+use xur_runtime::lock;
 
 /// A downloaded assembly and where it came from.
 #[derive(Facet, Clone)]
@@ -104,7 +105,7 @@ impl std::fmt::Display for Fetch {
 
 impl Fetch {
     fn get(&self) -> Options {
-        self.0.lock().unwrap().clone()
+        lock(&self.0).clone()
     }
 
     /// A copy with `change` made.

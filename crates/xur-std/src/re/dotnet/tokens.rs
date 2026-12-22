@@ -21,6 +21,7 @@ use xur_runtime::XurStr;
 use xur_runtime::registry::ModuleBuilder;
 
 use super::types::{DotnetField, DotnetMethodBody, DotnetMethodEntry, DotnetModule, DotnetToken};
+use xur_runtime::lock;
 
 pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     dotnet
@@ -34,7 +35,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             &["token"],
             |m: &DotnetModule, token: i64| -> Option<DotnetToken> {
                 let token = u32::try_from(token).ok()?;
-                m.0.lock().unwrap().lookup_token(token).map(DotnetToken)
+                lock(&m.0).lookup_token(token).map(DotnetToken)
             },
         );
 
@@ -48,8 +49,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "resolve_method",
             &["module"],
             |t: &DotnetToken, module: DotnetModule| -> Option<DotnetMethodEntry> {
-                t.0.resolve_method(&module.0.lock().unwrap())
-                    .map(DotnetMethodEntry)
+                t.0.resolve_method(&lock(&module.0)).map(DotnetMethodEntry)
             },
         )
         // The field definition in `module` this token names, as for
@@ -58,8 +58,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "resolve_field",
             &["module"],
             |t: &DotnetToken, module: DotnetModule| -> Option<DotnetField> {
-                t.0.resolve_field(&module.0.lock().unwrap())
-                    .map(DotnetField)
+                t.0.resolve_field(&lock(&module.0)).map(DotnetField)
             },
         );
 
