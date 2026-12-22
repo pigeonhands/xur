@@ -36,8 +36,10 @@ pub struct Combat {
     get_discard_pile: coreclr::MethodPtr
     get_exhaust_pile: coreclr::MethodPtr
     draw_card_cmd: coreclr::MethodPtr
-    // CardPileCmd.Draw(ctx, decimal count, player, fromHandDraw): draws N.
-    draw_cards_cmd: coreclr::MethodPtr
+    // DrawConsoleCmd.DrawTask(player, count): the game's own "draw N" console
+    // command, and TaskHelper.RunSafely to log a failure of the task it returns.
+    draw_task: coreclr::MethodPtr
+    run_safely: coreclr::MethodPtr
     // CardPile.MaxCardsInHand (static): the hand-size cap fill-hand draws up to.
     get_max_hand: coreclr::MethodPtr
     godmode: cell::Cell<bool>
@@ -300,7 +302,8 @@ impl Combat {
         let get_discard_pile = rt.method(asm, pcs_t, "get_DiscardPile")?;
         let get_exhaust_pile = rt.method(asm, pcs_t, "get_ExhaustPile")?;
         let draw_card_cmd = rt.find_method(asm, "MegaCrit.Sts2.Core.Commands.CardPileCmd", "Draw", 2)?;
-        let draw_cards_cmd = rt.find_method(asm, "MegaCrit.Sts2.Core.Commands.CardPileCmd", "Draw", 4)?;
+        let draw_task = rt.find_method(asm, "MegaCrit.Sts2.Core.DevConsole.ConsoleCommands.DrawConsoleCmd", "DrawTask", 2)?;
+        let run_safely = rt.method(asm, "MegaCrit.Sts2.Core.Helpers.TaskHelper", "RunSafely")?;
         let get_max_hand = rt.method(asm, "MegaCrit.Sts2.Core.Entities.Cards.CardPile", "get_MaxCardsInHand")?;
 
         let godmode = cell::new(false);
@@ -317,7 +320,7 @@ impl Combat {
             get_block, get_hp, get_max_hp,
             set_energy, set_stars, set_block, set_hp, set_max_hp,
             get_hand, get_draw_pile, get_discard_pile, get_exhaust_pile,
-            draw_card_cmd, draw_cards_cmd, get_max_hand, godmode, player_creature_addr,
+            draw_card_cmd, draw_task, run_safely, get_max_hand, godmode, player_creature_addr,
             lose_hp_raw, damage_block_raw, check_raw,
             lose_hp_body: cell::new(0),
             damage_block_body: cell::new(0),
@@ -345,10 +348,12 @@ impl Combat {
         // the actual hook install is dispatched to the game thread, which patches at
         // the dispatch-drain point when it is not inside the method.
         //
-        // LoseHpInternal(Decimal amount, ValueProp) and DamageBlockInternal share
-        // the same signature. hook_args marshals by the closure's param types, so
-        // `this` arrives as the creature and `amount` as the Decimal damage;
-        // returning amount=0 runs the method normally (valid result, not "killed").
+        // LoseHpInternal(Decimal amount, bool dryRun) and
+        // DamageBlockInternal(Decimal amount, ValueProp props, bool dryRun).
+        // hook_args hands the callback every argument of the method and takes
+        // them all back, so each callback names them all and passes the ones it
+        // doesn't change straight through; returning amount=0 runs the method
+        // normally (valid result, not "killed").
         // looks_jitted() gates on a REAL JIT body: before a method is compiled,
         // resolve_jit() yields a shared CLR fixup thunk (a jump), and hooking that
         // thunk fires for unrelated methods and corrupts them. We only hook once
@@ -359,9 +364,9 @@ impl Combat {
                 let prologue = disasm_prologue(lh);
                 log::info(fmt::format("godmode: hooking LoseHpInternal at 0x{:x} insns=[{}]", lh.address(), prologue));
                 godot::dispatch(|| {
-                    lh.hook_args(|this: coreclr::ManagedObject, amount: decimal::Decimal| {
-                        if godmode.get() && this.address() == pca.get() { (this, decimal::from_int(0)) }
-                        else { (this, amount) }
+                    lh.hook_args(|this: coreclr::ManagedObject, amount: decimal::Decimal, dry_run| {
+                        if godmode.get() && this.address() == pca.get() { (this, decimal::from_int(0), dry_run) }
+                        else { (this, amount, dry_run) }
                     });
                 });
             }
@@ -373,9 +378,9 @@ impl Combat {
                 let prologue = disasm_prologue(db);
                 log::info(fmt::format("godmode: hooking DamageBlockInternal at 0x{:x} insns=[{}]", db.address(), prologue));
                 godot::dispatch(|| {
-                    db.hook_args(|this: coreclr::ManagedObject, amount: decimal::Decimal| {
-                        if godmode.get() && this.address() == pca.get() { (this, decimal::from_int(0)) }
-                        else { (this, amount) }
+                    db.hook_args(|this: coreclr::ManagedObject, amount: decimal::Decimal, props, dry_run| {
+                        if godmode.get() && this.address() == pca.get() { (this, decimal::from_int(0), props, dry_run) }
+                        else { (this, amount, props, dry_run) }
                     });
                 });
             }
@@ -389,7 +394,8 @@ impl Combat {
                 let auto_draw = state.auto_draw;
                 let player_addr = state.player_addr;
                 let draw_cmd = self.draw_card_cmd;
-                let draw_n_cmd = self.draw_cards_cmd;
+                let draw_task = self.draw_task;
+                let run_safely = self.run_safely;
                 let get_max_hand = self.get_max_hand;
                 let get_pcs = self.get_player_combat_state;
                 let get_hand = self.get_hand;
@@ -414,7 +420,7 @@ impl Combat {
                                 let missing = get_max_hand.call() - in_hand;
                                 if missing > 0 {
                                     log::info(fmt::format("auto-draw: fill hand, drawing {}", missing));
-                                    draw_n_cmd.call(coreclr::null(), decimal::from_int(missing), player, 0);
+                                    draw_many(draw_task, run_safely, player, missing);
                                 }
                             });
                         }
@@ -572,12 +578,9 @@ impl Combat {
 
     pub fn draw_cards(self, player: coreclr::ManagedObject, n: i32) {
         if player.is_null() { return; }
-        let cmd = self.draw_card_cmd;
-        let i = 0;
-        while i < n {
-            godot::dispatch(|| { cmd.call(coreclr::null(), player); });
-            i += 1;
-        }
+        let draw_task = self.draw_task;
+        let run_safely = self.run_safely;
+        godot::dispatch(|| { draw_many(draw_task, run_safely, player, n); });
     }
 
     pub fn set_godmode(self, enabled: bool) {
@@ -587,6 +590,16 @@ impl Combat {
     pub fn is_godmode(self) -> bool {
         self.godmode.get()
     }
+}
+
+// Draws `count` cards for `player` through the game's own "draw N" console
+// command. That command builds the player-choice context a draw needs (the
+// after-draw hooks read it, so a draw given no context stops after one card)
+// and never touches its `this`, so it is called with none. Game thread only.
+fn draw_many(draw_task: coreclr::MethodPtr, run_safely: coreclr::MethodPtr, player: coreclr::ManagedObject, count: i32) {
+    if count <= 0 { return; }
+    let task = draw_task.call_ptr(coreclr::null(), player, count);
+    if !task.is_null() { run_safely.call(task); }
 }
 
 // ValueProp flags for the strike: Unblockable (2) | Unpowered (4), so each enemy
