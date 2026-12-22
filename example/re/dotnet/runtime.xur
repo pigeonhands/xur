@@ -4,7 +4,11 @@
 //     xur run example/re/dotnet/runtime.xur -- path/to/MyLib.dll MyLib
 //
 // Starts the runtime, loads the assembly, lists its types and methods, then
-// resolves a static method to a pointer and invokes it.
+// resolves a static method to a pointer and calls it. `coreclr_with` takes the
+// runtime's options; here tiered compilation is off, so each method is
+// compiled once, optimized, and its code never moves. `try_call` runs the
+// call inside a managed try/catch: if the method throws, the exception comes
+// back as an Err instead of ending the process.
 
 use std::io;
 use std::re::dotnet::runtime;
@@ -18,7 +22,11 @@ fn main() -> Result<()> {
     let path = args[1];
     let assembly = args[2];
 
-    let rt = runtime::coreclr()?;
+    let rt = runtime::coreclr_with(runtime::CoreClrOptions {
+        dotnet_root: None,
+        framework_version: None,
+        tiered_compilation: Some(false),
+    })?;
     match rt.dotnet_major() {
         Some(major) => io::println("backend: {} (.NET {})", rt.backend(), major),
         None => io::println("backend: {}", rt.backend()),
@@ -35,7 +43,10 @@ fn main() -> Result<()> {
     }
 
     // Resolve a parameterless static method and call it, e.g. `int Answer()`.
-    let ptr = rt.function_pointer(assembly, assembly + ".Program", "Answer")?;
-    io::println("Answer() = {}", rt.invoke(ptr, [])?);
+    // (method_pointer takes any method; function_pointer only an
+    // [UnmanagedCallersOnly] one.)
+    let ptr = rt.method_pointer(assembly, assembly + ".Program", "Answer")?;
+    rt.warm_try_call()?;
+    io::println("Answer() = {}", rt.try_call(ptr, [])?);
     Ok(())
 }

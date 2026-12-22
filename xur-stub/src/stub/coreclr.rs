@@ -183,6 +183,15 @@ pub(crate) fn register(registry: &Registry) {
             rt.warm_enumerate().map_err(|e| Error::Clr(e.to_string()))
         });
 
+        // JIT-compiles the managed try/catch wrappers that method-pointer calls
+        // go through, so a call made on a thread already running managed code (a
+        // hook) turns a throw into an error rather than aborting the game. Call
+        // once off that thread, at init. Idempotent.
+        m.named_function("warm_try_call", &[], || -> Result<(), Error> {
+            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            rt.warm_try_call().map_err(|e| Error::Clr(e.to_string()))
+        });
+
         // Injects a dynamically-created .NET assembly from its raw bytes (e.g.
         // read from a file or built elsewhere) into the running CLR. `name` is
         // the assembly name (used for identity on Mono; cosmetic on CoreCLR).

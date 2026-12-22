@@ -6,11 +6,17 @@
 //! rt.load_assembly("MyLib.dll")?;
 //! let fp = rt.function_pointer("MyLib", "MyClass", "MyMethod")?;
 //! ```
+//!
+//! `runtime::coreclr_with(options)` takes a `CoreClrOptions` record (the .NET
+//! install, the framework version, and whether tiered compilation recompiles
+//! hot methods). `rt.try_call(ptr, args)` calls compiled code inside a managed
+//! `try`/`catch`, so an exception it throws comes back as an error instead of
+//! ending the process.
 
 use std::sync::Arc;
 
 use facet::Facet;
-use hao_runtime::Runtime;
+use hao_runtime::{CoreClrOptions, Runtime};
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Registry, XurStr};
 
@@ -44,6 +50,19 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             .map(|runtime| DotnetRuntime(Arc::new(runtime)))
             .map_err(error_text)
     });
+
+    // CoreCLR with options: where .NET is, which framework version, and
+    // whether tiered compilation recompiles hot methods (`Some(false)` compiles
+    // each once, optimized, so its code never changes under a hook).
+    rt.named_function(
+        "coreclr_with",
+        &["options"],
+        |options: CoreClrOptions| -> Result<DotnetRuntime, String> {
+            Runtime::coreclr_with(&options)
+                .map(|runtime| DotnetRuntime(Arc::new(runtime)))
+                .map_err(error_text)
+        },
+    );
 
     // --- Runtime methods ---
 
@@ -111,6 +130,34 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     .map_err(error_text)
             },
         )
+        // Calls compiled code at `ptr` with up to six integer/pointer arguments
+        // inside a managed try/catch: a managed exception comes back as an
+        // error rather than ending the process. Prefer it to `invoke` for
+        // code that may throw.
+        .named_method(
+            "try_call",
+            &["ptr", "args"],
+            |r: &DotnetRuntime, ptr: i64, args: Vec<i64>| -> Result<i64, String> {
+                let args: Vec<u64> = args.iter().map(|&a| a as u64).collect();
+                r.0.try_call_integers(ptr as usize, &args)
+                    .map(|v| v as i64)
+                    .map_err(error_text)
+            },
+        )
+        // As `try_call`, for code that returns a `double`.
+        .named_method(
+            "try_call_float",
+            &["ptr", "args"],
+            |r: &DotnetRuntime, ptr: i64, args: Vec<i64>| -> Result<f64, String> {
+                let args: Vec<u64> = args.iter().map(|&a| a as u64).collect();
+                r.0.try_call_f64(ptr as usize, &args).map_err(error_text)
+            },
+        )
+        // Compiles `try_call`'s managed wrappers now, so it can then be used
+        // from a thread already running managed code (a hook). Idempotent.
+        .method("warm_try_call", |r: &DotnetRuntime| -> Result<(), String> {
+            r.0.warm_try_call().map_err(error_text)
+        })
         .named_method(
             "invoke",
             &["ptr", "args"],
