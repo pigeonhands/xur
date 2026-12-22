@@ -33,7 +33,7 @@ fn run_checked_can_be_strict() {
     let program = "fn main() { let mixed = [1, \"a\"]; }\n";
     let output = xur(&dir.0, &["run", "--checked", "-"], program);
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(!stderr(&output).contains("Warning"), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
     let output = xur(&dir.0, &["run", "--checked", "--strict", "-"], program);
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(stderr(&output).contains("Warning"), "{}", stderr(&output));

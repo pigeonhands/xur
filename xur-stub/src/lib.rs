@@ -31,11 +31,12 @@
 //!
 //! # As a library
 //!
-//! Without the `init` feature nothing runs at load. A tool that documents or
-//! checks scripts links the crate and calls [`register_modules`] to get the
-//! same `std::stub` modules in its own registry. The names the library is
-//! installed by ([`LOG_FILE_PATH`], [`ELF_LIBRARY_FILE_NAME`], …) are
-//! exported for tools that load it.
+//! Nothing runs at load without the `init` feature, or when the crate is
+//! linked into an executable rather than loaded as a shared library. A tool
+//! that documents or checks scripts links the crate and calls
+//! [`register_modules`] to get the same `std::stub` modules in its own
+//! registry. The names the library is installed by ([`LOG_FILE_PATH`],
+//! [`ELF_LIBRARY_FILE_NAME`], …) are exported for tools that load it.
 
 use std::ffi::{CStr, c_void};
 use std::io;
@@ -50,6 +51,7 @@ use xur_vm::Vm;
 
 mod crash;
 mod jit_events;
+mod loaded_library;
 mod stub;
 
 pub use stub::{MODULE_FEATURES, register as register_modules};
@@ -107,6 +109,11 @@ struct Script {
 #[cfg_attr(feature = "init", ctor::ctor(unsafe))]
 #[cfg_attr(not(feature = "init"), allow(dead_code))]
 fn init() {
+    // Linked into a tool's own executable, this constructor is not the start
+    // of a stub: the tool's output, panics and signals are its own.
+    if !loaded_library::loaded_as_a_library() {
+        return;
+    }
     xur_std::set_invoked_by("stub");
     init_logging();
     crash::install_crash_handler();
