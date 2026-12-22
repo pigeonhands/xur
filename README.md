@@ -312,7 +312,7 @@ modules are lazy: they are only built if a program uses them.
 | `std::time`    | `Instant`, `Duration`, `now`, `elapsed`, `sleep`                         |
 | `std::datetime`| `now`, `utc_now`, formatting, parsing (RFC 3339, custom)                 |
 | `std::assert`  | `is_eq`, `is_ne`, `is_true`, `is_false`, `fail`                         |
-| `std::gui`     | desktop GUI with [egui](https://docs.rs/egui): `run(title, fn(ui))`, `Ui` with `label`, `button`, `checkbox`, `slider_*`, `text_edit`, `window`, `collapsing`, `horizontal`, `scroll` / `scroll_with_id`; on an egui `Ctx`, `window(title, fn(ui))`, `show(gui::Window::new(title).anchor(..).size(..).open(cell), fn(ui))` for placed, sized, closable windows, and `area(name, x, y, fn(ui))` for undecorated widgets |
+| `std::gui`     | desktop GUI with [egui](https://docs.rs/egui): `run(title, fn(ui))`, `Ui` with `label`, `button`, `checkbox`, `slider_*`, `text_edit`, `window`, `collapsing`, `group`, `horizontal`, `scroll` / `scroll_with_id`; on an egui `Ctx`, `window(title, fn(ui))`, `show(gui::Window::new(title).anchor(..).size(..).open(cell), fn(ui))` for placed, sized, closable windows, and `area(name, x, y, fn(ui))` for undecorated widgets |
 | `std::re`      | binaries with [pewter](https://docs.rs/pewter) (`pe`, `elf`), live processes with [procodile](https://docs.rs/procodile) (`proc`), x86 disassembly/assembly with [iced-x86](https://docs.rs/iced-x86) (`asm::x86`), .NET assemblies with [hao](https://docs.rs/hao) (`dotnet`), and Unity Il2Cpp with [hao-il2cpp](https://docs.rs/hao-il2cpp) (`dotnet::il2cpp`) |
 
 Built-in values have methods too: lists (`push`, `pop`, `get`, `map`,

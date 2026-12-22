@@ -191,6 +191,23 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
     );
 
     ty.named_method(
+        "group",
+        &["body"],
+        |parent: &EguiUi, body: Body| -> Dyn<T> {
+            // A framed box around the body's widgets, to set related controls
+            // apart from their neighbours. It takes the full width on offer, so
+            // boxes stacked in a column line up whatever they hold.
+            parent
+                .ui()
+                .group(|inner| {
+                    inner.set_width(inner.available_width());
+                    run_body_or_unit(&body, inner)
+                })
+                .inner
+        },
+    );
+
+    ty.named_method(
         "collapsing",
         &["heading", "body"],
         |parent: &EguiUi, heading: XurStr, body: Body| -> Opt<Dyn<T>> {
