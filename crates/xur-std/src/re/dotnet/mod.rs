@@ -507,9 +507,12 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                     .map(DotnetTypeDef)
             },
         )
-        .named_method(
+        // Takes the module by value (a copy of the handle): the callback is
+        // script code that may use this same module value, which a borrowed
+        // receiver would keep locked for the whole call.
+        .named_function(
             "load_dependencies",
-            &["resolve"],
+            &["self", "resolve"],
             resolve::load_dependencies,
         )
         .method("runtime_version", |m: &DotnetModule| {

@@ -27,3 +27,26 @@ fn ldc_i4_rejects_a_value_outside_32_bits() {
     );
     assert!(error.contains("ldc.i4"), "{error}");
 }
+
+#[test]
+fn a_dependency_resolver_may_use_the_module_it_resolves_for() {
+    let printed = common::run_within(
+        30,
+        r#"use std::io;
+use std::re::dotnet;
+use std::re::dotnet::AssemblyLoadResult;
+fn main() -> Result<()> {
+    let app = dotnet::new("App", "dll");
+    app.add_assembly_ref("DepAsm");
+    app.load_dependencies(|name| {
+        io::println("{} {}", name, app.all_types().len() >= 0);
+        AssemblyLoadResult::Ignore
+    })?;
+    io::println("types after: {}", app.all_types().len() > 0);
+    Ok(())
+}"#,
+    )
+    .unwrap();
+    assert!(printed.contains("DepAsm true"), "{printed}");
+    assert!(printed.ends_with("types after: true\n"), "{printed}");
+}

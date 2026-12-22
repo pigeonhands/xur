@@ -69,3 +69,16 @@ pub fn error(source: &str) -> String {
         Err(error) => error,
     }
 }
+
+/// `run`, failing the test when the program has not finished within
+/// `seconds` (a deadlock would otherwise hang the test run).
+pub fn run_within(seconds: u64, source: &str) -> Result<String, String> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let source = source.to_owned();
+    std::thread::spawn(move || {
+        let _ = sender.send(run(&source));
+    });
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(seconds))
+        .unwrap_or_else(|_| panic!("the program did not finish within {seconds}s"))
+}
