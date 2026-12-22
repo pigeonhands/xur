@@ -247,3 +247,33 @@ mod tests {
         assert_eq!(error.to_string(), "no such field");
     }
 }
+
+#[cfg(test)]
+mod quote_tests {
+    use xur_ast::NodeIdGen;
+    use xur_span::SourceMap;
+
+    use super::*;
+
+    #[test]
+    fn quoted_attributes_and_map_literals_parse_as_xur() {
+        let name = "Health";
+        let key = Str("armor\n");
+        let source = xur_quote! {
+            #![disable_jit]
+            #[repr(u8)]
+            enum #name { Low, High = 7 }
+            fn defaults() {
+                let plain = #{ "health": 100 };
+                #{ #key: 0, "tags": #{} }
+            }
+        };
+        let mut source_map = SourceMap::new();
+        let file = source_map.add_file("quoted.xur", source);
+        let (module, diags) = xur_parser::parse_file(&file, &mut NodeIdGen::default());
+        assert!(diags.is_empty(), "{}: {diags:#?}", file.src);
+        assert_eq!(module.attrs.len(), 1);
+        assert_eq!(module.items.len(), 2);
+        assert_eq!(module.items[0].attrs.len(), 1);
+    }
+}

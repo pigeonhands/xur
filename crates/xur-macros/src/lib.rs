@@ -1,43 +1,69 @@
 //! Procedural macros for authoring Xur macro expanders.
 //!
-//! A [`MacroExpander`](../xur_resolve/macros/trait.MacroExpander.html) turns an
-//! annotated item into **xur source text** that the compiler re-parses. Building
-//! that text with `format!` means `{{`/`}}` brace-escaping, hand-managed indent,
-//! and `\"` escapes. [`xur_quote!`] gives the `quote!` experience instead: write
-//! xur inline and drop in `#var` interpolations.
+//! A macro expander (`xur_resolve::macros::MacroExpander`) turns an annotated
+//! item into **xur source text** that the compiler parses again. Building
+//! that text with `format!` means `{{`/`}}` brace-escaping, hand-managed
+//! indent, and `\"` escapes. [`xur_quote!`] gives the `quote!` experience
+//! instead: write xur inline and drop in `#var` interpolations.
 //!
-//! ```ignore
-//! use xur_resolve::macros::{xur_quote, ToXur, Str};
+//! `xur_quote!` expands to a `String` expression. It calls `ToXur::to_xur` on
+//! each interpolated value, naming the trait unqualified, so a `ToXur` trait
+//! must be in scope where the macro is used. Expanders use the one in
+//! `xur_resolve::macros`, which re-exports this macro beside it, along with
+//! `Str`, a wrapper that renders a value as a quoted xur string literal. The
+//! example declares a small trait of its own to stand alone:
+//!
+//! ```
+//! use xur_macros::xur_quote;
+//!
+//! trait ToXur {
+//!     fn to_xur(&self, out: &mut String);
+//! }
+//!
+//! impl ToXur for &str {
+//!     fn to_xur(&self, out: &mut String) {
+//!         out.push_str(self);
+//!     }
+//! }
 //!
 //! let name = "HealthComponent";
-//! let asm = Str("RoR2");                 // wrap values that must be xur *string literals*
-//! let fields = "health: 0, armor: 0";    // pre-joined repeated parts go in as one `#var`
+//! let fields = "health: 0, armor: 0"; // repeated parts are joined first
 //!
-//! let src: String = xur_quote! {
+//! let source: String = xur_quote! {
+//!     #[derive(Debug)]
 //!     impl #name {
-//!         fn from_runtime(rt: mono::Runtime) -> Result<#name> {
-//!             let _asm = #asm;           // -> `let _asm = "RoR2";`
-//!             Ok(#name { #fields })
+//!         fn empty() -> #name {
+//!             #name { #fields }
 //!         }
 //!     }
 //! };
+//!
+//! let tokens: Vec<&str> = source.split_whitespace().collect();
+//! assert_eq!(
+//!     tokens.join(" "),
+//!     "#[derive(Debug)] impl HealthComponent { fn empty() -> HealthComponent \
+//!      { HealthComponent { health: 0, armor: 0 } } }"
+//! );
 //! ```
 //!
-//! ## What it supports (v1)
-//! - **Literal xur** — re-emitted with spacing reconstructed by `proc_macro2`
-//!   (so `::`, `->`, `@{` survive), tokenised independently of source newlines.
-//! - **`#ident`** — interpolates `ident` via the [`ToXur`] trait the caller has in
-//!   scope (`ToXur::to_xur(&ident, &mut out)`). Names/types/expressions interpolate
-//!   as raw text; wrap a value in `Str(..)` to emit it as a quoted xur string literal.
+//! ## What it supports
 //!
-//! There is deliberately **no `#(...)*` repetition** yet: pre-join repeated parts
+//! - **Literal xur**, written out again token by token (so `::`, `->`, `@{`
+//!   survive) with single spaces between tokens, whatever the line breaks of
+//!   the template.
+//! - **`#ident`** interpolates `ident` through the `ToXur` trait in scope
+//!   (`ToXur::to_xur(&ident, &mut out)`). Names, types and expressions
+//!   interpolate as raw text.
+//! - **`#[..]`, `#![..]` and `#{..}`** are xur's attributes and map literal
+//!   and pass through; any other use of `#` is an error.
+//!
+//! The template is lexed as Rust, so it can only hold tokens Rust has, and
+//! the literals Rust has but xur lacks are rejected when the macro expands:
+//! character literals, raw strings, C strings, number type suffixes
+//! (`1u8`), and lifetimes.
+//!
+//! There is no `#(...)*` repetition: join repeated parts first
 //! (`parts.join(", ")`) and interpolate the result as a single `#var`.
-//!
-//! `xur_quote!` expands to a `String` expression. It emits the trait name `ToXur`
-//! unqualified, so the caller must have it in scope — `xur-resolve` re-exports both
-//! the macro and the trait from `xur_resolve::macros`.
-//!
-//! [`ToXur`]: ../xur_resolve/macros/trait.ToXur.html
 
 mod quote;
 

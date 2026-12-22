@@ -57,6 +57,28 @@ fn literal_roundtrips_operators_and_records() {
 }
 
 #[test]
+fn attributes_and_map_literals_pass_through() {
+    let name = "Health";
+    let key = Str("armor");
+    let s = xur_quote! {
+        #![disable_jit]
+        #[repr(u8)]
+        #[derive(Debug)]
+        enum #name { Low, High }
+        fn defaults() {
+            let plain = #{ "health": 100 };
+            #{ #key: 0, "tags": #{} }
+        }
+    };
+    let without_spaces: String = s.split_whitespace().collect();
+    assert_eq!(
+        without_spaces,
+        "#![disable_jit]#[repr(u8)]#[derive(Debug)]enumHealth{Low,High}\
+         fndefaults(){letplain=#{\"health\":100};#{\"armor\":0,\"tags\":#{}}}"
+    );
+}
+
+#[test]
 fn interpolates_idents_as_raw_text() {
     let name = "HealthComponent";
     let ty = "f32";
