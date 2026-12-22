@@ -69,7 +69,7 @@ pub struct AdtInfo {
     /// Whether it is a variant of an enum, rather than a struct.
     pub is_variant: bool,
     /// The attributes written on it, such as `#[repr(C)]`.
-    pub attrs: &'static [Attribute],
+    pub attrs: Vec<Attribute>,
     /// Its fields, in declaration order.
     pub fields: Vec<FieldInfo>,
 }
@@ -79,7 +79,8 @@ pub struct FieldInfo {
     /// `None` for the fields of tuple structs and variants.
     pub name: Option<Symbol>,
     pub ty: TypeRef,
-    pub attrs: &'static [Attribute],
+    /// The attributes written on the field.
+    pub attrs: Vec<Attribute>,
 }
 
 impl AdtInfo {

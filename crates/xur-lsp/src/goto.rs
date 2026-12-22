@@ -46,7 +46,7 @@ pub fn references(
     let mut locations = Vec::new();
 
     for module in &program.krate.modules {
-        for candidate in names(module.ast) {
+        for candidate in names(&module.ast) {
             if let Some(&res) = resolutions.res.get(&candidate.id)
                 && same_target(res, target_res)
             {

@@ -15,27 +15,27 @@ use crate::ty::Ty;
 
 /// A generic parameter of a struct, enum, function or `impl`.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct GenericParam {
+pub(crate) struct GenericParam<'p> {
     pub def: DefId,
     /// `E = str`: used when no argument is written.
-    pub default: Option<&'static xur_ast::Ty>,
+    pub default: Option<&'p xur_ast::Ty>,
 }
 
 /// A body to infer: a function's or a constant's.
 #[derive(Clone, Copy)]
-pub(crate) enum Body {
+pub(crate) enum Body<'p> {
     Fn {
         def: DefId,
-        item: &'static Fn,
-        imp: Option<&'static Impl>,
+        item: &'p Fn,
+        imp: Option<&'p Impl>,
     },
     Const {
         def: DefId,
-        item: &'static ConstItem,
+        item: &'p ConstItem,
     },
 }
 
-impl Body {
+impl Body<'_> {
     pub fn def(self) -> DefId {
         match self {
             Body::Fn { def, .. } | Body::Const { def, .. } => def,
@@ -77,9 +77,9 @@ pub(crate) struct Env<'p> {
     pub option: DefId,
     pub result: DefId,
     /// The type parameters of each struct, enum and function.
-    pub generics: HashMap<DefId, Vec<GenericParam>>,
-    pub bodies: Vec<Body>,
-    pub body_of: HashMap<DefId, Body>,
+    pub generics: HashMap<DefId, Vec<GenericParam<'p>>>,
+    pub bodies: Vec<Body<'p>>,
+    pub body_of: HashMap<DefId, Body<'p>>,
     /// The `#[repr(..)]` enums, Xur and native, whose values are integers.
     pub repr_enums: HashSet<ReprEnum>,
     pub options: crate::Options,
@@ -111,7 +111,7 @@ impl<'p> Env<'p> {
             current_impl: None,
         };
         for module in &program.krate.modules {
-            indexer.visit_module(module.ast);
+            indexer.visit_module(&module.ast);
         }
         let body_of = indexer.bodies.iter().map(|b| (b.def(), *b)).collect();
         let repr_enums = resolutions
@@ -140,7 +140,7 @@ impl<'p> Env<'p> {
         }
     }
 
-    pub fn params_of(&self, def: DefId) -> &[GenericParam] {
+    pub fn params_of(&self, def: DefId) -> &[GenericParam<'p>] {
         self.generics.get(&def).map_or(&[], Vec::as_slice)
     }
 
@@ -278,15 +278,15 @@ impl<'p> Env<'p> {
 }
 
 /// Finds every body and generic parameter list, nested items included.
-struct Indexer<'r> {
-    resolutions: &'r Resolutions,
-    generics: HashMap<DefId, Vec<GenericParam>>,
-    bodies: Vec<Body>,
-    current_impl: Option<&'static Impl>,
+struct Indexer<'p> {
+    resolutions: &'p Resolutions,
+    generics: HashMap<DefId, Vec<GenericParam<'p>>>,
+    bodies: Vec<Body<'p>>,
+    current_impl: Option<&'p Impl>,
 }
 
-impl Indexer<'_> {
-    fn record_generics(&mut self, def: DefId, generics: &'static Generics) {
+impl<'p> Indexer<'p> {
+    fn record_generics(&mut self, def: DefId, generics: &'p Generics) {
         let params = generics
             .params
             .iter()
@@ -301,8 +301,8 @@ impl Indexer<'_> {
     }
 }
 
-impl Visitor<'static> for Indexer<'_> {
-    fn visit_item(&mut self, item: &'static Item) {
+impl<'p> Visitor<'p> for Indexer<'p> {
+    fn visit_item(&mut self, item: &'p Item) {
         let def = self.resolutions.node_defs.get(&item.id).copied();
         match &item.kind {
             ItemKind::Fn(func) => {

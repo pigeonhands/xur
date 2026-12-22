@@ -6,6 +6,8 @@
 //! the module alongside the original.
 
 use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::Arc;
 
 use xur_ast::NodeIdGen;
 use xur_ast::{
@@ -18,30 +20,27 @@ use crate::NativeProvider;
 use crate::loader::Crate;
 use crate::macros::{MacroAttr, MacroField, MacroFn, MacroParam, MacroTrigger, TriggerKind};
 
-/// Expands macros in every module of `krate`, mutating it in place.
+/// Expands macros in the newly loaded modules `new` of `krate`, replacing
+/// the tree of each module that gains items. Modules loaded earlier were
+/// expanded when they were loaded.
 pub(crate) fn expand_macros(
     krate: &mut Crate,
+    new: Range<usize>,
     natives: &dyn NativeProvider,
     ids: &mut NodeIdGen,
     diags: &mut Vec<Diag>,
 ) {
-    for i in 0..krate.modules.len() {
-        let generated = expand_module(
-            krate.modules[i].ast,
-            natives,
-            &mut krate.source_map,
-            ids,
-            diags,
-        );
+    for i in new {
+        let ast = Arc::clone(&krate.modules[i].ast);
+        let generated = expand_module(&ast, natives, &mut krate.source_map, ids, diags);
         if !generated.is_empty() {
-            let mut items = krate.modules[i].ast.items.clone();
+            let mut items = ast.items.clone();
             items.extend(generated);
-            let new_module = Module {
-                attrs: krate.modules[i].ast.attrs.clone(),
+            krate.modules[i].ast = Arc::new(Module {
+                attrs: ast.attrs.clone(),
                 items,
-                span: krate.modules[i].ast.span,
-            };
-            krate.modules[i].ast = Box::leak(Box::new(new_module));
+                span: ast.span,
+            });
         }
     }
 }

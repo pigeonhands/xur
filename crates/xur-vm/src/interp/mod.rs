@@ -37,10 +37,10 @@ use crate::Shared;
 /// overflowing the interpreter's own stack.
 const MAX_DEPTH: usize = 10_000;
 
-/// A cached named-field layout for one struct/variant: its fields as a
-/// `&'static` slice (`None` = a positional/tuple ctor, indexed by
-/// number instead). `&'static` because module ASTs live for the process.
-type FieldLayout = Option<&'static [xur_ast::FieldDef]>;
+/// A cached named-field layout for one struct/variant: the names of its
+/// fields in declaration order (`None` = a positional/tuple ctor, indexed by
+/// number instead).
+type FieldLayout = Option<Rc<[Symbol]>>;
 
 /// The declared field types of one struct/variant, one per field in
 /// declaration order (`None` where the field's type is absent or non-concrete,
@@ -71,9 +71,8 @@ pub(crate) struct Interp<'s> {
     decorated_cache: DefCache<Value>,
     /// The named fields of recently accessed structs/variants, by ctor, so
     /// field access skips the `shared.items` RwLock + HashMap, also when code
-    /// alternates between several types. The slice is `&'static` because
-    /// module ASTs live for the process, so no allocation or `Arc` is needed.
-    /// `None` records a positional/tuple ctor. A `RefCell` so the `&self`
+    /// alternates between several types. `None` records a positional/tuple
+    /// ctor. A `RefCell` so the `&self`
     /// `set_field` path can update it too.
     field_cache: RefCell<DefCache<FieldLayout>>,
     /// The declared field types of recently assigned structs/variants, by
@@ -259,17 +258,22 @@ impl<'s> Interp<'s> {
         Ok(function)
     }
 
-    /// The named fields of struct/variant `ctor` as a borrowed `'static` slice,
-    /// via a per-ctor cache over `shared.items`. `None` means `ctor` has
-    /// positional (tuple) fields — index it by number instead. Allocates
-    /// nothing (unlike [`Shared::field_names`]); callers scan the slice.
-    pub(crate) fn named_fields_cached(&self, ctor: DefId) -> Option<&'static [xur_ast::FieldDef]> {
-        if let Some(&fields) = self.field_cache.borrow().get(ctor) {
-            return fields;
+    /// Runs `inspect` on the names of the fields of struct/variant `ctor`,
+    /// in declaration order, through a per-ctor cache over `shared.items`.
+    /// `None` means `ctor` has positional (tuple) fields: index it by number
+    /// instead. A repeat for the same `ctor` neither locks nor allocates.
+    pub(crate) fn with_named_fields<R>(
+        &self,
+        ctor: DefId,
+        inspect: impl FnOnce(Option<&[Symbol]>) -> R,
+    ) -> R {
+        if let Some(names) = self.field_cache.borrow().get(ctor) {
+            return inspect(names.as_deref());
         }
-        let fields = self.shared.named_fields_static(ctor);
-        self.field_cache.borrow_mut().insert(ctor, fields);
-        fields
+        let names: FieldLayout = self.shared.field_names(ctor).map(Rc::from);
+        let result = inspect(names.as_deref());
+        self.field_cache.borrow_mut().insert(ctor, names);
+        result
     }
 
     /// Coerce `value` to the declared type of field `index` of `ctor` (as a

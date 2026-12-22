@@ -64,8 +64,8 @@ pub fn check_program_with(
         env.ensure_checked(body.def());
     }
     let mut results = env.state.into_inner().results;
-    // `a += b` is `a = a + b` with the same `a` twice, which would report
-    // a mistake in `a` twice.
+    // In source order, each mistake once: a body can be reached, and so
+    // checked, along more than one path.
     results
         .errors
         .sort_by_key(|error| (error.span.start, error.span.end));

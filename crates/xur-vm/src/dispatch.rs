@@ -9,12 +9,6 @@ use crate::interp::Interp;
 use crate::method_cache::{Callee, TypeKey};
 
 /// The declaration-order index of the named field `field` in `fields`.
-fn field_index(fields: &[xur_ast::FieldDef], field: Symbol) -> Option<usize> {
-    fields
-        .iter()
-        .position(|f| f.ident.map(|i| i.name) == Some(field))
-}
-
 impl Interp<'_> {
     pub(crate) fn call_value(
         &mut self,
@@ -252,10 +246,10 @@ impl Interp<'_> {
         field: Symbol,
         nfields: usize,
     ) -> Option<usize> {
-        match self.named_fields_cached(ctor) {
-            Some(fields) => field_index(fields, field),
+        self.with_named_fields(ctor, |names| match names {
+            Some(names) => names.iter().position(|&name| name == field),
             None => field.as_str().parse().ok().filter(|&i| i < nfields),
-        }
+        })
     }
 
     /// A copy of the struct, record or tuple `base` with `field` set to

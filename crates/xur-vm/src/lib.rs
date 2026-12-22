@@ -464,15 +464,6 @@ impl Shared {
         )
     }
 
-    /// The named fields of `ctor` as a borrowed `'static` slice (module ASTs
-    /// live for the process, so the slice outlives any lock guard), or `None`
-    /// if `ctor` has positional (tuple) fields. Allocates nothing, unlike
-    /// [`Self::field_names`]; the caller scans the slice for the one it wants.
-    fn named_fields_static(&self, ctor: DefId) -> Option<&'static [xur_ast::FieldDef]> {
-        let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
-        items.named_fields(ctor)
-    }
-
     /// The declared types of `ctor`'s fields, in declaration order, each
     /// resolved once (`None` where a field's type is absent or non-concrete).
     /// Like [`Self::field_type`] but for the whole struct at once, so the
@@ -537,10 +528,15 @@ impl Shared {
         xur_bytecode::rt_type(program.resolutions(), ty)
     }
 
-    /// The attributes on the struct or variant `def`.
-    fn ctor_attrs(&self, def: DefId) -> Option<&'static [xur_ast::Attribute]> {
+    /// Runs `inspect` on the attributes of the struct or variant `def`, or
+    /// returns `None` if `def` is neither.
+    fn with_ctor_attrs<R>(
+        &self,
+        def: DefId,
+        inspect: impl FnOnce(&[xur_ast::Attribute]) -> R,
+    ) -> Option<R> {
         let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
-        items.attrs(def)
+        items.attrs(def).map(inspect)
     }
 
     /// The DefId of the `Option` enum (parent of `None` and `Some`).

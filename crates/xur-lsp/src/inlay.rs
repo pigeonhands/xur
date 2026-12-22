@@ -26,7 +26,7 @@ pub fn inlay_hints(state: &AnalysisState, uri: &Url) -> Option<Vec<InlayHint>> {
     };
     for module in &state.program.krate.modules {
         if collector.in_file(module.ast.span) {
-            collector.visit_module(module.ast);
+            collector.visit_module(&module.ast);
         }
     }
     Some(collector.hints)

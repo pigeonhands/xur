@@ -1,49 +1,57 @@
 //! Finding the syntax behind definitions.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::{DefId, ModuleIdx, Program, Resolutions};
 use xur_ast::visit::{self, Visitor};
 use xur_ast::{
-    Attribute, ConstItem, FieldDef, Fn, Generics, Item, ItemKind, LitKind, MetaItemKind, NodeId,
-    Variant, VariantData,
+    Attribute, ConstItem, FieldDef, Fn, Generics, Item, ItemKind, LitKind, MetaItemKind, Module,
+    NodeId, Variant, VariantData,
 };
 
-/// What lowering needs to know about a definition.
+/// What lowering needs to know about a definition. The references point
+/// into the modules' syntax trees, which the [`ItemIndex`] keeps alive.
 #[derive(Debug, Clone, Copy)]
-pub enum ItemRef {
+pub enum ItemRef<'ast> {
     Fn {
-        item: &'static Fn,
-        attrs: &'static [Attribute],
+        item: &'ast Fn,
+        attrs: &'ast [Attribute],
         module: ModuleIdx,
-        impl_generics: Option<&'static Generics>,
+        impl_generics: Option<&'ast Generics>,
     },
     Const {
-        item: &'static ConstItem,
+        item: &'ast ConstItem,
         module: ModuleIdx,
     },
     /// A struct or enum variant: the shape of its constructor, and the
     /// attributes written on it.
     Ctor {
-        data: &'static VariantData,
-        attrs: &'static [Attribute],
+        data: &'ast VariantData,
+        attrs: &'ast [Attribute],
         /// For `#[repr(inttype)]` enum variants, the integer discriminant.
         repr_value: Option<i64>,
         /// The type parameters of the struct, or of a variant's enum, which
         /// the fields' types may name.
-        generics: &'static Generics,
+        generics: &'ast Generics,
     },
     /// An enum definition: its attributes (e.g. `#[try(unwrap = Ok)]`).
-    Enum { attrs: &'static [Attribute] },
+    Enum { attrs: &'ast [Attribute] },
 }
 
 /// Every function, constant and constructor of the loaded modules, by
 /// definition. Updated as modules are imported.
+///
+/// The index shares ownership of each module's syntax tree, so its entries
+/// stay valid for as long as the index does, whatever happens to the
+/// [`Program`] they were indexed from.
 #[derive(Debug, Default)]
 pub struct ItemIndex {
-    items: HashMap<DefId, ItemRef>,
-    /// How many of the program's modules have been indexed.
-    indexed: usize,
+    /// References into the trees held by `modules`; see [`ItemIndex::get`].
+    items: HashMap<DefId, ItemRef<'static>>,
+    /// The tree of each indexed module. Never removed from or replaced, so
+    /// the references in `items` stay valid until the index is dropped.
+    modules: Vec<Arc<Module>>,
 }
 
 impl ItemIndex {
@@ -56,7 +64,16 @@ impl ItemIndex {
     /// Indexes the modules loaded since the last update.
     pub fn update(&mut self, program: &Program) {
         let modules = &program.krate.modules;
-        for (i, module) in modules.iter().enumerate().skip(self.indexed) {
+        for (i, module) in modules.iter().enumerate().skip(self.modules.len()) {
+            let ast = Arc::clone(&module.ast);
+            // SAFETY: the reference points into the heap allocation of an
+            // `Arc<Module>` that `self.modules` holds from here until the
+            // index is dropped, and nothing mutates a shared `Module`. The
+            // `'static` references derived from it are stored only in
+            // `self.items`, which is dropped with `self.modules`, and are
+            // only handed out shortened to a borrow of the index.
+            let tree: &'static Module = unsafe { &*Arc::as_ptr(&ast) };
+            self.modules.push(ast);
             let mut indexer = Indexer {
                 resolutions: program.resolutions(),
                 module: ModuleIdx(i),
@@ -65,18 +82,18 @@ impl ItemIndex {
                 current_repr: None,
                 current_enum_generics: None,
             };
-            indexer.visit_module(module.ast);
+            indexer.visit_module(tree);
         }
-        self.indexed = modules.len();
     }
 
-    pub fn get(&self, def: DefId) -> Option<ItemRef> {
+    /// The syntax behind `def`, borrowed from the index.
+    pub fn get(&self, def: DefId) -> Option<ItemRef<'_>> {
         self.items.get(&def).copied()
     }
 
     /// The fields of the struct or variant `def`, named or positional, in
     /// declaration order, or `None` if `def` has no fields.
-    pub fn fields(&self, def: DefId) -> Option<&'static [FieldDef]> {
+    pub fn fields(&self, def: DefId) -> Option<&[FieldDef]> {
         match self.get(def)? {
             ItemRef::Ctor {
                 data: VariantData::Struct(fields) | VariantData::Tuple(fields),
@@ -88,7 +105,7 @@ impl ItemIndex {
 
     /// The named fields of the struct or variant `def`, in declaration
     /// order, or `None` if it has no named fields.
-    pub fn named_fields(&self, def: DefId) -> Option<&'static [FieldDef]> {
+    pub fn named_fields(&self, def: DefId) -> Option<&[FieldDef]> {
         match self.get(def)? {
             ItemRef::Ctor {
                 data: VariantData::Struct(fields),
@@ -103,7 +120,7 @@ impl ItemIndex {
     }
 
     /// The attributes on the function, struct/variant, or enum `def`.
-    pub fn attrs(&self, def: DefId) -> Option<&'static [Attribute]> {
+    pub fn attrs(&self, def: DefId) -> Option<&[Attribute]> {
         match self.get(def)? {
             ItemRef::Fn { attrs, .. } | ItemRef::Ctor { attrs, .. } | ItemRef::Enum { attrs } => {
                 Some(attrs)
@@ -121,7 +138,7 @@ impl ItemIndex {
     }
 
     /// Every indexed definition.
-    pub fn iter(&self) -> impl Iterator<Item = (DefId, ItemRef)> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = (DefId, ItemRef<'_>)> + '_ {
         self.items.iter().map(|(&def, &item)| (def, item))
     }
 }
@@ -129,7 +146,7 @@ impl ItemIndex {
 struct Indexer<'a> {
     resolutions: &'a Resolutions,
     module: ModuleIdx,
-    items: &'a mut HashMap<DefId, ItemRef>,
+    items: &'a mut HashMap<DefId, ItemRef<'static>>,
     current_impl: Option<&'static Generics>,
     /// When inside a `#[repr(inttype)]` enum, the next auto-assigned
     /// discriminant value.
@@ -139,15 +156,14 @@ struct Indexer<'a> {
 }
 
 impl Indexer<'_> {
-    fn add(&mut self, node: NodeId, item: ItemRef) {
+    fn add(&mut self, node: NodeId, item: ItemRef<'static>) {
         if let Some(&def) = self.resolutions.node_defs.get(&node) {
             self.items.insert(def, item);
         }
     }
 }
 
-/// Modules' ASTs live for the rest of the process, so the index can keep
-/// references into them.
+/// Visits trees the index keeps alive; see [`ItemIndex::update`].
 impl Visitor<'static> for Indexer<'_> {
     fn visit_item(&mut self, item: &'static Item) {
         let module = self.module;

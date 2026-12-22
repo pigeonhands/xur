@@ -51,7 +51,7 @@ pub fn name_at_offset(program: &Program, offset: usize) -> Option<xur_resolve::N
     use xur_resolve::names;
     let mut best: Option<xur_resolve::NameRef> = None;
     for module in &program.krate.modules {
-        for name in names(module.ast) {
+        for name in names(&module.ast) {
             if name.span.start <= offset
                 && offset < name.span.end
                 && best.as_ref().is_none_or(|b| name.span.len() < b.span.len())

@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use xur_ast::visit::{self, Visitor};
 use xur_ast::{Expr, ExprKind, Lit, LitKind, Module, NodeId, NodeIdGen};
@@ -70,7 +71,9 @@ pub struct LoadedModule {
     /// The file stem, e.g. `math` for `math.xur`.
     pub name: Symbol,
     pub path: PathBuf,
-    pub ast: &'static Module,
+    /// The module's syntax tree, shared with whatever indexes it. Macro
+    /// expansion replaces it with a tree that includes the generated items.
+    pub ast: Arc<Module>,
     /// The module loaded by each `std::import` call with a literal path,
     /// keyed by the node id of the call's `std::import` path.
     pub imports: HashMap<NodeId, ModuleIdx>,
@@ -202,9 +205,7 @@ impl Loader {
         first
     }
 
-    /// Parses `src` as the module at `path`. The AST is allocated for the
-    /// rest of the process, as rustc arena-allocates its ASTs, so that later
-    /// stages can hold references into it while more modules are loaded.
+    /// Parses `src` as the module at `path`.
     fn add_module(
         &mut self,
         krate: &mut Crate,
@@ -220,7 +221,7 @@ impl Loader {
         krate.modules.push(LoadedModule {
             name: module_name(&path),
             path: path.clone(),
-            ast: Box::leak(Box::new(ast)),
+            ast: Arc::new(ast),
             imports: HashMap::new(),
         });
         self.by_path.insert(path, idx);
@@ -233,7 +234,7 @@ impl Loader {
 fn find_imports(module: &LoadedModule) -> Vec<Import> {
     let dir = module.path.parent().unwrap_or(Path::new(""));
     let mut finder = ImportFinder(Vec::new());
-    finder.visit_module(module.ast);
+    finder.visit_module(&module.ast);
     finder
         .0
         .into_iter()

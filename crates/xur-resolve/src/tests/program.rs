@@ -157,3 +157,115 @@ fn lazy_native_modules_are_expanded_once_when_used() {
         (1, vec!["cannot find value `g` in module `lazy`".to_owned()])
     );
 }
+
+/// Native modules plus a macro `gen::twin` that counts its expansions and
+/// adds `fn <name>_twin() {}` beside the struct it is written on.
+struct CountingMacros {
+    modules: Vec<crate::NativeModule>,
+    expansions: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct Twin(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl crate::macros::MacroExpander for Twin {
+    fn expand(
+        &self,
+        trigger: &crate::macros::MacroTrigger,
+    ) -> Result<String, crate::macros::MacroError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let crate::macros::TriggerKind::Struct { name, .. } = &trigger.kind else {
+            unreachable!("only written on structs here");
+        };
+        Ok(format!("pub fn {name}_twin() {{}}"))
+    }
+}
+
+impl crate::NativeProvider for CountingMacros {
+    fn modules(&self) -> Vec<crate::NativeModule> {
+        self.modules.clone()
+    }
+
+    fn expand(&self, path: &[String]) -> crate::NativeModule {
+        self.modules.expand(path)
+    }
+
+    fn macro_expander(
+        &self,
+        path: &[&str],
+    ) -> Option<std::sync::Arc<dyn crate::macros::MacroExpander>> {
+        (path == ["gen", "twin"]).then(|| {
+            std::sync::Arc::new(Twin(std::sync::Arc::clone(&self.expansions)))
+                as std::sync::Arc<dyn crate::macros::MacroExpander>
+        })
+    }
+}
+
+#[test]
+fn macros_expand_once_per_module_however_many_imports_follow() {
+    let expansions = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let files = [
+        ("main.xur", "#[gen::twin] struct A;\nfn f() { A_twin() }"),
+        ("b.xur", "#[gen::twin] struct B;\npub fn g() { B_twin() }"),
+        ("c.xur", "pub fn h() {}"),
+    ];
+    let (mut program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(MemoryFileLoader::new(files)),
+        Box::new(CountingMacros {
+            modules: natives(),
+            expansions: std::sync::Arc::clone(&expansions),
+        }),
+        Some(TEST_PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:#?}");
+    let count = || expansions.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(count(), 1);
+
+    let (_, diags) = program.import(Path::new("b.xur")).unwrap();
+    assert!(diags.is_empty(), "{diags:#?}");
+    assert_eq!(count(), 2);
+
+    program.import(Path::new("c.xur")).unwrap();
+    let (_, diags) = program.import_source("<line>", "fn later() {}");
+    assert!(diags.is_empty(), "{diags:#?}");
+    assert_eq!(count(), 2);
+    // Each module still has exactly its own generated function.
+    let fns = |index: usize| program.krate.modules[index].ast.items.len();
+    assert_eq!((fns(1), fns(2)), (3, 3));
+}
+
+#[test]
+fn syntax_trees_are_freed_with_the_program_and_its_index() {
+    let mut program = load();
+    program.import(Path::new("lib/plugin.xur")).unwrap();
+    let trees: Vec<_> = program
+        .krate
+        .modules
+        .iter()
+        .map(|module| std::sync::Arc::downgrade(&module.ast))
+        .collect();
+    let items = crate::ItemIndex::new(&program);
+    let area = program
+        .resolutions()
+        .lookup(
+            program.resolutions().module_defs[2],
+            crate::Namespace::Value,
+            xur_span::Symbol::intern("area"),
+        )
+        .and_then(|res| match res {
+            Res::Def(_, def) => Some(def),
+            _ => None,
+        })
+        .expect("`area` is defined");
+
+    // The index keeps the trees alive on its own.
+    drop(program);
+    assert!(
+        matches!(items.get(area), Some(crate::ItemRef::Fn { item, .. }) if item.ident.name.as_str() == "area")
+    );
+    assert!(trees.iter().all(|tree| tree.upgrade().is_some()));
+
+    drop(items);
+    assert!(trees.iter().all(|tree| tree.upgrade().is_none()));
+}

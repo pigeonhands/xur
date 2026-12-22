@@ -18,6 +18,17 @@ use crate::ir::{
 use crate::types::prim_rt_type;
 use xur_resolve::ItemRef;
 
+impl<'a> Lowerer<'a> {
+    /// The fields of the struct or variant `def`. Borrowed from the item
+    /// index rather than from the lowerer, so it can be held while lowering.
+    pub(super) fn ctor_shape(&self, def: DefId) -> Option<&'a VariantData> {
+        match self.items.get(def)? {
+            ItemRef::Ctor { data, .. } => Some(data),
+            _ => None,
+        }
+    }
+}
+
 impl Lowerer<'_> {
     /// Lowers `expr`, returning the register that holds its value.
     pub(super) fn expr(&mut self, expr: &Expr) -> Reg {
@@ -409,13 +420,6 @@ impl Lowerer<'_> {
                 Some((ty, Some(self.resolutions.defs.get(def).name)))
             }
             Res::Def(DefKind::NativeType(ty), _) => Some((ty, None)),
-            _ => None,
-        }
-    }
-
-    pub(super) fn ctor_shape(&self, def: DefId) -> Option<&'static VariantData> {
-        match self.items.get(def)? {
-            ItemRef::Ctor { data, .. } => Some(data),
             _ => None,
         }
     }

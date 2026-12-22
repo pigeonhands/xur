@@ -470,13 +470,13 @@ fn layout_of_adt(cx: &dyn Context, info: &AdtInfo, depth: usize) -> RunResult<La
         )));
     }
     let mut data = LayoutData::empty(info.name.clone(), Some(info.ctor));
-    for attr in info.attrs {
+    for attr in &info.attrs {
         apply_struct_attr(&mut data, attr)?;
     }
     for (name, field) in info.field_names().into_iter().zip(&info.fields) {
         let mut at = None;
         let mut size = None;
-        for attr in field.attrs {
+        for attr in &field.attrs {
             if attr_name(&attr.meta) == Some("field") {
                 for (key, value) in name_values(&attr.meta)? {
                     match key.as_str() {

@@ -36,14 +36,14 @@ impl Interp<'_> {
                     def: xur_bytecode::type_def(resolutions, &field.ty),
                     ty: xur_bytecode::rt_type(resolutions, &field.ty),
                 },
-                attrs: &field.attrs,
+                attrs: field.attrs.clone(),
             })
             .collect();
         Some(AdtInfo {
             name: resolutions.def_path(def),
             ctor: def,
             is_variant: resolutions.defs.get(def).kind == DefKind::Variant,
-            attrs,
+            attrs: attrs.to_vec(),
             fields,
         })
     }

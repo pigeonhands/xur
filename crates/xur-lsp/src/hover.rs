@@ -331,7 +331,7 @@ fn node_at(program: &Program, offset: usize) -> Option<Node> {
     };
     for module in &program.krate.modules {
         if module.ast.span.start <= offset && offset <= module.ast.span.end {
-            finder.visit_module(module.ast);
+            finder.visit_module(&module.ast);
         }
     }
     finder.found

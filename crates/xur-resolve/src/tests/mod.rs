@@ -69,7 +69,7 @@ impl Resolved {
             .modules
             .iter()
             .filter(|module| !std::ptr::eq(*module, prelude))
-            .flat_map(|module| names(module.ast))
+            .flat_map(|module| names(&module.ast))
             .filter(|name| source_map.slice(name.span) == text)
             .nth(n)
             .unwrap_or_else(|| panic!("no occurrence {n} of `{text}`"));

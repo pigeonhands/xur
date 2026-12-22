@@ -68,7 +68,7 @@ impl Resolver<'_> {
                 pat_context: PatContext::Refutable,
                 top_level: true,
             };
-            late.visit_module(loaded.ast);
+            late.visit_module(&loaded.ast);
         }
     }
 

@@ -257,7 +257,7 @@ fn placeholder_receiver(program: &Program, offset: usize) -> Option<NodeId> {
         found: None,
     };
     for module in &program.krate.modules {
-        finder.visit_module(module.ast);
+        finder.visit_module(&module.ast);
     }
     finder.found
 }

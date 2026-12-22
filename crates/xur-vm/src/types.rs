@@ -215,10 +215,7 @@ impl Interp<'_> {
 
     /// Whether `def` has the `#[coerce(strict)]` attribute.
     fn has_coerce_strict(&self, def: DefId) -> bool {
-        let Some(attrs) = self.shared.ctor_attrs(def) else {
-            return false;
-        };
-        attrs.iter().any(|attr| {
+        let is_strict = |attr: &xur_ast::Attribute| {
             let meta = &attr.meta;
             let name = meta.path.as_ident().map(|i| i.name.as_str());
             matches!(
@@ -229,7 +226,10 @@ impl Interp<'_> {
                             if m.path.as_ident().is_some_and(|i| i.name.as_str() == "strict")
                     ))
             )
-        })
+        };
+        self.shared
+            .with_ctor_attrs(def, |attrs| attrs.iter().any(is_strict))
+            .unwrap_or(false)
     }
 
     pub(crate) fn has_type(&self, value: &Value, ty: &RtType) -> bool {

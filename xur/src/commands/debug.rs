@@ -74,7 +74,7 @@ fn write_resolutions(
     let source_map = &krate.source_map;
     let prelude = krate.module(krate.prelude);
     for module in krate.modules.iter().filter(|m| !std::ptr::eq(*m, prelude)) {
-        for name in xur_resolve::names(module.ast) {
+        for name in xur_resolve::names(&module.ast) {
             let position = source_map.describe_pos(name.span);
             let text = source_map.slice(name.span);
             let meaning = match resolutions.res.get(&name.id) {

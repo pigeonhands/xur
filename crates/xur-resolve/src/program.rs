@@ -49,7 +49,14 @@ impl Program {
         let root = loader.add_tree(&mut krate, normalize(root), src, &mut diags);
         debug_assert_eq!(root, krate.root);
 
-        crate::expand::expand_macros(&mut krate, natives.as_ref(), &mut loader.ids, &mut diags);
+        let loaded = 0..krate.modules.len();
+        crate::expand::expand_macros(
+            &mut krate,
+            loaded,
+            natives.as_ref(),
+            &mut loader.ids,
+            &mut diags,
+        );
 
         let resolutions = Resolutions::new(&natives.modules());
         let (resolutions, resolve_diags) = resolve_modules(
@@ -97,8 +104,10 @@ impl Program {
         let mut diags = Vec::new();
         let idx = self.loader.add_tree(&mut self.krate, path, src, &mut diags);
 
+        let new = first_new..self.krate.modules.len();
         crate::expand::expand_macros(
             &mut self.krate,
+            new,
             self.natives.as_ref(),
             &mut self.loader.ids,
             &mut diags,
@@ -133,8 +142,10 @@ impl Program {
             &mut diags,
         );
 
+        let new = first_new..self.krate.modules.len();
         crate::expand::expand_macros(
             &mut self.krate,
+            new,
             self.natives.as_ref(),
             &mut self.loader.ids,
             &mut diags,
