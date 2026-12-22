@@ -231,6 +231,20 @@ pub(crate) fn register_object<O: ObjectValue>(ty: &mut TypeBuilder<'_, O>) {
             write(o, |base| super::write_i32_at(base, offset, value))
         },
     )
+    .named_method(
+        "write_i64",
+        &["offset", "value"],
+        |o: &O, offset: i64, value: i64| -> Result<(), Error> {
+            write(o, |base| super::write_i64_at(base, offset, value))
+        },
+    )
+    .named_method(
+        "write_u8",
+        &["offset", "value"],
+        |o: &O, offset: i64, value: i64| -> Result<(), Error> {
+            write(o, |base| super::write_u8_at(base, offset, value))
+        },
+    )
     .method("read_string", |o: &O| -> Result<String, Error> {
         read(o, |base| {
             super::read_managed_string(base).map_err(Error::Memory)

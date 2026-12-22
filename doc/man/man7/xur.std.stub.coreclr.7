@@ -106,6 +106,18 @@ but disambiguates overloads by parameter count, searching loaded
 assemblies only. Use this when a type has several methods with the same
 name.
 .TP
+.B find_method_sig(assembly: str, type_name: str, method: str, param_types: list<str>) -> Result<MethodPtr, Error>
+Like
+.B find_method()
+but selects the overload by its full parameter list: each entry of
+.I param_types
+is a parameter type's full name (C# aliases such as
+.B int
+are accepted).
+.TP
+.B dotnet_major() -> Result<Option<i64>, Error>
+The .NET major version (e.g. 9) the runtime was started or attached with.
+.TP
 .B load_assembly(path: str) -> Result<(), Error>
 Load a .NET assembly from a file path into the runtime.
 .TP
@@ -353,6 +365,15 @@ Read a 32-bit integer at the given byte offset (sign-extended).
 Write the low 32 bits of
 .I value
 at the given byte offset.
+.TP
+.B write_i64(offset: i64, value: i64) -> Result<(), Error>
+Write a 64-bit integer at the given byte offset. Not for a reference
+field: the collector is not told of the write.
+.TP
+.B write_u8(offset: i64, value: i64) -> Result<(), Error>
+Write one byte at the given byte offset;
+.I value
+must fit a byte.
 .TP
 .B read_u8(offset: i64) -> Result<i64, Error>
 Read a single unsigned byte at the given byte offset.

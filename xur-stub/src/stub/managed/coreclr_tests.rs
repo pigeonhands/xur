@@ -517,3 +517,59 @@ fn main() -> f64 {
         other => panic!("{}", other.kind()),
     }
 }
+
+#[test]
+fn a_method_is_found_by_its_parameter_types_and_the_runtime_names_its_version() {
+    let Some(_runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    let vm = load(&script(
+        r#"
+fn main() -> i64 {
+    let rt = coreclr::attach().unwrap();
+    let same = rt.find_method_sig(
+        "ScriptObjects", "ScriptObjects.Ops", "Same", ["System.Object", "System.Object"],
+    ).unwrap();
+    let text = ops("Text").call_ptr();
+    assert::is_true(same.call(text, text) == 1);
+    assert::is_true(rt.find_method_sig(
+        "ScriptObjects", "ScriptObjects.Ops", "Same", ["System.Int32", "System.Object"],
+    ).is_err());
+    rt.dotnet_major().unwrap().unwrap()
+}
+"#,
+    ));
+    match run_main(&vm) {
+        Value::Int(major) => assert!(major.to_i64().is_some_and(|major| major >= 5)),
+        other => panic!("{}", other.kind()),
+    }
+}
+
+#[test]
+fn a_byte_and_a_64_bit_field_are_written_where_the_object_is() {
+    let Some(_runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    let vm = load(&script(
+        r#"
+fn main() -> str {
+    let text = ops("Text").call_ptr();
+    collect();
+    // A string's UTF-16 characters start 12 bytes in: 'i' becomes 'I'.
+    text.write_u8(12, 73).unwrap();
+    assert::is_true(text.write_u8(12, 300).is_err());
+    // An object[]'s elements start 16 bytes in: the second element is
+    // written over with the first's bits, which it already holds.
+    let array = ops("ArrayOf").call_ptr(text);
+    array.write_i64(24, array.read_i64(16).unwrap()).unwrap();
+    assert::is_true(array.deref(24).same_object(text));
+    ops("TextOf").call_string(text)
+}
+"#,
+    ));
+    assert_eq!(run_main_text(&vm), "Item-7");
+}

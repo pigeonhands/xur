@@ -405,3 +405,59 @@ fn main() -> f64 {
         other => panic!("{}", other.kind()),
     }
 }
+
+/// ```csharp
+/// public static class MonoLoadedLater.Ops { public static int Answer() => 42; }
+/// ```
+fn assembly_loaded_by_a_script() -> Vec<u8> {
+    let mut module = Module::new(
+        "MonoLoadedLater",
+        ModuleKind::Dll,
+        TargetRuntime::NetFramework,
+    );
+    let ty = module.add_static_class("MonoLoadedLater", "Ops").unwrap();
+    ty.add_method(
+        Method::public_static("Answer", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
+            Emitter::build(|e| {
+                e.ldc_i4(42).ret();
+            }),
+        ),
+    );
+    module.write().unwrap()
+}
+
+#[test]
+fn a_script_loads_an_assembly_from_bytes_and_finds_a_method_by_its_first_parameter() {
+    let Some(_runtime) = runtime() else { return };
+    let _guard = one_at_a_time();
+    let vm = load(
+        r#"
+fn main() -> fn(bytes) -> i64 {
+    |image: bytes| {
+        let rt = mono::attach().unwrap();
+        mono::load_library("MonoLoadedLater", image).unwrap();
+        let answer = rt.method("MonoLoadedLater", "MonoLoadedLater.Ops", "Answer").unwrap();
+        let unboxed = rt.find_method_typed(
+            "MonoScriptObjects", "MonoScriptObjects.Ops", "Unboxed", 1, "System.Object",
+        ).unwrap();
+        assert::is_true(rt.find_method_typed(
+            "MonoScriptObjects", "MonoScriptObjects.Ops", "Unboxed", 1, "System.String",
+        ).is_err());
+        let boxed = ops("Boxed").call_ptr(1);
+        // A boxed int's value is 16 bytes in.
+        boxed.write_u8(16, 2).unwrap();
+        answer.call() + unboxed.call(boxed)
+    }
+}
+"#,
+    );
+    let closure = run_main(&vm);
+    let run = XurCallback::from_value(&vm.shared_handle(), &closure).unwrap();
+    match run
+        .call(&[Value::bytes(assembly_loaded_by_a_script())])
+        .unwrap()
+    {
+        Value::Int(sum) => assert_eq!(sum.to_i64(), Some(44)),
+        other => panic!("{}", other.kind()),
+    }
+}

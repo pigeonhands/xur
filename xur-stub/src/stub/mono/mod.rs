@@ -183,6 +183,18 @@ pub(crate) fn register(registry: &Registry) {
             },
         );
 
+        // Loads a .NET assembly from its raw bytes (read from a file or
+        // built elsewhere) into the attached runtime, under `name`.
+        m.named_function(
+            "load_library",
+            &["name", "bytes"],
+            |name: String, bytes: Vec<u8>| -> Result<(), Error> {
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+                rt.load_assembly_bytes(&name, &bytes)
+                    .map_err(|e| Error::Clr(e.to_string()))
+            },
+        );
+
         managed::object::register_object_functions::<MonoObject>(m);
 
         register_runtime(m);
@@ -225,6 +237,40 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
                 let pc = i32::try_from(param_count)
                     .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
                 rt.find_method_from_loaded(&assembly, &type_name, &method, pc)
+                    .map(|ptr| {
+                        MonoMethodPtr::resolved(
+                            ptr as usize,
+                            &assembly,
+                            &type_name,
+                            &method,
+                            usize::try_from(pc).ok(),
+                        )
+                    })
+                    .map_err(|e| Error::Clr(e.to_string()))
+            },
+        )
+        // Like `find_method`, but also requires the first parameter's type (by
+        // full name), to tell apart overloads with the same parameter count.
+        .named_method(
+            "find_method_typed",
+            &[
+                "assembly",
+                "type_name",
+                "method",
+                "param_count",
+                "first_param",
+            ],
+            |_this: &MonoRuntime,
+             assembly: XurStr,
+             type_name: XurStr,
+             method: XurStr,
+             param_count: i64,
+             first_param: XurStr|
+             -> Result<MonoMethodPtr, Error> {
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+                let pc = i32::try_from(param_count)
+                    .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
+                rt.find_method_from_loaded_typed(&assembly, &type_name, &method, pc, &first_param)
                     .map(|ptr| {
                         MonoMethodPtr::resolved(
                             ptr as usize,

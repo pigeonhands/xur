@@ -222,6 +222,25 @@ pub(crate) fn write_i32_at(base: usize, offset: i64, value: i64) -> Result<(), E
     unsafe { hao_runtime::memory::write_at::<i32>(addr, value) }.map_err(to_mem)
 }
 
+/// Writes `value` to a 64-bit integer field.
+pub(crate) fn write_i64_at(base: usize, offset: i64, value: i64) -> Result<(), Error> {
+    let addr = offset_address(base, offset)?;
+    // SAFETY: the write is checked to be to writable memory before it is
+    // made; the script vouches that a 64-bit field is there.
+    unsafe { hao_runtime::memory::write_at::<i64>(addr, value) }.map_err(to_mem)
+}
+
+/// Writes `value` to a one-byte field: any value of a `u8` or an `i8`
+/// (stored as its bits).
+pub(crate) fn write_u8_at(base: usize, offset: i64, value: i64) -> Result<(), Error> {
+    let addr = offset_address(base, offset)?;
+    let value = u8::try_from(value)
+        .or_else(|_| i8::try_from(value).map(|signed| signed as u8))
+        .map_err(|_| Error::Memory(format!("{value} does not fit a one-byte field")))?;
+    // SAFETY: as for `write_i64_at`, for a one-byte field.
+    unsafe { hao_runtime::memory::write_at::<u8>(addr, value) }.map_err(to_mem)
+}
+
 /// Reads a 32-bit IEEE-754 float field, widened to `f64` for the script side.
 #[cfg(feature = "mono")]
 pub(crate) fn read_f32_at(base: usize, offset: i64) -> Result<f64, Error> {

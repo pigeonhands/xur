@@ -37,6 +37,13 @@ loaded. Pass an explicit path or name to override.
 .B null() -> Object
 A null managed object reference.
 .TP
+.B load_library(name: str, bytes: bytes) -> Result<(), Error>
+Load a .NET assembly, from its raw image bytes, into the attached runtime
+under the assembly name
+.IR name .
+The bytes may come from a file, an embedded resource, or a module built
+elsewhere.
+.TP
 .B from_address(addr: i64) -> Object
 The object at a raw address, put in a handle at once. For an object a script
 only has as an integer: a hook callback's parameter declared
@@ -164,6 +171,13 @@ within
 resolved from Mono's own class layout \(em no static guessing. Read or write
 the field on an object with
 .BR obj.read_i32(off) " / " obj.write_i32(off, v) .
+.TP
+.B find_method_typed(assembly: str, type_name: str, method: str, param_count: i64, first_param: str) -> Result<MethodPtr, Error>
+Like
+.BR find_method() ,
+but the first parameter's type must also be
+.I first_param
+(a full name), to tell apart overloads with the same number of parameters.
 .TP
 .B load_assembly(path: str) -> Result<(), Error>
 Load a managed assembly from a file path into the runtime. Rarely needed for
@@ -353,6 +367,15 @@ Read a 32-bit integer at the given byte offset (sign-extended).
 Write the low 32 bits of
 .I value
 at the given byte offset.
+.TP
+.B write_i64(offset: i64, value: i64) -> Result<(), Error>
+Write a 64-bit integer at the given byte offset. Not for a reference
+field: the collector is not told of the write.
+.TP
+.B write_u8(offset: i64, value: i64) -> Result<(), Error>
+Write one byte at the given byte offset;
+.I value
+must fit a byte.
 .TP
 .B read_f32(offset: i64) -> Result<f64, Error>
 Read a 32-bit IEEE-754 float (a Unity/Mono

@@ -304,6 +304,40 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
                     .map_err(|e| Error::Clr(e.to_string()))
             },
         )
+        // Picks the overload by its full parameter list: each entry of
+        // `param_types` is a parameter type's full name.
+        .named_method(
+            "find_method_sig",
+            &["assembly", "type_name", "method", "param_types"],
+            |_this: &CoreClrRuntime,
+             assembly: XurStr,
+             type_name: XurStr,
+             method: XurStr,
+             param_types: Vec<String>|
+             -> Result<MethodPtr, Error> {
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+                let params: Vec<&str> = param_types.iter().map(String::as_str).collect();
+                rt.find_method_from_loaded_sig(&assembly, &type_name, &method, &params)
+                    .map(|ptr| {
+                        MethodPtr::resolved(
+                            ptr as usize,
+                            &assembly,
+                            &type_name,
+                            &method,
+                            Some(params.len()),
+                        )
+                    })
+                    .map_err(|e| Error::Clr(e.to_string()))
+            },
+        )
+        // The .NET major version the runtime was started or attached with.
+        .method(
+            "dotnet_major",
+            |_this: &CoreClrRuntime| -> Result<Option<i64>, Error> {
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+                Ok(rt.dotnet_major().map(i64::from))
+            },
+        )
         // The byte offset of an instance field within a type, for reading or
         // writing it on an object with `obj.read_i32(off)` / `obj.write_i32(off, v)`.
         // The field is looked up on the named type itself: name the declaring
