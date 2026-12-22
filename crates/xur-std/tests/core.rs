@@ -104,3 +104,41 @@ fn sort_by_stops_at_the_comparators_first_error() {
     );
     assert!(error.contains("stop at fifty"), "{error}");
 }
+
+#[test]
+fn scanning_from_a_null_pointer_raises() {
+    for (call, expected) in [
+        ("mem::scan(ptr::null(), 16, \"90\")", "null pointer"),
+        ("mem::scan_all(ptr::null(), 16, \"90\")", "null pointer"),
+    ] {
+        let error = common::error(&format!(
+            "use std::mem;\nuse std::ptr;\nfn main() {{ {call}; }}"
+        ));
+        assert!(error.contains(expected), "{call}: {error}");
+    }
+}
+
+#[test]
+fn reading_more_bytes_than_can_be_allocated_raises() {
+    let error = common::error(
+        "use std::mem;\nfn main() { let page = mem::alloc_page(4096); mem::read_bytes(page, 9223372036854775807); }",
+    );
+    assert!(error.contains("cannot allocate"), "{error}");
+}
+
+#[test]
+fn a_pattern_is_found_in_memory_and_in_a_buffer() {
+    let printed = common::output(
+        r#"use std::io;
+use std::mem;
+use std::bytes;
+fn main() {
+    let page = mem::alloc_page(4096);
+    mem::write_bytes(page, b"\x01\x02\x03\x04");
+    io::println("{}", mem::scan(page, 4096, "02 ?? 04").is_some());
+    io::println("{}", mem::scan(b"\x01\x02\x03\x04", "02 ?? 04"));
+    io::println("{}", mem::read_bytes(page, 4));
+}"#,
+    );
+    assert!(printed.starts_with("true\nSome(1)\n"), "{printed}");
+}

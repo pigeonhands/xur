@@ -344,7 +344,8 @@ enabled by default.
 | `time` | `std::time` | |
 | `log` | `std::log` | tracing, tracing-subscriber |
 | `ptr` | `std::ptr` | |
-| `mem-native` | raw memory in `std::mem` (`alloc_page`, `protect`, `read_bytes`, `write_bytes`, `free_page`, `scan`) | libc / windows-sys |
+| `mem-native` | raw memory in `std::mem` (`alloc_page`, `protect`, `read_bytes`, `write_bytes`, `free_page`) | libc / windows-sys |
+| `mem-scan` | `std::mem::scan` and `scan_all` (byte patterns over memory or a buffer) | rekit |
 | `native` | `std::native` — call native shared-library functions | native |
 | `os` | all of the above | |
 | `cli` | `std::cli` | pico-args, inquire, comfy-table |

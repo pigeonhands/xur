@@ -14,7 +14,7 @@ path = "src/lib.rs"
 default = ["os", "cli", "http", "regex", "datetime", "json", "re", "gui", "random", "hash", "rust_decimal"]
 # Modules that talk to the host OS. Embedders without one (or that provide
 # their own versions) turn these off and register replacements.
-os                = ["fs", "process", "env", "net", "thread", "time", "log", "ptr", "mem-native", "native"]
+os                = ["fs", "process", "env", "net", "thread", "time", "log", "ptr", "mem-native", "mem-scan", "native"]
 fs                = []
 process           = []
 env               = []
@@ -24,6 +24,8 @@ time              = []
 log               = ["dep:tracing", "dep:tracing-subscriber"]
 ptr               = []
 mem-native        = ["dep:libc", "dep:windows-sys"]
+# std::mem::scan / scan_all — byte patterns with wildcards over memory or a buffer.
+mem-scan          = ["mem-native", "dep:rekit", "rekit/pattern"]
 # std::native — call functions in a native shared library (dlopen/LoadLibrary).
 native            = ["dep:native", "native/reflect"]
 random            = ["dep:rand"]
@@ -53,7 +55,7 @@ re-dotnet-obf-signing = ["re-dotnet-obf", "hao-obf/signing"]
 re-dotnet-deob    = ["re-dotnet", "dep:hao-deob", "dep:hao-vm"]
 # Assemblies from NuGet, into memory (std::http's transport, inflate).
 re-dotnet-nuget   = ["re-dotnet", "http-api", "dep:miniz_oxide"]
-re-demangle       = ["dep:rekit"]
+re-demangle       = ["dep:rekit", "rekit/demangle"]
 re-unreal         = []
 re                = ["re-image", "re-proc", "re-asm", "re-dotnet", "re-dotnet-il2cpp", "re-dotnet-runtime", "re-dotnet-vm", "re-dotnet-obf", "re-dotnet-deob", "re-dotnet-nuget", "re-demangle", "re-unreal"]
 egui-widgets      = ["dep:egui", "dep:tracing"]
@@ -87,7 +89,7 @@ rand = { version = "0.10", optional = true }
 sha2 = { version = "0.11", optional = true }
 md-5 = { version = "0.11", optional = true }
 crc32fast = { version = "1", optional = true }
-rekit = { workspace = true, features = ["demangle", "pattern"], optional = true }
+rekit = { workspace = true, optional = true }
 egui = { version = "0.38", optional = true }
 rust_decimal = { version = "1.43.0", optional = true }
 # Cross-platform crates (previously grouped under cfg(unix) when the stub was

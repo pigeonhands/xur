@@ -3,7 +3,7 @@
 #[cfg(feature = "mem-native")]
 use facet::Facet;
 use xur_runtime::registry::RawSig;
-#[cfg(all(feature = "mem-native", feature = "re-demangle"))]
+#[cfg(feature = "mem-scan")]
 use xur_runtime::registry::XurType;
 use xur_runtime::{BuiltinType, Context, Registry, RunResult, RuntimeError, TypeDesc, Value, lock};
 #[cfg(feature = "mem-native")]
@@ -127,6 +127,10 @@ fn register_native(registry: &Registry) {
             |addr: XurPtr, data: XurBytes| {
                 let data = lock(&data.0);
                 let dest = addr.0 as usize as *mut u8;
+                // SAFETY: the script vouches that `data.len()` bytes at `addr` are
+                // writable, as for every raw write; the source is a live buffer held
+                // locked for the copy, and the two cannot overlap unless the script
+                // passed the buffer's own address, which it has no way to learn.
                 unsafe {
                     std::ptr::copy_nonoverlapping(data.as_ptr(), dest, data.len());
                 }
@@ -142,16 +146,25 @@ fn register_native(registry: &Registry) {
         .named_function(
             "read_bytes",
             &["addr", "len"],
-            |addr: XurPtr, len: usize| -> Vec<u8> {
+            |addr: XurPtr, len: usize| -> Raise<Vec<u8>> {
                 let src = addr.0 as usize as *const u8;
-                let mut buf = vec![0u8; len];
+                let mut buf = Vec::new();
+                if buf.try_reserve_exact(len).is_err() {
+                    return Raise(Err(RuntimeError::new(format!(
+                        "read_bytes: cannot allocate {len} bytes"
+                    ))));
+                }
+                // SAFETY: the script vouches that `len` bytes at `addr` are
+                // readable, as for every raw read; `buf` has room for `len`
+                // bytes, all of which the copy initialises.
                 unsafe {
                     std::ptr::copy_nonoverlapping(src, buf.as_mut_ptr(), len);
+                    buf.set_len(len);
                 }
-                buf
+                Raise(Ok(buf))
             },
         );
-    #[cfg(feature = "re-demangle")]
+    #[cfg(feature = "mem-scan")]
     registry
         .module("std::mem")
         .raw_function_sig(
@@ -265,6 +278,8 @@ mod platform {
     use std::ffi::c_void;
 
     pub fn alloc_rw(size: usize) -> Result<usize, String> {
+        // SAFETY: a fresh anonymous mapping of `size` bytes at an address the OS
+        // picks; no existing memory is touched.
         let addr = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -293,6 +308,8 @@ mod platform {
         if flags & 4 != 0 {
             prot |= libc::PROT_EXEC;
         }
+        // SAFETY: changes the protection of pages the script names; the OS
+        // rejects a range that is not mapped.
         let ret = unsafe { libc::mprotect(addr as *mut c_void, size, prot) };
         if ret != 0 {
             Err(format!(
@@ -305,6 +322,8 @@ mod platform {
     }
 
     pub fn free(addr: usize, size: usize) -> Result<(), String> {
+        // SAFETY: releases the mapping the script names; the OS rejects a range
+        // that is not one. Using the pages afterwards is the script's error.
         let ret = unsafe { libc::munmap(addr as *mut c_void, size) };
         if ret != 0 {
             Err(format!(
@@ -321,6 +340,8 @@ mod platform {
 mod platform {
     pub fn alloc_rw(size: usize) -> Result<usize, String> {
         use windows_sys::Win32::System::Memory::*;
+        // SAFETY: a fresh anonymous mapping of `size` bytes at an address the OS
+        // picks; no existing memory is touched.
         let addr = unsafe {
             VirtualAlloc(
                 std::ptr::null(),
@@ -350,6 +371,8 @@ mod platform {
             _ => return Err(format!("unsupported protection flags {flags}")),
         };
         let mut old = 0u32;
+        // SAFETY: changes the protection of pages the script names; the OS
+        // rejects a range that is not mapped.
         let ret = unsafe { VirtualProtect(addr as *const _, size, prot, &mut old) };
         if ret == 0 {
             Err(format!(
@@ -363,6 +386,8 @@ mod platform {
 
     pub fn free(addr: usize, _size: usize) -> Result<(), String> {
         use windows_sys::Win32::System::Memory::*;
+        // SAFETY: releases the mapping the script names; the OS rejects a range
+        // that is not one. Using the pages afterwards is the script's error.
         let ret = unsafe { VirtualFree(addr as *mut _, 0, MEM_RELEASE) };
         if ret == 0 {
             Err(format!(
@@ -377,7 +402,7 @@ mod platform {
 
 /// `scan`'s and `scan_all`'s parameters: `(ptr, size, pattern)`, or
 /// `(bytes, pattern)` to search a buffer.
-#[cfg(all(feature = "re-demangle", feature = "mem-native"))]
+#[cfg(feature = "mem-scan")]
 /// `(addr: ptr, size: usize, pattern: str)` scans memory;
 /// `(data: bytes, pattern: str)` scans a buffer.
 fn scan_sig() -> RawSig {
@@ -390,7 +415,19 @@ fn scan_sig() -> RawSig {
         .optional("pattern", TypeDesc::STR)
 }
 
-#[cfg(all(feature = "re-demangle", feature = "mem-native"))]
+/// The length of the memory range a scan covers, or an error for a range no
+/// slice can describe: a null base, or one longer than `isize::MAX` or
+/// running past the end of the address space.
+#[cfg(feature = "mem-scan")]
+fn scan_size(base: usize, size: Option<usize>) -> RunResult<usize> {
+    if base == 0 {
+        return Err(RuntimeError::new("cannot scan from a null pointer"));
+    }
+    size.filter(|&size| isize::try_from(size).is_ok() && base.checked_add(size).is_some())
+        .ok_or_else(|| RuntimeError::new("the size to scan is out of range"))
+}
+
+#[cfg(feature = "mem-scan")]
 fn parse_pattern(s: &str) -> RunResult<rekit::pattern::Pattern> {
     s.parse::<rekit::pattern::Pattern>()
         .map_err(|e| RuntimeError::new(e.to_string()))
@@ -398,19 +435,17 @@ fn parse_pattern(s: &str) -> RunResult<rekit::pattern::Pattern> {
 
 /// `mem::scan(ptr, size, pattern)` → Option<ptr>
 /// `mem::scan(bytes, pattern)` → Option<int>
-#[cfg(all(feature = "re-demangle", feature = "mem-native"))]
+#[cfg(feature = "mem-scan")]
 fn scan_first(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     match args {
         [Value::Ptr(addr), Value::Int(size), Value::Str(pattern)] => {
             let pat = parse_pattern(pattern)?;
             let base = *addr as usize;
-            let slice = unsafe {
-                std::slice::from_raw_parts(
-                    base as *const u8,
-                    size.to_usize()
-                        .ok_or_else(|| RuntimeError::new("invalid size"))?,
-                )
-            };
+            let size = scan_size(base, size.to_usize())?;
+            // SAFETY: `scan_size` ruled out a null base and a range a slice
+            // can't describe; that the bytes are readable is the script's
+            // claim, as for every raw read.
+            let slice = unsafe { std::slice::from_raw_parts(base as *const u8, size) };
             let result = pat
                 .find_first(slice)
                 .map(|off| Value::Ptr((base + off) as u64));
@@ -430,19 +465,17 @@ fn scan_first(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
 
 /// `mem::scan_all(ptr, size, pattern)` → [ptr]
 /// `mem::scan_all(bytes, pattern)` → [int]
-#[cfg(all(feature = "re-demangle", feature = "mem-native"))]
+#[cfg(feature = "mem-scan")]
 fn scan_all(_cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     match args {
         [Value::Ptr(addr), Value::Int(size), Value::Str(pattern)] => {
             let pat = parse_pattern(pattern)?;
             let base = *addr as usize;
-            let slice = unsafe {
-                std::slice::from_raw_parts(
-                    base as *const u8,
-                    size.to_usize()
-                        .ok_or_else(|| RuntimeError::new("invalid size"))?,
-                )
-            };
+            let size = scan_size(base, size.to_usize())?;
+            // SAFETY: `scan_size` ruled out a null base and a range a slice
+            // can't describe; that the bytes are readable is the script's
+            // claim, as for every raw read.
+            let slice = unsafe { std::slice::from_raw_parts(base as *const u8, size) };
             let results: Vec<Value> = pat
                 .find_all(slice)
                 .into_iter()
@@ -474,4 +507,19 @@ fn struct_to_bytes(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     let mut buffer = vec![0; layout.byte_size()];
     layout.write(cx, &mut buffer, 0, value)?;
     Ok(Value::bytes(buffer))
+}
+
+#[cfg(all(test, feature = "mem-scan"))]
+mod tests {
+    use super::scan_size;
+
+    #[test]
+    fn a_scan_range_must_be_one_a_slice_can_describe() {
+        assert_eq!(scan_size(0x1000, Some(16)).ok(), Some(16));
+        assert!(scan_size(0, Some(16)).is_err());
+        assert!(scan_size(0x1000, None).is_err());
+        assert!(scan_size(0x1000, Some(usize::MAX)).is_err());
+        assert!(scan_size(0x1000, Some(isize::MAX as usize + 1)).is_err());
+        assert!(scan_size(usize::MAX - 4, Some(16)).is_err());
+    }
 }

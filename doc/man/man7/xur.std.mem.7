@@ -106,6 +106,7 @@ Copies
 .I len
 bytes from memory at
 .IR addr .
+A length that can't be allocated is a runtime error.
 .TP
 .B write_bytes(addr: ptr, data: bytes) -> ()
 Copies
@@ -132,6 +133,7 @@ on bytes it returns
 with the offset. Returns
 .B None
 if there is no match.
+Scanning from a null pointer is a runtime error.
 .TP
 .B scan_all(addr: ptr, size: usize, pattern: str) -> list<ptr>
 .TQ
@@ -158,8 +160,10 @@ mem::Protection::Read | mem::Protection::Execute
 and
 .B scan_all
 need the
-.B re-demangle
-feature; the memory functions are missing from the browser build.
+.B mem-scan
+feature (part of
+.BR os );
+the memory functions are missing from the browser build.
 .SH EXAMPLES
 .nf
 use std::assert;
