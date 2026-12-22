@@ -8,7 +8,7 @@ use xur_span::{SourceMap, Span};
 use crate::{Res, Resolutions};
 
 /// A place where a name is written: a path, or an identifier pattern.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NameRef {
     pub id: NodeId,
     pub span: Span,
@@ -44,7 +44,55 @@ impl<'ast> Visitor<'ast> for Collector {
     }
 }
 
+/// Every name of the program by position, to find the one at a position
+/// without walking any syntax tree.
+#[derive(Debug, Default)]
+pub(crate) struct NameIndex {
+    /// Sorted by where each name starts; a name inside another (a path
+    /// among a path's generic arguments) comes after the one around it.
+    names: Vec<NameRef>,
+    /// For each entry, the furthest end of it and every entry before it:
+    /// once that is short of a position, nothing earlier reaches it.
+    furthest_end: Vec<usize>,
+}
+
+impl NameIndex {
+    pub(crate) fn extend(&mut self, names: impl IntoIterator<Item = NameRef>) {
+        self.names.extend(names);
+        // Outer before inner where two start together.
+        self.names
+            .sort_by_key(|name| (name.span.start, std::cmp::Reverse(name.span.end)));
+        self.furthest_end.clear();
+        let mut furthest = 0;
+        for name in &self.names {
+            furthest = furthest.max(name.span.end);
+            self.furthest_end.push(furthest);
+        }
+    }
+
+    /// The innermost name whose span holds `position`, ends included.
+    fn at(&self, position: usize) -> Option<NameRef> {
+        let after = self
+            .names
+            .partition_point(|name| name.span.start <= position);
+        (0..after)
+            .rev()
+            .take_while(|&index| self.furthest_end[index] >= position)
+            .map(|index| self.names[index])
+            .find(|name| name.span.end >= position)
+    }
+}
+
 impl Resolutions {
+    /// The name written at the global `position`: the innermost path or
+    /// identifier pattern whose span holds it, a position just after the
+    /// name's last character included, as a cursor at the end of a word is.
+    /// Look the name's [`NameRef::id`] up in [`Resolutions::res`] for what
+    /// it means.
+    pub fn name_at(&self, position: usize) -> Option<NameRef> {
+        self.name_index.at(position)
+    }
+
     /// Describes `res`, e.g. "builtin function std::io::println" or
     /// "local x at main.xur:2:9". `None` for a local these resolutions or
     /// `source_map` do not know, as one from another program would be.

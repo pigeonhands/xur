@@ -435,3 +435,68 @@ fn a_module_is_not_a_type() {
     ])
     .assert_no_errors();
 }
+
+#[test]
+fn the_name_at_a_position_is_found_without_the_syntax_tree() {
+    let src = "struct Pair<T> { a: T }\nfn f(total: i64) -> Pair<Option<i64>> { let x = total; Pair { a: Some(x) } }";
+    let resolved = resolve_files(&[
+        ("main.xur", src),
+        ("other.xur", "pub fn g(v: i64) -> i64 { v }"),
+    ]);
+    resolved.assert_no_errors();
+    let mut program = resolved.program;
+    let start = program.krate.module(program.krate.root).ast.span.start;
+    let describe = |program: &crate::Program, offset: usize| -> Option<String> {
+        let resolutions = program.resolutions();
+        let name = resolutions.name_at(offset)?;
+        let text = program.krate.source_map.slice(name.span).to_owned();
+        let res = resolutions.res.get(&name.id).copied()?;
+        let meaning = resolutions.describe(res, &program.krate.source_map)?;
+        Some(format!("{text} = {meaning}"))
+    };
+    let at = |program: &crate::Program, needle: &str, within: usize| {
+        describe(program, start + src.find(needle).unwrap() + within)
+    };
+    // The innermost of nested paths, at its start, inside it and at its end.
+    assert_eq!(
+        at(&program, "Option<i64>>", 0).as_deref(),
+        Some("Option<i64> = enum Option")
+    );
+    assert_eq!(
+        at(&program, "i64>>", 1).as_deref(),
+        Some("i64 = builtin type i64")
+    );
+    assert_eq!(
+        at(&program, "i64>>", 3).as_deref(),
+        Some("i64 = builtin type i64")
+    );
+    assert_eq!(
+        at(&program, "Pair<Option", 2).as_deref(),
+        Some("Pair<Option<i64>> = struct Pair")
+    );
+    // A binding and a use of it.
+    assert_eq!(
+        at(&program, "total: i64", 5).as_deref(),
+        Some("total = local total at main.xur:2:6")
+    );
+    assert_eq!(
+        at(&program, "total;", 0).as_deref(),
+        Some("total = local total at main.xur:2:6")
+    );
+    // Keywords, punctuation and the gap between files are no name.
+    assert_eq!(at(&program, "fn f", 0), None);
+    assert_eq!(at(&program, " { let x", 1), None);
+    assert_eq!(program.resolutions().name_at(usize::MAX), None);
+
+    // Names of modules loaded later are found too.
+    let import = program.import(std::path::Path::new("other.xur")).unwrap();
+    let other = program.krate.module(import.module).ast.span.start;
+    assert_eq!(
+        describe(&program, other + "pub fn g(v: i64) -> i64 { ".len()).as_deref(),
+        Some("v = local v at other.xur:1:10")
+    );
+    assert_eq!(
+        at(&program, "total;", 0).as_deref(),
+        Some("total = local total at main.xur:2:6")
+    );
+}

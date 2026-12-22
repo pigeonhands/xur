@@ -93,6 +93,8 @@ pub struct Resolutions {
     /// How many of `defs` have been considered for the enum built-ins
     /// (`from_str`, `len`, `values`), which each enum is given once.
     enum_builtins_checked: usize,
+    /// Where every name is written, for [`Resolutions::name_at`].
+    name_index: names::NameIndex,
 }
 
 impl Resolutions {
@@ -122,6 +124,7 @@ impl Resolutions {
             repr_values,
             attributes: HashMap::new(),
             enum_builtins_checked: 0,
+            name_index: names::NameIndex::default(),
         }
     }
 
@@ -141,6 +144,7 @@ impl Resolutions {
             repr_values: HashMap::new(),
             attributes: HashMap::new(),
             enum_builtins_checked: 0,
+            name_index: names::NameIndex::default(),
         }
     }
 
@@ -288,6 +292,8 @@ fn resolve_modules(
     resolver.inject_enum_builtins();
     resolver.resolve_bodies(&new);
     resolver.inject_enum_builtins();
+    let new_names = new.iter().flat_map(|&idx| names(&krate.module(idx).ast));
+    resolver.name_index.extend(new_names);
     resolver.suspend()
 }
 
@@ -306,6 +312,7 @@ struct Resolver<'a> {
     repr_values: HashMap<DefId, i64>,
     attributes: HashMap<AttrTarget, HashMap<Symbol, Arc<dyn Any + Send + Sync>>>,
     enum_builtins_checked: usize,
+    name_index: names::NameIndex,
     /// `use` declarations not yet resolved.
     pending_imports: Vec<UseImport<'a>>,
     /// What the type of each `impl` block resolved to, by the impl item.
@@ -329,6 +336,7 @@ impl<'a> Resolver<'a> {
             repr_values,
             attributes,
             enum_builtins_checked,
+            name_index,
         } = resolutions;
         Self {
             krate,
@@ -344,6 +352,7 @@ impl<'a> Resolver<'a> {
             repr_values,
             attributes,
             enum_builtins_checked,
+            name_index,
             pending_imports: Vec::new(),
             impl_self_tys: HashMap::new(),
             diags: Vec::new(),
@@ -423,6 +432,7 @@ impl<'a> Resolver<'a> {
             repr_values: self.repr_values,
             attributes: self.attributes,
             enum_builtins_checked: self.enum_builtins_checked,
+            name_index: self.name_index,
         };
         (resolutions, self.diags)
     }
