@@ -10,7 +10,7 @@
 //! use std::stub::hooking;
 //!
 //! // Detour an exported function with a xur function:
-//! let hook = hooking::by_name("getenv", fn(name: usize) -> Option<usize> {
+//! let hook = hooking::by_name("getenv", |name: usize| -> Option<usize> {
 //!     None // inspect `name`, then let the original run
 //! })?;
 //! hook.apply()?;

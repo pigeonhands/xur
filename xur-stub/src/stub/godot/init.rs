@@ -34,11 +34,13 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
                 tracing::debug!("scene tree pump deferred (IL rewrite pending): {e}");
             }
 
-            // Warm the cooperative-mode try/catch invoke twins now, on this
-            // (preemptive) init thread, so managed calls made later from the
-            // _Process pump catch a thrown exception instead of aborting the
-            // game. Best-effort: a miss just leaves those calls on the uncaught
-            // direct path, as before.
+            // The per-frame pump reaches its callbacks through a P/Invoke,
+            // so they run in preemptive mode and their managed calls catch
+            // exceptions without this. A hook on a method's compiled code
+            // runs in cooperative mode, where a call can only catch one
+            // through the invoke helpers compiled here, now, on this
+            // (preemptive) init thread. Best-effort: without them such a
+            // call is refused rather than made uncaught.
             if let Err(e) = rt.warm_try_call() {
                 tracing::debug!("warm_try_call deferred: {e}");
             }

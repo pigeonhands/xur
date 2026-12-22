@@ -64,8 +64,8 @@ core = [
 # Start the stub when it's loaded (the #[ctor] initializer). Off for xur-doc,
 # which links the stub as a library to document its modules.
 init = ["dep:ctor"]
-# Cranelift JIT for script code, off by default (heavy), as in `xur`. When on,
-# every JIT decision (compiled / left interpreted) is logged to the stub log.
+# Cranelift JIT for script code, on by default. When on, every JIT decision
+# (compiled / left interpreted) is logged to the stub log.
 jit = ["xur-vm/jit"]
 hooking = ["dep:hooking", "xur-re-asm"]
 hao-runtime = ["dep:hao-runtime", "dep:hao", "hooking"]

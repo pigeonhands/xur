@@ -6,8 +6,8 @@
 //! ```text
 //! let il2cpp = std::stub::il2cpp::loaded()?;
 //! let cls = il2cpp.class("Assembly-CSharp", "Assets.Scripts.Actors.Player", "MyPlayer")?;
-//! let player = cls.static_field("Instance");
-//! cls.field("isInvincible").write(player, true);
+//! let player = cls.field("Instance")?.read_static()?;
+//! cls.field("isInvincible")?.write(player, true)?;
 //! ```
 
 #[cfg(feature = "il2cpp-unity")]

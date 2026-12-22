@@ -6,9 +6,10 @@
 //! ```text
 //! use std::stub::unreal;
 //!
-//! let sdk = unreal::init(unreal::UE5, text_base, text_size).unwrap();
+//! // The engine's major version (4 or 5), and where its code is mapped.
+//! let sdk = unreal::init(5, text_base, text_size).unwrap();
 //! for obj in unreal::objects() {
-//!     io::println(unreal::obj_full_name(obj));
+//!     io::println(unreal::UObject::full_name(obj));
 //! }
 //! ```
 

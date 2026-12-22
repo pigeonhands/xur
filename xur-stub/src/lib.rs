@@ -1,3 +1,40 @@
+//! The xur script VM as a shared library that runs inside another process.
+//!
+//! Loaded with `LD_PRELOAD` (or injected into a running process), the stub
+//! compiles the scripts it finds, runs each one's `ctor()` and then its
+//! `stub_main()` (or `main()`), all on threads of its own: loading it never
+//! blocks the host. Scripts reach the host through the `std::stub` modules,
+//! each behind a cargo feature ([`MODULE_FEATURES`]): hooks on native
+//! functions, the CoreCLR, Mono and IL2CPP runtimes, the Godot, Unity and
+//! Unreal engines, and an in-game overlay.
+//!
+//! # Where scripts come from
+//!
+//! In order: the file or directory named by `XUR_STUB_PATH`; the path in a
+//! `xur-script` file next to the host's executable; an `xur` directory next
+//! to it. An injector can instead hand a path to `xur_stub_run` once the stub
+//! is loaded.
+//!
+//! # The log
+//!
+//! `/tmp/xur-stub.log` is emptied when the stub loads and then gets a line
+//! for each step (scripts compiled, started, their errors), each also written
+//! to stderr. An error that has no caller to return to (a hook's or a queued
+//! callback's) is written there too, and is a `tracing` error event for a
+//! subscriber the script installed. A Rust panic is logged with its location
+//! and a backtrace.
+//!
+//! On Unix a fatal signal (`SIGSEGV`, `SIGBUS`, `SIGABRT`) is logged with
+//! its registers and the module it happened in, and then passed to whatever
+//! handled it before the stub was loaded: the host's own handling of the
+//! signal is kept.
+//!
+//! # As a library
+//!
+//! Without the `init` feature nothing runs at load. A tool that documents or
+//! checks scripts links the crate and calls [`register_modules`] to get the
+//! same `std::stub` modules in its own registry.
+
 use std::ffi::{CStr, c_void};
 use std::io;
 use std::path::{Path, PathBuf};
