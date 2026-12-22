@@ -655,3 +655,43 @@ fn unread_unit_results_are_dropped_but_a_returned_one_stays() {
         "only a returned `()` is kept"
     );
 }
+
+/// The type arguments of each static call in `function`, in order.
+fn static_call_type_args(function: &crate::ir::Function) -> Vec<usize> {
+    function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.insts)
+        .filter_map(|inst| match &inst.kind {
+            crate::ir::InstKind::CallStatic { type_args, .. } => Some(type_args.len()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_typed_let_hints_only_a_callee_that_takes_type_arguments() {
+    let src = "
+        struct Config { port: i64 }
+        fn plain() -> Config { Config { port: 1 } }
+        fn generic<T>() -> T { T::new() }
+        fn main() {
+            let a: Config = plain();
+            let b: Config = generic();
+        }";
+    assert_eq!(static_call_type_args(&lower_fn(src, "main")), [0, 1]);
+}
+
+#[test]
+fn a_typed_let_hints_its_initialiser_not_a_call_inside_it() {
+    let src = "
+        struct Config { port: i64 }
+        struct Holder { config: Config }
+        fn generic<T>() -> T { T::new() }
+        fn main() {
+            let direct: Config = (generic());
+            let field: Config = generic().config;
+            let built: Holder = Holder { config: generic() };
+        }";
+    assert_eq!(static_call_type_args(&lower_fn(src, "main")), [1, 0, 0]);
+}

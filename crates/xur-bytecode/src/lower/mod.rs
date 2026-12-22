@@ -20,7 +20,6 @@ use xur_span::{Span, Symbol};
 
 use crate::ir::{
     Block, BlockId, Constant, Decorator, DefRef, Function, Inst, InstKind, Reg, RtType, Terminator,
-    TypeArg,
 };
 use xur_resolve::{ItemIndex, ItemRef};
 
@@ -123,9 +122,6 @@ struct Lowerer<'a> {
     param_types: Vec<Option<RtType>>,
     /// The declared return type, checked on return.
     ret_ty: Option<RtType>,
-    /// A type hint from a `let x: Type = call()` binding, passed as a type
-    /// arg to the call when it has none of its own.
-    hint_type_arg: Option<TypeArg>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -152,7 +148,6 @@ impl<'a> Lowerer<'a> {
             local_types: HashMap::new(),
             capture_types: Vec::new(),
             ret_ty: None,
-            hint_type_arg: None,
         };
         lowerer.current = lowerer.new_block();
         lowerer

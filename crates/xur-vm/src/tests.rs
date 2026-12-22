@@ -18,6 +18,7 @@ mod imports;
 mod int_literals;
 mod repr_casts;
 mod try_operator;
+mod typed_lets;
 mod typed_lists;
 mod use_files;
 

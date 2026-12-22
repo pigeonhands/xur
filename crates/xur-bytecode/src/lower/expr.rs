@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use xur_ast::visit::{self, Visitor};
 use xur_ast::{
-    Arm, BinOpKind, Block as AstBlock, Closure, Expr, ExprKind, GenericArgs, LitKind, Local,
-    NodeId, Pat, PatKind, Path, RangeLimits, StmtKind, StructExpr, Ty, TyKind, UnOp, VariantData,
+    Arm, Attribute, BinOpKind, Block as AstBlock, Closure, Expr, ExprKind, GenericArgs, LitKind,
+    Local, NodeId, Pat, PatKind, Path, RangeLimits, StmtKind, StructExpr, Ty, TyKind, UnOp,
+    VariantData,
 };
 use xur_resolve::{DefId, DefKind, NativeTypeId, Res, RtType};
 use xur_span::{Span, Symbol};
@@ -425,6 +426,19 @@ impl Lowerer<'_> {
     }
 
     fn call(&mut self, callee: &Expr, args: &[Expr], span: Span) -> Reg {
+        self.call_hinted(callee, args, span, None)
+    }
+
+    /// A call that is the initialiser of `let x: T = ...`, where `hint` is
+    /// `T`: the call's type argument when it has none written and its callee
+    /// may take one (a generic or native function, or one not known here).
+    fn call_hinted(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        span: Span,
+        hint: Option<TypeArg>,
+    ) -> Reg {
         // Calling a tuple constructor directly builds the value.
         if let ExprKind::Path(path) = &callee.kind
             && let Some(&Res::Def(DefKind::Struct | DefKind::Variant, ctor)) =
@@ -486,17 +500,25 @@ impl Lowerer<'_> {
             }
             _ => Vec::new(),
         };
+        let static_fn = match &callee.kind {
+            ExprKind::Path(path) => match self.resolutions.res.get(&path.id) {
+                Some(&Res::Def(DefKind::Fn, def)) => Some(def),
+                _ => None,
+            },
+            _ => None,
+        };
+        // A function that takes no type arguments is called without the
+        // hint, which leaves it on the plain call path.
         if type_args.is_empty()
-            && let Some(hint) = self.hint_type_arg.take()
+            && let Some(hint) = hint
+            && static_fn.is_none_or(|def| self.may_take_type_args(def))
         {
             type_args.push(hint);
         }
         // Direct call to a statically-known function: emit the fused
         // `CallStatic` instead of materialising the function value (`Def`) and
         // calling it indirectly. The callee is named by `DefId`.
-        if let ExprKind::Path(path) = &callee.kind
-            && let Some(&Res::Def(DefKind::Fn, def)) = self.resolutions.res.get(&path.id)
-        {
+        if let Some(def) = static_fn {
             let params = self.param_types(def);
             let args = args
                 .iter()
@@ -562,6 +584,42 @@ impl Lowerer<'_> {
         }
     }
 
+    /// Whether a call of the function `def` can use type arguments: it or
+    /// its `impl` has type parameters, or it is decorated, so that its name
+    /// stands for whatever its decorator returns.
+    fn may_take_type_args(&self, def: DefId) -> bool {
+        match self.items.get(def) {
+            Some(ItemRef::Fn {
+                item,
+                attrs,
+                impl_generics,
+                ..
+            }) => {
+                !item.generics.params.is_empty()
+                    || impl_generics.is_some_and(|generics| !generics.params.is_empty())
+                    || is_decorated(attrs)
+            }
+            Some(ItemRef::Const { .. } | ItemRef::Ctor { .. } | ItemRef::Enum { .. }) | None => {
+                true
+            }
+        }
+    }
+
+    /// `expr`, the initialiser of a `let` whose written type is `ty`, with
+    /// `hint` (that type as a type argument) passed to the call `expr` is:
+    /// directly, in parentheses, or under `?`.
+    fn expr_hinted(&mut self, expr: &Expr, ty: Option<&RtType>, hint: Option<TypeArg>) -> Reg {
+        match &expr.kind {
+            ExprKind::Paren(inner) => self.expr_hinted(inner, ty, hint),
+            ExprKind::Try(inner) => {
+                let value = self.expr_hinted(inner, None, hint);
+                self.try_value(value, expr.span)
+            }
+            ExprKind::Call(callee, args) => self.call_hinted(callee, args, expr.span, hint),
+            _ => self.expr_typed(expr, ty),
+        }
+    }
+
     /// The written types of the parameters of the function `def`, as far
     /// as a call can go by them: none for a decorated function, whose name
     /// stands for whatever its decorator returns.
@@ -569,11 +627,7 @@ impl Lowerer<'_> {
         let Some(ItemRef::Fn { item, attrs, .. }) = self.items.get(def) else {
             return Vec::new();
         };
-        let decorated = attrs.iter().any(|attr| {
-            let segments = &attr.meta.path.segments;
-            segments.len() == 1 && segments[0].ident.name.as_str() == "decorate"
-        });
-        if decorated {
+        if is_decorated(attrs) {
             return Vec::new();
         }
         item.decl
@@ -788,6 +842,11 @@ impl Lowerer<'_> {
     /// value itself. Uses `#[try(unwrap = V)]` on the enum at runtime.
     fn try_(&mut self, inner: &Expr, span: Span) -> Reg {
         let value = self.expr(inner);
+        self.try_value(value, span)
+    }
+
+    /// `?` applied to the value in `value`.
+    fn try_value(&mut self, value: Reg, span: Span) -> Reg {
         let is = self.new_reg();
         let result = self.new_reg();
         let (unwrap, early_return) = (self.new_block(), self.new_block());
@@ -852,9 +911,7 @@ impl Lowerer<'_> {
 
     fn local(&mut self, local: &Local) {
         let try_bind = self.is_try_bind(local);
-        if let Some(ty) = &local.ty {
-            self.hint_type_arg = self.type_arg_from_ty(ty);
-        }
+        let hint = local.ty.as_ref().and_then(|ty| self.type_arg_from_ty(ty));
         let init_expr = if try_bind {
             local.init.as_deref().and_then(|e| match &e.kind {
                 ExprKind::Try(inner) => Some(inner.as_ref()),
@@ -864,17 +921,16 @@ impl Lowerer<'_> {
             None
         };
         let init = if let Some(inner) = init_expr {
-            self.expr(inner)
+            self.expr_hinted(inner, None, hint)
         } else {
             match (local.init.as_deref(), &local.ty) {
                 (Some(init), Some(ty)) => {
                     let ty = self.rt_type(ty);
-                    self.expr_typed(init, ty.as_ref())
+                    self.expr_hinted(init, ty.as_ref(), hint)
                 }
                 (init, _) => self.expr_or_unit(init, local.span),
             }
         };
-        self.hint_type_arg = None;
         if let (Some(ty), Some(_)) = (&local.ty, &local.init) {
             self.check_type(init, ty, local.span);
         }
@@ -1184,6 +1240,14 @@ fn captures(closure: &Closure, resolutions: &xur_resolve::Resolutions) -> Vec<No
     uses.visit_expr(&closure.body);
     uses.used.retain(|binding| !uses.bound.contains(binding));
     uses.used
+}
+
+/// Whether `attrs` has a `#[decorate(..)]`.
+fn is_decorated(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        let segments = &attr.meta.path.segments;
+        segments.len() == 1 && segments[0].ident.name.as_str() == "decorate"
+    })
 }
 
 /// An integer literal, `5` or `-5`.
