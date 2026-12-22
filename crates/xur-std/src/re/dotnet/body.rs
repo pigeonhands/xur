@@ -205,7 +205,7 @@ pub(super) fn operand_text(op: &Operand, offsets: &[u32]) -> String {
     }
 }
 
-fn info(
+pub(super) fn info(
     body: &hao::dotnet::il::MethodBody,
     offsets: &[u32],
     index: usize,

@@ -25,8 +25,13 @@
 //! turns a raw token into a `MemberToken`, `resolve_method`/`resolve_field`
 //! follow one to its definition, and `body.instruction_at_offset` turns an
 //! `IL_xxxx` into an index. See `example/re/dotnet/tokens.xur`.
+//!
+//! `body.cfg()` gives a body's control-flow graph: basic blocks with their
+//! terminators and edges, and the exception regions over them. See
+//! `example/re/dotnet/cfg.xur`.
 
 mod body;
+mod cfg;
 #[cfg(feature = "re-dotnet-deob")]
 mod deob;
 mod emitter;
@@ -200,6 +205,7 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
     let mut dotnet = re.submodule("dotnet");
     register_in(registry, &mut dotnet);
     tokens::register(&mut dotnet);
+    cfg::register(&mut dotnet);
 
     // `Module` is registered by hand as a native object. The load-option types
     // (`ModuleLoadOptions`/`MetadataLoadOptions`) are left to the walk so their

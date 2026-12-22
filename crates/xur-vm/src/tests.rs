@@ -1248,6 +1248,22 @@ fn re_dotnet_il_example_runs() {
     }
 }
 
+// A body's control-flow graph, on the installed .NET's Enumerable.Count (the
+// example says so and returns when there is no .NET install).
+#[test]
+fn re_dotnet_cfg_example_runs() {
+    let out = run_files(&[(
+        "example/re/dotnet/cfg.xur",
+        include_str!("../../../example/re/dotnet/cfg.xur"),
+    )])
+    .unwrap();
+    if out.starts_with("no .NET install") {
+        return;
+    }
+    assert!(out.contains("CfgHandler::Finally"), "{out}");
+    assert!(out.contains("loop: block"), "{out}");
+}
+
 // Raw tokens, IL offsets and member references followed to definitions.
 #[test]
 fn re_dotnet_tokens_example_runs() {

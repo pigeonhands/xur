@@ -1,0 +1,68 @@
+// A method body as basic blocks: body.cfg().
+//
+//     xur run example/re/dotnet/cfg.xur [-- path/to/Assembly.dll Type Method]
+//
+// body.cfg() splits a body into blocks, straight-line runs entered only at the
+// top, and gives:
+//   cfg.blocks   each a CfgBlock: id, the body indices start..end it covers,
+//                its instructions, its terminator (Terminator::Return,
+//                ConditionalBranch, Leave, ...), successors and predecessors
+//   cfg.regions  each try range and its handler (CfgHandler::Catch(type),
+//                Filter, Finally, Fault), as block ranges
+// A block's instructions keep the body's indices and offsets, so what the graph
+// finds maps straight back to the body for editing.
+//
+// With no arguments it reads Enumerable.Count from the installed .NET's
+// System.Linq.dll: a foreach loop inside a try/finally.
+
+use std::fs;
+use std::io;
+use std::re::dotnet;
+
+// The newest installed .NET's System.Linq.dll, if .NET is installed.
+fn system_linq() -> Option<str> {
+    let shared = dotnet::find_dotnet_root()? + "/shared/Microsoft.NETCore.App";
+    let versions = fs::read_dir(shared).ok()?;
+    let newest = versions[versions.len() - 1];
+    Some(shared + "/" + newest + "/System.Linq.dll")
+}
+
+fn main() -> Result<()> {
+    let args = std::argv();
+    let (path, ty, name) = if args.len() >= 4 {
+        (args[1], args[2], args[3])
+    } else {
+        match system_linq() {
+            Some(path) => (path, "System.Linq.Enumerable", "Count"),
+            None => {
+                io::println("no .NET install found; pass an assembly, a type and a method");
+                return Ok(());
+            }
+        }
+    };
+
+    let method = dotnet::open(path)?.find_method(ty, name)?;
+    let cfg = method.body()?.cfg()?;
+    io::println("{}::{}: {} blocks, entry {}", ty, name, cfg.blocks.len(), cfg.entry);
+    for block in cfg.blocks {
+        io::println("block {} [{}..{}) {} -> {} (from {})",
+            block.id, block.start, block.end, block.terminator, block.successors, block.predecessors);
+        for insn in block.instructions {
+            io::println("    IL_{}: {} {}", insn.offset.to_hex().pad_left(4, "0"), insn.opcode, insn.operand);
+        }
+    }
+    for region in cfg.regions {
+        io::println("try blocks [{}..{}) -> {} in [{}..{})",
+            region.try_start, region.try_end, region.handler, region.handler_start, region.handler_end);
+    }
+
+    // The loop's back edge: a block whose successor comes before it.
+    for block in cfg.blocks {
+        for next in block.successors {
+            if next <= block.id {
+                io::println("loop: block {} jumps back to block {}", block.id, next);
+            }
+        }
+    }
+    Ok(())
+}
