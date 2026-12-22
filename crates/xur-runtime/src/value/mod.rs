@@ -272,10 +272,14 @@ impl Value {
         Self::Bytes(bytes)
     }
 
-    /// A tuple sharing an existing backing store (cf. [`Value::tuple`], which
-    /// takes a `Vec` and collapses the empty case to `Unit`).
+    /// A tuple sharing an existing backing store. Like [`Value::tuple`], an
+    /// empty one is `()`.
     pub fn tuple_shared(items: Arc<[Value]>) -> Self {
-        Self::Tuple(items)
+        if items.is_empty() {
+            Self::Unit
+        } else {
+            Self::Tuple(items)
+        }
     }
 
     /// A map sharing an existing backing store (cf. [`Value::map`]).
@@ -448,6 +452,7 @@ mod tests {
         assert_ne!(Value::int(1), Value::float(1.0));
         assert_eq!(Value::str("a"), Value::str("a"));
         assert_eq!(Value::tuple(vec![]), Value::Unit);
+        assert_eq!(Value::tuple_shared(Arc::from(Vec::new())), Value::Unit);
     }
 
     #[test]

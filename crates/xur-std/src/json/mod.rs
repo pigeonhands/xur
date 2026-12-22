@@ -155,7 +155,7 @@ fn prepare_for_json(cx: &mut dyn Context, value: &Value) -> RunResult<Value> {
         Value::Map(map) => {
             let mut entries = Vec::with_capacity(map.len());
             for entry in map.iter() {
-                let key = map_key_name(cx, &entry.key().0);
+                let key = map_key_name(cx, entry.key().value());
                 entries.push((key, entry.value().clone()));
             }
             entries.sort_by(|a, b| a.0.cmp(&b.0));

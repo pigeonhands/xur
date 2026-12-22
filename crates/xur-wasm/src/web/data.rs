@@ -179,7 +179,7 @@ pub(super) fn pairs(cx: &mut dyn Context, value: &Value) -> RunResult<Vec<(Strin
         Value::Map(map) => {
             let mut entries: Vec<(String, Value)> = map
                 .iter()
-                .map(|entry| (entry.key().0.clone(), entry.value().clone()))
+                .map(|entry| (entry.key().value().clone(), entry.value().clone()))
                 .collect::<Vec<_>>()
                 .into_iter()
                 .map(|(k, v)| (text_of(cx, &k), v))

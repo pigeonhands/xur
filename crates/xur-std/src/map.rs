@@ -93,7 +93,10 @@ pub(crate) fn register(registry: &Registry) {
                 let (map, []) = receiver(args)? else {
                     return arity(0);
                 };
-                let keys: Vec<Value> = map.iter().map(|entry| entry.key().0.clone()).collect();
+                let keys: Vec<Value> = map
+                    .iter()
+                    .map(|entry| entry.key().value().clone())
+                    .collect();
                 Ok(Value::list(keys))
             },
         )
@@ -121,7 +124,9 @@ pub(crate) fn register(registry: &Registry) {
                 };
                 let entries: Vec<Value> = map
                     .iter()
-                    .map(|entry| Value::tuple(vec![entry.key().0.clone(), entry.value().clone()]))
+                    .map(|entry| {
+                        Value::tuple(vec![entry.key().value().clone(), entry.value().clone()])
+                    })
                     .collect();
                 Ok(Value::list(entries))
             },

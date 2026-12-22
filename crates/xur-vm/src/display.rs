@@ -61,7 +61,7 @@ impl Interp<'_> {
                 }
                 let entries: Vec<_> = map
                     .iter()
-                    .map(|entry| (entry.key().0.clone(), entry.value().clone()))
+                    .map(|entry| (entry.key().value().clone(), entry.value().clone()))
                     .collect();
                 showing.push(address);
                 let entries: Vec<_> = entries

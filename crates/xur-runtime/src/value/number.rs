@@ -360,3 +360,35 @@ impl From<f64> for FloatValue {
         Self::F64(v)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Negating an unsigned integer gives the signed integer of the same
+    /// width, wrapping: `-(200u8)` is `56i8`, since -200 doesn't fit an `i8`.
+    #[test]
+    fn negating_an_unsigned_integer_wraps_into_the_signed_type_of_its_width() {
+        assert!(matches!(IntValue::U8(200).wrapping_neg(), IntValue::I8(56)));
+        assert!(matches!(
+            IntValue::U8(100).wrapping_neg(),
+            IntValue::I8(-100)
+        ));
+        assert!(matches!(
+            IntValue::U64(u64::MAX).wrapping_neg(),
+            IntValue::I64(1)
+        ));
+        assert!(matches!(
+            IntValue::Usize(5).wrapping_neg(),
+            IntValue::I64(-5)
+        ));
+        assert!(matches!(
+            IntValue::I8(i8::MIN).wrapping_neg(),
+            IntValue::I8(i8::MIN)
+        ));
+        assert!(matches!(
+            IntValue::Untyped(200).wrapping_neg(),
+            IntValue::Untyped(-200)
+        ));
+    }
+}
