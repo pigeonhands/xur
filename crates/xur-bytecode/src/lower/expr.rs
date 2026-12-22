@@ -443,9 +443,26 @@ impl Lowerer<'_> {
         if let ExprKind::Path(path) = &callee.kind
             && let Some(&Res::Def(DefKind::Struct | DefKind::Variant, ctor)) =
                 self.resolutions.res.get(&path.id)
-            && let Some(VariantData::Tuple(_)) = self.ctor_shape(ctor)
+            && let Some(VariantData::Tuple(declared)) = self.ctor_shape(ctor)
         {
-            let fields = self.exprs(args);
+            if args.len() != declared.len() {
+                let name = self.resolutions.defs.get(ctor).name;
+                let message = format!(
+                    "`{name}` has {} field(s) but {} value(s) were supplied",
+                    declared.len(),
+                    args.len()
+                );
+                return self.error(message, span);
+            }
+            let fields = args
+                .iter()
+                .zip(declared)
+                .map(|(arg, field)| {
+                    let ty = self.rt_type(&field.ty);
+                    let value = self.expr_typed(arg, ty.as_ref());
+                    self.checked(value, ty, arg.span)
+                })
+                .collect();
             let dst = self.new_reg();
             self.emit(InstKind::Adt { dst, ctor, fields }, span);
             return dst;
@@ -556,6 +573,27 @@ impl Lowerer<'_> {
     }
 
     /// `[items]`, built as a list of `elem`s if that's written for it.
+    /// `value` as a field of the written type `ty` holds it: checked, and
+    /// converted where the check converts (an integer takes the field's
+    /// width). The result is a register of its own, so a variable that
+    /// `value` is keeps the value it had.
+    fn checked(&mut self, value: Reg, ty: Option<RtType>, span: Span) -> Reg {
+        let Some(ty) = ty else {
+            return value;
+        };
+        let dst = self.new_reg();
+        self.emit(InstKind::Copy { dst, src: value }, span);
+        self.emit(
+            InstKind::CheckType {
+                value: dst,
+                ty,
+                coerce: false,
+            },
+            span,
+        );
+        dst
+    }
+
     fn list(&mut self, literals: &[Expr], elem: Option<&RtType>, span: Span) -> Reg {
         let items: Vec<Reg> = literals
             .iter()
@@ -820,8 +858,7 @@ impl Lowerer<'_> {
             }
             let ty = self.rt_type(&declared[index].ty);
             let value = self.expr_typed(&field.expr, ty.as_ref());
-            self.check_type(value, &declared[index].ty, field.span);
-            values[index] = Some(value);
+            values[index] = Some(self.checked(value, ty, field.span));
         }
         let missing: Vec<_> = declared
             .iter()

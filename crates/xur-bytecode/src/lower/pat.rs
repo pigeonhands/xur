@@ -80,7 +80,7 @@ impl Lowerer<'_> {
                         let name = Symbol::intern(&index.to_string());
                         self.pat_record_field(name, field, value, fail);
                     }
-                } else {
+                } else if self.tuple_pattern_fits(path, fields.len()) {
                     self.pat_fields(fields, value, fail);
                 }
             }
@@ -203,6 +203,34 @@ impl Lowerer<'_> {
                 self.error("expected a variant, struct or constant", path.span);
             }
         }
+    }
+
+    /// Whether a tuple pattern of `len` sub-patterns on the struct or
+    /// variant `path` names has one for each of its fields; reports it
+    /// otherwise.
+    fn tuple_pattern_fits(&mut self, path: &Path, len: usize) -> bool {
+        let Some(Res::Def(DefKind::Variant | DefKind::Struct, ctor)) =
+            self.resolutions.res.get(&path.id).copied()
+        else {
+            // `pat_path` has reported it.
+            return true;
+        };
+        let declared = match self.ctor_shape(ctor) {
+            Some(VariantData::Tuple(fields)) => fields.len(),
+            Some(VariantData::Unit) => 0,
+            Some(VariantData::Struct(_)) => {
+                self.error("this has named fields; use `Name { .. }`", path.span);
+                return false;
+            }
+            None => return true,
+        };
+        if declared == len {
+            return true;
+        }
+        let name = self.resolutions.defs.get(ctor).name;
+        let message = format!("`{name}` has {declared} field(s) but the pattern has {len}");
+        self.error(message, path.span);
+        false
     }
 
     fn pat_fields(&mut self, fields: &[Pat], value: Reg, fail: BlockId) {

@@ -2,13 +2,13 @@
 
 use xur_bytecode::FieldSlot;
 use xur_resolve::{DefId, DefKind, Namespace, NativeFnId, Res, RtType};
-use xur_runtime::{BuiltinType, Record, RunResult, RuntimeError, TypeRef, Value};
+use xur_runtime::{BuiltinType, Record, RunResult, RuntimeError, RuntimeErrorKind, TypeRef, Value};
 use xur_span::{Span, Symbol};
 
+use crate::ctor_facts::CtorShape;
 use crate::interp::Interp;
 use crate::method_cache::{Callee, TypeKey};
 
-/// The declaration-order index of the named field `field` in `fields`.
 impl Interp<'_> {
     pub(crate) fn call_value(
         &mut self,
@@ -20,7 +20,7 @@ impl Interp<'_> {
         match callee {
             Value::Fn(def) => self.call_fn(*def, args, type_args),
             Value::Closure(closure) => self.call_closure(closure, args),
-            Value::Ctor(ctor) => Ok(Value::adt(*ctor, args.to_vec())),
+            Value::Ctor(ctor) => self.construct(*ctor, args),
             Value::NativeFn(id) => self.call_native(*id, args, type_args, span),
             Value::Ptr(addr) => {
                 if *addr == 0 {
@@ -59,6 +59,30 @@ impl Interp<'_> {
                 other.kind()
             ))),
         }
+    }
+
+    /// Calls the tuple constructor `ctor` as a function: a value with `args`
+    /// as its fields, each checked against the field's written type.
+    fn construct(&mut self, ctor: DefId, args: &[Value]) -> RunResult<Value> {
+        if let CtorShape::Tuple(fields) = self.ctor_facts(ctor).shape
+            && fields != args.len()
+        {
+            let program = self.shared.program();
+            let name = program.resolutions().defs.get(ctor).name;
+            return Err(RuntimeError::of_kind(
+                RuntimeErrorKind::Type,
+                format!(
+                    "`{name}` has {fields} field(s) but {} value(s) were supplied",
+                    args.len()
+                ),
+            ));
+        }
+        let fields = args
+            .iter()
+            .enumerate()
+            .map(|(index, arg)| self.coerce_field(ctor, index, arg.clone()))
+            .collect::<RunResult<Vec<_>>>()?;
+        Ok(Value::adt(ctor, fields))
     }
 
     /// `receiver.method(args)`: an `impl` function of a Xur struct or enum,

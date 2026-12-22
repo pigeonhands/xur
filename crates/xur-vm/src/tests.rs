@@ -19,6 +19,7 @@ mod int_literals;
 mod poisoned_locks;
 mod repr_casts;
 mod try_operator;
+mod tuple_ctors;
 mod typed_lets;
 mod typed_lists;
 mod use_files;

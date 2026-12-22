@@ -22,6 +22,9 @@ pub(crate) struct CtorFacts {
     /// The type of the values the constructor builds: the struct itself, or
     /// the enum a variant belongs to.
     pub(crate) ty: DefId,
+    /// How values are built: the number of fields, and whether they are
+    /// named.
+    pub(crate) shape: CtorShape,
     /// For each field, which of the type's parameters its type is, when it
     /// is a bare one (`T`): the fields a type argument (`Option<Game>`)
     /// checks.
@@ -31,6 +34,17 @@ pub(crate) struct CtorFacts {
     pub(crate) coerce_strict: bool,
     /// What `?` does with a value built by the constructor.
     pub(crate) try_role: TryRole,
+}
+
+/// The fields a constructor takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CtorShape {
+    /// No fields: the name is the value.
+    Unit,
+    /// This many positional fields: `Name(a, b)`.
+    Tuple(usize),
+    /// Named fields: `Name { a, b }`.
+    Named,
 }
 
 /// What `?` does with a value, by its constructor.
@@ -82,7 +96,7 @@ fn derive(program: &Program, items: &ItemIndex, ctor: DefId) -> CtorFacts {
     let def = resolutions.defs.get(ctor);
     let is_variant = def.kind == DefKind::Variant;
     let enum_def = if is_variant { def.parent } else { None };
-    let (field_type_params, coerce_strict) = match items.get(ctor) {
+    let (shape, field_type_params, coerce_strict) = match items.get(ctor) {
         Some(ItemRef::Ctor {
             data,
             generics,
@@ -93,14 +107,19 @@ fn derive(program: &Program, items: &ItemIndex, ctor: DefId) -> CtorFacts {
                 VariantData::Struct(fields) | VariantData::Tuple(fields) => fields,
                 VariantData::Unit => &[],
             };
+            let shape = match data {
+                VariantData::Unit => CtorShape::Unit,
+                VariantData::Tuple(fields) => CtorShape::Tuple(fields.len()),
+                VariantData::Struct(_) => CtorShape::Named,
+            };
             let params = fields
                 .iter()
                 .map(|field| xur_bytecode::field_type_param(resolutions, generics, &field.ty))
                 .collect();
-            (params, is_coerce_strict(attrs))
+            (shape, params, is_coerce_strict(attrs))
         }
         Some(ItemRef::Fn { .. } | ItemRef::Const { .. } | ItemRef::Enum { .. }) | None => {
-            (Box::default(), false)
+            (CtorShape::Named, Box::default(), false)
         }
     };
     let try_role = match enum_def {
@@ -109,6 +128,7 @@ fn derive(program: &Program, items: &ItemIndex, ctor: DefId) -> CtorFacts {
     };
     CtorFacts {
         ty: enum_def.unwrap_or(ctor),
+        shape,
         field_type_params,
         coerce_strict,
         try_role,
