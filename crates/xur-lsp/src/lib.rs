@@ -11,6 +11,8 @@ mod goto;
 mod hover;
 mod inlay;
 mod state;
+mod use_completion;
+mod use_nav;
 mod util;
 mod workspace;
 
@@ -138,6 +140,40 @@ impl Backend {
     }
 }
 
+impl Backend {
+    /// Completions for the file-naming `use` path being typed at
+    /// `position`, if that is what is being typed: the files and
+    /// directories that can come next, then the public items of the
+    /// module the path has reached.
+    async fn use_completions(
+        &self,
+        state: &AnalysisState,
+        uri: &Url,
+        position: Position,
+    ) -> Option<Vec<CompletionItem>> {
+        let file = state.file(uri)?;
+        let cursor = state.offset(uri, position)? - file.start;
+        let file_use = use_completion::file_use_before(&file.src[..cursor])?;
+        let mut items = use_completion::file_names(state, uri, &file_use);
+        if let Some(text) = use_completion::text_importing_the_path(&file.src, &file_use, cursor) {
+            let speculation = self.shared.workspace().analysis_with(uri, text)?;
+            let uri = uri.clone();
+            let module_items = tokio::task::spawn_blocking(move || {
+                let state = speculation.analyse()?;
+                let statement_start = state.file(&uri)?.start + file_use.statement_start;
+                Some(use_completion::items_of_the_path(
+                    &state,
+                    &uri,
+                    statement_start,
+                    &file_use,
+                ))
+            });
+            items.extend(module_items.await.ok().flatten().unwrap_or_default());
+        }
+        Some(items)
+    }
+}
+
 #[tower_lsp::async_trait]
 impl LanguageServer for Backend {
     async fn initialize(&self, _params: InitializeParams) -> Result<InitializeResult> {
@@ -217,7 +253,11 @@ impl LanguageServer for Backend {
         let Some(offset) = state.offset(uri, position) else {
             return Ok(None);
         };
-        Ok(definition_at(&state, offset).map(GotoDefinitionResponse::Scalar))
+        let location = match use_nav::definition_at(&state, offset) {
+            Some(on_use_path) => on_use_path,
+            None => definition_at(&state, offset),
+        };
+        Ok(location.map(GotoDefinitionResponse::Scalar))
     }
 
     async fn hover(&self, params: HoverParams) -> Result<Option<Hover>> {
@@ -260,6 +300,9 @@ impl LanguageServer for Backend {
         let Some(state) = self.shared.analysis(uri).await else {
             return Ok(None);
         };
+        if let Some(items) = self.use_completions(&state, uri, position).await {
+            return Ok(Some(CompletionResponse::Array(items)));
+        }
         if let Some(items) = self.member_completions(&state, uri, position).await {
             return Ok(Some(CompletionResponse::Array(items)));
         }

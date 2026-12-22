@@ -229,15 +229,21 @@ pub fn hover_at(state: &AnalysisState, offset: usize) -> Option<(String, Span)> 
         None => {}
     }
 
-    let name = resolutions.name_at(offset)?;
-    let res = *resolutions.res.get(&name.id)?;
+    // In a `use` path each segment is described on its own.
+    let (res, span) = match crate::use_nav::segment_at(state, offset) {
+        Some(segment) => (segment.res?, segment.span),
+        None => {
+            let name = resolutions.name_at(offset)?;
+            (*resolutions.res.get(&name.id)?, name.span)
+        }
+    };
     if let Res::Local(binding) = res {
         let ident = resolutions.locals.get(&binding)?;
         let ty = state
             .types
             .pat_ty(binding)
             .map_or_else(|| "_".to_owned(), |t| state.ty_str(t));
-        return Some((fenced(&format!("let {}: {ty}", ident.name)), name.span));
+        return Some((fenced(&format!("let {}: {ty}", ident.name)), span));
     }
     let mut value = fenced(&describe(
         res,
@@ -252,7 +258,7 @@ pub fn hover_at(state: &AnalysisState, offset: usize) -> Option<(String, Span)> 
         value.push_str("\n\n");
         value.push_str(&doc);
     }
-    Some((value, name.span))
+    Some((value, span))
 }
 
 fn fenced(code: &str) -> String {

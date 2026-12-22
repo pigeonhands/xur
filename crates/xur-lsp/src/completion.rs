@@ -3,7 +3,7 @@
 use tower_lsp::lsp_types::*;
 
 use xur_ast::visit::{self, Visitor};
-use xur_ast::{Expr, ExprKind, NodeId};
+use xur_ast::{Expr, ExprKind};
 use xur_resolve::{DefId, DefKind, Namespace, Program, Res};
 use xur_span::{SourceFile, Symbol};
 use xur_types::MemberKind;
@@ -166,7 +166,10 @@ pub fn member_placeholder_texts(src: &str, start: usize, offset: usize) -> [Stri
 /// global `offset`.
 pub fn member_completions(state: &AnalysisState, offset: usize) -> Option<Vec<CompletionItem>> {
     let receiver = placeholder_receiver(&state.program, offset)?;
-    let ty = state.types.expr_ty(receiver)?;
+    if let Some(items) = module_members(state, receiver, offset) {
+        return Some(items);
+    }
+    let ty = state.types.expr_ty(receiver.id)?;
     let members = xur_types::members(
         &state.types,
         &state.program,
@@ -212,21 +215,61 @@ fn method_detail(state: &AnalysisState, member: &xur_types::Member) -> String {
     }
 }
 
+/// The public items of the module `receiver` names, if it names one:
+/// what `module.` can be followed by. `offset` is where the member is
+/// being typed.
+fn module_members(
+    state: &AnalysisState,
+    receiver: &Expr,
+    offset: usize,
+) -> Option<Vec<CompletionItem>> {
+    let ExprKind::Path(path) = &receiver.kind else {
+        return None;
+    };
+    let program = &state.program;
+    let resolutions = program.resolutions();
+    let index = program.krate.modules.iter().position(|module| {
+        let span = module.ast.span;
+        span.start <= offset && offset <= span.end
+    })?;
+    let from = *resolutions.module_defs.get(index)?;
+    // A module is named as a value by the constant an import is bound to,
+    // and as a scope by the same name.
+    let named = resolutions.res.get(&path.id).copied().or_else(|| {
+        let [segment] = path.segments.as_slice() else {
+            return None;
+        };
+        resolutions.lookup(from, Namespace::Type, segment.ident.name)
+    });
+    let scoped = match path.segments.as_slice() {
+        [segment] => resolutions.lookup(from, Namespace::Type, segment.ident.name),
+        _ => None,
+    };
+    let module = [named, scoped]
+        .into_iter()
+        .flatten()
+        .find_map(|res| match res {
+            Res::Def(DefKind::Mod, module) => Some(module),
+            _ => None,
+        })?;
+    Some(crate::use_completion::public_items(state, module, from))
+}
+
 /// The receiver of the placeholder member whose name starts at `offset`.
-fn placeholder_receiver(program: &Program, offset: usize) -> Option<NodeId> {
-    struct Finder {
+fn placeholder_receiver(program: &Program, offset: usize) -> Option<&Expr> {
+    struct Finder<'ast> {
         offset: usize,
-        found: Option<NodeId>,
+        found: Option<&'ast Expr>,
     }
-    impl<'ast> Visitor<'ast> for Finder {
+    impl<'ast> Visitor<'ast> for Finder<'ast> {
         fn visit_expr(&mut self, expr: &'ast Expr) {
             let at = |ident: &xur_span::Ident| {
                 ident.span.start == self.offset && ident.name.as_str() == PLACEHOLDER
             };
             match &expr.kind {
-                ExprKind::Field(base, ident) if at(ident) => self.found = Some(base.id),
+                ExprKind::Field(base, ident) if at(ident) => self.found = Some(base),
                 ExprKind::MethodCall(call) if at(&call.seg.ident) => {
-                    self.found = Some(call.receiver.id);
+                    self.found = Some(&call.receiver);
                 }
                 _ => {}
             }

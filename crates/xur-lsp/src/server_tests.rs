@@ -17,6 +17,7 @@ use tower_service::Service;
 use crate::Backend;
 
 mod positions;
+mod use_imports;
 mod workspace;
 
 /// A directory of script files that is removed when the test ends.
