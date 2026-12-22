@@ -1,5 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use facet::Facet;
 use hao_egui::Context;
@@ -10,6 +9,7 @@ use xur_runtime::{Raise, Registry, RunResult, RuntimeError, XurFn, XurStr};
 
 use xur_std::gui::{EguiCtx, Texture};
 
+use crate::stub::frame_bridge::{AlreadyRunning, FRAME_WAIT, FrameBridge};
 use crate::stub::il2cpp::XurUnityObject;
 
 #[derive(Facet)]
@@ -21,47 +21,17 @@ enum EguiError {
     UnknownKey(String),
 }
 
-struct Bridge {
-    mu: Mutex<BridgeState>,
-    cv: Condvar,
-    ready: AtomicBool,
-    frames: AtomicU64,
-}
+/// The overlay's frames, from Unity's main thread to the script's draw loop.
+static BRIDGE: FrameBridge<Context> = FrameBridge::new();
 
-struct BridgeState {
-    ctx: Option<Context>,
-    done: bool,
-    shutdown: bool,
-}
-
-impl Bridge {
-    fn new() -> Self {
-        Self {
-            mu: Mutex::new(BridgeState {
-                ctx: None,
-                done: false,
-                shutdown: false,
-            }),
-            cv: Condvar::new(),
-            ready: AtomicBool::new(false),
-            frames: AtomicU64::new(0),
-        }
-    }
-}
-
-static BRIDGE: OnceLock<Arc<Bridge>> = OnceLock::new();
-
-fn get_or_init_bridge() -> Arc<Bridge> {
-    Arc::clone(BRIDGE.get_or_init(|| Arc::new(Bridge::new())))
-}
+/// Whether `init` has hooked the overlay's frames up to [`BRIDGE`].
+static INITIALISED: AtomicBool = AtomicBool::new(false);
 
 fn init_early() {
-    let bridge = get_or_init_bridge();
-    let render_bridge = Arc::clone(&bridge);
-
-    let quit_bridge = Arc::clone(&bridge);
+    if INITIALISED.swap(true, Ordering::SeqCst) {
+        return;
+    }
     hao_il2cpp_unity::on_init(move |il2cpp| {
-        let quit_bridge = Arc::clone(&quit_bridge);
         let quit_result = il2cpp
             .class("UnityEngine.CoreModule", "UnityEngine", "Application")
             .and_then(|app| app.method("Quit", 1));
@@ -69,54 +39,26 @@ fn init_early() {
             let _ = quit.hook(
                 move |exit_code: i32, original: hao_il2cpp_runtime::Original<_, ()>| {
                     hao_il2cpp_unity::shutdown();
-                    {
-                        let mut state = quit_bridge.mu.lock().unwrap();
-                        state.shutdown = true;
-                        quit_bridge.cv.notify_all();
-                    }
+                    BRIDGE.shut_down();
                     original.call((exit_code,));
                 },
             );
         }
 
-        let wake_bridge = Arc::clone(&render_bridge);
-        hao_il2cpp_unity::dispatch::set_waker(move || {
-            wake_bridge.cv.notify_all();
-        });
+        // Unity draws on its main thread, so while that thread waits for the
+        // script it runs what the script queues for it.
+        hao_il2cpp_unity::dispatch::set_waker(|| BRIDGE.wake());
 
         hao_egui::on_egui(move |ctx| {
             if hao_il2cpp_unity::is_shutting_down() {
-                let mut state = render_bridge.mu.lock().unwrap();
-                if !state.shutdown {
-                    state.shutdown = true;
-                    render_bridge.cv.notify_all();
-                }
+                BRIDGE.shut_down();
                 return;
             }
-
-            render_bridge.frames.fetch_add(1, Ordering::Relaxed);
-
-            if !render_bridge.ready.load(Ordering::Relaxed) {
-                return;
-            }
-
-            {
-                let mut state = render_bridge.mu.lock().unwrap();
-                state.ctx = Some(ctx.clone());
-                state.done = false;
-                render_bridge.cv.notify_one();
-            }
-            {
-                let mut state = render_bridge.mu.lock().unwrap();
-                while !state.done {
-                    state = render_bridge.cv.wait(state).unwrap();
-                    if !state.done {
-                        drop(state);
-                        hao_il2cpp_unity::dispatch::drain_pending();
-                        state = render_bridge.mu.lock().unwrap();
-                    }
-                }
-            }
+            BRIDGE.offer(
+                ctx.clone(),
+                FRAME_WAIT,
+                hao_il2cpp_unity::dispatch::drain_pending,
+            );
         })?;
         Ok(())
     });
@@ -169,9 +111,7 @@ pub(crate) fn register(registry: &Registry) {
         #[cfg(feature = "overlay")]
         crate::stub::overlay::canvas::register_shapes(m);
 
-        m.function("frame_count", || -> i64 {
-            BRIDGE.get().map_or(0, |b| b.frames.load(Ordering::Relaxed)) as i64
-        });
+        m.function("frame_count", || -> i64 { BRIDGE.frame_count() as i64 });
 
         let mut ty = m.ty_existing::<EguiCtx>();
         ty.named_method("key", &["name"], |_ctx: &EguiCtx, name: XurStr| -> bool {
@@ -199,67 +139,60 @@ fn register_run(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
 
 /// Hand each frame's egui context to `draw` until the game shuts down.
 fn run_frames(draw: &XurFn<fn(EguiCtx)>) -> RunResult<()> {
-    let bridge = BRIDGE
-        .get()
-        .ok_or_else(|| RuntimeError::new("egui not initialised (call egui::init() in ctor)"))?;
-
-    bridge.ready.store(true, Ordering::Relaxed);
-
-    loop {
-        let ctx = {
-            let mut state = bridge.mu.lock().unwrap();
-            while state.ctx.is_none() && !state.shutdown {
-                state = bridge.cv.wait(state).unwrap();
-            }
-            if state.shutdown {
-                return Ok(());
-            }
-            state.ctx.take().unwrap()
-        };
-
-        if let Err(error) = draw.call(EguiCtx::from_ctx(&ctx)) {
-            let message = draw.describe_error(&error);
-            crate::log_error(format_args!("draw error: {message}"));
-            hao_egui::Window::new("xur error").show(&ctx, |ui| {
-                ui.colored_label(hao_egui::Color32::RED, format!("draw error: {message}"));
-            });
-        }
-
-        {
-            let mut state = bridge.mu.lock().unwrap();
-            state.done = true;
-            bridge.cv.notify_one();
-        }
+    if !INITIALISED.load(Ordering::SeqCst) {
+        return Err(RuntimeError::new(
+            "egui not initialised (call egui::init() in ctor)",
+        ));
     }
+    BRIDGE
+        .run(|ctx| {
+            if let Err(error) = draw.call(EguiCtx::from_ctx(ctx)) {
+                let message = draw.describe_error(&error);
+                crate::log_error(format_args!("draw error: {message}"));
+                hao_egui::Window::new("xur error").show(ctx, |ui| {
+                    ui.colored_label(hao_egui::Color32::RED, format!("draw error: {message}"));
+                });
+            }
+        })
+        .map_err(|AlreadyRunning| {
+            RuntimeError::new("egui::run is already running: a frame has one draw function")
+        })
 }
 
+/// The Unity key `name` names, in any letter case.
 fn parse_keycode(name: &str) -> Option<KeyCode> {
-    match name.to_ascii_lowercase().as_str() {
-        "f1" => Some(KeyCode::F1),
-        "f2" => Some(KeyCode::F2),
-        "f3" => Some(KeyCode::F3),
-        "f4" => Some(KeyCode::F4),
-        "f5" => Some(KeyCode::F5),
-        "f6" => Some(KeyCode::F6),
-        "escape" | "esc" => Some(KeyCode::ESCAPE),
-        "space" => Some(KeyCode::SPACE),
-        "tab" => Some(KeyCode::TAB),
-        "return" | "enter" => Some(KeyCode::RETURN),
-        "backspace" => Some(KeyCode::BACKSPACE),
-        "insert" | "ins" => Some(KeyCode::INSERT),
-        "delete" | "del" => Some(KeyCode::DELETE),
-        "home" => Some(KeyCode::HOME),
-        "end" => Some(KeyCode::END),
-        "left" => Some(KeyCode::LEFT),
-        "right" => Some(KeyCode::RIGHT),
-        "up" => Some(KeyCode::UP),
-        "down" => Some(KeyCode::DOWN),
-        "lshift" => Some(KeyCode::LEFT_SHIFT),
-        "rshift" => Some(KeyCode::RIGHT_SHIFT),
-        "lctrl" => Some(KeyCode::LEFT_CONTROL),
-        "rctrl" => Some(KeyCode::RIGHT_CONTROL),
-        "lalt" => Some(KeyCode::LEFT_ALT),
-        "ralt" => Some(KeyCode::RIGHT_ALT),
-        _ => None,
-    }
+    const KEYS: &[(&str, KeyCode)] = &[
+        ("f1", KeyCode::F1),
+        ("f2", KeyCode::F2),
+        ("f3", KeyCode::F3),
+        ("f4", KeyCode::F4),
+        ("f5", KeyCode::F5),
+        ("f6", KeyCode::F6),
+        ("escape", KeyCode::ESCAPE),
+        ("esc", KeyCode::ESCAPE),
+        ("space", KeyCode::SPACE),
+        ("tab", KeyCode::TAB),
+        ("return", KeyCode::RETURN),
+        ("enter", KeyCode::RETURN),
+        ("backspace", KeyCode::BACKSPACE),
+        ("insert", KeyCode::INSERT),
+        ("ins", KeyCode::INSERT),
+        ("delete", KeyCode::DELETE),
+        ("del", KeyCode::DELETE),
+        ("home", KeyCode::HOME),
+        ("end", KeyCode::END),
+        ("left", KeyCode::LEFT),
+        ("right", KeyCode::RIGHT),
+        ("up", KeyCode::UP),
+        ("down", KeyCode::DOWN),
+        ("lshift", KeyCode::LEFT_SHIFT),
+        ("rshift", KeyCode::RIGHT_SHIFT),
+        ("lctrl", KeyCode::LEFT_CONTROL),
+        ("rctrl", KeyCode::RIGHT_CONTROL),
+        ("lalt", KeyCode::LEFT_ALT),
+        ("ralt", KeyCode::RIGHT_ALT),
+    ];
+    KEYS.iter()
+        .find(|(known, _)| known.eq_ignore_ascii_case(name))
+        .map(|(_, code)| *code)
 }

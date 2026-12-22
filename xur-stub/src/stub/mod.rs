@@ -1,5 +1,7 @@
 #[cfg(feature = "hao-runtime")]
 mod coreclr;
+#[cfg(any(feature = "overlay", feature = "egui"))]
+mod frame_bridge;
 #[cfg(feature = "godot")]
 mod godot;
 #[cfg(feature = "hooking")]

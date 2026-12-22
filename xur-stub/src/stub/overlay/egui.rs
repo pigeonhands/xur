@@ -1,11 +1,12 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use facet::Facet;
 use runga::egui;
 use xur_runtime::{Raise, Registry, RunResult, RuntimeError, XurFn, XurStr};
 
 use xur_std::gui::EguiCtx;
+
+use crate::stub::frame_bridge::{AlreadyRunning, FRAME_WAIT, FrameBridge};
 
 #[derive(Facet)]
 #[repr(C)]
@@ -15,84 +16,57 @@ enum EguiError {
     NotInitialized,
 }
 
-struct Bridge {
-    mu: Mutex<BridgeState>,
-    cv: Condvar,
-    ready: AtomicBool,
-    frames: AtomicU64,
-}
+/// The overlay's frames, from its render thread to the script's draw loop.
+static BRIDGE: FrameBridge<egui::Context> = FrameBridge::new();
 
-struct BridgeState {
-    ctx: Option<egui::Context>,
-    done: bool,
-    shutdown: bool,
-}
-
-impl Bridge {
-    fn new() -> Self {
-        Self {
-            mu: Mutex::new(BridgeState {
-                ctx: None,
-                done: false,
-                shutdown: false,
-            }),
-            cv: Condvar::new(),
-            ready: AtomicBool::new(false),
-            frames: AtomicU64::new(0),
-        }
-    }
-}
-
-static BRIDGE: OnceLock<Arc<Bridge>> = OnceLock::new();
-
-fn get_or_init_bridge() -> Arc<Bridge> {
-    Arc::clone(BRIDGE.get_or_init(|| Arc::new(Bridge::new())))
-}
+/// Whether `init` has hooked the overlay's frames up to [`BRIDGE`].
+static INITIALISED: AtomicBool = AtomicBool::new(false);
 
 fn init_early() {
+    if INITIALISED.swap(true, Ordering::SeqCst) {
+        return;
+    }
     tracing::info!("overlay::egui: init_early called");
-    let bridge = get_or_init_bridge();
-    let render_bridge = Arc::clone(&bridge);
 
     let overlay = match runga::init() {
         Ok(overlay) => overlay,
         Err(e) => {
+            INITIALISED.store(false, Ordering::SeqCst);
             crate::log_error(format_args!("overlay::egui: runga::init failed: {e}"));
             return;
         }
     };
     let ui = overlay.set_ui(runga::EguiUi::new());
     ui.on_frame(move |ctx| {
-        let n = render_bridge.frames.fetch_add(1, Ordering::Relaxed);
-        if n == 0 {
+        if BRIDGE.frame_count() == 0 {
             tracing::info!("overlay: first frame from render thread");
         }
-        if n < 3 {
-            tracing::debug!(
-                "overlay: frame {n}, ready={}",
-                render_bridge.ready.load(Ordering::Relaxed)
-            );
-        }
-
-        if !render_bridge.ready.load(Ordering::Relaxed) {
-            return;
-        }
-
-        {
-            let mut state = render_bridge.mu.lock().unwrap();
-            state.ctx = Some(ctx.clone());
-            state.done = false;
-            render_bridge.cv.notify_one();
-        }
-        {
-            let mut state = render_bridge.mu.lock().unwrap();
-            while !state.done {
-                state = render_bridge.cv.wait(state).unwrap();
-            }
-        }
+        // The overlay's render thread is not known to be an engine's main
+        // thread, so it runs no engine queue while it waits.
+        BRIDGE.offer(ctx.clone(), FRAME_WAIT, || {});
     });
 
     tracing::info!("overlay::egui: init complete");
+}
+
+/// The egui key `name` names, in any letter case.
+fn key_named(name: &str) -> Option<egui::Key> {
+    const KEYS: &[(&str, egui::Key)] = &[
+        ("f1", egui::Key::F1),
+        ("f2", egui::Key::F2),
+        ("f3", egui::Key::F3),
+        ("f4", egui::Key::F4),
+        ("f5", egui::Key::F5),
+        ("escape", egui::Key::Escape),
+        ("esc", egui::Key::Escape),
+        ("space", egui::Key::Space),
+        ("tab", egui::Key::Tab),
+        ("return", egui::Key::Enter),
+        ("enter", egui::Key::Enter),
+    ];
+    KEYS.iter()
+        .find(|(known, _)| known.eq_ignore_ascii_case(name))
+        .map(|(_, key)| *key)
 }
 
 pub(crate) fn register(registry: &Registry) {
@@ -119,25 +93,12 @@ pub(crate) fn register(registry: &Registry) {
 
         register_run(m);
 
-        m.function("frame_count", || -> i64 {
-            BRIDGE.get().map_or(0, |b| b.frames.load(Ordering::Relaxed)) as i64
-        });
+        m.function("frame_count", || -> i64 { BRIDGE.frame_count() as i64 });
 
         let mut ty = m.ty_existing::<EguiCtx>();
         ty.named_method("key", &["name"], |ctx: &EguiCtx, name: XurStr| -> bool {
-            ctx.ctx()
-                .input(|i| match name.to_ascii_lowercase().as_str() {
-                    "f1" => i.key_down(egui::Key::F1),
-                    "f2" => i.key_down(egui::Key::F2),
-                    "f3" => i.key_down(egui::Key::F3),
-                    "f4" => i.key_down(egui::Key::F4),
-                    "f5" => i.key_down(egui::Key::F5),
-                    "escape" | "esc" => i.key_down(egui::Key::Escape),
-                    "space" => i.key_down(egui::Key::Space),
-                    "tab" => i.key_down(egui::Key::Tab),
-                    "return" | "enter" => i.key_down(egui::Key::Enter),
-                    _ => false,
-                })
+            // A name that is no key is a key that is not down.
+            key_named(&name).is_some_and(|key| ctx.ctx().input(|input| input.key_down(key)))
         });
     });
 }
@@ -151,45 +112,24 @@ fn register_run(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
 /// Hand each frame's egui context to the script until the overlay shuts down:
 /// first the `overlay::draw` shapes (under the windows), then `draw`.
 fn run_frames(draw: &XurFn<fn(EguiCtx)>) -> RunResult<()> {
-    let bridge = BRIDGE
-        .get()
-        .ok_or_else(|| RuntimeError::new("egui not initialised (call egui::init() in ctor)"))?;
-
-    tracing::info!("overlay::egui: run() called, marking ready");
-    bridge.ready.store(true, Ordering::Relaxed);
-
-    let mut frame_n = 0u64;
-    loop {
-        let ctx = {
-            let mut state = bridge.mu.lock().unwrap();
-            while state.ctx.is_none() && !state.shutdown {
-                state = bridge.cv.wait(state).unwrap();
-            }
-            if state.shutdown {
-                tracing::info!("overlay::egui: shutdown received");
-                return Ok(());
-            }
-            state.ctx.take().unwrap()
-        };
-
-        if frame_n == 0 {
-            tracing::info!("overlay::egui: first draw dispatch to script");
-        }
-        frame_n += 1;
-
-        if let Err(message) = super::canvas::run_draw(&ctx) {
-            show_script_error(&ctx, "overlay draw error", &message);
-        }
-        if let Err(error) = draw.call(EguiCtx::from_ctx(&ctx)) {
-            show_script_error(&ctx, "draw error", &draw.describe_error(&error));
-        }
-
-        {
-            let mut state = bridge.mu.lock().unwrap();
-            state.done = true;
-            bridge.cv.notify_one();
-        }
+    if !INITIALISED.load(Ordering::SeqCst) {
+        return Err(RuntimeError::new(
+            "egui not initialised (call egui::init() in ctor)",
+        ));
     }
+    tracing::info!("overlay::egui: run() called");
+    BRIDGE
+        .run(|ctx| {
+            if let Err(message) = super::canvas::run_draw(ctx) {
+                show_script_error(ctx, "overlay draw error", &message);
+            }
+            if let Err(error) = draw.call(EguiCtx::from_ctx(ctx)) {
+                show_script_error(ctx, "draw error", &draw.describe_error(&error));
+            }
+        })
+        .map_err(|AlreadyRunning| {
+            RuntimeError::new("egui::run is already running: a frame has one draw function")
+        })
 }
 
 /// Log a script error and show it in an egui window on the overlay.
@@ -198,4 +138,19 @@ fn show_script_error(ctx: &egui::Context, what: &str, message: &str) {
     egui::Window::new("xur error").show(ctx, |ui| {
         ui.colored_label(egui::Color32::RED, format!("{what}: {message}"));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_name_is_matched_in_any_case() {
+        assert_eq!(key_named("F1"), Some(egui::Key::F1));
+        assert_eq!(key_named("Esc"), Some(egui::Key::Escape));
+        assert_eq!(key_named("ENTER"), Some(egui::Key::Enter));
+        assert_eq!(key_named("return"), Some(egui::Key::Enter));
+        assert_eq!(key_named("f12"), None);
+        assert_eq!(key_named(""), None);
+    }
 }

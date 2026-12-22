@@ -20,33 +20,27 @@ type CanvasDraw = XurFn<fn(Canvas)>;
 /// The script's draw function, from `draw`: run each frame by `egui::run`.
 static DRAW: Mutex<Option<CanvasDraw>> = Mutex::new(None);
 
-/// What a draw function paints with: the frame's egui context, valid only
-/// during the call. Shapes go on egui's background layer, under every window.
-/// Positions and sizes are in points, which the overlay's scale applies to.
+/// What a draw function paints with: a handle to the frame's egui context.
+/// Shapes go on egui's background layer, under every window, and land in the
+/// frame only during the draw call; a canvas a script kept and paints with
+/// later is harmless. Positions and sizes are in points, which the overlay's
+/// scale applies to.
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub(crate) struct Canvas(usize);
-
-// SAFETY: a Canvas only points at the frame's egui::Context while the render
-// thread waits for the script (see the module docs); egui::Context is itself
-// Send + Sync.
-unsafe impl Send for Canvas {}
-unsafe impl Sync for Canvas {}
+pub(crate) struct Canvas(egui::Context);
 
 impl Canvas {
     pub(crate) fn new(ctx: &egui::Context) -> Self {
-        Self(ctx as *const egui::Context as usize)
+        // A context is a shared handle: the clone is the same context.
+        Self(ctx.clone())
     }
 
     fn painter(&self) -> egui::Painter {
-        // SAFETY: see the Send impl; the context outlives the draw call.
-        let ctx = unsafe { &*(self.0 as *const egui::Context) };
-        ctx.layer_painter(egui::LayerId::background())
+        self.0.layer_painter(egui::LayerId::background())
     }
 
     fn screen(&self) -> egui::Rect {
-        // SAFETY: as in `painter`.
-        unsafe { &*(self.0 as *const egui::Context) }.content_rect()
+        self.0.content_rect()
     }
 }
 
@@ -234,4 +228,23 @@ pub(super) fn run_draw(ctx: &egui::Context) -> Result<(), String> {
     };
     draw.call(Canvas::new(ctx))
         .map_err(|error| draw.describe_error(&error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_canvas_outlives_the_context_it_was_made_from() {
+        let canvas = {
+            let frame_context = egui::Context::default();
+            Canvas::new(&frame_context)
+        };
+        // The frame's own handle is gone; the canvas still has the context.
+        let screen = canvas.screen();
+        assert!(screen.width() >= 0.0);
+        canvas
+            .painter()
+            .rect_filled(rect(0.0, 0.0, 4.0, 4.0), 0.0, egui::Color32::RED);
+    }
 }
