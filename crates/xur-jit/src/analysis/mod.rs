@@ -346,6 +346,16 @@ pub(crate) fn analyze_with_captures(
                     if lt == NativeTy::Unit && !matches!(op, BinOpKind::Eq | BinOpKind::Ne) {
                         return Err(Reject::UnitOp(variant_name(op)));
                     }
+                    // A bool has `==`, `!=`, `&&` and `||` only: the others
+                    // raise, which the interpreter does with its own error.
+                    if lt == NativeTy::Bool
+                        && !matches!(
+                            op,
+                            BinOpKind::Eq | BinOpKind::Ne | BinOpKind::And | BinOpKind::Or
+                        )
+                    {
+                        return Err(Reject::BoolOp(variant_name(op)));
+                    }
                     if lt.is_float() && !float_binop_ok(*op) {
                         return Err(Reject::FloatOp(variant_name(op)));
                     }
@@ -357,8 +367,16 @@ pub(crate) fn analyze_with_captures(
                 }
                 InstKind::Unary { op, src, .. } => {
                     // `~`/`!` are int-only; `-` works on either.
-                    if matches!(op, UnOp::BitNot | UnOp::Not) && types[src.0 as usize].is_float() {
+                    let operand = types[src.0 as usize];
+                    if matches!(op, UnOp::BitNot | UnOp::Not) && operand.is_float() {
                         return Err(Reject::FloatOp(variant_name(op)));
+                    }
+                    // A bool has `!` only, and `()` no unary operator.
+                    if operand == NativeTy::Bool && !matches!(op, UnOp::Not) {
+                        return Err(Reject::BoolOp(variant_name(op)));
+                    }
+                    if operand == NativeTy::Unit {
+                        return Err(Reject::UnitOp(variant_name(op)));
                     }
                 }
                 InstKind::Field { base, .. } => {
@@ -449,7 +467,27 @@ pub(crate) fn analyze_with_captures(
                         return Err(Reject::Coercion);
                     }
                 }
-                _ => {}
+                // Nothing here constrains an operand's native type: each
+                // takes its operands as whatever they are held as.
+                InstKind::Const { .. }
+                | InstKind::Copy { .. }
+                | InstKind::Def { .. }
+                | InstKind::CallStatic { .. }
+                | InstKind::MethodCall { .. }
+                | InstKind::Tuple { .. }
+                | InstKind::List { .. }
+                | InstKind::Map { .. }
+                | InstKind::Adt { .. }
+                | InstKind::Closure { .. }
+                | InstKind::RecordLit { .. }
+                | InstKind::Record { .. }
+                | InstKind::TyParamCall { .. }
+                | InstKind::TypeLiteral { .. }
+                | InstKind::Deref { .. }
+                | InstKind::Error { .. } => {}
+                // The range and the iterator of a folded `for` loop: its
+                // bounds were checked when the loop was recognised.
+                InstKind::IterStart { .. } | InstKind::Range { .. } => {}
             }
         }
         // A fused compare-branch is a comparison: its operands must share a

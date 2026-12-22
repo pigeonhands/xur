@@ -927,6 +927,62 @@ file turn this off program-wide (imported modules included):
 cargo build --release -p xur --features jit
 ```
 
+A build without the feature has no JIT: `#[jit(...)]` is accepted and every
+function is interpreted. An embedder asks with `Vm::jit_available()`, which
+says why not when the answer is no (no feature, `#![disable_jit]`, or a VM
+with an instruction budget, which compiled code does not count against), and
+chooses with `Vm::set_jit_mode(JitMode::Off | ExplicitOnly | Adaptive {
+call_threshold })`. Calls are counted per VM, so a function the host calls
+often gets hot like one the script calls.
+
+Compiled code behaves as interpreted code does: an error has the same message,
+kind and place, `InterruptHandle` stops a compiled loop, and a panic in a
+native function unwinds to the embedder.
+
+`xur debug jit <file>` prints what the JIT would do with each function, without
+running the program (`--fn <path>` for one function, `--ir` to also print the
+code it generates); `xur run --jit-events` prints each decision as it is made.
+A function stays interpreted for one of these reasons, shown here as they are
+printed (with example names):
+
+- it is a closure body: closures are compiled on their own, once hot.
+- its parameter types don't match its parameters
+- parameter 0 has no type the JIT can hold
+- it has no body
+- `Next` control flow isn't supported: the way a block ends.
+- the `Deref` instruction isn't supported: an operation with no native form
+  yet (pointer reads among them).
+- register r1 is used as both i64 and f64: one variable holds values of two
+  native types; declare its type, or use two variables.
+- the result of `f` has no type the JIT can hold
+- an operator mixes i64 and f64 operands
+- `BitAnd` on floats isn't supported
+- the literal 300 doesn't fit its type `u8`
+- `Add` on `()` isn't supported
+- `Lt` on bools isn't supported: a bool has `==`, `!=`, `&&`, `||` and `!`;
+  the interpreter raises the error for the others.
+- a field read on a native scalar: likewise an index read, a pattern or a loop
+  over a number; the interpreter raises the error.
+- an `as` that builds a new heap value: `xs as [u8]`.
+- a type conversion the JIT doesn't model
+- a range bound that isn't a native integer
+- a range loop over non-i64 values
+- more than 64 heap values: live at once in one function.
+- register r1 holds a heap value the JIT can't own
+- an `as` cast from f64: or from a bool or a heap value.
+- input r1 holds an untyped integer used as u8
+- it returns an untyped integer on some paths only
+- it holds the result of `f` as another type than that returns: the two are
+  compiled together and disagree; give `f` a `-> T`.
+- it is generic and builds a closure
+
+An integer literal above `i64::MAX` is one of the unsupported instructions.
+Compiled code holds each number at one fixed type. Where nothing declares
+what a collection holds (`fn sum(xs)`), a value of another width than the
+code was compiled for raises a type error that says so, where the interpreter
+would compute at the value's own width: declare the type (`xs: [u8]`) or mark
+the function `#[jit(never)]`.
+
 The JIT compiles a numeric kernel to native code and falls back to the
 interpreter for everything else: integer arithmetic (`+ - * / %`), bitwise ops
 and shifts, `f64` arithmetic and comparisons, control flow (loops, branches),

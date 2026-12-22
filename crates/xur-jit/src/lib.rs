@@ -36,8 +36,15 @@
 //! with as one more argument, and stores those captures back into it on
 //! every exit (an error included), for the caller to write back.
 //!
-//! See [`analysis`] for the kernel/type check
-//! and [`codegen`] for the two-entry (wrapper + inner) codegen and the
+//! [`JitOptions`] sets the optimisation level and the size of a group.
+//! [`Jit::explain`] gives the verdict on a function and those it calls
+//! without compiling anything, and [`Jit::set_ir_sink`] hands out the IR of
+//! each function that is compiled. An error compiled code raises is built by
+//! the VM (see [`Raised`]) and placed at the instruction that failed, so it
+//! reads as the interpreter's.
+//!
+//! See `analysis` for the kernel/type check
+//! and `codegen` for the two-entry (wrapper + inner) codegen and the
 //! runtime-helper ABI ([`Helper`]).
 
 mod abi;

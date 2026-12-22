@@ -39,6 +39,16 @@ Build `xur` with the `jit` feature and run them:
 
 Both halves of each pair print the same result; only the time differs.
 
+`bench.sh` sets `XUR_JIT=off`, which turns off only the adaptive JIT: the
+`_interp` scripts stay interpreted and the `_jit` ones, marked
+`#[jit(always)]`, still compile. A `xur` built without `--features jit` has
+no JIT at all and runs both halves of a pair at the same speed.
+
+The code is generated at Cranelift's `speed` optimisation level. Against its
+unoptimised level that is about 3x on `mod`, 4.7x on `cast` and 25% on `loop`
+and `for` (best of five runs each, on a machine busy with other work); the
+cases bound by calls into the VM do not move.
+
 ## Result (this machine, release built with thin LTO)
 
 | case   | iters/arg | JIT (native) | interpreter | speedup |

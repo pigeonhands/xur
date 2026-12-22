@@ -1,7 +1,7 @@
 // Recursive Fibonacci — stresses function-call overhead. `#[jit(always)]`
-// compiles it: the recursive calls run through a native trampoline that reuses
-// the VM's dispatch, so there is no interpreter loop per call. Bit-for-bit
-// identical to `fib_interp.xur`.
+// compiles it: the recursive calls are direct native calls, with no
+// interpreter loop and no VM dispatch per call. Otherwise identical to
+// `fib_interp.xur`.
 #[jit(always)]
 fn fib(n: i64) -> i64 {
     if n < 2 { n } else { fib(n - 1) + fib(n - 2) }

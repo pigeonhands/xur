@@ -332,3 +332,35 @@ differential!(
         std::io::println("{} {} {} {}", show(g(n)), g(n) + small, show(h(n)), sizes);
     }"#
 );
+
+// ---- operators a bool does not have ---------------------------------------
+
+differential!(
+    negating_a_bool_raises,
+    [],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(a: bool) -> bool { -a }
+    fn main() { std::io::println("{}", f(true)); }"#
+);
+
+differential!(
+    ordering_bools_raises,
+    [],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(a: bool, b: bool) -> bool { a < b }
+    fn main() { std::io::println("{}", f(false, true)); }"#
+);
+
+differential!(
+    adding_bools_raises,
+    [],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(a: bool, b: bool) -> bool { a + b }
+    fn main() { std::io::println("{}", f(false, true)); }"#
+);

@@ -261,16 +261,16 @@ pub enum Helper {
     BuildRange,
     /// A dynamic call `callee(args)` with a native result. The callee is the
     /// first marshalled cell, the arguments follow; the VM's `call_value`
-    /// dispatches (closure/fn/ctor/native). Result and raise as [`MethodCall`].
+    /// dispatches (closure/fn/ctor/native). Result and raise as [`Helper::MethodCall`].
     /// `(interp, args, kinds, n, result, result_kind, out)`.
     #[strum(serialize = "xur_jit_call_dynamic")]
     CallDynamic,
-    /// Like [`CallDynamic`] but the result is an owned heap value, moved into
-    /// spill slot `*slot` (bit `bit` of `*mask` set), as [`MethodCallHeap`].
+    /// Like [`Helper::CallDynamic`] but the result is an owned heap value, moved into
+    /// spill slot `*slot` (bit `bit` of `*mask` set), as [`Helper::MethodCallHeap`].
     /// `(interp, args, kinds, n, slot, mask, bit, out)`.
     #[strum(serialize = "xur_jit_call_dynamic_heap")]
     CallDynamicHeap,
-    /// Like [`Call`] but the result is an owned heap value, moved into spill
+    /// Like [`Helper::Call`] but the result is an owned heap value, moved into spill
     /// slot `*slot` (bit `bit` of `*mask` set). `(interp, def, args, n, kinds,
     /// slot, mask, bit, out) -> ok`.
     #[strum(serialize = "xur_jit_call_heap")]
@@ -293,7 +293,7 @@ pub enum Helper {
     /// item is not of that kind. `(iter, result, result_kind, out)`.
     #[strum(serialize = "xur_jit_iter_next")]
     IterNext,
-    /// Like [`IterNext`] but the item is an owned heap value: on a next value it
+    /// Like [`Helper::IterNext`] but the item is an owned heap value: on a next value it
     /// is stored into spill slot `*slot` (bit `bit` of `*mask` set) and returns
     /// 1, else returns 0 leaving the slot untouched; 2 with the error in
     /// `*out` if advancing failed. `(iter, slot, mask, bit, out)`.

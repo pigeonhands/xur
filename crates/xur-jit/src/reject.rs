@@ -41,6 +41,8 @@ pub enum Reject {
     LiteralOutOfRange { value: i64, ty: &'static str },
     /// An operator other than `==`/`!=` on `()`.
     UnitOp(String),
+    /// An operator a bool does not have (`-a`, `a < b`, `a + b`).
+    BoolOp(String),
     /// A field, index or pattern read on a native scalar, which has no fields.
     ScalarBase(&'static str),
     /// An `as` that builds a new heap value (e.g. `xs as [u8]`).
@@ -107,6 +109,7 @@ impl fmt::Display for Reject {
                 write!(f, "the literal {value} doesn't fit its type `{ty}`")
             }
             Reject::UnitOp(op) => write!(f, "`{op}` on `()` isn't supported"),
+            Reject::BoolOp(op) => write!(f, "`{op}` on bools isn't supported"),
             Reject::ScalarBase(what) => write!(f, "{what} on a native scalar"),
             Reject::HeapCoercion => f.write_str("an `as` that builds a new heap value"),
             Reject::Coercion => f.write_str("a type conversion the JIT doesn't model"),
@@ -140,4 +143,115 @@ pub(crate) fn variant_name(value: &impl fmt::Debug) -> String {
         .next()
         .unwrap_or_default()
         .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How many reasons there are; [`position`] numbers them.
+    const REASONS: usize = 25;
+
+    /// A number for each reason, so that a new one cannot be added without
+    /// this test learning of it.
+    fn position(reason: &Reject) -> usize {
+        match reason {
+            Reject::Closure => 0,
+            Reject::ParamCount => 1,
+            Reject::UntypedParam { .. } => 2,
+            Reject::NoBody => 3,
+            Reject::Terminator(..) => 4,
+            Reject::Instruction(..) => 5,
+            Reject::TypeConflict { .. } => 6,
+            Reject::UntypedCallResult { .. } => 7,
+            Reject::MixedOperands { .. } => 8,
+            Reject::FloatOp(..) => 9,
+            Reject::LiteralOutOfRange { .. } => 10,
+            Reject::UnitOp(..) => 11,
+            Reject::BoolOp(..) => 12,
+            Reject::ScalarBase(..) => 13,
+            Reject::HeapCoercion => 14,
+            Reject::Coercion => 15,
+            Reject::RangeBound => 16,
+            Reject::RangeLoopType => 17,
+            Reject::TooManyHeapValues => 18,
+            Reject::UnownedHeapValue { .. } => 19,
+            Reject::CastSource(..) => 20,
+            Reject::UntypedIntInput { .. } => 21,
+            Reject::MixedIntReturn => 22,
+            Reject::CallResultMismatch { .. } => 23,
+            Reject::GenericClosure => 24,
+        }
+    }
+
+    /// One of each reason, with example names where a reason carries one.
+    fn one_of_each() -> Vec<Reject> {
+        vec![
+            Reject::Closure,
+            Reject::ParamCount,
+            Reject::UntypedParam { index: 0 },
+            Reject::NoBody,
+            Reject::Terminator("Next".to_owned()),
+            Reject::Instruction("Deref".to_owned()),
+            Reject::TypeConflict {
+                register: 1,
+                first: "i64",
+                second: "f64",
+            },
+            Reject::UntypedCallResult {
+                callee: "f".to_owned(),
+            },
+            Reject::MixedOperands {
+                lhs: "i64",
+                rhs: "f64",
+            },
+            Reject::FloatOp("BitAnd".to_owned()),
+            Reject::LiteralOutOfRange {
+                value: 300,
+                ty: "u8",
+            },
+            Reject::UnitOp("Add".to_owned()),
+            Reject::BoolOp("Lt".to_owned()),
+            Reject::ScalarBase("a field read"),
+            Reject::HeapCoercion,
+            Reject::Coercion,
+            Reject::RangeBound,
+            Reject::RangeLoopType,
+            Reject::TooManyHeapValues,
+            Reject::UnownedHeapValue { register: 1 },
+            Reject::CastSource("f64"),
+            Reject::UntypedIntInput {
+                register: 1,
+                ty: "u8",
+            },
+            Reject::MixedIntReturn,
+            Reject::CallResultMismatch {
+                callee: "f".to_owned(),
+            },
+            Reject::GenericClosure,
+        ]
+    }
+
+    /// The README lists every reason a function stays interpreted, worded as
+    /// the JIT reports it.
+    #[test]
+    fn the_readme_lists_every_reason() {
+        let readme = include_str!("../../../README.md");
+        let reasons = one_of_each();
+        let mut listed = [false; REASONS];
+        for reason in &reasons {
+            listed[position(reason)] = true;
+            let line = format!("- {reason}");
+            assert!(
+                readme
+                    .lines()
+                    .any(|readme_line| readme_line.starts_with(&line)),
+                "the README's list of what stays interpreted lacks:\n{line}"
+            );
+        }
+        assert!(
+            listed.iter().all(|listed| *listed),
+            "a reason has no example"
+        );
+    }
 }
