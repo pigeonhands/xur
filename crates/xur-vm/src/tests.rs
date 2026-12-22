@@ -18,6 +18,7 @@ mod cycles;
 mod error_kinds;
 mod imports;
 mod int_literals;
+mod operand_order;
 mod poisoned_locks;
 mod repr_casts;
 mod try_operator;

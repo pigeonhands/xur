@@ -5,6 +5,7 @@
 //! need no up-front work.
 
 mod expr;
+mod operands;
 mod pat;
 mod place;
 

@@ -54,7 +54,7 @@ impl Lowerer<'_> {
             ExprKind::Paren(inner) => self.expr(inner),
             ExprKind::Tuple(items) if items.is_empty() => self.unit(span),
             ExprKind::Tuple(items) => {
-                let items = self.exprs(items);
+                let items = self.operands(items);
                 let dst = self.new_reg();
                 self.emit(InstKind::Tuple { dst, items }, span);
                 dst
@@ -62,9 +62,11 @@ impl Lowerer<'_> {
             ExprKind::List(items) => self.list(items, None, span),
             ExprKind::Map(pairs) => {
                 let mut entries = Vec::with_capacity(pairs.len() * 2);
-                for (key, value) in pairs {
-                    entries.push(self.expr(key));
-                    entries.push(self.expr(value));
+                let operands: Vec<&Expr> =
+                    pairs.iter().flat_map(|(key, value)| [key, value]).collect();
+                for (index, &operand) in operands.iter().enumerate() {
+                    let later = operands[index + 1..].iter().copied();
+                    entries.push(self.operand_before(operand, later));
                 }
                 let dst = self.new_reg();
                 self.emit(InstKind::Map { dst, entries }, span);
@@ -79,7 +81,7 @@ impl Lowerer<'_> {
             ExprKind::Binary(op, lhs, rhs) => match op.kind {
                 BinOpKind::And | BinOpKind::Or => self.short_circuit(op.kind, lhs, rhs, span),
                 kind => {
-                    let lhs = self.expr(lhs);
+                    let lhs = self.operand_before(lhs, [&**rhs]);
                     let rhs = self.expr(rhs);
                     let dst = self.new_reg();
                     self.emit(
@@ -97,7 +99,9 @@ impl Lowerer<'_> {
             ExprKind::Assign(place, value, _) => self.assign(place, value, span),
             ExprKind::AssignOp(op, place, value) => self.assign_op(*op, place, value, span),
             ExprKind::Range(start, end, limits) => {
-                let start = start.as_deref().map(|start| self.expr(start));
+                let start = start
+                    .as_deref()
+                    .map(|start| self.operand_before(start, end.as_deref()));
                 let end = end.as_deref().map(|end| self.expr(end));
                 let dst = self.new_reg();
                 let inclusive = *limits == RangeLimits::Closed;
@@ -117,15 +121,19 @@ impl Lowerer<'_> {
             ExprKind::Record(fields) => {
                 let fields: Vec<_> = fields
                     .iter()
-                    .map(|f| (f.ident.name, self.expr(&f.expr)))
+                    .enumerate()
+                    .map(|(index, field)| {
+                        let later = fields[index + 1..].iter().map(|field| &field.expr);
+                        (field.ident.name, self.operand_before(&field.expr, later))
+                    })
                     .collect();
                 let dst = self.new_reg();
                 self.emit(InstKind::RecordLit { dst, fields }, span);
                 dst
             }
             ExprKind::MethodCall(call) => {
-                let receiver = self.expr(&call.receiver);
-                let args = self.exprs(&call.args);
+                let receiver = self.operand_before(&call.receiver, &call.args);
+                let args = self.operands(&call.args);
                 let dst = self.new_reg();
                 let method = call.seg.ident.name;
                 let type_args = call
@@ -161,7 +169,7 @@ impl Lowerer<'_> {
                 dst
             }
             ExprKind::Index(base, index) => {
-                let base = self.expr(base);
+                let base = self.operand_before(base, [&**index]);
                 let index = self.expr(index);
                 let dst = self.new_reg();
                 self.emit(InstKind::Index { dst, base, index }, span);
@@ -268,10 +276,6 @@ impl Lowerer<'_> {
             }
             ExprKind::Err => self.error("invalid expression", span),
         }
-    }
-
-    fn exprs(&mut self, exprs: &[Expr]) -> Vec<Reg> {
-        exprs.iter().map(|expr| self.expr(expr)).collect()
     }
 
     /// A path in value position.
@@ -458,10 +462,12 @@ impl Lowerer<'_> {
             let fields = args
                 .iter()
                 .zip(declared)
-                .map(|(arg, field)| {
+                .enumerate()
+                .map(|(index, (arg, field))| {
                     let ty = self.rt_type(&field.ty);
                     let value = self.expr_typed(arg, ty.as_ref());
-                    self.checked(value, ty, arg.span)
+                    let value = self.checked(value, ty, arg.span);
+                    self.keep_through(arg, value, &args[index + 1..])
                 })
                 .collect();
             let dst = self.new_reg();
@@ -473,7 +479,7 @@ impl Lowerer<'_> {
                 self.resolutions.res.get(&path.id)
         {
             let variant = Some(self.resolutions.defs.get(def).name);
-            let fields = RecordFields::Positional(self.exprs(args));
+            let fields = RecordFields::Positional(self.operands(args));
             return self.record(ty, variant, fields, span);
         }
         if let ExprKind::Path(path) = &callee.kind
@@ -484,7 +490,7 @@ impl Lowerer<'_> {
                 .iter()
                 .position(|&p| p == param)
                 .expect("type param resolved but not in scope") as u32;
-            let args = self.exprs(args);
+            let args = self.operands(args);
             let dst = self.new_reg();
             self.emit(
                 InstKind::TyParamCall {
@@ -543,7 +549,8 @@ impl Lowerer<'_> {
                 .enumerate()
                 .map(|(i, arg)| {
                     let ty = params.get(i).cloned().flatten();
-                    self.expr_typed(arg, ty.as_ref())
+                    let value = self.expr_typed(arg, ty.as_ref());
+                    self.keep_through(arg, value, &args[i + 1..])
                 })
                 .collect();
             let dst = self.new_reg();
@@ -558,8 +565,8 @@ impl Lowerer<'_> {
             );
             return dst;
         }
-        let callee = self.expr(callee);
-        let args = self.exprs(args);
+        let callee = self.operand_before(callee, args);
+        let args = self.operands(args);
         let dst = self.new_reg();
         self.emit(
             InstKind::Call {
@@ -598,7 +605,11 @@ impl Lowerer<'_> {
     fn list(&mut self, literals: &[Expr], elem: Option<&RtType>, span: Span) -> Reg {
         let items: Vec<Reg> = literals
             .iter()
-            .map(|item| self.expr_typed(item, elem))
+            .enumerate()
+            .map(|(index, item)| {
+                let reg = self.expr_typed(item, elem);
+                self.keep_through(item, reg, &literals[index + 1..])
+            })
             .collect();
         let elem = match elem {
             Some(elem) => LitElem::Written(elem.clone()),
@@ -778,7 +789,11 @@ impl Lowerer<'_> {
                 let fields = literal
                     .fields
                     .iter()
-                    .map(|field| (field.ident.name, self.expr(&field.expr)))
+                    .enumerate()
+                    .map(|(index, field)| {
+                        let later = literal.fields[index + 1..].iter().map(|field| &field.expr);
+                        (field.ident.name, self.operand_before(&field.expr, later))
+                    })
                     .collect();
                 return self.record(ty, variant, RecordFields::Named(fields), span);
             }
@@ -792,7 +807,7 @@ impl Lowerer<'_> {
             return self.error("this has no named fields; use `Name(...)`", span);
         };
         let mut values: Vec<Option<Reg>> = vec![None; declared.len()];
-        for field in &literal.fields {
+        for (position, field) in literal.fields.iter().enumerate() {
             let name = field.ident.name;
             let Some(index) = declared
                 .iter()
@@ -806,7 +821,11 @@ impl Lowerer<'_> {
             }
             let ty = self.rt_type(&declared[index].ty);
             let value = self.expr_typed(&field.expr, ty.as_ref());
-            values[index] = Some(self.checked(value, ty, field.span));
+            let value = self.checked(value, ty, field.span);
+            let later = literal.fields[position + 1..]
+                .iter()
+                .map(|field| &field.expr);
+            values[index] = Some(self.keep_through(&field.expr, value, later));
         }
         let missing: Vec<_> = declared
             .iter()
@@ -995,7 +1014,7 @@ impl Lowerer<'_> {
                     | BinOpKind::Ge
             )
         {
-            let lhs = self.expr(lhs);
+            let lhs = self.operand_before(lhs, [&**rhs]);
             let rhs = self.expr(rhs);
             self.terminate(
                 Terminator::BranchCmp {
