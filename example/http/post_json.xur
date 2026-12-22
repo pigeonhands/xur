@@ -19,6 +19,10 @@ fn main() -> Result<()> {
         .send()?;
 
     io::println("status: {}", resp.status());
+    if !resp.is_success() {
+        io::println("rejected: {} {}", resp.status(), resp.status_text());
+        return Ok(());
+    }
 
     let body = resp.json()?;
     io::println("data:   {}", body.data);

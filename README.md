@@ -296,7 +296,7 @@ modules are lazy: they are only built if a program uses them.
 | `std::fs`      | `read_to_string`, `read`, `write`, `write_bytes`, `exists`, `remove`, `read_dir`, `create_dir_all`, `File` |
 | `std::path`    | `join`, `parent`, `file_name`, `stem`, `extension`, `is_dir`, `is_file`, `exists`, `absolute` |
 | `std::net`     | `TcpListener`, `TcpStream`, `UdpSocket`, `UnixListener`, `UnixStream`   |
-| `std::http`    | `get`, `post`, `put`, `patch`, `delete`; `Response` with `status`, `text`, `json`, `headers` |
+| `std::http`    | `get`, `post`, `put`, `patch`, `delete`; `Response` with `status`, `is_success`, `text`, `json`, `headers` (an error status is a `Response`, not an `Err`) |
 | `std::json`    | `parse(text)`, `stringify(value)`                                        |
 | `std::regex`   | `Regex` with `is_match`, `find`, `find_all`, `captures`, `replace`, `split` |
 | `std::thread`  | `spawn`, `sleep`, `JoinHandle::join`                                     |

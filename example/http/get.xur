@@ -13,6 +13,12 @@ use std::io;
 fn main() -> Result<()> {
     let resp = http::get("https://httpbin.org/get")?;
     io::println("status: {}", resp.status());
+    // An error status is still a response (`?` above only catches a request
+    // that got none), so check it before reading the body.
+    if !resp.is_success() {
+        io::println("the server said: {}", resp.text());
+        return Ok(());
+    }
     io::println("url:    {}", resp.url());
 
     let body = resp.json()?;

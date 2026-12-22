@@ -116,6 +116,8 @@ pub(crate) fn register(registry: &Registry) {
         module
             .ty::<Response>()
             .method("status", |r: &Response| r.status as i64)
+            // Whether the status is a success (200 to 299).
+            .method("is_success", |r: &Response| (200..300).contains(&r.status))
             .method("status_text", |r: &Response| r.status_text.clone())
             .method("url", |r: &Response| r.url.clone())
             .method("text", |r: &Response| {
@@ -319,13 +321,10 @@ fn execute_request(rb: &RequestBuilder) -> RunResult<Response> {
         body: uses_body.then(|| rb.body.clone().unwrap_or_default()),
         timeout_secs: rb.timeout_secs.unwrap_or(30),
     };
+    // Any status is a response: a 404 or a 500 comes back with its body and
+    // headers, for the script to read. Only a request that got no response
+    // (a network failure, a timeout) is an error.
     let resp = transport::send(&request).map_err(RuntimeError::new)?;
-    if resp.status >= 400 {
-        return Err(RuntimeError::new(format!(
-            "HTTP error: status {}",
-            resp.status
-        )));
-    }
     Ok(read_response(resp))
 }
 
@@ -536,7 +535,8 @@ mod tests {
             status: 404,
             seen: Mutex::new(Vec::new()),
         }));
-        let err = execute_request(&builder("GET")).err().unwrap();
-        assert!(err.to_string().contains("status 404"), "{err}");
+        let not_found = execute_request(&builder("GET")).unwrap();
+        assert_eq!(not_found.status, 404);
+        assert_eq!(*not_found.body, vec![0, 0xff]);
     }
 }
