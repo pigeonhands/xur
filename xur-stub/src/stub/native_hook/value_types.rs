@@ -5,12 +5,14 @@
 
 use std::ffi::c_void;
 
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+use crate::stub::managed::object::ObjectValue;
 use facet::Shape;
 use hooking::native::Type;
 use xur_resolve::NativeTypeId;
 use xur_runtime::Value;
 use xur_runtime::convert::ConvertCx;
-#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+#[cfg(feature = "mono")]
 use {
     facet::Facet,
     hooking::native::NativeType,
@@ -31,8 +33,33 @@ pub(crate) struct ValueType {
     pub(crate) write: fn(&dyn ConvertCx, &Value, *mut c_void) -> bool,
 }
 
-/// A [`NativeType`] that is also a xur native type, converted as itself.
+/// A frontend's object: a reference in native code, a handle to the object
+/// in a script. The reference is rooted as it is read, on the hooked
+/// method's thread, and written back as the object's address of the moment.
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+fn object<O: ObjectValue>() -> ValueType {
+    ValueType {
+        shape: O::SHAPE,
+        native: || Type::Pointer,
+        read: |cx, at| {
+            // SAFETY: the caller's pointer holds a reference (its native
+            // type is a pointer's).
+            let address = unsafe { at.cast::<usize>().read_unaligned() };
+            super::object_argument::<O>(cx, address)
+        },
+        write: |cx, value, at| match super::object_address::<O>(cx, value) {
+            Some(address) => {
+                // SAFETY: the caller's pointer has room for a reference.
+                unsafe { at.cast::<usize>().write_unaligned(address) };
+                true
+            }
+            None => false,
+        },
+    }
+}
+
+/// A [`NativeType`] that is also a xur native type, converted as itself.
+#[cfg(feature = "mono")]
 fn plain<T>() -> ValueType
 where
     T: Facet<'static> + NativeType + Copy + Send + 'static,
@@ -95,13 +122,13 @@ fn all() -> Vec<ValueType> {
     let mut types = Vec::new();
     #[cfg(feature = "hao-runtime")]
     {
-        types.push(plain::<super::super::coreclr::ManagedObject>());
+        types.push(object::<super::super::coreclr::ManagedObject>());
     }
     #[cfg(all(feature = "hao-runtime", feature = "xur-decimal"))]
     types.push(decimal());
     #[cfg(feature = "mono")]
     {
-        types.push(plain::<super::super::mono::MonoObject>());
+        types.push(object::<super::super::mono::MonoObject>());
         types.push(plain::<super::super::mono::unity::Vector3>());
     }
     types

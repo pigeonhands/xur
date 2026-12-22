@@ -2,17 +2,22 @@
 //! (`std::stub::coreclr` and `std::stub::mono`).
 //!
 //! The reusable machinery — the readability probe, address reads/writes, the
-//! typed [`Field`](hao_runtime::memory::Field), and the `System.String` decode
-//! — now lives in [`hao_runtime::memory`]. What stays here is the part that is
-//! genuinely xur-specific: the shared `RUNTIME` handle, argument marshalling
-//! from script [`Value`]s, native-call trampolines, and the script-facing
-//! [`Error`]. The raw read/write helpers below are thin adapters that delegate
-//! to `hao_runtime::memory` and widen to xur's `i64`/`f64` script types.
+//! typed [`Field`](hao_runtime::memory::Field), the `System.String` decode
+//! and the GC handles — lives in [`hao_runtime`]. What is here is the part
+//! that is xur's own: the shared `RUNTIME` handle, a script's object as a
+//! shared GC handle ([`rooted`], freed through [`release`]), reads and
+//! writes at the object's address of the moment ([`access`]), calls with
+//! script arguments ([`call`]), and the script-facing [`Error`].
 
+pub(crate) mod access;
+pub(crate) mod call;
 pub(crate) mod method_ptr;
 pub(crate) mod object;
+pub(crate) mod release;
+pub(crate) mod rooted;
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use xur_runtime::registry::RawSig;
 use xur_runtime::{RuntimeError, TypeDesc, Value};
@@ -29,6 +34,38 @@ fn backend() -> hao_runtime::Backend {
         .get()
         .map(|r| r.backend())
         .unwrap_or(hao_runtime::Backend::CoreClr)
+}
+
+/// Whether [`warm_try_call`] has prepared this process's runtime.
+static WARMED: AtomicBool = AtomicBool::new(false);
+
+/// Prepares the runtime's calls for a thread in cooperative mode (a hook's
+/// detour): on CoreCLR it compiles the helpers those calls go through, which
+/// can only be done off such a thread. Nothing to do on Mono.
+pub(crate) fn warm_try_call() -> Result<(), Error> {
+    let runtime = RUNTIME.get().ok_or(Error::NotInitialized)?;
+    if WARMED.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    runtime
+        .warm_try_call()
+        .map_err(|error| Error::Clr(error.to_string()))?;
+    WARMED.store(true, Ordering::Release);
+    Ok(())
+}
+
+/// Whether the calling thread can call into the runtime now: any thread on
+/// Mono; on CoreCLR every thread but one in cooperative mode whose helpers
+/// [`warm_try_call`] has not compiled.
+pub(crate) fn can_call_the_runtime_here() -> bool {
+    RUNTIME
+        .get()
+        .is_some_and(|runtime| match runtime.backend() {
+            hao_runtime::Backend::Mono => true,
+            hao_runtime::Backend::CoreClr => {
+                !hao_runtime::gc_mode::is_cooperative() || WARMED.load(Ordering::Acquire)
+            }
+        })
 }
 
 /// Adapts a [`hao_runtime::Error`] from the memory layer to the script-facing
@@ -70,18 +107,8 @@ impl std::fmt::Display for Error {
 }
 
 // ---------------------------------------------------------------------------
-// Frontend hooks: the distinctly-named object / method-pointer types
+// Frontend hooks: the distinctly-named method-pointer types
 // ---------------------------------------------------------------------------
-
-/// Implemented by each frontend's managed-object type (`coreclr::ManagedObject`,
-/// `mono::Object`): a thin wrapper over an address, so the shared marshalling
-/// helper can read it regardless of which frontend owns the type.
-pub(crate) trait ObjAddr: Copy {
-    fn addr(&self) -> usize;
-
-    /// The object at `address` (null for 0).
-    fn at(address: usize) -> Self;
-}
 
 /// Implemented by each frontend's method-pointer type (`coreclr::MethodPtr`,
 /// `mono::MethodPtr`): a thin wrapper over a native code address.
@@ -117,134 +144,8 @@ fn offset_address(base: usize, offset: i64) -> Result<usize, Error> {
         .ok_or_else(|| Error::Memory(format!("offset {offset} from {base:#x} is not an address")))
 }
 
-/// Marshals script values into the integer argument slots of a native call.
-/// Object arguments (type `O`) pass their address; a validated `check_readable`
-/// guards non-null object pointers. A native value that is neither an `O`
-/// nor a decimal is an error.
-pub(crate) fn marshal_int_args<O: ObjAddr + facet::Facet<'static>>(
-    args: &[Value],
-) -> Result<Vec<u64>, RuntimeError> {
-    let mut out = Vec::with_capacity(args.len());
-    for v in args {
-        match v {
-            // A script integer is at most 64 bits wide, so this keeps them all.
-            Value::Int(i) => out.push(i.to_i128() as u64),
-            Value::Bool(b) => out.push(*b as u64),
-            Value::Float(f) => out.push(f.as_f64() as u64),
-            Value::Native(n) => {
-                #[cfg(feature = "xur-decimal")]
-                if let Some(regs) = n.with(|d: &xur_std::decimal::XurDecimal| d.to_dotnet_regs()) {
-                    out.extend_from_slice(&regs);
-                    continue;
-                }
-                let addr = n.with(|o: &O| o.addr() as u64).ok_or_else(|| {
-                    RuntimeError::new("call arg: a native value that is not a managed object")
-                })?;
-                if addr != 0 {
-                    hao_runtime::memory::check_readable(addr as usize, 8)
-                        .map_err(|e| RuntimeError::new(format!("call arg: {e}")))?;
-                }
-                out.push(addr);
-            }
-            Value::Unit => out.push(0),
-            _ => return Err(RuntimeError::new("unsupported argument type for call")),
-        }
-    }
-    Ok(out)
-}
-
-/// Calls the method at `ptr`, which returns a string, and gives a copy of
-/// the string made before the thread left managed code (`None` for `null`):
-/// the returned object is never held as a bare address the collector could
-/// move.
-#[cfg(target_arch = "x86_64")]
-pub(crate) fn safe_call_native_string(
-    ptr: usize,
-    args: &[u64],
-) -> Result<Option<String>, RuntimeError> {
-    let rt = RUNTIME
-        .get()
-        .ok_or_else(|| RuntimeError::new("managed runtime not initialized"))?;
-    // SAFETY: the script vouches that `ptr` is a native-callable managed
-    // method returning a string and taking `args.len()` integer or pointer
-    // arguments, and that `args` are valid for it.
-    unsafe { rt.call_returning_string(ptr, args) }.map_err(|e| RuntimeError::new(e.to_string()))
-}
-
-#[cfg(not(target_arch = "x86_64"))]
-pub(crate) fn safe_call_native_string(
-    _ptr: usize,
-    _args: &[u64],
-) -> Result<Option<String>, RuntimeError> {
-    Err(RuntimeError::new("calls are only supported on x86_64"))
-}
-
-#[cfg(not(target_arch = "x86_64"))]
-pub(crate) fn safe_call_native(_ptr: usize, _args: &[u64]) -> Result<u64, RuntimeError> {
-    Err(RuntimeError::new("calls are only supported on x86_64"))
-}
-
-#[cfg(not(target_arch = "x86_64"))]
-pub(crate) fn safe_call_native_float(_ptr: usize, _args: &[u64]) -> Result<f64, RuntimeError> {
-    Err(RuntimeError::new("calls are only supported on x86_64"))
-}
-
-#[cfg(target_arch = "x86_64")]
-pub(crate) fn safe_call_native(ptr: usize, args: &[u64]) -> Result<u64, RuntimeError> {
-    // Route through the runtime's exception-safe invoke so a managed exception
-    // the target throws comes back as an error instead of aborting the game.
-    // `try_call_integers` picks the path by the calling thread's GC mode: the
-    // UCO invoke helper when preemptive (the egui/render thread), the direct
-    // Hao.Loader::CoopInvokeI64 twin when cooperative (the _Process pump, which
-    // runs inside the game's managed `_Process`). Both catch the throw. The twin
-    // is warmed once at init (see godot::init). Keeping this on the same mode
-    // flag as the Godot bindings is what stops a thread mixing direct and UCO
-    // calls (which fatal-errors).
-    let rt = RUNTIME
-        .get()
-        .ok_or_else(|| RuntimeError::new("CoreCLR runtime not initialized"))?;
-    // SAFETY: the script vouches that `ptr` is a native-callable managed
-    // method taking `args.len()` integer or pointer arguments, and that
-    // `args` are valid for it.
-    unsafe { rt.try_call_integers(ptr, args) }.map_err(|e| RuntimeError::new(e.to_string()))
-}
-
-#[cfg(target_arch = "x86_64")]
-pub(crate) fn safe_call_native_float(ptr: usize, args: &[u64]) -> Result<f64, RuntimeError> {
-    let rt = RUNTIME
-        .get()
-        .ok_or_else(|| RuntimeError::new("CoreCLR runtime not initialized"))?;
-    // SAFETY: the script vouches that `ptr` is a native-callable managed
-    // method returning a float and taking `args.len()` integer or pointer
-    // arguments, and that `args` are valid for it.
-    unsafe { rt.try_call_f64(ptr, args) }.map_err(|e| RuntimeError::new(e.to_string()))
-}
-
-/// Calls a void method whose arguments are `int_args` (integer/pointer slots,
-/// e.g. a leading `this`) followed by a single trailing `f32` — the shape of
-/// a float property setter such as `set_timeScale(float)`. The integer-only
-/// [`call_native`] route cannot pass a float argument at all.
-///
-/// The runtime makes the call: where it has an exception-catching route for
-/// the calling thread, an exception the method throws comes back as an
-/// error; on Mono the call is direct and an exception is not caught.
-#[cfg(all(target_arch = "x86_64", feature = "mono"))]
-pub(crate) fn call_native_void_f32(
-    ptr: usize,
-    int_args: &[u64],
-    value: f32,
-) -> Result<(), RuntimeError> {
-    let rt = RUNTIME
-        .get()
-        .ok_or_else(|| RuntimeError::new("the managed runtime is not initialized"))?;
-    // SAFETY: the script vouches that `ptr` is a native-callable method
-    // taking these integer or pointer arguments and then one `f32`.
-    unsafe { rt.try_call_void_f32(ptr, int_args, value) }
-        .map_err(|error| RuntimeError::new(error.to_string()))
-}
-
 /// The types a `MethodPtr` call takes as arguments, each passed as 64-bit
-/// integers (see [`marshal_int_args`]); `O` is the frontend's object type.
+/// integers (see [`call::Arguments`]); `O` is the frontend's object type.
 pub(crate) fn call_argument_types<O: facet::Facet<'static>>() -> TypeDesc {
     TypeDesc::union([
         TypeDesc::of::<i64>(),
@@ -335,13 +236,12 @@ pub(crate) fn write_f32_at(base: usize, offset: i64, value: f64) -> Result<(), E
     unsafe { hao_runtime::memory::write_at::<f32>(addr, value as f32) }.map_err(to_mem)
 }
 
-/// Reads a pointer at `base + offset`. Returns the raw `usize` so the caller can
-/// wrap it in its own object type.
-pub(crate) fn deref_at(base: usize, offset: i64) -> Result<usize, RuntimeError> {
-    let addr =
-        offset_address(base, offset).map_err(|e| RuntimeError::new(format!("deref: {e}")))?;
-    unsafe { hao_runtime::memory::deref_at(addr, 0) }
-        .map_err(|e| RuntimeError::new(format!("deref: {e}")))
+/// Reads the pointer at `base + offset`.
+pub(crate) fn deref_at(base: usize, offset: i64) -> Result<usize, Error> {
+    let addr = offset_address(base, offset)?;
+    // SAFETY: the read is checked to be of readable memory before it is
+    // made; a pointer is plain data.
+    unsafe { hao_runtime::memory::deref_at(addr, 0) }.map_err(to_mem)
 }
 
 /// Reads `count` bytes at `base + offset`, checked to be readable first.
@@ -357,5 +257,7 @@ pub(crate) fn readable(address: usize, count: usize) -> bool {
     hao_runtime::memory::check_readable(address, count).is_ok()
 }
 
+#[cfg(all(test, feature = "hao-runtime", target_arch = "x86_64"))]
+mod coreclr_tests;
 #[cfg(test)]
 mod tests;

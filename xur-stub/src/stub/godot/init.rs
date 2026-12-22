@@ -41,11 +41,13 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
             // through the invoke helpers compiled here, now, on this
             // (preemptive) init thread. Best-effort: without them such a
             // call is refused rather than made uncaught.
-            if let Err(e) = rt.warm_try_call() {
+            RUNTIME.set(rt).ok();
+            if let Err(e) = crate::stub::managed::warm_try_call() {
                 tracing::debug!("warm_try_call deferred: {e}");
             }
-
-            RUNTIME.set(rt).ok();
+            // Handles of objects scripts dropped are freed on the game's
+            // main thread, by the per-frame pump.
+            crate::stub::managed::release::free_on(|job| hao_godot::dispatch::queue(job).is_ok());
 
             Ok(CoreClrRuntime)
         },

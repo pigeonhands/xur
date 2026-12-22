@@ -10,12 +10,15 @@ from inside the injected process. It is the primary module for writing
 mods and trainers for Godot/.NET and other CoreCLR-based games.
 .PP
 Methods are resolved by assembly, type, and name, then invoked as raw
-native calls. Objects are read and written at known field offsets.
+native calls. Objects are held by garbage-collector handles (see OBJECTS
+ARE HANDLES) and read and written at known field offsets.
 Methods can be hooked with closures or captured-this references.
 .PP
 The runtime is not created directly; it is attached by an
 engine-specific module such as
-.BR std::stub::godot .
+.BR std::stub::godot ,
+or taken from the host with
+.BR attach() .
 Once attached, all types in this module operate on the live process.
 .SH FUNCTIONS
 .TP
@@ -23,8 +26,20 @@ Once attached, all types in this module operate on the live process.
 A null managed object reference.
 .TP
 .B from_address(addr: i64) -> ManagedObject
-Wrap a raw memory address as a ManagedObject. No validation is
-performed; the address is trusted.
+The object at a raw address, put in a handle at once. For an object a
+script only has as an integer: a hook callback's parameter declared
+.BR i64 ,
+or a pointer it read. The address is trusted, and must be that of a live
+object which the collector has had no chance to move since the script got
+it \(em use it inside the hook callback that was handed the address, not
+on an address saved earlier. 0 gives the null object. Raises if no runtime
+is attached or the handle can't be made.
+.TP
+.B attach() -> Result<Runtime, Error>
+The Runtime of a CoreCLR the host process started and registered as its
+shared runtime, for a host that is not one of the engines with a module of
+its own. Returns the runtime already attached if there is one. Fails if
+the host registered none, or registered a Mono.
 .TP
 .B enumerate(obj: ManagedObject) -> Result<list<ManagedObject>, Error>
 Materialize any managed
@@ -126,7 +141,9 @@ Call the method and return the raw integer result. Arguments are
 marshalled to integer registers (see ARGUMENT MARSHALLING).
 .TP
 .B call_ptr(...args?: i64 | bool | f64 | ManagedObject | Decimal | ()) -> ManagedObject
-Call the method and wrap the result as a ManagedObject.
+Call the method and return the object it returns, in a handle made before
+the thread leaves managed code (the null object for
+.BR null ).
 Use this when the method returns a managed reference.
 .TP
 .B call_float(...args?: i64 | bool | f64 | ManagedObject | Decimal | ()) -> f64
@@ -136,6 +153,26 @@ Call the method and return the floating-point result from XMM0.
 Call the method and read the returned reference as a
 .BR System.String .
 Raises if it can't be read.
+.TP
+.B call_void_f(...args?: i64 | bool | f64 | ManagedObject | Decimal | ()) -> ()
+Call a void method whose
+.B last
+argument is a
+.BR float ,
+placing that value in the SSE register the C ABI expects (the integer
+.BR call() / call_ptr()
+paths route every argument through a general-purpose register and so cannot
+pass a float at all). The last argument given must be an
+.BR f64 ;
+the arguments before it \(em such as a
+.B this
+receiver \(em are marshalled as integers.
+.TP
+.B call_void_f64(...args?: i64 | bool | f64 | ManagedObject | Decimal | ()) -> ()
+Like
+.BR call_void_f() ,
+for a method whose last argument is a
+.BR double .
 .TP
 .B address() -> i64
 The raw native code address of the method.
@@ -171,9 +208,9 @@ This is a low-level operation for method replacement; prefer
 for most uses.
 .TP
 .B capture_this() -> Result<CapturedRef, Error>
-Install a lightweight hook that saves the first argument (the
+Install a lightweight hook that keeps the first argument (the
 .I this
-pointer) of every call into an atomic slot, then runs the original.
+object) of every call, in a handle, then runs the original.
 Use this to capture object references from methods you cannot call
 yourself, such as singleton accessors the game calls.
 .TP
@@ -283,7 +320,15 @@ fields are packed at their natural size. Use
 The backing array has: +0 MethodTable, +8 length (nint), +16 elements.
 .TP
 .B address() -> i64
-The raw memory address.
+Where the object is right now, 0 for the null object. An identity to log
+or to compare at once; the collector can move the object, so it is not an
+address to keep. Raises if the handle can't be read.
+.TP
+.B same_object(other: ManagedObject) -> bool
+Whether both values are the same managed object (or both null), however
+each was come by.
+.B ==
+on two objects is true only for copies of one value.
 .TP
 .B is_null() -> bool
 Whether this is a null reference.
@@ -313,8 +358,9 @@ at the given byte offset.
 Read a single unsigned byte at the given byte offset.
 .TP
 .B deref(offset: i64) -> ManagedObject
-Read a pointer at the given byte offset and return it as a
-ManagedObject \(em the way to follow reference fields. The result may be
+Read the reference at the given byte offset and return the object it
+names, in a handle of its own \(em the way to follow reference fields. The
+offset must be that of a reference field. The result may be
 null (check
 .BR is_null() );
 only unreadable memory raises, so calls chain:
@@ -331,15 +377,49 @@ Read
 .I count
 raw bytes starting at the given offset.
 .SH CAPTUREDREF METHODS
-A CapturedRef is an atomic slot that holds the most recently
-captured
+A CapturedRef holds the most recently captured
 .I this
-pointer from a
-.BR capture_this() " hook."
+object from a
+.BR capture_this() " hook,"
+alive for as long as it is the captured one.
 .TP
 .B get() -> ManagedObject
-The current captured reference; null if no call has been intercepted
+The current captured object; null if no call has been intercepted
 yet.
+.SH OBJECTS ARE HANDLES
+A ManagedObject is not an address. It holds a garbage-collector handle to
+the object: the object stays alive for as long as any copy of the value
+does, and the value keeps naming the same object when the collector moves
+it. A value can be kept in a cell, a list or a struct and used in a later
+frame or from another hook. The handle is freed after the last copy is
+dropped: on the engine's main thread, or by the next call a script makes
+into the runtime.
+.PP
+An object reaches a script already in a handle: as the result of
+.BR call_ptr() ,
+.BR deref() ,
+.B enumerate()
+or
+.BR CapturedRef.get() ,
+or as a hook callback's parameter declared
+.BR coreclr::ManagedObject .
+Two values can be different handles to one object, so compare objects with
+.BR same_object() .
+.B address()
+gives where the object is at that moment: good for a log line or a
+comparison made at once, not something to keep.
+.PP
+Reads and writes at an offset go to the object's address of the moment and
+are repeated if the collector moved the object meanwhile. A call passes the
+first argument (the instance, for an instance method) through its handle,
+inside managed code. Any other object argument, and every object argument of
+.BR call_float() ,
+.B call_void_f()
+and
+.BR call_void_f64() ,
+is passed by its address read just before the call: exact in a hook
+callback, and elsewhere exposed to a collection in the instant between the
+read and the method's entry.
 .SH ARGUMENT MARSHALLING
 .BR call() ,
 .BR call_ptr() ,
@@ -355,7 +435,7 @@ as 0 or 1; an
 .B f64
 cast to an integer (truncated); a
 .B ManagedObject
-as its address (checked readable first); a
+as the object itself (see OBJECTS ARE HANDLES); a
 .B Decimal
 as the two 64-bit halves of a
 .BR System.Decimal ;
@@ -440,6 +520,22 @@ damage.hook(|this_addr| {
     // Skip damage entirely
     Some(0)
 });
+.fi
+.SS Keeping an object a hook was called with
+.nf
+// The player the game last healed, kept past the hook: the value is a
+// handle, so the object is still the same one in a later frame.
+let healed = cell::new(coreclr::null());
+heal.hook(|player: coreclr::ManagedObject, amount: i64| {
+    healed.set(player);
+    None
+});
+
+// Later, from the overlay:
+let player = healed.get();
+if !player.is_null() && player.same_object(game.player()) {
+    set_gold.call(player, 999);
+}
 .fi
 .SS Enumerating an IEnumerable
 .nf

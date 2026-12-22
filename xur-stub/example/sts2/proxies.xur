@@ -43,7 +43,7 @@ pub struct Combat {
     // CardPile.MaxCardsInHand (static): the hand-size cap fill-hand draws up to.
     get_max_hand: coreclr::MethodPtr
     godmode: cell::Cell<bool>
-    player_creature_addr: cell::Cell<i64>
+    player_creature: cell::Cell<coreclr::ManagedObject>
     lose_hp_raw: coreclr::MethodPtr
     damage_block_raw: coreclr::MethodPtr
     check_raw: coreclr::MethodPtr
@@ -184,7 +184,7 @@ pub struct UiState {
     auto_draw: cell::Cell<AutoDraw>
     // Combat tab: damage dealt to each enemy by "Hit all enemies".
     damage_amount: cell::Cell<i32>
-    player_addr: cell::Cell<i64>
+    player: cell::Cell<coreclr::ManagedObject>
     portraits: map
     pending: cell::Cell<[PendingPortrait]>
     requested: map
@@ -267,9 +267,9 @@ impl GameState {
 
     pub fn set_gold_to(self, amount: i32) -> Result<()> {
         let p = self.player()?;
-        if !obj_ok("set_gold/player", p) { return Ok(()); }
+        if p.is_null() { return Ok(()); }
         let setter = self.set_gold;
-        godot::dispatch(|| { if obj_ok("set_gold/dispatch", p) { setter.call(p, amount); } });
+        godot::dispatch(|| { setter.call(p, amount); });
         Ok(())
     }
 
@@ -281,9 +281,9 @@ impl GameState {
 
     pub fn set_max_energy_to(self, amount: i32) -> Result<()> {
         let p = self.player()?;
-        if !obj_ok("set_max_energy/player", p) { return Ok(()); }
+        if p.is_null() { return Ok(()); }
         let setter = self.set_max_energy;
-        godot::dispatch(|| { if obj_ok("set_max_energy/dispatch", p) { setter.call(p, amount); } });
+        godot::dispatch(|| { setter.call(p, amount); });
         Ok(())
     }
 }
@@ -316,7 +316,7 @@ impl Combat {
         let get_max_hand = rt.method(asm, "MegaCrit.Sts2.Core.Entities.Cards.CardPile", "get_MaxCardsInHand")?;
 
         let godmode = cell::new(false);
-        let player_creature_addr = cell::new(0);
+        let player_creature = cell::new(coreclr::null());
         let lose_hp_raw = rt.method(asm, creature_t, "LoseHpInternal")?;
         let damage_block_raw = rt.method(asm, creature_t, "DamageBlockInternal")?;
         let cm_t = "MegaCrit.Sts2.Core.Combat.CombatManager";
@@ -329,7 +329,7 @@ impl Combat {
             get_block, get_hp, get_max_hp,
             set_energy, set_stars, set_block, set_hp, set_max_hp,
             get_hand, get_draw_pile, get_discard_pile, get_exhaust_pile,
-            draw_card_cmd, draw_task, run_safely, get_max_hand, godmode, player_creature_addr,
+            draw_card_cmd, draw_task, run_safely, get_max_hand, godmode, player_creature,
             lose_hp_raw, damage_block_raw, check_raw,
             lose_hp_body: cell::new(0),
             damage_block_body: cell::new(0),
@@ -348,7 +348,7 @@ impl Combat {
     // not the precode, so only a body hook intercepts them.
     pub fn maintain_hooks(self, state: UiState) {
         let godmode = self.godmode;
-        let pca = self.player_creature_addr;
+        let creature = self.player_creature;
 
         // Applying a hook rewrites the method's prologue bytes. That MUST happen on
         // the game thread: patching from the render thread while the game thread is
@@ -374,7 +374,7 @@ impl Combat {
                 log::info(fmt::format("godmode: hooking LoseHpInternal at 0x{:x} insns=[{}]", lh.address(), prologue));
                 godot::dispatch(|| {
                     lh.hook_args(|this: coreclr::ManagedObject, amount: decimal::Decimal, dry_run| {
-                        if godmode.get() && this.address() == pca.get() { (this, decimal::from_int(0), dry_run) }
+                        if godmode.get() && this.same_object(creature.get()) { (this, decimal::from_int(0), dry_run) }
                         else { (this, amount, dry_run) }
                     });
                 });
@@ -388,7 +388,7 @@ impl Combat {
                 log::info(fmt::format("godmode: hooking DamageBlockInternal at 0x{:x} insns=[{}]", db.address(), prologue));
                 godot::dispatch(|| {
                     db.hook_args(|this: coreclr::ManagedObject, amount: decimal::Decimal, props, dry_run| {
-                        if godmode.get() && this.address() == pca.get() { (this, decimal::from_int(0), props, dry_run) }
+                        if godmode.get() && this.same_object(creature.get()) { (this, decimal::from_int(0), props, dry_run) }
                         else { (this, amount, props, dry_run) }
                     });
                 });
@@ -401,7 +401,7 @@ impl Combat {
                 let prologue = disasm_prologue(ck);
                 log::info(fmt::format("auto-draw: hooking CheckForEmptyHand at 0x{:x} insns=[{}]", ck.address(), prologue));
                 let auto_draw = state.auto_draw;
-                let player_addr = state.player_addr;
+                let current_player = state.player;
                 let draw_cmd = self.draw_card_cmd;
                 let draw_task = self.draw_task;
                 let run_safely = self.run_safely;
@@ -411,11 +411,9 @@ impl Combat {
                 godot::dispatch(|| {
                     ck.hook(|_this| {
                         let mode = auto_draw.get();
-                        let addr = player_addr.get();
-                        if mode != AutoDraw::Off && addr != 0 {
-                            let player = coreclr::from_address(addr);
+                        let player = current_player.get();
+                        if mode != AutoDraw::Off && !player.is_null() {
                             godot::dispatch(|| {
-                                if !obj_ok("auto_draw/player", player) { return; }
                                 if mode == AutoDraw::One {
                                     draw_cmd.call(coreclr::null(), player);
                                     return;
@@ -424,7 +422,7 @@ impl Combat {
                                 // card has left it) and draw the shortfall in one
                                 // command.
                                 let pcs = get_pcs.call_ptr(player);
-                                if !obj_ok("auto_draw/pcs", pcs) { return; }
+                                if pcs.is_null() { return; }
                                 let in_hand = match Combat::pile_count(get_hand.call_ptr(pcs)) { Ok(n) => n, Err(_) => return };
                                 let missing = get_max_hand.call() - in_hand;
                                 if missing > 0 {
@@ -451,18 +449,17 @@ impl Combat {
                 let prologue = disasm_prologue(re);
                 log::info(fmt::format("refill: hooking ResetEnergy at 0x{:x} insns=[{}]", re.address(), prologue));
                 let refill = state.refill_energy;
-                let player_addr = state.player_addr;
+                let current_player = state.player;
                 let get_pcs = self.get_player_combat_state;
                 let get_max = self.get_pcs_max_energy;
                 let set_energy = self.set_energy;
                 godot::dispatch(|| {
                     re.hook(|_this| {
-                        if refill.get() && player_addr.get() != 0 {
-                            let player = coreclr::from_address(player_addr.get());
+                        let player = current_player.get();
+                        if refill.get() && !player.is_null() {
                             godot::dispatch(|| {
-                                if !obj_ok("refill/player", player) { return; }
                                 let pcs = get_pcs.call_ptr(player);
-                                if !obj_ok("refill/pcs", pcs) { return; }
+                                if pcs.is_null() { return; }
                                 let max = get_max.call(pcs);
                                 if max > 0 { set_energy.call(pcs, max); }
                             });
@@ -490,17 +487,17 @@ impl Combat {
     }
 
     pub fn full_heal(self, c: coreclr::ManagedObject) {
-        if !obj_ok("full_heal/creature", c) { return; }
+        if c.is_null() { return; }
         let max = self.get_max_hp.call(c);
         let setter = self.set_hp;
-        godot::dispatch(|| { if obj_ok("full_heal/set_hp", c) { setter.call(c, max); } });
+        godot::dispatch(|| { setter.call(c, max); });
     }
 
     pub fn add_block(self, c: coreclr::ManagedObject, amount: i32) {
-        if !obj_ok("add_block/creature", c) { return; }
+        if c.is_null() { return; }
         let cur = self.get_block.call(c);
         let setter = self.set_block;
-        godot::dispatch(|| { if obj_ok("add_block/set_block", c) { setter.call(c, cur + amount); } });
+        godot::dispatch(|| { setter.call(c, cur + amount); });
     }
 
     pub fn energy(self, pcs: coreclr::ManagedObject) -> i32 {
@@ -514,16 +511,16 @@ impl Combat {
     }
 
     pub fn set_energy(self, pcs: coreclr::ManagedObject, amount: i32) {
-        if !obj_ok("set_energy/pcs", pcs) { return; }
+        if pcs.is_null() { return; }
         let setter = self.set_energy;
-        godot::dispatch(|| { if obj_ok("set_energy/dispatch", pcs) { setter.call(pcs, amount); } });
+        godot::dispatch(|| { setter.call(pcs, amount); });
     }
 
     pub fn add_energy(self, pcs: coreclr::ManagedObject, amount: i32) {
-        if !obj_ok("add_energy/pcs", pcs) { return; }
+        if pcs.is_null() { return; }
         let cur = self.get_energy.call(pcs);
         let setter = self.set_energy;
-        godot::dispatch(|| { if obj_ok("add_energy/dispatch", pcs) { setter.call(pcs, cur + amount); } });
+        godot::dispatch(|| { setter.call(pcs, cur + amount); });
     }
 
     pub fn stars(self, pcs: coreclr::ManagedObject) -> i32 {
@@ -532,10 +529,10 @@ impl Combat {
     }
 
     pub fn add_stars(self, pcs: coreclr::ManagedObject, amount: i32) {
-        if !obj_ok("add_stars/pcs", pcs) { return; }
+        if pcs.is_null() { return; }
         let cur = self.get_stars.call(pcs);
         let setter = self.set_stars;
-        godot::dispatch(|| { if obj_ok("add_stars/dispatch", pcs) { setter.call(pcs, cur + amount); } });
+        godot::dispatch(|| { setter.call(pcs, cur + amount); });
     }
 
     fn pile_count(pile: coreclr::ManagedObject) -> Result<i32> {
@@ -641,9 +638,9 @@ impl EnemyStrike {
     // Hits every enemy for `amount`, with the player's creature as attacker.
     // Runs on the game thread (the command allocates and starts an async task).
     pub fn hit_all(self, player_creature: coreclr::ManagedObject, amount: i32) {
-        if !obj_ok("strike/creature", player_creature) { return; }
+        if player_creature.is_null() { return; }
         godot::dispatch(|| {
-            if !obj_ok("strike/dispatch", player_creature) { return; }
+            if player_creature.is_null() { return; }
             match self.strike(player_creature, amount) {
                 Some(()) => { log::info(fmt::format("strike: hit all enemies for {}", amount)); }
                 None => { log::info("strike: no combat state / command (not in combat?)"); }
@@ -885,7 +882,7 @@ impl UiState {
             refill_energy: cell::new(false),
             auto_draw: cell::new(AutoDraw::Off),
             damage_amount: cell::new(999),
-            player_addr: cell::new(0),
+            player: cell::new(coreclr::null()),
             portraits: #{},
             pending: cell::new([]),
             requested: #{},
@@ -995,31 +992,6 @@ impl UiState {
 
     pub fn mark_relic_icon_requested(self, id: str) {
         self.relic_icons_requested.insert(id, true);
-    }
-}
-
-// A managed-object address that looks like a live object: non-null, 8-aligned,
-// and canonical user-space (< 2^47). Catches the wild/stale `this` pointers that
-// crash a CLR call used as `this` — e.g. the non-canonical, unaligned
-// 0x2000001500000001 seen in the godmode-combat SIGSEGV we are hunting.
-fn plausible_obj(obj: coreclr::ManagedObject) -> bool {
-    let a = obj.address();
-    a > 0x10000 && (a & 7) == 0 && a < 0x800000000000
-}
-
-// Guards a managed object before it is used as `this` for a native call.
-// Null -> skip silently (the normal "not available" state). A non-null but
-// implausible address is logged WITH its label (so the next combat repro pins
-// which operation produced the wild pointer) and skipped, so it is recorded
-// instead of crashing the process.
-fn obj_ok(label: str, obj: coreclr::ManagedObject) -> bool {
-    if obj.is_null() {
-        false
-    } else if plausible_obj(obj) {
-        true
-    } else {
-        log::info(fmt::format("GUARD {}: implausible managed this 0x{:x} — skipping", label, obj.address()));
-        false
     }
 }
 

@@ -1,7 +1,7 @@
 //! `std::stub::godot::bindings` — typed Godot binding *classes* for scripts.
 //!
 //! Where `std::stub::godot` reaches the game by raw reflection and scene-tree
-//! traversal (nodes are [`ManagedObject`] pointers), these are the typed,
+//! traversal (nodes are [`ManagedObject`]s), these are the typed,
 //! signature-checked bindings of [`hao_godot`] — `Control`, `Node2D` — surfaced
 //! as script types with methods. Their value over the raw path is marshalling a
 //! Godot `Vector2` by value (`coreclr::call` returns only a single integer, so a
@@ -25,8 +25,9 @@
 //! so they resolve through hao's [`node`](hao_godot::engine::node) and
 //! [`godot_object`](hao_godot::engine::godot_object) bindings.
 //!
-//! Each class is a `Copy` pointer wrapper over the managed object, bridged to and
-//! from the raw-reflection [`ManagedObject`] with `of`/`object`. hao resolves and
+//! Each class holds the managed object by the same GC handle as the
+//! raw-reflection [`ManagedObject`] it is bridged to and from with
+//! `of`/`object`. hao resolves and
 //! checks every method, so this layer stays a thin, hand-written delegation (hao
 //! cannot depend on xur, so the boundary is not macro-generated); the set grows
 //! as mods need more.
@@ -36,64 +37,67 @@ use hao_godot::Vector2;
 use xur_runtime::{Raise, RaiseExt, Registry};
 
 use crate::stub::coreclr::ManagedObject;
-use crate::stub::managed::Error;
+use crate::stub::managed::object::ObjectValue;
+use crate::stub::managed::{self, Error};
 
 /// `Godot.Control` — a UI node with a position, size, visibility and tooltip.
-#[derive(Facet, Clone, Copy)]
+#[derive(Facet, Clone)]
 #[facet(opaque)]
-struct Control(usize);
-unsafe impl Send for Control {}
-unsafe impl Sync for Control {}
+struct Control(ManagedObject);
 
 /// `Godot.Node2D` — a 2D node with a global position.
-#[derive(Facet, Clone, Copy)]
+#[derive(Facet, Clone)]
 #[facet(opaque)]
-struct Node2D(usize);
-unsafe impl Send for Node2D {}
-unsafe impl Sync for Node2D {}
+struct Node2D(ManagedObject);
 
-macro_rules! display_ptr {
+macro_rules! display_object {
     ($($t:ident),*) => {$(
         impl std::fmt::Display for $t {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                write!(f, concat!(stringify!($t), "(0x{:x})"), self.0)
+                managed::object::show(f, stringify!($t), self.0.rooted())
             }
         }
     )*};
 }
-display_ptr!(Control, Node2D);
+display_object!(Control, Node2D);
 
 /// The live CoreCLR runtime, for passing to the hao-godot engine bindings.
 fn runtime() -> hao_runtime::Result<&'static hao_runtime::Runtime> {
     hao_godot::runtime()
 }
 
-fn control_global_position(ptr: usize) -> hao_runtime::Result<Vector2> {
-    hao_godot::engine::control::get_global_position(runtime()?, ptr)
+/// The node's address right now, for the one binding call made next: the
+/// bindings take their instance by address.
+fn address_now(node: &ManagedObject) -> hao_runtime::Result<usize> {
+    managed::object::address(node).map_err(|error| hao_runtime::Error::Other(error.to_string()))
 }
 
-fn control_tooltip_text(ptr: usize) -> hao_runtime::Result<Option<String>> {
-    hao_godot::engine::control::get_tooltip_text(runtime()?, ptr)
+fn control_global_position(node: &ManagedObject) -> hao_runtime::Result<Vector2> {
+    hao_godot::engine::control::get_global_position(runtime()?, address_now(node)?)
 }
 
-fn control_is_visible_in_tree(ptr: usize) -> hao_runtime::Result<bool> {
-    hao_godot::engine::control::is_visible_in_tree(runtime()?, ptr)
+fn control_tooltip_text(node: &ManagedObject) -> hao_runtime::Result<Option<String>> {
+    hao_godot::engine::control::get_tooltip_text(runtime()?, address_now(node)?)
 }
 
-fn control_size(ptr: usize) -> hao_runtime::Result<Vector2> {
-    hao_godot::engine::control::get_size(runtime()?, ptr)
+fn control_is_visible_in_tree(node: &ManagedObject) -> hao_runtime::Result<bool> {
+    hao_godot::engine::control::is_visible_in_tree(runtime()?, address_now(node)?)
 }
 
-fn control_name(ptr: usize) -> hao_runtime::Result<Option<String>> {
-    hao_godot::engine::node::get_name_string(runtime()?, ptr)
+fn control_size(node: &ManagedObject) -> hao_runtime::Result<Vector2> {
+    hao_godot::engine::control::get_size(runtime()?, address_now(node)?)
 }
 
-fn control_is_valid(ptr: usize) -> hao_runtime::Result<bool> {
-    hao_godot::engine::godot_object::is_instance_valid(runtime()?, ptr)
+fn control_name(node: &ManagedObject) -> hao_runtime::Result<Option<String>> {
+    hao_godot::engine::node::get_name_string(runtime()?, address_now(node)?)
 }
 
-fn node2d_global_position(ptr: usize) -> hao_runtime::Result<Vector2> {
-    hao_godot::engine::node2d::get_global_position(runtime()?, ptr)
+fn control_is_valid(node: &ManagedObject) -> hao_runtime::Result<bool> {
+    hao_godot::engine::godot_object::is_instance_valid(runtime()?, address_now(node)?)
+}
+
+fn node2d_global_position(node: &ManagedObject) -> hao_runtime::Result<Vector2> {
+    hao_godot::engine::node2d::get_global_position(runtime()?, address_now(node)?)
 }
 
 /// Resolve every binding the act-map label feature calls, so each is cached
@@ -134,43 +138,43 @@ pub(crate) fn register(registry: &Registry) {
 fn register_control(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
     let mut ty = m.ty_named::<Control>("Control");
     ty.named_function("of", &["object"], |object: ManagedObject| -> Control {
-        Control(object.0)
+        Control(object)
     });
     ty.method("object", |control: &Control| -> ManagedObject {
-        ManagedObject(control.0)
+        control.0.clone()
     });
     ty.method("global_position", |control: &Control| -> Raise<Vector2> {
-        control_global_position(control.0).raise("Control.get_GlobalPosition")
+        control_global_position(&control.0).raise("Control.get_GlobalPosition")
     });
     ty.method("size", |control: &Control| -> Raise<Vector2> {
-        control_size(control.0).raise("Control.get_Size")
+        control_size(&control.0).raise("Control.get_Size")
     });
     ty.method(
         "tooltip_text",
         |control: &Control| -> Raise<Option<String>> {
-            control_tooltip_text(control.0).raise("Control.get_TooltipText")
+            control_tooltip_text(&control.0).raise("Control.get_TooltipText")
         },
     );
     ty.method("is_visible_in_tree", |control: &Control| -> Raise<bool> {
-        control_is_visible_in_tree(control.0).raise("Control.IsVisibleInTree")
+        control_is_visible_in_tree(&control.0).raise("Control.IsVisibleInTree")
     });
     ty.method("name", |control: &Control| -> Raise<Option<String>> {
-        control_name(control.0).raise("Node.get_Name")
+        control_name(&control.0).raise("Node.get_Name")
     });
     ty.method("is_valid", |control: &Control| -> Raise<bool> {
-        control_is_valid(control.0).raise("GodotObject.IsInstanceValid")
+        control_is_valid(&control.0).raise("GodotObject.IsInstanceValid")
     });
 }
 
 fn register_node2d(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
     let mut ty = m.ty_named::<Node2D>("Node2D");
     ty.named_function("of", &["object"], |object: ManagedObject| -> Node2D {
-        Node2D(object.0)
+        Node2D(object)
     });
     ty.method("object", |node: &Node2D| -> ManagedObject {
-        ManagedObject(node.0)
+        node.0.clone()
     });
     ty.method("global_position", |node: &Node2D| -> Raise<Vector2> {
-        node2d_global_position(node.0).raise("Node2D.get_GlobalPosition")
+        node2d_global_position(&node.0).raise("Node2D.get_GlobalPosition")
     });
 }

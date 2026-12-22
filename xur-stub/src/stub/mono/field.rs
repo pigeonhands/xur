@@ -35,8 +35,8 @@ use xur_runtime::registry::{ModuleBuilder, RawSig};
 use xur_runtime::{BuiltinType, Context, NativeObject, RunResult, RuntimeError, Value};
 
 use super::MonoObject;
-use super::managed::Error;
-use xur_runtime::TypeDesc;
+use super::managed::{self, Error};
+use xur_runtime::{Raise, TypeDesc};
 
 /// The precise element width of a [`Field`], taken from the turbofish type
 /// argument. `BuiltinType` is too coarse (int/float/bool only) to read memory.
@@ -88,125 +88,116 @@ impl Kind {
     }
 }
 
-/// A typed view of a managed field: a base object address, a byte offset, and
-/// the element width. Build one with `mono::field::<T>(object, offset)`.
+/// Reads a value of width `kind` at `addr`, as the Xur value matching it.
+fn read_kind(addr: usize, kind: Kind) -> Result<Value, Error> {
+    let mem = |e: hao_runtime::Error| Error::Memory(e.to_string());
+    // SAFETY: the read is checked to be of readable memory; the caller gives
+    // the address of a field of this width.
+    Ok(unsafe {
+        match kind {
+            Kind::I8 => Value::int(hao_runtime::memory::read_at::<i8>(addr).map_err(mem)? as i64),
+            Kind::U8 => Value::int(hao_runtime::memory::read_at::<u8>(addr).map_err(mem)? as i64),
+            Kind::I16 => Value::int(hao_runtime::memory::read_at::<i16>(addr).map_err(mem)? as i64),
+            Kind::U16 => Value::int(hao_runtime::memory::read_at::<u16>(addr).map_err(mem)? as i64),
+            Kind::I32 => Value::int(hao_runtime::memory::read_at::<i32>(addr).map_err(mem)? as i64),
+            Kind::U32 => Value::int(hao_runtime::memory::read_at::<u32>(addr).map_err(mem)? as i64),
+            Kind::I64 => Value::int(hao_runtime::memory::read_at::<i64>(addr).map_err(mem)?),
+            Kind::U64 => Value::int(hao_runtime::memory::read_at::<u64>(addr).map_err(mem)? as i64),
+            Kind::Usize => {
+                Value::int(hao_runtime::memory::read_at::<usize>(addr).map_err(mem)? as i64)
+            }
+            Kind::Isize => {
+                Value::int(hao_runtime::memory::read_at::<isize>(addr).map_err(mem)? as i64)
+            }
+            Kind::F32 => {
+                Value::float(hao_runtime::memory::read_at::<f32>(addr).map_err(mem)? as f64)
+            }
+            Kind::F64 => Value::float(hao_runtime::memory::read_at::<f64>(addr).map_err(mem)?),
+            Kind::Bool => Value::Bool(hao_runtime::memory::read_at::<u8>(addr).map_err(mem)? != 0),
+        }
+    })
+}
+
+/// Writes `value` at `addr`, coercing it to the width `kind`.
+fn write_kind(addr: usize, kind: Kind, value: &Value) -> Result<(), Error> {
+    let mem = |e: hao_runtime::Error| Error::Memory(e.to_string());
+    let as_i64 = || -> Result<i64, Error> {
+        match value {
+            Value::Int(i) => i
+                .to_i64()
+                .ok_or_else(|| Error::Clr("integer out of range".into())),
+            Value::Bool(b) => Ok(*b as i64),
+            Value::Float(f) => Ok(f.as_f64() as i64),
+            _ => Err(Error::Clr("expected an integer".into())),
+        }
+    };
+    let as_f64 = || -> Result<f64, Error> {
+        match value {
+            Value::Float(f) => Ok(f.as_f64()),
+            Value::Int(i) => Ok(i.to_i64().unwrap_or(0) as f64),
+            _ => Err(Error::Clr("expected a number".into())),
+        }
+    };
+    // SAFETY: as in `read_kind`, for a checked write.
+    unsafe {
+        match kind {
+            Kind::I8 => hao_runtime::memory::write_at::<i8>(addr, as_i64()? as i8).map_err(mem),
+            Kind::U8 => hao_runtime::memory::write_at::<u8>(addr, as_i64()? as u8).map_err(mem),
+            Kind::I16 => hao_runtime::memory::write_at::<i16>(addr, as_i64()? as i16).map_err(mem),
+            Kind::U16 => hao_runtime::memory::write_at::<u16>(addr, as_i64()? as u16).map_err(mem),
+            Kind::I32 => hao_runtime::memory::write_at::<i32>(addr, as_i64()? as i32).map_err(mem),
+            Kind::U32 => hao_runtime::memory::write_at::<u32>(addr, as_i64()? as u32).map_err(mem),
+            Kind::I64 => hao_runtime::memory::write_at::<i64>(addr, as_i64()?).map_err(mem),
+            Kind::U64 => hao_runtime::memory::write_at::<u64>(addr, as_i64()? as u64).map_err(mem),
+            Kind::Usize => {
+                hao_runtime::memory::write_at::<usize>(addr, as_i64()? as usize).map_err(mem)
+            }
+            Kind::Isize => {
+                hao_runtime::memory::write_at::<isize>(addr, as_i64()? as isize).map_err(mem)
+            }
+            Kind::F32 => hao_runtime::memory::write_at::<f32>(addr, as_f64()? as f32).map_err(mem),
+            Kind::F64 => hao_runtime::memory::write_at::<f64>(addr, as_f64()?).map_err(mem),
+            Kind::Bool => {
+                hao_runtime::memory::write_at::<u8>(addr, (as_i64()? != 0) as u8).map_err(mem)
+            }
+        }
+    }
+}
+
+/// A typed view of a managed field: the object (kept alive by the field),
+/// a byte offset, and the element width. Build one with
+/// `mono::field::<T>(object, offset)`.
 #[derive(Facet, Clone)]
 #[facet(opaque)]
 pub(super) struct Field {
-    object: usize,
+    object: MonoObject,
     offset: i64,
     kind: Kind,
 }
 
 impl Field {
-    fn addr(&self) -> usize {
-        self.object.wrapping_add_signed(self.offset as isize)
+    /// Where the field is right now: the object's address plus the offset.
+    fn addr(&self) -> Result<usize, Error> {
+        let base = managed::object::address(&self.object)?;
+        Ok(base.wrapping_add_signed(self.offset as isize))
     }
 
     /// Read the field, as the Xur value matching its width.
     fn read_value(&self) -> Result<Value, Error> {
-        let addr = self.addr();
-        let mem = |e: hao_runtime::Error| Error::Memory(e.to_string());
-        // SAFETY: `addr` is this field's address on a live managed object; the
-        // raw read is the game-memory access this layer exists to perform.
-        Ok(unsafe {
-            match self.kind {
-                Kind::I8 => {
-                    Value::int(hao_runtime::memory::read_at::<i8>(addr).map_err(mem)? as i64)
-                }
-                Kind::U8 => {
-                    Value::int(hao_runtime::memory::read_at::<u8>(addr).map_err(mem)? as i64)
-                }
-                Kind::I16 => {
-                    Value::int(hao_runtime::memory::read_at::<i16>(addr).map_err(mem)? as i64)
-                }
-                Kind::U16 => {
-                    Value::int(hao_runtime::memory::read_at::<u16>(addr).map_err(mem)? as i64)
-                }
-                Kind::I32 => {
-                    Value::int(hao_runtime::memory::read_at::<i32>(addr).map_err(mem)? as i64)
-                }
-                Kind::U32 => {
-                    Value::int(hao_runtime::memory::read_at::<u32>(addr).map_err(mem)? as i64)
-                }
-                Kind::I64 => Value::int(hao_runtime::memory::read_at::<i64>(addr).map_err(mem)?),
-                Kind::U64 => {
-                    Value::int(hao_runtime::memory::read_at::<u64>(addr).map_err(mem)? as i64)
-                }
-                Kind::Usize => {
-                    Value::int(hao_runtime::memory::read_at::<usize>(addr).map_err(mem)? as i64)
-                }
-                Kind::Isize => {
-                    Value::int(hao_runtime::memory::read_at::<isize>(addr).map_err(mem)? as i64)
-                }
-                Kind::F32 => {
-                    Value::float(hao_runtime::memory::read_at::<f32>(addr).map_err(mem)? as f64)
-                }
-                Kind::F64 => Value::float(hao_runtime::memory::read_at::<f64>(addr).map_err(mem)?),
-                Kind::Bool => {
-                    Value::Bool(hao_runtime::memory::read_at::<u8>(addr).map_err(mem)? != 0)
-                }
-            }
+        managed::object::read(&self.object, |base| {
+            read_kind(base.wrapping_add_signed(self.offset as isize), self.kind)
         })
     }
 
     /// Write `value` to the field, coercing it to the field's width.
     fn write_value(&self, value: &Value) -> Result<(), Error> {
-        let addr = self.addr();
-        let mem = |e: hao_runtime::Error| Error::Memory(e.to_string());
-        let as_i64 = || -> Result<i64, Error> {
-            match value {
-                Value::Int(i) => i
-                    .to_i64()
-                    .ok_or_else(|| Error::Clr("integer out of range".into())),
-                Value::Bool(b) => Ok(*b as i64),
-                Value::Float(f) => Ok(f.as_f64() as i64),
-                _ => Err(Error::Clr("expected an integer".into())),
-            }
-        };
-        let as_f64 = || -> Result<f64, Error> {
-            match value {
-                Value::Float(f) => Ok(f.as_f64()),
-                Value::Int(i) => Ok(i.to_i64().unwrap_or(0) as f64),
-                _ => Err(Error::Clr("expected a number".into())),
-            }
-        };
-        // SAFETY: as in `read_value` — this field's address on a live object.
-        unsafe {
-            match self.kind {
-                Kind::I8 => hao_runtime::memory::write_at::<i8>(addr, as_i64()? as i8).map_err(mem),
-                Kind::U8 => hao_runtime::memory::write_at::<u8>(addr, as_i64()? as u8).map_err(mem),
-                Kind::I16 => {
-                    hao_runtime::memory::write_at::<i16>(addr, as_i64()? as i16).map_err(mem)
-                }
-                Kind::U16 => {
-                    hao_runtime::memory::write_at::<u16>(addr, as_i64()? as u16).map_err(mem)
-                }
-                Kind::I32 => {
-                    hao_runtime::memory::write_at::<i32>(addr, as_i64()? as i32).map_err(mem)
-                }
-                Kind::U32 => {
-                    hao_runtime::memory::write_at::<u32>(addr, as_i64()? as u32).map_err(mem)
-                }
-                Kind::I64 => hao_runtime::memory::write_at::<i64>(addr, as_i64()?).map_err(mem),
-                Kind::U64 => {
-                    hao_runtime::memory::write_at::<u64>(addr, as_i64()? as u64).map_err(mem)
-                }
-                Kind::Usize => {
-                    hao_runtime::memory::write_at::<usize>(addr, as_i64()? as usize).map_err(mem)
-                }
-                Kind::Isize => {
-                    hao_runtime::memory::write_at::<isize>(addr, as_i64()? as isize).map_err(mem)
-                }
-                Kind::F32 => {
-                    hao_runtime::memory::write_at::<f32>(addr, as_f64()? as f32).map_err(mem)
-                }
-                Kind::F64 => hao_runtime::memory::write_at::<f64>(addr, as_f64()?).map_err(mem),
-                Kind::Bool => {
-                    hao_runtime::memory::write_at::<u8>(addr, (as_i64()? != 0) as u8).map_err(mem)
-                }
-            }
-        }
+        managed::object::write(&self.object, |base| {
+            write_kind(
+                base.wrapping_add_signed(self.offset as isize),
+                self.kind,
+                value,
+            )
+        })
     }
 }
 
@@ -234,13 +225,13 @@ fn kind_from_turbofish(cx: &dyn Context) -> RunResult<Kind> {
         })
 }
 
-/// The base address of a managed object (`Object`) value.
-fn object_base(value: &Value) -> RunResult<usize> {
+/// The managed object (`Object`) a field is of.
+fn object_of(value: &Value) -> RunResult<MonoObject> {
     let Value::Native(object) = value else {
         return Err(RuntimeError::new("expected an Object"));
     };
     object
-        .with(|o: &MonoObject| o.0)
+        .with(|o: &MonoObject| o.clone())
         .ok_or_else(|| RuntimeError::new("expected an Object"))
 }
 
@@ -255,11 +246,10 @@ fn int_arg(value: &Value, what: &str) -> RunResult<i64> {
 }
 
 impl FieldOf {
-    /// Binds this resolved offset+width to a live object base — the core of the
-    /// native `bind`, shared so it is unit-testable without a `Context`.
-    fn bind_at(&self, base: usize) -> Field {
+    /// Binds this resolved offset+width to a live object.
+    fn bind_to(&self, object: MonoObject) -> Field {
         Field {
-            object: base,
+            object,
             offset: self.offset,
             kind: self.kind,
         }
@@ -288,12 +278,12 @@ fn make_field(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     let [object, offset] = args else {
         return Err(RuntimeError::new("`Field::new` takes (object, offset)"));
     };
-    let base = object_base(object)?;
+    let object = object_of(object)?;
     let offset = int_arg(offset, "offset")?;
     field_value(
         cx,
         Field {
-            object: base,
+            object,
             offset,
             kind,
         },
@@ -358,8 +348,8 @@ pub(super) fn register_field(m: &mut ModuleBuilder<'_>) {
                 let field_of = field_of
                     .with(|f: &FieldOf| f.clone())
                     .ok_or_else(|| RuntimeError::new("expected a `FieldOf`"))?;
-                let base = object_base(object)?;
-                field_value(cx, field_of.bind_at(base))
+                let object = object_of(object)?;
+                field_value(cx, field_of.bind_to(object))
             },
         );
 
@@ -367,7 +357,15 @@ pub(super) fn register_field(m: &mut ModuleBuilder<'_>) {
         // `Field::<T>::new(object, offset)`, the same as `mono::field`.
         .raw_function_sig("new", field_sig(), make_field)
         .method("offset", |f: &Field| -> i64 { f.offset })
-        .method("address", |f: &Field| -> i64 { f.addr() as i64 })
+        // Where the field is right now: an identity to log, not an
+        // address to keep.
+        .method("address", |f: &Field| -> Raise<i64> {
+            Raise(
+                f.addr()
+                    .map(|address| address as i64)
+                    .map_err(|error| RuntimeError::new(format!("address: {error}"))),
+            )
+        })
         // `get`/`set` are raw so they can return the width-correct value
         // dynamically (`T`) and surface a read/write fault as a raise.
         .raw_method_sig("get", RawSig::new().returns(TypeDesc::T), |_cx, args| {
@@ -408,62 +406,48 @@ mod tests {
         r.unwrap_or_else(|e| panic!("{e}"))
     }
 
-    // A `Field` over a local buffer: `object` is the buffer's base and `offset`
-    // locates the element, so get/set exercise the width dispatch and the
-    // memory round-trip without a running game.
-    fn field_at(buf: &[u8; 32], offset: i64, kind: Kind) -> Field {
-        Field {
-            object: buf.as_ptr() as usize,
-            offset,
-            kind,
-        }
-    }
-
+    // The width dispatch and the memory round-trip, on a local buffer: a
+    // field's reads and writes are these, at its object's address.
     #[test]
     fn f32_round_trips_at_an_offset() {
         let buf = [0u8; 32];
-        let f = field_at(&buf, 8, Kind::F32);
-        ok(f.write_value(&Value::float(1.5)));
-        assert_eq!(ok(f.read_value()), Value::float(1.5));
+        let field = buf.as_ptr() as usize + 8;
+        ok(write_kind(field, Kind::F32, &Value::float(1.5)));
+        assert_eq!(ok(read_kind(field, Kind::F32)), Value::float(1.5));
     }
 
     #[test]
     fn integer_widths_truncate_and_sign_extend() {
         let buf = [0u8; 32];
-        let i32f = field_at(&buf, 0, Kind::I32);
-        ok(i32f.write_value(&Value::int(-5)));
-        assert_eq!(ok(i32f.read_value()), Value::int(-5));
+        let base = buf.as_ptr() as usize;
+        ok(write_kind(base, Kind::I32, &Value::int(-5)));
+        assert_eq!(ok(read_kind(base, Kind::I32)), Value::int(-5));
         // A negative i32 lives in the low 4 bytes; the u8 at the same base is
         // the least-significant byte (0xfb) — the widths are independent.
-        let u8f = field_at(&buf, 0, Kind::U8);
-        assert_eq!(ok(u8f.read_value()), Value::int(0xfb));
+        assert_eq!(ok(read_kind(base, Kind::U8)), Value::int(0xfb));
     }
 
     #[test]
     fn bool_reads_nonzero() {
         let buf = [0u8; 32];
-        let b = field_at(&buf, 4, Kind::Bool);
-        ok(b.write_value(&Value::Bool(true)));
-        assert_eq!(ok(b.read_value()), Value::Bool(true));
-        ok(b.write_value(&Value::Bool(false)));
-        assert_eq!(ok(b.read_value()), Value::Bool(false));
+        let field = buf.as_ptr() as usize + 4;
+        ok(write_kind(field, Kind::Bool, &Value::Bool(true)));
+        assert_eq!(ok(read_kind(field, Kind::Bool)), Value::Bool(true));
+        ok(write_kind(field, Kind::Bool, &Value::Bool(false)));
+        assert_eq!(ok(read_kind(field, Kind::Bool)), Value::Bool(false));
     }
 
     #[test]
-    fn field_of_binds_its_offset_and_width_to_an_object() {
-        let buf = [0u8; 32];
-        // A class-level offset+width, resolved once, bound to a live object.
-        let attack_speed = FieldOf {
+    fn a_field_of_a_null_object_is_an_error_to_read_or_write() {
+        let field_of = FieldOf {
             offset: 8,
             kind: Kind::F32,
         };
-        let bound = attack_speed.bind_at(buf.as_ptr() as usize);
-        ok(bound.write_value(&Value::float(2.5)));
-        assert_eq!(ok(bound.read_value()), Value::float(2.5));
-        // The same `FieldOf` binds to another object independently.
-        let other = [0u8; 32];
-        let bound2 = attack_speed.bind_at(other.as_ptr() as usize);
-        assert_eq!(ok(bound2.read_value()), Value::float(0.0));
+        let field = field_of.bind_to(managed::object::null());
+        assert!(field.read_value().is_err());
+        assert!(field.write_value(&Value::float(2.5)).is_err());
+        // A null object has no address for the field to be at.
+        assert_eq!(ok(field.addr()), 8);
     }
 
     #[test]

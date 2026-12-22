@@ -46,6 +46,12 @@ fn dispatch(callback: XurFn<fn()>) -> Raise<()> {
         .into()
 }
 
+/// Queues `job` for the next `drain`, once the script has started queueing
+/// work of its own (which is when it also drains); `false` before that.
+pub(super) fn queue_on_main_thread(job: Box<dyn FnOnce() + Send>) -> bool {
+    QUEUE.queue(job).is_ok()
+}
+
 /// Runs everything queued so far on the calling thread. A callback that
 /// queues more work leaves it for the next drain.
 fn drain() {

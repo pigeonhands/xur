@@ -1,0 +1,519 @@
+//! Script objects against a real CoreCLR, hosted by the test process: an
+//! object a script holds stays alive and readable across compacting
+//! collections, in calls, reads, hooks and after its last copy is dropped.
+//! Every test passes without running anything where .NET is not installed.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+use hao::{
+    Module,
+    dotnet::{
+        entries::{
+            Method,
+            well_known::{GcMethod, StringMethod, SystemType},
+        },
+        il::{Emitter, OpCode},
+        md::streams::tables_stream::MethodImplFlags,
+        module::{ModuleKind, TargetRuntime},
+        signature::{MethodSig, TypeSig},
+    },
+};
+use hao_runtime::Runtime;
+use xur_runtime::Value;
+
+use super::release;
+use crate::stub::native_hook::test_scripts::{callback_from_main, load, run_main, run_main_text};
+
+const ASSEMBLY: &str = "ScriptObjects";
+const TYPE: &str = "ScriptObjects.Ops";
+
+/// ```csharp
+/// public static class ScriptObjects.Ops {
+///     public static string Text() => string.Concat("item", "-7");
+///     public static string TextOf(object o) => o == null ? null : o.ToString();
+///     public static int Same(object a, object b) => a == b ? 1 : 0;
+///     public static int SameAfter(int x, object a, object b) => a == b ? x : 0;
+///     public static object[] ArrayOf(object o) => new object[] { o, o };
+///     public static void Collect(int count) { while (count-- > 0) GC.Collect(); }
+///     public static void Garbage(int count) { while (count-- > 0) _ = new byte[1024]; }
+///     public static void Compact() => GC.Collect(2, GCCollectionMode.Forced, true, true);
+///     [NoInlining] public static int Detoured(object o, int x) => x + 1;   // long enough to patch
+///     public static int CallDetoured(int x) => Detoured(string.Concat("seen", "-9"), x);
+///     public static void TakesFloat(float f) { last = f; }
+///     public static void TakesDouble(double d) { last = d; }
+///     public static double Last() => last;
+/// }
+/// ```
+fn assembly() -> Vec<u8> {
+    let mut module = Module::new(
+        ASSEMBLY,
+        ModuleKind::Dll,
+        TargetRuntime::NetCoreImplementation(9),
+    );
+    let concat = module
+        .import_well_known_method(StringMethod::Concat2)
+        .unwrap();
+    let collect = module.import_well_known_method(GcMethod::Collect).unwrap();
+    let to_string = module
+        .import_corlib_method(
+            SystemType::Object,
+            "ToString",
+            MethodSig::new_instance(TypeSig::STRING, vec![]),
+        )
+        .unwrap();
+    let byte = module.corlib_type(SystemType::Byte).unwrap();
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let collection_mode = module.corlib_type(SystemType::GCCollectionMode).unwrap();
+    let collect_compacting = module
+        .import_corlib_method(
+            SystemType::GC,
+            "Collect",
+            MethodSig::new_static(
+                TypeSig::VOID,
+                vec![
+                    TypeSig::INT32,
+                    TypeSig::ValueType(collection_mode),
+                    TypeSig::BOOL,
+                    TypeSig::BOOL,
+                ],
+            ),
+        )
+        .unwrap();
+    let ty = module.add_static_class(ASSEMBLY, "Ops").unwrap();
+    let last = ty.add_field(hao::dotnet::entries::Field::public_static(
+        "last",
+        hao::dotnet::signature::FieldSig::new(TypeSig::FLOAT64),
+    ));
+    let add = |name: &str, returns: TypeSig, params: Vec<TypeSig>, body: &dyn Fn(&mut Emitter)| {
+        ty.add_method(
+            Method::public_static(name, MethodSig::new_static(returns, params))
+                .with_body(Emitter::build(|e| body(e))),
+        )
+    };
+    add("Text", TypeSig::STRING, vec![], &|e| {
+        e.ldstr("item").ldstr("-7").call(concat.clone()).ret();
+    });
+    add("TextOf", TypeSig::STRING, vec![TypeSig::OBJECT], &|e| {
+        e.ldarg(0).if_else(
+            |e| {
+                e.ldarg(0).callvirt(to_string.clone());
+            },
+            |e| {
+                e.ldnull();
+            },
+        );
+        e.ret();
+    });
+    add(
+        "Same",
+        TypeSig::INT32,
+        vec![TypeSig::OBJECT, TypeSig::OBJECT],
+        &|e| {
+            e.ldarg(0).ldarg(1).op(OpCode::Ceq).ret();
+        },
+    );
+    add(
+        "SameAfter",
+        TypeSig::INT32,
+        vec![TypeSig::INT32, TypeSig::OBJECT, TypeSig::OBJECT],
+        &|e| {
+            e.ldarg(1).ldarg(2).op(OpCode::Ceq).ldarg(0).op(OpCode::Mul);
+            e.ret();
+        },
+    );
+    add(
+        "ArrayOf",
+        TypeSig::SzArray(Box::new(TypeSig::OBJECT)),
+        vec![TypeSig::OBJECT],
+        &|e| {
+            e.new_array(object.clone(), 2);
+            e.dup().ldc_i4(0).ldarg(0).stelem_ref();
+            e.dup().ldc_i4(1).ldarg(0).stelem_ref();
+            e.ret();
+        },
+    );
+    add("Collect", TypeSig::VOID, vec![TypeSig::INT32], &|e| {
+        let (top, end) = (e.label(), e.label());
+        e.mark(top);
+        e.ldarg(0).ldc_i4(0).branch(OpCode::Ble, end);
+        e.call(collect.clone());
+        e.ldarg(0).ldc_i4(1).op(OpCode::Sub).starg(0);
+        e.branch(OpCode::Br, top);
+        e.mark(end);
+        e.ret();
+    });
+    add("Garbage", TypeSig::VOID, vec![TypeSig::INT32], &|e| {
+        let (top, end) = (e.label(), e.label());
+        e.mark(top);
+        e.ldarg(0).ldc_i4(0).branch(OpCode::Ble, end);
+        e.new_array(byte.clone(), 1024).pop();
+        e.ldarg(0).ldc_i4(1).op(OpCode::Sub).starg(0);
+        e.branch(OpCode::Br, top);
+        e.mark(end);
+        e.ret();
+    });
+    add("Compact", TypeSig::VOID, vec![], &|e| {
+        // generation 2, GCCollectionMode.Forced, blocking, compacting
+        e.ldc_i4(2).ldc_i4(1).ldc_i4(1).ldc_i4(1);
+        e.call(collect_compacting.clone()).ret();
+    });
+    let detoured = add(
+        "Detoured",
+        TypeSig::INT32,
+        vec![TypeSig::OBJECT, TypeSig::INT32],
+        &|e| {
+            // x == (x / 7) * 7 + x % 7
+            e.ldarg(1)
+                .ldc_i4(7)
+                .op(OpCode::Div)
+                .ldc_i4(7)
+                .op(OpCode::Mul);
+            e.ldarg(1).ldc_i4(7).op(OpCode::Rem).op(OpCode::Add);
+            e.ldc_i4(1).op(OpCode::Add).ret();
+        },
+    );
+    detoured.get_mut().impl_flags |= MethodImplFlags::NoInlining;
+    add("CallDetoured", TypeSig::INT32, vec![TypeSig::INT32], &|e| {
+        e.ldstr("seen").ldstr("-9").call(concat.clone());
+        e.ldarg(0).call(detoured.clone()).ret();
+    });
+    add("TakesFloat", TypeSig::VOID, vec![TypeSig::FLOAT32], &|e| {
+        e.ldarg(0).op(OpCode::Conv_R8).stsfld(last.clone()).ret();
+    });
+    add("TakesDouble", TypeSig::VOID, vec![TypeSig::FLOAT64], &|e| {
+        e.ldarg(0).stsfld(last.clone()).ret();
+    });
+    add("Last", TypeSig::FLOAT64, vec![], &|e| {
+        e.ldsfld(last.clone()).ret();
+    });
+    module.write().unwrap()
+}
+
+/// The process's CoreCLR, started once and attached as the stub's runtime;
+/// `None` where .NET is not installed.
+fn runtime() -> Option<&'static Runtime> {
+    static STARTED: OnceLock<bool> = OnceLock::new();
+    let started = *STARTED.get_or_init(|| {
+        if hao_runtime::find_dotnet_root().is_none() {
+            return false;
+        }
+        let runtime = Runtime::coreclr().unwrap();
+        runtime.load_assembly_bytes(ASSEMBLY, &assembly()).unwrap();
+        // What `coreclr::attach()` attaches to.
+        assert!(hao_runtime::set_runtime(runtime).is_ok());
+        release::free_on(|job| {
+            let taking = TAKING_JOBS.load(Ordering::Acquire);
+            if taking {
+                JOBS.lock().unwrap().push(job);
+            }
+            taking
+        });
+        true
+    });
+    started.then(|| hao_runtime::runtime().unwrap())
+}
+
+/// The jobs the stand-in main thread's queue took, while it is taking any.
+static JOBS: Mutex<Vec<Box<dyn FnOnce() + Send>>> = Mutex::new(Vec::new());
+static TAKING_JOBS: AtomicBool = AtomicBool::new(false);
+
+/// One test at a time collects, counts the handles waiting to be freed and
+/// calls through the hook.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn entry(runtime: &Runtime, method: &str) -> usize {
+    runtime.method_pointer(ASSEMBLY, TYPE, method).unwrap() as usize
+}
+
+/// Fills the young generation with dead arrays, collects, then collects
+/// again compacting the heap, which moves what survives.
+fn collect(runtime: &Runtime) {
+    // SAFETY (each call): a static method of the test assembly, given the
+    // arguments it declares.
+    unsafe { runtime.invoke(entry(runtime, "Garbage"), &[512]) }.unwrap();
+    unsafe { runtime.invoke(entry(runtime, "Collect"), &[3]) }.unwrap();
+    unsafe { runtime.invoke(entry(runtime, "Compact"), &[]) }.unwrap();
+}
+
+/// The lines every script starts with: the runtime and the test methods.
+const PRELUDE: &str = r#"
+use std::stub::coreclr;
+use std::assert;
+
+fn ops(name: str) -> coreclr::MethodPtr {
+    coreclr::attach().unwrap().method("ScriptObjects", "ScriptObjects.Ops", name).unwrap()
+}
+
+fn collect() {
+    ops("Garbage").call(512);
+    ops("Collect").call(3);
+    ops("Compact").call();
+}
+"#;
+
+fn script(body: &str) -> String {
+    format!("{PRELUDE}\n{body}")
+}
+
+#[test]
+fn an_object_a_script_holds_is_the_same_object_after_compacting_collections() {
+    let Some(_runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    let vm = load(&script(
+        r#"
+fn main() -> str {
+    let text = ops("Text").call_ptr();
+    let before = text.address();
+    let copy = text;
+    collect();
+    collect();
+    let moved = if text.address() == before { "stayed" } else { "moved" };
+    assert::is_true(!text.is_null());
+    assert::is_true(text.same_object(copy));
+    assert::is_true(ops("Same").call(text, copy) == 1);
+    assert::is_true(ops("SameAfter").call(5, text, copy) == 5);
+    assert::is_true(ops("TextOf").call_string(text) == "item-7");
+    assert::is_true(text.read_string().unwrap() == "item-7");
+    // Another fresh string with the same text is another object.
+    let other = ops("Text").call_ptr();
+    assert::is_true(!text.same_object(other));
+    assert::is_true(ops("Same").call(text, other) == 0);
+    assert::is_true(!text.same_object(coreclr::null()));
+    assert::is_true(coreclr::null().same_object(coreclr::null()));
+    assert::is_true(coreclr::null().address() == 0);
+    moved
+}
+"#,
+    ));
+    let moved = run_main_text(&vm);
+    eprintln!("the string {moved} across the collections");
+}
+
+#[test]
+fn an_object_read_out_of_another_is_rooted_too() {
+    let Some(_runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    let vm = load(&script(
+        r#"
+fn main() -> str {
+    coreclr::warm_enumerate().unwrap();
+    let array = ops("ArrayOf").call_ptr(ops("Text").call_ptr());
+    // An object[]'s elements start 16 bytes in.
+    let first = array.deref(16);
+    let second = array.deref(24);
+    let elements = coreclr::enumerate(array).unwrap();
+    collect();
+    assert::is_true(elements.len() == 2);
+    assert::is_true(first.same_object(second));
+    assert::is_true(first.same_object(elements[0]));
+    assert::is_true(first.same_object(elements[1]));
+    assert::is_true(array.read_i64(8).unwrap() == 2);
+    // The array is the string's only other reference.
+    let array = coreclr::null();
+    collect();
+    assert::is_true(array.is_null());
+    ops("TextOf").call_string(first)
+}
+"#,
+    ));
+    assert_eq!(run_main_text(&vm), "item-7");
+}
+
+#[test]
+fn from_address_roots_the_object_at_once() {
+    let Some(runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    let vm = load(&script(
+        r#"
+fn main() -> fn(i64) -> coreclr::ManagedObject {
+    let _ = coreclr::attach().unwrap();
+    |address: i64| coreclr::from_address(address)
+}
+"#,
+    ));
+    let from_address = callback_from_main(&vm);
+    let text = entry(runtime, "Text");
+    // Compiled before the region: no helper is built while it is open.
+    release::free_pending();
+    let warm = from_address.call(&[Value::int(0)]).unwrap();
+    drop(warm);
+    // The bare address of a fresh string only this thread holds, inside a
+    // no-collection region: the script's contract for `from_address`.
+    assert!(runtime.suppress_gc(4 << 20).unwrap());
+    // SAFETY: `string Text()` is static and takes nothing.
+    let address = unsafe { runtime.invoke(text, &[]) }.unwrap();
+    let object = from_address.call(&[Value::int(address as i64)]);
+    runtime.resume_gc().unwrap();
+    let object = object.unwrap();
+    collect(runtime);
+    collect(runtime);
+
+    let vm = load(&script(
+        r#"
+fn main() -> fn(coreclr::ManagedObject) -> str {
+    |object: coreclr::ManagedObject| ops("TextOf").call_string(object)
+}
+"#,
+    ));
+    let text_of = callback_from_main(&vm);
+    match text_of.call(&[object]).unwrap() {
+        Value::Str(text) => assert_eq!(&*text, "item-7"),
+        other => panic!("{}", other.kind()),
+    }
+}
+
+#[test]
+fn an_object_a_hook_was_called_with_can_be_kept_past_the_hook() {
+    let Some(runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    let vm = load(&script(
+        r#"
+use std::cell;
+
+fn main() -> fn() -> str {
+    let kept = cell::new(coreclr::null());
+    // Compiled by a first call, then hooked at its code.
+    ops("CallDetoured").call(1);
+    let detoured = ops("Detoured").resolve_jit_body().unwrap();
+    let captured = detoured.capture_this().unwrap();
+    detoured.hook(|seen: coreclr::ManagedObject, x: i64| {
+        kept.set(seen);
+        None
+    });
+    || {
+        let seen = kept.get();
+        if seen.is_null() { return "the hook kept nothing"; }
+        if !seen.same_object(captured.get()) { return "capture_this saw another object"; }
+        ops("TextOf").call_string(seen)
+    }
+}
+"#,
+    ));
+    let kept_text = callback_from_main(&vm);
+    let call_detoured = entry(runtime, "CallDetoured");
+    // SAFETY: `int CallDetoured(int)` is static.
+    let returned = unsafe { runtime.invoke(call_detoured, &[41]) }.unwrap();
+    assert_eq!(returned as i32, 42);
+    // The string `CallDetoured` made has no reference left but the script's.
+    collect(runtime);
+    collect(runtime);
+    match kept_text.call(&[]).unwrap() {
+        Value::Str(text) => assert_eq!(&*text, "seen-9"),
+        other => panic!("{}", other.kind()),
+    }
+}
+
+#[test]
+fn a_dropped_object_is_freed_later_and_not_by_the_thread_that_dropped_it() {
+    let Some(runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    release::free_pending();
+    assert_eq!(release::pending(), 0);
+
+    let vm = load(&script(
+        r#"
+fn main() -> coreclr::ManagedObject {
+    ops("Text").call_ptr()
+}
+"#,
+    ));
+    let object = run_main(&vm);
+    let second = object.clone();
+    // A copy dropped while another lives frees nothing.
+    drop(second);
+    assert_eq!(release::pending(), 0);
+    // The last copy goes on a thread the runtime has never seen: the drop
+    // makes no call into the runtime, and the handle waits.
+    std::thread::spawn(move || drop(object)).join().unwrap();
+    assert_eq!(release::pending(), 1);
+
+    // The next operation that calls the runtime anyway frees it.
+    let vm = load(&script(
+        r#"
+fn main() -> str {
+    ops("TextOf").call_string(ops("Text").call_ptr())
+}
+"#,
+    ));
+    assert_eq!(run_main_text(&vm), "item-7");
+    // That script's own objects were dropped after its last call.
+    assert!(release::pending() <= 2, "{}", release::pending());
+    assert!(release::free_pending() <= 2);
+    assert_eq!(release::pending(), 0);
+    collect(runtime);
+}
+
+#[test]
+fn a_main_thread_queue_frees_dropped_objects_when_it_runs() {
+    let Some(_runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    release::free_pending();
+    TAKING_JOBS.store(true, Ordering::Release);
+    let vm = load(&script(
+        r#"
+fn main() -> (coreclr::ManagedObject, coreclr::ManagedObject) {
+    (ops("Text").call_ptr(), ops("Text").call_ptr())
+}
+"#,
+    ));
+    let objects = run_main(&vm);
+    let before = release::pending();
+    std::thread::spawn(move || drop(objects)).join().unwrap();
+    assert_eq!(release::pending(), before + 2);
+    // One job is queued for the whole list, and a call made meanwhile
+    // leaves the list to it.
+    assert_eq!(JOBS.lock().unwrap().len(), 1);
+    assert_eq!(release::free_pending_here(), 0);
+    let job = JOBS.lock().unwrap().pop().unwrap();
+    TAKING_JOBS.store(false, Ordering::Release);
+    job();
+    assert_eq!(release::pending(), 0);
+}
+
+#[test]
+fn a_float_or_a_double_is_passed_to_a_void_method() {
+    let Some(_runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    let vm = load(&script(
+        r#"
+fn main() -> f64 {
+    ops("TakesFloat").call_void_f(1.5);
+    let float = ops("Last").call_float();
+    ops("TakesDouble").call_void_f64(0.1);
+    float * 100.0 + ops("Last").call_float()
+}
+"#,
+    ));
+    match run_main(&vm) {
+        Value::Float(value) => assert_eq!(value.as_f64(), 150.1),
+        other => panic!("{}", other.kind()),
+    }
+}

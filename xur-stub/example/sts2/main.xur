@@ -218,16 +218,16 @@ fn stub_main() {
             Some(t) => {
                 let in_run = match t.game.in_game() { Ok(v) => v, Err(_) => false };
                 if in_run {
-                    // Refresh the hook-target addresses every frame, NOT only inside
-                    // window_sized: godmode/auto-draw fire even when the overlay is
-                    // hidden or collapsed, and the player creature is reallocated each
-                    // combat — a stale address makes godmode miss the new creature.
+                    // Refresh the hooks' player and creature every frame, NOT only
+                    // inside window_sized: godmode/auto-draw fire even when the overlay
+                    // is hidden or collapsed, and the player creature is a new object
+                    // each combat — a stale one makes godmode miss the new creature.
                     match t.game.player() {
-                        Ok(p) => { state.player_addr.set(p.address()); }
+                        Ok(p) => { state.player.set(p); }
                         Err(_) => {}
                     }
                     match t.game.creature() {
-                        Ok(cr) => { if !cr.is_null() { t.combat.player_creature_addr.set(cr.address()); } }
+                        Ok(cr) => { if !cr.is_null() { t.combat.player_creature.set(cr); } }
                         Err(_) => {}
                     }
                     // (Re)hook godmode/auto-draw onto the current JIT body. Runs
@@ -273,13 +273,13 @@ fn stub_main() {
             let in_game = match g.in_game() { Ok(v) => v, Err(_) => false };
             if !in_game {
                 win.small("not in game (start a run)");
-                state.player_addr.set(0);
+                state.player.set(coreclr::null());
                 return;
             }
 
             match g.player() {
-                Ok(p) => { state.player_addr.set(p.address()); }
-                Err(_) => { state.player_addr.set(0); }
+                Ok(p) => { state.player.set(p); }
+                Err(_) => { state.player.set(coreclr::null()); }
             }
             draw::draw_status(win, g, c);
             win.separator();

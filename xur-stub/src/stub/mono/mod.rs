@@ -14,6 +14,8 @@
 //! let take_damage = rt.find_method("Assembly-CSharp", "RoR2.HealthComponent", "TakeDamage", 2)?;
 //! ```
 
+use std::sync::Arc;
+
 use facet::Facet;
 
 mod dispatch;
@@ -27,9 +29,9 @@ use xur_runtime::{OptionalArg, Registry, RuntimeError, TypeDesc, Value, XurStr};
 
 use hao_runtime::{MonoOptions, Runtime};
 
-use super::managed::{
-    self, Error, ObjAddr, PtrVal, RUNTIME, extract_ptr, marshal_int_args, method_ptr::MethodPointer,
-};
+use super::managed::object::ObjectValue;
+use super::managed::rooted::Rooted;
+use super::managed::{self, Error, PtrVal, RUNTIME, method_ptr::MethodPointer};
 use super::native_hook;
 
 /// The embedded-Mono library names to try when a script calls `attach()` with
@@ -113,36 +115,10 @@ impl std::fmt::Display for MonoMethodPtr {
     }
 }
 
-#[derive(Facet, Clone, Copy)]
-#[facet(opaque)]
-#[repr(transparent)]
-pub(crate) struct MonoObject(usize);
-
-// SAFETY: a MonoObject is a transparent object address.
-unsafe impl hooking::native::NativeType for MonoObject {
-    fn native_type() -> hooking::native::Type {
-        hooking::native::Type::Pointer
-    }
-}
-
-impl ObjAddr for MonoObject {
-    fn addr(&self) -> usize {
-        self.0
-    }
-
-    fn at(address: usize) -> Self {
-        Self(address)
-    }
-}
-
-impl std::fmt::Display for MonoObject {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.0 == 0 {
-            write!(f, "Object(null)")
-        } else {
-            write!(f, "Object(0x{:x})", self.0)
-        }
-    }
+managed::object::object_value! {
+    /// A script's `Object`: a Mono object rooted in a GC handle its copies
+    /// share, or null.
+    pub(crate) struct MonoObject, shown as "Object"
 }
 
 // ---------------------------------------------------------------------------
@@ -171,6 +147,9 @@ fn attach(library: Option<String>) -> Result<MonoRuntime, Error> {
             Ok(rt) => {
                 // Another module may have raced us; keep whichever landed first.
                 RUNTIME.set(rt).ok();
+                // Handles of dropped objects are freed by the script's
+                // `drain` calls, once it has started making them.
+                managed::release::free_on(dispatch::queue_on_main_thread);
                 return Ok(MonoRuntime);
             }
             Err(e) => last_err = Error::Clr(e.to_string()),
@@ -338,51 +317,6 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
 fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
     let mut ty = m.ty_named::<MonoMethodPtr>("MethodPtr");
     managed::method_ptr::register_method_ptr(&mut ty);
-    ty
-        // Calls a void method whose LAST argument is a float, placing it in the
-        // SSE register the C ABI expects (the integer `call`/`call_ptr` paths
-        // truncate a float into a GPR, which no float-taking method accepts).
-        // Preceding arguments (e.g. a `this` receiver) marshal as integers.
-        // Used for property setters like `Time.set_timeScale(float)`.
-        .raw_method_sig(
-            "call_void_f",
-            RawSig::new().rest(
-                "args",
-                TypeDesc::union([
-                    TypeDesc::of::<i64>(),
-                    TypeDesc::of::<bool>(),
-                    TypeDesc::of::<f64>(),
-                    TypeDesc::of::<MonoObject>(),
-                    TypeDesc::UNIT,
-                ]),
-            ),
-            |_cx, args| {
-                if args.len() < 2 {
-                    return Err(RuntimeError::new(
-                        "`call_void_f` takes self and at least the float value",
-                    ));
-                }
-                let ptr = extract_ptr::<MonoMethodPtr>(&args[0])?;
-                let last = args.len() - 1;
-                let Value::Float(fv) = &args[last] else {
-                    return Err(RuntimeError::new(
-                        "`call_void_f`: the last argument must be the float value",
-                    ));
-                };
-                let value = fv.as_f64() as f32;
-                #[cfg(target_arch = "x86_64")]
-                {
-                    let int_args = marshal_int_args::<MonoObject>(&args[1..last])?;
-                    managed::call_native_void_f32(ptr.address, &int_args, value)?;
-                    Ok(Value::Unit)
-                }
-                #[cfg(not(target_arch = "x86_64"))]
-                {
-                    let _ = value;
-                    Err(RuntimeError::new("call_void_f only supported on x86_64"))
-                }
-            },
-        );
 }
 
 fn register_object(m: &mut ModuleBuilder<'_>) {
@@ -391,13 +325,15 @@ fn register_object(m: &mut ModuleBuilder<'_>) {
     ty.named_method(
         "read_f32",
         &["offset"],
-        |o: &MonoObject, offset: i64| -> Result<f64, Error> { managed::read_f32_at(o.0, offset) },
+        |o: &MonoObject, offset: i64| -> Result<f64, Error> {
+            managed::object::read(o, |base| managed::read_f32_at(base, offset))
+        },
     )
     .named_method(
         "write_f32",
         &["offset", "value"],
         |o: &MonoObject, offset: i64, value: f64| -> Result<(), Error> {
-            managed::write_f32_at(o.0, offset, value)
+            managed::object::write(o, |base| managed::write_f32_at(base, offset, value))
         },
     )
     // Calls `method` on this object's runtime class (or a base class)
@@ -410,7 +346,7 @@ fn register_object(m: &mut ModuleBuilder<'_>) {
         let this = from_value::<MonoObject>(cx, this)?;
         let method = from_value::<String>(cx, method)?;
         let packed = invoke_args(rest)?;
-        into_value(cx, invoke_on(this.0, &method, &packed))
+        into_value(cx, invoke_on(&this, &method, &packed))
     });
 }
 
@@ -431,57 +367,86 @@ fn invoke_sig() -> RawSig {
         .returns(TypeDesc::of::<Result<MonoObject, Error>>())
 }
 
+/// One of `Object.invoke`'s trailing arguments.
+enum InvokeArgument {
+    Bool(bool),
+    I32(i32),
+    F32(f32),
+    /// A reference: the object (`None` for null), passed by its address of
+    /// the moment the call is made.
+    Object(Option<Arc<Rooted>>),
+}
+
 /// Converts `Object.invoke`'s trailing arguments: an `int` passes as a 32-bit
 /// `int` (or int-backed enum), a `float` as a 32-bit `float`, a `bool` as is,
 /// an `Object` (or `()`, for `null`) as a reference.
-fn invoke_args(args: &[Value]) -> Result<Vec<hao_runtime::InvokeArg<'static>>, RuntimeError> {
-    use hao_runtime::InvokeArg;
+fn invoke_args(args: &[Value]) -> Result<Vec<InvokeArgument>, RuntimeError> {
     args.iter()
         .map(|v| match v {
-            Value::Bool(b) => Ok(InvokeArg::Bool(*b)),
+            Value::Bool(b) => Ok(InvokeArgument::Bool(*b)),
             Value::Int(i) => {
                 let n = i.to_i128();
                 i32::try_from(n)
-                    .map(InvokeArg::I32)
+                    .map(InvokeArgument::I32)
                     .map_err(|_| RuntimeError::new(format!("invoke arg {n} does not fit an int")))
             }
-            Value::Float(f) => Ok(InvokeArg::F32(f.as_f64() as f32)),
+            Value::Float(f) => Ok(InvokeArgument::F32(f.as_f64() as f32)),
             Value::Native(n) => n
-                .with(|o: &MonoObject| InvokeArg::Object(o.0))
+                .with(|o: &MonoObject| InvokeArgument::Object(o.rooted().cloned()))
                 .ok_or_else(|| RuntimeError::new("invoke arg: expected a mono::Object")),
-            Value::Unit => Ok(InvokeArg::Object(0)),
+            Value::Unit => Ok(InvokeArgument::Object(None)),
             _ => Err(RuntimeError::new("unsupported argument type for invoke")),
         })
         .collect()
 }
 
 /// Invokes the method named `method`, taking `args.len()` parameters, on the
-/// runtime class of the object at `obj` (or the nearest base class declaring
-/// it) through `mono_runtime_invoke`. Because the class is the object's real,
+/// runtime class of `object` (or the nearest base class declaring it)
+/// through `mono_runtime_invoke`. Because the class is the object's real,
 /// fully instantiated one, this reaches methods of generic types such as
 /// `AssetOrDirectReference<Sprite>.WaitForCompletion` that a lookup by type
-/// name can't. Returns the result object: a reference as is, a value type
-/// boxed (its data starts 16 bytes in), the null object for `void`. A managed
-/// exception is an error rather than a crash.
+/// name can't. Returns the result object, rooted: a reference as is, a value
+/// type boxed (its data starts 16 bytes in), the null object for `void`. A
+/// managed exception is an error rather than a crash.
 fn invoke_on(
-    obj: usize,
+    object: &MonoObject,
     method: &str,
-    args: &[hao_runtime::InvokeArg<'_>],
+    args: &[InvokeArgument],
 ) -> Result<MonoObject, Error> {
+    use hao_runtime::InvokeArg;
     let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-    if obj == 0 {
+    let Some(rooted) = object.rooted() else {
         return Err(Error::Memory("invoke on a null object".to_string()));
-    }
+    };
     let count =
         i32::try_from(args.len()).map_err(|_| Error::Clr("too many arguments".to_string()))?;
-    // SAFETY: the script vouches that `obj`, which is not null, is the
-    // address of a live managed object.
+    managed::release::free_pending_here();
+    // The addresses stay in locals of this thread, which the runtime
+    // attaches, from here to the call: the collector neither moves nor frees
+    // what they name.
+    let this = rooted.address()?;
+    let packed = args
+        .iter()
+        .map(|argument| {
+            Ok(match argument {
+                InvokeArgument::Bool(flag) => InvokeArg::Bool(*flag),
+                InvokeArgument::I32(integer) => InvokeArg::I32(*integer),
+                InvokeArgument::F32(float) => InvokeArg::F32(*float),
+                InvokeArgument::Object(object) => {
+                    InvokeArg::Object(managed::rooted::address_of(object.as_ref())?)
+                }
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    // SAFETY: `this` is the address of the live object the handle roots.
     let handle =
-        unsafe { rt.object_method(obj, method, count) }.map_err(|e| Error::Clr(e.to_string()))?;
-    // SAFETY: `handle` is a method of `obj`'s class taking `args.len()`
-    // parameters, resolved just above; the script vouches that `obj` is live
-    // and that `args` are of the parameters' types, object arguments live.
-    unsafe { rt.invoke_method(handle, obj, args) }
-        .map(MonoObject)
-        .map_err(|e| Error::Clr(e.to_string()))
+        unsafe { rt.object_method(this, method, count) }.map_err(|e| Error::Clr(e.to_string()))?;
+    // SAFETY: `handle` is a method of the object's class taking `args.len()`
+    // parameters, resolved just above; the script vouches that `args` are of
+    // the parameters' types, and each object argument is one a handle roots.
+    let result = unsafe { rt.invoke_method(handle, this, &packed) }
+        .map_err(|e| Error::Clr(e.to_string()))?;
+    // SAFETY: the runtime just returned the result's address to this
+    // attached thread, which has held it in a local since.
+    unsafe { managed::object::at_address(result) }
 }

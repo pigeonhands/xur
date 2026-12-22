@@ -18,14 +18,23 @@ built on the attached Mono runtime (see
 .PP
 Each handle except
 .B Vector3
-is an opaque reference to a managed object, held by address. Build one from an
+is a managed object held by a garbage-collector handle, like the
+.B mono::Object
+it is made from: it can be kept across frames, and the object stays alive
+and the same one while it is. Build one from an
 .B mono::Object
 with
 .BR from_object ,
 or from a raw address with
-.BR from_address ,
+.B from_address
+(which puts the object in a handle at once, under the conditions of
+.BR mono::from_address ),
 or obtain one from another wrapper (for example
 .BR Component.transform ).
+.B object()
+gives the
+.B mono::Object
+back.
 The runtime is the one captured at
 .BR mono::attach() ;
 methods that touch it raise if the game has not been attached.
@@ -47,8 +56,9 @@ A managed
 .BR "Transform::from_object(object: mono::Object) -> Transform" ", " "Transform::from_address(addr: i64) -> Transform"
 Build a handle from a managed object or a raw address.
 .TP
-.B Transform.address() -> i64
-The underlying object address.
+.BR "Transform.address() -> i64" ", " "Transform.object() -> mono::Object"
+Where the object is right now (an identity to log or compare at once, not an
+address to keep), and the object itself.
 .TP
 .B Transform.position() -> Result<Vector3>
 The world-space position (\c
@@ -76,8 +86,9 @@ A managed
 .BR "GameObject::from_object(object: mono::Object) -> GameObject" ", " "GameObject::from_address(addr: i64) -> GameObject"
 Build a handle.
 .TP
-.B GameObject.address() -> i64
-The underlying object address.
+.BR "GameObject.address() -> i64" ", " "GameObject.object() -> mono::Object"
+Where the object is right now (an identity to log or compare at once, not an
+address to keep), and the object itself.
 .TP
 .B GameObject.transform() -> Result<Transform>
 The object's transform.
@@ -96,8 +107,9 @@ A managed
 .BR "Component::from_object(object: mono::Object) -> Component" ", " "Component::from_address(addr: i64) -> Component"
 Build a handle.
 .TP
-.B Component.address() -> i64
-The underlying object address.
+.BR "Component.address() -> i64" ", " "Component.object() -> mono::Object"
+Where the object is right now (an identity to log or compare at once, not an
+address to keep), and the object itself.
 .TP
 .B Component.transform() -> Result<Transform>
 The component's transform.
@@ -115,8 +127,9 @@ to avoid colliding with
 .BR "UnityObject::from_object(object: mono::Object) -> UnityObject" ", " "UnityObject::from_address(addr: i64) -> UnityObject"
 Build a handle.
 .TP
-.B UnityObject.address() -> i64
-The underlying object address.
+.BR "UnityObject.address() -> i64" ", " "UnityObject.object() -> mono::Object"
+Where the object is right now (an identity to log or compare at once, not an
+address to keep), and the object itself.
 .TP
 .B UnityObject.name() -> Result<Option<String>>
 The object's name, or
@@ -130,8 +143,9 @@ such as an item icon.
 .BR "Sprite::from_object(object: mono::Object) -> Sprite" ", " "Sprite::from_address(addr: i64) -> Sprite"
 Build a handle.
 .TP
-.B Sprite.address() -> i64
-The underlying object address.
+.BR "Sprite.address() -> i64" ", " "Sprite.object() -> mono::Object"
+Where the object is right now (an identity to log or compare at once, not an
+address to keep), and the object itself.
 .TP
 .B Sprite.texture() -> Result<Texture2D>
 The texture holding the sprite's pixels (an atlas when the sprite is packed).
@@ -150,8 +164,9 @@ A managed
 .BR "Texture2D::from_object(object: mono::Object) -> Texture2D" ", " "Texture2D::from_address(addr: i64) -> Texture2D"
 Build a handle.
 .TP
-.B Texture2D.address() -> i64
-The underlying object address.
+.BR "Texture2D.address() -> i64" ", " "Texture2D.object() -> mono::Object"
+Where the object is right now (an identity to log or compare at once, not an
+address to keep), and the object itself.
 .TP
 .BR "Texture2D.width() -> Result<i64>" ", " "Texture2D.height() -> Result<i64>"
 The size in pixels.

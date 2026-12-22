@@ -89,14 +89,15 @@ pub struct UiState {
     diff_hold: cell::Cell<bool>
     // When on, the pump keeps the player body's gravity disabled each tick.
     no_gravity: cell::Cell<bool>
-    // The local player's GameObject address, refreshed each sim step by the
-    // pump hook; lets the per-bullet range hook check ownership in O(1).
-    player_go: cell::Cell<i64>
-    // The local player's CharacterBody address (distinct from player_go, the
+    // The local player's GameObject (null outside a run), refreshed each sim
+    // step by the pump hook; lets the per-bullet range hook check ownership
+    // in O(1).
+    player_go: cell::Cell<mono::Object>
+    // The local player's CharacterBody (distinct from player_go, the
     // GameObject), also refreshed by the pump hook; the RecalculateStats detour
     // compares the recalculated body against it so it only forces the player's
     // stats, never an enemy's.
-    player_body_addr: cell::Cell<i64>
+    player_body: cell::Cell<mono::Object>
     // The held-stat "signature" last applied by the pump. When the UI changes a
     // held value or toggles Hold, this differs from the live signature and the
     // pump triggers one RecalculateStats so the change takes effect immediately
@@ -151,8 +152,8 @@ impl UiState {
             diff_coeff: cell::new(10.0),
             diff_hold: cell::new(false),
             no_gravity: cell::new(false),
-            player_go: cell::new(0),
-            player_body_addr: cell::new(0),
+            player_go: cell::new(mono::null()),
+            player_body: cell::new(mono::null()),
             stat_sig: cell::new(""),
             base_health_saved: cell::new(-1.0),
             attack_speed: cell::new(6.0),
@@ -208,10 +209,10 @@ impl UiState {
     pub fn set_diff_hold(self, v: bool) { self.diff_hold.set(v); }
     pub fn no_gravity(self) -> bool { self.no_gravity.get() }
     pub fn set_no_gravity(self, v: bool) { self.no_gravity.set(v); }
-    pub fn player_go(self) -> i64 { self.player_go.get() }
-    pub fn set_player_go(self, v: i64) { self.player_go.set(v); }
-    pub fn player_body_addr(self) -> i64 { self.player_body_addr.get() }
-    pub fn set_player_body_addr(self, v: i64) { self.player_body_addr.set(v); }
+    pub fn player_go(self) -> mono::Object { self.player_go.get() }
+    pub fn set_player_go(self, v: mono::Object) { self.player_go.set(v); }
+    pub fn player_body(self) -> mono::Object { self.player_body.get() }
+    pub fn set_player_body(self, v: mono::Object) { self.player_body.set(v); }
     pub fn stat_sig(self) -> str { self.stat_sig.get() }
     pub fn set_stat_sig(self, v: str) { self.stat_sig.set(v); }
     pub fn base_health_saved(self) -> f64 { self.base_health_saved.get() }
@@ -1091,8 +1092,8 @@ impl Trainer {
             match me.local_body() {
                 Some(cb) => {
                     let go = comp.get_game_object.call_ptr(cb);
-                    state.set_player_go(go.address());
-                    state.set_player_body_addr(cb.address());
+                    state.set_player_go(go);
+                    state.set_player_body(cb);
                     // Apply any slider/Hold change on this (sim) thread, where
                     // RecalculateStats is safe to call.
                     me.apply_held_if_changed(cb, state);
@@ -1116,7 +1117,7 @@ impl Trainer {
                         }
                     }
                 }
-                None => { state.set_player_go(0); state.set_player_body_addr(0); }
+                None => { state.set_player_go(mono::null()); state.set_player_body(mono::null()); }
             }
             None
         });
@@ -1128,10 +1129,10 @@ impl Trainer {
         self.bullet.fire.hook(|ba_addr: i64| -> Option<i64> {
             if !state.infinite_range() { return None; }
             let pg = state.player_go();
-            if pg == 0 { return None; }
+            if pg.is_null() { return None; }
             let ba = mono::from_address(ba_addr);
             let owner = ba.deref(bullet.owner_off);
-            if !owner.is_null() && owner.address() == pg {
+            if owner.same_object(pg) {
                 bullet.max_distance.bind(ba).set(99999.0);
             }
             None
@@ -1142,14 +1143,14 @@ impl Trainer {
         // GameObject; skipping them when that is the cached player GameObject
         // silences the player's shots without touching the rest of the world.
         self.util.play_sound.hook(|_snd: i64, go_addr: i64| -> Option<i64> {
-            if state.quiet_firing() && go_addr != 0 && go_addr == state.player_go() {
+            if state.quiet_firing() && go_addr != 0 && go_addr == state.player_go().address() {
                 Some(0)
             } else {
                 None
             }
         });
         self.effect.simple_muzzle_flash.hook(|_prefab: i64, go_addr: i64| -> Option<i64> {
-            if state.quiet_firing() && go_addr != 0 && go_addr == state.player_go() {
+            if state.quiet_firing() && go_addr != 0 && go_addr == state.player_go().address() {
                 Some(0)
             } else {
                 None
@@ -1204,9 +1205,12 @@ impl Trainer {
                 if !state.zoom_out() { return None; }
                 match cam_orig.get() {
                     Some(f) => {
+                        // Rooted before the original runs: the collector can
+                        // move the rig while it does.
+                        let rig = mono::from_address(rig_addr);
                         f.call(rig_addr);
-                        let pb = state.player_body_addr();
-                        if pb != 0 { me.zoom_camera(rig_addr, pb, state.zoom_distance()); }
+                        let pb = state.player_body();
+                        if !pb.is_null() { me.zoom_camera(rig, pb, state.zoom_distance()); }
                         Some(0)
                     }
                     None => None,
@@ -1283,7 +1287,7 @@ impl Trainer {
                         // Inert unless the player's body is recalculating AND a stat
                         // is held: otherwise pass through so the stub runs the
                         // original normally, with no effect on real stat values.
-                        if this != state.player_body_addr() || !me.any_stat_held(state) {
+                        if this == 0 || this != state.player_body().address() || !me.any_stat_held(state) {
                             return None;
                         }
                         match orig.get() {
@@ -1386,15 +1390,14 @@ impl Trainer {
     // RoR2 lerps the camera from its current position, so a multiplicative offset
     // feeds back on itself and runs away (the camera flies off, screen goes
     // white). Anchoring to an absolute distance from the player is self-correcting
-    // instead. `rig_addr` is the CameraRigController, `body_addr` the player
+    // instead. `rig` is the CameraRigController, `body` the player
     // CharacterBody (both Components, so Unity gives their Transforms).
-    pub fn zoom_camera(self, rig_addr: i64, body_addr: i64, distance: f64) -> Result<()> {
-        let rig = mono::from_address(rig_addr);
+    pub fn zoom_camera(self, rig: mono::Object, body: mono::Object, distance: f64) -> Result<()> {
         let cam_obj = rig.deref(self.camerarig.scene_cam_off);
         if cam_obj.is_null() { return Ok(()); }
-        let cam_t = unity::Component::from_address(cam_obj.address()).transform()?;
+        let cam_t = unity::Component::from_object(cam_obj).transform()?;
         let cam = cam_t.position()?;
-        let ply = unity::Component::from_address(body_addr).transform()?.position()?;
+        let ply = unity::Component::from_object(body).transform()?.position()?;
         let dx = cam.x() - ply.x();
         let dy = cam.y() - ply.y();
         let dz = cam.z() - ply.z();

@@ -23,7 +23,6 @@ mod value_types;
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use xur_runtime::convert::ConvertCx;
 use xur_runtime::{Value, XurCallback};
@@ -31,23 +30,29 @@ use xur_runtime::{Value, XurCallback};
 pub(crate) use entered_from::EnteredFrom;
 
 // Managed-object and System.Decimal marshalling is only meaningful for the
-// CoreCLR method hooks (`hao-runtime` feature); the generic address/symbol hooks
-// used under `hooking` alone need only the integer/float ABI classes.
+// managed-method hooks (`hao-runtime` and `mono` features); the generic
+// address/symbol hooks used under `hooking` alone need only the
+// integer/float ABI classes.
 #[cfg(feature = "hao-runtime")]
-use super::coreclr::ManagedObject;
-#[cfg(feature = "hao-runtime")]
+use super::coreclr::{CapturedObject, ManagedObject};
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+use super::managed::object::{self, ObjectValue};
+#[cfg(feature = "mono")]
+use super::mono::MonoObject;
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
 use facet::Facet;
-#[cfg(feature = "hao-runtime")]
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
 use xur_runtime::convert::{from_value, into_value};
 #[cfg(all(feature = "hao-runtime", feature = "xur-decimal"))]
 use xur_std::decimal::XurDecimal;
 
-// `Capture` is made by the CoreCLR frontend only, and `RewriteArgs` by the
-// managed frontends only.
-#[cfg_attr(not(all(feature = "hao-runtime", feature = "mono")), allow(dead_code))]
+// `RewriteArgs` is made by the managed frontends only.
+#[cfg_attr(not(any(feature = "hao-runtime", feature = "mono")), allow(dead_code))]
 #[derive(Clone)]
 pub(crate) enum HookEntry {
-    Capture(&'static AtomicUsize),
+    /// Keeps the first argument (`this`) of each call, rooted, in the slot.
+    #[cfg(feature = "hao-runtime")]
+    Capture(&'static CapturedObject),
     Callback {
         callback: XurCallback,
         arg_kinds: Vec<ArgKind>,
@@ -61,6 +66,33 @@ pub(crate) enum HookEntry {
         callback: XurCallback,
         arg_kinds: Vec<ArgKind>,
     },
+}
+
+/// A hooked call's object argument at `address`, rooted in a handle for the
+/// callback (and for as long as the script keeps the value). An object that
+/// can't be rooted is logged, and the callback gets a null one.
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+pub(crate) fn object_argument<O: ObjectValue>(cx: &dyn ConvertCx, address: usize) -> Value {
+    // SAFETY: the detour read the address from the hooked call's arguments
+    // on this thread, which is the hooked method's: on CoreCLR it has been
+    // in cooperative mode since, and on Mono it is attached and holds the
+    // call's arguments on its stack.
+    let rooted = unsafe { object::at_address::<O>(address) }.unwrap_or_else(|error| {
+        crate::log_error(format_args!(
+            "hook: an object argument could not be rooted ({error}); the callback gets null"
+        ));
+        object::null()
+    });
+    into_value(cx, rooted).unwrap_or(Value::Unit)
+}
+
+/// The address, right now, of the object a callback returned as `value`, to
+/// write back as an argument or a result; `None` if the value is not an `O`
+/// or its address can't be read.
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+pub(crate) fn object_address<O: ObjectValue>(cx: &dyn ConvertCx, value: &Value) -> Option<usize> {
+    let returned = from_value::<O>(cx, value).ok()?;
+    object::address(&returned).ok()
 }
 
 impl HookEntry {
@@ -96,7 +128,9 @@ pub(crate) enum ArgKind {
     Float32, // SSE reg  <-> xur f32
     Float64, // SSE reg  <-> xur f64
     #[cfg(feature = "hao-runtime")]
-    Managed, // int reg  <-> coreclr::ManagedObject (a managed pointer)
+    Managed, // int reg  <-> coreclr::ManagedObject (rooted in a handle)
+    #[cfg(feature = "mono")]
+    MonoObject, // int reg  <-> mono::Object (rooted in a handle)
     #[cfg(all(feature = "hao-runtime", feature = "xur-decimal"))]
     Decimal, // 2 int regs <-> std::decimal (System.Decimal, by value)
 }
@@ -114,6 +148,8 @@ fn classify_params(callback: &XurCallback) -> Result<Vec<ArgKind>, String> {
     // arg silently classifies as `Int`), whereas the shape is the type's identity.
     #[cfg(feature = "hao-runtime")]
     let managed_id = callback.cx().registry().type_of_shape(ManagedObject::SHAPE);
+    #[cfg(feature = "mono")]
+    let mono_object_id = callback.cx().registry().type_of_shape(MonoObject::SHAPE);
     #[cfg(all(feature = "hao-runtime", feature = "xur-decimal"))]
     let decimal_id = callback.cx().registry().type_of_shape(XurDecimal::SHAPE);
     callback
@@ -139,6 +175,10 @@ fn classify_params(callback: &XurCallback) -> Result<Vec<ArgKind>, String> {
                     #[cfg(feature = "hao-runtime")]
                     Some(xur_vm::RtType::Native { id, .. }) if Some(*id) == managed_id => {
                         Ok(ArgKind::Managed)
+                    }
+                    #[cfg(feature = "mono")]
+                    Some(xur_vm::RtType::Native { id, .. }) if Some(*id) == mono_object_id => {
+                        Ok(ArgKind::MonoObject)
                     }
                     #[cfg(all(feature = "hao-runtime", feature = "xur-decimal"))]
                     Some(xur_vm::RtType::Native { id, .. }) if Some(*id) == decimal_id => {
@@ -173,6 +213,8 @@ impl ArgKind {
             ArgKind::Float64 => hooking::ArgClass::F64,
             #[cfg(feature = "hao-runtime")]
             ArgKind::Managed => hooking::ArgClass::Ptr,
+            #[cfg(feature = "mono")]
+            ArgKind::MonoObject => hooking::ArgClass::Ptr,
             #[cfg(all(feature = "hao-runtime", feature = "xur-decimal"))]
             ArgKind::Decimal => hooking::ArgClass::IntPair,
         }
@@ -186,6 +228,7 @@ impl HookEntry {
     #[cfg(target_arch = "x86_64")]
     fn signature(&self) -> hooking::Signature {
         let args: Vec<hooking::ArgClass> = match self {
+            #[cfg(feature = "hao-runtime")]
             HookEntry::Capture(_) => vec![hooking::ArgClass::Ptr],
             HookEntry::Callback { arg_kinds, .. } | HookEntry::RewriteArgs { arg_kinds, .. } => {
                 arg_kinds.iter().map(|k| k.arg_class()).collect()
@@ -198,7 +241,10 @@ impl HookEntry {
 /// Reads each hooked argument into a typed xur value. An argument passed on
 /// the stack (past the saved registers) reads as zero.
 #[cfg(target_arch = "x86_64")]
-#[cfg_attr(not(feature = "hao-runtime"), allow(unused_variables))]
+#[cfg_attr(
+    not(any(feature = "hao-runtime", feature = "mono")),
+    allow(unused_variables)
+)]
 fn marshal_in(arg_kinds: &[ArgKind], call: &hooking::Call<'_>, cx: &dyn ConvertCx) -> Vec<Value> {
     use hooking::ArgValue;
     arg_kinds
@@ -211,13 +257,9 @@ fn marshal_in(arg_kinds: &[ArgKind], call: &hooking::Call<'_>, cx: &dyn ConvertC
             (ArgKind::Float64, Some(ArgValue::F64(f))) => Value::float(f),
             (ArgKind::Float32 | ArgKind::Float64, _) => Value::float(0.0),
             #[cfg(feature = "hao-runtime")]
-            (ArgKind::Managed, arg) => {
-                let p = match arg {
-                    Some(ArgValue::Ptr(p)) => p,
-                    _ => 0,
-                };
-                into_value(cx, ManagedObject(p)).unwrap_or(Value::int(p as i64))
-            }
+            (ArgKind::Managed, arg) => object_argument::<ManagedObject>(cx, pointer_argument(arg)),
+            #[cfg(feature = "mono")]
+            (ArgKind::MonoObject, arg) => object_argument::<MonoObject>(cx, pointer_argument(arg)),
             #[cfg(all(feature = "hao-runtime", feature = "xur-decimal"))]
             (ArgKind::Decimal, arg) => {
                 let regs = match arg {
@@ -230,13 +272,25 @@ fn marshal_in(arg_kinds: &[ArgKind], call: &hooking::Call<'_>, cx: &dyn ConvertC
         .collect()
 }
 
+/// A pointer argument's address; 0 for one past the saved registers.
+#[cfg(all(target_arch = "x86_64", any(feature = "hao-runtime", feature = "mono")))]
+fn pointer_argument(argument: Option<hooking::ArgValue>) -> usize {
+    match argument {
+        Some(hooking::ArgValue::Ptr(address)) => address,
+        _ => 0,
+    }
+}
+
 /// Writes the callback's returned values back as the call's arguments.
 /// Only arguments the callback actually CHANGED are written; an argument returned
 /// unchanged (the same value it was given) is left untouched, so its register
 /// keeps its exact original bits rather than being round-tripped through a xur
 /// type (which can be lossy, e.g. a Decimal) and corrupting the original call.
 #[cfg(target_arch = "x86_64")]
-#[cfg_attr(not(feature = "hao-runtime"), allow(unused_variables))]
+#[cfg_attr(
+    not(any(feature = "hao-runtime", feature = "mono")),
+    allow(unused_variables)
+)]
 fn marshal_out(
     arg_kinds: &[ArgKind],
     inputs: &[Value],
@@ -247,7 +301,7 @@ fn marshal_out(
     use hooking::ArgValue;
     for (i, &kind) in arg_kinds.iter().enumerate() {
         // Unchanged (callback returned the same value it received) -> leave the
-        // register alone. Native values (ManagedObject/Decimal) compare by Arc
+        // register alone. Native values (objects, Decimal) compare by Arc
         // identity, so an untouched arg is recognised and preserved exactly.
         let Some(rv) = rets.get(i) else { continue };
         if inputs.get(i) == Some(rv) {
@@ -257,10 +311,17 @@ fn marshal_out(
             (ArgKind::Int, Value::Int(n)) => ArgValue::Int(n.to_i128() as u64),
             (ArgKind::Float32, Value::Float(f)) => ArgValue::F32(f.as_f32()),
             (ArgKind::Float64, Value::Float(f)) => ArgValue::F64(f.as_f64()),
+            // An object the callback put in place of the argument is passed
+            // by its address of this moment, read as the detour returns.
             #[cfg(feature = "hao-runtime")]
-            (ArgKind::Managed, v) => match from_value::<ManagedObject>(cx, v) {
-                Ok(m) => ArgValue::Ptr(m.0),
-                Err(_) => continue,
+            (ArgKind::Managed, v) => match object_address::<ManagedObject>(cx, v) {
+                Some(address) => ArgValue::Ptr(address),
+                None => continue,
+            },
+            #[cfg(feature = "mono")]
+            (ArgKind::MonoObject, v) => match object_address::<MonoObject>(cx, v) {
+                Some(address) => ArgValue::Ptr(address),
+                None => continue,
             },
             #[cfg(all(feature = "hao-runtime", feature = "xur-decimal"))]
             (ArgKind::Decimal, v) => match from_value::<XurDecimal>(cx, v) {
@@ -309,9 +370,14 @@ fn dispatch(entry: &HookEntry, call: &hooking::Call<'_>) -> hooking::Outcome {
 #[cfg(target_arch = "x86_64")]
 fn dispatch_inner(entry: &HookEntry, call: &hooking::Call<'_>) -> hooking::Outcome {
     match entry {
+        #[cfg(feature = "hao-runtime")]
         HookEntry::Capture(slot) => {
-            if let Some(hooking::ArgValue::Ptr(this_ptr)) = call.arg(0) {
-                slot.store(this_ptr, Ordering::Relaxed);
+            if let Some(hooking::ArgValue::Ptr(this)) = call.arg(0) {
+                // SAFETY: `this` was read from the hooked call's arguments
+                // on the hooked method's own thread, in this detour.
+                if let Err(error) = unsafe { slot.capture(this) } {
+                    crate::log_error(format_args!("capture_this: {error}"));
+                }
             }
             hooking::Outcome::Passthrough
         }

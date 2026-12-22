@@ -66,10 +66,10 @@ pub struct Label {
     forecast: bool
 }
 
-// A map room that is the next of its type on some path ahead: the MapPoint's
-// address and its MapPointType.
+// A map room that is the next of its type on some path ahead: the MapPoint
+// and its MapPointType.
 struct NextRoom {
-    point: i64
+    point: coreclr::ManagedObject
     point_type: i64
 }
 
@@ -78,11 +78,11 @@ struct NextRoom {
 pub struct MapOverlay {
     get_instance: coreclr::MethodPtr
     get_is_open: coreclr::MethodPtr
-    // Cached address of the "Points" container, so the scene-name search runs
-    // once per map-open instead of every frame (the search was the lag). 0 when
-    // not yet found; revalidated with IsInstanceValid each frame and re-found if
+    // The "Points" container, cached so the scene-name search runs once per
+    // map-open instead of every frame (the search was the lag). Null when not
+    // yet found; revalidated with IsInstanceValid each frame and re-found if
     // the node was freed (map closed and reopened).
-    points_addr: cell::Cell<i64>
+    points: cell::Cell<coreclr::ManagedObject>
     // NMapPoint -> MapPoint, its travel state, and the MapPoint's type and
     // children, for the forecast walk.
     get_point: coreclr::MethodPtr
@@ -117,7 +117,7 @@ impl MapOverlay {
         Ok(MapOverlay {
             get_instance: get_instance,
             get_is_open: get_is_open,
-            points_addr: cell::new(0),
+            points: cell::new(coreclr::null()),
             get_point: rt.method(ASSEMBLY, NMAP_POINT, "get_Point")?,
             get_state: rt.method(ASSEMBLY, NMAP_POINT, "get_State")?,
             get_point_type: rt.method(ASSEMBLY, MAP_POINT, "get_PointType")?,
@@ -271,9 +271,8 @@ impl MapOverlay {
         if point_type == POINT_BOSS {
             return Some(f.boss);
         }
-        let addr = p.address();
         for room in next_rooms {
-            if room.point == addr {
+            if room.point.same_object(p) {
                 if point_type == POINT_MONSTER { return Some(f.next_normal); }
                 if point_type == POINT_ELITE { return Some(f.next_elite); }
                 if point_type == POINT_UNKNOWN { return Some(f.next_event); }
@@ -316,7 +315,7 @@ impl MapOverlay {
                 if seen.contains_key(addr) { continue; }
                 seen.insert(addr, true);
                 if self.get_point_type.call(point) == point_type {
-                    found.push(NextRoom { point: addr, point_type: point_type });
+                    found.push(NextRoom { point: point, point_type: point_type });
                     continue;
                 }
                 let children = self.get_children.call_ptr(point);
@@ -336,21 +335,18 @@ impl MapOverlay {
     // node was freed. This keeps the expensive recursive search off the per-frame
     // path (running it every frame was the lag).
     fn points_container(self, screen: coreclr::ManagedObject) -> Option<coreclr::ManagedObject> {
-        let cached = self.points_addr.get();
-        if cached != 0 {
-            let obj = coreclr::from_address(cached);
-            if self.alive(obj) {
-                return Some(obj);
-            }
+        let cached = self.points.get();
+        if !cached.is_null() && self.alive(cached) {
+            return Some(cached);
         }
         match self.find_container(screen, "Points", 0) {
             Some(p) => {
-                self.points_addr.set(p.address());
+                self.points.set(p);
                 log::info(fmt::format("map labels: Points container found @ {}", p.address()));
                 Some(p)
             }
             None => {
-                self.points_addr.set(0);
+                self.points.set(coreclr::null());
                 None
             }
         }

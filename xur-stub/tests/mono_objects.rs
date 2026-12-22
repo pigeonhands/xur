@@ -1,0 +1,407 @@
+#![cfg(all(feature = "mono", target_arch = "x86_64"))]
+
+//! Script objects against a real Mono, started by the test process: an
+//! object a script holds stays alive and readable across collections, in
+//! calls, reflective invokes, field views and hooks. Every test passes
+//! without running anything where Mono is not installed.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+use hao::{
+    Module,
+    dotnet::{
+        entries::{
+            Method,
+            well_known::{GcMethod, StringMethod, SystemType},
+        },
+        il::{Emitter, OpCode},
+        md::streams::tables_stream::MethodImplFlags,
+        module::{ModuleKind, TargetRuntime},
+        signature::{MethodSig, TypeSig},
+    },
+};
+use hao_runtime::{MonoOptions, Runtime};
+use xur_resolve::Program;
+use xur_runtime::{FromValue, Value, XurCallback};
+use xur_span::MemoryFileLoader;
+use xur_vm::Vm;
+
+const ASSEMBLY: &str = "MonoScriptObjects";
+const TYPE: &str = "MonoScriptObjects.Ops";
+
+/// ```csharp
+/// public static class MonoScriptObjects.Ops {
+///     public static string Text() => string.Concat("item", "-7");
+///     public static string TextOf(object o) => o.ToString();
+///     public static int Same(object a, object b) => a == b ? 1 : 0;
+///     public static object Boxed(int x) => x;
+///     public static int Unboxed(object o) => (int)o;
+///     public static object[] ArrayOf(object o) => new object[] { o, o };
+///     public static void Collect(int count) { while (count-- > 0) GC.Collect(); }
+///     public static void Garbage(int count) { while (count-- > 0) _ = new byte[1024]; }
+///     [NoInlining] public static int Detoured(object o, int x) => x + 1;   // long enough to patch
+///     public static int CallDetoured(int x) => Detoured(string.Concat("seen", "-9"), x);
+///     public static void TakesFloat(float f) { last = f; }
+///     public static void TakesDouble(double d) { last = d; }
+///     public static double Last() => last;
+/// }
+/// ```
+fn assembly() -> Vec<u8> {
+    let mut module = Module::new(ASSEMBLY, ModuleKind::Dll, TargetRuntime::NetFramework);
+    let concat = module
+        .import_well_known_method(StringMethod::Concat2)
+        .unwrap();
+    let collect = module.import_well_known_method(GcMethod::Collect).unwrap();
+    let to_string = module
+        .import_corlib_method(
+            SystemType::Object,
+            "ToString",
+            MethodSig::new_instance(TypeSig::STRING, vec![]),
+        )
+        .unwrap();
+    let byte = module.corlib_type(SystemType::Byte).unwrap();
+    let int32 = module.corlib_type(SystemType::Int32).unwrap();
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let ty = module.add_static_class(ASSEMBLY, "Ops").unwrap();
+    let last = ty.add_field(hao::dotnet::entries::Field::public_static(
+        "last",
+        hao::dotnet::signature::FieldSig::new(TypeSig::FLOAT64),
+    ));
+    let add = |name: &str, returns: TypeSig, params: Vec<TypeSig>, body: &dyn Fn(&mut Emitter)| {
+        ty.add_method(
+            Method::public_static(name, MethodSig::new_static(returns, params))
+                .with_body(Emitter::build(|e| body(e))),
+        )
+    };
+    add("Text", TypeSig::STRING, vec![], &|e| {
+        e.ldstr("item").ldstr("-7").call(concat.clone()).ret();
+    });
+    add("TextOf", TypeSig::STRING, vec![TypeSig::OBJECT], &|e| {
+        e.ldarg(0).callvirt(to_string.clone()).ret();
+    });
+    add(
+        "Same",
+        TypeSig::INT32,
+        vec![TypeSig::OBJECT, TypeSig::OBJECT],
+        &|e| {
+            e.ldarg(0).ldarg(1).op(OpCode::Ceq).ret();
+        },
+    );
+    add("Boxed", TypeSig::OBJECT, vec![TypeSig::INT32], &|e| {
+        e.ldarg(0).box_(int32.clone()).ret();
+    });
+    add("Unboxed", TypeSig::INT32, vec![TypeSig::OBJECT], &|e| {
+        e.ldarg(0).unbox_any(int32.clone()).ret();
+    });
+    add(
+        "ArrayOf",
+        TypeSig::SzArray(Box::new(TypeSig::OBJECT)),
+        vec![TypeSig::OBJECT],
+        &|e| {
+            e.new_array(object.clone(), 2);
+            e.dup().ldc_i4(0).ldarg(0).stelem_ref();
+            e.dup().ldc_i4(1).ldarg(0).stelem_ref();
+            e.ret();
+        },
+    );
+    add("Collect", TypeSig::VOID, vec![TypeSig::INT32], &|e| {
+        let (top, end) = (e.label(), e.label());
+        e.mark(top);
+        e.ldarg(0).ldc_i4(0).branch(OpCode::Ble, end);
+        e.call(collect.clone());
+        e.ldarg(0).ldc_i4(1).op(OpCode::Sub).starg(0);
+        e.branch(OpCode::Br, top);
+        e.mark(end);
+        e.ret();
+    });
+    add("Garbage", TypeSig::VOID, vec![TypeSig::INT32], &|e| {
+        let (top, end) = (e.label(), e.label());
+        e.mark(top);
+        e.ldarg(0).ldc_i4(0).branch(OpCode::Ble, end);
+        e.new_array(byte.clone(), 1024).pop();
+        e.ldarg(0).ldc_i4(1).op(OpCode::Sub).starg(0);
+        e.branch(OpCode::Br, top);
+        e.mark(end);
+        e.ret();
+    });
+    let detoured = add(
+        "Detoured",
+        TypeSig::INT32,
+        vec![TypeSig::OBJECT, TypeSig::INT32],
+        &|e| {
+            // x == (x / 7) * 7 + x % 7
+            e.ldarg(1)
+                .ldc_i4(7)
+                .op(OpCode::Div)
+                .ldc_i4(7)
+                .op(OpCode::Mul);
+            e.ldarg(1).ldc_i4(7).op(OpCode::Rem).op(OpCode::Add);
+            e.ldc_i4(1).op(OpCode::Add).ret();
+        },
+    );
+    detoured.get_mut().impl_flags |= MethodImplFlags::NoInlining;
+    add("CallDetoured", TypeSig::INT32, vec![TypeSig::INT32], &|e| {
+        e.ldstr("seen").ldstr("-9").call(concat.clone());
+        e.ldarg(0).call(detoured.clone()).ret();
+    });
+    add("TakesFloat", TypeSig::VOID, vec![TypeSig::FLOAT32], &|e| {
+        e.ldarg(0).op(OpCode::Conv_R8).stsfld(last.clone()).ret();
+    });
+    add("TakesDouble", TypeSig::VOID, vec![TypeSig::FLOAT64], &|e| {
+        e.ldarg(0).stsfld(last.clone()).ret();
+    });
+    add("Last", TypeSig::FLOAT64, vec![], &|e| {
+        e.ldsfld(last.clone()).ret();
+    });
+    module.write().unwrap()
+}
+
+/// The process's Mono, started once with the test assembly loaded; `None`
+/// where Mono is not installed. Scripts reach it with `mono::attach()`.
+fn runtime() -> Option<&'static Runtime> {
+    static RUNTIME: OnceLock<Option<Runtime>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| match Runtime::mono(&MonoOptions::default()) {
+            Ok(runtime) => {
+                runtime.load_assembly_bytes(ASSEMBLY, &assembly()).unwrap();
+                Some(runtime)
+            }
+            Err(error) => {
+                eprintln!("skipping: {error}");
+                None
+            }
+        })
+        .as_ref()
+}
+
+/// One test at a time collects and calls through the hook.
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn entry(runtime: &Runtime, method: &str) -> usize {
+    runtime.method_pointer(ASSEMBLY, TYPE, method).unwrap() as usize
+}
+
+/// Fills the nursery with dead arrays and collects: a major collection
+/// moves what survives out of the nursery.
+fn collect(runtime: &Runtime) {
+    // SAFETY (each call): a static method of the test assembly, given the
+    // arguments it declares.
+    unsafe { runtime.invoke(entry(runtime, "Garbage"), &[512]) }.unwrap();
+    unsafe { runtime.invoke(entry(runtime, "Collect"), &[3]) }.unwrap();
+}
+
+/// The lines every script starts with: the runtime and the test methods.
+const PRELUDE: &str = r#"
+use std::stub::mono;
+use std::assert;
+
+fn ops(name: str) -> mono::MethodPtr {
+    mono::attach().unwrap().method("MonoScriptObjects", "MonoScriptObjects.Ops", name).unwrap()
+}
+
+fn collect() {
+    ops("Garbage").call(512);
+    ops("Collect").call(3);
+}
+"#;
+
+/// Compiles `body` after [`PRELUDE`] against the standard library and the
+/// stub's modules.
+fn load(body: &str) -> Vm {
+    let registry = Arc::new({
+        let registry = xur_std::registry();
+        xur_stub::register_modules(&registry);
+        registry
+    });
+    let source = format!("{PRELUDE}\n{body}");
+    let loader = MemoryFileLoader::new([("main.xur", source.as_str())]);
+    let (program, diagnostics) = Program::load(
+        Path::new("main.xur"),
+        Box::new(loader),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    let messages: Vec<_> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert!(diagnostics.is_empty(), "{messages:#?}");
+    Vm::new(program, registry, Box::new(std::io::sink()))
+}
+
+fn run_main(vm: &Vm) -> Value {
+    match vm.run_fn("main").expect("no main") {
+        Ok(value) => value,
+        Err(error) => panic!("{}", error.message()),
+    }
+}
+
+fn text(value: Value) -> String {
+    match value {
+        Value::Str(text) => text.to_string(),
+        other => panic!("{}, not text", other.kind()),
+    }
+}
+
+#[test]
+fn an_object_a_script_holds_is_the_same_object_after_collections() {
+    let Some(_runtime) = runtime() else { return };
+    let _guard = one_at_a_time();
+    let vm = load(
+        r#"
+fn main() -> str {
+    let text = ops("Text").call_ptr();
+    let before = text.address();
+    let copy = text;
+    collect();
+    collect();
+    let moved = if text.address() == before { "stayed" } else { "moved" };
+    assert::is_true(!text.is_null());
+    assert::is_true(text.same_object(copy));
+    assert::is_true(ops("Same").call(text, copy) == 1);
+    assert::is_true(ops("TextOf").call_string(text) == "item-7");
+    assert::is_true(text.read_string().unwrap() == "item-7");
+    // Another fresh string with the same text is another object.
+    let other = ops("Text").call_ptr();
+    assert::is_true(!text.same_object(other));
+    assert::is_true(ops("Same").call(text, other) == 0);
+    assert::is_true(!text.same_object(mono::null()));
+    assert::is_true(mono::null().same_object(mono::null()));
+    assert::is_true(mono::null().address() == 0);
+
+    // An object[]'s elements start 32 bytes in.
+    let array = ops("ArrayOf").call_ptr(text);
+    let first = array.deref(32);
+    collect();
+    assert::is_true(first.same_object(text));
+    assert::is_true(array.deref(40).same_object(first));
+    moved
+}
+"#,
+    );
+    let moved = text(run_main(&vm));
+    eprintln!("the string {moved} across the collections");
+}
+
+#[test]
+fn a_reflective_invoke_takes_and_returns_rooted_objects() {
+    let Some(_runtime) = runtime() else { return };
+    let _guard = one_at_a_time();
+    let vm = load(
+        r#"
+fn main() -> str {
+    let text = ops("Text").call_ptr();
+    let other = ops("Text").call_ptr();
+    collect();
+    // `string.ToString()` returns the string itself.
+    let again = text.invoke("ToString").unwrap();
+    collect();
+    assert::is_true(again.same_object(text));
+    // A value-type result comes back boxed, its data 16 bytes in.
+    let equal = text.invoke("Equals", other).unwrap();
+    assert::is_true(equal.read_u8(16).unwrap() == 1);
+    let unequal = text.invoke("Equals", ops("Boxed").call_ptr(3)).unwrap();
+    assert::is_true(unequal.read_u8(16).unwrap() == 0);
+    assert::is_true(mono::null().invoke("ToString").is_err());
+    again.read_string().unwrap()
+}
+"#,
+    );
+    assert_eq!(text(run_main(&vm)), "item-7");
+}
+
+// `Field` / `FieldOf` survive a round trip through the VM as native values:
+// built in a script, then bound, set and read on a live object, whose
+// contents managed code reads back.
+#[test]
+fn a_field_view_reads_and_writes_its_object_wherever_it_moves() {
+    let Some(_runtime) = runtime() else { return };
+    let _guard = one_at_a_time();
+    let vm = load(
+        r#"
+fn main() -> i64 {
+    // A boxed int's value is 16 bytes in.
+    let boxed = ops("Boxed").call_ptr(41);
+    let value = mono::field::<i32>(boxed, 16);
+    collect();
+    assert::is_true(value.get() == 41);
+    assert::is_true(value.address() == boxed.address() + 16);
+    value.set(-7);
+    assert::is_true(ops("Unboxed").call(boxed) == -7);
+    // A resolved offset+width bound to the object (what #[mono_field] makes).
+    let of = mono::field_of::<i32>(16);
+    collect();
+    of.bind(boxed).set(of.bind(boxed).get() * 2);
+    assert::is_true(boxed.read_i32(16).unwrap() == -14);
+    // The view alone keeps the object alive.
+    let kept = mono::field::<i32>(ops("Boxed").call_ptr(1234), 16);
+    collect();
+    collect();
+    assert::is_true(kept.get() == 1234);
+    ops("Unboxed").call(boxed)
+}
+"#,
+    );
+    match run_main(&vm) {
+        Value::Int(value) => assert_eq!(value.to_i64(), Some(-14)),
+        other => panic!("{}", other.kind()),
+    }
+}
+
+#[test]
+fn an_object_a_hook_was_called_with_can_be_kept_past_the_hook() {
+    let Some(runtime) = runtime() else { return };
+    let _guard = one_at_a_time();
+    let vm = load(
+        r#"
+use std::cell;
+
+fn main() -> fn() -> str {
+    let kept = cell::new(mono::null());
+    ops("Detoured").hook(|seen: mono::Object, x: i64| {
+        kept.set(seen);
+        None
+    });
+    || {
+        let seen = kept.get();
+        if seen.is_null() { return "the hook kept nothing"; }
+        ops("TextOf").call_string(seen)
+    }
+}
+"#,
+    );
+    let closure = run_main(&vm);
+    let kept_text = XurCallback::from_value(&vm.shared_handle(), &closure).unwrap();
+    let call_detoured = entry(runtime, "CallDetoured");
+    // SAFETY: `int CallDetoured(int)` is static.
+    let returned = unsafe { runtime.invoke(call_detoured, &[41]) }.unwrap();
+    assert_eq!(returned as i32, 42);
+    // The string `CallDetoured` made has no reference left but the script's.
+    collect(runtime);
+    collect(runtime);
+    assert_eq!(text(kept_text.call(&[]).unwrap()), "seen-9");
+}
+
+#[test]
+fn a_float_or_a_double_is_passed_to_a_void_method() {
+    let Some(_runtime) = runtime() else { return };
+    let _guard = one_at_a_time();
+    let vm = load(
+        r#"
+fn main() -> f64 {
+    ops("TakesFloat").call_void_f(1.5);
+    let float = ops("Last").call_float();
+    ops("TakesDouble").call_void_f64(0.1);
+    float * 100.0 + ops("Last").call_float()
+}
+"#,
+    );
+    match run_main(&vm) {
+        Value::Float(value) => assert_eq!(value.as_f64(), 150.1),
+        other => panic!("{}", other.kind()),
+    }
+}

@@ -3,12 +3,15 @@
 //!
 //! Provides `Runtime`, `MethodPtr`, `ManagedObject`, and `CapturedRef` types
 //! for resolving, calling, and hooking .NET methods. The runtime is attached
-//! by an engine-specific module (e.g. `std::stub::godot`).
+//! by an engine-specific module (e.g. `std::stub::godot`), or taken from the
+//! embedder that started it with `coreclr::attach()`.
 //!
-//! The backend-agnostic machinery (the shared `RUNTIME` handle, pointer
-//! validation, argument marshalling, native calls, managed-string decode) lives
-//! in [`super::managed`]; this module owns the CoreCLR-named types and wires
-//! their methods to those helpers.
+//! A `ManagedObject` is a GC handle, not an address: the object stays alive
+//! for as long as a script holds the value, and the value keeps naming it
+//! wherever the collector moves it. The backend-agnostic machinery (the
+//! shared `RUNTIME` handle, the handles, argument marshalling, calls,
+//! managed-string decode) lives in [`super::managed`]; this module owns the
+//! CoreCLR-named types and wires their methods to those helpers.
 //!
 //! ```text
 //! use std::stub::godot;
@@ -26,16 +29,22 @@
 //! // Fields: resolve the offset once, then read/write it on an object.
 //! let visited = rt.field_offset("sts2", "Some.Type", "visited")?;
 //! let n = obj.read_i32(visited)?;
+//!
+//! // An object a hook was called with can be kept past the hook.
+//! let seen = cell::new(coreclr::null());
+//! method.hook(|this: coreclr::ManagedObject| { seen.set(this); None });
 //! ```
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use facet::Facet;
 
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Registry, XurStr};
 
-use super::managed::{self, Error, ObjAddr, PtrVal, method_ptr::MethodPointer};
+use super::managed::object::ObjectValue;
+use super::managed::rooted::Rooted;
+use super::managed::{self, Error, PtrVal, method_ptr::MethodPointer};
 use super::native_hook;
 
 // Re-exported for `godot::init`, which attaches CoreCLR and returns the handle.
@@ -115,50 +124,52 @@ impl std::fmt::Display for MethodPtr {
     }
 }
 
-#[derive(Facet, Clone, Copy)]
-#[facet(opaque)]
-#[repr(transparent)]
-pub(crate) struct ManagedObject(pub(crate) usize);
-
-// SAFETY: a ManagedObject is a transparent object address.
-unsafe impl hooking::native::NativeType for ManagedObject {
-    fn native_type() -> hooking::native::Type {
-        hooking::native::Type::Pointer
-    }
+managed::object::object_value! {
+    /// A script's `ManagedObject`: a CoreCLR object rooted in a GC handle its
+    /// copies share, or null.
+    pub(crate) struct ManagedObject, shown as "ManagedObject"
 }
 
-impl ObjAddr for ManagedObject {
-    fn addr(&self) -> usize {
-        self.0
+/// The `this` a `capture_this` hook last saw, rooted for as long as it is
+/// the captured one. Shared by the hook (for the life of the process) and
+/// the script's `CapturedRef` values.
+#[derive(Default)]
+pub(crate) struct CapturedObject(Mutex<Option<Arc<Rooted>>>);
+
+impl CapturedObject {
+    /// The captured object, `None` before the method's first call.
+    pub(crate) fn get(&self) -> Option<Arc<Rooted>> {
+        xur_runtime::lock(&self.0).clone()
     }
 
-    fn at(address: usize) -> Self {
-        Self(address)
-    }
-}
-
-impl std::fmt::Display for ManagedObject {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.0 == 0 {
-            write!(f, "ManagedObject(null)")
-        } else {
-            write!(f, "ManagedObject(0x{:x})", self.0)
+    /// Captures the object at `address`, a hooked call's `this`. A call on
+    /// the object already captured keeps its handle.
+    ///
+    /// # Safety
+    /// The calling thread read `address` as an object reference and the
+    /// collector has not been able to move the object since: it is in a
+    /// hook's detour.
+    pub(crate) unsafe fn capture(&self, address: usize) -> Result<(), Error> {
+        // No call into the runtime is made with the slot locked.
+        if let Some(captured) = self.get()
+            && captured.address()? == address
+        {
+            return Ok(());
         }
+        // SAFETY: the caller's contract is `from_address`'s.
+        let rooted = unsafe { Rooted::from_address(address) }?;
+        *xur_runtime::lock(&self.0) = rooted;
+        Ok(())
     }
 }
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-struct CapturedRef(&'static AtomicUsize);
+struct CapturedRef(&'static CapturedObject);
 
 impl std::fmt::Display for CapturedRef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let val = self.0.load(Ordering::Relaxed);
-        if val == 0 {
-            write!(f, "CapturedRef(null)")
-        } else {
-            write!(f, "CapturedRef(0x{val:x})")
-        }
+        managed::object::show(f, "CapturedRef", self.0.get().as_ref())
     }
 }
 
@@ -175,9 +186,23 @@ pub(crate) fn register(registry: &Registry) {
         // go through, so a call made on a thread already running managed code (a
         // hook) turns a throw into an error rather than aborting the game. Call
         // once off that thread, at init. Idempotent.
-        m.named_function("warm_try_call", &[], || -> Result<(), Error> {
-            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-            rt.warm_try_call().map_err(|e| Error::Clr(e.to_string()))
+        m.named_function("warm_try_call", &[], managed::warm_try_call);
+
+        // The CoreCLR the process's embedder registered as its shared
+        // runtime, for a host that is not one of the engines with a module
+        // of its own. A runtime attached earlier stays the one in use.
+        m.named_function("attach", &[], || -> Result<CoreClrRuntime, Error> {
+            if RUNTIME.get().is_none() {
+                let runtime =
+                    hao_runtime::runtime().map_err(|error| Error::Clr(error.to_string()))?;
+                if runtime.backend() != hao_runtime::Backend::CoreClr {
+                    return Err(Error::Clr(
+                        "the process's shared runtime is not a CoreCLR".to_owned(),
+                    ));
+                }
+                RUNTIME.set(runtime.clone()).ok();
+            }
+            Ok(CoreClrRuntime)
         });
 
         // Injects a dynamically-created .NET assembly from its raw bytes (e.g.
@@ -340,7 +365,9 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             }
             #[cfg(target_arch = "x86_64")]
             {
-                let slot: &'static AtomicUsize = Box::leak(Box::new(AtomicUsize::new(0)));
+                // The hook roots `this` from the hooked method's own thread.
+                managed::warm_try_call()?;
+                let slot: &'static CapturedObject = Box::leak(Box::default());
                 let mut hook = native_hook::install(
                     p.address as *mut u8,
                     native_hook::HookEntry::Capture(slot),
@@ -445,6 +472,6 @@ fn register_managed_object(m: &mut ModuleBuilder<'_>) {
 fn register_captured_ref(m: &mut ModuleBuilder<'_>) {
     m.ty::<CapturedRef>()
         .method("get", |c: &CapturedRef| -> ManagedObject {
-            ManagedObject(c.0.load(Ordering::Relaxed))
+            ManagedObject::from_rooted(c.0.get())
         });
 }

@@ -1,12 +1,14 @@
 //! Script bindings for common `UnityEngine` types, wrapping
 //! [`hao_mono_unity`]'s typed wrappers over the attached Mono runtime.
 //!
-//! Each type is an opaque handle to a managed object, held by address; its
-//! methods call the real Unity property getters/setters through the runtime
-//! captured at [`attach`](super::attach). Build one from an
-//! [`Object`](super::register_object) with `Transform::from_object(obj)` (or
-//! `from_address(addr)`), or get one from another wrapper
-//! (`component.transform()`, `game_object.transform()`, …).
+//! Each type is a managed object held by a GC handle, like the module's
+//! [`Object`](super::register_object); its methods call the real Unity
+//! property getters/setters through the runtime captured at
+//! [`attach`](super::attach). Build one from an `Object` with
+//! `Transform::from_object(obj)` (or `from_address(addr)`, which roots the
+//! object at an address at once), or get one from another wrapper
+//! (`component.transform()`, `game_object.transform()`, …); `object()` gives
+//! the `Object` back.
 //!
 //! They live in the nested module `std::stub::mono::unity`:
 //!
@@ -32,10 +34,11 @@
 use facet::Facet;
 use hao_mono_unity::Vector3 as HaoVec3;
 use hao_mono_unity::unity;
-use xur_runtime::Registry;
+use xur_runtime::registry::TypeBuilder;
+use xur_runtime::{Raise, Registry, RuntimeError};
 
 use super::MonoObject;
-use super::managed::{Error, RUNTIME};
+use super::managed::{self, Error, RUNTIME};
 
 /// The attached Mono runtime, or an error if `attach` hasn't run yet.
 fn runtime() -> Result<&'static hao_runtime::Runtime, Error> {
@@ -88,51 +91,64 @@ impl Vector3 {
     }
 }
 
-/// A managed `UnityEngine.Transform`, held by object address.
-#[derive(Facet, Clone, Copy)]
-#[facet(opaque)]
-pub(super) struct Transform(usize);
-
-/// A managed `UnityEngine.GameObject`, held by object address.
-#[derive(Facet, Clone, Copy)]
-#[facet(opaque)]
-pub(super) struct GameObject(usize);
-
-/// A managed `UnityEngine.Component`, held by object address.
-#[derive(Facet, Clone, Copy)]
-#[facet(opaque)]
-pub(super) struct Component(usize);
-
-/// A managed `UnityEngine.Sprite`, held by object address.
-#[derive(Facet, Clone, Copy)]
-#[facet(opaque)]
-pub(super) struct Sprite(usize);
-
-/// A managed `UnityEngine.Texture2D`, held by object address.
-#[derive(Facet, Clone, Copy)]
-#[facet(opaque)]
-pub(super) struct Texture2D(usize);
-
 /// Pixels read back from a texture: RGBA8, rows top-down.
 #[derive(Facet, Clone)]
 #[facet(opaque)]
 pub(super) struct Image(unity::Image);
 
-/// A managed `UnityEngine.Object`, held by object address. Named `UnityObject`
-/// to avoid colliding with the module's `Object`.
-#[derive(Facet, Clone, Copy)]
-#[facet(opaque)]
-pub(super) struct UnityObject(usize);
+/// A script type over a managed Unity object, held by GC handle.
+trait UnityHandle: Facet<'static> + Clone + Send + Sync + 'static {
+    fn of(object: MonoObject) -> Self;
+    fn object(&self) -> &MonoObject;
+}
+
+/// Declares the script types over Unity objects.
+macro_rules! unity_handles {
+    ($($(#[$attribute:meta])* $handle:ident;)*) => {$(
+        $(#[$attribute])*
+        #[derive(Facet, Clone)]
+        #[facet(opaque)]
+        pub(super) struct $handle(MonoObject);
+
+        impl UnityHandle for $handle {
+            fn of(object: MonoObject) -> Self {
+                Self(object)
+            }
+
+            fn object(&self) -> &MonoObject {
+                &self.0
+            }
+        }
+    )*};
+}
+
+unity_handles! {
+    /// A managed `UnityEngine.Transform`.
+    Transform;
+    /// A managed `UnityEngine.GameObject`.
+    GameObject;
+    /// A managed `UnityEngine.Component`.
+    Component;
+    /// A managed `UnityEngine.Sprite`.
+    Sprite;
+    /// A managed `UnityEngine.Texture2D`.
+    Texture2D;
+    /// A managed `UnityEngine.Object`. Named `UnityObject` to avoid colliding
+    /// with the module's `Object`.
+    UnityObject;
+}
 
 /// Gives a handle a method returning the hao wrapper of the object it holds.
 macro_rules! hao_wrappers {
     ($($handle:ident . $method:ident -> $wrapper:ident;)*) => {$(
         impl $handle {
-            fn $method(&self) -> unity::$wrapper {
-                // SAFETY: the script vouches that the address it made the
-                // handle from is null or a live object of the wrapper's type;
-                // an address from another wrapper's getter is the runtime's.
-                unsafe { unity::$wrapper::from_addr(self.0) }
+            fn $method(&self) -> Result<unity::$wrapper, Error> {
+                let address = managed::object::address(&self.0)?;
+                // SAFETY: the address is null or that of the object the
+                // handle roots, read just now on this thread, which the
+                // runtime attaches for the call the wrapper makes next. The
+                // script vouches that the object is of the wrapper's type.
+                Ok(unsafe { unity::$wrapper::from_addr(address) })
             }
         }
     )*};
@@ -146,6 +162,45 @@ hao_wrappers! {
     Texture2D.hao -> Texture2D;
     Texture2D.hao_texture -> Texture;
     UnityObject.hao -> UnityObject;
+}
+
+/// The handle for the object at `address`, which a Unity getter just
+/// returned.
+fn returned<H: UnityHandle>(address: usize) -> Result<H, Error> {
+    // SAFETY: the runtime just returned the address to this attached
+    // thread, which has held it in a local since.
+    unsafe { managed::object::at_address(address) }.map(H::of)
+}
+
+/// Registers what every handle has: `from_object`, `from_address`,
+/// `address` and `object`.
+fn register_handle<H: UnityHandle>(ty: &mut TypeBuilder<'_, H>) {
+    ty.named_function("from_object", &["object"], |object: MonoObject| -> H {
+        H::of(object)
+    })
+    // Roots the object at an address at once, like `mono::from_address`.
+    .named_function("from_address", &["addr"], |addr: i64| -> Raise<H> {
+        let address = usize::try_from(addr)
+            .map_err(|_| RuntimeError::new(format!("{addr} is not an address")));
+        Raise(address.and_then(|address| {
+            // SAFETY: the script vouches that the address is null or that
+            // of a live object it got on this thread and has held since.
+            unsafe { managed::object::at_address(address) }
+                .map(H::of)
+                .map_err(|error| RuntimeError::new(format!("from_address: {error}")))
+        }))
+    })
+    // Where the object is right now: an identity to compare or log.
+    .method("address", |handle: &H| -> Raise<i64> {
+        Raise(
+            managed::object::address(handle.object())
+                .map(|address| address as i64)
+                .map_err(|error| RuntimeError::new(format!("address: {error}"))),
+        )
+    })
+    .method("object", |handle: &H| -> MonoObject {
+        handle.object().clone()
+    });
 }
 
 pub(super) fn register_unity(registry: &Registry) {
@@ -166,122 +221,89 @@ pub(super) fn register_unity(registry: &Registry) {
             .method("y", |v: &Vector3| -> f64 { v.y as f64 })
             .method("z", |v: &Vector3| -> f64 { v.z as f64 });
 
-        m.ty_named::<Transform>("Transform")
-            .named_function(
-                "from_object",
-                &["object"],
-                |object: MonoObject| -> Transform { Transform(object.0) },
-            )
-            .named_function("from_address", &["addr"], |addr: i64| -> Transform {
-                Transform(addr as usize)
-            })
-            .method("address", |t: &Transform| -> i64 { t.0 as i64 })
+        let mut transform = m.ty_named::<Transform>("Transform");
+        register_handle(&mut transform);
+        transform
             .method("position", |t: &Transform| -> Result<Vector3, Error> {
-                Ok(Vector3::of(clr(t.hao().position(runtime()?))?))
+                Ok(Vector3::of(clr(t.hao()?.position(runtime()?))?))
             })
             .named_method(
                 "set_position",
                 &["position"],
                 |t: &Transform, position: Vector3| -> Result<(), Error> {
-                    clr(t.hao().set_position(runtime()?, position.hao()))
+                    clr(t.hao()?.set_position(runtime()?, position.hao()))
                 },
             )
             .method("local_scale", |t: &Transform| -> Result<Vector3, Error> {
-                Ok(Vector3::of(clr(t.hao().local_scale(runtime()?))?))
+                Ok(Vector3::of(clr(t.hao()?.local_scale(runtime()?))?))
             })
             .named_method(
                 "set_local_scale",
                 &["scale"],
                 |t: &Transform, scale: Vector3| -> Result<(), Error> {
-                    clr(t.hao().set_local_scale(runtime()?, scale.hao()))
+                    clr(t.hao()?.set_local_scale(runtime()?, scale.hao()))
                 },
             )
             .method("parent", |t: &Transform| -> Result<Transform, Error> {
-                Ok(Transform(clr(t.hao().parent(runtime()?))?.addr()))
+                returned(clr(t.hao()?.parent(runtime()?))?.addr())
             });
 
-        m.ty_named::<GameObject>("GameObject")
-            .named_function(
-                "from_object",
-                &["object"],
-                |object: MonoObject| -> GameObject { GameObject(object.0) },
-            )
-            .named_function("from_address", &["addr"], |addr: i64| -> GameObject {
-                GameObject(addr as usize)
-            })
-            .method("address", |g: &GameObject| -> i64 { g.0 as i64 })
+        let mut game_object = m.ty_named::<GameObject>("GameObject");
+        register_handle(&mut game_object);
+        game_object
             .method("transform", |g: &GameObject| -> Result<Transform, Error> {
-                Ok(Transform(clr(g.hao().transform(runtime()?))?.addr()))
+                returned(clr(g.hao()?.transform(runtime()?))?.addr())
             })
             .named_method(
                 "set_active",
                 &["active"],
                 |g: &GameObject, active: bool| -> Result<(), Error> {
-                    clr(g.hao().set_active(runtime()?, active))
+                    clr(g.hao()?.set_active(runtime()?, active))
                 },
             )
             .method("active_self", |g: &GameObject| -> Result<bool, Error> {
-                clr(g.hao().active_self(runtime()?))
+                clr(g.hao()?.active_self(runtime()?))
             });
 
-        m.ty_named::<Component>("Component")
-            .named_function(
-                "from_object",
-                &["object"],
-                |object: MonoObject| -> Component { Component(object.0) },
-            )
-            .named_function("from_address", &["addr"], |addr: i64| -> Component {
-                Component(addr as usize)
-            })
-            .method("address", |c: &Component| -> i64 { c.0 as i64 })
+        let mut component = m.ty_named::<Component>("Component");
+        register_handle(&mut component);
+        component
             .method("transform", |c: &Component| -> Result<Transform, Error> {
-                Ok(Transform(clr(c.hao().transform(runtime()?))?.addr()))
+                returned(clr(c.hao()?.transform(runtime()?))?.addr())
             })
             .method(
                 "game_object",
                 |c: &Component| -> Result<GameObject, Error> {
-                    Ok(GameObject(clr(c.hao().game_object(runtime()?))?.addr()))
+                    returned(clr(c.hao()?.game_object(runtime()?))?.addr())
                 },
             );
 
-        m.ty_named::<Sprite>("Sprite")
-            .named_function("from_object", &["object"], |object: MonoObject| -> Sprite {
-                Sprite(object.0)
-            })
-            .named_function("from_address", &["addr"], |addr: i64| -> Sprite {
-                Sprite(addr as usize)
-            })
-            .method("address", |s: &Sprite| -> i64 { s.0 as i64 })
+        let mut sprite = m.ty_named::<Sprite>("Sprite");
+        register_handle(&mut sprite);
+        sprite
             .method("texture", |s: &Sprite| -> Result<Texture2D, Error> {
-                Ok(Texture2D(clr(s.hao().texture(runtime()?))?.addr()))
+                returned(clr(s.hao()?.texture(runtime()?))?.addr())
             })
             // Main thread only (GPU readback): see the module docs.
             .method("read_rgba", |s: &Sprite| -> Result<Image, Error> {
-                Ok(Image(clr(s.hao().read_rgba(runtime()?))?))
+                Ok(Image(clr(s.hao()?.read_rgba(runtime()?))?))
             });
 
-        m.ty_named::<Texture2D>("Texture2D")
-            .named_function(
-                "from_object",
-                &["object"],
-                |object: MonoObject| -> Texture2D { Texture2D(object.0) },
-            )
-            .named_function("from_address", &["addr"], |addr: i64| -> Texture2D {
-                Texture2D(addr as usize)
-            })
-            .method("address", |t: &Texture2D| -> i64 { t.0 as i64 })
+        let mut texture = m.ty_named::<Texture2D>("Texture2D");
+        register_handle(&mut texture);
+        texture
             .method("width", |t: &Texture2D| -> Result<i64, Error> {
-                Ok(clr(t.hao_texture().width(runtime()?))? as i64)
+                Ok(clr(t.hao_texture()?.width(runtime()?))? as i64)
             })
             .method("height", |t: &Texture2D| -> Result<i64, Error> {
-                Ok(clr(t.hao_texture().height(runtime()?))? as i64)
+                Ok(clr(t.hao_texture()?.height(runtime()?))? as i64)
             })
             .method("is_readable", |t: &Texture2D| -> Result<bool, Error> {
-                clr(t.hao_texture().is_readable(runtime()?))
+                clr(t.hao_texture()?.is_readable(runtime()?))
             })
             // Main thread only (GPU readback when not CPU-readable).
             .method("read_rgba", |t: &Texture2D| -> Result<Image, Error> {
-                Ok(Image(clr(t.hao().read_rgba(runtime()?))?))
+                Ok(Image(clr(t.hao()?.read_rgba(runtime()?))?))
             });
 
         m.ty_named::<Image>("Image")
@@ -289,18 +311,10 @@ pub(super) fn register_unity(registry: &Registry) {
             .method("height", |i: &Image| -> i64 { i.0.height as i64 })
             .method("data", |i: &Image| -> Vec<u8> { i.0.rgba.clone() });
 
-        m.ty_named::<UnityObject>("UnityObject")
-            .named_function(
-                "from_object",
-                &["object"],
-                |object: MonoObject| -> UnityObject { UnityObject(object.0) },
-            )
-            .named_function("from_address", &["addr"], |addr: i64| -> UnityObject {
-                UnityObject(addr as usize)
-            })
-            .method("address", |o: &UnityObject| -> i64 { o.0 as i64 })
-            .method("name", |o: &UnityObject| -> Result<Option<String>, Error> {
-                clr(o.hao().name(runtime()?))
-            });
+        let mut unity_object = m.ty_named::<UnityObject>("UnityObject");
+        register_handle(&mut unity_object);
+        unity_object.method("name", |o: &UnityObject| -> Result<Option<String>, Error> {
+            clr(o.hao()?.name(runtime()?))
+        });
     });
 }

@@ -29,7 +29,9 @@ to touch nodes. The pump has to be set up first, with
 .PP
 Nodes and textures are
 .B coreclr::ManagedObject
-values (raw object pointers). Errors are
+values: handles, which can be kept across frames (see
+.BR xur.std.stub.coreclr (7)).
+Errors are
 .BR GodotError :
 .BR NullPointer ,
 .B NotInitialized

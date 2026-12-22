@@ -12,7 +12,7 @@ pub fn draw_status(ui: gui::Ui, game: proxies::GameState, combat: proxies::Comba
     match game.creature() {
         Ok(c) => {
             if !c.is_null() {
-                combat.player_creature_addr.set(c.address());
+                combat.player_creature.set(c);
             }
             let hp = combat.hp(c);
             let max = combat.max_hp(c);

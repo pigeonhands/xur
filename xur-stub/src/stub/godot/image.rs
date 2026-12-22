@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use xur_runtime::registry::ModuleBuilder;
 
 use crate::stub::coreclr::ManagedObject;
+use crate::stub::managed::object::ObjectValue;
 
 /// An atlas read back from the GPU: RGBA8 rows, shared with every crop of it.
 #[derive(Clone)]
@@ -31,8 +32,17 @@ struct CachedAtlas {
 
 static ATLAS_CACHE: Mutex<Option<HashMap<u64, CachedAtlas>>> = Mutex::new(None);
 
-fn readback_direct(rt: &hao_runtime::Runtime, tex: usize) -> Result<(i64, i64, Vec<u8>), String> {
-    let rid = hao_godot::engine::texture2d::get_rid(rt, tex).map_err(|e| e.to_string())?;
+/// The texture's address right now, to pass to the one call made next.
+fn address_now(tex: &ManagedObject) -> Result<usize, String> {
+    crate::stub::managed::object::address(tex).map_err(|e| e.to_string())
+}
+
+fn readback_direct(
+    rt: &hao_runtime::Runtime,
+    tex: &ManagedObject,
+) -> Result<(i64, i64, Vec<u8>), String> {
+    let rid =
+        hao_godot::engine::texture2d::get_rid(rt, address_now(tex)?).map_err(|e| e.to_string())?;
     if rid == 0 {
         return Err("texture RID is 0".into());
     }
@@ -41,14 +51,18 @@ fn readback_direct(rt: &hao_runtime::Runtime, tex: usize) -> Result<(i64, i64, V
     Ok((w as i64, h as i64, data))
 }
 
-fn readback_atlas(rt: &hao_runtime::Runtime, tex: usize) -> Result<(i64, i64, Vec<u8>), String> {
-    let region =
-        hao_godot::engine::atlas_texture::get_region(rt, tex).map_err(|e| e.to_string())?;
+fn readback_atlas(
+    rt: &hao_runtime::Runtime,
+    tex: &ManagedObject,
+) -> Result<(i64, i64, Vec<u8>), String> {
+    let region = hao_godot::engine::atlas_texture::get_region(rt, address_now(tex)?)
+        .map_err(|e| e.to_string())?;
     let [rx, ry, rw, rh] = region;
     if rw <= 0.0 || rh <= 0.0 {
         return Err("not an atlas texture".into());
     }
-    let rid = hao_godot::engine::texture2d::get_rid(rt, tex).map_err(|e| e.to_string())?;
+    let rid =
+        hao_godot::engine::texture2d::get_rid(rt, address_now(tex)?).map_err(|e| e.to_string())?;
     if rid == 0 {
         return Err("atlas RID is 0".into());
     }
@@ -162,11 +176,11 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
         "texture_to_rgba",
         &["tex"],
         |tex: ManagedObject| -> Result<(i64, i64, Vec<u8>), String> {
-            if tex.0 == 0 {
+            if tex.rooted().is_none() {
                 return Err("null texture".into());
             }
             let rt = hao_godot::runtime().map_err(|e| e.to_string())?;
-            readback_atlas(rt, tex.0).or_else(|_| readback_direct(rt, tex.0))
+            readback_atlas(rt, &tex).or_else(|_| readback_direct(rt, &tex))
         },
     );
 
@@ -174,11 +188,11 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
         "texture_to_rgba_direct",
         &["tex"],
         |tex: ManagedObject| -> Result<(i64, i64, Vec<u8>), String> {
-            if tex.0 == 0 {
+            if tex.rooted().is_none() {
                 return Err("null texture".into());
             }
             let rt = hao_godot::runtime().map_err(|e| e.to_string())?;
-            readback_direct(rt, tex.0)
+            readback_direct(rt, &tex)
         },
     );
 
