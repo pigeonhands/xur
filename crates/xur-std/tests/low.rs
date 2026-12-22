@@ -131,3 +131,17 @@ fn main() -> Result<()> {
         "22.99 16.99 59.97\n0.125 1\n-19.99 1 -1\n0 true\nout of range\nout of range\ndivision by zero\ndivision by zero\n"
     );
 }
+
+#[test]
+fn pushing_a_value_that_is_not_a_byte_is_an_error() {
+    for value in ["256", "300", "-1"] {
+        let message = error(&format!(
+            "use std::bytes;\nfn main() {{ let data = bytes::zeroed(0); data.push({value}); }}"
+        ));
+        assert!(message.contains("does not fit in `u8`"), "{message}");
+    }
+    let printed = output(
+        "use std::bytes;\nuse std::io;\nfn main() { let data = bytes::zeroed(0); data.push(0); data.push(255); io::println(\"{}\", data.to_hex()); }",
+    );
+    assert_eq!(printed, "00ff\n");
+}

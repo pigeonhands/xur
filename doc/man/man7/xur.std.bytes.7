@@ -70,10 +70,12 @@ or
 past the length gives
 .BR Err(bytes::Error::OutOfRange) .
 .TP
-.B push(byte: i64) -> ()
-Appends one byte. Only the low 8 bits of
+.B push(byte: u8) -> ()
+Appends one byte. A
 .I byte
-are kept, so 256 appends 0.
+outside 0\(en255 raises an error, as it does for
+.B write_u8
+and for assigning to an index.
 .TP
 .B extend(other: bytes) -> ()
 Appends the bytes of

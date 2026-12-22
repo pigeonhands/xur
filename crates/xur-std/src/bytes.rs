@@ -75,9 +75,8 @@ pub(crate) fn register(registry: &Registry) {
     methods
         .method("len", |bytes: &[u8]| -> i64 { bytes.len() as i64 })
         .method("is_empty", |bytes: &[u8]| -> bool { bytes.is_empty() })
-        .named_method_mut("push", &["byte"], |bytes: &mut Vec<u8>, byte: i64| {
-            // Documented: the low 8 bits are kept.
-            bytes.push(byte as u8);
+        .named_method_mut("push", &["byte"], |bytes: &mut Vec<u8>, byte: u8| {
+            bytes.push(byte);
         })
         .named_method("extend", &["other"], |bytes: &XurBytes, other: XurBytes| {
             // Copy first: `data.extend(data)` locks the same buffer twice.
