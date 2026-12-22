@@ -35,7 +35,9 @@ xur-resolve.workspace = true
 xur-runtime.workspace = true
 xur-span.workspace = true
 xur-std = { workspace = true, default-features = false }
-xur-stub = { workspace = true, features = ["il2cpp-runtime", "il2cpp-unity", "godot", "mono", "hooking", "unreal", "egui", "overlay"], optional = true }
+# `xur-decimal` is part of the stub's API: with it a method-pointer call takes
+# a `Decimal` argument, as the stub a script runs in does.
+xur-stub = { workspace = true, features = ["il2cpp-runtime", "il2cpp-unity", "godot", "mono", "hooking", "unreal", "egui", "overlay", "xur-decimal"], optional = true }
 xur-types.workspace = true
 
 [dev-dependencies]
