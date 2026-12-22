@@ -80,7 +80,7 @@ impl Trainer {
 fn ctor() {
     log::subscriber().to_file("/tmp/sts2-trainer.log").truncate().with_max_level(log::Level::Debug).init();
     egui::init();
-    egui::set_scale(0.75);
+    egui::set_scale(1.0);
     godot::intercept_process("sts2.dll", "MegaCrit.Sts2.Core.Nodes.NRun", "_Process");
 }
 

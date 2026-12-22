@@ -416,8 +416,7 @@ pub fn draw_map(ui: gui::Ui, state: proxies::UiState, fc: Option<forecast::Forec
     if now != on {
         state.map_labels.set(now);
     }
-    ui.small("A label is drawn next to each room on the act map:");
-    ui.small("the room's own tooltip text, else its scene-node name.");
-    ui.small("The next fight / elite / ? room on each path ahead, and the");
-    ui.small("boss, also show what they will be (in gold).");
+    ui.small("A label is drawn under each room on the act map: its kind,");
+    ui.small("or in gold what it will be, for the next fight / elite / ?");
+    ui.small("room on each path ahead and the boss.");
 }

@@ -1,21 +1,20 @@
 // Map-room labels for the StS2 trainer.
 //
-// A text label next to every room on the act map (chest, "?", monster, ...),
-// drawn on the overlay. The label is each room node's own tooltip text; when a
-// node has no tooltip it falls back to the node's scene name — no RoomType ->
-// string table lives in this script.
+// A text label under every room on the act map, drawn on the overlay: what the
+// room will be when that is known (see Forecast below), else the room's own
+// tooltip text, else its kind as the map legend names it.
 //
 // The room positions come from the typed Godot bindings `Control.global_position`
 // and `Control.size` (Vector2 structs the raw coreclr call layer can't marshal)
 // via `std::stub::godot::bindings`; node liveness and scene names come from the
-// same layer (`Control.is_valid`/`Control.name`). Each label is centred on its
-// room icon (global position + half the node size) and scaled from the map's
+// same layer (`Control.is_valid`/`Control.name`). Each label is centred under
+// its room icon (global position + the node size) and scaled from the map's
 // design space to overlay points in the draw pass. The room nodes are the direct
 // children of the "Points" container (NMapScreen -> TheMap -> Points), located by
 // its real scene-tree name, so there are no raw field-offset guesses.
 //
 // Forecast: the room nodes that are the *next* of their type on some path ahead
-// get the seed-true forecast appended ("Monster → Jaw Worms"). The run draws
+// are labelled with the seed-true forecast ("Jaw Worms"), highlighted. The run draws
 // fights, elites and events from per-type queues in visit order, so the first
 // monster you reach — whichever path — is the queue's next fight. Those nodes
 // are found by walking the map graph (MapPoint.Children) forward from the
@@ -43,16 +42,21 @@ const MAP_POINT = "MegaCrit.Sts2.Core.Map.MapPoint";
 
 // MapPointType values (MegaCrit.Sts2.Core.Map.MapPointType).
 const POINT_UNKNOWN = 1;
+const POINT_SHOP = 2;
+const POINT_TREASURE = 3;
+const POINT_REST_SITE = 4;
 const POINT_MONSTER = 5;
 const POINT_ELITE = 6;
 const POINT_BOSS = 7;
+const POINT_ANCIENT = 8;
 // MapPointState.Travelable: the rooms the player can move to next.
 const STATE_TRAVELABLE = 1;
 
 // Depth bound for the scene-name search that locates the "Points" container.
 const MAX_DEPTH = 8;
 
-// One drawable label: an overlay-space position and its text.
+// One drawable label: where its top-centre goes (map-design coordinates) and
+// its text.
 pub struct Label {
     x: f64
     y: f64
@@ -240,17 +244,17 @@ impl MapOverlay {
         for node in rooms {
             let control = bindings::Control::of(node);
             // A point's global position (scroll already folded in) is the
-            // top-left of its square icon; centre the label on the icon by
-            // adding half the node size. These are map-design coordinates; the
-            // draw pass scales them to overlay points.
+            // top-left of its square icon; the label hangs centred under the
+            // icon, so it never covers it. These are map-design coordinates;
+            // the draw pass scales them to overlay points.
             let pos = control.global_position();
             let sz = control.size();
-            let text = self.label_for(node, control)?;
-            let upcoming = self.forecast_for(self.get_point.call_ptr(node), next_rooms, fc);
+            let point = self.get_point.call_ptr(node);
+            let upcoming = self.forecast_for(point, next_rooms, fc);
             out.push(Label {
                 x: pos.x + sz.x / 2.0,
-                y: pos.y + sz.y / 2.0,
-                text: match upcoming { Some(what) => text + " → " + what, None => text },
+                y: pos.y + sz.y,
+                text: match upcoming { Some(what) => what, None => self.label_for(point, control) },
                 forecast: upcoming.is_some(),
             });
         }
@@ -271,7 +275,7 @@ impl MapOverlay {
             if room.point == addr {
                 if point_type == POINT_MONSTER { return Some(f.next_normal); }
                 if point_type == POINT_ELITE { return Some(f.next_elite); }
-                if point_type == POINT_UNKNOWN { return Some("event: " + f.next_event); }
+                if point_type == POINT_UNKNOWN { return Some(f.next_event); }
             }
         }
         None
@@ -378,14 +382,15 @@ impl MapOverlay {
         None
     }
 
-    // One point's label: its own tooltip text, else its scene name.
-    fn label_for(self, point: coreclr::ManagedObject, control: bindings::Control) -> Result<str> {
+    // A room's label when its content is not forecast: its own tooltip text,
+    // else its kind.
+    fn label_for(self, point: coreclr::ManagedObject, control: bindings::Control) -> str {
         match control.tooltip_text() {
-            Some(text) => {
-                if text == "" { Ok(self.scene_name(point)) } else { Ok(text) }
-            }
-            None => Ok(self.scene_name(point)),
+            Some(text) => { if text != "" { return text; } }
+            None => {}
         }
+        if point.is_null() { return "?"; }
+        kind_name(self.get_point_type.call(point))
     }
 
     // A node's real scene-tree name (the editor name, e.g. "Points"), via the
@@ -400,6 +405,19 @@ impl MapOverlay {
 
 }
 
+// A room kind's name, as the game's map legend words it.
+fn kind_name(point_type: i64) -> str {
+    if point_type == POINT_UNKNOWN { return "Unknown"; }
+    if point_type == POINT_SHOP { return "Merchant"; }
+    if point_type == POINT_TREASURE { return "Treasure"; }
+    if point_type == POINT_REST_SITE { return "Rest"; }
+    if point_type == POINT_MONSTER { return "Enemy"; }
+    if point_type == POINT_ELITE { return "Elite"; }
+    if point_type == POINT_BOSS { return "Boss"; }
+    if point_type == POINT_ANCIENT { return "Ancient"; }
+    "?"
+}
+
 // A not-yet-resolved MapOverlay, for the shared cell the egui (preemptive)
 // thread fills with `init`'s result and the _Process pump then reads. Resolving
 // `MapOverlay` needs UCO Hao.Loader calls, which fault on the cooperative pump.
@@ -407,7 +425,16 @@ pub fn unresolved() -> Option<MapOverlay> {
     None
 }
 
-// Overlay thread: draw a shadowed white label at each point.
+// Label text size, in overlay points, and the width of one character of the
+// overlay's monospace font as a fraction of that size (for centring and for
+// sizing the backing plate).
+const LABEL_SIZE = 15.0;
+const GLYPH_ASPECT = 0.6;
+const LABEL_PADDING = 4.0;
+
+// Overlay thread: draw each label on a dark plate, centred under its room.
+// Forecast labels (what the room will be) are gold on a darker plate; plain
+// kind labels are white.
 //
 // Labels carry map-design coordinates (Godot's 1920-wide design space, scroll
 // already folded into them). Godot scales that design space to the physical
@@ -423,12 +450,18 @@ pub fn draw(canvas: overlay::Canvas, buf: cell::Cell<[Label]>, design_width: cel
     }
     let scale = canvas.width() / dw;
     let white = overlay::rgb(255, 255, 255);
-    let gold = overlay::rgb(255, 210, 90);
-    let shadow = overlay::rgba(0, 0, 0, 200);
+    let gold = overlay::rgb(255, 214, 102);
+    let plate = overlay::rgba(0, 0, 0, 150);
+    let forecast_plate = overlay::rgba(0, 0, 0, 215);
     for label in buf.get() {
-        let tx = label.x * scale;
-        let ty = label.y * scale;
-        canvas.text(tx + 1.0, ty + 1.0, label.text, shadow, 14.0);
-        canvas.text(tx, ty, label.text, if label.forecast { gold } else { white }, 14.0);
+        let width = label.text.len().to_float() * LABEL_SIZE * GLYPH_ASPECT;
+        let left = label.x * scale - width / 2.0;
+        let top = label.y * scale;
+        canvas.rect_filled(
+            left - LABEL_PADDING, top,
+            width + 2.0 * LABEL_PADDING, LABEL_SIZE + LABEL_PADDING,
+            if label.forecast { forecast_plate } else { plate },
+        );
+        canvas.text(left, top + LABEL_PADDING / 2.0, label.text, if label.forecast { gold } else { white }, LABEL_SIZE);
     }
 }
