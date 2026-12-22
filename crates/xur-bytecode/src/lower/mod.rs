@@ -168,7 +168,7 @@ impl<'a> Lowerer<'a> {
 
     /// The finished function, and what lowering found wrong with it.
     fn finish(self, captures: u32, params: u32, span: Span) -> (Function, Vec<Diag>) {
-        let blocks = self
+        let blocks: Vec<Block> = self
             .blocks
             .into_iter()
             .map(|block| {
@@ -180,6 +180,14 @@ impl<'a> Lowerer<'a> {
                 }
             })
             .collect();
+        let assigns_captures = blocks.iter().any(|block: &Block| {
+            let written = block
+                .insts
+                .iter()
+                .flat_map(|inst| inst.kind.defined())
+                .chain(block.term.defined());
+            written.into_iter().any(|reg| reg.0 < captures)
+        });
         let function = Function {
             name: self.name,
             module: self.module,
@@ -193,6 +201,7 @@ impl<'a> Lowerer<'a> {
             param_names: self.param_names,
             param_types: self.param_types,
             capture_types: self.capture_types,
+            assigns_captures,
             ret_type: self.ret_ty,
             decorators: Vec::new(),
             blocks,

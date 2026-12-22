@@ -615,6 +615,14 @@ impl<'s> Interp<'s> {
         self.module = caller.module;
     }
 
+    /// Calls `closure` with `args`.
+    ///
+    /// The call works on a copy of the captured values, and a closure that
+    /// assigns any of them has the copies stored back when it returns. So
+    /// while a call is running, another call of the same closure (from the
+    /// closure itself, or from another thread) starts from the values of
+    /// before it, and of two overlapping calls the one that returns last
+    /// decides what the captures hold.
     pub(crate) fn call_closure(&mut self, closure: &Closure, args: &[Value]) -> RunResult<Value> {
         let function = Arc::clone(&closure.code)
             .downcast::<Function>()
@@ -636,7 +644,7 @@ impl<'s> Interp<'s> {
         };
         let (result, window) = result;
         if let Some(mut window) = window {
-            {
+            if function.assigns_captures {
                 let mut caps = lock(&closure.captures);
                 let frame_regs = window.as_mut_slice();
                 for i in 0..num_captures {

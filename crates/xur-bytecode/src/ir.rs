@@ -67,6 +67,10 @@ pub struct Function {
     /// introduced it. Not checked when a variable is assigned, so a user of
     /// it checks the captured value first.
     pub capture_types: Vec<Option<RtType>>,
+    /// For a closure, whether its code writes any register a capture
+    /// arrives in. One that doesn't leaves its captures as they were, so
+    /// its caller has nothing to store back after a call.
+    pub assigns_captures: bool,
     /// The declared return type, for reflection.
     pub ret_type: Option<RtType>,
     pub decorators: Vec<Decorator>,

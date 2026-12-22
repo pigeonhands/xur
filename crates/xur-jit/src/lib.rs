@@ -701,6 +701,7 @@ mod tests {
             param_names: vec![None; params as usize],
             param_types: vec![Some(i64_type()); params as usize],
             capture_types: Vec::new(),
+            assigns_captures: false,
             ret_type: Some(i64_type()),
             decorators: Vec::new(),
             blocks: vec![Block {
@@ -960,6 +961,7 @@ mod tests {
             param_names: Vec::new(),
             param_types: Vec::new(),
             capture_types: Vec::new(),
+            assigns_captures: false,
             ret_type: None,
             decorators: Vec::new(),
             blocks: Vec::new(),
