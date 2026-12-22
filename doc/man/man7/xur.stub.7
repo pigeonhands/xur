@@ -103,7 +103,14 @@ only that is run (it can import the rest); otherwise every
 .B *.xur
 file in it is run, in sorted path order. Each script is compiled into
 its own VM, so scripts share no globals. A script with compile errors is
-logged and skipped.
+logged and skipped. The directory, or the directory of the file given, is
+each script's project root:
+.B use ::proxies;
+loads
+.B proxies.xur
+from it (see
+.BR xur.lang (7),
+USE DECLARATIONS).
 .SH LIFECYCLE
 .TP
 .B ctor()

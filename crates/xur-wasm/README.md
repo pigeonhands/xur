@@ -5,7 +5,9 @@ programs against it, with xur-std built without its host-OS modules and
 these registered in their place:
 
 - `std::fs` (and the filesystem half of `std::path`) over the in-memory
-  filesystem, which is also the loader `std::import` reads from
+  filesystem, which is also the loader `std::import` and `use ::file`
+  read from; the project root, where `use ::name;` looks for `name.xur`,
+  is the root of the filesystem whichever folder the entry file is in
 - `std::time` (via `web-time`) and `std::log` (to the run's stderr)
 - `web`: builds HTML fragments (`row`, `col`, `grid`, `card`, `table`,
   `table_values`, `kv`, `hexdump`, `download`, …), collects what `web::show` renders, and
@@ -151,8 +153,10 @@ span in an editor.
 
 `put`, `delete` and `clear` aren't recorded in `changes`; only what a run
 does is. Files persist across runs in the same session, so a script can
-`std::import("lib/util.xur")` a file you put earlier, or read what the last
-run wrote.
+`use ::lib::util;` (or `std::import("lib/util.xur")`) a file you put
+earlier, or read what the last run wrote. `use ::lib::util;` is
+`/lib/util.xur` from every file; `use self::util;` is the `util.xur` in
+the folder of the file that says it.
 
 ### Events from scripts
 

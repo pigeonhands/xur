@@ -196,21 +196,77 @@ fields written as a bare type parameter (`Some(T)`'s payload), so it costs
 as much as the written type is deep, whatever the value holds.
 [`example/lang/typed_lists.xur`](example/lang/typed_lists.xur) has the rules.
 
+### A script file is a module: `use ::file`
+
+A `use` path that starts with `::`, `self::` or `super::` loads a script
+file and binds it, or an item of it:
+
+```rust
+use ::proxies::{self, Tab};   // <root>/proxies.xur: the module and its item `Tab`
+use ::ui as draw;             // <root>/ui.xur, under the name `draw`
+use ::net::http;              // <root>/net/http.xur
+use self::helpers;            // helpers.xur beside this file
+use super::util::clamp;       // an item of ../util.xur
+
+fn main() {
+    let state = proxies::GameState::new();
+    draw::panel(state, Tab::Map);
+}
+```
+
+| Starts with | Looks in |
+| --- | --- |
+| `::` | the project root: the directory of the script the program was started from (the working directory for `xur run -` and the REPL) |
+| `self::` | the directory of the file the `use` is written in |
+| `super::` | the directory above that one; `super::super::` one higher, and so on |
+
+From there each name is the file `name.xur`, or else a directory that is
+entered. A directory on its own is the `lib.xur` inside it, so
+`use ::sts2::map;` is `sts2/map.xur` or, without that, `sts2/map/lib.xur`.
+What follows the file is an item of it, which must be `pub`.
+
+| Form | Loads | Binds |
+| --- | --- | --- |
+| `use ::proxies;` | `<root>/proxies.xur` | module `proxies` |
+| `use ::ui as draw;` | `<root>/ui.xur` | module `draw` |
+| `use ::ui::draw_panel;` | `<root>/ui.xur` | item `draw_panel` |
+| `use ::proxies::{Player, Enemy as Foe};` | `<root>/proxies.xur` | `Player`, `Foe` |
+| `use ::proxies::{self, Tab};` | `<root>/proxies.xur` | `proxies`, `Tab` |
+| `use ::{proxies, ui as draw};` | both files | `proxies`, `draw` |
+| `use ::net::http as h;` | `<root>/net/http.xur` | module `h` |
+| `use self::helpers;` | `helpers.xur` beside the file | module `helpers` |
+| `use super::util;` | `../util.xur` from the file | module `util` |
+| `pub use ::proxies::Tab;` | `<root>/proxies.xur` | `Tab`, re-exported |
+| `use std::re::dotnet as dn;` | nothing: `std` is a name in scope | `dn` |
+
+Files are loaded before the program runs, each once however many files
+use it, so two files may use each other. Nothing in a file runs when it is
+loaded: a constant is computed the first time it is read. A path that
+names no file is a compile error on the name that was not found. `as`
+renames any `use`; there are no `*` imports. `::`, `self::` and `super::`
+are written once, right after `use`, never inside the braces.
+[`example/imports/`](example/imports) shows every form.
+
 ### Modules are values
 
 ```rust
 use std;
-
-const math = std::import("./math.xur");
+use self::math;
 
 fn main() {
     let io = std::io;
-    io::println("1 + 2 = {}", math.add(1, 2));
+    let plugin = std::import("./plugins/" + "first.xur");
+    for module in [math, plugin] {
+        io::println("1 + 2 = {}", module.add(1, 2));
+    }
 }
 ```
 
 `std::import` is an ordinary function, so the path can be computed at
-runtime and the module stored like any other value.
+runtime and the module stored like any other value. It gives the same
+module as a `use` of the same file. A relative path is relative to the file
+of the code that calls it, and a member reached through a module value
+(`module.add`) is looked up when the line runs, `pub` or not.
 
 ### Errors are values: `Result` and `?`
 
@@ -453,6 +509,7 @@ There are complete programs in [`example/`](example):
 | [`datetime/now.xur`](example/datetime/now.xur) | current date and time |
 | [`regex/match.xur`](example/regex/match.xur) | regex pattern matching |
 | [`time/bench.xur`](example/time/bench.xur) | benchmarking with `std::time` |
+| [`imports/main.xur`](example/imports/main.xur) | loading script files with `use`: `::`, `self::`, `super::`, `as`, groups and `pub use` re-exports (run as `xur run example imports/main.xur`) |
 | [`module/plugin_load.xur`](example/module/plugin_load.xur) | dynamic imports and module introspection |
 | [`re/demangle.xur`](example/re/demangle.xur) | C++ name demangling (Itanium + MSVC) |
 | [`re/aob_scan.xur`](example/re/aob_scan.xur) | in-process AOB pattern scanning |

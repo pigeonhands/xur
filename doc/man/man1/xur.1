@@ -89,7 +89,16 @@ for stdin.
 When omitted, defaults to
 .B main.xur
 in the current directory.
-Imports are resolved relative to the file's directory.
+.B std::import
+paths are relative to the directory of the file that calls it. The
+directory of
+.I file
+is the project root, where
+.B use ::name;
+looks for
+.BR name.xur ;
+for a program read from stdin it is the current directory, and the
+program can use and import the files there.
 Trailing arguments after
 .B \-\-
 (or after the file) are available to the program via
@@ -206,12 +215,15 @@ The modules of the stub
 are known too, for scripts that run inside a process through
 .BR xur-stub .
 These work across files: a
+.B use ::other;
+or a
 .B const m = std::import("./other.xur")
 with a string-literal path is resolved statically, so
-.B m::Item
+.B other::Item
 navigates, completes, and hovers into
 .IR other.xur ,
-and a missing path is flagged on the literal.
+and a missing file is flagged on the name or the literal. The project
+root of a file being edited is its own directory.
 Editors launch this as a subprocess.
 .SS Stub commands
 The

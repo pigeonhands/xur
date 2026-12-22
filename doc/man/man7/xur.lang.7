@@ -154,9 +154,16 @@ is a method, called as
 A constant. The type may be left out.
 .TP
 .BI "use " path ;
-Brings a name into scope.
+Brings a name into scope, at the top level of a file only.
 .BI "use " "path" ::{ "a, b" };
-brings several.
+brings several, and
+.B self
+in the braces is the path before them.
+.BI "use " path " as " name ;
+binds
+.I name
+instead of the last name of the path. See
+.BR "USE DECLARATIONS" .
 .PP
 .B pub
 before an item makes it visible outside its module.
@@ -184,6 +191,97 @@ or a name brought in by
 .BR "use lib::name;" ,
 which pick the attribute of that module when several modules register
 one of the same name; any other bare name is the first one registered.
+.SH USE DECLARATIONS
+A
+.B use
+path starts either at a name in scope, such as
+.B std
+or a module bound by another
+.BR use ,
+or at a directory of script files:
+.TP
+.B ::
+The project root: the directory of the script the program was started
+from, or the working directory for a program read from standard input
+and for the REPL. Every file of a program has the same root, files
+loaded while it runs by
+.B std::import
+included.
+.TP
+.B self::
+The directory of the file the
+.B use
+is written in.
+.TP
+.B super::
+The directory above that one. Each further
+.B super::
+goes one directory higher.
+.PP
+From that directory every name of the path is looked for in the
+directory reached so far: the file
+.IB name .xur
+if there is one, which ends the file part of the path; else the
+directory
+.IR name ,
+which is entered. A path that ends at a directory names the
+.B lib.xur
+inside it, as does one whose next name is neither a file nor a directory
+there. The names after the file are an item of it, found like any other
+path, so each must be
+.BR pub .
+With no names after the file the
+.B use
+binds the file's module, which is a value and the start of paths into
+it.
+.PP
+.nf
+use ::proxies;                     // <root>/proxies.xur as proxies
+use ::ui as draw;                  // <root>/ui.xur as draw
+use ::ui::draw_panel;              // the item draw_panel of it
+use ::proxies::{self, Tab as T};   // proxies and its item Tab as T
+use ::{proxies, ui as draw};       // two files
+use ::net::http;                   // <root>/net/http.xur
+use ::sts2::map;                   // sts2/map.xur, else sts2/map/lib.xur
+use self::helpers;                 // helpers.xur beside this file
+use super::super::util::clamp;     // an item of ../../util.xur
+pub use ::proxies::Tab;            // re-exported to users of this file
+use std::re::dotnet as dn;         // a name in scope, renamed
+.fi
+.PP
+.BR :: ,
+.B self::
+and
+.B super::
+are written once, right after
+.BR use ;
+a group may follow directly, and none of them may appear inside a path
+or the braces. There are no
+.B *
+imports.
+.PP
+A file is loaded before the program runs, once however many files use it
+and however its path is written, and it is the same module
+.B std::import
+of that file gives. Nothing in it runs when it is loaded, so files may
+use each other. A path that names no file is an error on the name that
+was not found, and the names the
+.B use
+would have bound are not reported again where they are used. A
+.B use
+of a name that is not in scope, such as
+.BR "use proxies;" ,
+is an error that suggests
+.BR "use ::proxies;" .
+.PP
+.B pub use
+makes the name visible to the users of the file it is written in; without
+.B pub
+the name is private to that file. Only paths are checked for
+.BR pub :
+a member reached through a module value,
+.IB module . name ,
+is looked up when the program runs and may be private.
 .SH TYPES
 .TP
 .BR i8 ", " i16 ", " i32 ", " i64 ", " u8 ", " u16 ", " u32 ", " u64 ", " usize ", " isize

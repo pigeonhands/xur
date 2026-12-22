@@ -42,7 +42,13 @@ file of the code that calls it; a directory loads its
 With a string-literal path the file is loaded before the program runs,
 so its items resolve at compile time and the language server can follow
 them. Any other argument is loaded when the call runs. A file that can't
-be read or has errors is a runtime error.
+be read or has errors is a runtime error. A file is loaded once: this
+returns the module a
+.B use
+of the same file binds (see
+.BR xur.lang (7),
+USE DECLARATIONS), and a file loaded here shares the program's project
+root.
 .TP
 .B try_import(path: str) -> Result<module, str>
 Like

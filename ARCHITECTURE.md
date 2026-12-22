@@ -126,9 +126,22 @@ alive.
 ## 3. Loading and name resolution (`xur-resolve`)
 
 A `Program` starts from the root file. The loader finds every
-`std::import("path")` with a literal path and loads those files too
-(relative to the importing file, each once, so cycles are fine). Together
-with the prelude, written in Xur, they form the program's modules.
+`std::import("path")` with a literal path and every `use` that names a
+script file, and loads those files too (each once, so cycles are fine).
+Together with the prelude, written in Xur, they form the program's modules.
+
+A `use` names a script file when its path starts with `::`, `self::` or
+`super::`; the parser records which in the tree's `UseBase`.
+`use_path::locate` is the one rule that turns such a path into a file:
+start at the project root (`Program::project_root`: the root file's
+directory unless the host gave another in `LoadOptions`), the importing
+file's directory or a parent of it; at each segment take `segment.xur` if
+it is a file, else enter the directory `segment`; a directory on its own is
+its `lib.xur`. The file is loaded under the same normalised path a
+`std::import` of it uses, so both give one module, and the segments after
+the file are left for name resolution. `LoadedModule::uses` records the
+module and how many segments named it; a path that names no file is
+reported on the segment the search stopped at.
 
 Before names are resolved, **macros are expanded**: an item carrying an
 attribute that a native module registered an expander for is handed to
@@ -145,7 +158,11 @@ Resolution then works out what every name refers to, in phases:
    values of `#[repr(..)]` enum variants are worked out here, and
    registered attributes are parsed and checked against what they are on.
 3. **`use` declarations** are resolved, repeatedly until no more make
-   progress, since one import may depend on another.
+   progress, since one import may depend on another. A `use` of a script
+   file starts at that file's module instead of a name in scope; with no
+   further segments it binds the module itself. The name bound is the
+   `as` rename if there is one. What each segment of a `use` path names is
+   kept (`Resolutions::use_segment_res`) for editors.
 4. **`impl` blocks** add their functions to their type's scope.
 5. **Enum built-ins** (`from_str`, `len`, `values`) are added to each enum
    that doesn't define them, once per enum.
