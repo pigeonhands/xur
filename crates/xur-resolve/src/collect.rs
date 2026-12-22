@@ -325,11 +325,13 @@ impl Resolver<'_> {
 impl Resolver<'_> {
     /// Injects `from_str`, `len` and `values` into every enum that doesn't
     /// already define them. Runs after `collect_impls` so user-defined
-    /// functions take priority.
+    /// functions take priority. Each enum is handled once, the first time
+    /// it is seen: the provider registers new functions on every request.
     pub(crate) fn inject_enum_builtins(&mut self) {
         let enum_defs: Vec<DefId> = self
             .defs
             .iter()
+            .skip(self.enum_builtins_checked)
             .filter_map(|(id, data)| {
                 let is_enum = match data.kind {
                     DefKind::Enum => true,
@@ -343,6 +345,9 @@ impl Resolver<'_> {
                 is_enum.then_some(id)
             })
             .collect();
+        // Definitions are only ever appended, and the functions created
+        // below are not enums, so everything up to here has been looked at.
+        self.enum_builtins_checked = self.defs.len();
 
         for enum_def in enum_defs {
             let builtins = self.natives.register_enum_builtins(enum_def);

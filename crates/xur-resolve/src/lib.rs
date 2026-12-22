@@ -89,6 +89,9 @@ pub struct Resolutions {
     /// attribute was registered with, type-erased (downcast via
     /// [`Resolutions::attribute`]).
     attributes: HashMap<AttrTarget, HashMap<Symbol, Arc<dyn Any + Send + Sync>>>,
+    /// How many of `defs` have been considered for the enum built-ins
+    /// (`from_str`, `len`, `values`), which each enum is given once.
+    enum_builtins_checked: usize,
 }
 
 impl Resolutions {
@@ -117,6 +120,7 @@ impl Resolutions {
             lazy_natives,
             repr_values,
             attributes: HashMap::new(),
+            enum_builtins_checked: 0,
         }
     }
 
@@ -135,6 +139,7 @@ impl Resolutions {
             lazy_natives: HashMap::new(),
             repr_values: HashMap::new(),
             attributes: HashMap::new(),
+            enum_builtins_checked: 0,
         }
     }
 
@@ -309,6 +314,7 @@ struct Resolver<'a> {
     lazy_natives: HashMap<DefId, Vec<String>>,
     repr_values: HashMap<DefId, i64>,
     attributes: HashMap<AttrTarget, HashMap<Symbol, Arc<dyn Any + Send + Sync>>>,
+    enum_builtins_checked: usize,
     /// `use` declarations not yet resolved.
     pending_imports: Vec<UseImport<'a>>,
     /// What the type of each `impl` block resolved to, by the impl item.
@@ -331,6 +337,7 @@ impl<'a> Resolver<'a> {
             lazy_natives,
             repr_values,
             attributes,
+            enum_builtins_checked,
         } = resolutions;
         Self {
             krate,
@@ -345,6 +352,7 @@ impl<'a> Resolver<'a> {
             lazy_natives,
             repr_values,
             attributes,
+            enum_builtins_checked,
             pending_imports: Vec::new(),
             impl_self_tys: HashMap::new(),
             diags: Vec::new(),
@@ -422,6 +430,7 @@ impl<'a> Resolver<'a> {
             lazy_natives: self.lazy_natives,
             repr_values: self.repr_values,
             attributes: self.attributes,
+            enum_builtins_checked: self.enum_builtins_checked,
         };
         (resolutions, self.diags)
     }

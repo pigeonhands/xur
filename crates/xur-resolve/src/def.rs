@@ -226,6 +226,16 @@ impl Definitions {
         &self.defs[id.0 as usize]
     }
 
+    /// How many definitions there are. Their ids are `0..len`, in the order
+    /// they were created.
+    pub fn len(&self) -> usize {
+        self.defs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.defs.is_empty()
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (DefId, &DefData)> {
         self.defs
             .iter()

@@ -411,3 +411,75 @@ fn syntax_trees_are_freed_with_the_program_and_its_index() {
     drop(items);
     assert!(trees.iter().all(|tree| tree.upgrade().is_none()));
 }
+
+/// Native modules plus enum built-ins, recording each request for them.
+struct CountingEnumBuiltins {
+    modules: Vec<crate::NativeModule>,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<crate::DefId>>>,
+}
+
+impl crate::NativeProvider for CountingEnumBuiltins {
+    fn modules(&self) -> Vec<crate::NativeModule> {
+        self.modules.clone()
+    }
+
+    fn expand(&self, path: &[String]) -> crate::NativeModule {
+        self.modules.expand(path)
+    }
+
+    fn register_enum_builtins(&self, enum_def: crate::DefId) -> Vec<crate::NativeFnDecl> {
+        let mut requests = self.requests.lock().unwrap();
+        requests.push(enum_def);
+        vec![crate::NativeFnDecl {
+            name: "values".to_owned(),
+            id: crate::NativeFnId(1000 + requests.len() as u32),
+            param_names: Vec::new(),
+        }]
+    }
+}
+
+#[test]
+fn enum_builtins_are_requested_once_per_enum() {
+    let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let files = [
+        (
+            "main.xur",
+            "enum A { X }\nfn f() { enum Inner { Y } A::values(); }",
+        ),
+        ("b.xur", "pub enum B { Z }\npub fn g() { B::values() }"),
+        ("c.xur", "pub fn h() {}"),
+    ];
+    let (mut program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(MemoryFileLoader::new(files)),
+        Box::new(CountingEnumBuiltins {
+            modules: natives(),
+            requests: std::sync::Arc::clone(&requests),
+        }),
+        Some(TEST_PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:#?}");
+    let requested = |program: &Program| {
+        let resolutions = program.resolutions();
+        let mut names: Vec<_> = requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|&def| resolutions.def_path(def))
+            .collect();
+        names.sort();
+        names
+    };
+    // The prelude's two enums, the native enum `geo::Machine`, and `main`'s.
+    let after_load = ["A", "Inner", "Option", "Result", "geo::Machine"];
+    assert_eq!(requested(&program), after_load);
+
+    assert!(program.import(Path::new("b.xur")).unwrap().diags.is_empty());
+    assert!(program.import(Path::new("c.xur")).unwrap().diags.is_empty());
+    let _ = program.import_source("<line>", "fn later() {}");
+    let mut expected = after_load.to_vec();
+    expected.push("b::B");
+    expected.sort();
+    assert_eq!(requested(&program), expected);
+}
