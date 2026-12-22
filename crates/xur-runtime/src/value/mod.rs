@@ -15,6 +15,7 @@ mod number;
 use crate::RuntimeError;
 use std::any::Any;
 use std::fmt;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dashmap::DashMap;
@@ -171,16 +172,57 @@ pub struct Closure {
 }
 
 /// A shared iterator over values.
-pub struct ValueIter(Mutex<Box<dyn Iterator<Item = Value> + Send>>);
+pub struct ValueIter(IterSource);
+
+/// Where a [`ValueIter`]'s values come from.
+enum IterSource {
+    /// The integers from `next` up to, not including, `end`. Advancing is
+    /// one atomic step, with no lock and no call through a pointer, which
+    /// is what a `for` loop over a range does on every round.
+    Ints {
+        next: AtomicI64,
+        end: i64,
+    },
+    Other(Mutex<Box<dyn Iterator<Item = Value> + Send>>),
+}
 
 impl ValueIter {
     pub fn new(iter: impl Iterator<Item = Value> + Send + 'static) -> Self {
-        Self(Mutex::new(Box::new(iter)))
+        Self(IterSource::Other(Mutex::new(Box::new(iter))))
+    }
+
+    /// An iterator over the integers from `start` up to, not including,
+    /// `end`.
+    pub fn ints(start: i64, end: i64) -> Self {
+        Self(IterSource::Ints {
+            next: AtomicI64::new(start),
+            end,
+        })
     }
 
     #[allow(clippy::should_implement_trait)] // it is shared, so `&self`
+    #[inline]
     pub fn next(&self) -> Option<Value> {
-        lock(&self.0).next()
+        match &self.0 {
+            IterSource::Ints { next, end } => {
+                let mut current = next.load(Ordering::Relaxed);
+                loop {
+                    if current >= *end {
+                        return None;
+                    }
+                    match next.compare_exchange_weak(
+                        current,
+                        current + 1,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    ) {
+                        Ok(_) => return Some(Value::int(current)),
+                        Err(actual) => current = actual,
+                    }
+                }
+            }
+            IterSource::Other(iter) => lock(iter).next(),
+        }
     }
 }
 

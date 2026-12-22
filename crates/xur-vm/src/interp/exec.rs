@@ -619,7 +619,7 @@ pub(super) fn iterate(value: &Value) -> RunResult<Arc<ValueIter>> {
                 .start
                 .ok_or_else(|| RuntimeError::new("cannot iterate a range without a start"))?;
             match (range.end, range.inclusive) {
-                (Some(end), false) => ValueIter::new((start..end).map(Value::int)),
+                (Some(end), false) => ValueIter::ints(start, end),
                 (Some(end), true) => ValueIter::new((start..=end).map(Value::int)),
                 (None, _) => ValueIter::new((start..).map(Value::int)),
             }
