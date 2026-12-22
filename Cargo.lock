@@ -6032,10 +6032,12 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unrealkit",
+ "xur-errors",
  "xur-resolve",
  "xur-runtime",
  "xur-span",
  "xur-std",
+ "xur-types",
  "xur-vm",
 ]
 

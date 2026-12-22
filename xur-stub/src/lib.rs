@@ -499,7 +499,7 @@ mod tests {
         let registry = make_registry();
         let root = files[0].0;
         let loader = MemoryFileLoader::new(files.iter().copied());
-        let (_, diags) = Program::load(
+        let (program, diags) = Program::load(
             Path::new(root),
             Box::new(loader),
             Box::new(Arc::clone(&registry)),
@@ -508,6 +508,20 @@ mod tests {
         .unwrap();
         let messages: Vec<_> = diags.iter().map(|d| d.message.as_str()).collect();
         assert!(diags.is_empty(), "{root}: {messages:#?}");
+
+        // Compiling resolves names but not members: a misspelt field or a
+        // method called with the wrong argument types only fails when the game
+        // runs that line. The type checker catches those here.
+        let items = xur_resolve::ItemIndex::new(&program);
+        let types = xur_types::check_program_with(
+            &program,
+            &items,
+            &registry,
+            xur_types::Options { strict: false },
+        );
+        let errors = types.diagnostics(&program, &registry, xur_errors::Level::Error);
+        let messages: Vec<_> = errors.iter().map(|d| d.message.as_str()).collect();
+        assert!(errors.is_empty(), "{root}: type errors: {messages:#?}");
     }
 
     #[test]
@@ -771,7 +785,7 @@ fn icon(rt: mono::Runtime, def: mono::Object) -> Result<mono::Object> {
         ["UnityEngine.Texture", "UnityEngine.RenderTexture"])?;
     let _ = blit.address();
     let aodr = def.invoke("GetIconAODR", false, (), ())?;
-    aodr.invoke("WaitForCompletion")
+    Ok(aodr.invoke("WaitForCompletion")?)
 }
 
 fn main() {}

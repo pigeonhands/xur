@@ -105,3 +105,7 @@ overlay = [
     "dep:runga",
     "xur-std/egui-widgets",
 ]
+
+[dev-dependencies]
+xur-errors.workspace = true
+xur-types.workspace = true
