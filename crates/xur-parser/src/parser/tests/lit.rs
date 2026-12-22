@@ -120,3 +120,11 @@ fn float_exponents() {
         assert_eq!(lit.kind, LitKind::Float(Symbol::intern(digits)), "{src:?}");
     }
 }
+
+#[test]
+fn a_string_continues_over_a_line_ending_in_a_backslash() {
+    assert_eq!(
+        lit_ok("\"first \\\n        second\""),
+        lit_ok("\"first second\"")
+    );
+}

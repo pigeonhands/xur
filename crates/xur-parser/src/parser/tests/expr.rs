@@ -438,3 +438,15 @@ fn minus_before_an_integer_literal_is_part_of_the_literal() {
         ["integer literal is too small"]
     );
 }
+
+#[test]
+fn as_and_is_bind_tighter_than_prefix_operators() {
+    assert_eq!(expr("-x as u8"), "(-(x as u8))");
+    assert_eq!(expr("-1 as u8"), "(-(1 as u8))");
+    assert_eq!(expr("(-1) as u8"), "((-1) as u8)");
+    assert_eq!(expr("!x is Some(_)"), "(!(x is Some(_)))");
+    assert_eq!(expr("-1.5 is -1.5"), "(-(1.5 is -1.5))");
+    // Like the other postfix operators.
+    assert_eq!(expr("-x.len()"), "(-x.len())");
+    assert_eq!(expr("a + b as u8 * c"), "(a + ((b as u8) * c))");
+}

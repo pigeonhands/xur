@@ -4,7 +4,7 @@ use super::show::Show;
 use super::{parse_errors, parse_ok};
 use xur_ast::{Module, NodeIdGen};
 use xur_errors::Diag;
-use xur_span::SourceMap;
+use xur_span::{SourceMap, Span};
 
 use crate::parser::{Parser, parse_file};
 
@@ -341,4 +341,60 @@ fn error_in_one_impl_method_keeps_the_rest_of_the_impl() {
         })
         .collect();
     assert_eq!(names, ["a", "b", "d"]);
+}
+
+#[test]
+fn a_byte_order_mark_before_the_program_is_skipped() {
+    let (module, diags) = parse_module_fresh("\u{feff}fn main() {}");
+    assert!(diags.is_empty(), "{diags:#?}");
+    assert_eq!(module.items.len(), 1);
+    // Positions still count the mark's three bytes.
+    assert_eq!(module.items[0].span, Span::new(3, 15));
+    let (module, diags) = parse_module_fresh("\u{feff}#!/usr/bin/env xur\nfn main() {}");
+    assert!(diags.is_empty(), "{diags:#?}");
+    assert_eq!(module.items.len(), 1);
+    // Only at the very start.
+    let (_, diags) = parse_module_fresh("fn main() {}\u{feff}");
+    assert_eq!(diags.len(), 1);
+}
+
+#[test]
+fn a_closing_angle_bracket_may_touch_an_equals_sign() {
+    assert_eq!(
+        item("fn f() { let x: List<Option<u8>>= make(); }"),
+        item("fn f() { let x: List<Option<u8>> = make(); }")
+    );
+    assert_eq!(
+        item("const C: List<u8>= [];"),
+        item("const C: List<u8> = [];")
+    );
+    assert_eq!(
+        item("struct S<T!=str, U=List<T>> { t: T }"),
+        item("struct S<T! = str, U = List<T>> { t: T }")
+    );
+    // `>=` is still a comparison where no list is being closed.
+    assert_eq!(item("fn f() { a >= b }"), "fn f() { (a >= b) }");
+    assert_eq!(item("fn f() { a != b }"), "fn f() { (a != b) }");
+}
+
+#[test]
+fn parsers_can_share_one_run_of_node_ids() {
+    let mut source_map = xur_span::SourceMap::new();
+    let first = source_map.add_file("a.xur", "fn a() { 1 }");
+    let second = source_map.add_file("b.xur", "2 + 3");
+
+    let mut parser = Parser::with_ids(&first, NodeIdGen::default());
+    let module = parser.parse_module();
+    let (node_ids, diags) = parser.into_parts();
+    assert!(diags.is_empty());
+
+    let mut parser = Parser::with_ids(&second, node_ids);
+    let expr = parser.parse_expr().unwrap();
+    let (mut node_ids, diags) = parser.into_parts();
+    assert!(diags.is_empty());
+
+    // Every id of the second tree is past every id of the first.
+    assert!(module.items[0].id < expr.id);
+    assert!(expr.id < node_ids.next_id());
+    assert_eq!(expr.span, Span::new(second.start, second.end()));
 }

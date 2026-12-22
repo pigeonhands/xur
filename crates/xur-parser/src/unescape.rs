@@ -1,5 +1,4 @@
-//! Decoding of escape sequences in string and byte-string literals, after
-//! `rustc_lexer::unescape`.
+//! Decoding of escape sequences in string and byte-string literals.
 //!
 //! The decoder reports each character or error together with the byte range
 //! of the literal's contents it came from, so errors can point at the exact
@@ -11,6 +10,7 @@ use std::str::Chars;
 use thiserror::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum EscapeError {
     #[error("unknown character escape: `{0}`")]
     UnknownEscape(char),
@@ -101,6 +101,17 @@ fn unescape(
         let start = offset(&chars);
         let result = match chars.next() {
             None => return,
+            // A `\` ending a line continues the literal on the next line,
+            // after that line's indentation: neither is part of the value.
+            Some('\\') if chars.as_str().starts_with(['\n', '\r']) => {
+                let rest = chars.as_str();
+                let rest = rest.strip_prefix('\r').unwrap_or(rest);
+                if let Some(rest) = rest.strip_prefix('\n') {
+                    chars = rest.trim_start_matches([' ', '\t', '\n', '\r']).chars();
+                    continue;
+                }
+                scan_escape(&mut chars, mode)
+            }
             Some('\\') => scan_escape(&mut chars, mode),
             Some(c) if mode == Mode::Bytes && !c.is_ascii() => {
                 Err(EscapeError::NonAsciiInByteString(c))
@@ -194,6 +205,22 @@ mod tests {
     #[test]
     fn plain_text_passes_through() {
         assert_eq!(unescape_ok("Hello, {}! α"), "Hello, {}! α");
+    }
+
+    #[test]
+    fn a_backslash_ending_a_line_continues_the_literal() {
+        assert_eq!(unescape_ok("one \\\n    two"), "one two");
+        assert_eq!(unescape_ok("one\\\r\n\t\n  two\\\n"), "onetwo");
+        // An unescaped line break is part of the value.
+        assert_eq!(unescape_ok("one\n  two"), "one\n  two");
+        // `\r` alone does not end a line.
+        assert_eq!(
+            unescape("\\\rx")[0],
+            (0..2, Err(EscapeError::UnknownEscape('\r')))
+        );
+        let mut bytes = Vec::new();
+        unescape_bytes("a\\\n  b", |_, byte| bytes.push(byte.unwrap()));
+        assert_eq!(bytes, b"ab");
     }
 
     #[test]

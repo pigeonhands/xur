@@ -34,11 +34,11 @@ pub use self::path::PathStyle;
 /// even if there were errors, with `Err` nodes where parsing failed) and
 /// every diagnostic. Node ids are taken from `ids`.
 pub fn parse_file(file: &SourceFile, ids: &mut NodeIdGen) -> (Module, Vec<Diag>) {
-    let mut parser = Parser::for_file(file);
-    parser.ids = std::mem::take(ids);
+    let mut parser = Parser::with_ids(file, std::mem::take(ids));
     let module = parser.parse_module();
-    *ids = std::mem::take(&mut parser.ids);
-    (module, parser.finish())
+    let (node_ids, diags) = parser.into_parts();
+    *ids = node_ids;
+    (module, diags)
 }
 
 /// Parses `source` as module-level items. A synthetic file is added to
@@ -49,11 +49,8 @@ pub fn parse_items(
     ids: &mut NodeIdGen,
 ) -> (Vec<Item>, Vec<Diag>) {
     let file = source_map.add_file("<macro expansion>".to_owned(), source.to_owned());
-    let mut parser = Parser::for_file(&file);
-    parser.ids = std::mem::take(ids);
-    let module = parser.parse_module();
-    *ids = std::mem::take(&mut parser.ids);
-    (module.items, parser.finish())
+    let (module, diags) = parse_file(&file, ids);
+    (module.items, diags)
 }
 
 /// The result of a parsing function. The error has not been reported yet:
@@ -120,6 +117,16 @@ impl<'src> Parser<'src> {
         Self::from_lexer(&file.src, file.start, Lexer::for_file(file))
     }
 
+    /// Like [`Parser::for_file`], numbering nodes on from `node_ids`, so
+    /// that what is parsed can join trees parsed before it: node ids are
+    /// unique across everything one generator numbered. Take the generator
+    /// back with [`Parser::into_parts`].
+    pub fn with_ids(file: &'src SourceFile, node_ids: NodeIdGen) -> Self {
+        let mut parser = Self::for_file(file);
+        parser.ids = node_ids;
+        parser
+    }
+
     fn from_lexer(src: &'src str, offset: usize, lexer: Lexer<'src>) -> Self {
         let (tokens, lex_errors) = lexer.tokenise();
         let token = tokens[0];
@@ -142,6 +149,12 @@ impl<'src> Parser<'src> {
     /// Returns every diagnostic reported while lexing and parsing.
     pub fn finish(self) -> Vec<Diag> {
         self.diags
+    }
+
+    /// Like [`Parser::finish`], also returning the node id generator, for
+    /// whatever is parsed next to continue from.
+    pub fn into_parts(self) -> (NodeIdGen, Vec<Diag>) {
+        (self.ids, self.diags)
     }
 
     /// Whether all input has been consumed.
@@ -287,15 +300,48 @@ impl<'src> Parser<'src> {
     ) -> PResult<(Vec<T>, bool)> {
         let mut items = Vec::new();
         let mut trailing_comma = false;
-        while !self.eat(close) {
+        // A `>` that closes a list may be written against a following `=`,
+        // as in `let x: List<u8>= ..`, which lexes as `>=`.
+        let closes_with_gt = close == TokenKind::Gt;
+        loop {
+            if closes_with_gt {
+                self.split_token(TokenKind::GtEq, TokenKind::Gt, TokenKind::Eq);
+            }
+            if self.eat(close) {
+                break;
+            }
             items.push(parse(self)?);
             trailing_comma = self.eat(TokenKind::Comma);
             if !trailing_comma {
+                if closes_with_gt {
+                    self.split_token(TokenKind::GtEq, TokenKind::Gt, TokenKind::Eq);
+                }
                 self.expect(close)?;
                 break;
             }
         }
         Ok((items, trailing_comma))
+    }
+
+    /// If the current token is `joined`, a two-character token, makes it the
+    /// two one-character tokens `first` and `second` instead, and says so.
+    /// For where the grammar wants `first` and the lexer, taking the longest
+    /// token, joined it to what follows.
+    fn split_token(
+        &mut self,
+        joined: TokenKind<'static>,
+        first: TokenKind<'static>,
+        second: TokenKind<'static>,
+    ) -> bool {
+        if self.token.kind != joined {
+            return false;
+        }
+        let Span { start, end } = self.token.span;
+        self.token = Token::new(first, Span::new(start, start + 1));
+        self.tokens[self.pos] = self.token;
+        self.tokens
+            .insert(self.pos + 1, Token::new(second, Span::new(start + 1, end)));
+        true
     }
 
     /// Like [`Self::parse_comma_seq`], when trailing commas don't matter.

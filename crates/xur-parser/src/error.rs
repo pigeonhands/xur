@@ -5,6 +5,7 @@ use xur_span::Span;
 
 /// What went wrong while lexing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum LexErrorKind {
     #[error("unexpected character `{0}`")]
     UnexpectedChar(char),

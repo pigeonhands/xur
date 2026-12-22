@@ -377,6 +377,8 @@ impl Parser<'_> {
         }
         let params = self.parse_delimited(TokenKind::Gt, |this| {
             let ident = this.parse_ident()?;
+            // `T!=default` lexes its `!=` as one token.
+            this.split_token(TokenKind::BangEq, TokenKind::Bang, TokenKind::Eq);
             let required = this.eat(TokenKind::Bang);
             let default = if this.eat(TokenKind::Eq) {
                 Some(this.parse_ty()?)

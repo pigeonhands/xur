@@ -39,6 +39,15 @@ impl<'src> Lexer<'src> {
 
     fn with_offset(src: &'src str, offset: usize) -> Self {
         let mut cursor = Cursor::new(src);
+        // A byte order mark, as some editors put at the start of a file, is
+        // not part of the program.
+        let src = match src.strip_prefix('\u{feff}') {
+            Some(rest) => {
+                cursor.bump();
+                rest
+            }
+            None => src,
+        };
         // A leading `#!` line is a shebang (`#!/usr/bin/env xur`) and is
         // skipped. The one exception is `#![`, which starts an inner (module)
         // attribute like `#![disable_jit]` — that must reach the parser, so it
