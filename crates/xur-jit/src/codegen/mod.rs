@@ -305,6 +305,7 @@ pub(crate) fn build_inner(
     function: &Function,
     inner_id: FuncId,
     group_inner_ids: &HashMap<u32, FuncId>,
+    direct_calls: &HashSet<(usize, usize)>,
     analysis: &Analysis,
     layout: ValueLayout,
     checked_types: &HashMap<*const RtType, *const RtType>,
@@ -327,13 +328,16 @@ pub(crate) fn build_inner(
         // Direct-call targets: an inner `FuncRef` for each in-group callee this
         // function calls (a `CallStatic` whose callee is a compiled member).
         let mut inner_refs: HashMap<u32, FuncRef> = HashMap::new();
-        for inst in function.blocks.iter().flat_map(|block| &block.insts) {
-            if let InstKind::CallStatic { def, .. } = &inst.kind {
-                let callee = def.as_u32();
-                if let Some(&cid) = group_inner_ids.get(&callee) {
+        for (block_index, block) in function.blocks.iter().enumerate() {
+            for (inst_index, inst) in block.insts.iter().enumerate() {
+                if let InstKind::CallStatic { def, .. } = &inst.kind
+                    && direct_calls.contains(&(block_index, inst_index))
+                {
+                    let callee = def.as_u32();
+                    let callee_id = group_inner_ids[&callee];
                     inner_refs
                         .entry(callee)
-                        .or_insert_with(|| module.declare_func_in_func(cid, b.func));
+                        .or_insert_with(|| module.declare_func_in_func(callee_id, b.func));
                 }
             }
         }
@@ -507,16 +511,19 @@ pub(crate) fn build_inner(
                 if let InstKind::CallStatic { dst, def, args, .. } = &inst.kind
                     && let Some(call) = ctx.call_args.get(&(bi, ii))
                 {
-                    let via_wrapper = match call {
-                        CallArgs::Direct(checks) => {
+                    // Only a call the whole group agreed on (see `group`)
+                    // goes straight to the callee's body, after checking
+                    // the arguments its skipped entry checks would have.
+                    let direct = match call {
+                        CallArgs::Direct(checks) if direct_calls.contains(&(bi, ii)) => {
                             for &(reg, ty) in checks {
                                 emit_check_type(&mut b, ctx, &vars, Reg(reg), ctx.param_types[ty]);
                             }
-                            false
+                            true
                         }
-                        CallArgs::ViaWrapper => true,
+                        CallArgs::Direct(_) | CallArgs::ViaWrapper => false,
                     };
-                    emit_call(&mut b, ctx, &vars, *dst, def.as_u32(), args, via_wrapper);
+                    emit_call(&mut b, ctx, &vars, *dst, def.as_u32(), args, !direct);
                     continue;
                 }
                 translate_inst(&mut b, &inst.kind, &vars, ctx);

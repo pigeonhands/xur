@@ -36,29 +36,37 @@ struct RunOutcome {
     events: Vec<String>,
 }
 
-/// Runs `src` on a thread with a large stack: the interpreter recurses on the
-/// host stack, and a deep-recursion case must reach its own depth limit.
-fn run_program(src: &str) -> RunOutcome {
-    let src = src.to_owned();
+/// Runs the program made of `files`, the first being the one with `main`,
+/// on a thread with a large stack: the interpreter recurses on the host
+/// stack, and a deep-recursion case must reach its own depth limit.
+fn run_files(files: &[(&str, String)]) -> RunOutcome {
+    let files: Vec<(String, String)> = files
+        .iter()
+        .map(|(path, src)| ((*path).to_owned(), src.clone()))
+        .collect();
     std::thread::Builder::new()
         .stack_size(64 << 20)
-        .spawn(move || run_program_here(&src))
+        .spawn(move || run_files_here(&files))
         .unwrap()
         .join()
         .unwrap()
 }
 
-fn run_program_here(src: &str) -> RunOutcome {
+fn run_files_here(files: &[(String, String)]) -> RunOutcome {
     let registry = Arc::new(xur_std::registry());
-    let loader = MemoryFileLoader::new([("main.xur", src)]);
+    let loader = MemoryFileLoader::new(
+        files
+            .iter()
+            .map(|(path, src)| (path.as_str(), src.as_str())),
+    );
     let (program, diags) = Program::load(
-        Path::new("main.xur"),
+        Path::new(&files[0].0),
         Box::new(loader),
         Box::new(Arc::clone(&registry)),
         Some(xur_std::PRELUDE),
     )
     .unwrap();
-    assert!(diags.is_empty(), "{diags:?}\n{src}");
+    assert!(diags.is_empty(), "{diags:?}\n{files:?}");
     let output = Output::default();
     let vm = Vm::new(program, registry, Box::new(output.clone()));
     let events: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -86,12 +94,28 @@ fn run_program_here(src: &str) -> RunOutcome {
 /// Runs `src` compiled and interpreted, asserts both behave the same and that
 /// every function in `must_compile` was compiled; returns the printed output.
 fn same_compiled_and_interpreted(src: &str, must_compile: &[&str]) -> String {
-    let compiled = run_program(src);
+    same_compiled_and_interpreted_files(&[("main.xur", src)], must_compile)
+}
+
+/// [`same_compiled_and_interpreted`] for a program of several files, the
+/// first being the one with `main`.
+fn same_compiled_and_interpreted_files(files: &[(&str, &str)], must_compile: &[&str]) -> String {
+    let as_written: Vec<(&str, String)> = files
+        .iter()
+        .map(|(path, src)| (*path, (*src).to_owned()))
+        .collect();
+    let compiled = run_files(&as_written);
     // `#![disable_jit]` also stops hot closures and functions compiling.
-    let interpreted = run_program(&format!(
-        "#![disable_jit]\n{}",
-        src.replace("#[jit(always)]", "#[jit(never)]")
-    ));
+    let never_compiled: Vec<(&str, String)> = files
+        .iter()
+        .enumerate()
+        .map(|(index, (path, src))| {
+            let src = src.replace("#[jit(always)]", "#[jit(never)]");
+            let prefix = if index == 0 { "#![disable_jit]\n" } else { "" };
+            (*path, format!("{prefix}{src}"))
+        })
+        .collect();
+    let interpreted = run_files(&never_compiled);
     assert!(
         interpreted.events.is_empty(),
         "the interpreted run compiled something: {:?}",
@@ -128,6 +152,7 @@ macro_rules! differential {
     };
 }
 
+mod calls;
 mod closures_and_untyped;
 mod control_flow_and_strings;
 mod data;

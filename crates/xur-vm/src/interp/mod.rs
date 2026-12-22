@@ -565,21 +565,31 @@ impl<'s> Interp<'s> {
             Ok(caller) => caller,
             Err(error) => return (Err(error), None),
         };
+        let mut type_args = Vec::new();
+        let checked_args = match self.check_generic_call(function, args, &mut type_args) {
+            Ok(checked_args) => checked_args,
+            Err(error) => {
+                self.leave_function(caller);
+                return (Err(error), None);
+            }
+        };
         // The recursion-depth guard lives in the compiled code itself (the
         // `xur_jit_enter`/`exit` helpers around each inner function), so it
         // covers native-to-native recursion too; this doesn't guard.
         let mut regs = self.stack.push(function.registers as usize);
-        for (reg, value) in regs
-            .as_mut_slice()
-            .iter_mut()
-            .zip(captures.into_iter().chain(args.iter().cloned()))
-        {
-            *reg = value;
+        let slots = regs.as_mut_slice().iter_mut();
+        match checked_args {
+            Some(owned) => slots
+                .zip(captures.into_iter().chain(owned))
+                .for_each(|(reg, value)| *reg = value),
+            None => slots
+                .zip(captures.into_iter().chain(args.iter().cloned()))
+                .for_each(|(reg, value)| *reg = value),
         }
         let mut frame = Frame {
             function,
             regs,
-            type_args: Vec::new(),
+            type_args,
         };
         let mut out: std::mem::MaybeUninit<RunResult<Value>> = std::mem::MaybeUninit::uninit();
         let entry = compiled.entry();

@@ -45,6 +45,7 @@ mod analysis;
 mod codegen;
 mod devirtualize;
 mod event;
+mod group;
 mod guarded_variants;
 mod loops;
 mod param_checks;
@@ -496,68 +497,73 @@ impl Jit {
         entry_inputs: EntryInputs<'_>,
     ) -> Result<Vec<(u32, CompiledFn)>, JitError> {
         let group = collect_group(entry, source, entry_inputs)?;
-        // Hold the bodies for the whole compile (the source borrow ends here).
-        let members: Vec<(u32, Arc<Function>)> = group
+        // Analyse each member once (its structural/type check already passed in
+        // `collect_group`), holding its body for the whole compile (the source
+        // borrow ends here).
+        let mut members: Vec<group::Member> = group
             .iter()
             .map(|&def| {
-                (
-                    def,
-                    devirtualize::prepare(
-                        source
-                            .get(def)
-                            .expect("collect_group kept only fetchable fns"),
-                        source,
-                        if def == entry {
-                            entry_inputs.capture_types
-                        } else {
-                            &[]
-                        },
-                    ),
-                )
-            })
-            .collect();
-
-        // Analyse each member once (its structural/type check already passed in
-        // `collect_group`, so this is `Some`).
-        let analyses: Vec<analysis::Analysis> = members
-            .iter()
-            .map(|(def, f)| {
-                let inputs = if *def == entry {
+                let inputs = if def == entry {
                     entry_inputs
                 } else {
                     EntryInputs::NONE
                 };
-                analysis::analyze_with_captures(
-                    f,
+                let function = devirtualize::prepare(
+                    source
+                        .get(def)
+                        .expect("collect_group kept only fetchable fns"),
+                    source,
+                    inputs.capture_types,
+                );
+                let analysis = analysis::analyze_with_captures(
+                    &function,
                     source,
                     inputs.capture_types,
                     inputs.untyped_ints,
                 )
-                .unwrap_or_else(|_| unreachable!("collect_group kept only supported fns"))
+                .unwrap_or_else(|_| unreachable!("collect_group kept only supported fns"));
+                group::Member {
+                    def,
+                    function,
+                    analysis,
+                    direct_calls: HashSet::new(),
+                }
             })
             .collect();
+        group::settle(entry, &mut members, &|def| source.name(def)).map_err(|reason| {
+            JitError::Unsupported {
+                name: source.name(entry),
+                reason,
+            }
+        })?;
 
         // Declare every member's inner + wrapper up front, so a member's inner
         // can reference the others' inner ids for direct calls.
         let mut inner_ids: HashMap<u32, cranelift_module::FuncId> = HashMap::new();
         let mut wrapper_ids: HashMap<u32, cranelift_module::FuncId> = HashMap::new();
-        for ((def, _), analysis) in members.iter().zip(&analyses) {
+        for member in &members {
             let unique = self.next_func;
             self.next_func += 1;
-            let (inner_id, wrapper_id) =
-                codegen::declare_member(&mut self.module, &source.name(*def), unique, analysis)?;
-            inner_ids.insert(*def, inner_id);
-            wrapper_ids.insert(*def, wrapper_id);
+            let (inner_id, wrapper_id) = codegen::declare_member(
+                &mut self.module,
+                &source.name(member.def),
+                unique,
+                &member.analysis,
+            )?;
+            inner_ids.insert(member.def, inner_id);
+            wrapper_ids.insert(member.def, wrapper_id);
         }
 
         // Define each member's inner, then its wrapper.
-        for ((def, function), analysis) in members.iter().zip(&analyses) {
+        for member in &members {
+            let (def, function, analysis) = (&member.def, &member.function, &member.analysis);
             let checked_types = self.pin_checked_types(function);
             let param_types = self.pin_types(&analysis.param_checks.pinned);
             codegen::build_inner(
                 function,
                 inner_ids[def],
                 &inner_ids,
+                &member.direct_calls,
                 analysis,
                 self.layout,
                 &checked_types,
@@ -578,14 +584,15 @@ impl Jit {
         }
 
         self.bodies
-            .extend(members.iter().map(|(_, function)| Arc::clone(function)));
+            .extend(members.iter().map(|member| Arc::clone(&member.function)));
         self.module
             .finalize_definitions()
             .map_err(|e| JitError::Setup(e.to_string()))?;
 
         let compiled = members
             .iter()
-            .map(|(def, _)| {
+            .map(|member| {
+                let def = &member.def;
                 let code = self.module.get_finalized_function(wrapper_ids[def]);
                 // SAFETY: `code` points at a finalized wrapper compiled with the
                 // `JitEntry` ABI; it stays valid while `self.module` lives.

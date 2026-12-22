@@ -1,0 +1,164 @@
+//! Calls between compiled functions: what a caller and its callee agree on,
+//! and what every call does before the callee's body runs.
+
+use super::*;
+
+// ---- caller and callee agree on how the result is passed ------------------
+
+differential!(
+    a_generic_callee_returning_a_number_hands_it_back,
+    ["f"],
+    "5 a\n",
+    r#"
+    fn pick<T>(x: T) { 5 }
+    #[jit(always)]
+    fn f(s: str) -> str { let v = pick(s); std::fmt::format("{} {}", v, s) }
+    fn main() { std::io::println("{}", f("a")); }"#
+);
+
+differential!(
+    mutually_recursive_functions_without_return_types,
+    ["a"],
+    "7 7\n",
+    r#"
+    #[jit(always)]
+    fn a(n: i64) { if n > 0 { b(n - 1); } 7 }
+    fn b(n: i64) { a(n) }
+    fn main() { std::io::println("{} {}", a(3), b(2)); }"#
+);
+
+differential!(
+    mutually_recursive_functions_using_each_others_result,
+    ["depth"],
+    "true false 4\n",
+    r#"
+    #[jit(always)]
+    fn even(n: i64) { if n == 0 { true } else { odd(n - 1) } }
+    fn odd(n: i64) { if n == 0 { false } else { even(n - 1) } }
+    #[jit(always)]
+    fn depth(n: i64) { if n == 0 { 0 } else { 1 + other(n - 1) } }
+    fn other(n: i64) { depth(n) }
+    fn main() { std::io::println("{} {} {}", even(10), even(7), depth(4)); }"#
+);
+
+differential!(
+    a_number_passed_for_a_type_parameter_is_a_whole_value,
+    ["f"],
+    "8 8\n",
+    r#"
+    fn show<T>(x: T) -> str { std::fmt::format("{}", x) }
+    #[jit(always)]
+    fn f(n: i64) -> str { let m = n + 1; show(m) + " " + show(8) }
+    fn main() { std::io::println("{}", f(7)); }"#
+);
+
+differential!(
+    a_call_with_the_wrong_number_of_arguments_raises,
+    ["f"],
+    "",
+    r#"
+    fn two(a: i64, b: i64) -> i64 { a + b }
+    #[jit(always)]
+    fn f(n: i64) -> i64 { let g = two; n + g(n) }
+    fn main() { std::io::println("{}", f(7)); }"#
+);
+
+// ---- decorators -----------------------------------------------------------
+
+differential!(
+    a_direct_call_of_a_decorated_function_runs_its_decorator,
+    ["f"],
+    "41 41\n",
+    r#"
+    fn plus_one(g: fn(i64) -> i64) -> fn(i64) -> i64 { |x| g(x) + 1 }
+    #[decorate(plus_one)]
+    fn base(x: i64) -> i64 { x * 10 }
+    #[jit(always)]
+    fn f(x: i64) -> i64 { base(x) }
+    fn main() { std::io::println("{} {}", f(4), base(4)); }"#
+);
+
+differential!(
+    a_decorated_function_calling_itself_runs_its_decorator,
+    ["count"],
+    "5\n",
+    r#"
+    fn plus_one(g: fn(i64) -> i64) -> fn(i64) -> i64 { |x| g(x) + 1 }
+    #[decorate(plus_one)]
+    #[jit(always)]
+    fn count(n: i64) -> i64 { if n == 0 { 0 } else { count(n - 1) + 1 } }
+    fn main() { std::io::println("{}", count(2)); }"#
+);
+
+// ---- what a call checks before the body runs ------------------------------
+
+differential!(
+    a_generic_call_makes_its_arguments_the_first_ones_type,
+    ["same"],
+    "P { x: 1 } P { x: 2 }\n",
+    r#"
+    struct P { x: i64 }
+    struct Q { x: i64, y: i64 }
+    #[jit(always)]
+    fn same<T>(a: T, b: T) -> str { std::fmt::format("{} {}", a, b) }
+    fn main() { std::io::println("{}", same(P { x: 1 }, Q { x: 2, y: 3 })); }"#
+);
+
+differential!(
+    a_generic_call_turns_a_record_into_the_struct,
+    ["same"],
+    "P { x: 1 } P { x: 2 }\n",
+    r#"
+    struct P { x: i64 }
+    #[jit(always)]
+    fn same<T>(a: T, b: T) -> str { std::fmt::format("{} {}", a, b) }
+    fn main() { std::io::println("{}", same(P { x: 1 }, @{ x: 2 })); }"#
+);
+
+differential!(
+    a_generic_call_from_compiled_code_checks_its_arguments,
+    ["f"],
+    "P { x: 1 } P { x: 2 }\n",
+    r#"
+    struct P { x: i64 }
+    struct Q { x: i64, y: i64 }
+    fn same<T>(a: T, b: T) -> str { std::fmt::format("{} {}", a, b) }
+    #[jit(always)]
+    fn f(p: P, q: Q) -> str { same(p, q) }
+    fn main() { std::io::println("{}", f(P { x: 1 }, Q { x: 2, y: 3 })); }"#
+);
+
+differential!(
+    a_closure_built_in_a_generic_function_keeps_its_type_arguments,
+    [],
+    "made\n",
+    r#"
+    struct P { x: i64 }
+    impl P { fn make() -> str { "made" } }
+    #[jit(always)]
+    fn builder<T>(seed: T) -> fn() -> str { || T::make() }
+    fn main() { let build = builder(P { x: 1 }); std::io::println("{}", build()); }"#
+);
+
+#[test]
+fn a_direct_call_into_another_module_imports_relative_to_it() {
+    let files = [
+        (
+            "main.xur",
+            r#"use ::plugins::first::lib;
+            #[jit(always)]
+            fn f() -> i64 { lib::load() }
+            fn main() { std::io::println("{}", f()); }"#,
+        ),
+        (
+            "plugins/first/lib.xur",
+            r#"pub fn load() -> i64 {
+                let name = "helper.xur";
+                std::import(name).value()
+            }"#,
+        ),
+        ("plugins/first/helper.xur", "pub fn value() -> i64 { 7 }"),
+    ];
+    let printed = same_compiled_and_interpreted_files(&files, &["f"]);
+    assert_eq!(printed, "7\n");
+}

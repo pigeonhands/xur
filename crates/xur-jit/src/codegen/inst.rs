@@ -52,8 +52,10 @@ pub(super) fn translate_inst(
     ctx: InnerCtx<'_>,
 ) {
     match kind {
+        // A callee the compiler can't fetch: never one compiled with this
+        // function, so the call goes through the VM.
         InstKind::CallStatic { dst, def, args, .. } => {
-            emit_call(b, ctx, vars, *dst, def.as_u32(), args, false)
+            emit_call(b, ctx, vars, *dst, def.as_u32(), args, true)
         }
         InstKind::Const { dst, value } => match value {
             // A string literal is an owned heap value: build it into this

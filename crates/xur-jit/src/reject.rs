@@ -63,6 +63,12 @@ pub enum Reject {
     /// A function without `-> T` returns an untyped integer on some paths and
     /// a typed one on others.
     MixedIntReturn,
+    /// A call's result is held as a native type that `callee`, compiled in
+    /// the same group, doesn't return.
+    CallResultMismatch { callee: String },
+    /// A generic function builds a closure, which keeps the type arguments
+    /// of the call that built it.
+    GenericClosure,
 }
 
 impl fmt::Display for Reject {
@@ -114,6 +120,13 @@ impl fmt::Display for Reject {
                 )
             }
             Reject::CastSource(ty) => write!(f, "an `as` cast from {ty}"),
+            Reject::CallResultMismatch { callee } => {
+                write!(
+                    f,
+                    "it holds the result of `{callee}` as another type than that returns"
+                )
+            }
+            Reject::GenericClosure => f.write_str("it is generic and builds a closure"),
         }
     }
 }

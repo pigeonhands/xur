@@ -131,6 +131,17 @@ pub(crate) fn analyze_with_captures(
     if function.blocks.is_empty() {
         return Err(Reject::NoBody);
     }
+    // A closure keeps the type arguments of the call that built it, which
+    // compiled code doesn't hold.
+    if !function.type_params.is_empty()
+        && function
+            .blocks
+            .iter()
+            .flat_map(|block| &block.insts)
+            .any(|inst| matches!(inst.kind, InstKind::Closure { .. }))
+    {
+        return Err(Reject::GenericClosure);
+    }
     // Fold integer-range `for` loops into native counters. The recognised
     // `Range`/`IterStart` instructions and `Next` terminators are then allowed
     // (and skipped by the per-instruction check); any that aren't part of a
