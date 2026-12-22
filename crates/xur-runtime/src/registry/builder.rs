@@ -13,19 +13,6 @@ use super::{CallFn, Context, NativeFn, NativeType, Owner, Registry, Signature};
 use crate::{BuiltinType, RunResult, Value};
 use xur_resolve::{NativeVariantDecl, NativeVariantKind};
 
-/// A type whose static [`Shape`] can serve as a return-type hint for the LSP.
-///
-/// Blanket-implemented for every [`Facet`] type. Implement manually for
-/// xur-only runtime types that have no Rust equivalent (see [`XurPtr`]).
-pub trait Returns {
-    const RET: &'static Shape;
-}
-
-impl<T: Facet<'static>> Returns for T {
-    const RET: &'static Shape = T::SHAPE;
-}
-
-/// Runtime-only xur types that have no Facet equivalent. Use with the
 /// An element type for compound return-type hints.
 #[derive(Clone, Copy)]
 pub enum ElemHint {
@@ -37,7 +24,9 @@ pub enum ElemHint {
     Param(u8),
 }
 
-/// `_xur` builder methods to annotate return types for the LSP.
+/// A Xur type with no Rust equivalent, for
+/// [`RawSig::lsp`](super::RawSig::lsp): what the LSP should infer a raw
+/// function returns when its documented return type isn't a shape.
 #[derive(Clone, Copy)]
 pub enum XurType {
     /// Pointer with optional pointee type, displayed as `*T` or `ptr`.
@@ -159,7 +148,7 @@ impl ModuleBuilder<'_> {
     /// types implement [`Facet`].
     pub fn function<Marker>(&mut self, name: &str, f: impl IntoNativeFn<Marker>) -> &mut Self {
         let (signature, call) = f.into_native();
-        self.add_module_fn(name, Some(signature), Vec::new(), call, None)
+        self.add_module_fn(name, Some(signature), Vec::new(), call)
     }
 
     /// Like [`function`](Self::function), with explicit parameter names for
@@ -172,93 +161,19 @@ impl ModuleBuilder<'_> {
     ) -> &mut Self {
         let (signature, call) = f.into_native();
         let names = params.iter().map(|s| s.to_string()).collect();
-        self.add_module_fn(name, Some(signature), names, call, None)
+        self.add_module_fn(name, Some(signature), names, call)
     }
 
     /// Registers a function that works on Xur values directly and can use
-    /// the running program through its [`Context`].
+    /// the running program through its [`Context`]. Hovers and docs show it
+    /// as taking anything; [`raw_function_sig`](Self::raw_function_sig) says
+    /// what it takes and returns.
     pub fn raw_function(
         &mut self,
         name: &str,
         f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
     ) -> &mut Self {
-        self.add_module_fn(name, None, Vec::new(), Box::new(f), None)
-    }
-
-    /// Like [`raw_function`](Self::raw_function), declaring the return type
-    /// for LSP inlay hints.
-    pub fn raw_function_returns<R: Returns>(
-        &mut self,
-        name: &str,
-        f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
-    ) -> &mut Self {
-        self.add_module_fn(
-            name,
-            None,
-            Vec::new(),
-            Box::new(f),
-            Some(ReturnHint::Shape(R::RET)),
-        )
-    }
-
-    /// Like [`raw_function_returns`](Self::raw_function_returns) for
-    /// xur-internal types that have no Facet equivalent.
-    pub fn raw_function_returns_xur(
-        &mut self,
-        name: &str,
-        ret: XurType,
-        f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
-    ) -> &mut Self {
-        self.add_module_fn(
-            name,
-            None,
-            Vec::new(),
-            Box::new(f),
-            Some(ReturnHint::Xur(ret)),
-        )
-    }
-
-    /// Like [`raw_function`](Self::raw_function), with explicit parameter
-    /// names for LSP hover and inlay hints.
-    pub fn named_raw_function(
-        &mut self,
-        name: &str,
-        params: &[&str],
-        f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
-    ) -> &mut Self {
-        let names = params.iter().map(|s| s.to_string()).collect();
-        self.add_module_fn(name, None, names, Box::new(f), None)
-    }
-
-    /// Like [`named_raw_function`](Self::named_raw_function), declaring the
-    /// return type for LSP inlay hints.
-    pub fn named_raw_function_returns<R: Returns>(
-        &mut self,
-        name: &str,
-        params: &[&str],
-        f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
-    ) -> &mut Self {
-        let names = params.iter().map(|s| s.to_string()).collect();
-        self.add_module_fn(
-            name,
-            None,
-            names,
-            Box::new(f),
-            Some(ReturnHint::Shape(R::RET)),
-        )
-    }
-
-    /// Like [`named_raw_function_returns`](Self::named_raw_function_returns)
-    /// for xur-internal types that have no Facet equivalent.
-    pub fn named_raw_function_returns_xur(
-        &mut self,
-        name: &str,
-        params: &[&str],
-        ret: XurType,
-        f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
-    ) -> &mut Self {
-        let names = params.iter().map(|s| s.to_string()).collect();
-        self.add_module_fn(name, None, names, Box::new(f), Some(ReturnHint::Xur(ret)))
+        self.add_module_fn(name, None, Vec::new(), Box::new(f))
     }
 
     /// Registers `function` in this module.
@@ -273,9 +188,8 @@ impl ModuleBuilder<'_> {
         signature: Option<Signature>,
         names: Vec<String>,
         call: Box<CallFn>,
-        return_hint: Option<ReturnHint>,
     ) -> &mut Self {
-        self.add(NativeFn::new(name, signature, names, call).returning(return_hint))
+        self.add(NativeFn::new(name, signature, names, call))
     }
 
     /// Registers the Rust type `T` as `name` by its shape alone, without the
@@ -394,24 +308,38 @@ impl ModuleBuilder<'_> {
         })
     }
 
-    /// Returns a [`TypeBuilder`] for a type `T` that was already registered —
-    /// by this or another module's [`ty`](Self::ty),
-    /// [`reflect_type`](Self::reflect_type), or the reflection walk (all register
-    /// native-backed types now). Use it to add `.method`s to a type registered
-    /// elsewhere, such as a walk-discovered reflected type. Panics if `T` has
-    /// not been registered yet.
+    /// A [`TypeBuilder`] for the type `T`, already registered by this or
+    /// another module's [`ty`](Self::ty) or
+    /// [`reflect_type`](Self::reflect_type), or by a walk over a library's
+    /// types. Use it to add `.method`s to a type registered elsewhere.
+    ///
+    /// # Panics
+    ///
+    /// If `T` has not been registered;
+    /// [`try_ty_existing`](Self::try_ty_existing) returns `None` instead.
     pub fn ty_existing<T: Facet<'static> + Clone + Send + 'static>(
         &mut self,
     ) -> TypeBuilder<'_, T> {
-        let id = self
-            .registry
-            .type_of_shape(T::SHAPE)
-            .expect("ty_existing: type not registered");
-        TypeBuilder {
+        self.try_ty_existing().unwrap_or_else(|| {
+            panic!(
+                "`{}` must be registered before methods are added to it",
+                T::SHAPE
+            )
+        })
+    }
+
+    /// [`ty_existing`](Self::ty_existing), or `None` if `T` has not been
+    /// registered: for a module that adds methods to a type another module
+    /// may or may not provide.
+    pub fn try_ty_existing<T: Facet<'static> + Clone + Send + 'static>(
+        &mut self,
+    ) -> Option<TypeBuilder<'_, T>> {
+        let id = self.registry.type_of_shape(T::SHAPE)?;
+        Some(TypeBuilder {
             registry: self.registry,
             ty: id,
             _ty: PhantomData,
-        }
+        })
     }
 
     /// Registers the Rust type `T` as a native object under its own type name
@@ -468,7 +396,7 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
     /// parameter is `T` it can also be called as a method, on a copy.
     pub fn function<Marker>(&mut self, name: &str, f: impl IntoNativeFn<Marker>) -> &mut Self {
         let (signature, call) = f.into_native();
-        self.add(name, Some(signature), Vec::new(), call, None)
+        self.add(name, Some(signature), Vec::new(), call)
     }
 
     /// Registers a function working on Xur values directly, with the
@@ -479,46 +407,13 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
         name: &str,
         f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
     ) -> &mut Self {
-        self.add(name, None, Vec::new(), Box::new(f), None)
-    }
-
-    /// Like [`raw_function`](Self::raw_function), declaring the return type
-    /// for LSP inlay hints.
-    pub fn raw_function_returns<R: Returns>(
-        &mut self,
-        name: &str,
-        f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
-    ) -> &mut Self {
-        self.add(
-            name,
-            None,
-            Vec::new(),
-            Box::new(f),
-            Some(ReturnHint::Shape(R::RET)),
-        )
-    }
-
-    /// Like [`raw_function_returns`](Self::raw_function_returns) for
-    /// xur-internal types that have no Facet equivalent.
-    pub fn raw_function_returns_xur(
-        &mut self,
-        name: &str,
-        ret: XurType,
-        f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
-    ) -> &mut Self {
-        self.add(
-            name,
-            None,
-            Vec::new(),
-            Box::new(f),
-            Some(ReturnHint::Xur(ret)),
-        )
+        self.add(name, None, Vec::new(), Box::new(f))
     }
 
     /// Registers a method taking `&self`: `value.name(args)` in Xur.
     pub fn method<Marker>(&mut self, name: &str, f: impl IntoNativeMethod<T, Marker>) -> &mut Self {
         let (signature, call) = f.into_native();
-        self.add(name, Some(signature), Vec::new(), call, None)
+        self.add(name, Some(signature), Vec::new(), call)
     }
 
     /// Registers a method taking `&mut self`, which changes the object in
@@ -529,7 +424,7 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
         f: impl IntoNativeMethodMut<T, Marker>,
     ) -> &mut Self {
         let (signature, call) = f.into_native();
-        self.add(name, Some(signature), Vec::new(), call, None)
+        self.add(name, Some(signature), Vec::new(), call)
     }
 
     /// Like [`function`](Self::function), naming the parameters for hovers
@@ -541,7 +436,7 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
         f: impl IntoNativeFn<Marker>,
     ) -> &mut Self {
         let (signature, call) = f.into_native();
-        self.add(name, Some(signature), owned(params), call, None)
+        self.add(name, Some(signature), owned(params), call)
     }
 
     /// Like [`method`](Self::method), naming the parameters after the
@@ -553,7 +448,7 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
         f: impl IntoNativeMethod<T, Marker>,
     ) -> &mut Self {
         let (signature, call) = f.into_native();
-        self.add(name, Some(signature), with_self(params), call, None)
+        self.add(name, Some(signature), with_self(params), call)
     }
 
     /// Like [`method_mut`](Self::method_mut), naming the parameters after
@@ -565,7 +460,7 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
         f: impl IntoNativeMethodMut<T, Marker>,
     ) -> &mut Self {
         let (signature, call) = f.into_native();
-        self.add(name, Some(signature), with_self(params), call, None)
+        self.add(name, Some(signature), with_self(params), call)
     }
 
     /// The registry being filled in.
@@ -585,9 +480,8 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
         signature: Option<Signature>,
         param_names: Vec<String>,
         call: Box<CallFn>,
-        return_hint: Option<ReturnHint>,
     ) -> &mut Self {
-        self.add_fn(NativeFn::new(name, signature, param_names, call).returning(return_hint))
+        self.add_fn(NativeFn::new(name, signature, param_names, call))
     }
 }
 
@@ -611,7 +505,7 @@ impl<'r> BuiltinBuilder<'r> {
     pub fn function<Marker>(&mut self, name: &str, f: impl IntoNativeFn<Marker>) -> &mut Self {
         let (mut signature, call) = f.into_native();
         signature.receiver_first = true;
-        self.add(name, Some(signature), Vec::new(), call, None)
+        self.add(name, Some(signature), Vec::new(), call)
     }
 
     /// Registers a method that borrows the receiver without cloning:
@@ -625,7 +519,7 @@ impl<'r> BuiltinBuilder<'r> {
         f: impl IntoBuiltinMethod<Recv, Marker>,
     ) -> &mut Self {
         let (signature, call) = f.into_native();
-        self.add(name, Some(signature), Vec::new(), call, None)
+        self.add(name, Some(signature), Vec::new(), call)
     }
 
     /// Like [`method`](Self::method) but borrows mutably:
@@ -636,7 +530,7 @@ impl<'r> BuiltinBuilder<'r> {
         f: impl IntoBuiltinMethodMut<Recv, Marker>,
     ) -> &mut Self {
         let (signature, call) = f.into_native();
-        self.add(name, Some(signature), Vec::new(), call, None)
+        self.add(name, Some(signature), Vec::new(), call)
     }
 
     /// Registers a method working on Xur values directly, with the receiver
@@ -646,40 +540,7 @@ impl<'r> BuiltinBuilder<'r> {
         name: &str,
         f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
     ) -> &mut Self {
-        self.add(name, None, Vec::new(), Box::new(f), None)
-    }
-
-    /// Like [`raw_function`](Self::raw_function), declaring the return type
-    /// for LSP inlay hints.
-    pub fn raw_function_returns<R: Returns>(
-        &mut self,
-        name: &str,
-        f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
-    ) -> &mut Self {
-        self.add(
-            name,
-            None,
-            Vec::new(),
-            Box::new(f),
-            Some(ReturnHint::Shape(R::RET)),
-        )
-    }
-
-    /// Like [`raw_function_returns`](Self::raw_function_returns) for
-    /// xur-internal types that have no Facet equivalent.
-    pub fn raw_function_returns_xur(
-        &mut self,
-        name: &str,
-        ret: XurType,
-        f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
-    ) -> &mut Self {
-        self.add(
-            name,
-            None,
-            Vec::new(),
-            Box::new(f),
-            Some(ReturnHint::Xur(ret)),
-        )
+        self.add(name, None, Vec::new(), Box::new(f))
     }
 
     /// Like [`function`](Self::function), naming the parameters (the
@@ -692,7 +553,7 @@ impl<'r> BuiltinBuilder<'r> {
     ) -> &mut Self {
         let (mut signature, call) = f.into_native();
         signature.receiver_first = true;
-        self.add(name, Some(signature), owned(params), call, None)
+        self.add(name, Some(signature), owned(params), call)
     }
 
     /// Like [`method`](Self::method), naming the parameters after the
@@ -704,7 +565,7 @@ impl<'r> BuiltinBuilder<'r> {
         f: impl IntoBuiltinMethod<Recv, Marker>,
     ) -> &mut Self {
         let (signature, call) = f.into_native();
-        self.add(name, Some(signature), owned(params), call, None)
+        self.add(name, Some(signature), owned(params), call)
     }
 
     /// Like [`method_mut`](Self::method_mut), naming the parameters after
@@ -716,7 +577,7 @@ impl<'r> BuiltinBuilder<'r> {
         f: impl IntoBuiltinMethodMut<Recv, Marker>,
     ) -> &mut Self {
         let (signature, call) = f.into_native();
-        self.add(name, Some(signature), owned(params), call, None)
+        self.add(name, Some(signature), owned(params), call)
     }
 
     /// The registry being filled in.
@@ -736,9 +597,8 @@ impl<'r> BuiltinBuilder<'r> {
         signature: Option<Signature>,
         param_names: Vec<String>,
         call: Box<CallFn>,
-        return_hint: Option<ReturnHint>,
     ) -> &mut Self {
-        self.add_fn(NativeFn::new(name, signature, param_names, call).returning(return_hint))
+        self.add_fn(NativeFn::new(name, signature, param_names, call))
     }
 }
 

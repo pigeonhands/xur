@@ -5,8 +5,8 @@ use std::time::Duration as StdDuration;
 
 use facet::Facet;
 use web_time::Instant as WebInstant;
-use xur::runtime::registry::XurType;
-use xur::runtime::{OneOf, Raise, Registry, RuntimeError, one_of};
+use xur::runtime::registry::RawSig;
+use xur::runtime::{OneOf, Raise, Registry, RuntimeError, TypeDesc, one_of};
 
 one_of! {
     /// A number of seconds: a whole count or a fractional value.
@@ -20,11 +20,18 @@ pub fn register(registry: &Registry) {
     registry.lazy_module("std::time", |module| {
         module
             .function("now", || Instant(WebInstant::now()))
-            .raw_function_returns_xur("sleep", XurType::UNIT, |_cx, _args| {
-                Err(RuntimeError::new(
-                    "`time::sleep` isn't available in the browser",
-                ))
-            })
+            .raw_function_sig(
+                "sleep",
+                RawSig::new().param(
+                    "duration",
+                    TypeDesc::union([TypeDesc::Name("i64"), TypeDesc::of::<Duration>()]),
+                ),
+                |_cx, _args| {
+                    Err(RuntimeError::new(
+                        "`time::sleep` isn't available in the browser",
+                    ))
+                },
+            )
             .named_function(
                 "from_secs",
                 &["secs"],

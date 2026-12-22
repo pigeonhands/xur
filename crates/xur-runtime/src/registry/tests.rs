@@ -687,7 +687,7 @@ fn a_function_is_complete_when_it_is_first_handed_out() {
     assert!(matches!(held.return_hint, Some(ReturnHint::Shape(_))));
     registry
         .module("geo")
-        .raw_function_returns_xur("nothing", XurType::UNIT, |_, _| Ok(Value::Unit));
+        .raw_function_sig("nothing", RawSig::new(), |_, _| Ok(Value::Unit));
     let nothing = registry.function(fn_id(&registry, "geo::nothing"));
     assert!(matches!(
         nothing.return_hint,
@@ -781,4 +781,20 @@ fn types_are_found_by_name_and_by_module() {
     assert_eq!(registry.type_id_in("first", "Mode"), None);
     assert_eq!(registry.type_id_in("nowhere", "Thing"), None);
     assert_eq!(registry.type_id_by_name("Missing"), None);
+}
+
+#[test]
+fn a_type_or_module_that_is_not_there_can_be_asked_for_without_a_panic() {
+    let registry = registry();
+    let mut geo = registry.module("geo");
+    assert!(geo.try_ty_existing::<Point>().is_some());
+    assert!(geo.try_ty_existing::<Thing>().is_none());
+    assert!(registry.try_expand(&["geo".to_owned()]).is_some());
+    assert!(registry.try_expand(&["nowhere".to_owned()]).is_none());
+}
+
+#[test]
+#[should_panic(expected = "must be registered before methods are added to it")]
+fn adding_methods_to_an_unregistered_type_says_so() {
+    registry().module("geo").ty_existing::<Thing>();
 }

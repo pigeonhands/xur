@@ -52,9 +52,7 @@ use crate::convert::{Builder, ConvertCx, reflect_error};
 use crate::value::NativeObject;
 use crate::{BuiltinType, RunResult, RuntimeError, TypeDesc, Value};
 
-pub use builder::{
-    BuiltinBuilder, ElemHint, ModuleBuilder, ReturnHint, Returns, TypeBuilder, XurType,
-};
+pub use builder::{BuiltinBuilder, ElemHint, ModuleBuilder, ReturnHint, TypeBuilder, XurType};
 pub use context::Context;
 pub use into_native::{
     BuiltinRecv, BuiltinRecvMut, IntoBuiltinMethod, IntoBuiltinMethodMut, IntoNativeFn,
@@ -117,11 +115,6 @@ impl NativeFn {
             param_names,
             call,
         }
-    }
-
-    pub(super) fn returning(mut self, return_hint: Option<ReturnHint>) -> Self {
-        self.return_hint = return_hint;
-        self
     }
 
     pub fn call(&self, cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
@@ -619,19 +612,28 @@ impl Registry {
 
     /// Registers the contents of the lazy module at `path`, if not yet
     /// registered, and describes it.
+    ///
+    /// # Panics
+    ///
+    /// If there is no module at `path`; [`try_expand`](Self::try_expand)
+    /// returns `None` instead.
     pub fn expand(&self, path: &[String]) -> NativeModule {
+        self.try_expand(path)
+            .unwrap_or_else(|| panic!("no native module `{}`", path.join("::")))
+    }
+
+    /// [`expand`](Self::expand), or `None` if there is no module at `path`.
+    pub fn try_expand(&self, path: &[String]) -> Option<NativeModule> {
         let (module, init) = {
             let mut inner = self.write();
-            let module = inner
-                .find(path)
-                .unwrap_or_else(|| panic!("no native module `{}`", path.join("::")));
+            let module = inner.find(path)?;
             (module, inner.modules[module].init.take())
         };
         // The initializer registers through the builder, which locks.
         if let Some(init) = init {
             init(&mut ModuleBuilder::new(self, module));
         }
-        self.read().decl(module)
+        Some(self.read().decl(module))
     }
 
     /// Adds a function that belongs to no module or type, and describes it.

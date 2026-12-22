@@ -1,20 +1,20 @@
 //! Layout helpers: rows, columns, grids, cards, headings, lists and tables.
 
-use xur::runtime::registry::ModuleBuilder;
-use xur::runtime::{Context, RunResult, RuntimeError, Value};
+use xur::runtime::registry::{ModuleBuilder, RawSig};
+use xur::runtime::{Context, RunResult, RuntimeError, TypeDesc, Value};
 
 use super::data::pairs;
-use super::{escape, html_of, list_arg, node, text_of};
+use super::{escape, html_of, list_arg, node, node_type, text_of};
 
 pub fn register(module: &mut ModuleBuilder<'_>) {
     module
-        .named_raw_function("row", &["children", "gap"], |cx, args| {
+        .raw_function_sig("row", RawSig::new().param("children", TypeDesc::list(TypeDesc::ANY)).optional("gap", TypeDesc::INT).returns(node_type()), |cx, args| {
             flex(cx, args, "xw-row", "web::row")
         })
-        .named_raw_function("col", &["children", "gap"], |cx, args| {
+        .raw_function_sig("col", RawSig::new().param("children", TypeDesc::list(TypeDesc::ANY)).optional("gap", TypeDesc::INT).returns(node_type()), |cx, args| {
             flex(cx, args, "xw-col", "web::col")
         })
-        .named_raw_function("grid", &["columns", "children"], |cx, args| {
+        .raw_function_sig("grid", RawSig::new().param("columns", TypeDesc::INT).param("children", TypeDesc::list(TypeDesc::ANY)).returns(node_type()), |cx, args| {
             let [Value::Int(columns), children] = args else {
                 return Err(RuntimeError::new(
                     "`web::grid` takes a column count and a list",
@@ -29,7 +29,7 @@ pub fn register(module: &mut ModuleBuilder<'_>) {
                 ),
             )
         })
-        .named_raw_function("card", &["title", "body"], |cx, args| {
+        .raw_function_sig("card", RawSig::new().param("title", TypeDesc::ANY).param("body", TypeDesc::ANY).returns(node_type()), |cx, args| {
             let [title, body] = args else {
                 return Err(RuntimeError::new("`web::card` takes a title and a body"));
             };
@@ -42,7 +42,7 @@ pub fn register(module: &mut ModuleBuilder<'_>) {
                 ),
             )
         })
-        .named_raw_function("heading", &["level", "text"], |cx, args| {
+        .raw_function_sig("heading", RawSig::new().param("level", TypeDesc::INT).param("text", TypeDesc::ANY).returns(node_type()), |cx, args| {
             let [Value::Int(level), text] = args else {
                 return Err(RuntimeError::new("`web::heading` takes a level and text"));
             };
@@ -50,21 +50,21 @@ pub fn register(module: &mut ModuleBuilder<'_>) {
             let text = escape(&text_of(cx, text));
             node(cx, format!("<h{level} class=\"xw-h\">{text}</h{level}>"))
         })
-        .named_raw_function("code", &["text"], |cx, args| {
+        .raw_function_sig("code", RawSig::new().param("text", TypeDesc::ANY).returns(node_type()), |cx, args| {
             let [text] = args else {
                 return Err(RuntimeError::new("`web::code` takes text"));
             };
             let text = escape(&text_of(cx, text));
             node(cx, format!("<pre class=\"xw-code\">{text}</pre>"))
         })
-        .named_raw_function("list", &["items"], |cx, args| {
+        .raw_function_sig("list", RawSig::new().param("items", TypeDesc::list(TypeDesc::ANY)).returns(node_type()), |cx, args| {
             let [list] = args else {
                 return Err(RuntimeError::new("`web::list` takes a list"));
             };
             let items = items(cx, list, "web::list", "")?;
             node(cx, format!("<ul class=\"xw-list\">{items}</ul>"))
         })
-        .named_raw_function("table", &["headers", "rows"], |cx, args| {
+        .raw_function_sig("table", RawSig::new().param("headers", TypeDesc::list(TypeDesc::ANY)).param("rows", TypeDesc::list(TypeDesc::list(TypeDesc::ANY))).returns(node_type()), |cx, args| {
             let [headers, rows] = args else {
                 return Err(RuntimeError::new(
                     "`web::table` takes a list of headers and a list of rows",
@@ -85,7 +85,7 @@ pub fn register(module: &mut ModuleBuilder<'_>) {
             html.push_str("</tbody></table>");
             node(cx, html)
         })
-        .named_raw_function("table_values", &["rows"], |cx, args| {
+        .raw_function_sig("table_values", RawSig::new().param("rows", TypeDesc::list(TypeDesc::ANY)).returns(node_type()), |cx, args| {
             let [rows] = args else {
                 return Err(RuntimeError::new(
                     "`web::table_values` takes a list of structs, records or maps",

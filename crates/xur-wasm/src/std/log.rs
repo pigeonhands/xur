@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use facet::Facet;
-use xur::runtime::registry::XurType;
-use xur::runtime::{Context, Registry, RunResult, RuntimeError, Value, XurStr};
+use xur::runtime::registry::RawSig;
+use xur::runtime::{Context, Registry, RunResult, RuntimeError, TypeDesc, Value, XurStr};
 
 const TRACE: i64 = 0;
 const DEBUG: i64 = 1;
@@ -39,10 +39,16 @@ pub fn register(registry: &Registry) {
         let installed = Arc::clone(&max);
         module
             .ty::<SubscriberBuilder>()
-            .raw_function_returns::<SubscriberBuilder>("with_max_level", |cx, args| {
-                let level = level_arg(cx, args.get(1))?;
-                xur::runtime::convert::into_value(cx, SubscriberBuilder(level))
-            })
+            .raw_method_sig(
+                "with_max_level",
+                RawSig::new()
+                    .param("level", TypeDesc::ANY)
+                    .returns(TypeDesc::of::<SubscriberBuilder>()),
+                |cx, args| {
+                    let level = level_arg(cx, args.get(1))?;
+                    xur::runtime::convert::into_value(cx, SubscriberBuilder(level))
+                },
+            )
             .named_method("with_target", &["_"], |b: &SubscriberBuilder, _: bool| {
                 b.clone()
             })
@@ -82,13 +88,19 @@ pub fn register(registry: &Registry) {
             ("error", ERROR, "\x1b[31mERROR\x1b[0m"),
         ] {
             let max = Arc::clone(&max);
-            module.raw_function_returns_xur(name, XurType::UNIT, move |cx, args| {
-                if level >= max.load(Ordering::Relaxed) {
-                    let message = message(cx, args)?;
-                    cx.eprint(&format!("{tag} {message}\n"))?;
-                }
-                Ok(Value::Unit)
-            });
+            module.raw_function_sig(
+                name,
+                RawSig::new()
+                    .param("message", TypeDesc::STR)
+                    .rest("args", TypeDesc::ANY),
+                move |cx, args| {
+                    if level >= max.load(Ordering::Relaxed) {
+                        let message = message(cx, args)?;
+                        cx.eprint(&format!("{tag} {message}\n"))?;
+                    }
+                    Ok(Value::Unit)
+                },
+            );
         }
     });
 }

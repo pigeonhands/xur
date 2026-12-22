@@ -1,10 +1,10 @@
 //! Helpers for looking at data: hex dumps, key/value tables and download
 //! links for files a script wrote.
 
-use xur::runtime::registry::ModuleBuilder;
-use xur::runtime::{Context, RunResult, RuntimeError, Value, lock};
+use xur::runtime::registry::{ModuleBuilder, RawSig};
+use xur::runtime::{Context, RunResult, RuntimeError, TypeDesc, Value, lock};
 
-use super::{escape, html_of, list_arg, node, text_of};
+use super::{escape, html_of, list_arg, node, node_type, text_of};
 use crate::vfs::normalize;
 
 /// Past this many bytes, `hexdump` stops and says how many it left out.
@@ -12,7 +12,7 @@ const HEXDUMP_LIMIT: usize = 64 * 1024;
 
 pub fn register(module: &mut ModuleBuilder<'_>) {
     module
-        .named_raw_function("hexdump", &["data", "offset", "len"], |cx, args| {
+        .raw_function_sig("hexdump", RawSig::new().param("data", TypeDesc::BYTES).optional("offset", TypeDesc::union([TypeDesc::INT, TypeDesc::PTR])).optional("len", TypeDesc::INT).returns(node_type()), |cx, args| {
             let usage = || {
                 RuntimeError::new(
                     "`web::hexdump` takes bytes, then optionally the offset to label the first \
@@ -37,7 +37,7 @@ pub fn register(module: &mut ModuleBuilder<'_>) {
             let bytes = bytes_arg(data)?;
             node(cx, hexdump(&bytes, base, limit))
         })
-        .named_raw_function("kv", &["value"], |cx, args| {
+        .raw_function_sig("kv", RawSig::new().param("value", TypeDesc::ANY).returns(node_type()), |cx, args| {
             let [value] = args else {
                 return Err(RuntimeError::new(
                     "`web::kv` takes a map, a struct or a list of pairs",
@@ -54,7 +54,7 @@ pub fn register(module: &mut ModuleBuilder<'_>) {
             html.push_str("</tbody></table>");
             node(cx, html)
         })
-        .named_raw_function("download", &["path", "label"], |cx, args| {
+        .raw_function_sig("download", RawSig::new().param("path", TypeDesc::STR).optional("label", TypeDesc::ANY).returns(node_type()), |cx, args| {
             let (path, label) = match args {
                 [Value::Str(path)] => (path.to_string(), None),
                 [Value::Str(path), label] => (path.to_string(), Some(text_of(cx, label))),
@@ -77,7 +77,7 @@ pub fn register(module: &mut ModuleBuilder<'_>) {
         })
         // A link that, clicked, calls this script's `function` with `value`
         // (sent as JSON): a widget's output can act on what it found.
-        .named_raw_function("action", &["label", "function", "value"], |cx, args| {
+        .raw_function_sig("action", RawSig::new().param("label", TypeDesc::ANY).param("function", TypeDesc::STR).optional("value", TypeDesc::ANY).returns(node_type()), |cx, args| {
             let (label, function, value) = match args {
                 [label, Value::Str(function)] => (label, function.to_string(), None),
                 [label, Value::Str(function), value] => (label, function.to_string(), Some(value)),

@@ -25,8 +25,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use facet::Facet;
 use xur::runtime::convert::into_value;
-use xur::runtime::registry::XurType;
-use xur::runtime::{Context, Registry, RunResult, RuntimeError, Value, lock};
+use xur::runtime::registry::RawSig;
+use xur::runtime::{Context, Registry, RunResult, RuntimeError, TypeDesc, Value, lock};
 
 /// An HTML fragment.
 #[derive(Facet, Clone)]
@@ -108,53 +108,75 @@ pub fn register(registry: &Registry, render: &Render, events: &Events) {
     module.ty::<Node>();
 
     let e = events.clone();
-    module.raw_function_returns_xur("emit", XurType::UNIT, move |cx, args| {
-        let [Value::Str(name), value] = args else {
-            return Err(RuntimeError::new(
-                "`web::emit` takes an event name and a value (a struct, record, map, list or \
+    module.raw_function_sig(
+        "emit",
+        RawSig::new()
+            .param("name", TypeDesc::STR)
+            .param("value", TypeDesc::ANY),
+        move |cx, args| {
+            let [Value::Str(name), value] = args else {
+                return Err(RuntimeError::new(
+                    "`web::emit` takes an event name and a value (a struct, record, map, list or \
                  plain value)",
-            ));
-        };
-        let data = xur::std::json::to_json(cx, value).map_err(|error| {
-            RuntimeError::new(format!(
-                "`web::emit`: can't send this value: {}",
-                error.message()
-            ))
-        })?;
-        e.push(Event {
-            name: name.to_string(),
-            data,
-        });
-        Ok(Value::Unit)
-    });
+                ));
+            };
+            let data = xur::std::json::to_json(cx, value).map_err(|error| {
+                RuntimeError::new(format!(
+                    "`web::emit`: can't send this value: {}",
+                    error.message()
+                ))
+            })?;
+            e.push(Event {
+                name: name.to_string(),
+                data,
+            });
+            Ok(Value::Unit)
+        },
+    );
 
     let r = render.clone();
-    module.raw_function_returns_xur("show", XurType::UNIT, move |cx, args| {
-        for arg in args {
-            r.push(html_of(cx, arg)?);
-        }
-        Ok(Value::Unit)
-    });
+    module.raw_function_sig(
+        "show",
+        RawSig::new().rest("nodes", TypeDesc::ANY),
+        move |cx, args| {
+            for arg in args {
+                r.push(html_of(cx, arg)?);
+            }
+            Ok(Value::Unit)
+        },
+    );
     let r = render.clone();
-    module.raw_function_returns_xur("clear", XurType::UNIT, move |_cx, _args| {
+    module.raw_function_sig("clear", RawSig::new(), move |_cx, _args| {
         r.clear();
         Ok(Value::Unit)
     });
     module
-        .named_raw_function("raw", &["html"], |cx, args| match args {
-            [Value::Str(html)] => node(cx, html.to_string()),
-            _ => Err(RuntimeError::new("`web::raw` takes a string of HTML")),
-        })
-        .named_raw_function("text", &["value"], |cx, args| {
-            let [value] = args else {
-                return Err(RuntimeError::new("`web::text` takes one value"));
-            };
-            let text = text_of(cx, value);
-            node(
-                cx,
-                format!("<span class=\"xw-text\">{}</span>", escape(&text)),
-            )
-        });
+        .raw_function_sig(
+            "raw",
+            RawSig::new()
+                .param("html", TypeDesc::STR)
+                .returns(node_type()),
+            |cx, args| match args {
+                [Value::Str(html)] => node(cx, html.to_string()),
+                _ => Err(RuntimeError::new("`web::raw` takes a string of HTML")),
+            },
+        )
+        .raw_function_sig(
+            "text",
+            RawSig::new()
+                .param("value", TypeDesc::ANY)
+                .returns(node_type()),
+            |cx, args| {
+                let [value] = args else {
+                    return Err(RuntimeError::new("`web::text` takes one value"));
+                };
+                let text = text_of(cx, value);
+                node(
+                    cx,
+                    format!("<span class=\"xw-text\">{}</span>", escape(&text)),
+                )
+            },
+        );
 
     layout::register(&mut module);
     data::register(&mut module);
@@ -171,6 +193,11 @@ pub fn returned_html(value: &Value) -> Option<String> {
         Value::Str(s) => Some(escape(s)),
         _ => None,
     }
+}
+
+/// `web::Node`, as signatures name it.
+fn node_type() -> TypeDesc {
+    TypeDesc::of::<Node>()
 }
 
 /// Wraps `html` as a `web::Node` value.
