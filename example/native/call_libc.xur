@@ -74,5 +74,45 @@ fn main() -> Result<()> {
     assert::is_eq(strlen_dyn.call("hello"), 5);
     assert::is_eq(strlen_typed.call("hello"), strlen.call("hello"));
 
+    // --- buffers, structs and lookups ---
+
+    // A `bytes` argument is the script's own buffer: memset fills it in place.
+    let memset = libc.bind::<fn(bytes, i32, u64) -> *u8>("memset")?;
+    let buffer = std::bytes::zeroed(4);
+    memset.call(buffer, 65, 3);
+    io::println("memset filled the buffer: {}", buffer);
+
+    // div_t div(int, int) returns a struct { int quot; int rem; } by value.
+    let div_t = native::struct_type([native::Type::I32, native::Type::I32]).build();
+    let div = libc.function("div")?
+        .args([native::Type::I32, native::Type::I32])
+        .ret(div_t)
+        .build()?;
+    let result = div.call(17, 5);
+    io::println("div(17, 5) = {} remainder {} ({} bytes)",
+        result.field(0), result.field(1), native::size_of(div_t));
+
+    // A struct by value as an argument: build one, set its field, pass it.
+    let in_addr = native::struct_type([native::Type::U32]).build();
+    let loopback = native::struct_zeroed(in_addr);
+    loopback.set_field(0, 16777343);
+    let inet_ntoa = libc.function("inet_ntoa")?.arg(in_addr).ret(native::Type::Pointer).build()?;
+    io::println("inet_ntoa wrote {} characters", strlen_dyn.call(inet_ntoa.call(loopback)));
+
+    // A symbol and its library, found without opening anything.
+    let found = native::find_symbol("strlen", "libc")?;
+    let owner = native::containing(found)?.info()?;
+    io::println("strlen lives in a libc: {}", owner.path.contains("libc"));
+    io::println("{} libraries are loaded", native::loaded_libraries()?.len());
+
+    // The OS error a call left behind (close(-1) fails with EBADF, 9).
+    let close = libc.function("close")?
+        .arg(native::Type::I32)
+        .ret(native::Type::I32)
+        .capture_os_error()
+        .build()?;
+    close.call(-1);
+    io::println("close(-1) set errno to {}", native::last_os_error());
+
     Ok(())
 }

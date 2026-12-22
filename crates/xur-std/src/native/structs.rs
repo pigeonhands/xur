@@ -1,0 +1,242 @@
+//! Struct types and struct values, for functions that take or return a
+//! struct by value.
+
+use facet::Facet;
+use xur_runtime::marshal::Raise;
+use xur_runtime::registry::ModuleBuilder;
+use xur_runtime::{RunResult, RuntimeError, Value};
+
+use super::ffi;
+
+/// A struct type under construction: `native::struct_type(fields)`, then
+/// `pack`/`align`/`field_at`, then `build`. Each step returns a new builder.
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+pub struct StructBuilder(ffi::StructBuilder);
+
+impl std::fmt::Display for StructBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StructBuilder")
+    }
+}
+
+/// A struct held by value: what a function declared to return a struct
+/// returns, and what one declared to take a struct is given.
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+pub struct StructValue(pub(super) ffi::StructValue);
+
+impl std::fmt::Display for StructValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", ffi::Type::from(self.0.ty().clone()))
+    }
+}
+
+/// A power of two no larger than a page, as the packing and alignment of a
+/// struct must be.
+fn power_of_two(what: &str, bytes: i64) -> RunResult<usize> {
+    match usize::try_from(bytes) {
+        Ok(bytes) if bytes.is_power_of_two() && bytes <= 4096 => Ok(bytes),
+        _ => Err(RuntimeError::new(format!(
+            "{what}: {bytes} is not a power of two up to 4096"
+        ))),
+    }
+}
+
+/// The struct type behind `ty`, or an error naming what was given.
+fn struct_of(ty: ffi::Type) -> RunResult<ffi::Struct> {
+    match ty {
+        ffi::Type::Struct(ty) => Ok(ty),
+        other => Err(RuntimeError::new(format!("`{other}` is not a struct type"))),
+    }
+}
+
+/// A field index as native counts them.
+fn field_index(index: i64) -> RunResult<usize> {
+    usize::try_from(index).map_err(|_| RuntimeError::new(format!("{index} is not a field index")))
+}
+
+/// A field's value as xur shows it: a number, a pointer, or a nested struct.
+fn field_value(value: ffi::Value) -> FieldValue {
+    match value {
+        ffi::Value::Ptr(pointer) => FieldValue::Pointer(pointer as usize as u64),
+        ffi::Value::Struct(value) => FieldValue::Struct(StructValue(value)),
+        ffi::Value::U64(number) => FieldValue::Unsigned(number),
+        scalar => match (scalar.as_i64(), scalar.as_f64()) {
+            (Some(number), _) => FieldValue::Signed(number),
+            (None, Some(number)) => FieldValue::Float(number),
+            (None, None) => FieldValue::Signed(0),
+        },
+    }
+}
+
+/// What `StructValue.field` returns, before it becomes a xur value.
+enum FieldValue {
+    Signed(i64),
+    Unsigned(u64),
+    Float(f64),
+    Pointer(u64),
+    Struct(StructValue),
+}
+
+impl xur_runtime::marshal::IntoXurValue for FieldValue {
+    fn type_desc() -> xur_runtime::TypeDesc {
+        xur_runtime::TypeDesc::union([
+            xur_runtime::TypeDesc::INT,
+            xur_runtime::TypeDesc::FLOAT,
+            xur_runtime::TypeDesc::PTR,
+            xur_runtime::TypeDesc::Shape(<StructValue as facet::Facet>::SHAPE),
+        ])
+    }
+    fn into_xur_value(self, cx: &dyn xur_runtime::convert::ConvertCx) -> RunResult<Value> {
+        Ok(match self {
+            FieldValue::Signed(number) => Value::Int(number.into()),
+            FieldValue::Unsigned(number) => Value::Int(number.into()),
+            FieldValue::Float(number) => Value::Float(number.into()),
+            FieldValue::Pointer(address) => Value::Ptr(address),
+            FieldValue::Struct(value) => value.into_xur_value(cx)?,
+        })
+    }
+}
+
+/// A xur value given for a field of native type `ty`.
+struct FieldInput(Value);
+
+impl xur_runtime::marshal::FromValue for FieldInput {
+    fn type_desc() -> xur_runtime::TypeDesc {
+        <FieldValue as xur_runtime::marshal::IntoXurValue>::type_desc()
+    }
+    fn from_value(_cx: &dyn xur_runtime::convert::ConvertCx, value: &Value) -> RunResult<Self> {
+        Ok(FieldInput(value.clone()))
+    }
+}
+
+impl FieldInput {
+    fn into_native(self, ty: &ffi::Type) -> RunResult<ffi::Value> {
+        let mismatch = || RuntimeError::new(format!("this value is not a native `{ty}`"));
+        match &self.0 {
+            Value::Int(number) => ffi::Value::from_int(ty, number.to_i128()).ok_or_else(mismatch),
+            Value::Bool(flag) => ffi::Value::from_int(ty, i128::from(*flag)).ok_or_else(mismatch),
+            Value::Float(number) => match ty {
+                ffi::Type::F32 | ffi::Type::F64 => {
+                    ffi::Value::from_float(ty, number.as_f64()).ok_or_else(mismatch)
+                }
+                _ => Err(mismatch()),
+            },
+            Value::Ptr(address) => match ty {
+                ffi::Type::Pointer => Ok(ffi::Value::Ptr(*address as usize as *mut _)),
+                _ => Err(mismatch()),
+            },
+            Value::Native(object) => object
+                .with::<StructValue, _>(|value| ffi::Value::Struct(value.0.clone()))
+                .ok_or_else(mismatch),
+            _ => Err(mismatch()),
+        }
+    }
+}
+
+pub(super) fn register(native: &mut ModuleBuilder<'_>) {
+    native
+        .named_function("struct_type", &["fields"], |fields: Vec<ffi::Type>| {
+            StructBuilder(ffi::Struct::builder().fields(fields))
+        })
+        // The size in bytes of a value of `ty` in this process.
+        .named_function("size_of", &["ty"], |ty: ffi::Type| -> u64 {
+            ty.size() as u64
+        })
+        // A struct of type `ty` with every byte zero.
+        .named_function(
+            "struct_zeroed",
+            &["ty"],
+            |ty: ffi::Type| -> Raise<StructValue> {
+                Raise(struct_of(ty).map(|ty| StructValue(ffi::StructValue::zeroed(ty))))
+            },
+        );
+
+    native
+        .ty::<StructBuilder>()
+        .named_method(
+            "pack",
+            &["bytes"],
+            |builder: &StructBuilder, bytes: i64| -> Raise<StructBuilder> {
+                Raise(
+                    power_of_two("pack", bytes)
+                        .map(|bytes| StructBuilder(builder.0.clone().pack(bytes))),
+                )
+            },
+        )
+        .named_method(
+            "align",
+            &["bytes"],
+            |builder: &StructBuilder, bytes: i64| -> Raise<StructBuilder> {
+                Raise(
+                    power_of_two("align", bytes)
+                        .map(|bytes| StructBuilder(builder.0.clone().align(bytes))),
+                )
+            },
+        )
+        .named_method(
+            "field_at",
+            &["offset", "ty"],
+            |builder: &StructBuilder, offset: i64, ty: ffi::Type| -> Raise<StructBuilder> {
+                Raise(
+                    usize::try_from(offset)
+                        .ok()
+                        .filter(|offset| *offset <= MAX_FIELD_OFFSET)
+                        .ok_or_else(|| {
+                            RuntimeError::new(format!("field_at: {offset} is not a field offset"))
+                        })
+                        .map(|offset| StructBuilder(builder.0.clone().field_at(offset, ty))),
+                )
+            },
+        )
+        .method("build", |builder: &StructBuilder| -> ffi::Type {
+            ffi::Type::Struct(builder.0.clone().build())
+        });
+
+    native
+        .ty::<StructValue>()
+        .method("ty", |value: &StructValue| -> ffi::Type {
+            ffi::Type::Struct(value.0.ty().clone())
+        })
+        .method("bytes", |value: &StructValue| -> Vec<u8> {
+            value.0.bytes().to_vec()
+        })
+        .named_method(
+            "field",
+            &["index"],
+            |value: &StructValue, index: i64| -> Raise<FieldValue> {
+                Raise(field_index(index).and_then(|index| {
+                    value
+                        .0
+                        .field(index)
+                        .map(field_value)
+                        .map_err(|error| RuntimeError::new(error.to_string()))
+                }))
+            },
+        )
+        .named_method_mut(
+            "set_field",
+            &["index", "value"],
+            |value: &mut StructValue, index: i64, field: FieldInput| -> Raise<()> {
+                Raise(field_index(index).and_then(|index| {
+                    let fields = value.0.ty().fields();
+                    let ty = fields.get(index).cloned().ok_or_else(|| {
+                        RuntimeError::new(format!(
+                            "the struct has {} field(s), not a field {index}",
+                            fields.len()
+                        ))
+                    })?;
+                    let field = field.into_native(&ty)?;
+                    value
+                        .0
+                        .set_field(index, field)
+                        .map_err(|error| RuntimeError::new(error.to_string()))
+                }))
+            },
+        );
+}
+
+/// The furthest a field may be placed: keeps a struct's size, which is
+/// allocated per value, within reason.
+const MAX_FIELD_OFFSET: usize = 1 << 20;

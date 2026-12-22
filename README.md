@@ -308,7 +308,7 @@ modules are lazy: they are only built if a program uses them.
 | `std::hash`    | `crc32`, `sha256`, `sha256_bytes`, `md5`                                 |
 | `std::mem`     | `size_of::<T>()`, `align_of::<T>()`, `from_bytes::<T>()`, `to_bytes`, `alloc_page`, `protect`, `free_page` |
 | `std::ptr`     | `null`, `from_int`, `to_int`, `offset`, pointer arithmetic               |
-| `std::native`  | `open` a shared library and `call` its functions — typed (`bind::<fn(..)->..>`) or dynamic (`function().arg().ret().build()`) |
+| `std::native`  | `open` a shared library and `call` its functions — typed (`bind::<fn(..)->..>`) or dynamic (`function().arg().ret().build()`); `bytes` arguments are the script's own buffer, structs pass by value (`struct_type`), `find_symbol`/`loaded_libraries`/`containing` look things up without loading |
 | `std::reflect` | `fields`, `get`, `set`, `methods`, `call`, `variants`; `layout::<T>()`, `Layout` |
 | `std::any`     | `type_name::<T>()`, `type_name_val()`                                    |
 | `std::cli`     | argument parsing (`parse`), prompts (`prompt`, `confirm`, `select`, `password`, `editor`), `table` |

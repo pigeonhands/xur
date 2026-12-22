@@ -2,66 +2,123 @@
 
 use std::ffi::CString;
 use std::os::raw::c_void;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use xur_resolve::RtType;
-use xur_runtime::{FloatValue, IntValue, RunResult, RuntimeError, Value};
+use xur_runtime::convert::ConvertCx;
+use xur_runtime::marshal::IntoXurValue;
+use xur_runtime::{FloatValue, IntValue, RunResult, RuntimeError, Value, lock};
 
+use super::structs::StructValue;
 use super::{Func, ffi};
 
-/// Clones the `ffi::Function` out of a `Func` receiver value.
-fn func_of(v: &Value) -> Option<ffi::Function> {
-    match v {
-        Value::Native(o) => o.with::<Func, _>(|f| f.0.clone()),
+/// Copies the `Func` out of a receiver value.
+fn func_of(receiver: &Value) -> Option<Func> {
+    match receiver {
+        Value::Native(object) => object.with::<Func, _>(Func::clone),
         _ => None,
     }
 }
 
-/// Marshals one xur argument into a native [`Value`](ffi::Value) of the wanted
-/// type (when the signature fixes one), keeping any C buffer alive in `keep`.
-fn to_native(
-    arg: &Value,
-    want: Option<&ffi::Type>,
-    keep: &mut Vec<CString>,
-    bufs: &mut Vec<Vec<u8>>,
-) -> Result<ffi::Value, RuntimeError> {
-    // A string (or a pointer-typed slot given a string) becomes a C buffer.
-    if let Value::Str(s) = arg {
-        let c = CString::new(s.as_bytes())
-            .map_err(|_| RuntimeError::new("a string argument has an interior NUL byte"))?;
-        let ptr = c.as_ptr() as *mut c_void;
-        keep.push(c);
-        return Ok(ffi::Value::Ptr(ptr));
+/// A `bytes` argument's buffer, locked for the call.
+type LockedBytes<'call> = (&'call Arc<Mutex<Vec<u8>>>, MutexGuard<'call, Vec<u8>>);
+
+/// What the pointer arguments of one call point into, kept until the call
+/// returns.
+#[derive(Default)]
+struct CallBuffers<'call> {
+    /// The NUL-terminated copy of each `str` argument.
+    strings: Vec<CString>,
+    /// Each `bytes` argument's buffer, locked so the function reads and
+    /// writes the script's own bytes. A buffer passed twice is locked once.
+    locked: Vec<LockedBytes<'call>>,
+}
+
+impl<'call> CallBuffers<'call> {
+    /// The address of `buffer`'s bytes, which stay put while it is locked.
+    fn bytes_pointer(&mut self, buffer: &'call Arc<Mutex<Vec<u8>>>) -> *mut c_void {
+        let position = self
+            .locked
+            .iter()
+            .position(|(seen, _)| Arc::ptr_eq(seen, buffer));
+        let index = position.unwrap_or_else(|| {
+            self.locked.push((buffer, lock(buffer)));
+            self.locked.len() - 1
+        });
+        self.locked[index].1.as_mut_ptr().cast()
     }
-    Ok(match arg {
+}
+
+/// The integer `value` as an argument of native type `ty`. It must fit the
+/// type's width, read as signed or unsigned: `-1` and `255` both fill a
+/// `uint8_t`, `256` does not.
+fn int_to_native(value: i128, ty: &ffi::Type) -> RunResult<ffi::Value> {
+    let bits = match ty {
+        ffi::Type::I8 | ffi::Type::U8 => 8,
+        ffi::Type::I16 | ffi::Type::U16 => 16,
+        ffi::Type::I32 | ffi::Type::U32 => 32,
+        ffi::Type::I64 | ffi::Type::U64 => 64,
+        ffi::Type::Pointer => usize::BITS,
+        // An integer given for a float parameter is converted. `Void`,
+        // structs, and any type the non-exhaustive enum gains later have no
+        // width to check: `from_int` below says whether an integer can
+        // stand for them at all.
+        _ => 0,
+    };
+    if bits != 0 {
+        let lowest = -(1i128 << (bits - 1));
+        let highest = (1i128 << bits) - 1;
+        if !(lowest..=highest).contains(&value) {
+            return Err(RuntimeError::new(format!(
+                "{value} does not fit the native `{ty}` argument"
+            )));
+        }
+    }
+    ffi::Value::from_int(ty, value)
+        .ok_or_else(|| RuntimeError::new(format!("cannot pass an integer as a native `{ty}`")))
+}
+
+/// Marshals one xur argument into a native value of the type the signature
+/// fixes for it (`None` for the extra arguments of a variadic call, which
+/// take C's default promotions).
+fn to_native<'call>(
+    argument: &'call Value,
+    declared: Option<&ffi::Type>,
+    buffers: &mut CallBuffers<'call>,
+) -> RunResult<ffi::Value> {
+    Ok(match argument {
         Value::Unit => ffi::Value::Void,
-        Value::Bool(b) => ffi::Value::I32(*b as i32),
-        Value::Float(x) => match want {
-            Some(ffi::Type::F32) => ffi::Value::F32(x.as_f32()),
-            _ => ffi::Value::F64(x.as_f64()),
+        // A string becomes a C buffer that lives for the call.
+        Value::Str(text) => {
+            let text = CString::new(text.as_bytes())
+                .map_err(|_| RuntimeError::new("a string argument has an interior NUL byte"))?;
+            let pointer = text.as_ptr() as *mut c_void;
+            buffers.strings.push(text);
+            ffi::Value::Ptr(pointer)
+        }
+        Value::Bool(flag) => match declared {
+            Some(ty) => int_to_native(i128::from(*flag), ty)?,
+            None => ffi::Value::I32(i32::from(*flag)),
         },
-        Value::Int(i) => {
-            let v = i.to_i128();
-            match want {
-                Some(ffi::Type::I8) => ffi::Value::I8(v as i8),
-                Some(ffi::Type::U8) => ffi::Value::U8(v as u8),
-                Some(ffi::Type::I16) => ffi::Value::I16(v as i16),
-                Some(ffi::Type::U16) => ffi::Value::U16(v as u16),
-                Some(ffi::Type::I32) => ffi::Value::I32(v as i32),
-                Some(ffi::Type::U32) => ffi::Value::U32(v as u32),
-                Some(ffi::Type::U64) => ffi::Value::U64(v as u64),
-                Some(ffi::Type::F32) => ffi::Value::F32(v as f32),
-                Some(ffi::Type::F64) => ffi::Value::F64(v as f64),
-                Some(ffi::Type::Pointer) => ffi::Value::Ptr(v as usize as *mut c_void),
-                _ => ffi::Value::I64(v as i64),
+        Value::Float(number) => {
+            let converted = declared.and_then(|ty| match ty {
+                ffi::Type::F32 | ffi::Type::F64 => ffi::Value::from_float(ty, number.as_f64()),
+                // Left as a double: the call reports the mismatch.
+                _ => None,
+            });
+            converted.unwrap_or(ffi::Value::F64(number.as_f64()))
+        }
+        Value::Int(number) => int_to_native(number.to_i128(), declared.unwrap_or(&ffi::Type::I64))?,
+        Value::Bytes(buffer) => ffi::Value::Ptr(buffers.bytes_pointer(buffer)),
+        Value::Ptr(address) => ffi::Value::Ptr(*address as usize as *mut c_void),
+        Value::Native(object) => match object.with::<StructValue, _>(|value| value.0.clone()) {
+            Some(value) => ffi::Value::Struct(value),
+            None => {
+                return Err(RuntimeError::new(
+                    "cannot pass this object to a native function",
+                ));
             }
-        }
-        Value::Bytes(b) => {
-            let bytes = b.lock().unwrap().clone();
-            let ptr = bytes.as_ptr() as *mut c_void;
-            bufs.push(bytes);
-            ffi::Value::Ptr(ptr)
-        }
-        Value::Ptr(p) => ffi::Value::Ptr(*p as usize as *mut c_void),
+        },
         other => {
             return Err(RuntimeError::new(format!(
                 "cannot pass a {} to a native function",
@@ -71,36 +128,48 @@ fn to_native(
     })
 }
 
-/// Marshals a native return [`Value`](ffi::Value) back into a xur value.
-fn from_native(v: ffi::Value) -> Result<Value, String> {
-    Ok(match v {
+/// Marshals a native return value back into a xur value. `as_bool` is set
+/// for a function declared to return `bool`.
+fn from_native(cx: &dyn ConvertCx, value: ffi::Value, as_bool: bool) -> RunResult<Value> {
+    if as_bool {
+        return match value.as_i64() {
+            Some(number) => Ok(Value::Bool(number != 0)),
+            None => Err(RuntimeError::new(format!(
+                "a native `{}` return value is not a bool",
+                value.ty()
+            ))),
+        };
+    }
+    Ok(match value {
         ffi::Value::Void => Value::Unit,
-        ffi::Value::I8(n) => Value::Int(IntValue::from(n as i64)),
-        ffi::Value::I16(n) => Value::Int(IntValue::from(n as i64)),
-        ffi::Value::I32(n) => Value::Int(IntValue::from(n as i64)),
-        ffi::Value::I64(n) => Value::Int(IntValue::from(n)),
-        ffi::Value::U8(n) => Value::Int(IntValue::from(n as u64)),
-        ffi::Value::U16(n) => Value::Int(IntValue::from(n as u64)),
-        ffi::Value::U32(n) => Value::Int(IntValue::from(n as u64)),
-        ffi::Value::U64(n) => Value::Int(IntValue::from(n)),
-        ffi::Value::F32(x) => Value::Float(FloatValue::from(x as f64)),
-        ffi::Value::F64(x) => Value::Float(FloatValue::from(x)),
-        ffi::Value::Ptr(p) => Value::Ptr(p as usize as u64),
-        ffi::Value::Struct(_) => Value::Unit,
-        other => return Err(format!("native return value {other:?} has no xur form")),
+        ffi::Value::Ptr(pointer) => Value::Ptr(pointer as usize as u64),
+        // Kept unsigned: `as_i64` would show the top half as negative.
+        ffi::Value::U64(number) => Value::Int(IntValue::from(number)),
+        ffi::Value::Struct(value) => StructValue(value).into_xur_value(cx)?,
+        scalar => match (scalar.as_i64(), scalar.as_f64()) {
+            (Some(number), _) if scalar.ty().is_signed() => Value::Int(IntValue::from(number)),
+            (Some(number), _) => Value::Int(IntValue::from(number as u64)),
+            (None, Some(number)) => Value::Float(FloatValue::from(number)),
+            (None, None) => {
+                return Err(RuntimeError::new(format!(
+                    "a native `{}` return value has no xur form",
+                    scalar.ty()
+                )));
+            }
+        },
     })
 }
 
-/// Maps a xur [`RtType`] (from a `bind::<fn(..) -> ..>` turbofish) to the native
-/// C [`Type`](ffi::Type) it marshals as, mirroring [`to_native`]/[`from_native`]
-/// (a `str`/`bytes`/`*T` is passed as a pointer, a `bool` as an `i32`).
+/// Maps a xur [`RtType`] (from a `bind::<fn(..) -> ..>` turbofish) to the
+/// native C type it marshals as: a `str`, `bytes` or `*T` is passed as a
+/// pointer, a `bool` as C's one-byte `bool`.
 pub(super) fn rt_to_native_type(ty: &RtType) -> Result<ffi::Type, RuntimeError> {
     use xur_resolve::{FloatKind, IntKind, PrimTy};
     Ok(match ty {
         RtType::Unit => ffi::Type::Void,
         RtType::Ptr => ffi::Type::Pointer,
         RtType::Prim(p) => match p {
-            PrimTy::Bool => ffi::Type::I32,
+            PrimTy::Bool => ffi::Type::U8,
             PrimTy::Str | PrimTy::Bytes => ffi::Type::Pointer,
             PrimTy::Int(k) => match k {
                 IntKind::I8 => ffi::Type::I8,
@@ -131,27 +200,37 @@ pub(super) fn rt_to_native_type(ty: &RtType) -> Result<ffi::Type, RuntimeError> 
     })
 }
 
+/// Whether a turbofish return type is `bool`, which comes back from the
+/// call as a byte.
+pub(super) fn is_bool(ty: &RtType) -> bool {
+    matches!(ty, RtType::Prim(xur_resolve::PrimTy::Bool))
+}
+
 /// Shared body of `call` / `call_variadic`: marshal the trailing args against
 /// the function's fixed parameter types and invoke it.
-pub(super) fn do_call(args: &[Value], variadic: bool) -> RunResult<Value> {
-    let func = func_of(&args[0])
+pub(super) fn do_call(cx: &dyn ConvertCx, args: &[Value], variadic: bool) -> RunResult<Value> {
+    let func = args
+        .first()
+        .and_then(func_of)
         .ok_or_else(|| RuntimeError::new("the receiver is not a native Function"))?;
-    let params = func.signature().args().to_vec();
-    let mut keep: Vec<CString> = Vec::new();
-    let mut bufs: Vec<Vec<u8>> = Vec::new();
+    let declared = func.function.signature().args();
+    let mut buffers = CallBuffers::default();
     let mut natives = Vec::with_capacity(args.len() - 1);
-    for (i, arg) in args[1..].iter().enumerate() {
-        natives.push(to_native(arg, params.get(i), &mut keep, &mut bufs)?);
+    for (index, argument) in args[1..].iter().enumerate() {
+        natives.push(to_native(argument, declared.get(index), &mut buffers)?);
     }
-    // Safety: the signature was declared by the script; the buffers backing any
-    // pointer argument outlive the call (dropped at the end of this function).
-    let ret = unsafe {
+    // SAFETY: the script declared the signature and vouches for it, as the
+    // module's contract says. Every pointer argument made here points into
+    // `buffers`, which lives (and keeps each `bytes` buffer locked, so it is
+    // neither moved nor touched by another thread) until after the call.
+    let returned = unsafe {
         if variadic {
-            func.call_variadic(&natives)
+            func.function.call_variadic(&natives)
         } else {
-            func.call_values(&natives)
+            func.function.call_values(&natives)
         }
     }
-    .map_err(|e| RuntimeError::new(e.to_string()))?;
-    from_native(ret).map_err(RuntimeError::new)
+    .map_err(|error| RuntimeError::new(error.to_string()))?;
+    drop(buffers);
+    from_native(cx, returned, func.returns_bool)
 }

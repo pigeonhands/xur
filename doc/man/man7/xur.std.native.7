@@ -38,9 +38,10 @@ for a signature not known at author time. Then
 .B call
 it.
 .PP
-.B Type
-and
+.BR Type ,
 .B CallConv
+and
+.B Flavor
 are reflected enums \(em
 .BR native::Type::I32 ", " native::Type::Pointer ", " native::CallConv::SysV64 " \(em"
 matched and passed by value, not named by string.
@@ -48,7 +49,17 @@ matched and passed by value, not named by string.
 Calling is FFI: a
 .B str
 argument is marshalled to a NUL\-terminated C buffer that lives only for the
-call. Declaring a wrong signature is unsound, as in any FFI.
+call. A
+.B bytes
+argument is passed as a pointer to the script's own buffer, which is locked
+for the call: what the function writes there, the script sees. The function
+must not keep the pointer, and must stay within the buffer's length.
+Declaring a wrong signature is unsound, as in any FFI.
+.PP
+An address is given as an
+.B int
+or a
+.BR ptr .
 .SH FUNCTIONS
 .TP
 .B open(path: str) -> Result<Library>
@@ -62,14 +73,68 @@ The library if it is already loaded, without loading it.
 .B current() -> Result<Library>
 The main program itself.
 .TP
-.B at(addr: int) -> Builder
+.B find_symbol(name: str, module: str?) -> Result<ptr>
+The address of the symbol
+.I name
+in the loaded library
+.I module
+(matched loosely:
+.B libc
+finds
+.BR libc.so.6 ),
+or in any loaded library when
+.I module
+is left out. Nothing is loaded, and no library is kept loaded for the address.
+.TP
+.B loaded_libraries() -> Result<[ModuleInfo]>
+Every library loaded in the process, each as a
+.B ModuleInfo
+record:
+.B path
+(its file),
+.B base
+(the address it is loaded at) and
+.B size
+(the bytes its image spans).
+.TP
+.B containing(address: int | ptr) -> Result<Library>
+The loaded library whose image holds
+.IR address ,
+such as a function pointer handed over by other code.
+.TP
+.B last_os_error() -> int
+The OS error code
+.RB ( errno ,
+or
+.B GetLastError()
+on Windows) this thread's last call to a function built with
+.B capture_os_error
+left behind.
+.TP
+.B struct_type(fields: [Type]) -> StructBuilder
+Start a struct type with these fields, laid out as C lays them out. See
+.BR "StructBuilder METHODS" .
+.TP
+.B struct_zeroed(ty: Type) -> StructValue
+A value of the struct type
+.I ty
+with every byte zero. Raises if
+.I ty
+is not a struct type.
+.TP
+.B size_of(ty: Type) -> int
+The size in bytes of a value of
+.I ty
+in this process.
+.TP
+.B at(addr: int | ptr) -> Builder
 Start a runtime signature builder for a function at the bare code address
 .IR addr ,
 with no library symbol \(em e.g. a hook trampoline from
 .BR xur.std.stub.hooking (7).
 The dynamic form of a bare-address caller.
 .TP
-.B bind_at::<fn(A, ..) -> R>(addr: int) -> Function
+.B bind_at::<fn(A, ..) -> R>(addr: int | ptr) -> Function
 The typed form of a bare-address caller: like
 .B bind
 but for a bare code address rather than a resolved symbol, with the signature
@@ -92,8 +157,19 @@ Resolve
 .I name
 with the signature given in the turbofish, mapping each parameter and the
 return type to its native C type (a
-.B str
-passes as a pointer). The one-liner equivalent of
+.BR str ,
+.B bytes
+or
+.B *T
+passes as a pointer, a
+.B bool
+as C's one\-byte
+.BR bool ).
+A function declared to return
+.B bool
+returns a
+.BR bool .
+The one-liner equivalent of
 .B function(name)?.arg(..).ret(..).build()
 \(em and like that chain it returns
 .B Err
@@ -112,7 +188,22 @@ author time.
 .TP
 .B symbol(name: str) -> Result<u64>
 The raw address of a symbol.
+.TP
+.B info() -> Result<ModuleInfo>
+The library's file and where its image is loaded, as
+.B loaded_libraries
+lists it.
+.TP
+.B leak() -> ()
+Keep the library loaded for the rest of the process, for symbols that stay
+in use with no
+.B Library
+value around (a hook's target, a stored function pointer).
 .SH "Builder METHODS"
+Each method returns a new
+.B Builder
+and leaves the one it was called on as it was, so a partly described
+function can be finished in more than one way.
 .TP
 .B arg(ty: Type) -> Builder
 .TQ
@@ -131,6 +222,24 @@ Mark the function variadic; the args set so far are the fixed prefix, and extra
 arguments are passed with
 .BR call_variadic .
 .TP
+.B flavor(flavor: Flavor) -> Builder
+Say which platform's compiler built the function
+.RB ( Flavor::Unix ,
+.BR Flavor::Windows ,
+.BR Flavor::Msvc ),
+where that changes how a struct is passed or returned (default: this
+platform's).
+.TP
+.B this_before_hidden_return() -> Builder
+Pass the first argument before the hidden pointer a struct is returned
+through, as C++ member functions take
+.B this
+under the Microsoft ABI.
+.TP
+.B capture_os_error() -> Builder
+Record the OS error code as each call returns, for
+.BR last_os_error() .
+.TP
 .B build() -> Result<Function>
 Freeze the signature into a callable
 .BR Function ;
@@ -144,16 +253,28 @@ Call the function. Arguments are marshalled by the fixed signature: a
 becomes a C string, an
 .B int
 the declared integer/pointer width, a
+.B bool
+the declared integer type as 0 or 1, a
 .B float
 an
 .BR f32 / f64 ,
 .B bytes
-a pointer, and
+a pointer to the script's buffer, a
+.B StructValue
+a struct by value, and
 .B ()
-void. The return is marshalled back (an integer/pointer to
+void. An
+.B int
+that does not fit the declared type's width (read as signed or unsigned: for
+a 32\-bit type, \-2147483648 to 4294967295) is a runtime error. The return
+is marshalled back (an integer to
 .BR int ,
+a pointer to
+.BR ptr ,
 a float to
 .BR float ,
+a struct to a
+.BR StructValue ,
 void to
 .BR () ).
 .TP
@@ -167,7 +288,56 @@ the fixed prefix follows the signature, the rest are passed by their own type.
 .B signature() -> str
 .TQ
 .B address() -> u64
-The signature as text, and the function's code address.
+The signature as C declares it, such as
+.BR "int32_t (void *, double)" ,
+and the function's code address.
+.SH "StructBuilder METHODS"
+Each method returns a new
+.BR StructBuilder .
+.TP
+.B pack(bytes: int) -> StructBuilder
+Align no field to more than
+.IR bytes ,
+a power of two
+.RB ( "#pragma pack" ).
+.TP
+.B align(bytes: int) -> StructBuilder
+Align the struct to at least
+.IR bytes ,
+a power of two; its size is rounded up to match.
+.TP
+.B field_at(offset: int, ty: Type) -> StructBuilder
+Add a field at byte
+.IR offset ,
+wherever the fields before it ended: a field after a gap, or (at an offset
+another field covers) a union's alternative.
+.TP
+.B build() -> Type
+The struct type, a
+.BR Type::Struct ,
+for
+.BR arg ,
+.B ret
+and
+.BR struct_zeroed .
+.SH "StructValue METHODS"
+.TP
+.B field(index: int) -> int | float | ptr | StructValue
+The value of field
+.IR index .
+.TP
+.B set_field(index: int, value) -> ()
+Set field
+.I index
+to
+.IR value ,
+converted to the field's type.
+.TP
+.B ty() -> Type
+The struct's type.
+.TP
+.B bytes() -> bytes
+A copy of the struct's bytes.
 .SH Type
 .B Type
 is a reflected enum of C types:
@@ -190,6 +360,15 @@ and the C
 .BR cdecl / stdcall
 family), for
 .BR Builder.conv .
+.SH Flavor
+.B Flavor
+is a reflected enum of the compiler families whose struct passing differs:
+.BR Flavor::Unix ,
+.B Flavor::Windows
+(MinGW and the compilers that follow it) and
+.B Flavor::Msvc
+(MSVC and the compilers that follow it), for
+.BR Builder.flavor .
 .SH EXAMPLES
 See
 .B example/native/call_libc.xur

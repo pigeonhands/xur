@@ -29,20 +29,28 @@
 //! A library is opened with [`open`] (and friends). A `Function` is described
 //! either by [`bind`](Lib)'s `fn(..) -> ..` turbofish (each type mapped to a
 //! native type automatically) or with a runtime [builder](Builder) —
-//! `arg`/`ret`/`conv`/`variadic` — then `build`. `Type` and `CallConv` are
-//! reflected enums (`native::Type::I32`, `native::CallConv::SysV64`), matched
-//! and passed by value.
+//! `arg`/`ret`/`conv`/`variadic` — then `build`. Each builder step returns a
+//! new builder, so one partly described function can be finished two ways.
+//! `Type`, `CallConv` and `Flavor` are reflected enums (`native::Type::I32`,
+//! `native::CallConv::SysV64`), matched and passed by value.
 //!
 //! The native crate's handle types (`Library`/`Function`/`FunctionBuilder`) are
-//! thread-safe (`Arc`-backed, `Clone`), so they are wrapped in thin opaque xur
-//! objects — no cross-boundary lifetime games as with `re::dotnet::vm`. Calling
-//! is `unsafe` FFI: marshalling a `str` argument allocates a NUL-terminated C
-//! buffer that lives only for the call.
+//! thread-safe and `Clone`, so they are wrapped in thin opaque xur objects.
+//! Calling is `unsafe` FFI. A `str` argument is copied to a NUL-terminated C
+//! buffer that lives only for the call; a `bytes` argument is the script's
+//! own buffer, locked for the call, so what the function writes there the
+//! script sees. An integer argument must fit its declared native width, and
+//! a `bool` is C's one-byte `bool`.
+//!
+//! Struct types are built with `struct_type` ([`StructBuilder`]) and struct
+//! values are [`StructValue`]s. Loaded libraries and symbols are found, with
+//! nothing opened, by the functions in `library.rs`.
 
+mod library;
 mod marshal;
+mod structs;
 
 use std::os::raw::c_void;
-use std::sync::{Arc, Mutex};
 
 use facet::Facet;
 use xur_resolve::RtType;
@@ -51,48 +59,45 @@ use xur_runtime::marshal::{FromArg, Raise};
 use xur_runtime::registry::RawSig;
 use xur_runtime::{Context, Registry, RunResult, RuntimeError, Value};
 
-use marshal::{do_call, rt_to_native_type};
-
 use ::native as ffi;
 use xur_runtime::TypeDesc;
 
-// SAFETY: `FunctionBuilder` is only `!Send`/`!Sync` because it carries a resolved
-// symbol as a raw pointer; that is a code address plus immutable type descriptors,
-// sound to move or share across threads as long as the library stays loaded (the
-// built `Function` holds the `Library` that keeps it so). Scripts control their
-// own threading — the same trade-off `Function` itself already makes upstream.
-unsafe impl Send for Builder {}
-unsafe impl Sync for Builder {}
-
-/// Wraps a `FunctionBuilder` as a shareable xur value. The `Arc<Mutex<..>>` holds
-/// a `!Send` builder, which is sound to share here for the reason given on the
-/// `unsafe impl Send for Builder` above (and the wrapper is that `Send`/`Sync`).
-#[allow(clippy::arc_with_non_send_sync)]
-fn builder(fb: ffi::FunctionBuilder) -> Builder {
-    Builder(Arc::new(Mutex::new(Some(fb))))
-}
-
-/// A native signature as `(Arg, ...) -> Ret` text (`Type` has no `Display`).
-fn sig_text(sig: &ffi::Signature) -> String {
-    let args: Vec<String> = sig.args().iter().map(|t| format!("{t:?}")).collect();
-    let variadic = if sig.is_variadic() { ", ..." } else { "" };
-    format!("({}{}) -> {:?}", args.join(", "), variadic, sig.ret())
-}
+pub use library::{Address, ModuleInfo};
+use marshal::{do_call, is_bool, rt_to_native_type};
+pub use structs::{StructBuilder, StructValue};
 
 /// An opened native library.
 #[derive(Facet, Clone)]
 #[facet(opaque)]
 pub struct Lib(ffi::Library);
 
-/// A callable native function with a fixed signature (from [`Builder::build`]).
+/// A callable native function with a fixed signature (from [`Builder`]'s
+/// `build`, or a `bind` turbofish).
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub struct Func(ffi::Function);
+pub struct Func {
+    function: ffi::Function,
+    /// Whether the function was declared to return `bool`, which C returns
+    /// as a byte.
+    returns_bool: bool,
+}
+
+impl Func {
+    /// A function whose return value is shown as its native type says.
+    fn new(function: ffi::Function) -> Self {
+        Func {
+            function,
+            returns_bool: false,
+        }
+    }
+}
 
 /// A function signature under construction (`arg`/`ret`/`conv`/`variadic`).
+/// Each step leaves the builder it was called on as it was and returns a new
+/// one.
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub struct Builder(Arc<Mutex<Option<ffi::FunctionBuilder>>>);
+pub struct Builder(ffi::FunctionBuilder);
 
 impl std::fmt::Display for Lib {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -102,7 +107,7 @@ impl std::fmt::Display for Lib {
 
 impl std::fmt::Display for Func {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Function {}", sig_text(self.0.signature()))
+        write!(f, "Function {}", self.function.signature())
     }
 }
 
@@ -122,22 +127,35 @@ impl std::fmt::Display for Builder {
 /// function's actual signature and calling convention. A mismatch is undefined
 /// behaviour, exactly as with a wrong `arg`/`ret` on a resolved symbol.
 pub fn builder_at_addr(addr: usize) -> Builder {
-    builder(unsafe { ffi::Function::builder_at(addr as *const c_void) })
+    // SAFETY: only records the address; calling the built function is where
+    // the contract above applies.
+    Builder(unsafe { ffi::Function::builder_at(addr as *const c_void) })
+}
+
+/// Declares `params` and `ret` on `builder` and builds the typed function.
+fn typed_function(
+    mut builder: ffi::FunctionBuilder,
+    params: &[RtType],
+    ret: &RtType,
+) -> Result<Func, String> {
+    for param in params {
+        builder = builder.arg(rt_to_native_type(param).map_err(|e| e.to_string())?);
+    }
+    let function = builder
+        .ret(rt_to_native_type(ret).map_err(|e| e.to_string())?)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(Func {
+        function,
+        returns_bool: is_bool(ret),
+    })
 }
 
 /// A typed callable [`Func`] for a bare code address: `params`/`ret` are the xur
 /// [`RtType`]s of a `fn(A, ..) -> R` signature, each mapped to its native type.
 /// Same safety contract as [`builder_at_addr`].
 pub fn func_at_addr(addr: usize, params: &[RtType], ret: &RtType) -> Result<Func, String> {
-    let mut fb = unsafe { ffi::Function::builder_at(addr as *const c_void) };
-    for p in params {
-        fb = fb.arg(rt_to_native_type(p).map_err(|e| e.to_string())?);
-    }
-    let func = fb
-        .ret(rt_to_native_type(ret).map_err(|e| e.to_string())?)
-        .build()
-        .map_err(|e| e.to_string())?;
-    Ok(Func(func))
+    typed_function(builder_at_addr(addr).0, params, ret)
 }
 
 /// A typed callable [`Func`] for a resolved library symbol: like [`func_at_addr`]
@@ -148,15 +166,7 @@ fn func_in_lib(
     params: &[RtType],
     ret: &RtType,
 ) -> Result<Func, String> {
-    let mut fb = lib.function(name).map_err(|e| e.to_string())?;
-    for p in params {
-        fb = fb.arg(rt_to_native_type(p).map_err(|e| e.to_string())?);
-    }
-    let func = fb
-        .ret(rt_to_native_type(ret).map_err(|e| e.to_string())?)
-        .build()
-        .map_err(|e| e.to_string())?;
-    Ok(Func(func))
+    typed_function(lib.function(name).map_err(|e| e.to_string())?, params, ret)
 }
 
 /// A function signature supplied by a `::<fn(A, ..) -> R>` turbofish, read from
@@ -196,12 +206,38 @@ impl FromArg for FnSig {
     }
 }
 
+/// What `call` and `call_variadic` take: one value per native argument.
+fn call_arguments() -> TypeDesc {
+    TypeDesc::union([
+        TypeDesc::INT,
+        TypeDesc::FLOAT,
+        TypeDesc::of::<bool>(),
+        TypeDesc::STR,
+        TypeDesc::BYTES,
+        TypeDesc::PTR,
+        TypeDesc::Shape(<StructValue as facet::Facet>::SHAPE),
+    ])
+}
+
+/// What `call` and `call_variadic` return, by the function's return type.
+fn call_result() -> TypeDesc {
+    TypeDesc::union([
+        TypeDesc::INT,
+        TypeDesc::FLOAT,
+        TypeDesc::of::<bool>(),
+        TypeDesc::PTR,
+        TypeDesc::Shape(<StructValue as facet::Facet>::SHAPE),
+        TypeDesc::UNIT,
+    ])
+}
+
 pub(crate) fn register(registry: &Registry) {
     let mut m = registry.module("std::native");
-    // `Type` and `CallConv` are reflected enums: `native::Type::I32`,
+    // `Type`, `CallConv` and `Flavor` are reflected enums: `native::Type::I32`,
     // `native::CallConv::SysV64`, matched and passed by value.
     m.ty::<ffi::Type>();
     m.ty::<ffi::CallConv>();
+    m.ty::<ffi::abi::Flavor>();
     m
         // Open a library by name/path. `open` dlopens it (unsafe: running a
         // library's initializers can do anything); `loaded` finds one already
@@ -210,6 +246,8 @@ pub(crate) fn register(registry: &Registry) {
             "open",
             &["path"],
             |path: xur_runtime::XurStr| -> Result<Lib, String> {
+                // SAFETY: loading runs the library's initializers, which is
+                // what the script asked for by naming it.
                 unsafe { ffi::Library::open(&*path) }
                     .map(Lib)
                     .map_err(|e| e.to_string())
@@ -232,14 +270,14 @@ pub(crate) fn register(registry: &Registry) {
     // at `addr`, `bind_at` a typed `Func` from a `fn(..) -> ..` turbofish. For
     // calling a raw code address such as a hook trampoline — see the safety
     // contract on `builder_at_addr`.
-    m.named_function("at", &["addr"], |addr: i64| -> Builder {
-        builder_at_addr(addr as usize)
+    m.named_function("at", &["addr"], |addr: Address| -> Builder {
+        builder_at_addr(addr.0)
     })
     .named_function(
         "bind_at",
         &["addr", "signature"],
-        |addr: i64, sig: FnSig| -> Raise<Func> {
-            Raise(func_at_addr(addr as usize, &sig.params, &sig.ret).map_err(RuntimeError::new))
+        |addr: Address, sig: FnSig| -> Raise<Func> {
+            Raise(func_at_addr(addr.0, &sig.params, &sig.ret).map_err(RuntimeError::new))
         },
     );
 
@@ -264,7 +302,7 @@ pub(crate) fn register(registry: &Registry) {
             "function",
             &["name"],
             |l: &Lib, name: xur_runtime::XurStr| -> Result<Builder, String> {
-                l.0.function(&*name).map(builder).map_err(|e| e.to_string())
+                l.0.function(&*name).map(Builder).map_err(|e| e.to_string())
             },
         )
         // The raw address of a symbol, as an integer.
@@ -278,65 +316,56 @@ pub(crate) fn register(registry: &Registry) {
             },
         );
     }
+    library::register(&mut m);
+    library::register_library_methods(&mut m);
+    structs::register(&mut m);
 
     {
         let mut b = m.ty::<Builder>();
         b.named_method("arg", &["ty"], |b: &Builder, ty: ffi::Type| -> Builder {
-            let mut g = b.0.lock().unwrap();
-            if let Some(fb) = g.take() {
-                *g = Some(fb.arg(ty));
-            }
-            drop(g);
-            b.clone()
+            Builder(b.0.clone().arg(ty))
         })
         .named_method(
             "args",
             &["types"],
-            |b: &Builder, types: Vec<ffi::Type>| -> Builder {
-                let mut g = b.0.lock().unwrap();
-                if let Some(fb) = g.take() {
-                    *g = Some(fb.args(types));
-                }
-                drop(g);
-                b.clone()
-            },
+            |b: &Builder, types: Vec<ffi::Type>| -> Builder { Builder(b.0.clone().args(types)) },
         )
         .named_method("ret", &["ty"], |b: &Builder, ty: ffi::Type| -> Builder {
-            let mut g = b.0.lock().unwrap();
-            if let Some(fb) = g.take() {
-                *g = Some(fb.ret(ty));
-            }
-            drop(g);
-            b.clone()
+            Builder(b.0.clone().ret(ty))
         })
         .named_method(
             "conv",
             &["conv"],
-            |b: &Builder, conv: ffi::CallConv| -> Builder {
-                let mut g = b.0.lock().unwrap();
-                if let Some(fb) = g.take() {
-                    *g = Some(fb.conv(conv));
-                }
-                drop(g);
-                b.clone()
-            },
+            |b: &Builder, conv: ffi::CallConv| -> Builder { Builder(b.0.clone().conv(conv)) },
         )
         .method("variadic", |b: &Builder| -> Builder {
-            let mut g = b.0.lock().unwrap();
-            if let Some(fb) = g.take() {
-                *g = Some(fb.variadic());
-            }
-            drop(g);
-            b.clone()
+            Builder(b.0.clone().variadic())
         })
-        // Resolve the symbol and freeze the signature into a callable `Function`.
+        // Which platform's compiler built the function, where that changes
+        // how a struct is passed or returned.
+        .named_method(
+            "flavor",
+            &["flavor"],
+            |b: &Builder, flavor: ffi::abi::Flavor| -> Builder {
+                Builder(b.0.clone().flavor(flavor))
+            },
+        )
+        // A C++ member function under the Microsoft ABI: `this` goes before
+        // the hidden pointer a struct is returned through.
+        .method("this_before_hidden_return", |b: &Builder| -> Builder {
+            Builder(b.0.clone().this_before_hidden_return())
+        })
+        // Record the OS error code as each call returns, for
+        // `native::last_os_error()`.
+        .method("capture_os_error", |b: &Builder| -> Builder {
+            Builder(b.0.clone().capture_os_error())
+        })
+        // Check the signature and freeze it into a callable `Function`.
         .method("build", |b: &Builder| -> Result<Func, String> {
-            let fb =
-                b.0.lock()
-                    .unwrap()
-                    .clone()
-                    .ok_or_else(|| "the builder is empty".to_string())?;
-            fb.build().map(Func).map_err(|e| e.to_string())
+            b.0.clone()
+                .build()
+                .map(Func::new)
+                .map_err(|e| e.to_string())
         });
     }
 
@@ -348,53 +377,25 @@ pub(crate) fn register(registry: &Registry) {
         f.raw_method_sig(
             "call",
             RawSig::new()
-                .rest(
-                    "args",
-                    TypeDesc::union([
-                        TypeDesc::INT,
-                        TypeDesc::FLOAT,
-                        TypeDesc::STR,
-                        TypeDesc::BYTES,
-                        TypeDesc::PTR,
-                    ]),
-                )
-                .returns(TypeDesc::union([
-                    TypeDesc::INT,
-                    TypeDesc::FLOAT,
-                    TypeDesc::PTR,
-                    TypeDesc::UNIT,
-                ])),
-            |_cx: &mut dyn Context, args: &[Value]| do_call(args, false),
+                .rest("args", call_arguments())
+                .returns(call_result()),
+            |cx: &mut dyn Context, args: &[Value]| do_call(cx, args, false),
         )
         // A variadic C function (declared with `.variadic()`): the fixed
         // prefix follows the signature, the rest are passed by their type.
         .raw_method_sig(
             "call_variadic",
             RawSig::new()
-                .rest(
-                    "args",
-                    TypeDesc::union([
-                        TypeDesc::INT,
-                        TypeDesc::FLOAT,
-                        TypeDesc::STR,
-                        TypeDesc::BYTES,
-                        TypeDesc::PTR,
-                    ]),
-                )
-                .returns(TypeDesc::union([
-                    TypeDesc::INT,
-                    TypeDesc::FLOAT,
-                    TypeDesc::PTR,
-                    TypeDesc::UNIT,
-                ])),
-            |_cx: &mut dyn Context, args: &[Value]| do_call(args, true),
+                .rest("args", call_arguments())
+                .returns(call_result()),
+            |cx: &mut dyn Context, args: &[Value]| do_call(cx, args, true),
         )
-        // The signature as text, and the function's code address.
+        // The signature as C would declare it, and the function's code address.
         .method("signature", |f: &Func| -> String {
-            sig_text(f.0.signature())
+            f.function.signature().to_string()
         })
         .method("address", |f: &Func| -> u64 {
-            f.0.as_ptr() as usize as u64
+            f.function.as_ptr() as usize as u64
         });
     }
 }
