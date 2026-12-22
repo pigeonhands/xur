@@ -12,6 +12,7 @@ use xur_runtime::{Context, Dyn, NativeObject, Registry, RunResult, RuntimeError,
 #[facet(opaque)]
 pub struct Cell(Arc<RwLock<Value>>);
 
+#[cfg(feature = "egui-widgets")]
 impl Cell {
     /// The value held, for native code sharing a script's cell.
     pub(crate) fn value(&self) -> Value {
