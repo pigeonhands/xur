@@ -367,6 +367,9 @@ modules are lazy: they are only built if a program uses them.
 | `std::native`  | `open` a shared library and `call` its functions — typed (`bind::<fn(..)->..>`) or dynamic (`function().arg().ret().build()`); `bytes` arguments are the script's own buffer, structs pass by value (`struct_type`), `find_symbol`/`loaded_libraries`/`containing` look things up without loading |
 | `std::reflect` | `fields`, `get`, `set`, `methods`, `call`, `variants`; `layout::<T>()`, `Layout` |
 | `std::any`     | `type_name::<T>()`, `type_name_val()`                                    |
+| `std::cell`    | `new(value)`: a `Cell` shared between closures and threads, with `get` and `set` |
+| `std::decimal` | exact decimal numbers: construction from integers, floats and strings, rounding, arithmetic |
+| `std::xur`     | `invoked_by()`: which host runs the script (`"cli"`, `"stub"`, `"web"`) |
 | `std::cli`     | argument parsing (`parse`), prompts (`prompt`, `confirm`, `select`, `password`, `editor`), `table` |
 | `std::log`     | structured logging: `trace`, `debug`, `info`, `warn`, `error`, `subscriber` |
 | `std::time`    | `Instant`, `Duration`, `now`, `elapsed`, `sleep`                         |
@@ -388,7 +391,7 @@ numbers (`abs`, `pow`, `to_hex`, ...), bytes (`read_u32`, `write_u16`,
 Modules backed by heavyweight external crates, and modules that need a host
 OS, are behind Cargo features so embedders only compile what they need (and
 can register their own versions instead, e.g. a sandboxed `std::fs`). All are
-enabled by default.
+enabled by default except `re-dotnet-obf-integrity` and `re-dotnet-obf-signing`.
 
 | Feature | Modules | Backing crate |
 | ------- | ------- | ------------- |
@@ -406,18 +409,25 @@ enabled by default.
 | `os` | all of the above | |
 | `cli` | `std::cli` | pico-args, inquire, comfy-table |
 | `http` | `std::http` | ureq |
+| `http-api` | `std::http` without a transport: the host sets one (as the browser build does) | |
 | `regex` | `std::regex` | regex |
 | `datetime` | `std::datetime` | chrono |
 | `json` | `std::json` | serde, serde_json |
 | `gui` | `std::gui` | eframe (egui) |
+| `egui-widgets` | the `Ui` widgets of `std::gui` without a window, for hosts that bring their own egui context | egui |
+| `rust_decimal` | `std::decimal` | rust_decimal |
 | `re-image` | `std::re` (pe, elf) | pewter |
 | `re-proc` | `std::re::proc` | procodile |
 | `re-asm` | `std::re::asm` | iced-x86 |
 | `re-dotnet` | `std::re::dotnet` | hao |
 | `re-dotnet-il2cpp` | `std::re::dotnet::il2cpp` | hao-il2cpp |
 | `re-dotnet-runtime` | `std::re::dotnet::runtime` | hao-runtime |
-| `re-demangle` | `std::re::demangle` | rekit (cpp_demangle, msvc-demangler) |
-| `re-unreal` | `std::stub::unreal` | unrealkit (UE4/UE5 introspection) |
+| `re-dotnet-vm` | `std::re::dotnet::vm` (running IL without a runtime) | hao-vm |
+| `re-dotnet-obf` | `std::re::dotnet::obf`; `re-dotnet-obf-integrity` and `re-dotnet-obf-signing` add the protections that need cryptography | hao-obf |
+| `re-dotnet-deob` | `std::re::dotnet::deob` | hao-deob |
+| `re-dotnet-nuget` | `std::re::dotnet::nuget` (assemblies from NuGet, into memory) | miniz_oxide |
+| `re-demangle` | `demangle`, `demangle_itanium` and `demangle_msvc` in `std::re` | rekit (cpp_demangle, msvc-demangler) |
+| `re-unreal` | nothing in `xur-std` itself: `std::stub::unreal` is registered by `xur-stub`, with its `unreal` feature | |
 | `random` | `std::random` | rand |
 | `hash` | `std::hash` | sha2, md-5, crc32fast |
 | `re` | all `re-*` features | |
@@ -459,6 +469,23 @@ There are complete programs in [`example/`](example):
 | [`re/dotnet/runtime.xur`](example/re/dotnet/runtime.xur) | reading a .NET runtime header |
 | [`re/dotnet/il2cpp.xur`](example/re/dotnet/il2cpp.xur) | reading Unity Il2Cpp metadata |
 | [`re/dotnet/vm_intrinsics.xur`](example/re/dotnet/vm_intrinsics.xur) | answering the BCL calls a static IL run makes, passing the rest to the built-in handler |
+| [`re/dotnet/vm.xur`](example/re/dotnet/vm.xur) | evaluating IL statically: no runtime, nothing executed |
+| [`re/dotnet/vm_debug.xur`](example/re/dotnet/vm_debug.xur) | stepping through a method in the IL evaluator |
+| [`re/dotnet/vm_limits.xur`](example/re/dotnet/vm_limits.xur), [`vm_opcode.xur`](example/re/dotnet/vm_opcode.xur), [`vm_pinvoke.xur`](example/re/dotnet/vm_pinvoke.xur), [`vm_providers.xur`](example/re/dotnet/vm_providers.xur), [`vm_purity.xur`](example/re/dotnet/vm_purity.xur), [`vm_report.xur`](example/re/dotnet/vm_report.xur) | the IL evaluator's limits, opcode and P/Invoke handlers, providers, purity rules and run report |
+| [`re/dotnet/cfg.xur`](example/re/dotnet/cfg.xur) | a method body as basic blocks |
+| [`re/dotnet/tokens.xur`](example/re/dotnet/tokens.xur) | following the tokens and offsets a decompiler shows back to members |
+| [`re/dotnet/emit.xur`](example/re/dotnet/emit.xur) | emit helpers for well-known methods, constructors and special names |
+| [`re/dotnet/pdb.xur`](example/re/dotnet/pdb.xur) | writing a portable PDB and reading a method's source mapping back |
+| [`re/dotnet/load_options.xur`](example/re/dotnet/load_options.xur) | options for parsing and loading assemblies |
+| [`re/dotnet/resolve_deps.xur`](example/re/dotnet/resolve_deps.xur) | resolving a module's assembly references with a callback |
+| [`re/dotnet/nuget.xur`](example/re/dotnet/nuget.xur) | assemblies from NuGet, into memory |
+| [`re/dotnet/obf.xur`](example/re/dotnet/obf.xur), [`obf_passes.xur`](example/re/dotnet/obf_passes.xur), [`obf_scope.xur`](example/re/dotnet/obf_scope.xur) | obfuscating an assembly, choosing the passes, and protecting only some methods |
+| [`re/dotnet/deob.xur`](example/re/dotnet/deob.xur), [`deob_passes.xur`](example/re/dotnet/deob_passes.xur) | deobfuscating an assembly, and choosing the passes |
+| [`re/dotnet/il2cpp_disasm.xur`](example/re/dotnet/il2cpp_disasm.xur) | disassembling the methods of a Unity Il2Cpp game binary |
+| [`re/dotnet/il2cpp_proxy.xur`](example/re/dotnet/il2cpp_proxy.xur) | typed proxies for game classes with `#[il2cpp_proxy]` |
+| [`native/call_libc.xur`](example/native/call_libc.xur) | calling functions in a native shared library |
+| [`cell/shared_state.xur`](example/cell/shared_state.xur) | state shared between closures and threads with cells |
+| [`decimal/decimal.xur`](example/decimal/decimal.xur) | exact decimal arithmetic |
 | [`bytes/bytes.xur`](example/bytes/bytes.xur) | building and parsing a binary format with `bytes` |
 | [`reflect/layout.xur`](example/reflect/layout.xur) | memory layouts: packed structs, endianness, runtime fields |
 | [`reflect/reflect.xur`](example/reflect/reflect.xur) | listing fields, calling methods |
@@ -475,6 +502,7 @@ There are complete programs in [`example/`](example):
 | [`lang/checking.xur`](example/lang/checking.xur) | what `xur check` reports, and what it allows |
 | [`lang/typed_lists.xur`](example/lang/typed_lists.xur) | lists that know their element type; `as [T]` |
 | [`lang/patterns.xur`](example/lang/patterns.xur) | pattern matching |
+| [`lang/if_let.xur`](example/lang/if_let.xur) | `if let`, with `else` and `else if let` |
 | [`lang/maps.xur`](example/lang/maps.xur) | hash maps |
 | [`lang/records.xur`](example/lang/records.xur) | anonymous records |
 | [`lang/fn_types.xur`](example/lang/fn_types.xur) | function types and higher-order functions |
@@ -509,6 +537,7 @@ There are complete programs in [`example/`](example):
 | [`datetime/now.xur`](example/datetime/now.xur) | current date and time |
 | [`regex/match.xur`](example/regex/match.xur) | regex pattern matching |
 | [`time/bench.xur`](example/time/bench.xur) | benchmarking with `std::time` |
+| [`jit/`](example/jit) | programs the JIT compiles, one feature each; [`jit/disable_jit.xur`](example/jit/disable_jit.xur) shows the switches that turn it off |
 | [`imports/main.xur`](example/imports/main.xur) | loading script files with `use`: `::`, `self::`, `super::`, `as`, groups and `pub use` re-exports (run as `xur run example imports/main.xur`) |
 | [`module/plugin_load.xur`](example/module/plugin_load.xur) | dynamic imports and module introspection |
 | [`re/demangle.xur`](example/re/demangle.xur) | C++ name demangling (Itanium + MSVC) |
@@ -735,6 +764,20 @@ mistake in a file is reported in one run.
   `match` arms, closure parameters) and of each line of a split method
   chain, and the parameter names of call arguments
 - **Find references** — all uses of a definition
+- **Document symbols** — the outline of a file: functions, structs with
+  their fields, enums with their variants, impl blocks with their methods
+- **Signature help** — the parameters of the function or method being
+  called, with the one the cursor is on marked
+- **`use ::file` imports** — go-to-definition and hover on each segment of
+  a `use` path (the file, then the item in it), completion of file names
+  after `use ::`, `self::` and `super::` and of a file's public items after
+  its name, and `module.` completion on an imported file
+
+Every open file is analysed together with the files it imports, as edited
+in the editor and not as saved. A file that is opened alone is checked
+with the project root `xur run` would give it: the nearest directory above
+it that has a `main.xur`, else its own directory. Changes are analysed
+after a short pause in typing, off the thread that answers requests.
 
 The server also knows the stub's modules (`std::stub::hooking`,
 `std::stub::il2cpp`, `std::stub::godot`, ...), so scripts written to run
@@ -813,6 +856,7 @@ Manpages are in [`doc/man/`](doc/man): `xur(1)` for the CLI,
 | [![crates.io](https://img.shields.io/crates/v/xur-vm)](https://crates.io/crates/xur-vm) | [`xur-vm`](crates/xur-vm) | Bytecode interpreter |
 | [![crates.io](https://img.shields.io/crates/v/xur-jit)](https://crates.io/crates/xur-jit) | [`xur-jit`](crates/xur-jit) | Cranelift JIT (opt-in `jit` feature) |
 | [![crates.io](https://img.shields.io/crates/v/xur-std)](https://crates.io/crates/xur-std) | [`xur-std`](crates/xur-std) | Standard library, prelude and native modules |
+| [![crates.io](https://img.shields.io/crates/v/xur-macros)](https://crates.io/crates/xur-macros) | [`xur-macros`](crates/xur-macros) | `xur_quote!`, for writing macro expanders in Rust |
 | [![crates.io](https://img.shields.io/crates/v/xur-lsp)](https://crates.io/crates/xur-lsp) | [`xur-lsp`](crates/xur-lsp) | Language server behind `xur lsp` |
 | [![crates.io](https://img.shields.io/crates/v/xur-wasm)](https://crates.io/crates/xur-wasm) | [`xur-wasm`](crates/xur-wasm) | Xur in the browser: wasm-bindgen session, in-memory fs, `web` rendering |
 

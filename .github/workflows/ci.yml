@@ -1,0 +1,82 @@
+name: ci
+
+# Formatting, lints and tests for the workspace on every push and pull
+# request, plus the two builds nothing else covers: xur-wasm (which stands
+# outside the workspace) for wasm32, and the language server as its own
+# binary.
+#
+# Prerequisite: the sibling crates this depends on (hao-*, pewter,
+# procodile, ...) must be published to crates.io at the versions the
+# manifests name. A `[patch.crates-io]` entry that points at a local
+# checkout cannot be followed here, so while one is committed these jobs
+# fail at dependency resolution.
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  workspace:
+    name: fmt, clippy, tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install GUI build deps # --all-features pulls eframe (x11/wayland/glow)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxcb1-dev libxkbcommon-dev \
+            libwayland-dev libgl1-mesa-dev libssl-dev
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Test
+        run: cargo test --workspace --all-targets --all-features
+
+  lsp:
+    name: xur-lsp on its own
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build without the stub's modules
+        run: cargo build -p xur-lsp --no-default-features
+      - name: Build
+        run: cargo build -p xur-lsp
+
+  wasm:
+    name: xur-wasm
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/xur-wasm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/xur-wasm
+      - name: Format
+        run: cargo fmt -- --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        run: cargo test
+      - name: Build for wasm32
+        run: cargo build --target wasm32-unknown-unknown
