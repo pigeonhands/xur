@@ -9,6 +9,7 @@
 mod check;
 #[cfg(target_arch = "wasm32")]
 mod http;
+mod modules;
 pub mod session;
 mod std;
 pub mod vfs;

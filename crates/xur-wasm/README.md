@@ -169,7 +169,7 @@ stack.
 | `check(entry, strict)` | type-checks the program without running it: a `Diagnostic[]`, empty if nothing is wrong. `strict` also reports what is only suspicious |
 | `set_instruction_budget(n)` | limits each run to `n` bytecode instructions; a run that uses them up stops with an error. `undefined` removes the limit (the default) |
 | `set_max_call_depth(n)` | how deeply calls may nest before a run stops with an error (1000 unless set, which suits the 16 MiB stack above) |
-| `XurSession.modules()` | the std modules this build provides |
+| `XurSession.modules()` | the modules programs can use, read from the registry; one that differs from the native module carries a note, as in `std::fs (in-memory)` |
 | `XurSession.version()` | the xur version |
 
 `put`, `delete` and `clear` aren't recorded in `changes`; only what a run

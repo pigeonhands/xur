@@ -28,35 +28,6 @@ fn start() {
     console_error_panic_hook::set_once();
 }
 
-/// The modules this build provides beyond the core language, for the page
-/// to list. Keep in step with the xur-std features in Cargo.toml and the
-/// modules in `crate::std` and `crate::web`.
-const MODULES: &[&str] = &[
-    "std::io",
-    "std::fs (in-memory)",
-    "std::path",
-    "std::time",
-    "std::log",
-    "std::mem",
-    "std::reflect",
-    "std::regex",
-    "std::json",
-    "std::http (CORS)",
-    "std::hash",
-    "std::decimal",
-    "std::random",
-    "std::datetime",
-    "std::re::asm",
-    "std::re::demangle",
-    "std::re::image",
-    "std::re::dotnet",
-    "std::re::dotnet::vm",
-    "std::re::dotnet::obf",
-    "std::re::dotnet::deob",
-    "std::re::dotnet::nuget",
-    "web",
-];
-
 /// A value the page passed, as JSON. `Err` says why it is not: a function,
 /// a symbol, a number JSON has no way to write.
 fn from_js(value: JsValue, what: &str) -> Result<serde_json::Value, String> {
@@ -187,8 +158,10 @@ impl XurSession {
         to_js(&self.0.bytecode(entry))
     }
 
+    /// The modules programs can use, read from the registry; one that
+    /// differs from the native module carries a note (`std::fs (in-memory)`).
     pub fn modules() -> Vec<String> {
-        MODULES.iter().map(|m| (*m).to_owned()).collect()
+        Session::default().modules()
     }
 
     pub fn version() -> String {
