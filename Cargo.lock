@@ -5846,8 +5846,11 @@ version = "0.1.16"
 dependencies = [
  "anyhow",
  "facet",
+ "futures-util",
+ "serde_json",
  "tokio",
  "tower-lsp",
+ "tower-service",
  "xur-ast",
  "xur-bytecode",
  "xur-errors",

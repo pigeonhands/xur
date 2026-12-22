@@ -87,10 +87,11 @@ pub fn completion_kind(res: Res) -> CompletionItemKind {
     }
 }
 
+/// The text of the line `pos` is on, up to `pos`.
 pub fn line_prefix(src: &str, pos: Position) -> Option<String> {
-    let line = src.lines().nth(pos.line as usize)?;
-    let col = (pos.character as usize).min(line.len());
-    Some(line[..col].to_owned())
+    let offset = crate::util::text_offset(src, pos)?;
+    let line_start = src[..offset].rfind('\n').map_or(0, |newline| newline + 1);
+    Some(src[line_start..offset].to_owned())
 }
 
 pub fn resolve_path_prefix(

@@ -21,30 +21,23 @@ pub fn uri_position_to_offset(sm: &SourceMap, uri: &Url, pos: Position) -> Optio
     position_to_offset(file, pos)
 }
 
+/// The global offset of the editor position `pos` in `file`. An editor
+/// counts lines from 0 and columns in UTF-16 code units; a column past the
+/// end of its line is the end of the line.
 pub fn position_to_offset(file: &SourceFile, pos: Position) -> Option<usize> {
-    let target_line = pos.line as usize;
-    let target_col = pos.character as usize;
-    let mut line = 0;
-    let mut col = 0;
-    for (i, ch) in file.src.char_indices() {
-        if line == target_line && col == target_col {
-            return Some(file.start + i);
-        }
-        if ch == '\n' {
-            if line == target_line {
-                return Some(file.start + i);
-            }
-            line += 1;
-            col = 0;
-        } else {
-            col += 1;
-        }
-    }
-    if line == target_line && col == target_col {
-        Some(file.start + file.src.len())
-    } else {
-        None
-    }
+    let line = pos.line + 1;
+    file.offset_of_utf16(line, pos.character + 1).or_else(|| {
+        let line_start = file.offset_of_utf16(line, 1)?;
+        let rest = &file.src[line_start - file.start..];
+        let line_end = rest.find(['\r', '\n']).unwrap_or(rest.len());
+        Some(line_start + line_end)
+    })
+}
+
+/// The editor position of the global offset `offset` in `file`.
+pub fn offset_to_position(file: &SourceFile, offset: usize) -> Position {
+    let line_col = file.line_col_utf16(offset);
+    Position::new(line_col.line - 1, line_col.col - 1)
 }
 
 pub fn name_at_offset(program: &Program, offset: usize) -> Option<xur_resolve::NameRef> {
@@ -65,28 +58,17 @@ pub fn name_at_offset(program: &Program, offset: usize) -> Option<xur_resolve::N
 
 pub fn span_to_range(sm: &SourceMap, span: Span) -> (Url, Range) {
     let file = sm.lookup_file(span.start);
-    let start_lc = file.line_col(span.start);
-    let end_lc = file.line_col(span.end.min(file.end()));
     let uri = Url::from_file_path(&file.name)
         .unwrap_or_else(|_| Url::parse(&format!("file:///{}", file.name)).unwrap());
     let range = Range {
-        start: Position::new(start_lc.line - 1, start_lc.col - 1),
-        end: Position::new(end_lc.line - 1, end_lc.col - 1),
+        start: offset_to_position(file, span.start),
+        end: offset_to_position(file, span.end.min(file.end())),
     };
     (uri, range)
 }
 
-/// The byte offset of `pos` in `src`, counting columns in characters.
+/// The byte offset of the editor position `pos` in the text `src`.
 pub fn text_offset(src: &str, pos: Position) -> Option<usize> {
-    let mut line_start = 0;
-    for _ in 0..pos.line {
-        line_start += src[line_start..].find('\n')? + 1;
-    }
-    let line = &src[line_start..];
-    let line = &line[..line.find('\n').unwrap_or(line.len())];
-    let col = line
-        .char_indices()
-        .nth(pos.character as usize)
-        .map_or(line.len(), |(i, _)| i);
-    Some(line_start + col)
+    let file = SourceMap::new().add_file("", src);
+    position_to_offset(&file, pos)
 }

@@ -47,9 +47,8 @@ impl Collector<'_> {
         if !self.in_file(Span::new(offset, offset)) {
             return;
         }
-        let pos = self.file.line_col(offset);
         self.hints.push(InlayHint {
-            position: Position::new(pos.line - 1, pos.col - 1),
+            position: crate::util::offset_to_position(self.file, offset),
             label: InlayHintLabel::String(label),
             kind: Some(kind),
             text_edits: None,

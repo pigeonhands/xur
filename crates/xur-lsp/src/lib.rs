@@ -32,14 +32,19 @@ pub fn run() -> anyhow::Result<()> {
         .block_on(async {
             let stdin = tokio::io::stdin();
             let stdout = tokio::io::stdout();
-            let (service, socket) = LspService::new(|client| Backend {
-                client,
-                documents: Mutex::new(HashMap::new()),
-                state: Mutex::new(None),
-            });
+            let (service, socket) = service();
             Server::new(stdin, stdout, socket).serve(service).await;
             Ok(())
         })
+}
+
+/// The server, and the socket it sends its notifications to the client on.
+fn service() -> (LspService<Backend>, tower_lsp::ClientSocket) {
+    LspService::new(|client| Backend {
+        client,
+        documents: Mutex::new(HashMap::new()),
+        state: Mutex::new(None),
+    })
 }
 
 struct Backend {
@@ -307,5 +312,7 @@ impl LanguageServer for Backend {
     }
 }
 
+#[cfg(test)]
+mod server_tests;
 #[cfg(test)]
 mod tests;

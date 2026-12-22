@@ -26,7 +26,7 @@ stub = ["dep:xur-stub"]
 [dependencies]
 anyhow.workspace = true
 facet.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["time"] }
 tower-lsp.workspace = true
 xur-ast.workspace = true
 xur-bytecode.workspace = true
@@ -39,4 +39,7 @@ xur-stub = { workspace = true, features = ["il2cpp-runtime", "il2cpp-unity", "go
 xur-types.workspace = true
 
 [dev-dependencies]
+futures-util = "0.3.34"
+serde_json.workspace = true
+tower-service = "0.3.3"
 xur-std.workspace = true
