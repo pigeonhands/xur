@@ -11,7 +11,7 @@ use xur::ast::NodeIdGen;
 use xur::bytecode::{ItemIndex, ItemRef, fn_signature};
 use xur::errors::{Diag, Emitter, Level};
 use xur::parser::Lexer;
-use xur::resolve::Program;
+use xur::resolve::{LoadOptions, Program};
 use xur::runtime::{Registry, RuntimeError};
 use xur::span::{SourceMap, Span};
 use xur::vm::Vm;
@@ -176,6 +176,28 @@ impl Session {
         &self.registry
     }
 
+    /// Loads the program rooted at the file `entry` (normalised) from the
+    /// session's filesystem. Its project root, where `use ::name;` looks
+    /// for `name.xur`, is the root of the filesystem whichever folder the
+    /// entry is in: the files of a session are one project.
+    fn load_program(
+        &self,
+        entry: &str,
+        registry: Arc<Registry>,
+    ) -> io::Result<(Program, Vec<Diag>)> {
+        let options = LoadOptions {
+            prelude: Some(xur::std::PRELUDE),
+            project_root: Some(Path::new("/")),
+            ..LoadOptions::default()
+        };
+        Program::load_with_options(
+            Path::new(entry),
+            Box::new(self.fs.clone()),
+            Box::new(registry),
+            options,
+        )
+    }
+
     /// Compiles the program rooted at `entry` and runs its `main`.
     pub fn run(&self, entry: &str) -> RunOutput {
         self.execute(entry, Call::Main)
@@ -186,12 +208,7 @@ impl Session {
     pub fn widget_schema(&self, path: &str) -> WidgetSchema {
         let path = normalize(path);
         let registry = Arc::clone(&self.registry);
-        let loaded = Program::load(
-            Path::new(&path),
-            Box::new(self.fs.clone()),
-            Box::new(registry),
-            Some(xur::std::PRELUDE),
-        );
+        let loaded = self.load_program(&path, registry);
         let mut schema = WidgetSchema {
             ok: false,
             error: None,
@@ -257,12 +274,7 @@ impl Session {
             millis: 0.0,
         };
 
-        let loaded = Program::load(
-            Path::new(&entry),
-            Box::new(self.fs.clone()),
-            Box::new(Arc::clone(&registry)),
-            Some(xur::std::PRELUDE),
-        );
+        let loaded = self.load_program(&entry, Arc::clone(&registry));
         let (program, diags) = match loaded {
             Ok(loaded) => loaded,
             Err(error) => {
@@ -390,12 +402,7 @@ impl Session {
     pub fn bytecode(&self, entry: &str) -> Inspection {
         let entry = normalize(entry);
         let registry = Arc::clone(&self.registry);
-        let loaded = Program::load(
-            Path::new(&entry),
-            Box::new(self.fs.clone()),
-            Box::new(registry),
-            Some(xur::std::PRELUDE),
-        );
+        let loaded = self.load_program(&entry, registry);
         let (program, diags) = match loaded {
             Ok(loaded) => loaded,
             Err(error) => return failed_inspection(&entry, &error),
@@ -776,6 +783,73 @@ mod tests {
         let out = s.run("/main.xur");
         assert!(out.ok, "{:?}", out.diagnostics);
         assert_eq!(out.stdout, "42\n");
+    }
+
+    #[test]
+    fn use_loads_files_and_directories_from_the_filesystem() {
+        let s = session(&[
+            (
+                "/main.xur",
+                "use ::lib::math;\nuse ::plugins::first;\nuse ::plugins::first::helper as h;\n\
+                 fn main() {\n\
+                     let again = std::import(\"plugins/first\");\n\
+                     std::io::println(\"{} {} {} {}\", math::double(21), first::run(), h::name(), again == first);\n\
+                 }",
+            ),
+            ("/lib/math.xur", "pub fn double(x: i64) -> i64 { x * 2 }"),
+            (
+                "/plugins/first/lib.xur",
+                "use self::helper;\nuse super::super::lib::math;\npub fn run() -> i64 { math::double(helper::seven()) }",
+            ),
+            (
+                "/plugins/first/helper.xur",
+                "pub fn seven() -> i64 { 7 }\npub fn name() -> str { \"helper\" }",
+            ),
+        ]);
+        let out = s.run("/main.xur");
+        assert!(out.ok, "{:?}", out.diagnostics);
+        assert_eq!(out.stdout, "42 14 helper true\n");
+    }
+
+    #[test]
+    fn the_project_root_is_the_root_of_the_filesystem() {
+        let s = session(&[
+            (
+                "/demos/shapes/main.xur",
+                "use ::shared::greeting;\nuse self::local;\n\
+                 fn main() { std::io::println(\"{} {}\", greeting(), local::name()); }",
+            ),
+            (
+                "/demos/shapes/local.xur",
+                "pub fn name() -> str { \"shapes\" }",
+            ),
+            (
+                "/demos/shapes/shared.xur",
+                "pub fn greeting() -> str { \"wrong\" }",
+            ),
+            ("/shared.xur", "pub fn greeting() -> str { \"hello\" }"),
+        ]);
+        let out = s.run("demos/shapes/main.xur");
+        assert!(out.ok, "{:?}", out.diagnostics);
+        assert_eq!(out.stdout, "hello shapes\n");
+        // The other ways of loading a program agree.
+        let bytecode = s.bytecode("/demos/shapes/main.xur");
+        assert!(
+            bytecode.diagnostics.is_empty(),
+            "{:?}",
+            bytecode.diagnostics
+        );
+    }
+
+    #[test]
+    fn a_missing_used_file_is_located() {
+        let s = session(&[("/main.xur", "use ::lib::nowhere;\nfn main() {}")]);
+        let out = s.run("/main.xur");
+        assert!(!out.ok);
+        let diag = &out.diagnostics[0];
+        assert_eq!(diag.message, "unresolved import `::lib::nowhere`");
+        assert_eq!(diag.file.as_deref(), Some("/main.xur"));
+        assert_eq!((diag.from, diag.to), (6, 9));
     }
 
     #[test]

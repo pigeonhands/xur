@@ -223,6 +223,10 @@ fn compile_scripts_from(path: &Path) -> Result<Vec<Script>, String> {
     Ok(scripts)
 }
 
+/// Loads the script file `path` as a program of its own. Its project root,
+/// where `use ::name;` looks for `name.xur`, is the directory the file is
+/// in: the directory the stub was pointed at, or that of the file it was
+/// pointed at.
 fn compile_script(path: &Path) -> Result<Vm, String> {
     let registry = make_registry();
     let natives = Box::new(Arc::clone(&registry));

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use xur_resolve::Program;
 use xur_span::MemoryFileLoader;
 
-use crate::{make_registry, resolve_from_dir};
+use crate::{compile_scripts_from, make_registry, resolve_from_dir};
 
 // A fresh, empty temp directory unique to this test call, nested under one
 // per-process parent so all test scratch dirs live in a single place.
@@ -52,6 +52,67 @@ fn resolve_from_dir_cases() {
     std::fs::write(&pointer, "/no/such/path/here").unwrap();
     assert!(resolve_from_dir(&dir).unwrap_err().contains("not found"));
 
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// The project root of every script the stub runs is the directory it was
+// given, or the directory of the file it was given: `use ::name;` loads
+// `name.xur` from there.
+#[test]
+fn scripts_use_files_from_the_directory_given() {
+    let project_roots = |path: &Path| -> Vec<(PathBuf, PathBuf)> {
+        compile_scripts_from(path)
+            .unwrap()
+            .iter()
+            .map(|script| {
+                let root = script.vm.program().project_root().to_path_buf();
+                (script.path.clone(), root)
+            })
+            .collect()
+    };
+
+    // With a `main.xur`, it alone is run and the others are its modules.
+    let dir = unique_tmp();
+    std::fs::create_dir_all(dir.join("ui")).unwrap();
+    std::fs::write(
+        dir.join("main.xur"),
+        "use ::helper;\nuse ::ui::panel;\nfn main() { helper::f(); panel::g(); }",
+    )
+    .unwrap();
+    std::fs::write(dir.join("helper.xur"), "pub fn f() {}").unwrap();
+    std::fs::write(
+        dir.join("ui/panel.xur"),
+        "use ::helper;\nuse super::helper as same;\npub fn g() { helper::f(); same::f(); }",
+    )
+    .unwrap();
+    assert_eq!(project_roots(&dir), [(dir.join("main.xur"), dir.clone())]);
+    // The file itself can be given instead of its directory.
+    assert_eq!(
+        project_roots(&dir.join("main.xur")),
+        [(dir.join("main.xur"), dir.clone())]
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // Without one, every script of the directory is run, each a program
+    // of its own with the directory as its root.
+    let dir = unique_tmp();
+    std::fs::write(
+        dir.join("first.xur"),
+        "use ::second;\nfn main() { second::f(); }",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("second.xur"),
+        "use ::first;\npub fn f() {}\nfn main() {}",
+    )
+    .unwrap();
+    assert_eq!(
+        project_roots(&dir),
+        [
+            (dir.join("first.xur"), dir.clone()),
+            (dir.join("second.xur"), dir.clone())
+        ]
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
