@@ -896,17 +896,47 @@ impl Lowerer<'_> {
         }
     }
 
-    /// `let Ok(x) = expr?;` — a refutable pattern with a `?` init.
+    /// Whether `local` is `let Variant(..) = expr?;` where `Variant` belongs
+    /// to an enum `?` applies to (one marked `#[try]`): the pattern is then
+    /// matched against `expr` itself, and a value it doesn't match is
+    /// returned early. Any other pattern binds the value `expr?` unwraps.
     fn is_try_bind(&self, local: &Local) -> bool {
-        let is_refutable = !matches!(
-            local.pat.kind,
-            PatKind::Ident(_) | PatKind::Wild | PatKind::Tuple(_) | PatKind::Paren(_)
-        );
         let is_try = local
             .init
             .as_deref()
             .is_some_and(|e| matches!(e.kind, ExprKind::Try(_)));
-        is_refutable && is_try
+        is_try && self.is_try_variant_pat(&local.pat)
+    }
+
+    /// Whether the head of `pat` is a variant of an enum marked `#[try]`.
+    fn is_try_variant_pat(&self, pat: &Pat) -> bool {
+        let id = match &pat.kind {
+            PatKind::Paren(inner) => return self.is_try_variant_pat(inner),
+            PatKind::Ident(_) => pat.id,
+            PatKind::Path(path) | PatKind::TupleStruct(path, _) | PatKind::Struct { path, .. } => {
+                path.id
+            }
+            PatKind::Wild
+            | PatKind::Lit(_)
+            | PatKind::Tuple(_)
+            | PatKind::List(..)
+            | PatKind::Err => return false,
+        };
+        let Some(&Res::Def(DefKind::Variant, variant)) = self.resolutions.res.get(&id) else {
+            return false;
+        };
+        let Some(enum_def) = self.resolutions.defs.get(variant).parent else {
+            return false;
+        };
+        let Some(ItemRef::Enum { attrs }) = self.items.get(enum_def) else {
+            return false;
+        };
+        attrs.iter().any(|attr| {
+            attr.meta
+                .path
+                .as_ident()
+                .is_some_and(|ident| ident.name.as_str() == "try")
+        })
     }
 
     /// Lowers `cond` and branches to `then`/`otherwise`. A comparison is folded
