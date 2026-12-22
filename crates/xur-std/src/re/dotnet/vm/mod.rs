@@ -13,7 +13,9 @@
 //! binding never holds one across the VM boundary: it projects into [`VmValue`],
 //! an owned, thread-safe reflected enum scripts build (`vm::Value::I32(5)`) and
 //! `match` on. An array (a `byte[]`, say) is a `Value::Array`; `vm::bytes` builds
-//! one from raw bytes and `vm::as_bytes` reads it back. An object argument is
+//! one from raw bytes and `vm::as_bytes` reads it back. A .NET string is a
+//! `Value::Str`, or a `Value::Utf16` of its code units when it holds a lone
+//! surrogate (common in decrypted data) that a script string can't. An object argument is
 //! built with `vm::object(ty, [(name, value), …])`, and the real `hao_vm` object
 //! is materialized (via `ObjectBuilder`) inside the call that consumes it.
 //!
@@ -36,7 +38,7 @@ mod step;
 use facet::Facet;
 use hao_vm::{
     DefaultIntrinsics, EnvProvider, FileIo, Host, Limit, ObjectBuilder, OnMissing,
-    ResourceProvider, StaticStore, Value, VmOptions, VmReport,
+    ResourceProvider, StaticStore, Value, VmOptions, VmReport, VmString,
 };
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Registry, XurFn, XurStr};
@@ -73,6 +75,9 @@ pub enum VmValue {
     I64(i64),
     F64(f64),
     Str(String),
+    /// A string holding a lone surrogate (half of a UTF-16 pair), which a script
+    /// string can't: its UTF-16 code units, kept exactly.
+    Utf16(Vec<u16>),
     /// An array's elements (a result's first [`MAX_ITEMS`]).
     Array(Vec<VmValue>),
     /// An object argument built with `vm::object`.
@@ -140,7 +145,10 @@ fn project(v: Value) -> VmValue {
         Value::I32(n) => VmValue::I32(n),
         Value::I64(n) => VmValue::I64(n),
         Value::F64(x, _) => VmValue::F64(x),
-        Value::Str(s) => VmValue::Str(s),
+        Value::Str(s) => match s.to_string() {
+            Some(text) => VmValue::Str(text),
+            None => VmValue::Utf16(s.units().to_vec()),
+        },
         Value::Array(items) => VmValue::Array(
             items
                 .borrow()
@@ -162,7 +170,8 @@ fn value_of(vv: &VmValue) -> Value {
         VmValue::I32(n) => Value::I32(*n),
         VmValue::I64(n) => Value::I64(*n),
         VmValue::F64(x) => Value::F64(*x, hao_vm::value::FloatWidth::R8),
-        VmValue::Str(s) => Value::Str(s.clone()),
+        VmValue::Str(s) => Value::Str(VmString::from(s.as_str())),
+        VmValue::Utf16(units) => Value::Str(VmString::from_units(units.as_slice())),
         VmValue::Object(spec) => build_object(spec).unwrap_or(Value::Unknown),
         VmValue::Array(items) => {
             // `Array` is now `Rc<RefCell<ArrayData>>`; `ArrayData: From<Vec<Value>>`
@@ -655,4 +664,21 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
                 o.clone()
             },
         );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strings_round_trip_through_the_projection() {
+        let text = project(Value::Str(VmString::from("héllo")));
+        assert!(matches!(&text, VmValue::Str(s) if s == "héllo"));
+        assert!(matches!(value_of(&text), Value::Str(s) if s == "héllo"));
+
+        // A lone high surrogate can't be a Rust string: it's kept as units.
+        let lone = project(Value::Str(VmString::from_units(vec![0x61, 0xD83D])));
+        assert!(matches!(&lone, VmValue::Utf16(u) if u == &[0x61, 0xD83D]));
+        assert!(matches!(value_of(&lone), Value::Str(s) if s.units() == [0x61, 0xD83D]));
+    }
 }

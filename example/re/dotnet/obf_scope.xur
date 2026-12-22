@@ -35,7 +35,7 @@ fn main() -> Result<()> {
     // called once per method with its MethodInfo.
     let o = obf::new()
         .add_for(
-            obf::Protection::Vm(obf::Vm {}),
+            obf::Protection::Vm(obf::Vm { report_skipped: false }),
             obf::scope_matching(|m| m.name == "Hot"))
         // The count reported here shows the scope worked: 1 method, not 2.
         .on_progress(|e| {

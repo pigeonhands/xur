@@ -1997,6 +1997,7 @@ dependencies = [
  "bitflags 2.13.2",
  "facet",
  "hao-macros",
+ "native",
  "pewter",
  "rsa",
  "sha1",
@@ -2022,6 +2023,7 @@ name = "hao-godot"
 version = "0.0.21"
 dependencies = [
  "hao",
+ "hao-macros",
  "hao-runtime",
  "hooking",
  "tracing",
@@ -2045,7 +2047,7 @@ dependencies = [
  "facet",
  "hooking",
  "libc",
- "libloading 0.9.1",
+ "native",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -2076,7 +2078,6 @@ version = "0.0.2"
 dependencies = [
  "hao",
  "hao-runtime",
- "tracing",
 ]
 
 [[package]]
@@ -2099,7 +2100,7 @@ dependencies = [
  "hooking",
  "iced-x86",
  "libc",
- "libloading 0.9.1",
+ "native",
  "thiserror 2.0.21",
  "tracing",
  "windows-sys 0.59.0",
@@ -2113,6 +2114,7 @@ dependencies = [
  "flate2",
  "hao",
  "md-5",
+ "rust_decimal",
  "sha1",
  "sha2",
 ]
@@ -2198,6 +2200,7 @@ version = "0.9.2"
 dependencies = [
  "ctor",
  "hooking_macros",
+ "native",
  "stubbing",
  "thiserror 2.0.21",
 ]
@@ -2719,6 +2722,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
+name = "mach2"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "173eb56ebc9c6be115dcacdefc557bd5f7d3692ea44e98dcfc0bd257c6292ab9"
+
+[[package]]
 name = "matchers"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2856,8 +2865,6 @@ dependencies = [
 [[package]]
 name = "native"
 version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00a66b7d08d9a46d91599d8b3449084d34ca8491c4c5755f264d80e0be3ab1dd"
 dependencies = [
  "facet",
  "stubbing",
@@ -3402,8 +3409,6 @@ dependencies = [
 [[package]]
 name = "pewter"
 version = "0.0.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8e105115fecbeebf0e5776d8fe5d4717154cbb91208ae9e1415935793312169"
 dependencies = [
  "bitflags 2.13.2",
  "facet",
@@ -4422,8 +4427,10 @@ dependencies = [
 name = "stubbing"
 version = "0.1.1"
 dependencies = [
+ "facet",
  "iced-x86",
  "libc",
+ "mach2 0.8.1",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
 ]
@@ -6010,6 +6017,7 @@ version = "0.1.16"
 dependencies = [
  "ctor",
  "facet",
+ "hao",
  "hao-godot",
  "hao-il2cpp-runtime",
  "hao-il2cpp-unity",

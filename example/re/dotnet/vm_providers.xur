@@ -21,7 +21,8 @@ use std::re::dotnet::{AssemblyMethod, EnvironmentMethod, StreamMethod};
 
 // static class Work {
 //   static int Cores() => Environment.ProcessorCount;
-//   static int FirstResByte() => <asm>.GetManifestResourceStream("blob").ReadByte();
+//   static int FirstResByte() =>
+//       Assembly.GetExecutingAssembly().GetManifestResourceStream("blob").ReadByte();
 // }
 fn build() -> Result<dotnet::Module> {
     let sig = dotnet::sig;
@@ -37,9 +38,8 @@ fn build() -> Result<dotnet::Module> {
         c.finish(),
     ));
 
-    // The receiver assembly is ignored by the interpreter, so ldnull stands in.
     let r = dotnet::il::emitter();
-    r.ldnull();
+    module.emit_well_known_call(r, AssemblyMethod::GetExecutingAssembly)?;
     r.ldstr("blob");
     module.emit_well_known_call(r, AssemblyMethod::GetManifestResourceStream)?;
     module.emit_well_known_call(r, StreamMethod::ReadByte)?;

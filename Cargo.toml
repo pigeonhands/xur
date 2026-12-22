@@ -37,7 +37,10 @@ ariadne = "0.5"
 clap = { version = "4.5", features = ["derive"] }
 facet = { version = "=0.50.0-rc.7", features = ["reflect"] }
 pewter = { version = "0.0.14", features = ["reflect"] }
-procodile = { version = "0.3.8", default-features = false, features = ["reflect", "inject"] }
+procodile = { version = "0.3.8", default-features = false, features = [
+    "reflect",
+    "inject",
+] }
 bitflags = "2.13"
 hao = { version = "0.0.25", features = ["reflect"] }
 hao-il2cpp = { version = "0.0.20", features = ["reflect"] }
@@ -46,7 +49,9 @@ hao-il2cpp-runtime = { version = "0.0.10", features = ["reflect"] }
 hao-il2cpp-unity = { version = "0.0.11", features = ["reflect"] }
 hao-godot = { version = "0.0.21", features = ["reflect"] }
 hao-vm = { version = "0.0.5" }
-hao-obf = { version = "0.0.5", default-features = false, features = ["reflect"] }
+hao-obf = { version = "0.0.5", default-features = false, features = [
+    "reflect",
+] }
 hao-deob = { version = "0.0.5", features = ["reflect"] }
 native = { version = "0.1" }
 rekit = { version = "0.1.0", default-features = false }
@@ -67,7 +72,10 @@ pico-args = "0.5"
 inquire = { version = "0.9", features = ["editor"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-pprof = { version = "0.15", default-features = false, features = ["flamegraph", "huge-depth"] }
+pprof = { version = "0.15", default-features = false, features = [
+    "flamegraph",
+    "huge-depth",
+] }
 cranelift = "0.138"
 cranelift-native = "0.138"
 cranelift-jit = "0.138"
@@ -122,3 +130,5 @@ hao-obf = { path = "../hao/tools/hao-obf" }
 hao-deob = { path = "../hao/tools/hao-deob" }
 hooking = { path = "../hooking-rs/hooking" }
 stubbing = { path = "../stubbing" }
+pewter = { path = "../pewter" }
+native = { path = "../native" }
