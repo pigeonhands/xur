@@ -38,7 +38,12 @@ pub(super) fn register_types(
     let mut call_results: HashMap<u32, Result<NativeTy, Reject>> = HashMap::new();
     let first_return = function.blocks.iter().find_map(|block| match block.term {
         Terminator::Return(reg) | Terminator::TryReturn(reg) => Some(reg.0 as usize),
-        _ => None,
+        Terminator::Goto(_)
+        | Terminator::Branch { .. }
+        | Terminator::BranchCmp { .. }
+        | Terminator::Next { .. }
+        | Terminator::NoMatch
+        | Terminator::Unreachable => None,
     });
 
     // The declared native param types of a callee, for typing a call's args.
@@ -263,7 +268,21 @@ pub(super) fn register_types(
                     // (like a projection), joining the Heap fallback below.
                     InstKind::IsTryUnwrap { dst, .. } => unify!(dst.0 as usize, NativeTy::Bool),
                     InstKind::CheckType { .. } => {}
-                    _ => {}
+                    // A result typed by how it is used (a value loaded, called
+                    // or projected), a heap value the caller of this function
+                    // defaults, or an instruction with no result.
+                    InstKind::Def { .. }
+                    | InstKind::Call { .. }
+                    | InstKind::Project { .. }
+                    | InstKind::Range { .. }
+                    | InstKind::IterStart { .. }
+                    | InstKind::SetIndex { .. } => {}
+                    // Outside the kernel: the function was turned down before
+                    // its types are inferred.
+                    InstKind::TyParamCall { .. }
+                    | InstKind::TypeLiteral { .. }
+                    | InstKind::Deref { .. }
+                    | InstKind::Error { .. } => {}
                 }
             }
             match &block.term {
@@ -289,7 +308,7 @@ pub(super) fn register_types(
                 Terminator::BranchCmp { lhs, rhs, .. } => {
                     equate!(lhs.0 as usize, rhs.0 as usize)
                 }
-                _ => {}
+                Terminator::Goto(_) | Terminator::NoMatch | Terminator::Unreachable => {}
             }
         }
         if !changed {
@@ -324,7 +343,39 @@ pub(super) fn literal_registers(
             InstKind::CheckType { value, .. } => {
                 checked.insert(value.0 as usize);
             }
-            _ => {}
+            // A literal of another kind, and everything that is no literal.
+            InstKind::Const { .. }
+            | InstKind::Copy { .. }
+            | InstKind::Def { .. }
+            | InstKind::Unary { .. }
+            | InstKind::Binary { .. }
+            | InstKind::Call { .. }
+            | InstKind::CallStatic { .. }
+            | InstKind::MethodCall { .. }
+            | InstKind::Field { .. }
+            | InstKind::SetField { .. }
+            | InstKind::Index { .. }
+            | InstKind::SetIndex { .. }
+            | InstKind::Tuple { .. }
+            | InstKind::List { .. }
+            | InstKind::Map { .. }
+            | InstKind::Adt { .. }
+            | InstKind::Range { .. }
+            | InstKind::Closure { .. }
+            | InstKind::IsCtor { .. }
+            | InstKind::RecordLit { .. }
+            | InstKind::Record { .. }
+            | InstKind::IsRecord { .. }
+            | InstKind::RecordArity { .. }
+            | InstKind::IsTuple { .. }
+            | InstKind::IsList { .. }
+            | InstKind::Project { .. }
+            | InstKind::IterStart { .. }
+            | InstKind::TyParamCall { .. }
+            | InstKind::TypeLiteral { .. }
+            | InstKind::Deref { .. }
+            | InstKind::IsTryUnwrap { .. }
+            | InstKind::Error { .. } => {}
         }
     }
     // Inputs (captures and params) are defined on entry, never literal-only.
