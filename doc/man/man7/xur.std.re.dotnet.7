@@ -433,6 +433,12 @@ through the same function. Where
 .BR open()
 resolves dependencies from disk, this loads them from anywhere \(em a game
 bundle, an embedded resource, bytes in memory. Returns the module, for chaining.
+While
+.I resolve
+runs, this module's handle reads as an empty module: the module itself is being
+walked, and is back in the handle when
+.B load_dependencies
+returns.
 .TP
 .B find_method(ty: TypeName, name: str) -> Option<MethodEntry>
 The first method named
