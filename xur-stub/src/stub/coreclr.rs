@@ -224,6 +224,15 @@ pub(crate) fn register(registry: &Registry) {
     });
 }
 
+/// How a hook on a method of the attached runtime is entered: a CoreCLR
+/// method is JIT-compiled code that jumps to the detour in cooperative mode.
+fn method_entered_from() -> native_hook::EnteredFrom {
+    match RUNTIME.get().map(hao_runtime::Runtime::backend) {
+        Some(hao_runtime::Backend::CoreClr) => native_hook::EnteredFrom::CoreClrManaged,
+        Some(hao_runtime::Backend::Mono) | None => native_hook::EnteredFrom::Native,
+    }
+}
+
 /// Hooks the method at `method` with its declared `signature`, for good.
 fn hook_method_as(
     method: usize,
@@ -234,8 +243,14 @@ fn hook_method_as(
     if method == 0 {
         return Err(Error::NullPointer);
     }
-    native_hook::declared::hook_method_for_good(method as *mut u8, callback, mode, &signature)
-        .map_err(|e| Error::Clr(format!("hook failed: {e}")))
+    native_hook::declared::hook_method_for_good(
+        method as *mut u8,
+        callback,
+        mode,
+        &signature,
+        method_entered_from(),
+    )
+    .map_err(|e| Error::Clr(format!("hook failed: {e}")))
 }
 
 fn register_runtime(m: &mut ModuleBuilder<'_>) {
@@ -431,6 +446,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                     let mut hook = native_hook::install(
                         p.address as *mut u8,
                         native_hook::HookEntry::Capture(slot),
+                        method_entered_from(),
                     )
                     .map_err(|e| Error::Clr(format!("hook failed: {e}")))?;
                     unsafe { hook.apply_hook() }
@@ -460,6 +476,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                     ptr.method,
                     &callback,
                     native_hook::declared::Mode::Detour,
+                    method_entered_from(),
                 ) {
                     Ok(native_hook::metadata::FromMetadata::Hooked) => return Ok(Value::Unit),
                     Ok(native_hook::metadata::FromMetadata::NoSignature) => {}
@@ -469,8 +486,9 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 {
                     let entry = native_hook::HookEntry::callback(callback)
                         .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
-                    let mut hook = native_hook::install(ptr.address as *mut u8, entry)
-                        .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
+                    let mut hook =
+                        native_hook::install(ptr.address as *mut u8, entry, method_entered_from())
+                            .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
                     unsafe { hook.apply_hook() }
                         .map_err(|e| RuntimeError::new(format!("apply hook failed: {e:?}")))?;
                     hook.leak();
@@ -502,6 +520,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                     ptr.method,
                     &callback,
                     native_hook::declared::Mode::RewriteArgs,
+                    method_entered_from(),
                 ) {
                     Ok(native_hook::metadata::FromMetadata::Hooked) => return Ok(Value::Unit),
                     Ok(native_hook::metadata::FromMetadata::NoSignature) => {}
@@ -511,8 +530,9 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 {
                     let entry = native_hook::HookEntry::rewrite_args(callback)
                         .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
-                    let mut hook = native_hook::install(ptr.address as *mut u8, entry)
-                        .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
+                    let mut hook =
+                        native_hook::install(ptr.address as *mut u8, entry, method_entered_from())
+                            .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
                     unsafe { hook.apply_hook() }
                         .map_err(|e| RuntimeError::new(format!("apply hook failed: {e:?}")))?;
                     hook.leak();

@@ -247,6 +247,7 @@ fn hook_symbol(module: Option<&str>, symbol: &str, detour: Detour) -> Result<Xur
                 module.as_deref(),
                 &symbol,
                 entry,
+                native_hook::EnteredFrom::Native,
             ));
             #[cfg(not(target_arch = "x86_64"))]
             {
@@ -288,7 +289,11 @@ pub(crate) fn register(registry: &Registry) {
                     },
                     |entry| {
                         #[cfg(target_arch = "x86_64")]
-                        return function_hook(native_hook::install(target as *mut u8, entry));
+                        return function_hook(native_hook::install(
+                            target as *mut u8,
+                            entry,
+                            native_hook::EnteredFrom::Native,
+                        ));
                         #[cfg(not(target_arch = "x86_64"))]
                         {
                             let _ = entry;

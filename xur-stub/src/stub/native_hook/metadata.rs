@@ -149,13 +149,14 @@ pub(crate) enum FromMetadata {
 
 /// Hooks the managed method at `address` (if a script resolved it by name,
 /// `method`) for good, with its native signature from metadata, running
-/// `callback` as `mode` says. Fails if the callback's declared parameters
-/// don't fit that signature.
+/// `callback` as `mode` says. `entered_from` is the kind of code the method
+/// is. Fails if the callback's declared parameters don't fit that signature.
 pub(crate) fn hook_for_good(
     address: usize,
     method: Option<&ManagedMethod>,
     callback: &xur_runtime::XurCallback,
     mode: super::declared::Mode,
+    entered_from: super::EnteredFrom,
 ) -> Result<FromMetadata, String> {
     let Some(method) = method else {
         return Ok(FromMetadata::NoSignature);
@@ -170,7 +171,8 @@ pub(crate) fn hook_for_good(
         }
     };
     let hook = super::declared::DeclaredHook::from_signature(callback.clone(), mode, &signature)
-        .map_err(|why| format!("{method}: {why}"))?;
+        .map_err(|why| format!("{method}: {why}"))?
+        .entered_from(entered_from);
     super::declared::apply_for_good(address as *mut u8, hook)?;
     Ok(FromMetadata::Hooked)
 }

@@ -545,8 +545,14 @@ fn hook_method_as(
     if method == 0 {
         return Err(Error::NullPointer);
     }
-    native_hook::declared::hook_method_for_good(method as *mut u8, callback, mode, &signature)
-        .map_err(|e| Error::Clr(format!("hook failed: {e}")))
+    native_hook::declared::hook_method_for_good(
+        method as *mut u8,
+        callback,
+        mode,
+        &signature,
+        native_hook::EnteredFrom::Native,
+    )
+    .map_err(|e| Error::Clr(format!("hook failed: {e}")))
 }
 
 fn install_hook(
@@ -565,7 +571,13 @@ fn install_hook(
     } else {
         native_hook::declared::Mode::Detour
     };
-    match native_hook::metadata::hook_for_good(ptr.address, ptr.method, &callback, mode) {
+    match native_hook::metadata::hook_for_good(
+        ptr.address,
+        ptr.method,
+        &callback,
+        mode,
+        native_hook::EnteredFrom::Native,
+    ) {
         Ok(native_hook::metadata::FromMetadata::Hooked) => return Ok(Value::Unit),
         Ok(native_hook::metadata::FromMetadata::NoSignature) => {}
         Err(e) => return Err(RuntimeError::new(format!("hook failed: {e}"))),
@@ -578,8 +590,12 @@ fn install_hook(
             native_hook::HookEntry::callback(callback)
         }
         .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
-        let mut hook = native_hook::install(ptr.address as *mut u8, entry)
-            .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
+        let mut hook = native_hook::install(
+            ptr.address as *mut u8,
+            entry,
+            native_hook::EnteredFrom::Native,
+        )
+        .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
         unsafe { hook.apply_hook() }
             .map_err(|e| RuntimeError::new(format!("apply hook failed: {e:?}")))?;
         hook.leak();

@@ -241,3 +241,51 @@ fn main() -> str {{
         );
     }
 }
+
+#[cfg(feature = "hao-runtime")]
+mod entered_from_managed_code {
+    use super::super::super::EnteredFrom;
+    use super::super::super::test_scripts::{callback_from_main, load};
+    use super::super::{DeclaredHook, DeclaredTarget, Mode, install};
+    use hooking::native::CallConv;
+    use std::hint::black_box;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use xur_resolve::{IntKind, PrimTy, RtType};
+
+    static RAN_COOPERATIVE: AtomicBool = AtomicBool::new(false);
+
+    // Stands in for a JIT-compiled method. The argument-rewriting detour
+    // calls it from inside its dispatch, so it sees the detour's GC mode.
+    #[inline(never)]
+    extern "C" fn managed_stand_in(value: i64) -> i64 {
+        RAN_COOPERATIVE.store(hao_runtime::gc_mode::is_cooperative(), Ordering::Relaxed);
+        black_box(value * 2)
+    }
+
+    #[test]
+    fn a_hook_on_coreclr_code_runs_its_detour_marked_cooperative() {
+        let vm = load("fn main() -> fn(i64) -> i64 { |value| value + 1 }");
+        let int = RtType::Prim(PrimTy::Int(IntKind::I64));
+        let hook = DeclaredHook::new(
+            callback_from_main(&vm),
+            Mode::RewriteArgs,
+            std::slice::from_ref(&int),
+            &int,
+            CallConv::default(),
+        )
+        .unwrap()
+        .entered_from(EnteredFrom::CoreClrManaged);
+        let target = managed_stand_in as *const () as *mut u8;
+        let mut hook = install(DeclaredTarget::Address(target), hook).unwrap();
+        // SAFETY: the hook's signature is `managed_stand_in`'s.
+        unsafe { hook.apply_hook() }.unwrap();
+
+        let call: extern "C" fn(i64) -> i64 = black_box(managed_stand_in);
+        assert_eq!(call(20), 42);
+        assert!(RAN_COOPERATIVE.load(Ordering::Relaxed));
+        // The mark ended with the detour.
+        assert!(!hao_runtime::gc_mode::is_cooperative());
+        // SAFETY: no call of the target is running.
+        unsafe { hook.remove_hook() }.unwrap();
+    }
+}

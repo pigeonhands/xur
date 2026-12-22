@@ -14,6 +14,7 @@
 //! signature instead, and is a native hook: see [`declared`].
 
 pub(crate) mod declared;
+mod entered_from;
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 pub(crate) mod metadata;
 #[cfg(test)]
@@ -26,6 +27,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use xur_runtime::convert::ConvertCx;
 use xur_runtime::{Value, XurCallback};
+
+pub(crate) use entered_from::EnteredFrom;
 
 // Managed-object and System.Decimal marshalling is only meaningful for the
 // CoreCLR method hooks (`hao-runtime` feature); the generic address/symbol hooks
@@ -360,12 +363,14 @@ fn to_outcome(result: Value, lang: &xur_resolve::LangItems) -> hooking::Outcome 
 }
 
 /// Installs a signature-aware save-registers hook on `target`, running `entry`
-/// for every call. The returned hook owns the entry; it must be applied with
-/// `apply_hook()` and kept alive (or leaked, to keep it for good).
+/// for every call, which `entered_from` says how to enter. The returned hook
+/// owns the entry; it must be applied with `apply_hook()` and kept alive (or
+/// leaked, to keep it for good).
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn install(
     target: *mut u8,
     entry: HookEntry,
+    entered_from: EnteredFrom,
 ) -> Result<hooking::SavedRegisterHook<'static>, String> {
     let signature = entry.signature();
     let target = code_address(target)?;
@@ -374,7 +379,9 @@ pub(crate) fn install(
     unsafe {
         hooking::HookBuilder::at(target)
             .with_writer(hook_writer())
-            .detour_save_registers_call(signature, move |call| dispatch(&entry, call))
+            .detour_save_registers_call(signature, move |call| {
+                entered_from.run(|| dispatch(&entry, call))
+            })
     }
     .map_err(|e| format!("{e}"))
 }
@@ -386,6 +393,7 @@ pub(crate) fn install_by_name(
     module: Option<&std::ffi::CStr>,
     symbol: &std::ffi::CStr,
     entry: HookEntry,
+    entered_from: EnteredFrom,
 ) -> Result<hooking::SavedRegisterHook<'static>, String> {
     let signature = entry.signature();
     // SAFETY: the caller vouches that `symbol` names a function whose
@@ -393,7 +401,9 @@ pub(crate) fn install_by_name(
     unsafe {
         hooking::HookBuilder::symbol(module, symbol)
             .with_writer(hook_writer())
-            .detour_save_registers_call(signature, move |call| dispatch(&entry, call))
+            .detour_save_registers_call(signature, move |call| {
+                entered_from.run(|| dispatch(&entry, call))
+            })
     }
     .map_err(|e| format!("{e}"))
 }

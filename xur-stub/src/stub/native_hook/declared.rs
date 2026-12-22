@@ -17,6 +17,7 @@ use xur_resolve::{FloatKind, IntKind, PrimTy, RtType};
 use xur_runtime::convert::ConvertCx;
 use xur_runtime::{FloatValue, IntValue, Value as XurValue, XurCallback};
 
+use super::EnteredFrom;
 use super::value_types::{self, ValueType};
 
 /// What the detour does with each call.
@@ -310,6 +311,7 @@ pub(crate) struct DeclaredHook {
     params: Vec<Param>,
     ret: Param,
     conv: CallConv,
+    entered_from: EnteredFrom,
 }
 
 impl DeclaredHook {
@@ -359,6 +361,7 @@ impl DeclaredHook {
             params: declared,
             ret,
             conv,
+            entered_from: EnteredFrom::Native,
         })
     }
 
@@ -405,7 +408,16 @@ impl DeclaredHook {
             params,
             ret,
             conv: signature.conv(),
+            entered_from: EnteredFrom::Native,
         })
+    }
+
+    /// This hook, for a target whose code enters the detour as
+    /// `entered_from` says (native code unless set).
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    pub(crate) fn entered_from(mut self, entered_from: EnteredFrom) -> Self {
+        self.entered_from = entered_from;
+        self
     }
 
     /// The native signature the hook reads each call through.
@@ -513,20 +525,24 @@ pub(crate) fn install(
     unsafe {
         builder
             .with_writer(super::hook_writer())
-            .detour_native(signature, move |call| hook.dispatch(call))
+            .detour_native(signature, move |call| {
+                hook.entered_from.run(|| hook.dispatch(call))
+            })
     }
     .map_err(|e| e.to_string())
 }
 
 /// Installs and applies, for good, a hook on the managed method at
 /// `method`, of the signature `signature` in the host's convention: what a
-/// method pointer's `hook_as` and `hook_args_as` do.
+/// method pointer's `hook_as` and `hook_args_as` do. `entered_from` is the
+/// kind of code the method is.
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 pub(crate) fn hook_method_for_good(
     method: *mut u8,
     callback: XurCallback,
     mode: Mode,
     signature: &xur_std::native::FnSig,
+    entered_from: EnteredFrom,
 ) -> Result<(), String> {
     let hook = DeclaredHook::new(
         callback,
@@ -534,7 +550,8 @@ pub(crate) fn hook_method_for_good(
         &signature.params,
         &signature.ret,
         CallConv::default(),
-    )?;
+    )?
+    .entered_from(entered_from);
     apply_for_good(method, hook)
 }
 
