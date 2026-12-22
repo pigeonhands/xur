@@ -934,9 +934,15 @@ with branch targets written as labels, and one
 line per exception handler.
 .TP
 .B instructions() -> list<str>
-The instructions as text, such as
-.BR \(dqIL_0005:\ call\ System.Console::WriteLine\(dq ,
-labelled by byte offset.
+The instructions as the body holds them, each as a line of the listing
+.B disassemble
+gives, such as
+.BR \(dqIL_0005:\ call\ void\ System.Console::WriteLine(string)\(dq :
+labelled by byte offset, a field or method written with its signature, a
+string escaped, a branch target written as the label of its instruction.
+.B disassemble
+lists the code as it is written to a module, so a short form that does not
+fit appears there in its long form; here it appears as held.
 .TP
 .B list() -> list<Instruction>
 Every instruction as a record:
@@ -951,7 +957,8 @@ take),
 (bytes),
 .BR opcode ,
 .B operand
-(text),
+(its text in the listing, without the mnemonic; empty when the opcode takes
+none),
 .B token
 (a member or type operand's metadata token) and
 .B target

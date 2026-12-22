@@ -588,7 +588,9 @@ for one opcode, the later call wins.
 .B depth() -> i64
 .TQ
 .B pc() -> i64
-The opcode's mnemonic and operand text, how deep in calls (0 at the top), and
+The opcode's mnemonic and operand text (as a body's
+.B instructions
+write it), how deep in calls (0 at the top), and
 this instruction's index in its body.
 .TP
 .B args() -> [Value]
@@ -646,7 +648,10 @@ edits \(em a decorator that observes then delegates).
 The method
 .RB ( Ns.Type::Method ),
 how deep in calls (0 for the method the run started with), the instruction's
-index in its body and IL offset, and its opcode and operand as text.
+index in its body and IL offset, and its opcode and operand as text (as a
+body's
+.B instructions
+write them).
 .TP
 .B args() -> [Value]
 .TQ

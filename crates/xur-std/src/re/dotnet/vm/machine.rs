@@ -143,7 +143,7 @@ fn run_override(
     let offsets = instruction_offsets(ctx.code);
     let state = OpState {
         opcode: insn.opcode.name().to_owned(),
-        operand: super::super::body::operand_text(&insn.operand, &offsets),
+        operand: super::super::body::operand_text(insn, &offsets),
         depth: ctx.depth as i64,
         pc: ctx.pc as i64,
         args: emu.args().iter().cloned().map(project).collect(),

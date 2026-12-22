@@ -97,7 +97,7 @@ fn re_dotnet_vm_debug_example_runs() {
   IL_3 stloc.0  stack [Value::I32(12)]
   IL_4 ldloc.0  stack []
   IL_5 ldc.i4.2  stack [Value::I32(12)]
-  IL_6 call VmDebug.Shapes::Square  stack [Value::I32(12), Value::I32(2)]
+  IL_6 call int32 VmDebug.Shapes::Square(int32)  stack [Value::I32(12), Value::I32(2)]
     IL_0 ldarg.0  stack []
     IL_1 ldarg.0  stack [Value::I32(2)]
     IL_2 mul  stack [Value::I32(2), Value::I32(2)]

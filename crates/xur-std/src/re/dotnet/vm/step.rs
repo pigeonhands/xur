@@ -72,7 +72,7 @@ impl DebugHook for Stepper<'_> {
             index: frame.pc as i64,
             offset: i64::from(offsets.get(frame.pc).copied().unwrap_or(0)),
             opcode: insn.opcode.to_string(),
-            operand: super::super::body::operand_text(&insn.operand, &offsets),
+            operand: super::super::body::operand_text(insn, &offsets),
             args: frame.emu.args().iter().cloned().map(project).collect(),
             locals: frame.emu.locals().iter().cloned().map(project).collect(),
             stack: frame.emu.stack.iter().cloned().map(project).collect(),

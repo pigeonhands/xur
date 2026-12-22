@@ -139,68 +139,58 @@ pub fn member_token(token_: &MemberToken) -> i64 {
     }
 }
 
-/// A member operand's name: `Ns.Type::Member`.
-fn member_name(token_: &MemberToken) -> String {
-    match token_ {
-        MemberToken::Method(m) => {
-            let g = m.get();
-            let ty = g
-                .declaring_type
-                .upgrade()
-                .map(|t| t.get().full_name())
-                .unwrap_or_default();
-            format!("{ty}::{}", g.name)
-        }
-        MemberToken::Field(f) => {
-            let g = f.get();
-            let ty = g
-                .declaring_type
-                .upgrade()
-                .map(|t| t.get().full_name())
-                .unwrap_or_default();
-            format!("{ty}::{}", g.name)
-        }
-        MemberToken::MemberRef(mr) => {
-            let g = mr.get();
-            let class = g
-                .parent
-                .as_type()
-                .map(|t| t.full_name())
-                .unwrap_or_default();
-            format!("{class}::{}", g.name)
-        }
-        MemberToken::TypeDef(t) => t.get().full_name(),
-        MemberToken::TypeRef(t) => t.get().full_name(),
-        MemberToken::TypeSpec(_) => "<typespec>".into(),
-        MemberToken::MethodSpec(s) => s.get().method.name().to_string(),
+/// The label of instruction `index`, as a listing writes it: its byte
+/// offset, or `IL_????` for an index past the body.
+fn label(offsets: &[u32], index: usize) -> String {
+    match offsets.get(index) {
+        Some(offset) => format!("IL_{offset:04x}"),
+        None => "IL_????".to_owned(),
     }
 }
 
-fn label(offsets: &[u32], index: usize) -> String {
-    format!("IL_{:04x}", offsets.get(index).copied().unwrap_or(0))
-}
-
-/// The operand of `instr` as text, branch targets as byte offsets.
-pub(super) fn operand_text(op: &Operand, offsets: &[u32]) -> String {
-    match op {
-        Operand::None => String::new(),
-        Operand::Int32(v) => v.to_string(),
-        Operand::Int64(v) => v.to_string(),
-        Operand::Float32(v) => v.to_string(),
-        Operand::Float64(v) => v.to_string(),
-        Operand::Target(l) => label(offsets, l.0),
+/// The operand of `instruction` as the body's listing writes it.
+///
+/// The text is the instruction's own `Display` without its mnemonic, except
+/// for a branch: a lone instruction names its target by index (`@7`), and
+/// here the target is the `IL_xxxx` label of that instruction, from
+/// `offsets`.
+pub(super) fn operand_text(instruction: &Instruction, offsets: &[u32]) -> String {
+    match &instruction.operand {
+        Operand::Target(target) => label(offsets, target.0),
         Operand::Switch(targets) => {
             let labels: Vec<String> = targets.iter().map(|l| label(offsets, l.0)).collect();
             format!("({})", labels.join(", "))
         }
-        Operand::Local(idx) => format!("V_{idx}"),
-        Operand::Arg(idx) => format!("A_{idx}"),
-        Operand::String(s) => format!("\"{s}\""),
-        // A user string that isn't valid UTF-16, shown with the bad units replaced.
-        Operand::RawString(units) => format!("\"{}\"", String::from_utf16_lossy(units)),
-        Operand::Sig(_) => "<sig>".into(),
-        Operand::Token(t) => member_name(t),
+        Operand::None
+        | Operand::Int32(_)
+        | Operand::Int64(_)
+        | Operand::Float32(_)
+        | Operand::Float64(_)
+        | Operand::Local(_)
+        | Operand::Arg(_)
+        | Operand::Token(_)
+        | Operand::String(_)
+        | Operand::RawString(_)
+        | Operand::Sig(_) => {
+            let text = instruction.to_string();
+            let operand = text
+                .strip_prefix(instruction.opcode.name())
+                .unwrap_or(&text);
+            operand.trim_start().to_owned()
+        }
     }
+}
+
+/// `instruction` as one line of the body's listing: `IL_xxxx: mnemonic
+/// operand`.
+fn instruction_line(instruction: &Instruction, offsets: &[u32], index: usize) -> String {
+    let mut line = format!("{}: {}", label(offsets, index), instruction.opcode.name());
+    let operand = operand_text(instruction, offsets);
+    if !operand.is_empty() {
+        line.push(' ');
+        line.push_str(&operand);
+    }
+    line
 }
 
 pub(super) fn info(
@@ -213,7 +203,7 @@ pub(super) fn info(
         index: index as i64,
         offset: i64::from(offsets[index]),
         opcode: instr.opcode.to_string(),
-        operand: operand_text(&instr.operand, offsets),
+        operand: operand_text(instr, offsets),
         token: match &instr.operand {
             Operand::Token(t) => Some(member_token(t)),
             _ => None,
@@ -369,23 +359,18 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     dotnet
         .ty_named::<DotnetMethodBody>("MethodBody")
         .method("size", |b: &DotnetMethodBody| b.0.instructions.len() as i64)
-        // `IL_xxxx: opcode operand`, one line per instruction.
         // The whole body as one listing: `.maxstack`, the `.locals`, each
         // instruction as `IL_xxxx: mnemonic operand`, and a `.try` line per
         // exception handler.
         .method("disassemble", |b: &DotnetMethodBody| b.0.disassemble())
+        // `IL_xxxx: mnemonic operand`, one line per instruction as the body
+        // holds it, in the listing's text.
         .method("instructions", |b: &DotnetMethodBody| -> Vec<String> {
             let offsets = b.offsets();
-            (0..b.0.instructions.len())
-                .filter_map(|i| info(&b.0, &offsets, i))
-                .map(|i| {
-                    let label = format!("IL_{:04x}", i.offset);
-                    if i.operand.is_empty() {
-                        format!("{label}: {}", i.opcode)
-                    } else {
-                        format!("{label}: {} {}", i.opcode, i.operand)
-                    }
-                })
+            b.0.instructions
+                .iter()
+                .enumerate()
+                .map(|(index, instruction)| instruction_line(instruction, &offsets, index))
                 .collect()
         })
         .named_method(

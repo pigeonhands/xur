@@ -488,3 +488,54 @@ fn main() {
     .unwrap();
     assert_eq!(printed, "System.AttributeTargets 5\n");
 }
+
+#[test]
+fn instruction_text_is_the_text_of_the_disassembly() {
+    let printed = common::output(
+        r#"use std::io;
+use std::re::dotnet;
+use std::re::dotnet::OpCode;
+use std::re::dotnet::ConsoleMethod;
+fn main() -> Result<()> {
+    let module = dotnet::new("App");
+    let write_line = module.import_well_known_method(ConsoleMethod::WriteLineStr)?;
+    let e = dotnet::il::emitter();
+    let done = e.label();
+    e.ldarg(0);
+    e.branch(OpCode::Brfalse_S, done);
+    e.ldstr("a \"quoted\" word");
+    e.call(write_line);
+    e.ldc_r8(1.0);
+    e.pop();
+    e.mark(done);
+    e.ret();
+    let body = e.finish();
+    // The listing's instruction lines are the body's instructions.
+    let listed = body.disassemble().trim().split("\n");
+    let lines = body.instructions();
+    io::println("{}", listed.slice(listed.len() - lines.len(), listed.len()) == lines);
+    for line in lines { io::println("{}", line); }
+    for instruction in body.list() { io::println("[{}] [{}]", instruction.opcode, instruction.operand); }
+    Ok(())
+}"#,
+    );
+    assert_eq!(
+        printed,
+        r#"true
+IL_0000: ldarg.0
+IL_0001: brfalse.s IL_0017
+IL_0003: ldstr "a \"quoted\" word"
+IL_0008: call void System.Console::WriteLine(string)
+IL_000d: ldc.r8 1.0
+IL_0016: pop
+IL_0017: ret
+[ldarg.0] []
+[brfalse.s] [IL_0017]
+[ldstr] ["a \"quoted\" word"]
+[call] [void System.Console::WriteLine(string)]
+[ldc.r8] [1.0]
+[pop] []
+[ret] []
+"#
+    );
+}

@@ -796,7 +796,7 @@ mod tests {
         assert!(out.ok, "{}{:?}", out.stderr, out.diagnostics);
         assert_eq!(
             out.stdout,
-            "System.Console::WriteLine\ncalls 1\n5 2\n10 ldstr \"hi\"\nIL_0005: call System.Console::WriteLine\n0x6000001\n"
+            "System.Console::WriteLine\ncalls 1\n5 2\n10 ldstr \"hi\"\nIL_0005: call void System.Console::WriteLine(string)\n0x6000001\n"
         );
     }
 
