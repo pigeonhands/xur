@@ -68,8 +68,14 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
                 // SAFETY: `native` is the UFunction's native function, and
                 // the script vouches that the detour address is a
                 // function of the same signature.
-                let mut hook = unsafe { hooking::Hook::create(native, detour) }
-                    .map_err(|e| Error::Hook(e.to_string()))?;
+                let mut hook = unsafe {
+                    hooking::HookBuilder::at(native)
+                        .with_writer(crate::stub::native_hook::hook_writer())
+                        .detour_raw(detour)
+                }
+                .map_err(|e| Error::Hook(e.to_string()))?;
+                // SAFETY: as above; the hook's code is never freed (it is
+                // leaked below), so a call running it stays valid.
                 unsafe { hook.apply_hook() }.map_err(|e| Error::Hook(e.to_string()))?;
                 let original = hook.original_function().as_ptr() as usize;
                 hook.leak();

@@ -238,8 +238,12 @@ fn hook_symbol(module: Option<&str>, symbol: &str, detour: Detour) -> Result<Xur
         |address| {
             // SAFETY: the script vouches that the symbol names a function
             // and that the detour address is one of the same signature.
-            unsafe { hooking::Hook::create_by_name(module.as_deref(), &symbol, address) }
-                .map_err(|e| e.to_string())
+            unsafe {
+                hooking::HookBuilder::symbol(module.as_deref(), &symbol)
+                    .with_writer(native_hook::hook_writer())
+                    .detour_raw(address)
+            }
+            .map_err(|e| e.to_string())
         },
         |entry| {
             #[cfg(target_arch = "x86_64")]
@@ -285,7 +289,12 @@ pub(crate) fn register(registry: &Registry) {
                         // SAFETY: the script vouches that `target` is the
                         // start of a function and that the detour address
                         // is one of the same signature.
-                        unsafe { hooking::Hook::create(target, address) }.map_err(|e| e.to_string())
+                        unsafe {
+                            hooking::HookBuilder::at(target)
+                                .with_writer(native_hook::hook_writer())
+                                .detour_raw(address)
+                        }
+                        .map_err(|e| e.to_string())
                     },
                     |entry| {
                         #[cfg(target_arch = "x86_64")]
@@ -458,4 +467,44 @@ pub(crate) fn register(registry: &Registry) {
             g.hook.clone()
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::native_hook::test_scripts::{load, run_main};
+    use std::hint::black_box;
+
+    #[inline(never)]
+    extern "C" fn doubled(value: i64) -> i64 {
+        black_box(value.wrapping_mul(2).wrapping_add(black_box(0)))
+    }
+
+    #[inline(never)]
+    extern "C" fn tripled(value: i64) -> i64 {
+        black_box(value.wrapping_mul(3).wrapping_add(black_box(0)))
+    }
+
+    #[test]
+    fn a_detour_to_an_address_is_applied_and_outlives_its_handle() {
+        let target = doubled as *const () as usize;
+        let detour = tripled as *const () as usize;
+        let vm = load(&format!(
+            r#"
+use std::stub::hooking;
+
+fn main() -> hooking::Hook {{
+    let hook = hooking::create({target}, {detour}).unwrap();
+    hook.apply().unwrap();
+    hook
+}}
+"#
+        ));
+        let call: extern "C" fn(i64) -> i64 = black_box(doubled);
+        assert_eq!(call(black_box(7)), 14);
+        let hook = run_main(&vm);
+        assert_eq!(call(black_box(7)), 21);
+        // The script's handle going away leaves the hook applied.
+        drop(hook);
+        assert_eq!(call(black_box(7)), 21);
+    }
 }

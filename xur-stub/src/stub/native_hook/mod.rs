@@ -275,7 +275,10 @@ fn marshal_out(
     }
 }
 
-fn hook_writer() -> hooking::HookWriter<'static> {
+/// The writer every stub hook is made with: it patches the target's own
+/// pages in place, so all the stub's hooks on a function go through one
+/// patcher.
+pub(crate) fn hook_writer() -> hooking::HookWriter<'static> {
     hooking::HookWriter::in_place()
 }
 
