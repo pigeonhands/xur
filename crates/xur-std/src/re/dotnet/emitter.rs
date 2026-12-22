@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{OneOf, Raise, RuntimeError, XurStr, one_of};
+use xur_runtime::{OneOf, Raise, RuntimeError, XurStr, lock, one_of};
 
 use hao::dotnet::il::{
     Document, Instruction, MemberToken, MethodBody, OpCode, Operand, SourceSpan,
@@ -29,10 +29,21 @@ impl FieldArg {
     }
 }
 
-macro_rules! emit {
-    ($e:expr) => {
-        $e.0.lock().unwrap().as_mut().expect("emitter finished")
-    };
+/// Runs `step` on the emitter under construction. An emitter that was
+/// already finished has no body left to add to, which is the script's error.
+fn with_emitter<R>(
+    emitter: &DotnetEmitter,
+    step: impl FnOnce(&mut hao::dotnet::il::Emitter) -> R,
+) -> RunResult<R> {
+    match lock(&emitter.0).as_mut() {
+        Some(emitter) => Ok(step(emitter)),
+        None => Err(RuntimeError::new("the emitter is already finished")),
+    }
+}
+
+/// `with_emitter` for the steps that only append to the body.
+fn emit(emitter: &DotnetEmitter, step: impl FnOnce(&mut hao::dotnet::il::Emitter)) -> Raise<()> {
+    Raise(with_emitter(emitter, step))
 }
 
 pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
@@ -43,55 +54,71 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
 
     il.ty_named::<DotnetEmitter>("Emitter")
         .named_method("ldstr", &["s"], |e: &DotnetEmitter, s: String| {
-            emit!(e).ldstr(&s);
+            emit(e, |emitter| {
+                emitter.ldstr(&s);
+            })
         })
         .named_method(
             "call",
             &["token"],
             |e: &DotnetEmitter, token: DotnetToken| {
-                emit!(e).call(token.0);
+                emit(e, |emitter| {
+                    emitter.call(token.0);
+                })
             },
         )
         .named_method(
             "callvirt",
             &["token"],
             |e: &DotnetEmitter, token: DotnetToken| {
-                emit!(e).callvirt(token.0);
+                emit(e, |emitter| {
+                    emitter.callvirt(token.0);
+                })
             },
         )
         .named_method(
             "newobj",
             &["token"],
             |e: &DotnetEmitter, token: DotnetToken| {
-                emit!(e).newobj(token.0);
+                emit(e, |emitter| {
+                    emitter.newobj(token.0);
+                })
             },
         )
         .named_method(
             "ldfld",
             &["field"],
             |e: &DotnetEmitter, field: OneOf<FieldArg>| {
-                emit!(e).ldfld(field.0.token());
+                emit(e, |emitter| {
+                    emitter.ldfld(field.0.token());
+                })
             },
         )
         .named_method(
             "stfld",
             &["field"],
             |e: &DotnetEmitter, field: OneOf<FieldArg>| {
-                emit!(e).stfld(field.0.token());
+                emit(e, |emitter| {
+                    emitter.stfld(field.0.token());
+                })
             },
         )
         .named_method(
             "ldsfld",
             &["field"],
             |e: &DotnetEmitter, field: OneOf<FieldArg>| {
-                emit!(e).ldsfld(field.0.token());
+                emit(e, |emitter| {
+                    emitter.ldsfld(field.0.token());
+                })
             },
         )
         .named_method(
             "stsfld",
             &["field"],
             |e: &DotnetEmitter, field: OneOf<FieldArg>| {
-                emit!(e).stsfld(field.0.token());
+                emit(e, |emitter| {
+                    emitter.stsfld(field.0.token());
+                })
             },
         )
         // Any opcode without an operand, as the reflected `dotnet::OpCode`:
@@ -107,51 +134,80 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                         op.name()
                     ))));
                 }
-                emit!(e).op(op);
-                Raise(Ok(()))
+                emit(e, |emitter| {
+                    emitter.op(op);
+                })
             },
         )
-        .named_method("ldc_i4", &["v"], |e: &DotnetEmitter, v: i64| {
-            emit!(e).ldc_i4(v as i32);
+        .named_method("ldc_i4", &["v"], |e: &DotnetEmitter, v: i64| -> Raise<()> {
+            Raise(
+                i32::try_from(v)
+                    .map_err(|_| {
+                        RuntimeError::new(format!("{v} does not fit `ldc.i4` (use ldc_i8)"))
+                    })
+                    .and_then(|v| {
+                        with_emitter(e, |emitter| {
+                            emitter.ldc_i4(v);
+                        })
+                    }),
+            )
         })
         .named_method("ldarg", &["i"], |e: &DotnetEmitter, i: i64| -> Raise<()> {
-            Raise(index("argument", i).map(|i| {
-                emit!(e).ldarg(i);
+            Raise(index("argument", i).and_then(|i| {
+                with_emitter(e, |emitter| {
+                    emitter.ldarg(i);
+                })
             }))
         })
         .named_method(
             "declare_local",
             &["ty"],
-            |e: &DotnetEmitter, ty: DotnetTypeSig| -> i64 {
-                i64::from(emit!(e).declare_local(ty.0))
+            |e: &DotnetEmitter, ty: DotnetTypeSig| -> Raise<i64> {
+                Raise(with_emitter(e, |emitter| {
+                    i64::from(emitter.declare_local(ty.0))
+                }))
             },
         )
         .named_method("ldloc", &["i"], |e: &DotnetEmitter, i: i64| -> Raise<()> {
-            Raise(index("local", i).map(|i| {
-                emit!(e).ldloc(i);
+            Raise(index("local", i).and_then(|i| {
+                with_emitter(e, |emitter| {
+                    emitter.ldloc(i);
+                })
             }))
         })
         .named_method("stloc", &["i"], |e: &DotnetEmitter, i: i64| -> Raise<()> {
-            Raise(index("local", i).map(|i| {
-                emit!(e).stloc(i);
+            Raise(index("local", i).and_then(|i| {
+                with_emitter(e, |emitter| {
+                    emitter.stloc(i);
+                })
             }))
         })
         .named_method("ldloca", &["i"], |e: &DotnetEmitter, i: i64| -> Raise<()> {
-            Raise(index("local", i).map(|i| {
-                emit!(e).ldloca(i);
+            Raise(index("local", i).and_then(|i| {
+                with_emitter(e, |emitter| {
+                    emitter.ldloca(i);
+                })
             }))
         })
         .method("ret", |e: &DotnetEmitter| {
-            emit!(e).ret();
+            emit(e, |emitter| {
+                emitter.ret();
+            })
         })
         .method("pop", |e: &DotnetEmitter| {
-            emit!(e).pop();
+            emit(e, |emitter| {
+                emitter.pop();
+            })
         })
         .method("dup", |e: &DotnetEmitter| {
-            emit!(e).dup();
+            emit(e, |emitter| {
+                emitter.dup();
+            })
         })
         .method("ldnull", |e: &DotnetEmitter| {
-            emit!(e).ldnull();
+            emit(e, |emitter| {
+                emitter.ldnull();
+            })
         })
         // --- Portable PDB debug info ---
         //
@@ -164,26 +220,32 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "set_document",
             &["doc"],
             |e: &DotnetEmitter, doc: Document| {
-                emit!(e).set_document(doc);
+                emit(e, |emitter| {
+                    emitter.set_document(doc);
+                })
             },
         )
         .named_method(
             "sequence_point",
             &["span"],
             |e: &DotnetEmitter, span: SourceSpan| {
-                emit!(e).sequence_point(span);
+                emit(e, |emitter| {
+                    emitter.sequence_point(span);
+                })
             },
         )
         .method("hidden_sequence_point", |e: &DotnetEmitter| {
-            emit!(e).hidden_sequence_point();
+            emit(e, |emitter| {
+                emitter.hidden_sequence_point();
+            })
         })
         .method("finish", |e: &DotnetEmitter| -> Raise<DotnetMethodBody> {
-            Raise(match e.0.lock().unwrap().take() {
+            Raise(match lock(&e.0).take() {
                 Some(emitter) => {
                     let body = emitter.finish();
                     check_locals(&body).map(|()| DotnetMethodBody(body))
                 }
-                None => Err(RuntimeError::new("emitter already finished")),
+                None => Err(RuntimeError::new("the emitter is already finished")),
             })
         });
 
