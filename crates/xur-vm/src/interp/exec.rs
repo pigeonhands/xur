@@ -234,16 +234,21 @@ impl Interp<'_> {
                 } else {
                     match type_arg.and_then(|t| t.def) {
                         Some(ty_def) => {
-                            let program = self.shared.program();
-                            let resolutions = program.resolutions();
-                            let callee = match resolutions.assoc_fn(ty_def, *method) {
-                                Some(Res::Def(DefKind::Fn, def)) => Value::Fn(def),
-                                Some(Res::Def(DefKind::NativeFn(id), _)) => Value::NativeFn(id),
-                                _ => {
-                                    let ty_name = resolutions.def_path(ty_def);
-                                    return Err(RuntimeError::new(format!(
-                                        "no function `{method}` on `{ty_name}`",
-                                    )));
+                            // The program is read only to find the callee:
+                            // the call itself may import a module, which
+                            // writes it.
+                            let callee = {
+                                let program = self.shared.program();
+                                let resolutions = program.resolutions();
+                                match resolutions.assoc_fn(ty_def, *method) {
+                                    Some(Res::Def(DefKind::Fn, def)) => Value::Fn(def),
+                                    Some(Res::Def(DefKind::NativeFn(id), _)) => Value::NativeFn(id),
+                                    _ => {
+                                        let ty_name = resolutions.def_path(ty_def);
+                                        return Err(RuntimeError::new(format!(
+                                            "no function `{method}` on `{ty_name}`",
+                                        )));
+                                    }
                                 }
                             };
                             self.call_value(&callee, &args, Vec::new(), span)?

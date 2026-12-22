@@ -39,3 +39,23 @@ fn a_directory_is_imported_through_the_programs_loader() {
     ];
     assert_eq!(run_files(&files).unwrap(), "7 7\n");
 }
+
+#[test]
+fn a_type_parameter_call_can_import() {
+    let files = [
+        (
+            "main.xur",
+            r#"struct Plugin {}
+            impl Plugin {
+                fn load() -> i64 {
+                    let name = "other.xur";
+                    std::import(name).value()
+                }
+            }
+            fn load<T>() -> i64 { T::load() }
+            fn main() { std::io::println("{}", load::<Plugin>()); }"#,
+        ),
+        ("other.xur", "pub fn value() -> i64 { 7 }"),
+    ];
+    assert_eq!(run_files(&files).unwrap(), "7\n");
+}
