@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
-use xur::span::FileLoader;
+use xur::span::{DirEntry, FileLoader};
 
 /// A filesystem shared by the session, the running program and its loader.
 #[derive(Clone, Default)]
@@ -242,6 +242,27 @@ impl FileLoader for SharedFs {
     fn read_file(&self, path: &Path) -> io::Result<String> {
         self.lock().read_to_string(&path.to_string_lossy())
     }
+
+    fn is_file(&self, path: &Path) -> bool {
+        self.lock().is_file(&path.to_string_lossy())
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        self.lock().is_dir(&path.to_string_lossy())
+    }
+
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        let fs = self.lock();
+        let dir = normalize(&path.to_string_lossy());
+        let names = fs.read_dir(&dir)?;
+        Ok(names
+            .into_iter()
+            .map(|name| {
+                let is_dir = fs.is_dir(&format!("{dir}/{name}"));
+                DirEntry { name, is_dir }
+            })
+            .collect())
+    }
 }
 
 #[cfg(test)]
@@ -311,6 +332,36 @@ mod tests {
             fs.read_dir("/nope").unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
+    }
+
+    #[test]
+    fn the_loader_probes_the_shared_filesystem() {
+        let fs = SharedFs::default();
+        fs.lock().put("/main.xur", vec![]);
+        fs.lock().put("/plugins/first/lib.xur", vec![]);
+        fs.lock().create_dir_all("/empty").unwrap();
+        let loader: &dyn FileLoader = &fs;
+        assert!(loader.is_file(Path::new("/main.xur")));
+        assert!(!loader.is_file(Path::new("/plugins")));
+        assert!(loader.is_dir(Path::new("plugins/first")));
+        assert!(!loader.is_dir(Path::new("/main.xur")));
+        let entry = |name: &str, is_dir| DirEntry {
+            name: name.to_owned(),
+            is_dir,
+        };
+        assert_eq!(
+            loader.read_dir(Path::new("/")).unwrap(),
+            [
+                entry("empty", true),
+                entry("main.xur", false),
+                entry("plugins", true)
+            ]
+        );
+        assert_eq!(
+            loader.read_dir(Path::new("plugins/first")).unwrap(),
+            [entry("lib.xur", false)]
+        );
+        assert!(loader.read_dir(Path::new("/nope")).is_err());
     }
 
     #[test]

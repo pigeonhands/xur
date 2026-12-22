@@ -9,7 +9,7 @@ mod source_map;
 mod span;
 mod symbol;
 
-pub use file_loader::{FileLoader, MemoryFileLoader, OverlayFileLoader, RealFileLoader};
+pub use file_loader::{DirEntry, FileLoader, MemoryFileLoader, OverlayFileLoader, RealFileLoader};
 pub use source_map::{LineCol, SourceFile, SourceMap};
 pub use span::Span;
 pub use symbol::{Ident, SpecialIdent, Symbol};
