@@ -21,6 +21,12 @@ pub trait Describe {
 /// A [`Value`] passed through unchanged, described as `D`.
 pub struct Dyn<D>(pub Value, PhantomData<fn() -> D>);
 
+impl<D> std::fmt::Debug for Dyn<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Dyn").field(&self.0).finish()
+    }
+}
+
 impl<D> Dyn<D> {
     pub fn new(value: Value) -> Self {
         Self(value, PhantomData)
@@ -54,6 +60,7 @@ pub mod desc {
     macro_rules! params {
         ($($name:ident: $doc:literal),*) => {$(
             #[doc = $doc]
+            #[derive(Debug)]
             pub struct $name;
             impl Describe for $name {
                 fn type_desc() -> TypeDesc {
@@ -70,6 +77,7 @@ pub mod desc {
     }
 
     /// Any value.
+    #[derive(Debug)]
     pub struct Any;
     impl Describe for Any {
         fn type_desc() -> TypeDesc {
@@ -78,6 +86,7 @@ pub mod desc {
     }
 
     /// An integer or a float.
+    #[derive(Debug)]
     pub struct Number;
     impl Describe for Number {
         fn type_desc() -> TypeDesc {
@@ -86,6 +95,7 @@ pub mod desc {
     }
 
     /// `list<D>`.
+    #[derive(Debug)]
     pub struct ListOf<D>(PhantomData<fn() -> D>);
     impl<D: Describe> Describe for ListOf<D> {
         fn type_desc() -> TypeDesc {
@@ -94,6 +104,7 @@ pub mod desc {
     }
 
     /// `map<K, V>`.
+    #[derive(Debug)]
     pub struct MapOf<K, V>(PhantomData<fn() -> (K, V)>);
     impl<K: Describe, V: Describe> Describe for MapOf<K, V> {
         fn type_desc() -> TypeDesc {
@@ -102,6 +113,7 @@ pub mod desc {
     }
 
     /// `(A, B)`.
+    #[derive(Debug)]
     pub struct Tuple2<A, B>(PhantomData<fn() -> (A, B)>);
     impl<A: Describe, B: Describe> Describe for Tuple2<A, B> {
         fn type_desc() -> TypeDesc {
@@ -110,6 +122,7 @@ pub mod desc {
     }
 
     /// `str`, for tuples like `(str, T)`.
+    #[derive(Debug)]
     pub struct Str;
     impl Describe for Str {
         fn type_desc() -> TypeDesc {
@@ -118,6 +131,7 @@ pub mod desc {
     }
 
     /// `i64`, for tuples like `(i64, T)`.
+    #[derive(Debug)]
     pub struct Int;
     impl Describe for Int {
         fn type_desc() -> TypeDesc {

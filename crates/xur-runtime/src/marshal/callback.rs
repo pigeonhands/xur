@@ -8,6 +8,7 @@
 //! `ConvertCx`), so they can be stored and invoked later and from other threads —
 //! the storable counterpart to `Context::call`.
 
+use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -22,6 +23,14 @@ pub struct XurFn<Sig> {
     callee: Value,
     handle: Arc<dyn CallHandle>,
     _sig: PhantomData<fn() -> Sig>,
+}
+
+impl<Sig> fmt::Debug for XurFn<Sig> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("XurFn")
+            .field("callee", &self.callee)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<Sig> Clone for XurFn<Sig> {
@@ -41,6 +50,14 @@ impl<Sig> Clone for XurFn<Sig> {
 pub struct XurCallback {
     callee: Value,
     handle: Arc<dyn CallHandle>,
+}
+
+impl fmt::Debug for XurCallback {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("XurCallback")
+            .field("callee", &self.callee)
+            .finish_non_exhaustive()
+    }
 }
 
 /// `error` with its script location and `?`-trace notes, as

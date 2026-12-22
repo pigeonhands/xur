@@ -1,5 +1,7 @@
 //! Running Xur programs.
 
+#![warn(missing_debug_implementations)]
+
 pub mod attrs;
 pub mod convert;
 pub mod doc;
@@ -19,7 +21,10 @@ pub use marshal::{
     XurStr, desc,
 };
 pub use reflect::{AdtInfo, FieldInfo, FnInfo, TypeRef};
-pub use registry::{Context, Registry};
+pub use registry::{
+    BuiltinBuilder, Context, ElemHint, ModuleBuilder, NativeFn, RawParam, RawSig, RecordCtor,
+    Registry, ReturnHint, Signature, TypeBuilder, XurType,
+};
 pub use value::{
     Adt, BuiltinType, Closure, FloatValue, IntValue, ListData, ListElem, MapKey, NativeObject,
     Range, Record, Value, ValueIter, lock, with_pair,

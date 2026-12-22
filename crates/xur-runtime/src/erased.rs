@@ -46,6 +46,12 @@ pub struct ErasedValue {
 // mutex, never shared by reference.
 unsafe impl Send for ErasedValue {}
 
+impl std::fmt::Debug for ErasedValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ErasedValue({})", self.shape)
+    }
+}
+
 impl ErasedValue {
     /// Moves `value` into a fresh owned allocation, erasing it to its shape.
     /// Unlike [`clone_from_peek`](Self::clone_from_peek) this needs no `Clone`

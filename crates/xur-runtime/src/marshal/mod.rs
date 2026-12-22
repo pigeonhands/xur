@@ -109,6 +109,7 @@ impl<T: FromValue> FromArg for T {
 /// omits it, `OptionalArg(Some(..))` otherwise. Lets a `.function`/`.method`
 /// have optional parameters instead of hand-matching arg counts in a
 /// `raw_function`. Optional parameters must come after all required ones.
+#[derive(Debug)]
 pub struct OptionalArg<T>(pub Option<T>);
 
 impl<T: FromValue> FromArg for OptionalArg<T> {
@@ -144,6 +145,7 @@ impl<T: FromValue> FromArg for OptionalArg<T> {
 /// (A bare `Result<T, RuntimeError>` can't carry this itself — it collides with
 /// the `Facet` blanket impl — so this newtype does.) The declared return type
 /// is `T`'s.
+#[derive(Debug)]
 pub struct Raise<T>(pub RunResult<T>);
 
 impl<T: IntoXurValue> IntoXurValue for Raise<T> {
@@ -201,6 +203,7 @@ impl<T, E: std::fmt::Display> RaiseExt<T> for Result<T, E> {
 /// prelude's `Some`/`None`. `Option<T>` works directly when `T: Facet`, but
 /// `Option<Value>` can't (same coherence collision), so this newtype carries it
 /// — e.g. `list.get` -> `Opt<Value>`.
+#[derive(Debug)]
 pub struct Opt<T>(pub Option<T>);
 
 impl<T: IntoXurValue> IntoXurValue for Opt<T> {
@@ -227,6 +230,7 @@ impl<T> From<Option<T>> for Opt<T> {
 /// `Result<Value, String>` can't (the same coherence collision as [`Opt`]), so
 /// this newtype carries it — e.g. `layout.read` -> `Res<Value>`. The `Err` is a
 /// string message; see the `Raise` docs for runtime-vs-recoverable guidance.
+#[derive(Debug)]
 pub struct Res<T>(pub Result<T, String>);
 
 impl<T: IntoXurValue> IntoXurValue for Res<T> {
@@ -255,6 +259,7 @@ impl<T> From<Result<T, String>> for Res<T> {
 /// builds the first that matches, so a `.function`/`.method` can take a union
 /// argument — e.g. a key that is an int index or a string name — instead of
 /// hand-matching `Value` variants in a `raw_function`.
+#[derive(Debug)]
 pub struct OneOf<E>(pub E);
 
 /// Builds one of several typed variants from a runtime value, for [`OneOf`].

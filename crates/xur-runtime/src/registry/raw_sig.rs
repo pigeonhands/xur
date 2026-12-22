@@ -11,7 +11,7 @@ use crate::marshal::TypeDesc;
 use crate::{RunResult, Value};
 
 /// A raw function's parameters and return type, as documented.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct RawSig {
     pub params: Vec<RawParam>,
     /// `None` for `()`.

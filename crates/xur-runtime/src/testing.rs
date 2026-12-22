@@ -11,6 +11,7 @@ use crate::registry::Context;
 use crate::{AdtInfo, LangItems, Registry, RunResult, RuntimeError, TypeRef, Value};
 use xur_resolve::DefId;
 
+#[derive(Debug)]
 pub struct TestCx<'r> {
     pub registry: &'r Registry,
     pub lang: LangItems,

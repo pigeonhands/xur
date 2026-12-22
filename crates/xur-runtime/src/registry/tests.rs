@@ -798,3 +798,17 @@ fn a_type_or_module_that_is_not_there_can_be_asked_for_without_a_panic() {
 fn adding_methods_to_an_unregistered_type_says_so() {
     registry().module("geo").ty_existing::<Thing>();
 }
+
+#[test]
+fn the_registry_and_its_functions_can_be_debug_printed() {
+    let registry = registry();
+    let shown = format!("{registry:?}");
+    assert!(
+        shown.starts_with("Registry { functions: 5, types: 1, modules: 2"),
+        "{shown}"
+    );
+    let norm = registry.function(fn_id(&registry, "geo::Point::norm"));
+    let shown = format!("{norm:?}");
+    assert!(shown.starts_with("NativeFn { name: \"norm\""), "{shown}");
+    assert!(format!("{:?}", registry.module("geo")).starts_with("ModuleBuilder"));
+}

@@ -37,6 +37,7 @@ mod raw_sig;
 mod tests;
 
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -87,6 +88,7 @@ pub struct Signature {
     pub receiver_first: bool,
 }
 
+/// A function implemented in Rust, as registered.
 pub struct NativeFn {
     pub name: String,
     /// `None` for raw functions, which take any arguments.
@@ -97,6 +99,18 @@ pub struct NativeFn {
     pub raw_sig: Option<RawSig>,
     pub param_names: Vec<String>,
     call: Box<CallFn>,
+}
+
+impl fmt::Debug for NativeFn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NativeFn")
+            .field("name", &self.name)
+            .field("signature", &self.signature)
+            .field("return_hint", &self.return_hint)
+            .field("raw_sig", &self.raw_sig)
+            .field("param_names", &self.param_names)
+            .finish_non_exhaustive()
+    }
 }
 
 impl NativeFn {
@@ -242,6 +256,19 @@ fn variant_kind(kind: StructKind) -> NativeVariantKind {
 
 /// Converts a value of some shape to Xur, given a peek at it.
 pub type Converter = fn(&dyn ConvertCx, Peek<'_, 'static>) -> RunResult<Value>;
+
+/// A summary: how much is registered, not the contents.
+impl fmt::Debug for Registry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let inner = self.read();
+        f.debug_struct("Registry")
+            .field("functions", &inner.fns.len())
+            .field("types", &inner.types.len())
+            .field("modules", &inner.modules.len())
+            .field("epoch", &self.epoch())
+            .finish()
+    }
+}
 
 impl Registry {
     pub fn new() -> Self {

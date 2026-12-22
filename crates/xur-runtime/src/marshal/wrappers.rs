@@ -9,6 +9,7 @@ use crate::{RunResult, Value};
 use super::{FromValue, IntoXurValue, TypeDesc};
 
 /// A shared mutable list, extracted from `Value::List` without copying.
+#[derive(Debug)]
 pub struct XurList(pub Arc<Mutex<crate::ListData>>);
 
 impl FromValue for XurList {
@@ -33,6 +34,7 @@ impl IntoXurValue for XurList {
 }
 
 /// A string extracted from `Value::Str` without copying.
+#[derive(Debug)]
 pub struct XurStr(pub Arc<str>);
 
 impl std::ops::Deref for XurStr {
@@ -64,6 +66,7 @@ impl IntoXurValue for XurStr {
 }
 
 /// A shared mutable byte buffer, extracted from `Value::Bytes` without copying.
+#[derive(Debug)]
 pub struct XurBytes(pub Arc<Mutex<Vec<u8>>>);
 
 impl FromValue for XurBytes {
@@ -93,7 +96,7 @@ impl IntoXurValue for XurBytes {
 /// arg via the blanket impl; this wrapper lets `.function`/`.method` take a
 /// pointer directly (e.g. `|p: XurPtr|`) instead of hand-matching in a
 /// `raw_function`.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct XurPtr(pub u64);
 
 impl FromValue for XurPtr {

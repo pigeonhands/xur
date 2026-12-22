@@ -25,6 +25,7 @@ const MAX_DEPTH: usize = 3;
 ///
 /// A payload type carried by more than one variant at the shallowest depth it
 /// appears is ambiguous and is not lifted.
+#[derive(Debug)]
 pub struct Nested<T>(pub T);
 
 impl<T: Facet<'static> + Send + 'static> FromValue for Nested<T> {

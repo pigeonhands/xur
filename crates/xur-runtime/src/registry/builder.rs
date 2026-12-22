@@ -14,7 +14,7 @@ use crate::{BuiltinType, RunResult, Value};
 use xur_resolve::{NativeVariantDecl, NativeVariantKind};
 
 /// An element type for compound return-type hints.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub enum ElemHint {
     /// A Facet shape, introspectable for generics.
     Shape(&'static Shape),
@@ -27,7 +27,7 @@ pub enum ElemHint {
 /// A Xur type with no Rust equivalent, for
 /// [`RawSig::lsp`](super::RawSig::lsp): what the LSP should infer a raw
 /// function returns when its documented return type isn't a shape.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub enum XurType {
     /// Pointer with optional pointee type, displayed as `*T` or `ptr`.
     Ptr(Option<&'static Shape>),
@@ -70,13 +70,14 @@ impl XurType {
 
 /// A return-type hint stored on a raw function: either a Facet [`Shape`]
 /// (introspectable for generics) or an [`XurType`] name.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub enum ReturnHint {
     Shape(&'static Shape),
     Xur(XurType),
 }
 
 /// Adds items to one module of a [`Registry`].
+#[derive(Debug)]
 pub struct ModuleBuilder<'r> {
     registry: &'r Registry,
     pub(super) module: usize,
@@ -391,6 +392,14 @@ pub struct TypeBuilder<'r, T> {
     _ty: PhantomData<T>,
 }
 
+impl<T> std::fmt::Debug for TypeBuilder<'_, T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TypeBuilder")
+            .field("ty", &self.ty)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
     /// Registers the associated function `Type::name`. If its first
     /// parameter is `T` it can also be called as a method, on a copy.
@@ -486,6 +495,7 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
 }
 
 /// Adds methods to a built-in type, like `list` or `str`.
+#[derive(Debug)]
 pub struct BuiltinBuilder<'r> {
     registry: &'r Registry,
     ty: BuiltinType,
