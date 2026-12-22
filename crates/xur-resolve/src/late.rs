@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use xur_ast::visit::{self, Visitor};
 use xur_ast::{
     Arm, Block, Expr, ExprKind, FnRetTy, Generics, Impl, Item, ItemKind, Local, NodeId, Pat,
-    PatKind, Path, StmtKind, Ty, TyKind,
+    PatKind, Path, Stmt, StmtKind, Ty, TyKind,
 };
 use xur_errors::Diag;
 use xur_span::{Ident, Span, SpecialIdent, Symbol};
@@ -65,6 +65,7 @@ impl Resolver<'_> {
                 value_ribs: Vec::new(),
                 type_ribs: Vec::new(),
                 pat_bindings: HashMap::new(),
+                pat_context: PatContext::Refutable,
                 top_level: true,
             };
             late.visit_module(loaded.ast);
@@ -84,6 +85,7 @@ impl Resolver<'_> {
             value_ribs: Vec::new(),
             type_ribs: Vec::new(),
             pat_bindings: HashMap::new(),
+            pat_context: PatContext::Refutable,
             top_level: true,
         };
         late.resolve_path(path, ns)
@@ -98,8 +100,24 @@ struct LateResolver<'r, 'a> {
     type_ribs: Vec<Rib>,
     /// The names bound by the pattern being resolved, to reject `(a, a)`.
     pat_bindings: HashMap<Symbol, Span>,
+    /// Where the pattern being resolved appears.
+    pat_context: PatContext,
     /// Whether the items being visited are at the top level of the module.
     top_level: bool,
+}
+
+/// Where a pattern appears, which decides what a lone identifier in it
+/// means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PatContext {
+    /// A function or closure parameter, a `let` or a `for` binding: the
+    /// pattern is there to name the value, so an identifier always binds a
+    /// new variable, shadowing any constant, unit struct or unit variant of
+    /// that name. (Those are still matched when written as a longer path.)
+    Binding,
+    /// A `match` arm or an `is` test: an identifier naming a constant, unit
+    /// struct or unit variant matches it; any other binds.
+    Refutable,
 }
 
 impl LateResolver<'_, '_> {
@@ -275,10 +293,13 @@ impl LateResolver<'_, '_> {
         self.r.locals.insert(pat_id, ident);
     }
 
-    /// Resolves a whole pattern, binding its variables in the innermost rib.
-    fn resolve_pattern(&mut self, pat: &Pat) {
+    /// Resolves a whole pattern appearing in `context`, binding its
+    /// variables in the innermost rib.
+    fn resolve_pattern(&mut self, pat: &Pat, context: PatContext) {
         self.pat_bindings.clear();
+        let outer = std::mem::replace(&mut self.pat_context, context);
         self.visit_pat(pat);
+        self.pat_context = outer;
         self.pat_bindings.clear();
     }
 
@@ -360,7 +381,7 @@ impl LateResolver<'_, '_> {
                 } else {
                     this.visit_ty(&param.ty);
                 }
-                this.resolve_pattern(&param.pat);
+                this.resolve_pattern(&param.pat, PatContext::Binding);
             }
             if let FnRetTy::Ty(ty) = &func.decl.output {
                 this.visit_ty(ty);
@@ -469,14 +490,28 @@ impl<'ast> Visitor<'ast> for LateResolver<'_, '_> {
         });
     }
 
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        match &stmt.kind {
+            // Variables bound by an `is` in an expression statement end with
+            // the statement.
+            StmtKind::Expr(expr) | StmtKind::Semi(expr) => {
+                self.with_ribs(RibKind::Normal, |this| this.visit_expr(expr));
+            }
+            StmtKind::Let(_) | StmtKind::Item(_) | StmtKind::Empty => {
+                visit::walk_stmt(self, stmt);
+            }
+        }
+    }
+
     fn visit_local(&mut self, local: &'ast Local) {
         if let Some(ty) = &local.ty {
             self.visit_ty(ty);
         }
         if let Some(init) = &local.init {
-            self.visit_expr(init);
+            // Variables bound by an `is` in the initialiser end with it.
+            self.with_ribs(RibKind::Normal, |this| this.visit_expr(init));
         }
-        self.resolve_pattern(&local.pat);
+        self.resolve_pattern(&local.pat, PatContext::Binding);
 
         // `let io = std::io;` or `let m = std::import("m.xur");` makes the
         // local usable as a path prefix.
@@ -510,14 +545,34 @@ impl<'ast> Visitor<'ast> for LateResolver<'_, '_> {
             ExprKind::ForLoop { pat, iter, body } => {
                 self.visit_expr(iter);
                 self.with_ribs(RibKind::Normal, |this| {
-                    this.resolve_pattern(pat);
+                    this.resolve_pattern(pat, PatContext::Binding);
                     this.visit_block(body);
                 });
             }
+            // `value is pat` binds the pattern's variables for what follows:
+            // the rest of the condition and the body of an `if` or `while`,
+            // or the rest of the statement.
+            ExprKind::Is(value, pat) => {
+                self.visit_expr(value);
+                self.resolve_pattern(pat, PatContext::Refutable);
+            }
+            ExprKind::If(cond, then, els) => {
+                self.with_ribs(RibKind::Normal, |this| {
+                    this.visit_expr(cond);
+                    this.visit_block(then);
+                });
+                if let Some(els) = els {
+                    self.visit_expr(els);
+                }
+            }
+            ExprKind::While(cond, body) => self.with_ribs(RibKind::Normal, |this| {
+                this.visit_expr(cond);
+                this.visit_block(body);
+            }),
             ExprKind::Closure(closure) => self.with_ribs(RibKind::Normal, |this| {
                 for param in &closure.decl.inputs {
                     this.visit_ty(&param.ty);
-                    this.resolve_pattern(&param.pat);
+                    this.resolve_pattern(&param.pat, PatContext::Binding);
                 }
                 if let FnRetTy::Ty(ty) = &closure.decl.output {
                     this.visit_ty(ty);
@@ -530,16 +585,19 @@ impl<'ast> Visitor<'ast> for LateResolver<'_, '_> {
 
     fn visit_arm(&mut self, arm: &'ast Arm) {
         self.with_ribs(RibKind::Normal, |this| {
-            this.resolve_pattern(&arm.pat);
+            this.resolve_pattern(&arm.pat, PatContext::Refutable);
             this.visit_expr(&arm.body);
         });
     }
 
     fn visit_pat(&mut self, pat: &'ast Pat) {
         match &pat.kind {
+            PatKind::Ident(ident) if self.pat_context == PatContext::Binding => {
+                self.bind_local(*ident, pat.id);
+            }
             PatKind::Ident(ident) => {
-                // As in rustc, a lone identifier that names a unit variant,
-                // unit struct or constant matches it; anything else binds.
+                // A lone identifier that names a unit variant, unit struct
+                // or constant matches it; anything else binds.
                 let existing = self.resolve_ident(Namespace::Value, ident.name);
                 match existing.map(|binding| binding.res) {
                     Some(

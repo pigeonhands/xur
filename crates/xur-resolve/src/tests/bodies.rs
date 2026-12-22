@@ -269,3 +269,108 @@ fn shadowing_builtin_type_is_an_error() {
 fn non_builtin_names_are_fine() {
     resolve_src("fn f() { let data = 1; }").assert_no_errors();
 }
+
+#[test]
+fn binding_positions_always_bind_even_when_a_constant_has_the_name() {
+    let resolved = resolve_src(
+        "const limit: u32 = 10;
+struct Marker;
+fn f(limit: u32, Marker: u32) -> u32 {
+    let None = limit;
+    for Marker in 0..3 { Marker; }
+    let g = |limit: u32| limit;
+    let (None, limit) = (1, 2);
+    limit
+}",
+    );
+    resolved.assert_no_errors();
+    // Uses of `limit`, the constant's own declaration aside: the parameter,
+    // the `let None` initialiser, the closure's parameter and body, the
+    // tuple pattern and the tail.
+    assert_eq!(
+        resolved.res_of_nth("limit", 0),
+        "local limit at main.xur:3:6"
+    );
+    assert_eq!(
+        resolved.res_of_nth("limit", 1),
+        "local limit at main.xur:3:6"
+    );
+    assert_eq!(
+        resolved.res_of_nth("limit", 3),
+        "local limit at main.xur:6:14"
+    );
+    assert_eq!(
+        resolved.res_of_nth("limit", 5),
+        "local limit at main.xur:7:16"
+    );
+    assert_eq!(resolved.res_of_nth("None", 0), "local None at main.xur:4:9");
+    assert_eq!(
+        resolved.res_of_nth("Marker", 0),
+        "local Marker at main.xur:3:18"
+    );
+    assert_eq!(
+        resolved.res_of_nth("Marker", 2),
+        "local Marker at main.xur:5:9"
+    );
+}
+
+#[test]
+fn refutable_positions_match_constants_and_unit_variants() {
+    let resolved = resolve_src(
+        "const limit: u32 = 10;
+fn f(x: u32, o: Option<u32>) -> bool {
+    match x { limit => true, other => false };
+    match o { None => true, Some(None) => false, Some(v) => false };
+    o is None
+}",
+    );
+    resolved.assert_no_errors();
+    assert_eq!(resolved.res_of_nth("limit", 0), "constant limit");
+    assert_eq!(resolved.res_of("other"), "local other at main.xur:3:30");
+    assert_eq!(resolved.res_of_nth("None", 0), "variant Option::None");
+    assert_eq!(resolved.res_of_nth("None", 2), "variant Option::None");
+}
+
+#[test]
+fn is_patterns_each_bind_their_own_names() {
+    let resolved = resolve_src(
+        "fn f(a: Option<u32>, b: Option<u32>) -> u32 {
+    if a is Some(v) && v > 1 { v; }
+    if b is Some(v) { v; }
+    if a is Some(x) && b is Some(y) { return x + y; }
+    while a is Some(w) { w; }
+    0
+}",
+    );
+    resolved.assert_no_errors();
+    assert_eq!(resolved.res_of_nth("v", 2), "local v at main.xur:2:18");
+    assert_eq!(resolved.res_of_nth("v", 4), "local v at main.xur:3:18");
+}
+
+#[test]
+fn is_bindings_end_with_their_condition_or_statement() {
+    assert_eq!(
+        resolve_src("fn f(a: Option<u32>) -> u32 { if a is Some(v) { } v }").errors,
+        ["cannot find value `v` in this scope"]
+    );
+    assert_eq!(
+        resolve_src("fn f(a: Option<u32>) -> u32 { if a is Some(v) { 1 } else { v } }").errors,
+        ["cannot find value `v` in this scope"]
+    );
+    assert_eq!(
+        resolve_src("fn f(a: Option<u32>) -> u32 { let ok = a is Some(v); v }").errors,
+        ["cannot find value `v` in this scope"]
+    );
+    assert_eq!(
+        resolve_src("fn f(a: Option<u32>) { a is Some(v) && v > 1; v; }").errors,
+        ["cannot find value `v` in this scope"]
+    );
+}
+
+#[test]
+fn a_name_bound_twice_by_one_is_pattern_is_rejected() {
+    assert_eq!(
+        resolve_src("fn f(a: (u32, u32)) -> bool { a is (x, x) }").errors,
+        ["identifier `x` is bound more than once in the same pattern"]
+    );
+}
