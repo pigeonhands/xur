@@ -812,3 +812,41 @@ fn the_registry_and_its_functions_can_be_debug_printed() {
     assert!(shown.starts_with("NativeFn { name: \"norm\""), "{shown}");
     assert!(format!("{:?}", registry.module("geo")).starts_with("ModuleBuilder"));
 }
+
+crate::one_of! {
+    #[allow(dead_code)]
+    enum Scale {
+        Factor(f64),
+        Point(Point),
+    }
+}
+
+#[test]
+fn a_value_no_option_of_a_union_takes_names_the_options_and_the_value() {
+    use crate::OneOf;
+    let registry = registry();
+    registry
+        .module("t")
+        .function("small", |_x: OneOf<Small>| ())
+        .function("many", |_x: OneOf<Many>| ())
+        .function("scale", |_x: OneOf<Scale>| ());
+    let mut cx = TestCx::new(&registry, TEST_PRELUDE);
+    let mut refused = |name: &str, value: Value| {
+        let error = cx.call(fn_id(&registry, name), &[value]).unwrap_err();
+        assert_eq!(error.kind(), crate::RuntimeErrorKind::Type);
+        error.into_message()
+    };
+    assert_eq!(
+        refused("t::small", Value::float(1.5)),
+        "expected i64 or str, found float"
+    );
+    assert_eq!(
+        refused("t::many", Value::list(vec![])),
+        "expected i64, f64, bool or str, found list"
+    );
+    // Registered types go by their Xur names.
+    assert_eq!(
+        refused("t::scale", Value::str("big")),
+        "expected f64 or Point, found string"
+    );
+}

@@ -272,6 +272,24 @@ pub trait OneOfVariants: Sized + Send + 'static {
         Vec::new()
     }
     fn try_from_value(cx: &dyn ConvertCx, value: &Value) -> RunResult<Self>;
+
+    /// The error for a `value` that none of the variants takes: `expected
+    /// i64 or str, found float`. Each variant's own error would only say the
+    /// value isn't that one type, so they are replaced by this one, which
+    /// names every type that would have done.
+    fn mismatch(cx: &dyn ConvertCx, value: &Value) -> RuntimeError {
+        let registry = cx.registry();
+        let names: Vec<String> = Self::type_descs()
+            .iter()
+            .map(|desc| registry.type_desc_name(desc))
+            .collect();
+        let expected = match names.as_slice() {
+            [] => Self::NAME.to_owned(),
+            [only] => only.clone(),
+            [first @ .., last] => format!("{} or {last}", first.join(", ")),
+        };
+        convert::type_error(format!("expected {expected}, found {}", value.kind()))
+    }
 }
 
 impl<E: OneOfVariants> FromValue for OneOf<E> {
@@ -349,11 +367,7 @@ macro_rules! one_of {
                         return Ok(Self::$variant(v));
                     }
                 )+
-                Err($crate::RuntimeError::new(concat!(
-                    "expected one of the types accepted by `",
-                    stringify!($name),
-                    "`"
-                )))
+                Err(<Self as $crate::OneOfVariants>::mismatch(cx, value))
             }
         }
     };
