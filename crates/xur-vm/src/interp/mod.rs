@@ -49,6 +49,26 @@ pub(crate) fn inherited_depth() -> usize {
     NATIVE_CALLER_DEPTH.get()
 }
 
+/// What a call replaced of its caller's state, to put back when it returns.
+#[must_use = "pass it to `leave_function` when the call returns"]
+pub(crate) struct CallerState {
+    /// The module the caller's code is in.
+    module: Option<ModuleIdx>,
+}
+
+/// The error for a call of `function` with `arg_count` arguments, which
+/// isn't how many it takes.
+#[cold]
+fn wrong_arg_count(function: &Function, arg_count: usize) -> RuntimeError {
+    RuntimeError::of_kind(
+        RuntimeErrorKind::Type,
+        format!(
+            "`{}` takes {} argument(s) but {} were supplied",
+            function.name, function.params, arg_count
+        ),
+    )
+}
+
 /// The error for a call that would nest deeper than `max_call_depth`.
 pub(crate) fn depth_exceeded(max_call_depth: usize) -> RuntimeError {
     RuntimeError::of_kind(
@@ -426,7 +446,9 @@ impl<'s> Interp<'s> {
             && let Some(compiled) = self.jit_decide(def)
         {
             let (result, window) = self.run_compiled_inputs(&compiled, function, Vec::new(), args);
-            self.stack.pop(window);
+            if let Some(window) = window {
+                self.stack.pop(window);
+            }
             return result;
         }
         let (result, window) = self.run(function, Vec::new(), args, type_args);
@@ -506,11 +528,12 @@ impl<'s> Interp<'s> {
         }
     }
 
-    /// Runs a JIT-compiled function: opens its registers exactly as
+    /// Runs a JIT-compiled function: after the [call
+    /// prologue](Self::enter_function), opens its registers exactly as
     /// [`Interp::run`] does (`captures` first, then `args`), then calls the
     /// native entry point, which fills the result slot via runtime helpers.
     /// The window is returned open, for the caller to read captures from and
-    /// close.
+    /// close; there is none if the prologue refused the call.
     #[cfg(feature = "jit")]
     fn run_compiled_inputs(
         &mut self,
@@ -518,7 +541,11 @@ impl<'s> Interp<'s> {
         function: &Function,
         captures: Vec<Value>,
         args: &[Value],
-    ) -> (RunResult<Value>, Window) {
+    ) -> (RunResult<Value>, Option<Window>) {
+        let caller = match self.enter_function(function, args.len()) {
+            Ok(caller) => caller,
+            Err(error) => return (Err(error), None),
+        };
         // The recursion-depth guard lives in the compiled code itself (the
         // `xur_jit_enter`/`exit` helpers around each inner function), so it
         // covers native-to-native recursion too; this doesn't guard.
@@ -548,8 +575,36 @@ impl<'s> Interp<'s> {
                 out.as_mut_ptr().cast(),
             );
         }
+        self.leave_function(caller);
         // SAFETY: the compiled code initialized `out` on every path.
-        (unsafe { out.assume_init() }, frame.regs)
+        (unsafe { out.assume_init() }, Some(frame.regs))
+    }
+
+    /// What every call of a function written in Xur does before its body
+    /// runs, interpreted or compiled: checks the number of arguments, and
+    /// makes the function's module the current one, which a relative
+    /// `std::import` in the body starts from. Returns what
+    /// [`leave_function`](Self::leave_function) restores once the body has
+    /// run.
+    #[inline]
+    pub(crate) fn enter_function(
+        &mut self,
+        function: &Function,
+        arg_count: usize,
+    ) -> RunResult<CallerState> {
+        if arg_count != function.params as usize {
+            return Err(wrong_arg_count(function, arg_count));
+        }
+        Ok(CallerState {
+            module: self.module.replace(function.module),
+        })
+    }
+
+    /// Restores the caller's state after the body of a call that
+    /// [`enter_function`](Self::enter_function) admitted.
+    #[inline]
+    pub(crate) fn leave_function(&mut self, caller: CallerState) {
+        self.module = caller.module;
     }
 
     pub(crate) fn call_closure(&mut self, closure: &Closure, args: &[Value]) -> RunResult<Value> {
@@ -567,9 +622,7 @@ impl<'s> Interp<'s> {
             if closure.type_args.is_empty()
                 && let Some(compiled) = self.closure_jit_decide(&function, &captures, args)
             {
-                let (result, window) =
-                    self.run_compiled_inputs(&compiled.code, &function, captures, args);
-                break 'run (result, Some(window));
+                break 'run self.run_compiled_inputs(&compiled.code, &function, captures, args);
             }
             self.run(&function, captures, args, closure.type_args.clone())
         };
@@ -657,9 +710,16 @@ impl<'s> Interp<'s> {
         args: &[Value],
         mut type_args: Vec<TypeRef>,
     ) -> (RunResult<Value>, Option<Window>) {
-        let checked_args = match self.check_call(function, args, &mut type_args) {
-            Ok(checked_args) => checked_args,
+        let caller = match self.enter_function(function, args.len()) {
+            Ok(caller) => caller,
             Err(error) => return (Err(error), None),
+        };
+        let checked_args = match self.check_generic_call(function, args, &mut type_args) {
+            Ok(checked_args) => checked_args,
+            Err(error) => {
+                self.leave_function(caller);
+                return (Err(error), None);
+            }
         };
         let mut regs = self.stack.push(function.registers as usize);
         let slots = regs.as_mut_slice().iter_mut();
@@ -672,52 +732,48 @@ impl<'s> Interp<'s> {
                 .for_each(|(reg, value)| *reg = value),
         }
         let (result, window) = self.run_in_window(function, regs, type_args);
+        self.leave_function(caller);
         (result, Some(window))
     }
 
-    /// Checks a call's arguments against `function`: their number and, for a
-    /// generic function, its type arguments (inferred where missing). A
-    /// generic function's arguments may be converted by the check, so they
-    /// come back as `Some`; otherwise `None`, and `args` are used as given.
-    fn check_call(
+    /// Checks a call of a generic `function`: its type arguments, inferred
+    /// from `args` where missing. The arguments may be converted by the
+    /// check, so they come back as `Some`; for a function without type
+    /// parameters it is `None`, and `args` are used as given.
+    fn check_generic_call(
         &mut self,
         function: &Function,
         args: &[Value],
         type_args: &mut Vec<TypeRef>,
     ) -> RunResult<Option<Vec<Value>>> {
-        if args.len() != function.params as usize {
-            return Err(RuntimeError::new(format!(
-                "`{}` takes {} argument(s) but {} were supplied",
-                function.name,
-                function.params,
-                args.len()
-            )));
+        if function.type_params.is_empty() {
+            return Ok(None);
         }
-        if !function.type_params.is_empty() {
-            if type_args.len() < function.type_params.len() {
-                self.infer_type_args(function, args, type_args);
-            }
-            for (i, required) in function.type_param_required.iter().enumerate() {
-                if *required {
-                    let is_concrete = type_args.get(i).is_some_and(|t| t.def.is_some());
-                    if !is_concrete {
-                        return Err(RuntimeError::new(format!(
+        if type_args.len() < function.type_params.len() {
+            self.infer_type_args(function, args, type_args);
+        }
+        for (i, required) in function.type_param_required.iter().enumerate() {
+            if *required {
+                let is_concrete = type_args.get(i).is_some_and(|t| t.def.is_some());
+                if !is_concrete {
+                    return Err(RuntimeError::of_kind(
+                        RuntimeErrorKind::Type,
+                        format!(
                             "`{}` requires an explicit type for `{}`",
                             function.name, function.type_params[i],
-                        )));
-                    }
+                        ),
+                    ));
                 }
             }
-            let mut owned = args.to_vec();
-            self.check_generic_args(function, &mut owned, type_args)?;
-            return Ok(Some(owned));
         }
-        Ok(None)
+        let mut owned = args.to_vec();
+        self.check_generic_args(function, &mut owned, type_args)?;
+        Ok(Some(owned))
     }
 
-    /// Runs `function` in `regs`, which already hold its captures and
-    /// arguments, guarding the call depth. The window is returned open, for
-    /// the caller to close.
+    /// Runs the body of `function` in `regs`, which already hold its
+    /// captures and arguments, guarding the call depth. The call prologue
+    /// has run. The window is returned open, for the caller to close.
     fn run_in_window(
         &mut self,
         function: &Function,
@@ -728,15 +784,12 @@ impl<'s> Interp<'s> {
             return (Err(depth_exceeded(self.shared.max_call_depth)), regs);
         }
         self.depth += 1;
-        let caller_module = self.module.replace(function.module);
         let mut frame = Frame {
             function,
             regs,
             type_args,
         };
         let result = self.run_frame(&mut frame);
-
-        self.module = caller_module;
         self.depth -= 1;
         (result, frame.regs)
     }
@@ -791,9 +844,12 @@ impl<'s> Interp<'s> {
             let values: Vec<Value> = registers().map(|reg| caller.get(reg).clone()).collect();
             let (result, window) =
                 self.run_compiled_inputs(&compiled, function, Vec::new(), &values);
-            self.stack.pop(window);
+            if let Some(window) = window {
+                self.stack.pop(window);
+            }
             return result;
         }
+        let caller_state = self.enter_function(function, count)?;
         let mut regs = self.stack.push(function.registers as usize);
         // The leading register into the first slot, then the rest as a plain
         // slice-to-slice copy: the static-call path stays a simple loop.
@@ -806,6 +862,7 @@ impl<'s> Interp<'s> {
             *slot = caller.get(reg).clone();
         }
         let (result, window) = self.run_in_window(function, regs, Vec::new());
+        self.leave_function(caller_state);
         self.stack.pop(window);
         result
     }

@@ -13,6 +13,7 @@ mod attribute_sites;
 mod bindings;
 mod builtin_type_names;
 mod callbacks;
+mod compiled_calls;
 mod cycles;
 mod imports;
 mod int_literals;
