@@ -1228,6 +1228,19 @@ fn re_dotnet_obf_passes_example_runs() {
     );
 }
 
+// Raw tokens, IL offsets and member references followed to definitions.
+#[test]
+fn re_dotnet_tokens_example_runs() {
+    let out = run_files(&[(
+        "example/re/dotnet/tokens.xur",
+        include_str!("../../../example/re/dotnet/tokens.xur"),
+    )])
+    .unwrap();
+    assert!(out.starts_with(
+        "IL_0002: call (token 0x06000001)\n  resolves to Twice with 4 instruction(s)\n  IL_0002 is instruction 1\n  IL_0003 starts no instruction: None\n0x06000099 names: None\n"
+    ), "{out}");
+}
+
 // Deob pass selection, typed protectors, module passes, and rename_back.
 #[test]
 fn re_dotnet_deob_passes_example_runs() {

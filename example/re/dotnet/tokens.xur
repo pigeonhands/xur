@@ -1,0 +1,86 @@
+// Follow the numbers a decompiler shows back to the members they name.
+//
+//     xur run example/re/dotnet/tokens.xur
+//
+// dnSpy and ILSpy label members with metadata tokens (0x06000002 is method row
+// 2) and instructions with IL offsets (IL_0001). With a module read from an
+// image:
+//   module.lookup_token(token)          the MemberToken a raw token names
+//   member_token.resolve_method(module) the MethodEntry it calls (a member
+//   member_token.resolve_field(module)  reference is followed to its definition)
+//   body.instruction_at_offset(offset)  the instruction index at IL_xxxx
+// and on disk:
+//   dotnet::find_dotnet_root()          the .NET install, if there is one
+//   dotnet::find_game_managed_dirs(dir) a Unity/Godot game's assembly folders
+
+use std::io;
+use std::re::dotnet;
+
+// static class Helper { static int Twice(int x) => x + x; }
+// static class Program { static int Run() => Helper.Twice(21); }
+fn build() -> Result<dotnet::Module> {
+    let sig = dotnet::sig;
+    let module = dotnet::new("Tokens", "dll");
+
+    let helper = dotnet::static_class(module, "Tokens", "Helper");
+    let twice = {
+        let e = dotnet::il::emitter();
+        e.ldarg(0);
+        e.ldarg(0);
+        e.op(dotnet::OpCode::Add);
+        e.ret();
+        e.finish()
+    };
+    let twice = helper.add_method(dotnet::public_static_method(
+        "Twice", sig::method_static(sig::int32(), [sig::int32()]), twice));
+    module.add_type(helper);
+
+    let program = dotnet::static_class(module, "Tokens", "Program");
+    let run = {
+        let e = dotnet::il::emitter();
+        e.ldc_i4(21);
+        e.call(twice.member_token());
+        e.ret();
+        e.finish()
+    };
+    program.add_method(dotnet::public_static_method(
+        "Run", sig::method_static(sig::int32(), []), run));
+    module.add_type(program);
+    Ok(module)
+}
+
+fn main() -> Result<()> {
+    // Tokens are what an image has, so write the module and read it back.
+    let module = dotnet::parse(build()?.write()?)?;
+    let run = module.find_method("Tokens.Program", "Run")?;
+    let body = run.body()?;
+
+    // The call in Run: its operand's raw token, as a decompiler prints it.
+    let call = body.at(body.calls()[0])?;
+    let token = call.token?;
+    let il = "IL_" + call.offset.to_hex().pad_left(4, "0");
+    io::println("{}: {} (token 0x{})", il, call.opcode, token.to_hex().pad_left(8, "0"));
+
+    // Raw token -> MemberToken -> the method definition, and into its body.
+    let callee = module.lookup_token(token)?.resolve_method(module)?;
+    io::println("  resolves to {} with {} instruction(s)", callee.name(), callee.body()?.size());
+
+    // An IL offset back to the instruction index.
+    io::println("  {} is instruction {}", il, body.instruction_at_offset(call.offset)?);
+    io::println("  IL_0003 starts no instruction: {}", body.instruction_at_offset(3));
+
+    // A token the image never had.
+    io::println("0x06000099 names: {}", module.lookup_token(0x06000099));
+
+    // Reference and pinned types for signatures.
+    io::println("by_ref(int32): {}", dotnet::sig::by_ref(dotnet::sig::int32()));
+    io::println("pinned(string): {}", dotnet::sig::pinned(dotnet::sig::string()));
+
+    // Where assemblies live. (No game here, so no folders.)
+    io::println("managed dirs of a missing game: {}", dotnet::find_game_managed_dirs("no-such-game"));
+    match dotnet::find_dotnet_root() {
+        Some(_) => io::println(".NET install: found"),
+        None => io::println(".NET install: none"),
+    }
+    Ok(())
+}

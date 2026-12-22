@@ -20,6 +20,11 @@
 //! emitter records a document and sequence points (`set_document`,
 //! `sequence_point`, `hidden_sequence_point`), and `module.write_pdb(path)`
 //! writes the PE plus a standalone `.pdb`. See `example/re/dotnet/pdb.xur`.
+//!
+//! The numbers a decompiler shows lead back to members: `module.lookup_token`
+//! turns a raw token into a `MemberToken`, `resolve_method`/`resolve_field`
+//! follow one to its definition, and `body.instruction_at_offset` turns an
+//! `IL_xxxx` into an index. See `example/re/dotnet/tokens.xur`.
 
 mod body;
 #[cfg(feature = "re-dotnet-deob")]
@@ -35,6 +40,7 @@ mod resolve;
 #[cfg(feature = "re-dotnet-runtime")]
 mod runtime;
 mod sig;
+mod tokens;
 mod types;
 #[cfg(feature = "re-dotnet-vm")]
 mod vm;
@@ -193,6 +199,7 @@ pub(crate) type AnyWellKnownMethod = Nested<WellKnownMethod>;
 pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
     let mut dotnet = re.submodule("dotnet");
     register_in(registry, &mut dotnet);
+    tokens::register(&mut dotnet);
 
     // `Module` is registered by hand as a native object. The load-option types
     // (`ModuleLoadOptions`/`MetadataLoadOptions`) are left to the walk so their

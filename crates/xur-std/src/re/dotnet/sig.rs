@@ -18,6 +18,14 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     sig.named_function("sz_array", &["elem"], |elem: DotnetTypeSig| {
         DotnetTypeSig(TypeSig::sz_array(elem.0))
     });
+    // A managed reference, `ref elem` (also `in` / `out`).
+    sig.named_function("by_ref", &["elem"], |elem: DotnetTypeSig| {
+        DotnetTypeSig(TypeSig::by_ref(elem.0))
+    });
+    // A pinned local, `elem` the GC won't move (only valid as a local's type).
+    sig.named_function("pinned", &["elem"], |elem: DotnetTypeSig| {
+        DotnetTypeSig(TypeSig::pinned(elem.0))
+    });
 
     sig.named_function(
         "method_static",
