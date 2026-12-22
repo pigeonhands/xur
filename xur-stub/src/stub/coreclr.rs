@@ -86,9 +86,6 @@ impl MethodPtr {
     }
 }
 
-unsafe impl Send for MethodPtr {}
-unsafe impl Sync for MethodPtr {}
-
 impl PtrVal for MethodPtr {
     fn ptr(&self) -> usize {
         self.address
@@ -130,9 +127,6 @@ unsafe impl hooking::native::NativeType for ManagedObject {
     }
 }
 
-unsafe impl Send for ManagedObject {}
-unsafe impl Sync for ManagedObject {}
-
 impl ObjAddr for ManagedObject {
     fn addr(&self) -> usize {
         self.0
@@ -156,9 +150,6 @@ impl std::fmt::Display for ManagedObject {
 #[derive(Facet, Clone)]
 #[facet(opaque)]
 struct CapturedRef(&'static AtomicUsize);
-
-unsafe impl Send for CapturedRef {}
-unsafe impl Sync for CapturedRef {}
 
 impl std::fmt::Display for CapturedRef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -356,6 +347,8 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                     MethodPtr::entered_from(),
                 )
                 .map_err(|e| Error::Clr(format!("hook failed: {e}")))?;
+                // SAFETY: the script vouches the pointer is the start of a
+                // method, whose first argument the hook only reads.
                 unsafe { hook.apply_hook() }
                     .map_err(|e| Error::Clr(format!("apply hook failed: {e:?}")))?;
                 hook.leak();
@@ -375,6 +368,8 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
         }
         #[cfg(target_arch = "x86_64")]
         {
+            // SAFETY: the script vouches the pointer is a method's entry
+            // point (its code, or a stub the runtime made for it).
             let r = unsafe { hao_runtime::jit::resolve_jit(p.address) };
             (r != 0).then_some(MethodPtr {
                 address: r,
@@ -393,6 +388,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
         }
         #[cfg(target_arch = "x86_64")]
         {
+            // SAFETY: as for `resolve_jit`.
             let r = unsafe { hao_runtime::jit::resolve_jit_body(p.address) };
             (r != 0).then_some(MethodPtr {
                 address: r,
@@ -411,6 +407,8 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             }
             #[cfg(target_arch = "x86_64")]
             {
+                // SAFETY: the script vouches the pointer is a precode stub
+                // and `new_target` code of the same signature.
                 unsafe { hao_runtime::jit::patch_precode_target(p.address, new_target.address) }
                     .map_err(|e| Error::Clr(e.to_string()))?;
                 Ok(())
@@ -426,8 +424,16 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             if p.address == 0 {
                 return Err(Error::NullPointer);
             }
-            let n = count.max(0) as usize;
-            Ok(unsafe { hao_runtime::jit::peek_bytes(p.address, n) })
+            // `peek_bytes` shows at most 64 bytes.
+            let shown = managed::byte_count(count)?.min(64);
+            if !managed::readable(p.address, shown.max(1)) {
+                return Err(Error::Memory(format!(
+                    "{shown} bytes at {:#x} are not readable",
+                    p.address
+                )));
+            }
+            // SAFETY: the bytes it reads were just checked to be readable.
+            Ok(unsafe { hao_runtime::jit::peek_bytes(p.address, shown) })
         },
     );
 }

@@ -88,9 +88,6 @@ impl MonoMethodPtr {
     }
 }
 
-unsafe impl Send for MonoMethodPtr {}
-unsafe impl Sync for MonoMethodPtr {}
-
 impl PtrVal for MonoMethodPtr {
     fn ptr(&self) -> usize {
         self.address
@@ -127,9 +124,6 @@ unsafe impl hooking::native::NativeType for MonoObject {
         hooking::native::Type::Pointer
     }
 }
-
-unsafe impl Send for MonoObject {}
-unsafe impl Sync for MonoObject {}
 
 impl ObjAddr for MonoObject {
     fn addr(&self) -> usize {
@@ -379,7 +373,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 #[cfg(target_arch = "x86_64")]
                 {
                     let int_args = marshal_int_args::<MonoObject>(&args[1..last])?;
-                    managed::safe_call_native_void_f32(ptr.address, &int_args, value)?;
+                    managed::call_native_void_f32(ptr.address, &int_args, value)?;
                     Ok(Value::Unit)
                 }
                 #[cfg(not(target_arch = "x86_64"))]

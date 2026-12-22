@@ -18,7 +18,7 @@ mod entered_from;
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 pub(crate) mod metadata;
 #[cfg(test)]
-mod test_scripts;
+pub(crate) mod test_scripts;
 mod value_types;
 
 use std::ffi::c_void;
@@ -39,9 +39,12 @@ use super::coreclr::ManagedObject;
 use facet::Facet;
 #[cfg(feature = "hao-runtime")]
 use xur_runtime::convert::{from_value, into_value};
-#[cfg(feature = "hao-runtime")]
+#[cfg(all(feature = "hao-runtime", feature = "xur-decimal"))]
 use xur_std::decimal::XurDecimal;
 
+// `Capture` is made by the CoreCLR frontend only, and `RewriteArgs` by the
+// managed frontends only.
+#[cfg_attr(not(all(feature = "hao-runtime", feature = "mono")), allow(dead_code))]
 #[derive(Clone)]
 pub(crate) enum HookEntry {
     Capture(&'static AtomicUsize),
@@ -73,6 +76,7 @@ impl HookEntry {
 
     /// An argument-rewriting hook: `callback` returns the (possibly changed)
     /// arguments, which are written back before the original runs.
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
     pub(crate) fn rewrite_args(callback: XurCallback) -> Result<Self, String> {
         let arg_kinds = classify_params(&callback)?;
         Ok(HookEntry::RewriteArgs {
@@ -93,7 +97,7 @@ pub(crate) enum ArgKind {
     Float64, // SSE reg  <-> xur f64
     #[cfg(feature = "hao-runtime")]
     Managed, // int reg  <-> coreclr::ManagedObject (a managed pointer)
-    #[cfg(feature = "hao-runtime")]
+    #[cfg(all(feature = "hao-runtime", feature = "xur-decimal"))]
     Decimal, // 2 int regs <-> std::decimal (System.Decimal, by value)
 }
 
@@ -110,7 +114,7 @@ fn classify_params(callback: &XurCallback) -> Result<Vec<ArgKind>, String> {
     // arg silently classifies as `Int`), whereas the shape is the type's identity.
     #[cfg(feature = "hao-runtime")]
     let managed_id = callback.cx().registry().type_of_shape(ManagedObject::SHAPE);
-    #[cfg(feature = "hao-runtime")]
+    #[cfg(all(feature = "hao-runtime", feature = "xur-decimal"))]
     let decimal_id = callback.cx().registry().type_of_shape(XurDecimal::SHAPE);
     callback
         .param_types()
@@ -136,7 +140,7 @@ fn classify_params(callback: &XurCallback) -> Result<Vec<ArgKind>, String> {
                     Some(xur_vm::RtType::Native { id, .. }) if Some(*id) == managed_id => {
                         Ok(ArgKind::Managed)
                     }
-                    #[cfg(feature = "hao-runtime")]
+                    #[cfg(all(feature = "hao-runtime", feature = "xur-decimal"))]
                     Some(xur_vm::RtType::Native { id, .. }) if Some(*id) == decimal_id => {
                         Ok(ArgKind::Decimal)
                     }
@@ -169,7 +173,7 @@ impl ArgKind {
             ArgKind::Float64 => hooking::ArgClass::F64,
             #[cfg(feature = "hao-runtime")]
             ArgKind::Managed => hooking::ArgClass::Ptr,
-            #[cfg(feature = "hao-runtime")]
+            #[cfg(all(feature = "hao-runtime", feature = "xur-decimal"))]
             ArgKind::Decimal => hooking::ArgClass::IntPair,
         }
     }
@@ -214,7 +218,7 @@ fn marshal_in(arg_kinds: &[ArgKind], call: &hooking::Call<'_>, cx: &dyn ConvertC
                 };
                 into_value(cx, ManagedObject(p)).unwrap_or(Value::int(p as i64))
             }
-            #[cfg(feature = "hao-runtime")]
+            #[cfg(all(feature = "hao-runtime", feature = "xur-decimal"))]
             (ArgKind::Decimal, arg) => {
                 let regs = match arg {
                     Some(ArgValue::IntPair(r)) => r,
@@ -258,7 +262,7 @@ fn marshal_out(
                 Ok(m) => ArgValue::Ptr(m.0),
                 Err(_) => continue,
             },
-            #[cfg(feature = "hao-runtime")]
+            #[cfg(all(feature = "hao-runtime", feature = "xur-decimal"))]
             (ArgKind::Decimal, v) => match from_value::<XurDecimal>(cx, v) {
                 Ok(d) => ArgValue::IntPair(d.to_dotnet_regs()),
                 Err(_) => continue,

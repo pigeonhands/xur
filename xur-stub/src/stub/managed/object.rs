@@ -3,8 +3,8 @@
 //! reads and writes at offsets from it.
 
 use facet::Facet;
-use xur_runtime::Raise;
 use xur_runtime::registry::{ModuleBuilder, TypeBuilder};
+use xur_runtime::{Raise, RuntimeError};
 
 use super::{Error, ObjAddr, RUNTIME};
 
@@ -21,8 +21,12 @@ impl<O: ObjAddr + Facet<'static> + Clone + Send + Sync + 'static> ManagedObjectV
 pub(crate) fn register_object_functions<O: ManagedObjectValue>(m: &mut ModuleBuilder<'_>) {
     m.function("null", || -> O { O::at(0) });
 
-    m.named_function("from_address", &["addr"], |addr: i64| -> O {
-        O::at(addr as usize)
+    m.named_function("from_address", &["addr"], |addr: i64| -> Raise<O> {
+        Raise(
+            usize::try_from(addr)
+                .map(O::at)
+                .map_err(|_| RuntimeError::new(format!("{addr} is not an address"))),
+        )
     });
 
     // Materializes any managed `IEnumerable` (lazy iterators, LINQ chains,

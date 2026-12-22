@@ -147,9 +147,8 @@ pub(crate) fn register_method_ptr<P: MethodPointer>(ty: &mut TypeBuilder<'_, P>)
         call_sig::<P::Object>(TypeDesc::STR),
         |_cx, args| {
             let (pointer, arguments) = call_parts::<P>(args, "call_string")?;
-            let result = safe_call_native(pointer.ptr(), &arguments)?;
-            let text = super::read_managed_string(result as usize)
-                .map_err(|e| RuntimeError::new(format!("call_string: {e}")))?;
+            let text = super::safe_call_native_string(pointer.ptr(), &arguments)?
+                .ok_or_else(|| RuntimeError::new("call_string: the method returned null"))?;
             Ok(Value::str(&text))
         },
     )
@@ -199,11 +198,12 @@ pub(crate) fn register_method_ptr<P: MethodPointer>(ty: &mut TypeBuilder<'_, P>)
     // thunk is shared and fires for unrelated methods. Use this to gate hook
     // installation until a method's JIT body actually exists.
     .method("looks_jitted", |pointer: &P| -> bool {
-        if pointer.ptr() == 0 {
-            return false;
+        // SAFETY: the address is null or unmapped (both an error here) or
+        // code, whose first byte is a `u8`.
+        match unsafe { hao_runtime::memory::read_at::<u8>(pointer.ptr()) } {
+            Ok(first) => !matches!(first, 0xe9 | 0xeb | 0xe8 | 0xff | 0xcc),
+            Err(_) => false,
         }
-        let b = unsafe { *(pointer.ptr() as *const u8) };
-        !matches!(b, 0xe9 | 0xeb | 0xe8 | 0xff | 0xcc)
     })
     .named_method(
         "read_bytes",
@@ -212,8 +212,7 @@ pub(crate) fn register_method_ptr<P: MethodPointer>(ty: &mut TypeBuilder<'_, P>)
             if pointer.ptr() == 0 {
                 return Err(Error::NullPointer);
             }
-            let n = count.max(0) as usize;
-            Ok(unsafe { std::slice::from_raw_parts(pointer.ptr() as *const u8, n).to_vec() })
+            super::read_bytes_at(pointer.ptr(), 0, count)
         },
     );
 }
