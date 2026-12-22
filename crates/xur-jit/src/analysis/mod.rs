@@ -12,6 +12,7 @@ mod declared_results;
 mod infer;
 mod kernel;
 mod native_ty;
+pub(crate) mod session;
 
 use call_types::*;
 pub(crate) use declared_results::DeclaredInt;
@@ -106,6 +107,8 @@ pub(crate) fn analyze_with_captures(
     capture_types: &[Option<RtType>],
     untyped_int_inputs: &[u32],
 ) -> Result<Analysis, Reject> {
+    #[cfg(test)]
+    session::ANALYSES_RUN.with(|run| run.set(run.get() + 1));
     let untyped_inputs: HashSet<usize> = untyped_int_inputs.iter().map(|&r| r as usize).collect();
     let captures: Vec<NativeTy> = capture_types
         .iter()

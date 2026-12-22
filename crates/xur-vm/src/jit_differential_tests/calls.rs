@@ -406,3 +406,59 @@ fn dropping_a_vm_releases_its_compiled_code() {
         "bytes of compiled code kept after its VM"
     );
 }
+
+// ---- a function compiled with an earlier group ----------------------------
+
+differential!(
+    a_function_built_with_an_earlier_group_is_called_by_a_later_one,
+    ["first", "second", "shared"],
+    "7 19 10\n",
+    r#"
+    fn shared(n: i64) -> i64 { n * 2 }
+    #[jit(always)]
+    fn first(n: i64) -> i64 { shared(n) + 1 }
+    #[jit(always)]
+    fn second(n: i64) -> i64 { shared(n) + first(n) + 2 }
+    fn main() { std::io::println("{} {} {}", first(3), second(4), shared(5)); }"#
+);
+
+differential!(
+    an_error_in_a_function_built_with_an_earlier_group_keeps_its_place,
+    ["first", "second", "shared"],
+    "5\n",
+    r#"
+    fn shared(n: i64) -> i64 { 10 / n }
+    #[jit(always)]
+    fn first(n: i64) -> i64 { shared(n) }
+    #[jit(always)]
+    fn second(n: i64) -> i64 { shared(n) + 1 }
+    fn main() {
+        std::io::println("{}", first(2));
+        std::io::println("{}", second(0));
+    }"#
+);
+
+#[test]
+fn a_function_built_with_an_earlier_group_is_compiled_once() {
+    let outcome = run_files(&[(
+        "main.xur",
+        r#"
+    fn shared(n: i64) -> i64 { n * 2 }
+    #[jit(always)]
+    fn first(n: i64) -> i64 { shared(n) + 1 }
+    #[jit(always)]
+    fn second(n: i64) -> i64 { shared(n) + first(n) + 2 }
+    fn main() { std::io::println("{} {}", first(3), second(4)); }"#
+            .to_owned(),
+    )]);
+    let compiled_times = |name: &str| {
+        outcome
+            .events
+            .iter()
+            .filter(|event| **event == format!("{name} compiled"))
+            .count()
+    };
+    assert_eq!(compiled_times("shared"), 1, "{:?}", outcome.events);
+    assert_eq!(compiled_times("first"), 1, "{:?}", outcome.events);
+    assert_eq!(compiled_times("second"), 1, "{:?}", outcome.events);
+}

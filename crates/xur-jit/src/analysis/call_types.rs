@@ -1,5 +1,7 @@
 //! What a direct call returns, from the callee's signature or its own analysis.
 
+use std::sync::Arc;
+
 use super::*;
 
 /// The native type a `CallStatic` to `def` yields. A fetchable callee is typed
@@ -25,10 +27,16 @@ pub(super) fn call_result_ty(def: u32, source: &dyn FnSource) -> Result<NativeTy
         // `Value`, which the caller holds as heap.
         None | Some(RtType::Any) if !callee.type_params.is_empty() => Ok(NativeTy::Heap),
         None => {
-            let callee = crate::devirtualize::prepare(callee, source, &[]);
+            let returns_unit = || {
+                returns_unit(&crate::devirtualize::prepare(
+                    Arc::clone(&callee),
+                    source,
+                    &[],
+                ))
+            };
             match inferred_return(def, &callee, source) {
                 InferredReturn::Native { ret, .. } => Ok(ret),
-                _ if returns_unit(&callee) => Ok(NativeTy::Unit),
+                _ if returns_unit() => Ok(NativeTy::Unit),
                 // A callee that can't compile is never in the caller's group,
                 // so the call goes through the VM, which hands back a whole
                 // `Value`: hold it as heap. A use as a native value conflicts
@@ -52,7 +60,6 @@ pub(super) fn call_returns_untyped(def: u32, source: &dyn FnSource) -> bool {
     if callee.ret_type.is_some() || !callee.type_params.is_empty() {
         return false;
     }
-    let callee = crate::devirtualize::prepare(callee, source, &[]);
     matches!(
         inferred_return(def, &callee, source),
         InferredReturn::Native { untyped: true, .. }
@@ -77,13 +84,23 @@ pub(super) enum InferredReturn {
     InProgress,
 }
 
-/// The native type `function` (the body of `def`) returns, from its own
-/// analysis.
+/// The native type `callee` (the function `def`, as `source` gives it)
+/// returns, from its own analysis.
 pub(super) fn inferred_return(
     def: u32,
-    function: &Function,
+    callee: &Arc<Function>,
     source: &dyn FnSource,
 ) -> InferredReturn {
+    let from = |analysis: &Result<Arc<Analysis>, Reject>| match analysis {
+        Ok(analysis) => InferredReturn::Native {
+            ret: analysis.ret,
+            untyped: analysis.returns_untyped,
+        },
+        Err(_) => InferredReturn::Uncompilable,
+    };
+    if let Some(analyzed) = session::kept(def, callee) {
+        return from(&analyzed.analysis);
+    }
     let entered = INFERRING_RETURN.with(|stack| {
         let mut stack = stack.borrow_mut();
         if stack.contains(&def) {
@@ -93,17 +110,12 @@ pub(super) fn inferred_return(
         true
     });
     if !entered {
+        session::note_cut();
         return InferredReturn::InProgress;
     }
-    let ret = match analyze(function, source) {
-        Ok(analysis) => InferredReturn::Native {
-            ret: analysis.ret,
-            untyped: analysis.returns_untyped,
-        },
-        Err(_) => InferredReturn::Uncompilable,
-    };
+    let analyzed = session::analyze_function(def, callee, source);
     INFERRING_RETURN.with(|stack| stack.borrow_mut().pop());
-    ret
+    from(&analyzed.analysis)
 }
 
 /// Whether every `return` in `function` returns a `()` literal, as a body with

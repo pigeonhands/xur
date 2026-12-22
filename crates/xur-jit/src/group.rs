@@ -17,10 +17,15 @@
 //! body runs. A caller that holds a result as a different native type than
 //! the callee returns can't be compiled at all: no way of calling would hand
 //! it the value it expects.
+//!
+//! A function is built once. One a later group reaches again joins that group
+//! as it was built ([`Member::built`]): the group's other members call its
+//! code, on the same terms as a member built with them.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use cranelift_module::FuncId;
 use xur_bytecode::{Function, InstKind};
 
 use crate::analysis::{Analysis, NativeTy};
@@ -30,12 +35,42 @@ use crate::reject::Reject;
 pub(crate) struct Member {
     /// The function's `DefId` index, or the id a closure body compiles under.
     pub(crate) def: u32,
+    /// Its body as the [`FnSource`](crate::FnSource) gave it.
+    pub(crate) body: Arc<Function>,
     /// Its body, as analysed.
     pub(crate) function: Arc<Function>,
-    pub(crate) analysis: Analysis,
+    pub(crate) analysis: Arc<Analysis>,
     /// The `(block, instruction)` of each call made straight to another
     /// member's compiled body. Filled by [`settle`].
     pub(crate) direct_calls: HashSet<(usize, usize)>,
+    /// The compiled body of a member an earlier group built: this group
+    /// calls it where it is, and builds nothing for it.
+    pub(crate) built: Option<FuncId>,
+}
+
+/// A function an earlier group compiled, kept so a later group that calls it
+/// reuses its code and its analysis.
+pub(crate) struct BuiltMember {
+    /// Its body as the [`FnSource`](crate::FnSource) gave it, which a later
+    /// group's must be for the code to be that function's.
+    pub(crate) body: Arc<Function>,
+    pub(crate) function: Arc<Function>,
+    pub(crate) analysis: Arc<Analysis>,
+    pub(crate) inner: FuncId,
+}
+
+impl BuiltMember {
+    /// This function as a member of a later group, under `def`.
+    pub(crate) fn as_member(&self, def: u32) -> Member {
+        Member {
+            def,
+            body: Arc::clone(&self.body),
+            function: Arc::clone(&self.function),
+            analysis: Arc::clone(&self.analysis),
+            direct_calls: HashSet::new(),
+            built: Some(self.inner),
+        }
+    }
 }
 
 /// How a call from one member to another can be made.
@@ -66,6 +101,12 @@ pub(crate) fn settle(
         let mut dropped: Option<(usize, u32)> = None;
         'members: for (index, caller) in members.iter().enumerate() {
             let mut sites = HashSet::new();
+            // A member built by an earlier group makes its calls as that
+            // group settled them.
+            if caller.built.is_some() {
+                direct.push(sites);
+                continue;
+            }
             for (block_index, block) in caller.function.blocks.iter().enumerate() {
                 for (inst_index, inst) in block.insts.iter().enumerate() {
                     let InstKind::CallStatic { dst, def, args, .. } = &inst.kind else {

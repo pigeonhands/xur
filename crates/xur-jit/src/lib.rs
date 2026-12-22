@@ -54,6 +54,8 @@ mod devirtualize;
 mod event;
 mod explain;
 mod group;
+#[cfg(test)]
+mod group_tests;
 mod guarded_variants;
 mod loops;
 mod memory;
@@ -324,6 +326,9 @@ pub struct Jit {
     /// The most functions compiled as one group (see
     /// [`JitOptions::max_group_size`]).
     max_group_size: usize,
+    /// The functions compiled so far, by `DefId` index: a later group that
+    /// reaches one calls its code instead of building it again.
+    built: HashMap<u32, group::BuiltMember>,
     /// The member of the next group whose code generation is made to fail.
     #[cfg(test)]
     failing_member: Option<usize>,
@@ -394,6 +399,7 @@ impl Jit {
             stopped: false,
             ir_sink: None,
             max_group_size: options.max_group_size.max(1),
+            built: HashMap::new(),
             #[cfg(test)]
             failing_member: None,
         })
@@ -476,6 +482,9 @@ impl Jit {
     /// members are direct native calls; a call out of the group falls back to
     /// the trampoline. Reports [`JitError::Unsupported`] if `entry` itself isn't
     /// compilable (so the VM caches that and interprets it).
+    ///
+    /// A function an earlier group compiled is not compiled again: this group
+    /// calls the code it already has, and it is not among those returned.
     ///
     /// The returned entries all live in this `Jit`'s module and are valid only
     /// while it is alive; the VM should cache every one (so a later call to any
@@ -594,40 +603,16 @@ impl Jit {
         source: &dyn FnSource,
         entry_inputs: EntryInputs<'_>,
     ) -> Result<Vec<(u32, CompiledFn)>, JitError> {
-        let group = collect_group(entry, source, entry_inputs, self.max_group_size)?;
-        // Analyse each member once (its structural/type check already passed in
-        // `collect_group`), holding its body for the whole compile (the source
-        // borrow ends here).
-        let mut members: Vec<group::Member> = group
-            .iter()
-            .map(|&def| {
-                let inputs = if def == entry {
-                    entry_inputs
-                } else {
-                    EntryInputs::NONE
-                };
-                let function = devirtualize::prepare(
-                    source
-                        .get(def)
-                        .expect("collect_group kept only fetchable fns"),
-                    source,
-                    inputs.capture_types,
-                );
-                let analysis = analysis::analyze_with_captures(
-                    &function,
-                    source,
-                    inputs.capture_types,
-                    inputs.untyped_ints,
-                )
-                .unwrap_or_else(|_| unreachable!("collect_group kept only supported fns"));
-                group::Member {
-                    def,
-                    function,
-                    analysis,
-                    direct_calls: HashSet::new(),
-                }
-            })
-            .collect();
+        // Each function is analysed once for the whole group, however many
+        // members call it.
+        let _session = analysis::session::Session::begin();
+        let mut members = collect_group(
+            entry,
+            source,
+            entry_inputs,
+            self.max_group_size,
+            &self.built,
+        )?;
         group::settle(entry, &mut members, &|def| source.name(def)).map_err(|reason| {
             JitError::Unsupported {
                 name: source.name(entry),
@@ -667,6 +652,10 @@ impl Jit {
         let mut inner_ids: HashMap<u32, cranelift_module::FuncId> = HashMap::new();
         let mut wrapper_ids: HashMap<u32, cranelift_module::FuncId> = HashMap::new();
         for member in members {
+            if let Some(inner_id) = member.built {
+                inner_ids.insert(member.def, inner_id);
+                continue;
+            }
             let unique = self.next_func;
             self.next_func += 1;
             let (inner_id, wrapper_id) = codegen::declare_member(
@@ -691,6 +680,9 @@ impl Jit {
             }
             #[cfg(not(test))]
             let _ = index;
+            if member.built.is_some() {
+                continue;
+            }
             let (def, function, analysis) = (&member.def, &member.function, &member.analysis);
             let checked_types = self.pin_checked_types(function);
             let param_types = self.pin_types(&analysis.param_checks.pinned);
@@ -721,14 +713,23 @@ impl Jit {
             .map_err(|error| codegen_error(error, source.name(*def)))?;
         }
 
+        let new_members = || members.iter().filter(|member| member.built.is_none());
         self.bodies
-            .extend(members.iter().map(|member| Arc::clone(&member.function)));
+            .extend(new_members().map(|member| Arc::clone(&member.function)));
         self.module
             .finalize_definitions()
             .map_err(|e| JitError::Setup(e.to_string()))?;
+        for member in new_members().filter(|member| member.def != CLOSURE_ENTRY) {
+            let built = group::BuiltMember {
+                body: Arc::clone(&member.body),
+                function: Arc::clone(&member.function),
+                analysis: Arc::clone(&member.analysis),
+                inner: inner_ids[&member.def],
+            };
+            self.built.insert(member.def, built);
+        }
 
-        let compiled = members
-            .iter()
+        let compiled = new_members()
             .map(|member| {
                 let def = &member.def;
                 let code = self.module.get_finalized_function(wrapper_ids[def]);
@@ -775,55 +776,80 @@ fn collect_group(
     source: &dyn FnSource,
     entry_inputs: EntryInputs<'_>,
     max_group_size: usize,
-) -> Result<Vec<u32>, JitError> {
+    built: &HashMap<u32, group::BuiltMember>,
+) -> Result<Vec<group::Member>, JitError> {
     let mut group = Vec::new();
+    let mut to_build = 0;
     let mut seen = HashSet::new();
     let mut work = vec![entry];
     while let Some(def) = work.pop() {
-        // A callee past the limit is called through the VM, where it is
-        // compiled as the entry of its own group once it is hot.
-        if group.len() >= max_group_size {
-            break;
-        }
         if !seen.insert(def) {
             continue;
         }
-        // Dead blocks must not constrain types (see `prune`); the compile
-        // below prunes the same way, so it sees what was checked here.
-        let inputs = if def == entry {
-            entry_inputs
-        } else {
-            EntryInputs::NONE
-        };
-        let Some(function) = source
-            .get(def)
-            .map(|function| devirtualize::prepare(function, source, inputs.capture_types))
-        else {
+        let Some(body) = source.get(def) else {
             if def == entry {
                 return Err(JitError::NoBody(source.name(entry)));
             }
             continue;
         };
-        if let Err(reason) = analysis::analyze_with_captures(
-            &function,
-            source,
-            inputs.capture_types,
-            inputs.untyped_ints,
-        ) {
-            if def == entry {
-                return Err(JitError::Unsupported {
-                    name: function.name.clone(),
-                    reason,
-                });
-            }
+        // A function an earlier group built is called where it is. (The
+        // entry is always built: it is what was asked for.)
+        if def != entry
+            && let Some(built) = built.get(&def)
+            && Arc::ptr_eq(&built.body, &body)
+        {
+            group.push(built.as_member(def));
             continue;
         }
+        // A callee past the limit is called through the VM, where it is
+        // compiled as the entry of its own group once it is hot.
+        if to_build >= max_group_size {
+            continue;
+        }
+        // Dead blocks must not constrain types (see `prune`), so a function
+        // is analysed, and compiled, with them emptied.
+        let knows_inputs = def == entry
+            && !(entry_inputs.capture_types.is_empty() && entry_inputs.untyped_ints.is_empty());
+        let (function, analysis) = if knows_inputs {
+            let function =
+                devirtualize::prepare(Arc::clone(&body), source, entry_inputs.capture_types);
+            let analysis = analysis::analyze_with_captures(
+                &function,
+                source,
+                entry_inputs.capture_types,
+                entry_inputs.untyped_ints,
+            );
+            (function, analysis.map(Arc::new))
+        } else {
+            let analyzed = analysis::session::analyze_function(def, &body, source);
+            (analyzed.function, analyzed.analysis)
+        };
+        let analysis = match analysis {
+            Ok(analysis) => analysis,
+            Err(reason) => {
+                if def == entry {
+                    return Err(JitError::Unsupported {
+                        name: function.name.clone(),
+                        reason,
+                    });
+                }
+                continue;
+            }
+        };
         for callee in analysis::direct_callees(&function) {
             if !seen.contains(&callee) {
                 work.push(callee);
             }
         }
-        group.push(def);
+        to_build += 1;
+        group.push(group::Member {
+            def,
+            body,
+            function,
+            analysis,
+            direct_calls: HashSet::new(),
+            built: None,
+        });
     }
     Ok(group)
 }
