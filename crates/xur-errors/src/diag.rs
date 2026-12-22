@@ -51,6 +51,10 @@ impl Diag {
         Self::new(Level::Error, message, span)
     }
 
+    pub fn warning(message: impl Into<String>, span: Span) -> Self {
+        Self::new(Level::Warning, message, span)
+    }
+
     /// Attaches `message` to `span`. A label on the primary span is
     /// highlighted as the main point of the diagnostic.
     pub fn with_label(mut self, span: Span, message: impl Into<String>) -> Self {
@@ -67,8 +71,25 @@ impl Diag {
     }
 }
 
+/// The level and headline only, as `error: message`. Use an
+/// [`Emitter`](crate::Emitter) to show the source the diagnostic is about.
 impl fmt::Display for Diag {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.level, self.message)
+    }
+}
+
+impl std::error::Error for Diag {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_diagnostic_is_an_error_value() {
+        let warning = Diag::warning("unused variable `x`", Span::new(4, 5));
+        assert_eq!(warning.level, Level::Warning);
+        let boxed: Box<dyn std::error::Error + Send + Sync> = Box::new(warning);
+        assert_eq!(boxed.to_string(), "warning: unused variable `x`");
     }
 }

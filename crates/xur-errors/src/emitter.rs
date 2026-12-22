@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::fmt;
 use std::io::{self, Write};
 use std::ops::Range;
@@ -14,7 +15,9 @@ type ReportSpan = (usize, Range<usize>);
 /// Renders diagnostics whose spans may point into any file of a source map.
 pub struct Emitter<'a> {
     files: &'a [Arc<SourceFile>],
-    sources: Vec<Source<&'a str>>,
+    /// Each file's text indexed by line, built when a diagnostic first
+    /// shows the file.
+    sources: Vec<OnceCell<Source<&'a str>>>,
     color: bool,
 }
 
@@ -23,10 +26,7 @@ impl<'a> Emitter<'a> {
         let files = source_map.files();
         Self {
             files,
-            sources: files
-                .iter()
-                .map(|file| Source::from(file.src.as_str()))
-                .collect(),
+            sources: files.iter().map(|_| OnceCell::new()).collect(),
             color: false,
         }
     }
@@ -36,25 +36,50 @@ impl<'a> Emitter<'a> {
         self
     }
 
+    /// Writes `diag` with the source it is about. A diagnostic whose span
+    /// lies in none of the source map's files is written as its headline
+    /// and notes alone, and labels with such spans are left out.
     pub fn emit(&self, diag: &Diag, out: &mut impl Write) -> io::Result<()> {
+        let Some(primary) = self.locate(diag.span) else {
+            return self.emit_without_source(diag, out);
+        };
         let cache = Sources {
             files: self.files,
             sources: &self.sources,
         };
-        self.report(diag).write(cache, out)
+        self.report(diag, primary).write(cache, out)
     }
 
-    fn locate(&self, span: Span) -> ReportSpan {
-        let index = self
-            .files
-            .iter()
-            .position(|file| file.contains(span.start))
-            .expect("diagnostic span is in no source file");
-        let start = self.files[index].start;
-        (index, span.start - start..span.end - start)
+    /// `diag` as [`Emitter::emit`] writes it.
+    pub fn render(&self, diag: &Diag) -> String {
+        let mut out = Vec::new();
+        self.emit(diag, &mut out)
+            .expect("writing to memory cannot fail");
+        String::from_utf8_lossy(&out).into_owned()
     }
 
-    fn report(&self, diag: &Diag) -> Report<'_, ReportSpan> {
+    fn emit_without_source(&self, diag: &Diag, out: &mut impl Write) -> io::Result<()> {
+        let kind = match diag.level {
+            Level::Error => "Error",
+            Level::Warning => "Warning",
+        };
+        writeln!(out, "{kind}: {}", diag.message)?;
+        for note in &diag.notes {
+            writeln!(out, "Note: {note}")?;
+        }
+        Ok(())
+    }
+
+    /// The file `span` lies in and its range there, if it lies in one.
+    fn locate(&self, span: Span) -> Option<ReportSpan> {
+        let after = self.files.partition_point(|file| file.start <= span.start);
+        let index = after.checked_sub(1)?;
+        let file = &self.files[index];
+        (file.contains(span.start) && file.contains(span.end))
+            .then(|| (index, span.start - file.start..span.end - file.start))
+    }
+
+    fn report(&self, diag: &Diag, primary: ReportSpan) -> Report<'_, ReportSpan> {
         let (kind, primary_color) = match diag.level {
             Level::Error => (ReportKind::Error, Color::Red),
             Level::Warning => (ReportKind::Warning, Color::Yellow),
@@ -63,17 +88,20 @@ impl<'a> Emitter<'a> {
             .with_index_type(IndexType::Byte)
             .with_color(self.color);
 
-        let mut report = Report::build(kind, self.locate(diag.span))
+        let mut report = Report::build(kind, primary)
             .with_config(config)
             .with_message(&diag.message);
         for label in &diag.labels {
+            let Some(span) = self.locate(label.span) else {
+                continue;
+            };
             let color = if label.span == diag.span {
                 primary_color
             } else {
                 Color::Blue
             };
             report.add_label(
-                ariadne::Label::new(self.locate(label.span))
+                ariadne::Label::new(span)
                     .with_message(&label.message)
                     .with_color(color),
             );
@@ -86,16 +114,17 @@ impl<'a> Emitter<'a> {
 }
 
 /// Gives ariadne access to every file's text, by file index.
-struct Sources<'a> {
+struct Sources<'e, 'a> {
     files: &'a [Arc<SourceFile>],
-    sources: &'a [Source<&'a str>],
+    sources: &'e [OnceCell<Source<&'a str>>],
 }
 
-impl<'a> Cache<usize> for Sources<'a> {
+impl<'a> Cache<usize> for Sources<'_, 'a> {
     type Storage = &'a str;
 
     fn fetch(&mut self, id: &usize) -> Result<&Source<&'a str>, impl fmt::Debug> {
-        self.sources.get(*id).ok_or("unknown source file")
+        let file = self.files.get(*id).ok_or("unknown source file")?;
+        Ok::<_, &str>(self.sources[*id].get_or_init(|| Source::from(file.src.as_str())))
     }
 
     fn display<'b>(&self, id: &'b usize) -> Option<impl fmt::Display + 'b> {
@@ -108,9 +137,38 @@ mod tests {
     use super::*;
 
     fn render(map: &SourceMap, diag: &Diag) -> String {
-        let mut out = Vec::new();
-        Emitter::new(map).emit(diag, &mut out).unwrap();
-        String::from_utf8(out).unwrap()
+        Emitter::new(map).render(diag)
+    }
+
+    #[test]
+    fn a_span_in_no_file_is_reported_without_source() {
+        let mut map = SourceMap::new();
+        map.add_file("test.xur", "let x = 1;");
+        let foreign = Span::new(500, 510);
+        let diag = Diag::error("made elsewhere", foreign)
+            .with_label(foreign, "here")
+            .with_note("spans belong to one source map");
+        assert_eq!(
+            render(&map, &diag),
+            "Error: made elsewhere\nNote: spans belong to one source map\n"
+        );
+        assert_eq!(
+            render(
+                &SourceMap::new(),
+                &Diag::warning("no files at all", Span::new(0, 0))
+            ),
+            "Warning: no files at all\n"
+        );
+        // A label that lies in no file is dropped; the rest is shown.
+        let diag = Diag::error("half known", Span::new(4, 5))
+            .with_label(Span::new(4, 5), "kept")
+            .with_label(foreign, "lost");
+        let out = render(&map, &diag);
+        assert!(
+            out.contains("test.xur:1:5") && out.contains("kept"),
+            "{out}"
+        );
+        assert!(!out.contains("lost"), "{out}");
     }
 
     #[test]
