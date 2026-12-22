@@ -1,6 +1,7 @@
 //! The script-facing wrappers of Il2Cpp runtime values.
 
 use std::ffi::c_void;
+use std::sync::Arc;
 
 use facet::Facet;
 use hao_il2cpp_runtime as rt;
@@ -117,31 +118,86 @@ impl std::fmt::Display for XurVoidBlockHook {
     }
 }
 
-#[derive(Facet, Clone, Copy)]
+/// A script's `Object`: a managed object's address, and a strong handle that
+/// keeps the object alive for as long as a script holds the value. The
+/// collector doesn't scan script memory, so without the handle an object only
+/// a script refers to could be collected under it. (It never moves objects,
+/// so the address stays the object's.)
+#[derive(Facet, Clone)]
 #[facet(opaque)]
-pub(crate) struct XurUnityObject(pub(super) usize); // Object raw pointer
-
-unsafe impl Send for XurUnityObject {}
-unsafe impl Sync for XurUnityObject {}
+pub(crate) struct XurUnityObject {
+    address: usize,
+    /// Shared by the value's clones and freed with the last of them. `None`
+    /// for null, and when no runtime is loaded to make a handle with.
+    _keep_alive: Option<Arc<rt::GcHandle>>,
+}
 
 impl XurUnityObject {
+    /// The null object.
+    pub(crate) const NULL: Self = Self {
+        address: 0,
+        _keep_alive: None,
+    };
+
+    /// `obj`, kept alive until the value and its clones are dropped.
     pub(crate) fn from_obj(obj: rt::Object) -> Self {
-        Self(obj.as_ptr() as usize)
+        let address = obj.as_ptr() as usize;
+        let keep_alive = match rt::Il2Cpp::get() {
+            Some(il2cpp) if address != 0 => Some(Arc::new(rt::GcHandle::new(il2cpp, obj))),
+            Some(_) | None => None,
+        };
+        Self {
+            address,
+            _keep_alive: keep_alive,
+        }
+    }
+
+    /// The object at `address`, which the runtime gave a hook as an argument
+    /// or a result, kept alive like [`from_obj`](Self::from_obj)'s.
+    pub(super) fn at(address: usize) -> Self {
+        // SAFETY: the address is null or one the runtime passed as an object.
+        Self::from_obj(unsafe { rt::Object::from_ptr(address as *mut c_void) })
+    }
+
+    pub(crate) fn address(&self) -> usize {
+        self.address
+    }
+
+    pub(crate) fn is_null(&self) -> bool {
+        self.address == 0
     }
 
     pub(crate) fn obj(&self) -> rt::Object {
-        // SAFETY: the address is null, one the runtime gave the script, or one
-        // the script vouches is a live managed object.
-        unsafe { rt::Object::from_ptr(self.0 as *mut c_void) }
+        // SAFETY: the address is null or that of an object this value keeps
+        // alive.
+        unsafe { rt::Object::from_ptr(self.address as *mut c_void) }
     }
 }
 
 impl std::fmt::Display for XurUnityObject {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.0 == 0 {
+        if self.address == 0 {
             write!(f, "Object(null)")
         } else {
-            write!(f, "Object(0x{:x})", self.0)
+            write!(f, "Object(0x{:x})", self.address)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_object_value_keeps_its_address_through_clones() {
+        // No runtime is loaded in a test, so there is no handle to make.
+        let object = XurUnityObject::at(0x1000);
+        let clone = object.clone();
+        drop(object);
+        assert_eq!(clone.address(), 0x1000);
+        assert_eq!(clone.obj().as_ptr() as usize, 0x1000);
+        assert!(!clone.is_null());
+        assert!(XurUnityObject::NULL.is_null());
+        assert_eq!(XurUnityObject::NULL.to_string(), "Object(null)");
     }
 }

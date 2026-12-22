@@ -341,7 +341,7 @@ pub(super) fn marshal_arg(
                 | element::OBJECT
                 | element::GENERICINST
                 | element::SZARRAY
-                | element::ARRAY => into_value(cx, XurUnityObject(raw as usize)),
+                | element::ARRAY => into_value(cx, XurUnityObject::at(raw as usize)),
                 _ => Ok(Value::int(raw as i64)),
             }
         }
@@ -368,7 +368,7 @@ pub(super) fn write_arg_to_regs(regs: &hooking::SavedRegs, param: &rt::GenericPa
                 Value::Bool(b) => *b as u64,
                 Value::Int(n) => n.to_i128() as u64,
                 Value::Float(f) => f.as_f64() as u64,
-                Value::Native(n) => n.with(|o: &XurUnityObject| o.0 as u64).unwrap_or(0),
+                Value::Native(n) => n.with(|o: &XurUnityObject| o.address() as u64).unwrap_or(0),
                 _ => return,
             };
             regs.write_int(i, raw);
@@ -454,7 +454,7 @@ pub(super) fn value_to_return(
             }
             other => Err(unsupported(other)),
         },
-        Value::Native(ref n) => match n.with(|o: &XurUnityObject| o.0 as u64) {
+        Value::Native(ref n) => match n.with(|o: &XurUnityObject| o.address() as u64) {
             Some(ptr) => int(ptr),
             // `Skip`, or another native value: return zero.
             None => int(0),
@@ -543,7 +543,7 @@ pub(super) fn marshal_call_result(
         (element::I8, _) => Value::Int((int_val as i64).into()),
         (element::U8, _) => Value::Int(int_val.into()),
         (_, ReturnValue::Ptr(p)) => {
-            into_value(cx, XurUnityObject(p)).unwrap_or_else(|_| Value::int(p as i64))
+            into_value(cx, XurUnityObject::at(p)).unwrap_or_else(|_| Value::int(p as i64))
         }
         _ => Value::int(int_val as i64),
     })

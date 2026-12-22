@@ -109,7 +109,7 @@ pub(crate) fn register(registry: &Registry) {
             if !args.is_empty() {
                 return Err(RuntimeError::new("`null` takes no arguments"));
             }
-            into_value(cx, XurUnityObject(0))
+            into_value(cx, XurUnityObject::NULL)
         });
 
         // --- Il2Cpp methods ---
@@ -284,8 +284,10 @@ pub(crate) fn register(registry: &Registry) {
 
         // --- Object methods ---
         m.ty_named::<XurUnityObject>("Object")
-            .method("address", |o: &XurUnityObject| -> i64 { o.0 as i64 })
-            .method("is_null", |o: &XurUnityObject| -> bool { o.0 == 0 })
+            .method("address", |o: &XurUnityObject| -> i64 {
+                o.address() as i64
+            })
+            .method("is_null", XurUnityObject::is_null)
             .raw_method_sig(
                 "class",
                 RawSig::new().returns(TypeDesc::of::<XurUnityClass>()),
