@@ -163,7 +163,7 @@ pub(super) fn register_method_entry_methods(dotnet: &mut ModuleBuilder<'_>) {
             m.0.get().flags.contains(MethodFlags::Static)
         })
         .method("is_public", |m: &DotnetMethodEntry| {
-            m.0.get().flags & MethodFlags::MemberAccessMask == MethodFlags::Public
+            m.0.get().accessibility() == hao::dotnet::entries::MemberAccessibility::Public
         })
         .method("signature", |m: &DotnetMethodEntry| -> DotnetMethodSig {
             DotnetMethodSig(m.0.get().signature.clone())

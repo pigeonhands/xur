@@ -216,6 +216,25 @@ Pair with
 .BR sig::method_instance
 and open the body with a base\-constructor call.
 .TP
+.B property(name: str, ty: TypeSigDef, getter?: MethodEntry, setter?: MethodEntry) -> PropertyEntry
+A property
+.I name
+of type
+.I ty
+with the given accessors (methods already added to the type); add it with
+.BR TypeDefEntry.add_property() .
+It is an instance property when its accessor is an instance method.
+.TP
+.B event(name: str, event_type: BaseTypeRef, add?: MethodEntry, remove?: MethodEntry) -> EventEntry
+An event
+.I name
+whose handlers are
+.I event_type
+delegates (such as
+.BR "module.corlib_type(\(dqSystem.EventHandler\(dq)" ),
+with its accessors; add it with
+.BR TypeDefEntry.add_event() .
+.TP
 .B public_static_method(name: str, sig: MethodSigDef, body: MethodBody) -> MethodEntry
 A new public static method with signature
 .I sig
@@ -485,6 +504,22 @@ Make
 .I method
 the program's entry point.
 .TP
+.B referenced_types(ty: TypeDefEntry) -> list<TypeDefEntry>
+The types of this module that
+.I ty
+refers to: in its base type and interfaces, its members' signatures and
+bodies, and its attributes.
+A type reached only by name at run time (reflection) isn't seen.
+.TP
+.B retain_types(keep: fn(TypeDefEntry) -> bool) -> i64
+Keep the top\-level types
+.I keep
+accepts and remove the others, each with the types nested in it; returns how
+many top\-level types were removed.
+References from the types that stay are left as they are, so remove only types
+nothing kept refers to (see
+.BR referenced_types ).
+.TP
 .B add_module_ref(name: str) -> ModuleRefEntry
 Add (or reuse) a reference to a native library, such as
 .BR \(dqkernel32.dll\(dq ,
@@ -713,6 +748,38 @@ Add a public static field (read and written with
 and
 .BR stsfld ).
 .TP
+.B add_property(property: PropertyEntry) -> PropertyEntry
+.TQ
+.B add_event(event: EventEntry) -> EventEntry
+Add a property or event (from
+.B dotnet::property
+/
+.BR dotnet::event )
+and return it.
+.TP
+.B deep_clone() -> TypeDefEntry
+A copy that shares nothing with this type: its fields, methods, properties,
+events and nested types are copied too.
+What the copy refers to is unchanged: its signatures and bodies still name the
+original's members where they did before.
+.TP
+.B base_types() -> list<BaseType>
+The base types, nearest first, each a record of
+.B ty
+(the base's
+.BR TypeDefEntry )
+and
+.B type_args
+(the
+.B TypeSigDef
+arguments it is instantiated with).
+Only bases whose definition is loaded are walked.
+.TP
+.B is_accessible_from(referencing_type: TypeDefEntry) -> bool
+Whether code in
+.IR referencing_type ,
+a type of the same assembly, may name this type.
+.TP
 .B custom_attributes() -> list<CustomAttribute>
 The type's custom attributes.
 .SH METHODENTRY METHODS
@@ -737,6 +804,20 @@ Whether it is static.
 .TP
 .B is_public() -> bool
 Whether its access is public.
+.TP
+.B accessibility() -> MemberAccessibility
+Its declared accessibility:
+.BR MemberAccessibility ::\c
+.BR Public ", " Family ", " FamilyOrAssembly ", " Assembly ", " FamilyAndAssembly ", " Private
+or
+.B CompilerControlled
+.RB ( public ", " protected ", " "protected internal" ", " internal ,
+.BR "private protected" ", " private ).
+.TP
+.B is_accessible_from(referencing_type: TypeDefEntry) -> bool
+Whether code in
+.IR referencing_type ,
+a type of the same assembly, may call or otherwise reference this method.
 .TP
 .B is_virtual() -> bool
 Whether it is virtual.
@@ -978,6 +1059,12 @@ The type that declares the method or field.
 For a method: its declared parameters (not
 .BR this ),
 whether it has a receiver, and whether it returns a value.
+.TP
+.B is_accessible_from(referencing_type: TypeDefEntry) -> bool
+Whether code in
+.I referencing_type
+may reference the method or field this token names.
+A member of another assembly is taken as accessible; a type token never is.
 .SH FIELDENTRY METHODS
 .TP
 .B token() -> i64
@@ -1005,6 +1092,11 @@ The field's type; the same as
 The field's compile\-time constant (a
 .B const
 or enum member), if it has one.
+.TP
+.B accessibility() -> MemberAccessibility
+.TQ
+.B is_accessible_from(referencing_type: TypeDefEntry) -> bool
+As for a method.
 .TP
 .B custom_attributes() -> list<CustomAttribute>
 The field's custom attributes.

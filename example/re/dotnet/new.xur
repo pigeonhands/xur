@@ -25,5 +25,28 @@ fn main() -> Result<()> {
             io::println("  type: {}", ty.name());
         }
     }
+
+    // Types can be copied, checked and pruned. A deep clone shares no members
+    // with the original; accessibility says who may reference a member; and
+    // retain_types drops the top-level types its callback turns down.
+    let sig = dotnet::sig;
+    let counter = dotnet::static_class(module, "Example", "Counter");
+    let body = { let e = dotnet::il::emitter(); e.ldc_i4(0); e.ret(); e.finish() };
+    let get = counter.add_method(
+        dotnet::public_static_method("get_Count", sig::method_static(sig::int32(), []), body));
+    counter.add_property(dotnet::property("Count", sig::int32(), get));
+    counter.add_event(dotnet::event("Changed", module.corlib_type("System.EventHandler")?));
+    module.add_type(counter);
+    module.add_type(dotnet::static_class(module, "Example", "Scratch"));
+
+    let copy = counter.deep_clone();
+    io::println("copy has {} method(s), {} base type(s) loaded",
+        copy.methods().len(), copy.base_types().len());
+    io::println("get_Count is {}, reachable from the copy: {}",
+        get.accessibility(), get.is_accessible_from(copy));
+    io::println("Counter refers to {} type(s) of the module",
+        module.referenced_types(counter).len());
+    let removed = module.retain_types(|ty| ty.name() != "Scratch");
+    io::println("removed {} type(s)", removed);
     Ok(())
 }

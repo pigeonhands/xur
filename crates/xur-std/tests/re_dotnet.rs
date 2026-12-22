@@ -267,3 +267,121 @@ fn main() {
         "[\"IL_0000: ldc.i4.2\", \"IL_0001: ret\"]\n[\"IL_0000: ldc.i4.2\", \"IL_0001: ret\"]\n1 1\n"
     );
 }
+
+/// A module with `App.Base`, `App.Leaf : Base` (with a static method `Get`
+/// and a static field `count`), and `App.Unused`.
+const TYPES_MODULE: &str = r#"
+fn ret_body() -> dotnet::MethodBody {
+    let e = dotnet::il::emitter();
+    e.ldc_i4(1);
+    e.ret();
+    e.finish()
+}
+fn build() -> dotnet::Module {
+    let sig = dotnet::sig;
+    let module = dotnet::new("App", "dll");
+    let leaf = dotnet::static_class(module, "App", "Leaf");
+    leaf.add_method(dotnet::public_static_method("Get", sig::method_static(sig::int32(), []), ret_body()));
+    leaf.add_static_field("count", sig::int32());
+    module.add_type(leaf);
+    module.add_type(dotnet::static_class(module, "App", "Unused"));
+    module
+}
+"#;
+
+#[test]
+fn a_deep_clone_shares_no_members_with_the_original() {
+    let printed = common::output(&format!(
+        r#"use std::io;
+use std::re::dotnet;
+{TYPES_MODULE}
+fn main() {{
+    let module = build();
+    let leaf = module.find_type("App.Leaf").unwrap();
+    let copy = leaf.deep_clone();
+    copy.add_static_field("extra", dotnet::sig::int32());
+    copy.find_method("Get").unwrap().set_body({{
+        let e = dotnet::il::emitter();
+        e.ret();
+        e.finish()
+    }});
+    io::println("{{}} {{}}", leaf.fields().len(), copy.fields().len());
+    io::println("{{}} {{}}", leaf.find_method("Get").unwrap().body().unwrap().size(),
+        copy.find_method("Get").unwrap().body().unwrap().size());
+    io::println("{{}}", leaf.base_types().len());
+}}"#
+    ));
+    assert_eq!(printed, "1 2\n2 1\n0\n");
+}
+
+#[test]
+fn accessibility_is_read_and_checked_against_a_referencing_type() {
+    let printed = common::output(&format!(
+        r#"use std::io;
+use std::re::dotnet;
+use std::re::dotnet::MemberAccessibility;
+{TYPES_MODULE}
+fn main() {{
+    let module = build();
+    let leaf = module.find_type("App.Leaf").unwrap();
+    let other = module.find_type("App.Unused").unwrap();
+    let get = leaf.find_method("Get").unwrap();
+    let count = leaf.find_field("count").unwrap();
+    io::println("{{}} {{}}", get.accessibility(), count.accessibility() == MemberAccessibility::Public);
+    io::println("{{}} {{}} {{}}", get.is_accessible_from(other), count.is_accessible_from(other),
+        leaf.is_accessible_from(other));
+    io::println("{{}}", get.member_token().is_accessible_from(other));
+}}"#
+    ));
+    assert_eq!(
+        printed,
+        "MemberAccessibility::Public true\ntrue true true\ntrue\n"
+    );
+}
+
+#[test]
+fn retain_types_removes_what_keep_turns_down_and_keep_may_use_the_module() {
+    let printed = common::run_within(
+        20,
+        &format!(
+            r#"use std::io;
+use std::re::dotnet;
+{TYPES_MODULE}
+fn main() {{
+    let module = build();
+    let leaf = module.find_type("App.Leaf").unwrap();
+    io::println("{{}}", module.referenced_types(leaf).len());
+    let removed = module.retain_types(|ty| module.all_types().len() > 0 && ty.name() != "Unused");
+    io::println("{{}} {{}}", removed, module.find_type("App.Unused").is_none());
+    io::println("{{}}", module.find_type("App.Leaf").is_some());
+}}"#
+        ),
+    )
+    .unwrap();
+    assert_eq!(printed, "0\n1 true\ntrue\n");
+}
+
+#[test]
+fn a_property_and_an_event_are_built_and_added() {
+    let printed = common::output(&format!(
+        r#"use std::io;
+use std::re::dotnet;
+{TYPES_MODULE}
+fn main() -> Result<()> {{
+    let module = build();
+    let leaf = module.find_type("App.Leaf").unwrap();
+    let get = leaf.find_method("Get").unwrap();
+    let value = leaf.add_property(dotnet::property("Value", dotnet::sig::int32(), get));
+    io::println("{{}} {{}}", value.name(), value.getter().unwrap().name());
+    io::println("{{}}", value.setter().is_none());
+    let handler = module.corlib_type("System.EventHandler")?;
+    let changed = leaf.add_event(dotnet::event("Changed", handler));
+    io::println("{{}} {{}}", changed.name(), changed.add().is_none());
+    io::println("{{}} {{}}", leaf.properties().len(), leaf.events().len());
+    let reread = dotnet::parse(module.write()?)?.find_type("App.Leaf").unwrap();
+    io::println("{{}}", reread.properties()[0].name());
+    Ok(())
+}}"#
+    ));
+    assert_eq!(printed, "Value Get\ntrue\nChanged true\n1 1\nValue\n");
+}

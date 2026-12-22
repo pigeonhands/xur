@@ -51,6 +51,7 @@ mod resolve;
 mod runtime;
 mod sig;
 mod tokens;
+mod type_edit;
 mod types;
 #[cfg(feature = "re-dotnet-vm")]
 mod vm;
@@ -253,6 +254,7 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     members::register_custom_attributes(dotnet);
 
     module::register(dotnet);
+    type_edit::register(dotnet);
 
     build::register(dotnet);
 
