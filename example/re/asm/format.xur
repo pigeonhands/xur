@@ -11,8 +11,8 @@ fn main() -> Result<()> {
     let insn = insns[0];
 
     io::println("masm:  {}", x86::format(insn));
-    io::println("intel: {}", x86::format(insn, "intel"));
-    io::println("nasm:  {}", x86::format(insn, "nasm"));
-    io::println("gas:   {}", x86::format(insn, "gas"));
+    io::println("intel: {}", x86::format(insn, x86::Syntax::Intel));
+    io::println("nasm:  {}", x86::format(insn, x86::Syntax::Nasm));
+    io::println("gas:   {}", x86::format(insn, x86::Syntax::Gas));
     Ok(())
 }

@@ -10,7 +10,7 @@ fn a_progress_callback_may_use_the_module_and_the_obfuscator() {
 use std::re::dotnet;
 use std::re::dotnet::obf;
 fn main() -> Result<()> {
-    let app = dotnet::new("App", "dll");
+    let app = dotnet::new("App", dotnet::ModuleKind::Dll);
     app.add_type(dotnet::static_class(app, "App", "Program"));
     let obfuscator = obf::with_seed(7);
     obfuscator.on_progress(|event| {

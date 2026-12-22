@@ -18,10 +18,11 @@ use xur_resolve::NativeTypeId;
 use xur_runtime::convert::into_value;
 use xur_runtime::registry::{ModuleBuilder, RawSig};
 use xur_runtime::{
-    Context, OptionalArg, Raise, Registry, RunResult, RuntimeError, TypeDesc, Value, XurBytes,
-    XurStr, lock,
+    Context, OneOf, OptionalArg, Raise, Registry, RunResult, RuntimeError, TypeDesc, Value,
+    XurBytes, lock, one_of,
 };
 
+use crate::enum_arg::named_value;
 use crate::error_text;
 
 static CODE_MAP: LazyLock<HashMap<String, Code>> =
@@ -54,6 +55,7 @@ impl std::fmt::Display for Insn {
 pub(super) fn register(_registry: &Registry, asm: &mut ModuleBuilder<'_>) {
     let mut x86 = asm.submodule("x86");
     let (code, register) = register_enums(&mut x86);
+    x86.ty::<Syntax>();
 
     x86.named_function(
         "decode",
@@ -72,10 +74,9 @@ pub(super) fn register(_registry: &Registry, asm: &mut ModuleBuilder<'_>) {
     .named_function(
         "format",
         &["insn", "syntax"],
-        |insn: Insn, syntax: OptionalArg<XurStr>| -> Raise<String> {
-            // An unknown syntax is a programmer typo; format returns the string
-            // directly and raises, like the original.
-            Raise(format_with(syntax.0.as_deref().unwrap_or("masm"), &insn.0))
+        |insn: Insn, syntax: OptionalArg<OneOf<SyntaxArg>>| -> Raise<String> {
+            // An unknown syntax name is a mistake in the script: it raises.
+            Raise(format_with(syntax, &insn.0))
         },
     )
     .raw_function_sig(
@@ -174,21 +175,51 @@ fn encode_insns(
 
 // ── format ──────────────────────────────────────────────────────────
 
-/// `x86::format(instruction, syntax?)` → string.
-///
-/// `syntax` is `"intel"`, `"nasm"`, `"masm"` (default), or `"gas"`.
-fn format_with(syntax: &str, insn: &Instruction) -> RunResult<String> {
+/// The assembler dialect an instruction is formatted in.
+#[derive(Clone, Copy, PartialEq, Eq, facet::Facet)]
+#[repr(u8)]
+pub enum Syntax {
+    /// Microsoft's assembler: `mov rax,[rbx+8]`.
+    Masm,
+    /// Intel's own: `mov rax, qword ptr [rbx+8]`.
+    Intel,
+    /// The Netwide Assembler: `mov rax,[rbx+8]`.
+    Nasm,
+    /// The GNU assembler (AT&T): `mov 8(%rbx),%rax`.
+    Gas,
+}
+
+one_of! {
+    /// The syntax `format` writes in: a `Syntax`, or one of [`SYNTAX_NAMES`]
+    /// as a string.
+    enum SyntaxArg {
+        Syntax(Syntax),
+        Name(String),
+    }
+}
+
+/// The strings `format` takes for a syntax.
+const SYNTAX_NAMES: [(&str, Syntax); 5] = [
+    ("masm", Syntax::Masm),
+    ("intel", Syntax::Intel),
+    ("nasm", Syntax::Nasm),
+    ("gas", Syntax::Gas),
+    ("att", Syntax::Gas),
+];
+
+/// `insn` as text in `syntax`, MASM when none is given.
+fn format_with(syntax: OptionalArg<OneOf<SyntaxArg>>, insn: &Instruction) -> RunResult<String> {
+    let syntax = match syntax.0.map(|syntax| syntax.0) {
+        None => Syntax::Masm,
+        Some(SyntaxArg::Syntax(syntax)) => syntax,
+        Some(SyntaxArg::Name(name)) => named_value("syntax", &name, &SYNTAX_NAMES)?,
+    };
     let mut output = String::new();
     match syntax {
-        "intel" => IntelFormatter::new().format(insn, &mut output),
-        "nasm" => NasmFormatter::new().format(insn, &mut output),
-        "masm" => MasmFormatter::new().format(insn, &mut output),
-        "gas" | "att" => GasFormatter::new().format(insn, &mut output),
-        _ => {
-            return Err(RuntimeError::new(format!(
-                "unknown syntax `{syntax}`; use \"intel\", \"nasm\", \"masm\" or \"gas\""
-            )));
-        }
+        Syntax::Intel => IntelFormatter::new().format(insn, &mut output),
+        Syntax::Nasm => NasmFormatter::new().format(insn, &mut output),
+        Syntax::Masm => MasmFormatter::new().format(insn, &mut output),
+        Syntax::Gas => GasFormatter::new().format(insn, &mut output),
     }
     Ok(output)
 }
@@ -281,8 +312,8 @@ fn register_insn(x86: &mut ModuleBuilder<'_>) {
         .named_method(
             "format",
             &["syntax"],
-            |insn: &Insn, syntax: OptionalArg<XurStr>| -> Raise<String> {
-                Raise(format_with(syntax.0.as_deref().unwrap_or("masm"), &insn.0))
+            |insn: &Insn, syntax: OptionalArg<OneOf<SyntaxArg>>| -> Raise<String> {
+                Raise(format_with(syntax, &insn.0))
             },
         );
 }

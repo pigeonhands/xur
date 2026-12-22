@@ -6,7 +6,9 @@
 //! entries.
 
 use facet::Facet;
-use hao::dotnet::il::{CallKind, Const, Instruction, MemberToken, Operand, SlotAccess};
+use hao::dotnet::il::{
+    CallKind as HaoCallKind, Const, Instruction, MemberToken, Operand, SlotAccess,
+};
 use hao::prelude::*;
 use xur_runtime::OptionalArg;
 use xur_runtime::registry::ModuleBuilder;
@@ -31,8 +33,8 @@ pub struct IlInstruction {
     pub target: Option<i64>,
     /// Whether this is a call (`call`/`callvirt`/`newobj`/`calli`).
     pub is_call: bool,
-    /// For a call, how it dispatches: `static`/`instance`/`virtual`/`ctor`.
-    pub call_kind: Option<String>,
+    /// For a call, how it dispatches.
+    pub call_kind: Option<CallKind>,
     /// For a call, the number of stack arguments it consumes (receiver included
     /// for an instance `call`/`callvirt`).
     pub arg_count: Option<i64>,
@@ -111,13 +113,28 @@ fn project_call_arg(
     }
 }
 
-/// The dispatch kind of a call instruction as a lowercase word.
-pub(crate) fn call_kind_name(k: CallKind) -> &'static str {
-    match k {
-        CallKind::Static => "static",
-        CallKind::Instance => "instance",
-        CallKind::Virtual => "virtual",
-        CallKind::Ctor => "ctor",
+/// How a call dispatches, as scripts see it.
+#[derive(Facet, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CallKind {
+    /// `call`, no receiver.
+    Static,
+    /// `call`, receiver first (a non-virtual instance call).
+    Instance,
+    /// `callvirt`, receiver first.
+    Virtual,
+    /// `newobj`: a constructor call that makes the receiver.
+    Ctor,
+}
+
+impl From<HaoCallKind> for CallKind {
+    fn from(kind: HaoCallKind) -> Self {
+        match kind {
+            HaoCallKind::Static => CallKind::Static,
+            HaoCallKind::Instance => CallKind::Instance,
+            HaoCallKind::Virtual => CallKind::Virtual,
+            HaoCallKind::Ctor => CallKind::Ctor,
+        }
     }
 }
 
@@ -213,7 +230,7 @@ pub(super) fn info(
             _ => None,
         },
         is_call: instr.is_call(),
-        call_kind: instr.call_kind().map(|k| call_kind_name(k).to_owned()),
+        call_kind: instr.call_kind().map(CallKind::from),
         arg_count: instr.arg_count().map(|n| n as i64),
         const_value: instr.const_value(),
         local: slot_use(instr.local_access()),
@@ -353,6 +370,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     // their variants (like `AssemblyLoadResult`, mod.rs).
     dotnet.ty::<Const>();
     dotnet.ty::<CallArg>();
+    dotnet.ty::<CallKind>();
     dotnet.ty_named::<IlInstruction>("Instruction");
     dotnet.ty::<SlotAccess>();
     dotnet.ty::<SlotUse>();

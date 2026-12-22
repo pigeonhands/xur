@@ -4,20 +4,70 @@
 use pewter::elf::ElfFile;
 use pewter::image::{AnyImage, LoadedImage, PeImage, SectionPermissions};
 use xur_runtime::registry::{ModuleBuilder, RawSig};
-use xur_runtime::{Context, RunResult, RuntimeError, TypeDesc, Value};
+use xur_runtime::{Context, OneOf, RunResult, RuntimeError, TypeDesc, Value, one_of};
+
+use crate::enum_arg::named_value;
 
 use crate::re::native::{borrow_from, bytes_sig, keep_alive_of, open_bytes, open_path, path_sig};
 
-/// Maps a permission string to pewter's format-neutral [`SectionPermissions`].
-/// Accepts `ro`/`r`, `rw`, `rx`/`code` (case-insensitive).
-fn section_permissions(perms: &str) -> Result<SectionPermissions, String> {
-    match perms.to_ascii_lowercase().as_str() {
-        "ro" | "r" | "read" | "readonly" => Ok(SectionPermissions::ReadOnly),
-        "rw" | "readwrite" => Ok(SectionPermissions::ReadWrite),
-        "rx" | "code" | "readexecute" => Ok(SectionPermissions::ReadExecute),
-        other => Err(format!(
-            "unknown section permissions {other:?}; expected ro, rw or rx"
-        )),
+/// What a section added with `AnyImage.add_section` may be used for, as
+/// scripts see it.
+#[derive(Clone, Copy, PartialEq, Eq, facet::Facet)]
+#[repr(u8)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "the names pewter gives the three"
+)]
+pub enum ScriptSectionPermissions {
+    /// Read-only data.
+    ReadOnly,
+    /// Readable, writable data.
+    ReadWrite,
+    /// Readable, executable code.
+    ReadExecute,
+}
+
+one_of! {
+    /// The permissions `add_section` gives a section: a
+    /// `SectionPermissions`, or one of [`SECTION_PERMISSION_NAMES`] as a
+    /// string.
+    enum SectionPermissionsArg {
+        Permissions(ScriptSectionPermissions),
+        Name(String),
+    }
+}
+
+/// The strings `add_section` takes for a section's permissions.
+const SECTION_PERMISSION_NAMES: [(&str, SectionPermissions); 9] = [
+    ("ro", SectionPermissions::ReadOnly),
+    ("rw", SectionPermissions::ReadWrite),
+    ("rx", SectionPermissions::ReadExecute),
+    ("r", SectionPermissions::ReadOnly),
+    ("read", SectionPermissions::ReadOnly),
+    ("readonly", SectionPermissions::ReadOnly),
+    ("readwrite", SectionPermissions::ReadWrite),
+    ("code", SectionPermissions::ReadExecute),
+    ("readexecute", SectionPermissions::ReadExecute),
+];
+
+/// The permissions `perms` asks for; a name is matched in any case.
+fn section_permissions(perms: SectionPermissionsArg) -> Result<SectionPermissions, String> {
+    match perms {
+        SectionPermissionsArg::Permissions(ScriptSectionPermissions::ReadOnly) => {
+            Ok(SectionPermissions::ReadOnly)
+        }
+        SectionPermissionsArg::Permissions(ScriptSectionPermissions::ReadWrite) => {
+            Ok(SectionPermissions::ReadWrite)
+        }
+        SectionPermissionsArg::Permissions(ScriptSectionPermissions::ReadExecute) => {
+            Ok(SectionPermissions::ReadExecute)
+        }
+        SectionPermissionsArg::Name(name) => named_value(
+            "section permissions",
+            &name.to_ascii_lowercase(),
+            &SECTION_PERMISSION_NAMES,
+        )
+        .map_err(|error| error.message().to_owned()),
     }
 }
 
@@ -39,6 +89,7 @@ fn format(image: &AnyImage<'_>) -> &'static str {
 }
 
 pub(super) fn register(re: &mut ModuleBuilder<'_>) {
+    re.ty_named::<ScriptSectionPermissions>("SectionPermissions");
     re.ty_borrowing::<AnyImage<'static>>("AnyImage")
         .raw_function_sig(
             "load",
@@ -97,8 +148,11 @@ pub(super) fn register(re: &mut ModuleBuilder<'_>) {
         .named_method_mut(
             "add_section",
             &["name", "data", "perms"],
-            |i: &mut AnyImage<'static>, name: String, data: Vec<u8>, perms: String| {
-                let perms = section_permissions(&perms)?;
+            |i: &mut AnyImage<'static>,
+             name: String,
+             data: Vec<u8>,
+             perms: OneOf<SectionPermissionsArg>| {
+                let perms = section_permissions(perms.0)?;
                 i.add_section(&name, &data, perms)
                     .map_err(crate::error_text)
             },

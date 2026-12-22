@@ -21,7 +21,7 @@ fn main() -> Result<()> {
 
     io::println("assembled:");
     for ins in instructions {
-        io::println("  {}", x86::format(ins, "intel"));
+        io::println("  {}", x86::format(ins, x86::Syntax::Intel));
     }
 
     // Encode to machine code bytes.

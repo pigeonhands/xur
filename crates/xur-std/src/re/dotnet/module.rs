@@ -7,13 +7,31 @@ use hao::dotnet::il::EmitCall;
 use hao::prelude::well_known::*;
 use hao::prelude::*;
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{Nested, OneOf, OptionalArg, Raise, RuntimeError, XurStr};
+use xur_runtime::{Nested, OneOf, OptionalArg, Raise, XurStr, one_of};
 
 use super::args::{AnyWellKnownMethod, AssemblyNameArg, TypeNameArg};
 use super::resolve;
 use super::types::*;
+use crate::enum_arg::named_value;
 use crate::error_text;
 use xur_runtime::lock;
+
+one_of! {
+    /// The kind of module `dotnet::new` makes: a `ModuleKind`, or one of
+    /// [`MODULE_KIND_NAMES`] as a string.
+    enum ModuleKindArg {
+        Kind(ModuleKind),
+        Name(String),
+    }
+}
+
+/// The strings `dotnet::new` takes for a module kind.
+const MODULE_KIND_NAMES: [(&str, ModuleKind); 4] = [
+    ("dll", ModuleKind::Dll),
+    ("console", ModuleKind::Console),
+    ("exe", ModuleKind::Console),
+    ("windows", ModuleKind::Windows),
+];
 
 pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     // --- module creation / loading ---
@@ -22,15 +40,15 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         .named_function(
             "new",
             &["name", "kind"],
-            |name: XurStr, kind: OptionalArg<XurStr>| -> Raise<DotnetModule> {
-                let kind = match kind.0.as_deref() {
-                    None | Some("dll") => ModuleKind::Dll,
-                    Some("console") | Some("exe") => ModuleKind::Console,
-                    Some("windows") => ModuleKind::Windows,
-                    Some(other) => {
-                        return Raise(Err(RuntimeError::new(format!(
-                            "unknown module kind `{other}`; use \"dll\", \"console\" or \"windows\""
-                        ))));
+            |name: XurStr, kind: OptionalArg<OneOf<ModuleKindArg>>| -> Raise<DotnetModule> {
+                let kind = match kind.0.map(|kind| kind.0) {
+                    None => ModuleKind::Dll,
+                    Some(ModuleKindArg::Kind(kind)) => kind,
+                    Some(ModuleKindArg::Name(name)) => {
+                        match named_value("module kind", &name, &MODULE_KIND_NAMES) {
+                            Ok(kind) => kind,
+                            Err(error) => return Raise(Err(error)),
+                        }
                     }
                 };
                 let module = hao::Module::new(&name, kind, TargetRuntime::NetCore(9));

@@ -27,7 +27,7 @@ fn rename() -> obf::Protection {
 
 fn build_demo() -> dotnet::Module {
     let sig = dotnet::sig;
-    let module = dotnet::new("PassDemo", "dll");
+    let module = dotnet::new("PassDemo", dotnet::ModuleKind::Dll);
     let program = dotnet::static_class(module, "PassDemo", "Program");
     let body = { let e = dotnet::il::emitter(); e.ldarg(0); e.ret(); e.finish() };
     program.add_method(dotnet::public_static_method(

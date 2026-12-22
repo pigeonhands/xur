@@ -22,8 +22,8 @@ fn main() -> Result<()> {
     let img = re::AnyImage::load(original)?;
     io::println("loaded {} image, {} bytes", img.format(), original.len());
 
-    // Append a new section (ro / rw / rx) and get its virtual address.
-    let vaddr = img.add_section("payload", b"hello payload\x00", "rx")?;
+    // Append a new section (`ReadOnly` / `ReadWrite` / `ReadExecute`) and get its virtual address.
+    let vaddr = img.add_section("payload", b"hello payload\x00", re::SectionPermissions::ReadExecute)?;
     io::println("added `payload` at vaddr {}", vaddr.to_hex());
 
     // Patch bytes at a virtual address.

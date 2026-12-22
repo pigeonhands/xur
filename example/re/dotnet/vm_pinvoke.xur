@@ -20,7 +20,7 @@ use std::re::dotnet::OpCode;
 // }
 fn build() -> Result<dotnet::Module> {
     let sig = dotnet::sig;
-    let module = dotnet::new("VmPinvoke", "dll");
+    let module = dotnet::new("VmPinvoke", dotnet::ModuleKind::Dll);
     let clock = dotnet::static_class(module, "VmPinvoke", "Clock");
 
     // A P/Invoke import, scoped to a native library reference.

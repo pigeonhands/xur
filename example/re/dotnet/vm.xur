@@ -18,7 +18,7 @@ use std::re::dotnet::vm;
 //   class Counter { public int Value; public int GetValue() { return this.Value; } }
 fn build_module() -> Result<dotnet::Module> {
     let sig = dotnet::sig;
-    let module = dotnet::new("VmDemo", "dll");
+    let module = dotnet::new("VmDemo", dotnet::ModuleKind::Dll);
 
     // static int32 Answer() { return 42; }
     let answer_body = {

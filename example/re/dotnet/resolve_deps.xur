@@ -18,12 +18,12 @@ use std::re::dotnet::AssemblyLoadResult;
 
 fn main() -> Result<()> {
     // A tiny dependency assembly's bytes — stand-in for ones read from disk/a bundle.
-    let dep_bytes = dotnet::new("DepAsm", "dll").write()?;
+    let dep_bytes = dotnet::new("DepAsm", dotnet::ModuleKind::Dll).write()?;
     // Parse it into a module, as a resolver would with bytes it fetched by name.
     let dep = dotnet::parse(dep_bytes)?;
 
     // An app that references it.
-    let app = dotnet::new("App", "dll");
+    let app = dotnet::new("App", dotnet::ModuleKind::Dll);
     app.add_assembly_ref("DepAsm");
 
     // Resolve each referenced assembly by name: hand back a module to link, or

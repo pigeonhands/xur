@@ -15,6 +15,8 @@ mod datetime;
 #[cfg(feature = "rust_decimal")]
 pub mod decimal;
 mod describe;
+#[cfg(any(feature = "re-asm", feature = "re-image", feature = "re-dotnet"))]
+mod enum_arg;
 #[cfg(feature = "env")]
 mod env;
 mod features;

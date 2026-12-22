@@ -19,7 +19,7 @@ use std::re::dotnet::OpCode;
 // }
 fn build() -> Result<dotnet::Module> {
     let sig = dotnet::sig;
-    let module = dotnet::new("VmDebug", "dll");
+    let module = dotnet::new("VmDebug", dotnet::ModuleKind::Dll);
     let shapes = dotnet::static_class(module, "VmDebug", "Shapes");
 
     let sq = dotnet::il::emitter();

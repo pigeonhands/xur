@@ -157,18 +157,27 @@ which is an
 (an address, or a PE forwarder such as
 .BR \(dqNTDLL.RtlAllocateHeap\(dq ).
 .TP
-.B add_section(name: str, data: bytes, perms: str) -> Result<u64, str>
+.B add_section(name: str, data: bytes, perms: SectionPermissions | str) -> Result<u64, str>
 Append a loaded section holding
 .I data
 and return its virtual address.
 .I perms
 is
-.B \(dqro\(dq
+.B SectionPermissions::ReadOnly
 (read\-only data),
-.B \(dqrw\(dq
+.B SectionPermissions::ReadWrite
 (writable data) or
+.B SectionPermissions::ReadExecute
+(code).
+The strings
+.BR \(dqro\(dq ,
+.B \(dqrw\(dq
+and
 .B \(dqrx\(dq
-(code); case is ignored.
+are taken for the three as well, in any case; a string that names none of
+them gives an
+.B Err
+that lists the names there are.
 .TP
 .B write_at_vaddr(vaddr: u64, data: bytes) -> Result<(), str>
 Overwrite the bytes at
@@ -224,11 +233,11 @@ Add a section of code to a binary and write it out:
 .RS
 .nf
 use std::fs;
-use std::re::AnyImage;
+use std::re::{AnyImage, SectionPermissions};
 
 fn main() -> Result<(), str> {
     let image = AnyImage::open("game.dll")?;
-    let vaddr = image.add_section(".patch", b"\\x90\\xc3", "rx")?;
+    let vaddr = image.add_section(".patch", b"\\x90\\xc3", SectionPermissions::ReadExecute)?;
     fs::write_bytes("game_patched.dll", image.write()?);
     Ok(())
 }

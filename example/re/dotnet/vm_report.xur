@@ -35,7 +35,7 @@ use std::re::dotnet::{ConsoleMethod, InvalidOperationExceptionMethod, OpCode};
 // }
 fn build() -> Result<dotnet::Module> {
     let sig = dotnet::sig;
-    let module = dotnet::new("VmReport", "dll");
+    let module = dotnet::new("VmReport", dotnet::ModuleKind::Dll);
     let work = dotnet::static_class(module, "VmReport", "Work");
 
     let g = dotnet::il::emitter();

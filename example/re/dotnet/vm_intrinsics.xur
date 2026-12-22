@@ -34,7 +34,7 @@ use std::re::dotnet::{
 // }
 fn build() -> Result<dotnet::Module> {
     let sig = dotnet::sig;
-    let module = dotnet::new("VmIntrinsics", "dll");
+    let module = dotnet::new("VmIntrinsics", dotnet::ModuleKind::Dll);
     let work = dotnet::static_class(module, "VmIntrinsics", "Work");
 
     let c = dotnet::il::emitter();

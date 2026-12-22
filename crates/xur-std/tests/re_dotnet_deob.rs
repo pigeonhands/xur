@@ -10,7 +10,7 @@ fn a_progress_callback_may_use_the_module_and_the_pipeline() {
 use std::re::dotnet;
 use std::re::dotnet::deob;
 fn main() -> Result<()> {
-    let app = dotnet::new("App", "dll");
+    let app = dotnet::new("App", dotnet::ModuleKind::Dll);
     app.add_type(dotnet::static_class(app, "App", "Program"));
     let pipeline = deob::with_builtins();
     pipeline.on_progress(|event| {
@@ -50,7 +50,7 @@ fn a_pipeline_detects_reports_and_takes_its_limits() {
 use std::re::dotnet;
 use std::re::dotnet::deob;
 fn main() -> Result<()> {
-    let app = dotnet::new("App", "dll");
+    let app = dotnet::new("App", dotnet::ModuleKind::Dll);
     app.add_type(dotnet::static_class(app, "App", "Program"));
     let pipeline = deob::with_builtins().keep_debug_info(true).max_inflated_bytes(1048576);
     io::println("detected {}", pipeline.detect(app).len());
@@ -89,7 +89,7 @@ fn a_failing_progress_callback_leaves_the_module_in_its_handle() {
 use std::re::dotnet;
 use std::re::dotnet::deob;
 fn main() {
-    let app = dotnet::new("App", "dll");
+    let app = dotnet::new("App", dotnet::ModuleKind::Dll);
     app.add_type(dotnet::static_class(app, "App", "Program"));
     let none: Option<i64> = None;
     let result = deob::with_builtins().on_progress(|event| { none.unwrap(); }).run(app);

@@ -117,7 +117,7 @@ use std::re::dotnet::{ConsoleMethod, WellKnownMethod, WellKnownModule};
 
 fn main() -> Result<()> {
     let sig = dotnet::sig;
-    let module = dotnet::new("Hello", "console");
+    let module = dotnet::new("Hello", dotnet::ModuleKind::Console);
 
     // Reference System.Console (its public-key token comes from the enum) and
     // import Console.WriteLine(string) by its well-known identity — no

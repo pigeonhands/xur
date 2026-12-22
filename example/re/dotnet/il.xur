@@ -15,7 +15,7 @@ use std::re::dotnet::{ConsoleMethod, DefaultInterpolatedStringHandlerMethod, Wel
 
 fn main() -> Result<()> {
     let sig = dotnet::sig;
-    let module = dotnet::new("Hello", "console");
+    let module = dotnet::new("Hello", dotnet::ModuleKind::Console);
 
     // Reference System.Console (its stable public-key token comes from the
     // WellKnownModule) and import Console.WriteLine(string) by its well-known

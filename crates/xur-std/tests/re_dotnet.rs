@@ -36,7 +36,7 @@ fn a_dependency_resolver_may_use_the_module_it_resolves_for() {
 use std::re::dotnet;
 use std::re::dotnet::AssemblyLoadResult;
 fn main() -> Result<()> {
-    let app = dotnet::new("App", "dll");
+    let app = dotnet::new("App", dotnet::ModuleKind::Dll);
     app.add_assembly_ref("DepAsm");
     app.load_dependencies(|name| {
         io::println("{} {}", name, app.all_types().len() >= 0);
@@ -247,7 +247,7 @@ fn body(value: i64) -> dotnet::MethodBody {
 }
 fn main() {
     let sig = dotnet::sig;
-    let module = dotnet::new("App", "dll");
+    let module = dotnet::new("App", dotnet::ModuleKind::Dll);
     let first = dotnet::static_class(module, "App", "First");
     let second = dotnet::static_class(module, "App", "Second");
     let method = dotnet::public_static_method("Get", sig::method_static(sig::int32(), []), body(1));
@@ -279,7 +279,7 @@ fn ret_body() -> dotnet::MethodBody {
 }
 fn build() -> dotnet::Module {
     let sig = dotnet::sig;
-    let module = dotnet::new("App", "dll");
+    let module = dotnet::new("App", dotnet::ModuleKind::Dll);
     let leaf = dotnet::static_class(module, "App", "Leaf");
     leaf.add_method(dotnet::public_static_method("Get", sig::method_static(sig::int32(), []), ret_body()));
     leaf.add_static_field("count", sig::int32());
@@ -538,4 +538,70 @@ IL_0017: ret
 [ret] []
 "#
     );
+}
+
+#[test]
+fn a_new_module_takes_its_kind_as_an_enum_value_or_its_name() {
+    let printed = common::output(
+        r#"use std::fmt;
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::ModuleKind;
+use std::re::pe;
+fn main() -> Result<()> {
+    for module in [
+        dotnet::new("App"),
+        dotnet::new("App", ModuleKind::Dll),
+        dotnet::new("App", ModuleKind::Console),
+        dotnet::new("App", ModuleKind::Windows),
+        dotnet::new("App", "dll"),
+        dotnet::new("App", "console"),
+        dotnet::new("App", "exe"),
+        dotnet::new("App", "windows"),
+    ] {
+        let file = pe::PEFile::parse(module.write()?)?;
+        let library = pe::file_characteristics_names(file.coff_header.characteristics).contains("FILE_DLL");
+        let windowed = fmt::format("{}", file.optional_header).contains("subsystem: WindowsGui");
+        io::println("{} {}", library, windowed);
+    }
+    Ok(())
+}"#,
+    );
+    assert_eq!(
+        printed,
+        "true false\ntrue false\nfalse false\nfalse true\n\
+         true false\nfalse false\nfalse false\nfalse true\n"
+    );
+    let error =
+        common::error("use std::re::dotnet;\nfn main() { dotnet::new(\"App\", \"library\"); }");
+    assert!(
+        error.contains("library")
+            && error.contains("\"dll\"")
+            && error.contains("\"console\"")
+            && error.contains("\"windows\""),
+        "{error}"
+    );
+}
+
+#[test]
+fn how_a_call_dispatches_is_an_enum_value() {
+    let printed = common::output(
+        r#"use std::io;
+use std::re::dotnet;
+use std::re::dotnet::{CallKind, ConsoleMethod, ListTMethod};
+fn main() -> Result<()> {
+    let module = dotnet::new("App");
+    let write_line = module.import_well_known_method(ConsoleMethod::WriteLineStr)?;
+    let e = dotnet::il::emitter();
+    e.ldstr("hi");
+    e.call(write_line);
+    e.ret();
+    let body = e.finish();
+    io::println("{} {}", body.at(0).unwrap().call_kind, body.at(1).unwrap().call_kind);
+    io::println("{}", body.at(1).unwrap().call_kind == Some(CallKind::Static));
+    io::println("{}", dotnet::well_known_call_kind(ListTMethod::Add) == CallKind::Virtual);
+    Ok(())
+}"#,
+    );
+    assert_eq!(printed, "None Some(CallKind::Static)\ntrue\ntrue\n");
 }

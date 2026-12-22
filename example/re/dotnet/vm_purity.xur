@@ -32,7 +32,7 @@ use std::re::dotnet::vm;
 // }
 fn build() -> Result<dotnet::Module> {
     let sig = dotnet::sig;
-    let module = dotnet::new("VmPurity", "dll");
+    let module = dotnet::new("VmPurity", dotnet::ModuleKind::Dll);
     let counter = dotnet::static_class(module, "VmPurity", "Counter");
     let level = counter.add_static_field("level", sig::int32());
     let no_args = sig::method_static(sig::int32(), []);

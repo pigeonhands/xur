@@ -14,7 +14,7 @@ use std::re::dotnet::obf;
 
 fn main() -> Result<()> {
     let sig = dotnet::sig;
-    let module = dotnet::new("ScopeDemo", "dll");
+    let module = dotnet::new("ScopeDemo", dotnet::ModuleKind::Dll);
     let program = dotnet::static_class(module, "ScopeDemo", "Program");
 
     // Two int(int) methods the VM protection could virtualize. We virtualize

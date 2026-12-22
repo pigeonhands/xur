@@ -13,7 +13,7 @@ use std::re::dotnet::deob;
 
 fn main() -> Result<()> {
     let sig = dotnet::sig;
-    let module = dotnet::new("DeobDemo", "dll");
+    let module = dotnet::new("DeobDemo", dotnet::ModuleKind::Dll);
 
     // int32 F() { return 42; }
     let body = {

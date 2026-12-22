@@ -59,19 +59,26 @@ Returns
 .B Err
 with iced\-x86's message if an instruction can't be encoded.
 .TP
-.B format(insn: Instruction, syntax?: str) -> str
+.B format(insn: Instruction, syntax?: Syntax | str) -> str
 Format one instruction as text.
 .I syntax
 is
-.BR \(dqmasm\(dq
+.B Syntax::Masm
 (the default),
+.BR Syntax::Intel ,
+.B Syntax::Nasm
+or
+.BR Syntax::Gas .
+The strings
+.BR \(dqmasm\(dq ,
 .BR \(dqintel\(dq ,
 .B \(dqnasm\(dq
-or
+and
 .B \(dqgas\(dq
 (also
-.BR \(dqatt\(dq );
-anything else raises an error.
+.BR \(dqatt\(dq )
+are taken for the four as well; a string that names none of them raises an
+error that lists the names there are.
 .TP
 .B insn(code: Code | str, ...ops?: Register | str | i64 | MemOp) -> Result<Instruction, str>
 Build an instruction from a
@@ -290,7 +297,7 @@ or
 .B \(dqNone\(dq
 if there isn't one.
 .TP
-.B format(syntax?: str) -> str
+.B format(syntax?: Syntax | str) -> str
 Format the instruction, as
 .B x86::format(insn, syntax)
 does.
@@ -305,7 +312,7 @@ use std::re::asm::x86;
 fn main() {
     let code = b"\\x55\\x48\\x89\\xe5\\xc3";
     for insn in x86::decode(64, code, 0x1000) {
-        io::println("{}  {}", insn.ip().to_hex(), insn.format("intel"));
+        io::println("{}  {}", insn.ip().to_hex(), insn.format(x86::Syntax::Intel));
     }
 }
 .fi

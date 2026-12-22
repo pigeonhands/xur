@@ -20,7 +20,7 @@ use std::re::dotnet::{ConsoleMethod, FieldInfoMethod, ListTMethod};
 
 fn main() -> Result<()> {
     let sig = dotnet::sig;
-    let module = dotnet::new("Emit", "console");
+    let module = dotnet::new("Emit", dotnet::ModuleKind::Console);
 
     // Inspect well-known methods without importing them. `well_known_method_sig`
     // resolves the signature against the module; `well_known_call_kind` gives the

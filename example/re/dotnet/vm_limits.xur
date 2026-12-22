@@ -23,7 +23,7 @@ use std::re::dotnet::OpCode;
 // }
 fn build() -> Result<dotnet::Module> {
     let sig = dotnet::sig;
-    let module = dotnet::new("VmLimits", "dll");
+    let module = dotnet::new("VmLimits", dotnet::ModuleKind::Dll);
     let work = dotnet::static_class(module, "VmLimits", "Work");
 
     // Sum: a long straight-line computation (acc = 0, then +1 a hundred times).

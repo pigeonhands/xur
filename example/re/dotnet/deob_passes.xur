@@ -14,7 +14,7 @@ use std::re::dotnet::deob;
 
 fn main() -> Result<()> {
     let sig = dotnet::sig;
-    let module = dotnet::new("DeobPasses", "dll");
+    let module = dotnet::new("DeobPasses", dotnet::ModuleKind::Dll);
 
     // namespace `App`, type `a`, method `b` — as if a renamer had shortened
     // `App.Program` / `Run`.

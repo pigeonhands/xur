@@ -7,7 +7,7 @@ mod common;
 const HOLDER: &str = r#"
 fn holder() -> Result<dotnet::Module> {
     let sig = dotnet::sig;
-    let module = dotnet::new("App", "dll");
+    let module = dotnet::new("App", dotnet::ModuleKind::Dll);
     let ty = dotnet::static_class(module, "App", "Holder");
     let level = ty.add_static_field("level", sig::int32());
     let bump = { let e = dotnet::il::emitter(); e.ldc_i4(5); e.stsfld(level); e.ldc_i4(1); e.ret(); e.finish() };

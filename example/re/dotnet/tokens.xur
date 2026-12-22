@@ -20,7 +20,7 @@ use std::re::dotnet;
 // static class Program { static int Run() => Helper.Twice(21); }
 fn build() -> Result<dotnet::Module> {
     let sig = dotnet::sig;
-    let module = dotnet::new("Tokens", "dll");
+    let module = dotnet::new("Tokens", dotnet::ModuleKind::Dll);
 
     let helper = dotnet::static_class(module, "Tokens", "Helper");
     let twice = {

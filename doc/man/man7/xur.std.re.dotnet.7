@@ -128,20 +128,26 @@ The same as
 followed by
 .BR Module.attach_pdb() .
 .TP
-.B new(name: str, kind?: str) -> Module
+.B new(name: str, kind?: ModuleKind | str) -> Module
 Start an empty module named
 .I name
 that targets .NET 9.
 .I kind
 is
-.B \(dqdll\(dq
+.B ModuleKind::Dll
 (the default),
+.B ModuleKind::Console
+or
+.BR ModuleKind::Windows .
+The strings
+.BR \(dqdll\(dq ,
 .B \(dqconsole\(dq
 (or
 .BR \(dqexe\(dq )
-or
-.BR \(dqwindows\(dq ;
-anything else raises an error.
+and
+.B \(dqwindows\(dq
+are taken for the three as well; a string that names none of them raises an
+error that lists the names there are.
 .TP
 .B load_options() -> ModuleLoadOptions
 The default load options. This is hao's own
@@ -290,13 +296,13 @@ A well\-known method's full name, such as
 for
 .BR ConsoleMethod::WriteLineStr .
 .TP
-.B well_known_call_kind(m: AnyWellKnownMethod) -> str
-The method's dispatch kind as a lowercase word:
-.BR static ,
-.BR instance ,
-.B virtual
+.B well_known_call_kind(m: AnyWellKnownMethod) -> CallKind
+How the method is called:
+.BR CallKind::Static ,
+.BR CallKind::Instance ,
+.B CallKind::Virtual
 or
-.BR ctor .
+.BR CallKind::Ctor .
 .TP
 .B name(v: WellKnownModule | WellKnown) -> str
 The name of a well\-known value: a type's name such as
@@ -960,9 +966,19 @@ take),
 (its text in the listing, without the mnemonic; empty when the opcode takes
 none),
 .B token
-(a member or type operand's metadata token) and
+(a member or type operand's metadata token),
 .B target
-(a branch's byte offset).
+(a branch's byte offset) and, for a call,
+.B call_kind
+(a
+.BR CallKind :
+.BR Static ,
+.BR Instance ,
+.B Virtual
+or
+.BR Ctor ;
+.B None
+for an instruction that is not a call).
 .TP
 .B at(index: i64) -> Option<Instruction>
 The instruction at
@@ -1396,7 +1412,7 @@ use std::re::dotnet;
 
 fn main() -> Result<(), str> {
     let sig = dotnet::sig;
-    let module = dotnet::new("Seven", "console");
+    let module = dotnet::new("Seven", dotnet::ModuleKind::Console);
     let e = dotnet::il::emitter();
     let code = e.declare_local(sig::int32());
     e.ldc_i4(7);
@@ -1423,7 +1439,7 @@ use std::re::dotnet::{ConsoleMethod, WellKnownModule};
 
 fn main() -> Result<(), str> {
     let sig = dotnet::sig;
-    let module = dotnet::new("Hello", "console");
+    let module = dotnet::new("Hello", dotnet::ModuleKind::Console);
     module.add_assembly_ref(WellKnownModule::SystemConsole);
     let write_line = module.import_well_known_method(ConsoleMethod::WriteLineStr)?;
     let body = {

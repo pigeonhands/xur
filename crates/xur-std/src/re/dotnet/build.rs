@@ -118,8 +118,6 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     dotnet.named_function(
         "well_known_call_kind",
         &["method"],
-        |method: AnyWellKnownMethod| -> String {
-            body::call_kind_name(method.0.default_call_kind()).to_string()
-        },
+        |method: AnyWellKnownMethod| -> body::CallKind { method.0.default_call_kind().into() },
     );
 }

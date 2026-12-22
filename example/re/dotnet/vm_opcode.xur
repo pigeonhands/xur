@@ -20,7 +20,7 @@ use std::re::dotnet::OpCode;
 // static class Math { static int Add(int a, int b) => a + b; }
 fn build() -> Result<dotnet::Module> {
     let sig = dotnet::sig;
-    let module = dotnet::new("VmOpcode", "dll");
+    let module = dotnet::new("VmOpcode", dotnet::ModuleKind::Dll);
     let math = dotnet::static_class(module, "VmOpcode", "Math");
 
     let e = dotnet::il::emitter();

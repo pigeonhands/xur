@@ -13,7 +13,7 @@ use std::re::dotnet::obf;
 
 fn main() -> Result<()> {
     let sig = dotnet::sig;
-    let module = dotnet::new("ObfDemo", "dll");
+    let module = dotnet::new("ObfDemo", dotnet::ModuleKind::Dll);
 
     // string Secret() { return "super secret"; }
     let body = {

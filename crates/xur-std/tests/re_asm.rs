@@ -104,3 +104,45 @@ fn main() -> Result<()> {
     );
     assert_eq!(printed, "mov rcx,[rax+rbx*4+10h]\n");
 }
+
+#[test]
+fn a_syntax_is_an_enum_value_or_its_name() {
+    let printed = output(
+        r#"
+use std::bytes;
+use std::io;
+use std::re::asm::x86;
+use std::re::asm::x86::Syntax;
+fn main() {
+    // mov rax, [rbx+8]
+    let insn = x86::decode(64, bytes::from_list([0x48, 0x8B, 0x43, 0x08]), 0)[0];
+    for syntax in [Syntax::Masm, Syntax::Intel, Syntax::Nasm, Syntax::Gas] {
+        io::println("{}", x86::format(insn, syntax));
+    }
+    io::println("{}", x86::format(insn) == x86::format(insn, Syntax::Masm));
+    io::println("{}", x86::format(insn, "masm") == x86::format(insn, Syntax::Masm));
+    io::println("{}", x86::format(insn, "intel") == x86::format(insn, Syntax::Intel));
+    io::println("{}", x86::format(insn, "nasm") == x86::format(insn, Syntax::Nasm));
+    io::println("{}", x86::format(insn, "gas") == insn.format(Syntax::Gas));
+    io::println("{}", insn.format("att") == insn.format(Syntax::Gas));
+}
+"#,
+    );
+    let lines: Vec<&str> = printed.lines().collect();
+    assert_eq!(lines.len(), 10, "{printed}");
+    assert!(lines[3].contains("%rax"), "{printed}");
+    assert_eq!(lines[4..], ["true"; 6], "{printed}");
+    for call in ["x86::format(insn, \"fasm\")", "insn.format(\"fasm\")"] {
+        let message = error(&format!(
+            "use std::bytes;\nuse std::re::asm::x86;\nfn main() {{ let insn = x86::decode(64, bytes::from_list([0xC3]), 0)[0]; {call}; }}"
+        ));
+        assert!(
+            message.contains("fasm")
+                && message.contains("\"masm\"")
+                && message.contains("\"intel\"")
+                && message.contains("\"nasm\"")
+                && message.contains("\"gas\""),
+            "{message}"
+        );
+    }
+}
