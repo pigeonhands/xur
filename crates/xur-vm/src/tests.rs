@@ -25,6 +25,7 @@ mod tuple_ctors;
 mod typed_lets;
 mod typed_lists;
 mod use_files;
+mod vm_options;
 
 /// Captures what a program prints.
 #[derive(Clone, Default)]

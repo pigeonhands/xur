@@ -98,6 +98,11 @@ pub(crate) struct Interp<'s> {
     /// How many calls are running, counting those of the interpreters this
     /// one is nested in through native callbacks.
     pub(crate) depth: usize,
+    /// Set when the program has been asked to stop; checked at every call
+    /// and loop iteration.
+    interrupted: &'s std::sync::atomic::AtomicBool,
+    /// Whether the program has an instruction budget to charge.
+    budgeted: bool,
     /// The `?` locations an in-flight error has propagated through, with the
     /// call depth each fired at, innermost first. Only recorded while the
     /// program's tracing is on; read if an error reaches `main`.
@@ -245,11 +250,14 @@ impl CallPool {
 
 impl<'s> Interp<'s> {
     pub(crate) fn new(shared: &'s Arc<Shared>) -> Self {
+        let limits: &'s crate::interrupt::Limits = &shared.limits;
         Self {
             shared,
             module: None,
             native_type_args: Vec::new(),
             depth: inherited_depth(),
+            interrupted: limits.interrupted(),
+            budgeted: limits.is_budgeted(),
             try_trail: Vec::new(),
             stack: RegisterStack::default(),
             code_cache: DefCache::new(),
@@ -780,6 +788,9 @@ impl<'s> Interp<'s> {
         regs: Window,
         type_args: Vec<TypeRef>,
     ) -> (RunResult<Value>, Window) {
+        if let Err(error) = self.poll_interrupt() {
+            return (Err(error), regs);
+        }
         if self.depth >= self.shared.max_call_depth {
             return (Err(depth_exceeded(self.shared.max_call_depth)), regs);
         }
@@ -1008,6 +1019,24 @@ impl<'s> Interp<'s> {
 }
 
 impl Interp<'_> {
+    /// Fails if the program has been asked to stop.
+    #[inline(always)]
+    pub(super) fn poll_interrupt(&self) -> RunResult<()> {
+        if self.interrupted.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(crate::interrupt::interrupted());
+        }
+        Ok(())
+    }
+
+    /// Charges `count` instructions to the program's budget, if it has one.
+    #[inline(always)]
+    pub(super) fn charge_instructions(&self, count: usize) -> RunResult<()> {
+        if self.budgeted {
+            return self.shared.limits.charge(count as u64);
+        }
+        Ok(())
+    }
+
     /// Runs `native_call`, a call out to native code, with this
     /// interpreter's call depth published for the interpreters that the
     /// native code's callbacks run in.

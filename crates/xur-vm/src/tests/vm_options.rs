@@ -1,0 +1,204 @@
+//! Setting a `Vm` up with `VmOptions`, stopping it from outside, and
+//! calling into it from the host.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use xur_resolve::Program;
+use xur_runtime::{RuntimeErrorKind, Value};
+use xur_span::MemoryFileLoader;
+
+use super::Output;
+use crate::{Vm, VmError, VmOptions};
+
+/// A `Vm` over `files` (the first is the root) with `options`, printing to
+/// the returned buffer.
+fn vm_with(files: &[(&str, &str)], mut options: VmOptions) -> (Vm, Output) {
+    let registry = Arc::new(xur_std::registry());
+    let loader = MemoryFileLoader::new(files.iter().copied());
+    let (program, diags) = Program::load(
+        Path::new(files[0].0),
+        Box::new(loader),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:?}");
+    let output = Output::default();
+    options.stdout = Box::new(output.clone());
+    let vm = Vm::with_options(program, registry, options).unwrap();
+    (vm, output)
+}
+
+fn vm(src: &str) -> Vm {
+    vm_with(&[("main.xur", src)], VmOptions::default()).0
+}
+
+#[test]
+fn a_program_without_the_prelude_is_refused() {
+    let registry = Arc::new(xur_std::registry());
+    let loader = MemoryFileLoader::new([("main.xur", "fn main() {}")]);
+    let (program, _) = Program::load(
+        Path::new("main.xur"),
+        Box::new(loader),
+        Box::new(Arc::clone(&registry)),
+        None,
+    )
+    .unwrap();
+    let error = Vm::with_options(program, registry, VmOptions::default())
+        .err()
+        .expect("a program without `Option` and `Result` cannot run");
+    assert_eq!(error, VmError::MissingLangItems);
+    assert!(error.to_string().contains("prelude"));
+}
+
+#[test]
+fn the_call_depth_limit_is_an_option() {
+    let options = VmOptions {
+        max_call_depth: 40,
+        ..VmOptions::default()
+    };
+    let src = "
+        fn down(n: i64) -> i64 { if n == 0 { 0 } else { 1 + down(n - 1) } }
+        fn shallow() -> i64 { down(30) }
+        fn deep() -> i64 { down(60) }";
+    let (vm, _) = vm_with(&[("main.xur", src)], options);
+    assert!(matches!(vm.run_fn("shallow"), Some(Ok(Value::Int(_)))));
+    let error = vm.run_fn("deep").unwrap().unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::DepthExceeded);
+    assert!(error.message().contains("more than 40 deep"), "{error:?}");
+}
+
+#[test]
+fn an_interrupt_stops_a_loop_and_can_be_cleared() {
+    let src = "
+        fn spin() { let n = 0; while true { n = n + 1; } }
+        fn answer() -> i64 { 42 }";
+    let vm = vm(src);
+    let handle = vm.interrupt_handle();
+    std::thread::scope(|scope| {
+        let stopper = handle.clone();
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            stopper.interrupt();
+        });
+        let error = vm.run_fn("spin").unwrap().unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::Interrupted);
+        assert!(error.span().is_some());
+    });
+    // The request stays in force until it is cleared.
+    assert!(handle.is_interrupted());
+    let error = vm.run_fn("answer").unwrap().unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::Interrupted);
+    handle.clear();
+    assert!(matches!(vm.run_fn("answer"), Some(Ok(Value::Int(_)))));
+}
+
+#[test]
+fn an_interrupt_stops_recursion_without_loops() {
+    let options = VmOptions {
+        max_call_depth: usize::MAX,
+        ..VmOptions::default()
+    };
+    let src = "
+        fn ping(n: i64) -> i64 { if n == 0 { 0 } else { pong(n - 1) } }
+        fn pong(n: i64) -> i64 { if n == 0 { 0 } else { ping(n - 1) } }
+        fn run() -> i64 { ping(10) }";
+    let (vm, _) = vm_with(&[("main.xur", src)], options);
+    vm.interrupt_handle().interrupt();
+    let error = vm.run_fn("run").unwrap().unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::Interrupted);
+}
+
+#[test]
+fn an_instruction_budget_stops_the_program() {
+    let options = VmOptions {
+        instruction_budget: Some(10_000),
+        ..VmOptions::default()
+    };
+    let src = "
+        fn short() -> i64 { let n = 0; for i in 0..10 { n = n + i; } n }
+        fn spin() { let n = 0; while true { n = n + 1; } }";
+    let (vm, _) = vm_with(&[("main.xur", src)], options);
+    assert!(matches!(vm.run_fn("short"), Some(Ok(Value::Int(_)))));
+    let error = vm.run_fn("spin").unwrap().unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::Interrupted);
+    assert!(error.message().contains("instruction budget"), "{error:?}");
+    // The budget is the program's, not one call's: nothing more runs.
+    let error = vm.run_fn("short").unwrap().unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::Interrupted);
+}
+
+#[test]
+fn output_streams_and_tracing_come_from_the_options() {
+    let errors = Output::default();
+    let options = VmOptions {
+        stderr: Box::new(errors.clone()),
+        tracing: false,
+        ..VmOptions::default()
+    };
+    let src = r#"
+        fn fail() -> Result<i64, str> { Err("no") }
+        fn main() -> Result<i64, str> {
+            std::io::println("out");
+            std::io::eprintln("err");
+            let n = fail()?;
+            Ok(n)
+        }"#;
+    let (vm, output) = vm_with(&[("main.xur", src)], options);
+    let error = vm.run_main().unwrap_err();
+    vm.flush_stdout();
+    assert_eq!(output.0.lock().unwrap().as_slice(), b"out\n");
+    assert_eq!(errors.0.lock().unwrap().as_slice(), b"err\n");
+    assert!(error.notes().is_empty(), "{:?}", error.notes());
+}
+
+#[test]
+fn a_function_value_is_called_from_the_host() {
+    let src = "
+        fn adder(n: i64) -> fn(i64) -> i64 { |x| x + n }
+        fn double(x: i64) -> i64 { x * 2 }
+        fn pick() -> fn(i64) -> i64 { double }";
+    let vm = vm(src);
+    let add_two = vm.call_fn("adder", vec![Value::int(2)]).unwrap().unwrap();
+    let five = vm.call_value(&add_two, &[Value::int(3)]).unwrap();
+    assert_eq!(vm.display(&five), "5");
+    let double = vm.run_fn("pick").unwrap().unwrap();
+    let eight = vm.call_value(&double, &[Value::int(4)]).unwrap();
+    assert_eq!(vm.display(&eight), "8");
+    let error = vm.call_value(&five, &[]).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::Type);
+}
+
+#[test]
+fn the_program_is_read_in_a_scope() {
+    let vm = vm("fn main() {}");
+    let modules = vm.with_program(|program| program.krate.modules.len());
+    assert_eq!(modules, vm.program().krate.modules.len());
+}
+
+#[test]
+fn a_repl_entry_is_not_remembered() {
+    let vm = super::repl_vm();
+    let (module, diags) = vm.ingest("<repl:1>", "const __repl1 = { [1, 2, 3] };");
+    assert!(diags.is_empty(), "{diags:?}");
+    let entry = vm.module_value(module, "__repl1").unwrap();
+    let first = vm.eval_entry(entry).unwrap();
+    let second = vm.eval_entry(entry).unwrap();
+    // Each evaluation builds its own list, and none is kept by the `Vm`.
+    let (Value::List(first), Value::List(second)) = (&first, &second) else {
+        panic!("expected two lists");
+    };
+    assert!(!Arc::ptr_eq(first, second));
+    assert_eq!(Arc::strong_count(first), 1);
+    // A binding is remembered, for the lines that name it later.
+    let (module, diags) = vm.ingest("<repl:2>", "const kept = [1];");
+    assert!(diags.is_empty(), "{diags:?}");
+    let kept = vm.module_value(module, "kept").unwrap();
+    let (Value::List(a), Value::List(b)) = (vm.eval_def(kept).unwrap(), vm.eval_def(kept).unwrap())
+    else {
+        panic!("expected two lists");
+    };
+    assert!(Arc::ptr_eq(&a, &b));
+}

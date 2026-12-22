@@ -144,7 +144,14 @@ impl Session {
         let Some(def) = self.vm.module_value(module, &entry) else {
             return;
         };
-        match self.vm.eval_def(def) {
+        // A binding is remembered, for the lines that name it later; the
+        // value of a line that is only shown is not.
+        let value = if promote {
+            self.vm.eval_def(def)
+        } else {
+            self.vm.eval_entry(def)
+        };
+        match value {
             Ok(value) if !matches!(value, Value::Unit) => {
                 println!("{}", self.vm.display(&value));
             }

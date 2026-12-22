@@ -10,8 +10,10 @@ mod ctor_facts;
 mod dispatch;
 mod display;
 mod interp;
+mod interrupt;
 mod method_cache;
 mod ops;
+mod options;
 mod records;
 mod reflect;
 mod repr;
@@ -36,6 +38,9 @@ use xur_runtime::{Registry, RunResult, RuntimeError, Value, lock};
 use xur_span::Symbol;
 
 use interp::Interp;
+
+pub use interrupt::InterruptHandle;
+pub use options::{VmError, VmOptions};
 
 /// Re-exported so callers of [`SharedHandle::callee_param_types`] can name the
 /// parameter types without depending on `xur-bytecode` directly.
@@ -91,6 +96,9 @@ struct Shared {
     /// How deeply calls may nest before the program is stopped with an
     /// error, rather than overflowing the native stack it runs on.
     max_call_depth: usize,
+    /// The interrupt request and instruction budget that can stop the
+    /// program from outside.
+    limits: interrupt::Limits,
     /// The Cranelift JIT, if the host supports it. `None` means the JIT is
     /// unavailable and everything interprets.
     #[cfg(feature = "jit")]
@@ -117,17 +125,41 @@ struct Shared {
 
 impl Vm {
     /// Prepares to run `program`, whose native modules come from `registry`
-    /// (the same registry it was loaded with), printing to `stdout`.
+    /// (the same registry it was loaded with), printing to `stdout`. Every
+    /// other setting is the default of [`VmOptions`].
     ///
     /// # Panics
     ///
     /// If `program` was loaded without a prelude defining `Option` and
     /// `Result`: values of both cross between scripts and native code.
+    /// [`Vm::with_options`] returns an error instead.
     pub fn new(program: Program, registry: Arc<Registry>, stdout: Box<dyn Write + Send>) -> Self {
+        let options = VmOptions {
+            stdout,
+            ..VmOptions::default()
+        };
+        match Self::with_options(program, registry, options) {
+            Ok(vm) => vm,
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    /// Prepares to run `program`, whose native modules come from `registry`
+    /// (the same registry it was loaded with), with the output streams and
+    /// limits in `options`.
+    ///
+    /// # Errors
+    ///
+    /// [`VmError::MissingLangItems`] if `program` was loaded without a
+    /// prelude defining `Option` and `Result`.
+    pub fn with_options(
+        program: Program,
+        registry: Arc<Registry>,
+        options: VmOptions,
+    ) -> Result<Self, VmError> {
         let items = ItemIndex::new(&program);
-        let lang = program
-            .lang_items()
-            .expect("a program is run with a prelude that defines `Option` and `Result`");
+        let lang = program.lang_items().ok_or(VmError::MissingLangItems)?;
+        let limits = interrupt::Limits::new(options.instruction_budget);
         // Program-wide JIT switches, from inner attributes on the entrypoint
         // (root) module. `#![disable_jit]` turns the JIT off entirely;
         // `#![disable_auto_jit]` only stops adaptive hotpath detection.
@@ -145,7 +177,9 @@ impl Vm {
                     "disable_auto_jit",
                 )
                 .is_some();
-            (disabled, auto_off)
+            // Compiled code isn't counted against an instruction budget,
+            // so a program with one only interprets.
+            (disabled || limits.is_budgeted(), auto_off)
         };
         let shared = Shared {
             program: RwLock::new(program),
@@ -157,11 +191,12 @@ impl Vm {
             consts: Mutex::new(HashMap::new()),
             ctor_facts: ctor_facts::CtorFactsTable::default(),
             decorated: Mutex::new(HashMap::new()),
-            stdout: Mutex::new(stdout),
-            stderr: Mutex::new(Box::new(std::io::stderr())),
+            stdout: Mutex::new(options.stdout),
+            stderr: Mutex::new(options.stderr),
             diags: Mutex::new(Vec::new()),
-            tracing: AtomicBool::new(true),
-            max_call_depth: DEFAULT_MAX_CALL_DEPTH,
+            tracing: AtomicBool::new(options.tracing),
+            max_call_depth: options.max_call_depth,
+            limits,
             #[cfg(feature = "jit")]
             jit: Mutex::new(
                 xur_jit::Jit::new(
@@ -184,9 +219,14 @@ impl Vm {
             #[cfg(feature = "jit")]
             jit_disabled,
         };
-        Self {
+        Ok(Self {
             shared: Arc::new(shared),
-        }
+        })
+    }
+
+    /// A handle that stops the running program from another thread.
+    pub fn interrupt_handle(&self) -> InterruptHandle {
+        self.shared.limits.handle()
     }
 
     /// Turns `?` error tracing on or off. It is on by default.
@@ -271,8 +311,22 @@ impl Vm {
     }
 
     /// Reads the program, e.g. to render diagnostics with its source map.
-    pub fn program(&self) -> RwLockReadGuard<'_, Program> {
-        self.shared.program()
+    /// While the returned reference lives no module can be imported, so
+    /// keep it short-lived; [`Vm::with_program`] scopes it for you.
+    pub fn program(&self) -> ProgramRef<'_> {
+        ProgramRef(self.shared.program())
+    }
+
+    /// Runs `inspect` on the program. The program is locked for reading
+    /// meanwhile, so `inspect` must not run code in this `Vm`.
+    pub fn with_program<R>(&self, inspect: impl FnOnce(&Program) -> R) -> R {
+        inspect(&self.shared.program())
+    }
+
+    /// Calls `callee`, a function value that came out of this `Vm` (a
+    /// function, closure, constructor or native function), with `args`.
+    pub fn call_value(&self, callee: &Value, args: &[Value]) -> RunResult<Value> {
+        Interp::new(&self.shared).call_value(callee, args, Vec::new(), xur_span::Span::default())
     }
 
     /// Appends REPL source `src` as a new module named `name` and resolves it,
@@ -309,9 +363,18 @@ impl Vm {
         }
     }
 
-    /// Evaluates the constant `def` (a REPL entry) and returns its value.
+    /// The value of the constant `def`, computed on first use and
+    /// remembered: what a REPL binding that later lines can name evaluates
+    /// to.
     pub fn eval_def(&self, def: DefId) -> RunResult<Value> {
         Interp::new(&self.shared).constant(def)
+    }
+
+    /// Computes the constant `def` without remembering its value: for a
+    /// REPL line that is only shown, which nothing can name afterwards, so
+    /// its value is dropped when the caller is done with it.
+    pub fn eval_entry(&self, def: DefId) -> RunResult<Value> {
+        Interp::new(&self.shared).call_fn(def, &[], Vec::new())
     }
 
     /// Renders `value` the way `print`/the REPL shows it (struct field names,
@@ -348,6 +411,17 @@ impl Vm {
         names.sort();
         names.dedup();
         names
+    }
+}
+
+/// The program of a [`Vm`], locked for reading for as long as this lives.
+pub struct ProgramRef<'vm>(RwLockReadGuard<'vm, Program>);
+
+impl std::ops::Deref for ProgramRef<'_> {
+    type Target = Program;
+
+    fn deref(&self) -> &Program {
+        &self.0
     }
 }
 

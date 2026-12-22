@@ -9,8 +9,11 @@ use xur_resolve::NativeTypeId;
 impl Interp<'_> {
     pub(super) fn run_frame(&mut self, frame: &mut Frame<'_>) -> RunResult<Value> {
         let function = frame.function;
+        let mut index = 0;
         let mut block = &function.blocks[0];
         loop {
+            self.charge_instructions(block.insts.len() + 1)
+                .map_err(|error| error.at(block.term_span))?;
             for inst in &block.insts {
                 self.exec(frame, &inst.kind, inst.span)
                     .map_err(|error| error.at(inst.span))?;
@@ -90,6 +93,12 @@ impl Interp<'_> {
                     );
                 }
             };
+            // A jump backwards is a loop going round: the place a program
+            // that never calls anything can still be stopped.
+            if next.0 <= index {
+                self.poll_interrupt().map_err(|error| error.at(span))?;
+            }
+            index = next.0;
             block = &function.blocks[next.0 as usize];
         }
     }
