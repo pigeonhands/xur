@@ -45,7 +45,12 @@ pub fn register(
                 &mut submodule
             }
         };
-        builder.reflect_type(&name, shape);
+        // SAFETY: `shape` is reachable from one of `roots` through fields,
+        // variants, type arguments and containers. The roots are the shapes
+        // of types whose values are `Send` (they are handed to scripts
+        // through conversions that require it), and what a `Send` value is
+        // made of is `Send` too.
+        unsafe { builder.reflect_shape(&name, shape) };
     }
 }
 

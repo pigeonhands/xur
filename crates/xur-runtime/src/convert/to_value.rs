@@ -154,17 +154,25 @@ pub(super) fn peek_enum_fields(
 
 /// The bits of a small opaque value, such as a set of bitflags, which is
 /// all of it that can be shown.
+///
+/// Only a value as large as its alignment is read (1, 2, 4 or 8 bytes): that
+/// leaves no room for padding between or after fields, so every byte of it
+/// was written. A type marked plain old data is read whatever its alignment.
+/// Anything else, a `(u8, u16)` pair for one, has bytes that may never have
+/// been written and is not converted.
 fn opaque_bits(peek: Peek<'_, 'static>) -> Option<Value> {
-    let ShapeLayout::Sized(layout) = peek.shape().layout else {
+    let shape = peek.shape();
+    let ShapeLayout::Sized(layout) = shape.layout else {
         return None;
     };
     let size = layout.size();
-    if !matches!(size, 1 | 2 | 4 | 8) {
+    if !matches!(size, 1 | 2 | 4 | 8) || (size != layout.align() && !shape.is_pod()) {
         return None;
     }
     let mut bits = [0u8; 8];
-    // SAFETY: the value is `layout.size()` initialised bytes; a type this
-    // small with no visible fields is a plain integer, like bitflags.
+    // SAFETY: the value is `size` bytes long, and all of them are
+    // initialised: its size equals its alignment, which rules out padding,
+    // or the type declares itself plain old data.
     let raw = unsafe { std::slice::from_raw_parts(peek.data().as_byte_ptr(), size) };
     bits[..raw.len()].copy_from_slice(raw);
     let int = match size {

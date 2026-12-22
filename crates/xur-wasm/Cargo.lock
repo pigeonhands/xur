@@ -1522,6 +1522,7 @@ dependencies = [
 name = "xur-vm"
 version = "0.1.16"
 dependencies = [
+ "facet",
  "xur-ast",
  "xur-bytecode",
  "xur-errors",

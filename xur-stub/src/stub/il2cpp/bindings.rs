@@ -104,7 +104,7 @@ impl GameObject {
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::stub::il2cpp::bindings", |m| {
-        m.reflect_type(ScreenPos::SHAPE.type_identifier, ScreenPos::SHAPE);
+        m.reflect_type::<ScreenPos>(ScreenPos::SHAPE.type_identifier);
 
         register_camera(m);
         register_transform(m);

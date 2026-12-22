@@ -124,7 +124,7 @@ fn init_early() {
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::stub::il2cpp::unity::egui", |m| {
-        m.reflect_type(EguiError::SHAPE.type_identifier, EguiError::SHAPE);
+        m.reflect_type::<EguiError>(EguiError::SHAPE.type_identifier);
 
         m.function("init", || {
             init_early();

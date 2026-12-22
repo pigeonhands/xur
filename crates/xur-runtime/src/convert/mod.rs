@@ -13,7 +13,7 @@
 //! | `Vec<u8>`, `&[u8]`, `[u8; N]`      | bytes                        |
 //! | registered types                   | native objects               |
 //! | other structs and enums            | records, named by a type registered for their shape |
-//! | opaque types up to 8 bytes, like bitflags | their bits, as an integer |
+//! | opaque types of 1, 2, 4 or 8 bytes with no padding, like bitflags | their bits, as an integer |
 
 mod from_value;
 mod to_value;
@@ -508,5 +508,44 @@ pub use Option::None;
             from_value::<Vec<i64>>(&cx, &Value::list(vec![int(1), int(2)])),
             Ok(vec![1, 2])
         );
+    }
+
+    #[test]
+    fn small_opaque_values_without_padding_are_their_bits() {
+        #[derive(Facet)]
+        #[facet(opaque)]
+        #[expect(dead_code, reason = "read only as raw bytes")]
+        struct Flags(u16);
+        #[derive(Facet)]
+        #[facet(opaque)]
+        #[expect(dead_code, reason = "read only as raw bytes")]
+        struct Wide(u64);
+        let cx = cx();
+        assert!(matches!(
+            to_value(&cx, &Flags(0x0102)),
+            Ok(Value::Int(IntValue::U16(0x0102)))
+        ));
+        assert!(matches!(
+            to_value(&cx, &Wide(u64::MAX)),
+            Ok(Value::Int(IntValue::U64(u64::MAX)))
+        ));
+    }
+
+    #[test]
+    fn opaque_values_with_padding_are_not_read_as_bits() {
+        // Four bytes, one of them padding that was never written.
+        #[derive(Facet)]
+        #[facet(opaque)]
+        #[expect(dead_code, reason = "read only as raw bytes")]
+        struct Padded(u8, u16);
+        // Three bytes: no integer has this size.
+        #[derive(Facet)]
+        #[facet(opaque)]
+        #[expect(dead_code, reason = "read only as raw bytes")]
+        struct Odd([u8; 3]);
+        let cx = cx();
+        assert_eq!(size_of::<Padded>(), 4);
+        assert!(to_value(&cx, &Padded(1, 2)).is_err());
+        assert!(to_value(&cx, &Odd([1, 2, 3])).is_err());
     }
 }

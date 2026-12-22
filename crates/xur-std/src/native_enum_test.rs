@@ -52,9 +52,9 @@ pub(crate) fn register(registry: &Registry) {
             }
         });
         // `ShapeEnum` is not `Clone`, so it is registered by shape.
-        m.reflect_type(ShapeEnum::SHAPE.type_identifier, ShapeEnum::SHAPE);
+        m.reflect_type::<ShapeEnum>(ShapeEnum::SHAPE.type_identifier);
         m.ty::<TyStruct>();
-        m.reflect_type(ShapeStruct::SHAPE.type_identifier, ShapeStruct::SHAPE);
+        m.reflect_type::<ShapeStruct>(ShapeStruct::SHAPE.type_identifier);
 
         m.function("ty_alpha", || -> TyEnum { TyEnum::Alpha });
         m.named_function("ty_beta", &["s"], |s: String| -> TyEnum { TyEnum::Beta(s) });

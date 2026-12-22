@@ -354,9 +354,8 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     // registered by shape (`reflect_type`) and a script-constructed value stays
     // a record that converts back through `from_value`; its `Loaded(Module)`
     // field round-trips as the native `Module`.
-    dotnet.reflect_type(
+    dotnet.reflect_type::<resolve::AssemblyLoadResult>(
         resolve::AssemblyLoadResult::SHAPE.type_identifier,
-        resolve::AssemblyLoadResult::SHAPE,
     );
     dotnet
         .ty_named::<DotnetTypeRef>("BaseTypeRef")

@@ -628,7 +628,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     // `Value` is a reflected enum: scripts construct `vm::Value::I32(5)` /
     // `::Str("x")` / `::Array([..])` and `match` on results directly (no
     // per-kind constructor or accessor functions).
-    vm.reflect_type("Value", <VmValue as Facet>::SHAPE);
+    vm.reflect_type::<VmValue>("Value");
 
     // The missing-capability policy is a reflected enum (`vm::OnMissing::Error` /
     // `::Bail`), matched on and passed to `Options.on_missing` — no policy string.
@@ -642,7 +642,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     // (`vm::UnmodeledCall::WellKnown(m)`, `vm::VmWarning::IntrinsicStackDepth { .. }`).
     vm.ty::<hao_vm::UnmodeledCall>();
     vm.ty::<hao_vm::VmWarning>();
-    vm.reflect_type("Report", <Report as Facet>::SHAPE);
+    vm.reflect_type::<Report>("Report");
 
     step::register(&mut vm);
     pinvoke::register(&mut vm);

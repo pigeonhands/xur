@@ -424,7 +424,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     // Mode, NameMode, ProgressEvent, BuiltinProtection). `BuiltinProtection` is
     // registered by hand as `Protection` (its own name), so scripts write
     // `obf::Protection::*`; the walk is told to skip it and surfaces the rest.
-    obf.reflect_type("Protection", <BuiltinProtection as Facet>::SHAPE);
+    obf.reflect_type::<BuiltinProtection>("Protection");
     crate::reflect::walk::register(
         registry,
         &mut obf,

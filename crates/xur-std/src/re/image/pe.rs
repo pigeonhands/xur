@@ -36,8 +36,12 @@ pub(super) fn register(registry: &Registry, pe: &mut ModuleBuilder<'_>) {
     let pe32_plus = <OptionalHeaderWindowsSpecificFields<Pe32Plus> as Facet>::SHAPE;
     registry.converter(pe32, windows_fields::<Pe32>);
     registry.converter(pe32_plus, windows_fields::<Pe32Plus>);
-    pe.reflect_type("OptionalHeaderWindowsSpecificFields32", pe32)
-        .reflect_type("OptionalHeaderWindowsSpecificFields64", pe32_plus);
+    pe.reflect_type::<OptionalHeaderWindowsSpecificFields<Pe32>>(
+        "OptionalHeaderWindowsSpecificFields32",
+    )
+    .reflect_type::<OptionalHeaderWindowsSpecificFields<Pe32Plus>>(
+        "OptionalHeaderWindowsSpecificFields64",
+    );
 
     // pewter's own `PEFile`, holding the bytes it borrows. Its fields are
     // read through facet; only the computed tables are methods.

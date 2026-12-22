@@ -278,33 +278,60 @@ impl ModuleBuilder<'_> {
         self.add(NativeFn::new(name, signature, names, call).returning(return_hint))
     }
 
-    /// Registers the type with facet shape `shape` as `name` when you have only
-    /// the shape, not the Rust type `T`. Its values are held natively — the
-    /// live Rust value, read field-by-field through the shape — exactly as
-    /// [`ty`](Self::ty)'s are (every operation is shape-driven, so lacking `T`
-    /// costs nothing at runtime); scripts construct and match them as their own
-    /// type, not the `record` primitive. This is the registrar the reflection
-    /// walk uses, since it reaches types (a field of a field of a root) it can
-    /// never name as a `T`, and the only one that accepts a type that isn't
-    /// `Clone + Send` (which [`ty`](Self::ty)'s bounds reject).
+    /// Registers the Rust type `T` as `name` by its shape alone, without the
+    /// `Clone` that [`ty`](Self::ty) asks for and without a [`TypeBuilder`] to
+    /// add methods with. Its values are held natively (the live Rust value,
+    /// read field by field through the shape) exactly as `ty`'s are; scripts
+    /// construct and match them as their own type, not the `record`
+    /// primitive.
     ///
-    /// A value of a **non-`Clone`** type falls back to a record when it is
+    /// A value of a type that isn't `Clone` falls back to a record when it is
     /// reached *nested* in another value (an element of a `Vec<T>`, a field):
-    /// there we hold only a borrowed [`Peek`](facet::Peek) and must copy it out
-    /// to own it natively, which needs the shape's clone vtable — absent for a
-    /// non-`Clone` type, so we read its fields into a record instead. (An owned
-    /// value, as a function returns, is *moved* in and never needs this.) `Clone`
-    /// shapes — all `ty` types, most reflected ones — are always held natively.
+    /// there only a borrowed [`Peek`](facet::Peek) is at hand, and owning the
+    /// value natively means copying it out with the shape's clone function,
+    /// which such a type lacks. So its fields are read into a record instead.
+    /// (An owned value, as a function returns, is moved in and never needs
+    /// this.)
+    ///
+    /// `T` must be `Send`, as a native object can be reached from any thread
+    /// of the program:
+    ///
+    /// ```compile_fail
+    /// use facet::Facet;
+    /// use xur_runtime::Registry;
+    ///
+    /// #[derive(Facet)]
+    /// struct Shared {
+    ///     count: std::rc::Rc<u32>,
+    /// }
+    ///
+    /// Registry::new().module("demo").reflect_type::<Shared>("Shared");
+    /// ```
     ///
     /// Returns `&mut Self` so calls can be chained. Use [`ty`](Self::ty) when
-    /// you have the Rust type and it is `Clone + Send` (and to add methods).
-    pub fn reflect_type(&mut self, name: &str, shape: &'static Shape) -> &mut Self {
+    /// the type is `Clone` (and to add methods).
+    pub fn reflect_type<T: Facet<'static> + Send + 'static>(&mut self, name: &str) -> &mut Self {
+        self.push_native_type(name, T::SHAPE, TypeHooks::owned());
+        self
+    }
+
+    /// [`reflect_type`](Self::reflect_type) for a type known only by its
+    /// shape, as a walk over a library's types reaches them (a field of a
+    /// field of a root is never named as a `T`).
+    ///
+    /// # Safety
+    ///
+    /// Values of the type `shape` describes must be `Send`. A native object
+    /// holding one can be moved to, and dropped on, any thread of the
+    /// program, and nothing here can check that from a shape.
+    pub unsafe fn reflect_shape(&mut self, name: &str, shape: &'static Shape) -> &mut Self {
         self.push_native_type(name, shape, TypeHooks::owned());
         self
     }
 
     /// Registers a native-backed type and returns its id — the single place a
     /// `NativeType` with hooks is pushed. [`reflect_type`](Self::reflect_type),
+    /// [`reflect_shape`](Self::reflect_shape),
     /// [`ty_named`](Self::ty_named) and [`ty_borrowing`](Self::ty_borrowing) all
     /// go through here; they differ only in the hooks and what they return.
     fn push_native_type(
