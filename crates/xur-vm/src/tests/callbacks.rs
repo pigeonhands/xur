@@ -3,7 +3,7 @@
 
 use xur_runtime::XurFn;
 
-use super::run_files_with;
+use super::{run, run_files_with};
 
 /// A registry with `test::callback::describe(f)`: runs `f` and returns `ok`,
 /// or the error it raised as `XurFn::describe_error` describes it.
@@ -63,4 +63,23 @@ fn recursion_through_a_callback_hits_the_depth_limit() {
         matches!(&result, Err(e) if e.contains("nested more than")),
         "expected a depth-limit error, got {result:?}"
     );
+}
+
+#[test]
+fn a_callback_does_not_reuse_what_another_vm_resolved() {
+    // Both programs give their struct and its method the same definition
+    // numbers, and both run on this thread.
+    let program = |answer: i64| {
+        format!(
+            "struct P {{ v: i64 }}
+             impl P {{ fn get(self) -> i64 {{ {answer} }} }}
+             fn main() {{
+                 let p = P {{ v: 0 }};
+                 std::io::println(\"{{}}\", [1, 2].map(|x| p.get() + \"ab\".len()));
+             }}"
+        )
+    };
+    assert_eq!(run(&program(1)).unwrap(), "[3, 3]\n");
+    assert_eq!(run(&program(5)).unwrap(), "[7, 7]\n");
+    assert_eq!(run(&program(1)).unwrap(), "[3, 3]\n");
 }

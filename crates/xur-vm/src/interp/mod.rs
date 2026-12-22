@@ -225,12 +225,20 @@ impl Frame<'_> {
 #[derive(Default)]
 pub(crate) struct CallPool {
     stack: RegisterStack,
-    /// Keyed by closure body address, so only valid in the VM they came from.
+    /// What the last call learnt about the VM it ran in.
+    learnt: Option<(std::sync::Weak<Shared>, Learnt)>,
+}
+
+/// What an interpreter has worked out about its VM that the next one on the
+/// same thread can start with, so a callback that calls a method doesn't
+/// look it up in the registry every time it runs.
+#[derive(Default)]
+struct Learnt {
+    method_cache: MethodCache,
+    native_fns: NativeFns,
+    /// Keyed by closure body address.
     #[cfg(feature = "jit")]
-    closure_jit: Option<(
-        std::sync::Weak<Shared>,
-        std::collections::HashMap<usize, closure_jit::ClosureDecision>,
-    )>,
+    closure_jit: std::collections::HashMap<usize, closure_jit::ClosureDecision>,
 }
 
 impl CallPool {
@@ -241,15 +249,17 @@ impl CallPool {
         if self.stack.capacity() < newer.stack.capacity() {
             self.stack = newer.stack;
         }
-        #[cfg(feature = "jit")]
-        {
-            self.closure_jit = newer.closure_jit;
-        }
+        self.learnt = newer.learnt;
     }
 }
 
 impl<'s> Interp<'s> {
     pub(crate) fn new(shared: &'s Arc<Shared>) -> Self {
+        Self::starting_with(shared, RegisterStack::default(), Learnt::default())
+    }
+
+    /// An interpreter that reuses `stack` and starts out knowing `learnt`.
+    fn starting_with(shared: &'s Arc<Shared>, stack: RegisterStack, learnt: Learnt) -> Self {
         let limits: &'s crate::interrupt::Limits = &shared.limits;
         Self {
             shared,
@@ -259,7 +269,7 @@ impl<'s> Interp<'s> {
             interrupted: limits.interrupted(),
             budgeted: limits.is_budgeted(),
             try_trail: Vec::new(),
-            stack: RegisterStack::default(),
+            stack,
             code_cache: DefCache::new(),
             decorated_cache: DefCache::new(),
             field_cache: RefCell::new(DefCache::new()),
@@ -270,32 +280,33 @@ impl<'s> Interp<'s> {
             #[cfg(feature = "jit")]
             jit_counts: std::collections::HashMap::new(),
             #[cfg(feature = "jit")]
-            closure_jit: std::collections::HashMap::new(),
-            method_cache: MethodCache::default(),
-            native_fns: NativeFns::default(),
+            closure_jit: learnt.closure_jit,
+            method_cache: learnt.method_cache,
+            native_fns: learnt.native_fns,
         }
     }
 
     /// Like [`new`](Self::new) but seeded with a register stack to reuse, so
     /// repeated out-of-band calls share its chunks (see `SharedHandle::call_closure`).
     pub(crate) fn new_pooled(shared: &'s Arc<Shared>, pool: CallPool) -> Self {
-        let mut interp = Self::new(shared);
-        interp.stack = pool.stack;
-        #[cfg(feature = "jit")]
-        if let Some(closure_jit) = pool.closure_jit
-            && closure_jit.0.ptr_eq(&Arc::downgrade(shared))
-        {
-            interp.closure_jit = closure_jit.1;
-        }
-        interp
+        let learnt = match pool.learnt {
+            Some((vm, learnt)) if std::ptr::eq(vm.as_ptr(), Arc::as_ptr(shared)) => learnt,
+            Some(_) | None => Learnt::default(),
+        };
+        Self::starting_with(shared, pool.stack, learnt)
     }
 
     /// Takes back the state a later call on this thread can reuse.
     pub(crate) fn into_pool(self) -> CallPool {
+        let learnt = Learnt {
+            method_cache: self.method_cache,
+            native_fns: self.native_fns,
+            #[cfg(feature = "jit")]
+            closure_jit: self.closure_jit,
+        };
         CallPool {
             stack: self.stack,
-            #[cfg(feature = "jit")]
-            closure_jit: Some((Arc::downgrade(self.shared), self.closure_jit)),
+            learnt: Some((Arc::downgrade(self.shared), learnt)),
         }
     }
 
