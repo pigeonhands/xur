@@ -173,8 +173,8 @@ fn to_native(
 }
 
 /// Marshals a native return [`Value`](ffi::Value) back into a xur value.
-fn from_native(v: ffi::Value) -> Value {
-    match v {
+fn from_native(v: ffi::Value) -> Result<Value, String> {
+    Ok(match v {
         ffi::Value::Void => Value::Unit,
         ffi::Value::I8(n) => Value::Int(IntValue::from(n as i64)),
         ffi::Value::I16(n) => Value::Int(IntValue::from(n as i64)),
@@ -188,7 +188,8 @@ fn from_native(v: ffi::Value) -> Value {
         ffi::Value::F64(x) => Value::Float(FloatValue::from(x)),
         ffi::Value::Ptr(p) => Value::Ptr(p as usize as u64),
         ffi::Value::Struct(_) => Value::Unit,
-    }
+        other => return Err(format!("native return value {other:?} has no xur form")),
+    })
 }
 
 /// Maps a xur [`RtType`] (from a `bind::<fn(..) -> ..>` turbofish) to the native
@@ -337,7 +338,7 @@ fn do_call(args: &[Value], variadic: bool) -> RunResult<Value> {
         }
     }
     .map_err(|e| RuntimeError::new(e.to_string()))?;
-    Ok(from_native(ret))
+    from_native(ret).map_err(RuntimeError::new)
 }
 
 pub(crate) fn register(registry: &Registry) {

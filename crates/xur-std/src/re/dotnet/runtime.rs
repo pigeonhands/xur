@@ -139,7 +139,9 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             &["ptr", "args"],
             |r: &DotnetRuntime, ptr: i64, args: Vec<i64>| -> Result<i64, String> {
                 let args: Vec<u64> = args.iter().map(|&a| a as u64).collect();
-                r.0.try_call_integers(ptr as usize, &args)
+                // SAFETY: the script vouches that `ptr` is a native-callable
+                // managed method taking these integer arguments.
+                unsafe { r.0.try_call_integers(ptr as usize, &args) }
                     .map(|v| v as i64)
                     .map_err(error_text)
             },
@@ -150,7 +152,8 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             &["ptr", "args"],
             |r: &DotnetRuntime, ptr: i64, args: Vec<i64>| -> Result<f64, String> {
                 let args: Vec<u64> = args.iter().map(|&a| a as u64).collect();
-                r.0.try_call_f64(ptr as usize, &args).map_err(error_text)
+                // SAFETY: as `try_call`, for a method returning a float.
+                unsafe { r.0.try_call_f64(ptr as usize, &args) }.map_err(error_text)
             },
         )
         // Compiles `try_call`'s managed wrappers now, so it can then be used
@@ -219,7 +222,9 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             "enumerate",
             &["obj"],
             |r: &DotnetRuntime, obj: i64| -> Result<Vec<i64>, String> {
-                r.0.enumerate(obj as usize)
+                // SAFETY: the script vouches that `obj` is 0 or a live
+                // `IEnumerable` object.
+                unsafe { r.0.enumerate(obj as usize) }
                     .map(|ptrs| ptrs.into_iter().map(|p| p as i64).collect())
                     .map_err(error_text)
             },

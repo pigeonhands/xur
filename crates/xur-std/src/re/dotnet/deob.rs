@@ -187,7 +187,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         "simplify_methods",
         &["module"],
         |module: super::DotnetModule| {
-            hao_deob::simplify_methods(&module.0.lock().unwrap());
+            hao_deob::simplify_methods(&mut module.0.lock().unwrap());
         },
     )
     .function("new", || pipeline(PipeSpec::default()))
@@ -226,7 +226,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         "simplify_methods_with",
         &["module", "passes"],
         |module: super::DotnetModule, passes: Vec<String>| -> bool {
-            hao_deob::simplify_methods_over(&module.0.lock().unwrap(), &leaves_named(&passes))
+            hao_deob::simplify_methods_over(&mut module.0.lock().unwrap(), &leaves_named(&passes))
         },
     )
     // Individual module-wide passes, for targeted cleanup without a full
@@ -235,15 +235,23 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         "unpack",
         &["module"],
         |module: super::DotnetModule| -> Result<bool, String> {
-            hao_deob::engine::compressor::unpack(&mut module.0.lock().unwrap()).map_err(error_text)
+            use hao_deob::engine::compressor::{DEFAULT_MAX_INFLATED_BYTES, unpack_with_limit};
+            unpack_with_limit(&mut module.0.lock().unwrap(), DEFAULT_MAX_INFLATED_BYTES)
+                .into_result()
+                .map_err(error_text)
         },
     )
     .named_function(
         "unpack_all",
         &["module"],
         |module: super::DotnetModule| -> Result<usize, String> {
-            hao_deob::engine::compressor::unpack_all(&mut module.0.lock().unwrap())
-                .map_err(error_text)
+            use hao_deob::engine::compressor::{DEFAULT_MAX_INFLATED_BYTES, unpack_all_with_limit};
+            let report =
+                unpack_all_with_limit(&mut module.0.lock().unwrap(), DEFAULT_MAX_INFLATED_BYTES);
+            match report.unreadable {
+                Some(reason) => Err(reason),
+                None => Ok(report.layers),
+            }
         },
     )
     .named_function(
@@ -264,14 +272,14 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         "inline_forwarders",
         &["module"],
         |module: super::DotnetModule| -> usize {
-            hao_deob::engine::proxies::inline_forwarders(&module.0.lock().unwrap())
+            hao_deob::engine::proxies::inline_forwarders(&mut module.0.lock().unwrap())
         },
     )
     .named_function(
         "decrypt_constants",
         &["module"],
         |module: super::DotnetModule| -> usize {
-            hao_deob::engine::constants::decrypt(&module.0.lock().unwrap())
+            hao_deob::engine::constants::decrypt(&mut module.0.lock().unwrap())
         },
     )
     .named_function(
@@ -288,7 +296,7 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         &["module", "map"],
         |module: super::DotnetModule, map: XurStr| -> usize {
             let symbols = hao_deob::SymbolMap::parse(&map);
-            hao_deob::rename_back(&module.0.lock().unwrap(), &symbols)
+            hao_deob::rename_back(&mut module.0.lock().unwrap(), &symbols)
         },
     );
 

@@ -72,7 +72,10 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             &["offset"],
             |b: &DotnetMethodBody, offset: i64| -> Option<i64> {
                 let offset = u32::try_from(offset).ok()?;
-                b.0.instruction_at_offset(offset).map(|i| i as i64)
+                // A body whose offsets can't be computed starts no
+                // instruction anywhere.
+                let index = b.0.instruction_at_offset(offset).ok()??;
+                Some(index as i64)
             },
         );
 

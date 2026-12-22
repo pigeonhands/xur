@@ -419,7 +419,7 @@ fn run_report_with(
     target: RunTarget<'_>,
     args: Vec<VmValue>,
     spec: &RunSpec,
-) -> Result<VmReport, String> {
+) -> Result<Report, String> {
     let vals = args_to_values(args);
     let reported = build_and_run(spec, |statics, options| {
         target
@@ -429,8 +429,56 @@ fn run_report_with(
             .reported()
     })?;
     reported
-        .map(|(_, report)| report)
+        .map(|(_, report)| Report::from(report))
         .map_err(|e| e.to_string())
+}
+
+/// A run's diagnostics as a script reads them: [`VmReport`] without the live
+/// values it carries (the thrown exception object, the recorded statics),
+/// which belong to the run and can't leave its thread. `thrown` still
+/// describes the exception.
+#[derive(Facet, Clone, Debug, Default)]
+pub struct Report {
+    /// BCL methods called that no intrinsics handler took.
+    pub unmodeled_calls: Vec<hao_vm::UnmodeledCall>,
+    /// A debugger stopped the run.
+    pub stopped: bool,
+    /// Instructions executed, across nested calls.
+    pub steps: usize,
+    /// Heap bytes allocated, across nested calls.
+    pub heap_bytes: usize,
+    /// The resource limit the run bailed on, if any.
+    pub limit_hit: Option<Limit>,
+    /// The opcode the installed machine disables that the run reached.
+    pub missing: Option<hao::dotnet::il::OpCode>,
+    /// The opcode the VM doesn't model that the run reached.
+    pub not_modeled: Option<hao::dotnet::il::OpCode>,
+    /// The exception that left the method uncaught, as `Type: message`.
+    pub thrown: Option<String>,
+    /// Things the run did that are allowed but likely mistakes.
+    pub warnings: Vec<hao_vm::VmWarning>,
+    /// The first instruction that couldn't be interpreted.
+    pub stop: Option<Box<hao_vm::StopSite>>,
+    /// What the run was refused under its purity, if anything.
+    pub impurity: Option<Box<hao_vm::Impurity>>,
+}
+
+impl From<VmReport> for Report {
+    fn from(report: VmReport) -> Self {
+        Self {
+            unmodeled_calls: report.unmodeled_calls,
+            stopped: report.stopped,
+            steps: report.steps,
+            heap_bytes: report.heap_bytes,
+            limit_hit: report.limit_hit,
+            missing: report.missing,
+            not_modeled: report.not_modeled,
+            thrown: report.thrown,
+            warnings: report.warnings,
+            stop: report.stop,
+            impurity: report.impurity,
+        }
+    }
 }
 
 fn args_to_values(args: Vec<VmValue>) -> Vec<Value> {
@@ -477,7 +525,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         |method: super::DotnetMethodEntry,
          args: Vec<VmValue>,
          options: Options|
-         -> Result<VmReport, String> {
+         -> Result<Report, String> {
             let spec = options.0.lock().unwrap().clone();
             run_report_with(RunTarget::Method(&method), args, &spec)
         },
@@ -501,7 +549,18 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         "eval_with_budget",
         &["body", "args", "budget"],
         |body: super::DotnetMethodBody, args: Vec<VmValue>, budget: usize| -> Option<VmValue> {
-            hao_vm::eval_with_budget(&body.0, &args_to_values(args), budget).map(project)
+            let options = VmOptions {
+                limits: hao_vm::VmLimits {
+                    steps: budget,
+                    ..hao_vm::VmLimits::default()
+                },
+                ..VmOptions::default()
+            };
+            Run::body(&body.0)
+                .args(&args_to_values(args))
+                .options(options)
+                .value()
+                .map(project)
         },
     )
     // `eval` under `Options` (files, providers, limits, hooks), like
@@ -525,7 +584,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         |body: super::DotnetMethodBody,
          args: Vec<VmValue>,
          options: Options|
-         -> Result<VmReport, String> {
+         -> Result<Report, String> {
             let spec = options.0.lock().unwrap().clone();
             run_report_with(RunTarget::Body(&body), args, &spec)
         },
@@ -583,7 +642,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     // (`vm::UnmodeledCall::WellKnown(m)`, `vm::VmWarning::IntrinsicStackDepth { .. }`).
     vm.ty::<hao_vm::UnmodeledCall>();
     vm.ty::<hao_vm::VmWarning>();
-    vm.reflect_type("Report", <VmReport as Facet>::SHAPE);
+    vm.reflect_type("Report", <Report as Facet>::SHAPE);
 
     step::register(&mut vm);
     pinvoke::register(&mut vm);

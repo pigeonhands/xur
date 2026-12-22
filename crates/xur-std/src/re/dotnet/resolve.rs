@@ -10,6 +10,7 @@
 use hao::Module;
 use hao::dotnet::module::resolver::{AssemblyLoadResult as HaoLoadResult, AssemblyResolver};
 use hao::error::HaoError;
+use hao::prelude::AssemblyRef;
 use hao::sync::Shared;
 use xur_runtime::{RuntimeError, XurFn};
 
@@ -59,7 +60,8 @@ fn aborted() -> HaoError {
 }
 
 impl AssemblyResolver for XurAssemblyResolver<'_> {
-    fn load(&mut self, assembly_name: &str) -> hao::error::Result<HaoLoadResult> {
+    fn load(&mut self, reference: &AssemblyRef) -> hao::error::Result<HaoLoadResult> {
+        let assembly_name = reference.name.as_str();
         if let Some((_, module)) = self.cache.iter().find(|(n, _)| n == assembly_name) {
             return Ok(HaoLoadResult::Loaded(module.clone()));
         }
