@@ -282,6 +282,13 @@ pub(super) fn register_types(
                         equate!(first, reg.0 as usize);
                     }
                 }
+                // A loop's item has the element type of a collection whose
+                // type is declared.
+                Terminator::Next { item, .. } => {
+                    if let Some(ty) = declared[item.0 as usize].as_ref().and_then(native_ty) {
+                        unify!(item.0 as usize, ty);
+                    }
+                }
                 Terminator::Branch { cond, .. } => unify!(cond.0 as usize, NativeTy::Bool),
                 Terminator::BranchCmp { lhs, rhs, .. } => {
                     equate!(lhs.0 as usize, rhs.0 as usize)

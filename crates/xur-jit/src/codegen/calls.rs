@@ -176,7 +176,7 @@ pub(super) fn marshal_trampoline_args(
         b.ins()
             .stack_store(ctx.ptr_ty, cell, args_slot, (i * 8) as i32);
         let tag = if ctx.untyped_ints.contains(&(arg.0 as usize)) {
-            UNTYPED_INT_TAG
+            CellKind::UntypedInt as u32
         } else {
             arg_ty.tag()
         };

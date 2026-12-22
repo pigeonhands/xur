@@ -115,6 +115,11 @@ pub(super) extern "C" fn raise(interp: *mut u8, out: *mut u8, error: u32, value:
                 interp.binary(op, &nan, &nan).err()
             })
             .unwrap_or_else(|| RuntimeError::new(format!("jit: bad comparison {detail}"))),
+        // SAFETY: a range bound is a native integer, never a heap cell.
+        Some(Raised::RangeBound) => match unsafe { rebuild_value(value, detail) } {
+            Value::Int(bound) => crate::interp::exec::range_bound_too_large(bound),
+            other => RuntimeError::new(format!("jit: a range bound of kind {}", other.kind())),
+        },
         Some(Raised::NoMatch) => crate::interp::exec::no_pattern_matched(),
         Some(Raised::Unreachable) => crate::interp::exec::reached_unreachable(),
         None => RuntimeError::new(format!("jit: unknown error {error}")),

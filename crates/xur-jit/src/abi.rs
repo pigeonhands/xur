@@ -18,7 +18,7 @@ pub enum Raised {
     /// `/` or `%` by zero.
     DivideByZero,
     /// A shift by a count that is negative or too large: `value` is the
-    /// count's bits and `detail` its native kind tag.
+    /// count's bits and `detail` its [`CellKind`].
     ShiftAmount,
     /// An ordered comparison of floats, one of them NaN: `detail` is the
     /// operator's `BinOpKind` discriminant.
@@ -27,6 +27,9 @@ pub enum Raised {
     NoMatch,
     /// Code the program says is never reached.
     Unreachable,
+    /// A range bound too large for a range: `value` is the bound's bits and
+    /// `detail` its [`CellKind`].
+    RangeBound,
 }
 
 /// A parameter or return type in a helper's C ABI. `Ptr` is the host pointer
@@ -279,12 +282,14 @@ pub enum Helper {
     IterStart,
     /// Advances an iterator for a native-typed item: returns 1 and writes the
     /// item's bits to `*result` (per `result_kind`) if there is a next value, 0
-    /// if the iterator is exhausted. Infallible. `(iter, result, result_kind)`.
+    /// if the iterator is exhausted, and 2 with the error in `*out` if the
+    /// item is not of that kind. `(iter, result, result_kind, out)`.
     #[strum(serialize = "xur_jit_iter_next")]
     IterNext,
     /// Like [`IterNext`] but the item is an owned heap value: on a next value it
     /// is stored into spill slot `*slot` (bit `bit` of `*mask` set) and returns
-    /// 1, else returns 0 leaving the slot untouched. `(iter, slot, mask, bit)`.
+    /// 1, else returns 0 leaving the slot untouched; 2 with the error in
+    /// `*out` if advancing failed. `(iter, slot, mask, bit, out)`.
     #[strum(serialize = "xur_jit_iter_next_heap")]
     IterNextHeap,
     /// Clones the `Value` at `*src` into owned spill slot `*slot` (dropping any
@@ -423,8 +428,8 @@ impl Helper {
             Helper::CallHeap => &[Ptr, I32, Ptr, I32, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::TakeCallResult => &[Ptr, Ptr, Ptr, I32, Ptr],
             Helper::IterStart => &[Ptr, Ptr, Ptr, I32, Ptr],
-            Helper::IterNext => &[Ptr, Ptr, I32],
-            Helper::IterNextHeap => &[Ptr, Ptr, Ptr, I32],
+            Helper::IterNext => &[Ptr, Ptr, I32, Ptr],
+            Helper::IterNextHeap => &[Ptr, Ptr, Ptr, I32, Ptr],
             Helper::Binary => &[Ptr, I32, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::BinaryHeap => &[Ptr, I32, Ptr, Ptr, Ptr, Ptr, I32, Ptr],
             Helper::Field => &[Ptr, I32, Ptr, Ptr, I32, Ptr],
@@ -560,7 +565,32 @@ impl ScalarConst {
     }
 }
 
-/// The kind tag of a marshalled argument cell holding an untyped integer
-/// literal (see `IntValue::Untyped`): its `i64` bits, rebuilt as untyped. The
-/// other tags are `NativeTy`'s, 0 to 12.
-pub const UNTYPED_INT_TAG: u32 = 13;
+/// What a 64-bit cell passed between compiled code and a helper holds: the
+/// kind of each marshalled argument, and the kind a helper is asked to write
+/// its result as. Crosses the helper ABI as its discriminant.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, strum::FromRepr)]
+#[repr(u32)]
+pub enum CellKind {
+    /// An integer of this type, extended to 64 bits by its signedness.
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+    /// The bits of the float widened to `f64`.
+    F32,
+    /// The bits of the float.
+    F64,
+    /// 0 or 1.
+    Bool,
+    /// A `*const Value` borrowed from the compiled function's frame.
+    Heap,
+    /// Nothing: the cell is not read.
+    Unit,
+    /// An integer literal that has no type yet (`IntValue::Untyped` in the
+    /// VM), as its `i64` bits.
+    UntypedInt,
+}

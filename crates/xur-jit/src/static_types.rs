@@ -10,7 +10,9 @@
 //! and a list carries its element type. A register given two different
 //! declared types (a reused temporary) has none.
 
-use xur_bytecode::{Function, InstKind, LitElem, RtType};
+use xur_bytecode::{Function, InstKind, IntKind, LitElem, PrimTy, RtType, Terminator};
+
+use std::collections::HashMap;
 
 use crate::FnSource;
 
@@ -53,6 +55,19 @@ pub(crate) fn declared_types(
     // A copy can come before its source's definition in block order (a loop
     // back edge), so repeat until nothing changes.
     let variants = crate::guarded_variants::guarded_variants(function);
+    // What each iterator register goes over, where one `for` loop made it.
+    let mut iterables: HashMap<u32, usize> = HashMap::new();
+    let mut reused: Vec<u32> = Vec::new();
+    for inst in function.blocks.iter().flat_map(|block| &block.insts) {
+        if let InstKind::IterStart { dst, iterable } = &inst.kind
+            && iterables.insert(dst.0, iterable.0 as usize).is_some()
+        {
+            reused.push(dst.0);
+        }
+    }
+    for iter in reused {
+        iterables.remove(&iter);
+    }
     loop {
         let mut changed = false;
         let positioned = function.blocks.iter().enumerate().flat_map(|(block, b)| {
@@ -64,19 +79,19 @@ pub(crate) fn declared_types(
         for (position, inst) in positioned {
             let variant = variants.get(&position).copied();
             for (dst, ty) in definition(&inst.kind, &types, source, variant) {
-                let merged = match (&types[dst], ty) {
-                    (Declared::Unseen, ty) => ty,
-                    (Declared::Known(a), Declared::Known(b)) if *a == b => continue,
-                    (Declared::Unknown, _) => continue,
-                    // Still waiting on its source: keep what is known so far.
-                    (_, Declared::Unseen) => continue,
-                    _ => Declared::Unknown,
-                };
-                if types[dst] != merged {
-                    types[dst] = merged;
-                    changed = true;
-                }
+                changed |= define(&mut types, dst, ty);
             }
+        }
+        // A `for` loop's item is an element of what the loop goes over.
+        for block in &function.blocks {
+            let Terminator::Next { iter, item, .. } = &block.term else {
+                continue;
+            };
+            let ty = match iterables.get(&iter.0) {
+                Some(iterable) => element(types[*iterable].clone()),
+                None => Declared::Unknown,
+            };
+            changed |= define(&mut types, item.0 as usize, ty);
         }
         if !changed {
             break;
@@ -89,6 +104,42 @@ pub(crate) fn declared_types(
             Declared::Unseen | Declared::Unknown => None,
         })
         .collect()
+}
+
+/// Records one more definition of `dst`, of type `ty`; says whether that
+/// changed what is known of it. Two different types leave it with none.
+fn define(types: &mut [Declared], dst: usize, ty: Declared) -> bool {
+    let merged = match (&types[dst], ty) {
+        (Declared::Unseen, ty) => ty,
+        (Declared::Known(a), Declared::Known(b)) if *a == b => return false,
+        (Declared::Unknown, _) => return false,
+        // Still waiting on its source: keep what is known so far.
+        (_, Declared::Unseen) => return false,
+        _ => Declared::Unknown,
+    };
+    if types[dst] == merged {
+        return false;
+    }
+    types[dst] = merged;
+    true
+}
+
+/// The declared type of an element of a collection of declared type
+/// `collection`: a list's element type, checked as written only down to each
+/// struct's or enum's definition (not its type arguments), and a byte of
+/// `bytes`.
+fn element(collection: Declared) -> Declared {
+    match collection {
+        Declared::Known(RtType::List(elem)) => match without_type_args(*elem) {
+            RtType::Any => Declared::Unknown,
+            elem => Declared::Known(elem),
+        },
+        Declared::Known(RtType::Prim(PrimTy::Bytes)) => {
+            Declared::Known(RtType::Prim(PrimTy::Int(IntKind::U8)))
+        }
+        Declared::Unseen => Declared::Unseen,
+        Declared::Known(_) | Declared::Unknown => Declared::Unknown,
+    }
 }
 
 /// The registers `inst` defines, each with the declared type it gives it.
@@ -146,13 +197,9 @@ fn definition(
         }
         InstKind::Index { dst, base, index } => {
             let ty = match (of(base), of(index)) {
-                // An element: the index is an integer, not a range.
-                // A list's element type is checked as written only down to
-                // each struct's or enum's definition, not its type arguments.
-                (Declared::Known(RtType::List(elem)), Declared::Known(RtType::Prim(_))) => {
-                    known(Some(without_type_args(*elem)))
-                }
                 (Declared::Unseen, _) | (_, Declared::Unseen) => Declared::Unseen,
+                // An element: the index is an integer, not a range.
+                (collection, Declared::Known(RtType::Prim(PrimTy::Int(_)))) => element(collection),
                 _ => Declared::Unknown,
             };
             (dst.0 as usize, ty)
@@ -286,13 +333,13 @@ pub(crate) fn defined_registers(inst: &InstKind) -> Vec<usize> {
 /// The declared type of a constant: an integer literal's width is decided by
 /// its use, so only the self-evident ones count.
 fn constant_type(value: &xur_bytecode::Constant) -> Declared {
-    use xur_bytecode::{Constant, PrimTy};
+    use xur_bytecode::Constant;
     match value {
         Constant::Bool(_) => Declared::Known(RtType::Prim(PrimTy::Bool)),
         Constant::Str(_) => Declared::Known(RtType::Prim(PrimTy::Str)),
         Constant::Unit => Declared::Known(RtType::Unit),
         // An integer is a valid list index whatever its width.
-        Constant::Int(_) => Declared::Known(RtType::Prim(PrimTy::Int(xur_bytecode::IntKind::I64))),
+        Constant::Int(_) => Declared::Known(RtType::Prim(PrimTy::Int(IntKind::I64))),
         _ => Declared::Unknown,
     }
 }

@@ -11,6 +11,11 @@ pub(super) fn no_pattern_matched() -> RuntimeError {
     RuntimeError::of_kind(RuntimeErrorKind::NoMatch, "no pattern matched the value")
 }
 
+/// The error for a range bound that a range cannot hold.
+pub(super) fn range_bound_too_large(bound: xur_runtime::IntValue) -> RuntimeError {
+    RuntimeError::new(format!("{bound} does not fit in a range bound"))
+}
+
 /// The error for running code the program says is never reached.
 pub(super) fn reached_unreachable() -> RuntimeError {
     RuntimeError::new("reached code that should be unreachable")
@@ -360,9 +365,10 @@ impl Interp<'_> {
                 let bound = |reg: &Option<Reg>| -> RunResult<Option<i64>> {
                     match reg.map(|reg| frame.get(reg)) {
                         None => Ok(None),
-                        Some(Value::Int(i)) => i.to_i64().map(Some).ok_or_else(|| {
-                            RuntimeError::new(format!("{i} does not fit in a range bound"))
-                        }),
+                        Some(Value::Int(i)) => i
+                            .to_i64()
+                            .map(Some)
+                            .ok_or_else(|| range_bound_too_large(*i)),
                         Some(other) => Err(RuntimeError::new(format!(
                             "range bounds must be integers, found {}",
                             other.kind()

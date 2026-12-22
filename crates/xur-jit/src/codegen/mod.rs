@@ -52,7 +52,7 @@ use xur_bytecode::{
 };
 use xur_span::Symbol;
 
-use crate::abi::{AbiTy, Helper, Raised, ScalarConst, UNTYPED_INT_TAG};
+use crate::abi::{AbiTy, CellKind, Helper, Raised, ScalarConst};
 use crate::analysis::{Analysis, Cast, NativeTy};
 use crate::loops::RangeLoops;
 use crate::param_checks::CallArgs;

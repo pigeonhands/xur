@@ -2,48 +2,76 @@
 
 use super::*;
 
-/// The `(signed, byte_width)` an integer argument/result kind tag names, or
-/// `None` for the float tag. Must match `NativeTy::tag` in xur-jit.
-pub(super) fn jit_int_kind(tag: u32) -> Option<(bool, u8)> {
-    match tag {
-        0 => Some((true, 1)),
-        1 => Some((true, 2)),
-        2 => Some((true, 4)),
-        3 => Some((true, 8)),
-        4 => Some((false, 1)),
-        5 => Some((false, 2)),
-        6 => Some((false, 4)),
-        7 => Some((false, 8)),
-        _ => None, // 8/9 = f32/f64, 10 = bool, 11 = heap, 12 = unit, 13 = untyped int
+/// The integer type a cell of `kind` holds, `None` for any other kind.
+fn cell_int_kind(kind: CellKind) -> Option<IntKind> {
+    match kind {
+        CellKind::I8 => Some(IntKind::I8),
+        CellKind::I16 => Some(IntKind::I16),
+        CellKind::I32 => Some(IntKind::I32),
+        CellKind::I64 => Some(IntKind::I64),
+        CellKind::U8 => Some(IntKind::U8),
+        CellKind::U16 => Some(IntKind::U16),
+        CellKind::U32 => Some(IntKind::U32),
+        CellKind::U64 => Some(IntKind::U64),
+        CellKind::F32
+        | CellKind::F64
+        | CellKind::Bool
+        | CellKind::Heap
+        | CellKind::Unit
+        | CellKind::UntypedInt => None,
     }
 }
 
-/// Rebuilds a `Value` from a trampoline arg cell + its kind tag (see
-/// `NativeTy::tag`). A heap cell (tag 11) holds a `*const Value` borrowed
-/// from the live frame, which we clone.
+/// The kind the compiled code marked a cell with. A number that names none
+/// is a fault in the compiler itself, never a program's doing: it stops the
+/// process (no helper can read a cell it cannot name).
+fn cell_kind(tag: u32) -> CellKind {
+    CellKind::from_repr(tag).unwrap_or_else(|| panic!("jit: no cell kind {tag}"))
+}
+
+/// Rebuilds a `Value` from a trampoline arg cell and the [`CellKind`] it is
+/// marked with. A heap cell holds a `*const Value` borrowed from the live
+/// frame, which we clone.
 ///
 /// # Safety
-/// A heap cell's `raw` must be a live `*const Value` (the JIT emits tag 11
-/// only for a register typed `Heap`, borrowed from the frame).
+/// A heap cell's `raw` must be a live `*const Value` (the JIT marks a cell
+/// as heap only for a register typed `Heap`, borrowed from the frame).
 pub(super) unsafe fn rebuild_value(raw: i64, tag: u32) -> Value {
-    match jit_int_kind(tag) {
-        Some((signed, byte_width)) => {
-            let value = if signed {
-                raw as i128
-            } else {
-                (raw as u64) as i128
-            };
-            Value::Int(xur_runtime::IntValue::wrap(value, signed, byte_width))
-        }
-        None if tag == 8 => Value::Float(xur_runtime::FloatValue::F32(
+    let kind = cell_kind(tag);
+    if let Some(int) = cell_int_kind(kind) {
+        // The cell is the integer extended by its own signedness, so its
+        // low bits are the value whatever the width.
+        let value = if int.is_signed() {
+            raw as i128
+        } else {
+            (raw as u64) as i128
+        };
+        let bytes = match int {
+            IntKind::I8 | IntKind::U8 => 1,
+            IntKind::I16 | IntKind::U16 => 2,
+            IntKind::I32 | IntKind::U32 => 4,
+            IntKind::I64 | IntKind::U64 | IntKind::Isize | IntKind::Usize => 8,
+        };
+        return Value::Int(xur_runtime::IntValue::wrap(value, int.is_signed(), bytes));
+    }
+    match kind {
+        CellKind::F32 => Value::Float(xur_runtime::FloatValue::F32(
             f64::from_bits(raw as u64) as f32
         )),
-        None if tag == 10 => Value::Bool(raw != 0),
-        None if tag == 12 => Value::Unit,
-        None if tag == UNTYPED_INT_TAG => Value::untyped_int(raw),
+        CellKind::F64 => Value::float(f64::from_bits(raw as u64)),
+        CellKind::Bool => Value::Bool(raw != 0),
+        CellKind::Unit => Value::Unit,
+        CellKind::UntypedInt => Value::untyped_int(raw),
         // SAFETY: the caller guarantees a live borrowed `*const Value`.
-        None if tag == 11 => unsafe { (*(raw as usize as *const Value)).clone() },
-        None => Value::float(f64::from_bits(raw as u64)), // tag 9
+        CellKind::Heap => unsafe { (*(raw as usize as *const Value)).clone() },
+        CellKind::I8
+        | CellKind::I16
+        | CellKind::I32
+        | CellKind::I64
+        | CellKind::U8
+        | CellKind::U16
+        | CellKind::U32
+        | CellKind::U64 => unreachable!("integer kinds are rebuilt above"),
     }
 }
 
@@ -58,52 +86,85 @@ pub(super) unsafe fn rebuild_args(args: *const i64, kinds: *const u32, n: u32) -
         .collect()
 }
 
-/// Writes a trampoline call's successful result to `*result` per
-/// `result_kind`, or a type-mismatch error to `*out`; returns the `ok` flag.
+/// The bits a cell of `kind` holds `value` as, or `None` when `value` is not
+/// of that kind. Compiled code computes with a register at one fixed type,
+/// so a value of another (a `u8` where it works in `i64`) cannot enter it:
+/// the interpreter would compute at the value's own width.
+///
+/// An integer literal with no type yet takes the register's, as it would
+/// meeting a typed integer. `isize` and `usize` are held as the 64-bit types.
+fn native_bits(value: &Value, kind: CellKind) -> Option<i64> {
+    match (value, kind) {
+        (Value::Unit, CellKind::Unit) => Some(0),
+        (Value::Bool(b), CellKind::Bool) => Some(*b as i64),
+        (Value::Float(xur_runtime::FloatValue::F32(f)), CellKind::F32) => {
+            Some((*f as f64).to_bits() as i64)
+        }
+        (Value::Float(xur_runtime::FloatValue::F64(f)), CellKind::F64) => Some(f.to_bits() as i64),
+        (Value::Int(int), kind) => {
+            let held = cell_int_kind(kind)?;
+            let same = match int.kind() {
+                _ if int.is_untyped() => {
+                    xur_runtime::IntValue::as_type(int.to_i128(), held).is_some()
+                }
+                IntKind::Isize => held == IntKind::I64,
+                IntKind::Usize => held == IntKind::U64,
+                own => own == held,
+            };
+            same.then(|| int.to_i128() as i64)
+        }
+        _ => None,
+    }
+}
+
+/// How a cell kind reads in an error.
+fn cell_kind_name(kind: CellKind) -> &'static str {
+    match cell_int_kind(kind) {
+        Some(int) => int.name(),
+        None => match kind {
+            CellKind::F32 => "f32",
+            CellKind::F64 => "f64",
+            CellKind::Bool => "bool",
+            CellKind::Unit => "()",
+            CellKind::Heap => "value",
+            _ => "integer",
+        },
+    }
+}
+
+/// Writes `value` to the native cell `*result` as `result_kind`, or the
+/// error for a value of another kind to `*out`; returns the `ok` flag.
 pub(super) fn write_native_result(
     result: *mut i64,
     result_kind: u32,
     value: Value,
     out: *mut u8,
 ) -> u8 {
-    let is_float = matches!(result_kind, 8 | 9);
-    let is_bool = result_kind == 10;
-    let is_unit = result_kind == 12;
-    match value {
-        Value::Unit if is_unit => {
-            unsafe { *result = 0 };
+    let kind = cell_kind(result_kind);
+    match native_bits(&value, kind) {
+        Some(bits) => {
+            // SAFETY: `result` is the caller's result cell; it narrows the
+            // bits to the register's width.
+            unsafe { *result = bits };
             1
         }
-        Value::Int(iv) if !is_float && !is_bool && !is_unit => {
-            // SAFETY: `result` is the caller's result slot; it narrows the
-            // i64 bits to the result width.
-            unsafe { *result = iv.to_i128() as i64 };
-            1
-        }
-        Value::Float(fv) if is_float => {
-            unsafe { *result = fv.as_f64().to_bits() as i64 };
-            1
-        }
-        Value::Bool(b) if is_bool => {
-            unsafe { *result = b as i64 };
-            1
-        }
-        _ => {
-            let expected = if is_unit {
-                "a unit"
-            } else if is_float {
-                "a float"
-            } else if is_bool {
-                "a bool"
-            } else {
-                "an integer"
-            };
-            // SAFETY: `out` is the caller's result slot; it returns at once.
-            unsafe {
-                (out as *mut RunResult<Value>).write(Err(RuntimeError::new(format!(
-                    "jit call expected {expected} result"
-                ))));
-            };
+        None => {
+            let error = RuntimeError::of_kind(
+                xur_runtime::RuntimeErrorKind::Type,
+                format!(
+                    "compiled code holds this value as `{}`, found `{}`; declare its type, or \
+                     mark the function `#[jit(never)]`",
+                    cell_kind_name(kind),
+                    match &value {
+                        Value::Int(int) if !int.is_untyped() => int.kind().name(),
+                        Value::Float(xur_runtime::FloatValue::F32(_)) => "f32",
+                        Value::Float(xur_runtime::FloatValue::F64(_)) => "f64",
+                        other => other.kind(),
+                    },
+                ),
+            );
+            // SAFETY: `out` is the caller's result slot; it leaves at once.
+            unsafe { (out as *mut RunResult<Value>).write(Err(error)) };
             0
         }
     }

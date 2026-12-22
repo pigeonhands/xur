@@ -86,6 +86,8 @@ pub(super) fn emit_iter_start(
 /// Advances a collection loop's iterator (held in `iter`'s slot), binding the
 /// next item to `item` and branching to `body`, or to `done` when exhausted.
 /// The item is marshalled per its native type (a heap item lands in its slot).
+/// The helper answers 0 when exhausted, 1 with an item, and 2 when advancing
+/// raised (an item of another kind than the register holds, say).
 pub(super) fn emit_collection_next(
     b: &mut FunctionBuilder,
     ctx: InnerCtx<'_>,
@@ -96,7 +98,7 @@ pub(super) fn emit_collection_next(
     done: cranelift::prelude::Block,
 ) {
     let iter_ptr = b.use_var(vars[iter.0 as usize]);
-    if let Some(bit) = ctx.heap.and_then(|h| h.slots[item.0 as usize]) {
+    let state = if let Some(bit) = ctx.heap.and_then(|h| h.slots[item.0 as usize]) {
         // A heap item: the helper stores it into the item's own slot.
         let heap = ctx
             .heap
@@ -105,10 +107,9 @@ pub(super) fn emit_collection_next(
         let bit_v = b.ins().iconst(types::I32, bit as i64);
         let call = b.ins().call(
             ctx.helper(Helper::IterNextHeap),
-            &[iter_ptr, slot_ptr, heap.mask, bit_v],
+            &[iter_ptr, slot_ptr, heap.mask, bit_v, ctx.err_out],
         );
-        let has = b.inst_results(call)[0];
-        b.ins().brif(has, body, &[], done, &[]);
+        b.inst_results(call)[0]
     } else {
         // A native item: the helper writes its bits to a result cell.
         let item_ty = ctx.ty(item);
@@ -116,13 +117,22 @@ pub(super) fn emit_collection_next(
             b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
         let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
         let rk_v = b.ins().iconst(types::I32, item_ty.tag() as i64);
-        let call = b
-            .ins()
-            .call(ctx.helper(Helper::IterNext), &[iter_ptr, result_addr, rk_v]);
-        let has = b.inst_results(call)[0];
-        // Bind the item before branching; on the `done` path it is unread.
+        let call = b.ins().call(
+            ctx.helper(Helper::IterNext),
+            &[iter_ptr, result_addr, rk_v, ctx.err_out],
+        );
+        let state = b.inst_results(call)[0];
+        // Bind the item before branching; on the other paths it is unread.
         let value = read_native_result(b, ctx, result_slot, item_ty);
         b.def_var(vars[item.0 as usize], value);
-        b.ins().brif(has, body, &[], done, &[]);
-    }
+        state
+    };
+    let ended = b.create_block();
+    let failed = b.create_block();
+    let has_item = b.ins().icmp_imm_s(IntCC::Equal, state, 1);
+    b.ins().brif(has_item, body, &[], ended, &[]);
+    b.switch_to_block(ended);
+    b.ins().brif(state, failed, &[], done, &[]);
+    b.switch_to_block(failed);
+    emit_error_return(b, ctx);
 }

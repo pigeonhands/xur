@@ -249,8 +249,9 @@ pub(super) fn emit_build_record(
 
 /// Builds a range value (a slice bound like `s[1..3]`) into `dst`'s owned slot.
 /// Each present bound is widened to i64 and passed with a non-zero `has` flag;
-/// an absent bound passes 0 with a zero flag. Infallible — the VM's `Range`
-/// holds `Option<i64>`, which these native integers satisfy.
+/// an absent bound passes 0 with a zero flag. The VM's `Range` holds
+/// `Option<i64>`, which every native integer fits but a `u64` above
+/// `i64::MAX`: that one raises, as when interpreted.
 pub(super) fn emit_build_range(
     b: &mut FunctionBuilder,
     ctx: InnerCtx<'_>,
@@ -269,6 +270,16 @@ pub(super) fn emit_build_range(
             Some(r) => {
                 let raw = b.use_var(vars[r.0 as usize]);
                 let v = extend_to_i64(b, raw, ctx.ty(r));
+                if ctx.ty(r) == NativeTy::U64 {
+                    let too_large = b.ins().icmp_imm_s(IntCC::SignedLessThan, v, 0);
+                    let raise = b.create_block();
+                    let fits = b.create_block();
+                    b.ins().brif(too_large, raise, &[], fits, &[]);
+                    b.switch_to_block(raise);
+                    emit_raise(b, ctx, Raised::RangeBound, Some(v), ctx.ty(r).tag());
+                    emit_error_return(b, ctx);
+                    b.switch_to_block(fits);
+                }
                 (v, b.ins().iconst(types::I32, 1))
             }
             None => (b.ins().iconst(types::I64, 0), b.ins().iconst(types::I32, 0)),

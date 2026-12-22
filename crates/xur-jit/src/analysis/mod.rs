@@ -26,6 +26,7 @@ use xur_bytecode::{
 };
 
 use crate::FnSource;
+use crate::abi::CellKind;
 use crate::loops::{RangeLoops, recognize_range_loops};
 use crate::reject::{Reject, variant_name};
 

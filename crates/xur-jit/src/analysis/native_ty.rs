@@ -157,28 +157,32 @@ impl NativeTy {
         self.bits() / 8
     }
 
-    /// A stable tag for the runtime call trampoline's per-arg/result ABI (see
-    /// `xur_jit_call`). Must stay in sync with the decode in `interp.rs`.
-    pub(crate) fn tag(self) -> u32 {
+    /// What a cell holding a value of this type is marked as when it
+    /// crosses to a helper.
+    pub(crate) fn cell_kind(self) -> CellKind {
         match self {
-            NativeTy::I8 => 0,
-            NativeTy::I16 => 1,
-            NativeTy::I32 => 2,
-            NativeTy::I64 => 3,
-            NativeTy::U8 => 4,
-            NativeTy::U16 => 5,
-            NativeTy::U32 => 6,
-            NativeTy::U64 => 7,
-            NativeTy::F32 => 8,
-            NativeTy::F64 => 9,
-            NativeTy::Bool => 10,
-            NativeTy::Heap => 11,
-            NativeTy::Unit => 12,
+            NativeTy::I8 => CellKind::I8,
+            NativeTy::I16 => CellKind::I16,
+            NativeTy::I32 => CellKind::I32,
+            NativeTy::I64 => CellKind::I64,
+            NativeTy::U8 => CellKind::U8,
+            NativeTy::U16 => CellKind::U16,
+            NativeTy::U32 => CellKind::U32,
+            NativeTy::U64 => CellKind::U64,
+            NativeTy::F32 => CellKind::F32,
+            NativeTy::F64 => CellKind::F64,
+            NativeTy::Bool => CellKind::Bool,
+            NativeTy::Heap => CellKind::Heap,
+            NativeTy::Unit => CellKind::Unit,
         }
+    }
+
+    /// [`cell_kind`](Self::cell_kind) as the number that crosses the ABI.
+    pub(crate) fn tag(self) -> u32 {
+        self.cell_kind() as u32
     }
 }
 
-/// A stable tag for an integer kind, carried to the VM's `raise_cast` helper so
 /// The native type of an integer kind. `isize`/`usize` are the host pointer
 /// width (64-bit; the JIT only runs on the host); their exact kind isn't
 /// preserved in the register — width-8 results box as I64/U64, which matches the

@@ -379,3 +379,72 @@ differential!(
     fn f(n: i64) -> str { let r: record = P { x: n }; std::fmt::format("{}", r) }
     fn main() { std::io::println("{}", f(3)); }"#
 );
+
+// ---- a value read from a collection keeps its own width -------------------
+
+differential!(
+    bytes_elements_add_as_bytes,
+    ["f", "g"],
+    "44 44\n",
+    r#"
+    #[jit(always)]
+    fn f(b: bytes) -> u8 { b[0] + b[1] }
+    #[jit(always)]
+    fn g(b: bytes) -> u8 { let t = 0; for x in b { t = t + x; } t }
+    fn main() {
+        let b = b"\xc8\x64";
+        std::io::println("{} {}", f(b), g(b));
+    }"#
+);
+
+differential!(
+    typed_list_items_keep_their_width_in_a_loop,
+    ["f"],
+    "44\n",
+    r#"
+    #[jit(always)]
+    fn f(xs: [u8]) -> u8 { let t = 0; for x in xs { t = t + x; } t }
+    fn main() {
+        let a: u8 = 200;
+        let b: u8 = 100;
+        std::io::println("{}", f([a, b]));
+    }"#
+);
+
+#[test]
+fn a_value_of_another_width_than_compiled_code_holds_it_as_raises() {
+    // Nothing declares what `xs` holds, so `x` is taken for an `i64`; the
+    // interpreter would add at the items' own width.
+    let src = r#"
+    #[jit(always)]
+    fn f(xs: _) -> i64 { let t: i64 = 0; for x in xs { t = t + x; } t }
+    fn main() {
+        let a: u8 = 200;
+        let b: u8 = 100;
+        std::io::println("{}", f([a, b]));
+    }"#;
+    let outcome = run_files(&[("main.xur", src.to_owned())]);
+    assert_eq!(outcome.events, ["f compiled"]);
+    let error = outcome.error.expect("the item's width raises");
+    assert_eq!(error.kind, xur_runtime::RuntimeErrorKind::Type);
+    assert!(
+        error
+            .message
+            .starts_with("compiled code holds this value as `i64`, found `u8`"),
+        "{}",
+        error.message
+    );
+}
+
+differential!(
+    a_slice_bound_too_large_for_a_range_raises,
+    [],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(xs: [i64], n: u64) -> i64 { let part = xs[0..n]; part.len() }
+    fn main() {
+        let huge: u64 = 18446744073709551615;
+        std::io::println("{}", f([1, 2, 3], huge));
+    }"#
+);

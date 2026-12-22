@@ -29,39 +29,39 @@ pub(super) extern "C" fn iter_start(
 }
 
 /// Advances an iterator for a native-typed item. Returns 1 and writes the
-/// item's bits to `*result` if there is a next value, 0 when exhausted. The
-/// item's type matches `result_kind` by construction (the loop variable was
-/// inferred from its uses), so the conversion cannot fail.
-pub(super) extern "C" fn iter_next(iter: *const u8, result: *mut i64, _result_kind: u32) -> u8 {
+/// item's bits to `*result` if there is a next value, 0 when exhausted, and
+/// 2 with the error in `*out` when the item is not of `result_kind` (the
+/// loop variable's type was inferred from its uses, which nothing holds the
+/// collection to).
+pub(super) extern "C" fn iter_next(
+    iter: *const u8,
+    result: *mut i64,
+    result_kind: u32,
+    out: *mut u8,
+) -> u8 {
     // SAFETY: `iter` points at the iterator's owned slot (a `Value::Iterator`).
     let Value::Iterator(it) = (unsafe { &*(iter as *const Value) }) else {
         return 0; // unreachable: `Next` only drives iterators
     };
     match it.next() {
-        Some(value) => {
-            let bits = match value {
-                Value::Int(iv) => iv.to_i128() as i64,
-                Value::Float(fv) => fv.as_f64().to_bits() as i64,
-                Value::Bool(b) => b as i64,
-                // Unreachable: a heap item uses `iter_next_heap`.
-                _ => 0,
-            };
-            // SAFETY: `result` is the caller's native item cell.
-            unsafe { *result = bits };
-            1
-        }
+        Some(value) => match write_native_result(result, result_kind, value, out) {
+            0 => 2,
+            _ => 1,
+        },
         None => 0,
     }
 }
 
 /// Like [`iter_next`] but the item is an owned heap value: on a next value it
 /// is stored into spill slot `*slot` (returning 1), else returns 0 leaving
-/// the slot untouched.
+/// the slot untouched. 2 is for an error in `*out`, which advancing a
+/// collection never gives.
 pub(super) extern "C" fn iter_next_heap(
     iter: *const u8,
     slot: *mut u8,
     mask: *mut u64,
     bit: u32,
+    _out: *mut u8,
 ) -> u8 {
     // SAFETY: `iter` points at the iterator's owned slot (a `Value::Iterator`).
     let Value::Iterator(it) = (unsafe { &*(iter as *const Value) }) else {

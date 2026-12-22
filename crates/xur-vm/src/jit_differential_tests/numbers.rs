@@ -314,3 +314,21 @@ differential!(
         std::io::println("{}", f(1, huge));
     }"#
 );
+
+differential!(
+    a_usize_passed_through_stays_a_usize,
+    ["g", "h"],
+    "3 4 4 [4]\n",
+    r#"
+    #[jit(always)]
+    fn g(n: _) { let m = n; m }
+    #[jit(always)]
+    fn h(n: usize) -> usize { n + 1 }
+    fn show(n: usize) -> usize { n }
+    fn main() {
+        let n = [1, 2, 3].len();
+        let small: u8 = 1;
+        let sizes: [usize] = [h(n)];
+        std::io::println("{} {} {} {}", show(g(n)), g(n) + small, show(h(n)), sizes);
+    }"#
+);
