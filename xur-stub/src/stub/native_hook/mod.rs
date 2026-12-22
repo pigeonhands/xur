@@ -337,11 +337,11 @@ fn dispatch_inner(entry: &HookEntry, call: &hooking::Call<'_>) -> hooking::Outco
                 Ok(ret) => {
                     // The callback returns the (possibly modified) values: a tuple
                     // for several params, or a single value for one.
-                    let rets: Vec<Value> = match ret {
-                        Value::Tuple(items) => items.to_vec(),
-                        other => vec![other],
+                    let rets: &[Value] = match &ret {
+                        Value::Tuple(items) => items,
+                        other => std::slice::from_ref(other),
                     };
-                    marshal_out(arg_kinds, &call_args, &rets, call, callback.cx());
+                    marshal_out(arg_kinds, &call_args, rets, call, callback.cx());
                 }
                 Err(e) => {
                     crate::log_error(format_args!("hook_args callback error: {}", e.message()))

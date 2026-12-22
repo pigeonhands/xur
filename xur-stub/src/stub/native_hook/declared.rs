@@ -436,12 +436,11 @@ impl DeclaredHook {
     fn dispatch(&self, call: &NativeCall<'_>) -> Value {
         let cx = self.callback.cx();
         let args = call.args();
-        let natives: Vec<Value> = (0..self.params.len()).map(|i| args.value(i)).collect();
         let inputs: Vec<XurValue> = self
             .params
             .iter()
-            .zip(&natives)
-            .map(|(param, value)| param.to_xur(cx, value))
+            .enumerate()
+            .map(|(i, param)| param.to_xur(cx, &args.value(i)))
             .collect();
         let result = match self.callback.call(&inputs) {
             Ok(result) => result,
@@ -455,20 +454,20 @@ impl DeclaredHook {
                 .returned(cx, result)
                 .unwrap_or_else(|| call.call_original()),
             Mode::RewriteArgs => {
-                let outputs: Vec<XurValue> = match result {
-                    XurValue::Tuple(items) => items.to_vec(),
-                    other => vec![other],
+                // The callback returns a tuple of the arguments, or the one
+                // argument itself.
+                let outputs: &[XurValue] = match &result {
+                    XurValue::Tuple(items) => items,
+                    other => std::slice::from_ref(other),
                 };
                 // An argument returned unchanged keeps its native value, bit for
                 // bit; one of another type than declared is left as it was.
-                let rewritten: Vec<Value> = natives
-                    .iter()
-                    .enumerate()
-                    .map(|(i, original)| match outputs.get(i) {
+                let rewritten: Vec<Value> = (0..self.params.len())
+                    .map(|i| match outputs.get(i) {
                         Some(output) if inputs.get(i) != Some(output) => self.params[i]
                             .to_native(cx, output)
-                            .unwrap_or_else(|| original.clone()),
-                        Some(_) | None => original.clone(),
+                            .unwrap_or_else(|| args.value(i)),
+                        Some(_) | None => args.value(i),
                     })
                     .collect();
                 call.call_original_with(&rewritten).unwrap_or_else(|e| {
