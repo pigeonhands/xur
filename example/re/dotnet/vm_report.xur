@@ -18,6 +18,10 @@
 // catalog method, Other("Ns.Type::Name") for anything else.
 // Report, Limit, UnmodeledCall and OpCode are reflected: read fields and match
 // variants.
+//
+// A bare body (one you just emitted or cut out of a method) runs the same way:
+// vm::eval_with(body, args, options) for its value, vm::eval_report for its
+// Report.
 
 use std::io;
 use std::re::dotnet;
@@ -112,6 +116,12 @@ fn main() -> Result<()> {
         None => io::println("Fail() didn't throw"),
     }
     io::println("  warnings: {}, not_modeled: {}", r.warnings, r.not_modeled);
+
+    // A bare body, not a method: `a * 3`, under the same options and report.
+    let triple = { let e = dotnet::il::emitter(); e.ldarg(0); e.ldc_i4(3); e.op(OpCode::Mul); e.ret(); e.finish() };
+    io::println("body(7) = {}", vm::eval_with(triple, [vm::Value::I32(7)], vm::options())?);
+    let r = vm::eval_report(triple, [vm::Value::I32(7)], vm::options().budget(1))?;
+    io::println("  with budget(1): limit_hit {}", r.limit_hit);
 
     Ok(())
 }

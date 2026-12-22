@@ -23,7 +23,8 @@
 //! read by a script callback; nothing else is readable), running the type's
 //! static constructor first, the step budget, and hooks into the run — per
 //! instruction (`on_step`), per opcode (`machine`), per P/Invoke (`pinvoke`)
-//! and per BCL member (`intrinsics`, see [`intrinsics`]).
+//! and per BCL member (`intrinsics`, see [`intrinsics`]). `vm::eval_with` and
+//! `vm::eval_report` run a bare body under the same options.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -38,7 +39,7 @@ mod step;
 use facet::Facet;
 use hao_vm::{
     DefaultIntrinsics, EnvProvider, FileIo, Host, Limit, ObjectBuilder, OnMissing,
-    ResourceProvider, StaticStore, Value, VmOptions, VmReport, VmString,
+    ResourceProvider, Run, StaticStore, Value, VmOptions, VmReport, VmString,
 };
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Registry, XurFn, XurStr};
@@ -382,28 +383,50 @@ fn build_and_run<R>(
     Ok(out)
 }
 
-fn run_with(
-    method: &super::DotnetMethodEntry,
-    args: Vec<VmValue>,
-    spec: &RunSpec,
-) -> Result<VmValue, String> {
+/// What a `*_with` / `*_report` entry point runs: an in-module method, or a
+/// bare body (which may then touch statics, kept in the run's store).
+#[derive(Clone, Copy)]
+enum RunTarget<'a> {
+    Method(&'a super::DotnetMethodEntry),
+    Body(&'a super::DotnetMethodBody),
+}
+
+impl<'a> RunTarget<'a> {
+    fn run(self, args: &'a [Value]) -> Run<'a> {
+        match self {
+            RunTarget::Method(method) => Run::method(&method.0),
+            RunTarget::Body(body) => Run::body(&body.0),
+        }
+        .args(args)
+    }
+}
+
+fn run_with(target: RunTarget<'_>, args: Vec<VmValue>, spec: &RunSpec) -> Result<VmValue, String> {
     let vals = args_to_values(args);
     let result = build_and_run(spec, |statics, options| {
-        hao_vm::run_method_explained_with(&method.0, &vals, statics, options)
+        target
+            .run(&vals)
+            .statics(statics)
+            .options(options)
+            .explained()
     })?;
     result.map(project).map_err(|e| e.to_string())
 }
 
-/// Runs `method` and returns the run report (why it did or did not fold),
-/// whatever the outcome; `Err` only when the method can't be interpreted at all.
+/// Runs `target` and returns the run report (why it did or did not fold),
+/// whatever the outcome; `Err` only when it can't be interpreted at all.
 fn run_report_with(
-    method: &super::DotnetMethodEntry,
+    target: RunTarget<'_>,
     args: Vec<VmValue>,
     spec: &RunSpec,
 ) -> Result<VmReport, String> {
     let vals = args_to_values(args);
     let reported = build_and_run(spec, |statics, options| {
-        hao_vm::run_method_reported_with(&method.0, &vals, statics, options)
+        target
+            .run(&vals)
+            .statics(statics)
+            .options(options)
+            .reported()
     })?;
     reported
         .map(|(_, report)| report)
@@ -441,7 +464,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
          options: Options|
          -> Result<VmValue, String> {
             let spec = options.0.lock().unwrap().clone();
-            run_with(&method, args, &spec)
+            run_with(RunTarget::Method(&method), args, &spec)
         },
     )
     // The run's diagnostics (why it did or did not fold): a `Report` with
@@ -456,7 +479,7 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
          options: Options|
          -> Result<VmReport, String> {
             let spec = options.0.lock().unwrap().clone();
-            run_report_with(&method, args, &spec)
+            run_report_with(RunTarget::Method(&method), args, &spec)
         },
     )
     .function("options", || {
@@ -479,6 +502,32 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         &["body", "args", "budget"],
         |body: super::DotnetMethodBody, args: Vec<VmValue>, budget: usize| -> Option<VmValue> {
             hao_vm::eval_with_budget(&body.0, &args_to_values(args), budget).map(project)
+        },
+    )
+    // `eval` under `Options` (files, providers, limits, hooks), like
+    // `run_method_with` for a bare body. Statics it touches live in the run's
+    // own store, so a body that reads or writes one still runs.
+    .named_function(
+        "eval_with",
+        &["body", "args", "options"],
+        |body: super::DotnetMethodBody,
+         args: Vec<VmValue>,
+         options: Options|
+         -> Result<VmValue, String> {
+            let spec = options.0.lock().unwrap().clone();
+            run_with(RunTarget::Body(&body), args, &spec)
+        },
+    )
+    // The `Report` of a bare body's run, like `run_method_report`.
+    .named_function(
+        "eval_report",
+        &["body", "args", "options"],
+        |body: super::DotnetMethodBody,
+         args: Vec<VmValue>,
+         options: Options|
+         -> Result<VmReport, String> {
+            let spec = options.0.lock().unwrap().clone();
+            run_report_with(RunTarget::Body(&body), args, &spec)
         },
     )
     .named_function(

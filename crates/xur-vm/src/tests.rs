@@ -1126,6 +1126,8 @@ budget(1) tripped the step limit (after 2 steps)
 the run stopped on a disabled `add`
 Fail() threw System.InvalidOperationException: bad state
   warnings: [], not_modeled: None
+body(7) = Value::I32(21)
+  with budget(1): limit_hit Some(Limit::Steps)
 "
         .into())
     );
