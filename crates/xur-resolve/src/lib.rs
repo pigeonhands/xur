@@ -22,8 +22,18 @@
 //!
 //! Names only ever resolve statically. Members reached through a value
 //! (`math.add`, `point.x`) are not names and are left for later stages.
+//!
+//! # Attributes
+//!
+//! Every reader of an attribute starts from [`NormalizedAttr`], the one
+//! reading of its syntax: the input of a registered native attribute
+//! ([`AttrInput`]), the arguments a macro is given
+//! ([`macros::MacroArguments`]), and the attributes the language itself
+//! reads, which an [`ItemIndex`] answers for by definition
+//! ([`ItemIndex::builtin_attrs`]).
 
 pub mod attributes;
+mod builtin_attrs;
 mod collect;
 mod def;
 pub(crate) mod expand;
@@ -37,6 +47,7 @@ pub mod macros;
 mod names;
 mod native;
 mod natives;
+mod normalized_attr;
 mod parse_cache;
 mod program;
 mod repr;
@@ -57,6 +68,7 @@ use xur_errors::Diag;
 use xur_span::{Ident, Symbol};
 
 pub use attributes::{AttrError, AttrInput, AttrLit, AttrTarget, AttributeKind};
+pub use builtin_attrs::{BuiltinAttrs, DecoratorAttr};
 pub use def::{DefData, DefId, DefKind, Definitions, Namespace, PrimTy, Res};
 pub use items::{ItemIndex, ItemRef};
 pub use lang::LangItems;
@@ -66,6 +78,7 @@ pub use native::{
     NativeFnDecl, NativeFnId, NativeModule, NativeProvider, NativeTypeDecl, NativeTypeId,
     NativeVariantDecl, NativeVariantKind,
 };
+pub use normalized_attr::{AttrName, NormalizedArgument, NormalizedArguments, NormalizedAttr};
 pub use parse_cache::ParseCache;
 pub use program::{Import, LoadOptions, Program};
 pub use rt_type::{FloatKind, IntKind, RtType};

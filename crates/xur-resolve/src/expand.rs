@@ -10,15 +10,13 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use xur_ast::NodeIdGen;
-use xur_ast::{
-    Attribute, Impl, Item, ItemKind, LitKind, MetaItemInner, MetaItemKind, Module, TyKind, UseBase,
-    VariantData,
-};
+use xur_ast::{Attribute, Impl, Item, ItemKind, Module, TyKind, UseBase, VariantData};
 use xur_errors::Diag;
 
 use crate::NativeProvider;
 use crate::loader::Crate;
 use crate::macros::{MacroAttr, MacroField, MacroFn, MacroParam, MacroTrigger, TriggerKind};
+use crate::normalized_attr::NormalizedAttr;
 
 /// Expands macros in the newly loaded modules `new` of `krate`, replacing
 /// the tree of each module that gains items. Modules loaded earlier were
@@ -84,7 +82,7 @@ fn expand_module(
 }
 
 fn build_trigger<'a>(attr: &Attribute, item: &'a Item) -> Option<MacroTrigger<'a>> {
-    let attr_args = extract_attr_args(attr);
+    let arguments = NormalizedAttr::new(attr).macro_arguments();
     let kind = match &item.kind {
         ItemKind::Struct(ident, _, data) => {
             let fields = extract_fields(data);
@@ -101,39 +99,11 @@ fn build_trigger<'a>(attr: &Attribute, item: &'a Item) -> Option<MacroTrigger<'a
         _ => return None,
     };
     Some(MacroTrigger {
-        attr_args,
+        attr_args: arguments.pairs,
+        attr_literals: arguments.literals,
         kind,
         item,
     })
-}
-
-pub(crate) fn extract_attr_args(attr: &Attribute) -> Vec<(String, String)> {
-    match &attr.meta.kind {
-        MetaItemKind::List(items) => items
-            .iter()
-            .filter_map(|inner| match inner {
-                MetaItemInner::MetaItem(meta) => {
-                    let key = meta
-                        .path
-                        .segments
-                        .iter()
-                        .map(|s| s.ident.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join("::");
-                    match &meta.kind {
-                        MetaItemKind::NameValue(lit) => Some((key, lit_to_string(lit))),
-                        MetaItemKind::Word => Some((key, String::new())),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            })
-            .collect(),
-        MetaItemKind::NameValue(lit) => {
-            vec![("value".to_owned(), lit_to_string(lit))]
-        }
-        MetaItemKind::Word => Vec::new(),
-    }
 }
 
 fn extract_fields(data: &VariantData) -> Vec<MacroField> {
@@ -149,7 +119,7 @@ fn extract_fields(data: &VariantData) -> Vec<MacroField> {
                 .map(|id| id.name.to_string())
                 .unwrap_or_default(),
             ty: ty_to_string(&field.ty),
-            attrs: extract_field_attrs(&field.attrs),
+            attrs: macro_attrs(&field.attrs),
         })
         .collect()
 }
@@ -176,7 +146,7 @@ fn extract_impl_fns(imp: &Impl) -> Vec<MacroFn> {
                     .collect();
                 Some(MacroFn {
                     name: func.ident.name.to_string(),
-                    attrs: extract_field_attrs(&item.attrs),
+                    attrs: macro_attrs(&item.attrs),
                     params,
                 })
             }
@@ -185,40 +155,11 @@ fn extract_impl_fns(imp: &Impl) -> Vec<MacroFn> {
         .collect()
 }
 
-pub(crate) fn extract_field_attrs(attrs: &[Attribute]) -> Vec<MacroAttr> {
+/// The attributes on a field or function, as a macro is given them.
+fn macro_attrs(attrs: &[Attribute]) -> Vec<MacroAttr> {
     attrs
         .iter()
-        .map(|attr| {
-            let name = attr_name(attr).unwrap_or_default().to_owned();
-            let (args, value) = match &attr.meta.kind {
-                MetaItemKind::NameValue(lit) => (Vec::new(), Some(lit_to_string(lit))),
-                MetaItemKind::List(items) => {
-                    let args = items
-                        .iter()
-                        .filter_map(|inner| match inner {
-                            MetaItemInner::MetaItem(meta) => {
-                                let key = meta
-                                    .path
-                                    .segments
-                                    .iter()
-                                    .map(|s| s.ident.name.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join("::");
-                                match &meta.kind {
-                                    MetaItemKind::NameValue(lit) => Some((key, lit_to_string(lit))),
-                                    MetaItemKind::Word => Some((key, String::new())),
-                                    _ => None,
-                                }
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    (args, None)
-                }
-                MetaItemKind::Word => (Vec::new(), None),
-            };
-            MacroAttr { name, args, value }
-        })
+        .map(|attr| NormalizedAttr::new(attr).macro_attr())
         .collect()
 }
 
@@ -272,25 +213,6 @@ pub(crate) fn build_use_map(module: &Module) -> HashMap<String, Vec<String>> {
         }
     }
     map
-}
-
-fn attr_name(attr: &Attribute) -> Option<&str> {
-    let segments = &attr.meta.path.segments;
-    if segments.len() == 1 {
-        Some(segments[0].ident.name.as_str())
-    } else {
-        None
-    }
-}
-
-fn lit_to_string(lit: &xur_ast::Lit) -> String {
-    match &lit.kind {
-        LitKind::Str(s) => s.to_string(),
-        LitKind::Int(n) => n.to_string(),
-        LitKind::Float(s) => s.to_string(),
-        LitKind::Bool(b) => b.to_string(),
-        LitKind::ByteStr(_) | LitKind::Err => String::new(),
-    }
 }
 
 fn ty_to_string(ty: &xur_ast::Ty) -> String {

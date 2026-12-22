@@ -1,17 +1,16 @@
 //! Declaring items in scopes.
 
-use xur_ast::{
-    Attribute, Expr, Impl, Item, ItemKind, Lit, LitKind, MetaItem, MetaItemInner, MetaItemKind,
-    TyKind, VariantData, Visibility,
-};
+use xur_ast::{Attribute, Expr, Impl, Item, ItemKind, TyKind, VariantData, Visibility};
 use xur_errors::Diag;
 use xur_span::{Ident, Symbol};
 
-use crate::attributes::{AttrInput, AttrLit, AttrTarget, AttributeKind};
+use crate::attributes::{AttrTarget, AttributeKind};
+use crate::builtin_attrs::BuiltinAttrs;
 use crate::def::{DefData, DefId, DefKind, Namespace, Res};
 use crate::imports::{UseImport, UseStart};
 use crate::loader::ModuleIdx;
 use crate::loader::static_import;
+use crate::normalized_attr::NormalizedAttr;
 use crate::scope::{Binding, Vis};
 use crate::{Resolver, create_scoped_def};
 
@@ -146,7 +145,7 @@ impl<'a> Resolver<'a> {
                 );
                 names.push((Namespace::TYPE, *ident, Res::Def(DefKind::Enum, enum_def)));
 
-                let repr = crate::repr::repr_of(&item.attrs);
+                let repr = BuiltinAttrs::read(&item.attrs).repr();
                 let values = match repr {
                     Some(repr) => crate::repr::variant_values(repr, &def.variants, &mut self.diags),
                     None => Vec::new(),
@@ -252,7 +251,7 @@ impl<'a> Resolver<'a> {
                 );
                 continue;
             }
-            let input = attr_input(&attr.meta);
+            let input = NormalizedAttr::new(attr).native_input();
             match natives.parse_attribute(&path, &input) {
                 Some(Ok(value)) => {
                     self.attributes
@@ -477,47 +476,5 @@ impl Resolver<'_> {
                 let _ = scope.insert(Namespace::Value, name, binding);
             }
         }
-    }
-}
-
-/// Normalizes a `#[name(...)]` meta into facet-free [`AttrInput`] for the
-/// runtime parser: bare words into `words`, `k = lit` into `pairs`, plain
-/// literals into `args`.
-pub(crate) fn attr_input(meta: &MetaItem) -> AttrInput {
-    let mut input = AttrInput {
-        span: Some(meta.span),
-        ..AttrInput::default()
-    };
-    if let MetaItemKind::List(items) = &meta.kind {
-        for inner in items {
-            let m = match inner {
-                MetaItemInner::MetaItem(m) => m,
-                MetaItemInner::Lit(lit) => {
-                    input.args.push(attr_lit(lit));
-                    continue;
-                }
-            };
-            let Some(key) = m.path.as_ident().map(|i| i.name.to_string()) else {
-                continue;
-            };
-            match &m.kind {
-                MetaItemKind::Word => input.words.push(key),
-                MetaItemKind::NameValue(lit) => input.pairs.push((key, attr_lit(lit))),
-                MetaItemKind::List(_) => {}
-            }
-        }
-    }
-    input
-}
-
-fn attr_lit(lit: &Lit) -> AttrLit {
-    match &lit.kind {
-        // An attribute holds an `i64`: a literal above `i64::MAX` keeps its
-        // 64 bits, as the `u64` it is.
-        LitKind::Int(n) => AttrLit::Int(*n as i64),
-        LitKind::Str(s) => AttrLit::Str(s.to_string()),
-        LitKind::Bool(b) => AttrLit::Bool(*b),
-        LitKind::Float(s) => AttrLit::Float(s.parse().unwrap_or(0.0)),
-        LitKind::ByteStr(_) | LitKind::Err => AttrLit::Int(0),
     }
 }

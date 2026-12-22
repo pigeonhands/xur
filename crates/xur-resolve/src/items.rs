@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::{DefId, ModuleIdx, Program, Resolutions};
+use crate::{BuiltinAttrs, DefId, ModuleIdx, Program, Resolutions};
 use xur_ast::visit::{self, Visitor};
 use xur_ast::{
     Attribute, ConstItem, FieldDef, Fn, Generics, Item, ItemKind, Module, NodeId, Variant,
@@ -52,6 +52,11 @@ pub struct ItemIndex {
     /// The tree of each indexed module. Never removed from or replaced, so
     /// the references in `items` stay valid until the index is dropped.
     modules: Vec<Arc<Module>>,
+    /// What the language's own attributes say on each function, struct,
+    /// variant and enum that has any.
+    builtin_attrs: HashMap<DefId, BuiltinAttrs>,
+    /// What an item with none of them is given.
+    no_builtin_attrs: BuiltinAttrs,
 }
 
 impl ItemIndex {
@@ -78,6 +83,7 @@ impl ItemIndex {
                 resolutions: program.resolutions(),
                 module: ModuleIdx(i),
                 items: &mut self.items,
+                builtin_attrs: &mut self.builtin_attrs,
                 current_impl: None,
                 current_enum_generics: None,
             };
@@ -128,6 +134,16 @@ impl ItemIndex {
         }
     }
 
+    /// What the language's own attributes (`#[repr(inttype)]`,
+    /// `#[decorate(..)]`, `#[try(..)]`, `#[coerce(strict)]`) say on the
+    /// function, struct, variant or enum `def`. A definition with none of
+    /// them, or one that is not indexed, has them all unset.
+    pub fn builtin_attrs(&self, def: DefId) -> &BuiltinAttrs {
+        self.builtin_attrs
+            .get(&def)
+            .unwrap_or(&self.no_builtin_attrs)
+    }
+
     /// The repr discriminant of a `#[repr(inttype)]` variant, if any.
     pub fn repr_value(&self, def: DefId) -> Option<i64> {
         match self.get(def)? {
@@ -146,6 +162,7 @@ struct Indexer<'a> {
     resolutions: &'a Resolutions,
     module: ModuleIdx,
     items: &'a mut HashMap<DefId, ItemRef<'static>>,
+    builtin_attrs: &'a mut HashMap<DefId, BuiltinAttrs>,
     current_impl: Option<&'static Generics>,
     /// When inside an enum, its type parameters.
     current_enum_generics: Option<&'static Generics>,
@@ -154,6 +171,16 @@ struct Indexer<'a> {
 impl Indexer<'_> {
     fn add(&mut self, node: NodeId, item: ItemRef<'static>) {
         if let Some(&def) = self.resolutions.node_defs.get(&node) {
+            let attrs = match item {
+                ItemRef::Fn { attrs, .. }
+                | ItemRef::Ctor { attrs, .. }
+                | ItemRef::Enum { attrs } => attrs,
+                ItemRef::Const { .. } => &[],
+            };
+            let builtin = BuiltinAttrs::read(attrs);
+            if builtin != BuiltinAttrs::default() {
+                self.builtin_attrs.insert(def, builtin);
+            }
             self.items.insert(def, item);
         }
     }

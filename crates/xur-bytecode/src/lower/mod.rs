@@ -15,10 +15,7 @@ pub use program::{LoweredProgram, lower_program};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use xur_ast::{
-    Attribute, Block as AstBlock, Expr, FnRetTy, LitKind, MetaItemInner, MetaItemKind, NodeId,
-    Param, Ty, TyKind,
-};
+use xur_ast::{Block as AstBlock, Expr, FnRetTy, LitKind, NodeId, Param, Ty, TyKind};
 use xur_errors::Diag;
 use xur_resolve::{DefId, DefKind, ModuleIdx, Namespace, Program, Res, Resolutions};
 use xur_span::{Span, Symbol};
@@ -42,9 +39,9 @@ pub fn lower(program: &Program, items: &ItemIndex, def: DefId) -> Option<(Functi
     match items.get(def)? {
         ItemRef::Fn {
             item,
-            attrs,
             module,
             impl_generics,
+            ..
         } => {
             let mut lowerer = Lowerer::new(program, items, module, name);
             let impl_type_param_count = if let Some(generics) = impl_generics {
@@ -70,7 +67,7 @@ pub fn lower(program: &Program, items: &ItemIndex, def: DefId) -> Option<(Functi
             let value = lowerer.block(&item.body);
             lowerer.ret(value, item.body.span);
             let params = item.decl.inputs.len() as u32;
-            let decorators = extract_decorators(resolutions, module, attrs);
+            let decorators = decorators_of(resolutions, items, module, def);
             let (mut func, diags) = lowerer.finish(0, params, item.body.span);
             func.decorators = decorators;
             Some((func, diags))
@@ -392,58 +389,43 @@ impl<'a> Lowerer<'a> {
     }
 }
 
-fn extract_decorators(
+/// The decorators of the function `def`, written in `module`: those whose
+/// path names a function there.
+fn decorators_of(
     resolutions: &Resolutions,
+    items: &ItemIndex,
     module: ModuleIdx,
-    attrs: &[Attribute],
+    def: DefId,
 ) -> Vec<Decorator> {
     let module_def = resolutions.module_defs[module.0];
-    let mut decorators = Vec::new();
-    for attr in attrs {
-        let segments = &attr.meta.path.segments;
-        if segments.len() != 1 || segments[0].ident.name.as_str() != "decorate" {
-            continue;
-        }
-        let MetaItemKind::List(items) = &attr.meta.kind else {
-            continue;
-        };
-        for item in items {
-            let MetaItemInner::MetaItem(meta) = item else {
-                continue;
-            };
-            let def = resolve_path_in_module(resolutions, module_def, &meta.path.segments);
-            let Some(def) = def else { continue };
-            let args = match &meta.kind {
-                MetaItemKind::Word => Vec::new(),
-                MetaItemKind::List(inner) => inner
-                    .iter()
-                    .filter_map(|a| match a {
-                        MetaItemInner::Lit(lit) => lit_to_constant(lit),
-                        _ => None,
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            };
-            decorators.push(Decorator { def, args });
-        }
-    }
-    decorators
+    items
+        .builtin_attrs(def)
+        .decorators()
+        .iter()
+        .filter_map(|decorator| {
+            let def = resolve_path_in_module(resolutions, module_def, &decorator.path)?;
+            let args = decorator
+                .arguments
+                .iter()
+                .filter_map(lit_to_constant)
+                .collect();
+            Some(Decorator { def, args })
+        })
+        .collect()
 }
 
 fn resolve_path_in_module(
     resolutions: &Resolutions,
     module_def: DefId,
-    segments: &[xur_ast::PathSegment],
+    segments: &[Symbol],
 ) -> Option<DefRef> {
-    if segments.len() == 1 {
-        let name = segments[0].ident.name;
+    if let [name] = *segments {
         let res = resolutions.lookup(module_def, Namespace::Value, name)?;
         return res_to_def_ref(res);
     }
     // Multi-segment: resolve the first as a module, then walk.
     let mut scope = module_def;
-    for (i, seg) in segments.iter().enumerate() {
-        let name = seg.ident.name;
+    for (i, &name) in segments.iter().enumerate() {
         let is_last = i + 1 == segments.len();
         if is_last {
             let res = resolutions.lookup(scope, Namespace::Value, name)?;

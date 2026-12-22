@@ -66,12 +66,18 @@ pub enum AttrLit {
 /// facet so it can cross from resolution to the runtime parser (mirroring how
 /// `MacroTrigger` carries `attr_args`). Bare words (`always`, `strict`) go in
 /// `words`; `name = lit` pairs (`offset = 100`) go in `pairs`; plain literals
-/// (`0, 100` in `#[range(0, 100)]`) go in `args`, in order.
+/// (`0, 100` in `#[range(0, 100)]`) go in `args`, in order; a name with a
+/// list of its own (`align(4)`) goes in `lists` with that list's input. A
+/// name of several segments is joined with `::` (`a::b`).
+///
+/// Derived from the attribute by
+/// [`NormalizedAttr::native_input`](crate::NormalizedAttr::native_input).
 #[derive(Debug, Clone, Default)]
 pub struct AttrInput {
     pub words: Vec<String>,
     pub pairs: Vec<(String, AttrLit)>,
     pub args: Vec<AttrLit>,
+    pub lists: Vec<(String, AttrInput)>,
     pub span: Option<Span>,
 }
 

@@ -148,6 +148,14 @@ attribute that a native module registered an expander for is handed to
 it, and the xur source the expander returns is parsed and added to the
 item's module. Each module is expanded once, when it is loaded.
 
+An attribute's syntax is read in one place, `NormalizedAttr`, which keeps
+names of several segments, typed literals, plain literals and nested
+lists. What a registered native attribute is parsed from (`AttrInput`),
+what a macro is given (`MacroArguments`) and what the language's own
+attributes say (`BuiltinAttrs`, asked through `ItemIndex::builtin_attrs`
+for `#[repr]`, `#[decorate]`, `#[try]` and `#[coerce]`) are all derived
+from it.
+
 Resolution then works out what every name refers to, in phases:
 
 1. **Native modules** like `std` are declared from descriptions given by

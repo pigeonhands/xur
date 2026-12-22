@@ -224,13 +224,8 @@ impl<'p> Env<'p> {
     /// name then stands for whatever the decorator returns, whose
     /// parameters needn't be its own.
     pub fn is_decorated(&self, def: DefId) -> bool {
-        let Some(xur_resolve::ItemRef::Fn { attrs, .. }) = self.items.get(def) else {
-            return false;
-        };
-        attrs.iter().any(|attr| {
-            let segments = &attr.meta.path.segments;
-            segments.len() == 1 && segments[0].ident.name.as_str() == "decorate"
-        })
+        matches!(self.items.get(def), Some(xur_resolve::ItemRef::Fn { .. }))
+            && self.items.builtin_attrs(def).is_decorated()
     }
 
     pub fn fn_sig(&self, def: DefId) -> Option<PolySig> {

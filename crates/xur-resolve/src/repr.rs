@@ -1,12 +1,11 @@
 //! The integer values of `#[repr(inttype)]` enum variants.
 //!
-//! This is the one place that reads a `#[repr(..)]` attribute and evaluates
-//! `Variant = value`; everything else looks the result up in
+//! This is the one place that evaluates `Variant = value`, for the integer
+//! type [`BuiltinAttrs`](crate::BuiltinAttrs) read from the enum's
+//! `#[repr(..)]`; everything else looks the result up in
 //! [`Resolutions::repr_values`](crate::Resolutions::repr_values).
 
-use xur_ast::{
-    Attribute, BinOpKind, Expr, ExprKind, LitKind, MetaItemInner, MetaItemKind, UnOp, Variant,
-};
+use xur_ast::{BinOpKind, Expr, ExprKind, LitKind, UnOp, Variant};
 use xur_errors::Diag;
 
 /// The integer type an enum is declared to be represented as.
@@ -31,8 +30,12 @@ const REPR_INTS: [ReprInt; 8] = [
 ];
 
 impl ReprInt {
+    /// The integer type called `name`, if `#[repr(..)]` accepts it.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        REPR_INTS.into_iter().find(|int| int.name == name)
+    }
+
     /// The type's name, as written in the attribute.
-    #[cfg(test)]
     pub(crate) fn name(self) -> &'static str {
         self.name
     }
@@ -40,30 +43,6 @@ impl ReprInt {
 
 const fn repr_int(name: &'static str, min: i128, max: i128) -> ReprInt {
     ReprInt { name, min, max }
-}
-
-/// The integer type named by a `#[repr(inttype)]` among `attrs`, if any.
-pub(crate) fn repr_of(attrs: &[Attribute]) -> Option<ReprInt> {
-    attrs
-        .iter()
-        .filter(|attr| {
-            attr.meta
-                .path
-                .as_ident()
-                .is_some_and(|ident| ident.name.as_str() == "repr")
-        })
-        .find_map(|attr| {
-            let MetaItemKind::List(items) = &attr.meta.kind else {
-                return None;
-            };
-            items.iter().find_map(|item| {
-                let MetaItemInner::MetaItem(meta) = item else {
-                    return None;
-                };
-                let name = meta.path.segments.last()?.ident.name;
-                REPR_INTS.into_iter().find(|int| int.name == name.as_str())
-            })
-        })
 }
 
 /// The value of each of `variants`, in order, for an enum represented as

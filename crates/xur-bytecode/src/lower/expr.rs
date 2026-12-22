@@ -5,9 +5,8 @@ use std::sync::Arc;
 
 use xur_ast::visit::{self, Visitor};
 use xur_ast::{
-    Arm, Attribute, BinOpKind, Block as AstBlock, Closure, Expr, ExprKind, GenericArgs, LitKind,
-    Local, NodeId, Pat, PatKind, Path, RangeLimits, StmtKind, StructExpr, Ty, TyKind, UnOp,
-    VariantData,
+    Arm, BinOpKind, Block as AstBlock, Closure, Expr, ExprKind, GenericArgs, LitKind, Local,
+    NodeId, Pat, PatKind, Path, RangeLimits, StmtKind, StructExpr, Ty, TyKind, UnOp, VariantData,
 };
 use xur_resolve::{DefId, DefKind, NativeTypeId, Res, RtType};
 use xur_span::{Span, Symbol};
@@ -641,13 +640,12 @@ impl Lowerer<'_> {
         match self.items.get(def) {
             Some(ItemRef::Fn {
                 item,
-                attrs,
                 impl_generics,
                 ..
             }) => {
                 !item.generics.params.is_empty()
                     || impl_generics.is_some_and(|generics| !generics.params.is_empty())
-                    || is_decorated(attrs)
+                    || self.items.builtin_attrs(def).is_decorated()
             }
             Some(ItemRef::Const { .. } | ItemRef::Ctor { .. } | ItemRef::Enum { .. }) | None => {
                 true
@@ -674,10 +672,10 @@ impl Lowerer<'_> {
     /// as a call can go by them: none for a decorated function, whose name
     /// stands for whatever its decorator returns.
     fn param_types(&self, def: DefId) -> Vec<Option<RtType>> {
-        let Some(ItemRef::Fn { item, attrs, .. }) = self.items.get(def) else {
+        let Some(ItemRef::Fn { item, .. }) = self.items.get(def) else {
             return Vec::new();
         };
-        if is_decorated(attrs) {
+        if self.items.builtin_attrs(def).is_decorated() {
             return Vec::new();
         }
         item.decl
@@ -988,15 +986,8 @@ impl Lowerer<'_> {
         let Some(enum_def) = self.resolutions.defs.get(variant).parent else {
             return false;
         };
-        let Some(ItemRef::Enum { attrs }) = self.items.get(enum_def) else {
-            return false;
-        };
-        attrs.iter().any(|attr| {
-            attr.meta
-                .path
-                .as_ident()
-                .is_some_and(|ident| ident.name.as_str() == "try")
-        })
+        matches!(self.items.get(enum_def), Some(ItemRef::Enum { .. }))
+            && self.items.builtin_attrs(enum_def).has_try()
     }
 
     /// Lowers `cond` and branches to `then`/`otherwise`. A comparison is folded
@@ -1245,14 +1236,6 @@ fn captures(closure: &Closure, resolutions: &xur_resolve::Resolutions) -> Vec<No
     uses.visit_expr(&closure.body);
     uses.used.retain(|binding| !uses.bound.contains(binding));
     uses.used
-}
-
-/// Whether `attrs` has a `#[decorate(..)]`.
-fn is_decorated(attrs: &[Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        let segments = &attr.meta.path.segments;
-        segments.len() == 1 && segments[0].ident.name.as_str() == "decorate"
-    })
 }
 
 /// An integer literal, `5` or `-5`.

@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-use xur_ast::{Attribute, LitKind, MetaItemInner, MetaItemKind, VariantData};
+use xur_ast::VariantData;
 use xur_resolve::{DefId, DefKind, ItemIndex, ItemRef, Namespace, Program, Res};
 use xur_span::Symbol;
 
@@ -97,12 +97,7 @@ fn derive(program: &Program, items: &ItemIndex, ctor: DefId) -> CtorFacts {
     let is_variant = def.kind == DefKind::Variant;
     let enum_def = if is_variant { def.parent } else { None };
     let (shape, field_type_params, coerce_strict) = match items.get(ctor) {
-        Some(ItemRef::Ctor {
-            data,
-            generics,
-            attrs,
-            ..
-        }) => {
+        Some(ItemRef::Ctor { data, generics, .. }) => {
             let fields: &[xur_ast::FieldDef] = match data {
                 VariantData::Struct(fields) | VariantData::Tuple(fields) => fields,
                 VariantData::Unit => &[],
@@ -116,7 +111,7 @@ fn derive(program: &Program, items: &ItemIndex, ctor: DefId) -> CtorFacts {
                 .iter()
                 .map(|field| xur_bytecode::field_type_param(resolutions, generics, &field.ty))
                 .collect();
-            (shape, params, is_coerce_strict(attrs))
+            (shape, params, items.builtin_attrs(ctor).is_coerce_strict())
         }
         Some(ItemRef::Fn { .. } | ItemRef::Const { .. } | ItemRef::Enum { .. }) | None => {
             (CtorShape::Named, Box::default(), false)
@@ -138,12 +133,12 @@ fn derive(program: &Program, items: &ItemIndex, ctor: DefId) -> CtorFacts {
 /// What `?` does with the variant `ctor` of `enum_def`.
 fn try_role(program: &Program, items: &ItemIndex, ctor: DefId, enum_def: DefId) -> TryRole {
     let resolutions = program.resolutions();
-    let Some(ItemRef::Enum { attrs }) = items.get(enum_def) else {
+    let Some(ItemRef::Enum { .. }) = items.get(enum_def) else {
         return TryRole::Invalid(
             "cannot apply `?`: type has no #[try(unwrap)] attribute".to_owned(),
         );
     };
-    let Some(unwrap_name) = try_unwrap_variant(attrs) else {
+    let Some(unwrap_name) = items.builtin_attrs(enum_def).try_unwrap() else {
         let name = resolutions.def_path(enum_def);
         return TryRole::Invalid(format!(
             "cannot apply `?` to `{name}`: add #[try(unwrap = VariantName)]"
@@ -157,55 +152,4 @@ fn try_role(program: &Program, items: &ItemIndex, ctor: DefId, enum_def: DefId) 
             "`?` attribute names variant `{unwrap_name}` which does not exist"
         )),
     }
-}
-
-/// The variant named by `#[try(unwrap = "Variant")]` among `attrs`.
-fn try_unwrap_variant(attrs: &[Attribute]) -> Option<&str> {
-    attrs
-        .iter()
-        .filter(|attr| is_named(attr, "try"))
-        .find_map(|attr| {
-            let MetaItemKind::List(items) = &attr.meta.kind else {
-                return None;
-            };
-            items.iter().find_map(|item| match item {
-                MetaItemInner::MetaItem(meta)
-                    if meta
-                        .path
-                        .as_ident()
-                        .is_some_and(|ident| ident.name.as_str() == "unwrap") =>
-                {
-                    match &meta.kind {
-                        MetaItemKind::NameValue(lit) => match &lit.kind {
-                            LitKind::Str(name) => Some(&**name),
-                            _ => None,
-                        },
-                        _ => None,
-                    }
-                }
-                _ => None,
-            })
-        })
-}
-
-/// Whether `attrs` has `#[coerce(strict)]`.
-fn is_coerce_strict(attrs: &[Attribute]) -> bool {
-    attrs
-        .iter()
-        .filter(|attr| is_named(attr, "coerce"))
-        .any(|attr| {
-            matches!(&attr.meta.kind, MetaItemKind::List(items)
-            if items.iter().any(|item| matches!(item,
-                MetaItemInner::MetaItem(meta)
-                    if meta.path.as_ident().is_some_and(|ident| ident.name.as_str() == "strict")
-            )))
-        })
-}
-
-/// Whether `attr` is `#[name]` or `#[name(..)]`.
-fn is_named(attr: &Attribute, name: &str) -> bool {
-    attr.meta
-        .path
-        .as_ident()
-        .is_some_and(|ident| ident.name.as_str() == name)
 }

@@ -23,7 +23,11 @@ pub trait MacroExpander: Send + Sync {
 pub struct MacroTrigger<'a> {
     /// Key-value pairs from the top-level attribute, e.g.
     /// `#[il2cpp_proxy(asm="X", class="Y")]` → `[("asm","X"), ("class","Y")]`.
+    /// A name alone is a pair with an empty value.
     pub attr_args: Vec<(String, String)>,
+    /// The plain literals of the top-level attribute, in order: `["a", "1"]`
+    /// for `#[name("a", 1)]`.
+    pub attr_literals: Vec<String>,
     /// Whether this is a struct or impl block, with their metadata.
     pub kind: TriggerKind,
     /// The raw AST item, for expanders that need more than the extracted
@@ -63,11 +67,24 @@ pub struct MacroParam {
     pub ty: String,
 }
 
+/// The arguments of an attribute as a macro is given them: literals are
+/// text (a string's contents, a number's digits).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MacroArguments {
+    /// `name = literal` pairs, and names alone with an empty value. A name
+    /// of several segments is joined with `::`.
+    pub pairs: Vec<(String, String)>,
+    /// Plain literals, in order.
+    pub literals: Vec<String>,
+}
+
 /// A parsed attribute on a field or function.
 pub struct MacroAttr {
     pub name: String,
     /// Key-value pairs for `#[name(k1="v1", k2="v2")]`.
     pub args: Vec<(String, String)>,
+    /// The plain literals of `#[name("a", 1)]`, in order.
+    pub literals: Vec<String>,
     /// The value for `#[name="value"]` (NameValue form).
     pub value: Option<String>,
 }
