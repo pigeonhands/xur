@@ -31,15 +31,13 @@ runga = { version = "0.1", optional = true }
 rust_decimal = "1.43.0"
 hao = { workspace = true, optional = true, features = ["native"] }
 
-# The crash handler (crash_signal_handler) and the few other Unix-only paths use
-# libc and procodile, which are only referenced under cfg(unix). procodile is a
-# ptrace crate that does not build on Windows, so both are Unix-only deps — this
-# lets the core stub (#[ctor] init, xur_stub_run, script compile/run) build on
-# Windows. The game-hooking stack (il2cpp/godot/coreclr/overlay) stays behind the
-# default features, which a Windows build turns off.
+# The crash handler and the few other Unix-only paths use libc, which is only
+# referenced under cfg(unix). The core stub (#[ctor] init, xur_stub_run, script
+# compile/run) builds on Windows; the game-hooking stack
+# (il2cpp/godot/coreclr/overlay) stays behind the default features, which a
+# Windows build turns off.
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
-procodile = { version = "0.3.8" }
 
 [features]
 default = ["core", "jit"]

@@ -5970,7 +5970,6 @@ dependencies = [
  "hao-runtime",
  "hooking",
  "libc",
- "procodile",
  "runga",
  "rust_decimal",
  "tracing",

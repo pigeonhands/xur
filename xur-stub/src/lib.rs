@@ -16,7 +16,12 @@ mod stub;
 pub use stub::{MODULE_FEATURES, register as register_modules};
 
 const STACK_SIZE: usize = 256 << 20;
-const LOG_PATH: &str = "/tmp/xur-stub.log";
+/// The log file, as the crash handler opens it.
+const LOG_PATH_C: &CStr = c"/tmp/xur-stub.log";
+const LOG_PATH: &str = match LOG_PATH_C.to_str() {
+    Ok(path) => path,
+    Err(_) => panic!("the log path is not UTF-8"),
+};
 
 fn init_logging() {
     let _ = std::fs::write(LOG_PATH, b"");
