@@ -251,7 +251,7 @@ fn resolve_attr_path(
 /// each imported path to the full path segments. For example,
 /// `use std::stub::il2cpp::il2cpp_proxy;` maps `"il2cpp_proxy"` →
 /// `["std", "stub", "il2cpp", "il2cpp_proxy"]`.
-fn build_use_map(module: &Module) -> HashMap<String, Vec<String>> {
+pub(crate) fn build_use_map(module: &Module) -> HashMap<String, Vec<String>> {
     let mut map = HashMap::new();
     for item in &module.items {
         if let ItemKind::Use(trees) = &item.kind {

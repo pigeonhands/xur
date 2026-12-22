@@ -322,6 +322,9 @@ struct Resolver<'a> {
     attributes: HashMap<AttrTarget, HashMap<Symbol, Arc<dyn Any + Send + Sync>>>,
     enum_builtins_checked: usize,
     name_index: names::NameIndex,
+    /// What each module's `use` declarations import, by the name imported:
+    /// where a bare attribute name is looked up.
+    attribute_imports: HashMap<DefId, HashMap<String, Vec<String>>>,
     /// `use` declarations not yet resolved.
     pending_imports: Vec<UseImport<'a>>,
     /// What the type of each `impl` block resolved to, by the impl item.
@@ -362,6 +365,7 @@ impl<'a> Resolver<'a> {
             attributes,
             enum_builtins_checked,
             name_index,
+            attribute_imports: HashMap::new(),
             pending_imports: Vec::new(),
             impl_self_tys: HashMap::new(),
             diags: Vec::new(),

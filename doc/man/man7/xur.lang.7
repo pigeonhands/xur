@@ -177,7 +177,13 @@ or
 before an item, field or variant.
 .BI #![ name ]
 at the start of a file applies to the module. An attribute a library
-registers may only be written where it was registered for.
+registers may only be written where it was registered for. Its name may
+be a path,
+.BR #[lib::name] ,
+or a name brought in by
+.BR "use lib::name;" ,
+which pick the attribute of that module when several modules register
+one of the same name; any other bare name is the first one registered.
 .SH TYPES
 .TP
 .BR i8 ", " i16 ", " i32 ", " i64 ", " u8 ", " u16 ", " u32 ", " u64 ", " usize ", " isize

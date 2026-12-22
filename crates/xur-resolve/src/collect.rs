@@ -22,7 +22,10 @@ impl<'a> Resolver<'a> {
         let krate = self.krate;
         for &idx in modules {
             let (module, loaded) = (self.module_def(idx), krate.module(idx));
+            self.attribute_imports
+                .insert(module, crate::expand::build_use_map(&loaded.ast));
             self.collect_attributes(
+                module,
                 AttrTarget::Module(module),
                 AttributeKind::Module,
                 &loaded.ast.attrs,
@@ -76,7 +79,12 @@ impl<'a> Resolver<'a> {
             ItemKind::Fn(func) => {
                 let res = self.create_def(item, DefKind::Fn, func.ident, parent);
                 if let Res::Def(_, def) = res {
-                    self.collect_attributes(AttrTarget::Item(def), AttributeKind::Fn, &item.attrs);
+                    self.collect_attributes(
+                        module,
+                        AttrTarget::Item(def),
+                        AttributeKind::Fn,
+                        &item.attrs,
+                    );
                 }
                 names.push((Namespace::VALUE, func.ident, res));
             }
@@ -90,10 +98,16 @@ impl<'a> Resolver<'a> {
                 let def =
                     create_scoped_def(&mut self.defs, &mut self.scopes, data_def, Some(module));
                 self.node_defs.insert(item.id, def);
-                self.collect_attributes(AttrTarget::Item(def), AttributeKind::Struct, &item.attrs);
+                self.collect_attributes(
+                    module,
+                    AttrTarget::Item(def),
+                    AttributeKind::Struct,
+                    &item.attrs,
+                );
                 if let VariantData::Struct(fields) | VariantData::Tuple(fields) = data {
                     for (i, field) in fields.iter().enumerate() {
                         self.collect_attributes(
+                            module,
                             AttrTarget::Field(def, i as u32),
                             AttributeKind::Field,
                             &field.attrs,
@@ -119,6 +133,7 @@ impl<'a> Resolver<'a> {
                     create_scoped_def(&mut self.defs, &mut self.scopes, data, Some(module));
                 self.node_defs.insert(item.id, enum_def);
                 self.collect_attributes(
+                    module,
                     AttrTarget::Item(enum_def),
                     AttributeKind::Enum,
                     &item.attrs,
@@ -176,17 +191,30 @@ impl<'a> Resolver<'a> {
         Res::Def(kind, def)
     }
 
-    /// Parses any registered attributes on `attrs` and records their values on
-    /// `target`, which is a `site`. Unregistered attributes are left for
-    /// their legacy handlers.
-    fn collect_attributes(&mut self, target: AttrTarget, site: AttributeKind, attrs: &[Attribute]) {
+    /// Parses any registered attributes on `attrs`, written in `module`, and
+    /// records their values on `target`, which is a `site`. Unregistered
+    /// attributes are left for their legacy handlers.
+    fn collect_attributes(
+        &mut self,
+        module: DefId,
+        target: AttrTarget,
+        site: AttributeKind,
+        attrs: &[Attribute],
+    ) {
         let natives = self.natives;
         for attr in attrs {
-            let Some(name) = attr.meta.path.as_ident().map(|i| i.name) else {
+            let Some(name) = attr.meta.path.segments.last().map(|s| s.ident.name) else {
                 continue;
             };
-            let name_str = name.as_str();
-            let Some(kind) = natives.attribute_kind(&[name_str]) else {
+            let path = self.attribute_path(module, attr);
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            // As written, for messages.
+            let segments = attr.meta.path.segments.iter();
+            let name_str = &*segments
+                .map(|segment| segment.ident.name.as_str())
+                .collect::<Vec<_>>()
+                .join("::");
+            let Some(kind) = natives.attribute_kind(&path) else {
                 // An unrecognized inner (module) attribute is a mistake worth
                 // reporting — these are declarative switches (e.g. a typo'd
                 // `#![disable_jt]`) whose silent loss would be a footgun. An
@@ -219,7 +247,7 @@ impl<'a> Resolver<'a> {
                 continue;
             }
             let input = attr_input(&attr.meta);
-            match natives.parse_attribute(&[name_str], &input) {
+            match natives.parse_attribute(&path, &input) {
                 Some(Ok(value)) => {
                     self.attributes
                         .entry(target)
@@ -235,6 +263,32 @@ impl<'a> Resolver<'a> {
                 }
                 None => {}
             }
+        }
+    }
+
+    /// The path of the native attribute `attr` names in `module`: a path of
+    /// several segments as written, a name the module imports with `use` as
+    /// the imported path when that is a registered attribute, and any other
+    /// name alone.
+    fn attribute_path(&self, module: DefId, attr: &Attribute) -> Vec<String> {
+        let segments = &attr.meta.path.segments;
+        let written: Vec<String> = segments.iter().map(|s| s.ident.name.to_string()).collect();
+        let [name] = &written[..] else {
+            return written;
+        };
+        let imported = self
+            .attribute_imports
+            .get(&module)
+            .and_then(|imports| imports.get(name));
+        match imported {
+            Some(imported) => {
+                let path: Vec<&str> = imported.iter().map(String::as_str).collect();
+                match self.natives.attribute_kind(&path) {
+                    Some(_) => imported.clone(),
+                    None => written,
+                }
+            }
+            None => written,
         }
     }
 
@@ -350,7 +404,12 @@ impl Resolver<'_> {
             };
             let res = self.create_def(fn_item, DefKind::Fn, func.ident, ty);
             if let Res::Def(_, def) = res {
-                self.collect_attributes(AttrTarget::Item(def), AttributeKind::Fn, &fn_item.attrs);
+                self.collect_attributes(
+                    module,
+                    AttrTarget::Item(def),
+                    AttributeKind::Fn,
+                    &fn_item.attrs,
+                );
             }
             let binding = Binding {
                 res,
