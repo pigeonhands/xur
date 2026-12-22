@@ -16,6 +16,7 @@ mod pat;
 mod path;
 mod stmt;
 mod ty;
+mod use_tree;
 
 #[cfg(test)]
 mod tests;
