@@ -11,8 +11,7 @@ use xur_runtime::{TypeDesc, Value};
 use xur_span::MemoryFileLoader;
 
 use super::Checked;
-use crate::check_program;
-use crate::ty::Ty;
+use xur_types::{Ty, check_program};
 
 #[derive(Facet, Debug, Clone, PartialEq)]
 struct Thing {

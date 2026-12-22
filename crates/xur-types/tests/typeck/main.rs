@@ -9,7 +9,7 @@ mod native_type_names;
 mod typed_lists;
 mod use_files;
 
-use crate::{DisplayCx, Options, TypeckResults, check_program, check_program_with};
+use xur_types::{DisplayCx, Options, TypeckResults, check_program, check_program_with};
 
 struct Checked {
     program: Program,
@@ -752,20 +752,51 @@ fn main() {
 
 #[test]
 fn native_signatures_name_prelude_types_not_the_programs_own() {
-    use crate::env::Env;
-    use crate::native::NativeParams;
-    use crate::ty::Ty;
+    use xur_runtime::registry::RawSig;
+    use xur_runtime::{TypeDesc, Value};
 
-    let checked = check("struct Shadow { x: i64 }\nenum Option2 { A }\nfn main() {}");
-    let items = ItemIndex::new(&checked.program);
-    let env = Env::new(&checked.program, &items, &checked.registry);
-    let named = |name: &str| env.name_ty(name, &NativeParams::unknown());
+    // Native functions whose signatures return a type by name.
+    let registry = Arc::new(xur_std::registry());
+    let mut names = registry.module("names");
+    for (function, returned) in [
+        ("shadow", "Shadow"),
+        ("option2", "Option2"),
+        ("option", "Option"),
+        ("result", "Result"),
+    ] {
+        let sig = RawSig::new().returns(TypeDesc::Name(returned));
+        names.raw_function_sig(function, sig, |_, _| Ok(Value::Unit));
+    }
+    let src = "struct Shadow { x: i64 }\nenum Option2 { A }\n\
+               fn main() {\n\
+                   let shadow = names::shadow();\n\
+                   let option2 = names::option2();\n\
+                   let option = names::option();\n\
+                   let result = names::result();\n\
+               }";
+    let loader = Box::new(MemoryFileLoader::new([("/main.xur", src)]));
+    let natives = Box::new(Arc::clone(&registry));
+    let (program, diags) = Program::load(
+        Path::new("/main.xur"),
+        loader,
+        natives,
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:#?}");
+    let items = ItemIndex::new(&program);
+    let results = check_program(&program, &items, &registry);
+    let checked = Checked {
+        program,
+        registry,
+        results,
+    };
     // A name no native type or prelude type has is unknown, even though the
     // program declares a type called that.
-    assert!(matches!(named("Shadow"), Ty::Unknown));
-    assert!(matches!(named("Option2"), Ty::Unknown));
-    assert!(matches!(named("Option"), Ty::Adt { .. }));
-    assert!(matches!(named("Result"), Ty::Adt { .. }));
+    assert_eq!(checked.var("shadow"), "_");
+    assert_eq!(checked.var("option2"), "_");
+    assert_eq!(checked.var("option"), "Option<_>");
+    assert_eq!(checked.var("result"), "Result<_, str>");
 }
 
 /// `count` functions without written return types, each returning what the
@@ -795,7 +826,7 @@ fn a_long_chain_of_inferred_return_types_does_not_exhaust_the_stack() {
 
 #[test]
 fn members_read_inferred_types_from_the_results() {
-    use crate::{MemberKind, TypeckResults, members};
+    use xur_types::{MemberKind, TypeckResults, members};
 
     let checked = check(
         "struct Counter { count: i64 }\n\

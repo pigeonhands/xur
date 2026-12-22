@@ -58,9 +58,6 @@ mod native;
 mod results;
 mod ty;
 
-#[cfg(test)]
-mod tests;
-
 use xur_resolve::{ItemIndex, Program};
 use xur_runtime::Registry;
 
