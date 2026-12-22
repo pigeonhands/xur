@@ -611,7 +611,7 @@ impl<'s> Interp<'s> {
     }
 
     /// Returns the function value for `def`, applying decorators if present.
-    fn maybe_decorated(&mut self, def: DefId) -> RunResult<Value> {
+    pub(crate) fn maybe_decorated(&mut self, def: DefId) -> RunResult<Value> {
         if let Some(value) = self.decorated_cache.get(def) {
             return Ok(value.clone());
         }

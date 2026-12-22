@@ -480,11 +480,18 @@ impl Interp<'_> {
                 })?
         };
         match res {
-            Res::Def(DefKind::Fn, def) => Ok(Value::Fn(def)),
+            // As the name means where it is written: the function with its
+            // decorators applied, a unit struct or variant as its value.
+            Res::Def(DefKind::Fn, def) => self.maybe_decorated(def),
             Res::Def(DefKind::NativeFn(id), _) => Ok(Value::NativeFn(id)),
             Res::Def(DefKind::Const, def) => self.constant(def),
             Res::Def(DefKind::Mod, def) => Ok(Value::Module(def)),
-            Res::Def(DefKind::Struct | DefKind::Variant, def) => Ok(Value::Ctor(def)),
+            Res::Def(DefKind::Struct | DefKind::Variant, def) => {
+                Ok(match self.ctor_facts(def).shape {
+                    CtorShape::Unit => Value::adt(def, Vec::new()),
+                    CtorShape::Tuple(_) | CtorShape::Named => Value::Ctor(def),
+                })
+            }
             other => Err(RuntimeError::new(format!(
                 "`{name}` is a {}, not a value",
                 other.descr()

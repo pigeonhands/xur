@@ -59,3 +59,28 @@ fn a_type_parameter_call_can_import() {
     ];
     assert_eq!(run_files(&files).unwrap(), "7\n");
 }
+
+#[test]
+fn a_member_of_a_module_value_is_the_value_its_name_has() {
+    let files = [
+        (
+            "main.xur",
+            r#"fn main() {
+                let name = "shapes.xur";
+                let shapes = std::import(name);
+                std::io::println("{} {}", shapes.grow(1), shapes.is_marker(shapes.Marker));
+                let grow = shapes.grow;
+                std::io::println("{}", grow(5));
+            }"#,
+        ),
+        (
+            "shapes.xur",
+            r#"pub struct Marker;
+            pub fn is_marker(value: Marker) -> bool { value is Marker }
+            fn twice(f: fn(i64) -> i64) -> fn(i64) -> i64 { |x| f(f(x)) }
+            #[decorate(twice)]
+            pub fn grow(x: i64) -> i64 { x + 1 }"#,
+        ),
+    ];
+    assert_eq!(run_files(&files).unwrap(), "3 true\n7\n");
+}
