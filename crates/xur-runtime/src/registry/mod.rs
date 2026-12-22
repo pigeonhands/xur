@@ -27,8 +27,11 @@
 
 mod attribute;
 mod builder;
+mod context;
 mod hooks;
 mod into_native;
+mod names;
+mod provider;
 mod raw_sig;
 #[cfg(test)]
 mod tests;
@@ -36,24 +39,23 @@ mod tests;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::thread::JoinHandle;
 
-use facet::{Def, Facet, Peek, PointerType, Shape, StructKind, StructType, Type, UserType};
+use facet::{Facet, Peek, Shape, StructKind, StructType, Type, UserType};
 use xur_resolve::{
-    AttrError, AttrInput, AttributeKind, DefId, NativeFnDecl, NativeFnId, NativeModule,
-    NativeProvider, NativeTypeDecl, NativeTypeId, NativeVariantDecl, NativeVariantKind, RtType,
-    macros::MacroExpander,
+    NativeFnDecl, NativeFnId, NativeModule, NativeTypeDecl, NativeTypeId, NativeVariantDecl,
+    NativeVariantKind, macros::MacroExpander,
 };
 
 use xur_span::Symbol;
 
 use crate::convert::{Builder, ConvertCx, reflect_error};
 use crate::value::NativeObject;
-use crate::{AdtInfo, BuiltinType, RunResult, RuntimeError, TypeDesc, Value};
+use crate::{BuiltinType, RunResult, RuntimeError, TypeDesc, Value};
 
 pub use builder::{
     BuiltinBuilder, ElemHint, ModuleBuilder, ReturnHint, Returns, TypeBuilder, XurType,
 };
+pub use context::Context;
 pub use into_native::{
     BuiltinRecv, BuiltinRecvMut, IntoBuiltinMethod, IntoBuiltinMethodMut, IntoNativeFn,
     IntoNativeMethod, IntoNativeMethodMut,
@@ -62,91 +64,6 @@ pub use raw_sig::{RawParam, RawSig};
 
 use crate::erased::ErasedValue;
 use hooks::{TypeHooks, display_from_peek, field_from_peek};
-
-/// What a native function can ask of the running program.
-pub trait Context: ConvertCx {
-    /// Loads the module at `path`, relative to the file of the module
-    /// making the call, and returns it as a value.
-    fn import(&mut self, path: &str) -> RunResult<Value>;
-    /// Formats `value` as `{}` does in format strings.
-    fn display(&self, value: &Value) -> String;
-    // `type_args` is inherited from `ConvertCx` (so `FromArg` conversions, which
-    // only see `&dyn ConvertCx`, can read a turbofish too).
-    /// Writes `text` to the program's standard output.
-    fn print(&mut self, text: &str) -> RunResult<()>;
-    /// Writes `text` to the program's standard error. By default this is the
-    /// process's stderr; embedders can redirect it.
-    fn eprint(&mut self, text: &str) -> RunResult<()> {
-        use std::io::Write;
-        std::io::stderr()
-            .write_all(text.as_bytes())
-            .map_err(|error| RuntimeError::new(format!("couldn't write to stderr: {error}")))
-    }
-    /// Calls a function, closure or constructor value.
-    fn call(&mut self, callee: &Value, args: &[Value]) -> RunResult<Value>;
-    /// Calls `f`, a function or closure taking no arguments, on a new
-    /// thread; joining the thread gives its result.
-    fn spawn(&mut self, f: Value) -> RunResult<JoinHandle<RunResult<Value>>>;
-
-    // Reflection, for `std::reflect`.
-
-    /// How the type of `value` is named in messages, e.g. `` `Point` ``.
-    fn describe_type(&self, value: &Value) -> String;
-    /// `item`, about to go into `list`, as the list holds it: a typed list
-    /// takes only items of its type (an integer that fits converts), and an
-    /// empty list of a type still to be decided takes the type of the first
-    /// item it gets. Without a VM to check by, any item goes in.
-    fn admit(
-        &self,
-        list: &std::sync::Arc<std::sync::Mutex<crate::ListData>>,
-        item: Value,
-    ) -> RunResult<Value> {
-        let _ = list;
-        Ok(item)
-    }
-    /// The runtime type of `value` as a type value, preserving int/float width
-    /// (`reflect::type_of`).
-    fn type_of(&self, value: &Value) -> RtType;
-    /// The struct or enum variant `def`, or `None` if it is neither.
-    fn adt_info(&self, def: DefId) -> Option<AdtInfo>;
-    /// The names of the methods `value.name()` can call.
-    fn methods(&self, value: &Value) -> Vec<String>;
-    /// `value.name`.
-    fn field(&mut self, value: &Value, name: &str) -> RunResult<Value>;
-    /// A copy of the struct `value` with the field `name` set to `new`.
-    fn set_field(&mut self, value: &Value, name: &str, new: Value) -> RunResult<Value>;
-    /// `receiver.name(args)`.
-    fn call_method(&mut self, receiver: Value, name: &str, args: &[Value]) -> RunResult<Value>;
-
-    /// Attempts to coerce `value` into the struct or enum `target`, as
-    /// `value as Type` does. Returns the coerced value, or an error if the
-    /// coercion fails.
-    fn try_cast(&self, value: &Value, target: DefId) -> RunResult<Value>;
-
-    /// The integer repr value of a repr enum variant, if `def` is one.
-    fn repr_value(&self, def: DefId) -> Option<i64>;
-
-    /// Reflection data for a function, closure, or constructor value.
-    fn fn_info(&self, value: &Value) -> Option<crate::FnInfo>;
-
-    /// An opaque handle for calling xur closures from outside the normal
-    /// execution path, such as from native hook callbacks. Returns `None`
-    /// if the engine doesn't support it.
-    fn shared_handle(&self) -> Option<Box<dyn std::any::Any + Send + Sync>> {
-        None
-    }
-
-    /// The name of a definition: the variant name for an enum variant,
-    /// the type name for a struct or enum.
-    fn def_name(&self, _def: DefId) -> Option<String> {
-        None
-    }
-
-    /// The variants of the enum `def`: `(name, variant_def, has_fields)`.
-    fn enum_variants(&self, _def: DefId) -> Vec<(String, DefId, bool)> {
-        Vec::new()
-    }
-}
 
 /// Named unions with up to this many options print inline (`str | bytes`).
 pub const ALIAS_INLINE_MAX: usize = 3;
@@ -442,179 +359,6 @@ impl Registry {
             .find_map(|(i, ty)| (ty.name == name).then_some(NativeTypeId(i as u32)))
     }
 
-    /// The xur display name for `shape`, mapping Rust types to their xur
-    /// equivalents: `String` → `str`, `Vec<u8>` → `bytes`, `Vec<T>` →
-    /// `list<T>`, `Option`/`Result` with their type arguments, registered
-    /// types by their xur name, and falling back to the Rust name.
-    pub fn shape_xur_name(&self, shape: &'static Shape) -> String {
-        if let Some(id) = self.type_of_shape(shape) {
-            return self.type_name(id);
-        }
-        let elem = |t: &'static Shape, wrap: &str| {
-            if t == u8::SHAPE {
-                "bytes".to_string()
-            } else {
-                format!("{wrap}<{}>", self.shape_xur_name(t))
-            }
-        };
-        // `&T`, `Box<T>`, `Arc<T>`: what they point to.
-        if let Type::Pointer(PointerType::Reference(p) | PointerType::Raw(p)) = shape.ty {
-            return self.shape_xur_name(p.target());
-        }
-        if let Def::Pointer(p) = shape.def
-            && let Some(pointee) = p.pointee()
-        {
-            return self.shape_xur_name(pointee);
-        }
-        // Tuples: `(str, i64)`.
-        if let Type::User(UserType::Struct(StructType {
-            kind: StructKind::Tuple,
-            fields,
-            ..
-        })) = shape.ty
-        {
-            let items: Vec<_> = fields
-                .iter()
-                .map(|f| self.shape_xur_name(f.shape()))
-                .collect();
-            return format!("({})", items.join(", "));
-        }
-        match shape.def {
-            Def::Option(o) => return format!("Option<{}>", self.shape_xur_name(o.t())),
-            Def::Result(r) => {
-                return format!(
-                    "Result<{}, {}>",
-                    self.shape_xur_name(r.t()),
-                    self.shape_xur_name(r.e())
-                );
-            }
-            Def::List(l) => return elem(l.t(), "list"),
-            Def::Array(a) => return elem(a.t(), "list"),
-            Def::Slice(sl) => return elem(sl.t(), "list"),
-            Def::Set(set) => return format!("list<{}>", self.shape_xur_name(set.t())),
-            Def::Map(m) => {
-                return format!(
-                    "map<{}, {}>",
-                    self.shape_xur_name(m.k()),
-                    self.shape_xur_name(m.v())
-                );
-            }
-            _ => {}
-        }
-        match shape.type_identifier {
-            "String" | "str" => "str".into(),
-            ident => ident.into(),
-        }
-    }
-
-    /// The display name of a [`TypeDesc`]. A named union with more than
-    /// [`ALIAS_INLINE_MAX`] options shows its name.
-    pub fn type_desc_name(&self, desc: &TypeDesc) -> String {
-        match desc {
-            TypeDesc::Shape(shape) => self.shape_xur_name(shape),
-            TypeDesc::Name(name) => (*name).into(),
-            TypeDesc::Generic(name, args) => {
-                let args: Vec<_> = args.iter().map(|a| self.type_desc_name(a)).collect();
-                format!("{name}<{}>", args.join(", "))
-            }
-            TypeDesc::Tuple(items) => {
-                let items: Vec<_> = items.iter().map(|a| self.type_desc_name(a)).collect();
-                format!("({})", items.join(", "))
-            }
-            TypeDesc::Alias(name, options) if options.len() > ALIAS_INLINE_MAX => (*name).into(),
-            TypeDesc::Alias(_, options) | TypeDesc::Union(options) => {
-                let options: Vec<_> = options.iter().map(|a| self.type_desc_name(a)).collect();
-                options.join(" | ")
-            }
-            TypeDesc::Fn { params, ret } => {
-                let params: Vec<_> = params.iter().map(|a| self.type_desc_name(a)).collect();
-                format!("fn({}) -> {}", params.join(", "), self.type_desc_name(ret))
-            }
-            TypeDesc::Callback { ret } => match **ret {
-                TypeDesc::Unknown => "fn".into(),
-                ref ret => format!("fn(..) -> {}", self.type_desc_name(ret)),
-            },
-            TypeDesc::Param(name) => (*name).into(),
-            TypeDesc::Native(id) => self.type_name(*id),
-            TypeDesc::Applied(base, args) => {
-                let args: Vec<_> = args.iter().map(|a| self.type_desc_name(a)).collect();
-                format!("{}<{}>", self.type_desc_name(base), args.join(", "))
-            }
-            TypeDesc::Never => "!".into(),
-            TypeDesc::Unknown => "_".into(),
-        }
-    }
-
-    /// The return-type Shape of a native function (from its typed signature
-    /// or a [`ReturnHint::Shape`] hint). Returns `None` for raw functions
-    /// with no hint or an [`XurType`] hint.
-    pub fn native_return_shape(&self, id: NativeFnId) -> Option<&'static Shape> {
-        let f = self.function(id);
-        if let Some(sig) = &f.signature {
-            return Some(sig.ret);
-        }
-        match f.return_hint {
-            Some(ReturnHint::Shape(s)) => Some(s),
-            _ => None,
-        }
-    }
-
-    /// The xur type name of a native function's return type, if known.
-    pub fn native_return_name(&self, id: NativeFnId) -> Option<String> {
-        let f = self.function(id);
-        if let Some(sig) = &f.raw_sig {
-            return Some(
-                sig.ret
-                    .as_ref()
-                    .map_or_else(|| "()".into(), |t| self.type_desc_name(t)),
-            );
-        }
-        if let Some(sig) = &f.signature {
-            return Some(self.type_desc_name(&sig.ret_type));
-        }
-        match f.return_hint {
-            Some(ReturnHint::Shape(s)) => Some(self.shape_xur_name(s)),
-            Some(ReturnHint::Xur(xur)) => Some(self.xur_type_name(xur)),
-            None => None,
-        }
-    }
-
-    fn xur_type_name(&self, ty: XurType) -> String {
-        match ty {
-            XurType::Ptr(Some(inner)) => format!("*{}", self.shape_xur_name(inner)),
-            XurType::Ptr(None) => "ptr".into(),
-            XurType::List(None) => "list".into(),
-            XurType::List(Some(hint)) => format!("list<{}>", self.elem_hint_name(hint)),
-            XurType::Map(None, None) => "map".into(),
-            XurType::Map(Some(k), Some(v)) => {
-                format!(
-                    "map<{}, {}>",
-                    self.shape_xur_name(k),
-                    self.shape_xur_name(v)
-                )
-            }
-            XurType::Map(Some(k), None) => format!("map<{}, _>", self.shape_xur_name(k)),
-            XurType::Map(None, Some(v)) => format!("map<_, {}>", self.shape_xur_name(v)),
-            XurType::Named(name, []) => (*name).into(),
-            XurType::Named(name, params) => {
-                let args: Vec<_> = params.iter().map(|h| self.elem_hint_name(*h)).collect();
-                format!("{name}<{}>", args.join(", "))
-            }
-            XurType::Record => "record".into(),
-            XurType::Module => "module".into(),
-            XurType::Unit => "()".into(),
-        }
-    }
-
-    /// Sets the return-type hint on a raw function registered without a
-    fn elem_hint_name(&self, hint: ElemHint) -> String {
-        match hint {
-            ElemHint::Shape(s) => self.shape_xur_name(s),
-            ElemHint::Name(n) => n.into(),
-            ElemHint::Param(n) => format!("T{n}"),
-        }
-    }
-
     /// full signature, for LSP inlay hints.
     pub(super) fn set_return_hint(&self, id: NativeFnId, hint: ReturnHint) {
         self.with_fn_mut(id, |f| f.return_hint = Some(hint));
@@ -625,23 +369,6 @@ impl Registry {
         let mut inner = self.write();
         let slot = &mut inner.fns[id.0 as usize];
         change(Arc::get_mut(slot).expect("changed during registration"));
-    }
-
-    /// Extract the xur name of the `index`th type parameter from a generic
-    /// Shape: for `Result<T, E>`, index 0 → T, index 1 → E; for `Option<T>`,
-    /// index 0 → T.
-    pub fn shape_type_param(&self, shape: &'static Shape, index: usize) -> Option<String> {
-        if let Ok(r) = shape.def.into_result() {
-            return match index {
-                0 => Some(self.shape_xur_name(r.t())),
-                1 => Some(self.shape_xur_name(r.e())),
-                _ => None,
-            };
-        }
-        if let Ok(o) = shape.def.into_option() {
-            return (index == 0).then(|| self.shape_xur_name(o.t()));
-        }
-        None
     }
 
     /// The native type registered for `shape`, if any.
@@ -977,140 +704,4 @@ impl Inner {
             param_names,
         }
     }
-}
-
-impl NativeProvider for Registry {
-    fn modules(&self) -> Vec<NativeModule> {
-        self.decls()
-    }
-
-    fn expand(&self, path: &[String]) -> NativeModule {
-        Registry::expand(self, path)
-    }
-
-    fn macro_expander(&self, path: &[&str]) -> Option<Arc<dyn MacroExpander>> {
-        if path.is_empty() {
-            return None;
-        }
-        let (module_path, macro_name) = path.split_at(path.len() - 1);
-        let macro_name = macro_name[0];
-
-        // Walk the module tree, expanding lazy modules along the way.
-        // Each lock is acquired and released before the next to avoid
-        // deadlocking when a lazy init needs a write lock.
-        let mut module: Option<usize> = None;
-        for name in module_path {
-            let idx = {
-                let inner = self.read();
-                let siblings = match module {
-                    Some(parent) => &inner.modules[parent].children,
-                    None => &inner.roots,
-                };
-                siblings
-                    .iter()
-                    .find(|&&m| inner.modules[m].name == *name)
-                    .copied()?
-            };
-
-            let init = self.write().modules[idx].init.take();
-            if let Some(init) = init {
-                init(&mut ModuleBuilder::new(self, idx));
-            }
-            module = Some(idx);
-        }
-
-        let parent = module?;
-        self.read().modules[parent].macros.get(macro_name).cloned()
-    }
-
-    fn attribute_kind(&self, path: &[&str]) -> Option<AttributeKind> {
-        let name = *path.last()?;
-        let inner = self.read();
-        inner
-            .modules
-            .iter()
-            .find_map(|m| m.attributes.get(name).map(|spec| spec.kind))
-    }
-
-    fn parse_attribute(
-        &self,
-        path: &[&str],
-        input: &AttrInput,
-    ) -> Option<Result<Arc<dyn std::any::Any + Send + Sync>, AttrError>> {
-        let name = *path.last()?;
-        // Clone the parser so the lock is released before parsing.
-        let parse = {
-            let inner = self.read();
-            inner
-                .modules
-                .iter()
-                .find_map(|m| m.attributes.get(name).map(|spec| spec.parse.clone()))?
-        };
-        Some(parse(input))
-    }
-
-    fn register_enum_builtins(&self, enum_def: DefId) -> Vec<NativeFnDecl> {
-        vec![
-            self.add_fn(
-                "from_str",
-                None,
-                vec!["name".into()],
-                Box::new({
-                    let def = enum_def;
-                    move |cx, args| enum_from_str(cx, def, args)
-                }),
-            ),
-            self.add_fn(
-                "len",
-                None,
-                Vec::new(),
-                Box::new({
-                    let def = enum_def;
-                    move |cx, args| enum_len(cx, def, args)
-                }),
-            ),
-            self.add_fn(
-                "values",
-                None,
-                Vec::new(),
-                Box::new({
-                    let def = enum_def;
-                    move |cx, args| enum_values(cx, def, args)
-                }),
-            ),
-        ]
-    }
-}
-
-fn enum_from_str(cx: &mut dyn Context, enum_def: DefId, args: &[Value]) -> RunResult<Value> {
-    let [Value::Str(name)] = args else {
-        return Err(RuntimeError::new("`from_str` takes a string"));
-    };
-    let lang = cx.lang();
-    for (vname, vdef, has_fields) in cx.enum_variants(enum_def) {
-        if vname == name.as_ref() && !has_fields {
-            return Ok(Value::adt(lang.some, vec![Value::adt(vdef, vec![])]));
-        }
-    }
-    Ok(Value::adt(lang.none, vec![]))
-}
-
-fn enum_len(cx: &mut dyn Context, enum_def: DefId, args: &[Value]) -> RunResult<Value> {
-    if !args.is_empty() {
-        return Err(RuntimeError::new("`len` takes no arguments"));
-    }
-    Ok(Value::int(cx.enum_variants(enum_def).len() as i64))
-}
-
-fn enum_values(cx: &mut dyn Context, enum_def: DefId, args: &[Value]) -> RunResult<Value> {
-    if !args.is_empty() {
-        return Err(RuntimeError::new("`values` takes no arguments"));
-    }
-    let values: Vec<Value> = cx
-        .enum_variants(enum_def)
-        .into_iter()
-        .filter(|(_, _, has_fields)| !has_fields)
-        .map(|(_, vdef, _)| Value::adt(vdef, vec![]))
-        .collect();
-    Ok(Value::list(values))
 }

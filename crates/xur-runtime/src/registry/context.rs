@@ -1,0 +1,93 @@
+//! What a native function can ask of the running program.
+
+use std::thread::JoinHandle;
+
+use xur_resolve::{DefId, RtType};
+
+use crate::convert::ConvertCx;
+use crate::{AdtInfo, RunResult, RuntimeError, Value};
+
+/// What a native function can ask of the running program.
+pub trait Context: ConvertCx {
+    /// Loads the module at `path`, relative to the file of the module
+    /// making the call, and returns it as a value.
+    fn import(&mut self, path: &str) -> RunResult<Value>;
+    /// Formats `value` as `{}` does in format strings.
+    fn display(&self, value: &Value) -> String;
+    // `type_args` is inherited from `ConvertCx` (so `FromArg` conversions, which
+    // only see `&dyn ConvertCx`, can read a turbofish too).
+    /// Writes `text` to the program's standard output.
+    fn print(&mut self, text: &str) -> RunResult<()>;
+    /// Writes `text` to the program's standard error. By default this is the
+    /// process's stderr; embedders can redirect it.
+    fn eprint(&mut self, text: &str) -> RunResult<()> {
+        use std::io::Write;
+        std::io::stderr()
+            .write_all(text.as_bytes())
+            .map_err(|error| RuntimeError::new(format!("couldn't write to stderr: {error}")))
+    }
+    /// Calls a function, closure or constructor value.
+    fn call(&mut self, callee: &Value, args: &[Value]) -> RunResult<Value>;
+    /// Calls `f`, a function or closure taking no arguments, on a new
+    /// thread; joining the thread gives its result.
+    fn spawn(&mut self, f: Value) -> RunResult<JoinHandle<RunResult<Value>>>;
+
+    // Reflection, for `std::reflect`.
+
+    /// How the type of `value` is named in messages, e.g. `` `Point` ``.
+    fn describe_type(&self, value: &Value) -> String;
+    /// `item`, about to go into `list`, as the list holds it: a typed list
+    /// takes only items of its type (an integer that fits converts), and an
+    /// empty list of a type still to be decided takes the type of the first
+    /// item it gets. Without a VM to check by, any item goes in.
+    fn admit(
+        &self,
+        list: &std::sync::Arc<std::sync::Mutex<crate::ListData>>,
+        item: Value,
+    ) -> RunResult<Value> {
+        let _ = list;
+        Ok(item)
+    }
+    /// The runtime type of `value` as a type value, preserving int/float width
+    /// (`reflect::type_of`).
+    fn type_of(&self, value: &Value) -> RtType;
+    /// The struct or enum variant `def`, or `None` if it is neither.
+    fn adt_info(&self, def: DefId) -> Option<AdtInfo>;
+    /// The names of the methods `value.name()` can call.
+    fn methods(&self, value: &Value) -> Vec<String>;
+    /// `value.name`.
+    fn field(&mut self, value: &Value, name: &str) -> RunResult<Value>;
+    /// A copy of the struct `value` with the field `name` set to `new`.
+    fn set_field(&mut self, value: &Value, name: &str, new: Value) -> RunResult<Value>;
+    /// `receiver.name(args)`.
+    fn call_method(&mut self, receiver: Value, name: &str, args: &[Value]) -> RunResult<Value>;
+
+    /// Attempts to coerce `value` into the struct or enum `target`, as
+    /// `value as Type` does. Returns the coerced value, or an error if the
+    /// coercion fails.
+    fn try_cast(&self, value: &Value, target: DefId) -> RunResult<Value>;
+
+    /// The integer repr value of a repr enum variant, if `def` is one.
+    fn repr_value(&self, def: DefId) -> Option<i64>;
+
+    /// Reflection data for a function, closure, or constructor value.
+    fn fn_info(&self, value: &Value) -> Option<crate::FnInfo>;
+
+    /// An opaque handle for calling xur closures from outside the normal
+    /// execution path, such as from native hook callbacks. Returns `None`
+    /// if the engine doesn't support it.
+    fn shared_handle(&self) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        None
+    }
+
+    /// The name of a definition: the variant name for an enum variant,
+    /// the type name for a struct or enum.
+    fn def_name(&self, _def: DefId) -> Option<String> {
+        None
+    }
+
+    /// The variants of the enum `def`: `(name, variant_def, has_fields)`.
+    fn enum_variants(&self, _def: DefId) -> Vec<(String, DefId, bool)> {
+        Vec::new()
+    }
+}
