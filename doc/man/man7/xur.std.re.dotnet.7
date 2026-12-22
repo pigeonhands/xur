@@ -363,6 +363,16 @@ Combine field attribute names into an integer.
 The field attribute names set in
 .IR bits .
 .TP
+.B method_impl_flags(names: list<str>) -> Result<u16, str>
+Combine method implementation attribute names (\fBNoInlining\fR,
+\fBInternalCall\fR, ...) into an integer.
+.TQ
+.B method_impl_flags_names(bits: u16) -> list<str>
+The method implementation attribute names set in
+.IR bits ,
+for example from
+.BR MethodEntry.impl_flags() .
+.TP
 .B param_flags(names: list<str>) -> Result<u16, str>
 Combine parameter attribute names into an integer.
 .TQ
@@ -552,6 +562,34 @@ many top\-level types were removed.
 References from the types that stay are left as they are, so remove only types
 nothing kept refers to (see
 .BR referenced_types ).
+.TP
+.B types() -> list<TypeDefEntry>
+The top\-level types, in metadata order;
+.B all_types()
+also has the types nested in them.
+.TP
+.B remove_type(ty: TypeDefEntry) -> bool
+Remove a top\-level type, with the types nested in it;
+.B false
+when it is not one of this module's.
+.TP
+.B kind() -> ModuleKind
+Whether the module is a library, a console program or a windowed program.
+.TP
+.B assembly_name() -> str
+The assembly's simple name: the assembly definition's name, or the module's
+file name without its extension.
+.TP
+.B set_assembly_name(name: str)
+Rename the assembly and the module file, which keeps its extension.
+.TP
+.B entry_point() -> Option<MethodEntry>
+The method the program starts in;
+.B none
+for a library.
+.TP
+.B set_runtime_version(version: str)
+Set the metadata version string.
 .TP
 .B add_module_ref(name: str) -> ModuleRefEntry
 Add (or reuse) a reference to a native library, such as
@@ -824,6 +862,46 @@ a type of the same assembly, may name this type.
 .TP
 .B custom_attributes() -> list<CustomAttribute>
 The type's custom attributes.
+.TP
+.B set_name(name: str)
+.TQ
+.B set_namespace(namespace: str)
+Rename the type, or move it to another namespace.
+References to it from this module follow; a copy from
+.B deep_clone()
+needs a name of its own before it is added to the same module.
+.TP
+.B flags() -> u32
+.TQ
+.B set_flags(flags: u32)
+The type attributes (visibility, sealed, abstract, layout...), read and set
+all at once; see
+.B type_attributes()
+and
+.BR type_attributes_names() .
+.TP
+.B set_base_type(base_type: Option<BaseTypeRef>)
+Set the type this one extends;
+.B None
+leaves it without a base type, as an interface is.
+.TP
+.B declaring_type() -> Option<TypeDefEntry>
+The type this one is nested in;
+.B none
+for a top\-level type.
+.TP
+.B find_nested_type(name: str) -> Option<TypeDefEntry>
+The type nested directly in this one with this name.
+.TP
+.B remove_field(field: FieldEntry) -> bool
+.TQ
+.B remove_method(method: MethodEntry) -> bool
+.TQ
+.B remove_nested_type(nested_type: TypeDefEntry) -> bool
+Remove a member of this type;
+.B false
+when it is not one.
+A removed field or method no longer has a declaring type.
 .SH METHODENTRY METHODS
 .TP
 .B name() -> str
@@ -923,6 +1001,35 @@ Its metadata token (0x06...), once the module has been written or loaded.
 .TP
 .B custom_attributes() -> list<CustomAttribute>
 The method's custom attributes.
+.TP
+.B set_name(name: str)
+Rename the method.
+.TP
+.B set_flags(flags: u16)
+Set every method attribute at once, the accessibility bits among them; see
+.BR method_flags() .
+.TP
+.B impl_flags() -> u16
+.TQ
+.B set_impl_flags(flags: u16)
+How the method is implemented (IL, native, provided by the runtime, inlining);
+see
+.BR method_impl_flags_names() .
+.TP
+.B set_signature(signature: MethodSigDef)
+Replace the signature.
+The body and the parameter rows are left as they are.
+.TP
+.B add_param(sequence: u16, name: str) -> ParamEntry
+Add a parameter row: the name (and, once set, the attributes) of the parameter
+at
+.IR sequence ,
+counted from 1; 0 is the return value.
+.TP
+.B declaring_type() -> Option<TypeDefEntry>
+The type the method is a member of;
+.B none
+for a method not added to a type, or removed from it.
 .SH METHODBODY METHODS
 .TP
 .B size() -> i64
@@ -1294,6 +1401,26 @@ As for a method.
 .TP
 .B custom_attributes() -> list<CustomAttribute>
 The field's custom attributes.
+.TP
+.B set_name(name: str)
+Rename the field.
+.TP
+.B flags() -> u16
+.TQ
+.B set_flags(flags: u16)
+The field attributes, read and set all at once, the accessibility bits among
+them; see
+.B field_flags()
+and
+.BR field_flags_names() .
+.TP
+.B set_signature(field_type: TypeSigDef)
+Set the field's type.
+.TP
+.B declaring_type() -> Option<TypeDefEntry>
+The type the field is a member of;
+.B none
+once it is removed.
 .SH PROPERTYENTRY METHODS
 .TP
 .B name() -> str
@@ -1315,6 +1442,20 @@ accessor, if any.
 .TP
 .B constant() -> Option<ConstantValue>
 The property's default value, if it has one.
+.TP
+.B set_name(name: str)
+Rename the property.
+.TP
+.B set_flags(flags: u16)
+Set its property attributes; see
+.BR property_flags() .
+.TP
+.B set_getter(getter: Option<MethodEntry>)
+.TQ
+.B set_setter(setter: Option<MethodEntry>)
+Set an accessor (a method of the same type);
+.B None
+leaves the property without it.
 .SH EVENTENTRY METHODS
 .TP
 .B name() -> str
@@ -1341,6 +1482,25 @@ accessor.
 The
 .B raise
 accessor, which C# never emits.
+.TP
+.B set_name(name: str)
+Rename the event.
+.TP
+.B set_flags(flags: u16)
+Set its event attributes; see
+.BR event_flags() .
+.TP
+.B set_event_type(event_type: Option<BaseTypeRef>)
+Set the delegate type of the event's handlers.
+.TP
+.B set_add(add: Option<MethodEntry>)
+.TQ
+.B set_remove(remove: Option<MethodEntry>)
+.TQ
+.B set_fire(fire: Option<MethodEntry>)
+Set an accessor (a method of the same type);
+.B None
+leaves the event without it.
 .SH PARAMENTRY METHODS
 .TP
 .B name() -> str
@@ -1355,6 +1515,16 @@ Its parameter attributes (in, out, optional...); see
 .TP
 .B constant() -> Option<ConstantValue>
 Its default value, if it has one.
+.TP
+.B set_name(name: str)
+Rename the parameter.
+.TP
+.B set_sequence(sequence: u16)
+Set which parameter the row describes, counted from 1; 0 is the return value.
+.TP
+.B set_flags(flags: u16)
+Set its parameter attributes; see
+.BR param_flags() .
 .SH BASETYPEREF METHODS
 A reference to a type: one defined in this module, one in another assembly,
 or a generic instance.

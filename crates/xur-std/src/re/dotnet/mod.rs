@@ -38,6 +38,7 @@ mod convert;
 #[cfg(feature = "re-dotnet-deob")]
 mod deob;
 mod emitter;
+mod entry_edit;
 #[cfg(feature = "re-dotnet-il2cpp")]
 pub(super) mod il2cpp;
 mod members;
@@ -255,6 +256,7 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
 
     module::register(dotnet);
     type_edit::register(dotnet);
+    entry_edit::register(dotnet);
 
     build::register(dotnet);
 

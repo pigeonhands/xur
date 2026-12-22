@@ -605,3 +605,155 @@ fn main() -> Result<()> {
     );
     assert_eq!(printed, "None Some(CallKind::Static)\ntrue\ntrue\n");
 }
+
+/// A script over a module `App` with a class `App.Widget` that has a static
+/// method `Get`, an instance field `count`, a property `Count` and an event
+/// `Changed`.
+fn with_widget(body: &str) -> String {
+    common::output(&format!(
+        r#"use std::io;
+use std::re::dotnet;
+fn get_body() -> dotnet::MethodBody {{
+    let e = dotnet::il::emitter();
+    e.ldc_i4(1);
+    e.ret();
+    e.finish()
+}}
+fn main() -> Result<()> {{
+    let sig = dotnet::sig;
+    let module = dotnet::new("App");
+    let widget = dotnet::class(module, "App", "Widget");
+    module.add_type(widget);
+    let get = widget.add_method(dotnet::public_static_method("Get", sig::method_static(sig::int32(), []), get_body()));
+    let count = widget.add_field("count", sig::int32());
+    let property = widget.add_property(dotnet::property("Count", sig::int32(), get));
+    let changed = widget.add_event(dotnet::event("Changed", widget.base_type().unwrap(), get, get));
+{body}
+    Ok(())
+}}"#
+    ))
+}
+
+#[test]
+fn a_type_definition_is_renamed_and_its_flags_and_base_set() {
+    let printed = with_widget(
+        r#"    widget.set_name("Gadget");
+    widget.set_namespace("App.Parts");
+    io::println("{} {}", widget.namespace(), widget.name());
+    io::println("{}", module.find_type("App.Parts.Gadget").is_some());
+    let flags = widget.flags();
+    widget.set_flags(flags | dotnet::type_attributes(["Sealed"])?);
+    io::println("{}", dotnet::type_attributes_names(widget.flags()).contains("Sealed"));
+    let base = widget.base_type();
+    widget.set_base_type(None);
+    io::println("{}", widget.base_type().is_none());
+    widget.set_base_type(base);
+    io::println("{}", widget.base_type().unwrap().full_name());
+    // A copy can join the module it was copied in once it has its own name.
+    let copy = widget.deep_clone();
+    copy.set_name("Gizmo");
+    module.add_type(copy);
+    let back = dotnet::parse(module.write()?)?;
+    io::println("{} {}", back.find_type("App.Parts.Gadget").is_some(), back.find_type("App.Parts.Gizmo").is_some());"#,
+    );
+    assert_eq!(
+        printed,
+        "App.Parts Gadget\ntrue\ntrue\ntrue\nSystem.Object\ntrue true\n"
+    );
+}
+
+#[test]
+fn members_are_removed_from_a_type_and_a_type_from_its_module() {
+    let printed = with_widget(
+        r#"    io::println("{} {}", get.declaring_type().unwrap().name(), count.declaring_type().unwrap().name());
+    io::println("{} {}", widget.remove_method(get), widget.remove_method(get));
+    io::println("{} {}", widget.remove_field(count), widget.remove_field(count));
+    io::println("{} {}", widget.methods().len(), widget.fields().len());
+    io::println("{}", get.declaring_type().is_none());
+    io::println("{} {}", module.remove_type(widget), module.remove_type(widget));
+    io::println("{}", module.find_type("App.Widget").is_none());"#,
+    );
+    assert_eq!(
+        printed,
+        "Widget Widget\ntrue false\ntrue false\n0 0\ntrue\ntrue false\ntrue\n"
+    );
+}
+
+#[test]
+fn a_method_is_renamed_and_its_flags_signature_and_parameters_set() {
+    let printed = with_widget(
+        r#"    get.set_name("Fetch");
+    io::println("{}", get.name());
+    get.set_flags(dotnet::method_flags(["Assem", "Static"])?);
+    io::println("{} {}", get.is_public(), get.is_static());
+    get.set_flags(get.flags() | dotnet::method_flags(["Final"])?);
+    io::println("{}", dotnet::method_flags_names(get.flags()).contains("Final"));
+    get.set_impl_flags(dotnet::method_impl_flags(["NoInlining"])?);
+    io::println("{}", dotnet::method_impl_flags_names(get.impl_flags()));
+    get.set_signature(sig::method_static(sig::int64(), [sig::string()]));
+    io::println("{}", get.return_type());
+    let value = get.add_param(1, "value");
+    value.set_name("text");
+    value.set_sequence(1);
+    value.set_flags(dotnet::param_flags(["In"])?);
+    io::println("{} {} {}", get.params(), value.sequence(), dotnet::param_flags_names(value.flags()));"#,
+    );
+    assert_eq!(
+        printed,
+        "Fetch\nfalse true\ntrue\n[\"NoInlining\"]\nPrimitive(I8)\n[\"text\"] 1 [\"In\"]\n"
+    );
+}
+
+#[test]
+fn a_field_is_renamed_and_its_flags_and_type_set() {
+    let printed = with_widget(
+        r#"    count.set_name("total");
+    count.set_signature(sig::int64());
+    io::println("{} {} {}", count.name(), count.field_type(), count.is_static());
+    count.set_flags(count.flags() | dotnet::field_flags(["Static"])?);
+    io::println("{} {}", count.is_static(), dotnet::field_flags_names(count.flags()).contains("Static"));"#,
+    );
+    assert_eq!(printed, "total Primitive(I8) false\ntrue true\n");
+}
+
+#[test]
+fn a_property_and_an_event_are_renamed_and_their_accessors_set() {
+    let printed = with_widget(
+        r#"    property.set_name("Total");
+    property.set_flags(dotnet::property_flags(["SpecialName"])?);
+    property.set_setter(Some(get));
+    property.set_getter(None);
+    io::println("{} {} {} {}", property.name(), dotnet::property_flags_names(property.flags()), property.getter().is_none(), property.setter().unwrap().name());
+    changed.set_name("Moved");
+    changed.set_flags(dotnet::event_flags(["SpecialName"])?);
+    changed.set_add(None);
+    changed.set_remove(None);
+    changed.set_fire(Some(get));
+    changed.set_event_type(None);
+    io::println("{} {} {} {} {} {}", changed.name(), dotnet::event_flags_names(changed.flags()), changed.add().is_none(), changed.remove().is_none(), changed.fire().unwrap().name(), changed.event_type().is_none());"#,
+    );
+    assert_eq!(
+        printed,
+        "Total [\"SpecialName\"] true Get\nMoved [\"SpecialName\"] true true Get true\n"
+    );
+}
+
+#[test]
+fn a_module_reports_its_kind_names_and_entry_point() {
+    let printed = with_widget(
+        r#"    io::println("{} {}", module.kind(), dotnet::new("Tool", dotnet::ModuleKind::Console).kind());
+    io::println("{}", module.assembly_name());
+    module.set_assembly_name("Renamed");
+    io::println("{}", module.assembly_name());
+    io::println("{}", module.entry_point().is_none());
+    module.set_entry_point(get);
+    io::println("{}", module.entry_point().unwrap().name());
+    module.set_runtime_version("v2.0.50727");
+    io::println("{}", module.runtime_version());
+    io::println("{}", module.types().len() == module.all_types().len());"#,
+    );
+    assert_eq!(
+        printed,
+        "ModuleKind::Dll ModuleKind::Console\nApp\nRenamed\ntrue\nGet\nv2.0.50727\ntrue\n"
+    );
+}
