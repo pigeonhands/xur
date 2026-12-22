@@ -1,0 +1,102 @@
+//! Pattern predicates, float helpers and the call-depth guard.
+
+use super::*;
+
+/// Pattern-match predicates. Each tests a borrowed `*const Value` and returns
+/// its 0/1 result directly (infallible), delegating to the shared `Interp`
+/// method the interpreter also uses.
+///
+/// # Safety
+/// `interp` is the live `*mut Interp`; `value` is a live borrowed `*const Value`
+/// (a frame register or a live spill slot). Only shared access is taken.
+pub(super) extern "C" fn is_ctor(interp: *const u8, value: *const u8, ctor: u32) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*(value as *const Value) };
+    interp.is_ctor(value, DefId::from_u32(ctor)) as u8
+}
+
+/// See [`is_ctor`]. # Safety: as in [`is_ctor`].
+pub(super) extern "C" fn is_tuple(interp: *const u8, value: *const u8, len: u32) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*(value as *const Value) };
+    interp.is_tuple(value, len) as u8
+}
+
+/// See [`is_ctor`]. # Safety: as in [`is_ctor`].
+pub(super) extern "C" fn is_list(
+    interp: *const u8,
+    value: *const u8,
+    len: u32,
+    at_least: u8,
+) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*(value as *const Value) };
+    interp.is_list(value, len, at_least != 0) as u8
+}
+
+/// See [`is_ctor`]; `variant` is a `Symbol` id, used only when `has_variant`
+/// != 0. # Safety: as in [`is_ctor`].
+pub(super) extern "C" fn is_record(
+    interp: *const u8,
+    value: *const u8,
+    ty: u32,
+    variant: u32,
+    has_variant: u8,
+) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*(value as *const Value) };
+    let variant = (has_variant != 0).then(|| xur_span::Symbol::from_u32(variant));
+    interp.is_record(value, xur_resolve::NativeTypeId(ty), variant) as u8
+}
+
+/// See [`is_ctor`]. # Safety: as in [`is_ctor`].
+pub(super) extern "C" fn record_arity(interp: *const u8, value: *const u8, len: u32) -> u8 {
+    let interp = unsafe { &*(interp as *const Interp) };
+    let value = unsafe { &*(value as *const Value) };
+    interp.record_arity(value, len) as u8
+}
+
+/// Rounds `x` half away from zero, matching the `Float::round` builtin
+/// (Rust `f64::round`). Cranelift's `nearest` rounds half to even, so the
+/// JIT emits a call to this for `x.round()`.
+pub(super) extern "C" fn fround(x: f64) -> f64 {
+    x.round()
+}
+
+/// The float remainder `a % b`, matching the interpreter's `%` on floats
+/// (`% 0.0` is NaN, no raise). Cranelift has no native `frem`, so the JIT
+/// emits a call to this.
+pub(super) extern "C" fn frem(a: f64, b: f64) -> f64 {
+    a % b
+}
+
+/// Enters a compiled activation: bumps the recursion-depth counter, or (on
+/// overflow) writes the "nested too deep" error to `err_out` and returns 0
+/// without bumping (so no matching [`exit`] is owed). This is the sole depth
+/// guard for compiled code, including native-to-native recursion.
+pub(super) extern "C" fn enter(interp: *mut u8, err_out: *mut u8) -> u8 {
+    // SAFETY: the VM passes a live `*mut Interp`, not otherwise borrowed
+    // during the compiled call.
+    let interp = unsafe { &mut *(interp as *mut Interp) };
+    let max_call_depth = interp.shared.max_call_depth;
+    if interp.depth >= max_call_depth {
+        // SAFETY: `err_out` is the result slot; the compiled code returns at
+        // once after a 0, so it is written exactly once.
+        unsafe {
+            (err_out as *mut RunResult<Value>)
+                .write(Err(crate::interp::depth_exceeded(max_call_depth)));
+        };
+        0
+    } else {
+        interp.depth += 1;
+        1
+    }
+}
+
+/// Leaves a compiled activation: drops the recursion-depth counter. Called
+/// on every return path of an inner function that successfully [`enter`]ed.
+pub(super) extern "C" fn exit(interp: *mut u8) {
+    // SAFETY: as in `enter`.
+    let interp = unsafe { &mut *(interp as *mut Interp) };
+    interp.depth -= 1;
+}
