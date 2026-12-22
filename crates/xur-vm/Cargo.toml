@@ -17,6 +17,7 @@ jit = ["dep:xur-jit"]
 
 [dependencies]
 facet.workspace = true
+parking_lot = "0.12"
 xur-ast.workspace = true
 xur-bytecode.workspace = true
 xur-errors.workspace = true

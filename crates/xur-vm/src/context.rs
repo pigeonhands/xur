@@ -1,15 +1,14 @@
 //! What native functions can ask of the interpreter.
 
 use std::path::Path;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use xur_bytecode::Function;
 use xur_resolve::{DefId, LangItems};
 use xur_runtime::convert::ConvertCx;
 use xur_runtime::{
-    AdtInfo, Context, FnInfo, Registry, RunResult, RuntimeError, RuntimeErrorKind, TypeRef, Value,
-    lock,
+    AdtInfo, Context, FnInfo, Registry, RunResult, RuntimeError, TypeRef, Value, lock,
 };
 use xur_span::{Span, Symbol};
 
@@ -54,34 +53,7 @@ impl Context for Interp<'_> {
             // sees directories.
             program.module_file(&dir.join(path))
         };
-        let import = self.shared.program_mut().import(&path).map_err(|error| {
-            RuntimeError::of_kind(
-                RuntimeErrorKind::Import,
-                format!("couldn't import `{}`: {error}", path.display()),
-            )
-        })?;
-        let program = self.shared.program();
-        if import.newly_loaded {
-            self.shared
-                .items
-                .write()
-                .unwrap_or_else(PoisonError::into_inner)
-                .update(&program);
-        }
-        // A module with errors stays loaded, and every import of it fails:
-        // the errors are reported once, when it is loaded.
-        if !import.diags.is_empty() {
-            if import.newly_loaded {
-                lock(&self.shared.diags).extend(import.diags);
-            }
-            return Err(RuntimeError::of_kind(
-                RuntimeErrorKind::Import,
-                format!("couldn't import `{}` because it has errors", path.display()),
-            ));
-        }
-        Ok(Value::Module(
-            program.resolutions().module_defs[import.module.0],
-        ))
+        self.shared.import(&path).map(Value::Module)
     }
 
     fn display(&self, value: &Value) -> String {

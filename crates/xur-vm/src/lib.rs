@@ -9,6 +9,7 @@ mod context;
 mod ctor_facts;
 mod dispatch;
 mod display;
+mod import;
 mod interp;
 mod interrupt;
 mod method_cache;
@@ -18,6 +19,7 @@ mod records;
 mod reflect;
 mod repr;
 mod types;
+mod world;
 
 #[cfg(all(test, feature = "jit"))]
 mod jit_differential_tests;
@@ -28,7 +30,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use xur_bytecode::{Function, ItemIndex};
@@ -67,11 +69,9 @@ pub struct Vm {
 
 /// What every thread of a running program shares.
 struct Shared {
-    program: RwLock<Program>,
-    /// Bumped each time `program` is changed (an import, a REPL line), so
-    /// caches of what names resolve to can tell they may be stale.
-    program_epoch: AtomicU64,
-    items: RwLock<ItemIndex>,
+    /// The program and the index of its items, which an import or a REPL
+    /// line changes.
+    world: world::WorldLock,
     registry: Arc<Registry>,
     lang: LangItems,
     /// Functions and constants lowered so far. Entries are only ever
@@ -157,7 +157,6 @@ impl Vm {
         registry: Arc<Registry>,
         options: VmOptions,
     ) -> Result<Self, VmError> {
-        let items = ItemIndex::new(&program);
         let lang = program.lang_items().ok_or(VmError::MissingLangItems)?;
         let limits = interrupt::Limits::new(options.instruction_budget);
         // Program-wide JIT switches, from inner attributes on the entrypoint
@@ -182,9 +181,7 @@ impl Vm {
             (disabled || limits.is_budgeted(), auto_off)
         };
         let shared = Shared {
-            program: RwLock::new(program),
-            program_epoch: AtomicU64::new(0),
-            items: RwLock::new(items),
+            world: world::WorldLock::new(program),
             registry,
             lang,
             code: RwLock::new(HashMap::new()),
@@ -333,22 +330,13 @@ impl Vm {
     /// returning the new module and diagnostics (empty on success). Uses the
     /// same live-growth path as `std::import`; evaluates nothing.
     pub fn ingest(&self, name: &str, src: &str) -> (ModuleIdx, Vec<Diag>) {
-        let (module, diags) = self.shared.program_mut().import_source(name, src);
-        {
-            let program = self.shared.program();
-            self.shared
-                .items
-                .write()
-                .unwrap_or_else(PoisonError::into_inner)
-                .update(&program);
-        }
-        (module, diags)
+        self.shared.world.add_source(name, src)
     }
 
     /// Promotes a module's top-level definitions into the prelude, so later
     /// `ingest`ed modules see them unqualified (REPL globals / shadowing).
     pub fn promote(&self, module: ModuleIdx) {
-        self.shared.program_mut().promote_to_prelude(module);
+        self.shared.world.promote_to_prelude(module);
     }
 
     /// The value-namespace definition `name` declared at the top of `module`
@@ -415,7 +403,7 @@ impl Vm {
 }
 
 /// The program of a [`Vm`], locked for reading for as long as this lives.
-pub struct ProgramRef<'vm>(RwLockReadGuard<'vm, Program>);
+pub struct ProgramRef<'vm>(parking_lot::MappedRwLockReadGuard<'vm, Program>);
 
 impl std::ops::Deref for ProgramRef<'_> {
     type Target = Program;
@@ -542,18 +530,16 @@ pub(crate) fn write<T: ?Sized>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
 impl Shared {
     /// Runs `inspect` on the program and the index of its items.
     pub(crate) fn with_world<R>(&self, inspect: impl FnOnce(&Program, &ItemIndex) -> R) -> R {
-        let items = read(&self.items);
-        let program = self.program();
-        inspect(&program, &items)
+        let world = self.world.read();
+        inspect(&world.program, &world.items)
     }
 
-    fn program(&self) -> RwLockReadGuard<'_, Program> {
-        self.program.read().unwrap_or_else(PoisonError::into_inner)
+    fn program(&self) -> parking_lot::MappedRwLockReadGuard<'_, Program> {
+        self.world.program()
     }
 
-    fn program_mut(&self) -> RwLockWriteGuard<'_, Program> {
-        self.program_epoch.fetch_add(1, Ordering::Release);
-        self.program.write().unwrap_or_else(PoisonError::into_inner)
+    fn items(&self) -> parking_lot::MappedRwLockReadGuard<'_, ItemIndex> {
+        self.world.items()
     }
 
     /// The registry's and the program's change counters, for validating
@@ -561,14 +547,14 @@ impl Shared {
     fn epochs(&self) -> method_cache::Epochs {
         method_cache::Epochs {
             registry: self.registry.epoch(),
-            program: self.program_epoch.load(Ordering::Acquire),
+            program: self.world.epoch(),
         }
     }
 
     /// The field names of the struct or variant `ctor`, if it has named
     /// fields.
     fn field_names(&self, ctor: DefId) -> Option<Vec<Symbol>> {
-        let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
+        let items = self.items();
         let fields = items.named_fields(ctor)?;
         Some(
             fields
@@ -583,18 +569,17 @@ impl Shared {
     /// resolved once (`None` where a field's type is absent or non-concrete).
     /// Like [`Self::field_type`] but for the whole struct at once, so the
     /// interpreter can cache it per ctor and stop re-deriving + re-locking on
-    /// every field write. Takes the `items` + `program` locks once.
+    /// every field write.
     fn field_types(&self, ctor: DefId) -> Box<[Option<xur_bytecode::RtType>]> {
-        let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
-        let Some(fields) = items.fields(ctor) else {
-            return Box::new([]);
-        };
-        let program = self.program();
-        let resolutions = program.resolutions();
-        fields
-            .iter()
-            .map(|field| xur_bytecode::rt_type(resolutions, &field.ty))
-            .collect()
+        self.with_world(|program, items| {
+            let resolutions = program.resolutions();
+            items
+                .fields(ctor)
+                .unwrap_or_default()
+                .iter()
+                .map(|field| xur_bytecode::rt_type(resolutions, &field.ty))
+                .collect()
+        })
     }
 
     fn tracing(&self) -> bool {
@@ -612,10 +597,10 @@ impl Shared {
     /// struct or variant `ctor`, if it is written and concrete. Used to
     /// check assignments to a field, as a struct literal checks its fields.
     fn field_type(&self, ctor: DefId, index: usize) -> Option<xur_bytecode::RtType> {
-        let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
-        let ty = &items.fields(ctor)?.get(index)?.ty;
-        let program = self.program();
-        xur_bytecode::rt_type(program.resolutions(), ty)
+        self.with_world(|program, items| {
+            let ty = &items.fields(ctor)?.get(index)?.ty;
+            xur_bytecode::rt_type(program.resolutions(), ty)
+        })
     }
 
     /// The bytecode of the function or constant `def`, lowered on first use.
@@ -628,12 +613,9 @@ impl Shared {
         {
             return Ok(Arc::clone(function));
         }
-        let function = {
-            let program = self.program();
-            let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
-            xur_bytecode::lower(&program, &items, def)
-                .ok_or_else(|| RuntimeError::new("this definition has no code"))?
-        };
+        let function = self
+            .with_world(|program, items| xur_bytecode::lower(program, items, def))
+            .ok_or_else(|| RuntimeError::new("this definition has no code"))?;
         let mut function = function;
         xur_bytecode::fold_copies(&mut function);
         let function = Arc::new(function);
@@ -754,7 +736,7 @@ impl Shared {
             return;
         }
         let candidates: Vec<DefId> = {
-            let items = self.items.read().unwrap_or_else(PoisonError::into_inner);
+            let items = self.items();
             items.iter().map(|(def, _)| def).collect()
         };
         for def in candidates {

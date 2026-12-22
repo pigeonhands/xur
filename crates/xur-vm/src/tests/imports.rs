@@ -84,3 +84,43 @@ fn a_member_of_a_module_value_is_the_value_its_name_has() {
     ];
     assert_eq!(run_files(&files).unwrap(), "3 true\n7\n");
 }
+
+#[test]
+fn a_thread_can_import_while_another_checks_types() {
+    // One thread imports module after module while the main one converts
+    // records to a struct, which reads the program at several levels of
+    // one check.
+    let modules: Vec<(String, String)> = (0..300)
+        .map(|i| (format!("m{i}.xur"), "pub fn one() -> i64 { 1 }".to_owned()))
+        .collect();
+    let main = r#"
+        struct Config { port: i64 }
+        fn port_of<T>(config: T) -> i64 { config.port }
+        fn main() {
+            let importer = std::thread::spawn(|| {
+                let loaded = 0;
+                for i in 0..300 {
+                    let name = std::fmt::format("m{}.xur", i);
+                    loaded = loaded + std::import(name).one();
+                }
+                loaded
+            });
+            let sum = 0;
+            for i in 0..20000 { sum = sum + port_of::<Config>(@{ port: 1 }); }
+            std::io::println("{} {}", importer.join(), sum);
+        }"#;
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut files = vec![("main.xur", main)];
+        files.extend(
+            modules
+                .iter()
+                .map(|(name, src)| (name.as_str(), src.as_str())),
+        );
+        let _ = done.send(run_files(&files));
+    });
+    let result = finished
+        .recv_timeout(std::time::Duration::from_secs(120))
+        .expect("the importing and the checking thread wait on each other");
+    assert_eq!(result.unwrap(), "300 20000\n");
+}

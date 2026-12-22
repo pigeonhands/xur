@@ -1,7 +1,5 @@
 //! What `std::reflect` can see of a running program.
 
-use std::sync::PoisonError;
-
 use xur_ast::{PatKind, VariantData};
 use xur_bytecode::ItemRef;
 use xur_resolve::{DefId, DefKind};
@@ -13,11 +11,7 @@ use crate::interp::Interp;
 impl Interp<'_> {
     /// The struct or enum variant `def`, with its fields' written types.
     pub(crate) fn adt_info(&self, def: DefId) -> Option<AdtInfo> {
-        let items = self
-            .shared
-            .items
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
+        let items = self.shared.items();
         let ItemRef::Ctor { data, attrs, .. } = items.get(def)? else {
             return None;
         };
@@ -69,11 +63,7 @@ impl Interp<'_> {
         let ty = self.ctor_facts(ctor).ty;
         let program = self.shared.program();
         let resolutions = program.resolutions();
-        let items = self
-            .shared
-            .items
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
+        let items = self.shared.items();
         let registry = &self.shared.registry;
         resolutions
             .assoc_fns(ty)
