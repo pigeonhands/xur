@@ -1,4 +1,4 @@
-.TH XUR.STD.RE.DOTNET.RUNTIME 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
+.TH XUR.STD.RE.DOTNET.RUNTIME 7 "2026-12-02" "xur 0.1.16" "Xur Manual"
 .SH NAME
 xur.std.re.dotnet.runtime \- host a .NET runtime
 .SH DESCRIPTION
@@ -23,6 +23,31 @@ Backed by
 Start CoreCLR with the newest installed .NET framework, or return the one
 already running.
 Only one CoreCLR can run in a process.
+.TP
+.B coreclr_with(options: CoreClrOptions) -> Result<Runtime, str>
+Start CoreCLR as
+.I options
+says. A
+.B CoreClrOptions
+is a record of three optional fields, each
+.B None
+by default:
+.B dotnet_root
+(the .NET install; otherwise
+.B DOTNET_ROOT
+or the standard install locations),
+.B framework_version
+(a
+.B Microsoft.NETCore.App
+version such as
+.BR 9.0.21 ;
+otherwise the newest installed) and
+.B tiered_compilation
+(whether methods start as quickly compiled code and are recompiled once
+they turn out to be called often; with
+.B Some(false)
+each is compiled once, optimized, so its code never changes under a
+hook).
 .SH RUNTIME METHODS
 .TP
 .B backend() -> str
@@ -137,6 +162,28 @@ Does nothing if there isn't one, or on Mono.
 .B attach_thread() -> ()
 Let the calling thread run managed code.
 Needed on Mono for threads it didn't start; does nothing on CoreCLR.
+.TP
+.B try_call(ptr: i64, args: list<i64>) -> Result<i64, str>
+Call the compiled code at
+.I ptr
+with up to six integer or pointer arguments inside a managed
+.BR try / catch :
+a managed exception comes back as an error instead of ending the
+process. Prefer it to
+.B invoke()
+for code that may throw.
+.TP
+.B try_call_float(ptr: i64, args: list<i64>) -> Result<f64, str>
+As
+.BR try_call() ,
+for code that returns a
+.BR double .
+.TP
+.B warm_try_call() -> Result<(), str>
+Compile the managed wrappers
+.B try_call()
+goes through now, so that it can then be used from a thread already
+running managed code (a hook). Calling it again does nothing.
 .SH EXAMPLES
 .PP
 .RS

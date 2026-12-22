@@ -165,6 +165,25 @@ Like
 parsing in\-memory
 .I bytes
 with the given options.
+.TP
+.B find_dotnet_root() -> Option<str>
+The .NET install to use: the
+.B DOTNET_ROOT
+environment variable if it is set, else the first standard install
+location that has a
+.B shared/Microsoft.NETCore.App
+framework.
+.B None
+if there is none.
+.TP
+.B find_game_managed_dirs(game_dir: str) -> list<str>
+The folders of a game's managed assemblies under
+.IR game_dir :
+Unity's
+.IB Game _Data/Managed
+and a Godot .NET export's
+.BI data_ Game _ platform\fR,
+those that exist.
 .SS ModuleLoadOptions methods
 Each returns a new
 .B ModuleLoadOptions
@@ -642,6 +661,15 @@ must be a method token (from
 .BR import_method() ,
 .BR import_well_known_method() ,
 etc.).
+.TP
+.B lookup_token(token: i64) -> Option<MemberToken>
+The member a raw metadata token names
+.RB ( 0x06000012
+is method row 0x12), as a decompiler shows it. Only a module read from
+an image has its original tokens:
+.B None
+for a module built in a script, a token the image never had, or a member
+since removed.
 .SH TYPEDEFENTRY METHODS
 A type defined in a module.
 .TP
@@ -1093,6 +1121,48 @@ Every type, field and method its operands name.
 Work out its maximum stack depth again (after an edit);
 .I returns_value
 says whether the method returns a value.
+.TP
+.B insert_after(index: i64, body: MethodBody) -> Result<(), str>
+Put the instructions of
+.I body
+right after the instruction at
+.IR index .
+Branches to the instruction that followed still reach it, so a jump past
+.I index
+skips the inserted code.
+.TP
+.B instruction_at_offset(offset: i64) -> Option<i64>
+The index of the instruction at a byte offset
+.RB ( IL_002a
+is 0x2a), or
+.B None
+when no instruction starts there.
+.TP
+.B stack_heights(returns_value: bool) -> Result<list<Option<i64>>, str>
+The height of the evaluation stack before each instruction;
+.B None
+where no path reaches it.
+.I returns_value
+says whether the method returns a value. The error names the instruction
+where the stack underflows or where two paths meet at different heights,
+which a verifier rejects.
+.TP
+.B simplify_macros() -> ()
+Rewrite every instruction in its general form
+.RB ( ldarg.1
+becomes
+.BR "ldarg 1" ,
+.B br.s
+becomes
+.BR br ),
+so a pattern has one spelling to match.
+.TP
+.B optimize_macros() -> ()
+Rewrite every instruction in its smallest encoding, branches included.
+.TP
+.B optimize_branches() -> ()
+Use the short form of every branch whose target is close enough and the
+long form of every other.
 .SH BLOCKGRAPH METHODS
 From
 .BR MethodBody.block_graph() .
@@ -1151,6 +1221,21 @@ Whether code in
 .I referencing_type
 may reference the method or field this token names.
 A member of another assembly is taken as accessible; a type token never is.
+.TP
+.B resolve_method(module: Module) -> Option<MethodEntry>
+The method definition in
+.I module
+this token names: the method itself, the method of a generic
+instantiation, or the method a member reference names by declaring type,
+name and signature.
+.B None
+for a token that is not a method, or a reference into another assembly.
+.TP
+.B resolve_field(module: Module) -> Option<FieldEntry>
+The field definition in
+.I module
+this token names, as for
+.BR resolve_method() .
 .SH FIELDENTRY METHODS
 .TP
 .B token() -> i64
@@ -1379,6 +1464,21 @@ for a return type.
 .TP
 .B float64() -> TypeSigDef
 .BR System.Double .
+.TP
+.B by_ref(elem: TypeSigDef) -> TypeSigDef
+A managed reference to
+.IR elem :
+a
+.BR ref ,
+.B in
+or
+.B out
+parameter.
+.TP
+.B pinned(elem: TypeSigDef) -> TypeSigDef
+.I elem
+as the type of a local the garbage collector will not move. Only valid
+as a local's type.
 .TP
 .B int8() -> TypeSigDef
 .BR System.SByte .

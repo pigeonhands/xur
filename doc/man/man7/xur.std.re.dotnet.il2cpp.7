@@ -1,4 +1,4 @@
-.TH XUR.STD.RE.DOTNET.IL2CPP 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
+.TH XUR.STD.RE.DOTNET.IL2CPP 7 "2026-12-02" "xur 0.1.16" "Xur Manual"
 .SH NAME
 xur.std.re.dotnet.il2cpp \- read Unity Il2Cpp games
 .SH DESCRIPTION
@@ -141,6 +141,14 @@ The first method named
 use
 .B methods()
 to see every overload.
+.TP
+.B properties() -> list<PropertyView>
+The properties the type declares, each with its getter and setter.
+.TP
+.B interface_names() -> list<str>
+The interfaces the type implements directly, as C#\-like names
+.RB ( IEnumerable<int> ).
+Inherited ones are not listed.
 .SH FIELDVIEW METHODS
 .TP
 .B name() -> str
@@ -186,6 +194,57 @@ The virtual address of the method's native code in the
 binary, if known.
 Read it with
 .BR Game.bytes_at() .
+.SH PROPERTYVIEW METHODS
+.TP
+.B name() -> str
+The property's name.
+.TP
+.B getter() -> Option<MethodView>
+.TQ
+.B setter() -> Option<MethodView>
+The method that reads the property and the one that writes it;
+.B None
+for a property without one.
+.SH RECORD TYPES
+Three submodules hold the record types of a game's files as they are
+stored, for scripts that read the tables themselves. They have no
+functions; a value's fields are named as the format names them.
+.TP
+.B std::re::dotnet::il2cpp::metadata
+The tables of
+.BR global\-metadata.dat :
+.BR Metadata
+(the parsed file) and one record per row of a table:
+.BR AssemblyDefinition ,
+.BR ImageDefinition ,
+.BR TypeDefinition ,
+.BR MethodDefinition ,
+.BR ParameterDefinition ,
+.BR FieldDefinition ,
+.BR FieldDefaultValue ,
+.BR PropertyDefinition ,
+.BR EventDefinition ,
+.B GenericContainer
+and
+.BR GenericParameter .
+.TP
+.B std::re::dotnet::il2cpp::binary
+What the game binary registers:
+.B Binary
+(its type table, decoded),
+.BR MetadataRegistration ,
+.B CodeRegistration
+and its
+.B CodeGenModule
+(the method pointers of one image), and
+.B Il2CppType
+with its
+.B TypeKind
+(the type of a field, parameter or return value).
+.TP
+.B std::re::dotnet::il2cpp::generate
+.BR GeneratedAssembly :
+the file name and module of one assembly rebuilt from an image.
 .SH EXAMPLES
 .PP
 .RS

@@ -386,6 +386,8 @@ impl LanguageServer for Backend {
 }
 
 #[cfg(test)]
+mod man_pages;
+#[cfg(test)]
 mod server_tests;
 #[cfg(test)]
 mod tests;

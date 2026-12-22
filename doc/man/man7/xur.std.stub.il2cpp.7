@@ -1,4 +1,4 @@
-.TH XUR.STD.STUB.IL2CPP 7 "2026-12-02" "xur 0.1.8" "Xur Manual"
+.TH XUR.STD.STUB.IL2CPP 7 "2026-12-02" "xur 0.1.16" "Xur Manual"
 .SH NAME
 xur.std.stub.il2cpp \- interact with a live Unity Il2Cpp game
 .SH SYNOPSIS
@@ -22,6 +22,23 @@ A null managed object reference, e.g. the
 .I object
 of a static method's
 .BR invoke() .
+.TP
+.B dispatch(callback: fn()) -> ()
+Queue
+.I callback
+for Unity's main thread, which runs its queue once a frame, and return
+at once. An error
+.I callback
+raises there is logged.
+.TP
+.B dispatch_call(callback: fn() -> T) -> T
+Run
+.I callback
+on the main thread, wait for it, and return its result. Everything in it
+runs there in one go, and
+.B invoke_on_main()
+calls made inside it run inline: a loop of them costs one trip to the
+main thread instead of one per call.
 .SH RUNTIME METHODS
 .TP
 .B class(assembly: str, namespace: str, name: str) -> Result<Class, str>
@@ -202,6 +219,98 @@ All classes in this assembly image.
 .TP
 .B class_count() -> i64
 How many classes the image has, without listing them.
+.SH TYPED BINDINGS
+.B std::stub::il2cpp::bindings
+has typed classes for a few Unity types. Unlike a call by reflection
+they pass a Unity
+.B Vector3
+(a record of
+.BR x ,
+.B y
+and
+.BR z )
+by value, so a script can project a position in the world to the screen.
+Each is made from, and gives back, an
+.B Object
+with
+.B of()
+and
+.BR object() .
+.TP
+.B world_to_overlay(transform: Object) -> Option<ScreenPos>
+Where the transform's position is on the overlay: a
+.B ScreenPos
+record of
+.B x
+and
+.BR y ,
+in the points an overlay
+.B Canvas
+draws in, from the top\-left corner.
+.B None
+when it is behind the main camera or anything along the way fails.
+.TP
+.B Camera::main() -> Option<Camera>
+The main camera, if the scene has one.
+.TP
+.B Camera.world_to_screen_point(world: Vector3) -> Vector3
+A position in the world as pixels from the bottom\-left of the screen;
+.B z
+is the distance from the camera, negative behind it.
+.TP
+.B Camera.pixel_width() -> i64
+.TQ
+.B Camera.pixel_height() -> i64
+The size of the camera's view in pixels.
+.TP
+.B Transform::of(object: Object) -> Transform
+.TQ
+.B Transform.object() -> Object
+The typed class over a transform, and back.
+.TP
+.B Transform.position() -> Vector3
+.TQ
+.B Transform.set_position(position: Vector3) -> ()
+Read and move the transform's position in the world.
+.TP
+.B GameObject::find(name: str) -> Option<GameObject>
+The active game object named
+.IR name ,
+if there is one.
+.TP
+.B GameObject.transform() -> Transform
+.TQ
+.B GameObject.object() -> Object
+Its transform, and the object itself for reflection.
+.PP
+The methods raise if the game's method throws.
+.SH RECORD TYPES
+Two modules hold only record types, which the functions of the others
+take and return.
+.B std::stub::il2cpp::unity
+has Unity's value types:
+.BR Vector2 ,
+.BR Vector3 ,
+.BR Quaternion ,
+.B Color
+(each a record of its components),
+.B Scene
+(a record of the scene's
+.BR handle )
+and
+.B Mode
+(the kind of primitive a drawing call makes: lines, a line strip,
+triangles and so on).
+.B std::stub::il2cpp_runtime
+has
+.B Parameter
+(a method parameter's
+.B name
+and
+.BR type_name )
+and
+.B TypeInfo
+(the managed type of a parameter or return value).
 .SH IL2CPP PROXY MACROS
 The
 .B #[il2cpp_proxy]

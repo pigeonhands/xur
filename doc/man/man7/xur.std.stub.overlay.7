@@ -1,0 +1,98 @@
+.TH XUR.STD.STUB.OVERLAY 7 "2026-12-23" "xur 0.1.16" "Xur Manual"
+.SH NAME
+xur.std.stub.overlay \- shapes and text drawn onto the game's screen
+.SH SYNOPSIS
+.B use std::stub::overlay;
+.SH DESCRIPTION
+.B std::stub::overlay
+draws shapes and text straight onto the game's screen, under every egui
+window: boxes around things in the world, labels next to them.
+.PP
+A script registers one draw function with
+.BR draw() .
+The frame loop of
+.B std::stub::overlay::egui
+.RB ( run() )
+calls it each frame on the script's thread, just before the egui draw
+function, with a
+.B Canvas
+on that frame. The render thread waits meanwhile, so the shapes land in
+the same frame as the windows. Nothing is drawn unless that loop is
+running.
+.PP
+The module is in stubs built with the
+.B overlay
+feature.
+.SH FUNCTIONS
+.TP
+.B draw(draw: fn(Canvas)) -> ()
+Make
+.I draw
+the function that paints each frame. A later call replaces it.
+An error it raises is reported as an error of the frame loop's draw
+function is.
+.TP
+.B clear() -> ()
+Remove the draw function: nothing more is painted.
+.TP
+.B rgb(red: i64, green: i64, blue: i64) -> Color
+.TQ
+.B rgba(red: i64, green: i64, blue: i64, alpha: i64) -> Color
+A colour. Each channel is clamped to 0 through 255;
+.B rgb
+is opaque.
+.SH CANVAS METHODS
+Shapes go under every egui window and land in the frame only while the
+draw function runs; a canvas kept and painted with later draws nothing.
+Positions and sizes are in points, which the overlay's scale applies to,
+from the top\-left corner.
+.TP
+.B width() -> f64
+.TQ
+.B height() -> f64
+The size of the screen in points.
+.TP
+.B rect(x: f64, y: f64, width: f64, height: f64, color: Color, thickness: f64) -> ()
+.TQ
+.B rect_filled(x: f64, y: f64, width: f64, height: f64, color: Color) -> ()
+A rectangle, outlined or filled, with its top\-left corner at
+.IR x ", " y .
+.TP
+.B line(x1: f64, y1: f64, x2: f64, y2: f64, color: Color, thickness: f64) -> ()
+A line between two points.
+.TP
+.B circle(x: f64, y: f64, radius: f64, color: Color, thickness: f64) -> ()
+.TQ
+.B circle_filled(x: f64, y: f64, radius: f64, color: Color) -> ()
+A circle around
+.IR x ", " y ,
+outlined or filled.
+.TP
+.B text(x: f64, y: f64, text: str, color: Color, size: f64) -> ()
+.I text
+in a monospace font of
+.I size
+points, with its top\-left corner at
+.IR x ", " y .
+.SH EXAMPLES
+.nf
+use std::stub::overlay;
+use std::stub::overlay::egui;
+
+fn ctor() {
+    egui::init();
+}
+
+fn stub_main() {
+    let red = overlay::rgb(255, 0, 0);
+    overlay::draw(|canvas| {
+        canvas.rect(100.0, 80.0, 60.0, 120.0, red, 2.0);
+        canvas.text(100.0, 62.0, "target", red, 14.0);
+    });
+    egui::run(|ctx| {});
+}
+.fi
+.SH SEE ALSO
+.BR xur.stub (7),
+.BR xur.std.stub.overlay.egui (7),
+.BR xur.std.stub.il2cpp.unity.egui (7)

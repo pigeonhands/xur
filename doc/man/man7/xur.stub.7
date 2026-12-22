@@ -1,4 +1,4 @@
-.TH XUR.STUB 7 "2026-12-16" "xur 0.1.14" "Xur Manual"
+.TH XUR.STUB 7 "2026-12-16" "xur 0.1.16" "Xur Manual"
 .SH NAME
 xur.stub \- running Xur scripts inside another process
 .SH SYNOPSIS
@@ -171,14 +171,28 @@ Each line also goes to standard error with a
 prefix. Rust panics inside the stub are logged with their location and
 a backtrace.
 .PP
-On Unix the stub also installs a crash handler for
+On Unix the stub also installs a handler for
 .BR SIGSEGV ,
 .B SIGBUS
 and
-.BR SIGABRT :
-it logs the signal, the faulting address, the instruction pointer and
-the main registers, and the module and offset the instruction pointer is
-in, then re-raises the signal so the process dies as it would have.
+.BR SIGABRT ,
+on its own signal stack. It logs the signal and the faulting address; on
+x86\-64 Linux also the main registers, the instruction pointer, and the
+module the instruction pointer is in with its base and the offset in its
+file, for
+.BR addr2line (1).
+There is no symbolised backtrace: the handler takes no lock and
+allocates nothing, so that it can run on a thread that faulted while
+holding the allocator's or the loader's lock.
+.PP
+The handler never decides what the signal means. A host's runtime may
+rely on these signals itself (a managed runtime turns a
+.B SIGSEGV
+in managed code into a null\-reference exception), so once the report is
+written the handler calls the one that was installed before the stub
+loaded, and says so in the report. If the signal was ignored before, it
+is ignored again; if it had the default action, that is restored and the
+signal raised again, so the process dies as it would have.
 .PP
 Scripts can log to their own file with
 .B std::log
