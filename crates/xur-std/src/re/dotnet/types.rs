@@ -22,9 +22,64 @@ impl std::fmt::Display for DotnetModule {
     }
 }
 
+/// An IL emitter a script is filling in. The first field is the emitter
+/// itself (`None` once finished); the second is what the wrapper keeps to
+/// check a script's labels and locals before handing them to it.
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub struct DotnetEmitter(pub(crate) Arc<Mutex<Option<hao::dotnet::il::Emitter>>>);
+pub struct DotnetEmitter(
+    pub(crate) Arc<Mutex<Option<hao::dotnet::il::Emitter>>>,
+    pub(crate) Arc<EmitterNotes>,
+);
+
+/// What a [`DotnetEmitter`] tracks beside the emitter.
+pub struct EmitterNotes {
+    /// Tells this emitter's labels from another's.
+    pub(crate) id: u64,
+    /// Per label handed out, whether it has been marked.
+    pub(crate) marked: Mutex<Vec<bool>>,
+    /// How many locals have been declared.
+    pub(crate) locals: Mutex<usize>,
+}
+
+impl DotnetEmitter {
+    /// A new, empty emitter.
+    pub fn new() -> Self {
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        DotnetEmitter(
+            Arc::new(Mutex::new(Some(hao::dotnet::il::Emitter::new()))),
+            Arc::new(EmitterNotes {
+                id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                marked: Mutex::new(Vec::new()),
+                locals: Mutex::new(0),
+            }),
+        )
+    }
+}
+
+impl Default for DotnetEmitter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A position in an emitter's code, from `Emitter.label`: branched to with
+/// `branch`, and placed with `mark`.
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+pub struct DotnetLabel {
+    /// The emitter that handed the label out.
+    pub(crate) emitter: u64,
+    /// Its place in that emitter's labels.
+    pub(crate) index: usize,
+    pub(crate) label: hao::dotnet::il::EmitLabel,
+}
+
+impl std::fmt::Display for DotnetLabel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "EmitLabel({})", self.index)
+    }
+}
 
 impl std::fmt::Display for DotnetEmitter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

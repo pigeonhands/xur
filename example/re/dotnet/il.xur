@@ -138,5 +138,9 @@ fn analyse(body: dotnet::MethodBody) -> Result<()> {
     body.insert_after(2, patch)?;
     io::println("patched:    {}", body.instructions().join("; "));
     io::println("stack:      {}", body.stack_heights(true)?);
+
+    // The whole body as one ILAsm-style listing, and an opcode by its mnemonic.
+    io::println("listing:\n{}", body.disassemble());
+    io::println("opcode:     {}", dotnet::opcode("ldc.i4.s"));
     Ok(())
 }

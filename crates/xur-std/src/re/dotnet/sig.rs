@@ -15,6 +15,14 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     sig.function("string", || DotnetTypeSig(TypeSig::STRING));
     sig.function("object", || DotnetTypeSig(TypeSig::OBJECT));
     sig.function("intptr", || DotnetTypeSig(TypeSig::NATIVE_INT));
+    sig.function("int8", || DotnetTypeSig(TypeSig::SBYTE));
+    sig.function("uint8", || DotnetTypeSig(TypeSig::BYTE));
+    sig.function("int16", || DotnetTypeSig(TypeSig::INT16));
+    sig.function("uint16", || DotnetTypeSig(TypeSig::UINT16));
+    sig.function("uint32", || DotnetTypeSig(TypeSig::UINT32));
+    sig.function("uint64", || DotnetTypeSig(TypeSig::UINT64));
+    sig.function("float32", || DotnetTypeSig(TypeSig::FLOAT32));
+    sig.function("uintptr", || DotnetTypeSig(TypeSig::NATIVE_UINT));
     sig.named_function("sz_array", &["elem"], |elem: DotnetTypeSig| {
         DotnetTypeSig(TypeSig::sz_array(elem.0))
     });

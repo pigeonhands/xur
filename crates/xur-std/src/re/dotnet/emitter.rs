@@ -1,14 +1,13 @@
-use std::sync::{Arc, Mutex};
-
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{OneOf, Raise, RuntimeError, XurStr, lock, one_of};
 
 use hao::dotnet::il::{
-    Document, Instruction, MemberToken, MethodBody, OpCode, Operand, SourceSpan,
+    Document, Instruction, MemberToken, MethodBody, OpCode, Operand, OperandType, SourceSpan,
 };
 use xur_runtime::RunResult;
 
-use super::{DotnetEmitter, DotnetField, DotnetMethodBody, DotnetToken, DotnetTypeSig};
+use super::types::{DotnetEmitter, DotnetLabel, DotnetTypeSig};
+use super::{DotnetField, DotnetMethodBody, DotnetToken};
 
 one_of! {
     /// The field a field instruction names: one of the module's own fields, or a
@@ -48,9 +47,8 @@ fn emit(emitter: &DotnetEmitter, step: impl FnOnce(&mut hao::dotnet::il::Emitter
 
 pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     let mut il = dotnet.submodule("il");
-    il.function("emitter", || {
-        DotnetEmitter(Arc::new(Mutex::new(Some(hao::dotnet::il::Emitter::new()))))
-    });
+    il.function("emitter", DotnetEmitter::new);
+    il.ty_named::<DotnetLabel>("EmitLabel");
 
     il.ty_named::<DotnetEmitter>("Emitter")
         .named_method("ldstr", &["s"], |e: &DotnetEmitter, s: String| {
@@ -128,7 +126,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "op",
             &["opcode"],
             |e: &DotnetEmitter, op: OpCode| -> Raise<()> {
-                if op.operand_type() != hao::dotnet::il::OperandType::None {
+                if op.operand_type() != OperandType::None {
                     return Raise(Err(RuntimeError::new(format!(
                         "`{}` takes an operand: use its own method (ldarg, ldc_i4, call, ...)",
                         op.name()
@@ -163,9 +161,17 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "declare_local",
             &["ty"],
             |e: &DotnetEmitter, ty: DotnetTypeSig| -> Raise<i64> {
-                Raise(with_emitter(e, |emitter| {
-                    i64::from(emitter.declare_local(ty.0))
-                }))
+                Raise((|| {
+                    let mut locals = lock(&e.1.locals);
+                    if *locals >= MAX_LOCALS {
+                        return Err(RuntimeError::new(format!(
+                            "a body can declare at most {MAX_LOCALS} locals"
+                        )));
+                    }
+                    let index = with_emitter(e, |emitter| i64::from(emitter.declare_local(ty.0)))?;
+                    *locals += 1;
+                    Ok(index)
+                })())
             },
         )
         .named_method("ldloc", &["i"], |e: &DotnetEmitter, i: i64| -> Raise<()> {
@@ -239,15 +245,95 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                 emitter.hidden_sequence_point();
             })
         })
-        .method("finish", |e: &DotnetEmitter| -> Raise<DotnetMethodBody> {
-            Raise(match lock(&e.0).take() {
-                Some(emitter) => {
-                    let body = emitter.finish();
-                    check_locals(&body).map(|()| DotnetMethodBody(body))
+        // A new label, to branch to now and `mark` later (or earlier).
+        .method("label", |e: &DotnetEmitter| -> Raise<DotnetLabel> {
+            Raise(with_emitter(e, |emitter| {
+                let mut marked = lock(&e.1.marked);
+                marked.push(false);
+                DotnetLabel {
+                    emitter: e.1.id,
+                    index: marked.len() - 1,
+                    label: emitter.label(),
                 }
-                None => Err(RuntimeError::new("the emitter is already finished")),
+            }))
+        })
+        // Points `label` at the next emitted instruction. A label names one
+        // position, so marking it twice raises.
+        .named_method(
+            "mark",
+            &["label"],
+            |e: &DotnetEmitter, label: DotnetLabel| -> Raise<()> {
+                Raise((|| {
+                    own_label(e, &label)?;
+                    let mut marked = lock(&e.1.marked);
+                    if marked[label.index] {
+                        return Err(RuntimeError::new("the label is already marked"));
+                    }
+                    with_emitter(e, |emitter| emitter.mark(label.label))?;
+                    marked[label.index] = true;
+                    Ok(())
+                })())
+            },
+        )
+        // A branch (`OpCode::Br`, `Brtrue`, `Beq`, `Leave`, ...) to `label`,
+        // which may be marked later. Either the short or the long form is
+        // fine: writing widens a short one whose target is out of range.
+        .named_method(
+            "branch",
+            &["opcode", "label"],
+            |e: &DotnetEmitter, opcode: OpCode, label: DotnetLabel| -> Raise<()> {
+                Raise((|| {
+                    own_label(e, &label)?;
+                    match opcode.operand_type() {
+                        OperandType::Branch | OperandType::ShortBranch => {}
+                        _ => {
+                            return Err(RuntimeError::new(format!(
+                                "`{}` is not a branch",
+                                opcode.name()
+                            )));
+                        }
+                    }
+                    with_emitter(e, |emitter| {
+                        emitter.branch(opcode, label.label);
+                    })
+                })())
+            },
+        )
+        .named_method("ldc_i8", &["v"], |e: &DotnetEmitter, v: i64| {
+            emit(e, |emitter| {
+                emitter.ldc_i8(v);
             })
-        });
+        })
+        .named_method("ldc_r8", &["v"], |e: &DotnetEmitter, v: f64| {
+            emit(e, |emitter| {
+                emitter.ldc_r8(v);
+            })
+        })
+        .named_method("starg", &["i"], |e: &DotnetEmitter, i: i64| -> Raise<()> {
+            Raise(index("argument", i).and_then(|i| {
+                with_emitter(e, |emitter| {
+                    emitter.starg(i);
+                })
+            }))
+        })
+        .named_method("ldarga", &["i"], |e: &DotnetEmitter, i: i64| -> Raise<()> {
+            Raise(index("argument", i).and_then(|i| {
+                with_emitter(e, |emitter| {
+                    emitter.ldarga(i);
+                })
+            }))
+        })
+        // Resolves the labels and returns the body. A label that is branched
+        // to but was never marked, or a local that is used but was never
+        // declared, is the script's mistake and raises; `try_finish` returns
+        // it as an `Err` instead.
+        .method("finish", |e: &DotnetEmitter| -> Raise<DotnetMethodBody> {
+            Raise(finish(e).and_then(|body| body.map_err(RuntimeError::new)))
+        })
+        .method(
+            "try_finish",
+            |e: &DotnetEmitter| -> Raise<Result<DotnetMethodBody, String>> { Raise(finish(e)) },
+        );
 
     // Constructors for the reflected debug-model values the emitter consumes.
     // `document` names a C# source file (the common case; the language and hash
@@ -268,6 +354,36 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             }
         },
     );
+}
+
+/// The most locals a body can declare.
+const MAX_LOCALS: usize = 65534;
+
+/// Whether `label` came from `emitter`: another emitter's label names a
+/// position this one doesn't have.
+fn own_label(emitter: &DotnetEmitter, label: &DotnetLabel) -> RunResult<()> {
+    if label.emitter == emitter.1.id {
+        Ok(())
+    } else {
+        Err(RuntimeError::new("the label belongs to another emitter"))
+    }
+}
+
+/// Takes the emitter's body. The outer error is a finished emitter; the
+/// inner one is a body that can't be completed (an unmarked label, an
+/// undeclared local).
+fn finish(emitter: &DotnetEmitter) -> RunResult<Result<DotnetMethodBody, String>> {
+    let Some(emitter) = lock(&emitter.0).take() else {
+        return Err(RuntimeError::new("the emitter is already finished"));
+    };
+    Ok(emitter
+        .try_finish()
+        .map_err(crate::error_text)
+        .and_then(|body| {
+            check_locals(&body)
+                .map(|()| DotnetMethodBody(body))
+                .map_err(|error| error.message().to_owned())
+        }))
 }
 
 /// An argument or local index, which IL encodes in 16 bits.

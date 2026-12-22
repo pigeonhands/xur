@@ -53,8 +53,32 @@ fn main() -> Result<()> {
     };
     let ctor = dotnet::constructor([], ctor_body);
 
+    // CountDown(uint32 n): a loop built from labels. `label` hands out a position,
+    // `branch` jumps to it and `mark` places it, in either order; `try_finish`
+    // returns an unmarked label as an Err where `finish` raises.
+    let count_down_body = {
+        let e = dotnet::il::emitter();
+        let top = e.label();
+        let done = e.label();
+        e.mark(top);
+        e.ldarg(0);
+        e.branch(dotnet::OpCode::Brfalse, done);
+        e.ldarg(0);
+        e.ldc_i4(1);
+        e.op(dotnet::OpCode::Sub);
+        e.starg(0);
+        e.branch(dotnet::OpCode::Br, top);
+        e.mark(done);
+        e.ldc_i8(0);
+        e.ret();
+        e.try_finish()?
+    };
+    let count_down = dotnet::public_static_method(
+        "CountDown", sig::method_static(sig::int64(), [sig::uint32()]), count_down_body);
+
     let program = dotnet::static_class(module, "Emit", "Program");
     program.add_method(ctor);
+    program.add_method(count_down);
     let main_entry = program.add_method(main);
     module.add_type(program);
     module.set_entry_point(main_entry);

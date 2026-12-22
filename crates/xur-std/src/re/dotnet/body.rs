@@ -299,6 +299,14 @@ fn calls(instr: &Instruction, m: WellKnownMethod) -> bool {
 }
 
 pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
+    // The opcode with an ILAsm mnemonic (`"ldc.i4.s"`, `"callvirt"`), or
+    // `None` for a name no opcode has. Mnemonics are lower case, and the
+    // prefixes keep their trailing dot (`"volatile."`).
+    dotnet.named_function(
+        "opcode",
+        &["mnemonic"],
+        |mnemonic: xur_runtime::XurStr| -> Option<OpCode> { OpCode::from_name(&mnemonic) },
+    );
     // Reflected return types for the IL-analysis queries, so scripts can match
     // their variants (like `AssemblyLoadResult`, mod.rs).
     dotnet.ty::<Const>();
@@ -310,6 +318,10 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         .ty_named::<DotnetMethodBody>("MethodBody")
         .method("size", |b: &DotnetMethodBody| b.0.instructions.len() as i64)
         // `IL_xxxx: opcode operand`, one line per instruction.
+        // The whole body as one listing: `.maxstack`, the `.locals`, each
+        // instruction as `IL_xxxx: mnemonic operand`, and a `.try` line per
+        // exception handler.
+        .method("disassemble", |b: &DotnetMethodBody| b.0.disassemble())
         .method("instructions", |b: &DotnetMethodBody| -> Vec<String> {
             let offsets = instruction_offsets(&b.0.instructions);
             (0..b.0.instructions.len())

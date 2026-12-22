@@ -293,6 +293,16 @@ Combine type attribute names into an integer.
 The type attribute names set in
 .IR bits .
 .TP
+.B opcode(mnemonic: str) -> Option<OpCode>
+The opcode with an ILAsm mnemonic, such as
+.B \(dqldc.i4.s\(dq
+or
+.BR \(dqcallvirt\(dq ;
+.B None
+for a name no opcode has.
+Mnemonics are lower case, and the prefixes keep their trailing dot
+.RB ( \(dqvolatile.\(dq ).
+.TP
 .B method_flags(names: list<str>) -> Result<u16, str>
 Combine method attribute names into an integer.
 .TQ
@@ -792,6 +802,17 @@ The method's custom attributes.
 .B size() -> i64
 The number of IL instructions (not bytes).
 .TP
+.B disassemble() -> str
+The whole body as one listing in the style of ILAsm:
+.BR .maxstack ,
+the
+.BR .locals ,
+each instruction as
+.B IL_xxxx: mnemonic operand
+with branch targets written as labels, and one
+.B .try
+line per exception handler.
+.TP
 .B instructions() -> list<str>
 The instructions as text, such as
 .BR \(dqIL_0005:\ call\ System.Console::WriteLine\(dq ,
@@ -1174,6 +1195,27 @@ for a return type.
 .B float64() -> TypeSigDef
 .BR System.Double .
 .TP
+.B int8() -> TypeSigDef
+.BR System.SByte .
+.TP
+.B uint8() -> TypeSigDef
+.BR System.Byte .
+.TP
+.B int16() -> TypeSigDef
+.BR System.Int16 .
+.TP
+.B uint16() -> TypeSigDef
+.BR System.UInt16 .
+.TP
+.B uint32() -> TypeSigDef
+.BR System.UInt32 .
+.TP
+.B uint64() -> TypeSigDef
+.BR System.UInt64 .
+.TP
+.B float32() -> TypeSigDef
+.BR System.Single .
+.TP
 .B string() -> TypeSigDef
 .BR System.String .
 .TP
@@ -1183,6 +1225,10 @@ for a return type.
 .B intptr() -> TypeSigDef
 .BR System.IntPtr ,
 a native\-sized integer.
+.TP
+.B uintptr() -> TypeSigDef
+.BR System.UIntPtr ,
+a native\-sized unsigned integer.
 .TP
 .B sz_array(elem: TypeSigDef) -> TypeSigDef
 A one\-dimensional, zero\-based array of
@@ -1229,7 +1275,18 @@ Push the string
 .B ldc_i4(v: i64) -> ()
 Push
 .I v
-as a 32\-bit integer (truncated if it doesn't fit).
+as a 32\-bit integer.
+A value outside 32 bits raises.
+.TP
+.B ldc_i8(v: i64) -> ()
+Push
+.I v
+as a 64\-bit integer.
+.TP
+.B ldc_r8(v: f64) -> ()
+Push
+.I v
+as a 64\-bit float.
 .TP
 .B ldnull() -> ()
 Push
@@ -1241,6 +1298,38 @@ Push argument
 (argument 0 is
 .B this
 in an instance method).
+.TP
+.B starg(i: i64) -> ()
+Pop into argument
+.IR i .
+.TP
+.B ldarga(i: i64) -> ()
+Push the address of argument
+.IR i .
+.TP
+.B label() -> EmitLabel
+A new label: a position in the code to
+.B branch
+to now and
+.B mark
+later (or earlier).
+.TP
+.B mark(label: EmitLabel) -> ()
+Point
+.I label
+at the next instruction emitted.
+A label names one position: marking it twice, or marking another emitter's
+label, raises.
+.TP
+.B branch(opcode: OpCode, label: EmitLabel) -> ()
+A branch
+.RB ( OpCode::Br ", " OpCode::Brtrue ", " OpCode::Beq ", " OpCode::Leave ,
+\&...) to
+.IR label ,
+which may be marked later.
+The short and long forms are both fine: writing widens a short branch whose
+target is out of range.
+An opcode that isn't a branch raises.
 .TP
 .B declare_local(ty: TypeSig) -> i64
 Add a local variable of type
@@ -1333,10 +1422,16 @@ no source line.
 .TP
 .B finish() -> MethodBody
 The finished body.
-A body that uses a local it didn't declare is a runtime error here.
+A body that uses a local it didn't declare, or branches to a label that was
+never marked, is a runtime error here.
 The emitter can't be used afterwards; calling
 .B finish
 again raises an error.
+.TP
+.B try_finish() -> Result<MethodBody, str>
+The same, with an undeclared local or an unmarked label returned as an
+.B Err
+instead of raised.
 .SH SEE ALSO
 .BR xur.std.re (7),
 .BR xur.std.re.dotnet.il2cpp (7),
