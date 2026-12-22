@@ -55,10 +55,14 @@ fn resolve_from_dir_cases() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+// Only the example tests compile scripts, and most need every default feature.
+#[cfg_attr(not(feature = "core"), allow(dead_code))]
 fn compile(name: &str, src: &str) {
     compile_files(&[(name, src)]);
 }
 
+// Only the example tests compile scripts, and most need every default feature.
+#[cfg_attr(not(feature = "core"), allow(dead_code))]
 fn compile_files(files: &[(&str, &str)]) {
     let registry = make_registry();
     let root = files[0].0;

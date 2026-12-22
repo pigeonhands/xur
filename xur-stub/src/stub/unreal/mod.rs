@@ -252,6 +252,12 @@ pub(crate) fn register(registry: &Registry) {
             &["addr"],
             |addr: i64| -> Result<(), Error> {
                 let addr = usize::try_from(addr).map_err(|_| Error::OutOfRange)?;
+                // A function pointer is never null.
+                if addr == 0 {
+                    return Err(Error::OutOfRange);
+                }
+                // SAFETY: the address is not null, and the script vouches it
+                // is the engine's `ProcessEvent`.
                 let fn_ptr: unrealkit::ProcessEventFn = unsafe { std::mem::transmute(addr) };
                 PROCESS_EVENT.set(fn_ptr).map_err(|_| Error::AlreadySet)?;
                 Ok(())
@@ -265,9 +271,18 @@ pub(crate) fn register(registry: &Registry) {
             |index: i64| -> Result<(), Error> {
                 let sdk = sdk_ref()?;
                 let obj = sdk.objects().next().ok_or(Error::NotFound)?;
+                // SAFETY: a live object starts with its vtable pointer.
                 let vtable_ptr = unsafe { *(obj.ptr() as *const *const *const u8) };
                 let idx = usize::try_from(index).map_err(|_| Error::OutOfRange)?;
+                // SAFETY: the script vouches the index is inside the
+                // object's vtable.
                 let fn_ptr = unsafe { *vtable_ptr.add(idx) };
+                // A function pointer is never null.
+                if fn_ptr.is_null() {
+                    return Err(Error::NotFound);
+                }
+                // SAFETY: the entry is not null, and the script vouches it
+                // is the engine's `ProcessEvent`.
                 let pe: unrealkit::ProcessEventFn = unsafe { std::mem::transmute(fn_ptr) };
                 PROCESS_EVENT.set(pe).map_err(|_| Error::AlreadySet)?;
                 Ok(())
@@ -373,4 +388,28 @@ pub(crate) fn register(registry: &Registry) {
         property::register(m);
         function::register(m);
     }); // end lazy_module
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::stub::native_hook::test_scripts::{load, run_main_text};
+
+    #[test]
+    fn a_null_process_event_address_is_refused() {
+        let vm = load(
+            r#"
+use std::stub::unreal;
+
+fn main() -> str {
+    match unreal::set_process_event(0) {
+        Ok(_) => "set",
+        Err(_) => "refused",
+    }
+}
+"#,
+        );
+        assert_eq!(run_main_text(&vm), "refused");
+        // Nothing was stored: the engine's function can still be set.
+        assert!(super::PROCESS_EVENT.get().is_none());
+    }
 }

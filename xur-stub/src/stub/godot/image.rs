@@ -15,16 +15,18 @@
 //! pointers cannot be relocated between calls.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use xur_runtime::registry::ModuleBuilder;
 
 use crate::stub::coreclr::ManagedObject;
 
+/// An atlas read back from the GPU: RGBA8 rows, shared with every crop of it.
+#[derive(Clone)]
 struct CachedAtlas {
     width: u32,
     height: u32,
-    data: Vec<u8>,
+    data: Arc<[u8]>,
 }
 
 static ATLAS_CACHE: Mutex<Option<HashMap<u64, CachedAtlas>>> = Mutex::new(None);
@@ -50,49 +52,107 @@ fn readback_atlas(rt: &hao_runtime::Runtime, tex: usize) -> Result<(i64, i64, Ve
     if rid == 0 {
         return Err("atlas RID is 0".into());
     }
-    let (aw, _ah, atlas_data) = get_or_readback_atlas(rt, rid)?;
-    let data = crop_rgba(&atlas_data, aw, rx as u32, ry as u32, rw as u32, rh as u32);
-    Ok((rw as i64, rh as i64, data))
+    let atlas = get_or_readback_atlas(rt, rid)?;
+    let region = Region::in_atlas(&atlas, rx, ry, rw, rh)?;
+    let data = crop_rgba(&atlas, region);
+    Ok((region.width as i64, region.height as i64, data))
 }
 
-fn get_or_readback_atlas(
-    rt: &hao_runtime::Runtime,
-    rid: u64,
-) -> Result<(u32, u32, Vec<u8>), String> {
+fn get_or_readback_atlas(rt: &hao_runtime::Runtime, rid: u64) -> Result<CachedAtlas, String> {
     {
-        let mut cache = ATLAS_CACHE.lock().unwrap();
+        let mut cache = ATLAS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         let map = cache.get_or_insert_with(HashMap::new);
-        if let Some(a) = map.get(&rid) {
-            return Ok((a.width, a.height, a.data.clone()));
+        if let Some(atlas) = map.get(&rid) {
+            return Ok(atlas.clone());
         }
     }
 
-    let (w, h, data) =
+    let (width, height, data) =
         hao_godot::engine::image::extract_rgba_compound(rt, rid).map_err(|e| e.to_string())?;
+    let atlas = CachedAtlas {
+        width,
+        height,
+        data: data.into(),
+    };
 
-    let mut cache = ATLAS_CACHE.lock().unwrap();
+    let mut cache = ATLAS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let map = cache.get_or_insert_with(HashMap::new);
-    map.insert(
-        rid,
-        CachedAtlas {
-            width: w,
-            height: h,
-            data: data.clone(),
-        },
-    );
-
-    Ok((w, h, data))
+    map.insert(rid, atlas.clone());
+    Ok(atlas)
 }
 
-fn crop_rgba(atlas: &[u8], atlas_w: u32, x: u32, y: u32, w: u32, h: u32) -> Vec<u8> {
-    let mut out = vec![0u8; (w * h * 4) as usize];
-    for row in 0..h {
-        let src_off = ((y + row) * atlas_w + x) as usize * 4;
-        let dst_off = (row * w) as usize * 4;
-        let len = w as usize * 4;
-        if src_off + len <= atlas.len() {
-            out[dst_off..dst_off + len].copy_from_slice(&atlas[src_off..src_off + len]);
+/// A rectangle of whole pixels that lies inside an atlas.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Region {
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+}
+
+impl Region {
+    /// The texture's region as pixels of `atlas`, or an error if any of it
+    /// is outside the atlas or the atlas has fewer bytes than its size says.
+    fn in_atlas(
+        atlas: &CachedAtlas,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    ) -> Result<Self, String> {
+        let outside = || {
+            format!(
+                "region {width}x{height} at ({x}, {y}) is outside its {}x{} atlas",
+                atlas.width, atlas.height
+            )
+        };
+        // A region is whole, non-negative pixels: a fraction is dropped.
+        let pixels = |value: f32| -> Option<usize> {
+            (value.is_finite() && value >= 0.0 && value <= u32::MAX as f32)
+                .then_some(value as usize)
+        };
+        let (Some(x), Some(y), Some(width), Some(height)) =
+            (pixels(x), pixels(y), pixels(width), pixels(height))
+        else {
+            return Err(outside());
+        };
+        let (atlas_width, atlas_height) = (atlas.width as usize, atlas.height as usize);
+        let fits = x
+            .checked_add(width)
+            .is_some_and(|right| right <= atlas_width)
+            && y.checked_add(height)
+                .is_some_and(|bottom| bottom <= atlas_height);
+        if !fits {
+            return Err(outside());
         }
+        let atlas_bytes = atlas_width
+            .checked_mul(atlas_height)
+            .and_then(|pixels| pixels.checked_mul(4));
+        if atlas_bytes.is_none_or(|bytes| bytes > atlas.data.len()) {
+            return Err(format!(
+                "a {}x{} atlas has only {} bytes",
+                atlas.width,
+                atlas.height,
+                atlas.data.len()
+            ));
+        }
+        Ok(Self {
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+}
+
+/// The RGBA8 pixels of `region`, which [`Region::in_atlas`] checked against
+/// `atlas`.
+fn crop_rgba(atlas: &CachedAtlas, region: Region) -> Vec<u8> {
+    let row_bytes = region.width * 4;
+    let mut out = Vec::with_capacity(row_bytes * region.height);
+    for row in region.y..region.y + region.height {
+        let start = (row * atlas.width as usize + region.x) * 4;
+        out.extend_from_slice(&atlas.data[start..start + row_bytes]);
     }
     out
 }
@@ -136,4 +196,71 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
         tracing::info!("godot::image: all bindings resolved and compound method warmed");
         Ok(())
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `width` x `height` atlas whose pixel at (x, y) is `[x, y, 0, 255]`.
+    fn atlas(width: u32, height: u32) -> CachedAtlas {
+        let mut data = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                data.extend_from_slice(&[x as u8, y as u8, 0, 255]);
+            }
+        }
+        CachedAtlas {
+            width,
+            height,
+            data: data.into(),
+        }
+    }
+
+    #[test]
+    fn a_crop_is_the_regions_pixels() {
+        let atlas = atlas(8, 4);
+        let region = Region::in_atlas(&atlas, 5.0, 1.0, 2.0, 2.0).unwrap();
+        assert_eq!(
+            crop_rgba(&atlas, region),
+            [5, 1, 0, 255, 6, 1, 0, 255, 5, 2, 0, 255, 6, 2, 0, 255]
+        );
+        // The whole atlas is a region of itself.
+        let whole = Region::in_atlas(&atlas, 0.0, 0.0, 8.0, 4.0).unwrap();
+        assert_eq!(crop_rgba(&atlas, whole), &atlas.data[..]);
+    }
+
+    #[test]
+    fn a_region_outside_the_atlas_is_an_error() {
+        let atlas = atlas(8, 4);
+        for (x, y, width, height) in [
+            (7.0, 0.0, 2.0, 1.0),
+            (0.0, 3.0, 1.0, 2.0),
+            (-1.0, 0.0, 2.0, 2.0),
+            (0.0, 0.0, 70000.0, 70000.0),
+            (0.0, 0.0, f32::INFINITY, 1.0),
+            (f32::NAN, 0.0, 1.0, 1.0),
+            (3.0e9, 3.0e9, 3.0e9, 3.0e9),
+        ] {
+            let result = Region::in_atlas(&atlas, x, y, width, height);
+            assert!(result.is_err(), "{width}x{height} at ({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn an_atlas_with_too_few_bytes_is_an_error() {
+        let short = CachedAtlas {
+            width: 8,
+            height: 4,
+            data: vec![0u8; 16].into(),
+        };
+        assert!(Region::in_atlas(&short, 0.0, 0.0, 1.0, 1.0).is_err());
+    }
+
+    #[test]
+    fn a_cached_atlas_is_shared_not_copied() {
+        let atlas = atlas(8, 4);
+        let again = atlas.clone();
+        assert!(Arc::ptr_eq(&atlas.data, &again.data));
+    }
 }
