@@ -1,0 +1,107 @@
+//! `std::reflect` layouts, checked with sizes and offsets a script can pass.
+
+mod common;
+
+use common::{error, output};
+
+#[test]
+fn reading_at_the_largest_offset_is_an_error() {
+    let message = output(
+        r#"
+use std::io;
+use std::reflect;
+fn main() {
+    let layout = reflect::Layout::new("H").field("a", "u32");
+    match layout.read(b"abcd", 9223372036854775807) {
+        Ok(_) => io::println("read"),
+        Err(message) => io::println("{}", message),
+    }
+}
+"#,
+    );
+    assert!(message.contains("needs 4 byte(s)"), "{message}");
+}
+
+#[test]
+fn writing_at_the_largest_offset_is_an_error() {
+    let message = error(
+        r#"
+use std::reflect;
+fn main() {
+    let layout = reflect::Layout::new("H").field("a", "u32");
+    layout.write(b"abcd", 9223372036854775807, (1,));
+}
+"#,
+    );
+    assert!(message.contains("needs 4 byte(s)"), "{message}");
+}
+
+#[test]
+fn a_field_placed_past_the_size_limit_is_an_error() {
+    let message = error(
+        r#"
+use std::reflect;
+fn main() {
+    reflect::Layout::new("H").field_at("a", "u64", 9223372036854775807);
+}
+"#,
+    );
+    assert!(message.contains("`H` is larger than"), "{message}");
+}
+
+#[test]
+fn a_byte_field_longer_than_the_size_limit_is_an_error() {
+    let message = error(
+        r#"
+use std::reflect;
+fn main() {
+    reflect::Layout::new("H")
+        .bytes("a", 9223372036854775807)
+        .bytes("b", 9223372036854775807)
+        .bytes("c", 9223372036854775807);
+}
+"#,
+    );
+    assert!(message.contains("`H` is larger than"), "{message}");
+    let message = error(
+        r#"
+use std::reflect;
+fn main() {
+    reflect::Layout::new("H").bytes("a", 4611686018427387904);
+}
+"#,
+    );
+    assert!(message.contains("`H` is larger than"), "{message}");
+}
+
+#[test]
+fn layouts_nest_only_so_deep() {
+    let message = error(
+        r#"
+use std::reflect;
+fn main() {
+    let layout = reflect::Layout::new("x").field("a", "u8");
+    for _ in 0..100 {
+        layout = reflect::Layout::new("x").nested("inner", layout);
+    }
+}
+"#,
+    );
+    assert!(message.contains("nested too deeply"), "{message}");
+}
+
+#[test]
+fn a_nested_layout_still_reads_its_fields() {
+    let printed = output(
+        r#"
+use std::io;
+use std::reflect;
+fn main() {
+    let inner = reflect::Layout::new("Inner").field("a", "u8").field("b", "u8");
+    let outer = reflect::Layout::new("Outer").field("tag", "u8").nested("inner", inner);
+    io::println("{}", outer.size());
+}
+"#,
+    );
+    assert_eq!(printed, "3\n");
+}

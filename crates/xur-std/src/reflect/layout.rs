@@ -55,7 +55,15 @@ struct LayoutData {
     min_align: usize,
     size: usize,
     align: usize,
+    /// How many layouts are nested inside each other below this one.
+    depth: usize,
 }
+
+/// The largest layout, in bytes: one whose bytes can still be allocated.
+const MAX_LAYOUT_SIZE: usize = 1 << 30;
+
+/// How deep layouts nest; reading and writing recurse once per level.
+const MAX_LAYOUT_DEPTH: usize = 32;
 
 #[derive(Clone)]
 struct Field {
@@ -176,6 +184,7 @@ impl LayoutData {
             min_align: 1,
             size: 0,
             align: 1,
+            depth: 0,
         }
     }
 
@@ -183,8 +192,14 @@ impl LayoutData {
     /// each at the next offset aligned for it (or at its explicit offset),
     /// with the size rounded up to the alignment, as in C.
     fn compute(mut self) -> RunResult<Layout> {
-        let mut end = 0;
+        let too_large = |name: &str| {
+            RuntimeError::new(format!(
+                "`{name}` is larger than the {MAX_LAYOUT_SIZE} byte(s) a layout can describe"
+            ))
+        };
+        let mut end: usize = 0;
         let mut align = 1;
+        let mut depth = 0;
         for field in &mut self.fields {
             let field_align = if self.packed { 1 } else { field.kind.align() };
             field.offset = match field.at {
@@ -195,13 +210,32 @@ impl LayoutData {
                     )));
                 }
                 Some(at) => at,
-                None => end.next_multiple_of(field_align),
+                None => end
+                    .checked_next_multiple_of(field_align)
+                    .ok_or_else(|| too_large(&self.name))?,
             };
-            end = field.offset + field.kind.size();
+            end = field
+                .offset
+                .checked_add(field.kind.size())
+                .filter(|&end| end <= MAX_LAYOUT_SIZE)
+                .ok_or_else(|| too_large(&self.name))?;
             align = align.max(field_align);
+            if let Kind::Struct(inner) = &field.kind {
+                depth = depth.max(inner.0.depth + 1);
+            }
         }
+        if depth > MAX_LAYOUT_DEPTH {
+            return Err(RuntimeError::new(format!(
+                "`{}` is nested too deeply (more than {MAX_LAYOUT_DEPTH} layouts inside each other)",
+                self.name
+            )));
+        }
+        self.depth = depth;
         self.align = align.max(self.min_align);
-        self.size = end.next_multiple_of(self.align);
+        self.size = end
+            .checked_next_multiple_of(self.align)
+            .filter(|&size| size <= MAX_LAYOUT_SIZE)
+            .ok_or_else(|| too_large(&self.name))?;
         Ok(Layout(Arc::new(self)))
     }
 }
@@ -231,8 +265,10 @@ impl Layout {
     /// The value at `offset` in `data`: a struct if the layout came from
     /// one, or else a record.
     pub(crate) fn read(&self, data: &[u8], offset: usize) -> RunResult<Value> {
-        let end = offset + self.0.size;
-        if end > data.len() {
+        if offset
+            .checked_add(self.0.size)
+            .is_none_or(|end| end > data.len())
+        {
             return Err(RuntimeError::new(format!(
                 "`{}` needs {} byte(s) at offset {offset}, but there are only {}",
                 self.0.name,
@@ -302,8 +338,10 @@ impl Layout {
         offset: usize,
         value: &Value,
     ) -> RunResult<()> {
-        let end = offset + self.0.size;
-        if end > data.len() {
+        if offset
+            .checked_add(self.0.size)
+            .is_none_or(|end| end > data.len())
+        {
             return Err(RuntimeError::new(format!(
                 "`{}` needs {} byte(s) at offset {offset}, but there are only {}",
                 self.0.name,
@@ -532,7 +570,9 @@ fn apply_struct_attr(data: &mut LayoutData, attr: &Attribute) -> RunResult<()> {
                         let align = match args.as_slice() {
                             [MetaItemInner::Lit(lit)] => match lit.kind {
                                 LitKind::Int(n) if n > 0 && (n as u128).is_power_of_two() => {
-                                    n as usize
+                                    usize::try_from(n).map_err(|_| {
+                                        attr_error(attr, "the alignment is too large")
+                                    })?
                                 }
                                 _ => return Err(attr_error(attr, "alignments are powers of two")),
                             },
@@ -579,7 +619,11 @@ fn name_values(meta: &MetaItem) -> RunResult<Vec<(String, usize)>> {
     list(meta)
         .map(|item| match (&item.kind, attr_name(item)) {
             (MetaItemKind::NameValue(lit), Some(key)) => match lit.kind {
-                LitKind::Int(n) => Ok((key.to_owned(), n as usize)),
+                LitKind::Int(n) => usize::try_from(n)
+                    .map(|n| (key.to_owned(), n))
+                    .map_err(|_| {
+                        RuntimeError::new(format!("`{key}` is not a size or offset that fits"))
+                    }),
                 _ => Err(RuntimeError::new(format!("`{key}` must be a number"))),
             },
             _ => Err(RuntimeError::new("expected `name = value`")),
@@ -814,7 +858,14 @@ pub(super) fn register(module: &mut xur_runtime::registry::ModuleBuilder<'_>) {
                     return Err(RuntimeError::new("`to_bytes` takes a value"));
                 };
                 let layout = layout_arg(args)?;
-                let mut buffer = vec![0; layout.0.size];
+                let mut buffer = Vec::new();
+                buffer.try_reserve_exact(layout.0.size).map_err(|_| {
+                    RuntimeError::new(format!(
+                        "not enough memory for the {} byte(s) of `{}`",
+                        layout.0.size, layout.0.name
+                    ))
+                })?;
+                buffer.resize(layout.0.size, 0);
                 layout.write(cx, &mut buffer, 0, value)?;
                 Ok(Value::bytes(buffer))
             },

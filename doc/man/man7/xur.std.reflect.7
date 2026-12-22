@@ -106,6 +106,8 @@ must be a struct.
 The layout of a struct value's type.
 .SH LAYOUT METHODS
 Building methods return a new layout; the original is unchanged.
+A layout is at most 1 GiB and nests at most 32 layouts deep; a field that
+would pass either limit is a runtime error.
 .TP
 .B Layout::new(name: str) -> Layout
 An empty layout called
