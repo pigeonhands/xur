@@ -22,6 +22,161 @@ fn item(src: &str) -> String {
 }
 
 #[test]
+fn use_of_script_files() {
+    // The base is shown on every tree it applies to.
+    assert_eq!(item("use ::proxies;"), "use ::proxies;");
+    assert_eq!(item("use ::net::http;"), "use ::net::http;");
+    assert_eq!(item("use ::ui::draw_panel;"), "use ::ui::draw_panel;");
+    assert_eq!(item("use self::helpers;"), "use self::helpers;");
+    assert_eq!(item("use super::util;"), "use super::util;");
+    assert_eq!(
+        item("use super::super::shared::util;"),
+        "use super::super::shared::util;"
+    );
+    assert_eq!(item("pub use ::proxies::Tab;"), "pub use ::proxies::Tab;");
+    // A group directly after the base, and inside a path.
+    assert_eq!(item("use ::{proxies, ui};"), "use ::proxies + ::ui;");
+    assert_eq!(
+        item("use ::proxies::{self, Tab};"),
+        "use ::proxies + ::proxies::Tab;"
+    );
+    assert_eq!(
+        item("use self::{a, b::{c, d::{self, e}}};"),
+        "use self::a + self::b::c + self::b::d + self::b::d::e;"
+    );
+    assert_eq!(item("use super::{a, b::c};"), "use super::a + super::b::c;");
+}
+
+#[test]
+fn use_base_is_recorded_with_its_span() {
+    use xur_ast::{FileBase, UseBase};
+
+    let bases = |src: &str| -> Vec<UseBase> {
+        let ItemKind::Use(trees) = parse_ok(src, Parser::parse_item).kind else {
+            panic!("not a use");
+        };
+        trees.iter().map(|tree| tree.base).collect()
+    };
+    assert_eq!(bases("use std::io;"), [UseBase::Scope]);
+    let file = |base, start, end| UseBase::File {
+        base,
+        span: Span::new(start, end),
+    };
+    assert_eq!(
+        bases("use ::a::{b, c};"),
+        [file(FileBase::ProjectRoot, 4, 6); 2]
+    );
+    assert_eq!(
+        bases("use self::a;"),
+        [file(FileBase::ImporterDirectory, 4, 10)]
+    );
+    assert_eq!(
+        bases("use super::super::a;"),
+        [file(FileBase::Parent { levels: 2 }, 4, 18)]
+    );
+}
+
+#[test]
+fn use_renames() {
+    assert_eq!(
+        item("use std::re::dotnet as dn;"),
+        "use std::re::dotnet as dn;"
+    );
+    assert_eq!(item("use ::ui as draw;"), "use ::ui as draw;");
+    assert_eq!(
+        item("use ::proxies::{Player, Enemy as Foe};"),
+        "use ::proxies::Player + ::proxies::Enemy as Foe;"
+    );
+    assert_eq!(
+        item("use ::{proxies, ui as draw};"),
+        "use ::proxies + ::ui as draw;"
+    );
+    assert_eq!(
+        item("use std::mem::{self as memory, Protection as P};"),
+        "use std::mem as memory + std::mem::Protection as P;"
+    );
+
+    // The tree's name is the rename if there is one; the path's span stops
+    // before the `as`, the tree's covers it.
+    let ItemKind::Use(trees) = parse_ok("use a::b as c;", Parser::parse_item).kind else {
+        panic!("not a use");
+    };
+    assert_eq!(trees[0].binding().name.as_str(), "c");
+    assert_eq!(trees[0].path.span, Span::new(4, 8));
+    assert_eq!(trees[0].span, Span::new(4, 13));
+    let ItemKind::Use(trees) = parse_ok("use a::b;", Parser::parse_item).kind else {
+        panic!("not a use");
+    };
+    assert_eq!(trees[0].binding().name.as_str(), "b");
+}
+
+#[test]
+fn use_errors() {
+    let errors = |src| parse_errors(src, Parser::parse_item);
+    // The base is written once, in front: never inside braces or a path.
+    assert_eq!(
+        errors("use ::{::a};"),
+        ["`::` may only start a `use` declaration"]
+    );
+    assert_eq!(
+        errors("use a::{::b};"),
+        ["`::` may only start a `use` declaration"]
+    );
+    assert_eq!(
+        errors("use ::{self::a};"),
+        ["`self::` may only start a `use` declaration"]
+    );
+    assert_eq!(
+        errors("use a::self::b;"),
+        ["`self::` may only start a `use` declaration"]
+    );
+    assert_eq!(
+        errors("use a::{self::b};"),
+        ["`self::` may only start a `use` declaration"]
+    );
+    assert_eq!(
+        errors("use a::super::b;"),
+        ["`super::` may only start a `use` declaration"]
+    );
+    assert_eq!(
+        errors("use ::{super::a};"),
+        ["`super::` may only start a `use` declaration"]
+    );
+    assert_eq!(
+        errors("use ::super::a;"),
+        ["`super::` may only start a `use` declaration"]
+    );
+    assert_eq!(
+        errors("use self::super::a;"),
+        ["`super::` may only start a `use` declaration"]
+    );
+    // A `self` with nothing before it names nothing.
+    assert_eq!(
+        errors("use self;"),
+        ["`self` needs a path before it to import"]
+    );
+    assert_eq!(
+        errors("use ::{self};"),
+        ["`self` needs a path before it to import"]
+    );
+    // What must follow a base or an `as`.
+    assert_eq!(errors("use super;"), ["expected `::`, found `;`"]);
+    assert_eq!(
+        errors("use ::;"),
+        ["expected one of `{` or identifier, found `;`"]
+    );
+    assert_eq!(errors("use a as;"), ["expected identifier, found `;`"]);
+    assert_eq!(errors("use a as b::c;"), ["expected `;`, found `::`"]);
+    // No globs.
+    assert_eq!(
+        errors("use a::*;"),
+        ["expected one of `{` or identifier, found `*`"]
+    );
+    // Only a file base may be followed directly by a group.
+    assert_eq!(errors("use {a, b};"), ["expected identifier, found `{`"]);
+}
+
+#[test]
 fn use_and_const() {
     assert_eq!(item("use std;"), "use std;");
     assert_eq!(item("use std::io;"), "use std::io;");

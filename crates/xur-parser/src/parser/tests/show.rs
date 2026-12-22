@@ -4,9 +4,10 @@
 //! pins down exactly how an expression was grouped.
 
 use xur_ast::{
-    Arm, Attribute, Block, Expr, ExprKind, FieldDef, FnDecl, FnRetTy, GenericArgs, Generics, Item,
-    ItemKind, Lit, LitKind, Local, MetaItem, MetaItemInner, MetaItemKind, Pat, PatKind, Path,
-    RangeLimits, Stmt, StmtKind, Ty, TyKind, VariantData, Visibility,
+    Arm, Attribute, Block, Expr, ExprKind, FieldDef, FileBase, FnDecl, FnRetTy, GenericArgs,
+    Generics, Item, ItemKind, Lit, LitKind, Local, MetaItem, MetaItemInner, MetaItemKind, Pat,
+    PatKind, Path, RangeLimits, Stmt, StmtKind, Ty, TyKind, UseBase, UseTree, VariantData,
+    Visibility,
 };
 use xur_span::SpecialIdent;
 
@@ -286,6 +287,25 @@ impl Show for Local {
     }
 }
 
+/// `::a::b as c`: the base as written, the path, and the rename if any.
+impl Show for UseTree {
+    fn show(&self) -> String {
+        let base = match self.base {
+            UseBase::Scope => String::new(),
+            UseBase::File { base, .. } => match base {
+                FileBase::ProjectRoot => "::".to_owned(),
+                FileBase::ImporterDirectory => "self::".to_owned(),
+                FileBase::Parent { levels } => "super::".repeat(levels as usize),
+            },
+        };
+        let rename = match self.rename {
+            Some(name) => format!(" as {name}"),
+            None => String::new(),
+        };
+        format!("{base}{}{rename}", self.path.show())
+    }
+}
+
 impl Show for Item {
     fn show(&self) -> String {
         let mut out = String::new();
@@ -298,7 +318,7 @@ impl Show for Item {
         }
         out += &match &self.kind {
             ItemKind::Use(trees) => {
-                let paths: Vec<_> = trees.iter().map(|tree| tree.path.show()).collect();
+                let paths: Vec<_> = trees.iter().map(Show::show).collect();
                 format!("use {};", paths.join(" + "))
             }
             ItemKind::Const(item) => match &item.ty {

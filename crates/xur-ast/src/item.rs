@@ -32,7 +32,8 @@ pub enum Visibility {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ItemKind {
     /// `use std;`, or `use std::{io, fs::File};`, which imports each path
-    /// in the braces: one tree per imported path, prefix included.
+    /// in the braces: one tree per imported path, prefix included. Each tree
+    /// carries the base the whole `use` was written with.
     Use(Vec<UseTree>),
     /// `const name: ty = expr;`
     Const(Box<ConstItem>),
@@ -56,11 +57,59 @@ pub struct Impl {
     pub items: Vec<Item>,
 }
 
-/// One path a `use` imports, such as `std::fs::File`.
+/// One path a `use` imports, such as `std::fs::File`, with the name it is
+/// bound to.
+///
+/// A path written after `::`, `self::` or `super::` names a script file and
+/// then, optionally, an item in it: see [`UseBase`]. In `path` the base is
+/// left out, so `use ::net::http::get;` has the segments `net`, `http` and
+/// `get`. Which of them name the file is decided when the file is looked
+/// for, not by the syntax.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UseTree {
+    /// Where `path` starts.
+    pub base: UseBase,
     pub path: Path,
+    /// `as name`: the name bound instead of the path's last segment.
+    pub rename: Option<Ident>,
     pub span: Span,
+}
+
+impl UseTree {
+    /// The name this import declares: the rename if one was written, else
+    /// the last segment of the path.
+    pub fn binding(&self) -> Ident {
+        self.rename.unwrap_or_else(|| {
+            self.path
+                .segments
+                .last()
+                .expect("paths have a segment")
+                .ident
+        })
+    }
+}
+
+/// Where the path of a `use` starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UseBase {
+    /// `use std::io;`: the first segment is a name in scope.
+    Scope,
+    /// `use ::a;`, `use self::a;` or `use super::a;`: the path names a
+    /// script file found from the directory `base`. `span` covers the base
+    /// as written, its last `::` included.
+    File { base: FileBase, span: Span },
+}
+
+/// The directory a file-naming `use` path is followed from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FileBase {
+    /// `::`: the directory of the script the program was started from.
+    ProjectRoot,
+    /// `self::`: the directory of the file the `use` is written in.
+    ImporterDirectory,
+    /// `super::`, written `levels` times: that many directories above the
+    /// one of the file the `use` is written in. `levels` is at least 1.
+    Parent { levels: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
