@@ -12,6 +12,8 @@
 //! }
 //! ```
 
+use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::sync::OnceLock;
 
 use facet::Facet;
@@ -706,16 +708,17 @@ pub(crate) fn register(registry: &Registry) {
                     let detour = usize::try_from(detour_addr).map_err(|_| Error::OutOfRange)?;
                     let sdk = sdk_ref()?;
                     let func = unrealkit::UFunction::new(this.0, &sdk.names);
-                    let native = func.native_func_ptr();
-                    if native.is_null() {
-                        return Err(Error::NoNativePointer);
-                    }
-                    let mut hook =
-                        unsafe { hooking::Hook::create(native as *mut u8, detour as *mut u8) }
-                            .map_err(|e| Error::Hook(e.to_string()))?;
+                    let native = NonNull::new(func.native_func_ptr() as *mut c_void)
+                        .ok_or(Error::NoNativePointer)?;
+                    let detour = NonNull::new(detour as *mut c_void).ok_or(Error::OutOfRange)?;
+                    // SAFETY: `native` is the UFunction's native function, and
+                    // the script vouches that the detour address is a
+                    // function of the same signature.
+                    let mut hook = unsafe { hooking::Hook::create(native, detour) }
+                        .map_err(|e| Error::Hook(e.to_string()))?;
                     unsafe { hook.apply_hook() }.map_err(|e| Error::Hook(e.to_string()))?;
                     let original = hook.original_function().as_ptr() as usize;
-                    std::mem::forget(hook);
+                    hook.leak();
                     Ok(original as i64)
                 },
             )

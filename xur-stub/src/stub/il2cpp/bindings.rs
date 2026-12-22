@@ -81,7 +81,9 @@ fn ptr_of(object: rt::Object) -> usize {
 }
 
 fn object_at(ptr: usize) -> rt::Object {
-    rt::Object(ptr as *mut c_void)
+    // SAFETY: the address is null, one the runtime gave the script, or one
+    // the script vouches is a live managed object.
+    unsafe { rt::Object::from_ptr(ptr as *mut c_void) }
 }
 
 impl Camera {

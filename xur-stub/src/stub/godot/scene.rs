@@ -3,7 +3,7 @@
 use xur_runtime::registry::ModuleBuilder;
 
 use super::GodotError;
-use crate::stub::coreclr::{self, ManagedObject};
+use crate::stub::coreclr::ManagedObject;
 
 pub(super) fn register(m: &mut ModuleBuilder<'_>) {
     m.function("scene_tree", || -> Result<ManagedObject, GodotError> {
@@ -50,12 +50,9 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
         &["node"],
         |node: ManagedObject| -> Result<String, GodotError> {
             let rt = hao_godot::runtime().map_err(|e| GodotError::Failed(e.to_string()))?;
-            let name_ptr = hao_godot::engine::godot_object::to_string(rt, node.0)
+            let name = hao_godot::engine::godot_object::to_string(rt, node.0)
                 .map_err(|e| GodotError::Failed(e.to_string()))?;
-            if name_ptr.is_null() {
-                return Ok("?".into());
-            }
-            coreclr::read_clr_string(name_ptr as usize).map_err(GodotError::Failed)
+            Ok(name.unwrap_or_else(|| "?".into()))
         },
     );
 }

@@ -3,7 +3,7 @@
 //! hooks with a xur function as the detour).
 //!
 //! Each hook is a `hooking` signature-aware save-registers hook
-//! (`HookBuilder::save_registers_call`) that owns its [`HookEntry`]. The
+//! (`HookBuilder::detour_save_registers_call`) that owns its [`HookEntry`]. The
 //! entry's [`ArgKind`]s, resolved from the xur callback's own declared
 //! parameter types ([`classify_params`]), become the hook's `Signature`, so
 //! hooking places every argument in its register for the platform and the
@@ -20,6 +20,8 @@ pub(crate) mod metadata;
 mod test_scripts;
 mod value_types;
 
+use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use xur_runtime::convert::ConvertCx;
@@ -266,10 +268,13 @@ fn marshal_out(
     }
 }
 
-static PROTECT_PATCHER: hooking::patch::ProtectPatcher = hooking::patch::ProtectPatcher::new();
-
 fn hook_writer() -> hooking::HookWriter<'static> {
-    hooking::HookWriter::from_static().with_patcher(&PROTECT_PATCHER)
+    hooking::HookWriter::in_place()
+}
+
+/// `address` as a hook's target or detour, which can't be null.
+pub(crate) fn code_address(address: *mut u8) -> Result<NonNull<c_void>, String> {
+    NonNull::new(address.cast::<c_void>()).ok_or_else(|| "null address".to_owned())
 }
 
 /// Runs `entry` for one call. A panic in the argument marshalling or the xur VM
@@ -356,17 +361,20 @@ fn to_outcome(result: Value, lang: &xur_resolve::LangItems) -> hooking::Outcome 
 
 /// Installs a signature-aware save-registers hook on `target`, running `entry`
 /// for every call. The returned hook owns the entry; it must be applied with
-/// `apply_hook()` and kept alive (or forgotten, to keep it for good).
+/// `apply_hook()` and kept alive (or leaked, to keep it for good).
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn install(
     target: *mut u8,
     entry: HookEntry,
 ) -> Result<hooking::SavedRegisterHook<'static>, String> {
     let signature = entry.signature();
+    let target = code_address(target)?;
+    // SAFETY: the caller vouches that `target` is the start of a function
+    // whose arguments are the entry's, all in registers.
     unsafe {
         hooking::HookBuilder::at(target)
             .with_writer(hook_writer())
-            .save_registers_call(signature, move |call| dispatch(&entry, call))
+            .detour_save_registers_call(signature, move |call| dispatch(&entry, call))
     }
     .map_err(|e| format!("{e}"))
 }
@@ -380,14 +388,12 @@ pub(crate) fn install_by_name(
     entry: HookEntry,
 ) -> Result<hooking::SavedRegisterHook<'static>, String> {
     let signature = entry.signature();
-    let builder = match module {
-        Some(module) => hooking::HookBuilder::in_module(module, symbol),
-        None => hooking::HookBuilder::by_name(symbol),
-    };
+    // SAFETY: the caller vouches that `symbol` names a function whose
+    // arguments are the entry's, all in registers.
     unsafe {
-        builder
+        hooking::HookBuilder::symbol(module, symbol)
             .with_writer(hook_writer())
-            .save_registers_call(signature, move |call| dispatch(&entry, call))
+            .detour_save_registers_call(signature, move |call| dispatch(&entry, call))
     }
     .map_err(|e| format!("{e}"))
 }

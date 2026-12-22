@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
+use hao::dotnet::entries::AssemblyRef;
 use hao::dotnet::module::resolver::{AssemblyLoadResult, AssemblyResolver, PathAssemblyResolver};
 use hooking::native::Signature;
 
@@ -76,7 +77,11 @@ impl Metadata {
     /// The native signature `method`'s compiled code is called with, or why
     /// there is none.
     pub(crate) fn native_signature(&mut self, method: &ManagedMethod) -> Result<Signature, String> {
-        let module = match self.resolver.load(&method.assembly) {
+        let reference = AssemblyRef {
+            name: method.assembly.clone(),
+            ..AssemblyRef::default()
+        };
+        let module = match self.resolver.load(&reference) {
             Ok(AssemblyLoadResult::Loaded(module)) => module,
             Ok(AssemblyLoadResult::Ignore) => {
                 return Err(format!(

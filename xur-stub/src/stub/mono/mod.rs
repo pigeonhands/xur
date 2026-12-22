@@ -212,7 +212,10 @@ pub(crate) fn register(registry: &Registry) {
                     return Ok(Vec::new());
                 }
                 let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                let items = rt.enumerate(obj.0).map_err(|e| Error::Clr(e.to_string()))?;
+                // SAFETY: the script vouches that `obj` is a live managed
+                // object implementing `IEnumerable`; null was handled above.
+                let items =
+                    unsafe { rt.enumerate(obj.0) }.map_err(|e| Error::Clr(e.to_string()))?;
                 Ok(items.into_iter().map(MonoObject).collect())
             },
         );
@@ -579,7 +582,7 @@ fn install_hook(
             .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
         unsafe { hook.apply_hook() }
             .map_err(|e| RuntimeError::new(format!("apply hook failed: {e:?}")))?;
-        std::mem::forget(hook);
+        hook.leak();
         Ok(Value::Unit)
     }
     #[cfg(not(target_arch = "x86_64"))]
@@ -729,10 +732,14 @@ fn invoke_on(
     }
     let count =
         i32::try_from(args.len()).map_err(|_| Error::Clr("too many arguments".to_string()))?;
-    let handle = rt
-        .object_method(obj, method, count)
-        .map_err(|e| Error::Clr(e.to_string()))?;
-    rt.invoke_method(handle, obj, args)
+    // SAFETY: the script vouches that `obj`, which is not null, is the
+    // address of a live managed object.
+    let handle =
+        unsafe { rt.object_method(obj, method, count) }.map_err(|e| Error::Clr(e.to_string()))?;
+    // SAFETY: `handle` is a method of `obj`'s class taking `args.len()`
+    // parameters, resolved just above; the script vouches that `obj` is live
+    // and that `args` are of the parameters' types, object arguments live.
+    unsafe { rt.invoke_method(handle, obj, args) }
         .map(MonoObject)
         .map_err(|e| Error::Clr(e.to_string()))
 }

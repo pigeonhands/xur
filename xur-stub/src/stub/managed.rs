@@ -133,8 +133,10 @@ pub(crate) fn safe_call_native(ptr: usize, args: &[u64]) -> Result<u64, RuntimeE
     let rt = RUNTIME
         .get()
         .ok_or_else(|| RuntimeError::new("CoreCLR runtime not initialized"))?;
-    rt.try_call_integers(ptr, args)
-        .map_err(|e| RuntimeError::new(e.to_string()))
+    // SAFETY: the script vouches that `ptr` is a native-callable managed
+    // method taking `args.len()` integer or pointer arguments, and that
+    // `args` are valid for it.
+    unsafe { rt.try_call_integers(ptr, args) }.map_err(|e| RuntimeError::new(e.to_string()))
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -142,8 +144,10 @@ pub(crate) fn safe_call_native_float(ptr: usize, args: &[u64]) -> Result<f64, Ru
     let rt = RUNTIME
         .get()
         .ok_or_else(|| RuntimeError::new("CoreCLR runtime not initialized"))?;
-    rt.try_call_f64(ptr, args)
-        .map_err(|e| RuntimeError::new(e.to_string()))
+    // SAFETY: the script vouches that `ptr` is a native-callable managed
+    // method returning a float and taking `args.len()` integer or pointer
+    // arguments, and that `args` are valid for it.
+    unsafe { rt.try_call_f64(ptr, args) }.map_err(|e| RuntimeError::new(e.to_string()))
 }
 
 /// Calls a void method whose arguments are `int_args` (integer/pointer slots,

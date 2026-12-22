@@ -124,6 +124,30 @@ pub(super) struct Image(unity::Image);
 #[facet(opaque)]
 pub(super) struct UnityObject(usize);
 
+/// Gives a handle a method returning the hao wrapper of the object it holds.
+macro_rules! hao_wrappers {
+    ($($handle:ident . $method:ident -> $wrapper:ident;)*) => {$(
+        impl $handle {
+            fn $method(&self) -> unity::$wrapper {
+                // SAFETY: the script vouches that the address it made the
+                // handle from is null or a live object of the wrapper's type;
+                // an address from another wrapper's getter is the runtime's.
+                unsafe { unity::$wrapper::from_addr(self.0) }
+            }
+        }
+    )*};
+}
+
+hao_wrappers! {
+    Transform.hao -> Transform;
+    GameObject.hao -> GameObject;
+    Component.hao -> Component;
+    Sprite.hao -> Sprite;
+    Texture2D.hao -> Texture2D;
+    Texture2D.hao_texture -> Texture;
+    UnityObject.hao -> UnityObject;
+}
+
 pub(super) fn register_unity(registry: &Registry) {
     registry.lazy_module("std::stub::mono::unity", |m| {
         m.ty_named::<Vector3>("Vector3")
@@ -153,31 +177,27 @@ pub(super) fn register_unity(registry: &Registry) {
             })
             .method("address", |t: &Transform| -> i64 { t.0 as i64 })
             .method("position", |t: &Transform| -> Result<Vector3, Error> {
-                Ok(Vector3::of(
-                    clr(unity::Transform(t.0).position(runtime()?))?,
-                ))
+                Ok(Vector3::of(clr(t.hao().position(runtime()?))?))
             })
             .named_method(
                 "set_position",
                 &["position"],
                 |t: &Transform, position: Vector3| -> Result<(), Error> {
-                    clr(unity::Transform(t.0).set_position(runtime()?, position.hao()))
+                    clr(t.hao().set_position(runtime()?, position.hao()))
                 },
             )
             .method("local_scale", |t: &Transform| -> Result<Vector3, Error> {
-                Ok(Vector3::of(clr(
-                    unity::Transform(t.0).local_scale(runtime()?)
-                )?))
+                Ok(Vector3::of(clr(t.hao().local_scale(runtime()?))?))
             })
             .named_method(
                 "set_local_scale",
                 &["scale"],
                 |t: &Transform, scale: Vector3| -> Result<(), Error> {
-                    clr(unity::Transform(t.0).set_local_scale(runtime()?, scale.hao()))
+                    clr(t.hao().set_local_scale(runtime()?, scale.hao()))
                 },
             )
             .method("parent", |t: &Transform| -> Result<Transform, Error> {
-                Ok(Transform(clr(unity::Transform(t.0).parent(runtime()?))?.0))
+                Ok(Transform(clr(t.hao().parent(runtime()?))?.addr()))
             });
 
         m.ty_named::<GameObject>("GameObject")
@@ -191,19 +211,17 @@ pub(super) fn register_unity(registry: &Registry) {
             })
             .method("address", |g: &GameObject| -> i64 { g.0 as i64 })
             .method("transform", |g: &GameObject| -> Result<Transform, Error> {
-                Ok(Transform(
-                    clr(unity::GameObject(g.0).transform(runtime()?))?.0,
-                ))
+                Ok(Transform(clr(g.hao().transform(runtime()?))?.addr()))
             })
             .named_method(
                 "set_active",
                 &["active"],
                 |g: &GameObject, active: bool| -> Result<(), Error> {
-                    clr(unity::GameObject(g.0).set_active(runtime()?, active))
+                    clr(g.hao().set_active(runtime()?, active))
                 },
             )
             .method("active_self", |g: &GameObject| -> Result<bool, Error> {
-                clr(unity::GameObject(g.0).active_self(runtime()?))
+                clr(g.hao().active_self(runtime()?))
             });
 
         m.ty_named::<Component>("Component")
@@ -217,16 +235,12 @@ pub(super) fn register_unity(registry: &Registry) {
             })
             .method("address", |c: &Component| -> i64 { c.0 as i64 })
             .method("transform", |c: &Component| -> Result<Transform, Error> {
-                Ok(Transform(
-                    clr(unity::Component(c.0).transform(runtime()?))?.0,
-                ))
+                Ok(Transform(clr(c.hao().transform(runtime()?))?.addr()))
             })
             .method(
                 "game_object",
                 |c: &Component| -> Result<GameObject, Error> {
-                    Ok(GameObject(
-                        clr(unity::Component(c.0).game_object(runtime()?))?.0,
-                    ))
+                    Ok(GameObject(clr(c.hao().game_object(runtime()?))?.addr()))
                 },
             );
 
@@ -239,11 +253,11 @@ pub(super) fn register_unity(registry: &Registry) {
             })
             .method("address", |s: &Sprite| -> i64 { s.0 as i64 })
             .method("texture", |s: &Sprite| -> Result<Texture2D, Error> {
-                Ok(Texture2D(clr(unity::Sprite(s.0).texture(runtime()?))?.0))
+                Ok(Texture2D(clr(s.hao().texture(runtime()?))?.addr()))
             })
             // Main thread only (GPU readback): see the module docs.
             .method("read_rgba", |s: &Sprite| -> Result<Image, Error> {
-                Ok(Image(clr(unity::Sprite(s.0).read_rgba(runtime()?))?))
+                Ok(Image(clr(s.hao().read_rgba(runtime()?))?))
             });
 
         m.ty_named::<Texture2D>("Texture2D")
@@ -257,17 +271,17 @@ pub(super) fn register_unity(registry: &Registry) {
             })
             .method("address", |t: &Texture2D| -> i64 { t.0 as i64 })
             .method("width", |t: &Texture2D| -> Result<i64, Error> {
-                Ok(clr(unity::Texture(t.0).width(runtime()?))? as i64)
+                Ok(clr(t.hao_texture().width(runtime()?))? as i64)
             })
             .method("height", |t: &Texture2D| -> Result<i64, Error> {
-                Ok(clr(unity::Texture(t.0).height(runtime()?))? as i64)
+                Ok(clr(t.hao_texture().height(runtime()?))? as i64)
             })
             .method("is_readable", |t: &Texture2D| -> Result<bool, Error> {
-                clr(unity::Texture(t.0).is_readable(runtime()?))
+                clr(t.hao_texture().is_readable(runtime()?))
             })
             // Main thread only (GPU readback when not CPU-readable).
             .method("read_rgba", |t: &Texture2D| -> Result<Image, Error> {
-                Ok(Image(clr(unity::Texture2D(t.0).read_rgba(runtime()?))?))
+                Ok(Image(clr(t.hao().read_rgba(runtime()?))?))
             });
 
         m.ty_named::<Image>("Image")
@@ -286,7 +300,7 @@ pub(super) fn register_unity(registry: &Registry) {
             })
             .method("address", |o: &UnityObject| -> i64 { o.0 as i64 })
             .method("name", |o: &UnityObject| -> Result<Option<String>, Error> {
-                clr(unity::UnityObject(o.0).name(runtime()?))
+                clr(o.hao().name(runtime()?))
             });
     });
 }

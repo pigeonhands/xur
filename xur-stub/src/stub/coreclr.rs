@@ -180,7 +180,10 @@ pub(crate) fn register(registry: &Registry) {
                     return Ok(Vec::new());
                 }
                 let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                let items = rt.enumerate(obj.0).map_err(|e| Error::Clr(e.to_string()))?;
+                // SAFETY: the script vouches that `obj` is a live managed
+                // object implementing `IEnumerable`; null was handled above.
+                let items =
+                    unsafe { rt.enumerate(obj.0) }.map_err(|e| Error::Clr(e.to_string()))?;
                 Ok(items.into_iter().map(ManagedObject).collect())
             },
         );
@@ -432,7 +435,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                     .map_err(|e| Error::Clr(format!("hook failed: {e}")))?;
                     unsafe { hook.apply_hook() }
                         .map_err(|e| Error::Clr(format!("apply hook failed: {e:?}")))?;
-                    std::mem::forget(hook);
+                    hook.leak();
                     Ok(CapturedRef(slot))
                 }
                 #[cfg(not(target_arch = "x86_64"))]
@@ -470,7 +473,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                         .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
                     unsafe { hook.apply_hook() }
                         .map_err(|e| RuntimeError::new(format!("apply hook failed: {e:?}")))?;
-                    std::mem::forget(hook);
+                    hook.leak();
                     Ok(Value::Unit)
                 }
                 #[cfg(not(target_arch = "x86_64"))]
@@ -512,7 +515,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                         .map_err(|e| RuntimeError::new(format!("hook failed: {e}")))?;
                     unsafe { hook.apply_hook() }
                         .map_err(|e| RuntimeError::new(format!("apply hook failed: {e:?}")))?;
-                    std::mem::forget(hook);
+                    hook.leak();
                     Ok(Value::Unit)
                 }
                 #[cfg(not(target_arch = "x86_64"))]
@@ -727,10 +730,4 @@ fn register_captured_ref(m: &mut ModuleBuilder<'_>) {
         .method("get", |c: &CapturedRef| -> ManagedObject {
             ManagedObject(c.0.load(Ordering::Relaxed))
         });
-}
-
-/// Reads a managed `System.String` at `addr`. Kept under this name for callers
-/// (e.g. `godot::scene`) that import it; delegates to the backend-aware decode.
-pub(crate) fn read_clr_string(addr: usize) -> Result<String, String> {
-    read_managed_string(addr)
 }

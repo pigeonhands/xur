@@ -31,7 +31,8 @@
 //! hook.apply()?;
 //! ```
 
-use std::ffi::CString;
+use std::ffi::{CString, c_void};
+use std::ptr::NonNull;
 use std::sync::Mutex;
 
 use facet::Facet;
@@ -58,13 +59,13 @@ impl std::fmt::Display for XurSkip {
 /// their xur function detour.
 ///
 /// Like a plain hook, an applied function hook keeps running after the
-/// script drops its `Hook` value: the hook (and its detour) are leaked then,
-/// and freed only if the script removed the hook first.
+/// script drops its `Hook` value. The hook's code and its detour stay
+/// allocated then, applied or not: a call may still be running them.
 enum HeldHook {
     Detour(hooking::Hook<'static>),
-    Declared(std::mem::ManuallyDrop<hooking::NativeHook<'static>>),
+    Declared(hooking::NativeHook<'static>),
     #[cfg(target_arch = "x86_64")]
-    Function(std::mem::ManuallyDrop<hooking::SavedRegisterHook<'static>>),
+    Function(hooking::SavedRegisterHook<'static>),
 }
 
 // A hook is pointers to its patched target and placed code, which any thread
@@ -72,29 +73,8 @@ enum HeldHook {
 unsafe impl Send for HeldHook {}
 unsafe impl Sync for HeldHook {}
 
-impl Drop for HeldHook {
-    fn drop(&mut self) {
-        match self {
-            HeldHook::Detour(_) => {}
-            HeldHook::Declared(hook) => {
-                if !hook.is_applied() {
-                    // SAFETY: dropped once, here; the value isn't used after.
-                    unsafe { std::mem::ManuallyDrop::drop(hook) }
-                }
-            }
-            #[cfg(target_arch = "x86_64")]
-            HeldHook::Function(hook) => {
-                if !hook.is_applied() {
-                    // SAFETY: dropped once, here; the value isn't used after.
-                    unsafe { std::mem::ManuallyDrop::drop(hook) }
-                }
-            }
-        }
-    }
-}
-
 impl std::ops::Deref for HeldHook {
-    type Target = hooking::Hook<'static>;
+    type Target = dyn hooking::HookKind;
 
     fn deref(&self) -> &Self::Target {
         match self {
@@ -192,13 +172,13 @@ one_of! {
 /// `to_function`.
 fn create_hook(
     detour: Detour,
-    to_address: impl FnOnce(*mut u8) -> hooking::error::Result<hooking::Hook<'static>>,
+    to_address: impl FnOnce(NonNull<c_void>) -> Result<hooking::Hook<'static>, String>,
     to_function: impl FnOnce(native_hook::HookEntry) -> Result<HeldHook, String>,
 ) -> Result<XurHook, HookError> {
     let hook = match detour {
-        Detour::Address(address) => to_address(address as *mut u8)
-            .map(HeldHook::Detour)
-            .map_err(|e| e.to_string()),
+        Detour::Address(address) => native_hook::code_address(address as *mut u8)
+            .and_then(to_address)
+            .map(HeldHook::Detour),
         Detour::Function(callback) => {
             native_hook::HookEntry::callback(callback).and_then(to_function)
         }
@@ -211,7 +191,7 @@ fn create_hook(
 fn function_hook(
     install: Result<hooking::SavedRegisterHook<'static>, String>,
 ) -> Result<HeldHook, String> {
-    install.map(|hook| HeldHook::Function(std::mem::ManuallyDrop::new(hook)))
+    install.map(HeldHook::Function)
 }
 
 #[cfg(not(target_arch = "x86_64"))]
@@ -237,7 +217,7 @@ fn declared_hook(
     .and_then(|hook| native_hook::declared::install(target, hook))
     .map_err(HookError::CreateFailed)?;
     Ok(XurHook(std::sync::Arc::new(Mutex::new(
-        HeldHook::Declared(std::mem::ManuallyDrop::new(hook)),
+        HeldHook::Declared(hook),
     ))))
 }
 
@@ -255,7 +235,12 @@ fn hook_symbol(module: Option<&str>, symbol: &str, detour: Detour) -> Result<Xur
     let symbol = c_string(symbol)?;
     let hook = create_hook(
         detour,
-        |address| unsafe { hooking::Hook::by_name(module.as_deref(), &symbol, address) },
+        |address| {
+            // SAFETY: the script vouches that the symbol names a function
+            // and that the detour address is one of the same signature.
+            unsafe { hooking::Hook::create_by_name(module.as_deref(), &symbol, address) }
+                .map_err(|e| e.to_string())
+        },
         |entry| {
             #[cfg(target_arch = "x86_64")]
             return function_hook(native_hook::install_by_name(
@@ -294,7 +279,13 @@ pub(crate) fn register(registry: &Registry) {
             |target: usize, detour: OneOf<Detour>| -> Result<XurHook, HookError> {
                 create_hook(
                     detour.0,
-                    |address| unsafe { hooking::Hook::create(target as *mut u8, address) },
+                    |address| {
+                        let target = native_hook::code_address(target as *mut u8)?;
+                        // SAFETY: the script vouches that `target` is the
+                        // start of a function and that the detour address
+                        // is one of the same signature.
+                        unsafe { hooking::Hook::create(target, address) }.map_err(|e| e.to_string())
+                    },
                     |entry| {
                         #[cfg(target_arch = "x86_64")]
                         return function_hook(native_hook::install(target as *mut u8, entry));
@@ -402,7 +393,7 @@ pub(crate) fn register(registry: &Registry) {
 
         ty.method("target", |h: &XurHook| -> Result<usize, HookError> {
             let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-            Ok(guard.data.symbol_address.as_ptr() as usize)
+            Ok(guard.target().as_ptr() as usize)
         });
 
         // `guard()`: apply the hook, and remove it when the guard goes away.
@@ -449,7 +440,7 @@ pub(crate) fn register(registry: &Registry) {
             match xur_runtime::lock(&g.guard).take() {
                 Some(guard) => unsafe { guard.remove() }
                     .map(drop)
-                    .map_err(|e| HookError::RemoveFailed(e.to_string())),
+                    .map_err(|(error, _hook)| HookError::RemoveFailed(error.to_string())),
                 None => Ok(()),
             }
         });

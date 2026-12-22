@@ -45,7 +45,8 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
                 .map_err(|e| GodotError::Failed(format!("CLR attach failed: {e}")))?;
 
             stub_diag("CLR attached, calling ensure_scene_tree_pump");
-            hao_godot::set_runtime(rt.clone());
+            // A runtime stored by an earlier `init` stays the shared one.
+            hao_godot::set_runtime(rt.clone()).ok();
 
             #[cfg(target_arch = "x86_64")]
             if let Err(e) = hao_godot::lifecycle::ensure_scene_tree_pump(&rt) {

@@ -247,7 +247,9 @@ impl XurUnityObject {
     }
 
     pub(crate) fn obj(&self) -> rt::Object {
-        rt::Object(self.0 as *mut c_void)
+        // SAFETY: the address is null, one the runtime gave the script, or one
+        // the script vouches is a live managed object.
+        unsafe { rt::Object::from_ptr(self.0 as *mut c_void) }
     }
 }
 
@@ -458,7 +460,7 @@ fn read_static_field(
             unsafe {
                 (api.get)(field.as_ptr(), &mut v as *mut *mut c_void as *mut c_void);
             }
-            Ok(into_value(cx, XurUnityObject::from_obj(rt::Object(v)))?)
+            Ok(into_value(cx, XurUnityObject(v as usize))?)
         }
         _ => Err(RuntimeError::new(format!(
             "unsupported static field type (element {elem})",
@@ -677,7 +679,7 @@ fn unmarshal_invoke_result(
             let ptr = unsafe { (api.il2cpp_object_unbox)(result) };
             Ok(Value::Float(unsafe { *(ptr as *const f64) }.into()))
         }
-        _ => into_value(cx, XurUnityObject::from_obj(rt::Object(result))),
+        _ => into_value(cx, XurUnityObject(result as usize)),
     }
 }
 
@@ -721,6 +723,14 @@ fn marshal_arg(
             element::R4 => Ok(Value::Float(regs.read_f32(i).into())),
             _ => Ok(Value::Float(regs.read_f64(i).into())),
         },
+        rt::ParamSlot::Stack { offset } => Err(RuntimeError::new(format!(
+            "parameter `{}` is passed on the stack (offset {offset}), not in a saved register",
+            param.name
+        ))),
+        other => Err(RuntimeError::new(format!(
+            "parameter `{}` is passed in an unsupported slot: {other:?}",
+            param.name
+        ))),
     }
 }
 
@@ -754,6 +764,14 @@ fn write_arg_to_regs(regs: &hooking::SavedRegs, param: &rt::GenericParam, val: &
             }
             _ => {}
         },
+        rt::ParamSlot::Stack { offset } => tracing::error!(
+            "parameter `{}` is passed on the stack (offset {offset}): not rewritten",
+            param.name
+        ),
+        other => tracing::error!(
+            "parameter `{}` is passed in an unsupported slot ({other:?}): not rewritten",
+            param.name
+        ),
     }
 }
 
@@ -777,30 +795,35 @@ fn return_class(return_element: i32) -> hooking::ReturnClass {
 
 /// A hook's override value as the method's return value: numbers convert to
 /// its return class (an `f32` stays an `f32` in `xmm0`), an object returns its
-/// pointer, and `Skip` or `()` return zero.
+/// pointer, and `Skip` or `()` return zero. Fails for a return class with no
+/// register known here.
 #[cfg(target_arch = "x86_64")]
-fn value_to_return(val: Value, return_element: i32) -> hooking::ReturnValue {
+fn value_to_return(val: Value, return_element: i32) -> Result<hooking::ReturnValue, String> {
     use hooking::{ReturnClass, ReturnValue};
     let class = return_class(return_element);
+    let unsupported = |class: ReturnClass| format!("unsupported return class {class:?}");
     let int = |n: u64| match class {
-        ReturnClass::Ptr => ReturnValue::Ptr(n as usize),
+        ReturnClass::Ptr => Ok(ReturnValue::Ptr(n as usize)),
         ReturnClass::Void | ReturnClass::Int | ReturnClass::F32 | ReturnClass::F64 => {
-            ReturnValue::Int(n)
+            Ok(ReturnValue::Int(n))
         }
+        other => Err(unsupported(other)),
     };
     match val {
         Value::Unit => int(0),
         Value::Bool(b) => int(b as u64),
         Value::Int(i) => match class {
-            ReturnClass::F32 => ReturnValue::F32(i.as_f64() as f32),
-            ReturnClass::F64 => ReturnValue::F64(i.as_f64()),
+            ReturnClass::F32 => Ok(ReturnValue::F32(i.as_f64() as f32)),
+            ReturnClass::F64 => Ok(ReturnValue::F64(i.as_f64())),
             ReturnClass::Void | ReturnClass::Int | ReturnClass::Ptr => int(i.to_i128() as u64),
+            other => Err(unsupported(other)),
         },
         Value::Float(f) => match class {
-            ReturnClass::F32 => ReturnValue::F32(f.as_f32()),
+            ReturnClass::F32 => Ok(ReturnValue::F32(f.as_f32())),
             ReturnClass::Void | ReturnClass::Int | ReturnClass::Ptr | ReturnClass::F64 => {
-                ReturnValue::F64(f.as_f64())
+                Ok(ReturnValue::F64(f.as_f64()))
             }
+            other => Err(unsupported(other)),
         },
         Value::Native(ref n) => match n.with(|o: &XurUnityObject| o.0 as u64) {
             Some(ptr) => int(ptr),
@@ -822,20 +845,28 @@ fn interpret_hook_result(
     returned: Option<hooking::ReturnValue>,
 ) -> hooking::DispatchResult {
     let pass_through = || pass_through_after(returned);
+    // An override that can't be returned leaves the call to the original.
+    let override_with = |value: Value| match value_to_return(value, return_element) {
+        Ok(value) => value.into_dispatch(),
+        Err(why) => {
+            tracing::error!("hook override: {why}");
+            pass_through()
+        }
+    };
     if let Value::Adt(ref adt) = result {
         if adt.ctor == lang.none {
             return pass_through();
         }
         if adt.ctor == lang.some {
             let inner = adt.fields.first().cloned().unwrap_or(Value::Unit);
-            return value_to_return(inner, return_element).into_dispatch();
+            return override_with(inner);
         }
     }
     // Backwards compat: bare Unit still means passthrough
     if matches!(result, Value::Unit) {
         return pass_through();
     }
-    value_to_return(result, return_element).into_dispatch()
+    override_with(result)
 }
 
 /// Passing through: the original runs, unless the hook already ran it with
@@ -848,20 +879,26 @@ fn pass_through_after(returned: Option<hooking::ReturnValue>) -> hooking::Dispat
 }
 
 /// The original's return value as a xur value, by the managed return type.
+/// Fails for a return value of a kind not known here.
 #[cfg(target_arch = "x86_64")]
 fn marshal_call_result(
     cx: &dyn ConvertCx,
     returned: hooking::ReturnValue,
     return_element: i32,
-) -> Value {
+) -> Result<Value, RuntimeError> {
     use hooking::ReturnValue;
     use rt::element;
     let int_val = match returned {
         ReturnValue::Int(n) => n,
         ReturnValue::Ptr(p) => p as u64,
         ReturnValue::Void | ReturnValue::F32(_) | ReturnValue::F64(_) => 0,
+        other => {
+            return Err(RuntimeError::new(format!(
+                "unsupported return value {other:?}"
+            )));
+        }
     };
-    match (return_element, returned) {
+    Ok(match (return_element, returned) {
         (_, ReturnValue::Void) => Value::Unit,
         (_, ReturnValue::F32(f)) => Value::Float(FloatValue::F32(f)),
         (_, ReturnValue::F64(f)) => Value::Float(FloatValue::F64(f)),
@@ -878,7 +915,7 @@ fn marshal_call_result(
             into_value(cx, XurUnityObject(p)).unwrap_or_else(|_| Value::int(p as i64))
         }
         _ => Value::int(int_val as i64),
-    }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1273,8 +1310,8 @@ pub(crate) fn register(registry: &Registry) {
                                 modified: std::sync::Arc::new(Mutex::new(Vec::new())),
                                 signature: signature.clone(),
                                 original,
-                                int_regs: regs.int_regs,
-                                sse_regs: regs.sse_regs,
+                                int_regs: regs.int_regs(),
+                                sse_regs: regs.sse_regs(),
                                 params: meta.params.clone(),
                                 return_element,
                                 handle: handle.clone(),
@@ -1422,20 +1459,18 @@ pub(crate) fn register(registry: &Registry) {
                     // the first one's result.
                     let mut returned = xur_runtime::lock(&ctx.returned);
                     if let Some(earlier) = *returned {
-                        return Ok(marshal_call_result(
-                            &ctx.handle,
-                            earlier,
-                            ctx.return_element,
-                        ));
+                        return marshal_call_result(&ctx.handle, earlier, ctx.return_element);
                     }
 
                     // Write back any modified args before calling the original.
                     {
                         let mods = xur_runtime::lock(&ctx.modified);
-                        let regs = hooking::SavedRegs {
-                            int_regs: ctx.int_regs,
-                            sse_regs: ctx.sse_regs,
-                        };
+                        // SAFETY: the pointers are the ones the hook's dispatch
+                        // was called with, which hold until it returns; the
+                        // script vouches it calls this only from inside its
+                        // hook callback, where nothing else uses them.
+                        let regs =
+                            unsafe { hooking::SavedRegs::from_raw(ctx.int_regs, ctx.sse_regs) };
                         for (idx, val) in mods.iter() {
                             if *idx < ctx.params.len() {
                                 write_arg_to_regs(&regs, &ctx.params[*idx], val);
@@ -1443,15 +1478,21 @@ pub(crate) fn register(registry: &Registry) {
                         }
                     }
 
+                    let original = std::ptr::NonNull::new(ctx.original as *mut c_void)
+                        .ok_or_else(|| RuntimeError::new("the hook has no original function"))?;
+                    // SAFETY: `original` is the hook's original function and
+                    // the pointers are the saved registers its dispatch was
+                    // called with; the script vouches it calls this only from
+                    // inside its hook callback, while they hold.
                     let raw = unsafe {
-                        hooking::call_with_saved_regs(ctx.original, ctx.int_regs, ctx.sse_regs)
+                        hooking::call_with_saved_regs(original, ctx.int_regs, ctx.sse_regs)
                     };
                     let result = hooking::ReturnValue::from_call_result(
                         &raw,
                         return_class(ctx.return_element),
                     );
                     *returned = Some(result);
-                    Ok(marshal_call_result(&ctx.handle, result, ctx.return_element))
+                    marshal_call_result(&ctx.handle, result, ctx.return_element)
                 })())
             });
 
@@ -1565,7 +1606,7 @@ mod tests {
     #[test]
     fn a_float_override_of_a_float_method_keeps_its_width() {
         // An R4 method reads only xmm0's low 32 bits: they must hold the f32.
-        let returned = value_to_return(Value::float(1.5), rt::element::R4);
+        let returned = value_to_return(Value::float(1.5), rt::element::R4).unwrap();
         assert_eq!(returned, ReturnValue::F32(1.5));
         let DispatchResult::OverrideFloat(bits) = returned.into_dispatch() else {
             panic!("not a float override");
@@ -1574,7 +1615,7 @@ mod tests {
         // An integer for a float method converts too.
         assert_eq!(
             value_to_return(Value::int(2), rt::element::R8),
-            ReturnValue::F64(2.0)
+            Ok(ReturnValue::F64(2.0))
         );
     }
 
@@ -1582,15 +1623,15 @@ mod tests {
     fn integer_and_object_overrides_return_in_rax() {
         assert_eq!(
             value_to_return(Value::int(7), rt::element::I4),
-            ReturnValue::Int(7)
+            Ok(ReturnValue::Int(7))
         );
         assert_eq!(
             value_to_return(Value::Bool(true), rt::element::BOOLEAN),
-            ReturnValue::Int(1)
+            Ok(ReturnValue::Int(1))
         );
         assert_eq!(
             value_to_return(Value::Unit, rt::element::VOID),
-            ReturnValue::Int(0)
+            Ok(ReturnValue::Int(0))
         );
     }
 

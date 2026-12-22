@@ -258,6 +258,10 @@ fn int_value(value: &Value) -> Option<IntValue> {
         Value::U64(n) => IntValue::from(n),
         Value::Ptr(p) => IntValue::from(p as usize as u64),
         Value::Void | Value::F32(_) | Value::F64(_) | Value::Struct(_) => return None,
+        ref other => {
+            tracing::error!("native value {other:?} is of no known kind, so not an integer");
+            return None;
+        }
     })
 }
 
@@ -495,28 +499,21 @@ pub(crate) enum DeclaredTarget<'a> {
 }
 
 /// Installs `hook` at `target`. The returned hook owns it; it must be
-/// applied, and kept alive (or forgotten, to keep it for good).
+/// applied, and kept alive (or leaked, to keep it for good).
 pub(crate) fn install(
     target: DeclaredTarget<'_>,
     hook: DeclaredHook,
 ) -> Result<NativeHook<'static>, String> {
     let signature = hook.signature()?;
     let builder = match target {
-        DeclaredTarget::Address(address) => hooking::HookBuilder::at(address),
-        DeclaredTarget::Symbol {
-            module: Some(module),
-            symbol,
-        } => hooking::HookBuilder::in_module(module, symbol),
-        DeclaredTarget::Symbol {
-            module: None,
-            symbol,
-        } => hooking::HookBuilder::by_name(symbol),
+        DeclaredTarget::Address(address) => hooking::HookBuilder::at(super::code_address(address)?),
+        DeclaredTarget::Symbol { module, symbol } => hooking::HookBuilder::symbol(module, symbol),
     };
     // SAFETY: the script declared the target's signature, convention included.
     unsafe {
         builder
             .with_writer(super::hook_writer())
-            .native(signature, move |call| hook.dispatch(call))
+            .detour_native(signature, move |call| hook.dispatch(call))
     }
     .map_err(|e| e.to_string())
 }
@@ -549,7 +546,7 @@ pub(crate) fn apply_for_good(method: *mut u8, hook: DeclaredHook) -> Result<(), 
     // SAFETY: the hook's signature is the method's, declared or from its
     // metadata.
     unsafe { hook.apply_hook() }.map_err(|e| format!("apply hook failed: {e}"))?;
-    std::mem::forget(hook);
+    hook.leak();
     Ok(())
 }
 
