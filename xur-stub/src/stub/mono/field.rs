@@ -83,7 +83,16 @@ impl Kind {
         match self {
             Kind::F32 | Kind::F64 => BuiltinType::Float,
             Kind::Bool => BuiltinType::Bool,
-            _ => BuiltinType::Int,
+            Kind::I8
+            | Kind::U8
+            | Kind::I16
+            | Kind::U16
+            | Kind::I32
+            | Kind::U32
+            | Kind::I64
+            | Kind::U64
+            | Kind::Usize
+            | Kind::Isize => BuiltinType::Int,
         }
     }
 }

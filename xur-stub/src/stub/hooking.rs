@@ -147,6 +147,7 @@ impl std::fmt::Display for XurHook {
 // The messages are read by scripts, through reflection, not by Rust.
 #[derive(Facet, Clone)]
 #[repr(C)]
+// A script reads the variants and what they carry, through reflection.
 #[allow(dead_code)]
 enum HookError {
     LockPoisoned,

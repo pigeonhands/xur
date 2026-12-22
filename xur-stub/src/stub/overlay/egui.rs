@@ -10,6 +10,7 @@ use crate::stub::frame_bridge::{AlreadyRunning, FRAME_WAIT, FrameBridge};
 
 #[derive(Facet)]
 #[repr(C)]
+// A script reads the variants and what they carry, through reflection.
 #[allow(dead_code)]
 enum EguiError {
     InvalidScale,

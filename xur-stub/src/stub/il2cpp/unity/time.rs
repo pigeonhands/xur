@@ -3,6 +3,7 @@ use xur_runtime::Registry;
 
 #[derive(Facet)]
 #[repr(C)]
+// A script reads the variants and what they carry, through reflection.
 #[allow(dead_code)]
 enum TimeError {
     SetScale(String),

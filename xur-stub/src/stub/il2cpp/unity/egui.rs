@@ -14,6 +14,7 @@ use crate::stub::il2cpp::XurUnityObject;
 
 #[derive(Facet)]
 #[repr(C)]
+// A script reads the variants and what they carry, through reflection.
 #[allow(dead_code)]
 enum EguiError {
     InvalidScale,
@@ -93,7 +94,7 @@ pub(crate) fn register(registry: &Registry) {
                     .map_err(|e| format!("register_texture: {e}"))?;
                 match tex_id {
                     TextureId::User(id) => Ok(Texture::User(id as i64)),
-                    _ => Err("register_texture: unexpected texture id".into()),
+                    TextureId::Managed(_) => Err("register_texture: unexpected texture id".into()),
                 }
             },
         );
