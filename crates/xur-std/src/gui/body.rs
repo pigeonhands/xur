@@ -23,7 +23,7 @@ pub(crate) enum ErrorDisplay {
 /// Run `body` on `ui`. `None` when it raised an error, which is logged with
 /// its script location (and shown per `display`).
 pub(crate) fn run_body(body: &Body, ui: &mut egui::Ui, display: ErrorDisplay) -> Option<Dyn<T>> {
-    match body.call(EguiUi::from_ui(ui)) {
+    match EguiUi::scope(ui, |handle| body.call(handle)) {
         Ok(value) => Some(value),
         Err(error) => {
             let message = body.describe_error(&error);

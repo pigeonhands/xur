@@ -219,17 +219,17 @@ pub(crate) fn register_window(m: &mut ModuleBuilder<'_>) {
     });
 
     let mut ctx = m.ty_existing::<EguiCtx>();
-    ctx.named_method(
+    // By value, as every method that runs a script body: see
+    // `widgets::register_ctx_methods`.
+    ctx.named_function(
         "show",
-        &["window", "body"],
-        |ctx: &EguiCtx, window: Window, body: Body| -> Opt<Dyn<T>> {
-            window.show(ctx.ctx(), &body)
-        },
+        &["self", "window", "body"],
+        |ctx: EguiCtx, window: Window, body: Body| -> Opt<Dyn<T>> { window.show(ctx.ctx(), &body) },
     );
-    ctx.named_method(
+    ctx.named_function(
         "area",
-        &["name", "x", "y", "body"],
-        |ctx: &EguiCtx, name: XurStr, x: f64, y: f64, body: Body| -> Opt<Dyn<T>> {
+        &["self", "name", "x", "y", "body"],
+        |ctx: EguiCtx, name: XurStr, x: f64, y: f64, body: Body| -> Opt<Dyn<T>> {
             let shown = egui::Area::new(egui::Id::unique(("xur area", &*name)))
                 .fixed_pos(point(x, y))
                 .show(ctx.ctx(), |ui| {

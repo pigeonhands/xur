@@ -37,7 +37,7 @@ fn register_run(m: &mut ModuleBuilder<'_>) {
 
 /// Run `draw` against `ui`, showing an error it raises as a red label.
 fn draw_or_show_error(draw: &DrawBody, ui: &mut egui::Ui) {
-    if let Err(error) = draw.call(EguiUi::from_ui(ui)) {
+    if let Err(error) = EguiUi::scope(ui, |handle| draw.call(handle)) {
         let message = draw.describe_error(&error);
         tracing::error!("gui callback error: {message}");
         ui.colored_label(egui::Color32::RED, format!("error: {message}"));
@@ -80,34 +80,37 @@ fn run_native(title: &str, draw: DrawBody, viewport: egui::ViewportBuilder) -> R
 fn register_desktop_ui_methods(m: &mut ModuleBuilder<'_>) {
     let mut ty = m.ty_existing::<EguiUi>();
 
-    ty.named_method(
+    // These take the `Ui` by value (a copy of the handle), as every method
+    // that runs a script body does: see `widgets::register_ui_methods`.
+    ty.named_function(
         "window",
-        &["title", "body"],
-        |parent: &EguiUi, title: XurStr, body: DrawBody| {
-            show_viewport(parent.ui(), &title, &body, None);
+        &["self", "title", "body"],
+        |parent: EguiUi, title: XurStr, body: DrawBody| -> Raise<()> {
+            Raise(parent.with_ui(|ui| show_viewport(ui, &title, &body, None)))
         },
     );
 
-    ty.named_method(
+    ty.named_function(
         "dialog",
-        &["title", "body"],
-        |parent: &EguiUi, title: XurStr, body: DrawBody| {
-            show_viewport(
-                parent.ui(),
-                &title,
-                &body,
-                Some(egui::X11WindowType::Dialog),
-            );
+        &["self", "title", "body"],
+        |parent: EguiUi, title: XurStr, body: DrawBody| -> Raise<()> {
+            Raise(
+                parent.with_ui(|ui| {
+                    show_viewport(ui, &title, &body, Some(egui::X11WindowType::Dialog))
+                }),
+            )
         },
     );
 
-    ty.named_method(
+    ty.named_function(
         "panel_left",
-        &["id", "body"],
-        |parent: &EguiUi, id: XurStr, body: DrawBody| {
-            egui::Panel::left(id.to_string()).show(parent.ui(), |inner| {
-                draw_or_show_error(&body, inner);
-            });
+        &["self", "id", "body"],
+        |parent: EguiUi, id: XurStr, body: DrawBody| -> Raise<()> {
+            Raise(parent.with_ui(|ui| {
+                egui::Panel::left(id.to_string()).show(ui, |inner| {
+                    draw_or_show_error(&body, inner);
+                });
+            }))
         },
     );
 }

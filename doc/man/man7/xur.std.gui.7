@@ -60,6 +60,19 @@ function call it with a nested
 and return what it returns. An error in a nested
 .I body
 is logged and the rest of the frame is drawn.
+.PP
+A
+.B Ui
+is only good while the function it was passed to is running: using one
+that was kept until after that function returned is a runtime error.
+Inside a
+.I body
+draw on the
+.B Ui
+the body was given; drawing on the enclosing
+.B Ui
+there is a runtime error too, as the container holds it until the body
+returns.
 .TP
 .B label(text: str) -> ()
 .TQ
