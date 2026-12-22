@@ -1,5 +1,6 @@
 //! `xur run`: running a program.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -8,7 +9,7 @@ use std::thread;
 use anyhow::{Result, bail};
 use xur_resolve::Program;
 use xur_runtime::Registry;
-use xur_span::MemoryFileLoader;
+use xur_span::OverlayFileLoader;
 use xur_vm::Vm;
 
 use crate::diagnostics;
@@ -41,12 +42,15 @@ pub fn run(path: &Path, options: RunOptions) -> Result<()> {
     )
 }
 
-/// Runs an in-memory source as if it were at `path`.
+/// Runs an in-memory source as if it were the file `path`, which need not
+/// exist. Every other file is read from disk: what the source imports or
+/// names in a `use` is found from `path`'s directory, which is also its
+/// project root, so for a bare name such as `<stdin>` the working directory.
 pub fn run_source(path: PathBuf, src: String, options: RunOptions) -> Result<()> {
     let registry = Arc::new(xur_std::registry());
     let natives = Box::new(Arc::clone(&registry));
     let name = path.display().to_string();
-    let loader = Box::new(MemoryFileLoader::new([(name.as_str(), src.as_str())]));
+    let loader = Box::new(OverlayFileLoader::new(HashMap::from([(path.clone(), src)])));
     let (program, diags) = Program::load(&path, loader, natives, Some(xur_std::PRELUDE))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     run_program(program, registry, &name, diags, options)
