@@ -31,6 +31,29 @@ fn main() -> Result<()> {
     let big: u16 = 1000;
     assert::is_eq(u16, type_of(x + big));
 
+    // Every arithmetic and shift operator has an assigning form. The place
+    // assigned to is evaluated once, so `next()` runs once here.
+    let total = 100;
+    total /= 3;
+    assert::is_eq(total, 33);
+    total %= 5;
+    assert::is_eq(total, 3);
+    total <<= 4;
+    assert::is_eq(total, 48);
+    total >>= 2;
+    assert::is_eq(total, 12);
+    let calls = [];
+    let slots = [8, 8];
+    let next = || { calls.push("next"); calls.len() - 1 };
+    slots[next()] /= 2;
+    assert::is_eq(slots, [4, 8]);
+    assert::is_eq(calls.len(), 1);
+
+    // Literals reach both ends of i64, and above it are u64.
+    let least = -9223372036854775808;
+    assert::is_eq(i64, type_of(least));
+    assert::is_eq(u64, type_of(18446744073709551615));
+
     io::println("integers: all assertions passed");
     Ok(())
 }
