@@ -1016,7 +1016,9 @@ mod tests {
             panic!("{settings:?}")
         };
         let names: Vec<_> = constants.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["strings", "numbers", "arrays"]);
+        for name in ["strings", "numbers", "arrays"] {
+            assert!(names.contains(&name), "{name} in {names:?}");
+        }
         assert_eq!(constants[0].input, Input::Bool);
         assert!(constants[0].doc.is_some());
         // ControlFlow { mode }: a nested enum.
@@ -1024,7 +1026,11 @@ mod tests {
             panic!()
         };
         assert!(matches!(&cf[0].input, Input::Enum { variants, .. } if variants.len() >= 2));
-        assert!(!settings.contains_key("Mba"));
+        // Mba(Mba): a settings struct with no fields.
+        assert!(matches!(
+            settings.get("Mba"),
+            Some(Input::Struct { fields, .. }) if fields.is_empty()
+        ));
         assert!(docs.get("Mba").is_some_and(|d| d.contains("Boolean")));
         // A unit-only Rust enum on its own.
         assert!(matches!(&fields[1].input, Input::Enum { variants, .. } if variants.len() >= 2));

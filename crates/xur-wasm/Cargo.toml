@@ -30,3 +30,15 @@ chrono = { version = "0.4", default-features = false, features = ["wasmbind", "c
 [dev-dependencies]
 # Tests that share a .NET module between Rust and a script.
 hao = { version = "0.0.25", features = ["reflect"] }
+
+# This crate is outside the workspace, so the workspace's patches do not reach
+# it: the same local checkouts of the unpublished sibling crates, relative to
+# this directory.
+[patch.crates-io]
+hao = { path = "../../../hao/core/hao" }
+hao-macros = { path = "../../../hao/core/hao-macros" }
+hao-il2cpp = { path = "../../../hao/game/hao-il2cpp" }
+hao-vm = { path = "../../../hao/tools/hao-vm" }
+hao-obf = { path = "../../../hao/tools/hao-obf" }
+hao-deob = { path = "../../../hao/tools/hao-deob" }
+pewter = { path = "../../../pewter" }

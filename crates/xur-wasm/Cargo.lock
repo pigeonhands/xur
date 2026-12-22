@@ -464,8 +464,6 @@ dependencies = [
 [[package]]
 name = "hao"
 version = "0.0.25"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b57ba0915b2e47c26336775648b69d182c728904aacfad4cae252a35eea11614"
 dependencies = [
  "bitflags",
  "facet",
@@ -479,8 +477,6 @@ dependencies = [
 [[package]]
 name = "hao-deob"
 version = "0.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee91139d04b70e88bad8bebc21fc2565d4841149729776d3482968a35692ff06"
 dependencies = [
  "facet",
  "flate2",
@@ -492,8 +488,6 @@ dependencies = [
 [[package]]
 name = "hao-il2cpp"
 version = "0.0.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "84c90a695ccaa22fd3dce22d9fba4f44ac6b12d28c6bc56f6eff59ee928b0e90"
 dependencies = [
  "facet",
  "hao",
@@ -504,8 +498,6 @@ dependencies = [
 [[package]]
 name = "hao-macros"
 version = "0.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2620c7f6693871462496942a04a1b2d9628d25083c6d5a52bd90037336a2570"
 dependencies = [
  "darling",
  "proc-macro2",
@@ -516,8 +508,6 @@ dependencies = [
 [[package]]
 name = "hao-obf"
 version = "0.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7ba2e2dbe54388d358c8fdbe0fc6392985b9b7222f9992568b47323258132ef"
 dependencies = [
  "facet",
  "hao",
@@ -527,13 +517,12 @@ dependencies = [
 [[package]]
 name = "hao-vm"
 version = "0.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67b6e4c7f77e10f4833c736c0cef8b2fc382697429022ebc6be5a795478577b9"
 dependencies = [
  "facet",
  "flate2",
  "hao",
  "md-5",
+ "rust_decimal",
  "sha1",
  "sha2",
 ]
@@ -764,8 +753,6 @@ dependencies = [
 [[package]]
 name = "pewter"
 version = "0.0.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8e105115fecbeebf0e5776d8fe5d4717154cbb91208ae9e1415935793312169"
 dependencies = [
  "bitflags",
  "facet",
