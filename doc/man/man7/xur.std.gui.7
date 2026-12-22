@@ -83,6 +83,7 @@ Shows text at normal, heading or small size.
 .TP
 .B colored_label(r: i64, g: i64, b: i64, text: str) -> ()
 Shows text in an RGB colour; each component is 0\(en255.
+A component outside that range raises an error.
 .TP
 .B button(text: str) -> bool
 A button; returns

@@ -319,9 +319,23 @@ pub(crate) fn register_ui_methods(_registry: &Registry, m: &mut ModuleBuilder<'_
         "colored_label",
         &["r", "g", "b", "text"],
         |handle: &EguiUi, r: i64, g: i64, b: i64, text: XurStr| -> Raise<()> {
-            Raise(handle.with_ui(|ui| {
-                ui.colored_label(Color32::from_rgb(r as u8, g as u8, b as u8), &*text);
-            }))
+            let component = |name: &str, value: i64| {
+                u8::try_from(value).map_err(|_| {
+                    xur_runtime::RuntimeError::new(format!(
+                        "colored_label: {name} is {value}, and a colour component is 0 to 255"
+                    ))
+                })
+            };
+            Raise((|| {
+                let colour = Color32::from_rgb(
+                    component("red", r)?,
+                    component("green", g)?,
+                    component("blue", b)?,
+                );
+                handle.with_ui(|ui| {
+                    ui.colored_label(colour, &*text);
+                })
+            })())
         },
     );
 

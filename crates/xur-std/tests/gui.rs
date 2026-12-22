@@ -86,3 +86,21 @@ fn main() {
         .unwrap();
     assert_eq!(printed, "drawn\n");
 }
+
+#[test]
+fn a_colour_component_outside_a_byte_is_an_error() {
+    let printed = common::run_with(
+        registry(),
+        r#"use std::io;
+fn main() {
+    io::println("{}", test_gui::frame(|ui| ui.colored_label(255, 0, 128, "fine")));
+    io::println("{}", test_gui::frame(|ui| ui.colored_label(256, 0, 0, "wrapped to black")));
+    io::println("{}", test_gui::frame(|ui| ui.colored_label(0, -1, 0, "wrapped to green")));
+}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        printed,
+        "Ok(())\nErr(\"colored_label: red is 256, and a colour component is 0 to 255\")\nErr(\"colored_label: green is -1, and a colour component is 0 to 255\")\n"
+    );
+}
