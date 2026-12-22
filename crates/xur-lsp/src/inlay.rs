@@ -14,11 +14,10 @@ use xur_span::{SourceFile, Span, SpecialIdent};
 use xur_types::Ty;
 
 use crate::state::AnalysisState;
-use crate::util::find_file_by_uri;
 
 /// Every hint for the file `uri`.
 pub fn inlay_hints(state: &AnalysisState, uri: &Url) -> Option<Vec<InlayHint>> {
-    let file = find_file_by_uri(&state.program.krate.source_map, uri)?;
+    let file = state.file(uri)?;
     let mut collector = Collector {
         state,
         file,

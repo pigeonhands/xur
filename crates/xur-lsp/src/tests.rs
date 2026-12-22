@@ -6,10 +6,19 @@
 //! inlay hints show the types `xur-types` infers.
 
 use super::*;
+use crate::diagnostics::group_diagnostics;
 use crate::state::AnalysisState;
+use crate::util::position_to_offset;
 use crate::{completion, hover, inlay};
 use std::path::Path;
-use xur_span::{MemoryFileLoader, Span};
+use xur_resolve::Program;
+use xur_span::{MemoryFileLoader, SourceFile, SourceMap, Span};
+
+/// The file of `source_map` that `uri` names.
+fn find_file_by_uri<'a>(source_map: &'a SourceMap, uri: &Url) -> Option<&'a Arc<SourceFile>> {
+    let path = uri.to_file_path().ok()?;
+    source_map.file_by_name(path.to_str()?)
+}
 
 /// The module the example `example/lang/main.xur` imports, trimmed to the
 /// public and private items the tests exercise.
@@ -22,7 +31,7 @@ if b == 0 { Err(MathError::DivideByZero) } else { Ok(a / b) }
 fn secret() {}
 ";
 
-fn load(files: &[(&str, &str)]) -> Program {
+fn load(files: &[(&str, &str)]) -> AnalysisState {
     let loader = Box::new(MemoryFileLoader::new(files.iter().copied()));
     let registry = Arc::new(crate::state::registry());
     let natives = Box::new(Arc::clone(&registry));
@@ -33,7 +42,7 @@ fn load(files: &[(&str, &str)]) -> Program {
         Some(xur_std::PRELUDE),
     )
     .unwrap();
-    program
+    AnalysisState::new(program, registry)
 }
 
 /// The global offset of the first occurrence of `needle` in the file whose
@@ -68,7 +77,7 @@ fn uri(path: &str) -> Url {
 
 #[test]
 fn goto_definition_jumps_into_imported_file() {
-    let program = load(&[
+    let state = load(&[
         (
             "/proj/main.xur",
             "const math = std::import(\"./math.xur\");\n\
@@ -78,25 +87,25 @@ fn goto_definition_jumps_into_imported_file() {
     ]);
 
     // `math::MathError` in the return type jumps to the enum in math.xur.
-    let at = offset_of(&program, "main.xur", "math::MathError {");
-    let loc = definition_at(&program, at).expect("goto resolves");
+    let at = offset_of(&state.program, "main.xur", "math::MathError {");
+    let loc = definition_at(&state, at).expect("goto resolves");
     assert!(
         loc.uri.as_str().ends_with("math.xur"),
         "expected math.xur, got {}",
         loc.uri
     );
-    assert_eq!(text_at(&program, &loc), "MathError");
+    assert_eq!(text_at(&state.program, &loc), "MathError");
 
     // A nested `math::MathError::Overflow` path jumps to the variant.
-    let at = offset_of(&program, "main.xur", "math::MathError::Overflow");
-    let loc = definition_at(&program, at).expect("goto resolves");
+    let at = offset_of(&state.program, "main.xur", "math::MathError::Overflow");
+    let loc = definition_at(&state, at).expect("goto resolves");
     assert!(loc.uri.as_str().ends_with("math.xur"));
-    assert_eq!(text_at(&program, &loc), "Overflow");
+    assert_eq!(text_at(&state.program, &loc), "Overflow");
 }
 
 #[test]
 fn goto_definition_on_the_module_alias_opens_the_file() {
-    let program = load(&[
+    let state = load(&[
         (
             "/proj/main.xur",
             "const math = std::import(\"./math.xur\");\nfn f() { math::add(1, 2); }\n",
@@ -104,22 +113,26 @@ fn goto_definition_on_the_module_alias_opens_the_file() {
         ("/proj/math.xur", MATH),
     ]);
     // The cursor on `math` of `math::add` resolves the whole path to `add`.
-    let at = offset_of(&program, "main.xur", "math::add");
-    let loc = definition_at(&program, at).expect("goto resolves");
+    let at = offset_of(&state.program, "main.xur", "math::add");
+    let loc = definition_at(&state, at).expect("goto resolves");
     assert!(loc.uri.as_str().ends_with("math.xur"));
-    assert_eq!(text_at(&program, &loc), "add");
+    assert_eq!(text_at(&state.program, &loc), "add");
 }
 
 #[test]
 fn completion_offers_only_public_items_of_an_imported_module() {
-    let program = load(&[
+    let state = load(&[
         (
             "/proj/main.xur",
             "const math = std::import(\"./math.xur\");\nfn f() { let e = math:: }\n",
         ),
         ("/proj/math.xur", MATH),
     ]);
-    let items = completions(&program, &uri("/proj/main.xur"), Some("    let e = math::"));
+    let items = completions(
+        &state.program,
+        &uri("/proj/main.xur"),
+        Some("    let e = math::"),
+    );
     let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
     assert!(
         labels.contains(&"MathError"),
@@ -151,7 +164,9 @@ fn missing_import_is_diagnosed_at_the_path_literal() {
     )
     .unwrap();
 
-    let grouped = group_diagnostics(&program.krate.source_map, &diags);
+    let state = AnalysisState::new(program, registry);
+    let program = &state.program;
+    let grouped = group_diagnostics(&state, &diags);
     let main = uri("/proj/main.xur");
     let file_diags = grouped.get(&main).expect("diagnostic on main.xur");
     assert_eq!(file_diags.len(), 1);
@@ -340,13 +355,18 @@ fn inlay_hints_label_lines_of_a_split_chain() {
 fn member_items(src: &str) -> Vec<(String, String)> {
     let offset = src.find('|').expect("a cursor");
     let src = src.replacen('|', "", 1);
-    completion::complete_member(&src, offset, &uri("/proj/main.xur"), |text| {
-        Some(analyze(&text))
-    })
-    .expect("member completions")
-    .into_iter()
-    .map(|item| (item.label, item.detail.unwrap_or_default()))
-    .collect()
+    let start = completion::member_start(&src, offset).expect("a member is being typed");
+    completion::member_placeholder_texts(&src, start, offset)
+        .into_iter()
+        .find_map(|text| {
+            let state = analyze(&text);
+            let file = state.file(&uri("/proj/main.xur"))?;
+            completion::member_completions(&state, file.start + start)
+        })
+        .expect("member completions")
+        .into_iter()
+        .map(|item| (item.label, item.detail.unwrap_or_default()))
+        .collect()
 }
 
 #[track_caller]
@@ -524,7 +544,7 @@ fn hover_describes_stub_functions() {
 fn type_errors_are_published_with_the_resolvers_diagnostics() {
     let state = analyze("fn main() {\n    let n: i64 = \"one\";\n    \"a\".lne();\n}\n");
     let diags = state.type_diagnostics();
-    let grouped = group_diagnostics(&state.program.krate.source_map, &diags);
+    let grouped = group_diagnostics(&state, &diags);
     let file_diags = grouped
         .get(&uri("/proj/main.xur"))
         .expect("diagnostics on main.xur");

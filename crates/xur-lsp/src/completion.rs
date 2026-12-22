@@ -5,21 +5,16 @@ use tower_lsp::lsp_types::*;
 use xur_ast::visit::{self, Visitor};
 use xur_ast::{Expr, ExprKind, NodeId};
 use xur_resolve::{DefId, DefKind, Namespace, Program, Res};
-use xur_span::Symbol;
+use xur_span::{SourceFile, Symbol};
 use xur_types::MemberKind;
 
 use crate::state::AnalysisState;
-use crate::util::{find_file_by_uri, uri_to_path};
+use crate::util::uri_to_path;
 
+/// The definition of the module the document `uri` is, in `program`.
 pub fn find_module_def(program: &Program, uri: &Url) -> Option<DefId> {
-    let path = uri_to_path(uri)?;
-    let resolutions = program.resolutions();
-    for (i, module) in program.krate.modules.iter().enumerate() {
-        if module.path == path {
-            return resolutions.module_defs.get(i).copied();
-        }
-    }
-    None
+    let module = program.module_at(&uri_to_path(uri)?)?;
+    program.resolutions().module_defs.get(module.0).copied()
 }
 
 /// The completion items offered for the line `prefix` in file `uri`.
@@ -87,11 +82,11 @@ pub fn completion_kind(res: Res) -> CompletionItemKind {
     }
 }
 
-/// The text of the line `pos` is on, up to `pos`.
-pub fn line_prefix(src: &str, pos: Position) -> Option<String> {
-    let offset = crate::util::text_offset(src, pos)?;
-    let line_start = src[..offset].rfind('\n').map_or(0, |newline| newline + 1);
-    Some(src[line_start..offset].to_owned())
+/// The text of the line the global `offset` of `file` is on, up to it.
+pub fn line_prefix(file: &SourceFile, offset: usize) -> &str {
+    let before = &file.src[..offset - file.start];
+    let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
+    &before[line_start..]
 }
 
 pub fn resolve_path_prefix(
@@ -159,38 +154,17 @@ pub fn member_start(src: &str, offset: usize) -> Option<usize> {
     (head.ends_with('.') && !head.ends_with("..")).then_some(start)
 }
 
-/// The fields and methods to offer for the member being typed at `offset`
-/// in `src`, the text of the file `uri`, if a member is being typed.
-/// `analyze` analyzes the program with that file reading the text given.
-///
-/// The name being typed is replaced by a placeholder so `expr.` parses as a
-/// field access; if the line then doesn't parse (`expr.` followed by more
-/// expressions), a `;` ends it.
-pub fn complete_member(
-    src: &str,
-    offset: usize,
-    uri: &Url,
-    analyze: impl Fn(String) -> Option<AnalysisState>,
-) -> Option<Vec<CompletionItem>> {
-    let start = member_start(src, offset)?;
-    for end in ["", ";"] {
-        let patched = format!("{}{PLACEHOLDER}{end}{}", &src[..start], &src[offset..]);
-        let Some(state) = analyze(patched) else {
-            continue;
-        };
-        let Some(file) = find_file_by_uri(&state.program.krate.source_map, uri) else {
-            continue;
-        };
-        if let Some(items) = member_completions(&state, file.start + start) {
-            return Some(items);
-        }
-    }
-    None
+/// The text `src` with the member name being typed, from `start` to
+/// `offset`, replaced by a placeholder, so `expr.` parses as a field access
+/// whose receiver can be typed. Tried in order: if the first doesn't parse
+/// (`expr.` followed by more expressions), the second ends it with a `;`.
+pub fn member_placeholder_texts(src: &str, start: usize, offset: usize) -> [String; 2] {
+    ["", ";"].map(|end| format!("{}{PLACEHOLDER}{end}{}", &src[..start], &src[offset..]))
 }
 
 /// The fields and methods to offer for the placeholder member at the
 /// global `offset`.
-fn member_completions(state: &AnalysisState, offset: usize) -> Option<Vec<CompletionItem>> {
+pub fn member_completions(state: &AnalysisState, offset: usize) -> Option<Vec<CompletionItem>> {
     let receiver = placeholder_receiver(&state.program, offset)?;
     let ty = state.types.expr_ty(receiver)?;
     let members = xur_types::members(

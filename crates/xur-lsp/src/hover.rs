@@ -10,7 +10,6 @@ use xur_span::{SourceMap, Span};
 use xur_types::MethodRes;
 
 use crate::state::AnalysisState;
-use crate::util::name_at_offset;
 
 pub fn describe(
     res: Res,
@@ -230,7 +229,7 @@ pub fn hover_at(state: &AnalysisState, offset: usize) -> Option<(String, Span)> 
         None => {}
     }
 
-    let name = name_at_offset(program, offset)?;
+    let name = resolutions.name_at(offset)?;
     let res = *resolutions.res.get(&name.id)?;
     if let Res::Local(binding) = res {
         let ident = resolutions.locals.get(&binding)?;

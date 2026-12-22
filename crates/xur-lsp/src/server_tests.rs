@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use futures_util::{FutureExt, StreamExt};
 use serde_json::Value;
@@ -16,6 +17,7 @@ use tower_service::Service;
 use crate::Backend;
 
 mod positions;
+mod workspace;
 
 /// A directory of script files that is removed when the test ends.
 pub struct Project {
@@ -42,10 +44,18 @@ impl Project {
         self.directory.join(name)
     }
 
+    pub fn uri(&self, name: &str) -> Url {
+        Url::from_file_path(self.path(name)).unwrap()
+    }
+
     pub fn write(&self, name: &str, text: &str) {
         let path = self.path(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
+    }
+
+    pub fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.path(name)).unwrap()
     }
 }
 
@@ -132,6 +142,18 @@ impl TestServer {
         self.call(message).await;
     }
 
+    /// Records what the server publishes on its own during `duration`.
+    pub async fn listen(&mut self, duration: Duration) {
+        let sleep = tokio::time::sleep(duration);
+        tokio::pin!(sleep);
+        loop {
+            tokio::select! {
+                () = &mut sleep => break,
+                Some(sent) = self.socket.next() => self.record(sent),
+            }
+        }
+    }
+
     /// Opens the file at `path` with the text it has on disk.
     pub async fn open(&mut self, path: &Path) -> Url {
         let uri = Url::from_file_path(path).unwrap();
@@ -146,6 +168,34 @@ impl TestServer {
             text_document: TextDocumentItem::new(uri.clone(), "xur".into(), 1, text.into()),
         })
         .await;
+    }
+
+    /// Replaces the text of the open file `uri`.
+    pub async fn change(&mut self, uri: &Url, version: i32, text: &str) {
+        self.notify::<notification::DidChangeTextDocument>(DidChangeTextDocumentParams {
+            text_document: VersionedTextDocumentIdentifier::new(uri.clone(), version),
+            content_changes: vec![TextDocumentContentChangeEvent {
+                range: None,
+                range_length: None,
+                text: text.into(),
+            }],
+        })
+        .await;
+    }
+
+    pub async fn close(&mut self, uri: &Url) {
+        self.notify::<notification::DidCloseTextDocument>(DidCloseTextDocumentParams {
+            text_document: TextDocumentIdentifier::new(uri.clone()),
+        })
+        .await;
+    }
+
+    /// The messages of the diagnostics `uri` has now.
+    pub fn messages(&self, uri: &Url) -> Vec<String> {
+        self.diagnostics
+            .get(uri)
+            .map(|diagnostics| diagnostics.iter().map(|d| d.message.clone()).collect())
+            .unwrap_or_default()
     }
 
     /// The labels offered when completing at `position` of `uri`.

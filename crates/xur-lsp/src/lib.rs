@@ -1,4 +1,9 @@
 //! The Xur language server, run by `xur lsp`.
+//!
+//! The open files are kept in a [`Workspace`], which decides the program
+//! each is analysed in. Analysis runs off the async threads, a short pause
+//! after the last edit; a request waits for the analysis of the text it
+//! was sent against, so its positions mean what the editor meant.
 
 mod completion;
 mod diagnostics;
@@ -7,23 +12,23 @@ mod hover;
 mod inlay;
 mod state;
 mod util;
+mod workspace;
 
-use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
-use tower_lsp::{Client, LanguageServer, LspService, Server};
-
-use xur_resolve::{ParseCache, Program};
-use xur_span::OverlayFileLoader;
+use tower_lsp::{Client, ClientSocket, LanguageServer, LspService, Server};
 
 use completion::{completions, line_prefix};
-use diagnostics::group_diagnostics;
 use goto::definition_at;
 use state::AnalysisState;
-use util::*;
+use workspace::Workspace;
+
+/// How long after an edit its analysis starts, unless another edit or a
+/// request comes first: typing a word is one analysis, not one per key.
+const EDIT_PAUSE: Duration = Duration::from_millis(150);
 
 pub fn run() -> anyhow::Result<()> {
     tokio::runtime::Builder::new_multi_thread()
@@ -39,119 +44,98 @@ pub fn run() -> anyhow::Result<()> {
 }
 
 /// The server, and the socket it sends its notifications to the client on.
-fn service() -> (LspService<Backend>, tower_lsp::ClientSocket) {
+fn service() -> (LspService<Backend>, ClientSocket) {
     LspService::new(|client| Backend {
-        client,
-        documents: Mutex::new(HashMap::new()),
-        state: Mutex::new(None),
+        shared: Arc::new(Shared {
+            client,
+            workspace: Mutex::new(Workspace::new()),
+            analysing: tokio::sync::Mutex::new(()),
+        }),
     })
 }
 
 struct Backend {
-    client: Client,
-    documents: Mutex<HashMap<Url, String>>,
-    state: Mutex<Option<AnalysisState>>,
+    shared: Arc<Shared>,
 }
 
-impl Backend {
-    async fn recompile(&self, changed_uri: &Url) {
-        let root = self.find_root(changed_uri);
-        let Some(root) = root else { return };
+/// What the request handlers and the analyses started after an edit share.
+struct Shared {
+    client: Client,
+    workspace: Mutex<Workspace>,
+    /// Held while the analyses are brought up to date and their
+    /// diagnostics published, so that happens for one revision at a time,
+    /// in order.
+    analysing: tokio::sync::Mutex<()>,
+}
 
-        let overrides: HashMap<PathBuf, String> = {
-            let docs = self.documents.lock().unwrap();
-            docs.iter()
-                .filter_map(|(uri, src)| Some((uri_to_path(uri)?, src.clone())))
-                .collect()
-        };
+impl Shared {
+    fn workspace(&self) -> MutexGuard<'_, Workspace> {
+        // The workspace is left consistent by every method, whatever
+        // panicked while the lock was held.
+        self.workspace
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 
-        match load(&root, overrides) {
-            Ok((program, mut diags, registry)) => {
-                let mut state = AnalysisState::new(program, registry);
-                diags.extend(state.type_diagnostics());
-                let grouped = group_diagnostics(&state.program.krate.source_map, &diags);
-                let mut new_uris = HashSet::new();
-
-                for (uri, file_diags) in &grouped {
-                    new_uris.insert(uri.clone());
-                    self.client
-                        .publish_diagnostics(uri.clone(), file_diags.clone(), None)
-                        .await;
+    /// Brings the analyses up to date with the open files and publishes
+    /// the diagnostics that changed. Returns once they are current.
+    async fn analyse(&self) {
+        let _analysing = self.analysing.lock().await;
+        loop {
+            let Some(snapshot) = self.workspace().outdated() else {
+                return;
+            };
+            let analysed = match tokio::task::spawn_blocking(|| snapshot.analyse()).await {
+                Ok(analysed) => analysed,
+                Err(error) => {
+                    let message = format!("analysis failed: {error}");
+                    self.client.log_message(MessageType::ERROR, message).await;
+                    return;
                 }
-
-                let prev = self.state.lock().unwrap().take();
-                if let Some(prev) = prev {
-                    for uri in &prev.diagnosed_uris {
-                        if !new_uris.contains(uri) {
-                            self.client
-                                .publish_diagnostics(uri.clone(), Vec::new(), None)
-                                .await;
-                        }
-                    }
-                }
-
-                state.diagnosed_uris = new_uris;
-                *self.state.lock().unwrap() = Some(state);
-            }
-            Err(e) => {
-                let diag = Diagnostic {
-                    message: format!("failed to load: {e}"),
-                    severity: Some(DiagnosticSeverity::ERROR),
-                    ..Default::default()
-                };
+            };
+            let changed = self.workspace().store(analysed);
+            for (uri, diagnostics) in changed {
                 self.client
-                    .publish_diagnostics(changed_uri.clone(), vec![diag], None)
+                    .publish_diagnostics(uri, diagnostics, None)
                     .await;
             }
         }
     }
 
-    fn find_root(&self, changed_uri: &Url) -> Option<PathBuf> {
-        uri_to_path(changed_uri)
-    }
-
-    /// An analysis of the open files with `uri` reading `text` instead.
-    fn analyze_with(&self, uri: &Url, text: String) -> Option<AnalysisState> {
-        let root = self.find_root(uri)?;
-        let mut overrides: HashMap<PathBuf, String> = {
-            let docs = self.documents.lock().unwrap();
-            docs.iter()
-                .filter_map(|(uri, src)| Some((uri_to_path(uri)?, src.clone())))
-                .collect()
-        };
-        overrides.insert(uri_to_path(uri)?, text);
-        let (program, _, registry) = load(&root, overrides).ok()?;
-        Some(AnalysisState::new(program, registry))
-    }
-
-    /// Completions for the member being typed after `expr.` at `pos`, if
-    /// that is what is being typed.
-    fn member_completions(&self, uri: &Url, pos: Position) -> Option<Vec<CompletionItem>> {
-        let src = self.documents.lock().unwrap().get(uri)?.clone();
-        let offset = text_offset(&src, pos)?;
-        completion::complete_member(&src, offset, uri, |text| self.analyze_with(uri, text))
+    /// The up-to-date analysis of the program the file `uri` is in.
+    async fn analysis(&self, uri: &Url) -> Option<Arc<AnalysisState>> {
+        self.analyse().await;
+        self.workspace().analysis_for(uri)
     }
 }
 
-/// Loads and resolves the program rooted at `root`, reading the files in
-/// `overrides` from there rather than from disk.
-fn load(
-    root: &std::path::Path,
-    overrides: HashMap<PathBuf, String>,
-) -> std::io::Result<(Program, Vec<xur_errors::Diag>, Arc<xur_runtime::Registry>)> {
-    let loader = Box::new(OverlayFileLoader::new(overrides));
-    let registry = Arc::new(crate::state::registry());
-    let natives = Box::new(Arc::clone(&registry));
-    // The prelude is the same on every reload: parse it once.
-    static PARSED_PRELUDE: LazyLock<ParseCache> = LazyLock::new(ParseCache::new);
-    let (program, diags) = Program::load_with_cache(
-        root,
-        loader,
-        natives,
-        Some(xur_std::PRELUDE),
-        &PARSED_PRELUDE,
-    )?;
-    Ok((program, diags, registry))
+impl Backend {
+    /// Completions for the member being typed after `expr.` at `position`,
+    /// if that is what is being typed.
+    async fn member_completions(
+        &self,
+        state: &AnalysisState,
+        uri: &Url,
+        position: Position,
+    ) -> Option<Vec<CompletionItem>> {
+        let file = state.file(uri)?;
+        let offset = state.offset(uri, position)? - file.start;
+        let text: &str = &file.src;
+        let start = completion::member_start(text, offset)?;
+        for patched in completion::member_placeholder_texts(text, start, offset) {
+            let speculation = self.shared.workspace().analysis_with(uri, patched)?;
+            let uri = uri.clone();
+            let items = tokio::task::spawn_blocking(move || {
+                let state = speculation.analyse()?;
+                let file = state.file(&uri)?;
+                completion::member_completions(&state, file.start + start)
+            });
+            if let Ok(Some(items)) = items.await {
+                return Some(items);
+            }
+        }
+        None
+    }
 }
 
 #[tower_lsp::async_trait]
@@ -180,98 +164,91 @@ impl LanguageServer for Backend {
     }
 
     async fn initialized(&self, _: InitializedParams) {
-        self.client
+        self.shared
+            .client
             .log_message(MessageType::INFO, "xur language server ready")
             .await;
     }
 
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
-        let uri = params.text_document.uri.clone();
-        self.documents
-            .lock()
-            .unwrap()
-            .insert(uri.clone(), params.text_document.text);
-        self.recompile(&uri).await;
+        let document = params.text_document;
+        self.shared.workspace().open(document.uri, document.text);
+        self.shared.analyse().await;
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
-        let uri = params.text_document.uri.clone();
-        if let Some(change) = params.content_changes.into_iter().last() {
-            self.documents
-                .lock()
-                .unwrap()
-                .insert(uri.clone(), change.text);
-        }
-        self.recompile(&uri).await;
+        let Some(change) = params.content_changes.into_iter().next_back() else {
+            return;
+        };
+        let revision = {
+            let mut workspace = self.shared.workspace();
+            workspace.change(&params.text_document.uri, change.text);
+            workspace.revision()
+        };
+        let shared = Arc::clone(&self.shared);
+        tokio::spawn(async move {
+            tokio::time::sleep(EDIT_PAUSE).await;
+            // A later edit starts its own; a request has done it already.
+            if shared.workspace().revision() == revision {
+                shared.analyse().await;
+            }
+        });
     }
 
     async fn did_save(&self, params: DidSaveTextDocumentParams) {
-        self.recompile(&params.text_document.uri).await;
+        self.shared.workspace().saved(&params.text_document.uri);
+        self.shared.analyse().await;
     }
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
-        self.documents
-            .lock()
-            .unwrap()
-            .remove(&params.text_document.uri);
+        self.shared.workspace().close(&params.text_document.uri);
+        self.shared.analyse().await;
     }
 
     async fn goto_definition(
         &self,
         params: GotoDefinitionParams,
     ) -> Result<Option<GotoDefinitionResponse>> {
-        let state = self.state.lock().unwrap();
-        let Some(state) = state.as_ref() else {
-            return Ok(None);
-        };
-        let program = &state.program;
-        let sm = &program.krate.source_map;
-
         let uri = &params.text_document_position_params.text_document.uri;
-        let pos = params.text_document_position_params.position;
-
-        let Some(offset) = uri_position_to_offset(sm, uri, pos) else {
+        let position = params.text_document_position_params.position;
+        let Some(state) = self.shared.analysis(uri).await else {
             return Ok(None);
         };
-        Ok(definition_at(program, offset).map(GotoDefinitionResponse::Scalar))
+        let Some(offset) = state.offset(uri, position) else {
+            return Ok(None);
+        };
+        Ok(definition_at(&state, offset).map(GotoDefinitionResponse::Scalar))
     }
 
     async fn hover(&self, params: HoverParams) -> Result<Option<Hover>> {
-        let state = self.state.lock().unwrap();
-        let Some(state) = state.as_ref() else {
-            return Ok(None);
-        };
-        let sm = &state.program.krate.source_map;
         let uri = &params.text_document_position_params.text_document.uri;
-        let pos = params.text_document_position_params.position;
-        let Some(offset) = uri_position_to_offset(sm, uri, pos) else {
+        let position = params.text_document_position_params.position;
+        let Some(state) = self.shared.analysis(uri).await else {
             return Ok(None);
         };
-        Ok(hover::hover_at(state, offset).map(|(value, span)| Hover {
+        let Some(offset) = state.offset(uri, position) else {
+            return Ok(None);
+        };
+        Ok(hover::hover_at(&state, offset).map(|(value, span)| Hover {
             contents: HoverContents::Markup(MarkupContent {
                 kind: MarkupKind::Markdown,
                 value,
             }),
-            range: Some(span_to_range(sm, span).1),
+            range: Some(state.range(span)),
         }))
     }
 
     async fn references(&self, params: ReferenceParams) -> Result<Option<Vec<Location>>> {
-        let state = self.state.lock().unwrap();
-        let Some(state) = state.as_ref() else {
+        let uri = &params.text_document_position.text_document.uri;
+        let position = params.text_document_position.position;
+        let Some(state) = self.shared.analysis(uri).await else {
             return Ok(None);
         };
-        let program = &state.program;
-        let sm = &program.krate.source_map;
-
-        let uri = &params.text_document_position.text_document.uri;
-        let pos = params.text_document_position.position;
-
-        let Some(offset) = uri_position_to_offset(sm, uri, pos) else {
+        let Some(offset) = state.offset(uri, position) else {
             return Ok(None);
         };
         Ok(goto::references(
-            program,
+            &state,
             offset,
             params.context.include_declaration,
         ))
@@ -279,32 +256,27 @@ impl LanguageServer for Backend {
 
     async fn completion(&self, params: CompletionParams) -> Result<Option<CompletionResponse>> {
         let uri = &params.text_document_position.text_document.uri;
-        let pos = params.text_document_position.position;
-        if let Some(items) = self.member_completions(uri, pos) {
-            return Ok(Some(CompletionResponse::Array(items)));
-        }
-
-        let state = self.state.lock().unwrap();
-        let Some(state) = state.as_ref() else {
+        let position = params.text_document_position.position;
+        let Some(state) = self.shared.analysis(uri).await else {
             return Ok(None);
         };
-        let program = &state.program;
-
-        let prefix = {
-            let docs = self.documents.lock().unwrap();
-            docs.get(uri).and_then(|src| line_prefix(src, pos))
-        };
-
-        let items = completions(program, uri, prefix.as_deref());
+        if let Some(items) = self.member_completions(&state, uri, position).await {
+            return Ok(Some(CompletionResponse::Array(items)));
+        }
+        let prefix = state.file(uri).and_then(|file| {
+            let offset = state.offset(uri, position)?;
+            Some(line_prefix(file, offset))
+        });
+        let items = completions(&state.program, uri, prefix);
         Ok(Some(CompletionResponse::Array(items)))
     }
 
     async fn inlay_hint(&self, params: InlayHintParams) -> Result<Option<Vec<InlayHint>>> {
-        let state = self.state.lock().unwrap();
-        let Some(state) = state.as_ref() else {
+        let uri = &params.text_document.uri;
+        let Some(state) = self.shared.analysis(uri).await else {
             return Ok(None);
         };
-        Ok(inlay::inlay_hints(state, &params.text_document.uri))
+        Ok(inlay::inlay_hints(&state, uri))
     }
 
     async fn shutdown(&self) -> Result<()> {
