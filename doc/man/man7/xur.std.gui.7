@@ -148,16 +148,22 @@ must be unique among grids in the window.
 Ends the current row of a
 .BR grid .
 .TP
-.B scroll(id: str, max_height: f64, body: fn(Ui) -> T) -> T
-A vertical scroll area.
-.I id
-and
+.B scroll(max_height: f64, body: fn(Ui) -> T) -> T
+A vertical scroll area at most
 .I max_height
-are optional: give an
+points tall.
+.TP
+.B scroll_with_id(id: str, max_height: f64, body: fn(Ui) -> T) -> T
+The same, with an
 .I id
-when there is more than one scroll area, and
-.I max_height
-to limit its height in points.
+that tells apart scroll areas of one parent, which would otherwise share
+their scroll position.
+.TP
+.B group(body: fn(Ui) -> T) -> T
+A framed box around the widgets
+.I body
+adds, to set related controls apart from their neighbours.
+It takes the full width on offer, so boxes stacked in a column line up.
 .TP
 .B hover_text(tip: str, body: fn(Ui) -> T) -> T
 Groups the widgets
@@ -186,6 +192,48 @@ feature.
 .TP
 .B image(tex: Texture, width: f64, height: f64) -> ()
 Draws a texture at the given size in points.
+.SH WINDOW BUILDER
+.B gui::Window::new(title: str) -> Window
+starts a description of a window for
+.BR Ctx.show .
+Each method returns the builder, so calls chain.
+.TP
+.B position(x: f64, y: f64) -> Window
+Where the window first appears; the user can move it afterwards.
+.TP
+.B fixed_position(x: f64, y: f64) -> Window
+Where the window stays.
+.TP
+.B anchor(anchor: Anchor, offset_x: f64, offset_y: f64) -> Window
+Pins the window to a part of the screen, offset by the given points:
+.BR Anchor::TopLeft ", " Top ", " TopRight ", " Left ", " Center ", " Right ,
+.BR BottomLeft ", " Bottom
+or
+.BR BottomRight .
+.TP
+.B size(width: f64, height: f64) -> Window
+The window's initial size; the user can resize it.
+.TP
+.B fixed_size(width: f64, height: f64) -> Window
+The size the window keeps.
+.TP
+.B resizable(enabled: bool) -> Window
+.TQ
+.B collapsible(enabled: bool) -> Window
+.TQ
+.B movable(enabled: bool) -> Window
+.TQ
+.B title_bar(enabled: bool) -> Window
+Whether the user can resize, collapse or move the window, and whether it has a
+title bar.
+.TP
+.B open(is_open: Cell) -> Window
+Gives the window a close button tied to a
+.B cell
+holding a bool: the window is drawn only while it is
+.BR true ,
+and closing the window sets it to
+.BR false .
 .SH CTX METHODS
 .TP
 .B window(title: str, body: fn(Ui) -> T) -> Option<T>
@@ -207,6 +255,23 @@ Like
 but at most
 .I width
 points wide.
+.TP
+.B show(window: Window, body: fn(Ui) -> T) -> Option<T>
+Draws a window described by a
+.B Window
+builder (see
+.BR "WINDOW BUILDER" ):
+placed, sized, and closable.
+.B None
+when the window is collapsed or closed, or
+.I body
+failed.
+.TP
+.B area(name: str, x: f64, y: f64, body: fn(Ui) -> T) -> Option<T>
+Widgets with no window around them, at a fixed position in points.
+Text in an area keeps to one line and the area grows to fit it.
+.I name
+tells areas apart.
 .TP
 .B load_texture_rgba(name: str, width: i64, height: i64, rgba: bytes) -> Result<Texture, str>
 Uploads

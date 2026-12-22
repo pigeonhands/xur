@@ -22,6 +22,7 @@ const MODULE_FEATURES: &[(&str, &str)] = &[
     ("std::http", "http-api"),
     ("std::json", "json"),
     ("std::log", "log"),
+    ("std::native", "native"),
     ("std::net", "net"),
     ("std::process", "process"),
     ("std::ptr", "ptr"),
@@ -63,6 +64,7 @@ mod tests {
             module_feature("std::re::dotnet::deob"),
             Some("re-dotnet-deob")
         );
+        assert_eq!(module_feature("std::native"), Some("native"));
         assert_eq!(module_feature("std::fmt"), None);
         assert_eq!(module_feature("std::fsx"), None);
     }
