@@ -691,10 +691,13 @@ For an enum, the instance field
 whose type is the enum's underlying type.
 .TP
 .B add_method(method: MethodEntry) -> MethodEntry
-Add a copy of
+Add
 .I method
-to this type and return the added method (the one to pass to
+to this type and return it (the one to pass to
 .BR Module.set_entry_point() ).
+A method that belongs to no type yet is added itself, so later edits through
+either handle reach the type's method; one that already belongs to a type is
+added as a copy.
 .TP
 .B add_field(name: str, ty: TypeSigDef) -> FieldEntry
 Add a public instance field of type
@@ -908,7 +911,11 @@ instructions (an emitter's
 .BR finish() )
 before
 .IR index ;
-its locals are added to this body's. Branches keep their targets.
+its locals are added to this body's and its own local accesses moved to them,
+its branches still reach its own instructions, and its exception handlers come
+along.
+Branches of this body keep their targets.
+An error when the two bodies have more than 65534 locals together.
 .TP
 .B remove(index: i64, count: i64 = 1)
 Removes instructions; branches to them go to the next one.

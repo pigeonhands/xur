@@ -87,12 +87,23 @@ pub(super) fn register_type_def_methods(dotnet: &mut ModuleBuilder<'_>) {
                 t.0.get().enum_underlying_field().map(DotnetField)
             },
         )
+        // Adds `method` to the type and returns its handle. A method that
+        // belongs to no type yet is added itself, so the handle passed in and
+        // the one returned name the same method; one that already has a
+        // declaring type is added as a copy (a method listed by two types
+        // can't be written).
         .named_method(
             "add_method",
             &["method"],
             |t: &DotnetTypeDef, method: DotnetMethodEntry| -> DotnetMethodEntry {
-                let m_inner = method.0.get().clone();
-                DotnetMethodEntry(TypeDef::add_method(&t.0, m_inner))
+                let has_declaring_type = method.0.get().declaring_type.upgrade().is_some();
+                if has_declaring_type {
+                    let copy = method.0.get().clone();
+                    return DotnetMethodEntry(TypeDef::add_method(&t.0, copy));
+                }
+                method.0.get_mut().declaring_type = t.0.downgrade();
+                t.0.get_mut().methods.push(method.0.clone());
+                method
             },
         )
         .named_method(

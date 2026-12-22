@@ -174,6 +174,48 @@ fn host() -> dotnet::MethodBody {
 "#;
 
 #[test]
+fn inserted_code_keeps_its_own_locals_and_branch_targets() {
+    let printed = common::output(&format!(
+        r#"use std::io;
+use std::re::dotnet;
+{INSERTED_BODY}
+fn main() -> Result<()> {{
+    let body = host();
+    body.insert(2, snippet())?;
+    for i in body.list() {{
+        let local = match i.local {{ Some(used) => used.slot, None => -1 }};
+        io::println("{{}} local={{}} target={{}}", i.opcode, local, i.target);
+    }}
+    Ok(())
+}}"#
+    ));
+    let lines: Vec<&str> = printed.lines().collect();
+    assert_eq!(lines.len(), 5, "{printed}");
+    // The host's own local is still local 0.
+    assert!(lines[0].contains("local=0 "), "{printed}");
+    // The inserted load reads the inserted local, now local 1.
+    assert!(lines[2].contains("local=1 "), "{printed}");
+    // The inserted branch still goes to the inserted load (offset 2).
+    assert!(lines[3].ends_with("target=Some(2)"), "{printed}");
+}
+
+#[test]
+fn removing_or_replacing_past_the_end_is_an_err() {
+    let printed = common::output(&format!(
+        r#"use std::io;
+use std::re::dotnet;
+{INSERTED_BODY}
+fn main() {{
+    let body = host();
+    io::println("{{}}", body.remove(1, 9223372036854775807).is_err());
+    io::println("{{}}", body.replace(1, 9223372036854775807, snippet()).is_err());
+    io::println("{{}}", body.size());
+}}"#
+    ));
+    assert_eq!(printed, "true\ntrue\n3\n");
+}
+
+#[test]
 fn a_body_disassembles_and_opcodes_are_found_by_mnemonic() {
     let printed = common::output(&format!(
         r#"use std::io;
@@ -189,5 +231,39 @@ fn main() {{
         printed,
         ".maxstack 0\n.locals init (\n    [0] int64\n)\nIL_0000: ldloc.0\nIL_0001: brtrue IL_0000\n\
          Some(OpCode::Ldc_I4_S) None\ntrue\n"
+    );
+}
+
+#[test]
+fn the_handle_given_to_add_method_is_the_added_method() {
+    let printed = common::output(
+        r#"use std::io;
+use std::re::dotnet;
+fn body(value: i64) -> dotnet::MethodBody {
+    let e = dotnet::il::emitter();
+    e.ldc_i4(value);
+    e.ret();
+    e.finish()
+}
+fn main() {
+    let sig = dotnet::sig;
+    let module = dotnet::new("App", "dll");
+    let first = dotnet::static_class(module, "App", "First");
+    let second = dotnet::static_class(module, "App", "Second");
+    let method = dotnet::public_static_method("Get", sig::method_static(sig::int32(), []), body(1));
+    let added = first.add_method(method);
+    // An edit through the handle that was passed in reaches the type's method.
+    method.set_body(body(2));
+    io::println("{}", added.body().unwrap().instructions());
+    // Adding it to a second type adds a copy: the first type keeps its own.
+    let copy = second.add_method(method);
+    copy.set_body(body(3));
+    io::println("{}", first.methods()[0].body().unwrap().instructions());
+    io::println("{} {}", first.methods().len(), second.methods().len());
+}"#,
+    );
+    assert_eq!(
+        printed,
+        "[\"IL_0000: ldc.i4.2\", \"IL_0001: ret\"]\n[\"IL_0000: ldc.i4.2\", \"IL_0001: ret\"]\n1 1\n"
     );
 }

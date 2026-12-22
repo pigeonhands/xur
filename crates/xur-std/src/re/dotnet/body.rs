@@ -234,25 +234,79 @@ pub(super) fn info(
     })
 }
 
-/// `other`'s instructions, ready to go into `body`: its locals are appended
-/// to `body`'s and its local operands moved past them.
-fn take_instructions(
+/// The most locals a body can declare.
+const MAX_LOCALS: usize = 65534;
+
+/// Puts `other`'s code into `body` before instruction `index` and returns how
+/// many instructions that added. The inserted code keeps its meaning: its
+/// locals are appended to `body`'s and its local operands moved past them,
+/// its branches still reach its own instructions, and its exception handlers
+/// come along, listed before `body`'s (they are innermost, wherever they
+/// land). `body` is left untouched when the two have too many locals
+/// together.
+fn insert_body(
     body: &mut hao::dotnet::il::MethodBody,
+    index: usize,
     other: &hao::dotnet::il::MethodBody,
-) -> Vec<Instruction> {
-    let base = body.locals.len() as u16;
-    body.locals.extend(other.locals.iter().cloned());
-    other
-        .instructions
-        .iter()
-        .cloned()
-        .map(|mut i| {
-            if let Operand::Local(n) = &mut i.operand {
-                *n += base;
-            }
-            i
-        })
-        .collect()
+) -> Result<usize, String> {
+    let local_base = body.locals.len();
+    if local_base + other.locals.len() > MAX_LOCALS {
+        return Err(format!(
+            "the two bodies have {} locals together, and a body can declare at most {MAX_LOCALS}",
+            local_base + other.locals.len()
+        ));
+    }
+    // Checked above: every index below fits in 16 bits.
+    let moved_local = |local: u16| (local_base + usize::from(local)) as u16;
+    let moved_label = |label: &mut Label| label.0 += index;
+
+    let mut added = other.clone();
+    for instruction in &mut added.instructions {
+        // A local access is rebuilt in its shortest form for the moved
+        // index: `ldloc.0` names its local in the opcode, not an operand.
+        if let Some((access, local)) = instruction.local_access() {
+            let local = moved_local(local);
+            *instruction = match access {
+                SlotAccess::Load => Instruction::ldloc(local),
+                SlotAccess::Store => Instruction::stloc(local),
+                SlotAccess::Address => Instruction::ldloca(local),
+            };
+            continue;
+        }
+        match &mut instruction.operand {
+            Operand::Target(target) => moved_label(target),
+            Operand::Switch(targets) => targets.iter_mut().for_each(moved_label),
+            Operand::None
+            | Operand::Int32(_)
+            | Operand::Int64(_)
+            | Operand::Float32(_)
+            | Operand::Float64(_)
+            | Operand::Local(_)
+            | Operand::Arg(_)
+            | Operand::Token(_)
+            | Operand::String(_)
+            | Operand::RawString(_)
+            | Operand::Sig(_) => {}
+        }
+    }
+    for handler in &mut added.exception_handlers {
+        moved_label(&mut handler.try_start);
+        moved_label(&mut handler.try_end);
+        moved_label(&mut handler.handler_start);
+        moved_label(&mut handler.handler_end);
+        match &mut handler.kind {
+            HandlerKind::Filter(filter_start) => moved_label(filter_start),
+            HandlerKind::Catch(_) | HandlerKind::Finally | HandlerKind::Fault => {}
+        }
+    }
+
+    let count = added.instructions.len();
+    body.locals.extend(added.locals);
+    body.init_locals |= other.init_locals;
+    body.insert(index, added.instructions);
+    body.exception_handlers
+        .splice(0..0, added.exception_handlers);
+    Ok(count)
 }
 
 /// Whether `instr` calls (or `newobj`s) the well-known method `m`.
@@ -421,8 +475,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                     .ok()
                     .filter(|&i| i <= b.0.instructions.len())
                     .ok_or_else(|| format!("no instruction {index} to insert before"))?;
-                let added = take_instructions(&mut b.0, &other.0);
-                b.0.insert(index, added);
+                insert_body(&mut b.0, index, &other.0)?;
                 Ok(())
             },
         )
@@ -437,8 +490,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                     .ok()
                     .filter(|&i| i < b.0.instructions.len())
                     .ok_or_else(|| format!("no instruction {index} to insert after"))?;
-                let added = take_instructions(&mut b.0, &other.0);
-                b.0.insert_after(index, added);
+                insert_body(&mut b.0, index + 1, &other.0)?;
                 Ok(())
             },
         )
@@ -472,10 +524,9 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                     .ok()
                     .filter(|&i| i + count <= b.0.instructions.len())
                     .ok_or_else(|| format!("no {count} instruction(s) at {index}"))?;
-                let added = take_instructions(&mut b.0, &other.0);
-                b.0.insert(at, added.clone());
+                let added = insert_body(&mut b.0, at, &other.0)?;
                 for _ in 0..count {
-                    b.0.remove(at + added.len());
+                    b.0.remove(at + added);
                 }
                 Ok(())
             },
@@ -525,5 +576,82 @@ pub(super) fn well_known_method_name(m: AnyWellKnownMethod) -> String {
         format!("{ty}::{}", m.method_name())
     } else {
         format!("{ns}.{ty}::{}", m.method_name())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hao::dotnet::il::{Emitter, HandlerKind, Label, OpCode, Operand, SlotAccess};
+    use hao::dotnet::signature::TypeSig;
+
+    use super::insert_body;
+
+    #[test]
+    fn an_inserted_body_brings_its_exception_handlers_and_locals() {
+        let mut host = Emitter::build(|e| {
+            let flag = e.declare_local(TypeSig::INT32);
+            e.try_finally(
+                |e| {
+                    e.ldloc(flag).pop();
+                },
+                |e| {
+                    e.op(OpCode::Nop);
+                },
+            );
+            e.ret();
+        });
+        let host_handler = host.exception_handlers[0].clone();
+        let snippet = Emitter::build(|e| {
+            let total = e.declare_local(TypeSig::INT64);
+            e.try_finally(
+                |e| {
+                    e.ldloc(total).pop();
+                },
+                |e| {
+                    e.op(OpCode::Nop);
+                },
+            );
+        });
+        let snippet_handler = snippet.exception_handlers[0].clone();
+        let snippet_len = snippet.instructions.len();
+
+        // Inside the host's `try`, before its `pop`.
+        assert_eq!(insert_body(&mut host, 1, &snippet), Ok(snippet_len));
+
+        assert_eq!(host.locals, [TypeSig::INT32, TypeSig::INT64]);
+        assert_eq!(
+            host.instructions[1].local_access(),
+            Some((SlotAccess::Load, 1))
+        );
+        // The snippet's handler is listed first (innermost), moved by 1.
+        let [inner, outer] = host.exception_handlers.as_slice() else {
+            panic!("{:?}", host.exception_handlers);
+        };
+        assert_eq!(inner.kind, HandlerKind::Finally);
+        assert_eq!(inner.try_start, Label(snippet_handler.try_start.0 + 1));
+        assert_eq!(inner.handler_end, Label(snippet_handler.handler_end.0 + 1));
+        // The host's handler still covers its own code, around the snippet.
+        assert_eq!(outer.try_start, host_handler.try_start);
+        assert_eq!(outer.try_end, Label(host_handler.try_end.0 + snippet_len));
+        // The snippet's `leave` lands on the host's `pop`, which followed it.
+        let leave = &host.instructions[3];
+        assert_eq!(leave.opcode, OpCode::Leave);
+        assert_eq!(leave.operand, Operand::Target(Label(1 + snippet_len)));
+    }
+
+    #[test]
+    fn too_many_locals_together_is_an_error_that_changes_nothing() {
+        let many = |count: usize| {
+            Emitter::build(|e| {
+                for _ in 0..count {
+                    e.declare_local(TypeSig::INT32);
+                }
+                e.ldloc(0).pop().ret();
+            })
+        };
+        let mut host = many(40_000);
+        let before = host.clone();
+        assert!(insert_body(&mut host, 0, &many(40_000)).is_err());
+        assert_eq!(host, before);
     }
 }
