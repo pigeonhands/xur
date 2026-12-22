@@ -152,7 +152,7 @@ fn draw_pile_cards(ui: gui::Ui, ch: proxies::CardHelper, cat: catalog::CardCatal
     }
     ui.label(fmt::format("{} ({})", label, cards.len()));
     ui.scroll_with_id(label, 200.0, |scroll| {
-        scroll.grid(grid_id, 2, |g| {
+        scroll.grid(grid_id, 3, |g| {
             for card in cards {
                 // Portraits are preloaded from the stable catalog and keyed by
                 // the card's stable id; a combat card maps to it via get_Id.
@@ -166,6 +166,11 @@ fn draw_pile_cards(ui: gui::Ui, ch: proxies::CardHelper, cat: catalog::CardCatal
                     }
                 }
                 g.label(card.title);
+                if card.upgradable {
+                    if g.button("Upgrade") { ch.upgrade(card.obj); }
+                } else {
+                    g.small("max");
+                }
                 g.end_row();
             }
         });
@@ -173,21 +178,26 @@ fn draw_pile_cards(ui: gui::Ui, ch: proxies::CardHelper, cat: catalog::CardCatal
 }
 
 pub fn draw_cards(ui: gui::Ui, game: proxies::GameState, combat: proxies::Combat, ch: proxies::CardHelper, cat: catalog::CardCatalog, state: proxies::UiState) {
-
+    let p = match game.player() { Ok(v) => v, Err(_) => { return; } };
     let pcs = match game.combat_state() { Ok(v) => v, Err(e) => { ui.small(fmt::format("error: {}", e)); return; } };
+
+    // Opens the game's own card-removal picker (same flow as a shop/reward purge).
+    if ui.button("Remove Card") { ch.open_card_removal(p); }
+    ui.small("Upgrade raises a card one level for good (its deck copy too).");
+    ui.separator();
+
+    // Out of combat there are no piles: list the deck itself.
     if pcs.is_null() {
-        ui.small("not in combat");
+        let deck_cards = match ch.pile_cards(ch.deck_pile(p)) { Ok(v) => v, Err(_) => [] };
+        draw_pile_cards(ui, ch, cat, state, deck_cards, "Deck", "deck_grid");
         return;
     }
-    let p = match game.player() { Ok(v) => v, Err(_) => { return; } };
 
     ui.horizontal(|row| {
         if row.button("Draw 1") { combat.draw_cards(p, 1); }
         if row.button("Draw 3") { combat.draw_cards(p, 3); }
         if row.button("Draw 5") { combat.draw_cards(p, 5); }
     });
-    // Opens the game's own card-removal picker (same flow as a shop/reward purge).
-    if ui.button("Remove Card") { ch.open_card_removal(p); }
     ui.separator();
 
     let hand_cards = match ch.pile_cards(combat.hand_pile(pcs)) { Ok(v) => v, Err(_) => [] };

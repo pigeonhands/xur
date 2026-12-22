@@ -77,11 +77,20 @@ pub struct CardHelper {
     get_rm_instance: coreclr::MethodPtr
     get_reward_sync: coreclr::MethodPtr
     do_card_removal: coreclr::MethodPtr
+    // CardCmd.Upgrade(CardModel, CardPreviewStyle), and what it needs around
+    // it: whether a card can still be upgraded, a combat card's copy in the
+    // deck, and the player's deck pile.
+    upgrade_card: coreclr::MethodPtr
+    get_is_upgradable: coreclr::MethodPtr
+    get_deck_version: coreclr::MethodPtr
+    get_deck: coreclr::MethodPtr
 }
 
 pub struct CardInfo {
     pub obj: coreclr::ManagedObject
     pub title: str
+    // False once the card is at its maximum upgrade level.
+    pub upgradable: bool
 }
 
 pub struct RelicHelper {
@@ -657,6 +666,9 @@ impl EnemyStrike {
     }
 }
 
+// CardPreviewStyle.HorizontalLayout: how the game previews an upgraded deck card.
+const CARD_PREVIEW_HORIZONTAL = 1;
+
 impl CardHelper {
     pub fn init(rt: coreclr::Runtime) -> Result<CardHelper> {
         let asm = "sts2";
@@ -670,10 +682,18 @@ impl CardHelper {
         let get_rm_instance = rt.method(asm, rm_t, "get_Instance")?;
         let get_reward_sync = rt.method(asm, rm_t, "get_RewardSynchronizer")?;
         let do_card_removal = rt.method(asm, sync_t, "DoUnsyncedCardRemoval")?;
+        // Upgrade has a one-card and a many-card overload of the same arity.
+        let upgrade_card = rt.find_method_typed(asm, "MegaCrit.Sts2.Core.Commands.CardCmd", "Upgrade", 2, card_t)?;
+        let get_is_upgradable = rt.method(asm, card_t, "get_IsUpgradable")?;
+        let get_deck_version = rt.method(asm, card_t, "get_DeckVersion")?;
+        let get_deck = rt.method(asm, "MegaCrit.Sts2.Core.Entities.Players.Player", "get_Deck")?;
 
         godot::resolve_image_bindings()?;
 
-        Ok(CardHelper { get_title, get_portrait, get_rm_instance, get_reward_sync, do_card_removal })
+        Ok(CardHelper {
+            get_title, get_portrait, get_rm_instance, get_reward_sync, do_card_removal,
+            upgrade_card, get_is_upgradable, get_deck_version, get_deck,
+        })
     }
 
     pub fn card_title(self, card: coreclr::ManagedObject) -> Result<str> {
@@ -697,11 +717,33 @@ impl CardHelper {
             let card = items.deref(16 + i * 8);
             if !card.is_null() {
                 let title = self.card_title(card)?;
-                result.push(CardInfo { obj: card, title: title });
+                let upgradable = (self.get_is_upgradable.call(card) & 0xff) != 0;
+                result.push(CardInfo { obj: card, title: title, upgradable: upgradable });
             }
             i += 1;
         }
         Ok(result)
+    }
+
+    // The player's deck (the cards kept between combats), for `pile_cards`.
+    pub fn deck_pile(self, player: coreclr::ManagedObject) -> Option<coreclr::ManagedObject> {
+        let player = player.non_null()?;
+        self.get_deck.call_ptr(player).non_null()
+    }
+
+    // Upgrades a card one level for good, with the game's own upgrade command.
+    // A card in a combat pile is a copy of one in the deck, so its deck version
+    // is upgraded too; the game shows its upgrade preview for the deck card.
+    // The command itself skips a card that is already at its maximum level.
+    pub fn upgrade(self, card: coreclr::ManagedObject) {
+        if card.is_null() { return; }
+        let upgrade_card = self.upgrade_card;
+        let get_deck_version = self.get_deck_version;
+        godot::dispatch(|| {
+            let deck_card = get_deck_version.call_ptr(card);
+            upgrade_card.call(card, CARD_PREVIEW_HORIZONTAL);
+            if !deck_card.is_null() { upgrade_card.call(deck_card, CARD_PREVIEW_HORIZONTAL); }
+        });
     }
 
     // Opens the game's own card-removal screen (the card picker), the same flow a
