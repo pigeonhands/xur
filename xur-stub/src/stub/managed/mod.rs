@@ -221,37 +221,26 @@ pub(crate) fn safe_call_native_float(ptr: usize, args: &[u64]) -> Result<f64, Ru
 }
 
 /// Calls a void method whose arguments are `int_args` (integer/pointer slots,
-/// e.g. a leading `this`) followed by a single trailing `f32` placed in the
-/// first SSE register — the shape of a float property setter such as
-/// `set_timeScale(float)` or `set_attackSpeed(float)`. The integer-only
-/// [`call_native`] trampolines route everything through GPRs and so cannot pass
-/// a float argument at all; the typed [`CallArgs`] tuples give `f32` its proper
-/// xmm register.
+/// e.g. a leading `this`) followed by a single trailing `f32` — the shape of
+/// a float property setter such as `set_timeScale(float)`. The integer-only
+/// [`call_native`] route cannot pass a float argument at all.
 ///
-/// The call is direct: an exception the method throws is not caught here.
+/// The runtime makes the call: where it has an exception-catching route for
+/// the calling thread, an exception the method throws comes back as an
+/// error; on Mono the call is direct and an exception is not caught.
 #[cfg(all(target_arch = "x86_64", feature = "mono"))]
 pub(crate) fn call_native_void_f32(
     ptr: usize,
     int_args: &[u64],
     value: f32,
 ) -> Result<(), RuntimeError> {
-    use hao_runtime::CallArgs;
+    let rt = RUNTIME
+        .get()
+        .ok_or_else(|| RuntimeError::new("the managed runtime is not initialized"))?;
     // SAFETY: the script vouches that `ptr` is a native-callable method
     // taking these integer or pointer arguments and then one `f32`.
-    unsafe {
-        match int_args.len() {
-            0 => (value,).call::<()>(ptr),
-            1 => (int_args[0], value).call::<()>(ptr),
-            2 => (int_args[0], int_args[1], value).call::<()>(ptr),
-            3 => (int_args[0], int_args[1], int_args[2], value).call::<()>(ptr),
-            _ => {
-                return Err(RuntimeError::new(
-                    "call_void_f: at most 3 leading integer arguments are supported",
-                ));
-            }
-        }
-    }
-    Ok(())
+    unsafe { rt.try_call_void_f32(ptr, int_args, value) }
+        .map_err(|error| RuntimeError::new(error.to_string()))
 }
 
 /// The types a `MethodPtr` call takes as arguments, each passed as 64-bit
