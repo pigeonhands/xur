@@ -98,7 +98,9 @@ pub(super) fn emit_int_cast(
     b.ins().ireduce(tgt.clif(), v128)
 }
 
-/// Emits an integer binary op at the operands' native width `ty`. Arithmetic
+/// Emits an integer binary op at the operands' native width `ty` (`rhs_ty`
+/// is the right operand's own type, which only a shift's count may differ
+/// in). Arithmetic
 /// and bitwise ops wrap at that width (Cranelift's ops on `I8`/`I16`/… do), and
 /// signedness (`ty.is_signed()`) picks `sdiv`/`udiv`, `sshr`/`ushr`, and signed
 /// vs unsigned comparisons. A comparison yields a 0/1 i64.
@@ -109,6 +111,7 @@ pub(super) fn emit_int_binary(
     l: Value,
     r: Value,
     ty: NativeTy,
+    rhs_ty: NativeTy,
 ) -> Value {
     let signed = ty.is_signed();
     match op {
@@ -121,7 +124,7 @@ pub(super) fn emit_int_binary(
         // Trapping/validating ops: a guard raises exactly as the interpreter
         // does, then the arithmetic runs on the safe path.
         BinOpKind::Div | BinOpKind::Rem => emit_div_rem(b, ctx, op, l, r, ty),
-        BinOpKind::Shl | BinOpKind::Shr => emit_shift(b, ctx, op, l, r, ty),
+        BinOpKind::Shl | BinOpKind::Shr => emit_shift(b, ctx, op, l, r, ty, rhs_ty),
         BinOpKind::Eq
         | BinOpKind::Ne
         | BinOpKind::Lt
@@ -281,11 +284,12 @@ pub(super) fn emit_div_rem(
     }
 }
 
-/// Emits a left or right shift at width `ty` with the interpreter's semantics: a
-/// count that doesn't fit in `u32` (negative or too large) raises "invalid
-/// shift amount: {count}"; otherwise the count is masked modulo the operand's
-/// bit width (which Cranelift's shift ops do, matching Rust's `wrapping_shl`).
-/// `>>` is arithmetic (`sshr`) for signed types, logical (`ushr`) for unsigned.
+/// Emits a left or right shift of a value of type `ty` by a count of type
+/// `count_ty`, with the interpreter's semantics: a count that doesn't fit in
+/// `u32` (negative or too large) raises "invalid shift amount: {count}";
+/// otherwise the count is masked modulo the shifted value's bit width (which
+/// Cranelift's shift ops do, matching Rust's `wrapping_shl`). `>>` is
+/// arithmetic (`sshr`) for signed types, logical (`ushr`) for unsigned.
 pub(super) fn emit_shift(
     b: &mut FunctionBuilder,
     ctx: InnerCtx<'_>,
@@ -293,17 +297,12 @@ pub(super) fn emit_shift(
     lhs: Value,
     count: Value,
     ty: NativeTy,
+    count_ty: NativeTy,
 ) -> Value {
-    // Extend the count to i64 (per its signedness) so the `> u32::MAX` guard —
-    // which, as an unsigned compare, also catches negatives — matches
+    // Extend the count to i64 (per its signedness) so the `> u32::MAX` guard,
+    // which as an unsigned compare also catches negatives, matches
     // `IntValue::to_u32` for every width.
-    let count_i64 = if ty.bits() >= 64 {
-        count
-    } else if ty.is_signed() {
-        b.ins().sextend(types::I64, count)
-    } else {
-        b.ins().uextend(types::I64, count)
-    };
+    let count_i64 = extend_to_i64(b, count, count_ty);
     let max_u32 = b.ins().iconst(types::I64, 0xFFFF_FFFF);
     let bad = b.ins().icmp(IntCC::UnsignedGreaterThan, count_i64, max_u32);
     let raise_block = b.create_block();

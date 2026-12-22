@@ -278,3 +278,27 @@ differential!(
     fn f(a: f32, b: f32) -> f32 { a * b + a }
     fn main() { std::io::println("{}", f(0.1 as f32, 3.0 as f32)); }"#
 );
+
+// ---- shifts: the count has its own type ------------------------------------
+
+differential!(
+    a_shift_count_of_another_width_does_not_narrow_the_value,
+    ["f", "g", "h", "k"],
+    "1024 4 -2 1024 1024\n",
+    r#"
+    #[jit(always)]
+    fn f(n: u8) -> i64 { 1 << n }
+    #[jit(always)]
+    fn g(x: u8, n: i64) -> u8 { x << n }
+    #[jit(always)]
+    fn h(x: i8, n: u64) -> i8 { x >> n }
+    #[jit(always)]
+    fn k(n: u8) { 1 << n }
+    fn main() {
+        let ten: u8 = 10;
+        let one: u8 = 1;
+        let low: i8 = -8;
+        let two: u64 = 2;
+        std::io::println("{} {} {} {} {}", f(ten), g(one, 10), h(low, two), k(ten), 1 << ten);
+    }"#
+);

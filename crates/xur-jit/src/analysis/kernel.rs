@@ -14,6 +14,11 @@ pub(super) fn is_comparison(op: BinOpKind) -> bool {
     )
 }
 
+/// Whether `op` is `<<` or `>>`, whose count has a type of its own.
+pub(crate) fn is_shift(op: BinOpKind) -> bool {
+    matches!(op, BinOpKind::Shl | BinOpKind::Shr)
+}
+
 /// Whether `op` is valid on `f64` operands in the kernel. Float `%` lowers to a
 /// helper (there is no native Cranelift `frem`); bitwise/shift ops aren't
 /// defined on floats, so those fall back to the interpreter.

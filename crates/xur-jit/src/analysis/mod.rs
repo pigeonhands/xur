@@ -295,7 +295,9 @@ pub(crate) fn analyze_with_captures(
                         share(lhs.0 as usize, rhs.0 as usize);
                         if !is_comparison(*op) {
                             share(dst.0 as usize, lhs.0 as usize);
-                            share(dst.0 as usize, rhs.0 as usize);
+                            if !is_shift(*op) {
+                                share(dst.0 as usize, rhs.0 as usize);
+                            }
                         }
                     }
                     _ => {}
@@ -323,7 +325,10 @@ pub(crate) fn analyze_with_captures(
                     // integer literal has its operand's type, as when
                     // interpreted (it is untyped until it meets one).
                     let (lt, rt) = (types[lhs.0 as usize], types[rhs.0 as usize]);
-                    if lt != rt {
+                    // A shift's count is an integer of any width beside an
+                    // integer; its type never changes the result's.
+                    let shift_of_integers = is_shift(*op) && lt.is_integer() && rt.is_integer();
+                    if lt != rt && !shift_of_integers {
                         return Err(Reject::MixedOperands {
                             lhs: lt.name(),
                             rhs: rt.name(),

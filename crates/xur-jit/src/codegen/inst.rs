@@ -356,7 +356,7 @@ pub(super) fn translate_inst(
                 let v = if ctx.ty(*lhs).is_float() {
                     emit_float_binary(b, ctx, *op, l, r)
                 } else {
-                    emit_int_binary(b, ctx, *op, l, r, ctx.ty(*lhs))
+                    emit_int_binary(b, ctx, *op, l, r, ctx.ty(*lhs), ctx.ty(*rhs))
                 };
                 b.def_var(vars[dst.0 as usize], v);
             }

@@ -176,14 +176,20 @@ pub(super) fn register_types(
                                 changed = true;
                             }
                         }
-                        // Operands always share a type.
-                        equate!(lhs.0 as usize, rhs.0 as usize);
+                        // Operands share a type, except a shift's: its
+                        // count has its own, and the result the type of the
+                        // value shifted.
+                        if !is_shift(*op) {
+                            equate!(lhs.0 as usize, rhs.0 as usize);
+                        }
                         if is_comparison(*op) {
                             unify!(dst.0 as usize, NativeTy::Bool);
                         } else {
                             // Arithmetic/bitwise: result shares the operand type.
                             equate!(dst.0 as usize, lhs.0 as usize);
-                            equate!(dst.0 as usize, rhs.0 as usize);
+                            if !is_shift(*op) {
+                                equate!(dst.0 as usize, rhs.0 as usize);
+                            }
                         }
                     }
                     // A call's result takes the callee's declared return native

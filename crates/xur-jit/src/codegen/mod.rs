@@ -565,7 +565,7 @@ pub(crate) fn build_inner(
                         if ctx.ty(lhs).is_float() {
                             emit_float_binary(&mut b, ctx, op, l, r)
                         } else {
-                            emit_int_binary(&mut b, ctx, op, l, r, ctx.ty(lhs))
+                            emit_int_binary(&mut b, ctx, op, l, r, ctx.ty(lhs), ctx.ty(rhs))
                         }
                     };
                     b.ins().brif(
