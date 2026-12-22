@@ -56,8 +56,8 @@ pub enum Ty {
     /// types: any value, like `Unknown`, except that the list passes for no
     /// `[T]` but `[_]`.
     Untyped,
-    /// An inference variable. Never in a finished [`TypeckResults`]
-    /// (crate::TypeckResults).
+    /// An inference variable. Never in a finished
+    /// [`TypeckResults`](crate::TypeckResults).
     Var(TyVid),
 }
 

@@ -1,4 +1,4 @@
-//! Turning literal tokens into values, like rustc's `LitKind::from_token_lit`.
+//! Turning literal tokens into values.
 //!
 //! A literal that fails to decode is reported here and becomes
 //! [`LitKind::Err`], so parsing carries on as if it were valid.

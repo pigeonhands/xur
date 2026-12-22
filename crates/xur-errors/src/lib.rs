@@ -26,3 +26,8 @@ mod emitter;
 
 pub use diag::{Diag, Label, Level};
 pub use emitter::Emitter;
+
+/// Compiles the examples of the README as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;

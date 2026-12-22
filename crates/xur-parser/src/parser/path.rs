@@ -3,8 +3,7 @@ use xur_ast::{GenericArgs, Path, PathSegment};
 use super::{PResult, Parser};
 use crate::token::TokenKind;
 
-/// Where a path appears, which decides how generic arguments are written
-/// (rustc's `PathStyle`).
+/// Where a path appears, which decides how generic arguments are written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathStyle {
     /// In expressions and patterns, generic arguments need the turbofish,

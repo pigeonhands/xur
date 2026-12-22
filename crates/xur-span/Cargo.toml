@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Source map, spans and interned symbols for the Xur language"
+readme = "README.md"
 
 [lib]
 name = "xur_span"

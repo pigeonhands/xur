@@ -66,3 +66,8 @@ pub use error::{LexError, LexErrorKind};
 pub use lexer::Lexer;
 pub use parser::{PResult, Parser, PathStyle, parse_file, parse_items};
 pub use token::{Keyword, Token, TokenKind};
+
+/// Compiles the examples of the README as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;

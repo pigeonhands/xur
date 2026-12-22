@@ -4,8 +4,7 @@ use std::fmt;
 
 use crate::token::TokenKind;
 
-/// One thing the parser checked for at the current position, as in
-/// rustc's `TokenType`.
+/// One thing the parser checked for at the current position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Expected {
     /// A specific token, e.g. `;` or the keyword `fn`.
@@ -54,7 +53,7 @@ pub(super) fn alternatives(expected: &[Expected]) -> Vec<String> {
     tokens
 }
 
-/// Joins alternatives as rustc does: "`a`", "one of `a` or `b`",
+/// Joins alternatives for an error message: "`a`", "one of `a` or `b`",
 /// "one of `a`, `b`, or `c`".
 pub(super) fn join(alternatives: &[String]) -> String {
     match alternatives {

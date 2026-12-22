@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Static type inference for the Xur language, shared by the language server and type checker"
+readme = "README.md"
 
 [lib]
 name = "xur_types"

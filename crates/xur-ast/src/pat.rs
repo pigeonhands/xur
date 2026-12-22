@@ -13,8 +13,8 @@ pub struct Pat {
 pub enum PatKind {
     /// `_`
     Wild,
-    /// A binding, `x`. As in rustc, whether a lone identifier actually names
-    /// a unit variant or constant is decided during name resolution.
+    /// A binding, `x`. Whether a lone identifier actually names a unit
+    /// variant or constant is decided during name resolution.
     Ident(Ident),
     /// `0`, `"text"`, `true`
     Lit(Lit),

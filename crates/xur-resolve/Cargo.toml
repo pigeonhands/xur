@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Module loading and name resolution for the Xur language"
+readme = "README.md"
 
 [lib]
 name = "xur_resolve"

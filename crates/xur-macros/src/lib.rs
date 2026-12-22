@@ -75,3 +75,8 @@ use proc_macro::TokenStream;
 pub fn xur_quote(input: TokenStream) -> TokenStream {
     quote::expand(input.into()).into()
 }
+
+/// Compiles the examples of the README as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;

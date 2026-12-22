@@ -105,3 +105,8 @@ pub fn check_program_with(
     results.errors.dedup();
     results
 }
+
+/// Compiles the examples of the README as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;

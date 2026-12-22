@@ -1,4 +1,4 @@
-//! Recursive-descent parser producing the AST, modelled on `rustc_parse`.
+//! Recursive-descent parser producing the AST.
 //!
 //! - The parser walks the token list keeping `token` (current) and
 //!   `prev_token`; a node's span is `lo.to(self.prev_token.span)`.
@@ -91,8 +91,7 @@ pub const MAX_NESTING_DEPTH: usize = 128;
 /// later passes walk recursively.
 pub const MAX_CHAIN_LENGTH: usize = 1024;
 
-/// Context that changes how an expression is parsed (rustc's
-/// `Restrictions`).
+/// Context that changes how an expression is parsed.
 #[derive(Debug, Clone, Copy, Default)]
 struct Restrictions {
     /// Parsing an expression statement: a block-like expression such as `if`
@@ -371,8 +370,8 @@ impl<'src> Parser<'src> {
             ),
         };
 
-        // As in rustc: if the unexpected token starts a new line, the problem
-        // is most likely something missing at the end of the previous one.
+        // If the unexpected token starts a new line, the problem is most
+        // likely something missing at the end of the previous one.
         if self.token_starts_line() {
             let missing = self.prev_token.span.shrink_to_hi();
             Diag::error(message, missing)
@@ -398,7 +397,7 @@ impl<'src> Parser<'src> {
         &self.src[start - self.offset..end - self.offset]
     }
 
-    /// Expects a `;`. As in rustc, a `;` missing at the end of a line is
+    /// Expects a `;`. A `;` missing at the end of a line is
     /// reported but otherwise treated as present, so parsing continues with
     /// the next line instead of skipping it.
     fn expect_semi(&mut self) -> PResult<()> {

@@ -1,5 +1,4 @@
-//! Expressions, parsed by precedence climbing as in rustc's
-//! `parse_expr_assoc_with`.
+//! Expressions, parsed by precedence climbing.
 //!
 //! Binding strength, weakest first: closures and jumps, `=` and the compound
 //! assignments (`+= -= *= /= %= <<= >>=`), `..`, `||`,
@@ -20,7 +19,7 @@ use super::expected::Expected;
 use super::{PResult, Parser, PathStyle, Restrictions};
 use crate::token::{Keyword, TokenKind};
 
-/// An infix operator, as in rustc's `AssocOp`.
+/// An infix operator.
 #[derive(Debug, Clone, Copy)]
 enum AssocOp {
     Binary(BinOpKind),
@@ -442,7 +441,7 @@ impl Parser<'_> {
     }
 
     /// `.0`, the element of a tuple by number, or `.0.1`, which the lexer
-    /// sees as the float `0.1` and is split in two, as rustc does. Gives the
+    /// sees as the float `0.1` and is split in two. Gives the
     /// receiver back if the next token is not one.
     fn parse_tuple_field(&mut self, receiver: Expr) -> Result<ExprKind, Expr> {
         let span = self.token.span;
@@ -744,7 +743,7 @@ impl Parser<'_> {
         let lo = self.token.span;
         let pat = self.parse_pat()?;
         self.expect(TokenKind::FatArrow)?;
-        // As in rustc, a block-like arm body ends the arm and needs no comma.
+        // A block-like arm body ends the arm and needs no comma.
         let body = self.parse_expr_res(Restrictions {
             stmt_expr: true,
             ..Restrictions::default()
@@ -789,7 +788,7 @@ impl Parser<'_> {
         };
         let decl_span = lo.to(self.prev_token.span);
 
-        // With an explicit return type the body must be a block, as in Rust.
+        // With an explicit return type the body must be a block.
         let body = match output {
             FnRetTy::Ty(_) => {
                 let block = self.parse_block()?;

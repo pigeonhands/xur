@@ -1,7 +1,7 @@
 # Architecture
 
-This is how a `.xur` file goes from source code to running. The stages,
-and the crates that implement them, follow rustc's.
+This is how a `.xur` file goes from source code to running: the stages,
+and the crates that implement them.
 
 ```text
                   xur-parser                 xur-resolve          xur-bytecode       xur-vm
@@ -66,15 +66,17 @@ $ xur debug tokens greet.xur
 It never stops at an error: an unknown character is reported and skipped,
 an unterminated string still becomes a string. Literals keep their source
 text; turning them into values (and reporting overflow or bad escapes) is
-the parser's job, as in rustc.
+the parser's job.
 
 ## 2. Parsing (`xur-parser::parser`, `xur-ast`)
 
 A recursive-descent parser builds the abstract syntax tree. Expressions are
-parsed by precedence climbing over an operator table. Errors read like
-rustc's (`expected one of ``,`` or ``)``, found ``;```), and the parser
+parsed by precedence climbing over an operator table. Errors name what
+was expected (`expected one of ``,`` or ``)``, found ``;```), and the parser
 recovers at statement and item boundaries so one mistake doesn't hide the
-rest.
+rest. Nesting is limited (128 levels, chains of 1024 operators), so hostile
+input is an error rather than a stack overflow. The syntax itself is
+described in `xur.lang(7)`.
 
 Every node pairs a `kind` with its span. Nodes that define or use names
 get a `NodeId`, so later stages can record facts about them in side tables
@@ -112,8 +114,14 @@ Module {
                                             ...
 ```
 
-Parsed modules are allocated for the life of the process, as rustc
-arena-allocates its ASTs, so later stages can hold references into them.
+The tree stays close to the source; the parser rewrites only `if let`
+into a `match`, folds a `-` into the number literal it stands before, and
+types a `self` parameter as `Self`.
+
+Each parsed module is owned by its `LoadedModule` behind an `Arc`, and
+freed with the program. Later stages borrow the trees from the program,
+or, like the `ItemIndex`, hold the `Arc`s to keep what they point into
+alive.
 
 ## 3. Loading and name resolution (`xur-resolve`)
 
@@ -122,18 +130,29 @@ A `Program` starts from the root file. The loader finds every
 (relative to the importing file, each once, so cycles are fine). Together
 with the prelude, written in Xur, they form the program's modules.
 
+Before names are resolved, **macros are expanded**: an item carrying an
+attribute that a native module registered an expander for is handed to
+it, and the xur source the expander returns is parsed and added to the
+item's module. Each module is expanded once, when it is loaded.
+
 Resolution then works out what every name refers to, in phases:
 
 1. **Native modules** like `std` are declared from descriptions given by
    the runtime's registry (see below). Lazy ones stay empty until a path
    looks inside them.
 2. **Items** of every module are declared in its scope, with separate type
-   and value namespaces. Each definition gets a `DefId`.
+   and value namespaces. Each definition gets a `DefId`. The integer
+   values of `#[repr(..)]` enum variants are worked out here, and
+   registered attributes are parsed and checked against what they are on.
 3. **`use` declarations** are resolved, repeatedly until no more make
    progress, since one import may depend on another.
 4. **`impl` blocks** add their functions to their type's scope.
-5. **Bodies**: every path and pattern inside items is resolved against a
-   stack of local scopes ("ribs") and then the module.
+5. **Enum built-ins** (`from_str`, `len`, `values`) are added to each enum
+   that doesn't define them, once per enum.
+6. **Bodies**: every path and pattern inside items is resolved against a
+   stack of local scopes ("ribs") and then the module. A name in a
+   parameter, a `let` or a `for` always binds a new variable; in a `match`
+   arm or an `is` pattern it may instead name a constant or unit variant.
 
 The result maps `NodeId`s to what they mean:
 
@@ -155,7 +174,18 @@ Only names resolve statically. Members reached through a value, like
 `math.add` on a module value or `point.x`, are looked up when the program
 runs. A program can keep growing while it runs: `Program::import` loads and
 resolves new modules (a `std::import` of a computed path) without
-invalidating any existing `DefId` or `NodeId`.
+invalidating any existing `DefId` or `NodeId`. The errors of a module are
+remembered with it, so importing a broken module fails every time. Files
+and directories are found through the program's `FileLoader`, never the
+disk directly, so a program loads the same from memory or a browser.
+
+### Type inference (`xur-types`)
+
+Running a program needs no static types. For the language server and
+`xur check`, `xur-types` infers one for every expression and pattern from
+the resolved program, and reports a value that cannot be of the type
+written where it arrives. What cannot be known is `_`, which agrees with
+everything.
 
 ## 4. Lowering to bytecode (`xur-bytecode`)
 

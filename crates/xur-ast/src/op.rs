@@ -107,8 +107,7 @@ impl UnOp {
     }
 }
 
-/// How tightly an expression binds, weakest first; follows rustc's
-/// `ExprPrecedence`.
+/// How tightly an expression binds, weakest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Precedence {
     /// `return`, `break`, closures: extend as far right as possible.

@@ -48,7 +48,7 @@ impl Expr {
     }
 
     /// Whether this expression ends in a block, so that as a statement it
-    /// needs no trailing `;` (rustc's `expr_requires_semi_to_be_stmt`).
+    /// needs no trailing `;`.
     pub fn is_block_like(&self) -> bool {
         matches!(
             self.kind,

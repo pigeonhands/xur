@@ -13,3 +13,8 @@ pub use file_loader::{DirEntry, FileLoader, MemoryFileLoader, OverlayFileLoader,
 pub use source_map::{LineCol, SourceFile, SourceMap};
 pub use span::Span;
 pub use symbol::{Ident, SpecialIdent, Symbol};
+
+/// Compiles the examples of the README as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;

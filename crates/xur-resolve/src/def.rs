@@ -1,4 +1,4 @@
-//! What names resolve to, after `rustc_hir::def`.
+//! What names resolve to.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -187,7 +187,7 @@ impl Res {
     }
 }
 
-/// The two namespaces of names (rustc also has one for macros). A type and
+/// The two namespaces of names. A type and
 /// a value may share a name; a tuple struct or variant is in both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Namespace {

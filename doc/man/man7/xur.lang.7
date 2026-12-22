@@ -1,0 +1,448 @@
+.TH XUR.LANG 7 "2026-12-23" "xur 0.1.16" "Xur Manual"
+.SH NAME
+xur.lang \- the syntax of the Xur language
+.SH SYNOPSIS
+.nf
+use std::io;
+
+struct Point { x: i64, y: i64 }
+
+impl Point {
+    fn sum(self) -> i64 { self.x + self.y }
+}
+
+fn main() {
+    let points = [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }];
+    for p in points {
+        if p is (Point { x, y }) && x < y {
+            io::println("{} {}", x, p.sum());
+        }
+    }
+}
+.fi
+.SH DESCRIPTION
+This page describes what a Xur source file may contain: its tokens, items,
+types, patterns and expressions, and how expressions group. The standard
+library is described in
+.BR xur.std (7).
+.PP
+A file is a module: a sequence of items, optionally preceded by a
+.B #!
+line and by inner attributes
+.RB ( #![name] ).
+A byte order mark at the start of a file is ignored.
+.SH LEXICAL STRUCTURE
+.SS Comments
+.B //
+starts a comment that runs to the end of the line.
+.B /*
+and
+.B */
+enclose a comment that may span lines and may contain other
+.B /* */
+comments.
+.SS Identifiers and keywords
+An identifier starts with a letter or
+.B _
+and continues with letters, digits and
+.BR _ ;
+letters are those of Unicode. The keywords are
+.BR as ", " break ", " const ", " continue ", " else ", " enum ", " false ,
+.BR fn ", " for ", " if ", " impl ", " in ", " is ", " let ", " loop ,
+.BR match ", " pub ", " return ", " struct ", " true ", " use
+and
+.BR while .
+.B self
+and
+.B Self
+are ordinary identifiers with a meaning inside
+.B impl
+blocks.
+.SS Integers
+Decimal
+.RB ( 255 ),
+hexadecimal
+.RB ( 0xFF ),
+octal
+.RB ( 0o377 )
+or binary
+.RB ( 0b1111_1111 ),
+with
+.B _
+allowed between digits. A literal may be any
+.B i64
+or
+.B u64
+value: from \-9223372036854775808 to 18446744073709551615. A
+.B \-
+written directly before an integer literal is part of the literal. A
+literal above the largest
+.B i64
+is a
+.BR u64 .
+.SS Floats
+Digits with a fraction, an exponent or both:
+.BR 1.5 ", " 1e9 ", " 2.5e\-3 ", " 1_000.25 .
+.SS Strings
+Text between double quotes. A string may span lines. The escapes are:
+.TP
+.B \en \er \et \e0
+Line feed, carriage return, tab, NUL.
+.TP
+.B \e\e \e" \e'
+A backslash, a double quote, a single quote.
+.TP
+.BI \ex NN
+The character with the two-digit hexadecimal code
+.IR NN ,
+at most
+.BR 7F .
+.TP
+.BI \eu{ N }
+The Unicode character with hexadecimal code
+.IR N ,
+one to six digits.
+.TP
+.BR \e " at the end of a line"
+Continues the string on the next line, skipping the line break and the
+white space that starts the next line.
+.PP
+.BI b" ... "
+is a byte string. It holds ASCII characters and the same escapes, where
+.BI \ex NN
+may be any byte and
+.B \eu
+is not allowed.
+.SS Booleans
+.B true
+and
+.BR false .
+.SH ITEMS
+.TP
+.BI "fn " name < T > ( "a: A, b: B" ") \-> " R " { " body " }"
+A function. The type of a parameter and the return type may be left out;
+a type that is written is checked when a value arrives there. The value
+of a function is that of the last expression of its body if no
+.B ;
+follows it.
+.TP
+.BI "struct " Name " { " "x: A, y: B" " }"
+A struct with named fields. Fields are separated by commas or line
+breaks.
+.BI "struct " Name ( "A, B" );
+is a tuple struct and
+.BI "struct " Name ;
+a unit struct.
+.TP
+.BI "enum " Name " { " "A, B(T), C { x: T }" " }"
+An enum. Commas between variants may be left out. On an enum with
+.BI #[repr( inttype )]
+every variant is an integer: the value written after
+.B =
+or one more than the variant before, starting at zero. A value is an
+integer literal or arithmetic on integer literals
+.RB ( "1 << 4" ),
+must fit the integer type, and may be used by one variant only.
+.TP
+.BI "impl " Type " { " functions " }"
+Functions of a struct or enum. A function whose first parameter is
+.B self
+is a method, called as
+.IB value . name ().
+.TP
+.BI "const " NAME ": " T " = " expr ;
+A constant. The type may be left out.
+.TP
+.BI "use " path ;
+Brings a name into scope.
+.BI "use " "path" ::{ "a, b" };
+brings several.
+.PP
+.B pub
+before an item makes it visible outside its module.
+.SS Type parameters
+.BI < "T, U" >
+after the name of a function, struct, enum or
+.BR impl .
+.IB T " = " Default
+gives a parameter a default, and
+.IB T !
+requires the caller to give a concrete type.
+.SS Attributes
+.BI #[ name ]
+,
+.BI #[ name ( args )]
+or
+.BI #[ name " = " value ]
+before an item, field or variant.
+.BI #![ name ]
+at the start of a file applies to the module. An attribute a library
+registers may only be written where it was registered for.
+.SH TYPES
+.TP
+.BR i8 ", " i16 ", " i32 ", " i64 ", " u8 ", " u16 ", " u32 ", " u64 ", " usize ", " isize
+Integers.
+.TP
+.BR f32 ", " f64
+Floats.
+.TP
+.BR bool ", " str ", " bytes
+Booleans, strings, byte strings.
+.TP
+.BI [ T ]
+A list of
+.IR T .
+.TP
+.BI map< "K, V" >
+A map.
+.TP
+.BI ( "A, B" )
+A tuple;
+.B ()
+is the unit type.
+.TP
+.BI * T
+A pointer to
+.IR T .
+.TP
+.BI "fn(" "A, B" ") \-> " C
+A function.
+.TP
+.BR @ ", " record
+A record: a value with named fields and no declared struct.
+.TP
+.B _
+Any type.
+.TP
+.IB Name < "A, B" >
+A struct, enum or native type, with its type arguments. A module is not
+a type.
+.SH PATTERNS
+.TP
+.B _
+Matches anything.
+.TP
+.I name
+Binds a variable; see
+.BR BINDINGS .
+.TP
+.IR literal
+An integer (which may be negative), float, string, byte string or
+boolean.
+.TP
+.IB Path
+A unit variant, unit struct or constant.
+.TP
+.IB Path ( "a, b" )
+A tuple variant or tuple struct.
+.TP
+.IB Path " { " "x, y: pat, .." " }"
+A struct or variant with named fields;
+.B ..
+ignores the fields not named.
+.TP
+.BI ( "a, b" )
+A tuple.
+.TP
+.BI [ "a, b" "] [" "first, .." ]
+A list of exactly these items, or one that starts with them.
+.SH EXPRESSIONS
+.TP
+.BI [ "a, b" ]
+A list.
+.TP
+.BI #{ "key: value" }
+A map.
+.TP
+.BI @{ "name: value" }
+A record.
+.TP
+.BI ( "a, b" )
+A tuple;
+.BI ( a ,)
+has one element and
+.B ()
+is the unit value.
+.TP
+.IB Name " { " "x: 1, y" " }"
+A struct;
+.B y
+alone is short for
+.BR "y: y" .
+.TP
+.BI | "a, b" "| " expr
+A closure. A closure with a written return type has a block body:
+.BI | a "| \-> " T " { " ... " }" .
+.TP
+.IB a .. b "  " a ..= b
+A range without or with its end.
+.TP
+.IB callee ( args ) "  " value . method ( args ) "  " value . field "  " list [ index ]
+Calls, field access and indexing.
+.IB tuple .0
+is a tuple's element.
+.TP
+.IB expr ?
+Unwraps an
+.B Ok
+or
+.BR Some ,
+or returns the
+.B Err
+or
+.B None
+from the function.
+.TP
+.IB expr " as " Type
+Converts a value to a type.
+.TP
+.IB expr " is " Pattern
+Whether the value matches the pattern. The pattern's variables are bound
+for the rest of the condition and the body of the
+.B if
+or
+.B while
+it is in, or for the rest of the statement.
+.TP
+.BI "if " cond " { } else if " cond " { } else { }"
+.TQ
+.BI "if let " Pattern " = " expr " { } else { }"
+.TQ
+.BI "match " expr " { " "Pattern => expr," " }"
+Branching. All three are expressions. An arm whose body is a block needs
+no comma.
+.TP
+.BI "while " cond " { }"
+.TQ
+.BI "for " Pattern " in " expr " { }"
+.TQ
+.BI "loop { }"
+Loops.
+.B break
+leaves a loop, with a value from a
+.BR loop ;
+.B continue
+starts its next round.
+.TP
+.BI "return " expr
+Returns from the function.
+.TP
+.BI "let " Pattern ": " T " = " expr ;
+A statement that binds the pattern's variables. The type may be left
+out. A value the pattern does not match is a runtime error.
+.SH OPERATORS
+From loosest to tightest binding:
+.TP
+.BR return ", " break ", closures"
+Take everything to their right.
+.TP
+.BR = "  " += "  " \-= "  " *= "  " /= "  " %= "  " <<= "  " >>=
+Assignment, grouping to the right. A compound assignment evaluates the
+place it assigns to once:
+.B xs[next()] += 1
+calls
+.B next
+once.
+.TP
+.BR .. "  " ..=
+Ranges.
+.TP
+.B ||
+.TQ
+.B &&
+Logical or, logical and.
+.TP
+.BR == "  " != "  " < "  " <= "  " > "  " >=
+Comparisons. They do not chain:
+.B a < b < c
+is an error.
+.TP
+.B |
+.TQ
+.B ^
+.TQ
+.B &
+Bitwise or, exclusive or, and.
+.TP
+.BR << "  " >>
+Shifts.
+.TP
+.BR + "  " \-
+.TQ
+.BR * "  " / "  " %
+Arithmetic.
+.TP
+.BR \- "  " ! "  " ~ "  " *
+Prefix negation, logical not, bitwise not and pointer dereference.
+.TP
+.BR "f()" "  " ".m()" "  " ".field" "  " "[i]" "  " "?" "  " "as" "  " "is"
+Postfix operators.
+.PP
+.B as
+and
+.B is
+are postfix operators, so they bind tighter than a prefix operator:
+.B \-x as u8
+is
+.BR "\-(x as u8)" ,
+and
+.B !x is Some(_)
+is
+.BR "!(x is Some(_))" .
+Write
+.B (\-x) as u8
+to convert the negated value. A
+.B \-
+directly before an integer literal belongs to the literal only when the
+literal is the whole operand:
+.B \-1 as u8
+is still
+.BR "\-(1 as u8)" .
+.SH BINDINGS
+In a function or closure parameter, a
+.B let
+and a
+.B for
+loop, an identifier in a pattern always binds a new variable, whatever
+else has that name. In a
+.B match
+arm, an
+.B if let
+and an
+.B is
+pattern, an identifier that names a constant, a unit struct or a unit variant in
+scope matches that value; any other identifier binds a variable.
+.PP
+A name may be bound once in a pattern, and once in a parameter list.
+.SH CONDITIONS
+In the condition of
+.BR if ", " while ", " match
+and
+.BR for ,
+a
+.B {
+starts the body. A struct literal or a struct pattern there is written
+in parentheses:
+.PP
+.nf
+if p is (Point { x, y }) { ... }
+if (Point { x: 1, y: 2 }).sum() > 2 { ... }
+.fi
+.SH STATEMENTS
+A block is a sequence of statements. An expression that ends in a block
+.RB ( if ", " match ", " while ", " for ", " loop ", a block)"
+ends its statement without a
+.BR ; ,
+so what follows it starts a new statement. A statement may start with a
+map literal
+.BI #{ ... } ;
+.BI #[ ... ]
+at the start of a statement is an attribute.
+.SH LIMITS
+Expressions, patterns, types and blocks may be nested 128 deep, and a
+chain of infix operators, of postfix operators or of
+.B else if
+branches may be 1024 long. Deeper or longer code is reported as an error.
+.SH SEE ALSO
+.BR xur (1),
+.BR xur.std (7)

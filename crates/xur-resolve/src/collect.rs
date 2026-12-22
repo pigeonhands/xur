@@ -1,4 +1,4 @@
-//! Declaring items in scopes (rustc's `build_reduced_graph`).
+//! Declaring items in scopes.
 
 use xur_ast::{
     Attribute, Expr, Impl, Item, ItemKind, Lit, LitKind, MetaItem, MetaItemInner, MetaItemKind,

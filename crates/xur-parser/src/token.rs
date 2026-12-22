@@ -104,7 +104,7 @@ pub enum TokenKind<'src> {
 
 impl fmt::Display for TokenKind<'_> {
     /// Shows the token's source text for fixed tokens and a `<placeholder>`
-    /// for tokens whose text varies, e.g. in "expected `;`, found <ident>".
+    /// for tokens whose text varies, e.g. in "expected `;`, found `<ident>`".
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self {
             Self::StringLit(_) => "<string>",

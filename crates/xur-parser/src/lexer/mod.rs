@@ -3,7 +3,7 @@
 //! - Zero-copy: tokens borrow slices from the original `&'src str`.
 //! - Unicode identifiers via UAX #31 (`unicode-ident`).
 //! - Nested block comments (`/* ... /* ... */ ... */`).
-//! - Resilient: like rustc's lexer, errors are recorded on the side and a
+//! - Resilient: errors are recorded on the side and a
 //!   best-effort token is still produced (an unknown character is skipped,
 //!   an unterminated string still becomes a string), so the parser never
 //!   sees holes and every error in a file is reported in one pass.

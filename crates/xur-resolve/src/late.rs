@@ -1,5 +1,5 @@
 //! Resolving the names used inside items: function bodies, types,
-//! patterns and generics (rustc's `late` resolution).
+//! patterns and generics.
 //!
 //! Local names live in *ribs*, a stack of scopes pushed for blocks,
 //! functions, closures, match arms and loops. A rib at each item boundary
@@ -571,7 +571,7 @@ impl<'ast> Visitor<'ast> for LateResolver<'_, '_> {
                 visit::walk_path(self, path);
             }
             // A struct literal names a struct or variant, in the type
-            // namespace as in rustc.
+            // namespace.
             ExprKind::Struct(literal) => {
                 self.resolve_path(&literal.path, Namespace::Type);
                 visit::walk_path(self, &literal.path);

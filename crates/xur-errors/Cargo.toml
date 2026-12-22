@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Diagnostics and their rendering for the Xur language"
+readme = "README.md"
 
 [lib]
 name = "xur_errors"

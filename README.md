@@ -12,8 +12,10 @@ syntax and direct access to native tooling through
 > **Status:** early development. Programs are parsed, have their names
 > resolved across modules, compiled to bytecode and interpreted. A language
 > server provides diagnostics, completions, go-to-definition, hover, inlay
-> hints and find-references. An opt-in Cranelift JIT compiles hot numeric and
-> recursive functions to native code; a static type checker is future work.
+> hints and find-references. Types are checked where they are written as the
+> program runs, and inferred statically for the language server and
+> `xur check`. An opt-in Cranelift JIT compiles hot numeric and recursive
+> functions to native code.
 
 ## What it looks like
 
@@ -151,6 +153,8 @@ fn main() -> Result<()> {
 Xur has Rust-like syntax — `let`, `fn`, `struct`, `enum`, `impl`, `match`,
 `if`/`else`, closures, generics — but is dynamically checked: types you
 write are enforced when a value arrives, leave them out and anything goes.
+The whole syntax, with operator precedence, escapes and the rules for
+bindings, is in [`xur.lang(7)`](doc/man/man7/xur.lang.7).
 
 ### Integer literals take the type they meet
 
@@ -728,7 +732,8 @@ plain `xur run` skips the check, which costs start-up time on big programs.
 
 ## Documentation
 
-Manpages are in [`doc/man/`](doc/man): `xur(1)` for the CLI and
+Manpages are in [`doc/man/`](doc/man): `xur(1)` for the CLI,
+`xur.lang(7)` for the syntax of the language, and
 `xur.std(7)` plus per-module pages (`xur.std.fs(7)`, `xur.std.http(7)`,
 ...) for the standard library. See also
 [ARCHITECTURE.md](ARCHITECTURE.md) for the compiler pipeline.

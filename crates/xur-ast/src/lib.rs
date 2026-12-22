@@ -48,3 +48,8 @@ pub use pat::{Pat, PatField, PatKind};
 pub use path::{GenericArgs, Path, PathSegment};
 pub use stmt::{Block, Local, Stmt, StmtKind};
 pub use ty::{Ty, TyKind};
+
+/// Compiles the examples of the README as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;

@@ -1,14 +1,21 @@
-//! Loading modules and resolving names, after `rustc_resolve`.
+//! Loading modules and resolving names.
 //!
 //! A [`Program`] is loaded from its root file and can grow at runtime as
 //! further modules are imported. Each batch of new modules is resolved in
 //! phases:
-//! 1. The modules reachable through literal-path `std::import`s are parsed.
-//! 2. Every module's items are declared in its [`Scope`](scope::Scope).
-//! 3. `use` declarations are resolved, repeatedly until no more make
+//! 1. The modules reachable through literal-path `std::import`s are parsed,
+//!    their files found through the program's
+//!    [`FileLoader`](xur_span::FileLoader).
+//! 2. Macros are expanded: the items an expander generates are parsed and
+//!    added to the module of the item that asked for them.
+//! 3. Every module's items are declared in its scope, the values of
+//!    `#[repr(..)]` enum variants are worked out, and registered attributes
+//!    are parsed.
+//! 4. `use` declarations are resolved, repeatedly until no more make
 //!    progress, since one import may depend on another.
-//! 4. The functions of `impl` blocks are declared in their type's scope.
-//! 5. The names used inside items (bodies, types, patterns) are resolved
+//! 5. The functions of `impl` blocks are declared in their type's scope,
+//!    and each enum is given the built-in functions it does not define.
+//! 6. The names used inside items (bodies, types, patterns) are resolved
 //!    against local scopes and then the module.
 //!
 //! Names only ever resolve statically. Members reached through a value
@@ -465,3 +472,8 @@ fn create_scoped_def(
     scopes.insert(def, Scope::new(module.unwrap_or(def)));
     def
 }
+
+/// Compiles the examples of the README as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;
