@@ -50,68 +50,87 @@ pub fn draw_status(ui: gui::Ui, game: proxies::GameState, combat: proxies::Comba
     }
 }
 
-pub fn draw_combat(ui: gui::Ui, game: proxies::GameState, combat: proxies::Combat, strike: Option<proxies::EnemyStrike>, state: proxies::UiState) {
-    let godmode = combat.is_godmode();
-    let new_godmode = ui.checkbox(godmode, "Godmode");
-    if new_godmode != godmode {
-        combat.set_godmode(new_godmode);
-    }
+// A section of the Combat tab: a framed box with a title.
+fn section_title(ui: gui::Ui, title: str) {
+    ui.colored_label(255, 214, 102, title);
+}
 
-    let auto_draw = state.auto_draw.get();
-    ui.horizontal(|row| {
-        row.label("Draw on play:");
-        if row.selectable(auto_draw == proxies::AutoDraw::Off, "Off") { state.auto_draw.set(proxies::AutoDraw::Off); }
-        if row.selectable(auto_draw == proxies::AutoDraw::One, "1 card") { state.auto_draw.set(proxies::AutoDraw::One); }
-        if row.selectable(auto_draw == proxies::AutoDraw::FillHand, "Fill hand") { state.auto_draw.set(proxies::AutoDraw::FillHand); }
+pub fn draw_combat(ui: gui::Ui, game: proxies::GameState, combat: proxies::Combat, strike: Option<proxies::EnemyStrike>, state: proxies::UiState) {
+    let creature = match game.creature() { Ok(c) => Some(c), Err(_) => None };
+    let pcs = match game.combat_state() { Ok(p) => Some(p), Err(_) => None };
+
+    ui.group(|section| {
+        section_title(section, "Survival");
+        let godmode = combat.is_godmode();
+        let new_godmode = section.checkbox(godmode, "Godmode");
+        if new_godmode != godmode {
+            combat.set_godmode(new_godmode);
+        }
+        match creature {
+            Some(c) => {
+                section.horizontal(|row| {
+                    if row.button("Full heal") { combat.full_heal(c); }
+                    if row.button("+50 Block") { combat.add_block(c, 50); }
+                    if row.button("+999 Block") { combat.add_block(c, 999); }
+                });
+            }
+            None => { section.small("no player creature"); }
+        }
     });
 
-    match game.creature() {
-        Ok(c) => {
-            ui.horizontal(|row| {
-                if row.button("Full heal") { combat.full_heal(c); }
-                if row.button("+50 Block") { combat.add_block(c, 50); }
-                if row.button("+999 Block") { combat.add_block(c, 999); }
-            });
-            match strike {
-                Some(st) => {
-                    ui.horizontal(|row| {
-                        let amount = row.slider_int("Damage", state.damage_amount.get(), 1, 9999);
-                        state.damage_amount.set(amount);
-                        if row.button("Hit all enemies") { st.hit_all(c, amount); }
-                    });
-                }
-                None => { ui.small("enemy strike not available (check log)"); }
+    ui.group(|section| {
+        section_title(section, "Energy");
+        match pcs {
+            Some(pcs) => {
+                section.horizontal(|row| {
+                    if row.button("Refill") {
+                        // max_energy returns a plain i32 (-1 when pcs is null),
+                        // not a Result — use it directly.
+                        let m = combat.max_energy(pcs);
+                        if m > 0 { combat.set_energy(pcs, m); }
+                    }
+                    if row.button("+5") { combat.add_energy(pcs, 5); }
+                    if row.button("+99") { combat.add_energy(pcs, 99); }
+                    row.label("Stars:");
+                    if row.button("+10") { combat.add_stars(pcs, 10); }
+                    if row.button("+100") { combat.add_stars(pcs, 100); }
+                });
             }
+            None => {}
         }
-        Err(e) => { ui.small(fmt::format("creature error: {}", e)); }
-    }
+        draw_max_energy_setter(section, game, state);
+        let refill = state.refill_energy.get();
+        let new_refill = section.checkbox(refill, "Refill energy each turn");
+        if new_refill != refill {
+            state.refill_energy.set(new_refill);
+        }
+    });
 
-    match game.combat_state() {
-        Ok(pcs) => {
-            ui.horizontal(|row| {
-                if row.button("Max energy") {
-                    // max_energy returns a plain i32 (-1 when pcs is null), not a
-                    // Result — use it directly.
-                    let m = combat.max_energy(pcs);
-                    if m > 0 { combat.set_energy(pcs, m); }
+    ui.group(|section| {
+        section_title(section, "Cards");
+        let auto_draw = state.auto_draw.get();
+        section.horizontal(|row| {
+            row.label("Draw on play:");
+            if row.selectable(auto_draw == proxies::AutoDraw::Off, "Off") { state.auto_draw.set(proxies::AutoDraw::Off); }
+            if row.selectable(auto_draw == proxies::AutoDraw::One, "1 card") { state.auto_draw.set(proxies::AutoDraw::One); }
+            if row.selectable(auto_draw == proxies::AutoDraw::FillHand, "Fill hand") { state.auto_draw.set(proxies::AutoDraw::FillHand); }
+        });
+    });
+
+    ui.group(|section| {
+        section_title(section, "Enemies");
+        match strike {
+            Some(st) => {
+                let amount = section.slider_int("Damage", state.damage_amount.get(), 1, 9999);
+                state.damage_amount.set(amount);
+                match creature {
+                    Some(c) => { if section.button("Hit all enemies") { st.hit_all(c, amount); } }
+                    None => {}
                 }
-                if row.button("+5 Energy") { combat.add_energy(pcs, 5); }
-                if row.button("+99 Energy") { combat.add_energy(pcs, 99); }
-            });
-            draw_max_energy_setter(ui, game, state);
-            let refill = state.refill_energy.get();
-            let new_refill = ui.checkbox(refill, "Refill energy each turn");
-            if new_refill != refill {
-                state.refill_energy.set(new_refill);
             }
-
-            ui.horizontal(|row| {
-                if row.button("+10 Stars") { combat.add_stars(pcs, 10); }
-                if row.button("+100 Stars") { combat.add_stars(pcs, 100); }
-            });
+            None => { section.small("enemy strike not available (check log)"); }
         }
-        Err(e) => { ui.small(fmt::format("combat_state error: {}", e)); }
-    }
+    });
 }
 
 pub fn process_pending_portraits(ctx: gui::Ctx, state: proxies::UiState) {
