@@ -411,6 +411,17 @@ pub(crate) fn register(registry: &Registry) {
             Ok(guard.target().as_ptr() as usize)
         });
 
+        ty.method("is_applied", |h: &XurHook| -> Result<bool, HookError> {
+            let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
+            Ok(guard.is_applied())
+        });
+
+        // How many bytes of the target's code applying the hook overwrites.
+        ty.method("patch_len", |h: &XurHook| -> Result<usize, HookError> {
+            let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
+            Ok(guard.patch_len())
+        });
+
         // `guard()`: apply the hook, and remove it when the guard goes away.
         ty.method("guard", |h: &XurHook| -> Result<XurHookGuard, HookError> {
             h.guard()
@@ -483,6 +494,48 @@ mod tests {
     #[inline(never)]
     extern "C" fn tripled(value: i64) -> i64 {
         black_box(value.wrapping_mul(3).wrapping_add(black_box(0)))
+    }
+
+    #[inline(never)]
+    extern "C" fn halved(value: i64) -> i64 {
+        black_box(value.wrapping_div(2).wrapping_add(black_box(0)))
+    }
+
+    #[test]
+    fn a_hook_says_whether_it_is_applied_and_how_much_code_it_overwrites() {
+        let target = halved as *const () as usize;
+        let detour = tripled as *const () as usize;
+        let vm = load(&format!(
+            r#"
+use std::stub::hooking;
+
+fn main() -> (bool, bool, bool, i64) {{
+    let hook = hooking::create({target}, {detour}).unwrap();
+    let before = hook.is_applied().unwrap();
+    hook.apply().unwrap();
+    let applied = hook.is_applied().unwrap();
+    hook.remove().unwrap();
+    (before, applied, hook.is_applied().unwrap(), hook.patch_len().unwrap())
+}}
+"#
+        ));
+        let xur_runtime::Value::Tuple(states) = run_main(&vm) else {
+            panic!("main returns a tuple");
+        };
+        assert_eq!(states[0], xur_runtime::Value::Bool(false));
+        assert_eq!(states[1], xur_runtime::Value::Bool(true));
+        assert_eq!(states[2], xur_runtime::Value::Bool(false));
+        // A jump over the start of the function: at least a rel32 one.
+        let xur_runtime::Value::Int(length) = &states[3] else {
+            panic!("patch_len is an integer");
+        };
+        assert!(
+            length
+                .to_i64()
+                .is_some_and(|length| (5..=32).contains(&length))
+        );
+        let call: extern "C" fn(i64) -> i64 = black_box(halved);
+        assert_eq!(call(black_box(8)), 4);
     }
 
     #[test]

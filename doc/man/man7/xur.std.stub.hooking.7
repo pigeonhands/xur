@@ -188,6 +188,12 @@ Mirrors
 .B target() -> Result<i64, HookError>
 Get the target address being hooked.
 .TP
+.B is_applied() -> Result<bool, HookError>
+Whether the hook is applied right now.
+.TP
+.B patch_len() -> Result<i64, HookError>
+How many bytes of code at the target applying the hook overwrites.
+.TP
 .B guard() -> Result<HookGuard, HookError>
 Apply the hook and return a
 .B HookGuard
