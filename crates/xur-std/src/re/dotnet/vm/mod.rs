@@ -37,6 +37,7 @@ mod pinvoke;
 mod step;
 
 use facet::Facet;
+use hao::dotnet::il::MemberToken;
 use hao_vm::{
     DefaultIntrinsics, EnvProvider, FileIo, Host, Limit, ObjectBuilder, OnMissing,
     ResourceProvider, Run, StaticStore, Value, VmOptions, VmReport, VmString,
@@ -216,6 +217,12 @@ struct RunSpec {
     machine: Option<machine::MachineSpec>,
     /// Script hooks for the BCL members the run reaches (see [`intrinsics`]).
     intrinsics: Option<intrinsics::HandlerSpec>,
+    /// How much of the outside world the run may touch.
+    purity: Option<hao_vm::Purity>,
+    /// Whether the report lists the statics the run read and the types it used.
+    record_statics: bool,
+    /// The bytes of host memory the run's allocations may take in all.
+    heap_bytes: Option<usize>,
 }
 
 /// Settings for `vm::run_method_with`, built with `vm::options()` and chained.
@@ -339,6 +346,13 @@ fn build_and_run<R>(
     if let Some(policy) = spec.on_missing {
         options.on_missing = policy;
     }
+    if let Some(bytes) = spec.heap_bytes {
+        options.limits.heap_bytes = bytes;
+    }
+    if let Some(purity) = spec.purity {
+        options.purity = purity;
+    }
+    options.record_statics = spec.record_statics;
     // Static constructors run as .NET runs them, on a type's first use (the
     // method's own type first); `on_step` sees them as calls.
     options.init_types = spec.cctor;
@@ -390,6 +404,9 @@ fn build_and_run<R>(
 enum RunTarget<'a> {
     Method(&'a super::DotnetMethodEntry),
     Body(&'a super::DotnetMethodBody),
+    /// A body run as if it were the method's own: the method gives the
+    /// signature, the generic context and the declaring type.
+    BodyOf(&'a super::DotnetMethodEntry, &'a super::DotnetMethodBody),
 }
 
 impl<'a> RunTarget<'a> {
@@ -397,6 +414,7 @@ impl<'a> RunTarget<'a> {
         match self {
             RunTarget::Method(method) => Run::method(&method.0),
             RunTarget::Body(body) => Run::body(&body.0),
+            RunTarget::BodyOf(method, body) => Run::body_of(&method.0, &body.0),
         }
         .args(args)
     }
@@ -434,10 +452,90 @@ fn run_report_with(
         .map_err(|e| e.to_string())
 }
 
-/// A run's diagnostics as a script reads them: [`VmReport`] without the live
+/// The exception that left a run uncaught, from `Report.exception`.
+#[derive(Facet, Clone, Debug, PartialEq, Eq)]
+pub struct ThrownException {
+    /// The full name of its type, such as `System.FormatException`.
+    pub type_name: String,
+    /// Its message, when it has one.
+    pub message: Option<String>,
+}
+
+/// Where a type's initialization stood when a run first used it.
+#[derive(Facet, Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Initialization {
+    /// It had started before the run.
+    Earlier,
+    /// The run started it: the type's static constructor, if it has one, ran
+    /// as part of the run.
+    ByThisRun,
+    /// It hadn't started and the run didn't start it.
+    NotStarted,
+    /// A state the interpreter reports that has no name here yet.
+    Other,
+}
+
+/// A type a run used, from `StaticsUsed.types`.
+#[derive(Facet, Clone, Debug, PartialEq, Eq)]
+pub struct TypeUsed {
+    /// The type's full name.
+    pub ty: String,
+    /// Where its initialization stood when the run first used it.
+    pub initialization: Initialization,
+    /// A method of it was entered.
+    pub method_entered: bool,
+    /// A static field of it was read or written, or had its address taken.
+    pub static_accessed: bool,
+    /// An instance of it was created.
+    pub instance_created: bool,
+}
+
+/// The statics a run read and the types it used, from `Report.statics`.
+#[derive(Facet, Clone, Debug, Default, PartialEq, Eq)]
+pub struct StaticsUsed {
+    /// Every static field the run read, each once, in the order first read,
+    /// as `Namespace.Type::Name`.
+    pub read: Vec<String>,
+    /// Every type the run used in a way that initializes it in .NET, in the
+    /// order first used.
+    pub types: Vec<TypeUsed>,
+}
+
+impl From<&hao_vm::StaticsUsed> for StaticsUsed {
+    fn from(used: &hao_vm::StaticsUsed) -> Self {
+        StaticsUsed {
+            read: used
+                .read
+                .iter()
+                .map(|read| MemberToken::Field(read.field.clone()).display_name())
+                .collect(),
+            types: used
+                .types
+                .iter()
+                .map(|used| TypeUsed {
+                    ty: used.ty.get().full_name(),
+                    initialization: match used.initialization {
+                        hao_vm::Initialization::Earlier => Initialization::Earlier,
+                        hao_vm::Initialization::ByThisRun => Initialization::ByThisRun,
+                        hao_vm::Initialization::NotStarted => Initialization::NotStarted,
+                        // The interpreter's enum is open to new states.
+                        _ => Initialization::Other,
+                    },
+                    method_entered: used.uses.method_entered,
+                    static_accessed: used.uses.static_accessed,
+                    instance_created: used.uses.instance_created,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// A run's diagnostics as a script reads them: [`VmReport`] with the live
 /// values it carries (the thrown exception object, the recorded statics),
-/// which belong to the run and can't leave its thread. `thrown` still
-/// describes the exception.
+/// which belong to the run and can't leave its thread, given by name:
+/// `exception` is the thrown exception's type and message, and `statics`
+/// names the fields and types.
 #[derive(Facet, Clone, Debug, Default)]
 pub struct Report {
     /// BCL methods called that no intrinsics handler took.
@@ -459,14 +557,36 @@ pub struct Report {
     /// Things the run did that are allowed but likely mistakes.
     pub warnings: Vec<hao_vm::VmWarning>,
     /// The first instruction that couldn't be interpreted.
-    pub stop: Option<Box<hao_vm::StopSite>>,
+    pub stop: Option<hao_vm::StopSite>,
     /// What the run was refused under its purity, if anything.
-    pub impurity: Option<Box<hao_vm::Impurity>>,
+    pub impurity: Option<hao_vm::Impurity>,
+    /// The exception `thrown` describes, as its type's name and its message.
+    pub exception: Option<ThrownException>,
+    /// The static fields the run read and the types it used, when the run
+    /// was asked to keep them (`Options.record_statics`).
+    pub statics: Option<StaticsUsed>,
 }
 
 impl From<VmReport> for Report {
     fn from(report: VmReport) -> Self {
+        // `thrown` is `Type: message`, or the type alone for an exception
+        // with no message.
+        let exception = match (&report.exception, &report.thrown) {
+            (Some(_), Some(thrown)) => Some(match thrown.split_once(": ") {
+                Some((type_name, message)) => ThrownException {
+                    type_name: type_name.to_owned(),
+                    message: Some(message.to_owned()),
+                },
+                None => ThrownException {
+                    type_name: thrown.clone(),
+                    message: None,
+                },
+            }),
+            (Some(_), None) | (None, Some(_)) | (None, None) => None,
+        };
         Self {
+            exception,
+            statics: report.statics.as_deref().map(StaticsUsed::from),
             unmodeled_calls: report.unmodeled_calls,
             stopped: report.stopped,
             steps: report.steps,
@@ -476,8 +596,9 @@ impl From<VmReport> for Report {
             not_modeled: report.not_modeled,
             thrown: report.thrown,
             warnings: report.warnings,
-            stop: report.stop,
-            impurity: report.impurity,
+            // Unboxed: a script reads a boxed field as the box's address.
+            stop: report.stop.map(|site| *site),
+            impurity: report.impurity.map(|impurity| *impurity),
         }
     }
 }
@@ -529,6 +650,34 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
          -> Result<Report, String> {
             let spec = lock(&options.0).clone();
             run_report_with(RunTarget::Method(&method), args, &spec)
+        },
+    )
+    // Runs `body` as if it were `method`'s own: the method gives the
+    // signature, the generic context and the declaring type (so the run
+    // initializes that type and reads its statics), the body gives the code.
+    .named_function(
+        "run_body_of",
+        &["method", "body", "args", "options"],
+        |method: super::DotnetMethodEntry,
+         body: super::DotnetMethodBody,
+         args: Vec<VmValue>,
+         options: Options|
+         -> Result<VmValue, String> {
+            let spec = lock(&options.0).clone();
+            run_with(RunTarget::BodyOf(&method, &body), args, &spec)
+        },
+    )
+    // The `Report` of a `run_body_of` run.
+    .named_function(
+        "run_body_of_report",
+        &["method", "body", "args", "options"],
+        |method: super::DotnetMethodEntry,
+         body: super::DotnetMethodBody,
+         args: Vec<VmValue>,
+         options: Options|
+         -> Result<Report, String> {
+            let spec = lock(&options.0).clone();
+            run_report_with(RunTarget::BodyOf(&method, &body), args, &spec)
         },
     )
     .function("options", || {
@@ -643,6 +792,15 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     // (`vm::UnmodeledCall::WellKnown(m)`, `vm::VmWarning::IntrinsicStackDepth { .. }`).
     vm.ty::<hao_vm::UnmodeledCall>();
     vm.ty::<hao_vm::VmWarning>();
+    // What `Report.stop`, `Report.impurity`, `Report.exception` and
+    // `Report.statics` hold, and the `Options.purity` argument.
+    vm.ty::<hao_vm::StopSite>();
+    vm.ty::<hao_vm::Impurity>();
+    vm.ty::<hao_vm::Purity>();
+    vm.ty::<ThrownException>();
+    vm.ty::<Initialization>();
+    vm.ty::<TypeUsed>();
+    vm.ty::<StaticsUsed>();
     vm.reflect_type::<Report>("Report");
 
     step::register(&mut vm);
@@ -760,6 +918,40 @@ pub(super) fn register(_registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
             &["handler"],
             |o: &Options, h: intrinsics::Handler| -> Options {
                 lock(&o.0).intrinsics = Some(h.spec());
+                o.clone()
+            },
+        )
+        // How much of the outside world the run may touch:
+        // `Purity::Permissive` (the default) skips unmodeled calls and
+        // accepts effects, `Strict` stops on them, and `ArgumentsOnly` also
+        // stops on state that outlives the run (a static written, a static
+        // read that may change). What stopped it is `Report.impurity`.
+        .named_method(
+            "purity",
+            &["purity"],
+            |o: &Options, purity: hao_vm::Purity| -> Options {
+                lock(&o.0).purity = Some(purity);
+                o.clone()
+            },
+        )
+        // Whether the report lists the static fields the run read and the
+        // types it used (`Report.statics`).
+        .named_method(
+            "record_statics",
+            &["record"],
+            |o: &Options, record: bool| -> Options {
+                lock(&o.0).record_statics = record;
+                o.clone()
+            },
+        )
+        // The bytes of host memory the run's allocations may take in all
+        // (256 MiB by default); past it the run stops with
+        // `Limit::HeapBytes`.
+        .named_method(
+            "heap_bytes",
+            &["bytes"],
+            |o: &Options, bytes: usize| -> Options {
+                lock(&o.0).heap_bytes = Some(bytes);
                 o.clone()
             },
         )

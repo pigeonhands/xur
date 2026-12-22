@@ -1,0 +1,105 @@
+// How much a VM run may touch, and what the report says stopped it.
+//
+//     xur run example/re/dotnet/vm_purity.xur
+//
+// vm::options() chains three settings a caller folding values from untrusted
+// code wants:
+//   .purity(p)           vm::Purity::Permissive (the default) skips unmodeled
+//                        calls and accepts effects; Strict stops on them;
+//                        ArgumentsOnly also stops on state that outlives the
+//                        run (a static written, a static read that may change)
+//   .record_statics(b)   list the static fields the run read and the types it
+//                        used, in report.statics
+//   .heap_bytes(n)       the bytes the run's allocations may take in all
+// and the Report says what happened, by name:
+//   .impurity   Some(vm::Impurity::StaticWrite("Ns.Type::Field")), ...
+//   .stop       Some(StopSite { method, index, opcode, callee })
+//   .exception  Some(ThrownException { type_name, message })
+//   .statics    Some(StaticsUsed { read, types })
+//
+// vm::run_body_of(method, body, args, options) runs a body as if it were the
+// method's own (its signature, its type, its statics) without putting it there.
+
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::vm;
+
+// static class Counter {
+//   static int level;
+//   static int Bump() { level = 5; return 1; }
+//   static int Read() => level;
+//   static int Fail() => throw new InvalidOperationException("bad state");
+// }
+fn build() -> Result<dotnet::Module> {
+    let sig = dotnet::sig;
+    let module = dotnet::new("VmPurity", "dll");
+    let counter = dotnet::static_class(module, "VmPurity", "Counter");
+    let level = counter.add_static_field("level", sig::int32());
+    let no_args = sig::method_static(sig::int32(), []);
+
+    let bump = { let e = dotnet::il::emitter(); e.ldc_i4(5); e.stsfld(level); e.ldc_i4(1); e.ret(); e.finish() };
+    counter.add_method(dotnet::public_static_method("Bump", no_args, bump));
+    let read = { let e = dotnet::il::emitter(); e.ldsfld(level); e.ret(); e.finish() };
+    counter.add_method(dotnet::public_static_method("Read", no_args, read));
+
+    let ctor = module.import_corlib_method("System.InvalidOperationException", ".ctor",
+        sig::method_instance(sig::void(), [sig::string()]))?;
+    let fail = {
+        let e = dotnet::il::emitter();
+        e.ldstr("bad state");
+        e.newobj(ctor);
+        e.op(dotnet::OpCode::Throw);
+        e.finish()
+    };
+    counter.add_method(dotnet::public_static_method("Fail", no_args, fail));
+    module.add_type(counter);
+    Ok(module)
+}
+
+fn main() -> Result<()> {
+    let module = build()?;
+    let bump = module.find_method("VmPurity.Counter", "Bump")?;
+    let read = module.find_method("VmPurity.Counter", "Read")?;
+    let fail = module.find_method("VmPurity.Counter", "Fail")?;
+
+    // Permissive: the static write is accepted and the value folds.
+    io::println("Bump(), permissive: {}", vm::run_method_with(bump, [], vm::options()));
+
+    // ArgumentsOnly: the write is refused. The report names it and where.
+    let r = vm::run_method_report(bump, [], vm::options().purity(vm::Purity::ArgumentsOnly))?;
+    match r.impurity {
+        Some(vm::Impurity::StaticWrite(field)) => io::println("Bump(), arguments only: writes {}", field),
+        other => io::println("Bump(), arguments only: {}", other),
+    }
+    match r.stop {
+        Some(site) => io::println("  stopped in {} at #{} ({})", site.method, site.index, site.opcode),
+        None => io::println("  no stop site"),
+    }
+
+    // record_statics: what the value depends on besides the arguments.
+    let r = vm::run_method_report(read, [], vm::options().record_statics(true))?;
+    match r.statics {
+        Some(statics) => {
+            io::println("Read() reads {}", statics.read);
+            for used in statics.types {
+                io::println("  uses {} ({})", used.ty, used.initialization);
+            }
+        }
+        None => io::println("Read(): statics not recorded"),
+    }
+
+    // The exception that escaped, as its type and message.
+    match vm::run_method_report(fail, [], vm::options())?.exception {
+        Some(thrown) => io::println("Fail() threw {} saying {}", thrown.type_name, thrown.message),
+        None => io::println("Fail() didn't throw"),
+    }
+
+    // A replacement body, run as Read's own without touching the method, under
+    // a 1 MiB heap limit.
+    let seven = { let e = dotnet::il::emitter(); e.ldc_i4(7); e.ret(); e.finish() };
+    let limited = vm::options().heap_bytes(1024 * 1024).record_statics(true);
+    io::println("a new body as Read's: {}", vm::run_body_of(read, seven, [], limited));
+    let r = vm::run_body_of_report(read, seven, [], limited)?;
+    io::println("  heap bytes used: {}, types used: {}", r.heap_bytes, r.statics.unwrap().types.len());
+    Ok(())
+}

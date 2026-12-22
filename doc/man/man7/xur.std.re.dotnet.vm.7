@@ -75,13 +75,19 @@ handler (see
 .B machine() -> Machine
 .TQ
 .B sandbox() -> Machine
+.TQ
+.B machine_empty() -> Machine
 A configurable opcode set for a run (attach with
 .BR Options.machine ):
 .B machine()
 starts with every opcode,
 .B sandbox()
-with almost none. Chain
+with those that only compute on what the method was given, and
+.B machine_empty()
+with none (an allow\-list). Chain
 .B override_op
+/
+.B enable
 /
 .B disable
 (see
@@ -94,6 +100,26 @@ Interpret a raw method body.
 As
 .BR eval ,
 with an explicit step budget.
+.TP
+.B eval_with(body: MethodBody, args: [Value], options: Options) -> Result<Value>
+.TQ
+.B eval_report(body: MethodBody, args: [Value], options: Options) -> Result<Report>
+.B run_method_with
+and
+.B run_method_report
+for a raw body.
+.TP
+.B run_body_of(method: MethodEntry, body: MethodBody, args: [Value], options: Options) -> Result<Value>
+.TQ
+.B run_body_of_report(method: MethodEntry, body: MethodBody, args: [Value], options: Options) -> Result<Report>
+Run
+.I body
+as if it were
+.IR method 's
+own: the method gives the signature, the generic context and the declaring
+type (so the run initializes that type and its statics are recorded), the body
+gives the code.
+For running an edited copy of a method's body without putting it back.
 .TP
 .B is_interpretable(body: MethodBody) -> bool
 Whether the body is within the IL subset
@@ -182,6 +208,11 @@ is a reflected record of a run's diagnostics; read its fields:
 .B not_modeled: OpCode?\fR     an opcode the VM doesn't model that halted it
 .B thrown: str?\fR             an exception that escaped, as "System.X: message"
 .B warnings: [VmWarning]\fR    likely mistakes that didn't stop it
+.B heap_bytes: usize\fR        heap bytes allocated (vs \fBheap_bytes\fR)
+.B stop: StopSite?\fR          the first instruction that couldn't be interpreted
+.B impurity: Impurity?\fR      what the run was refused under its purity
+.B exception: ThrownException?\fR  the escaped exception's type and message
+.B statics: StaticsUsed?\fR    the statics read and types used (\fBrecord_statics\fR)
 .fi
 .RE
 .PP
@@ -190,7 +221,7 @@ The first
 entry is usually the next thing to model.
 .B Limit
 is a reflected enum \(em
-.BR Limit::Steps ", " Limit::CallDepth " or " Limit::ArrayLen .
+.BR Limit::Steps ", " Limit::CallDepth ", " Limit::ArrayLen " or " Limit::HeapBytes .
 .B UnmodeledCall
 is
 .B UnmodeledCall::WellKnown(WellKnownMethod)
@@ -200,6 +231,58 @@ for a catalog method or
 for anything else.
 .B VmWarning::IntrinsicStackDepth { method, expected, actual }
 records an intrinsics handler that left the stack at the wrong depth.
+.PP
+.B StopSite
+has
+.B method
+.RB ( Namespace.Type::Name ,
+empty for a bare body),
+.B index
+(the instruction's index in that method's body),
+.B opcode
+and
+.B callee
+(the member a
+.BR call ", " newobj " or " ldsfld
+names).
+.B Impurity
+is
+.BR Impurity::Unmodeled(UnmodeledCall) ,
+.BR EffectOrEnvironment(WellKnownMethod) ,
+.BR Extern(str) ,
+.BR StaticWrite(str) ,
+.B StaticRead(str)
+or
+.BR HeapWrite ,
+the strings as
+.BR Namespace.Type::Name .
+.B ThrownException
+has
+.B type_name
+(such as
+.BR System.FormatException )
+and
+.B message
+(an
+.BR Option ).
+.B StaticsUsed
+has
+.B read
+(every static field the run read, each once, as
+.BR Namespace.Type::Name )
+and
+.BR types :
+for each type the run used in a way that initializes it in .NET, its
+.B ty
+(full name),
+.B initialization
+.RB ( Initialization::Earlier ", " ByThisRun " or " NotStarted ),
+and whether a
+.BR method_entered ,
+a
+.B static_accessed
+and an
+.BR instance_created .
 .SH "Options METHODS"
 .TP
 .B file(path: str, data: bytes) -> Options
@@ -253,6 +336,29 @@ bails (runaway recursion), and the largest
 .B newarr
 length still modeled as a real array (a larger known length bails rather than
 allocating \(em a memory\-exhaustion vector). Set them for untrusted input.
+.TP
+.B heap_bytes(bytes: usize) -> Options
+The bytes of host memory the run's allocations may take in all (array elements,
+string bytes, collection elements; 256 MiB by default).
+Past it the run stops with
+.BR Limit::HeapBytes .
+.TP
+.B purity(purity: Purity) -> Options
+How much of the outside world the run may touch.
+.B Purity::Permissive
+(the default) skips unmodeled calls and accepts effects;
+.B Purity::Strict
+stops on an unmodeled call, a call with an effect or that reads the
+environment, and a P/Invoke call;
+.B Purity::ArgumentsOnly
+also stops on state that outlives the run: a static written, or a static read
+whose value may differ between calls.
+What stopped the run is
+.BR Report.impurity .
+.TP
+.B record_statics(record: bool) -> Options
+Whether the report lists the static fields the run read and the types it used
+.RB ( Report.statics ).
 .TP
 .B on_missing(policy: OnMissing) -> Options
 How a run with a configured
@@ -460,6 +566,19 @@ and returns an
 .TP
 .B disable(opcode: OpCode) -> Machine
 Remove an opcode: a method that uses it bails (a sandbox tool).
+.TP
+.B enable(opcode: OpCode) -> Machine
+Turn an opcode on, with its built\-in semantics: over
+.B machine_empty()
+or
+.BR sandbox() ,
+or after a
+.BR disable .
+Of
+.B enable
+and
+.B disable
+for one opcode, the later call wins.
 .SH "Op METHODS"
 .TP
 .B opcode() -> str

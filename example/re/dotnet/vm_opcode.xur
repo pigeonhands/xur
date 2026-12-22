@@ -73,5 +73,15 @@ fn main() -> Result<()> {
         Err(e) => io::println("add disabled: {}", e),
     }
 
+    // machine_empty() has no opcode at all: an allow-list. Enable exactly what
+    // the method uses and it runs; leave one out and the run names it.
+    let allowed = vm::machine_empty()
+        .enable(dotnet::OpCode::Ldarg_0).enable(dotnet::OpCode::Ldarg_1)
+        .enable(dotnet::OpCode::Add).enable(dotnet::OpCode::Ret);
+    match vm::run_method_with(add, [vm::Value::I32(5), vm::Value::I32(3)], vm::options().machine(allowed)) {
+        Ok(v) => io::println("allow-list: {}", v),
+        Err(e) => io::println("allow-list is missing an opcode: {}", e),
+    }
+
     Ok(())
 }

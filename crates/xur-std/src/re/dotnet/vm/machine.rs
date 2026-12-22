@@ -34,9 +34,24 @@ pub(super) type OverrideFn = XurFn<fn(Op) -> OpStep>;
 /// be named at all.
 #[derive(Clone, Default)]
 pub(super) struct MachineSpec {
-    sandbox: bool,
+    preset: Preset,
     overrides: Vec<(OpCode, OverrideFn)>,
+    /// Opcodes turned on over the preset. An opcode is in at most one of
+    /// `enabled` and `disabled`: the later call wins.
+    enabled: Vec<OpCode>,
     disabled: Vec<OpCode>,
+}
+
+/// The opcode set a machine starts from.
+#[derive(Clone, Copy, Default)]
+enum Preset {
+    /// Every opcode, with its built-in semantics.
+    #[default]
+    Full,
+    /// No opcode: an allow-list built up with `enable`.
+    Empty,
+    /// The opcodes that only compute on what the method was given.
+    Sandbox,
 }
 
 /// A configurable opcode set for a run (`vm::machine()` / `vm::sandbox()`).
@@ -90,11 +105,12 @@ pub struct OpStep(StepKind);
 /// Build the real hao-vm `Vm` from a spec. A script error from an override is
 /// stashed in `error` and surfaces after the run.
 pub(super) fn build(spec: &MachineSpec, error: Rc<RefCell<Option<String>>>) -> Vm {
-    let mut vm = if spec.sandbox {
-        Vm::sandbox()
-    } else {
-        Vm::full()
+    let mut vm = match spec.preset {
+        Preset::Full => Vm::full(),
+        Preset::Empty => Vm::empty(),
+        Preset::Sandbox => Vm::sandbox(),
     };
+    vm = vm.enable_all(spec.enabled.iter().copied());
     for op in &spec.disabled {
         vm = vm.disable(*op);
     }
@@ -173,7 +189,15 @@ pub(super) fn register(vm: &mut ModuleBuilder<'_>) {
     })
     .function("sandbox", || {
         Machine(Arc::new(Mutex::new(MachineSpec {
-            sandbox: true,
+            preset: Preset::Sandbox,
+            ..MachineSpec::default()
+        })))
+    })
+    // A machine with no opcode available: an allow-list, built up with
+    // `enable`.
+    .function("machine_empty", || {
+        Machine(Arc::new(Mutex::new(MachineSpec {
+            preset: Preset::Empty,
             ..MachineSpec::default()
         })))
     });
@@ -194,7 +218,23 @@ pub(super) fn register(vm: &mut ModuleBuilder<'_>) {
             "disable",
             &["opcode"],
             |m: &Machine, opcode: OpCode| -> Machine {
-                lock(&m.0).disabled.push(opcode);
+                let mut spec = lock(&m.0);
+                spec.enabled.retain(|enabled| *enabled != opcode);
+                spec.disabled.push(opcode);
+                drop(spec);
+                m.clone()
+            },
+        )
+        // Turn an opcode on, with its built-in semantics (over
+        // `vm::machine_empty()` or `vm::sandbox()`, or after a `disable`).
+        .named_method(
+            "enable",
+            &["opcode"],
+            |m: &Machine, opcode: OpCode| -> Machine {
+                let mut spec = lock(&m.0);
+                spec.disabled.retain(|disabled| *disabled != opcode);
+                spec.enabled.push(opcode);
+                drop(spec);
                 m.clone()
             },
         );
