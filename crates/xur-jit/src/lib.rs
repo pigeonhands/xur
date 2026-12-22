@@ -45,9 +45,11 @@ mod analysis;
 mod codegen;
 mod devirtualize;
 mod event;
+mod explain;
 mod group;
 mod guarded_variants;
 mod loops;
+mod options;
 mod param_checks;
 mod prune;
 mod reject;
@@ -65,7 +67,9 @@ use xur_bytecode::{Function, RtType};
 
 pub use abi::{AbiTy, CellKind, Helper, Raised, ScalarConst};
 pub use event::{JitEmitter, JitEvent, JitEventSink, JitOutcome};
+pub use options::{JitOptions, OptLevel};
 pub use reject::Reject;
+use strum::IntoEnumIterator;
 
 /// Supplies the bytecode of functions the JIT may pull into a compile group, by
 /// their `DefId` index. `None` means a call to that function must go through the
@@ -137,6 +141,7 @@ pub trait FnSource {
 }
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum JitError {
     #[error("the JIT can't compile `{name}` yet: {reason}")]
     Unsupported { name: String, reason: Reject },
@@ -145,7 +150,18 @@ pub enum JitError {
     NoBody(String),
     #[error("couldn't set up the JIT for this machine: {0}")]
     Setup(String),
+    /// The VM gave no address for a helper compiled code calls.
+    #[error("the JIT was given no address for its helper `{0}`")]
+    MissingHelper(&'static str),
+    /// The code generator refused the code made for a function: a fault of
+    /// this crate, not of the program.
+    #[error("the JIT failed to generate code for `{name}`: {message}")]
+    Codegen { name: String, message: String },
 }
+
+/// What [`Jit::set_ir_sink`] installs: given a function's name and the text
+/// of its IR.
+pub type IrSink = Box<dyn Fn(&str, &str) + Send + Sync>;
 
 /// The ABI of a JIT-compiled function. The pointers are opaque (`*mut u8`)
 /// because this crate can't name the VM's types: the VM passes its `Interp`,
@@ -291,17 +307,51 @@ pub struct Jit {
     /// Set once a group stopped compiling part-way (see
     /// [`compile_group`](Self::compile_group)): nothing more is compiled.
     stopped: bool,
+    /// Given the IR of each function as it is compiled (see
+    /// [`set_ir_sink`](Self::set_ir_sink)).
+    ir_sink: Option<IrSink>,
+    /// The most functions compiled as one group (see
+    /// [`JitOptions::max_group_size`]).
+    max_group_size: usize,
     /// The member of the next group whose code generation is made to fail.
     #[cfg(test)]
     failing_member: Option<usize>,
 }
 
 impl Jit {
-    /// Prepares to compile for the host. `symbols` are the runtime helpers the
-    /// compiled code calls, by their [`Helper::name`]s, with their addresses.
-    /// `layout` is the VM's value and call-result layout.
+    /// Prepares to compile for the host with the default [`JitOptions`]. See
+    /// [`with_options`](Self::with_options).
     pub fn new(symbols: &[(&str, *const u8)], layout: ValueLayout) -> Result<Self, JitError> {
+        Self::with_options(symbols, layout, JitOptions::default())
+    }
+
+    /// Prepares to compile for the host. `symbols` are the runtime helpers the
+    /// compiled code calls, by their [`Helper::name`]s, with their addresses:
+    /// every [`Helper`] must be among them, or this fails with
+    /// [`JitError::MissingHelper`]. `layout` is the VM's value and
+    /// call-result layout.
+    pub fn with_options(
+        symbols: &[(&str, *const u8)],
+        layout: ValueLayout,
+        options: JitOptions,
+    ) -> Result<Self, JitError> {
+        // Compiled code is linked to its helpers by name when it is
+        // finalized, where a missing one can only panic.
+        if let Some(missing) =
+            Helper::iter().find(|helper| !symbols.iter().any(|(name, _)| *name == helper.name()))
+        {
+            return Err(JitError::MissingHelper(missing.name()));
+        }
         let mut flags = settings::builder();
+        flags
+            .set("opt_level", options.opt_level.setting())
+            .map_err(|e| JitError::Setup(e.to_string()))?;
+        flags
+            .set(
+                "enable_verifier",
+                if options.verify { "true" } else { "false" },
+            )
+            .map_err(|e| JitError::Setup(e.to_string()))?;
         flags
             .set("use_colocated_libcalls", "false")
             .map_err(|e| JitError::Setup(e.to_string()))?;
@@ -328,6 +378,8 @@ impl Jit {
             checked_types: Vec::new(),
             bodies: Vec::new(),
             stopped: false,
+            ir_sink: None,
+            max_group_size: options.max_group_size.max(1),
             #[cfg(test)]
             failing_member: None,
         })
@@ -379,6 +431,23 @@ impl Jit {
     /// be set once before the program runs.
     pub fn set_jit_events(&mut self, sink: JitEventSink) {
         self.emitter.install(sink);
+    }
+
+    /// Installs a sink given the code generator's IR of each function as it
+    /// is compiled: `sink(name, ir)`, with `ir` the text of the function's
+    /// body (not of the wrapper the VM enters it through). A debugging view.
+    pub fn set_ir_sink(&mut self, sink: IrSink) {
+        self.ir_sink = Some(sink);
+    }
+
+    /// Releases the memory of every function this `Jit` compiled.
+    ///
+    /// # Safety
+    /// No function it compiled may be running, and none of their entries
+    /// ([`CompiledFn::entry`]) may be called afterwards.
+    pub unsafe fn free(self) {
+        // SAFETY: the caller's guarantee is the module's requirement.
+        unsafe { self.module.free_memory() };
     }
 
     /// Compiles the group of functions reachable from `entry` through direct
@@ -505,7 +574,7 @@ impl Jit {
         source: &dyn FnSource,
         entry_inputs: EntryInputs<'_>,
     ) -> Result<Vec<(u32, CompiledFn)>, JitError> {
-        let group = collect_group(entry, source, entry_inputs)?;
+        let group = collect_group(entry, source, entry_inputs, self.max_group_size)?;
         // Analyse each member once (its structural/type check already passed in
         // `collect_group`), holding its body for the whole compile (the source
         // borrow ends here).
@@ -617,7 +686,9 @@ impl Jit {
                 &mut self.ctx,
                 &mut self.builder_ctx,
                 &mut self.module,
-            )?;
+                self.ir_sink.as_ref().map(|sink| (source.name(*def), sink)),
+            )
+            .map_err(|error| codegen_error(error, source.name(*def)))?;
             codegen::build_wrapper(
                 inner_ids[def],
                 wrapper_ids[def],
@@ -626,7 +697,8 @@ impl Jit {
                 &mut self.ctx,
                 &mut self.builder_ctx,
                 &mut self.module,
-            )?;
+            )
+            .map_err(|error| codegen_error(error, source.name(*def)))?;
         }
 
         self.bodies
@@ -647,6 +719,14 @@ impl Jit {
             })
             .collect();
         Ok(compiled)
+    }
+}
+
+/// An error from generating a function's code, naming the function.
+fn codegen_error(error: JitError, name: String) -> JitError {
+    match error {
+        JitError::Setup(message) => JitError::Codegen { name, message },
+        other => other,
     }
 }
 
@@ -674,11 +754,17 @@ fn collect_group(
     entry: u32,
     source: &dyn FnSource,
     entry_inputs: EntryInputs<'_>,
+    max_group_size: usize,
 ) -> Result<Vec<u32>, JitError> {
     let mut group = Vec::new();
     let mut seen = HashSet::new();
     let mut work = vec![entry];
     while let Some(def) = work.pop() {
+        // A callee past the limit is called through the VM, where it is
+        // compiled as the entry of its own group once it is hot.
+        if group.len() >= max_group_size {
+            break;
+        }
         if !seen.insert(def) {
             continue;
         }
@@ -820,23 +906,34 @@ mod tests {
         }
     }
 
+    /// Stands in for a helper no test here has compiled code call.
+    extern "C" fn test_helper_not_called() {
+        std::process::abort();
+    }
+
     fn jit() -> Jit {
-        Jit::new(
-            &[
-                (Helper::RegI64.name(), test_reg_i64 as *const u8),
-                (Helper::ReturnInt.name(), test_return_int as *const u8),
-                (Helper::Raise.name(), test_raise as *const u8),
-                (Helper::ErrorAt.name(), test_error_at as *const u8),
-                (Helper::RaiseCast.name(), test_raise_cast as *const u8),
-                (Helper::Enter.name(), test_enter as *const u8),
-                (Helper::Exit.name(), test_exit as *const u8),
-                (Helper::MethodCall.name(), test_method_call as *const u8),
-            ],
-            // The compile-only tests here never produce owned heap values, so the
-            // layout is unused; any plausible size/align works.
-            test_layout(),
-        )
-        .expect("the host is supported by Cranelift")
+        let given: Vec<(&str, *const u8)> = vec![
+            (Helper::RegI64.name(), test_reg_i64 as *const u8),
+            (Helper::ReturnInt.name(), test_return_int as *const u8),
+            (Helper::Raise.name(), test_raise as *const u8),
+            (Helper::ErrorAt.name(), test_error_at as *const u8),
+            (Helper::RaiseCast.name(), test_raise_cast as *const u8),
+            (Helper::Enter.name(), test_enter as *const u8),
+            (Helper::Exit.name(), test_exit as *const u8),
+            (Helper::MethodCall.name(), test_method_call as *const u8),
+        ];
+        let symbols: Vec<(&str, *const u8)> = Helper::iter()
+            .map(|helper| {
+                let address = given
+                    .iter()
+                    .find(|(name, _)| *name == helper.name())
+                    .map_or(test_helper_not_called as *const u8, |(_, address)| *address);
+                (helper.name(), address)
+            })
+            .collect();
+        // The compile-only tests here never produce owned heap values, so the
+        // layout is unused; any plausible size/align works.
+        Jit::new(&symbols, test_layout()).expect("the host is supported by Cranelift")
     }
 
     /// Compiles `function` (as a one-member group, def index 0) and runs it over
@@ -1038,6 +1135,89 @@ mod tests {
     }
 
     #[test]
+    fn explain_gives_a_verdict_for_each_function_reached() {
+        use xur_bytecode::BinOpKind::Add;
+        let jit = jit();
+        let double = int_fn(
+            1,
+            2,
+            vec![InstKind::Binary {
+                dst: Reg(1),
+                op: Add,
+                lhs: Reg(0),
+                rhs: Reg(0),
+            }],
+            Reg(1),
+        );
+        let call = |def: u32| {
+            int_fn(
+                1,
+                2,
+                vec![InstKind::CallStatic {
+                    dst: Reg(1),
+                    def: xur_resolve::DefId::from_u32(def),
+                    args: vec![Reg(0)],
+                    type_args: Vec::new(),
+                }],
+                Reg(1),
+            )
+        };
+        // A function with no blocks is one the JIT turns down.
+        let mut empty = (*double).clone();
+        empty.blocks.clear();
+        let source = TestFns(HashMap::from([
+            (0u32, call(1)),
+            (1u32, double),
+            (2u32, call(3)),
+            (3u32, Arc::new(empty)),
+        ]));
+        assert_eq!(jit.explain(0, &source), [(0, Ok(())), (1, Ok(()))]);
+        let verdicts = jit.explain(2, &source);
+        assert_eq!(verdicts[0], (2, Ok(())));
+        assert!(matches!(verdicts[1], (3, Err(_))), "{verdicts:?}");
+        // A function with no body is not listed.
+        assert_eq!(jit.explain(9, &source), []);
+    }
+
+    #[test]
+    fn the_ir_sink_is_given_each_compiled_function() {
+        use xur_bytecode::BinOpKind::Add;
+        let mut jit = jit();
+        let seen: Arc<std::sync::Mutex<Vec<(String, String)>>> = Arc::default();
+        let sink = Arc::clone(&seen);
+        jit.set_ir_sink(Box::new(move |name, ir| {
+            sink.lock().unwrap().push((name.to_owned(), ir.to_owned()));
+        }));
+        let double = int_fn(
+            1,
+            2,
+            vec![InstKind::Binary {
+                dst: Reg(1),
+                op: Add,
+                lhs: Reg(0),
+                rhs: Reg(0),
+            }],
+            Reg(1),
+        );
+        assert_eq!(run(&mut jit, &double, vec![21, 0]), 42);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].1.contains("iadd"), "{}", seen[0].1);
+    }
+
+    #[test]
+    fn a_missing_helper_is_refused_up_front() {
+        let symbols: Vec<(&str, *const u8)> = Helper::iter()
+            .filter(|helper| *helper != Helper::Exit)
+            .map(|helper| (helper.name(), test_helper_not_called as *const u8))
+            .collect();
+        assert!(matches!(
+            Jit::new(&symbols, test_layout()),
+            Err(JitError::MissingHelper("xur_jit_exit"))
+        ));
+    }
+
+    #[test]
     fn an_int_cast_compiles() {
         // `x as u8` lowers to `Copy(dst, x); CheckType(dst, u8, coerce)`; the
         // pair compiles to a checked native conversion. Here the cast dst is a
@@ -1067,7 +1247,7 @@ mod tests {
 
     #[test]
     fn an_empty_function_is_unsupported() {
-        let mut jit = Jit::new(&[], test_layout()).expect("the host is supported by Cranelift");
+        let mut jit = jit();
         let function = Arc::new(Function {
             name: "f".to_owned(),
             module: xur_resolve::ModuleIdx(0),

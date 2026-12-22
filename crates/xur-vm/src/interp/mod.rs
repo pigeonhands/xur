@@ -488,14 +488,12 @@ impl<'s> Interp<'s> {
     /// auto-compile.
     #[cfg(feature = "jit")]
     fn jit_decide(&mut self, def: DefId) -> Option<Arc<xur_jit::CompiledFn>> {
-        /// Calls after which an un-annotated function is compiled.
-        const HOTNESS_THRESHOLD: u32 = 100;
-
         // 0. `#![disable_jit]` on the entrypoint turns the JIT off for the whole
         //    program, overriding even an explicit `#[jit(always|eager)]`.
-        if self.shared.jit_disabled {
+        if self.shared.jit_switches.is_off() {
             return None;
         }
+        let call_threshold = self.shared.jit_switches.call_threshold();
         // 1. One-entry terminal-decision cache: the fast path for tight loops
         //    and recursion (no shared locks, no counting).
         if let Some((cached, decision)) = &self.jit_cache
@@ -509,7 +507,7 @@ impl<'s> Interp<'s> {
         let counting_hot = self
             .jit_counts
             .get(&def)
-            .map(|count| count.fetch_add(1, Ordering::Relaxed) + 1 >= HOTNESS_THRESHOLD);
+            .map(|count| count.fetch_add(1, Ordering::Relaxed) + 1 >= call_threshold);
         match counting_hot {
             Some(false) => return None, // still warming up; interpret
             Some(true) => {
@@ -538,10 +536,10 @@ impl<'s> Interp<'s> {
                 self.jit_cache = Some((def, None));
                 None
             }
-            None if self.shared.adaptive_jit => {
+            None if self.shared.jit_switches.is_adaptive() => {
                 // Other interpreters of this VM may have counted it already.
                 let count = self.shared.jit_call_counter(def);
-                if count.fetch_add(1, Ordering::Relaxed) + 1 >= HOTNESS_THRESHOLD {
+                if count.fetch_add(1, Ordering::Relaxed) + 1 >= call_threshold {
                     let compiled = self.shared.jit_compiled(def);
                     self.jit_cache = Some((def, compiled.clone()));
                     return compiled;

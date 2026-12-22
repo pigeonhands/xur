@@ -34,9 +34,6 @@ use xur_runtime::{FloatValue, Value};
 use super::Interp;
 use crate::{JitFns, Shared};
 
-/// Calls after which a closure's code is compiled, as for functions.
-const HOTNESS_THRESHOLD: u32 = 100;
-
 /// A closure's code compiled for one set of input types.
 pub(crate) struct CompiledClosure {
     pub(crate) code: xur_jit::CompiledFn,
@@ -189,7 +186,7 @@ impl Interp<'_> {
         captures: &[Value],
         args: &[Value],
     ) -> Option<Arc<CompiledClosure>> {
-        if self.shared.jit_disabled || !self.shared.adaptive_jit {
+        if !self.shared.jit_switches.is_adaptive() {
             return None;
         }
         let key = code_key(body);
@@ -229,7 +226,7 @@ impl Shared {
                 ClosureJitState::Settled(compiled) => return Some(compiled.clone()),
                 ClosureJitState::Counting(calls) => {
                     *calls += 1;
-                    if *calls < HOTNESS_THRESHOLD {
+                    if *calls < self.jit_switches.call_threshold() {
                         return None;
                     }
                     // Settle now (as interpreted) so no other thread starts
@@ -259,16 +256,17 @@ impl Shared {
     ) -> Option<Arc<CompiledClosure>> {
         let outcome = {
             let source = JitFns(self);
-            let mut jit = self.jit.lock().unwrap_or_else(PoisonError::into_inner);
-            jit.as_mut().map(|jit| {
-                jit.compile_closure(
-                    body,
-                    &inputs.captures,
-                    &inputs.params,
-                    &inputs.untyped_ints,
-                    &source,
-                )
-            })
+            self.jit
+                .with(|jit| {
+                    jit.compile_closure(
+                        body,
+                        &inputs.captures,
+                        &inputs.params,
+                        &inputs.untyped_ints,
+                        &source,
+                    )
+                })
+                .ok()
         };
         match outcome {
             Some(Ok(compiled)) => {

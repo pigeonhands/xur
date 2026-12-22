@@ -58,6 +58,10 @@ mod display;
 mod import;
 mod interp;
 mod interrupt;
+#[cfg(feature = "jit")]
+mod jit_inspect;
+#[cfg(feature = "jit")]
+mod jit_mode;
 mod method_cache;
 mod ops;
 mod options;
@@ -88,6 +92,10 @@ use xur_span::Symbol;
 use interp::Interp;
 
 pub use interrupt::InterruptHandle;
+#[cfg(feature = "jit")]
+pub use jit_inspect::JitVerdict;
+#[cfg(feature = "jit")]
+pub use jit_mode::JitMode;
 pub use options::{VmError, VmOptions};
 
 /// Re-exported so callers of [`SharedHandle::callee_param_types`] can name the
@@ -106,7 +114,7 @@ pub const DEFAULT_MAX_CALL_DEPTH: usize = 10_000;
 /// The JIT compilation event types, re-exported so consumers can install a
 /// [`Vm::set_jit_events`] sink without depending on `xur-jit` directly.
 #[cfg(feature = "jit")]
-pub use xur_jit::{JitEvent, JitEventSink, JitOutcome};
+pub use xur_jit::{JitEvent, JitEventSink, JitOutcome, Reject as JitReject};
 
 /// A loaded program, ready to run.
 pub struct Vm {
@@ -148,7 +156,7 @@ struct Shared {
     /// The Cranelift JIT, if the host supports it. `None` means the JIT is
     /// unavailable and everything interprets.
     #[cfg(feature = "jit")]
-    jit: Mutex<Option<xur_jit::Jit>>,
+    jit: jit_mode::LazyJit,
     /// Compiled code per function: `Some` is native code, `None` means the JIT
     /// tried and couldn't (so we don't retry and just interpret).
     #[cfg(feature = "jit")]
@@ -160,17 +168,13 @@ struct Shared {
     /// Compiled closure bodies, by code (see [`interp::closure_jit`]).
     #[cfg(feature = "jit")]
     closure_jit: Mutex<interp::closure_jit::ClosureJitTable>,
-    /// Whether a function with no `#[jit]` attribute is auto-compiled once it
-    /// becomes hot (see [`Interp::jit_decide`]). On unless `XUR_JIT=off`,
-    /// `#![disable_auto_jit]`, or `#![disable_jit]`; explicit
-    /// `#[jit(always|eager|never)]` is unaffected by this flag.
+    /// When functions are compiled (see [`JitMode`]). Starts adaptive unless
+    /// `XUR_JIT=off` or `#![disable_auto_jit]` says explicit only; with
+    /// `#![disable_jit]` on the entrypoint file, or an instruction budget,
+    /// nothing is ever compiled, even a function marked
+    /// `#[jit(always|eager)]`, and in imported modules too.
     #[cfg(feature = "jit")]
-    adaptive_jit: bool,
-    /// Whether the JIT is off for the whole program because the entrypoint file
-    /// carries `#![disable_jit]`. When set, no function is ever compiled — even
-    /// one marked `#[jit(always|eager)]`, and in imported modules too.
-    #[cfg(feature = "jit")]
-    jit_disabled: bool,
+    jit_switches: jit_mode::JitSwitches,
 }
 
 impl Vm {
@@ -213,7 +217,7 @@ impl Vm {
         // (root) module. `#![disable_jit]` turns the JIT off entirely;
         // `#![disable_auto_jit]` only stops adaptive hotpath detection.
         #[cfg(feature = "jit")]
-        let (jit_disabled, auto_jit_off) = {
+        let (jit_never, auto_jit_off) = {
             use xur_resolve::AttrTarget;
             let resolutions = program.resolutions();
             let root = resolutions.module_defs[program.krate.root.0];
@@ -228,7 +232,14 @@ impl Vm {
                 .is_some();
             // Compiled code isn't counted against an instruction budget,
             // so a program with one only interprets.
-            (disabled || limits.is_budgeted(), auto_off)
+            let never = if disabled {
+                Some("the program's entry file has `#![disable_jit]`")
+            } else if limits.is_budgeted() {
+                Some("the VM has an instruction budget, which compiled code does not count against")
+            } else {
+                None
+            };
+            (never, auto_off)
         };
         let shared = Shared {
             world: world::WorldLock::new(program),
@@ -245,16 +256,7 @@ impl Vm {
             max_call_depth: options.max_call_depth,
             limits,
             #[cfg(feature = "jit")]
-            jit: Mutex::new(
-                xur_jit::Jit::new(
-                    &crate::interp::jit_abi::symbols(),
-                    xur_jit::ValueLayout::of::<
-                        xur_runtime::Value,
-                        xur_runtime::RunResult<xur_runtime::Value>,
-                    >(),
-                )
-                .ok(),
-            ),
+            jit: jit_mode::LazyJit::new(),
             #[cfg(feature = "jit")]
             jit_code: RwLock::new(HashMap::new()),
             #[cfg(feature = "jit")]
@@ -262,11 +264,16 @@ impl Vm {
             #[cfg(feature = "jit")]
             closure_jit: Mutex::new(HashMap::new()),
             #[cfg(feature = "jit")]
-            adaptive_jit: std::env::var("XUR_JIT").as_deref() != Ok("off")
-                && !auto_jit_off
-                && !jit_disabled,
-            #[cfg(feature = "jit")]
-            jit_disabled,
+            jit_switches: jit_mode::JitSwitches::new(
+                if std::env::var("XUR_JIT").as_deref() == Ok("off") || auto_jit_off {
+                    JitMode::ExplicitOnly
+                } else {
+                    JitMode::Adaptive {
+                        call_threshold: JitMode::DEFAULT_CALL_THRESHOLD,
+                    }
+                },
+                jit_never,
+            ),
         };
         Ok(Self {
             shared: Arc::new(shared),
@@ -289,9 +296,40 @@ impl Vm {
     /// the JIT is unavailable on this machine. (Requires the `jit` feature.)
     #[cfg(feature = "jit")]
     pub fn set_jit_events(&self, sink: xur_jit::JitEventSink) {
-        if let Some(jit) = lock(&self.shared.jit).as_mut() {
-            jit.set_jit_events(sink);
+        self.shared.jit.set_events(sink);
+    }
+
+    /// Sets when this VM compiles the functions it runs (see [`JitMode`]).
+    /// Call it before the program runs. A VM that cannot compile (see
+    /// [`jit_available`](Self::jit_available)) stays off. (Requires the
+    /// `jit` feature.)
+    ///
+    /// ```
+    /// # use xur_vm::{JitMode, Vm};
+    /// fn compile_sooner(vm: &Vm) {
+    ///     vm.set_jit_mode(JitMode::Adaptive { call_threshold: 10 });
+    /// }
+    /// ```
+    #[cfg(feature = "jit")]
+    pub fn set_jit_mode(&self, mode: JitMode) {
+        self.shared.jit_switches.set(mode);
+    }
+
+    /// Whether this VM can compile functions; `Err` says why not: the
+    /// program turned compiling off (`#![disable_jit]`), the VM has an
+    /// instruction budget, or the compiler does not support this machine.
+    /// Builds the compiler if it is not built yet. Without the `jit` feature
+    /// there is no compiler, and this says so.
+    pub fn jit_available(&self) -> Result<(), String> {
+        #[cfg(feature = "jit")]
+        {
+            if let Some(why) = self.shared.jit_switches.never() {
+                return Err(why.to_owned());
+            }
+            self.shared.jit.with(|_| ())
         }
+        #[cfg(not(feature = "jit"))]
+        Err("this build of the VM has no JIT (the `jit` feature is off)".to_owned())
     }
 
     /// Runs the root module's `main` function.
@@ -726,9 +764,9 @@ impl Shared {
         // from `self` (a different lock) as the group is discovered.
         let outcome = {
             let source = JitFns(self);
-            let mut jit = self.jit.lock().unwrap_or_else(PoisonError::into_inner);
-            jit.as_mut()
-                .map(|jit| jit.compile_group(def.as_u32(), &source))
+            self.jit
+                .with(|jit| jit.compile_group(def.as_u32(), &source))
+                .ok()
         };
         let mut cache = self
             .jit_code
@@ -806,7 +844,7 @@ impl Shared {
 
     #[cfg(feature = "jit")]
     fn compile_eager(&self) {
-        if self.jit_disabled {
+        if self.jit_switches.is_off() {
             return;
         }
         let candidates: Vec<DefId> = {

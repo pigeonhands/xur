@@ -328,14 +328,14 @@ fn disable_jit_overrides_explicit_jit_always() {
     // Control: without the switch, `#[jit(always)]` compiles poly.
     let (out, vm) = run_and_vm(body);
     assert_eq!(out, Ok("39\n".into()));
-    assert!(!vm.shared.jit_disabled);
+    assert!(!vm.shared.jit_switches.is_off());
     assert!(any_compiled(&vm), "control: #[jit(always)] should compile");
 
     // With `#![disable_jit]` on the entrypoint, nothing compiles — the explicit
     // `#[jit(always)]` is overridden — yet the program still runs (interpreted).
     let (out, vm) = run_and_vm(&format!("#![disable_jit]\n{body}"));
     assert_eq!(out, Ok("39\n".into()));
-    assert!(vm.shared.jit_disabled);
+    assert!(vm.shared.jit_switches.is_off());
     assert!(
         !any_compiled(&vm),
         "disable_jit must suppress all compilation, even #[jit(always)]"
@@ -354,11 +354,11 @@ fn disable_auto_jit_stops_adaptive_but_keeps_explicit_jit() {
     let (out, vm) = run_and_vm(src);
     assert_eq!(out, Ok("39\n".into()));
     assert!(
-        !vm.shared.jit_disabled,
+        !vm.shared.jit_switches.is_off(),
         "disable_auto_jit is not a hard off"
     );
     assert!(
-        !vm.shared.adaptive_jit,
+        !vm.shared.jit_switches.is_adaptive(),
         "disable_auto_jit turns off adaptive detection"
     );
     assert!(

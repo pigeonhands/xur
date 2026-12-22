@@ -304,3 +304,113 @@ fn a_function_the_host_calls_often_is_compiled() {
     }
     assert!(*compiled.lock().unwrap(), "`step` should get hot");
 }
+
+// ---- the JIT mode ----------------------------------------------------------
+
+/// A VM running `src`, and the names of the functions it compiles.
+fn vm_and_compiled(src: &str, options: crate::VmOptions) -> (Vm, Arc<Mutex<Vec<String>>>) {
+    let registry = Arc::new(xur_std::registry());
+    let loader = MemoryFileLoader::new([("main.xur", src)]);
+    let (program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(loader),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:?}");
+    let vm = Vm::with_options(program, registry, options).unwrap();
+    let compiled: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = Arc::clone(&compiled);
+    vm.set_jit_events(Box::new(move |event: &xur_jit::JitEvent| {
+        if matches!(event.outcome, xur_jit::JitOutcome::Compiled) {
+            seen.lock().unwrap().push(event.name.clone());
+        }
+    }));
+    (vm, compiled)
+}
+
+const MARKED_AND_UNMARKED: &str = "
+    #[jit(always)]
+    fn marked(n: i64) -> i64 { n + 1 }
+    fn unmarked(n: i64) -> i64 { n + 2 }
+    fn main() {}";
+
+fn call_each(vm: &Vm, times: i64) {
+    for n in 0..times {
+        for name in ["marked", "unmarked"] {
+            let result = vm.call_fn(name, vec![xur_runtime::Value::int(n)]);
+            assert!(matches!(result, Some(Ok(xur_runtime::Value::Int(_)))));
+        }
+    }
+}
+
+#[test]
+fn the_jit_mode_says_what_is_compiled() {
+    use crate::JitMode;
+    let (vm, compiled) = vm_and_compiled(MARKED_AND_UNMARKED, crate::VmOptions::default());
+    assert_eq!(vm.jit_available(), Ok(()));
+    vm.set_jit_mode(JitMode::Off);
+    call_each(&vm, 5);
+    assert!(compiled.lock().unwrap().is_empty());
+
+    let (vm, compiled) = vm_and_compiled(MARKED_AND_UNMARKED, crate::VmOptions::default());
+    vm.set_jit_mode(JitMode::ExplicitOnly);
+    call_each(&vm, 5);
+    assert_eq!(*compiled.lock().unwrap(), ["marked"]);
+
+    let (vm, compiled) = vm_and_compiled(MARKED_AND_UNMARKED, crate::VmOptions::default());
+    vm.set_jit_mode(JitMode::Adaptive { call_threshold: 3 });
+    call_each(&vm, 2);
+    assert_eq!(*compiled.lock().unwrap(), ["marked"]);
+    call_each(&vm, 1);
+    assert_eq!(*compiled.lock().unwrap(), ["marked", "unmarked"]);
+}
+
+#[test]
+fn a_vm_that_cannot_compile_says_why() {
+    use crate::JitMode;
+    let budgeted = crate::VmOptions {
+        instruction_budget: Some(1_000_000),
+        ..crate::VmOptions::default()
+    };
+    let (vm, compiled) = vm_and_compiled(MARKED_AND_UNMARKED, budgeted);
+    let why = vm
+        .jit_available()
+        .expect_err("a budgeted VM only interprets");
+    assert!(why.contains("instruction budget"), "{why}");
+    // No mode turns it on.
+    vm.set_jit_mode(JitMode::Adaptive { call_threshold: 1 });
+    call_each(&vm, 5);
+    assert!(compiled.lock().unwrap().is_empty());
+}
+
+// ---- compiled code is released with its VM ---------------------------------
+
+/// The pages this process has mapped.
+#[cfg(target_os = "linux")]
+fn mapped_pages() -> u64 {
+    let statm = std::fs::read_to_string("/proc/self/statm").unwrap();
+    statm.split_whitespace().next().unwrap().parse().unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dropping_a_vm_releases_its_compiled_code() {
+    let run_one = || {
+        let (vm, compiled) = vm_and_compiled(MARKED_AND_UNMARKED, crate::VmOptions::default());
+        call_each(&vm, 1);
+        assert_eq!(*compiled.lock().unwrap(), ["marked"]);
+    };
+    // Let the allocator and the first compile settle before measuring.
+    for _ in 0..20 {
+        run_one();
+    }
+    let before = mapped_pages();
+    for _ in 0..200 {
+        run_one();
+    }
+    let grown = mapped_pages().saturating_sub(before);
+    // Code kept for each VM would be at least a page per VM.
+    assert!(grown < 100, "{grown} pages still mapped after 200 VMs");
+}

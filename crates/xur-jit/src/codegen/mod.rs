@@ -330,6 +330,7 @@ pub(crate) fn build_inner(
     ctx: &mut cranelift::codegen::Context,
     builder_ctx: &mut FunctionBuilderContext,
     module: &mut JITModule,
+    ir_sink: Option<(String, &crate::IrSink)>,
 ) -> Result<(), JitError> {
     let ptr = module.target_config().pointer_type();
     let reg_types = &analysis.types;
@@ -740,6 +741,9 @@ pub(crate) fn build_inner(
         b.finalize(frontend_config);
     }
 
+    if let Some((name, sink)) = ir_sink {
+        sink(&name, &ctx.func.display().to_string());
+    }
     module
         .define_function(inner_id, ctx)
         .map_err(|e| JitError::Setup(e.to_string()))?;
