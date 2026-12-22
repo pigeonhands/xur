@@ -374,3 +374,64 @@ fn a_name_bound_twice_by_one_is_pattern_is_rejected() {
         ["identifier `x` is bound more than once in the same pattern"]
     );
 }
+
+#[test]
+fn a_parameter_name_is_used_once_in_a_parameter_list() {
+    let twice = "identifier `a` is bound more than once in the same parameter list";
+    assert_eq!(resolve_src("fn f(a: i64, a: i64) {}").errors, [twice]);
+    assert_eq!(
+        resolve_src("fn f(a: i64, (b, a): (i64, i64)) {}").errors,
+        [twice]
+    );
+    assert_eq!(resolve_src("fn f() { let g = |a, a| a; }").errors, [twice]);
+    // Separate lists, and a closure inside a function, may reuse names.
+    resolve_src("fn f(a: i64) { let g = |a| a; let h = |a| a; }\nfn k(a: i64) {}")
+        .assert_no_errors();
+    assert_eq!(
+        resolve_src("fn f() { let (a, a) = (1, 2); }").errors,
+        ["identifier `a` is bound more than once in the same pattern"]
+    );
+}
+
+#[test]
+fn defaults_of_function_and_impl_type_parameters_are_resolved() {
+    let missing = "cannot find type `Nope` in this scope";
+    assert_eq!(resolve_src("fn f<T = Nope>(x: T) {}").errors, [missing]);
+    assert_eq!(
+        resolve_src("struct S<T> { x: T }\nimpl<T = Nope> S<T> { fn f(self) {} }").errors,
+        [missing]
+    );
+    assert_eq!(resolve_src("struct S<T = Nope> { x: T }").errors, [missing]);
+    let resolved = resolve_src("struct Known;\nfn f<T = Known, U = T>(x: T, y: U) {}");
+    resolved.assert_no_errors();
+    assert_eq!(resolved.res_of_nth("Known", 0), "struct Known");
+    assert_eq!(resolved.res_of_nth("T", 0), "type parameter f::T");
+}
+
+#[test]
+fn a_module_is_not_a_type() {
+    assert_eq!(
+        resolve_src("fn f(x: std::io) {}").errors,
+        ["expected a type, found the module `std::io`"]
+    );
+    assert_eq!(
+        resolve_files(&[
+            (
+                "main.xur",
+                "const shapes = std::import(\"shapes.xur\");\nfn f() { let x: shapes = 1; }"
+            ),
+            ("shapes.xur", "pub struct Circle;"),
+        ])
+        .errors,
+        ["expected a type, found the module `shapes`"]
+    );
+    // A module named like a builtin type leaves the builtin a type.
+    resolve_files(&[
+        (
+            "main.xur",
+            "const bytes = std::import(\"shapes.xur\");\nfn f(x: bytes) {}",
+        ),
+        ("shapes.xur", "pub struct Circle;"),
+    ])
+    .assert_no_errors();
+}

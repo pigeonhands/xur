@@ -26,6 +26,20 @@ pub enum AttributeKind {
     Variant,
 }
 
+impl AttributeKind {
+    /// What the attribute goes on, with its article: "a function".
+    pub fn descr(self) -> &'static str {
+        match self {
+            Self::Module => "a module",
+            Self::Fn => "a function",
+            Self::Struct => "a struct",
+            Self::Enum => "an enum",
+            Self::Field => "a field",
+            Self::Variant => "a variant",
+        }
+    }
+}
+
 /// The node an attribute is attached to — the key in the attribute store.
 /// Fields and variants have no `DefId`, so they are keyed by their parent plus
 /// an index.

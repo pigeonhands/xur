@@ -66,6 +66,7 @@ impl Resolver<'_> {
                 type_ribs: Vec::new(),
                 pat_bindings: HashMap::new(),
                 pat_context: PatContext::Refutable,
+                pat_bindings_in: "pattern",
                 top_level: true,
             };
             late.visit_module(&loaded.ast);
@@ -86,6 +87,7 @@ impl Resolver<'_> {
             type_ribs: Vec::new(),
             pat_bindings: HashMap::new(),
             pat_context: PatContext::Refutable,
+            pat_bindings_in: "pattern",
             top_level: true,
         };
         late.resolve_path(path, ns)
@@ -102,6 +104,9 @@ struct LateResolver<'r, 'a> {
     pat_bindings: HashMap<Symbol, Span>,
     /// Where the pattern being resolved appears.
     pat_context: PatContext,
+    /// What `pat_bindings` covers, for errors: a "pattern", or a whole
+    /// "parameter list".
+    pat_bindings_in: &'static str,
     /// Whether the items being visited are at the top level of the module.
     top_level: bool,
 }
@@ -259,12 +264,15 @@ impl LateResolver<'_, '_> {
             self.r.report(
                 Diag::error(
                     format!(
-                        "identifier `{}` is bound more than once in the same pattern",
-                        ident.name
+                        "identifier `{}` is bound more than once in the same {}",
+                        ident.name, self.pat_bindings_in
                     ),
                     ident.span,
                 )
-                .with_label(ident.span, "used in a pattern more than once")
+                .with_label(
+                    ident.span,
+                    format!("used in a {} more than once", self.pat_bindings_in),
+                )
                 .with_label(first, "first bound here"),
             );
         }
@@ -301,6 +309,34 @@ impl LateResolver<'_, '_> {
         self.visit_pat(pat);
         self.pat_context = outer;
         self.pat_bindings.clear();
+    }
+
+    /// Resolves the parameters of a function or closure, binding their
+    /// variables in the innermost rib. A name can be bound once in the
+    /// whole list. `resolve_ty` resolves a parameter's type.
+    fn resolve_params(
+        &mut self,
+        params: &[xur_ast::Param],
+        mut resolve_ty: impl FnMut(&mut Self, &xur_ast::Param),
+    ) {
+        self.pat_bindings.clear();
+        let outer_context = std::mem::replace(&mut self.pat_context, PatContext::Binding);
+        let outer_in = std::mem::replace(&mut self.pat_bindings_in, "parameter list");
+        for param in params {
+            resolve_ty(self, param);
+            self.visit_pat(&param.pat);
+        }
+        self.pat_context = outer_context;
+        self.pat_bindings_in = outer_in;
+        self.pat_bindings.clear();
+    }
+
+    /// Resolves the defaults of type parameters, which may name the
+    /// parameters declared with them.
+    fn resolve_generic_defaults(&mut self, generics: &Generics) {
+        for default in generics.params.iter().filter_map(|p| p.default.as_ref()) {
+            self.visit_ty(default);
+        }
     }
 
     /// Declares the type parameters of an item in the innermost type rib.
@@ -363,7 +399,8 @@ impl LateResolver<'_, '_> {
     fn resolve_fn(&mut self, item: &Item, func: &xur_ast::Fn, kind: RibKind) {
         self.with_ribs(kind, |this| {
             this.declare_generics(item, &func.generics);
-            for param in &func.decl.inputs {
+            this.resolve_generic_defaults(&func.generics);
+            this.resolve_params(&func.decl.inputs, |this, param| {
                 if is_bare_self(param)
                     && this
                         .resolve_ident(Namespace::Type, SpecialIdent::SelfType.symbol())
@@ -381,8 +418,7 @@ impl LateResolver<'_, '_> {
                 } else {
                     this.visit_ty(&param.ty);
                 }
-                this.resolve_pattern(&param.pat, PatContext::Binding);
-            }
+            });
             if let FnRetTy::Ty(ty) = &func.decl.output {
                 this.visit_ty(ty);
             }
@@ -401,6 +437,7 @@ impl LateResolver<'_, '_> {
             .unwrap_or(Res::Err);
         self.with_ribs(RibKind::Item, |this| {
             this.declare_generics(item, &imp.generics);
+            this.resolve_generic_defaults(&imp.generics);
             let rib = this.type_ribs.last_mut().expect("impls have ribs");
             let binding = RibBinding {
                 res: self_res,
@@ -570,10 +607,9 @@ impl<'ast> Visitor<'ast> for LateResolver<'_, '_> {
                 this.visit_block(body);
             }),
             ExprKind::Closure(closure) => self.with_ribs(RibKind::Normal, |this| {
-                for param in &closure.decl.inputs {
+                this.resolve_params(&closure.decl.inputs, |this, param| {
                     this.visit_ty(&param.ty);
-                    this.resolve_pattern(&param.pat, PatContext::Binding);
-                }
+                });
                 if let FnRetTy::Ty(ty) = &closure.decl.output {
                     this.visit_ty(ty);
                 }
@@ -633,10 +669,25 @@ impl<'ast> Visitor<'ast> for LateResolver<'_, '_> {
             // `use std::bytes` puts the module where the type `bytes` is
             // looked up first. A module is never a type, so a type spelled
             // like a builtin still means the builtin.
-            if let Res::Def(DefKind::Mod, _) = res
-                && let Some(prim) = path.as_ident().and_then(|i| PrimTy::from_name(i.name))
-            {
-                self.r.res.insert(path.id, Res::PrimTy(prim));
+            if let Res::Def(DefKind::Mod, module) = res {
+                match path.as_ident().and_then(|i| PrimTy::from_name(i.name)) {
+                    Some(prim) => {
+                        self.r.res.insert(path.id, Res::PrimTy(prim));
+                    }
+                    None => {
+                        self.r.report(
+                            Diag::error(
+                                format!(
+                                    "expected a type, found the module `{}`",
+                                    self.r.def_path(module)
+                                ),
+                                path.span,
+                            )
+                            .with_label(path.span, "a module is not a type"),
+                        );
+                        self.r.res.insert(path.id, Res::Err);
+                    }
+                }
             }
         }
         visit::walk_ty(self, ty);

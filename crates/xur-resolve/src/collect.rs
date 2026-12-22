@@ -7,7 +7,7 @@ use xur_ast::{
 use xur_errors::Diag;
 use xur_span::{Ident, Symbol};
 
-use crate::attributes::{AttrInput, AttrLit, AttrTarget};
+use crate::attributes::{AttrInput, AttrLit, AttrTarget, AttributeKind};
 use crate::def::{DefData, DefId, DefKind, Namespace, Res};
 use crate::imports::UseImport;
 use crate::loader::ModuleIdx;
@@ -22,7 +22,11 @@ impl<'a> Resolver<'a> {
         let krate = self.krate;
         for &idx in modules {
             let (module, loaded) = (self.module_def(idx), krate.module(idx));
-            self.collect_attributes(AttrTarget::Module(module), &loaded.ast.attrs);
+            self.collect_attributes(
+                AttrTarget::Module(module),
+                AttributeKind::Module,
+                &loaded.ast.attrs,
+            );
             for item in &loaded.ast.items {
                 let vis = vis(item.vis);
                 if let ItemKind::Use(trees) = &item.kind {
@@ -72,7 +76,7 @@ impl<'a> Resolver<'a> {
             ItemKind::Fn(func) => {
                 let res = self.create_def(item, DefKind::Fn, func.ident, parent);
                 if let Res::Def(_, def) = res {
-                    self.collect_attributes(AttrTarget::Item(def), &item.attrs);
+                    self.collect_attributes(AttrTarget::Item(def), AttributeKind::Fn, &item.attrs);
                 }
                 names.push((Namespace::VALUE, func.ident, res));
             }
@@ -86,10 +90,14 @@ impl<'a> Resolver<'a> {
                 let def =
                     create_scoped_def(&mut self.defs, &mut self.scopes, data_def, Some(module));
                 self.node_defs.insert(item.id, def);
-                self.collect_attributes(AttrTarget::Item(def), &item.attrs);
+                self.collect_attributes(AttrTarget::Item(def), AttributeKind::Struct, &item.attrs);
                 if let VariantData::Struct(fields) | VariantData::Tuple(fields) = data {
                     for (i, field) in fields.iter().enumerate() {
-                        self.collect_attributes(AttrTarget::Field(def, i as u32), &field.attrs);
+                        self.collect_attributes(
+                            AttrTarget::Field(def, i as u32),
+                            AttributeKind::Field,
+                            &field.attrs,
+                        );
                     }
                 }
                 let res = Res::Def(DefKind::Struct, def);
@@ -110,7 +118,11 @@ impl<'a> Resolver<'a> {
                 let enum_def =
                     create_scoped_def(&mut self.defs, &mut self.scopes, data, Some(module));
                 self.node_defs.insert(item.id, enum_def);
-                self.collect_attributes(AttrTarget::Item(enum_def), &item.attrs);
+                self.collect_attributes(
+                    AttrTarget::Item(enum_def),
+                    AttributeKind::Enum,
+                    &item.attrs,
+                );
                 names.push((Namespace::TYPE, *ident, Res::Def(DefKind::Enum, enum_def)));
 
                 let repr = crate::repr::repr_of(&item.attrs);
@@ -165,15 +177,16 @@ impl<'a> Resolver<'a> {
     }
 
     /// Parses any registered attributes on `attrs` and records their values on
-    /// `target`. Unregistered attributes are left for their legacy handlers.
-    fn collect_attributes(&mut self, target: AttrTarget, attrs: &[Attribute]) {
+    /// `target`, which is a `site`. Unregistered attributes are left for
+    /// their legacy handlers.
+    fn collect_attributes(&mut self, target: AttrTarget, site: AttributeKind, attrs: &[Attribute]) {
         let natives = self.natives;
         for attr in attrs {
             let Some(name) = attr.meta.path.as_ident().map(|i| i.name) else {
                 continue;
             };
             let name_str = name.as_str();
-            if natives.attribute_kind(&[name_str]).is_none() {
+            let Some(kind) = natives.attribute_kind(&[name_str]) else {
                 // An unrecognized inner (module) attribute is a mistake worth
                 // reporting — these are declarative switches (e.g. a typo'd
                 // `#![disable_jt]`) whose silent loss would be a footgun. An
@@ -185,6 +198,24 @@ impl<'a> Resolver<'a> {
                         attr.span,
                     ));
                 }
+                continue;
+            };
+            if kind != site {
+                let written = match site {
+                    AttributeKind::Module => format!("#![{name_str}]"),
+                    AttributeKind::Fn
+                    | AttributeKind::Struct
+                    | AttributeKind::Enum
+                    | AttributeKind::Field
+                    | AttributeKind::Variant => format!("#[{name_str}]"),
+                };
+                self.diags.push(
+                    Diag::error(
+                        format!("`{written}` cannot be put on {}", site.descr()),
+                        attr.span,
+                    )
+                    .with_label(attr.span, format!("this attribute is for {}", kind.descr())),
+                );
                 continue;
             }
             let input = attr_input(&attr.meta);
@@ -319,7 +350,7 @@ impl Resolver<'_> {
             };
             let res = self.create_def(fn_item, DefKind::Fn, func.ident, ty);
             if let Res::Def(_, def) = res {
-                self.collect_attributes(AttrTarget::Item(def), &fn_item.attrs);
+                self.collect_attributes(AttrTarget::Item(def), AttributeKind::Fn, &fn_item.attrs);
             }
             let binding = Binding {
                 res,
