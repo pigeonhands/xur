@@ -87,7 +87,7 @@ impl Resolutions {
     /// The name written at the global `position`: the innermost path or
     /// identifier pattern whose span holds it, a position just after the
     /// name's last character included, as a cursor at the end of a word is.
-    /// Look the name's [`NameRef::id`] up in [`Resolutions::res`] for what
+    /// Look the name's [`NameRef::id`] up in [`Resolutions::resolution_of`] for what
     /// it means.
     pub fn name_at(&self, position: usize) -> Option<NameRef> {
         self.name_index.at(position)
