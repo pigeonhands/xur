@@ -2,7 +2,8 @@
 
 use std::any::Any;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use facet::{Facet, Peek};
 use xur_resolve::NativeTypeId;
@@ -10,6 +11,7 @@ use xur_span::Symbol;
 
 use super::{BuiltinType, Value, lock};
 use crate::erased::ErasedValue;
+use crate::{RunResult, RuntimeError};
 
 /// A value of a registered Rust type. Methods registered as taking
 /// `&mut self` change it in place, and every Xur value referring to it sees
@@ -22,6 +24,11 @@ use crate::erased::ErasedValue;
 pub struct NativeObject {
     pub ty: NativeTypeId,
     value: Mutex<ErasedValue>,
+    /// The thread whose call holds `value` locked (see [`thread_token`]), or
+    /// 0 when it is free: how a call tells an object its own thread is
+    /// already using, which waiting for would never end, from one another
+    /// thread is using, which is waited for.
+    user: AtomicU64,
     /// Memory the Rust value borrows, kept alive for as long as the object:
     /// the file bytes behind a parsed `PEFile<'static>`, for instance. The
     /// value's `'static` references stay valid because this never moves or
@@ -38,6 +45,7 @@ impl NativeObject {
         Self {
             ty,
             value: Mutex::new(ErasedValue::from_value(value)),
+            user: AtomicU64::new(0),
             _keep_alive: None,
             type_args: Vec::new(),
         }
@@ -49,6 +57,7 @@ impl NativeObject {
         Self {
             ty,
             value: Mutex::new(value),
+            user: AtomicU64::new(0),
             _keep_alive: None,
             type_args: Vec::new(),
         }
@@ -63,6 +72,7 @@ impl NativeObject {
         Self {
             ty,
             value: Mutex::new(ErasedValue::from_value(value)),
+            user: AtomicU64::new(0),
             _keep_alive: None,
             type_args,
         }
@@ -78,19 +88,76 @@ impl NativeObject {
         Self {
             ty,
             value: Mutex::new(ErasedValue::from_value(value)),
+            user: AtomicU64::new(0),
             _keep_alive: Some(keep_alive),
             type_args: Vec::new(),
         }
     }
 
+    /// Locks the value for a call on this thread, waiting while another
+    /// thread uses it. An error if this thread is using it already, further
+    /// up the stack.
+    fn hold(&self) -> Result<Held<'_>, ObjectInUse> {
+        let token = thread_token();
+        let value = match self.value.try_lock() {
+            Ok(value) => value,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                if self.user.load(Ordering::Acquire) == token {
+                    return Err(ObjectInUse);
+                }
+                lock(&self.value)
+            }
+        };
+        self.user.store(token, Ordering::Release);
+        Ok(Held {
+            value,
+            user: &self.user,
+        })
+    }
+
+    /// [`hold`](Self::hold) for the calls that cannot report an error.
+    fn hold_or_panic(&self) -> Held<'_> {
+        self.hold().unwrap_or_else(|in_use| panic!("{in_use}"))
+    }
+
     /// Calls `f` with the Rust value, if it is a `T`.
+    ///
+    /// # Panics
+    ///
+    /// If `f` is running inside another call that holds this object on the
+    /// same thread; [`try_with`](Self::try_with) reports that as an error.
     pub fn with<T: Facet<'static>, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
-        lock(&self.value).downcast_ref::<T>().map(f)
+        self.hold_or_panic().value.downcast_ref::<T>().map(f)
     }
 
     /// Calls `f` with the Rust value mutably, if it is a `T`.
+    ///
+    /// # Panics
+    ///
+    /// If `f` is running inside another call that holds this object on the
+    /// same thread; [`try_with_mut`](Self::try_with_mut) reports that as an
+    /// error.
     pub fn with_mut<T: Facet<'static>, R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
-        lock(&self.value).downcast_mut::<T>().map(f)
+        self.hold_or_panic().value.downcast_mut::<T>().map(f)
+    }
+
+    /// [`with`](Self::with), for where the object may already be in use on
+    /// this thread: a function that holds an object while it calls back into
+    /// the program (a method taking a callback) can be handed the same object
+    /// again, and that is an error rather than a wait that never ends.
+    /// `Ok(None)` if the value is not a `T`.
+    pub fn try_with<T: Facet<'static>, R>(&self, f: impl FnOnce(&T) -> R) -> RunResult<Option<R>> {
+        Ok(self.hold()?.value.downcast_ref::<T>().map(f))
+    }
+
+    /// [`with_mut`](Self::with_mut), as [`try_with`](Self::try_with) is to
+    /// [`with`](Self::with).
+    pub fn try_with_mut<T: Facet<'static>, R>(
+        &self,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> RunResult<Option<R>> {
+        Ok(self.hold()?.value.downcast_mut::<T>().map(f))
     }
 
     /// The concrete type arguments of this object, e.g. `[Bool]` for
@@ -107,32 +174,83 @@ impl NativeObject {
 
     /// Calls `f` with a [`Peek`] over the Rust value: shape-driven field
     /// reads, display and equality, needing no concrete type.
+    ///
+    /// # Panics
+    ///
+    /// If `f` is running inside another call that holds this object on the
+    /// same thread; [`try_with_peek`](Self::try_with_peek) reports that as an
+    /// error.
     pub fn with_peek<R>(&self, f: impl FnOnce(Peek<'_, 'static>) -> R) -> R {
-        f(lock(&self.value).peek())
+        f(self.hold_or_panic().value.peek())
+    }
+
+    /// [`with_peek`](Self::with_peek), as [`try_with`](Self::try_with) is to
+    /// [`with`](Self::with).
+    pub fn try_with_peek<R>(&self, f: impl FnOnce(Peek<'_, 'static>) -> R) -> RunResult<R> {
+        Ok(f(self.hold()?.value.peek()))
     }
 
     /// Calls `f` with a [`Peek`] over each of two different objects' values.
     /// The objects are locked in the order of their addresses, whichever way
     /// round they are passed, so two threads working on the same pair never
-    /// wait on each other.
-    pub(crate) fn with_peek_pair<R>(
+    /// wait on each other. An error if this thread is using either already.
+    pub(crate) fn try_with_peek_pair<R>(
         left: &Self,
         right: &Self,
         f: impl FnOnce(Peek<'_, 'static>, Peek<'_, 'static>) -> R,
-    ) -> R {
+    ) -> RunResult<R> {
         debug_assert!(
             !std::ptr::eq(left, right),
             "one object can't be locked twice"
         );
-        let (left_value, right_value) = if std::ptr::from_ref(left) < std::ptr::from_ref(right) {
-            let left_value = lock(&left.value);
-            (left_value, lock(&right.value))
+        let (left_held, right_held) = if std::ptr::from_ref(left) < std::ptr::from_ref(right) {
+            let left_held = left.hold()?;
+            (left_held, right.hold()?)
         } else {
-            let right_value = lock(&right.value);
-            (lock(&left.value), right_value)
+            let right_held = right.hold()?;
+            (left.hold()?, right_held)
         };
-        f(left_value.peek(), right_value.peek())
+        Ok(f(left_held.value.peek(), right_held.value.peek()))
     }
+}
+
+/// A native object's value, locked for a call on this thread.
+struct Held<'a> {
+    value: MutexGuard<'a, ErasedValue>,
+    user: &'a AtomicU64,
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        // Cleared while the value is still locked, so the next thread to
+        // lock it never sees this thread's token.
+        self.user.store(0, Ordering::Release);
+    }
+}
+
+/// A native object was reached from inside a call that holds it.
+#[derive(Debug)]
+struct ObjectInUse;
+
+impl fmt::Display for ObjectInUse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the object is in use: one of its methods is still running")
+    }
+}
+
+impl From<ObjectInUse> for RuntimeError {
+    fn from(in_use: ObjectInUse) -> Self {
+        RuntimeError::new(in_use.to_string())
+    }
+}
+
+/// A number identifying the current thread, never 0.
+fn thread_token() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    thread_local! {
+        static TOKEN: u64 = NEXT.fetch_add(1, Ordering::Relaxed);
+    }
+    TOKEN.with(|token| *token)
 }
 
 impl fmt::Debug for NativeObject {

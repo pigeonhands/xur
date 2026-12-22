@@ -1,6 +1,7 @@
 //! Turning Rust functions into native functions, for each arity.
 
 use facet::{Facet, Shape};
+use xur_resolve::NativeTypeId;
 
 use super::{CallFn, Context, Signature};
 use crate::marshal::{FromArg, IntoXurValue, TypeDesc};
@@ -20,6 +21,46 @@ fn arity_error(min: usize, max: usize, found: usize) -> RuntimeError {
             "expected {min} to {max} argument(s), found {found}"
         ))
     }
+}
+
+/// What a method made of its receiver, a native object of type `ty` that
+/// should hold a `T`: its result, or why it didn't run.
+fn held_receiver<T: Facet<'static>, R>(
+    cx: &dyn Context,
+    ty: NativeTypeId,
+    outcome: Result<Option<R>, RuntimeError>,
+) -> Result<R, RuntimeError> {
+    match outcome {
+        Ok(Some(result)) => Ok(result),
+        Ok(None) => Err(RuntimeError::new(format!(
+            "expected `{}`, found another native type",
+            T::SHAPE
+        ))),
+        // The receiver is being used by a method further up this thread's
+        // stack, which called back into the program.
+        Err(_) => Err(cx.registry().in_use(ty)),
+    }
+}
+
+/// The receiver of a method taking `&self`, rebuilt from a value that isn't
+/// a native object (a record of its fields).
+fn receiver_copy<T: Facet<'static>>(cx: &dyn Context, receiver: &Value) -> Result<T, RuntimeError> {
+    crate::convert::from_value(cx, receiver)
+}
+
+/// [`receiver_copy`] for a method taking `&mut self`, which has nothing to
+/// change: always an error, the conversion's own if `receiver` is no `T`.
+fn receiver_copy_to_change<T: Facet<'static>>(
+    cx: &dyn Context,
+    receiver: &Value,
+) -> Result<T, RuntimeError> {
+    let _: T = receiver_copy(cx, receiver)?;
+    Err(RuntimeError::new(format!(
+        "a method that changes a `{}` was called on a {} of one: \
+         the change would be made to a copy and lost",
+        T::SHAPE,
+        receiver.kind()
+    )))
 }
 
 /// Methods taking `&T`, for [`TypeBuilder::method`].
@@ -106,7 +147,7 @@ macro_rules! impl_into_native_fn {
         {
             #[allow(non_snake_case)]
             fn into_native(self) -> (Signature, Box<CallFn>) {
-                impl_into_native_fn!(@method self, T, R, with, $($arg),*)
+                impl_into_native_fn!(@method self, T, R, try_with, receiver_copy, $($arg),*)
             }
         }
 
@@ -119,11 +160,11 @@ macro_rules! impl_into_native_fn {
         {
             #[allow(non_snake_case)]
             fn into_native(self) -> (Signature, Box<CallFn>) {
-                impl_into_native_fn!(@method self, T, R, with_mut, $($arg),*)
+                impl_into_native_fn!(@method self, T, R, try_with_mut, receiver_copy_to_change, $($arg),*)
             }
         }
     };
-    (@method $f:ident, $ty:ident, $ret:ident, $with:ident, $($arg:ident),*) => {{
+    (@method $f:ident, $ty:ident, $ret:ident, $with:ident, $copy:ident, $($arg:ident),*) => {{
         let min = 1usize $(+ <$arg as FromArg>::REQUIRED as usize)*;
         let signature = Signature {
             params: vec![$ty::SHAPE, $(shape_or_unit(<$arg as FromArg>::SHAPE)),*],
@@ -148,30 +189,21 @@ macro_rules! impl_into_native_fn {
             )*
             let result = match receiver {
                 Value::Native(object) => {
-                    object.$with(|this| $f(this, $($arg),*)).ok_or_else(|| {
-                        RuntimeError::new(format!(
-                            "expected `{}`, found another native type",
-                            $ty::SHAPE
-                        ))
-                    })?
+                    held_receiver::<$ty, _>(cx, object.ty, object.$with(|this| $f(this, $($arg),*)))?
                 }
                 Value::NativeEnum(ne) => {
-                    ne.object.$with(|this| $f(this, $($arg),*)).ok_or_else(|| {
-                        RuntimeError::new(format!(
-                            "expected `{}`, found another native type",
-                            $ty::SHAPE
-                        ))
-                    })?
+                    let object = &ne.object;
+                    held_receiver::<$ty, _>(cx, object.ty, object.$with(|this| $f(this, $($arg),*)))?
                 }
                 // A reflected record carries no owned native object to borrow, so
-                // reconstruct the receiver from its fields via `from_value`. This
-                // is what lets a walk-registered reflected type (a Facet record)
-                // carry `.method`s: the receiver is a transient `T` rebuilt for the
-                // call. `&mut owned` reborrows to `&T`, so one arm serves both the
-                // `with` (`&self`) and `with_mut` (`&mut self`) macro expansions.
+                // a method taking `&self` gets a transient `T` rebuilt from its
+                // fields. This is what lets a reflected type held as a record
+                // carry `.method`s. A method taking `&mut self` is refused:
+                // it would change the transient value and nothing else.
+                // `&mut owned` reborrows to `&T`, so one arm serves both.
                 other => {
                     #[allow(unused_mut)]
-                    let mut owned: $ty = crate::convert::from_value(cx, other)?;
+                    let mut owned: $ty = $copy(cx, other)?;
                     $f(&mut owned, $($arg),*)
                 }
             };

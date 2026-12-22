@@ -441,27 +441,35 @@ impl Registry {
         self.read().types.iter().any(|ty| ty.shape == shape)
     }
 
-    /// Reads field `name` of a native object.
+    /// Reads field `name` of a native object. `None` if it has no such field;
+    /// an error if the field can't be converted, or the object is in use by a
+    /// method still running on this thread.
     pub fn field(
         &self,
         cx: &dyn ConvertCx,
         object: &NativeObject,
         name: &str,
     ) -> Option<RunResult<Value>> {
-        object.with_peek(|peek| field_from_peek(cx, peek, name))
+        match object.try_with_peek(|peek| field_from_peek(cx, peek, name)) {
+            Ok(field) => field,
+            Err(_) => Some(Err(self.in_use(object.ty))),
+        }
     }
 
-    /// Formats a native object with its `Display`, or else `Debug`.
-    /// A native object's `Display`, or its Xur type name in angle brackets
-    /// when the Rust type has no `Display` (`<AnyImage>`), rather than a
-    /// debug dump.
+    /// A native object's `Display`, or else its `Debug`. When the Rust type
+    /// has neither, or the object is in use by a method still running on this
+    /// thread, its Xur type name in angle brackets (`<AnyImage>`).
     pub fn display(&self, object: &NativeObject) -> String {
         object
-            .with_peek(display_from_peek)
+            .try_with_peek(display_from_peek)
+            .ok()
+            .flatten()
             .unwrap_or_else(|| format!("<{}>", self.type_name(object.ty)))
     }
 
-    /// Whether two native objects are equal by their Rust `PartialEq`.
+    /// Whether two native objects are equal by their Rust `PartialEq`. An
+    /// object in use by a method still running on this thread equals only
+    /// itself.
     pub fn native_eq(&self, a: &NativeObject, b: &NativeObject) -> bool {
         if a.ty != b.ty {
             return false;
@@ -469,7 +477,16 @@ impl Registry {
         if std::ptr::eq(a, b) {
             return true;
         }
-        NativeObject::with_peek_pair(a, b, |a, b| a == b)
+        NativeObject::try_with_peek_pair(a, b, |a, b| a == b).unwrap_or(false)
+    }
+
+    /// The error for reaching an object of type `ty` from inside a call that
+    /// holds it.
+    pub(crate) fn in_use(&self, ty: NativeTypeId) -> RuntimeError {
+        RuntimeError::new(format!(
+            "`{}` is in use: one of its methods is still running",
+            self.type_name(ty)
+        ))
     }
 
     /// A native object of the type registered for `T`, holding `value` and
@@ -514,7 +531,8 @@ impl Registry {
             )));
         }
         let clone = object
-            .with_peek(ErasedValue::clone_from_peek)
+            .try_with_peek(ErasedValue::clone_from_peek)
+            .map_err(|_| self.in_use(object.ty))?
             .ok_or_else(|| {
                 RuntimeError::new(format!(
                     "`{}` cannot be moved into a value",

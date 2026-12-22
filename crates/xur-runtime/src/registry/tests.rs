@@ -505,3 +505,123 @@ fn comparing_two_objects_in_opposite_orders_on_two_threads_finishes() {
             .expect("both threads finished");
     }
 }
+
+/// Runs `work` on another thread, failing the test if it hasn't finished in
+/// a few seconds (a hang or a deadlock).
+fn finishes<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) -> R {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(work());
+    });
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the work finished")
+}
+
+#[test]
+fn a_method_called_on_an_object_from_inside_one_of_its_methods_is_an_error() {
+    let message = finishes(|| {
+        let registry = registry();
+        // Holds the object while it calls `callback` with it, as a method
+        // taking a callback does.
+        registry
+            .module("geo")
+            .ty_existing::<Point>()
+            .raw_function("apply", |cx, args| {
+                let [Value::Native(object), callback] = args else {
+                    return Err(RuntimeError::new("expected a point and a function"));
+                };
+                object
+                    .with(|_: &Point| cx.call(callback, &[args[0].clone()]))
+                    .expect("the object is a point")
+            });
+        let mut cx = TestCx::new(&registry, TEST_PRELUDE);
+        let point = new_point(&mut cx, 3.0, 4.0);
+        let apply = fn_id(&registry, "geo::Point::apply");
+        let norm = fn_id(&registry, "geo::Point::norm");
+        let scale = fn_id(&registry, "geo::Point::scale");
+        // Reading the object while it is held is refused too.
+        let Value::Native(object) = &point else {
+            unreachable!()
+        };
+        let held = object.with(|_: &Point| {
+            (
+                registry.field(&cx, object, "x"),
+                registry.display(object),
+                object.try_with(|p: &Point| p.x).is_err(),
+                object.try_with_peek(|_| ()).is_err(),
+            )
+        });
+        assert!(matches!(held, Some((Some(Err(_)), _, true, true))));
+        assert_eq!(held.unwrap().1, "<Point>");
+        // Afterwards the object is free again.
+        assert_eq!(
+            cx.call(norm, std::slice::from_ref(&point)),
+            Ok(Value::float(5.0))
+        );
+        let scaled = cx.call(apply, &[point.clone(), Value::NativeFn(scale)]);
+        assert!(scaled.is_err());
+        cx.call(apply, &[point, Value::NativeFn(norm)])
+            .unwrap_err()
+            .into_message()
+    });
+    assert_eq!(
+        message,
+        "`Point` is in use: one of its methods is still running"
+    );
+}
+
+#[test]
+fn an_object_in_use_on_another_thread_is_waited_for() {
+    let ty = registry().type_of_shape(Point::SHAPE).unwrap();
+    let object = std::sync::Arc::new(NativeObject::new(ty, Point { x: 1.0, y: 2.0 }));
+    let other = std::sync::Arc::clone(&object);
+    let (started, has_started) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        other.with_mut(|p: &mut Point| {
+            started.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            p.x = 7.0;
+        })
+    });
+    has_started.recv().unwrap();
+    assert_eq!(object.try_with(|p: &Point| p.x), Ok(Some(7.0)));
+    holder.join().unwrap();
+}
+
+#[test]
+fn a_method_that_changes_its_receiver_refuses_a_copy_built_from_a_record() {
+    let registry = registry();
+    let mut cx = TestCx::new(&registry, TEST_PRELUDE);
+    // A point held as a record of its fields rather than as the Rust value.
+    let record = Value::record(crate::Record {
+        ty: registry.type_of_shape(Point::SHAPE),
+        variant: None,
+        fields: vec![
+            (Symbol::intern("x"), Value::float(3.0)),
+            (Symbol::intern("y"), Value::float(4.0)),
+        ],
+    });
+    // A method that only reads works on a copy built from the fields.
+    let norm = fn_id(&registry, "geo::Point::norm");
+    assert_eq!(
+        cx.call(norm, std::slice::from_ref(&record)),
+        Ok(Value::float(5.0))
+    );
+    // One that changes the receiver would change only the copy.
+    let scale = fn_id(&registry, "geo::Point::scale");
+    assert_eq!(
+        cx.call(scale, &[record, Value::float(2.0)])
+            .unwrap_err()
+            .message(),
+        "a method that changes a `Point` was called on a record of one: \
+         the change would be made to a copy and lost"
+    );
+    // A value that isn't a point at all is still a type mismatch.
+    assert_eq!(
+        cx.call(scale, &[Value::int(1), Value::float(2.0)])
+            .unwrap_err()
+            .message(),
+        "expected `Point`, found integer"
+    );
+}
