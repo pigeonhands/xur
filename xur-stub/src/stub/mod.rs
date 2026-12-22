@@ -36,6 +36,8 @@ pub const MODULE_FEATURES: &[(&str, &str)] = &[
 ];
 
 /// Registers the stub-only `std::stub` modules in `registry`.
+// With no frontend feature on there is nothing to register.
+#[allow(unused_variables)]
 pub fn register(registry: &Registry) {
     #[cfg(feature = "hooking")]
     hooking::register(registry);

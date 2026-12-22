@@ -70,9 +70,12 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
         })
         .raw_method_sig("invoke_on_main", invoke_sig(), |cx, args| {
             #[cfg(not(feature = "il2cpp-unity"))]
-            return Err(RuntimeError::new(
-                "invoke_on_main requires the il2cpp-unity feature",
-            ));
+            {
+                let _ = (cx, args);
+                Err(RuntimeError::new(
+                    "invoke_on_main requires the il2cpp-unity feature",
+                ))
+            }
 
             #[cfg(feature = "il2cpp-unity")]
             {

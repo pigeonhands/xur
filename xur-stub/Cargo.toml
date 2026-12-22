@@ -28,7 +28,6 @@ hao-runtime = { workspace = true, optional = true }
 hao-mono-unity = { version = "0.0.2", optional = true }
 unrealkit = { workspace = true, optional = true }
 runga = { version = "0.1", optional = true }
-rust_decimal = "1.43.0"
 hao = { workspace = true, optional = true, features = ["native"] }
 
 # The crash handler and the few other Unix-only paths use libc, which is only
@@ -76,7 +75,8 @@ mono = ["dep:hao-runtime", "dep:hao", "hao-runtime/mono", "dep:hao-mono-unity", 
 il2cpp-runtime = ["dep:hao-il2cpp-runtime", "hooking"]
 il2cpp-unity = ["dep:hao-il2cpp-unity", "il2cpp-runtime"]
 godot = ["dep:hao-godot", "hao-runtime"]
-egui = ["hao-il2cpp-unity/egui", "xur-std/egui-widgets"]
+# The egui overlay drawn inside a Unity IL2CPP game.
+egui = ["il2cpp-unity", "hao-il2cpp-unity/egui", "xur-std/egui-widgets"]
 xur-http = ["xur-std/http"]
 xur-regex = ["xur-std/regex"]
 xur-datetime = ["xur-std/datetime"]
@@ -97,7 +97,8 @@ xur-gui = ["xur-std/gui"]
 xur-random = ["xur-std/random"]
 xur-hash = ["xur-std/hash"]
 xur-decimal = ["xur-std/rust_decimal"]
-unreal = ["dep:unrealkit", "xur-re-unreal"]
+# Hooks Unreal functions, so it needs the hooking stack.
+unreal = ["dep:unrealkit", "xur-re-unreal", "hooking"]
 overlay = [
     "dep:runga",
     "xur-std/egui-widgets",

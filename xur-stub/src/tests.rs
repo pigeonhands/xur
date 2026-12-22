@@ -88,6 +88,8 @@ fn compile_files(files: &[(&str, &str)]) {
     assert!(errors.is_empty(), "{root}: type errors: {messages:#?}");
 }
 
+// The examples use modules from every default feature.
+#[cfg(feature = "core")]
 #[test]
 fn examples_compile() {
     compile("hello.xur", include_str!("../example/hello.xur"));
@@ -402,7 +404,7 @@ fn megabonk_trainer_compiles() {
 }
 
 #[test]
-#[cfg(feature = "overlay")]
+#[cfg(feature = "core")]
 fn overlay_examples_compile() {
     compile_files(&[
         ("sts2/main.xur", include_str!("../example/sts2/main.xur")),

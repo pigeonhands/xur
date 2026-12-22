@@ -5971,7 +5971,6 @@ dependencies = [
  "hooking",
  "libc",
  "runga",
- "rust_decimal",
  "tracing",
  "tracing-subscriber",
  "unrealkit",

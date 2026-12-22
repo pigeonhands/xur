@@ -57,7 +57,7 @@ where
 }
 
 /// `System.Decimal`: 16 bytes of integers, which xur holds as its own decimal.
-#[cfg(feature = "hao-runtime")]
+#[cfg(all(feature = "hao-runtime", feature = "xur-decimal"))]
 fn decimal() -> ValueType {
     use hooking::native::Struct;
     use xur_std::decimal::XurDecimal;
@@ -96,8 +96,9 @@ fn all() -> Vec<ValueType> {
     #[cfg(feature = "hao-runtime")]
     {
         types.push(plain::<super::super::coreclr::ManagedObject>());
-        types.push(decimal());
     }
+    #[cfg(all(feature = "hao-runtime", feature = "xur-decimal"))]
+    types.push(decimal());
     #[cfg(feature = "mono")]
     {
         types.push(plain::<super::super::mono::MonoObject>());

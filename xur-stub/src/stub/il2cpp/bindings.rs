@@ -208,7 +208,11 @@ fn world_to_overlay(transform: rt::Object) -> Option<ScreenPos> {
         // Behind the camera: there is no on-screen point.
         return None;
     }
+    // Without the egui overlay nothing scales the points: they are pixels.
+    #[cfg(feature = "egui")]
     let scale = unity::egui::ui_scale() as f64;
+    #[cfg(not(feature = "egui"))]
+    let scale = 1.0;
     let height = camera.pixel_height().ok()? as f64;
     Some(ScreenPos {
         x: screen.x as f64 / scale,
