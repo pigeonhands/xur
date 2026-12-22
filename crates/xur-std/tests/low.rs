@@ -89,3 +89,45 @@ fn main() -> Result<()> {
     );
     assert_eq!(printed, "2 {\"a\":2,\"b\":3}\n");
 }
+
+#[test]
+fn decimals_add_subtract_multiply_divide_and_compare() {
+    let printed = output(
+        r#"use std::decimal;
+use std::io;
+fn main() -> Result<()> {
+    let price = decimal::from_str("19.99")?;
+    let three = decimal::from_int(3);
+    io::println("{} {} {}", price.add(three)?, price.sub(three)?, price.mul(three)?);
+    io::println("{} {}", decimal::from_int(1).div(decimal::from_int(8))?, decimal::from_int(7).rem(three)?);
+    io::println("{} {} {}", price.neg(), price.cmp(three), three.cmp(price));
+    io::println("{} {}", three.cmp(decimal::from_str("3.00")?), decimal::from_int(0).is_zero());
+    let huge = decimal::from_str("79228162514264337593543950335")?;
+    match huge.add(huge) {
+        Ok(sum) => io::println("sum {}", sum),
+        Err(decimal::Error::OutOfRange) => io::println("out of range"),
+        Err(other) => io::println("other {}", other),
+    }
+    match huge.mul(huge) {
+        Ok(product) => io::println("product {}", product),
+        Err(decimal::Error::OutOfRange) => io::println("out of range"),
+        Err(other) => io::println("other {}", other),
+    }
+    match three.div(decimal::from_int(0)) {
+        Ok(quotient) => io::println("quotient {}", quotient),
+        Err(decimal::Error::DivisionByZero) => io::println("division by zero"),
+        Err(other) => io::println("other {}", other),
+    }
+    match three.rem(decimal::from_int(0)) {
+        Ok(remainder) => io::println("remainder {}", remainder),
+        Err(decimal::Error::DivisionByZero) => io::println("division by zero"),
+        Err(other) => io::println("other {}", other),
+    }
+    Ok(())
+}"#,
+    );
+    assert_eq!(
+        printed,
+        "22.99 16.99 59.97\n0.125 1\n-19.99 1 -1\n0 true\nout of range\nout of range\ndivision by zero\ndivision by zero\n"
+    );
+}

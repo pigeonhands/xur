@@ -72,6 +72,42 @@ A negative
 .I dp
 raises an error.
 .TP
+.B add(other: Decimal) -> Result<Decimal, Error>
+.TQ
+.B sub(other: Decimal) -> Result<Decimal, Error>
+.TQ
+.B mul(other: Decimal) -> Result<Decimal, Error>
+The sum, difference or product.
+.B Err(decimal::Error::OutOfRange)
+if it doesn't fit in a decimal.
+.TP
+.B div(other: Decimal) -> Result<Decimal, Error>
+.TQ
+.B rem(other: Decimal) -> Result<Decimal, Error>
+The quotient, or the remainder of the division (with the sign of this
+decimal).
+.B Err(decimal::Error::DivisionByZero)
+if
+.I other
+is zero, and
+.B Err(decimal::Error::OutOfRange)
+if the result doesn't fit.
+.TP
+.B neg() -> Decimal
+The value with its sign changed.
+.TP
+.B cmp(other: Decimal) -> i64
+\-1, 0 or 1 as this decimal is less than, equal to or greater than
+.IR other .
+The scale doesn't count:
+.B 3
+and
+.B 3.00
+are equal.
+.TP
+.B is_zero() -> bool
+Whether the value is zero.
+.TP
 .B to_int() -> Result<i64, Error>
 The value truncated towards zero.
 .B Err(decimal::Error::OutOfRange)
@@ -85,12 +121,14 @@ The nearest
 if the conversion fails.
 .SH ERRORS
 .B decimal::Error
-is a matchable enum with two variants:
+is a matchable enum with three variants:
 .B OutOfRange
-(a value doesn't fit the requested type, or a float can't be represented
-as a decimal) and
+(a value doesn't fit the requested type or a decimal, or a float can't be
+represented as a decimal),
 .B Parse
-(a string isn't a valid decimal).
+(a string isn't a valid decimal) and
+.B DivisionByZero
+(a division or remainder by zero).
 .SH EXAMPLES
 .nf
 use std::decimal;
@@ -101,6 +139,7 @@ fn main() -> Result<()> {
     let qty = decimal::from_int(3);
 
     io::println("price = {}", price);
+    io::println("total = {}", price.mul(qty)?);
     io::println("rounded = {}", price.round());
     io::println("scale = {}", price.scale());
 

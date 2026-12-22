@@ -19,6 +19,8 @@ pub enum Error {
     OutOfRange,
     /// The string is not a valid decimal number.
     Parse,
+    /// A division or remainder by zero.
+    DivisionByZero,
 }
 
 impl std::fmt::Display for Error {
@@ -26,6 +28,7 @@ impl std::fmt::Display for Error {
         f.write_str(match self {
             Error::OutOfRange => "value out of range for the target type",
             Error::Parse => "invalid decimal string",
+            Error::DivisionByZero => "division by zero",
         })
     }
 }
@@ -72,6 +75,11 @@ impl XurDecimal {
     }
 }
 
+/// The result of checked arithmetic, which is `None` when it does not fit.
+fn in_range(result: Option<Decimal>) -> Result<XurDecimal, Error> {
+    result.map(XurDecimal).ok_or(Error::OutOfRange)
+}
+
 pub(crate) fn register(registry: &Registry) {
     let mut m = registry.module("std::decimal");
 
@@ -101,6 +109,62 @@ pub(crate) fn register(registry: &Registry) {
             "round_dp",
             &["dp"],
             |d: &XurDecimal, dp: u32| -> XurDecimal { XurDecimal(d.0.round_dp(dp)) },
+        )
+        .named_method(
+            "add",
+            &["other"],
+            |d: &XurDecimal, other: XurDecimal| -> Result<XurDecimal, Error> {
+                in_range(d.0.checked_add(other.0))
+            },
+        )
+        .named_method(
+            "sub",
+            &["other"],
+            |d: &XurDecimal, other: XurDecimal| -> Result<XurDecimal, Error> {
+                in_range(d.0.checked_sub(other.0))
+            },
+        )
+        .named_method(
+            "mul",
+            &["other"],
+            |d: &XurDecimal, other: XurDecimal| -> Result<XurDecimal, Error> {
+                in_range(d.0.checked_mul(other.0))
+            },
+        )
+        .named_method(
+            "div",
+            &["other"],
+            |d: &XurDecimal, other: XurDecimal| -> Result<XurDecimal, Error> {
+                if other.0.is_zero() {
+                    return Err(Error::DivisionByZero);
+                }
+                in_range(d.0.checked_div(other.0))
+            },
+        )
+        .named_method(
+            "rem",
+            &["other"],
+            |d: &XurDecimal, other: XurDecimal| -> Result<XurDecimal, Error> {
+                if other.0.is_zero() {
+                    return Err(Error::DivisionByZero);
+                }
+                in_range(d.0.checked_rem(other.0))
+            },
+        )
+        .method("neg", |d: &XurDecimal| -> XurDecimal { XurDecimal(-d.0) })
+        .method("is_zero", |d: &XurDecimal| -> bool { d.0.is_zero() })
+        // -1, 0 or 1 as this is less than, equal to or greater than `other`;
+        // `3` and `3.00` are equal.
+        .named_method(
+            "cmp",
+            &["other"],
+            |d: &XurDecimal, other: XurDecimal| -> i64 {
+                match d.0.cmp(&other.0) {
+                    std::cmp::Ordering::Less => -1,
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Greater => 1,
+                }
+            },
         )
         .method("to_int", |d: &XurDecimal| -> Result<i64, Error> {
             use rust_decimal::prelude::ToPrimitive;

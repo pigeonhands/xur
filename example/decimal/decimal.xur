@@ -38,11 +38,28 @@ fn main() -> Result<()> {
     let neg = decimal::from_int(-42);
     io::println("{}.abs() = {}", neg, neg.abs());
 
+    // Arithmetic is checked: a result that doesn't fit is an Err, as is a
+    // division by zero.
+    let price = decimal::from_str("19.99")?;
+    let qty = decimal::from_int(3);
+    io::println("{} * {} = {}", price, qty, price.mul(qty)?);
+    io::println("{} + {} = {}", price, qty, price.add(qty)?);
+    io::println("{} - {} = {}", price, qty, price.sub(qty)?);
+    io::println("{} / {} = {}", price, qty, price.div(qty)?.round_dp(4));
+    io::println("{} % {} = {}", price, qty, price.rem(qty)?);
+    io::println("-{} = {}", price, price.neg());
+    io::println("{} cmp {} = {}, zero? {}", price, qty, price.cmp(qty), price.is_zero());
+    match price.div(decimal::from_int(0)) {
+        Ok(quotient) => io::println("quotient: {}", quotient),
+        Err(error) => io::println("{} / 0: {}", price, error),
+    }
+
     // Errors are a matchable enum, decimal::Error
     match decimal::from_str("not a number") {
         Ok(d) => io::println("parsed: {}", d),
         Err(decimal::Error::Parse) => io::println("invalid decimal string"),
         Err(decimal::Error::OutOfRange) => io::println("value out of range"),
+        Err(decimal::Error::DivisionByZero) => io::println("division by zero"),
     }
 
     Ok(())
