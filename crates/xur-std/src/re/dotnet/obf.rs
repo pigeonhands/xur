@@ -6,7 +6,7 @@
 //! let m = std::re::dotnet::parse(std::fs::read("App.dll")?)?;
 //! let o = obf::new()
 //!     .add(obf::Protection::Constants(obf::Constants { strings: true, numbers: true, arrays: false }))
-//!     .add(obf::Protection::Rename(obf::Rename { mode: obf::NameMode::Short, rename_public: false }));
+//!     .add(obf::Protection::Rename(obf::Rename { mode: obf::NameMode::Short, rename_public: false, reuse: false, rename_params: false }));
 //! o.obfuscate(m)?;
 //! std::fs::write_bytes("App.obf.dll", o.write(m)?)?;
 //! ```
@@ -14,6 +14,13 @@
 //! Built-in passes are hao-obf's `BuiltinProtection` enum (surfaced to scripts as
 //! `obf::Protection`), added with `add`. A script can also define its own pass
 //! with `add_xur_protection(name, fn(module))`, run after the built-ins.
+//!
+//! A protection's knobs are the fields of its reflected config record, set in
+//! the literal: `obf::AntiTamper { action }` and `obf::Integrity { action }`
+//! take an `obf::TamperAction` (`Exit(code)` or `FailFast(message?)`),
+//! `obf::Arithmetic { max_depth }` bounds each constant's chain, and
+//! `obf::Vm { report_skipped }` adds a progress `Report` of the methods it
+//! couldn't virtualize.
 //!
 //! `hao_obf::Obfuscator` holds `Box<dyn Protection>` (not thread-safe), so the
 //! binding stores a thread-safe *spec* of passes and builds the real obfuscator

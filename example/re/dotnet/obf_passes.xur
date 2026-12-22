@@ -6,6 +6,13 @@
 // drops every protection of a kind (its config is ignored), from passes you
 // added or from the all() preset alike. `add` appends one — including
 // InterleavedMba, which all() applies and is now nameable on its own.
+//
+// A protection's knobs are the fields of its reflected config:
+//   obf::AntiTamper { action }       what a tripped check does: TamperAction::Exit(code)
+//   obf::Integrity { action }        (a clean-looking exit, the default) or
+//                                    TamperAction::FailFast(message?) (an uncatchable crash)
+//   obf::Arithmetic { max_depth }    steps per mutated constant (at least 1; default 4)
+//   obf::Vm { report_skipped }       also report the methods it couldn't virtualize
 
 use std::io;
 use std::re::dotnet;
@@ -54,5 +61,23 @@ fn main() -> Result<()> {
         .add(obf::Protection::InterleavedMba(obf::InterleavedMba {}))
         .obfuscate(build_demo())?;
     io::println("InterleavedMba alone:   ok");
+
+    // The knobs: a fail-fast tamper response, short arithmetic chains, and a VM
+    // pass that reports what it skipped: Echo virtualizes, and the helper
+    // methods the other passes add are counted as skipped.
+    obf::new()
+        .add(obf::Protection::AntiTamper(obf::AntiTamper {
+            action: obf::TamperAction::FailFast(Some("tampered")),
+        }))
+        .add(obf::Protection::Arithmetic(obf::Arithmetic { max_depth: 2 }))
+        .add(obf::Protection::Vm(obf::Vm { report_skipped: true }))
+        .on_progress(|e| {
+            match e {
+                obf::ProgressEvent::Report { count, detail } => io::println("  {} {}", count, detail),
+                _ => {}
+            }
+        })
+        .obfuscate(build_demo())?;
+    io::println("knobs:                  ok");
     Ok(())
 }
