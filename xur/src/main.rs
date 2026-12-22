@@ -1,9 +1,11 @@
 mod commands;
 mod diagnostics;
+mod interrupt;
 mod load;
 mod profiling;
 mod repl;
 mod source;
+mod stack;
 
 use std::process::ExitCode;
 

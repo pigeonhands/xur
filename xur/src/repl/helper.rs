@@ -32,8 +32,9 @@ impl Completer for ReplHelper {
     ) -> rustyline::Result<(usize, Vec<Pair>)> {
         // The identifier word being typed ends at `pos`; find its start.
         let start = line[..pos]
-            .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .map_or(0, |i| i + 1);
+            .char_indices()
+            .rfind(|(_, c)| !(c.is_alphanumeric() || *c == '_'))
+            .map_or(0, |(index, c)| index + c.len_utf8());
         let prefix = &line[start..pos];
         if prefix.is_empty() {
             return Ok((start, Vec::new()));
@@ -57,3 +58,42 @@ impl Hinter for ReplHelper {
 impl Highlighter for ReplHelper {}
 impl Validator for ReplHelper {}
 impl Helper for ReplHelper {}
+
+#[cfg(test)]
+mod tests {
+    use rustyline::history::DefaultHistory;
+
+    use super::*;
+
+    fn complete(names: &[&str], line: &str) -> (usize, Vec<String>) {
+        let mut helper = ReplHelper::default();
+        helper.set_names(names.iter().map(|name| (*name).to_owned()).collect());
+        let history = DefaultHistory::new();
+        let (start, candidates) = helper
+            .complete(line, line.len(), &Context::new(&history))
+            .unwrap();
+        let names = candidates.into_iter().map(|pair| pair.replacement);
+        (start, names.collect())
+    }
+
+    #[test]
+    fn completes_the_word_before_the_cursor() {
+        let names = ["print", "println", "parse"];
+        assert_eq!(
+            complete(&names, "x = pri"),
+            (4, vec!["print".to_owned(), "println".to_owned()])
+        );
+        assert_eq!(complete(&names, "x = "), (4, Vec::new()));
+    }
+
+    #[test]
+    fn completes_after_a_character_of_several_bytes() {
+        let names = ["print", "parse"];
+        // The arrow takes three bytes, the quote one.
+        assert_eq!(
+            complete(&names, "\"→\" + pa"),
+            (8, vec!["parse".to_owned()])
+        );
+        assert_eq!(complete(&names, "→pr"), (3, vec!["print".to_owned()]));
+    }
+}

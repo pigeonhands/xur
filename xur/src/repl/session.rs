@@ -4,7 +4,7 @@
 //! headlessly.
 
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -31,6 +31,10 @@ enum Kind {
 }
 
 fn classify(input: &str) -> Kind {
+    // Only items take attributes.
+    if input.trim_start().starts_with("#[") {
+        return Kind::Item;
+    }
     match input.split_whitespace().next() {
         Some(
             "fn" | "struct" | "enum" | "const" | "use" | "impl" | "type" | "trait" | "mod" | "pub",
@@ -130,7 +134,22 @@ impl Session {
             Kind::Expr => fallback_expr(input, n),
         };
 
-        let (module, diags) = self.vm.ingest(&name, &src);
+        // Ctrl-C stops what the line runs and comes back to the prompt.
+        let interrupt = self.vm.interrupt_handle();
+        let _interruptible = crate::interrupt::stops(interrupt.clone());
+        self.eval_source(&name, &src, entry, promote);
+        if interrupt.is_interrupted() {
+            interrupt.clear();
+        }
+        // What the line printed is shown before the next prompt.
+        self.vm.flush_stdout();
+        let _ = io::stdout().flush();
+    }
+
+    /// Ingests `src` as the module `name` and shows the value of `entry`,
+    /// if the line has one.
+    fn eval_source(&mut self, name: &str, src: &str, entry: Option<String>, promote: bool) {
+        let (module, diags) = self.vm.ingest(name, src);
         if !diags.is_empty() {
             self.render_diags(diags);
             return;
@@ -188,7 +207,9 @@ impl Session {
 fn fallback_expr(input: &str, n: usize) -> (String, Option<String>, bool) {
     let entry = format!("__repl{n}");
     (
-        format!("const {entry} = {{ {input} }};"),
+        // The line may end in a `//` comment, which must not reach the
+        // closing brace.
+        format!("const {entry} = {{ {input}\n}};"),
         Some(entry),
         false,
     )
@@ -212,6 +233,7 @@ mod tests {
         assert_eq!(kind("struct P { a: i64 }"), "item");
         assert_eq!(kind("pub fn f() {}"), "item");
         assert_eq!(kind("const K = 1"), "item");
+        assert_eq!(kind("#[repr(u8)] enum E { A = 1 }"), "item");
         assert_eq!(kind("let x = 5"), "let");
         // Not an item keyword — just a call/ident that starts similarly.
         assert_eq!(kind("foo()"), "expr");

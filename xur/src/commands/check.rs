@@ -1,7 +1,5 @@
 //! `xur check`: type-checking a program without running it.
 
-use std::path::Path;
-
 use anyhow::Result;
 use xur_errors::{Diag, Level};
 use xur_resolve::{ItemIndex, Program};
@@ -9,11 +7,13 @@ use xur_runtime::Registry;
 use xur_types::Options;
 
 use crate::load::{fail_on_errors, load_program};
+use crate::source::ProgramSource;
 
-/// Checks the program rooted at `path`, failing if it has type errors.
-pub fn check(path: &Path, strict: bool) -> Result<()> {
-    let (program, registry, diags) = load_program(path)?;
-    let root = path.display().to_string();
+/// Checks the program `source` is the root of, failing if it has type
+/// errors.
+pub fn check(source: &ProgramSource, strict: bool) -> Result<()> {
+    let (program, registry, diags) = load_program(source)?;
+    let root = source.name();
     let source_map = &program.krate.source_map;
     fail_on_errors(source_map, &root, diags, "compile")?;
     let mut errors = type_diagnostics(&program, &registry, Options { strict }, Level::Error);
@@ -53,6 +53,7 @@ pub fn type_diagnostics(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::Arc;
 
     use xur_span::MemoryFileLoader;

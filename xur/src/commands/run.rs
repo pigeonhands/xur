@@ -1,26 +1,19 @@
 //! `xur run`: running a program.
 
-use std::collections::HashMap;
 use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::thread;
 
 use anyhow::{Result, bail};
 use xur_resolve::Program;
 use xur_runtime::Registry;
-use xur_span::OverlayFileLoader;
 use xur_vm::Vm;
 
 use crate::diagnostics;
 use crate::load::{fail_on_errors, load_program};
-
-/// The interpreter's stack. Deep recursion in a Xur program recurses in the
-/// interpreter too.
-const STACK_SIZE: usize = 256 << 20;
+use crate::source::ProgramSource;
 
 /// How to run a program.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct RunOptions {
     /// Show the `?` locations an error passed through on its way to `main`.
     pub tracing: bool,
@@ -28,32 +21,18 @@ pub struct RunOptions {
     pub jit_events: bool,
     /// Type-check first, reporting type errors as warnings.
     pub checked: bool,
+    /// When checking, also report what is only suspicious.
+    pub strict: bool,
+    /// The function of the root file to call instead of `main`.
+    pub entry: Option<String>,
 }
 
-/// Loads the program rooted at `path` and runs its `main` function.
-pub fn run(path: &Path, options: RunOptions) -> Result<()> {
-    let (program, registry, diags) = load_program(path)?;
-    run_program(
-        program,
-        registry,
-        &path.display().to_string(),
-        diags,
-        options,
-    )
-}
-
-/// Runs an in-memory source as if it were the file `path`, which need not
-/// exist. Every other file is read from disk: what the source imports or
-/// names in a `use` is found from `path`'s directory, which is also its
-/// project root, so for a bare name such as `<stdin>` the working directory.
-pub fn run_source(path: PathBuf, src: String, options: RunOptions) -> Result<()> {
-    let registry = Arc::new(xur_std::registry());
-    let natives = Box::new(Arc::clone(&registry));
-    let name = path.display().to_string();
-    let loader = Box::new(OverlayFileLoader::new(HashMap::from([(path.clone(), src)])));
-    let (program, diags) = Program::load(&path, loader, natives, Some(xur_std::PRELUDE))
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    run_program(program, registry, &name, diags, options)
+/// Loads the program `source` is the root of and runs its entry function.
+/// What a program read from standard input imports or names in a `use` is
+/// found from the working directory, which is its project root.
+pub fn run(source: &ProgramSource, options: RunOptions) -> Result<()> {
+    let (program, registry, diags) = load_program(source)?;
+    run_program(program, registry, &source.name(), diags, options)
 }
 
 fn run_program(
@@ -70,7 +49,9 @@ fn run_program(
         let warnings = super::check::type_diagnostics(
             &program,
             &registry,
-            xur_types::Options::default(),
+            xur_types::Options {
+                strict: options.strict,
+            },
             xur_errors::Level::Warning,
         );
         diagnostics::emit(&program.krate.source_map, warnings)?;
@@ -79,20 +60,21 @@ fn run_program(
     let vm = Vm::new(program, registry, Box::new(io::stdout()));
     vm.set_tracing(options.tracing);
     install_jit_events(&vm, options.jit_events);
-    let result = thread::scope(|scope| {
-        thread::Builder::new()
-            .name("main".to_owned())
-            .stack_size(STACK_SIZE)
-            .spawn_scoped(scope, || crate::profiling::run(|| vm.run_main()))
-            .map(|handle| handle.join())
-    });
-    let result = match result {
-        Ok(Ok(result)) => result,
-        Ok(Err(_)) => bail!("the interpreter panicked"),
-        Err(error) => bail!("couldn't start the interpreter: {error}"),
+    let result = {
+        let _interruptible = crate::interrupt::stops(vm.interrupt_handle());
+        crate::stack::on_interpreter_stack(|| {
+            crate::profiling::run(|| match &options.entry {
+                Some(entry) => vm.run_fn(entry),
+                None => Some(vm.run_main()),
+            })
+        })
     };
-
+    // Whatever happened, what the program printed is shown.
     vm.flush_stdout();
+    let Some(result) = result? else {
+        let entry = options.entry.as_deref().unwrap_or("main");
+        bail!("no function `{entry}` in `{root}`");
+    };
 
     let program = vm.program();
     let source_map = &program.krate.source_map;

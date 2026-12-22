@@ -8,7 +8,7 @@
 mod helper;
 mod session;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::Result;
 use rustyline::Editor;
@@ -20,8 +20,14 @@ use session::Session;
 
 type ReplEditor = Editor<ReplHelper, FileHistory>;
 
-/// Runs the REPL until end-of-input (Ctrl-D) or `:quit`.
+/// Runs the REPL until end-of-input (Ctrl-D) or `:quit`, on a thread with
+/// the interpreter's stack: a line recurses as deeply as a program run
+/// from a file.
 pub fn run() -> Result<()> {
+    crate::stack::on_interpreter_stack(read_eval_print)?
+}
+
+fn read_eval_print() -> Result<()> {
     let mut session = Session::new()?;
     let mut editor = ReplEditor::new()?;
     editor.set_helper(Some(ReplHelper::default()));
@@ -157,7 +163,8 @@ fn is_incomplete(src: &str) -> bool {
     depth > 0
 }
 
+/// `.xur_history` in the user's home directory, wherever the platform
+/// keeps that.
 fn history_path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(Path::new(&home).join(".xur_history"))
+    Some(std::env::home_dir()?.join(".xur_history"))
 }

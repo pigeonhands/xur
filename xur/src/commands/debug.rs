@@ -1,7 +1,6 @@
 //! `xur debug ...`: dump the output of individual compiler stages.
 
 use std::io::{self, BufWriter, Write};
-use std::path::Path;
 
 use anyhow::Result;
 use xur_ast::NodeIdGen;
@@ -12,22 +11,24 @@ use xur_resolve::{Crate, Res, Resolutions};
 use xur_span::{SourceFile, SourceMap};
 
 use crate::load::{fail_on_errors, load_program};
-use crate::source;
+use crate::source::ProgramSource;
 use xur::cli::DebugCommand;
 
 pub fn run(command: DebugCommand) -> Result<()> {
+    let source = |file| ProgramSource::from_argument(Some(file));
     match command {
-        DebugCommand::Tokens { file } => tokens(&file),
-        DebugCommand::Ast { file } => ast(&file),
-        DebugCommand::Resolve { file } => resolve(&file),
-        DebugCommand::Bytecode { file } => bytecode(&file),
+        DebugCommand::Tokens { file } => tokens(&source(file)?),
+        DebugCommand::Ast { file } => ast(&source(file)?),
+        DebugCommand::Resolve { file } => resolve(&source(file)?),
+        DebugCommand::Bytecode { file } => bytecode(&source(file)?),
+        DebugCommand::Api { json } => super::api::print(json),
     }
 }
 
 /// Prints one row per token: position, kind, and the source text it covers.
-fn tokens(path: &Path) -> Result<()> {
+fn tokens(source: &ProgramSource) -> Result<()> {
     let mut source_map = SourceMap::new();
-    let file = source::load(&mut source_map, path)?;
+    let file = source.load(&mut source_map)?;
     let (tokens, errors) = Lexer::for_file(&file).tokenise();
 
     let mut out = BufWriter::new(io::stdout().lock());
@@ -40,9 +41,9 @@ fn tokens(path: &Path) -> Result<()> {
 /// Prints the module's syntax tree, like rustc's `-Zunpretty=ast-tree`.
 /// The tree is printed even when there are errors, with `Err` nodes where
 /// parsing failed.
-fn ast(path: &Path) -> Result<()> {
+fn ast(source: &ProgramSource) -> Result<()> {
     let mut source_map = SourceMap::new();
-    let file = source::load(&mut source_map, path)?;
+    let file = source.load(&mut source_map)?;
     let (module, diags) = xur_parser::parse_file(&file, &mut NodeIdGen::default());
 
     let mut out = BufWriter::new(io::stdout().lock());
@@ -51,10 +52,10 @@ fn ast(path: &Path) -> Result<()> {
     fail_on_errors(&source_map, &file.name, diags, "parse")
 }
 
-/// Loads the program rooted at `path` and prints, for each module, every
-/// path and identifier pattern with what it resolves to.
-fn resolve(path: &Path) -> Result<()> {
-    let (program, _, diags) = load_program(path)?;
+/// Loads the program `source` is the root of and prints, for each module,
+/// every path and identifier pattern with what it resolves to.
+fn resolve(source: &ProgramSource) -> Result<()> {
+    let (program, _, diags) = load_program(source)?;
     let krate = &program.krate;
 
     let mut out = BufWriter::new(io::stdout().lock());
@@ -116,9 +117,9 @@ fn ignore_broken_pipe(result: io::Result<()>) -> io::Result<()> {
 
 /// Lowers every function and constant of the root module and lists their
 /// bytecode, in source order.
-fn bytecode(path: &Path) -> Result<()> {
-    let (program, _, diags) = load_program(path)?;
-    let root = path.display().to_string();
+fn bytecode(source: &ProgramSource) -> Result<()> {
+    let (program, _, diags) = load_program(source)?;
+    let root = source.name();
     fail_on_errors(&program.krate.source_map, &root, diags, "compile")?;
 
     let items = ItemIndex::new(&program);
