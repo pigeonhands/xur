@@ -757,3 +757,58 @@ fn a_module_reports_its_kind_names_and_entry_point() {
         "ModuleKind::Dll ModuleKind::Console\nApp\nRenamed\ntrue\nGet\nv2.0.50727\ntrue\n"
     );
 }
+
+#[test]
+fn an_emitter_loads_a_float32_a_field_address_and_calls_through_a_pointer() {
+    let printed = with_widget(
+        r#"    let e = dotnet::il::emitter();
+    e.ldc_r4(1.5);
+    e.pop();
+    e.ldarg(0);
+    e.ldflda(count);
+    e.pop();
+    e.ldc_i4(7);
+    e.ldc_i4(0);
+    e.calli(sig::method_native(sig::int32(), [sig::int32()]));
+    e.ret();
+    for line in e.finish().instructions() { io::println("{}", line); }"#,
+    );
+    assert!(printed.contains("ldc.r4 1.5\n"), "{printed}");
+    assert!(
+        printed.contains("ldflda int32 App.Widget::count\n"),
+        "{printed}"
+    );
+    assert!(printed.contains("calli "), "{printed}");
+}
+
+#[test]
+fn a_method_body_reports_and_sets_its_header() {
+    let printed = with_widget(
+        r#"    let e = dotnet::il::emitter();
+    let total = e.declare_local(sig::int64());
+    e.ldc_i4(1);
+    e.ret();
+    let body = e.finish();
+    io::println("{} {}", body.init_locals(), body.locals());
+    body.set_init_locals(false);
+    get.set_body(body);
+    // The stack depth is worked out when the module is written.
+    let written = dotnet::parse(module.write()?)?.find_type("App.Widget").unwrap().methods()[0].body().unwrap();
+    io::println("{} {} {}", written.max_stack(), written.init_locals(), written.locals().len());"#,
+    );
+    assert_eq!(printed, "true [Primitive(I8)]\n1 false 1\n");
+}
+
+#[test]
+fn signatures_are_built_and_taken_apart() {
+    let printed = with_widget(
+        r#"    let native = sig::method_native(sig::void(), [sig::ptr(sig::uint8()), sig::typed_reference()]);
+    io::println("{} {} {}", native.ret().is_void(), native.params().len(), native.has_this());
+    io::println("{} {}", native.params(), sig::int32().is_void());
+    io::println("{}", sig::method_instance(sig::int32(), []).has_this());"#,
+    );
+    assert_eq!(
+        printed,
+        "true 2 false\n[Ptr(Primitive(U1)), Primitive(TypedByRef)] false\ntrue\n"
+    );
+}

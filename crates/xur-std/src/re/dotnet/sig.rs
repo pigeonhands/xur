@@ -30,6 +30,13 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     sig.named_function("by_ref", &["elem"], |elem: DotnetTypeSig| {
         DotnetTypeSig(TypeSig::by_ref(elem.0))
     });
+    // An unmanaged pointer, `elem*`.
+    sig.named_function("ptr", &["elem"], |elem: DotnetTypeSig| {
+        DotnetTypeSig(TypeSig::ptr(elem.0))
+    });
+    sig.function("typed_reference", || {
+        DotnetTypeSig(TypeSig::TYPED_REFERENCE)
+    });
     // A pinned local, `elem` the GC won't move (only valid as a local's type).
     sig.named_function("pinned", &["elem"], |elem: DotnetTypeSig| {
         DotnetTypeSig(TypeSig::pinned(elem.0))
@@ -52,4 +59,46 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             DotnetMethodSig(MethodSig::new_instance(ret.0, param_sigs))
         },
     );
+
+    // The signature of a native function with the C calling convention, for
+    // an emitter's `calli`.
+    sig.named_function(
+        "method_native",
+        &["ret", "params"],
+        |ret: DotnetTypeSig, params: Vec<DotnetTypeSig>| -> DotnetMethodSig {
+            let param_sigs = params.into_iter().map(|p| p.0).collect();
+            DotnetMethodSig(MethodSig::native(ret.0, param_sigs))
+        },
+    );
+}
+
+/// The readers of `TypeSigDef` and `MethodSigDef`; runs after `mod.rs`
+/// registers the two types.
+pub(super) fn register_signature_methods(dotnet: &mut ModuleBuilder<'_>) {
+    dotnet
+        .ty_existing::<DotnetTypeSig>()
+        .method("is_void", |ty: &DotnetTypeSig| ty.0.is_void());
+    dotnet
+        .ty_existing::<DotnetMethodSig>()
+        // The return type.
+        .method("ret", |signature: &DotnetMethodSig| -> DotnetTypeSig {
+            DotnetTypeSig(signature.0.ret.clone())
+        })
+        // The parameter types, without `this`.
+        .method(
+            "params",
+            |signature: &DotnetMethodSig| -> Vec<DotnetTypeSig> {
+                signature
+                    .0
+                    .params
+                    .iter()
+                    .cloned()
+                    .map(DotnetTypeSig)
+                    .collect()
+            },
+        )
+        // Whether the method takes a `this` argument (an instance method).
+        .method("has_this", |signature: &DotnetMethodSig| {
+            signature.0.has_this()
+        });
 }

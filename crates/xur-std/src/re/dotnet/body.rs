@@ -407,6 +407,31 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                 .filter_map(|i| info(&b.0, &offsets, i))
                 .collect()
         })
+        // The stack depth the body's header declares, as read from an
+        // image; writing a module works it out again from the instructions.
+        .method("max_stack", |b: &DotnetMethodBody| -> u16 { b.0.max_stack })
+        // Whether the runtime zeroes the locals before the body runs.
+        .method("init_locals", |b: &DotnetMethodBody| -> bool {
+            b.0.init_locals
+        })
+        .named_method_mut(
+            "set_init_locals",
+            &["init_locals"],
+            |b: &mut DotnetMethodBody, init_locals: bool| {
+                b.0.init_locals = init_locals;
+            },
+        )
+        // The types of the body's locals, by local index.
+        .method(
+            "locals",
+            |b: &DotnetMethodBody| -> Vec<super::DotnetTypeSig> {
+                b.0.locals
+                    .iter()
+                    .cloned()
+                    .map(super::DotnetTypeSig)
+                    .collect()
+            },
+        )
         .method("offsets", |b: &DotnetMethodBody| -> Vec<i64> {
             b.offsets().iter().copied().map(i64::from).collect()
         })

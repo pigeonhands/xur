@@ -257,6 +257,7 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     module::register(dotnet);
     type_edit::register(dotnet);
     entry_edit::register(dotnet);
+    sig::register_signature_methods(dotnet);
 
     build::register(dotnet);
 

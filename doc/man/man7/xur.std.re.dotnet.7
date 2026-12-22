@@ -1293,6 +1293,18 @@ Rewrite every instruction in its smallest encoding, branches included.
 .B optimize_branches() -> ()
 Use the short form of every branch whose target is close enough and the
 long form of every other.
+.TP
+.B max_stack() -> u16
+The stack depth the body's header declares, as read from an image.
+Writing a module works it out again from the instructions.
+.TP
+.B init_locals() -> bool
+.TQ
+.B set_init_locals(init_locals: bool)
+Whether the runtime zeroes the locals before the body runs.
+.TP
+.B locals() -> list<TypeSigDef>
+The types of the body's locals, by local index.
 .SH BLOCKGRAPH METHODS
 From
 .BR MethodBody.block_graph() .
@@ -1658,6 +1670,13 @@ for a return type.
 .B float64() -> TypeSigDef
 .BR System.Double .
 .TP
+.B typed_reference() -> TypeSigDef
+.BR System.TypedReference .
+.TP
+.B ptr(elem: TypeSigDef) -> TypeSigDef
+An unmanaged pointer to
+.IR elem .
+.TP
 .B by_ref(elem: TypeSigDef) -> TypeSigDef
 A managed reference to
 .IR elem :
@@ -1723,6 +1742,29 @@ and taking
 .B method_instance(ret: TypeSigDef, params: list<TypeSigDef>) -> MethodSigDef
 The same for an instance method, which also takes
 .BR this .
+.TP
+.B method_native(ret: TypeSigDef, params: list<TypeSigDef>) -> MethodSigDef
+The signature of a native function with the C calling convention, for an
+emitter's
+.BR calli .
+.PP
+A
+.B TypeSigDef
+has
+.B is_void() -> bool
+(whether it is
+.BR System.Void ).
+A
+.B MethodSigDef
+has
+.B ret() -> TypeSigDef
+(the return type),
+.B params() -> list<TypeSigDef>
+(the parameter types, without
+.BR this )
+and
+.B has_this() -> bool
+(whether it is an instance method's).
 .SS std::re::dotnet::il \(em an IL emitter
 Builds a
 .B MethodBody
@@ -1760,6 +1802,11 @@ A value outside 32 bits raises.
 Push
 .I v
 as a 64\-bit integer.
+.TP
+.B ldc_r4(v: f32) -> ()
+Push
+.I v
+as a 32\-bit float.
 .TP
 .B ldc_r8(v: f64) -> ()
 Push
@@ -1853,9 +1900,19 @@ names.
 Pop an object and push the value of its instance
 .IR field .
 .TP
+.B ldflda(field: FieldEntry | MemberToken) -> ()
+Pop an object and push the address of its instance
+.IR field .
+.TP
 .B stfld(field: FieldEntry | MemberToken) -> ()
 Pop an object and a value, storing the value into instance
 .IR field .
+.TP
+.B calli(signature: MethodSigDef) -> ()
+Call the function pointer on top of the stack, above the arguments, with
+.I signature
+(see
+.BR sig::method_native ).
 .TP
 .B op(opcode: OpCode) -> ()
 Any opcode without an operand:

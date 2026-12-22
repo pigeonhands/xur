@@ -7,7 +7,7 @@ use hao::dotnet::il::{
 use xur_runtime::RunResult;
 
 use super::types::{DotnetEmitter, DotnetLabel, DotnetTypeSig};
-use super::{DotnetField, DotnetMethodBody, DotnetToken};
+use super::{DotnetField, DotnetMethodBody, DotnetMethodSig, DotnetToken};
 
 one_of! {
     /// The field a field instruction names: one of the module's own fields, or a
@@ -89,6 +89,16 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             |e: &DotnetEmitter, field: OneOf<FieldArg>| {
                 emit(e, |emitter| {
                     emitter.ldfld(field.0.token());
+                })
+            },
+        )
+        // Pushes the address of a field of the object on the stack.
+        .named_method(
+            "ldflda",
+            &["field"],
+            |e: &DotnetEmitter, field: OneOf<FieldArg>| {
+                emit(e, |emitter| {
+                    emitter.ldflda(field.0.token());
                 })
             },
         )
@@ -304,6 +314,22 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                 emitter.ldc_i8(v);
             })
         })
+        .named_method("ldc_r4", &["v"], |e: &DotnetEmitter, v: f32| {
+            emit(e, |emitter| {
+                emitter.ldc_r4(v);
+            })
+        })
+        // Calls the function pointer on top of the stack, above the
+        // arguments, with this signature.
+        .named_method(
+            "calli",
+            &["signature"],
+            |e: &DotnetEmitter, signature: DotnetMethodSig| {
+                emit(e, |emitter| {
+                    emitter.calli(signature.0);
+                })
+            },
+        )
         .named_method("ldc_r8", &["v"], |e: &DotnetEmitter, v: f64| {
             emit(e, |emitter| {
                 emitter.ldc_r8(v);
