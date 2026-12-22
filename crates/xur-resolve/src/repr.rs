@@ -30,6 +30,14 @@ const REPR_INTS: [ReprInt; 8] = [
     repr_int("i64", i64::MIN as i128, i64::MAX as i128),
 ];
 
+impl ReprInt {
+    /// The type's name, as written in the attribute.
+    #[cfg(test)]
+    pub(crate) fn name(self) -> &'static str {
+        self.name
+    }
+}
+
 const fn repr_int(name: &'static str, min: i128, max: i128) -> ReprInt {
     ReprInt { name, min, max }
 }

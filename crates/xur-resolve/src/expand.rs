@@ -107,7 +107,7 @@ fn build_trigger<'a>(attr: &Attribute, item: &'a Item) -> Option<MacroTrigger<'a
     })
 }
 
-fn extract_attr_args(attr: &Attribute) -> Vec<(String, String)> {
+pub(crate) fn extract_attr_args(attr: &Attribute) -> Vec<(String, String)> {
     match &attr.meta.kind {
         MetaItemKind::List(items) => items
             .iter()
@@ -185,7 +185,7 @@ fn extract_impl_fns(imp: &Impl) -> Vec<MacroFn> {
         .collect()
 }
 
-fn extract_field_attrs(attrs: &[Attribute]) -> Vec<MacroAttr> {
+pub(crate) fn extract_field_attrs(attrs: &[Attribute]) -> Vec<MacroAttr> {
     attrs
         .iter()
         .map(|attr| {

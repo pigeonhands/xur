@@ -483,7 +483,7 @@ impl Resolver<'_> {
 /// Normalizes a `#[name(...)]` meta into facet-free [`AttrInput`] for the
 /// runtime parser: bare words into `words`, `k = lit` into `pairs`, plain
 /// literals into `args`.
-fn attr_input(meta: &MetaItem) -> AttrInput {
+pub(crate) fn attr_input(meta: &MetaItem) -> AttrInput {
     let mut input = AttrInput {
         span: Some(meta.span),
         ..AttrInput::default()
