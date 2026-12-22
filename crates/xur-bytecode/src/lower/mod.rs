@@ -6,6 +6,7 @@
 
 mod expr;
 mod pat;
+mod place;
 
 use std::collections::HashMap;
 use std::sync::Arc;

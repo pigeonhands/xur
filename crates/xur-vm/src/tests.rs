@@ -7,6 +7,7 @@ use xur_span::{MemoryFileLoader, RealFileLoader};
 
 use crate::Vm;
 
+mod assign_ops;
 mod builtin_type_names;
 mod callbacks;
 mod cycles;

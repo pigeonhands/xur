@@ -82,6 +82,7 @@ impl Lowerer<'_> {
                 }
             },
             ExprKind::Assign(place, value, _) => self.assign(place, value, span),
+            ExprKind::AssignOp(op, place, value) => self.assign_op(*op, place, value, span),
             ExprKind::Range(start, end, limits) => {
                 let start = start.as_deref().map(|start| self.expr(start));
                 let end = end.as_deref().map(|end| self.expr(end));
@@ -651,7 +652,7 @@ impl Lowerer<'_> {
 
     /// If `expr` is a path to an in-scope local, the register that holds it —
     /// the place an assignment can write into directly.
-    fn local_place(&self, expr: &Expr) -> Option<Reg> {
+    pub(super) fn local_place(&self, expr: &Expr) -> Option<Reg> {
         if let ExprKind::Path(path) = &expr.kind
             && let Some(Res::Local(binding)) = self.resolutions.res.get(&path.id).copied()
             && let Some(&reg) = self.locals.get(&binding)

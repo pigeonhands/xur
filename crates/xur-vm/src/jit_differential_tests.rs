@@ -143,6 +143,27 @@ differential!(
 );
 
 differential!(
+    compound_assignments,
+    ["f"],
+    "4 15 4 2\n",
+    r#"
+    #[jit(always)]
+    fn f(a: i64, xs: [i64]) -> i64 {
+        let i = 0;
+        a += 2; a -= 1; a *= 6; a /= 2; a %= 13; a <<= 3; a >>= 2;
+        xs[i] += a;
+        i += 1;
+        xs[i] *= 3;
+        a
+    }
+    fn main() {
+        let xs = [0, 5];
+        let a = f(4, xs);
+        std::io::println("{} {} {} {}", xs[0], xs[1], a, xs.len());
+    }"#
+);
+
+differential!(
     division_by_zero_raises,
     ["f"],
     "",

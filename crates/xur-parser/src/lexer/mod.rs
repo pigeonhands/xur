@@ -125,7 +125,9 @@ impl<'src> Lexer<'src> {
             '+' => TokenKind::Plus,
             '*' if c.eat('=') => TokenKind::StarEq,
             '*' => TokenKind::Star,
+            '/' if c.eat('=') => TokenKind::SlashEq,
             '/' => TokenKind::Slash,
+            '%' if c.eat('=') => TokenKind::PercentEq,
             '%' => TokenKind::Percent,
             '?' => TokenKind::Question,
 

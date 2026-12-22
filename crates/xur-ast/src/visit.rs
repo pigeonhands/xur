@@ -205,6 +205,7 @@ pub fn walk_expr<'a, V: Visitor<'a>>(visitor: &mut V, expr: &'a Expr) {
         }
         ExprKind::Binary(_, lhs, rhs)
         | ExprKind::Assign(lhs, rhs, _)
+        | ExprKind::AssignOp(_, lhs, rhs)
         | ExprKind::Index(lhs, rhs) => {
             visitor.visit_expr(lhs);
             visitor.visit_expr(rhs);

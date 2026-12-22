@@ -16,11 +16,34 @@ impl Expr {
     pub fn precedence(&self) -> Precedence {
         match &self.kind {
             ExprKind::Closure(_) | ExprKind::Break(_) | ExprKind::Ret(_) => Precedence::Jump,
-            ExprKind::Assign(..) => Precedence::Assign,
+            ExprKind::Assign(..) | ExprKind::AssignOp(..) => Precedence::Assign,
             ExprKind::Range(..) => Precedence::Range,
             ExprKind::Binary(op, ..) => op.kind.precedence(),
-            ExprKind::Unary(..) => Precedence::Prefix,
-            _ => Precedence::Unambiguous,
+            ExprKind::Unary(..) | ExprKind::Deref(_) => Precedence::Prefix,
+            ExprKind::Lit(_)
+            | ExprKind::Path(_)
+            | ExprKind::Paren(_)
+            | ExprKind::Tuple(_)
+            | ExprKind::List(_)
+            | ExprKind::Map(_)
+            | ExprKind::Call(..)
+            | ExprKind::MethodCall(_)
+            | ExprKind::Struct(_)
+            | ExprKind::Record(_)
+            | ExprKind::Field(..)
+            | ExprKind::Try(_)
+            | ExprKind::Index(..)
+            | ExprKind::Block(_)
+            | ExprKind::If(..)
+            | ExprKind::Match(..)
+            | ExprKind::ForLoop { .. }
+            | ExprKind::While(..)
+            | ExprKind::Loop(_)
+            | ExprKind::Continue
+            | ExprKind::Cast(..)
+            | ExprKind::Is(..)
+            | ExprKind::TypeLiteral(_)
+            | ExprKind::Err => Precedence::Unambiguous,
         }
     }
 
@@ -59,6 +82,10 @@ pub enum ExprKind {
     Binary(BinOp, Box<Expr>, Box<Expr>),
     /// `place = value`; the span is that of the `=`.
     Assign(Box<Expr>, Box<Expr>, Span),
+    /// `place += value` and the other compound assignments: `place` is
+    /// evaluated once, combined with `value` by the operator and stored
+    /// back. The operator's span is that of the whole `+=`.
+    AssignOp(BinOp, Box<Expr>, Box<Expr>),
     /// `a..b`, `a..`, `..b`, `a..=b`
     Range(Option<Box<Expr>>, Option<Box<Expr>>, RangeLimits),
     /// `callee(args)`

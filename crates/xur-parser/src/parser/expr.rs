@@ -1,7 +1,8 @@
 //! Expressions, parsed by precedence climbing as in rustc's
 //! `parse_expr_assoc_with`.
 //!
-//! Binding strength, weakest first: closures and jumps, `=`, `..`, `||`,
+//! Binding strength, weakest first: closures and jumps, `=` and the compound
+//! assignments (`+= -= *= /= %= <<= >>=`), `..`, `||`,
 //! `&&`, comparisons, `|`, `^`, `&`, `<< >>`, `+ -`, `* / %`,
 //! prefix `- ! ~`, then postfix calls, method calls, field access and `?`.
 
@@ -52,6 +53,8 @@ impl AssocOp {
             TokenKind::PlusEq => Some(Self::CompoundAssign(BinOpKind::Add)),
             TokenKind::MinusEq => Some(Self::CompoundAssign(BinOpKind::Sub)),
             TokenKind::StarEq => Some(Self::CompoundAssign(BinOpKind::Mul)),
+            TokenKind::SlashEq => Some(Self::CompoundAssign(BinOpKind::Div)),
+            TokenKind::PercentEq => Some(Self::CompoundAssign(BinOpKind::Rem)),
             TokenKind::DotDot => Some(Self::Range(RangeLimits::HalfOpen)),
             TokenKind::DotDotEq => Some(Self::Range(RangeLimits::Closed)),
             _ => None,
@@ -189,19 +192,21 @@ impl Parser<'_> {
 
     /// Returns the next infix operator. Two adjacent `<` or `>` tokens with
     /// no whitespace between them are fused into `Shl` / `Shr` (the lexer
-    /// keeps them separate so that closing generics like `>>` still work).
+    /// keeps them separate so that closing generics like `>>` still work),
+    /// and likewise `<` `<=` into `<<=` and `>` `>=` into `>>=`.
     /// The bool is `true` when two tokens were fused.
     fn next_assoc_op(&self) -> (Option<AssocOp>, bool) {
-        if self.token.kind == TokenKind::Lt && self.look_ahead(1) == TokenKind::Lt {
-            let next = self.tokens[self.pos + 1];
-            if self.token.span.end == next.span.start {
-                return (Some(AssocOp::Binary(BinOpKind::Shl)), true);
-            }
-        }
-        if self.token.kind == TokenKind::Gt && self.look_ahead(1) == TokenKind::Gt {
-            let next = self.tokens[self.pos + 1];
-            if self.token.span.end == next.span.start {
-                return (Some(AssocOp::Binary(BinOpKind::Shr)), true);
+        let next = self.tokens[(self.pos + 1).min(self.tokens.len() - 1)];
+        if self.token.span.end == next.span.start {
+            let fused = match (self.token.kind, next.kind) {
+                (TokenKind::Lt, TokenKind::Lt) => Some(AssocOp::Binary(BinOpKind::Shl)),
+                (TokenKind::Gt, TokenKind::Gt) => Some(AssocOp::Binary(BinOpKind::Shr)),
+                (TokenKind::Lt, TokenKind::LtEq) => Some(AssocOp::CompoundAssign(BinOpKind::Shl)),
+                (TokenKind::Gt, TokenKind::GtEq) => Some(AssocOp::CompoundAssign(BinOpKind::Shr)),
+                _ => None,
+            };
+            if fused.is_some() {
+                return (fused, true);
             }
         }
         (AssocOp::from_token(self.token.kind), false)
@@ -265,11 +270,7 @@ impl Parser<'_> {
                         kind,
                         span: op_span,
                     };
-                    let bin = self.mk_expr(
-                        ExprKind::Binary(op, Box::new(lhs.clone()), Box::new(rhs)),
-                        op_span,
-                    );
-                    ExprKind::Assign(Box::new(lhs), Box::new(bin), op_span)
+                    ExprKind::AssignOp(op, Box::new(lhs), Box::new(rhs))
                 }
                 AssocOp::Binary(kind) => {
                     let rhs = self.with_res(rhs_res, |this| this.parse_expr_assoc_with(rhs_min))?;

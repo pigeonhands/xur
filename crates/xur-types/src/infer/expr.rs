@@ -67,7 +67,17 @@ impl FnCtxt<'_, '_> {
             }
             ExprKind::Binary(op, lhs, rhs) => self.binary_ty(op.kind, lhs, rhs, expected),
             ExprKind::Assign(place, value, _) => {
-                self.assign(place, value);
+                let place_ty = self.check_expr(place, None);
+                let value_ty = self.check_expr(value, Some(&place_ty));
+                self.assign(place, &place_ty, &value_ty, value.span);
+                Ty::Unit
+            }
+            // `place op= value` stores `place op value`, of which the place
+            // is the left operand.
+            ExprKind::AssignOp(op, place, value) => {
+                let value_ty = self.binary_ty(op.kind, place, value, None);
+                let place_ty = self.expr_ty_of(place);
+                self.assign(place, &place_ty, &value_ty, expr.span);
                 Ty::Unit
             }
             ExprKind::Range(start, end, _) => {
@@ -323,33 +333,33 @@ impl FnCtxt<'_, '_> {
     /// `place = value`. A variable or field with a written type requires
     /// the value to be one; a variable without one takes whatever it is
     /// given, so one given values of different types is `_` from there on.
-    fn assign(&mut self, place: &Expr, value: &Expr) {
-        let place_ty = self.check_expr(place, None);
-        let value_ty = self.check_expr(value, Some(&place_ty));
+    /// Checks storing a value of type `value_ty`, written at `value_span`,
+    /// in `place`, whose current type is `place_ty`.
+    fn assign(&mut self, place: &Expr, place_ty: &Ty, value_ty: &Ty, value_span: Span) {
         match &place.kind {
             ExprKind::Path(path) => {
                 let Some(&Res::Local(id)) = self.env.resolutions.res.get(&path.id) else {
                     return;
                 };
                 if let Some(written) = self.written.get(&id).cloned() {
-                    self.require(value.span, &written, &value_ty, Conv::Xur);
+                    self.require(value_span, &written, value_ty, Conv::Xur);
                 } else if self.env.options.strict {
                     // Strict, a variable keeps the type of its first value.
-                    self.require(value.span, &place_ty, &value_ty, Conv::Xur);
-                } else if !self.compatible(&place_ty, &value_ty, Conv::Xur) {
+                    self.require(value_span, place_ty, value_ty, Conv::Xur);
+                } else if !self.compatible(place_ty, value_ty, Conv::Xur) {
                     self.locals.insert(id, Ty::Unknown);
                 }
             }
             ExprKind::Field(base, ident) => {
                 let base = self.expr_ty_of(base);
                 if let Some(written) = self.written_field_ty(&base, ident.name.as_str()) {
-                    self.require(value.span, &written, &value_ty, Conv::Xur);
+                    self.require(value_span, &written, value_ty, Conv::Xur);
                 }
             }
             // An item stored in a list must be of its element type.
             ExprKind::Index(base, _) => {
                 if let Ty::List(elem) = self.table.shallow(&self.expr_ty_of(base)) {
-                    self.require(value.span, &elem, &value_ty, Conv::Xur);
+                    self.require(value_span, &elem, value_ty, Conv::Xur);
                 }
             }
             _ => {}

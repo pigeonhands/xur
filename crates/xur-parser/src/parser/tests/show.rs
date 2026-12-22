@@ -145,6 +145,9 @@ impl Show for Expr {
                 format!("({} {} {})", lhs.show(), op.kind, rhs.show())
             }
             ExprKind::Assign(place, value, _) => format!("({} = {})", place.show(), value.show()),
+            ExprKind::AssignOp(op, place, value) => {
+                format!("({} {}= {})", place.show(), op.kind, value.show())
+            }
             ExprKind::Range(start, end, limits) => {
                 let op = match limits {
                     RangeLimits::HalfOpen => "..",

@@ -385,3 +385,28 @@ fn else_if_chain_nests_to_the_right() {
     };
     assert_eq!(els.span, Span::new(16, src.len()));
 }
+
+#[test]
+fn compound_assignments() {
+    assert_eq!(expr("a += 1"), "(a += 1)");
+    assert_eq!(expr("a -= b * 2"), "(a -= (b * 2))");
+    assert_eq!(expr("a *= 1"), "(a *= 1)");
+    assert_eq!(expr("a /= 1"), "(a /= 1)");
+    assert_eq!(expr("a %= 1"), "(a %= 1)");
+    assert_eq!(expr("a <<= 1"), "(a <<= 1)");
+    assert_eq!(expr("a >>= 1 + 2"), "(a >>= (1 + 2))");
+    assert_eq!(expr("xs[f()].n += a = b"), "(xs[f()].n += (a = b))");
+    // Spaced apart, `<` `<=` are two comparisons.
+    assert_eq!(expr_errors("a < <= 1"), ["expected expression, found `<=`"]);
+}
+
+#[test]
+fn compound_assignment_keeps_one_copy_of_the_place() {
+    let parsed = parse_ok("xs[i] += 1", Parser::parse_expr);
+    let xur_ast::ExprKind::AssignOp(op, place, _) = &parsed.kind else {
+        panic!("expected a compound assignment, got {parsed:?}");
+    };
+    assert_eq!(op.kind, xur_ast::BinOpKind::Add);
+    assert_eq!(op.span, Span::new(6, 8));
+    assert_eq!(place.span, Span::new(0, 5));
+}
