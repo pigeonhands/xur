@@ -126,7 +126,15 @@ impl Ty {
                 params.iter().for_each(|t| t.walk(f));
                 ret.walk(f);
             }
-            _ => {}
+            Ty::Unknown
+            | Ty::Never
+            | Ty::Unit
+            | Ty::Prim(_)
+            | Ty::Native(_)
+            | Ty::Param(_)
+            | Ty::Module
+            | Ty::Untyped
+            | Ty::Var(_) => {}
         }
     }
 
@@ -150,7 +158,15 @@ impl Ty {
                 params: params.iter().map(|t| t.map_parts(f)).collect(),
                 ret: Box::new(ret.map_parts(f)),
             },
-            other => other.clone(),
+            Ty::Unknown
+            | Ty::Never
+            | Ty::Unit
+            | Ty::Prim(_)
+            | Ty::Native(_)
+            | Ty::Param(_)
+            | Ty::Module
+            | Ty::Untyped
+            | Ty::Var(_) => self.clone(),
         }
     }
 

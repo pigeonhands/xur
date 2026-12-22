@@ -192,7 +192,13 @@ pub fn complete_member(
 fn member_completions(state: &AnalysisState, offset: usize) -> Option<Vec<CompletionItem>> {
     let receiver = placeholder_receiver(&state.program, offset)?;
     let ty = state.types.expr_ty(receiver)?;
-    let members = xur_types::members(&state.program, &state.items, &state.registry, ty);
+    let members = xur_types::members(
+        &state.types,
+        &state.program,
+        &state.items,
+        &state.registry,
+        ty,
+    );
     Some(
         members
             .into_iter()

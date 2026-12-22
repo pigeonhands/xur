@@ -6,12 +6,22 @@ use xur_span::Symbol;
 
 use crate::env::Env;
 use crate::infer::{FnCtxt, builtin_of};
+use crate::results::TypeckResults;
 use crate::ty::Ty;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MemberKind {
     Field,
     Method,
+}
+
+impl std::fmt::Display for MemberKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Field => "field",
+            Self::Method => "method",
+        })
+    }
 }
 
 /// A field or method of a type, with its type for that receiver: a field's
@@ -26,13 +36,19 @@ pub struct Member {
 }
 
 /// The fields and methods of values of type `receiver`, by name.
+///
+/// `results` are those of checking `program`: the types of methods without
+/// a written return type are read from them, so asking is cheap enough to
+/// do on every completion request and checks no function body.
 pub fn members(
+    results: &TypeckResults,
     program: &Program,
     items: &ItemIndex,
     registry: &Registry,
     receiver: &Ty,
 ) -> Vec<Member> {
-    let env = Env::new(program, items, registry);
+    let mut env = Env::new(program, items, registry);
+    env.checked = Some(results);
     let mut fcx = FnCtxt::new(&env);
     let mut members = Vec::new();
 
@@ -92,7 +108,7 @@ pub(crate) fn method_names(env: &Env<'_>, receiver: &Ty) -> Vec<String> {
                 .resolutions
                 .assoc_fns(*def)
                 .into_iter()
-                .filter(|(_, fn_def)| env.fn_sig(*fn_def).is_some_and(|sig| sig.has_self))
+                .filter(|(_, fn_def)| env.has_self(*fn_def))
                 .map(|(name, _)| name.to_string())
                 .collect();
             names.extend(registry.builtin_methods(xur_runtime::BuiltinType::Struct));

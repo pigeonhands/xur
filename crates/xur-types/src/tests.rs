@@ -48,6 +48,20 @@ fn check_with(src: &str, options: Options) -> Checked {
 impl Checked {
     /// The type of the variable `name` (bound once in the program).
     fn var(&self, name: &str) -> String {
+        let ty = self
+            .results
+            .pat_ty(self.var_id(name))
+            .unwrap_or_else(|| panic!("no type for `{name}`"));
+        let cx = DisplayCx {
+            resolutions: self.program.resolutions(),
+            registry: &self.registry,
+        };
+        ty.display(&cx).to_string()
+    }
+
+    /// The pattern that binds the variable `name` (bound once in the
+    /// program).
+    fn var_id(&self, name: &str) -> xur_ast::NodeId {
         let resolutions = self.program.resolutions();
         let main = self
             .program
@@ -65,16 +79,7 @@ impl Checked {
             .map(|(id, _)| *id)
             .collect();
         assert_eq!(ids.len(), 1, "`{name}` should be bound exactly once");
-        let id = ids.remove(0);
-        let ty = self
-            .results
-            .pat_ty(id)
-            .unwrap_or_else(|| panic!("no type for `{name}`"));
-        let cx = DisplayCx {
-            resolutions,
-            registry: &self.registry,
-        };
-        ty.display(&cx).to_string()
+        ids.remove(0)
     }
 }
 
@@ -780,4 +785,54 @@ fn a_long_chain_of_inferred_return_types_does_not_exhaust_the_stack() {
     assert_eq!(checked.results.errors.len(), 0);
     // Too far from the function that says what the type is.
     assert_eq!(checked.var("r"), "_");
+}
+
+#[test]
+fn members_read_inferred_types_from_the_results() {
+    use crate::{MemberKind, TypeckResults, members};
+
+    let checked = check(
+        "struct Counter { count: i64 }\n\
+         impl Counter {\n\
+             fn new() -> Counter { Counter { count: 0 } }\n\
+             fn doubled(self) { self.count * 2 }\n\
+             fn name(self) -> str { \"counter\" }\n\
+         }\n\
+         fn main() { let c = Counter::new(); }",
+    );
+    let items = ItemIndex::new(&checked.program);
+    let receiver = checked.results.pat_ty(checked.var_id("c")).unwrap().clone();
+    let cx = DisplayCx {
+        resolutions: checked.program.resolutions(),
+        registry: &checked.registry,
+    };
+    let listed = |results: &TypeckResults| -> Vec<(String, MemberKind, String)> {
+        members(
+            results,
+            &checked.program,
+            &items,
+            &checked.registry,
+            &receiver,
+        )
+        .into_iter()
+        .filter(|m| ["count", "doubled", "name", "new"].contains(&m.name.as_str()))
+        .map(|m| (m.name, m.kind, m.ty.display(&cx).to_string()))
+        .collect()
+    };
+    let member = |name: &str, kind, ty: &str| (name.to_owned(), kind, ty.to_owned());
+    assert_eq!(
+        listed(&checked.results),
+        [
+            member("count", MemberKind::Field, "i64"),
+            member("doubled", MemberKind::Method, "fn() -> i64"),
+            // `new` takes no `self`, so it is not a member of a value.
+            member("name", MemberKind::Method, "fn() -> str"),
+        ]
+    );
+    // The inferred return type comes from the results given: no body is
+    // checked to find it.
+    assert_eq!(
+        listed(&TypeckResults::default())[1],
+        member("doubled", MemberKind::Method, "fn() -> _")
+    );
 }

@@ -57,7 +57,7 @@ pub(crate) fn check_body(env: &Env<'_>, body: Body) {
             let results = fcx.finish();
             let mut state = env.state.borrow_mut();
             if !written {
-                state.inferred_ret.insert(def, ret);
+                state.results.fn_returns.insert(def, ret);
             }
             state.results.extend(results);
         }
@@ -70,7 +70,7 @@ pub(crate) fn check_body(env: &Env<'_>, body: Body) {
             let ty = fcx.table.resolve(expected.as_ref().unwrap_or(&ty));
             let results = fcx.finish();
             let mut state = env.state.borrow_mut();
-            state.const_ty.insert(def, ty);
+            state.results.const_tys.insert(def, ty);
             state.results.extend(results);
         }
     }

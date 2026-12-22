@@ -65,15 +65,16 @@ pub(crate) const MAX_BODY_DEPTH: usize = 64;
 
 #[derive(Default)]
 pub(crate) struct State {
+    /// What has been inferred so far, the return types of functions that
+    /// don't write one and the types of constants included.
     pub results: TypeckResults,
-    /// The return types inferred for functions that don't write one.
-    pub inferred_ret: HashMap<DefId, Ty>,
-    /// The types of constants.
-    pub const_ty: HashMap<DefId, Ty>,
     /// Bodies being checked, to cut cycles (recursion without a written
     /// return type).
     pub in_progress: HashSet<DefId>,
     pub done: HashSet<DefId>,
+    /// The signatures of functions, worked out once each: every call site
+    /// of a function asks for it.
+    pub fn_sigs: HashMap<DefId, PolySig>,
 }
 
 pub(crate) struct Env<'p> {
@@ -94,6 +95,10 @@ pub(crate) struct Env<'p> {
     pub repr_enums: HashSet<ReprEnum>,
     pub options: crate::Options,
     pub state: RefCell<State>,
+    /// The finished results of checking this program, when the environment
+    /// is for asking about types afterwards: nothing is inferred again, and
+    /// what a body's type is comes from here.
+    pub checked: Option<&'p TypeckResults>,
 }
 
 /// An enum whose variants are integers.
@@ -145,6 +150,7 @@ impl<'p> Env<'p> {
             repr_enums,
             options: crate::Options::default(),
             state: RefCell::default(),
+            checked: None,
         }
     }
 
@@ -204,6 +210,30 @@ impl<'p> Env<'p> {
     }
 
     pub fn fn_sig(&self, def: DefId) -> Option<PolySig> {
+        if let Some(sig) = self.state.borrow().fn_sigs.get(&def) {
+            return Some(sig.clone());
+        }
+        let Body::Fn { item, .. } = *self.body_of.get(&def)? else {
+            return None;
+        };
+        let sig = self.lower_fn_sig(def)?;
+        // An inferred return type is only final once the body is checked:
+        // until then it is unknown to whoever asks from inside a cycle.
+        let ret_is_final = match item.decl.output {
+            xur_ast::FnRetTy::Ty(_) => true,
+            xur_ast::FnRetTy::Default(_) => {
+                self.checked.is_some() || self.state.borrow().done.contains(&def)
+            }
+        };
+        if ret_is_final {
+            let mut state = self.state.borrow_mut();
+            state.fn_sigs.insert(def, sig.clone());
+        }
+        Some(sig)
+    }
+
+    /// Works out the signature of the function `def` from its declaration.
+    fn lower_fn_sig(&self, def: DefId) -> Option<PolySig> {
         let Body::Fn { item, imp, .. } = *self.body_of.get(&def)? else {
             return None;
         };
@@ -227,9 +257,7 @@ impl<'p> Env<'p> {
                 _ => String::new(),
             })
             .collect();
-        let has_self = item.decl.inputs.first().is_some_and(
-            |p| matches!(&p.pat.kind, PatKind::Ident(ident) if ident.name == SpecialIdent::SelfValue.symbol()),
-        );
+        let has_self = takes_self(item);
         let ret = match &item.decl.output {
             xur_ast::FnRetTy::Ty(ty) => self.lower_ty(ty, self_ty.as_ref()),
             xur_ast::FnRetTy::Default(_) => self.inferred_ret(def),
@@ -256,9 +284,18 @@ impl<'p> Env<'p> {
     /// The return type inferred from the body of `def`, checking it now if
     /// it hasn't been. `Unknown` inside a cycle.
     fn inferred_ret(&self, def: DefId) -> Ty {
+        if let Some(checked) = self.checked {
+            return checked.fn_returns.get(&def).cloned().unwrap_or(Ty::Unknown);
+        }
         self.ensure_checked(def);
         let state = self.state.borrow();
-        state.inferred_ret.get(&def).cloned().unwrap_or(Ty::Unknown)
+        let inferred = state.results.fn_returns.get(&def);
+        inferred.cloned().unwrap_or(Ty::Unknown)
+    }
+
+    /// Whether the function `def` takes `self`, read off its declaration.
+    pub fn has_self(&self, def: DefId) -> bool {
+        matches!(self.body_of.get(&def), Some(Body::Fn { item, .. }) if takes_self(item))
     }
 
     /// The type of the constant `def`.
@@ -268,9 +305,13 @@ impl<'p> Env<'p> {
         {
             return self.lower_ty(ty, None);
         }
+        if let Some(checked) = self.checked {
+            return checked.const_tys.get(&def).cloned().unwrap_or(Ty::Unknown);
+        }
         self.ensure_checked(def);
         let state = self.state.borrow();
-        state.const_ty.get(&def).cloned().unwrap_or(Ty::Unknown)
+        let ty = state.results.const_tys.get(&def);
+        ty.cloned().unwrap_or(Ty::Unknown)
     }
 
     /// Checks the body of `def` unless it is done or being checked.
@@ -279,6 +320,9 @@ impl<'p> Env<'p> {
     /// past [`MAX_BODY_DEPTH`] bodies deep, `def` is left for later and is
     /// of unknown type to whoever asked, as inside a cycle.
     pub fn ensure_checked(&self, def: DefId) {
+        if self.checked.is_some() {
+            return;
+        }
         {
             let state = self.state.borrow();
             if state.done.contains(&def)
@@ -296,6 +340,13 @@ impl<'p> Env<'p> {
             state.done.insert(def);
         }
     }
+}
+
+/// Whether the first parameter of `item` is `self`.
+fn takes_self(item: &xur_ast::Fn) -> bool {
+    item.decl.inputs.first().is_some_and(
+        |p| matches!(&p.pat.kind, PatKind::Ident(ident) if ident.name == SpecialIdent::SelfValue.symbol()),
+    )
 }
 
 /// Finds every body and generic parameter list, nested items included.

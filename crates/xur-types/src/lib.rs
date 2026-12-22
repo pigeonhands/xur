@@ -13,9 +13,42 @@
 //! it can't be. Inference itself never complains: what the context expects
 //! of an expression only guides its type.
 //!
-//! ```ignore
+//! ```
+//! use std::path::Path;
+//! use std::sync::Arc;
+//!
+//! use xur_resolve::{ItemIndex, Program};
+//! use xur_span::MemoryFileLoader;
+//! use xur_types::DisplayCx;
+//!
+//! let source = "fn greeting() { \"hello\" }\nfn main() { let text = greeting(); }";
+//! let registry = Arc::new(xur_std::registry());
+//! let (program, diags) = Program::load(
+//!     Path::new("main.xur"),
+//!     Box::new(MemoryFileLoader::new([("main.xur", source)])),
+//!     Box::new(Arc::clone(&registry)),
+//!     Some(xur_std::PRELUDE),
+//! )
+//! .unwrap();
+//! assert!(diags.is_empty());
+//!
+//! let items = ItemIndex::new(&program);
 //! let types = xur_types::check_program(&program, &items, &registry);
-//! let ty = types.expr_ty(expr.id);
+//! assert!(types.errors.is_empty());
+//!
+//! // The type of the variable `text`, which the program never writes.
+//! let resolutions = program.resolutions();
+//! let (&binding, _) = resolutions
+//!     .locals
+//!     .iter()
+//!     .find(|(_, name)| name.name.as_str() == "text")
+//!     .unwrap();
+//! let cx = DisplayCx {
+//!     resolutions,
+//!     registry: &registry,
+//! };
+//! let ty = types.pat_ty(binding).unwrap();
+//! assert_eq!(ty.display(&cx).to_string(), "str");
 //! ```
 
 mod env;

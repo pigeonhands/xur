@@ -39,6 +39,7 @@ pub struct TypeError {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum TypeErrorKind {
     /// A value of type `found` where the program wrote `expected`: an
     /// argument, a returned value, a field, or a variable's value.
@@ -144,7 +145,11 @@ impl TypeErrorKind {
                 similar: Some(similar),
                 ..
             } => Some(format!("a field with a similar name exists: `{similar}`")),
-            _ => None,
+            TypeErrorKind::NoMethod { similar: None, .. }
+            | TypeErrorKind::NoField { similar: None, .. }
+            | TypeErrorKind::Mismatch { .. }
+            | TypeErrorKind::ArgCount { .. }
+            | TypeErrorKind::NotCallable { .. } => None,
         }
     }
 
@@ -176,6 +181,10 @@ pub struct TypeckResults {
     pub pat: HashMap<NodeId, Ty>,
     /// By the `MethodCall` expression's id.
     pub methods: HashMap<NodeId, MethodRes>,
+    /// The return type inferred for each function that does not write one.
+    pub fn_returns: HashMap<DefId, Ty>,
+    /// The type of each constant without a written type.
+    pub const_tys: HashMap<DefId, Ty>,
     pub errors: Vec<TypeError>,
 }
 
@@ -196,6 +205,8 @@ impl TypeckResults {
         self.expr.extend(other.expr);
         self.pat.extend(other.pat);
         self.methods.extend(other.methods);
+        self.fn_returns.extend(other.fn_returns);
+        self.const_tys.extend(other.const_tys);
         self.errors.extend(other.errors);
     }
 }

@@ -35,7 +35,24 @@ impl Env<'_> {
                     }
                     Some(&Res::Def(DefKind::NativeType(id), _)) => Ty::Native(id),
                     Some(&Res::Def(DefKind::TyParam, def)) => Ty::Param(def),
-                    _ => Ty::Unknown,
+                    // Not a type that is known statically: an associated
+                    // type of a parameter, a path that failed to resolve
+                    // (already reported), or one never resolved.
+                    Some(
+                        Res::Def(
+                            DefKind::Mod
+                            | DefKind::Fn
+                            | DefKind::Const
+                            | DefKind::Variant
+                            | DefKind::NativeFn(_)
+                            | DefKind::NativeVariant(_),
+                            _,
+                        )
+                        | Res::Local(_)
+                        | Res::TyParamAssoc(..)
+                        | Res::Err,
+                    )
+                    | None => Ty::Unknown,
                 }
             }
             TyKind::Tuple(tys) if tys.is_empty() => Ty::Unit,
