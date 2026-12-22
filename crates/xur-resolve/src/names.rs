@@ -46,19 +46,22 @@ impl<'ast> Visitor<'ast> for Collector {
 
 impl Resolutions {
     /// Describes `res`, e.g. "builtin function std::io::println" or
-    /// "local x at main.xur:2:9".
-    pub fn describe(&self, res: Res, source_map: &SourceMap) -> String {
-        match res {
+    /// "local x at main.xur:2:9". `None` for a local these resolutions or
+    /// `source_map` do not know, as one from another program would be.
+    pub fn describe(&self, res: Res, source_map: &SourceMap) -> Option<String> {
+        Some(match res {
             Res::Def(kind, def) => format!("{} {}", kind.descr(), self.def_path(def)),
             Res::Local(id) => {
-                let ident = self.locals[&id];
-                format!("local {ident} at {}", source_map.describe_pos(ident.span))
+                let ident = self.locals.get(&id)?;
+                let file = source_map.try_lookup_file(ident.span.start)?;
+                let position = file.line_col(ident.span.start);
+                format!("local {ident} at {}:{position}", file.name)
             }
             Res::PrimTy(ty) => format!("builtin type {}", ty.name()),
             Res::TyParamAssoc(param, name) => {
                 format!("{}::{name}", self.def_path(param))
             }
             Res::Err => "error".to_owned(),
-        }
+        })
     }
 }

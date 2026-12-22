@@ -46,8 +46,8 @@ impl Resolver<'_> {
         if let Some(binding) = self.scope(module).get(ns, name) {
             return Some(binding);
         }
-        let prelude = self.prelude();
-        if module != prelude
+        if let Some(prelude) = self.prelude()
+            && module != prelude
             && let Some(binding) = self.scope(prelude).get(ns, name)
             && binding.vis == Vis::Public
         {
@@ -161,7 +161,10 @@ impl Resolver<'_> {
     }
 
     pub(crate) fn def_path(&self, def: DefId) -> String {
-        let unnamed = [self.module_def(self.krate.root), self.prelude()];
+        let unnamed: Vec<_> = [Some(self.module_def(self.krate.root)), self.prelude()]
+            .into_iter()
+            .flatten()
+            .collect();
         format_def_path(&self.defs, &unnamed, def)
     }
 }

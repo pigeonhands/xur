@@ -57,7 +57,9 @@ impl<'r> TestCx<'r> {
         .unwrap();
         Self {
             registry,
-            lang: program.lang_items(),
+            lang: program
+                .lang_items()
+                .expect("`prelude` defines `Option` and `Result`"),
             type_args: Vec::new(),
             stdout: Vec::new(),
         }

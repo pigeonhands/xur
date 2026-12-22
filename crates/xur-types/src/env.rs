@@ -74,8 +74,10 @@ pub(crate) struct Env<'p> {
     pub resolutions: &'p Resolutions,
     pub items: &'p ItemIndex,
     pub registry: &'p Registry,
-    pub option: DefId,
-    pub result: DefId,
+    /// The prelude's `Option` and `Result` enums; `None` in a program
+    /// whose prelude does not define them.
+    pub option: Option<DefId>,
+    pub result: Option<DefId>,
     /// The type parameters of each struct, enum and function.
     pub generics: HashMap<DefId, Vec<GenericParam<'p>>>,
     pub bodies: Vec<Body<'p>>,
@@ -97,13 +99,7 @@ impl<'p> Env<'p> {
     pub fn new(program: &'p Program, items: &'p ItemIndex, registry: &'p Registry) -> Self {
         let resolutions = program.resolutions();
         let lang = program.lang_items();
-        let parent = |variant: DefId| {
-            resolutions
-                .defs
-                .get(variant)
-                .parent
-                .expect("a variant is in its enum")
-        };
+        let parent = |variant: DefId| resolutions.defs.get(variant).parent;
         let mut indexer = Indexer {
             resolutions,
             generics: HashMap::new(),
@@ -129,8 +125,8 @@ impl<'p> Env<'p> {
             resolutions,
             items,
             registry,
-            option: parent(lang.some),
-            result: parent(lang.ok),
+            option: lang.and_then(|lang| parent(lang.some)),
+            result: lang.and_then(|lang| parent(lang.ok)),
             generics: indexer.generics,
             bodies: indexer.bodies,
             body_of,
@@ -153,19 +149,25 @@ impl<'p> Env<'p> {
         }
     }
 
-    /// `Option<inner>`.
+    /// `Option<inner>`; unknown if the program has no `Option`.
     pub fn option_of(&self, inner: Ty) -> Ty {
-        Ty::Adt {
-            def: self.option,
-            args: vec![inner],
+        match self.option {
+            Some(def) => Ty::Adt {
+                def,
+                args: vec![inner],
+            },
+            None => Ty::Unknown,
         }
     }
 
-    /// `Result<ok, err>`.
+    /// `Result<ok, err>`; unknown if the program has no `Result`.
     pub fn result_of(&self, ok: Ty, err: Ty) -> Ty {
-        Ty::Adt {
-            def: self.result,
-            args: vec![ok, err],
+        match self.result {
+            Some(def) => Ty::Adt {
+                def,
+                args: vec![ok, err],
+            },
+            None => Ty::Unknown,
         }
     }
 

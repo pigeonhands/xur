@@ -1,8 +1,8 @@
 //! Declaring items in scopes (rustc's `build_reduced_graph`).
 
 use xur_ast::{
-    Attribute, Expr, ExprKind, Impl, Item, ItemKind, Lit, LitKind, MetaItem, MetaItemInner,
-    MetaItemKind, TyKind, UnOp, VariantData, Visibility,
+    Attribute, Expr, Impl, Item, ItemKind, Lit, LitKind, MetaItem, MetaItemInner, MetaItemKind,
+    TyKind, VariantData, Visibility,
 };
 use xur_errors::Diag;
 use xur_span::{Ident, Symbol};
@@ -113,8 +113,12 @@ impl<'a> Resolver<'a> {
                 self.collect_attributes(AttrTarget::Item(enum_def), &item.attrs);
                 names.push((Namespace::TYPE, *ident, Res::Def(DefKind::Enum, enum_def)));
 
-                let mut next_discriminant = find_repr_attr(&item.attrs);
-                for variant in &def.variants {
+                let repr = crate::repr::repr_of(&item.attrs);
+                let values = match repr {
+                    Some(repr) => crate::repr::variant_values(repr, &def.variants, &mut self.diags),
+                    None => Vec::new(),
+                };
+                for (index, variant) in def.variants.iter().enumerate() {
                     let def = self.defs.create(DefData {
                         kind: DefKind::Variant,
                         name: variant.ident.name,
@@ -122,15 +126,20 @@ impl<'a> Resolver<'a> {
                         span: Some(variant.ident.span),
                     });
                     self.node_defs.insert(variant.id, def);
-                    if let Some(next) = &mut next_discriminant {
-                        let value = match &variant.discriminant {
-                            Some(disc) => eval_discriminant(disc),
-                            None => Some(*next),
-                        };
-                        if let Some(v) = value {
-                            self.repr_values.insert(def, v);
-                            *next = v + 1;
-                        }
+                    if let Some(&Some(value)) = values.get(index) {
+                        self.repr_values.insert(def, value);
+                    }
+                    if let (None, Some(value)) = (repr, &variant.discriminant) {
+                        self.report(
+                            Diag::error(
+                                "a variant has a value only in a `#[repr(..)]` enum",
+                                value.span,
+                            )
+                            .with_label(value.span, "this enum's variants are not integers")
+                            .with_note(
+                                "put `#[repr(inttype)]`, such as `#[repr(u8)]`, on the enum",
+                            ),
+                        );
                     }
                     let binding = Binding {
                         res: Res::Def(DefKind::Variant, def),
@@ -414,39 +423,5 @@ fn attr_lit(lit: &Lit) -> AttrLit {
         LitKind::Bool(b) => AttrLit::Bool(*b),
         LitKind::Float(s) => AttrLit::Float(s.as_str().parse().unwrap_or(0.0)),
         LitKind::ByteStr(_) | LitKind::Err => AttrLit::Int(0),
-    }
-}
-
-fn find_repr_attr(attrs: &[Attribute]) -> Option<i64> {
-    for attr in attrs {
-        let segments = &attr.meta.path.segments;
-        if segments.len() != 1 || segments[0].ident.name.as_str() != "repr" {
-            continue;
-        }
-        if let MetaItemKind::List(items) = &attr.meta.kind {
-            for item in items {
-                if let xur_ast::MetaItemInner::MetaItem(meta) = item {
-                    let name = meta.path.segments.last().map(|s| s.ident.name.as_str());
-                    if matches!(
-                        name,
-                        Some("u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64")
-                    ) {
-                        return Some(0);
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-fn eval_discriminant(expr: &Expr) -> Option<i64> {
-    match &expr.kind {
-        ExprKind::Lit(lit) => match lit.kind {
-            LitKind::Int(i) => i64::try_from(i).ok(),
-            _ => None,
-        },
-        ExprKind::Unary(UnOp::Neg, inner) => eval_discriminant(inner).map(|v| -v),
-        _ => None,
     }
 }

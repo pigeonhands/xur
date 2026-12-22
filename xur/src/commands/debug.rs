@@ -72,14 +72,19 @@ fn write_resolutions(
     resolutions: &Resolutions,
 ) -> io::Result<()> {
     let source_map = &krate.source_map;
-    let prelude = krate.module(krate.prelude);
-    for module in krate.modules.iter().filter(|m| !std::ptr::eq(*m, prelude)) {
+    let prelude = krate.prelude.map(|idx| krate.module(idx));
+    let in_prelude = |module: &xur_resolve::LoadedModule| {
+        prelude.is_some_and(|prelude| std::ptr::eq(module, prelude))
+    };
+    for module in krate.modules.iter().filter(|m| !in_prelude(m)) {
         for name in xur_resolve::names(&module.ast) {
             let position = source_map.describe_pos(name.span);
             let text = source_map.slice(name.span);
             let meaning = match resolutions.res.get(&name.id) {
                 Some(&Res::Local(id)) if id == name.id => "new local".to_owned(),
-                Some(&res) => resolutions.describe(res, source_map),
+                Some(&res) => resolutions
+                    .describe(res, source_map)
+                    .unwrap_or_else(|| "unknown".to_owned()),
                 None => "unresolved".to_owned(),
             };
             writeln!(out, "{position:<22} {text:<28} {meaning}")?;

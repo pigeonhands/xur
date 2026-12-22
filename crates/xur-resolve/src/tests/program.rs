@@ -483,3 +483,38 @@ fn enum_builtins_are_requested_once_per_enum() {
     expected.sort();
     assert_eq!(requested(&program), expected);
 }
+
+#[test]
+fn a_list_of_native_modules_expands_a_lazy_one_to_its_contents() {
+    use crate::NativeProvider;
+    let function = crate::NativeFnDecl {
+        name: "f".to_owned(),
+        id: crate::NativeFnId(0),
+        param_names: Vec::new(),
+    };
+    let modules = vec![crate::NativeModule {
+        name: "outer".to_owned(),
+        modules: vec![crate::NativeModule {
+            name: "inner".to_owned(),
+            lazy: true,
+            functions: vec![function],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }];
+    let inner = modules.expand(&["outer".to_owned(), "inner".to_owned()]);
+    assert_eq!((inner.name.as_str(), inner.lazy), ("inner", false));
+    assert_eq!(inner.functions.len(), 1);
+    let missing = modules.expand(&["outer".to_owned(), "nope".to_owned()]);
+    assert!(missing.functions.is_empty() && missing.modules.is_empty());
+
+    let loader = MemoryFileLoader::new([("main.xur", "fn main() { outer::inner::f(); }")]);
+    let (_, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(loader),
+        Box::new(modules),
+        Some(TEST_PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:#?}");
+}

@@ -6,8 +6,8 @@ use std::sync::Arc;
 use crate::{DefId, ModuleIdx, Program, Resolutions};
 use xur_ast::visit::{self, Visitor};
 use xur_ast::{
-    Attribute, ConstItem, FieldDef, Fn, Generics, Item, ItemKind, LitKind, MetaItemKind, Module,
-    NodeId, Variant, VariantData,
+    Attribute, ConstItem, FieldDef, Fn, Generics, Item, ItemKind, Module, NodeId, Variant,
+    VariantData,
 };
 
 /// What lowering needs to know about a definition. The references point
@@ -79,7 +79,6 @@ impl ItemIndex {
                 module: ModuleIdx(i),
                 items: &mut self.items,
                 current_impl: None,
-                current_repr: None,
                 current_enum_generics: None,
             };
             indexer.visit_module(tree);
@@ -148,9 +147,6 @@ struct Indexer<'a> {
     module: ModuleIdx,
     items: &'a mut HashMap<DefId, ItemRef<'static>>,
     current_impl: Option<&'static Generics>,
-    /// When inside a `#[repr(inttype)]` enum, the next auto-assigned
-    /// discriminant value.
-    current_repr: Option<i64>,
     /// When inside an enum, its type parameters.
     current_enum_generics: Option<&'static Generics>,
 }
@@ -201,10 +197,8 @@ impl Visitor<'static> for Indexer<'_> {
             }
             ItemKind::Enum(_, generics, _) => {
                 self.add(item.id, ItemRef::Enum { attrs: &item.attrs });
-                self.current_repr = find_repr_attr(&item.attrs);
                 self.current_enum_generics = Some(generics);
                 visit::walk_item(self, item);
-                self.current_repr = None;
                 self.current_enum_generics = None;
                 return;
             }
@@ -226,19 +220,12 @@ impl Visitor<'static> for Indexer<'_> {
 
     fn visit_variant(&mut self, variant: &'static Variant) {
         let (data, attrs) = (&variant.data, &variant.attrs);
-        let repr_value = if let Some(next) = &mut self.current_repr {
-            let value = if let Some(disc) = &variant.discriminant {
-                eval_discriminant(disc)
-            } else {
-                Some(*next)
-            };
-            if let Some(v) = value {
-                *next = v + 1;
-            }
-            value
-        } else {
-            None
-        };
+        let repr_value = self
+            .resolutions
+            .node_defs
+            .get(&variant.id)
+            .and_then(|def| self.resolutions.repr_values.get(def))
+            .copied();
         self.add(
             variant.id,
             ItemRef::Ctor {
@@ -251,43 +238,5 @@ impl Visitor<'static> for Indexer<'_> {
             },
         );
         visit::walk_variant(self, variant);
-    }
-}
-
-/// If `attrs` contains `#[repr(u8)]`, `#[repr(u16)]`, `#[repr(u32)]` or
-/// `#[repr(u64)]`, returns `Some(0)` as the initial discriminant.
-fn find_repr_attr(attrs: &[Attribute]) -> Option<i64> {
-    for attr in attrs {
-        let segments = &attr.meta.path.segments;
-        if segments.len() != 1 || segments[0].ident.name.as_str() != "repr" {
-            continue;
-        }
-        if let MetaItemKind::List(items) = &attr.meta.kind {
-            for item in items {
-                if let xur_ast::MetaItemInner::MetaItem(meta) = item {
-                    let name = meta.path.segments.last().map(|s| s.ident.name.as_str());
-                    if matches!(
-                        name,
-                        Some("u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64")
-                    ) {
-                        return Some(0);
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Evaluates a discriminant expression to an integer. Only integer literals
-/// are supported.
-fn eval_discriminant(expr: &xur_ast::Expr) -> Option<i64> {
-    match &expr.kind {
-        xur_ast::ExprKind::Lit(lit) => match lit.kind {
-            LitKind::Int(i) => i64::try_from(i).ok(),
-            _ => None,
-        },
-        xur_ast::ExprKind::Unary(xur_ast::UnOp::Neg, inner) => eval_discriminant(inner).map(|v| -v),
-        _ => None,
     }
 }

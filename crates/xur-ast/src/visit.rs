@@ -147,6 +147,9 @@ pub fn walk_variant_data<'a, V: Visitor<'a>>(visitor: &mut V, data: &'a VariantD
 
 pub fn walk_variant<'a, V: Visitor<'a>>(visitor: &mut V, variant: &'a Variant) {
     visitor.visit_variant_data(&variant.data);
+    if let Some(value) = &variant.discriminant {
+        visitor.visit_expr(value);
+    }
 }
 
 pub fn walk_field_def<'a, V: Visitor<'a>>(visitor: &mut V, field: &'a FieldDef) {

@@ -42,7 +42,7 @@ pub fn describe(
                 };
                 format!("fn {name}({}){ret}", params.join(", "))
             } else {
-                resolutions.describe(res, sm)
+                resolutions.describe(res, sm).unwrap_or_default()
             }
         }
         Res::Def(DefKind::NativeFn(id), def) => {
@@ -156,7 +156,7 @@ pub fn describe(
                 format!("enum {name} {{\n{}\n}}", variant_names.join("\n"))
             }
         }
-        _ => resolutions.describe(res, sm),
+        _ => resolutions.describe(res, sm).unwrap_or_default(),
     }
 }
 

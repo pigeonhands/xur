@@ -64,11 +64,11 @@ impl Resolved {
     pub(crate) fn res_of_nth(&self, text: &str, n: usize) -> String {
         let krate = &self.program.krate;
         let source_map = &krate.source_map;
-        let prelude = krate.module(krate.prelude);
+        let prelude = krate.prelude.map(|idx| krate.module(idx));
         let name = krate
             .modules
             .iter()
-            .filter(|module| !std::ptr::eq(*module, prelude))
+            .filter(|module| !prelude.is_some_and(|prelude| std::ptr::eq(*module, prelude)))
             .flat_map(|module| names(&module.ast))
             .filter(|name| source_map.slice(name.span) == text)
             .nth(n)
@@ -76,7 +76,9 @@ impl Resolved {
         let resolutions = self.program.resolutions();
         match resolutions.res.get(&name.id) {
             None => "unresolved".to_owned(),
-            Some(&res) => resolutions.describe(res, source_map),
+            Some(&res) => resolutions
+                .describe(res, source_map)
+                .expect("a resolution of this program"),
         }
     }
 }

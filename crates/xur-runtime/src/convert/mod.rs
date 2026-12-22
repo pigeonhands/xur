@@ -268,7 +268,7 @@ pub use Option::None;
         let registry = Registry::new();
         registry.module("geo").ty::<Point>();
         registry.module("geo").ty::<Drawing>();
-        Cx(program.lang_items(), registry)
+        Cx(program.lang_items().expect("the test prelude"), registry)
     }
 
     fn round_trip<T: Facet<'static> + PartialEq + std::fmt::Debug>(value: T) -> Value {

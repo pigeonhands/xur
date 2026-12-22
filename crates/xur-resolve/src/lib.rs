@@ -29,6 +29,7 @@ mod names;
 mod native;
 mod natives;
 mod program;
+mod repr;
 mod rt_type;
 mod scope;
 
@@ -383,8 +384,8 @@ impl<'a> Resolver<'a> {
         self.module_defs[idx.0]
     }
 
-    fn prelude(&self) -> DefId {
-        self.module_def(self.krate.prelude)
+    fn prelude(&self) -> Option<DefId> {
+        self.krate.prelude.map(|idx| self.module_def(idx))
     }
 
     fn report(&mut self, diag: Diag) {
@@ -414,8 +415,9 @@ impl<'a> Resolver<'a> {
 
     /// Hands the accumulated state back, with the diagnostics of this batch.
     fn suspend(self) -> (Resolutions, Vec<Diag>) {
-        let unnamed_modules = [self.krate.root, self.krate.prelude]
+        let unnamed_modules = [Some(self.krate.root), self.krate.prelude]
             .into_iter()
+            .flatten()
             .filter_map(|idx| self.module_defs.get(idx.0).copied())
             .collect();
         let resolutions = Resolutions {

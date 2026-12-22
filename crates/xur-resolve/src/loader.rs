@@ -30,8 +30,9 @@ pub struct Crate {
     pub modules: Vec<LoadedModule>,
     /// The file the program was started from.
     pub root: ModuleIdx,
-    /// The built-in prelude, whose public items are in scope everywhere.
-    pub prelude: ModuleIdx,
+    /// The built-in prelude, whose public items are in scope everywhere,
+    /// if the program was loaded with one.
+    pub prelude: Option<ModuleIdx>,
 }
 
 impl Crate {
@@ -42,12 +43,12 @@ impl Crate {
         let mut krate = Self {
             source_map: SourceMap::new(),
             modules: Vec::new(),
-            prelude: ModuleIdx(0),
+            prelude: Some(ModuleIdx(0)),
             root: ModuleIdx(1),
         };
         let path = PathBuf::from("<prelude>");
         let idx = loader.add_tree(&mut krate, path, prelude.to_owned(), diags);
-        debug_assert_eq!(idx, krate.prelude);
+        debug_assert_eq!(Some(idx), krate.prelude);
         krate.modules[idx.0].name = Symbol::intern("prelude");
         krate
     }
@@ -57,7 +58,7 @@ impl Crate {
         Self {
             source_map: SourceMap::new(),
             modules: Vec::new(),
-            prelude: ModuleIdx(0),
+            prelude: None,
             root: ModuleIdx(0),
         }
     }

@@ -436,7 +436,9 @@ impl FnCtxt<'_, '_> {
     /// What `expr?` gives when `expr` has type `ty`.
     fn try_output(&mut self, ty: &Ty) -> Ty {
         match self.table.shallow(ty) {
-            Ty::Adt { def, args } if def == self.env.option || def == self.env.result => {
+            Ty::Adt { def, args }
+                if Some(def) == self.env.option || Some(def) == self.env.result =>
+            {
                 args.into_iter().next().unwrap_or(Ty::Unknown)
             }
             _ => Ty::Unknown,

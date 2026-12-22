@@ -98,10 +98,19 @@ impl MacroAttr {
 }
 
 /// An error produced by a macro expander.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MacroError {
     pub message: String,
     pub span: Option<Span>,
 }
+
+impl std::fmt::Display for MacroError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for MacroError {}
 
 impl MacroError {
     pub fn new(message: impl Into<String>) -> Self {
@@ -160,18 +169,81 @@ macro_rules! to_xur_via_display {
 to_xur_via_display!(i64, u64, usize, isize, i32, u32, bool);
 
 /// Wraps a value so [`xur_quote!`] emits it as a quoted, escaped xur string
-/// literal: `Str("a\"b")` renders `"a\"b"`.
+/// literal: `Str("a\"b")` renders `"a\"b"`. Line breaks and other control
+/// characters are written as escapes, so the literal stays on one line and
+/// reads back as exactly the wrapped text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Str<S: AsRef<str>>(pub S);
 
 impl<S: AsRef<str>> ToXur for Str<S> {
     fn to_xur(&self, out: &mut String) {
+        use std::fmt::Write as _;
         out.push('"');
         for c in self.0.as_ref().chars() {
-            if c == '"' || c == '\\' {
-                out.push('\\');
+            match c {
+                '"' | '\\' => {
+                    out.push('\\');
+                    out.push(c);
+                }
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                '\0' => out.push_str("\\0"),
+                c if c.is_control() => {
+                    let _ = write!(out, "\\u{{{:X}}}", u32::from(c));
+                }
+                c => out.push(c),
             }
-            out.push(c);
         }
         out.push('"');
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use xur_ast::{ExprKind, LitKind};
+
+    use super::*;
+
+    /// What the string literal `Str(text)` renders reads back as.
+    fn round_trip(text: &str) -> String {
+        let mut source = String::new();
+        Str(text).to_xur(&mut source);
+        assert_eq!(source.lines().count(), 1, "{source:?}");
+        let mut parser = xur_parser::Parser::new(&source);
+        let expr = parser.parse_expr().unwrap();
+        let diags = parser.finish();
+        assert!(diags.is_empty(), "{source:?}: {diags:#?}");
+        match expr.kind {
+            ExprKind::Lit(lit) => match lit.kind {
+                LitKind::Str(value) => value.as_str().to_owned(),
+                other => panic!("{source:?} is not a string: {other:?}"),
+            },
+            other => panic!("{source:?} is not a literal: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn quoted_strings_read_back_as_the_text_they_wrap() {
+        for text in [
+            "plain",
+            "say \"hi\" \\ back",
+            "two\nlines\r\n",
+            "tab\there",
+            "nul\0 bell\u{7} escape\u{1b} next-line\u{85}",
+            "α 𝒳 {} {name}",
+            "",
+        ] {
+            assert_eq!(round_trip(text), text);
+        }
+        let mut source = String::new();
+        Str("a\nb\u{1b}").to_xur(&mut source);
+        assert_eq!(source, r#""a\nb\u{1B}""#);
+    }
+
+    #[test]
+    fn a_macro_error_is_an_error_value() {
+        let error: Box<dyn std::error::Error> = Box::new(MacroError::new("no such field"));
+        assert_eq!(error.to_string(), "no such field");
     }
 }

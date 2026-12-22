@@ -107,9 +107,16 @@ struct Shared {
 impl Vm {
     /// Prepares to run `program`, whose native modules come from `registry`
     /// (the same registry it was loaded with), printing to `stdout`.
+    ///
+    /// # Panics
+    ///
+    /// If `program` was loaded without a prelude defining `Option` and
+    /// `Result`: values of both cross between scripts and native code.
     pub fn new(program: Program, registry: Arc<Registry>, stdout: Box<dyn Write + Send>) -> Self {
         let items = ItemIndex::new(&program);
-        let lang = program.lang_items();
+        let lang = program
+            .lang_items()
+            .expect("a program is run with a prelude that defines `Option` and `Result`");
         // Program-wide JIT switches, from inner attributes on the entrypoint
         // (root) module. `#![disable_jit]` turns the JIT off entirely;
         // `#![disable_auto_jit]` only stops adaptive hotpath detection.
@@ -307,13 +314,16 @@ impl Vm {
     pub fn completions(&self) -> Vec<String> {
         let program = self.shared.program();
         let resolutions = program.resolutions();
-        let prelude = resolutions.module_defs[program.krate.prelude.0];
+        let prelude = program
+            .krate
+            .prelude
+            .map(|idx| resolutions.module_defs[idx.0]);
         let mut names: Vec<String> = Vec::new();
         for ns in [Namespace::Type, Namespace::Value] {
             names.extend(
-                resolutions
-                    .scope_entries(prelude, ns)
+                prelude
                     .into_iter()
+                    .flat_map(|prelude| resolutions.scope_entries(prelude, ns))
                     .map(|(name, _)| name.as_str().to_string()),
             );
         }

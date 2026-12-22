@@ -95,8 +95,10 @@ impl Program {
         Ok((program, diags))
     }
 
-    /// The prelude definitions the language itself relies on.
-    pub fn lang_items(&self) -> LangItems {
+    /// The prelude definitions the language itself relies on: `None` if the
+    /// program was loaded without a prelude, or with one that does not
+    /// define them.
+    pub fn lang_items(&self) -> Option<LangItems> {
         LangItems::new(self)
     }
 
@@ -234,13 +236,14 @@ impl Program {
     /// Promotes module `module`'s top-level definitions into the prelude, so
     /// they are in scope unqualified in later-imported modules. The REPL calls
     /// this after a successful entry so subsequent lines see its bindings.
+    /// Does nothing in a program loaded without a prelude.
     pub fn promote_to_prelude(&mut self, module: ModuleIdx) {
+        let Some(prelude) = self.krate.prelude else {
+            return;
+        };
         let (from, prelude) = {
             let res = self.resolutions();
-            (
-                res.module_defs[module.0],
-                res.module_defs[self.krate.prelude.0],
-            )
+            (res.module_defs[module.0], res.module_defs[prelude.0])
         };
         self.resolutions
             .as_mut()

@@ -99,8 +99,18 @@ impl NativeProvider for Vec<NativeModule> {
         self.clone()
     }
 
+    /// A list holds every module's contents already, so a module in it
+    /// that is marked lazy expands to what the list says it contains.
     fn expand(&self, path: &[String]) -> NativeModule {
-        panic!("`{}` was not declared lazy", path.join("::"))
+        let mut modules = self.as_slice();
+        let mut found = None;
+        for name in path {
+            found = modules.iter().find(|module| module.name == *name);
+            modules = found.map_or(&[], |module| module.modules.as_slice());
+        }
+        let mut module = found.cloned().unwrap_or_default();
+        module.lazy = false;
+        module
     }
 }
 
