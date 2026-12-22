@@ -54,10 +54,10 @@ pub use native::{
     NativeFnDecl, NativeFnId, NativeModule, NativeProvider, NativeTypeDecl, NativeTypeId,
     NativeVariantDecl, NativeVariantKind,
 };
-pub use program::Program;
+pub use program::{Import, Program};
 pub use rt_type::{FloatKind, IntKind, RtType};
 
-use imports::Import;
+use imports::UseImport;
 use scope::{Binding, Scope, Vis};
 
 /// The results of name resolution, keyed by AST node.
@@ -310,7 +310,7 @@ struct Resolver<'a> {
     repr_values: HashMap<DefId, i64>,
     attributes: HashMap<AttrTarget, HashMap<Symbol, Arc<dyn Any + Send + Sync>>>,
     /// `use` declarations not yet resolved.
-    pending_imports: Vec<Import<'a>>,
+    pending_imports: Vec<UseImport<'a>>,
     /// What the type of each `impl` block resolved to, by the impl item.
     impl_self_tys: HashMap<NodeId, Res>,
     diags: Vec<Diag>,

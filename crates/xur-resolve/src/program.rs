@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -21,6 +22,23 @@ pub struct Program {
     /// Only `None` while a batch of modules is being resolved.
     resolutions: Option<Resolutions>,
     loader: Loader,
+    /// The errors found in each module when it was loaded, for the modules
+    /// that had any. A module stays loaded whatever is wrong with it, so
+    /// these are what a later import of it reports.
+    module_errors: HashMap<ModuleIdx, Vec<Diag>>,
+}
+
+/// What [`Program::import`] found or loaded.
+#[derive(Debug)]
+pub struct Import {
+    pub module: ModuleIdx,
+    /// Whether this call loaded the module, rather than finding it loaded.
+    /// Loading adds definitions, so indexes over the program need updating.
+    pub newly_loaded: bool,
+    /// The errors of the module and of every module it imports with a
+    /// literal path. They are reported by every import of the module, not
+    /// only the one that loaded it: a module with errors must not be used.
+    pub diags: Vec<Diag>,
 }
 
 impl Program {
@@ -66,12 +84,14 @@ impl Program {
             0..krate.modules.len(),
         );
         diags.extend(resolve_diags);
-        let program = Self {
+        let mut program = Self {
             krate,
             natives,
             resolutions: Some(resolutions),
             loader,
+            module_errors: HashMap::new(),
         };
+        program.remember_errors(&diags, root);
         Ok((program, diags))
     }
 
@@ -86,46 +106,112 @@ impl Program {
             .expect("resolutions are only taken while resolving")
     }
 
+    /// The file `path` (relative to the working directory) names as a
+    /// module: the path normalised, or the `lib.xur` inside it if it is a
+    /// directory. Directories are as the program's file loader sees them.
+    pub fn module_file(&self, path: &Path) -> PathBuf {
+        self.loader.module_file(normalize(path))
+    }
+
+    /// The module loaded from `path` (relative to the working directory, a
+    /// file or a directory with a `lib.xur`), if it has been loaded. It may
+    /// have errors; [`Program::import`] reports those.
+    pub fn loaded(&self, path: &Path) -> Option<ModuleIdx> {
+        self.loader.loaded(&self.module_file(path))
+    }
+
     /// Loads and resolves the module at `path` (relative to the working
     /// directory) and anything it imports, unless already loaded.
     ///
-    /// Fails if `path` cannot be read. Diagnostics are for the newly loaded
-    /// modules only.
-    pub fn import(&mut self, path: &Path) -> io::Result<(ModuleIdx, Vec<Diag>)> {
-        let mut path = normalize(path);
-        if path.is_dir() {
-            path = path.join("lib.xur");
-        }
-        if let Some(loaded) = self.loader.loaded(&path) {
-            return Ok((loaded, Vec::new()));
+    /// Fails if `path` cannot be read; nothing is remembered then, so a
+    /// later import reads the file again.
+    pub fn import(&mut self, path: &Path) -> io::Result<Import> {
+        let path = self.module_file(path);
+        if let Some(module) = self.loader.loaded(&path) {
+            return Ok(Import {
+                module,
+                newly_loaded: false,
+                diags: self.errors_of(module),
+            });
         }
         let src = self.loader.read(&path)?;
         let first_new = self.krate.modules.len();
         let mut diags = Vec::new();
-        let idx = self.loader.add_tree(&mut self.krate, path, src, &mut diags);
+        let module = self.loader.add_tree(&mut self.krate, path, src, &mut diags);
+        diags.extend(self.resolve_new_modules(first_new));
+        self.remember_errors(&diags, module);
+        Ok(Import {
+            module,
+            newly_loaded: true,
+            diags,
+        })
+    }
 
+    /// Expands the macros of the modules from index `first_new` on and
+    /// resolves them, returning what is wrong with them.
+    fn resolve_new_modules(&mut self, first_new: usize) -> Vec<Diag> {
+        let mut diags = Vec::new();
         let new = first_new..self.krate.modules.len();
         crate::expand::expand_macros(
             &mut self.krate,
-            new,
+            new.clone(),
             self.natives.as_ref(),
             &mut self.loader.ids,
             &mut diags,
         );
-
         let resolutions = self
             .resolutions
             .take()
             .expect("resolutions are only taken while resolving");
-        let (resolutions, resolve_diags) = resolve_modules(
-            &self.krate,
-            self.natives.as_ref(),
-            resolutions,
-            first_new..self.krate.modules.len(),
-        );
+        let (resolutions, resolve_diags) =
+            resolve_modules(&self.krate, self.natives.as_ref(), resolutions, new);
         self.resolutions = Some(resolutions);
         diags.extend(resolve_diags);
-        Ok((idx, diags))
+        diags
+    }
+
+    /// Files each of `diags` under the module whose source it points into,
+    /// or under `fallback` if it points into no module (generated code).
+    fn remember_errors(&mut self, diags: &[Diag], fallback: ModuleIdx) {
+        for diag in diags {
+            let module = self
+                .krate
+                .modules
+                .iter()
+                .position(|module| {
+                    let file = module.ast.span;
+                    (file.start..=file.end).contains(&diag.span.start)
+                })
+                .map_or(fallback, ModuleIdx);
+            self.module_errors
+                .entry(module)
+                .or_default()
+                .push(diag.clone());
+        }
+    }
+
+    /// The remembered errors of `module` and of every module it reaches
+    /// through literal-path imports.
+    fn errors_of(&self, module: ModuleIdx) -> Vec<Diag> {
+        if self.module_errors.is_empty() {
+            return Vec::new();
+        }
+        let mut diags = Vec::new();
+        let mut seen = HashSet::from([module]);
+        let mut pending = vec![module];
+        while let Some(module) = pending.pop() {
+            diags.extend(
+                self.module_errors
+                    .get(&module)
+                    .into_iter()
+                    .flatten()
+                    .cloned(),
+            );
+            let mut imports: Vec<_> = self.krate.module(module).imports.values().collect();
+            imports.sort_by_key(|import| import.0);
+            pending.extend(imports.into_iter().filter(|&&import| seen.insert(import)));
+        }
+        diags
     }
 
     /// Appends an in-memory module named `name` with source `src` and resolves
@@ -141,28 +227,7 @@ impl Program {
             src.to_owned(),
             &mut diags,
         );
-
-        let new = first_new..self.krate.modules.len();
-        crate::expand::expand_macros(
-            &mut self.krate,
-            new,
-            self.natives.as_ref(),
-            &mut self.loader.ids,
-            &mut diags,
-        );
-
-        let resolutions = self
-            .resolutions
-            .take()
-            .expect("resolutions are only taken while resolving");
-        let (resolutions, resolve_diags) = resolve_modules(
-            &self.krate,
-            self.natives.as_ref(),
-            resolutions,
-            first_new..self.krate.modules.len(),
-        );
-        self.resolutions = Some(resolutions);
-        diags.extend(resolve_diags);
+        diags.extend(self.resolve_new_modules(first_new));
         (idx, diags)
     }
 

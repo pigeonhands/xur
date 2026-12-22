@@ -159,6 +159,16 @@ impl Loader {
         self.file_loader.read_file(path)
     }
 
+    /// The file a module path names: `path` itself, or the `lib.xur` inside
+    /// it if the loader says it is a directory. `path` must be normalised.
+    pub(crate) fn module_file(&self, path: PathBuf) -> PathBuf {
+        if self.file_loader.is_dir(&path) {
+            path.join("lib.xur")
+        } else {
+            path
+        }
+    }
+
     /// The module already loaded from `path`, which must be normalised.
     pub(crate) fn loaded(&self, path: &Path) -> Option<ModuleIdx> {
         self.by_path.get(path).copied()
@@ -177,9 +187,7 @@ impl Loader {
         let mut pending = vec![first];
         while let Some(idx) = pending.pop() {
             for mut import in find_imports(krate.module(idx)) {
-                if import.path.is_dir() {
-                    import.path = import.path.join("lib.xur");
-                }
+                import.path = self.module_file(import.path);
                 let target = match self.loaded(&import.path) {
                     Some(loaded) => loaded,
                     None => match self.read(&import.path) {

@@ -9,7 +9,7 @@ use xur_span::{Ident, Symbol};
 
 use crate::attributes::{AttrInput, AttrLit, AttrTarget};
 use crate::def::{DefData, DefId, DefKind, Namespace, Res};
-use crate::imports::Import;
+use crate::imports::UseImport;
 use crate::loader::ModuleIdx;
 use crate::loader::static_import;
 use crate::scope::{Binding, Vis};
@@ -27,7 +27,7 @@ impl<'a> Resolver<'a> {
                 let vis = vis(item.vis);
                 if let ItemKind::Use(trees) = &item.kind {
                     for tree in trees {
-                        self.pending_imports.push(Import { module, tree, vis });
+                        self.pending_imports.push(UseImport { module, tree, vis });
                     }
                     continue;
                 }

@@ -12,6 +12,7 @@ mod bindings;
 mod builtin_type_names;
 mod callbacks;
 mod cycles;
+mod imports;
 mod int_literals;
 mod repr_casts;
 mod typed_lists;

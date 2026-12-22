@@ -42,35 +42,42 @@ impl Context for Interp<'_> {
     /// Loads a module at runtime. A relative path is relative to the file
     /// of the module whose code is running.
     fn import(&mut self, path: &str) -> RunResult<Value> {
-        let mut path = {
+        let path = {
             let program = self.shared.program();
             let dir = self
                 .module
                 .and_then(|module| program.krate.module(module).path.parent())
                 .unwrap_or(Path::new(""))
                 .to_owned();
-            dir.join(path)
+            // A directory names its `lib.xur`, as the program's loader
+            // sees directories.
+            program.module_file(&dir.join(path))
         };
-        if path.is_dir() {
-            path = path.join("lib.xur");
-        }
-        let (module, diags) = self.shared.program_mut().import(&path).map_err(|error| {
+        let import = self.shared.program_mut().import(&path).map_err(|error| {
             RuntimeError::new(format!("couldn't import `{}`: {error}", path.display()))
         })?;
-        if !diags.is_empty() {
-            lock(&self.shared.diags).extend(diags);
+        let program = self.shared.program();
+        if import.newly_loaded {
+            self.shared
+                .items
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .update(&program);
+        }
+        // A module with errors stays loaded, and every import of it fails:
+        // the errors are reported once, when it is loaded.
+        if !import.diags.is_empty() {
+            if import.newly_loaded {
+                lock(&self.shared.diags).extend(import.diags);
+            }
             return Err(RuntimeError::new(format!(
                 "couldn't import `{}` because it has errors",
                 path.display()
             )));
         }
-        let program = self.shared.program();
-        self.shared
-            .items
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .update(&program);
-        Ok(Value::Module(program.resolutions().module_defs[module.0]))
+        Ok(Value::Module(
+            program.resolutions().module_defs[import.module.0],
+        ))
     }
 
     fn display(&self, value: &Value) -> String {

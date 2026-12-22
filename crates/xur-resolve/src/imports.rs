@@ -12,7 +12,7 @@ use crate::def::{DefId, Namespace, Res};
 use crate::ident::{Lookup, undeclared_module};
 use crate::scope::{Binding, Vis};
 
-pub(crate) struct Import<'a> {
+pub(crate) struct UseImport<'a> {
     /// The module the `use` is in.
     pub module: DefId,
     pub tree: &'a UseTree,
@@ -60,7 +60,7 @@ impl Resolver<'_> {
 
     /// Resolves `import` and declares the name it introduces, in every
     /// namespace the name is found in. On failure nothing is changed.
-    fn try_resolve_import(&mut self, import: &Import<'_>) -> Lookup<()> {
+    fn try_resolve_import(&mut self, import: &UseImport<'_>) -> Lookup<()> {
         let path = &import.tree.path;
         let (last, prefix) = path.segments.split_last().expect("paths have a segment");
         let mut privacy = Vec::new();

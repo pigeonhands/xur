@@ -3,7 +3,7 @@ use std::path::Path;
 use xur_span::MemoryFileLoader;
 
 use super::{TEST_PRELUDE, natives, resolve_files};
-use crate::{Program, Res};
+use crate::{ModuleIdx, Program, Res};
 
 const FILES: &[(&str, &str)] = &[
     (
@@ -33,9 +33,14 @@ fn load() -> Program {
 #[test]
 fn importing_a_loaded_module_returns_it() {
     let mut program = load();
-    let (idx, diags) = program.import(Path::new("lib/./shapes.xur")).unwrap();
-    assert!(diags.is_empty());
-    assert_eq!(program.krate.module(idx).name.as_str(), "shapes");
+    assert_eq!(
+        program.loaded(Path::new("lib/shapes.xur")),
+        Some(ModuleIdx(2))
+    );
+    let import = program.import(Path::new("lib/./shapes.xur")).unwrap();
+    assert!(import.diags.is_empty());
+    assert!(!import.newly_loaded);
+    assert_eq!(program.krate.module(import.module).name.as_str(), "shapes");
     assert_eq!(program.krate.modules.len(), 3);
 }
 
@@ -46,9 +51,15 @@ fn imports_load_and_resolve_new_modules() {
         .resolutions()
         .defs
         .lineage(program.resolutions().module_defs[1]);
-    let (idx, diags) = program.import(Path::new("lib/plugin.xur")).unwrap();
-    assert!(diags.is_empty(), "{diags:#?}");
-    assert_eq!(program.krate.module(idx).name.as_str(), "plugin");
+    assert_eq!(program.loaded(Path::new("lib/plugin.xur")), None);
+    let import = program.import(Path::new("lib/plugin.xur")).unwrap();
+    assert!(import.diags.is_empty(), "{:#?}", import.diags);
+    assert!(import.newly_loaded);
+    assert_eq!(
+        program.loaded(Path::new("lib/plugin.xur")),
+        Some(import.module)
+    );
+    assert_eq!(program.krate.module(import.module).name.as_str(), "plugin");
     // The plugin's own import of `shapes` reuses the loaded module.
     assert_eq!(program.krate.modules.len(), 4);
     // Earlier definitions are untouched.
@@ -68,9 +79,140 @@ fn imports_load_and_resolve_new_modules() {
 #[test]
 fn imported_modules_report_their_own_errors() {
     let mut program = load();
-    let (_, diags) = program.import(Path::new("lib/broken.xur")).unwrap();
-    let messages: Vec<_> = diags.iter().map(|d| d.message.as_str()).collect();
+    let import = program.import(Path::new("lib/broken.xur")).unwrap();
+    let messages: Vec<_> = import.diags.iter().map(|d| d.message.as_str()).collect();
     assert_eq!(messages, ["cannot find value `nope` in this scope"]);
+}
+
+#[test]
+fn importing_a_broken_module_again_reports_its_errors_again() {
+    let mut program = load();
+    let first = program.import(Path::new("lib/broken.xur")).unwrap();
+    assert!(first.newly_loaded);
+    let again = program.import(Path::new("lib/broken.xur")).unwrap();
+    assert!(!again.newly_loaded);
+    assert_eq!(again.module, first.module);
+    assert_eq!(again.diags, first.diags);
+    assert_eq!(again.diags.len(), 1);
+    // Modules without errors are unaffected.
+    assert!(
+        program
+            .import(Path::new("lib/shapes.xur"))
+            .unwrap()
+            .diags
+            .is_empty()
+    );
+}
+
+#[test]
+fn errors_of_a_module_are_reported_through_its_importers() {
+    let files = [
+        ("main.xur", "fn main() {}"),
+        (
+            "uses_broken.xur",
+            "const b = std::import(\"broken.xur\");\npub fn f() {}",
+        ),
+        ("broken.xur", "fn f() { nope }"),
+        ("also_uses.xur", "const b = std::import(\"broken.xur\");"),
+        ("fine.xur", "pub fn g() {}"),
+    ];
+    let (mut program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(MemoryFileLoader::new(files)),
+        Box::new(natives()),
+        Some(TEST_PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:#?}");
+    let messages = |import: &crate::Import| -> Vec<String> {
+        import.diags.iter().map(|d| d.message.clone()).collect()
+    };
+    let expected = ["cannot find value `nope` in this scope"];
+    assert_eq!(
+        messages(&program.import(Path::new("uses_broken.xur")).unwrap()),
+        expected
+    );
+    assert_eq!(
+        messages(&program.import(Path::new("uses_broken.xur")).unwrap()),
+        expected
+    );
+    assert_eq!(
+        messages(&program.import(Path::new("broken.xur")).unwrap()),
+        expected
+    );
+    // A module loaded later that imports the already loaded broken one.
+    let also = program.import(Path::new("also_uses.xur")).unwrap();
+    assert!(also.newly_loaded);
+    assert_eq!(
+        messages(&program.import(Path::new("also_uses.xur")).unwrap()),
+        expected
+    );
+    assert!(
+        program
+            .import(Path::new("fine.xur"))
+            .unwrap()
+            .diags
+            .is_empty()
+    );
+}
+
+#[test]
+fn errors_in_the_root_programs_modules_are_remembered_too() {
+    let files = [
+        ("main.xur", "const b = std::import(\"broken.xur\");"),
+        ("broken.xur", "fn f() { nope }"),
+    ];
+    let (mut program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(MemoryFileLoader::new(files)),
+        Box::new(natives()),
+        Some(TEST_PRELUDE),
+    )
+    .unwrap();
+    assert_eq!(diags.len(), 1);
+    let import = program.import(Path::new("broken.xur")).unwrap();
+    assert!(!import.newly_loaded);
+    assert_eq!(import.diags, diags);
+}
+
+#[test]
+fn a_directory_is_imported_as_its_lib_file_whatever_the_loader() {
+    let files = [
+        (
+            "main.xur",
+            "const p = std::import(\"plugins/first\");\nfn main() { p::run() }",
+        ),
+        ("plugins/first/lib.xur", "pub fn run() {}"),
+        ("plugins/second/lib.xur", "pub fn run() {}"),
+    ];
+    let (mut program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(MemoryFileLoader::new(files)),
+        Box::new(natives()),
+        Some(TEST_PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:#?}");
+    assert_eq!(
+        program.krate.modules[2].path,
+        Path::new("plugins/first/lib.xur")
+    );
+    assert_eq!(program.krate.modules[2].name.as_str(), "first");
+
+    assert_eq!(
+        program.module_file(Path::new("plugins/./second")),
+        Path::new("plugins/second/lib.xur")
+    );
+    let second = program.import(Path::new("plugins/second")).unwrap();
+    assert!(second.newly_loaded && second.diags.is_empty());
+    assert_eq!(
+        program.loaded(Path::new("plugins/second")),
+        Some(second.module)
+    );
+    assert_eq!(
+        program.loaded(Path::new("plugins/second/lib.xur")),
+        Some(second.module)
+    );
 }
 
 #[test]
@@ -222,8 +364,8 @@ fn macros_expand_once_per_module_however_many_imports_follow() {
     let count = || expansions.load(std::sync::atomic::Ordering::Relaxed);
     assert_eq!(count(), 1);
 
-    let (_, diags) = program.import(Path::new("b.xur")).unwrap();
-    assert!(diags.is_empty(), "{diags:#?}");
+    let import = program.import(Path::new("b.xur")).unwrap();
+    assert!(import.diags.is_empty(), "{:#?}", import.diags);
     assert_eq!(count(), 2);
 
     program.import(Path::new("c.xur")).unwrap();
