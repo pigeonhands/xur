@@ -1,0 +1,71 @@
+//! Runs xur programs against `std`, for tests that check what a script sees.
+#![allow(dead_code)]
+
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use xur_resolve::Program;
+use xur_span::MemoryFileLoader;
+use xur_vm::Vm;
+
+/// Captures what a program prints.
+#[derive(Clone, Default)]
+struct Output(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Output {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Runs `source` as the program's only file over `registry`, returning what
+/// it printed, or the runtime error's message.
+pub fn run_with(registry: xur_runtime::Registry, source: &str) -> Result<String, String> {
+    let registry = Arc::new(registry);
+    let loader = MemoryFileLoader::new([("main.xur", source)]);
+    let (program, diagnostics) = Program::load(
+        Path::new("main.xur"),
+        Box::new(loader),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    let messages: Vec<_> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert!(diagnostics.is_empty(), "{messages:?}");
+    let output = Output::default();
+    let vm = Vm::new(program, registry, Box::new(output.clone()));
+    let result = vm.run_main();
+    let printed = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+    result
+        .map(|_| printed)
+        .map_err(|error| error.into_message())
+}
+
+/// `run_with` over the standard library alone.
+pub fn run(source: &str) -> Result<String, String> {
+    run_with(xur_std::registry(), source)
+}
+
+/// Runs `source` and returns what it printed, failing the test on a runtime
+/// error.
+pub fn output(source: &str) -> String {
+    match run(source) {
+        Ok(printed) => printed,
+        Err(error) => panic!("the program failed: {error}"),
+    }
+}
+
+/// Runs `source` and returns its runtime error, failing the test if it
+/// finished.
+pub fn error(source: &str) -> String {
+    match run(source) {
+        Ok(printed) => panic!("the program finished and printed {printed:?}"),
+        Err(error) => error,
+    }
+}

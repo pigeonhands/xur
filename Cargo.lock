@@ -5954,6 +5954,7 @@ dependencies = [
  "xur-resolve",
  "xur-runtime",
  "xur-span",
+ "xur-vm",
 ]
 
 [[package]]

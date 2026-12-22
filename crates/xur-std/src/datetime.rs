@@ -1,6 +1,6 @@
 use chrono::{Datelike, Timelike};
 use facet::Facet;
-use xur_runtime::{OptionalArg, Registry, XurStr};
+use xur_runtime::{OptionalArg, Raise, Registry, RunResult, RuntimeError, XurStr};
 
 /// A recoverable datetime error. Match it as `Err(datetime::Error::Parse)` etc.
 #[derive(Clone, Copy, Facet)]
@@ -61,29 +61,31 @@ pub(crate) fn register(registry: &Registry) {
             .method("timestamp_millis", |d: &DateTime| d.0.timestamp_millis())
             .method("weekday", |d: &DateTime| d.0.format("%A").to_string())
             .method("iso", |d: &DateTime| d.0.to_rfc3339())
-            .named_method("format", &["fmt"], |d: &DateTime, fmt: XurStr| {
-                d.0.format(&fmt).to_string()
-            })
+            .named_method(
+                "format",
+                &["fmt"],
+                |d: &DateTime, fmt: XurStr| -> Raise<String> { Raise(format(d, &fmt)) },
+            )
             .named_method("add_days", &["n"], |d: &DateTime, n: i64| {
-                DateTime(d.0 + chrono::TimeDelta::days(n))
+                Raise(add(d, chrono::TimeDelta::try_days(n)))
             })
             .named_method("add_hours", &["n"], |d: &DateTime, n: i64| {
-                DateTime(d.0 + chrono::TimeDelta::hours(n))
+                Raise(add(d, chrono::TimeDelta::try_hours(n)))
             })
             .named_method("add_minutes", &["n"], |d: &DateTime, n: i64| {
-                DateTime(d.0 + chrono::TimeDelta::minutes(n))
+                Raise(add(d, chrono::TimeDelta::try_minutes(n)))
             })
             .named_method("add_seconds", &["n"], |d: &DateTime, n: i64| {
-                DateTime(d.0 + chrono::TimeDelta::seconds(n))
+                Raise(add(d, chrono::TimeDelta::try_seconds(n)))
             })
             .named_method("add_weeks", &["n"], |d: &DateTime, n: i64| {
-                DateTime(d.0 + chrono::TimeDelta::weeks(n))
+                Raise(add(d, chrono::TimeDelta::try_weeks(n)))
             })
             .named_method("add_months", &["n"], |d: &DateTime, n: i64| {
-                add_months(d, n)
+                Raise(add_months(d, Some(n)))
             })
             .named_method("add_years", &["n"], |d: &DateTime, n: i64| {
-                add_months(d, n * 12)
+                Raise(add_months(d, n.checked_mul(12)))
             });
     });
 }
@@ -98,10 +100,52 @@ impl std::fmt::Display for DateTime {
     }
 }
 
-fn add_months(d: &DateTime, months: i64) -> DateTime {
-    if months >= 0 {
-        DateTime(d.0 + chrono::Months::new(months as u32))
-    } else {
-        DateTime(d.0 - chrono::Months::new((-months) as u32))
+fn out_of_range() -> RuntimeError {
+    RuntimeError::new("datetime: the result is out of range")
+}
+
+/// `d` rendered with the strftime-style `template`. An unknown specifier is
+/// an error: rendering it would fail part-way through the output.
+fn format(d: &DateTime, template: &str) -> RunResult<String> {
+    use chrono::format::{Item, StrftimeItems};
+    let items: Vec<Item<'_>> = StrftimeItems::new(template).collect();
+    if items.contains(&Item::Error) {
+        return Err(RuntimeError::new(format!(
+            "datetime: invalid format string `{template}`"
+        )));
     }
+    let mut text = String::new();
+    std::fmt::write(
+        &mut text,
+        format_args!("{}", d.0.format_with_items(items.iter())),
+    )
+    .map_err(|_| {
+        RuntimeError::new(format!(
+            "datetime: cannot format this date with `{template}`"
+        ))
+    })?;
+    Ok(text)
+}
+
+/// `d + delta`; `delta` is `None` when the count itself was out of range.
+fn add(d: &DateTime, delta: Option<chrono::TimeDelta>) -> RunResult<DateTime> {
+    delta
+        .and_then(|delta| d.0.checked_add_signed(delta))
+        .map(DateTime)
+        .ok_or_else(out_of_range)
+}
+
+/// `d` moved by `months` (negative moves back); `None` when the count
+/// overflowed before it got here.
+fn add_months(d: &DateTime, months: Option<i64>) -> RunResult<DateTime> {
+    let months = months.ok_or_else(out_of_range)?;
+    let count = u32::try_from(months.unsigned_abs())
+        .map(chrono::Months::new)
+        .map_err(|_| out_of_range())?;
+    let moved = if months >= 0 {
+        d.0.checked_add_months(count)
+    } else {
+        d.0.checked_sub_months(count)
+    };
+    moved.map(DateTime).ok_or_else(out_of_range)
 }

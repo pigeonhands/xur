@@ -112,3 +112,7 @@ windows-sys = { version = "0.101", features = ["Win32_System_Memory"], optional 
 
 [dev-dependencies]
 xur-runtime = { workspace = true, features = ["testing"] }
+# Path-only (no version): xur-vm depends on xur-std, and a dev-dependency
+# without a version is left out of the published manifest.
+xur-vm = { path = "../xur-vm" }
+xur-span.workspace = true

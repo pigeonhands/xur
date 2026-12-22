@@ -75,6 +75,7 @@ Formats with a
 .B chrono
 format string, such as
 .BR "\(dq%Y-%m-%d %H:%M\(dq" .
+A format string with an unknown specifier is a runtime error.
 .TP
 .B add_seconds(n: i64) -> DateTime
 .TQ
@@ -90,6 +91,7 @@ A new
 .I n
 units later, or earlier for a negative
 .IR n .
+A result outside the representable range is a runtime error.
 .TP
 .B add_months(n: i64) -> DateTime
 .TQ
