@@ -1228,6 +1228,24 @@ fn re_dotnet_obf_passes_example_runs() {
     );
 }
 
+// Stack heights, slot uses, macro forms and insert_after on an emitted body.
+#[test]
+fn re_dotnet_il_example_runs() {
+    let out = run_files(&[(
+        "example/re/dotnet/il.xur",
+        include_str!("../../../example/re/dotnet/il.xur"),
+    )])
+    .unwrap();
+    for line in [
+        "  [1] stloc.0 SlotAccess::Store local 0\n",
+        "  [0] ldloc.0 SlotAccess::Load local 0 (pure)\n",
+        "simplified: stloc\noptimized:  stloc.0\n",
+        "IL_000a: ldc.i4.0; IL_000b: pop; IL_000c: ldc.i4.7; IL_000d: stloc.0;",
+    ] {
+        assert!(out.contains(line), "missing {line:?} in {out}");
+    }
+}
+
 // Raw tokens, IL offsets and member references followed to definitions.
 #[test]
 fn re_dotnet_tokens_example_runs() {

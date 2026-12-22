@@ -4,7 +4,10 @@
 //
 // Creates a console app whose Main method is constructed entirely
 // from Xur using hao's IL emitter, writes it, reads it back, and
-// dumps every method's IL instructions and the C# representation.
+// dumps every method's IL instructions and the C# representation. Then
+// analyses and edits Main's body: the stack height at each instruction, the
+// local each one uses, the general and smallest encodings, and an insert
+// after an instruction.
 
 use std::io;
 use std::re::dotnet;
@@ -83,6 +86,8 @@ fn main() -> Result<()> {
     io::println("\n=== C# dump ===");
     io::println("{}", loaded.to_csharp());
 
+    analyse(loaded.find_method("Hello.Program", "Main")?.body()?)?;
+
     // Generic imports: turning open generics into the concrete TypeSpec/MethodSpec
     // operands real IL calls through. The open form (import_well_known_method)
     // carries `!0`/`!!0` and recognizes a call but isn't directly callable.
@@ -105,5 +110,33 @@ fn main() -> Result<()> {
     let open = module.corlib_type("System.Collections.Generic.IEnumerable`1")?;
     io::println("generic inst:  IEnumerable<int> (from the open {})", open.full_name());
     let _ienum_int = module.import_generic_instance(open, [sig::int32()]);
+    Ok(())
+}
+
+// Reading and rewriting a body's IL.
+fn analyse(body: dotnet::MethodBody) -> Result<()> {
+    io::println("\n=== analysis ===");
+    // The stack height before each instruction, and the slots they use.
+    let heights = body.stack_heights(true)?;
+    for insn in body.list() {
+        let height = heights[insn.index]?;
+        let pure = if insn.is_pure { " (pure)" } else { "" };
+        match insn.local {
+            Some(slot) => io::println("  [{}] {} {} local {}{}", height, insn.opcode, slot.access, slot.slot, pure),
+            None => io::println("  [{}] {}{}", height, insn.opcode, pure),
+        }
+    }
+
+    // One spelling for matching, then the smallest encoding for writing.
+    body.simplify_macros();
+    io::println("simplified: {}", body.at(3)?.opcode);
+    body.optimize_macros();
+    io::println("optimized:  {}", body.at(3)?.opcode);
+
+    // insert_after: a `pop`+`ldc.i4 7` after the `ldc.i4 0` swaps the exit code.
+    let patch = { let e = dotnet::il::emitter(); e.pop(); e.ldc_i4(7); e.finish() };
+    body.insert_after(2, patch)?;
+    io::println("patched:    {}", body.instructions().join("; "));
+    io::println("stack:      {}", body.stack_heights(true)?);
     Ok(())
 }

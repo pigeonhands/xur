@@ -1,10 +1,14 @@
 //! Method bodies for scripts: their instructions (with byte offsets and the
-//! tokens they refer to), editing them (`insert`, `remove`, `replace`, then
-//! `method.set_body`), finding calls to a well-known method, and metadata
-//! tokens for entries.
+//! tokens they refer to), editing them (`insert`, `insert_after`, `remove`,
+//! `replace`, then `method.set_body`), rewriting their encodings
+//! (`simplify_macros`, `optimize_macros`), the stack height at each
+//! instruction, finding calls to a well-known method, and metadata tokens for
+//! entries.
 
 use facet::Facet;
-use hao::dotnet::il::{CallKind, Const, Instruction, MemberToken, Operand, instruction_offsets};
+use hao::dotnet::il::{
+    CallKind, Const, Instruction, MemberToken, Operand, SlotAccess, instruction_offsets,
+};
 use hao::prelude::*;
 use xur_runtime::OptionalArg;
 use xur_runtime::registry::ModuleBuilder;
@@ -36,6 +40,30 @@ pub struct IlInstruction {
     pub arg_count: Option<i64>,
     /// For a literal instruction (`ldc.*`/`ldstr`/`ldnull`), the value it pushes.
     pub const_value: Option<Const>,
+    /// The local it loads, stores or takes the address of, in any encoding
+    /// (`ldloc.0`, `stloc.s 5`, `ldloca`, ...).
+    pub local: Option<SlotUse>,
+    /// The argument it loads, stores or takes the address of, likewise.
+    pub arg: Option<SlotUse>,
+    /// Whether it only computes from the stack, with no side effect and no way
+    /// to throw: constant loads, slot loads, `add`/`xor`/`conv.*`/`ceq`, ...
+    /// (not stores, `div`, field reads, calls or branches).
+    pub is_pure: bool,
+}
+
+/// How an instruction uses a local or argument slot: `access` (`Load`,
+/// `Store`, `Address`) of slot number `slot`.
+#[derive(Facet, Clone)]
+pub struct SlotUse {
+    pub access: SlotAccess,
+    pub slot: i64,
+}
+
+fn slot_use(access: Option<(SlotAccess, u16)>) -> Option<SlotUse> {
+    access.map(|(access, slot)| SlotUse {
+        access,
+        slot: i64::from(slot),
+    })
 }
 
 /// One recovered argument of a call site, from `MethodBody.call_arguments`.
@@ -200,6 +228,9 @@ fn info(
         call_kind: instr.call_kind().map(|k| call_kind_name(k).to_owned()),
         arg_count: instr.arg_count().map(|n| n as i64),
         const_value: instr.const_value(),
+        local: slot_use(instr.local_access()),
+        arg: slot_use(instr.arg_access()),
+        is_pure: instr.opcode.is_pure(),
     })
 }
 
@@ -273,6 +304,8 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     dotnet.ty::<Const>();
     dotnet.ty::<CallArg>();
     dotnet.ty_named::<IlInstruction>("Instruction");
+    dotnet.ty::<SlotAccess>();
+    dotnet.ty::<SlotUse>();
     dotnet
         .ty_named::<DotnetMethodBody>("MethodBody")
         .method("size", |b: &DotnetMethodBody| b.0.instructions.len() as i64)
@@ -381,6 +414,22 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                 Ok(())
             },
         )
+        // Puts `other`'s instructions right after `index`; branches to the
+        // instruction that followed still reach it, so a jump past `index`
+        // skips the inserted code.
+        .named_method_mut(
+            "insert_after",
+            &["index", "body"],
+            |b: &mut DotnetMethodBody, index: i64, other: DotnetMethodBody| -> Result<(), String> {
+                let index = usize::try_from(index)
+                    .ok()
+                    .filter(|&i| i < b.0.instructions.len())
+                    .ok_or_else(|| format!("no instruction {index} to insert after"))?;
+                let added = take_instructions(&mut b.0, &other.0);
+                b.0.insert_after(index, added);
+                Ok(())
+            },
+        )
         // Removes `count` (1) instructions from `index`; branches to them go to the next.
         .named_method_mut(
             "remove",
@@ -427,7 +476,33 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             |b: &mut DotnetMethodBody, returns_value: bool| -> Result<(), String> {
                 b.0.recompute_max_stack(returns_value).map_err(error_text)
             },
-        );
+        )
+        // The evaluation-stack height before each instruction (`None` where
+        // no path reaches it). Pass whether the method returns a value. An
+        // error names the instruction where the stack underflows or two paths
+        // meet at different heights, as a verifier would reject.
+        .named_method(
+            "stack_heights",
+            &["returns_value"],
+            |b: &DotnetMethodBody, returns_value: bool| -> Result<Vec<Option<i64>>, String> {
+                let heights = b.0.stack_heights(returns_value).map_err(error_text)?;
+                Ok(heights.into_iter().map(|h| h.map(i64::from)).collect())
+            },
+        )
+        // Rewrites every instruction in its general form (`ldarg.1` -> `ldarg 1`,
+        // `br.s` -> `br`), so a pattern matches one spelling.
+        .method_mut("simplify_macros", |b: &mut DotnetMethodBody| {
+            b.0.simplify_macros();
+        })
+        // Rewrites every instruction in its smallest encoding, branches included.
+        .method_mut("optimize_macros", |b: &mut DotnetMethodBody| {
+            b.0.optimize_macros();
+        })
+        // Uses the short form of every branch whose target is close enough,
+        // and the long form of every other.
+        .method_mut("optimize_branches", |b: &mut DotnetMethodBody| {
+            b.0.optimize_branches();
+        });
 }
 
 /// `System.Console::WriteLine`: a well-known method's full name.
