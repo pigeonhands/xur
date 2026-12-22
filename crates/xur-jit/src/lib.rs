@@ -288,6 +288,12 @@ pub struct Jit {
     /// them (a closure is built from its function's `closures`), so they are
     /// kept as long as the code.
     bodies: Vec<Arc<Function>>,
+    /// Set once a group stopped compiling part-way (see
+    /// [`compile_group`](Self::compile_group)): nothing more is compiled.
+    stopped: bool,
+    /// The member of the next group whose code generation is made to fail.
+    #[cfg(test)]
+    failing_member: Option<usize>,
 }
 
 impl Jit {
@@ -321,6 +327,9 @@ impl Jit {
             emitter: JitEmitter::default(),
             checked_types: Vec::new(),
             bodies: Vec::new(),
+            stopped: false,
+            #[cfg(test)]
+            failing_member: None,
         })
     }
 
@@ -537,11 +546,38 @@ impl Jit {
             }
         })?;
 
+        // Everything that can turn a function down is behind us. From here the
+        // module is changed step by step, and a failure (the code generator
+        // refusing a function, which is a fault of this crate) cannot be
+        // taken back: the members defined so far refer to ones that never
+        // will be, and finalizing the module again would resolve those
+        // references. So a failure here ends compiling for good; the
+        // functions compiled before it keep running.
+        if self.stopped {
+            return Err(JitError::Setup(
+                "an earlier function failed in code generation, so nothing more is compiled"
+                    .to_owned(),
+            ));
+        }
+        let built = self.build_members(&members, source);
+        if built.is_err() {
+            self.module.clear_context(&mut self.ctx);
+            self.stopped = true;
+        }
+        built
+    }
+
+    /// Generates and finalizes the code of a settled group.
+    fn build_members(
+        &mut self,
+        members: &[group::Member],
+        source: &dyn FnSource,
+    ) -> Result<Vec<(u32, CompiledFn)>, JitError> {
         // Declare every member's inner + wrapper up front, so a member's inner
         // can reference the others' inner ids for direct calls.
         let mut inner_ids: HashMap<u32, cranelift_module::FuncId> = HashMap::new();
         let mut wrapper_ids: HashMap<u32, cranelift_module::FuncId> = HashMap::new();
-        for member in &members {
+        for member in members {
             let unique = self.next_func;
             self.next_func += 1;
             let (inner_id, wrapper_id) = codegen::declare_member(
@@ -555,7 +591,17 @@ impl Jit {
         }
 
         // Define each member's inner, then its wrapper.
-        for member in &members {
+        for (index, member) in members.iter().enumerate() {
+            #[cfg(test)]
+            if self
+                .failing_member
+                .take_if(|failing| *failing == index)
+                .is_some()
+            {
+                return Err(JitError::Setup("made to fail".to_owned()));
+            }
+            #[cfg(not(test))]
+            let _ = index;
             let (def, function, analysis) = (&member.def, &member.function, &member.analysis);
             let checked_types = self.pin_checked_types(function);
             let param_types = self.pin_types(&analysis.param_checks.pinned);
@@ -931,6 +977,64 @@ mod tests {
         );
         let source = TestFns(HashMap::from([(0u32, f)]));
         assert!(jit.compile_group(0, &source).is_ok());
+    }
+
+    #[test]
+    fn a_group_that_fails_in_code_generation_ends_compiling() {
+        use xur_bytecode::BinOpKind::Add;
+        let mut jit = jit();
+        let double = int_fn(
+            1,
+            2,
+            vec![InstKind::Binary {
+                dst: Reg(1),
+                op: Add,
+                lhs: Reg(0),
+                rhs: Reg(0),
+            }],
+            Reg(1),
+        );
+        assert_eq!(run(&mut jit, &double, vec![21, 0]), 42);
+        let earlier = TestFns(HashMap::from([(0u32, Arc::clone(&double))]));
+        let earlier = jit.compile_group(0, &earlier).expect("compiles");
+
+        // `caller` calls `double` directly; `double`'s code fails after
+        // `caller`'s is defined, with its call to `double` unresolved.
+        let caller = int_fn(
+            1,
+            2,
+            vec![InstKind::CallStatic {
+                dst: Reg(1),
+                def: xur_resolve::DefId::from_u32(1),
+                args: vec![Reg(0)],
+                type_args: Vec::new(),
+            }],
+            Reg(1),
+        );
+        let group = TestFns(HashMap::from([(0u32, caller), (1u32, Arc::clone(&double))]));
+        jit.failing_member = Some(1);
+        assert!(matches!(
+            jit.compile_group(0, &group),
+            Err(JitError::Setup(_))
+        ));
+
+        // Nothing more is compiled, and what was compiled still runs.
+        let later = TestFns(HashMap::from([(0u32, Arc::clone(&double))]));
+        assert!(matches!(
+            jit.compile_group(0, &later),
+            Err(JitError::Setup(_))
+        ));
+        let mut regs = vec![4i64, 0];
+        let mut out = 0i64;
+        // SAFETY: the test helpers match the ABI; `regs`/`out` outlive the call.
+        unsafe {
+            (earlier[0].1.entry())(
+                std::ptr::null_mut(),
+                regs.as_mut_ptr().cast(),
+                std::ptr::from_mut(&mut out).cast(),
+            );
+        }
+        assert_eq!(out, 8);
     }
 
     #[test]
