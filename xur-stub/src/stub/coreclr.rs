@@ -22,6 +22,10 @@
 //! // several overloads share a count.
 //! let draw = rt.find_method("sts2", "Some.Cmd", "Draw", 2)?;
 //! let attack = rt.find_method_typed("sts2", "Some.Cmd", "Attack", 1, "System.Decimal")?;
+//!
+//! // Fields: resolve the offset once, then read/write it on an object.
+//! let visited = rt.field_offset("sts2", "Some.Type", "visited")?;
+//! let n = obj.read_i32(visited)?;
 //! ```
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -307,6 +311,24 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
                             usize::try_from(pc).ok(),
                         )
                     })
+                    .map_err(|e| Error::Clr(e.to_string()))
+            },
+        )
+        // The byte offset of an instance field within a type, for reading or
+        // writing it on an object with `obj.read_i32(off)` / `obj.write_i32(off, v)`.
+        // The field is looked up on the named type itself: name the declaring
+        // class for an inherited field.
+        .named_method(
+            "field_offset",
+            &["assembly", "type_name", "field"],
+            |_this: &CoreClrRuntime,
+             assembly: XurStr,
+             type_name: XurStr,
+             field: XurStr|
+             -> Result<i64, Error> {
+                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+                rt.field_offset(&assembly, &type_name, &field)
+                    .map(|off| off as i64)
                     .map_err(|e| Error::Clr(e.to_string()))
             },
         )
