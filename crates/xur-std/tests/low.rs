@@ -75,3 +75,17 @@ fn main() {
     .unwrap();
     assert_eq!(printed, "None\nSome(7)\n");
 }
+
+#[test]
+fn the_last_of_a_repeated_json_key_wins() {
+    let printed = output(
+        r#"use std::io;
+use std::json;
+fn main() -> Result<()> {
+    let value = json::parse("{\"a\":1,\"b\":3,\"a\":2}")?;
+    io::println("{} {}", value.a, json::stringify(value)?);
+    Ok(())
+}"#,
+    );
+    assert_eq!(printed, "2 {\"a\":2,\"b\":3}\n");
+}

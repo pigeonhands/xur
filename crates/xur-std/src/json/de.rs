@@ -1,6 +1,7 @@
 //! `serde::Deserialize` for xur values: a JSON (or any format) document
 //! becomes a `Value` tree without knowing the target type.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
@@ -15,6 +16,10 @@ impl<'de> de::Deserialize<'de> for JsonValue {
         deserializer.deserialize_any(JsonVisitor)
     }
 }
+
+/// An object with up to this many keys is checked for a repeated key by
+/// looking through them.
+const LINEAR_KEYS: usize = 16;
 
 struct JsonVisitor;
 
@@ -69,9 +74,35 @@ impl<'de> Visitor<'de> for JsonVisitor {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<JsonValue, A::Error> {
-        let mut fields = Vec::with_capacity(map.size_hint().unwrap_or(0));
+        let mut fields: Vec<(Symbol, Value)> = Vec::with_capacity(map.size_hint().unwrap_or(0));
+        // Where each key is in `fields`, once there are enough that looking
+        // through them for a repeated key would cost more than a map.
+        let mut positions: Option<HashMap<Symbol, usize>> = None;
         while let Some((key, JsonValue(value))) = map.next_entry::<String, JsonValue>()? {
-            fields.push((Symbol::intern(&key), value));
+            let key = Symbol::intern(&key);
+            let seen = match &positions {
+                Some(positions) => positions.get(&key).copied(),
+                None => fields.iter().position(|(name, _)| *name == key),
+            };
+            // A repeated key keeps its place and takes the later value.
+            match seen {
+                Some(at) => fields[at].1 = value,
+                None => {
+                    if let Some(positions) = &mut positions {
+                        positions.insert(key, fields.len());
+                    }
+                    fields.push((key, value));
+                    if positions.is_none() && fields.len() > LINEAR_KEYS {
+                        positions = Some(
+                            fields
+                                .iter()
+                                .enumerate()
+                                .map(|(at, (name, _))| (*name, at))
+                                .collect(),
+                        );
+                    }
+                }
+            }
         }
         Ok(JsonValue(Value::record(Record::new(fields))))
     }
