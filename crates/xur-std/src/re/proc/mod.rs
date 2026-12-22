@@ -20,7 +20,9 @@ use facet::{Facet, Peek};
 use procodile::{Access, Address, LoadMethod, Module, Process, ProcessHandle, Protection, Region};
 use xur_runtime::convert::{ConvertCx, reflect_error, to_value};
 use xur_runtime::registry::{ModuleBuilder, RawSig};
-use xur_runtime::{Record, Registry, RunResult, RuntimeError, TypeDesc, Value, XurStr};
+use xur_runtime::{
+    Record, Registry, RunResult, RuntimeError, TypeDesc, Value, XurBytes, XurStr, lock,
+};
 use xur_span::Symbol;
 
 use crate::{error_text, result};
@@ -218,8 +220,9 @@ fn register_in(registry: &Registry, proc: &mut ModuleBuilder<'_>) {
         .named_method(
             "write",
             &["address", "bytes"],
-            |h: &Handle, address: u64, bytes: Vec<u8>| {
-                h.0.write_bytes(addr(address), &bytes).map_err(error_text)
+            |h: &Handle, address: u64, bytes: XurBytes| {
+                h.0.write_bytes(addr(address), &lock(&bytes.0))
+                    .map_err(error_text)
             },
         )
         .named_method(
@@ -268,11 +271,11 @@ fn register_in(registry: &Registry, proc: &mut ModuleBuilder<'_>) {
                 h.0.load_library(path, method).map_err(error_text)
             },
         )
-        .named_method("map_image", &["bytes"], |h: &Handle, bytes: Vec<u8>| {
-            h.0.map_image(&bytes).map_err(error_text)
+        .named_method("map_image", &["bytes"], |h: &Handle, bytes: XurBytes| {
+            h.0.map_image(&lock(&bytes.0)).map_err(error_text)
         })
-        .named_method("inject_bytes", &["bytes"], |h: &Handle, bytes: Vec<u8>| {
-            h.0.inject_bytes(&bytes)
+        .named_method("inject_bytes", &["bytes"], |h: &Handle, bytes: XurBytes| {
+            h.0.inject_bytes(&lock(&bytes.0))
                 .map(|a| a.get() as u64)
                 .map_err(error_text)
         })
