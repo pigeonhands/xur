@@ -1476,6 +1476,7 @@ dependencies = [
  "xur-errors",
  "xur-resolve",
  "xur-span",
+ "xur-types",
 ]
 
 [[package]]
@@ -1521,11 +1522,9 @@ dependencies = [
 name = "xur-types"
 version = "0.1.16"
 dependencies = [
- "facet",
  "xur-ast",
  "xur-errors",
  "xur-resolve",
- "xur-runtime",
  "xur-span",
 ]
 

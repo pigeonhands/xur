@@ -12,15 +12,16 @@ name = "xur_types"
 path = "src/lib.rs"
 
 [dependencies]
-facet.workspace = true
 xur-ast.workspace = true
 xur-errors.workspace = true
 xur-resolve.workspace = true
-xur-runtime.workspace = true
 xur-span.workspace = true
 
 [dev-dependencies]
 facet.workspace = true
-xur-runtime.workspace = true
+# Path-only (no version): xur-runtime and xur-std depend on xur-types, and a
+# dev-dependency without a version is left out of the published manifest.
+# The tests check programs against the real registry.
+xur-runtime = { path = "../xur-runtime" }
 xur-span.workspace = true
-xur-std.workspace = true
+xur-std = { path = "../xur-std" }

@@ -351,10 +351,17 @@ width, a generic function's type arguments at a call, a function's return
 type when none is written (inferred from its body, on demand, with
 recursion cut to `_`). Types keep their generic arguments, so `unwrap` on an
 `Option<str>` returns `str`, and a closure passed where `fn(T) -> U` is
-expected learns `T` from the receiver. Native functions are typed from the
-registry: their `TypeDesc`s (typed for raw signatures too, unions
-included), and return-type hints, with `T`/`K`/`V` bound to the receiver's
-elements.
+expected learns `T` from the receiver.
+
+What the checker knows of native code it asks a `NativeSignatures`: the
+signature of a function by id, and the fields and methods of a native
+type. The answers are `NativeTy` descriptions, which the checker turns
+into types at each call, with `T`/`K`/`V` bound to the receiver's elements
+and names looked up in the function's module. So `xur-types` depends on
+neither the runtime nor facet. The registry implements the trait
+(`xur_runtime::signatures`) from what functions were registered with:
+their `TypeDesc`s (typed for raw signatures too, unions included) and
+return-type hints.
 
 `Ty::Unknown` (shown `_`) agrees with every type, so what can't be known,
 like a value read from JSON, never blocks inference elsewhere. The result,

@@ -515,7 +515,7 @@ fn the_stub_examples_resolve_and_type_check_against_the_stubs_modules() {
         let state = crate::state::AnalysisState::new(program, registry);
         let cx = xur_types::DisplayCx {
             resolutions: state.program.resolutions(),
-            registry: &state.registry,
+            natives: &state.registry,
         };
         let source_map = &state.program.krate.source_map;
         for error in &state.types.errors {

@@ -28,6 +28,7 @@ xur-span.workspace = true
 facet.workspace = true
 dashmap.workspace = true
 serde = { workspace = true, features = ["derive"], optional = true }
+xur-types.workspace = true
 
 #[dev-dependencies]
 #xur-std.workspace = true

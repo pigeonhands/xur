@@ -61,7 +61,7 @@ impl Checked {
             .unwrap_or_else(|| panic!("no type for `{name}`"));
         let cx = DisplayCx {
             resolutions: self.program.resolutions(),
-            registry: &self.registry,
+            natives: &self.registry,
         };
         ty.display(&cx).to_string()
     }
@@ -363,7 +363,7 @@ fn error_lines(
 ) -> Vec<String> {
     let cx = DisplayCx {
         resolutions: program.resolutions(),
-        registry,
+        natives: registry,
     };
     let source_map = &program.krate.source_map;
     results
@@ -841,7 +841,7 @@ fn members_read_inferred_types_from_the_results() {
     let receiver = checked.results.pat_ty(checked.var_id("c")).unwrap().clone();
     let cx = DisplayCx {
         resolutions: checked.program.resolutions(),
-        registry: &checked.registry,
+        natives: &checked.registry,
     };
     let listed = |results: &TypeckResults| -> Vec<(String, MemberKind, String)> {
         members(

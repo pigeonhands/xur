@@ -217,12 +217,12 @@ impl TypeckResults {
     pub fn diagnostics(
         &self,
         program: &xur_resolve::Program,
-        registry: &xur_runtime::Registry,
+        natives: &dyn crate::NativeSignatures,
         level: xur_errors::Level,
     ) -> Vec<xur_errors::Diag> {
         let cx = DisplayCx {
             resolutions: program.resolutions(),
-            registry,
+            natives,
         };
         let source_map = &program.krate.source_map;
         self.errors

@@ -101,6 +101,8 @@
 //!
 //! To run whole programs against a registry, load one with `xur-resolve`
 //! and run it with `xur-vm`, passing the registry to both.
+//! To check a program's types against it, pass the registry to `xur-types`:
+//! a [`Registry`] is a `NativeSignatures` (see [`signatures`]).
 //!
 //! # Features
 //!
@@ -118,6 +120,7 @@ mod error;
 pub mod marshal;
 pub mod reflect;
 pub mod registry;
+pub mod signatures;
 mod value;
 
 pub use attrs::{DisableAutoJit, DisableJit, JitLevel};

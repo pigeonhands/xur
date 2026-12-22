@@ -86,7 +86,7 @@ impl AnalysisState {
     pub fn ty_str(&self, ty: &Ty) -> String {
         let cx = DisplayCx {
             resolutions: self.program.resolutions(),
-            registry: &self.registry,
+            natives: &self.registry,
         };
         ty.display(&cx).to_string()
     }

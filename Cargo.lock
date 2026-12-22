@@ -5920,6 +5920,7 @@ dependencies = [
  "xur-errors",
  "xur-resolve",
  "xur-span",
+ "xur-types",
 ]
 
 [[package]]

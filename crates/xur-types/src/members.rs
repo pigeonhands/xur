@@ -1,12 +1,12 @@
 //! What can follow a `.` on a value of some type: its fields and methods.
 
 use xur_resolve::{DefKind, ItemIndex, Program};
-use xur_runtime::{Registry, TypeDesc};
 use xur_span::Symbol;
 
 use crate::env::Env;
 use crate::infer::{FnCtxt, builtin_of};
 use crate::results::TypeckResults;
+use crate::signatures::{BuiltinReceiver, NativeParameters, NativeSignatures};
 use crate::ty::Ty;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -44,10 +44,10 @@ pub fn members(
     results: &TypeckResults,
     program: &Program,
     items: &ItemIndex,
-    registry: &Registry,
+    natives: &dyn NativeSignatures,
     receiver: &Ty,
 ) -> Vec<Member> {
-    let mut env = Env::new(program, items, registry);
+    let mut env = Env::new(program, items, natives);
     env.checked = Some(results);
     let mut fcx = FnCtxt::new(&env);
     let mut members = Vec::new();
@@ -97,7 +97,7 @@ pub(crate) fn field_names(env: &Env<'_>, receiver: &Ty) -> Vec<String> {
                 .collect()
         }
         Ty::Tuple(elems) => (0..elems.len()).map(|i| i.to_string()).collect(),
-        Ty::Native(id) => env.registry.type_fields(*id),
+        Ty::Native(id) => env.natives.type_fields(*id).unwrap_or_default(),
         _ => Vec::new(),
     }
 }
@@ -106,7 +106,7 @@ pub(crate) fn field_names(env: &Env<'_>, receiver: &Ty) -> Vec<String> {
 /// those every value of its kind has. Functions that take no receiver
 /// (constructors) are left out.
 pub(crate) fn method_names(env: &Env<'_>, receiver: &Ty) -> Vec<String> {
-    let registry = env.registry;
+    let natives = env.natives;
     match receiver {
         Ty::Adt { def, .. } => {
             let mut names: Vec<String> = env
@@ -116,28 +116,22 @@ pub(crate) fn method_names(env: &Env<'_>, receiver: &Ty) -> Vec<String> {
                 .filter(|(_, fn_def)| env.has_self(*fn_def))
                 .map(|(name, _)| name.to_string())
                 .collect();
-            names.extend(registry.builtin_methods(xur_runtime::BuiltinType::Struct));
+            names.extend(natives.builtin_methods(BuiltinReceiver::Struct));
             names
         }
-        Ty::Native(id) => {
-            let shape = registry.type_shape(*id);
-            registry
-                .type_methods(*id)
-                .into_iter()
-                .filter(|name| {
-                    let Some(f) = registry.type_function(*id, name) else {
-                        return false;
-                    };
-                    match &registry.function(f).signature {
-                        Some(sig) => matches!(
-                            sig.param_types.first(),
-                            Some(TypeDesc::Shape(s)) if *s == shape
-                        ),
-                        None => true,
-                    }
-                })
-                .collect()
-        }
-        other => builtin_of(other).map_or_else(Vec::new, |b| registry.builtin_methods(b)),
+        Ty::Native(id) => natives
+            .type_methods(*id)
+            .into_iter()
+            .filter(|name| {
+                let Some(f) = natives.type_function(*id, name) else {
+                    return false;
+                };
+                match env.native_signature(f).parameters {
+                    NativeParameters::Typed { .. } => natives.is_method_of(f, *id),
+                    NativeParameters::Declared { .. } | NativeParameters::Unknown => true,
+                }
+            })
+            .collect(),
+        other => builtin_of(other).map_or_else(Vec::new, |b| natives.builtin_methods(b)),
     }
 }

@@ -13,6 +13,11 @@
 //! it can't be. Inference itself never complains: what the context expects
 //! of an expression only guides its type.
 //!
+//! What native functions take and return, and the fields and methods of
+//! native types, the checker asks a [`NativeSignatures`]. The runtime's
+//! registry is one (used below); anything that can describe its functions
+//! as [`NativeSignature`]s may be another.
+//!
 //! ```
 //! use std::path::Path;
 //! use std::sync::Arc;
@@ -44,7 +49,7 @@
 //!     .unwrap();
 //! let cx = DisplayCx {
 //!     resolutions,
-//!     registry: &registry,
+//!     natives: &registry,
 //! };
 //! let ty = types.pat_ty(binding).unwrap();
 //! assert_eq!(ty.display(&cx).to_string(), "str");
@@ -56,18 +61,25 @@ mod lower;
 mod members;
 mod native;
 mod results;
+mod signatures;
 mod ty;
 
 use xur_resolve::{ItemIndex, Program};
-use xur_runtime::Registry;
 
 pub use members::{Member, MemberKind, members};
 pub use results::{Callee, MethodRes, TypeError, TypeErrorKind, TypeckResults};
+pub use signatures::{
+    BuiltinReceiver, NativeParam, NativeParameters, NativeSignature, NativeSignatures, NativeTy,
+};
 pub use ty::{DisplayCx, Ty, TyDisplay, TyVid};
 
 /// Infers the types in every function and constant of `program`.
-pub fn check_program(program: &Program, items: &ItemIndex, registry: &Registry) -> TypeckResults {
-    check_program_with(program, items, registry, Options::default())
+pub fn check_program(
+    program: &Program,
+    items: &ItemIndex,
+    natives: &dyn NativeSignatures,
+) -> TypeckResults {
+    check_program_with(program, items, natives, Options::default())
 }
 
 /// How strictly to check.
@@ -84,10 +96,10 @@ pub struct Options {
 pub fn check_program_with(
     program: &Program,
     items: &ItemIndex,
-    registry: &Registry,
+    natives: &dyn NativeSignatures,
     options: Options,
 ) -> TypeckResults {
-    let mut env = env::Env::new(program, items, registry);
+    let mut env = env::Env::new(program, items, natives);
     env.options = options;
     for body in env.bodies.clone() {
         env.ensure_checked(body.def());

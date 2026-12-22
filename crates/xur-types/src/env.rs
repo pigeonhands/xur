@@ -1,16 +1,17 @@
-//! What checking every body needs: the program, its native registry, and
+//! What checking every body needs: the program, its native signatures, and
 //! indexes of generics, `impl` blocks and bodies built once up front.
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use xur_ast::visit::{self, Visitor};
 use xur_ast::{ConstItem, Fn, Generics, Impl, Item, ItemKind, PatKind};
 use xur_resolve::{DefId, DefKind, ItemIndex, NativeFnId, NativeTypeId, Program, Resolutions};
-use xur_runtime::Registry;
 use xur_span::SpecialIdent;
 
 use crate::TypeckResults;
+use crate::signatures::{NativeSignature, NativeSignatures};
 use crate::ty::Ty;
 
 /// A generic parameter of a struct, enum, function or `impl`.
@@ -80,7 +81,7 @@ pub(crate) struct State {
 pub(crate) struct Env<'p> {
     pub resolutions: &'p Resolutions,
     pub items: &'p ItemIndex,
-    pub registry: &'p Registry,
+    pub natives: &'p dyn NativeSignatures,
     /// The prelude's `Option` and `Result` enums; `None` in a program
     /// whose prelude does not define them.
     pub option: Option<DefId>,
@@ -102,6 +103,9 @@ pub(crate) struct Env<'p> {
     /// The definition of each native function, found the first time one is
     /// asked for.
     native_fn_defs: OnceCell<HashMap<NativeFnId, DefId>>,
+    /// The signature of each native function asked about so far: every
+    /// call site of a function asks for it.
+    native_signatures: RefCell<HashMap<NativeFnId, Rc<NativeSignature>>>,
 }
 
 /// An enum whose variants are integers.
@@ -112,7 +116,11 @@ pub(crate) enum ReprEnum {
 }
 
 impl<'p> Env<'p> {
-    pub fn new(program: &'p Program, items: &'p ItemIndex, registry: &'p Registry) -> Self {
+    pub fn new(
+        program: &'p Program,
+        items: &'p ItemIndex,
+        natives: &'p dyn NativeSignatures,
+    ) -> Self {
         let resolutions = program.resolutions();
         let lang = program.lang_items();
         let parent = |variant: DefId| resolutions.definitions().get(variant).parent;
@@ -139,7 +147,7 @@ impl<'p> Env<'p> {
         Self {
             resolutions,
             items,
-            registry,
+            natives,
             option: lang.and_then(|lang| parent(lang.some)),
             result: lang.and_then(|lang| parent(lang.ok)),
             prelude: program.krate.prelude.map(|idx| resolutions.module_def(idx)),
@@ -151,7 +159,21 @@ impl<'p> Env<'p> {
             state: RefCell::default(),
             checked: None,
             native_fn_defs: OnceCell::new(),
+            native_signatures: RefCell::default(),
         }
+    }
+
+    /// What the native function `id` takes and returns, as its program's
+    /// [`NativeSignatures`] describe it.
+    pub fn native_signature(&self, id: NativeFnId) -> Rc<NativeSignature> {
+        if let Some(signature) = self.native_signatures.borrow().get(&id) {
+            return Rc::clone(signature);
+        }
+        let signature = Rc::new(self.natives.function(id));
+        self.native_signatures
+            .borrow_mut()
+            .insert(id, Rc::clone(&signature));
+        signature
     }
 
     /// The native module the native function `id` is registered in: its

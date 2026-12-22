@@ -3,13 +3,13 @@
 
 use xur_ast::{MethodCall, NodeId};
 use xur_resolve::{DefKind, NativeFnId, PrimTy, Res};
-use xur_runtime::BuiltinType;
 use xur_span::Symbol;
 
 use super::{Conv, FnCtxt};
 use crate::env::ReprEnum;
-use crate::native::{Arity, NativeCall};
+use crate::native::{Arity, NativeCall, NativeParams};
 use crate::results::{Callee, MethodRes, TypeErrorKind};
+use crate::signatures::BuiltinReceiver;
 use crate::ty::Ty;
 
 /// A method found on a receiver's type.
@@ -28,24 +28,24 @@ pub(crate) struct Method {
 }
 
 /// The builtin type whose methods values of `ty` have.
-pub(crate) fn builtin_of(ty: &Ty) -> Option<BuiltinType> {
+pub(crate) fn builtin_of(ty: &Ty) -> Option<BuiltinReceiver> {
     Some(match ty {
         Ty::Prim(prim) => match prim {
-            PrimTy::Bool => BuiltinType::Bool,
-            PrimTy::Int(_) => BuiltinType::Int,
-            PrimTy::Float(_) => BuiltinType::Float,
-            PrimTy::Str => BuiltinType::Str,
-            PrimTy::Bytes => BuiltinType::Bytes,
-            PrimTy::Map => BuiltinType::Map,
-            PrimTy::Record => BuiltinType::Record,
+            PrimTy::Bool => BuiltinReceiver::Bool,
+            PrimTy::Int(_) => BuiltinReceiver::Int,
+            PrimTy::Float(_) => BuiltinReceiver::Float,
+            PrimTy::Str => BuiltinReceiver::Str,
+            PrimTy::Bytes => BuiltinReceiver::Bytes,
+            PrimTy::Map => BuiltinReceiver::Map,
+            PrimTy::Record => BuiltinReceiver::Record,
             PrimTy::Type => return None,
         },
-        Ty::Tuple(_) => BuiltinType::Tuple,
-        Ty::List(_) => BuiltinType::List,
-        Ty::Map(..) => BuiltinType::Map,
-        Ty::Ptr(_) => BuiltinType::Ptr,
-        Ty::Range(_) => BuiltinType::Range,
-        Ty::Adt { .. } => BuiltinType::Struct,
+        Ty::Tuple(_) => BuiltinReceiver::Tuple,
+        Ty::List(_) => BuiltinReceiver::List,
+        Ty::Map(..) => BuiltinReceiver::Map,
+        Ty::Ptr(_) => BuiltinReceiver::Ptr,
+        Ty::Range(_) => BuiltinReceiver::Range,
+        Ty::Adt { .. } => BuiltinReceiver::Struct,
         _ => return None,
     })
 }
@@ -165,18 +165,18 @@ impl FnCtxt<'_, '_> {
                 }
                 _ => {
                     let id = env
-                        .registry
-                        .builtin_method(BuiltinType::Struct, name.as_str())?;
+                        .natives
+                        .builtin_method(BuiltinReceiver::Struct, name.as_str())?;
                     Some(self.native_method(id, NativeCall::BuiltinMethod, &receiver))
                 }
             },
             Ty::Native(ty) => {
-                let id = env.registry.type_function(*ty, name.as_str())?;
+                let id = env.natives.type_function(*ty, name.as_str())?;
                 Some(self.native_method(id, NativeCall::TypeMethod(*ty), &receiver))
             }
             other => {
                 let builtin = builtin_of(other)?;
-                let id = env.registry.builtin_method(builtin, name.as_str())?;
+                let id = env.natives.builtin_method(builtin, name.as_str())?;
                 Some(self.native_method(id, NativeCall::BuiltinMethod, &receiver))
             }
         }
@@ -228,8 +228,8 @@ impl FnCtxt<'_, '_> {
             Ty::Native(id) => {
                 !env.repr_enums.contains(&ReprEnum::Native(id))
                     && env
-                        .registry
-                        .builtin_method(BuiltinType::Record, name.as_str())
+                        .natives
+                        .builtin_method(BuiltinReceiver::Record, name.as_str())
                         .is_none()
             }
             Ty::Prim(prim) => !matches!(prim, PrimTy::Map | PrimTy::Record | PrimTy::Type),
@@ -256,9 +256,7 @@ impl FnCtxt<'_, '_> {
             }
             Ty::Tuple(elems) => name.parse::<usize>().map_or(true, |i| i >= elems.len()),
             Ty::Native(id) => {
-                let shape = env.registry.type_shape(id);
-                matches!(shape.ty, facet::Type::User(facet::UserType::Struct(_)))
-                    && env.native_field_ty(shape, name).is_none()
+                env.natives.type_fields(id).is_some() && env.natives.type_field(id, name).is_none()
             }
             Ty::Prim(prim) => !matches!(prim, PrimTy::Map | PrimTy::Record | PrimTy::Type),
             Ty::List(_) | Ty::Range(_) => true,
@@ -294,8 +292,11 @@ impl FnCtxt<'_, '_> {
                 .and_then(|i| elems.get(i).cloned())
                 .unwrap_or(Ty::Unknown),
             Ty::Native(id) => env
-                .native_field_ty(env.registry.type_shape(id), name)
-                .unwrap_or(Ty::Unknown),
+                .natives
+                .type_field(id, name)
+                .map_or(Ty::Unknown, |field| {
+                    env.native_ty(&field, &NativeParams::unknown())
+                }),
             Ty::Ptr(target) => self.field_ty(&target, name),
             _ => Ty::Unknown,
         }

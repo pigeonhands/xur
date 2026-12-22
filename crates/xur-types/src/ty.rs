@@ -3,7 +3,8 @@
 use std::fmt;
 
 use xur_resolve::{DefId, FloatKind, IntKind, NativeTypeId, PrimTy, Resolutions};
-use xur_runtime::Registry;
+
+use crate::signatures::NativeSignatures;
 
 /// An inference variable, local to one function body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -191,7 +192,7 @@ impl Ty {
 #[derive(Clone, Copy)]
 pub struct DisplayCx<'a> {
     pub resolutions: &'a Resolutions,
-    pub registry: &'a Registry,
+    pub natives: &'a dyn NativeSignatures,
 }
 
 pub struct TyDisplay<'a> {
@@ -247,7 +248,7 @@ impl fmt::Display for TyDisplay<'_> {
                 }
                 Ok(())
             }
-            Ty::Native(id) => f.write_str(&cx.registry.type_name(*id)),
+            Ty::Native(id) => f.write_str(&cx.natives.type_name(*id)),
             Ty::Param(def) => f.write_str(cx.resolutions.definitions().get(*def).name.as_str()),
             Ty::Module => f.write_str("module"),
             Ty::Union(tys) => {
