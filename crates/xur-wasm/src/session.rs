@@ -428,7 +428,7 @@ impl Session {
         defs.sort_by_key(|(span, _)| span.start);
         let mut text = String::new();
         for (_, def) in defs {
-            if let Some(function) = xur::bytecode::lower(&program, &items, def) {
+            if let Some((function, _)) = xur::bytecode::lower(&program, &items, def) {
                 text.push_str(&format!(
                     "{}\n",
                     xur::bytecode::display_function(&function, program.resolutions())

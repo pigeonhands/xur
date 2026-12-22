@@ -199,7 +199,10 @@ impl Lowerer<'_> {
                 );
                 self.test_eq(value, constant, fail, path.span);
             }
-            _ => {
+            Some(Res::Err) | None => {
+                self.already_reported("unresolved name", path.span);
+            }
+            Some(_) => {
                 self.error("expected a variant, struct or constant", path.span);
             }
         }

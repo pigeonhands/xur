@@ -8,6 +8,9 @@ mod expr;
 mod operands;
 mod pat;
 mod place;
+mod program;
+
+pub use program::{LoweredProgram, lower_program};
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,6 +19,7 @@ use xur_ast::{
     Attribute, Block as AstBlock, Expr, FnRetTy, LitKind, MetaItemInner, MetaItemKind, NodeId,
     Param, Ty, TyKind,
 };
+use xur_errors::Diag;
 use xur_resolve::{DefId, DefKind, ModuleIdx, Namespace, Program, Res, Resolutions};
 use xur_span::{Span, Symbol};
 
@@ -27,7 +31,12 @@ use xur_resolve::{ItemIndex, ItemRef};
 /// Lowers the function or constant `def`, or returns `None` if `def` is
 /// neither. A constant lowers to a function without parameters that
 /// computes its value.
-pub fn lower(program: &Program, items: &ItemIndex, def: DefId) -> Option<Function> {
+///
+/// The diagnostics are the mistakes lowering found (a struct literal
+/// missing a field, `break` outside a loop, ...), closures included. The
+/// function is whole even so: the code of each mistake raises its message
+/// as an error if it is run.
+pub fn lower(program: &Program, items: &ItemIndex, def: DefId) -> Option<(Function, Vec<Diag>)> {
     let resolutions = program.resolutions();
     let name = resolutions.def_path(def);
     match items.get(def)? {
@@ -62,9 +71,9 @@ pub fn lower(program: &Program, items: &ItemIndex, def: DefId) -> Option<Functio
             lowerer.ret(value, item.body.span);
             let params = item.decl.inputs.len() as u32;
             let decorators = extract_decorators(resolutions, module, attrs);
-            let mut func = lowerer.finish(0, params, item.body.span);
+            let (mut func, diags) = lowerer.finish(0, params, item.body.span);
             func.decorators = decorators;
-            Some(func)
+            Some((func, diags))
         }
         ItemRef::Const { item, module } => {
             let mut lowerer = Lowerer::new(program, items, module, name);
@@ -123,6 +132,8 @@ struct Lowerer<'a> {
     param_types: Vec<Option<RtType>>,
     /// The declared return type, checked on return.
     ret_ty: Option<RtType>,
+    /// The mistakes found so far, in this function and its closures.
+    diags: Vec<Diag>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -149,12 +160,14 @@ impl<'a> Lowerer<'a> {
             local_types: HashMap::new(),
             capture_types: Vec::new(),
             ret_ty: None,
+            diags: Vec::new(),
         };
         lowerer.current = lowerer.new_block();
         lowerer
     }
 
-    fn finish(self, captures: u32, params: u32, span: Span) -> Function {
+    /// The finished function, and what lowering found wrong with it.
+    fn finish(self, captures: u32, params: u32, span: Span) -> (Function, Vec<Diag>) {
         let blocks = self
             .blocks
             .into_iter()
@@ -167,7 +180,7 @@ impl<'a> Lowerer<'a> {
                 }
             })
             .collect();
-        Function {
+        let function = Function {
             name: self.name,
             module: self.module,
             captures,
@@ -185,7 +198,8 @@ impl<'a> Lowerer<'a> {
             blocks,
             closures: self.closures,
             span,
-        }
+        };
+        (function, self.diags)
     }
 
     /// Binds the parameters, which arrive in the registers after any
@@ -334,7 +348,18 @@ impl<'a> Lowerer<'a> {
         self.constant(Constant::Unit, span)
     }
 
+    /// Reports a mistake in the code at `span`. The code still lowers: it
+    /// raises `message` if it is run.
     fn error(&mut self, message: impl Into<String>, span: Span) -> Reg {
+        let message = message.into();
+        self.diags.push(Diag::error(message.clone(), span));
+        self.already_reported(message, span)
+    }
+
+    /// Lowers code that an earlier phase reported as wrong (it didn't parse,
+    /// or names something that doesn't exist) to an instruction that raises
+    /// `message`, without reporting it again.
+    fn already_reported(&mut self, message: impl Into<String>, span: Span) -> Reg {
         self.emit(
             InstKind::Error {
                 message: message.into(),

@@ -25,7 +25,7 @@ fn listing(src: &str, name: &str) -> String {
         panic!("no function `{name}`");
     };
     let items = ItemIndex::new(&program);
-    let function = lower(&program, &items, def).expect("a function");
+    let function = lower(&program, &items, def).expect("a function").0;
     display_function(&function, resolutions)
 }
 
@@ -48,7 +48,7 @@ fn lower_fn(src: &str, name: &str) -> crate::ir::Function {
         panic!("no function `{name}`");
     };
     let items = ItemIndex::new(&program);
-    lower(&program, &items, def).expect("a function")
+    lower(&program, &items, def).expect("a function").0
 }
 
 /// Lowers the method `ty::name` (a function in an `impl` of the root-level `ty`).
@@ -74,7 +74,7 @@ fn lower_method(src: &str, ty: &str, name: &str) -> crate::ir::Function {
         panic!("no method `{ty}::{name}`");
     };
     let items = ItemIndex::new(&program);
-    lower(&program, &items, def).expect("a function")
+    lower(&program, &items, def).expect("a function").0
 }
 
 #[test]
@@ -695,3 +695,5 @@ fn a_typed_let_hints_its_initialiser_not_a_call_inside_it() {
         }";
     assert_eq!(static_call_type_args(&lower_fn(src, "main")), [1, 0, 0]);
 }
+
+mod diagnostics;

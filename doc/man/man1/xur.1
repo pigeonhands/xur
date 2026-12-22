@@ -162,6 +162,14 @@ enum for an integer (a Xur function needs
 .BR "as u8" ,
 say).
 Variables without a written type take values of any type.
+Also reported are the mistakes otherwise found when a function first runs:
+a struct literal or pattern with a missing, unknown or repeated field, a
+tuple struct or variant given the wrong number of values,
+.B break
+or
+.B continue
+outside a loop, and an assignment to something that isn't a variable, field
+or element.
 .RS
 .TP
 .B \-\-strict

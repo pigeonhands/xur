@@ -48,7 +48,7 @@ impl Lowerer<'_> {
                     Err(_) => self.error("invalid float literal", span),
                 },
                 &LitKind::Bool(b) => self.constant(Constant::Bool(b), span),
-                LitKind::Err => self.error("invalid literal", span),
+                LitKind::Err => self.already_reported("invalid literal", span),
             },
             ExprKind::Path(path) => self.path(path),
             ExprKind::Paren(inner) => self.expr(inner),
@@ -274,7 +274,7 @@ impl Lowerer<'_> {
                 }
                 dst
             }
-            ExprKind::Err => self.error("invalid expression", span),
+            ExprKind::Err => self.already_reported("invalid expression", span),
         }
     }
 
@@ -388,7 +388,7 @@ impl Lowerer<'_> {
             Res::TyParamAssoc(..) => {
                 return self.error("type parameter associated functions must be called", span);
             }
-            Res::Err => return self.error("unresolved name", span),
+            Res::Err => return self.already_reported("unresolved name", span),
             other => {
                 return self.error(format!("expected a value, found a {}", other.descr()), span);
             }
@@ -797,7 +797,7 @@ impl Lowerer<'_> {
                     .collect();
                 return self.record(ty, variant, RecordFields::Named(fields), span);
             }
-            Some(Res::Err) | None => return self.error("unresolved struct", span),
+            Some(Res::Err) | None => return self.already_reported("unresolved struct", span),
             Some(other) => {
                 let message = format!("expected a struct, found a {}", other.descr());
                 return self.error(message, span);
@@ -1189,7 +1189,8 @@ impl Lowerer<'_> {
         let value = inner.expr(&closure.body);
         inner.terminate(Terminator::Return(value), closure.body.span);
         let params = closure.decl.inputs.len() as u32;
-        let function = inner.finish(captured.len() as u32, params, span);
+        let (function, diags) = inner.finish(captured.len() as u32, params, span);
+        self.diags.extend(diags);
         self.closures.push(Arc::new(function));
         let captures = captured
             .iter()

@@ -708,7 +708,7 @@ fn div (captures: 0, params: 2, registers: 8)
 | Command                    | Shows                                                    |
 | -------------------------- | -------------------------------------------------------- |
 | `xur run <file>`           | runs the program's `main`                                |
-| `xur check <file>`         | the program's type errors, without running it            |
+| `xur check <file>`         | the mistakes found in the program without running it     |
 | `xur debug tokens <file>`  | the tokens of one file                                   |
 | `xur debug ast <file>`     | the syntax tree of one file                              |
 | `xur debug resolve <file>` | what every name in the program refers to                 |

@@ -5811,6 +5811,7 @@ name = "xur-bytecode"
 version = "0.1.16"
 dependencies = [
  "xur-ast",
+ "xur-errors",
  "xur-resolve",
  "xur-span",
  "xur-std",

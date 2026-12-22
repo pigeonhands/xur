@@ -739,6 +739,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "parking_lot"
+version = "0.12.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
+dependencies = [
+ "lock_api",
+ "parking_lot_core",
+]
+
+[[package]]
 name = "parking_lot_core"
 version = "0.9.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1423,6 +1433,7 @@ name = "xur-bytecode"
 version = "0.1.16"
 dependencies = [
  "xur-ast",
+ "xur-errors",
  "xur-resolve",
  "xur-span",
 ]
@@ -1523,6 +1534,7 @@ name = "xur-vm"
 version = "0.1.16"
 dependencies = [
  "facet",
+ "parking_lot",
  "xur-ast",
  "xur-bytecode",
  "xur-errors",

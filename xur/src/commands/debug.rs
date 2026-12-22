@@ -141,7 +141,7 @@ fn bytecode(path: &Path) -> Result<()> {
         .into_iter()
         .filter_map(|(_, def)| xur_bytecode::lower(&program, &items, def))
         // The code as the VM runs it.
-        .map(|mut function| {
+        .map(|(mut function, _)| {
             xur_bytecode::fold_copies(&mut function);
             function
         });

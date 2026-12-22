@@ -615,7 +615,8 @@ impl Shared {
         }
         let function = self
             .with_world(|program, items| xur_bytecode::lower(program, items, def))
-            .ok_or_else(|| RuntimeError::new("this definition has no code"))?;
+            .ok_or_else(|| RuntimeError::new("this definition has no code"))?
+            .0;
         let mut function = function;
         xur_bytecode::fold_copies(&mut function);
         let function = Arc::new(function);
