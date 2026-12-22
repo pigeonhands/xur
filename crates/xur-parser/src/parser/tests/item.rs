@@ -314,3 +314,31 @@ fn no_inner_attributes_is_empty() {
     assert_eq!(diags, []);
     assert!(module.attrs.is_empty());
 }
+
+#[test]
+fn error_in_one_impl_method_keeps_the_rest_of_the_impl() {
+    let (module, diags) = parse_module_fresh(
+        "impl P {
+            fn a(self) {}
+            fn (self) { let x = 1; }
+            fn b(self) {}
+            fn c(self x) {}
+            fn d(self) {}
+        }
+        fn after() {}",
+    );
+    assert_eq!(diags.len(), 2, "{diags:#?}");
+    assert_eq!(module.items.len(), 2);
+    let ItemKind::Impl(imp) = &module.items[0].kind else {
+        panic!("expected an impl");
+    };
+    let names: Vec<_> = imp
+        .items
+        .iter()
+        .map(|item| match &item.kind {
+            ItemKind::Fn(function) => function.ident.to_string(),
+            _ => unreachable!(),
+        })
+        .collect();
+    assert_eq!(names, ["a", "b", "d"]);
+}

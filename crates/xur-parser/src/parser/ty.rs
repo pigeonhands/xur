@@ -6,6 +6,10 @@ use crate::token::{Keyword, TokenKind};
 
 impl Parser<'_> {
     pub fn parse_ty(&mut self) -> PResult<Ty> {
+        self.nested(Self::parse_ty_unnested)
+    }
+
+    fn parse_ty_unnested(&mut self) -> PResult<Ty> {
         let lo = self.token.span;
         let kind = if self.eat_noexpect(TokenKind::LParen) {
             let (mut tys, trailing_comma) =

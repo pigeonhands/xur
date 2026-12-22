@@ -2,11 +2,23 @@ use xur_ast::{Pat, PatField, PatKind, Path};
 use xur_errors::Diag;
 
 use super::expected::Expected;
-use super::{PResult, Parser, PathStyle};
+use super::{PResult, Parser, PathStyle, Restrictions};
 use crate::token::TokenKind;
 
 impl Parser<'_> {
     pub fn parse_pat(&mut self) -> PResult<Pat> {
+        self.with_res(Restrictions::default(), Self::parse_pat_restricted)
+    }
+
+    /// Parses a pattern under the restrictions in effect. In the head of an
+    /// `if`, `while`, `match` or `for` (`if x is Kind { body }`) a `{` after
+    /// a path begins the body, so a struct pattern must be parenthesised
+    /// there: `if x is (Point { x, y }) { body }`.
+    pub(super) fn parse_pat_restricted(&mut self) -> PResult<Pat> {
+        self.nested(Self::parse_pat_unnested)
+    }
+
+    fn parse_pat_unnested(&mut self) -> PResult<Pat> {
         let lo = self.token.span;
         let kind = if self.eat_noexpect(TokenKind::Underscore) {
             PatKind::Wild
@@ -43,7 +55,7 @@ impl Parser<'_> {
             let fields = self.parse_delimited(TokenKind::RParen, Self::parse_pat)?;
             return Ok(PatKind::TupleStruct(path, fields));
         }
-        if self.eat(TokenKind::LBrace) {
+        if !self.restrictions.before_block && self.eat(TokenKind::LBrace) {
             return self.parse_pat_struct(path);
         }
         Ok(match path.as_ident() {

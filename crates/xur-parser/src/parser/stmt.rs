@@ -11,6 +11,10 @@ impl Parser<'_> {
     /// replaced by an error expression, so one mistake doesn't lose the
     /// whole block.
     pub fn parse_block(&mut self) -> PResult<Block> {
+        self.nested(Self::parse_block_unnested)
+    }
+
+    fn parse_block_unnested(&mut self) -> PResult<Block> {
         let lo = self.token.span;
         self.expect(TokenKind::LBrace)?;
         let mut stmts = Vec::new();

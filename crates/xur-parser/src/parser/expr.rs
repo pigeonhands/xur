@@ -75,6 +75,12 @@ impl AssocOp {
     }
 }
 
+/// What follows an `if`: a condition, or `let PAT = EXPR`.
+enum IfHead {
+    Cond(Expr),
+    Let(Pat, Expr),
+}
+
 /// Whether an operator of precedence `prec` may continue an expression
 /// whose operators must bind at least as tightly as `min`.
 fn binds_within(prec: Precedence, min: Bound<Precedence>) -> bool {
@@ -96,6 +102,7 @@ fn can_begin_expr(kind: TokenKind<'_>) -> bool {
         | TokenKind::LBracket
         | TokenKind::LBrace
         | TokenKind::Hash
+        | TokenKind::At
         | TokenKind::Minus
         | TokenKind::Bang
         | TokenKind::Tilde
@@ -116,6 +123,7 @@ fn can_begin_expr(kind: TokenKind<'_>) -> bool {
                 | Keyword::Return
                 | Keyword::Break
                 | Keyword::Continue
+                | Keyword::Fn
         ),
         _ => false,
     }
@@ -167,6 +175,10 @@ impl Parser<'_> {
 
     /// Parses an expression whose operators bind at least as tightly as `min`.
     fn parse_expr_assoc_with(&mut self, min: Bound<Precedence>) -> PResult<Expr> {
+        self.nested(|this| this.parse_expr_assoc_unnested(min))
+    }
+
+    fn parse_expr_assoc_unnested(&mut self, min: Bound<Precedence>) -> PResult<Expr> {
         let lhs = if matches!(self.token.kind, TokenKind::DotDot | TokenKind::DotDotEq) {
             self.parse_expr_prefix_range()?
         } else {
@@ -197,7 +209,8 @@ impl Parser<'_> {
 
     /// Continues `lhs` with infix operators binding at least as tightly as `min`.
     fn parse_expr_assoc_rest(&mut self, min: Bound<Precedence>, mut lhs: Expr) -> PResult<Expr> {
-        loop {
+        // Each operator wraps `lhs` in another node.
+        for chain_length in 0.. {
             if self.restrictions.stmt_expr && lhs.is_block_like() {
                 return Ok(lhs);
             }
@@ -210,6 +223,7 @@ impl Parser<'_> {
             if !binds_within(prec, min) {
                 return Ok(lhs);
             }
+            self.check_chain_length(chain_length)?;
             if op.fixity() == Fixity::None && lhs.precedence() == prec {
                 self.report_chained_operator(op);
             }
@@ -268,6 +282,7 @@ impl Parser<'_> {
             };
             lhs = self.mk_expr(kind, lhs_span.to(self.prev_token.span));
         }
+        unreachable!("the operator loop only ends by returning")
     }
 
     fn report_chained_operator(&mut self, op: AssocOp) {
@@ -324,7 +339,7 @@ impl Parser<'_> {
         let lo = self.token.span;
         if self.token.kind == TokenKind::Star {
             self.bump();
-            let operand = self.parse_expr_prefix()?;
+            let operand = self.nested(Self::parse_expr_prefix)?;
             return Ok(self.mk_expr(
                 ExprKind::Deref(Box::new(operand)),
                 lo.to(self.prev_token.span),
@@ -337,7 +352,7 @@ impl Parser<'_> {
             _ => return self.parse_expr_dot_or_call(),
         };
         self.bump();
-        let operand = self.parse_expr_prefix()?;
+        let operand = self.nested(Self::parse_expr_prefix)?;
         Ok(self.mk_expr(
             ExprKind::Unary(op, Box::new(operand)),
             lo.to(self.prev_token.span),
@@ -347,7 +362,9 @@ impl Parser<'_> {
     /// A primary expression followed by any postfix operators.
     fn parse_expr_dot_or_call(&mut self) -> PResult<Expr> {
         let mut expr = self.parse_expr_bottom()?;
-        loop {
+        // Each postfix operator wraps `expr` in another node.
+        for chain_length in 0.. {
+            self.check_chain_length(chain_length)?;
             let lo = expr.span;
             let kind = if self.eat(TokenKind::Question) {
                 ExprKind::Try(Box::new(expr))
@@ -368,13 +385,14 @@ impl Parser<'_> {
                 let ty = self.parse_ty()?;
                 ExprKind::Cast(Box::new(expr), ty)
             } else if self.eat(TokenKind::Keyword(Keyword::Is)) {
-                let pat = self.parse_pat()?;
+                let pat = self.parse_pat_restricted()?;
                 ExprKind::Is(Box::new(expr), Box::new(pat))
             } else {
                 return Ok(expr);
             };
             expr = self.mk_expr(kind, lo.to(self.prev_token.span));
         }
+        unreachable!("the postfix loop only ends by returning")
     }
 
     /// `.field`, `.0` or `.method::<T>(args)`, after the `.`.
@@ -601,53 +619,73 @@ impl Parser<'_> {
     }
 
     /// `if cond { ... } else ...` (or `if let`), after the `if`.
+    ///
+    /// The whole `else if` chain is read in a loop and then folded from its
+    /// last branch, so a long chain does not deepen the parser's stack.
     fn parse_expr_if(&mut self) -> PResult<ExprKind> {
-        if self.eat_keyword(Keyword::Let) {
-            return self.parse_expr_if_let();
-        }
-        let cond = self.parse_expr_cond(Keyword::If)?;
-        let then = self.parse_block()?;
-        let els = self.parse_else_branch()?;
-        Ok(ExprKind::If(Box::new(cond), Box::new(then), els))
-    }
-
-    /// The optional `else` / `else if` tail shared by `if` and `if let`. An
-    /// `else if` recurses into [`Self::parse_expr_if`], so `else if let` chains too.
-    fn parse_else_branch(&mut self) -> PResult<Option<Box<Expr>>> {
-        if self.eat_keyword(Keyword::Else) {
-            let lo = self.token.span;
-            let kind = if self.eat_keyword(Keyword::If) {
-                self.parse_expr_if()?
+        let mut branches = Vec::new();
+        let mut if_span = self.prev_token.span;
+        let mut els = None;
+        for chain_length in 0.. {
+            self.check_chain_length(chain_length)?;
+            let head = if self.eat_keyword(Keyword::Let) {
+                let pat = self.parse_pat()?;
+                self.expect(TokenKind::Eq)?;
+                IfHead::Let(pat, self.parse_expr_before_block()?)
             } else {
-                ExprKind::Block(Box::new(self.parse_block()?))
+                IfHead::Cond(self.parse_expr_cond(Keyword::If)?)
             };
-            Ok(Some(Box::new(
-                self.mk_expr(kind, lo.to(self.prev_token.span)),
-            )))
-        } else {
-            Ok(None)
+            branches.push((if_span, head, self.parse_block()?));
+            if !self.eat_keyword(Keyword::Else) {
+                break;
+            }
+            if self.eat_keyword(Keyword::If) {
+                if_span = self.prev_token.span;
+                continue;
+            }
+            let block = self.parse_block()?;
+            let span = block.span;
+            els = Some(Box::new(
+                self.mk_expr(ExprKind::Block(Box::new(block)), span),
+            ));
+            break;
         }
+
+        let end = self.prev_token.span;
+        let mut branches = branches.into_iter().rev().peekable();
+        while let Some((if_span, head, then)) = branches.next() {
+            let kind = match head {
+                IfHead::Cond(cond) => ExprKind::If(Box::new(cond), Box::new(then), els.take()),
+                IfHead::Let(pat, scrutinee) => self.mk_if_let(pat, scrutinee, then, els.take()),
+            };
+            if branches.peek().is_none() {
+                return Ok(kind);
+            }
+            els = Some(Box::new(self.mk_expr(kind, if_span.to(end))));
+        }
+        unreachable!("an `if` has at least one branch")
     }
 
-    /// `if let PAT = EXPR { ... } else ...`, after `if let`. Desugars to
-    /// `match EXPR { PAT => { ... }, _ => { else } }` — a missing `else` is an
-    /// empty block (unit). There is no HIR, so the synthesized `match` is what
-    /// the resolver and bytecode lowerer consume; the `_` arm keeps it exhaustive.
-    fn parse_expr_if_let(&mut self) -> PResult<ExprKind> {
-        let pat = self.parse_pat()?;
-        self.expect(TokenKind::Eq)?;
-        let scrutinee = self.parse_expr_before_block()?;
-        let then = self.parse_block()?;
+    /// `if let PAT = EXPR { ... } else ...` desugars to
+    /// `match EXPR { PAT => { ... }, _ => { else } }`; a missing `else` is an
+    /// empty block (unit). The `_` arm keeps the `match` exhaustive.
+    fn mk_if_let(
+        &mut self,
+        pat: Pat,
+        scrutinee: Expr,
+        then: Block,
+        els: Option<Box<Expr>>,
+    ) -> ExprKind {
         let then_span = then.span;
         let then_arm = Arm {
             pat,
             body: self.mk_expr(ExprKind::Block(Box::new(then)), then_span),
             span: then_span,
         };
-        let else_body = match self.parse_else_branch()? {
+        let else_body = match els {
             Some(els) => *els,
             None => {
-                let span = self.prev_token.span.shrink_to_hi();
+                let span = then_span.shrink_to_hi();
                 self.mk_expr(
                     ExprKind::Block(Box::new(Block {
                         stmts: Vec::new(),
@@ -667,10 +705,7 @@ impl Parser<'_> {
             body: else_body,
             span: wild_span,
         };
-        Ok(ExprKind::Match(
-            Box::new(scrutinee),
-            vec![then_arm, wild_arm],
-        ))
+        ExprKind::Match(Box::new(scrutinee), vec![then_arm, wild_arm])
     }
 
     /// `match scrutinee { pat => expr, ... }`

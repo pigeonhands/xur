@@ -76,8 +76,23 @@ pub struct Parser<'src> {
     expected: Vec<Expected>,
     diags: Vec<Diag>,
     restrictions: Restrictions,
+    /// How many nested constructs enclose the current position; see
+    /// [`MAX_NESTING_DEPTH`].
+    depth: usize,
     ids: NodeIdGen,
 }
+
+/// The deepest nesting of expressions, patterns, types and blocks the parser
+/// accepts. The parser and every later pass recurse once per level of the
+/// tree, so the limit keeps hostile or generated input (`((((...`) from
+/// exhausting the stack; such input is reported as an error instead.
+pub const MAX_NESTING_DEPTH: usize = 128;
+
+/// The longest chain of infix operators (`a + b + c ...`), postfix operators
+/// (`a.b().c() ...`) or `else if` branches the parser accepts. A chain is
+/// parsed in a loop but still builds a tree one level deeper per link, which
+/// later passes walk recursively.
+pub const MAX_CHAIN_LENGTH: usize = 1024;
 
 /// Context that changes how an expression is parsed (rustc's
 /// `Restrictions`).
@@ -119,6 +134,7 @@ impl<'src> Parser<'src> {
             expected: Vec::new(),
             diags: lex_errors.into_iter().map(Diag::from).collect(),
             restrictions: Restrictions::default(),
+            depth: 0,
             ids: NodeIdGen::default(),
         }
     }
@@ -166,6 +182,38 @@ impl<'src> Parser<'src> {
         let result = parse(self);
         self.restrictions = saved;
         result
+    }
+
+    /// Runs `parse` one nesting level deeper, failing instead once
+    /// [`MAX_NESTING_DEPTH`] levels are open.
+    fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> PResult<T>) -> PResult<T> {
+        if self.depth >= MAX_NESTING_DEPTH {
+            return Err(self.too_deep(format!(
+                "at most {MAX_NESTING_DEPTH} levels of nesting are supported"
+            )));
+        }
+        self.depth += 1;
+        let result = parse(self);
+        self.depth -= 1;
+        result
+    }
+
+    /// Errors once a chain of operators or `else if` branches has
+    /// [`MAX_CHAIN_LENGTH`] links.
+    fn check_chain_length(&self, chain_length: usize) -> PResult<()> {
+        if chain_length < MAX_CHAIN_LENGTH {
+            return Ok(());
+        }
+        Err(self.too_deep(format!(
+            "a chain of at most {MAX_CHAIN_LENGTH} operators or `else if` branches is supported"
+        )))
+    }
+
+    fn too_deep(&self, note: String) -> Diag {
+        let span = self.token.span;
+        Diag::error("this code is nested too deeply", span)
+            .with_label(span, "nesting limit reached here")
+            .with_note(note)
     }
 
     /// Whether the current token is `kind`; if not, `kind` is recorded as

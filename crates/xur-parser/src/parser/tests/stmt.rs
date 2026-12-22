@@ -111,3 +111,12 @@ fn unclosed_block() {
         ["this file contains an unclosed delimiter"]
     );
 }
+
+#[test]
+fn map_literal_can_start_a_statement_or_be_the_value() {
+    assert_eq!(block("{ #{ 1: 2 } }"), "{ #{1: 2} }");
+    assert_eq!(block("{ #{ 1: 2 }.len(); a }"), "{ #{1: 2}.len(); a }");
+    assert_eq!(block("{ #{} }"), "{ #{} }");
+    // An attribute still introduces a nested item.
+    assert_eq!(block("{ #[inline] fn f() {} }"), "{ #[inline] fn f() {} }");
+}

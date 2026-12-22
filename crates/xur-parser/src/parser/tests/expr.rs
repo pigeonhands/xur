@@ -279,3 +279,109 @@ fn tuple_fields() {
     assert_eq!(expr("t.1.len()"), "t.1.len()");
     assert_eq!(expr_errors("t.01"), ["expected identifier, found `01`"]);
 }
+
+#[test]
+fn is_pattern_in_a_condition_leaves_the_brace_to_the_body() {
+    assert_eq!(expr("if x is Empty { a }"), "if (x is Empty) { a }");
+    assert_eq!(
+        expr("while s is Kind::Open { step() }"),
+        "while (s is Kind::Open) { step() }"
+    );
+    // A struct pattern in a condition is parenthesised.
+    assert_eq!(
+        expr("if p is (Point { x, y }) { x }"),
+        "if (p is (Point { x, y })) { x }"
+    );
+    // Delimiters lift the restriction again.
+    assert_eq!(
+        expr("if f(p is Point { x }) { a }"),
+        "if f((p is Point { x })) { a }"
+    );
+    assert_eq!(
+        expr("if p is Some(Point { x }) { a }"),
+        "if (p is Some(Point { x })) { a }"
+    );
+    assert_eq!(
+        expr("if match p { Point { x } => x } { a }"),
+        "if match p { Point { x } => x } { a }"
+    );
+    // Outside a condition the brace still belongs to the pattern.
+    assert_eq!(expr("p is Point { x }"), "(p is Point { x })");
+}
+
+#[test]
+fn jumps_take_record_and_function_type_values() {
+    assert_eq!(expr("return @{ a: 1 }"), "(return @{ a: 1 })");
+    assert_eq!(expr("break @{ a }"), "(break @{ a })");
+    assert_eq!(expr("return fn(u8) -> u8"), "(return fn(u8) -> u8)");
+    assert_eq!(expr("0..@{ a: 1 }.a"), "(0..@{ a: 1 }.a)");
+}
+
+/// `open` repeated `depth` times, `inner`, then `close` as often.
+fn nest(open: &str, inner: &str, close: &str, depth: usize) -> String {
+    format!("{}{inner}{}", open.repeat(depth), close.repeat(depth))
+}
+
+/// Runs `test` on a thread with room for the deepest nesting the parser
+/// accepts in an unoptimised build.
+fn with_deep_stack(test: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(test)
+        .expect("spawn")
+        .join()
+        .expect("test thread");
+}
+
+#[test]
+fn deep_nesting_is_an_error_not_a_stack_overflow() {
+    with_deep_stack(|| {
+        let too_deep = ["this code is nested too deeply"];
+        for src in [
+            nest("(", "1", ")", 100_000),
+            nest("[", "1", "]", 100_000),
+            nest("{", "1", "}", 100_000),
+            nest("-", "1", "", 100_000),
+            nest("a = ", "1", "", 100_000),
+            nest("|| ", "1", "", 100_000),
+            format!("x is {}", nest("Some(", "y", ")", 100_000)),
+            format!("x as {}", nest("[", "u8", "]", 100_000)),
+            nest("if c { 1 } else ", "{ 2 }", "", 100_000),
+            nest("1 + ", "1", "", 100_000),
+            nest("x", "", ".f()", 100_000),
+            nest("x", "", "?", 100_000),
+        ] {
+            let errors = expr_errors(&src);
+            assert_eq!(errors, too_deep, "for {:.20}...", src);
+        }
+    });
+}
+
+#[test]
+fn nesting_and_chains_below_the_limits_are_accepted() {
+    with_deep_stack(|| {
+        for src in [
+            nest("(", "1", ")", 100),
+            nest("-", "1", "", 100),
+            nest("1 + ", "1", "", 1000),
+            nest("x", "", ".f()", 1000),
+            nest("if c { 1 } else ", "{ 2 }", "", 1000),
+        ] {
+            parse_ok(&src, Parser::parse_expr);
+        }
+    });
+}
+
+#[test]
+fn else_if_chain_nests_to_the_right() {
+    assert_eq!(
+        expr("if a { 1 } else if b { 2 } else if let Some(x) = c { x } else { 4 }"),
+        "if a { 1 } else if b { 2 } else match c { Some(x) => { x }, _ => { 4 } }"
+    );
+    let src = "if a { 1 } else if b { 2 } else { 3 }";
+    let parsed = parse_ok(src, Parser::parse_expr);
+    let xur_ast::ExprKind::If(_, _, Some(els)) = &parsed.kind else {
+        panic!("expected an if with an else");
+    };
+    assert_eq!(els.span, Span::new(16, src.len()));
+}

@@ -45,10 +45,13 @@ impl Parser<'_> {
 
     /// Whether the current token can start an item.
     pub(super) fn is_item_start(&self) -> bool {
-        matches!(
-            self.token.kind,
-            TokenKind::Hash
-                | TokenKind::Keyword(
+        // `#[` starts an attribute; `#{` is a map literal, an expression.
+        let attribute =
+            self.token.kind == TokenKind::Hash && self.look_ahead(1) == TokenKind::LBracket;
+        attribute
+            || matches!(
+                self.token.kind,
+                TokenKind::Keyword(
                     Keyword::Pub
                         | Keyword::Use
                         | Keyword::Const
@@ -57,7 +60,7 @@ impl Parser<'_> {
                         | Keyword::Enum
                         | Keyword::Impl
                 )
-        )
+            )
     }
 
     pub fn parse_item(&mut self) -> PResult<Item> {
@@ -125,6 +128,28 @@ impl Parser<'_> {
         }
     }
 
+    /// Skips to the next item of the enclosing `impl` block or to the `}`
+    /// closing it. Always consumes at least one token unless already at
+    /// that `}`.
+    fn recover_impl_item(&mut self) {
+        let mut depth = 0usize;
+        let mut skipped_any = false;
+        loop {
+            match self.token.kind {
+                TokenKind::Eof => return,
+                TokenKind::RBrace if depth == 0 => return,
+                _ if depth == 0 && skipped_any && self.is_item_start() => return,
+                TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => {
+                    depth = depth.saturating_sub(1);
+                }
+                _ => {}
+            }
+            self.bump();
+            skipped_any = true;
+        }
+    }
+
     fn parse_vis(&mut self) -> Visibility {
         if self.eat_noexpect(TokenKind::Keyword(Keyword::Pub)) {
             Visibility::Public(self.prev_token.span)
@@ -170,6 +195,10 @@ impl Parser<'_> {
 
     /// `path`, `path(inner, ...)` or `path = literal`.
     fn parse_meta_item(&mut self) -> PResult<MetaItem> {
+        self.nested(Self::parse_meta_item_unnested)
+    }
+
+    fn parse_meta_item_unnested(&mut self) -> PResult<MetaItem> {
         let lo = self.token.span;
         let path = self.parse_path(PathStyle::Mod)?;
         let kind = if self.eat(TokenKind::LParen) {
@@ -221,8 +250,10 @@ impl Parser<'_> {
                 break;
             }
             if self.eat(TokenKind::LBrace) {
-                self.parse_delimited(TokenKind::RBrace, |this| {
-                    this.parse_use_tree(&segments, trees)
+                self.nested(|this| {
+                    this.parse_delimited(TokenKind::RBrace, |this| {
+                        this.parse_use_tree(&segments, trees)
+                    })
                 })?;
                 return Ok(());
             }
@@ -306,7 +337,16 @@ impl Parser<'_> {
             if self.is_at_end() {
                 return Err(self.unexpected());
             }
-            let item = self.parse_item()?;
+            let item = match self.parse_item() {
+                Ok(item) => item,
+                Err(diag) => {
+                    // Skip the broken function and carry on with the next
+                    // one, so the rest of the block is still parsed.
+                    self.report(diag);
+                    self.recover_impl_item();
+                    continue;
+                }
+            };
             if let ItemKind::Fn(_) = item.kind {
                 items.push(item);
             } else {
