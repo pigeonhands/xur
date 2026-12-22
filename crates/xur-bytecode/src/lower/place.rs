@@ -1,4 +1,5 @@
-//! Places: the targets of compound assignments such as `xs[i].count += 1`.
+//! Places: the targets of assignments such as `xs[i].count = 1` and
+//! `xs[i].count += 1`.
 //!
 //! A place is lowered once into a [`Place`], evaluating the expressions it
 //! contains (a list, an index) into registers. It can then be read and

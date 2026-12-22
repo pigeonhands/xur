@@ -60,3 +60,17 @@ fn compound_assignment_to_a_non_place_is_an_error() {
     fn main() { one() += 1; }"#;
     assert_eq!(run(src).unwrap_err(), "this cannot be assigned to");
 }
+
+#[test]
+fn a_field_of_an_indexed_place_evaluates_the_index_once() {
+    let src = r#"
+        struct Point { x: i64 }
+        fn main() {
+            let points = [Point { x: 1 }, Point { x: 2 }];
+            let calls = [0];
+            let next = || { calls[0] += 1; calls[0] - 1 };
+            points[next()].x = 9;
+            std::io::println("{} {} {}", points[0].x, points[1].x, calls[0]);
+        }"#;
+    assert_eq!(run(src), Ok("9 2 1\n".into()));
+}

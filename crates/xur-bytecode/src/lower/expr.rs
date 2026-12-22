@@ -12,6 +12,7 @@ use xur_ast::{
 use xur_resolve::{DefId, DefKind, NativeTypeId, Res, RtType};
 use xur_span::{Span, Symbol};
 
+use super::place::Place;
 use super::{LoopScope, Lowerer};
 use crate::ir::{
     BlockId, Constant, DefRef, FieldSlot, InstKind, LitElem, RecordFields, Reg, Terminator, TypeArg,
@@ -572,7 +573,6 @@ impl Lowerer<'_> {
         dst
     }
 
-    /// `[items]`, built as a list of `elem`s if that's written for it.
     /// `value` as a field of the written type `ty` holds it: checked, and
     /// converted where the check converts (an integer takes the field's
     /// width). The result is a register of its own, so a variable that
@@ -594,6 +594,7 @@ impl Lowerer<'_> {
         dst
     }
 
+    /// `[items]`, built as a list of `elem`s if that's written for it.
     fn list(&mut self, literals: &[Expr], elem: Option<&RtType>, span: Span) -> Reg {
         let items: Vec<Reg> = literals
             .iter()
@@ -740,9 +741,16 @@ impl Lowerer<'_> {
         result
     }
 
+    /// `place = value`. The value is evaluated first, then the place's own
+    /// sub-expressions, once each.
     fn assign(&mut self, place: &Expr, value: &Expr, span: Span) -> Reg {
         let value = self.expr(value);
-        self.assign_to(place, value, span);
+        match self.lower_place(place) {
+            Place::Invalid { message, span } => {
+                self.error(message, span);
+            }
+            place => self.write_place(&place, value, span),
+        }
         self.unit(span)
     }
 
@@ -756,66 +764,6 @@ impl Lowerer<'_> {
             Some(reg)
         } else {
             None
-        }
-    }
-
-    /// Stores `value` in `place`: a local variable, a field of a place, or
-    /// an element of a list or bytes.
-    fn assign_to(&mut self, place: &Expr, value: Reg, span: Span) {
-        match &place.kind {
-            ExprKind::Path(path) => match self.resolutions.res.get(&path.id) {
-                Some(Res::Local(binding)) if self.locals.contains_key(binding) => {
-                    let dst = self.locals[binding];
-                    self.emit(InstKind::Copy { dst, src: value }, span);
-                }
-                _ => {
-                    self.error("only local variables can be assigned to", place.span);
-                }
-            },
-            // Structs are values: update a copy and store that back. When the
-            // receiver is a local, write in place (dst == base) so the VM can
-            // mutate its `Arc<Adt>` without copying the whole struct; otherwise
-            // (nested fields, temporaries) build a modified copy and store it
-            // back through `assign_to`.
-            ExprKind::Field(base, field) => {
-                let field = field.name;
-                if let Some(local) = self.local_place(base) {
-                    self.emit(
-                        InstKind::SetField {
-                            dst: local,
-                            base: local,
-                            field,
-                            value,
-                            slot: FieldSlot::default(),
-                        },
-                        span,
-                    );
-                } else {
-                    let current = self.expr(base);
-                    let dst = self.new_reg();
-                    self.emit(
-                        InstKind::SetField {
-                            dst,
-                            base: current,
-                            field,
-                            value,
-                            slot: FieldSlot::default(),
-                        },
-                        span,
-                    );
-                    self.assign_to(base, dst, span);
-                }
-            }
-            // Lists and bytes are shared, so they change in place.
-            ExprKind::Index(base, index) => {
-                let base = self.expr(base);
-                let index = self.expr(index);
-                self.emit(InstKind::SetIndex { base, index, value }, span);
-            }
-            ExprKind::Paren(inner) => self.assign_to(inner, value, span),
-            _ => {
-                self.error("this cannot be assigned to", place.span);
-            }
         }
     }
 
