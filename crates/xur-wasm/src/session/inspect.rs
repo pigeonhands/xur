@@ -5,7 +5,6 @@ use std::io;
 use std::sync::Arc;
 
 use xur::ast::NodeIdGen;
-use xur::bytecode::{ItemIndex, ItemRef};
 use xur::errors::{Diag, Level};
 use xur::parser::Lexer;
 use xur::span::SourceMap;
@@ -20,15 +19,7 @@ impl Session {
     pub fn tokens(&self, path: &str) -> Inspection {
         self.with_file(path, |source_map, file| {
             let (tokens, errors) = Lexer::for_file(file).tokenise();
-            let mut text = String::new();
-            for token in &tokens {
-                let position = file.line_col(token.span.start).to_string();
-                let kind = token.kind.to_string();
-                text.push_str(&format!(
-                    "{position:<8} {kind:<10} {}\n",
-                    file.slice(token.span)
-                ));
-            }
+            let text = xur::stages::token_table(file, &tokens);
             let diags: Vec<Diag> = errors.into_iter().map(Diag::from).collect();
             Inspection {
                 text,
@@ -65,28 +56,7 @@ impl Session {
             };
         }
 
-        let items = ItemIndex::new(&program);
-        let root = program.krate.root;
-        let mut defs: Vec<_> = items
-            .iter()
-            .filter_map(|(def, item)| match item {
-                ItemRef::Fn { item, module, .. } if module == root => Some((item.body.span, def)),
-                ItemRef::Const { item, module } if module == root => Some((item.expr.span, def)),
-                _ => None,
-            })
-            .collect();
-        defs.sort_by_key(|(span, _)| span.start);
-        let mut text = String::new();
-        for (_, def) in defs {
-            if let Some((mut function, _)) = xur::bytecode::lower(&program, &items, def) {
-                // The code as the VM runs it.
-                xur::bytecode::fold_copies(&mut function);
-                text.push_str(&format!(
-                    "{}\n",
-                    xur::bytecode::display_function(&function, program.resolutions())
-                ));
-            }
-        }
+        let text = xur::stages::bytecode_listing(&program);
         Inspection { text, diagnostics }
     }
 

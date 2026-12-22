@@ -30,6 +30,14 @@ pub use xur_types as types;
 #[cfg(feature = "vm")]
 pub use xur_vm as vm;
 
+#[cfg(all(
+    feature = "bytecode",
+    feature = "parser",
+    feature = "resolve",
+    feature = "span"
+))]
+pub mod stages;
+
 /// The command-line interface's clap definition, for tools that document it.
 #[cfg(feature = "cli")]
 pub mod cli;

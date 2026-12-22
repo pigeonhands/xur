@@ -4,11 +4,10 @@ use std::io::{self, BufWriter, Write};
 
 use anyhow::Result;
 use xur_ast::NodeIdGen;
-use xur_bytecode::{ItemIndex, ItemRef};
 use xur_errors::Diag;
-use xur_parser::{Lexer, Token};
+use xur_parser::Lexer;
 use xur_resolve::{Crate, Res, Resolutions};
-use xur_span::{SourceFile, SourceMap};
+use xur_span::SourceMap;
 
 use crate::load::{fail_on_errors, load_program};
 use crate::source::ProgramSource;
@@ -35,7 +34,8 @@ fn tokens(source: &ProgramSource) -> Result<()> {
     let (tokens, errors) = Lexer::for_file(&file).tokenise();
 
     let mut out = BufWriter::new(io::stdout().lock());
-    ignore_broken_pipe(write_token_table(&mut out, &file, &tokens))?;
+    let table = xur::stages::token_table(&file, &tokens);
+    ignore_broken_pipe(out.write_all(table.as_bytes()).and_then(|()| out.flush()))?;
 
     let diags: Vec<_> = errors.into_iter().map(Diag::from).collect();
     fail_on_errors(&source_map, &file.name, diags, "lex")
@@ -97,19 +97,6 @@ fn write_resolutions(
     out.flush()
 }
 
-fn write_token_table(
-    out: &mut impl Write,
-    file: &SourceFile,
-    tokens: &[Token<'_>],
-) -> io::Result<()> {
-    for token in tokens {
-        let position = file.line_col(token.span.start).to_string();
-        let kind = token.kind.to_string();
-        writeln!(out, "{position:<8} {kind:<10} {}", file.slice(token.span))?;
-    }
-    out.flush()
-}
-
 /// Treats a closed stdout (e.g. `xur debug tokens f.xur | head`) as success.
 fn ignore_broken_pipe(result: io::Result<()>) -> io::Result<()> {
     match result {
@@ -125,62 +112,8 @@ fn bytecode(source: &ProgramSource) -> Result<()> {
     let root = source.name();
     fail_on_errors(&program.krate.source_map, &root, diags, "compile")?;
 
-    let items = ItemIndex::new(&program);
-    let mut defs: Vec<_> = items
-        .iter()
-        .filter_map(|(def, item)| match item {
-            ItemRef::Fn { item, module, .. } if module == program.krate.root => {
-                Some((item.body.span, def))
-            }
-            ItemRef::Const { item, module } if module == program.krate.root => {
-                Some((item.expr.span, def))
-            }
-            _ => None,
-        })
-        .collect();
-    defs.sort_by_key(|(span, _)| span.start);
-
+    let listing = xur::stages::bytecode_listing(&program);
     let mut out = BufWriter::new(io::stdout().lock());
-    let listings = defs
-        .into_iter()
-        .filter_map(|(_, def)| xur_bytecode::lower(&program, &items, def))
-        // The code as the VM runs it.
-        .map(|(mut function, _)| {
-            xur_bytecode::fold_copies(&mut function);
-            function
-        });
-    let write = |out: &mut BufWriter<_>| -> io::Result<()> {
-        for function in listings {
-            writeln!(
-                out,
-                "{}",
-                xur_bytecode::display_function(&function, program.resolutions())
-            )?;
-        }
-        out.flush()
-    };
-    ignore_broken_pipe(write(&mut out))?;
+    ignore_broken_pipe(out.write_all(listing.as_bytes()).and_then(|()| out.flush()))?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn token_table_rows() {
-        let file = SourceMap::new().add_file("test.xur", "let x =\n  \"hi\";");
-        let (tokens, _) = Lexer::for_file(&file).tokenise();
-        let mut out = Vec::new();
-        write_token_table(&mut out, &file, &tokens).unwrap();
-        assert_eq!(
-            String::from_utf8(out).unwrap(),
-            "1:1      let        let\n\
-             1:5      <ident>    x\n\
-             1:7      =          =\n\
-             2:3      <string>   \"hi\"\n\
-             2:7      ;          ;\n\
-             2:8      <eof>      \n"
-        );
-    }
 }
