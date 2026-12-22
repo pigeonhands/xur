@@ -70,32 +70,44 @@ mod value_types {
         z: f32,
     }
 
-    /// Every argument weighs in, so a misread one shows in the result.
-    #[inline(never)]
-    extern "C" fn teleport(
-        this: i64,
-        pos: Vector3,
-        yaw: f32,
-        a: i32,
-        b: i32,
-        c: i32,
-        d: i32,
-    ) -> f32 {
-        black_box(
-            this as f32
-                + pos.x
-                + pos.y * 10.0
-                + pos.z * 100.0
-                + yaw * 1000.0
-                + (a + b * 2 + c * 3 + d * 4) as f32 * 10000.0,
-        )
+    /// Generates a hook target in which every argument weighs in, so a
+    /// misread one shows in the result. Each test gets its own copy: a hook
+    /// patches the function's code, so tests sharing a target would see each
+    /// other's hooks when they run in parallel. The salt keeps the copies
+    /// distinct, so the linker can't fold them into one address.
+    macro_rules! teleport_target {
+        ($name:ident, $salt:expr) => {
+            #[inline(never)]
+            extern "C" fn $name(
+                this: i64,
+                pos: Vector3,
+                yaw: f32,
+                a: i32,
+                b: i32,
+                c: i32,
+                d: i32,
+            ) -> f32 {
+                black_box(
+                    black_box($salt) * 0.0
+                        + this as f32
+                        + pos.x
+                        + pos.y * 10.0
+                        + pos.z * 100.0
+                        + yaw * 1000.0
+                        + (a + b * 2 + c * 3 + d * 4) as f32 * 10000.0,
+                )
+            }
+        };
     }
+
+    teleport_target!(teleport_for_script_hook, 1.0f32);
+    teleport_target!(teleport_for_rewrite_hook, 2.0f32);
 
     type Teleport = extern "C" fn(i64, Vector3, f32, i32, i32, i32, i32) -> f32;
 
     #[test]
     fn reads_a_struct_by_value_and_returns_a_float() {
-        let target = teleport as *const () as usize;
+        let target = teleport_for_script_hook as *const () as usize;
         let vm = load(&format!(
             r#"
 use std::stub::hooking;
@@ -112,7 +124,7 @@ fn main() {{
 "#
         ));
         run_main(&vm);
-        let call: Teleport = black_box(teleport);
+        let call: Teleport = black_box(teleport_for_script_hook);
         let pos = Vector3 {
             x: 1.0,
             y: 2.0,
@@ -172,13 +184,13 @@ fn main() -> fn(i64, mono::unity::Vector3, f32, i32, i32, i32, i32)
         )
         .unwrap();
         let mut hook = super::super::install(
-            super::super::DeclaredTarget::Address(teleport as *mut u8),
+            super::super::DeclaredTarget::Address(teleport_for_rewrite_hook as *mut u8),
             hook,
         )
         .unwrap();
         unsafe { hook.apply_hook() }.unwrap();
 
-        let call: Teleport = black_box(teleport);
+        let call: Teleport = black_box(teleport_for_rewrite_hook);
         let pos = Vector3 {
             x: 1.0,
             y: 2.0,
