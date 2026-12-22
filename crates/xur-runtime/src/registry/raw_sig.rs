@@ -6,10 +6,9 @@ use facet::Facet;
 use xur_span::SpecialIdent;
 
 use super::builder::{BuiltinBuilder, ModuleBuilder, ReturnHint, TypeBuilder, XurType};
-use super::{Context, Registry};
+use super::{Context, NativeFn};
 use crate::marshal::TypeDesc;
 use crate::{RunResult, Value};
-use xur_resolve::NativeFnId;
 
 /// A raw function's parameters and return type, as documented.
 #[derive(Clone, Default)]
@@ -87,20 +86,33 @@ impl TypeDesc {
     }
 }
 
-impl Registry {
-    pub(super) fn set_raw_sig(&self, id: NativeFnId, sig: RawSig) {
-        // Keep the LSP's inference: an explicit hint, or the shape returned.
-        let hint = match (sig.lsp, &sig.ret) {
+impl RawSig {
+    /// What the LSP infers a call to return: the explicit hint, or else what
+    /// it can read from the documented return type.
+    fn return_hint(&self) -> Option<ReturnHint> {
+        match (self.lsp, &self.ret) {
             (Some(xur), _) => Some(ReturnHint::Xur(xur)),
             (None, Some(TypeDesc::Shape(shape))) => Some(ReturnHint::Shape(shape)),
             (None, Some(TypeDesc::Name(name))) => Some(ReturnHint::Xur(XurType::Named(name, &[]))),
             (None, None) => Some(ReturnHint::Xur(XurType::UNIT)),
             _ => None,
-        };
-        self.with_fn_mut(id, |f| {
-            f.return_hint = hint;
-            f.raw_sig = Some(sig);
-        });
+        }
+    }
+}
+
+impl NativeFn {
+    /// A raw function documented by `sig`, with `param_names` as hovers list
+    /// them (the receiver included, for a method).
+    fn described(
+        name: &str,
+        param_names: Vec<String>,
+        sig: RawSig,
+        call: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
+    ) -> Self {
+        let mut function = NativeFn::new(name, None, param_names, Box::new(call));
+        function.return_hint = sig.return_hint();
+        function.raw_sig = Some(sig);
+        function
     }
 }
 
@@ -113,9 +125,7 @@ impl ModuleBuilder<'_> {
         sig: RawSig,
         f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
     ) -> &mut Self {
-        let id = self.add_raw(name, sig.names(), Box::new(f));
-        self.registry().set_raw_sig(id, sig);
-        self
+        self.add(NativeFn::described(name, sig.names(), sig, f))
     }
 }
 
@@ -131,9 +141,7 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
         let names = std::iter::once(SpecialIdent::SelfValue.as_ref().to_string())
             .chain(sig.names())
             .collect();
-        let id = self.add_raw(name, names, Box::new(f));
-        self.registry().set_raw_sig(id, sig);
-        self
+        self.add_fn(NativeFn::described(name, names, sig, f))
     }
 
     /// A raw associated function, `Type::name(..)`, with its signature.
@@ -143,9 +151,7 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
         sig: RawSig,
         f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
     ) -> &mut Self {
-        let id = self.add_raw(name, sig.names(), Box::new(f));
-        self.registry().set_raw_sig(id, sig);
-        self
+        self.add_fn(NativeFn::described(name, sig.names(), sig, f))
     }
 }
 
@@ -158,8 +164,6 @@ impl BuiltinBuilder<'_> {
         sig: RawSig,
         f: impl Fn(&mut dyn Context, &[Value]) -> RunResult<Value> + Send + Sync + 'static,
     ) -> &mut Self {
-        let id = self.add_raw(name, sig.names(), Box::new(f));
-        self.registry().set_raw_sig(id, sig);
-        self
+        self.add_fn(NativeFn::described(name, sig.names(), sig, f))
     }
 }

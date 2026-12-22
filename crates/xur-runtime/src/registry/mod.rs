@@ -42,7 +42,7 @@ use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use facet::{Facet, Peek, Shape, StructKind, StructType, Type, UserType};
 use xur_resolve::{
-    NativeFnDecl, NativeFnId, NativeModule, NativeTypeDecl, NativeTypeId, NativeVariantDecl,
+    DefId, NativeFnDecl, NativeFnId, NativeModule, NativeTypeDecl, NativeTypeId, NativeVariantDecl,
     NativeVariantKind, macros::MacroExpander,
 };
 
@@ -102,6 +102,28 @@ pub struct NativeFn {
 }
 
 impl NativeFn {
+    /// A function with no return hint or documented signature yet.
+    pub(super) fn new(
+        name: &str,
+        signature: Option<Signature>,
+        param_names: Vec<String>,
+        call: Box<CallFn>,
+    ) -> Self {
+        Self {
+            name: name.to_owned(),
+            signature,
+            return_hint: None,
+            raw_sig: None,
+            param_names,
+            call,
+        }
+    }
+
+    pub(super) fn returning(mut self, return_hint: Option<ReturnHint>) -> Self {
+        self.return_hint = return_hint;
+        self
+    }
+
     pub fn call(&self, cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
         (self.call)(cx, args)
     }
@@ -120,6 +142,17 @@ pub(super) struct NativeType {
     /// Explicit variant declarations for repr enums registered from Rust.
     /// When set, these are used instead of deriving variants from the shape.
     explicit_variants: Option<Vec<NativeVariantDecl>>,
+}
+
+/// What a native function is registered in.
+#[derive(Clone, Copy)]
+pub(super) enum Owner {
+    /// The module at this index.
+    Module(usize),
+    /// A native type, as an associated function or method.
+    Type(NativeTypeId),
+    /// A built-in type, as a method.
+    Builtin(BuiltinType),
 }
 
 /// Fills in a lazy module, the first time a program uses it.
@@ -162,6 +195,10 @@ struct Inner {
     /// What is registered for each shape: its native type and its
     /// conversion. Conversions are for shapes facet cannot see inside.
     by_shape: HashMap<&'static Shape, ShapeEntry>,
+    /// The functions every enum defined in Xur has (`from_str`, `len`,
+    /// `values`), by the enum's definition, so asking again for an enum
+    /// already seen registers nothing.
+    enum_builtins: HashMap<DefId, Vec<NativeFnDecl>>,
 }
 
 /// What the registry knows about one shape. Both are the first registered,
@@ -217,9 +254,14 @@ impl Registry {
         self.inner.read().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Locks the registry for a change. The epoch advances once the lock is
+    /// held: a reader that sees the new epoch can only look things up after
+    /// the change is made, and a lookup cached under the old epoch was read
+    /// before it.
     fn write(&self) -> RwLockWriteGuard<'_, Inner> {
+        let inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         self.epoch.fetch_add(1, Ordering::Release);
-        self.inner.write().unwrap_or_else(PoisonError::into_inner)
+        inner
     }
 
     /// A counter that changes whenever the registry does. A lookup cached at
@@ -357,18 +399,6 @@ impl Registry {
             .iter()
             .enumerate()
             .find_map(|(i, ty)| (ty.name == name).then_some(NativeTypeId(i as u32)))
-    }
-
-    /// full signature, for LSP inlay hints.
-    pub(super) fn set_return_hint(&self, id: NativeFnId, hint: ReturnHint) {
-        self.with_fn_mut(id, |f| f.return_hint = Some(hint));
-    }
-
-    /// Changes a function while it's being registered.
-    pub(super) fn with_fn_mut(&self, id: NativeFnId, change: impl FnOnce(&mut NativeFn)) {
-        let mut inner = self.write();
-        let slot = &mut inner.fns[id.0 as usize];
-        change(Arc::get_mut(slot).expect("changed during registration"));
     }
 
     /// The native type registered for `shape`, if any.
@@ -588,6 +618,7 @@ impl Registry {
         self.read().decl(module)
     }
 
+    /// Adds a function that belongs to no module or type, and describes it.
     pub fn add_fn(
         &self,
         name: &str,
@@ -595,7 +626,25 @@ impl Registry {
         param_names: Vec<String>,
         call: Box<CallFn>,
     ) -> NativeFnDecl {
-        self.write().add_fn(name, signature, param_names, call)
+        self.write()
+            .add_fn(NativeFn::new(name, signature, param_names, call))
+    }
+
+    /// Adds `function`, complete, to `owner`. One step under one lock, so no
+    /// other thread sees the function without its owner, or half described.
+    pub(super) fn register(&self, owner: Owner, function: NativeFn) -> NativeFnId {
+        let mut inner = self.write();
+        let decl = inner.add_fn(function);
+        let id = decl.id;
+        match owner {
+            Owner::Module(module) => inner.modules[module].functions.push(decl),
+            Owner::Type(ty) => inner.add_type_fn(ty, decl),
+            Owner::Builtin(ty) => {
+                let key = (ty, Symbol::intern(&decl.name));
+                inner.builtin_methods.insert(key, id);
+            }
+        }
+        id
     }
 
     fn with_inner<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
@@ -700,26 +749,13 @@ impl Inner {
         module
     }
 
-    fn add_fn(
-        &mut self,
-        name: &str,
-        signature: Option<Signature>,
-        param_names: Vec<String>,
-        call: Box<CallFn>,
-    ) -> NativeFnDecl {
-        let id = NativeFnId(self.fns.len() as u32);
-        self.fns.push(Arc::new(NativeFn {
-            name: name.to_owned(),
-            signature,
-            return_hint: None,
-            raw_sig: None,
-            param_names: param_names.clone(),
-            call,
-        }));
-        NativeFnDecl {
-            name: name.to_owned(),
-            id,
-            param_names,
-        }
+    fn add_fn(&mut self, function: NativeFn) -> NativeFnDecl {
+        let decl = NativeFnDecl {
+            name: function.name.clone(),
+            id: NativeFnId(self.fns.len() as u32),
+            param_names: function.param_names.clone(),
+        };
+        self.fns.push(Arc::new(function));
+        decl
     }
 }

@@ -8,7 +8,7 @@ use xur_resolve::{
     macros::MacroExpander,
 };
 
-use super::{Context, ModuleBuilder, Registry};
+use super::{Context, ModuleBuilder, NativeFn, Registry};
 use crate::{RunResult, RuntimeError, Value};
 
 impl NativeProvider for Registry {
@@ -82,37 +82,36 @@ impl NativeProvider for Registry {
     }
 
     fn register_enum_builtins(&self, enum_def: DefId) -> Vec<NativeFnDecl> {
-        vec![
-            self.add_fn(
-                "from_str",
-                None,
-                vec!["name".into()],
-                Box::new({
-                    let def = enum_def;
-                    move |cx, args| enum_from_str(cx, def, args)
-                }),
-            ),
-            self.add_fn(
-                "len",
-                None,
-                Vec::new(),
-                Box::new({
-                    let def = enum_def;
-                    move |cx, args| enum_len(cx, def, args)
-                }),
-            ),
-            self.add_fn(
-                "values",
-                None,
-                Vec::new(),
-                Box::new({
-                    let def = enum_def;
-                    move |cx, args| enum_values(cx, def, args)
-                }),
-            ),
-        ]
+        if let Some(registered) = self.read().enum_builtins.get(&enum_def) {
+            return registered.clone();
+        }
+        let mut inner = self.write();
+        // Another thread may have registered them since the check above.
+        if let Some(registered) = inner.enum_builtins.get(&enum_def) {
+            return registered.clone();
+        }
+        let builtins: [(&str, &[&str], EnumBuiltin); 3] = [
+            ("from_str", &["name"], enum_from_str),
+            ("len", &[], enum_len),
+            ("values", &[], enum_values),
+        ];
+        let decls: Vec<_> = builtins
+            .into_iter()
+            .map(|(name, params, builtin)| {
+                let params = params.iter().map(|param| (*param).to_owned()).collect();
+                let call = Box::new(move |cx: &mut dyn Context, args: &[Value]| {
+                    builtin(cx, enum_def, args)
+                });
+                inner.add_fn(NativeFn::new(name, None, params, call))
+            })
+            .collect();
+        inner.enum_builtins.insert(enum_def, decls.clone());
+        decls
     }
 }
+
+/// One of the functions every enum has, given the enum it is called for.
+type EnumBuiltin = fn(&mut dyn Context, DefId, &[Value]) -> RunResult<Value>;
 
 fn enum_from_str(cx: &mut dyn Context, enum_def: DefId, args: &[Value]) -> RunResult<Value> {
     let [Value::Str(name)] = args else {

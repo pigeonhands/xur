@@ -2,14 +2,14 @@ use std::collections::HashMap;
 use std::marker::PhantomData;
 
 use facet::{Facet, Shape};
-use xur_resolve::{NativeFnId, NativeTypeId};
-use xur_span::{SpecialIdent, Symbol};
+use xur_resolve::NativeTypeId;
+use xur_span::SpecialIdent;
 
 use super::hooks::TypeHooks;
 use super::into_native::{
     IntoBuiltinMethod, IntoBuiltinMethodMut, IntoNativeFn, IntoNativeMethod, IntoNativeMethodMut,
 };
-use super::{CallFn, Context, NativeType, Registry, Signature};
+use super::{CallFn, Context, NativeFn, NativeType, Owner, Registry, Signature};
 use crate::{BuiltinType, RunResult, Value};
 use xur_resolve::{NativeVariantDecl, NativeVariantKind};
 
@@ -257,18 +257,10 @@ impl ModuleBuilder<'_> {
         self.add_module_fn(name, None, names, Box::new(f), Some(ReturnHint::Xur(ret)))
     }
 
-    pub(super) fn add_raw(
-        &mut self,
-        name: &str,
-        names: Vec<String>,
-        call: Box<CallFn>,
-    ) -> NativeFnId {
-        let decl = self.registry.add_fn(name, None, names, call);
-        let id = decl.id;
-        let module = self.module;
-        self.registry
-            .with_inner(|inner| inner.modules[module].functions.push(decl));
-        id
+    /// Registers `function` in this module.
+    pub(super) fn add(&mut self, function: NativeFn) -> &mut Self {
+        self.registry.register(Owner::Module(self.module), function);
+        self
     }
 
     fn add_module_fn(
@@ -279,14 +271,7 @@ impl ModuleBuilder<'_> {
         call: Box<CallFn>,
         return_hint: Option<ReturnHint>,
     ) -> &mut Self {
-        let decl = self.registry.add_fn(name, signature, names, call);
-        if let Some(hint) = return_hint {
-            self.registry.set_return_hint(decl.id, hint);
-        }
-        let module = self.module;
-        self.registry
-            .with_inner(|inner| inner.modules[module].functions.push(decl));
-        self
+        self.add(NativeFn::new(name, signature, names, call).returning(return_hint))
     }
 
     /// Registers the type with facet shape `shape` as `name` when you have only
@@ -560,18 +545,10 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
         self.registry
     }
 
-    pub(super) fn add_raw(
-        &mut self,
-        name: &str,
-        names: Vec<String>,
-        call: Box<CallFn>,
-    ) -> NativeFnId {
-        let decl = self.registry.add_fn(name, None, names, call);
-        let id = decl.id;
-        let ty = self.ty;
-        self.registry
-            .with_inner(|inner| inner.add_type_fn(ty, decl));
-        id
+    /// Registers `function` for this type.
+    pub(super) fn add_fn(&mut self, function: NativeFn) -> &mut Self {
+        self.registry.register(Owner::Type(self.ty), function);
+        self
     }
 
     fn add(
@@ -582,14 +559,7 @@ impl<T: Facet<'static> + 'static> TypeBuilder<'_, T> {
         call: Box<CallFn>,
         return_hint: Option<ReturnHint>,
     ) -> &mut Self {
-        let decl = self.registry.add_fn(name, signature, param_names, call);
-        if let Some(hint) = return_hint {
-            self.registry.set_return_hint(decl.id, hint);
-        }
-        let ty = self.ty;
-        self.registry
-            .with_inner(|inner| inner.add_type_fn(ty, decl));
-        self
+        self.add_fn(NativeFn::new(name, signature, param_names, call).returning(return_hint))
     }
 }
 
@@ -726,17 +696,10 @@ impl<'r> BuiltinBuilder<'r> {
         self.registry
     }
 
-    pub(super) fn add_raw(
-        &mut self,
-        name: &str,
-        names: Vec<String>,
-        call: Box<CallFn>,
-    ) -> NativeFnId {
-        let decl = self.registry.add_fn(name, None, names, call);
-        let key = (self.ty, Symbol::intern(name));
-        self.registry
-            .with_inner(|inner| inner.builtin_methods.insert(key, decl.id));
-        decl.id
+    /// Registers `function` as a method of this built-in type.
+    pub(super) fn add_fn(&mut self, function: NativeFn) -> &mut Self {
+        self.registry.register(Owner::Builtin(self.ty), function);
+        self
     }
 
     fn add(
@@ -747,14 +710,7 @@ impl<'r> BuiltinBuilder<'r> {
         call: Box<CallFn>,
         return_hint: Option<ReturnHint>,
     ) -> &mut Self {
-        let decl = self.registry.add_fn(name, signature, param_names, call);
-        if let Some(hint) = return_hint {
-            self.registry.set_return_hint(decl.id, hint);
-        }
-        let key = (self.ty, Symbol::intern(name));
-        self.registry
-            .with_inner(|inner| inner.builtin_methods.insert(key, decl.id));
-        self
+        self.add_fn(NativeFn::new(name, signature, param_names, call).returning(return_hint))
     }
 }
 

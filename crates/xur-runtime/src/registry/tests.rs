@@ -625,3 +625,67 @@ fn a_method_that_changes_its_receiver_refuses_a_copy_built_from_a_record() {
         "expected `Point`, found integer"
     );
 }
+
+#[test]
+fn an_enums_functions_are_registered_once() {
+    use xur_resolve::NativeProvider;
+    let registry = registry();
+    let first = registry.register_enum_builtins(xur_resolve::DefId::from_u32(7));
+    let (count, epoch) = (registry.function_count(), registry.epoch());
+    let again = registry.register_enum_builtins(xur_resolve::DefId::from_u32(7));
+    assert_eq!(registry.function_count(), count);
+    assert_eq!(registry.epoch(), epoch);
+    let ids = |decls: &[NativeFnDecl]| {
+        decls
+            .iter()
+            .map(|d| (d.name.clone(), d.id))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&first), ids(&again));
+    // Another enum gets its own.
+    let other = registry.register_enum_builtins(xur_resolve::DefId::from_u32(8));
+    assert_eq!(registry.function_count(), count + other.len());
+    assert_ne!(ids(&first), ids(&other));
+}
+
+#[test]
+fn the_epoch_changes_only_once_a_change_can_be_seen() {
+    let registry = std::sync::Arc::new(registry());
+    let before = registry.epoch();
+    let reading = registry.read();
+    let writer = {
+        let registry = std::sync::Arc::clone(&registry);
+        std::thread::spawn(move || {
+            registry.module("late").function("answer", || 42i64);
+        })
+    };
+    // The writer is waiting for this reader. Until it gets in, nothing a
+    // reader can see has changed, so a lookup cached now must stay valid.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(registry.epoch(), before);
+    drop(reading);
+    writer.join().unwrap();
+    assert_ne!(registry.epoch(), before);
+}
+
+#[test]
+fn a_function_is_complete_when_it_is_first_handed_out() {
+    let registry = registry();
+    registry.module("geo").raw_function_sig(
+        "origin",
+        RawSig::new().returns(TypeDesc::of::<Point>()),
+        |cx, _| crate::convert::into_value(cx, Point { x: 0.0, y: 0.0 }),
+    );
+    // Holding a function doesn't get in the way of registering more.
+    let held = registry.function(fn_id(&registry, "geo::origin"));
+    assert!(held.raw_sig.is_some());
+    assert!(matches!(held.return_hint, Some(ReturnHint::Shape(_))));
+    registry
+        .module("geo")
+        .raw_function_returns_xur("nothing", XurType::UNIT, |_, _| Ok(Value::Unit));
+    let nothing = registry.function(fn_id(&registry, "geo::nothing"));
+    assert!(matches!(
+        nothing.return_hint,
+        Some(ReturnHint::Xur(XurType::Unit))
+    ));
+}

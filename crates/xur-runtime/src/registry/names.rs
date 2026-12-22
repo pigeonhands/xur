@@ -171,7 +171,7 @@ impl Registry {
         }
     }
 
-    /// Sets the return-type hint on a raw function registered without a
+    /// How an element type in a return-type hint is named.
     fn elem_hint_name(&self, hint: ElemHint) -> String {
         match hint {
             ElemHint::Shape(s) => self.shape_xur_name(s),
