@@ -356,13 +356,10 @@ fn hook_bytes() -> Result<str> {
     ]))
 }
 
-// A place in a module, found when the hook is made: where a byte pattern
-// matches, moved on by offsets and by following a call.
+// A place in a loaded module: where a byte pattern matches.
 fn pattern_not_found() -> Result<str> {
-    let nowhere = hooking::at_pattern("libc.so.6", "de ad be ef 00 11 22 33 44 55 66 77 88 99 aa bb")
-        .offset(9).follow_call();
-    match nowhere.hook(|x: i64| None) {
-        Ok(_) => Ok("a pattern that is nowhere was hooked"),
+    match hooking::at_pattern("libc.so.6", "de ad be ef 00 11 22 33 44 55 66 77 88 99 aa bb") {
+        Ok(target) => Ok(fmt::format("a pattern that is nowhere was found: {}", target)),
         Err(error) => {
             let said = fmt::format("{}", error);
             Ok(first([

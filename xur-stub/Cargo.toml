@@ -24,6 +24,7 @@ hao-godot = { workspace = true, optional = true }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 hooking = { workspace = true, optional = true, features = ["native"] }
+stubbing = { version = "0.1.1", optional = true }
 hao-runtime = { workspace = true, optional = true }
 hao-mono-unity = { version = "0.0.2", optional = true }
 unrealkit = { workspace = true, optional = true }
@@ -67,7 +68,7 @@ init = ["dep:ctor"]
 # Cranelift JIT for script code, on by default. When on, every JIT decision
 # (compiled / left interpreted) is logged to the stub log.
 jit = ["xur-vm/jit"]
-hooking = ["dep:hooking", "xur-re-asm"]
+hooking = ["dep:hooking", "dep:stubbing", "xur-re-asm"]
 hao-runtime = ["dep:hao-runtime", "dep:hao", "hooking"]
 # Embedded-Mono runtime binding (`std::stub::mono`), for Unity games that use
 # Mono rather than IL2CPP (e.g. Risk of Rain 2).

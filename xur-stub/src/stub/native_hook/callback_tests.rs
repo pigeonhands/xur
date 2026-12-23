@@ -433,7 +433,8 @@ fn per_call_cost_of_a_callback_hook() {
 /// them when the method has no signature in metadata.
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 mod from_a_method_pointer {
-    use super::super::declared::{DeclaredHook, DeclaredTarget, InstalledHook, Mode, install};
+    use super::super::code_address;
+    use super::super::declared::{DeclaredHook, InstalledHook, Mode, install};
     use super::super::registers;
     use super::super::test_scripts::{callback_from_main, load};
     use std::hint::black_box;
@@ -445,7 +446,7 @@ mod from_a_method_pointer {
     impl Applied {
         fn new(target: *mut u8, callback: XurCallback, mode: Mode) -> Result<Self, String> {
             let hook = DeclaredHook::from_callback(callback, mode)?;
-            let mut hook = install(DeclaredTarget::Address(target), hook)?;
+            let mut hook = install(code_address(target).unwrap(), hook)?;
             // SAFETY: each test's callback takes its target's arguments.
             unsafe { hook.apply_hook() }.map_err(|e| e.to_string())?;
             Ok(Self(hook))

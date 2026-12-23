@@ -195,25 +195,32 @@ with a declared signature, as for
 with a declared signature, as for
 .BR create_as() .
 .TP
-.B at_pattern(module: str, pattern: str) -> Target
-A target found when the hook is made: where
+.B at_pattern(module: str, pattern: str) -> Result<Target, HookError>
+The first place
 .I pattern
-matches in the code of the loaded
+matches in the code of
 .I module
 .RB ( \(dq\(dq
 for the main program). The pattern is hex bytes separated by spaces, with
 .B ??
 for any byte:
 .BR "\(dq48 8b ?? ?? e8\(dq" .
+The module is searched at once, so it must be loaded by then. Fails with
+.BR HookError::CreateFailed ,
+naming the pattern and the module, if the module isn't loaded or the pattern
+matches nowhere in it.
 See TARGET METHODS.
 .TP
-.B at_offset(module: str, offset: i64) -> Target
-A target
+.B at_offset(module: str, offset: i64) -> Result<Target, HookError>
+The place
 .I offset
-bytes from the base of the loaded
+bytes from the base of
 .I module
 .RB ( \(dq\(dq
-for the main program): a function found once in a disassembler.
+for the main program): a function found once in a disassembler. The module
+must be loaded by then. Fails with
+.BR HookError::CreateFailed ,
+naming the offset and the module, if it isn't or isn't that long.
 .TP
 .B import_slot(module: str, imported_from: str, symbol: str, detour: i64) -> Result<Hook, HookError>
 A hook on
@@ -348,8 +355,14 @@ HOOKS AND EXCEPTIONS.
 .SH TARGET METHODS
 A
 .B Target
-is a place in a module, resolved when a hook is made on it. A failure names
-the module, the pattern or offset, and the moves made from it.
+is the address of code found in a module. It is only the address: it doesn't
+keep the module loaded, and one the module is loaded at again later is
+another. A failure to hook it names the address.
+.PP
+.nf
+hooking::at_pattern("game.so", "48 89 5c 24 ?? e8 ?? ?? ?? ??")?
+    .offset(5).follow_call()?.hook(detour)?.apply()?;
+.fi
 .TP
 .B offset(bytes: i64) -> Target
 The target moved by
@@ -357,14 +370,15 @@ The target moved by
 (negative to move back): to the start of a function a pattern matched
 inside, or on to an instruction to follow.
 .TP
-.B follow_call() -> Target
+.B follow_call() -> Result<Target, HookError>
 Where the
 .B call
 (or
 .BR jmp )
 with a 32-bit relative operand at the target goes: for a pattern that matches
-a call site, the function called. At most four calls are followed for one
-target.
+a call site, the function called. What the instruction is isn't looked at, but
+one that can't be read fails with
+.BR HookError::CreateFailed .
 .TP
 .B hook(detour: Detour) -> Result<Hook, HookError>
 A hook on the target, as

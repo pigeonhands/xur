@@ -184,7 +184,7 @@ fn main() -> fn(i64, mono::unity::Vector3, f32, i32, i32, i32, i32)
         )
         .unwrap();
         let mut hook = super::super::install(
-            super::super::DeclaredTarget::Address(teleport_for_rewrite_hook as *mut u8),
+            super::super::super::code_address(teleport_for_rewrite_hook as *mut u8).unwrap(),
             hook,
         )
         .unwrap();
@@ -256,9 +256,9 @@ fn main() -> fn() -> f64 {{
 
 #[cfg(feature = "hao-runtime")]
 mod entered_from_managed_code {
-    use super::super::super::EnteredFrom;
     use super::super::super::test_scripts::{callback_from_main, load};
-    use super::super::{DeclaredHook, DeclaredTarget, Mode, install};
+    use super::super::super::{EnteredFrom, code_address};
+    use super::super::{DeclaredHook, Mode, install};
     use hooking::native::CallConv;
     use std::hint::black_box;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -299,7 +299,7 @@ mod entered_from_managed_code {
         .unwrap()
         .entered_from(EnteredFrom::CoreClrManaged);
         let target = managed_stand_in as *const () as *mut u8;
-        let mut hook = install(DeclaredTarget::Address(target), hook).unwrap();
+        let mut hook = install(code_address(target).unwrap(), hook).unwrap();
         // SAFETY: the hook's signature is `managed_stand_in`'s.
         unsafe { hook.apply_hook() }.unwrap();
 

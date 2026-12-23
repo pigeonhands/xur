@@ -16,20 +16,19 @@
 //! argument is in one, and is a native hook, on the callback's word, when
 //! one isn't.
 
-use std::ffi::{CStr, c_void};
+use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
 use hooking::native::{CallConv, DataModel, Signature, Type, Value};
-use hooking::{NativeCall, NativeHook, NativeOutcome};
+use hooking::{HookTarget, NativeCall, NativeHook, NativeOutcome};
 use xur_resolve::{FloatKind, IntKind, PrimTy, RtType};
 use xur_runtime::convert::ConvertCx;
 use xur_runtime::{FloatValue, IntValue, Value as XurValue, XurCallback};
 
 use super::EnteredFrom;
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-use super::applied::HookFailure;
-use super::applied::{self, AlreadyHooked};
+use super::applied::{self, HookFailure};
 use super::value_types::{self, ValueType};
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 use crate::stub::managed::hooked_original;
@@ -744,28 +743,6 @@ pub(super) fn returned(ret: &Param, cx: &dyn ConvertCx, result: XurValue) -> Opt
     }
 }
 
-/// Where a declared hook goes: an address, an exported symbol, or a place
-/// found in a module.
-pub(crate) enum DeclaredTarget<'a> {
-    Address(*mut u8),
-    Symbol {
-        module: Option<&'a CStr>,
-        symbol: &'a CStr,
-    },
-    Place(&'a super::place::Place),
-}
-
-impl DeclaredTarget<'_> {
-    /// An error if this is an address a hook is applied at. A symbol or a
-    /// place is an address once a hook on it is made: see to that then.
-    pub(crate) fn check_free(&self) -> Result<(), AlreadyHooked> {
-        match self {
-            DeclaredTarget::Address(address) => applied::check_free(*address as usize),
-            DeclaredTarget::Symbol { .. } | DeclaredTarget::Place(_) => Ok(()),
-        }
-    }
-}
-
 /// An installed hook, by how it reads each call.
 pub(crate) enum InstalledHook {
     /// Through the hooked function's whole native signature.
@@ -852,23 +829,16 @@ impl std::ops::DerefMut for InstalledHook {
     }
 }
 
-/// Installs `hook` at `target`. The returned hook owns it; it must be
+/// Installs `hook` on `target`. The returned hook owns it; it must be
 /// applied, and kept alive (or leaked, to keep it for good).
 pub(crate) fn install(
-    target: DeclaredTarget<'_>,
+    target: impl Into<HookTarget>,
     #[cfg_attr(not(any(feature = "hao-runtime", feature = "mono")), allow(unused_mut))]
     mut hook: DeclaredHook,
 ) -> Result<InstalledHook, String> {
     #[cfg(any(feature = "hao-runtime", feature = "mono"))]
     hook.prepare_for_objects()?;
-    let builder = match target {
-        DeclaredTarget::Address(address) => hooking::HookBuilder::at(super::code_address(address)?)
-            .with_writer(super::hook_writer()),
-        DeclaredTarget::Symbol { module, symbol } => {
-            hooking::HookBuilder::symbol(module, symbol).with_writer(super::hook_writer())
-        }
-        DeclaredTarget::Place(place) => place.builder()?,
-    };
+    let builder = hooking::HookBuilder::at(target).with_writer(super::hook_writer());
     let ret = match &hook.ret {
         Returned::Declared(ret) => {
             // A function whose arguments and return are all in registers is
@@ -970,7 +940,7 @@ pub(crate) fn hook_method(
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 pub(crate) fn apply(method: *mut u8, hook: DeclaredHook) -> Result<InstalledHook, HookFailure> {
     applied::check_free(method as usize)?;
-    let mut hook = install(DeclaredTarget::Address(method), hook)?;
+    let mut hook = install(super::code_address(method)?, hook)?;
     let (patch, original) = (hook.patch_bytes().to_vec(), hook.original_bytes().to_vec());
     // SAFETY: the hook's signature is the method's: declared, from its
     // metadata, or the callback's own, which the script vouches for.

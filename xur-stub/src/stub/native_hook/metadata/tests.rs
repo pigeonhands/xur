@@ -191,7 +191,8 @@ fn an_overload_needs_its_parameter_count() {
 mod hooks {
     use std::hint::black_box;
 
-    use super::super::super::declared::{DeclaredHook, DeclaredTarget, Mode, install};
+    use super::super::super::code_address;
+    use super::super::super::declared::{DeclaredHook, Mode, install};
     use super::super::super::test_scripts::{callback_from_main, load, run_main};
     use super::*;
     use hooking::native::{CallConv, Signature};
@@ -246,7 +247,7 @@ fn main() -> fn(i64, mono::unity::Vector3, f32, i64, i64, i64, i64) -> Option<f3
         );
         let hook = DeclaredHook::from_signature(callback_from_main(&vm), Mode::Detour, &signature)
             .unwrap();
-        let mut hook = install(DeclaredTarget::Address(teleport as *mut u8), hook).unwrap();
+        let mut hook = install(code_address(teleport as *mut u8).unwrap(), hook).unwrap();
         unsafe { hook.apply_hook() }.unwrap();
 
         let call: extern "C" fn(usize, Vector3, f32, i32, i32, i32, i32) -> f32 =
@@ -315,7 +316,7 @@ fn main() -> (fn(i64, i64) -> Option<i64>, fn() -> (i64, i64)) {
             let [callback, seen] = [0, 1]
                 .map(|index| XurCallback::from_value(&handle, &closures[index]).unwrap());
             let hook = DeclaredHook::from_signature(callback, Mode::Detour, &signature).unwrap();
-            let mut hook = install(DeclaredTarget::Address($target as *mut u8), hook).unwrap();
+            let mut hook = install(code_address($target as *mut u8).unwrap(), hook).unwrap();
             // SAFETY: the hook's signature is the target's.
             unsafe { hook.apply_hook() }.unwrap();
 
@@ -410,7 +411,7 @@ fn main() -> fn(i64, f32, u32) -> Option<f32> {
         );
         let hook = DeclaredHook::from_signature(callback_from_main(&vm), Mode::Detour, &signature)
             .unwrap();
-        let mut hook = install(DeclaredTarget::Address(heal as *mut u8), hook).unwrap();
+        let mut hook = install(code_address(heal as *mut u8).unwrap(), hook).unwrap();
         unsafe { hook.apply_hook() }.unwrap();
         let call: extern "C" fn(usize, f32, Mask) -> f32 = black_box(heal);
         assert_eq!(call(1, 2.0, Mask { bits: 7 }), 2.5);

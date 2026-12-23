@@ -31,11 +31,11 @@
 //! hook.apply()?;
 //! ```
 
-use std::ffi::{CString, c_void};
-use std::ptr::NonNull;
+use std::ffi::CString;
 use std::sync::Mutex;
 
 use facet::Facet;
+use hooking::HookTarget;
 use hooking::native::CallConv;
 use xur_runtime::marshal::Raise;
 use xur_runtime::{OneOf, OptionalArg, Registry, RuntimeError, XurCallback, one_of};
@@ -43,7 +43,7 @@ use xur_std::native::{Builder, FnSig, Func, builder_at_addr, func_at_addr};
 
 use super::native_hook;
 use super::native_hook::applied::{self, AlreadyHooked, HookFailure};
-use super::native_hook::declared::{DeclaredHook, DeclaredTarget, InstalledHook, Mode};
+use super::native_hook::declared::{DeclaredHook, InstalledHook, Mode};
 
 mod places;
 mod slots;
@@ -252,19 +252,37 @@ one_of! {
     }
 }
 
-/// Creates a hook with `detour`: a plain detour to an address through
-/// `to_address`, or a hook running a xur function, for a function of the
-/// signature the function's own types describe, on `target`.
-fn create_hook(
-    detour: Detour,
-    to_address: impl FnOnce(NonNull<c_void>) -> Result<hooking::Hook<'static>, String>,
-    target: DeclaredTarget<'_>,
-) -> Result<XurHook, HookError> {
-    target.check_free()?;
+impl HookError {
+    /// This error, saying it is of `what`: a failure to make a hook doesn't
+    /// itself name what was to be hooked.
+    fn naming(self, what: &str) -> Self {
+        match self {
+            HookError::CreateFailed(why) => HookError::CreateFailed(format!("{what}: {why}")),
+            other => other,
+        }
+    }
+}
+
+/// Creates a hook on `target` with `detour`: a plain detour to an address,
+/// or a hook running a xur function, for a function of the signature the
+/// function's own types describe.
+fn create_hook(detour: Detour, target: HookTarget) -> Result<XurHook, HookError> {
+    applied::check_free(target.address())?;
     let hook = match detour {
-        Detour::Address(address) => native_hook::code_address(address as *mut u8)
-            .and_then(to_address)
-            .map(HeldHook::Detour),
+        Detour::Address(address) => {
+            native_hook::code_address(address as *mut u8).and_then(|detour| {
+                // SAFETY: the script vouches that the target is the start of
+                // a function and that the detour address is one of the same
+                // signature.
+                unsafe {
+                    hooking::HookBuilder::at(target)
+                        .with_writer(native_hook::hook_writer())
+                        .detour_raw(detour)
+                }
+                .map(HeldHook::Detour)
+                .map_err(|e| e.to_string())
+            })
+        }
         Detour::Function(callback) => DeclaredHook::from_callback(callback, Mode::Detour)
             .and_then(|hook| native_hook::declared::install(target, hook))
             .map(HeldHook::Function),
@@ -272,15 +290,15 @@ fn create_hook(
     hook.map_err(HookError::CreateFailed)?.on_a_free_target()
 }
 
-/// Creates a native hook at `target`, running `detour` for a function of the
+/// Creates a native hook on `target`, running `detour` for a function of the
 /// declared `signature`, called with `conv` (the platform's by default).
 fn declared_hook(
-    target: DeclaredTarget<'_>,
+    target: HookTarget,
     signature: FnSig,
     detour: XurCallback,
     conv: Option<CallConv>,
 ) -> Result<XurHook, HookError> {
-    target.check_free()?;
+    applied::check_free(target.address())?;
     let hook = DeclaredHook::new(
         detour,
         Mode::Detour,
@@ -297,40 +315,29 @@ fn c_string(text: &str) -> Result<CString, HookError> {
     CString::new(text).map_err(|e| HookError::CreateFailed(e.to_string()))
 }
 
-/// Hooks the exported `symbol`, in `module` or (when `None`) any loaded one.
-fn hook_symbol(module: Option<&str>, symbol: &str, detour: Detour) -> Result<XurHook, HookError> {
-    let name = match module {
-        Some(module) => format!("{module}!{symbol}"),
-        None => symbol.to_owned(),
-    };
-    let module = module.map(c_string).transpose()?;
-    let symbol = c_string(symbol)?;
-    let hook = create_hook(
-        detour,
-        |address| {
-            // SAFETY: the script vouches that the symbol names a function
-            // and that the detour address is one of the same signature.
-            unsafe {
-                hooking::HookBuilder::symbol(module.as_deref(), &symbol)
-                    .with_writer(native_hook::hook_writer())
-                    .detour_raw(address)
-            }
-            .map_err(|e| e.to_string())
-        },
-        DeclaredTarget::Symbol {
-            module: module.as_deref(),
-            symbol: &symbol,
-        },
-    );
-    hook.map_err(|e| name_symbol(&name, e))
+/// The function at `address`, to hook.
+fn address_target(address: usize) -> Result<HookTarget, HookError> {
+    native_hook::code_address(address as *mut u8)
+        .map(HookTarget::from)
+        .map_err(HookError::CreateFailed)
 }
 
-/// `error`, naming the symbol `name`: the lookup's own error doesn't.
-fn name_symbol(name: &str, error: HookError) -> HookError {
-    match error {
-        HookError::CreateFailed(why) => HookError::CreateFailed(format!("{name}: {why}")),
-        other => other,
-    }
+/// Makes a hook on the exported `symbol`, in `module` or (when `None`) any
+/// loaded one, with `hook`. An error names the symbol.
+fn hook_symbol(
+    module: Option<&str>,
+    symbol: &str,
+    hook: impl FnOnce(HookTarget) -> Result<XurHook, HookError>,
+) -> Result<XurHook, HookError> {
+    let target = || {
+        let module = module.map(c_string).transpose()?;
+        HookTarget::symbol(module.as_deref(), &c_string(symbol)?)
+            .map_err(|e| HookError::CreateFailed(e.to_string()))
+    };
+    target().and_then(hook).map_err(|error| match module {
+        Some(module) => error.naming(&format!("{module}!{symbol}")),
+        None => error.naming(symbol),
+    })
 }
 
 pub(crate) fn register(registry: &Registry) {
@@ -349,22 +356,7 @@ pub(crate) fn register(registry: &Registry) {
             "create",
             &["target", "detour"],
             |target: usize, detour: OneOf<Detour>| -> Result<XurHook, HookError> {
-                create_hook(
-                    detour.0,
-                    |address| {
-                        let target = native_hook::code_address(target as *mut u8)?;
-                        // SAFETY: the script vouches that `target` is the
-                        // start of a function and that the detour address
-                        // is one of the same signature.
-                        unsafe {
-                            hooking::HookBuilder::at(target)
-                                .with_writer(native_hook::hook_writer())
-                                .detour_raw(address)
-                        }
-                        .map_err(|e| e.to_string())
-                    },
-                    DeclaredTarget::Address(target as *mut u8),
-                )
+                create_hook(detour.0, address_target(target)?)
             },
         );
 
@@ -372,7 +364,7 @@ pub(crate) fn register(registry: &Registry) {
             "by_name",
             &["symbol", "detour"],
             |symbol: String, detour: OneOf<Detour>| -> Result<XurHook, HookError> {
-                hook_symbol(None, &symbol, detour.0)
+                hook_symbol(None, &symbol, |target| create_hook(detour.0, target))
             },
         );
 
@@ -380,7 +372,9 @@ pub(crate) fn register(registry: &Registry) {
             "in_module",
             &["module", "symbol", "detour"],
             |module: String, symbol: String, detour: OneOf<Detour>| -> Result<XurHook, HookError> {
-                hook_symbol(Some(&module), &symbol, detour.0)
+                hook_symbol(Some(&module), &symbol, |target| {
+                    create_hook(detour.0, target)
+                })
             },
         );
 
@@ -396,12 +390,7 @@ pub(crate) fn register(registry: &Registry) {
              conv: OptionalArg<CallConv>,
              signature: FnSig|
              -> Result<XurHook, HookError> {
-                declared_hook(
-                    DeclaredTarget::Address(target as *mut u8),
-                    signature,
-                    detour,
-                    conv.0,
-                )
+                declared_hook(address_target(target)?, signature, detour, conv.0)
             },
         );
 
@@ -413,13 +402,9 @@ pub(crate) fn register(registry: &Registry) {
              conv: OptionalArg<CallConv>,
              signature: FnSig|
              -> Result<XurHook, HookError> {
-                let symbol_name = c_string(&symbol)?;
-                let target = DeclaredTarget::Symbol {
-                    module: None,
-                    symbol: &symbol_name,
-                };
-                declared_hook(target, signature, detour, conv.0)
-                    .map_err(|e| name_symbol(&symbol, e))
+                hook_symbol(None, &symbol, |target| {
+                    declared_hook(target, signature, detour, conv.0)
+                })
             },
         );
 
@@ -432,14 +417,9 @@ pub(crate) fn register(registry: &Registry) {
              conv: OptionalArg<CallConv>,
              signature: FnSig|
              -> Result<XurHook, HookError> {
-                let module_name = c_string(&module)?;
-                let symbol_name = c_string(&symbol)?;
-                let target = DeclaredTarget::Symbol {
-                    module: Some(&module_name),
-                    symbol: &symbol_name,
-                };
-                declared_hook(target, signature, detour, conv.0)
-                    .map_err(|e| name_symbol(&format!("{module}!{symbol}"), e))
+                hook_symbol(Some(&module), &symbol, |target| {
+                    declared_hook(target, signature, detour, conv.0)
+                })
             },
         );
 
@@ -792,7 +772,7 @@ fn main() -> (i64, i64, i64, bool, bool, bool) {{
 use std::stub::hooking;
 
 fn main() -> fn() {{
-    let hook = hooking::at_offset("", {offset})
+    let hook = hooking::at_offset("", {offset}).unwrap()
         .hook_as::<fn(i64) -> i64>(|value| if value == 7 {{ Some(70) }} else {{ None }})
         .unwrap();
     hook.apply().unwrap();
@@ -816,9 +796,8 @@ use std::fmt;
 use std::stub::hooking;
 
 fn main() -> str {
-    let nowhere = hooking::at_pattern("", "de ad be ef 00 11 22 33 44 55 66 77 88 99 aa bb cc dd fe ed");
-    match nowhere.offset(4).follow_call().hook(|value: i64| None) {
-        Ok(_) => "hooked",
+    match hooking::at_pattern("", "de ad be ef 00 11 22 33 44 55 66 77 88 99 aa bb cc dd fe ed") {
+        Ok(_) => "found",
         Err(error) => fmt::format("{}", error),
     }
 }
@@ -829,7 +808,46 @@ fn main() -> str {
         };
         assert!(error.contains("de ad be ef"), "{error}");
         assert!(error.contains("the main program"), "{error}");
-        assert!(error.contains("moved by 4, call followed"), "{error}");
+    }
+
+    #[test]
+    fn what_a_target_is_made_from_is_named_when_there_is_none() {
+        let vm = load(
+            r#"
+use std::fmt;
+use std::stub::hooking;
+
+fn why(target: Result<hooking::Target, hooking::HookError>) -> str {
+    match target {
+        Ok(target) => fmt::format("found {}", target),
+        Err(error) => fmt::format("{}", error),
+    }
+}
+
+fn main() -> str {
+    let start = hooking::at_offset("", 0).unwrap();
+    // No address is readable this far below a module.
+    let nothing = start.offset(-0x7fff_ffff_ffff_0000);
+    fmt::format("{}\n{}\n{}\n{}",
+        why(hooking::at_offset("", 0x7fff_ffff_ffff)),
+        why(hooking::at_offset("no_such_module", 16)),
+        why(hooking::at_pattern("", "4 bytes")),
+        why(nothing.follow_call()))
+}
+"#,
+        );
+        let errors = super::native_hook::test_scripts::run_main_text(&vm);
+        let errors: Vec<&str> = errors.lines().collect();
+        for (error, named) in errors.iter().zip([
+            &["offset 0x7fffffffffff", "the main program"][..],
+            &["offset 0x10", "no_such_module"],
+            &["4 bytes", "the main program"],
+            &["no call to follow", "can't be read"],
+        ]) {
+            for named in named {
+                assert!(error.contains(named), "{error}: no {named}");
+            }
+        }
     }
 
     #[test]
@@ -859,8 +877,8 @@ fn main() -> str {
 use std::stub::hooking;
 
 fn main() -> hooking::Hook {{
-    let hook = hooking::at_pattern("", "{pattern}")
-        .offset({back}).follow_call()
+    let hook = hooking::at_pattern("", "{pattern}").unwrap()
+        .offset({back}).follow_call().unwrap()
         .hook(|value: i64| if value == 9 {{ Some(90) }} else {{ None }})
         .unwrap();
     hook.apply().unwrap();
