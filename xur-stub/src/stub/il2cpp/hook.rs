@@ -29,6 +29,7 @@ use crate::stub::native_hook::declared::{Conversion, InstalledHook, Param};
 #[cfg(target_arch = "x86_64")]
 use crate::stub::native_hook::original_under_hook;
 use crate::stub::native_hook::registers;
+use crate::stub::native_hook::set_after_the_original;
 use crate::stub::native_hook::value_types;
 
 /// What every call of one hooked method has in common, made once when the
@@ -377,8 +378,12 @@ impl HookCall {
     }
 
     /// Records that the callback replaced argument `index` with `value`.
+    /// Raises once the original has run, which is never run again.
     fn set_arg(&self, index: usize, value: Value) -> Result<(), RuntimeError> {
         self.while_live(|state| {
+            if state.returned.is_some() {
+                return Err(set_after_the_original());
+            }
             state.modified.push((index, value));
             Ok(())
         })

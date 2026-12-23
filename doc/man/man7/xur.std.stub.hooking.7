@@ -302,7 +302,9 @@ The number of arguments.
 .B set_arg(index: i64, value: any) -> ()
 Replace argument
 .IR index .
-Raises for a value that is not of the argument's declared type.
+Raises for a value that is not of the argument's declared type, and once the
+callback has run the original: the original has the arguments it was given,
+and what is set then would reach nothing.
 .TP
 .B original(...args: any) -> any
 Run the original with

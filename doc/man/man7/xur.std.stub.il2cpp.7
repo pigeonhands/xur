@@ -260,7 +260,9 @@ an integer argument also takes a bool, a float (truncated) or an
 argument an integer address, and a struct argument
 .B bytes
 of exactly its size. A value of another kind is logged, and the argument
-left as it was.
+left as it was. Raises after
+.BR call() :
+the original has run with the arguments as they were, and does not run again.
 .TP
 .B signature() -> str
 The hooked method's signature string.

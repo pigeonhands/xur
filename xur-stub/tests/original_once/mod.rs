@@ -655,6 +655,13 @@ const CASES: &[Case] = &[
         "Short",
         "kept.set(Some(call)); let tried = call.try_original_unchanged(); None",
     ),
+    // The original has run, so an argument can't be replaced any more: the
+    // callback fails there, and what became of the original stands.
+    once(
+        "argument_set_after",
+        "Short",
+        "let tried = call.try_original_unchanged(); call.set_arg(1, 5); Some(-9)",
+    ),
     // Only the last run counts; the first one's exception is freed.
     Case {
         throwing: Ends::Returns(6.0 + 2.0 * 2.0),

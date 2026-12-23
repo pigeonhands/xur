@@ -110,6 +110,41 @@ fn the_callback_runs_the_original_and_it_is_not_run_again() {
 }
 
 #[inline(never)]
+extern "C" fn negated(a: i64) -> i64 {
+    black_box(-a)
+}
+
+#[test]
+fn an_argument_replaced_after_the_original_ran_is_an_error_that_says_so() {
+    let vm = hooked(
+        negated as *const () as usize,
+        "fn(i64) -> i64",
+        "|call: hooking::Call| { \
+             if call.arg(0) == 1 { call.original_unchanged(); call.set_arg(0, 9); return Some(500); } \
+             call.original(2); \
+             std::thread::spawn(|| call.set_arg(0, 9)); \
+             std::thread::sleep(300); \
+             Some(call.arg(0)) }",
+    );
+    let (errors, raised) = std::sync::mpsc::channel();
+    vm.set_unjoined_thread_errors(Box::new(move |error| {
+        let _ = errors.send(error.to_owned());
+    }));
+    let call: extern "C" fn(i64) -> i64 = black_box(negated);
+    // The callback fails: what the original returned is the call's result.
+    assert_eq!(call(1), -1);
+    // The argument is what it was.
+    assert_eq!(call(3), 3);
+    let error = raised
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    assert!(
+        error.starts_with("`set_arg` after the original has run"),
+        "{error}"
+    );
+}
+
+#[inline(never)]
 extern "C" fn scale(a: f64, b: f32, c: i32) -> f64 {
     black_box(a * f64::from(b) + f64::from(c))
 }

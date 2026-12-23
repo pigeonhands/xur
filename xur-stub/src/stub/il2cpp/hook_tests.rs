@@ -756,6 +756,46 @@ fn main() -> _ {
 }
 
 #[inline(never)]
+extern "C" fn replaced_late(_this: usize, seed: i32, _method: *const u8) -> i32 {
+    black_box(seed % 10)
+}
+
+#[test]
+fn an_argument_replaced_after_the_original_ran_is_an_error_that_says_so() {
+    let (vm, hook) = hook(
+        replaced_late as *mut u8,
+        &LOOT_ROLL,
+        r#"
+fn main() -> _ {
+    |ctx| {
+        ctx.call();
+        if ctx.arg("seed") == 21 { ctx.set_arg("seed", 5); return Some(-1); }
+        std::thread::spawn(|| ctx.set_arg("seed", 5));
+        std::thread::sleep(300);
+        Some(50)
+    }
+}
+"#,
+    );
+    let (errors, raised) = std::sync::mpsc::channel();
+    vm.set_unjoined_thread_errors(Box::new(move |error| {
+        let _ = errors.send(error.to_owned());
+    }));
+    let call: extern "C" fn(usize, i32, *const u8) -> i32 = black_box(replaced_late);
+    // The callback fails: what the original returned is the call's result.
+    assert_eq!(call(1, 21, METHOD_INFO), 1);
+    assert_eq!(call(1, 22, METHOD_INFO), 50);
+    let error = raised
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    assert!(
+        error.starts_with("`set_arg` after the original has run"),
+        "{error}"
+    );
+    hook.remove();
+}
+
+#[inline(never)]
 extern "C" fn speed(this: usize, _method: *const u8) -> f32 {
     black_box(this as f32 + 0.5)
 }

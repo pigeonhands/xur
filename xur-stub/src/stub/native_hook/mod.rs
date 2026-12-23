@@ -117,6 +117,15 @@ pub(crate) fn hook_writer() -> hooking::HookWriter<'static> {
     hooking::HookWriter::in_place()
 }
 
+/// The error of a callback that replaces an argument of a call whose
+/// original it has already run: nothing would be called with it.
+pub(crate) fn set_after_the_original() -> xur_runtime::RuntimeError {
+    xur_runtime::RuntimeError::new(
+        "`set_arg` after the original has run for this call: \
+         an argument has to be replaced before the original runs",
+    )
+}
+
 /// `address` as a hook's target or detour, which can't be null.
 pub(crate) fn code_address(address: *mut u8) -> Result<NonNull<c_void>, String> {
     NonNull::new(address.cast::<c_void>()).ok_or_else(|| "null address".to_owned())

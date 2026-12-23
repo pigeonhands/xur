@@ -24,6 +24,9 @@
 //! Where no helper can make the call, asking for it is an error before
 //! anything runs, and [installing](warn_if_refused) the hook says so.
 //!
+//! Once the callback has run the original, `set_arg` raises: the original
+//! doesn't run again by itself, so the argument would reach nothing.
+//!
 //! The argument values are the script's to keep; the call itself is only
 //! usable until the hook returns, and raises after.
 
@@ -275,6 +278,9 @@ impl HookedCall {
             )));
         }
         self.while_live(|state, _| {
+            if state.ended.is_some() {
+                return Err(super::set_after_the_original());
+            }
             state.current[index] = value.clone();
             state.changed = true;
             Ok(())
