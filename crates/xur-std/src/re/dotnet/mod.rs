@@ -41,6 +41,7 @@ mod deob;
 mod emitter;
 mod entry_edit;
 mod entry_parts;
+mod foreign_import;
 #[cfg(feature = "re-dotnet-il2cpp")]
 pub(super) mod il2cpp;
 mod members;
@@ -276,6 +277,7 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     module::register(dotnet);
     module_more::register(dotnet);
     write_options::register(dotnet);
+    foreign_import::register(dotnet);
     assembly_refs::register(dotnet);
     type_edit::register(dotnet);
     entry_edit::register(dotnet);

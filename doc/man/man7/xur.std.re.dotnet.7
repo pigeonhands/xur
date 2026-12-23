@@ -805,6 +805,25 @@ A token for a field, ready for
 .BR ldsfld :
 of a named type, or of one already referenced.
 .TP
+.B import_foreign_type(ty: AnyType, source: Module) -> Result<BaseTypeRef, str>
+Import a type that belongs to
+.I source
+(another loaded module) so it can be referenced here, returning a reference to
+it.
+.TP
+.B import_foreign_signature(signature: TypeSigDef, source: Module) -> Result<TypeSigDef, str>
+Import a type signature of
+.IR source
+(every type it names), returning the equivalent signature in this module.
+.TP
+.B import_foreign_method(method: MethodEntry, source: Module) -> Result<MemberToken, str>
+.TQ
+.B import_foreign_field(field: FieldEntry, source: Module) -> Result<MemberToken, str>
+A token for a method or field defined in
+.IR source .
+Each of the foreign imports locks both modules and rejects a module importing
+from itself.
+.TP
 .B load_all_bodies() -> Result<i64, str>
 Read every IL method body still unread (for a module loaded with
 .BR skip_method_bodies ),
