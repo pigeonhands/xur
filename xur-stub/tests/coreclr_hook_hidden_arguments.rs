@@ -47,6 +47,9 @@ const CHILD_VARIABLE: &str = "XUR_HIDDEN_ARGUMENTS_CHILD";
 /// call's target is entered at, and the call gives `x * scale + offset`.
 struct Call {
     name: &'static str,
+    /// The hook's: the method's own, or for a generic one, whose signature
+    /// the runtime doesn't give, enough for the registers it can take.
+    parameters: &'static str,
     caller: &'static str,
     code: &'static str,
     scale: i64,
@@ -56,6 +59,7 @@ struct Call {
 const CALLS: &[Call] = &[
     Call {
         name: "interface",
+        parameters: "square: i64, x: i32",
         caller: "ThroughInterface",
         code: "SidesCode",
         scale: 1,
@@ -63,6 +67,7 @@ const CALLS: &[Call] = &[
     },
     Call {
         name: "generic method",
+        parameters: "hidden: i64, o: i64, x: i64",
         caller: "ThroughGeneric",
         code: "EchoCode",
         scale: 1,
@@ -70,6 +75,7 @@ const CALLS: &[Call] = &[
     },
     Call {
         name: "generic method through a function pointer",
+        parameters: "o: i64, x: i64, unused: i64",
         caller: "ThroughGenericPointer",
         code: "EchoCode",
         scale: 1,
@@ -77,6 +83,7 @@ const CALLS: &[Call] = &[
     },
     Call {
         name: "generic class",
+        parameters: "this: i64, o: i64, x: i64",
         caller: "ThroughGenericClass",
         code: "CheckCode",
         scale: 1,
@@ -84,6 +91,7 @@ const CALLS: &[Call] = &[
     },
     Call {
         name: "static delegate",
+        parameters: "x: i32",
         caller: "ThroughDelegate",
         code: "TwiceCode",
         scale: 2,
@@ -91,6 +99,7 @@ const CALLS: &[Call] = &[
     },
     Call {
         name: "instance delegate",
+        parameters: "square: i64, x: i32",
         caller: "ThroughInstanceDelegate",
         code: "ThriceCode",
         scale: 3,
@@ -357,12 +366,13 @@ fn script(addresses: &[usize]) -> String {
     let mut lines = String::new();
     for (index, (call, address)) in CALLS.iter().zip(addresses).enumerate() {
         let (caller, scale, offset) = (call.caller, call.scale, call.offset);
+        let parameters = call.parameters;
         // Calls that end at one address share its hook.
         let first = addresses.iter().position(|other| other == address).unwrap();
         if first == index {
             hooks.push_str(&format!(
                 "    let hits_{index} = cell::new(0);\n    \
-                 hooking::create({address}, |a: i64, b: i64, c: i64| {{ \
+                 hooking::create({address}, |{parameters}| {{ \
                  hits_{index}.set(hits_{index}.get() + 1); None }}).unwrap().apply().unwrap();\n"
             ));
         }

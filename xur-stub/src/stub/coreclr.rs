@@ -121,8 +121,9 @@ impl MethodPointer for MethodPtr {
     }
 }
 
-/// How a method of the attached runtime enters a hook's detour: a CoreCLR
-/// method is JIT-compiled code that jumps to the detour in cooperative mode.
+/// How a method of the attached runtime enters a hook's detour that it jumps
+/// to directly: a CoreCLR method is JIT-compiled code, in cooperative mode.
+/// (Most jump to a [managed detour](native_hook) instead.)
 pub(crate) fn entered_from_a_method() -> native_hook::EnteredFrom {
     match managed::runtime().map(hao_runtime::Runtime::backend) {
         Ok(hao_runtime::Backend::CoreClr) => native_hook::EnteredFrom::CoreClrManaged,

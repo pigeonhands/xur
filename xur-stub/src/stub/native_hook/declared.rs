@@ -220,23 +220,6 @@ impl Param {
         native: &Type,
         declared: Option<&RtType>,
     ) -> Result<Self, String> {
-        // A struct of one integer has a xur type only as that integer.
-        let as_integer = match declared {
-            None | Some(RtType::Any) => None,
-            Some(_) => struct_of_one_integer(native),
-        };
-        let is_integer = matches!(
-            as_integer.as_ref().unwrap_or(native),
-            Type::I8
-                | Type::I16
-                | Type::I32
-                | Type::I64
-                | Type::U8
-                | Type::U16
-                | Type::U32
-                | Type::U64
-                | Type::Pointer
-        );
         let conversion = match declared {
             None | Some(RtType::Any) => match native {
                 Type::Void => Conversion::Unit,
@@ -251,34 +234,48 @@ impl Param {
                         ));
                     }
                 },
-                _ if is_integer => Conversion::Int,
+                _ if is_integer(native) => Conversion::Int,
                 _ => return Err(format!("`{native:?}` has no xur type")),
             },
             Some(declared) => {
-                let param = Param::from_declared(cx, declared)?;
-                let compatible = match param.conversion {
-                    Conversion::Unit => *native == Type::Void,
-                    Conversion::Int | Conversion::Bool | Conversion::Pointer => is_integer,
-                    Conversion::Float => matches!(native, Type::F32 | Type::F64),
-                    // The value type reads and writes the argument's bytes.
-                    Conversion::Value(_) => param.native.size() == native.size(),
-                    Conversion::Opaque => false,
-                    #[cfg(feature = "il2cpp-runtime")]
-                    Conversion::Bytes => false,
-                };
-                if !compatible {
-                    return Err(format!(
-                        "it is `{native:?}` in the method's signature, not a `{declared}`"
-                    ));
-                }
-                param.conversion
+                return Param::from_declared(cx, declared)?
+                    .passed_as(native)
+                    .ok_or_else(|| {
+                        format!("it is `{native:?}` in the method's signature, not a `{declared}`")
+                    });
             }
         };
-        let native = match (conversion, as_integer) {
+        Ok(Self {
+            native: native.clone(),
+            conversion,
+        })
+    }
+
+    /// This param for a value the method passes as `native`, if its type is
+    /// one a value of `native` converts to.
+    fn passed_as(&self, native: &Type) -> Option<Self> {
+        // A struct of one integer has a xur type only as that integer.
+        let as_integer = struct_of_one_integer(native);
+        let compatible = match self.conversion {
+            Conversion::Unit => *native == Type::Void,
+            Conversion::Int | Conversion::Bool | Conversion::Pointer => {
+                is_integer(as_integer.as_ref().unwrap_or(native))
+            }
+            Conversion::Float => matches!(native, Type::F32 | Type::F64),
+            // The value type reads and writes the argument's bytes.
+            Conversion::Value(_) => self.native.size() == native.size(),
+            Conversion::Opaque => false,
+            #[cfg(feature = "il2cpp-runtime")]
+            Conversion::Bytes => false,
+        };
+        let native = match (self.conversion, as_integer) {
             (Conversion::Int | Conversion::Bool | Conversion::Pointer, Some(integer)) => integer,
             (_, _) => native.clone(),
         };
-        Ok(Self { native, conversion })
+        compatible.then_some(Self {
+            native,
+            conversion: self.conversion,
+        })
     }
 
     /// The param for a value of the native type `native` a script can do
@@ -291,6 +288,22 @@ impl Param {
             conversion: Conversion::Opaque,
         })
     }
+}
+
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+fn is_integer(native: &Type) -> bool {
+    matches!(
+        native,
+        Type::I8
+            | Type::I16
+            | Type::I32
+            | Type::I64
+            | Type::U8
+            | Type::U16
+            | Type::U32
+            | Type::U64
+            | Type::Pointer
+    )
 }
 
 /// The integer a struct of nothing else is passed as: managed code passes
@@ -601,6 +614,64 @@ impl DeclaredHook {
         })
     }
 
+    /// [`shape_of_calls`](Self::shape_of_calls) for a method hooked through a
+    /// [managed detour](super::managed_detour), which calls the original
+    /// itself.
+    #[cfg(all(feature = "hao-runtime", target_arch = "x86_64"))]
+    pub(super) fn shape_of_managed_calls(&self, ret: &Param) -> Arc<super::call_object::Shape> {
+        Arc::new(super::call_object::Shape {
+            managed: None,
+            address: self.address,
+            params: self.params.clone(),
+            ret: ret.clone(),
+        })
+    }
+
+    /// Gives each param and the return the type the runtime passes it as,
+    /// which `signature` is, and gives the return's. Fails, naming the
+    /// parameter, when the hook's type isn't one for it.
+    #[cfg(all(feature = "hao-runtime", target_arch = "x86_64"))]
+    fn passed_as_in(&mut self, signature: &Signature) -> Result<Param, String> {
+        if self.params.len() != signature.args().len() {
+            return Err(format!(
+                "the method takes {} arguments (`this` counts as the first of an instance \
+                 method's), the hook {}",
+                signature.args().len(),
+                self.params.len()
+            ));
+        }
+        let mismatch = |native: &Type, param: &Param| {
+            format!(
+                "it is `{native:?}` in the method's signature, not `{:?}`",
+                param.native
+            )
+        };
+        for (index, (param, native)) in self.params.iter_mut().zip(signature.args()).enumerate() {
+            // One from the runtime's signature already.
+            if param.native != *native {
+                *param = param
+                    .passed_as(native)
+                    .ok_or_else(|| format!("parameter {index}: {}", mismatch(native, param)))?;
+            }
+        }
+        let native = signature.ret();
+        match &self.ret {
+            Returned::Declared(ret) if ret.native == *native => Ok(ret.clone()),
+            Returned::Declared(ret) => ret
+                .passed_as(native)
+                .ok_or_else(|| format!("return type: {}", mismatch(native, ret))),
+            Returned::SaidByCallback(said) => {
+                let ret = match said {
+                    Some(said) if !matches!(said.conversion, Conversion::Unit) => said
+                        .passed_as(native)
+                        .ok_or_else(|| format!("return type: {}", mismatch(native, said)))?,
+                    Some(_) | None => Param::known_or_opaque(self.callback.cx(), native),
+                };
+                Ok(ret)
+            }
+        }
+    }
+
     /// Whether this entry of the hook is a callback's call of the original,
     /// made by a hook beneath this one, to be let through to it. (This
     /// hook's own callback calls none: one that does takes the call, and
@@ -729,24 +800,25 @@ impl DeclaredHook {
 /// The return value, of type `ret`, a detour's `Option` result asks for:
 /// `None` (and a value not of the return type) runs the original.
 pub(super) fn returned(ret: &Param, cx: &dyn ConvertCx, result: XurValue) -> Option<Value> {
+    let native = ret.to_native(cx, &overriding(cx, result)?);
+    if native.is_none() {
+        crate::log_error(format_args!(
+            "hook callback returned a value not of the declared return type"
+        ));
+    }
+    native
+}
+
+/// The value a detour's `Option` result gives for the function's: that of
+/// `Some`.
+pub(super) fn overriding(cx: &dyn ConvertCx, result: XurValue) -> Option<XurValue> {
     let XurValue::Adt(adt) = result else {
         return None;
     };
     if adt.ctor != cx.lang().some {
         return None;
     }
-    match adt.fields.first() {
-        Some(value) => {
-            let native = ret.to_native(cx, value);
-            if native.is_none() {
-                crate::log_error(format_args!(
-                    "hook callback returned a value not of the declared return type"
-                ));
-            }
-            native
-        }
-        None => None,
-    }
+    adt.fields.first().cloned()
 }
 
 /// An installed hook, by how it reads each call.
@@ -757,6 +829,10 @@ pub(crate) enum InstalledHook {
     /// return type nobody stated.
     #[cfg(target_arch = "x86_64")]
     Registers(hooking::SavedRegisterHook<'static>),
+    /// Through a managed method made for the hook: the hook of a method
+    /// CoreCLR compiled.
+    #[cfg(all(feature = "hao-runtime", target_arch = "x86_64"))]
+    Managed(hooking::Hook<'static>),
 }
 
 impl InstalledHook {
@@ -766,6 +842,8 @@ impl InstalledHook {
             InstalledHook::Native(hook) => Box::new(hook),
             #[cfg(target_arch = "x86_64")]
             InstalledHook::Registers(hook) => Box::new(hook),
+            #[cfg(all(feature = "hao-runtime", target_arch = "x86_64"))]
+            InstalledHook::Managed(hook) => Box::new(hook),
         }
     }
 }
@@ -778,6 +856,8 @@ impl std::ops::Deref for InstalledHook {
             InstalledHook::Native(hook) => hook,
             #[cfg(target_arch = "x86_64")]
             InstalledHook::Registers(hook) => hook,
+            #[cfg(all(feature = "hao-runtime", target_arch = "x86_64"))]
+            InstalledHook::Managed(hook) => hook,
         }
     }
 }
@@ -788,6 +868,8 @@ impl std::ops::DerefMut for InstalledHook {
             InstalledHook::Native(hook) => hook,
             #[cfg(target_arch = "x86_64")]
             InstalledHook::Registers(hook) => hook,
+            #[cfg(all(feature = "hao-runtime", target_arch = "x86_64"))]
+            InstalledHook::Managed(hook) => hook,
         }
     }
 }
@@ -804,6 +886,21 @@ pub(crate) fn install(
     {
         hook.address = target.address();
         hook.prepare_for_objects()?;
+    }
+    #[cfg(all(feature = "hao-runtime", target_arch = "x86_64"))]
+    match super::managed_detour::signature_at(hook.address) {
+        Some(Ok(signature)) => {
+            let ret = hook.passed_as_in(&signature)?;
+            return super::managed_detour::install(target, hook, ret).map(InstalledHook::Managed);
+        }
+        Some(Err(why)) => {
+            let what = match hook.method {
+                Some(method) => format!("`{method}`"),
+                None => format!("the method at {:#x}", hook.address),
+            };
+            super::managed_detour::warn_of_unseen_frames(&what, &why);
+        }
+        None => {}
     }
     let builder = hooking::HookBuilder::at(target).with_writer(super::hook_writer());
     let ret = match &hook.ret {

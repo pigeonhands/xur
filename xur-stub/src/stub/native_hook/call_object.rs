@@ -13,7 +13,7 @@
 //! stack. One the callback runs is beneath the detour's frames, which a
 //! managed runtime can't take an exception across; so for a hook on managed
 //! code the call is made through the runtime's catching helper (see
-//! [`hooked_original`](crate::stub::managed::hooked_original)), and the
+//! [`hooked_original`]), and the
 //! callback gets the exception as a script error, or as a value from
 //! `try_original` and `try_original_unchanged`. What the callback then
 //! returns decides the call as ever: `Some(v)` returns `v`, and the
@@ -161,9 +161,17 @@ pub(super) fn takes_call(callback: &XurCallback) -> bool {
     callback.cx().registry().type_of_shape(XurCall::SHAPE) == Some(*id)
 }
 
+/// A running call, by what its hook's detour is.
+#[derive(Clone, Copy)]
+enum LiveCall {
+    Native(*const NativeCall<'static>),
+    #[cfg(all(feature = "hao-runtime", target_arch = "x86_64"))]
+    Managed(*mut hao_runtime::hook::HookedCall<'static>),
+}
+
 struct State {
     /// The call, until its dispatch returns.
-    live: Option<*const NativeCall<'static>>,
+    live: Option<LiveCall>,
     /// The arguments as they now are.
     current: Vec<XurValue>,
     /// Whether `set_arg` replaced one.
@@ -223,10 +231,11 @@ impl HookedCall {
     }
 
     /// Runs `action` on the call's state while the call is running, or
-    /// raises if its hook has returned.
+    /// raises if its hook has returned. The call is there for as long as
+    /// `action` runs: its dispatch waits for the state before it returns.
     fn while_live<T, E: From<RuntimeError>>(
         &self,
-        action: impl FnOnce(&mut State, &NativeCall<'_>) -> Result<T, E>,
+        action: impl FnOnce(&mut State, LiveCall) -> Result<T, E>,
     ) -> Result<T, E> {
         let mut state = xur_runtime::lock(&self.state);
         let Some(live) = state.live else {
@@ -235,9 +244,7 @@ impl HookedCall {
             )
             .into());
         };
-        // SAFETY: the call is live, so its dispatch is still running, and
-        // the mutex keeps it from returning meanwhile.
-        action(&mut state, unsafe { &*live })
+        action(&mut state, live)
     }
 
     /// `values` as the arguments of the function `call` is a call of, or
@@ -252,11 +259,7 @@ impl HookedCall {
         let _ = call;
         let params = &self.shape.params;
         if values.len() != params.len() {
-            return Err(RuntimeError::new(format!(
-                "the function takes {} arguments, not {}",
-                params.len(),
-                values.len()
-            )));
+            return Err(wrong_count(params, values));
         }
         params
             .iter()
@@ -310,7 +313,17 @@ impl HookedCall {
 
     /// Runs the original with `values`, and gives what it returned.
     fn original(&self, cx: &dyn ConvertCx, values: &[XurValue]) -> Result<XurValue, OriginalError> {
-        self.while_live(|state, call| {
+        self.while_live(|state, live| {
+            let call = match live {
+                // SAFETY: the call is live, so its dispatch is still running,
+                // and the mutex keeps it from returning meanwhile.
+                LiveCall::Native(call) => unsafe { &*call },
+                #[cfg(all(feature = "hao-runtime", target_arch = "x86_64"))]
+                // SAFETY: as above, and the mutex makes this the only use.
+                LiveCall::Managed(call) => {
+                    return self.original_of_managed(state, cx, unsafe { &mut *call }, values);
+                }
+            };
             let natives = self.natives(cx, call, values)?;
             // An earlier run no longer counts: an exception it ended in is
             // freed here.
@@ -347,6 +360,36 @@ impl HookedCall {
             .route
             .call(cx, code, values, natives, &self.shape.params)
             .map_err(RuntimeError::new)?;
+        self.note_end(state, cx, ended)
+    }
+
+    /// Runs the original from a [managed detour](super::managed_detour).
+    #[cfg(all(feature = "hao-runtime", target_arch = "x86_64"))]
+    fn original_of_managed(
+        &self,
+        state: &mut State,
+        cx: &dyn ConvertCx,
+        call: &mut hao_runtime::hook::HookedCall<'_>,
+        values: &[XurValue],
+    ) -> Result<XurValue, OriginalError> {
+        let Shape { params, ret, .. } = &*self.shape;
+        if values.len() != params.len() {
+            return Err(wrong_count(params, values).into());
+        }
+        state.ended = None;
+        let ended = super::managed_detour::run_original(params, ret, cx, call, values)
+            .map_err(RuntimeError::new)?;
+        self.note_end(state, cx, ended)
+    }
+
+    /// Keeps how the original ended, and gives what it returned.
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    fn note_end(
+        &self,
+        state: &mut State,
+        cx: &dyn ConvertCx,
+        ended: Ended,
+    ) -> Result<XurValue, OriginalError> {
         let (native, value) = match ended {
             Ended::Threw(caught) => {
                 let error = OriginalError::Threw {
@@ -391,6 +434,15 @@ impl HookedCall {
             }
         })
     }
+}
+
+/// The error of a call of the original with too many or too few `values`.
+fn wrong_count(params: &[Param], values: &[XurValue]) -> RuntimeError {
+    RuntimeError::new(format!(
+        "the function takes {} arguments, not {}",
+        params.len(),
+        values.len()
+    ))
 }
 
 /// The original's own end of a call whose callback gave none, if the
@@ -453,32 +505,11 @@ pub(super) fn dispatch(
         .enumerate()
         .map(|(index, param)| param.to_xur(cx, &args.value(index)))
         .collect();
-    let hooked = Arc::new(HookedCall {
-        shape: shape.clone(),
-        state: Mutex::new(State {
-            // The lifetime is erased: the pointer is used only while
-            // `live` is set, which ends before this function returns.
-            live: Some(std::ptr::from_ref(call).cast()),
-            current: entry.clone(),
-            changed: false,
-            ended: None,
-        }),
-        entry,
-    });
-    let result = {
-        let _ended = EndOnDrop(&hooked);
-        match into_value(cx, XurCall(hooked.clone())) {
-            Ok(value) => callback.call(&[value]),
-            Err(error) => Err(error),
-        }
-    };
-    let overridden = match result {
-        Ok(result) => super::declared::returned(&shape.ret, cx, result),
-        Err(error) => {
-            crate::log_error(format_args!("hook callback error: {}", error.message()));
-            None
-        }
-    };
+    // The lifetime is erased: the pointer is used only while the call is
+    // live, which ends before this function returns.
+    let live = LiveCall::Native(std::ptr::from_ref(call).cast());
+    let (hooked, result) = run_callback(shape, callback, live, entry);
+    let overridden = result.and_then(|result| super::declared::returned(&shape.ret, cx, result));
     // Taken out of the call, which the script may keep. An exception the
     // callback answered for is freed with it, outside the call's lock.
     let ended = xur_runtime::lock(&hooked.state).ended.take();
@@ -507,6 +538,83 @@ pub(super) fn dispatch(
         })
         .collect();
     NativeOutcome::ResumeWith(rewritten)
+}
+
+/// Runs `callback` for the running call `live` with the arguments `entry`,
+/// and gives the call and the callback's result; a failure is logged.
+fn run_callback(
+    shape: &Arc<Shape>,
+    callback: &XurCallback,
+    live: LiveCall,
+    entry: Vec<XurValue>,
+) -> (Arc<HookedCall>, Option<XurValue>) {
+    let hooked = Arc::new(HookedCall {
+        shape: shape.clone(),
+        state: Mutex::new(State {
+            live: Some(live),
+            current: entry.clone(),
+            changed: false,
+            ended: None,
+        }),
+        entry,
+    });
+    let result = {
+        let _ended = EndOnDrop(&hooked);
+        match into_value(callback.cx(), XurCall(hooked.clone())) {
+            Ok(value) => callback.call(&[value]),
+            Err(error) => Err(error),
+        }
+    };
+    let result = result
+        .inspect_err(|error| {
+            crate::log_error(format_args!("hook callback error: {}", error.message()));
+        })
+        .ok();
+    (hooked, result)
+}
+
+/// [`dispatch`] for a call of a method hooked through a
+/// [managed detour](super::managed_detour).
+#[cfg(all(feature = "hao-runtime", target_arch = "x86_64"))]
+pub(super) fn dispatch_managed(
+    shape: &Arc<Shape>,
+    callback: &XurCallback,
+    call: &mut hao_runtime::hook::HookedCall<'_>,
+) -> hao_runtime::hook::CallOutcome {
+    use super::managed_detour;
+    use hao_runtime::hook::CallOutcome;
+
+    let cx = callback.cx();
+    let entry = managed_detour::arguments(&shape.params, cx, call);
+    // As in `dispatch`.
+    let live = LiveCall::Managed(std::ptr::from_mut(call).cast());
+    let (hooked, result) = run_callback(shape, callback, live, entry);
+    let overridden = result
+        .and_then(|result| super::declared::overriding(cx, result))
+        .and_then(|value| managed_detour::returning(&shape.ret, cx, call, &value));
+    let ended = xur_runtime::lock(&hooked.state).ended.take();
+    if let Some(outcome) = overridden {
+        return outcome;
+    }
+    match ended {
+        // The detour still has it.
+        Some(OriginalEnd::Returned { .. }) => return CallOutcome::ReturnOriginal,
+        Some(OriginalEnd::Threw(caught)) => return CallOutcome::Throw(caught),
+        None => {}
+    }
+    let mut state = xur_runtime::lock(&hooked.state);
+    if state.changed {
+        let current = std::mem::take(&mut state.current);
+        for (index, (param, value)) in shape.params.iter().zip(&current).enumerate() {
+            if hooked.entry[index] == *value {
+                continue;
+            }
+            if let Err(why) = managed_detour::set_argument(param, cx, call, index, value) {
+                crate::log_error(format_args!("hook: {why}; it stays the caller's"));
+            }
+        }
+    }
+    CallOutcome::Resume
 }
 
 /// Registers `try_original` and `try_original_unchanged`: the original's

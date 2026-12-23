@@ -499,6 +499,9 @@ pub(crate) fn register(registry: &Registry) {
                     Ok(g) => g.hook.original_function().as_ptr() as usize,
                     Err(_) => return Raise(Err(RuntimeError::new("hook lock poisoned"))),
                 };
+                if let Err(why) = native_hook::check_native_call_of(addr) {
+                    return Raise(Err(RuntimeError::new(why)));
+                }
                 native_hook::warn_if_managed_original(addr);
                 Raise(func_at_addr(addr, &sig.params, &sig.ret).map_err(RuntimeError::new))
             },
@@ -510,6 +513,7 @@ pub(crate) fn register(registry: &Registry) {
                     let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
                     guard.hook.original_function().as_ptr() as usize
                 };
+                native_hook::check_native_call_of(addr).map_err(HookError::CreateFailed)?;
                 Ok(builder_at_addr(addr))
             },
         );

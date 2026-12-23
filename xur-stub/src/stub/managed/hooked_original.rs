@@ -167,7 +167,7 @@ pub(crate) fn rethrown(caught: CaughtException, ret: &Param) -> NativeOutcome {
 
 /// The handle of a frontend's object value: `None` for a null object, and
 /// for a value that is none.
-fn handle_of(value: &XurValue) -> Option<SharedObjectHandle> {
+pub(crate) fn handle_of(value: &XurValue) -> Option<SharedObjectHandle> {
     let XurValue::Native(native) = value else {
         return None;
     };
@@ -190,7 +190,11 @@ fn handle_of(value: &XurValue) -> Option<SharedObjectHandle> {
 const NO_OBJECTS: &str = "this build has no objects of the attached runtime";
 
 /// The object in `handle` as one of the frontend for `backend`.
-fn object(cx: &dyn ConvertCx, backend: Backend, handle: ObjectHandle) -> Result<XurValue, String> {
+pub(crate) fn object(
+    cx: &dyn ConvertCx,
+    backend: Backend,
+    handle: ObjectHandle,
+) -> Result<XurValue, String> {
     let value = match backend {
         #[cfg(feature = "hao-runtime")]
         Backend::CoreClr => {

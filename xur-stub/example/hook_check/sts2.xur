@@ -427,14 +427,9 @@ fn call_original_in_hook(rt: coreclr::Runtime) -> Result<str> {
     let score = rt.method(assembly(), score_utility(), "GetScoreForElitesKilled")?;
     let before = score.call(4);
     let code = compiled(score, "ScoreUtility.GetScoreForElitesKilled")?;
-    let original = cell::new(None);
-    let hook = hooking::create(code.address(), |elites: i32| -> Option<i32> {
-        match original.get() {
-            Some(run) => Some(run.call(elites) + 1000),
-            None => None,
-        }
+    let hook = hooking::create(code.address(), |call: hooking::Call| {
+        Some(call.original_unchanged() + 1000)
     })?;
-    original.set(Some(hook.original_fn::<fn(i32) -> i32>()));
     hook.apply()?;
     report::hooked("07_call_original_in_hook", "ScoreUtility.GetScoreForElitesKilled", hook);
     let during = score.call(4);

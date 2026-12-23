@@ -137,6 +137,14 @@ fn main() -> fn() -> str {
     // further stubs: one call follows them all.
     let detoured = ops("Detoured").resolve_jit_body().unwrap();
     if !detoured.looks_jitted() { std::panic("resolve_jit_body stopped at a stub"); }
+    // A float where the method takes an integer.
+    match hooking::create_as::<fn(coreclr::ManagedObject, f64) -> i64>(
+        detoured.address(),
+        |_seen, _x| None,
+    ) {
+        Ok(_) => std::panic("a signature the method doesn't have was taken"),
+        Err(why) => if !std::fmt::format("{}", why).contains("parameter 1") { std::panic("{}", why); },
+    }
     let hook = hooking::create_as::<fn(coreclr::ManagedObject, i64) -> i64>(
         detoured.address(),
         |seen, x| {

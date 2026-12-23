@@ -10,7 +10,9 @@ pub(crate) enum EnteredFrom {
     /// JIT-compiled CoreCLR code, which jumps to the detour with no GC
     /// transition. The thread is in cooperative mode, so the runtime's calls
     /// made from the detour must take their direct path: entering one of
-    /// its `[UnmanagedCallersOnly]` helpers from here ends the process.
+    /// its `[UnmanagedCallersOnly]` helpers from here ends the process. Only
+    /// for a method the runtime gives no signature for: any other jumps to a
+    /// managed detour, and its callback is run like native code.
     #[cfg(feature = "hao-runtime")]
     CoreClrManaged,
 }

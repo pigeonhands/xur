@@ -5,9 +5,8 @@
 //! registers) the exception reaches the managed caller that catches it, as
 //! it does with no hook. So it does under a hook whose callback runs the
 //! original through its `Call`, which catches the exception and throws it
-//! again. Under a hook that calls the original's address from inside its
-//! detour the detour's native frames are between the two, the runtime can't
-//! take the exception across them, and the process dies.
+//! again. Calling the original as a native function, which could do neither,
+//! is refused.
 //!
 //! Each kind of hook runs in a process of its own (this test binary, run
 //! again for the one test that hosts the runtime). Passes without running
@@ -434,17 +433,16 @@ fn an_exception_of_the_original_crosses_a_hook_that_resumes_it() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
-/// The limit of a hook that calls the original from native code: the hook
-/// works until the original throws, and then the runtime ends the process.
+/// The original can't be had as a native function, whose exception would end
+/// the process.
 #[test]
-fn an_exception_of_the_original_ends_the_process_under_a_hook_that_calls_it() {
+fn a_native_call_of_the_original_is_refused() {
     if hao_runtime::find_dotnet_root().is_none() {
         eprintln!("skipping: .NET is not installed");
         return;
     }
     for kind in KINDS.iter().filter(|kind| !kind.resumes_the_original) {
         let ending = outcome_of(kind).expect_err(kind.name);
-        assert!(ending.contains("signal"), "{ending}");
-        assert!(ending.contains(RETURNED), "{ending}");
+        assert!(ending.contains("call.original(..)"), "{ending}");
     }
 }

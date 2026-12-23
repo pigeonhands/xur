@@ -20,8 +20,7 @@ enum Kind {
 const KINDS: [Kind; 4] = [Kind::Hook, Kind::HookAs, Kind::HookArgs, Kind::Call];
 
 /// One method whose arguments are in registers, and one with arguments on
-/// the stack, whose original Mono calls through its invoke and CoreCLR can't
-/// call from a callback.
+/// the stack.
 const SHAPES: [&str; 2] = ["Short", "Seventeen"];
 
 impl Kind {
@@ -66,14 +65,11 @@ impl Kind {
     }
 
     /// What this hook adds to what `shape`'s method returns.
-    fn adds(self, frontend: &Frontend, shape: &Shape) -> usize {
+    fn adds(self, shape: &Shape) -> usize {
         match self {
             Kind::Hook | Kind::HookAs => 0,
             // An argument counts times its position.
             Kind::HookArgs => shape.parameters.len(),
-            // The callback that can't call the original fails, and the
-            // method runs after it.
-            Kind::Call if frontend.module == "coreclr" && shape.name == "Seventeen" => 0,
             Kind::Call => 1000,
         }
     }
@@ -106,8 +102,8 @@ fn script(frontend: &Frontend, shape: &Shape, beneath: Kind, above: Kind) -> Str
     let Frontend { module, code, .. } = frontend;
     let name = shape.name;
     let plain = shape.sum();
-    let one = plain + beneath.adds(frontend, shape) as f64;
-    let both = one + above.adds(frontend, shape) as f64;
+    let one = plain + beneath.adds(shape) as f64;
+    let both = one + above.adds(shape) as f64;
     // An exception passes a callback that runs the original by.
     let make_beneath = beneath.script(frontend, shape, "low");
     let make_above = above.script(frontend, shape, "high");

@@ -13,7 +13,8 @@
 //!
 //! A hook that knows what the function returns is a `hooking` native hook
 //! ([`declared`]); one that doesn't reads the saved argument registers
-//! ([`registers`]).
+//! ([`registers`]). One on a method CoreCLR compiled goes through a managed
+//! method, whatever its types ([`managed_detour`]).
 
 pub(crate) mod applied;
 pub(crate) mod call_object;
@@ -24,6 +25,8 @@ mod callback_signature;
 mod callback_tests;
 pub(crate) mod declared;
 mod entered_from;
+#[cfg(all(feature = "hao-runtime", target_arch = "x86_64"))]
+mod managed_detour;
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 pub(crate) mod managed_method;
 pub(crate) mod original_under_hook;
@@ -54,9 +57,10 @@ use xur_runtime::convert::{from_value, into_value};
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 pub(crate) fn object_argument<O: ObjectValue>(cx: &dyn ConvertCx, address: usize) -> Value {
     // SAFETY: the detour read the address from the hooked call's arguments
-    // on this thread, which is the hooked method's: on CoreCLR it has been
-    // in cooperative mode since, and on Mono it is attached and holds the
-    // call's arguments on its stack.
+    // on this thread, which is the hooked method's. On CoreCLR a managed
+    // detour keeps the object in place until the callback returns, and a
+    // detour jumped to directly has been in cooperative mode since; on Mono
+    // the thread is attached and holds the call's arguments on its stack.
     let rooted = unsafe { object::at_address::<O>(address) }.unwrap_or_else(|error| {
         crate::log_error(format_args!(
             "hook: an object argument could not be rooted ({error}); the callback gets null"
@@ -84,6 +88,21 @@ static MANAGED_ORIGINALS: std::sync::Mutex<Vec<(usize, bool)>> = std::sync::Mute
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 pub(crate) fn note_managed_original(original: usize) {
     xur_runtime::lock(&MANAGED_ORIGINALS).push((original, false));
+}
+
+/// Fails for the `original` of a hook on a method CoreCLR compiled, which a
+/// native call can't enter from the hook's callback.
+pub(crate) fn check_native_call_of(original: usize) -> Result<(), String> {
+    #[cfg(all(feature = "hao-runtime", target_arch = "x86_64"))]
+    if managed_detour::is_original(original) {
+        return Err(
+            "the original of a .NET method can't be called as a native function: take the \
+             `hooking::Call` in the callback and use `call.original(..)`"
+                .to_owned(),
+        );
+    }
+    let _ = original;
+    Ok(())
 }
 
 /// Says, the first time a script asks for `original` to call it itself,

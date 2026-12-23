@@ -543,24 +543,21 @@ const fn once(name: &'static str, shape: &'static str, body: &'static str) -> Ca
     }
 }
 
-/// The original can't be called from the callback, which is told so before
-/// anything runs, and answers -7 itself.
-const fn refused(name: &'static str, shape: &'static str, only_on: &'static str) -> Case {
+/// The callback answers -7 when the original throws.
+const fn answered(name: &'static str, shape: &'static str, only_on: &'static str) -> Case {
     Case {
-        returning: Some(-7.0),
         throwing: Ends::Returns(-7.0),
-        runs: 0,
         only_on,
-        ..once(name, shape, REFUSED)
+        ..once(name, shape, ANSWERED)
     }
 }
 
 /// Runs the original with the call's own arguments and returns its result.
 const UNCHANGED: &str = "Some(call.original_unchanged())";
-const REFUSED: &str = "match call.try_original_unchanged() { \
+const ANSWERED: &str = "match call.try_original_unchanged() { \
      Ok(value) => Some(value), Err(_) => Some(-7) }";
 
-const REFUSED_DECIMAL: &str = "match call.try_original_unchanged() { \
+const ANSWERED_DECIMAL: &str = "match call.try_original_unchanged() { \
      Ok(value) => Some(value), Err(_) => Some(decimal::from_int(-7)) }";
 
 const CASES: &[Case] = &[
@@ -593,19 +590,19 @@ const CASES: &[Case] = &[
     once("sixteen", "Sixteen", UNCHANGED),
     once("price", "Price", UNCHANGED),
     once("price_on_the_stack", "PriceOnStack", UNCHANGED),
-    // A call the runtime can't make raises before anything runs, and the
-    // callback that fails lets the method run after it, once.
+    // Beyond what a native call of the original passes: Mono's own invoke of
+    // the method takes these, and on CoreCLR managed code calls it.
     once("seventeen", "Seventeen", UNCHANGED),
-    refused("seventeen_refused", "Seventeen", "coreclr"),
+    answered("seventeen_answered", "Seventeen", ""),
     once("price_split", "PriceSplit", UNCHANGED),
-    refused("price_split_refused", "PriceSplit", "coreclr"),
+    answered("price_split_answered", "PriceSplit", ""),
     Case {
         only_on: "coreclr",
         ..once("price_returned", "PriceReturned", UNCHANGED)
     },
     Case {
-        body: REFUSED_DECIMAL,
-        ..refused("price_returned_refused", "PriceReturned", "coreclr")
+        body: ANSWERED_DECIMAL,
+        ..answered("price_returned_answered", "PriceReturned", "coreclr")
     },
     // (Mono passes this struct in integer registers on System V, where no
     // native signature has it.)
@@ -613,18 +610,7 @@ const CASES: &[Case] = &[
         only_on: "coreclr",
         ..once("position", "Position", UNCHANGED)
     },
-    refused("position_refused", "Position", "coreclr"),
-    // Mono's own invoke of the method takes them all.
-    Case {
-        throwing: Ends::Returns(-7.0),
-        only_on: "mono",
-        ..once("seventeen_invoked", "Seventeen", REFUSED)
-    },
-    Case {
-        throwing: Ends::Returns(-7.0),
-        only_on: "mono",
-        ..once("price_split_invoked", "PriceSplit", REFUSED)
-    },
+    answered("position_answered", "Position", "coreclr"),
     // The callback answers for the original, and its exception is gone.
     Case {
         throwing: Ends::Returns(-5.0),
