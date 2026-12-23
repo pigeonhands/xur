@@ -91,7 +91,8 @@ The value's type follows the field's element type: a
 .BR bool ,
 an integer, a float, or an
 .B Object
-for references.
+for references. A struct is read as an integer, its first 32 bits, or all of
+a smaller one; writing one writes those bits and leaves the rest of it.
 .TP
 .B write(object: Object, value: any) -> ()
 Write
