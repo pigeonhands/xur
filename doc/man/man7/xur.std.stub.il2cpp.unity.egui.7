@@ -26,6 +26,12 @@ the main thread (e.g.
 .BR Method.invoke_on_main() )
 is drained while the render thread waits.
 .PP
+Windows and widgets have the dark theme of
+.BR xur.std.stub.overlay.egui (7),
+so a script's panel looks the same in both, where the stub is built with the
+.B overlay
+feature; without it they have egui's own.
+.PP
 The draw function receives a
 .BR Ctx ;
 its windows, widgets and textures are the

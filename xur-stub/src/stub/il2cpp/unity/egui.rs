@@ -51,6 +51,8 @@ fn init_early() {
                 BRIDGE.shut_down();
                 return;
             }
+            #[cfg(feature = "overlay")]
+            look_like_the_overlay(ctx);
             BRIDGE.offer(
                 ctx.clone(),
                 FRAME_WAIT,
@@ -58,6 +60,18 @@ fn init_early() {
             );
         })?;
         Ok(())
+    });
+}
+
+/// Gives `ctx`, the first time, the dark theme of the overlay other games
+/// have (`std::stub::overlay`), so that a script's panel looks the same in
+/// both.
+#[cfg(feature = "overlay")]
+fn look_like_the_overlay(ctx: &Context) {
+    static THEMED: std::sync::Once = std::sync::Once::new();
+    THEMED.call_once(|| {
+        ctx.set_theme(hao_egui::Theme::Dark);
+        ctx.set_style_of(hao_egui::Theme::Dark, runga::egui_theme());
     });
 }
 
@@ -194,4 +208,20 @@ fn parse_keycode(name: &str) -> Option<KeyCode> {
     KEYS.iter()
         .find(|(known, _)| known.eq_ignore_ascii_case(name))
         .map(|(_, code)| *code)
+}
+
+#[cfg(all(test, feature = "overlay"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panel_has_the_look_of_the_overlay() {
+        let ctx = Context::default();
+        look_like_the_overlay(&ctx);
+        assert_eq!(ctx.theme(), hao_egui::Theme::Dark);
+        assert_eq!(
+            ctx.style_of(hao_egui::Theme::Dark).visuals,
+            runga::egui_theme().visuals
+        );
+    }
 }
