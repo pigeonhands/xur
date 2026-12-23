@@ -396,10 +396,17 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 // The hook roots `this` from the hooked method's own thread.
                 managed::warm_try_call()?;
                 let slot: &'static CapturedObject = Box::leak(Box::default());
-                let mut hook = native_hook::install(
+                let mut hook = native_hook::registers::install_first_argument_observer(
                     p.address as *mut u8,
-                    native_hook::HookEntry::Capture(slot),
                     MethodPtr::entered_from(),
+                    move |this| {
+                        // SAFETY: `this` was read from the hooked call's
+                        // arguments on the hooked method's own thread, in
+                        // the hook's detour.
+                        if let Err(error) = unsafe { slot.capture(this) } {
+                            crate::log_error(format_args!("capture_this: {error}"));
+                        }
+                    },
                 )
                 .map_err(|e| Error::Clr(format!("hook failed: {e}")))?;
                 // SAFETY: the script vouches the pointer is the start of a

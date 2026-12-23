@@ -14,7 +14,11 @@ use xur_std::native::FnSig;
 use super::call::Arguments;
 use super::object::ObjectValue;
 use super::{Error, PtrVal, extract_ptr};
-use crate::stub::native_hook::{self, EnteredFrom, declared::Mode, metadata};
+use crate::stub::native_hook::{
+    self, EnteredFrom,
+    declared::{DeclaredHook, Mode},
+    metadata,
+};
 
 /// A frontend's method-pointer type: a native code address and, when the
 /// script resolved the method by name, the method it is.
@@ -93,7 +97,8 @@ fn hook_as<P: MethodPointer>(
 
 /// Installs a native hook, for good, on the method pointer in `args[0]`,
 /// running the callback in `args[1]` as `mode` says: with the method's
-/// signature from metadata when it has one, through the registers otherwise.
+/// signature from metadata when it has one, and the one the callback's own
+/// types describe otherwise.
 fn install_hook<P: MethodPointer>(
     cx: &mut dyn Context,
     args: &[Value],
@@ -121,27 +126,13 @@ fn install_hook<P: MethodPointer>(
         metadata::FromMetadata::Hooked => return Ok(Value::Unit),
         metadata::FromMetadata::NoSignature => {}
     }
-    #[cfg(target_arch = "x86_64")]
-    {
-        let entry = match mode {
-            Mode::Detour => native_hook::HookEntry::callback(callback),
-            Mode::RewriteArgs => native_hook::HookEntry::rewrite_args(callback),
-        }
-        .map_err(failed)?;
-        let mut hook = native_hook::install(pointer.ptr() as *mut u8, entry, P::entered_from())
-            .map_err(failed)?;
-        // SAFETY: the script vouches that the pointer is the start of a
-        // method taking the callback's parameters, all in registers.
-        unsafe { hook.apply_hook() }
-            .map_err(|e| RuntimeError::new(format!("apply hook failed: {e:?}")))?;
-        hook.leak();
-        Ok(Value::Unit)
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        let _ = callback;
-        Err(RuntimeError::new("hook only supported on x86_64"))
-    }
+    // No metadata to read the signature from: the callback's own types
+    // are the method's.
+    let hook = DeclaredHook::from_callback(callback, mode)
+        .map_err(failed)?
+        .entered_from(P::entered_from());
+    native_hook::declared::apply_for_good(pointer.ptr() as *mut u8, hook).map_err(failed)?;
+    Ok(Value::Unit)
 }
 
 /// [`call_method`] for a method whose last argument is a float, which `call`

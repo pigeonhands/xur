@@ -10,9 +10,11 @@
 //! [`Param`]: integers, floats, `bool` and raw pointers directly, and the
 //! [value types](super::value_types) through their own layout.
 //!
-//! A hook whose return type nobody stated can't be a native hook, which
-//! calls the original itself and so must know what it returns: such a hook
-//! [reads the saved registers](super::registers) instead.
+//! A native hook calls the original itself, and so must know what it
+//! returns. A hook made from a callback's types only knows what the callback
+//! says: it [reads the saved registers](super::registers) while every
+//! argument is in one, and is a native hook, on the callback's word, when
+//! one isn't.
 
 use std::ffi::{CStr, c_void};
 
@@ -314,12 +316,17 @@ pub(crate) fn layout_size(ty: &Type) -> usize {
 /// What a hooked function returns, as far as its hook knows.
 #[derive(Clone)]
 pub(super) enum Returned {
-    /// A value of this type.
+    /// A value of this type: the function's signature was declared, or read
+    /// from metadata.
     Declared(Param),
-    /// Nobody said: the hook never calls the original itself, and an
-    /// override goes back in the register of the overriding value's own
-    /// kind.
-    Unknown,
+    /// What the hook's callback says of it, by the return type it declares:
+    /// the `R` of `-> Option<R>`, or nothing.
+    ///
+    /// While every argument is in a register the hook doesn't need to know:
+    /// it reads the saved registers and never calls the original itself.
+    /// Only for an argument that isn't does it take the callback's word,
+    /// and a callback that gives none can't be a hook.
+    SaidByCallback(Option<Param>),
 }
 
 /// A hook on a function of a known signature.
@@ -584,18 +591,28 @@ pub(crate) fn install(
     .with_writer(super::hook_writer());
     let ret = match &hook.ret {
         Returned::Declared(ret) => ret.clone(),
-        Returned::Unknown => {
+        Returned::SaidByCallback(said) => {
             #[cfg(target_arch = "x86_64")]
-            return super::registers::install(builder, hook).map(InstalledHook::Registers);
+            let in_registers = match super::registers::signature(&hook.params, said.as_ref()) {
+                Ok(signature) => {
+                    return super::registers::install(builder, signature, hook)
+                        .map(InstalledHook::Registers);
+                }
+                Err(why) => why,
+            };
             #[cfg(not(target_arch = "x86_64"))]
-            return Err(
-                "a hook with no declared return type is only supported on x86_64".to_owned(),
-            );
+            let in_registers =
+                "a hook with no declared return type is only supported on x86_64".to_owned();
+            match said {
+                Some(ret) => ret.clone(),
+                None => return Err(in_registers),
+            }
         }
     };
     let signature = hook.signature(&ret)?;
     // SAFETY: the target's signature, convention included, was declared by
-    // the script or read from the method's metadata.
+    // the script (beside the callback or in its own types) or read from the
+    // method's metadata.
     unsafe {
         builder.detour_native(signature, move |call| {
             hook.entered_from.run(|| hook.dispatch(&ret, call))

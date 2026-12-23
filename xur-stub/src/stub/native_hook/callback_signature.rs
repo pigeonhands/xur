@@ -5,9 +5,10 @@
 //! Each parameter the callback declares a type for is an argument of that
 //! type; one it leaves untyped is a 64-bit integer, which is what an integer
 //! register holds. A callback declared to return `Option<R>` also says what
-//! the function returns, which makes the hook a native one, with arguments
-//! wherever the convention puts them; with no return type the hook [reads
-//! the saved registers](super::registers).
+//! the function returns. The hook [reads the saved
+//! registers](super::registers) while every argument is in one; for an
+//! argument that isn't (on the stack, a struct by value) it is a native
+//! hook, which needs that return type.
 
 use hooking::native::{CallConv, Type};
 use xur_resolve::{PrimTy, RtType};
@@ -45,11 +46,11 @@ impl Param {
 fn returned_by(callback: &XurCallback, mode: Mode) -> Result<Returned, String> {
     match mode {
         // The callback returns the arguments, not the function's result.
-        Mode::RewriteArgs => Ok(Returned::Unknown),
+        Mode::RewriteArgs => Ok(Returned::SaidByCallback(None)),
         Mode::Detour => match callback.returned_option_item_type() {
-            None | Some(RtType::Any) => Ok(Returned::Unknown),
+            None | Some(RtType::Any) => Ok(Returned::SaidByCallback(None)),
             Some(item) => Param::from_declared(callback.cx(), &item)
-                .map(Returned::Declared)
+                .map(|ret| Returned::SaidByCallback(Some(ret)))
                 .map_err(|why| format!("return type: {why}")),
         },
     }

@@ -8,14 +8,16 @@ xur.std.stub.hooking \- low-level inline function hooking
 provides low-level inline function hooking by address or symbol name. A detour
 is either a raw address or a
 .B xur function,
-whose declared parameters are read from the hooked function's argument registers
-and whose
+whose declared parameters are the hooked function's arguments and whose
 .B Option
-return overrides the result \(em no separate type list needed. The hook places
-each argument in its register for the platform's calling convention (System V
-on Linux, Windows x64 on Windows).
-A function that takes a struct by value, has more arguments than registers,
-or uses another calling convention is hooked with
+return overrides the result \(em no separate type list needed. The hook reads
+each argument from its register for the platform's calling convention (System
+V on Linux, Windows x64 on Windows). A detour declared to return
+.B Option<R>
+also says what the function returns, which lets the hook read arguments that
+are not in a register: those on the stack, and a struct by value.
+A function of another calling convention, or one whose types the detour
+doesn't declare, is hooked with
 .BR create_as ,
 .BR by_name_as " or " in_module_as
 instead, which take its signature as a
@@ -50,24 +52,11 @@ address to
 which is either the address of a replacement function or a
 .B xur function.
 A xur-function detour reads the hooked arguments into its declared parameters
-(from the saved argument registers) and returns an
+and returns an
 .B Option
 to override the result: \fBNone\fR runs the original, \fBSome(v)\fR returns
 .I v
-instead. An integer or bool
-.I v
-is returned in the integer register, a float in the float register at its own
-width (an
-.B f32
-for a C
-.BR float ,
-an
-.B f64
-for a
-.BR double ).
-A float parameter
-.RB ( f32 " or " f64 )
-is read from the float registers, any other from the integer registers.
+instead.
 The hook is not active until
 .BR apply() " is called."
 Fails with
@@ -75,14 +64,64 @@ Fails with
 if the target can't be hooked.
 .B Detour
 is either form:
-.BR i64 " or " "fn(..) -> Option<i64 | f32 | f64>" .
-A parameter of a type the registers can't carry (a struct such as
-.BR mono::unity::Vector3 ,
-a list, ...) fails with
+.BR i64 " or " "fn(..) -> Option<R>" .
+.IP
+Each parameter is an argument of its declared type: an integer of that width
+and sign
+.RB ( i32
+for a C
+.BR int ),
+a
+.B bool
+(one byte), an
+.BR f32 " or " f64 ,
+a pointer
+.RB ( *T ),
+or a value type passed by value (a runtime's object, a
+.BR decimal::Decimal ,
+.BR mono::unity::Vector3 ).
+A parameter with no declared type is a 64-bit integer: the whole of an
+integer register.
+A parameter of a type with no native form (a
+.BR str ,
+a list, a tuple, ...) fails with
 .BR HookError::CreateFailed ,
-naming it: use
-.B create_as
-for such a function.
+naming it.
+.IP
+While every argument is in a register (a 16-byte pair of integers such as a
+.B decimal::Decimal
+takes two), the hook reads the saved argument registers, and
+.B None
+resumes the original, whatever it returns.
+.B Some(v)
+returns
+.I v
+as the
+.I R
+of a declared
+.B Option<R>
+return type; with none declared, by its own kind: an integer or bool in the
+integer register, a float in the float register at its own width (an
+.B f32
+for a C
+.BR float ,
+an
+.B f64
+for a
+.BR double ).
+.IP
+An argument that is not in a register (one on the stack, or any other struct
+by value) is read only by a detour that declares its return type as
+.B Option<R>
+.RB ( Option<()>
+for a function returning nothing), which states what the function returns.
+The hook then reads every argument where the convention puts it, and on
+.B None
+calls the original itself with the arguments as they came. With no declared
+return type such a hook fails with
+.BR HookError::CreateFailed ,
+naming the argument: declare the detour's return type, or use
+.BR create_as .
 .TP
 .B by_name(symbol: str, detour: Detour) -> Result<Hook, HookError>
 Create a hook on the exported
@@ -226,8 +265,8 @@ fn log_getenv(name: i64) -> Option<i64> {
     None
 }
 
-// A float detour: x arrives in the first float register, and Some(0.5)
-// is returned in xmm0.
+// A float detour: x arrives in the first float register. Its declared
+// return type says the function returns a double.
 fn half_cos(x: f64) -> Option<f64> {
     if x == 0.0 { Some(0.5) } else { None }
 }

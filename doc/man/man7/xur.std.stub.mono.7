@@ -304,6 +304,36 @@ to run the original, or
 to skip it and return
 .I value
 instead.
+.IP
+A parameter declared as a narrower integer
+.RB ( i32
+for an
+.BR int ),
+a
+.B bool
+or a pointer
+.RB ( *T )
+is read at that width; one with no declared type is the whole 64-bit
+register.
+While every argument is in a register, the hook reads the saved argument
+registers:
+.B None
+resumes the method, and
+.B Some(value)
+is returned as the
+.I R
+of a declared
+.B Option<R>
+return type, or with none declared by the value's own kind (an integer or
+bool in the integer register, a float in the float register).
+A method with an argument on the stack is hooked only by a callback that
+declares its return type as
+.BR Option<R> ,
+which states what the method returns: the hook then reads every argument
+where the platform's convention puts it, and on
+.B None
+calls the method itself. With no declared return type such a hook fails,
+naming the argument.
 .TP
 .B Signature from metadata
 A method resolved by name

@@ -378,6 +378,8 @@ fn main() -> fn() -> i64 {{
 target!(measured_untyped(a: i64, b: i64) -> i64 = a + b);
 target!(measured_typed(a: i64, x: f64) -> i64 = a + x as i64);
 target!(measured_override(a: i64, b: i64) -> i64 = a + b);
+target!(measured_stack(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64) -> i64 =
+    a + b + c + d + e + f + g);
 
 /// Calls per second through `call`, over enough calls to settle.
 fn calls_per_second(mut call: impl FnMut(i64) -> i64) -> f64 {
@@ -412,6 +414,14 @@ fn per_call_cost_of_a_callback_hook() {
     let call: extern "C" fn(i64, i64) -> i64 = black_box(measured_override);
     let overridden = calls_per_second(|index| call(index, 1));
 
+    let _stack = hooked(
+        measured_stack as *const () as usize,
+        "|a, b, c, d, e, f, g| -> Option<i64> { None }",
+    );
+    let call: extern "C" fn(i64, i64, i64, i64, i64, i64, i64) -> i64 = black_box(measured_stack);
+    let stack = calls_per_second(|index| call(index, 1, 1, 1, 1, 1, 1));
+    println!("callback hook, seven integers `-> Option<i64> {{ None }}`: {stack:.0} calls/s");
+
     println!("callback hook, `|a, b| None`: {untyped:.0} calls/s");
     println!("callback hook, `|a: i64, x: f64| -> Option<i64> {{ None }}`: {typed:.0} calls/s");
     println!("callback hook, `|a, b| Some(1)`: {overridden:.0} calls/s");
@@ -421,22 +431,19 @@ fn per_call_cost_of_a_callback_hook() {
 /// them when the method has no signature in metadata.
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 mod from_a_method_pointer {
-    use super::super::declared::Mode;
+    use super::super::declared::{DeclaredHook, DeclaredTarget, InstalledHook, Mode, install};
+    use super::super::registers;
     use super::super::test_scripts::{callback_from_main, load};
-    use super::super::{EnteredFrom, HookEntry};
     use std::hint::black_box;
     use xur_runtime::XurCallback;
 
     /// An applied hook on `target` running `callback` as `mode` says.
-    struct Applied(hooking::SavedRegisterHook<'static>);
+    struct Applied(InstalledHook);
 
     impl Applied {
         fn new(target: *mut u8, callback: XurCallback, mode: Mode) -> Result<Self, String> {
-            let entry = match mode {
-                Mode::Detour => HookEntry::callback(callback),
-                Mode::RewriteArgs => HookEntry::rewrite_args(callback),
-            }?;
-            let mut hook = super::super::install(target, entry, EnteredFrom::Native)?;
+            let hook = DeclaredHook::from_callback(callback, mode)?;
+            let mut hook = install(DeclaredTarget::Address(target), hook)?;
             // SAFETY: each test's callback takes its target's arguments.
             unsafe { hook.apply_hook() }.map_err(|e| e.to_string())?;
             Ok(Self(hook))
@@ -451,7 +458,8 @@ mod from_a_method_pointer {
     /// The register each argument of a hook running `callback` is read from,
     /// or why such a hook can't be made.
     fn argument_registers(callback: XurCallback) -> Result<Vec<Register>, String> {
-        let signature = HookEntry::callback(callback)?.signature();
+        let hook = DeclaredHook::from_callback(callback, Mode::Detour)?;
+        let signature = registers::signature(&hook.params, None)?;
         signature
             .slots()
             .iter()
@@ -735,3 +743,5 @@ mod from_a_method_pointer {
         }
     }
 }
+
+mod declared_return;

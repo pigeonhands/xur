@@ -29,8 +29,8 @@ fn hook_of(closure: &str, prelude: &str) -> Result<DeclaredHook, String> {
 fn types_of(closure: &str, prelude: &str) -> (Vec<Type>, Option<Type>) {
     let hook = hook_of(closure, prelude).unwrap();
     let returned = match &hook.ret {
-        Returned::Declared(ret) => Some(ret.native.clone()),
-        Returned::Unknown => None,
+        Returned::SaidByCallback(said) => said.as_ref().map(|ret| ret.native.clone()),
+        Returned::Declared(ret) => panic!("declared to return {:?}", ret.native),
     };
     let arguments = hook
         .params
@@ -138,7 +138,7 @@ fn a_named_function_describes_a_hook_as_a_closure_does() {
     let hook = DeclaredHook::from_callback(callback, Mode::Detour).unwrap();
     let arguments: Vec<Type> = hook.params.iter().map(|p| p.native.clone()).collect();
     assert_eq!(arguments, [Type::I32, Type::F64]);
-    assert!(matches!(&hook.ret, Returned::Declared(ret) if ret.native == Type::F64));
+    assert!(matches!(&hook.ret, Returned::SaidByCallback(Some(ret)) if ret.native == Type::F64));
 }
 
 #[test]
@@ -148,7 +148,7 @@ fn a_hook_that_rewrites_arguments_never_knows_the_return_type() {
         Mode::RewriteArgs,
     )
     .unwrap();
-    assert!(matches!(hook.ret, Returned::Unknown));
+    assert!(matches!(hook.ret, Returned::SaidByCallback(None)));
 }
 
 #[test]
@@ -307,65 +307,14 @@ fn a_decimal_is_sixteen_bytes_in_two_integer_registers_or_by_reference() {
 /// what the function returns.
 #[cfg(target_arch = "x86_64")]
 mod saved_registers {
-    use super::super::super::{HookEntry, registers};
-    use super::{callback, hook_of};
+    use super::super::super::registers;
+    use super::hook_of;
     use hooking::ArgSlot;
 
     /// The saved register of each argument of the hook `closure` describes.
     fn slots(closure: &str, prelude: &str) -> Result<Vec<ArgSlot>, String> {
         let hook = hook_of(closure, prelude)?;
-        Ok(registers::signature(&hook.params)?.slots().to_vec())
-    }
-
-    /// The same, by the table of argument kinds.
-    fn slots_by_kind(closure: &str, prelude: &str) -> Result<Vec<ArgSlot>, String> {
-        let entry = HookEntry::callback(callback(closure, prelude))?;
-        Ok(entry.signature().slots().to_vec())
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn the_signature_puts_each_argument_where_the_table_of_kinds_does() {
-        let mut cases = vec![
-            ("|a, b, c| None", ""),
-            ("|a: i8, b: i16, c: i32, d: i64, e: isize, f: u8| None", ""),
-            ("|a: u16, b: u32, c: u64, d: usize| None", ""),
-            ("|a: bool, b: *u8| None", ""),
-            ("|a: f32, b: f64| None", ""),
-            ("|a: i64, x: f64, b: i64, y: f32, c| None", ""),
-            (
-                "|a, b, c, d, e, f, s: f64, t: f64, u: f64, v: f64, w: f64, x: f64, y: f64, z: f32| None",
-                "",
-            ),
-            ("|| None", ""),
-        ];
-        if cfg!(feature = "hao-runtime") {
-            cases.push((
-                "|this: coreclr::ManagedObject, x: f32, other: coreclr::ManagedObject| None",
-                "use std::stub::coreclr;",
-            ));
-        }
-        if cfg!(feature = "mono") {
-            cases.push((
-                "|this: mono::Object, x: f64, other: mono::Object| None",
-                "use std::stub::mono;",
-            ));
-        }
-        if cfg!(all(feature = "hao-runtime", feature = "xur-decimal")) {
-            cases.push((
-                "|this, amount: decimal::Decimal, dry_run| None",
-                "use std::decimal;",
-            ));
-            cases.push((
-                "|a, b, c, d, amount: decimal::Decimal| None",
-                "use std::decimal;",
-            ));
-        }
-        for (closure, prelude) in cases {
-            let by_kind = slots_by_kind(closure, prelude).unwrap();
-            assert!(!by_kind.contains(&ArgSlot::Stack), "{closure}");
-            assert_eq!(slots(closure, prelude).unwrap(), by_kind, "{closure}");
-        }
+        Ok(registers::signature(&hook.params, None)?.slots().to_vec())
     }
 
     #[test]

@@ -1,7 +1,8 @@
-//! Hooks on a function whose return type nobody stated.
+//! Hooks that read a call from its saved argument registers.
 //!
 //! A [native hook](super::declared) calls the original itself, so it must
-//! know what the original returns. A hook that doesn't is a `hooking`
+//! know what the original returns. A hook made from a callback's types
+//! doesn't, or only by the callback's word, and is a `hooking`
 //! save-registers hook instead: its detour reads and rewrites the saved
 //! argument registers, and to run the original it returns to a trampoline
 //! that jumps there with those registers, whatever comes back.
@@ -10,13 +11,15 @@
 //! native type says which register it is in, and its conversion makes the
 //! xur value. Only what a saved register can hold fits: integers, pointers,
 //! floats, and a 16-byte pair of integers. A struct of another shape or an
-//! argument on the stack needs the return type, and so a native hook.
+//! argument on the stack needs a native hook, and so the return type.
 
 use hooking::native::{Struct, Type, Value};
 use hooking::{ArgClass, ArgSlot, ArgValue, Outcome, ReturnClass, ReturnValue};
 use xur_runtime::Value as XurValue;
 
-use super::declared::{DeclaredHook, Mode, Param, int_native, int_value};
+use xur_runtime::convert::ConvertCx;
+
+use super::declared::{DeclaredHook, Mode, Param, Returned, int_native, int_value};
 
 /// A 16-byte value of two 64-bit integers, such as `System.Decimal`: the one
 /// struct the saved registers hold.
@@ -55,8 +58,22 @@ const DECLARE_THE_RETURN: &str = "a hook that reads it must know what the functi
      `hook_as::<fn(..) -> R>` (`create_as` for an address or a symbol)";
 
 /// The signature hooking reads the saved registers through, for arguments of
-/// `params`. Fails, naming the argument, if one isn't in a saved register.
-pub(super) fn signature(params: &[Param]) -> Result<hooking::Signature, String> {
+/// `params` and a return the callback says is `said_return` (if it says).
+/// Fails, naming the argument, if one isn't in a saved register, and for a
+/// return that isn't in one register.
+pub(super) fn signature(
+    params: &[Param],
+    said_return: Option<&Param>,
+) -> Result<hooking::Signature, String> {
+    if let Some(Param {
+        native: native @ Type::Struct(_),
+        ..
+    }) = said_return
+    {
+        return Err(format!(
+            "a `{native}` is returned by value, which a hook reading the saved registers can't do"
+        ));
+    }
     let classes = params
         .iter()
         .enumerate()
@@ -118,23 +135,34 @@ fn register_argument(value: &Value) -> Option<ArgValue> {
     })
 }
 
-/// What a detour's `Option` result does to a call whose return type is not
-/// known: `None` runs the original, and `Some(v)` returns `v` in the
-/// register of its own kind: a float in `xmm0` (at its own width), an
-/// integer or a bool in `rax`. Any other value returns 0.
-fn outcome(result: &XurValue, lang: &xur_resolve::LangItems) -> Outcome {
+/// What a detour's `Option` result does to the call: `None` runs the
+/// original, and `Some(v)` returns `v`. A value of the type the callback
+/// says the function returns (`said_return`) is returned as that type.
+/// Otherwise its own kind picks the register: a float in `xmm0` (at its
+/// own width), an integer or a bool in `rax`, and any other value returns 0.
+fn outcome(result: &XurValue, said_return: Option<&Param>, cx: &dyn ConvertCx) -> Outcome {
     let XurValue::Adt(adt) = result else {
         return Outcome::Passthrough;
     };
-    if adt.ctor != lang.some {
+    if adt.ctor != cx.lang().some {
         return Outcome::Passthrough;
     }
-    Outcome::Return(match adt.fields.first() {
-        Some(XurValue::Int(value)) => ReturnValue::Int(value.to_i128() as u64),
-        Some(XurValue::Bool(value)) => ReturnValue::Int(u64::from(*value)),
-        Some(XurValue::Float(xur_runtime::FloatValue::F32(value))) => ReturnValue::F32(*value),
-        Some(XurValue::Float(xur_runtime::FloatValue::F64(value))) => ReturnValue::F64(*value),
-        Some(_) | None => ReturnValue::Int(0),
+    let value = adt.fields.first();
+    let as_said = said_return
+        .zip(value)
+        .and_then(|(ret, value)| ret.to_native(cx, value));
+    Outcome::Return(match (as_said, value) {
+        (Some(Value::F32(value)), _) => ReturnValue::F32(value),
+        (Some(Value::F64(value)), _) => ReturnValue::F64(value),
+        (Some(Value::Void), _) => ReturnValue::Int(0),
+        (Some(integer), _) if int_value(&integer).is_some() => {
+            ReturnValue::Int(int_value(&integer).map_or(0, |n| n.to_i128() as u64))
+        }
+        (_, Some(XurValue::Int(value))) => ReturnValue::Int(value.to_i128() as u64),
+        (_, Some(XurValue::Bool(value))) => ReturnValue::Int(u64::from(*value)),
+        (_, Some(XurValue::Float(xur_runtime::FloatValue::F32(value)))) => ReturnValue::F32(*value),
+        (_, Some(XurValue::Float(xur_runtime::FloatValue::F64(value)))) => ReturnValue::F64(*value),
+        (_, Some(_) | None) => ReturnValue::Int(0),
     })
 }
 
@@ -157,12 +185,23 @@ impl DeclaredHook {
         let result = match self.callback.call(&inputs) {
             Ok(result) => result,
             Err(e) => {
-                crate::log_error(format_args!("hook callback error: {}", e.message()));
+                let which = match self.mode {
+                    Mode::Detour => "hook",
+                    Mode::RewriteArgs => "hook_args",
+                };
+                crate::log_error(format_args!("{which} callback error: {}", e.message()));
                 return Outcome::Passthrough;
             }
         };
         match self.mode {
-            Mode::Detour => outcome(&result, cx.lang()),
+            Mode::Detour => {
+                let said_return = match &self.ret {
+                    Returned::SaidByCallback(said) => said.as_ref(),
+                    // A hook of a declared signature is a native one.
+                    Returned::Declared(_) => None,
+                };
+                outcome(&result, said_return, cx)
+            }
             Mode::RewriteArgs => {
                 // The callback returns a tuple of the arguments, or the one
                 // argument itself.
@@ -215,12 +254,13 @@ fn pass_through_on_panic(detour: impl FnOnce() -> Outcome) -> Outcome {
     })
 }
 
-/// Installs `hook`, whose return type is not known, on `builder`'s target.
+/// Installs `hook` on `builder`'s target, reading its arguments through
+/// `signature` (the [`signature`] of its params).
 pub(super) fn install(
     builder: hooking::HookBuilder<'_, 'static>,
+    signature: hooking::Signature,
     hook: DeclaredHook,
 ) -> Result<hooking::SavedRegisterHook<'static>, String> {
-    let signature = signature(&hook.params)?;
     // SAFETY: the script vouches that the target is the start of a function
     // taking the hook's arguments, which are all in registers.
     unsafe {

@@ -42,7 +42,7 @@ use xur_runtime::{OneOf, OptionalArg, Registry, RuntimeError, XurCallback, one_o
 use xur_std::native::{Builder, FnSig, Func, builder_at_addr, func_at_addr};
 
 use super::native_hook;
-use super::native_hook::declared::{DeclaredHook, DeclaredTarget, Mode};
+use super::native_hook::declared::{DeclaredHook, DeclaredTarget, InstalledHook, Mode};
 
 #[derive(Facet, Clone)]
 #[facet(opaque)]
@@ -54,18 +54,15 @@ impl std::fmt::Display for XurSkip {
     }
 }
 
-/// A script's hook: a plain detour to an address, a native hook with a
-/// declared signature, or (on x86-64) a save-registers hook; the last two own
-/// their xur function detour.
+/// A script's hook: a plain detour to an address, or a hook that owns its
+/// xur function detour.
 ///
 /// Like a plain hook, an applied function hook keeps running after the
 /// script drops its `Hook` value. The hook's code and its detour stay
 /// allocated then, applied or not: a call may still be running them.
 enum HeldHook {
     Detour(hooking::Hook<'static>),
-    Declared(native_hook::declared::InstalledHook),
-    #[cfg(target_arch = "x86_64")]
-    Function(hooking::SavedRegisterHook<'static>),
+    Function(InstalledHook),
 }
 
 // A hook is pointers to its patched target and placed code, which any thread
@@ -79,9 +76,7 @@ impl std::ops::Deref for HeldHook {
     fn deref(&self) -> &Self::Target {
         match self {
             HeldHook::Detour(hook) => hook,
-            HeldHook::Declared(hook) => &**hook,
-            #[cfg(target_arch = "x86_64")]
-            HeldHook::Function(hook) => hook,
+            HeldHook::Function(hook) => &**hook,
         }
     }
 }
@@ -90,9 +85,7 @@ impl std::ops::DerefMut for HeldHook {
     fn deref_mut(&mut self) -> &mut Self::Target {
         match self {
             HeldHook::Detour(hook) => hook,
-            HeldHook::Declared(hook) => &mut **hook,
-            #[cfg(target_arch = "x86_64")]
-            HeldHook::Function(hook) => hook,
+            HeldHook::Function(hook) => &mut **hook,
         }
     }
 }
@@ -160,8 +153,8 @@ enum HookError {
 
 one_of! {
     /// A hook's detour: the address of a replacement function, or a xur
-    /// function whose declared parameters are read from the hooked function's
-    /// argument registers and whose `Option` result overrides its return.
+    /// function whose declared parameters are the hooked function's
+    /// arguments and whose `Option` result overrides its return.
     enum Detour as "Detour" {
         Address(usize),
         Function(XurCallback),
@@ -169,35 +162,23 @@ one_of! {
 }
 
 /// Creates a hook with `detour`: a plain detour to an address through
-/// `to_address`, or a save-registers hook running a xur function through
-/// `to_function`.
+/// `to_address`, or a hook running a xur function, for a function of the
+/// signature the function's own types describe, on `target`.
 fn create_hook(
     detour: Detour,
     to_address: impl FnOnce(NonNull<c_void>) -> Result<hooking::Hook<'static>, String>,
-    to_function: impl FnOnce(native_hook::HookEntry) -> Result<HeldHook, String>,
+    target: DeclaredTarget<'_>,
 ) -> Result<XurHook, HookError> {
     let hook = match detour {
         Detour::Address(address) => native_hook::code_address(address as *mut u8)
             .and_then(to_address)
             .map(HeldHook::Detour),
-        Detour::Function(callback) => {
-            native_hook::HookEntry::callback(callback).and_then(to_function)
-        }
+        Detour::Function(callback) => DeclaredHook::from_callback(callback, Mode::Detour)
+            .and_then(|hook| native_hook::declared::install(target, hook))
+            .map(HeldHook::Function),
     };
     hook.map(|hook| XurHook(std::sync::Arc::new(Mutex::new(hook))))
         .map_err(HookError::CreateFailed)
-}
-
-#[cfg(target_arch = "x86_64")]
-fn function_hook(
-    install: Result<hooking::SavedRegisterHook<'static>, String>,
-) -> Result<HeldHook, String> {
-    install.map(HeldHook::Function)
-}
-
-#[cfg(not(target_arch = "x86_64"))]
-fn function_hook(_install: std::convert::Infallible) -> Result<HeldHook, String> {
-    Err("function detours are only supported on x86_64".to_owned())
 }
 
 /// Creates a native hook at `target`, running `detour` for a function of the
@@ -218,7 +199,7 @@ fn declared_hook(
     .and_then(|hook| native_hook::declared::install(target, hook))
     .map_err(HookError::CreateFailed)?;
     Ok(XurHook(std::sync::Arc::new(Mutex::new(
-        HeldHook::Declared(hook),
+        HeldHook::Function(hook),
     ))))
 }
 
@@ -246,19 +227,9 @@ fn hook_symbol(module: Option<&str>, symbol: &str, detour: Detour) -> Result<Xur
             }
             .map_err(|e| e.to_string())
         },
-        |entry| {
-            #[cfg(target_arch = "x86_64")]
-            return function_hook(native_hook::install_by_name(
-                module.as_deref(),
-                &symbol,
-                entry,
-                native_hook::EnteredFrom::Native,
-            ));
-            #[cfg(not(target_arch = "x86_64"))]
-            {
-                let _ = entry;
-                function_hook(unreachable!())
-            }
+        DeclaredTarget::Symbol {
+            module: module.as_deref(),
+            symbol: &symbol,
         },
     );
     hook.map_err(|e| name_symbol(&name, e))
@@ -297,19 +268,7 @@ pub(crate) fn register(registry: &Registry) {
                         }
                         .map_err(|e| e.to_string())
                     },
-                    |entry| {
-                        #[cfg(target_arch = "x86_64")]
-                        return function_hook(native_hook::install(
-                            target as *mut u8,
-                            entry,
-                            native_hook::EnteredFrom::Native,
-                        ));
-                        #[cfg(not(target_arch = "x86_64"))]
-                        {
-                            let _ = entry;
-                            function_hook(unreachable!())
-                        }
-                    },
+                    DeclaredTarget::Address(target as *mut u8),
                 )
             },
         );

@@ -49,6 +49,8 @@ const TYPE: &str = "MonoScriptObjects.Ops";
 ///     public static double CallMixed(int x) => Mixed(string.Concat("mixed", "-1"), x, 0.5f, 0.25);
 ///     [NoInlining] public static double Blend(object a, object b, int x, double d) => (a == b ? 1000 : 0) + x + d;
 ///     public static double CallBlend(int x) => Blend(string.Concat("first", "-1"), string.Concat("second", "-2"), x, 0.25);
+///     [NoInlining] public static double Spread(object o, int a, int b, int c, int d, int e, int f, int g, double h) => f * 10 + g + h;
+///     public static double CallSpread(int x) => Spread(string.Concat("spread", "-1"), 1, 2, 3, 4, 5, x, 7, 0.25);
 ///     public static void TakesFloat(float f) { last = f; }
 ///     public static void TakesDouble(double d) { last = d; }
 ///     public static double Last() => last;
@@ -244,6 +246,33 @@ fn assembly() -> Vec<u8> {
         },
     );
     blend.get_mut().impl_flags |= MethodImplFlags::NoInlining;
+    let spread = add(
+        "Spread",
+        TypeSig::FLOAT64,
+        vec![
+            TypeSig::OBJECT,
+            TypeSig::INT32,
+            TypeSig::INT32,
+            TypeSig::INT32,
+            TypeSig::INT32,
+            TypeSig::INT32,
+            TypeSig::INT32,
+            TypeSig::INT32,
+            TypeSig::FLOAT64,
+        ],
+        &|e| {
+            e.ldarg(6).ldc_i4(10).op(OpCode::Mul);
+            e.ldarg(7).op(OpCode::Add).op(OpCode::Conv_R8);
+            e.ldarg(8).op(OpCode::Add).ret();
+        },
+    );
+    spread.get_mut().impl_flags |= MethodImplFlags::NoInlining;
+    add("CallSpread", TypeSig::FLOAT64, vec![TypeSig::INT32], &|e| {
+        e.ldstr("spread").ldstr("-1").call(concat.clone());
+        e.ldc_i4(1).ldc_i4(2).ldc_i4(3).ldc_i4(4).ldc_i4(5);
+        e.ldarg(0).ldc_i4(7).ldc_r8(0.25);
+        e.call(spread.clone()).ret();
+    });
     add("CallBlend", TypeSig::FLOAT64, vec![TypeSig::INT32], &|e| {
         e.ldstr("first").ldstr("-1").call(concat.clone());
         e.ldstr("second").ldstr("-2").call(concat.clone());
@@ -574,6 +603,50 @@ fn main() -> _ {
     assert_eq!(call_mixed(7), 99.5);
     match handle.call_closure(&closures[1], &[]).unwrap() {
         Value::Str(text) => assert_eq!(&*text, "mixed-1"),
+        other => panic!("{}", other.kind()),
+    }
+}
+
+#[test]
+fn a_hook_that_declares_its_return_reads_arguments_past_the_registers() {
+    let Some(_runtime) = runtime() else { return };
+    let _guard = one_at_a_time();
+    let vm = load(
+        r#"
+use std::cell;
+
+fn main() -> _ {
+    let kept = cell::new(mono::null());
+    // Compiled by a first call, then hooked at its code.
+    assert::is_true(ops("CallSpread").call_float(6) == 67.25);
+    ops("Spread").hook(|o: mono::Object, a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: f64|
+        -> Option<f64> {
+        // `f` is the last argument in a register, `g` the first on the stack.
+        if a == 1 && e == 5 && f == 9 && g == 7 && h == 0.25 {
+            kept.set(o);
+            Some(-1.5)
+        } else {
+            None
+        }
+    });
+    (|x: i64| ops("CallSpread").call_float(x), || ops("TextOf").call_string(kept.get()))
+}
+"#,
+    );
+    let Value::Tuple(closures) = run_main(&vm) else {
+        panic!("main returns a tuple");
+    };
+    let handle = vm.shared_handle();
+    let call_spread = |x: i64| match handle.call_closure(&closures[0], &[Value::int(x)]).unwrap() {
+        Value::Float(value) => value.as_f64(),
+        other => panic!("{}", other.kind()),
+    };
+    // `None`: the hook itself calls the method, with every argument as it was.
+    assert_eq!(call_spread(6), 67.25);
+    assert_eq!(call_spread(9), -1.5);
+    assert_eq!(call_spread(3), 37.25);
+    match handle.call_closure(&closures[1], &[]).unwrap() {
+        Value::Str(text) => assert_eq!(&*text, "spread-1"),
         other => panic!("{}", other.kind()),
     }
 }
