@@ -3,11 +3,34 @@
 //! The two are one native type, and what the interpreter computes from either
 //! is a `u64`. They differ in the error for an untyped integer that takes the
 //! type of the other operand and doesn't fit it, which names the type.
+//!
+//! `let total: usize = 0; total = total + i` holds first one and then the
+//! other. Compiled code keeps the type of such a register beside it.
 
 use super::*;
 
+/// Which of `u64` and `usize` a register holds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum UnsignedKind {
+    /// Always this one.
+    Known(IntKind),
+    /// One after the other: each definition says which (see
+    /// [`UnsignedKinds::defined`]).
+    Changing,
+    /// A value whose type nothing declares.
+    Unknown,
+}
+
 /// Which of `u64` and `usize` each `u64` register holds.
-pub(crate) struct UnsignedKinds(Vec<Option<IntKind>>);
+pub(crate) struct UnsignedKinds(Vec<Option<UnsignedKind>>);
+
+/// What a definition gives its register.
+#[derive(Clone, Copy)]
+pub(crate) enum DefinedKind {
+    Is(IntKind),
+    /// What this register holds.
+    SameAs(Reg),
+}
 
 impl UnsignedKinds {
     /// `declared` are the registers' declared types. An instruction that
@@ -19,69 +42,91 @@ impl UnsignedKinds {
         casts: &HashMap<u32, Cast>,
         declared: &[Option<RtType>],
     ) -> Self {
-        /// What the definitions seen so far say.
-        #[derive(Clone, Copy, PartialEq)]
-        enum Seen {
-            Nothing,
-            Only(IntKind),
-            Unclear,
-        }
         let declared_kind = |reg: usize| match &declared[reg] {
-            Some(RtType::Prim(PrimTy::Int(kind))) => Seen::Only(*kind),
-            _ => Seen::Unclear,
+            Some(RtType::Prim(PrimTy::Int(kind))) => UnsignedKind::Known(*kind),
+            _ => UnsignedKind::Unknown,
         };
-        let mut seen = vec![Seen::Nothing; types.len()];
+        // What the definitions seen so far say.
+        let mut seen: Vec<Option<UnsignedKind>> = vec![None; types.len()];
         for (reg, seen) in seen.iter_mut().enumerate().take(inputs(function)) {
-            *seen = declared_kind(reg);
+            *seen = Some(match Self::parameter(function, reg) {
+                Some(kind) => UnsignedKind::Known(kind),
+                None => declared_kind(reg),
+            });
         }
         loop {
             let before = seen.clone();
             for block in &function.blocks {
                 for inst in &block.insts {
                     for dst in crate::static_types::defined_registers(&inst.kind) {
-                        let kind = match &inst.kind {
-                            InstKind::Copy { .. } if let Some(cast) = casts.get(&(dst as u32)) => {
-                                match cast.target {
-                                    CastTarget::Int(kind) => Seen::Only(kind),
-                                    CastTarget::Float(_) => Seen::Unclear,
-                                }
-                            }
-                            InstKind::Copy { src, .. }
-                            | InstKind::Unary {
-                                op: UnOp::BitNot,
-                                src,
-                                ..
-                            } => seen[src.0 as usize],
-                            InstKind::Binary { .. } => Seen::Only(IntKind::U64),
-                            _ => declared_kind(dst),
+                        let kind = match Self::defined(casts, &inst.kind) {
+                            Some(DefinedKind::Is(kind)) => Some(UnsignedKind::Known(kind)),
+                            Some(DefinedKind::SameAs(reg)) => seen[reg.0 as usize],
+                            None => Some(declared_kind(dst)),
                         };
-                        seen[dst] = match (seen[dst], kind) {
-                            (Seen::Nothing, kind) | (kind, Seen::Nothing) => kind,
-                            (a, b) if a == b => a,
-                            _ => Seen::Unclear,
-                        };
+                        seen[dst] = join(seen[dst], kind);
                     }
                 }
                 if let Terminator::Next { item, .. } = &block.term {
-                    seen[item.0 as usize] = declared_kind(item.0 as usize);
+                    let item = item.0 as usize;
+                    seen[item] = join(seen[item], Some(declared_kind(item)));
                 }
             }
             if seen == before {
                 break;
             }
         }
-        Self(
-            seen.into_iter()
-                .map(|seen| match seen {
-                    Seen::Only(kind) => Some(kind),
-                    Seen::Nothing | Seen::Unclear => None,
-                })
-                .collect(),
-        )
+        Self(seen)
     }
 
-    /// The type `reg`, a `u64` register, holds; `None` if that isn't clear.
-    pub(crate) fn kind(&self, reg: Reg) -> Option<IntKind> {
-        self.0[reg.0 as usize]
+    /// The integer type `reg` starts as, if it is a parameter declared as one.
+    pub(crate) fn parameter(function: &Function, reg: usize) -> Option<IntKind> {
+        let index = reg.checked_sub(function.captures as usize)?;
+        match function.param_types.get(index)? {
+            Some(RtType::Prim(PrimTy::Int(kind))) => Some(*kind),
+            _ => None,
+        }
+    }
+
+    /// The type `reg`, a `u64` register, holds.
+    pub(crate) fn kind(&self, reg: Reg) -> UnsignedKind {
+        self.0[reg.0 as usize].unwrap_or(UnsignedKind::Unknown)
+    }
+
+    /// The registers whose type changes.
+    pub(crate) fn changing(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.0.len()).filter(|&reg| self.0[reg] == Some(UnsignedKind::Changing))
+    }
+
+    /// The type `inst` gives the register it writes, if it is one that
+    /// computes or copies: any other says nothing of it.
+    pub(crate) fn defined(casts: &HashMap<u32, Cast>, inst: &InstKind) -> Option<DefinedKind> {
+        match inst {
+            InstKind::Copy { dst, .. } if let Some(cast) = casts.get(&dst.0) => match cast.target {
+                CastTarget::Int(kind) => Some(DefinedKind::Is(kind)),
+                CastTarget::Float(_) => None,
+            },
+            InstKind::Copy { src, .. }
+            | InstKind::Unary {
+                op: UnOp::BitNot,
+                src,
+                ..
+            } => Some(DefinedKind::SameAs(*src)),
+            InstKind::Binary { .. } => Some(DefinedKind::Is(IntKind::U64)),
+            _ => None,
+        }
+    }
+}
+
+/// What a register holds that has definitions of both `a` and `b`; `None` for
+/// one not worked out yet.
+fn join(a: Option<UnsignedKind>, b: Option<UnsignedKind>) -> Option<UnsignedKind> {
+    match (a, b) {
+        (None, kind) | (kind, None) => kind,
+        (Some(a), Some(b)) if a == b => Some(a),
+        (Some(UnsignedKind::Unknown), _) | (_, Some(UnsignedKind::Unknown)) => {
+            Some(UnsignedKind::Unknown)
+        }
+        (Some(_), Some(_)) => Some(UnsignedKind::Changing),
     }
 }

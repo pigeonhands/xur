@@ -214,6 +214,44 @@ differential!(
 );
 
 differential!(
+    a_usize_total_takes_untyped_integers,
+    ["total"],
+    "45\n",
+    r#"
+    #[jit(always)]
+    fn total() -> usize { let t: usize = 0; let i = 0; while i < 10 { t = t + i; i = i + 1; } t }
+    fn main() { std::io::println("{}", total()); }"#
+);
+
+/// A `usize` total that has been added to is a `u64`, which the error for an
+/// integer that doesn't fit names.
+#[test]
+fn an_integer_that_does_not_fit_a_changing_total_names_its_type() {
+    for (first, again) in [(0, false), (0, true), (1, false), (2, true)] {
+        let src = format!(
+            r#"
+    #[jit(always)]
+    fn total(first: i64) -> usize {{
+        let t: usize = 5;
+        let i = 1;
+        for round in first..4 {{ i = i - 1; t = t + i; }}
+        t
+    }}
+    #[jit(always)]
+    fn copied(start: usize, again: bool) -> usize {{
+        let i = 0;
+        i = i - 1;
+        if again {{ start = start * 1; }}
+        let t = start;
+        t + i
+    }}
+    fn main() {{ if {first} == 0 {{ copied(5, {again}); }} total({first}); }}"#
+        );
+        same_compiled_and_interpreted(&src, if first == 0 { &["copied"] } else { &["total"] });
+    }
+}
+
+differential!(
     dynamic_values_cast_to_a_number_type_convert,
     [],
     "6 0.1 1.5\n",

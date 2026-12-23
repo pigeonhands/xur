@@ -20,7 +20,7 @@ pub(crate) use declared_results::DeclaredInt;
 use infer::*;
 pub(crate) use kernel::*;
 pub(crate) use native_ty::*;
-pub(crate) use unsigned_kinds::UnsignedKinds;
+pub(crate) use unsigned_kinds::{DefinedKind, UnsignedKind, UnsignedKinds};
 
 use std::collections::{HashMap, HashSet};
 
@@ -423,7 +423,7 @@ pub(crate) fn analyze_with_captures(
                         })
                         && [lhs, rhs].into_iter().all(|operand| {
                             untyped_ints.contains(&(operand.0 as usize))
-                                || unsigned_64_kinds.kind(*operand).is_none()
+                                || unsigned_64_kinds.kind(*operand) == UnsignedKind::Unknown
                         })
                     {
                         return Err(mixed());

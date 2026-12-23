@@ -1,7 +1,6 @@
 //! Integer and float arithmetic, comparisons, shifts and casts.
 
 use super::*;
-use xur_bytecode::IntKind;
 
 /// Emits a zero-arg numeric intrinsic method on the native receiver `x`. The
 /// conversions match Rust's `as` (the interpreter's semantics): `to_int` is
@@ -87,7 +86,10 @@ pub(super) fn emit_int_cast(
     // the message from the target kind tag and the source value (printed per the
     // source's signedness, matching the interpreter's `IntValue` Display).
     b.switch_to_block(raise_block);
-    let tag = b.ins().iconst(types::I32, target as u32 as i64);
+    let tag = match ctx.named_kind {
+        Some(kind) => b.use_var(kind),
+        None => int_kind_tag(b, target),
+    };
     let src_bits = extend_to_i64(b, src, src_ty);
     let signed = b.ins().iconst(types::I8, src_ty.is_signed() as i64);
     b.ins().call(
@@ -100,6 +102,11 @@ pub(super) fn emit_int_cast(
     // In range: the low `bits` of the i128 are exactly the value in the target
     // width.
     b.ins().ireduce(tgt.clif(), v128)
+}
+
+/// `kind` as the number an error for a value that isn't of it is given.
+pub(super) fn int_kind_tag(b: &mut FunctionBuilder, kind: IntKind) -> Value {
+    b.ins().iconst(types::I32, kind as u32 as i64)
 }
 
 /// The integer literal `value` as a constant of type `ty`, which holds it.
@@ -222,6 +229,7 @@ pub(super) fn emit_native_binary(
     } else {
         lhs
     };
+    let mut ctx = ctx;
     let kind = match ty {
         NativeTy::I8 => IntKind::I8,
         NativeTy::I16 => IntKind::I16,
@@ -229,9 +237,15 @@ pub(super) fn emit_native_binary(
         NativeTy::U8 => IntKind::U8,
         NativeTy::U16 => IntKind::U16,
         NativeTy::U32 => IntKind::U32,
-        // Analysis lets only a literal that fits through where it can't tell
-        // which of the two it is.
-        NativeTy::U64 => ctx.unsigned_64_kinds.kind(typed).unwrap_or(IntKind::U64),
+        NativeTy::U64 => match ctx.unsigned_64_kinds.kind(typed) {
+            UnsignedKind::Known(kind) => kind,
+            UnsignedKind::Changing => {
+                ctx.named_kind = ctx.changing_kinds.get(&(typed.0 as usize)).copied();
+                IntKind::U64
+            }
+            // Analysis lets only a literal that fits through here.
+            UnsignedKind::Unknown => IntKind::U64,
+        },
         NativeTy::I64 => IntKind::I64,
         NativeTy::F32 | NativeTy::F64 | NativeTy::Bool | NativeTy::Unit | NativeTy::Heap => {
             unreachable!("the operands are integers")

@@ -49,13 +49,15 @@ use cranelift_jit::JITModule;
 use cranelift_module::{FuncId, Linkage, Module};
 use strum::{EnumCount, IntoEnumIterator};
 use xur_bytecode::{
-    BinOpKind, Constant, DefRef, Function, InstKind, LitElem, RecordFields, Reg, RtType,
+    BinOpKind, Constant, DefRef, Function, InstKind, IntKind, LitElem, RecordFields, Reg, RtType,
     Terminator, UnOp,
 };
 use xur_span::Symbol;
 
 use crate::abi::{AbiTy, CellKind, Helper, Raised, ResultKind, ScalarConst};
-use crate::analysis::{Analysis, Cast, CastTarget, DeclaredInt, NativeTy, UnsignedKinds};
+use crate::analysis::{
+    Analysis, Cast, CastTarget, DeclaredInt, DefinedKind, NativeTy, UnsignedKind, UnsignedKinds,
+};
 use crate::loops::RangeLoops;
 use crate::param_checks::{ArgCheck, CallArgs};
 use crate::{InterpLayout, JitError, ValueLayout};
@@ -177,6 +179,47 @@ impl HelperRefs {
     }
 }
 
+/// The variables that hold which of `u64` and `usize` each register that
+/// changes between them holds. A parameter starts as the type it is declared.
+fn declare_changing_kinds(
+    b: &mut FunctionBuilder,
+    function: &Function,
+    kinds: &UnsignedKinds,
+) -> HashMap<usize, Variable> {
+    let mut changing = HashMap::new();
+    for reg in kinds.changing() {
+        let kind = UnsignedKinds::parameter(function, reg).unwrap_or(IntKind::U64);
+        let held = b.declare_var(types::I32);
+        let tag = int_kind_tag(b, kind);
+        b.def_var(held, tag);
+        changing.insert(reg, held);
+    }
+    changing
+}
+
+/// Notes which of `u64` and `usize` the register `inst` writes holds now, if
+/// it is one that changes between them.
+fn emit_changed_kind(b: &mut FunctionBuilder, ctx: InnerCtx<'_>, inst: &InstKind) {
+    let (InstKind::Copy { dst, .. } | InstKind::Unary { dst, .. } | InstKind::Binary { dst, .. }) =
+        inst
+    else {
+        return;
+    };
+    let Some(&held) = ctx.changing_kinds.get(&(dst.0 as usize)) else {
+        return;
+    };
+    let tag = match UnsignedKinds::defined(ctx.casts, inst) {
+        Some(DefinedKind::Is(kind)) => int_kind_tag(b, kind),
+        Some(DefinedKind::SameAs(src)) => match ctx.unsigned_64_kinds.kind(src) {
+            UnsignedKind::Known(kind) => int_kind_tag(b, kind),
+            UnsignedKind::Changing => b.use_var(ctx.changing_kinds[&(src.0 as usize)]),
+            UnsignedKind::Unknown => return,
+        },
+        None => return,
+    };
+    b.def_var(held, tag);
+}
+
 /// The blocks of `function` a backward jump lands on (a loop going round),
 /// each with the span of the first such jump.
 fn loop_heads(function: &Function) -> HashMap<usize, xur_span::Span> {
@@ -269,6 +312,12 @@ struct InnerCtx<'a> {
     int_literals: &'a HashMap<usize, i64>,
     /// Which of `u64` and `usize` each `u64` register holds.
     unsigned_64_kinds: &'a UnsignedKinds,
+    /// Which of the two each register that changes between them holds now, as
+    /// an integer type's tag.
+    changing_kinds: &'a HashMap<usize, Variable>,
+    /// Where the type an untyped integer is being given is kept, when it is
+    /// one that changes: an integer that doesn't fit names it.
+    named_kind: Option<Variable>,
     /// The integer type the result of the instruction or terminator being
     /// lowered is declared as (see
     /// [`Analysis::declared_results`](crate::analysis::Analysis)).
@@ -562,6 +611,7 @@ pub(crate) fn build_inner(
                 }
             }
         }
+        let changing_kinds = declare_changing_kinds(&mut b, function, &analysis.unsigned_64_kinds);
         // A loop reads the stop request each time round, at the block its
         // backward jump lands on, and raises as the interpreter does at that
         // jump. A function with no loop is stopped where it is entered.
@@ -600,6 +650,8 @@ pub(crate) fn build_inner(
             untyped_ints: &analysis.untyped_ints,
             int_literals: &analysis.int_literals,
             unsigned_64_kinds: &analysis.unsigned_64_kinds,
+            changing_kinds: &changing_kinds,
+            named_kind: None,
             declared: None,
             span: function.span,
             error_block: b.create_block(),
@@ -644,6 +696,7 @@ pub(crate) fn build_inner(
                     continue;
                 }
                 translate_inst(&mut b, &inst.kind, &vars, ctx);
+                emit_changed_kind(&mut b, ctx, &inst.kind);
             }
             let ctx = InnerCtx {
                 span: bytecode_block.term_span,
