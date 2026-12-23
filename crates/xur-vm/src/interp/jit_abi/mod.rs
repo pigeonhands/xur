@@ -21,14 +21,14 @@ use ops::*;
 pub(super) use panics::take_panic;
 use panics::{guarded, guarded_infallible};
 
-use super::{Frame, Interp};
+use super::{Frame, Interp, built_values};
 use crate::records::RecordArgs;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use xur_bytecode::DefRef;
 use xur_bytecode::IntKind;
 use xur_jit::{CellKind, ResultKind, ScalarConst};
 use xur_resolve::{DefId, NativeTypeId};
-use xur_runtime::{Closure, Record, RunResult, RuntimeError, Value};
+use xur_runtime::{Record, RunResult, RuntimeError, Value};
 use xur_span::{Span, Symbol};
 
 /// The runtime helpers available to compiled code, by name and address.

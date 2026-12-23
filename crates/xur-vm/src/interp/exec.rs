@@ -163,7 +163,7 @@ impl Interp<'_> {
                 } else {
                     let args = frame.values(args);
                     let type_args = resolve_type_args(frame, type_args);
-                    self.call_value(&callee, &args, type_args, span)?
+                    self.call_static_values(*def, &args, type_args, span)?
                 };
                 frame.set(*dst, value);
             }
@@ -386,25 +386,21 @@ impl Interp<'_> {
                         ))),
                     }
                 };
-                let range = Range {
-                    start: bound(start)?,
-                    end: bound(end)?,
-                    inclusive: *inclusive,
-                };
-                frame.set(*dst, Value::range(range));
+                let range = built_values::range_value(bound(start)?, bound(end)?, *inclusive);
+                frame.set(*dst, range);
             }
             InstKind::Closure {
                 dst,
                 function,
                 captures,
             } => {
-                let code = Arc::clone(&frame.function.closures[*function as usize]);
-                let closure = Closure {
-                    code,
-                    captures: Mutex::new(frame.values(captures)),
-                    type_args: frame.type_args.clone(),
-                };
-                frame.set(*dst, Value::closure(closure));
+                let closure = built_values::closure_value(
+                    frame.function,
+                    *function,
+                    frame.values(captures),
+                    frame.type_args.clone(),
+                );
+                frame.set(*dst, closure);
             }
             InstKind::IsCtor { dst, value, ctor } => {
                 let is = self.is_ctor(frame.get(*value), *ctor);

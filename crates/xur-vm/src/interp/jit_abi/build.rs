@@ -248,15 +248,10 @@ pub(super) extern "C" fn closure(
     // alive as long as its code; the capture cells are valid as the JIT's
     // marshalling guarantees.
     let function = unsafe { &*(owner as *const xur_bytecode::Function) };
-    let code = Arc::clone(&function.closures[idx as usize]);
     let captures = unsafe { rebuild_args(cap_args, cap_kinds, n) };
-    let closure = Closure {
-        code,
-        captures: Mutex::new(captures),
-        type_args: Vec::new(),
-    };
+    let closure = built_values::closure_value(function, idx, captures, Vec::new());
     // SAFETY: the JIT passes an owned slot + its mask.
-    unsafe { jit_store_slot(slot, mask, bit, Value::closure(closure)) };
+    unsafe { jit_store_slot(slot, mask, bit, closure) };
 }
 
 /// Builds an owned `Value::range` (a slice bound) into owned-heap spill slot
@@ -273,13 +268,13 @@ pub(super) extern "C" fn build_range(
     mask: *mut u64,
     bit: u32,
 ) {
-    let range = xur_runtime::Range {
-        start: (has_start != 0).then_some(start),
-        end: (has_end != 0).then_some(end),
-        inclusive: inclusive != 0,
-    };
+    let range = built_values::range_value(
+        (has_start != 0).then_some(start),
+        (has_end != 0).then_some(end),
+        inclusive != 0,
+    );
     // SAFETY: the JIT passes an owned slot + its mask.
-    unsafe { jit_store_slot(slot, mask, bit, Value::range(range)) };
+    unsafe { jit_store_slot(slot, mask, bit, range) };
 }
 
 /// Stores a compiled closure's assigned captures back into the frame it was

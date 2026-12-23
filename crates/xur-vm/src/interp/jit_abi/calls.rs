@@ -37,9 +37,9 @@ pub(super) extern "C" fn call(
     })
 }
 
-/// Calls the function `def` with the `n` marshalled argument cells.
-/// `maybe_decorated` + `call_value` reproduce a bytecode `Def` + `Call` exactly
-/// (including decorators), so this matches the interpreter.
+/// Calls the function `def` with the `n` marshalled argument cells, as the
+/// interpreter's `CallStatic` does with its arguments as values (see
+/// [`Interp::call_static_values`]).
 ///
 /// # Safety
 /// `args`/`kinds` point at `n` valid cells, any heap cell at a live
@@ -52,8 +52,7 @@ pub(super) unsafe fn do_call(
     n: u32,
 ) -> RunResult<Value> {
     let args = unsafe { rebuild_args(args, kinds, n) };
-    let callee = interp.maybe_decorated(DefId::from_u32(def))?;
-    interp.call_value(&callee, &args, Vec::new(), Span::default())
+    interp.call_static_values(DefId::from_u32(def), &args, Vec::new(), Span::default())
 }
 
 /// The trampoline for a call to `def` with an owned heap result, stored into

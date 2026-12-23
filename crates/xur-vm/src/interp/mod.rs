@@ -1,5 +1,6 @@
 //! Executing bytecode.
 
+pub(crate) mod built_values;
 #[cfg(feature = "jit")]
 pub(crate) mod closure_jit;
 mod def_cache;
@@ -16,7 +17,7 @@ use stack::{RegisterStack, Window};
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use xur_bytecode::{
     Constant, DefRef, FieldSlot, Function, InstKind, LitElem, RecordFields, Reg, RtType,
@@ -30,8 +31,7 @@ use crate::method_cache::{MethodCache, NativeFns};
 use crate::records::RecordArgs;
 use xur_resolve::{DefId, DefKind, ModuleIdx, NativeFnId, Res};
 use xur_runtime::{
-    Closure, Range, Record, RunResult, RuntimeError, RuntimeErrorKind, TypeRef, Value, ValueIter,
-    lock,
+    Closure, Record, RunResult, RuntimeError, RuntimeErrorKind, TypeRef, Value, ValueIter, lock,
 };
 use xur_span::{Span, Symbol};
 
