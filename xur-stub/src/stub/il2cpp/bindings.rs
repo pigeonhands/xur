@@ -31,7 +31,7 @@ use hao_il2cpp_unity as unity;
 use hao_il2cpp_unity::Vector3;
 use xur_runtime::{Raise, RaiseExt, Registry, XurStr};
 
-use crate::stub::il2cpp::XurUnityObject;
+use crate::stub::il2cpp::{XurUnityObject, started};
 
 /// A point in overlay points (egui's coordinate space, top-left origin), from
 /// [`world_to_overlay`].
@@ -104,6 +104,7 @@ impl GameObject {
 
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::stub::il2cpp::bindings", |m| {
+        started::note_used();
         m.reflect_type::<ScreenPos>(ScreenPos::SHAPE.type_identifier);
 
         register_camera(m);
@@ -121,6 +122,7 @@ pub(crate) fn register(registry: &Registry) {
 fn register_camera(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
     let mut ty = m.ty_named::<Camera>("Camera");
     ty.function("main", || -> Option<Camera> {
+        started::runtime().ok()?;
         unity::Camera::main()
             .ok()
             .flatten()
@@ -176,6 +178,7 @@ fn register_transform(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
 fn register_game_object(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
     let mut ty = m.ty_named::<GameObject>("GameObject");
     ty.named_function("find", &["name"], |name: XurStr| -> Option<GameObject> {
+        started::runtime().ok()?;
         unity::GameObject::find(&name)
             .ok()
             .flatten()
@@ -201,6 +204,7 @@ fn register_game_object(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
 /// divides by the overlay scale so the result is in the same points the overlay
 /// `Canvas` draws in.
 fn world_to_overlay(transform: rt::Object) -> Option<ScreenPos> {
+    started::runtime().ok()?;
     let camera = unity::Camera::main().ok().flatten()?;
     let world = unity::Transform(transform).position().ok()?;
     let screen = camera.world_to_screen_point(world).ok()?;

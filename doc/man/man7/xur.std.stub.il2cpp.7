@@ -15,7 +15,12 @@ be hooked with closures that intercept calls at runtime.
 .TP
 .B loaded() -> Result<Runtime, str>
 The Il2Cpp runtime handle, attaching the calling thread to Il2Cpp the
-first time. Fails if Il2Cpp hasn't initialised yet.
+first time. Fails until the game has loaded its Il2Cpp binary and started
+the runtime in it
+.RB ( il2cpp_init
+has returned), and leaves the runtime alone until then, so a script may
+call it in a loop from the moment it starts. The rest of the module fails
+in the same way before the start.
 .TP
 .B null() -> Object
 A null managed object reference, e.g. the
@@ -47,12 +52,12 @@ Look up a managed class by assembly name, namespace, and class name.
 .B string(value: str) -> Object
 Create a managed
 .B System.String
-from a Xur string. Raises if Il2Cpp isn't loaded.
+from a Xur string. Raises if the game hasn't started Il2Cpp yet.
 .TP
 .B assemblies() -> Result<list<Image>, Error>
 All loaded assemblies as Image objects. Fails with
 .B Error::NotLoaded
-if Il2Cpp isn't loaded.
+if the game hasn't started Il2Cpp yet.
 .SH CLASS METHODS
 .TP
 .B field(name: str) -> Result<Field, str>

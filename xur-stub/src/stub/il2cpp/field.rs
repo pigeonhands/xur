@@ -1,7 +1,7 @@
 //! Field reads and writes, instance and static, by how the field's type is
 //! stored (see [`scalar`](super::scalar)).
 
-use hao_il2cpp_runtime::{self as rt, Il2Cpp};
+use hao_il2cpp_runtime as rt;
 use xur_runtime::convert::into_value;
 use xur_runtime::registry::{ModuleBuilder, RawSig};
 use xur_runtime::{RuntimeError, TypeDesc, Value};
@@ -38,7 +38,7 @@ fn check_place(field: &rt::Field, place: Place) -> Result<(), RuntimeError> {
 /// How `field`'s value is stored. A struct is accessed as its first 32-bit
 /// member.
 fn field_storage(field: &rt::Field) -> Result<Storage, RuntimeError> {
-    let il2cpp = Il2Cpp::get().ok_or_else(|| RuntimeError::new("il2cpp not loaded"))?;
+    let il2cpp = super::started::runtime().map_err(RuntimeError::new)?;
     // SAFETY: `field` is a `FieldInfo*` of the loaded runtime.
     let field_type = unsafe { (il2cpp.api().il2cpp_field_get_type)(field.as_ptr()) };
     match storage_of(il2cpp, field_type)? {

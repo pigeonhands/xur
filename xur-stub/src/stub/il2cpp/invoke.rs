@@ -131,8 +131,7 @@ pub(super) fn do_invoke(
     this: rt::Object,
     call_args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    super::method::ensure_thread_attached();
-    let il2cpp = Il2Cpp::loaded().map_err(rt_err)?;
+    let il2cpp = super::started::attached_runtime().map_err(RuntimeError::new)?;
 
     let parameters = parameter_storage(il2cpp, &method)?;
     let mut arguments = InvokeArguments::marshal(&parameters, call_args, |value| match value {

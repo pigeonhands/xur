@@ -24,12 +24,13 @@ mod proxy;
 mod runtime;
 mod scalar;
 mod signature;
+pub(crate) mod started;
 mod types;
 #[cfg(any(feature = "egui", feature = "il2cpp-unity"))]
 mod unity;
 
 use facet::Facet;
-use hao_il2cpp_runtime::{self as rt, Il2Cpp};
+use hao_il2cpp_runtime as rt;
 pub(crate) use types::XurUnityObject;
 use types::{XurUnityClass, XurUnityField, XurUnityImage, XurUnityMethod, XurUnitySdk};
 use xur_runtime::convert::into_value;
@@ -40,7 +41,8 @@ use xur_runtime::{Registry, RuntimeError, TypeDesc, Value};
 #[derive(Clone, facet::Facet)]
 #[repr(C)]
 pub enum Error {
-    /// il2cpp is not loaded yet.
+    /// The game has not loaded its IL2CPP binary, or not started the runtime
+    /// in it, yet.
     NotLoaded,
     /// A hook operation failed, with its message.
     HookFailed(String),
@@ -82,6 +84,7 @@ pub(crate) fn register(registry: &Registry) {
     #[cfg(feature = "il2cpp-unity")]
     bindings::register(registry);
     registry.lazy_module("std::stub::il2cpp", |m| {
+        started::note_used();
         m.ty::<Error>();
         #[cfg(feature = "il2cpp-unity")]
         dispatch::register(m);
@@ -95,13 +98,12 @@ pub(crate) fn register(registry: &Registry) {
                 if !args.is_empty() {
                     return Err(RuntimeError::new("`loaded` takes no arguments"));
                 }
-                match Il2Cpp::loaded() {
+                match started::attached_runtime() {
                     Ok(_il2cpp) => {
-                        method::ensure_thread_attached();
                         let v = into_value(cx, XurUnitySdk)?;
                         Ok(xur_result(cx, Ok(v)))
                     }
-                    Err(e) => Ok(xur_result(cx, Err(e.to_string()))),
+                    Err(why) => Ok(xur_result(cx, Err(why))),
                 }
             },
         );
@@ -136,7 +138,7 @@ pub(crate) fn register(registry: &Registry) {
                             "`class` takes (assembly, namespace, name)",
                         ));
                     };
-                    let il2cpp = Il2Cpp::loaded().map_err(rt_err)?;
+                    let il2cpp = started::runtime().map_err(RuntimeError::new)?;
                     match il2cpp.class(assembly, namespace, name) {
                         Ok(cls) => {
                             let v = into_value(cx, XurUnityClass::new(&cls))?;
@@ -155,7 +157,7 @@ pub(crate) fn register(registry: &Registry) {
                     let [_this, Value::Str(value)] = args else {
                         return Err(RuntimeError::new("`string` takes a string"));
                     };
-                    let il2cpp = Il2Cpp::loaded().map_err(rt_err)?;
+                    let il2cpp = started::runtime().map_err(RuntimeError::new)?;
                     match il2cpp.string(value) {
                         Ok(s) => into_value(cx, XurUnityObject::from_obj(s.0)),
                         Err(e) => Err(rt_err(e)),
@@ -165,7 +167,7 @@ pub(crate) fn register(registry: &Registry) {
             .method(
                 "assemblies",
                 |_this: &XurUnitySdk| -> Result<Vec<XurUnityImage>, Error> {
-                    let il2cpp = Il2Cpp::loaded().map_err(|_| Error::NotLoaded)?;
+                    let il2cpp = started::runtime().map_err(|_| Error::NotLoaded)?;
                     Ok(il2cpp.assemblies().iter().map(XurUnityImage::new).collect())
                 },
             );
@@ -302,8 +304,7 @@ pub(crate) fn register(registry: &Registry) {
                     if object.is_null() {
                         return Err(RuntimeError::new("cannot get class of null object"));
                     }
-                    let il2cpp =
-                        rt::Il2Cpp::get().ok_or_else(|| RuntimeError::new("il2cpp not loaded"))?;
+                    let il2cpp = started::runtime().map_err(RuntimeError::new)?;
                     let cls = unsafe { il2cpp.class_of(object) };
                     into_value(cx, XurUnityClass::new(&cls))
                 },

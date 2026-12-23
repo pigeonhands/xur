@@ -128,7 +128,7 @@ impl std::fmt::Display for XurVoidBlockHook {
 pub(crate) struct XurUnityObject {
     address: usize,
     /// Shared by the value's clones and freed with the last of them. `None`
-    /// for null, and when no runtime is loaded to make a handle with.
+    /// for null, and when no runtime has started to make a handle with.
     _keep_alive: Option<Arc<rt::GcHandle>>,
 }
 
@@ -150,7 +150,7 @@ impl XurUnityObject {
     /// `obj`, kept alive until the value and its clones are dropped.
     pub(crate) fn from_obj(obj: rt::Object) -> Self {
         let address = obj.as_ptr() as usize;
-        let keep_alive = match rt::Il2Cpp::get() {
+        let keep_alive = match rt::Il2Cpp::get().filter(|il2cpp| il2cpp.has_started()) {
             Some(il2cpp) if address != 0 => Some(Arc::new(rt::GcHandle::new(il2cpp, obj))),
             Some(_) | None => None,
         };

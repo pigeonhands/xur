@@ -181,6 +181,7 @@ fn spawn_pipeline(thread_name: &'static str, path: PathBuf) {
                     return;
                 }
             };
+            stub::before_scripts_run();
             run_ctors(&scripts);
             spawn_mains(scripts);
         });

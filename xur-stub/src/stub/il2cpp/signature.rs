@@ -150,7 +150,7 @@ impl MethodDescription {
     /// `method`, read from the runtime's metadata. Fails, naming the
     /// parameter, if a type has no C type here.
     pub(super) fn of(method: &rt::Method) -> Result<Self, String> {
-        let il2cpp = Il2Cpp::get().ok_or("il2cpp not loaded")?;
+        let il2cpp = super::started::runtime()?;
         let api = il2cpp.api();
         let parameters = (0..method.parameter_count())
             .map(|index| {

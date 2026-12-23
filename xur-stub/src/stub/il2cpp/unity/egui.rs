@@ -86,6 +86,8 @@ pub(crate) fn register(registry: &Registry) {
             "register_texture",
             &["obj"],
             |obj: XurUnityObject| -> Result<Texture, String> {
+                crate::stub::il2cpp::started::runtime()
+                    .map_err(|why| format!("register_texture: {why}"))?;
                 let tex_id = hao_egui::register_user_texture(obj.obj())
                     .map_err(|e| format!("register_texture: {e}"))?;
                 match tex_id {

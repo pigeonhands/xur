@@ -1,6 +1,6 @@
 //! Method invocation and the `Method` script type.
 
-use hao_il2cpp_runtime::{self as rt, Il2Cpp};
+use hao_il2cpp_runtime as rt;
 use xur_runtime::registry::{ModuleBuilder, RawSig};
 use xur_runtime::{RuntimeError, TypeDesc, Value};
 
@@ -13,20 +13,6 @@ use super::{Error, extract_method, extract_object, rt_err};
 // ---------------------------------------------------------------------------
 // Invoke helpers
 // ---------------------------------------------------------------------------
-
-pub(super) fn ensure_thread_attached() {
-    thread_local! {
-        static ATTACHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-    ATTACHED.with(|a| {
-        if !a.get()
-            && let Ok(il2cpp) = Il2Cpp::loaded()
-        {
-            il2cpp.attach_thread();
-            a.set(true);
-        }
-    });
-}
 
 /// `invoke` and `invoke_on_main`: the object (`null()` or left out for a
 /// static method), then the method's arguments.
@@ -88,6 +74,7 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
                     .ok_or_else(|| RuntimeError::new("invoke_on_main requires VM support"))?;
 
                 let call_args: Vec<Value> = call_args.to_vec();
+                super::started::runtime().map_err(RuntimeError::new)?;
 
                 hao_il2cpp_unity::dispatch::call(move || {
                     do_invoke(&*handle, method, this_obj, &call_args)

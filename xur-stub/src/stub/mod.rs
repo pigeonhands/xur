@@ -39,6 +39,14 @@ pub const MODULE_FEATURES: &[(&str, &str)] = &[
     ("std::stub::unreal", "unreal"),
 ];
 
+/// What the stub does in its host once the scripts are compiled, which says
+/// what they use, and before any of them runs.
+#[cfg_attr(not(feature = "init"), allow(dead_code))]
+pub(crate) fn before_scripts_run() {
+    #[cfg(feature = "il2cpp-runtime")]
+    il2cpp::started::watch_if_used();
+}
+
 /// Registers the stub-only `std::stub` modules in `registry`.
 // With no frontend feature on there is nothing to register.
 #[allow(unused_variables)]
