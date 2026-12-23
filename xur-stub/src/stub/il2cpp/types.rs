@@ -154,7 +154,7 @@ impl XurUnityObject {
 
     /// The object at `address`, which the runtime gave a hook as an argument
     /// or a result, kept alive like [`from_obj`](Self::from_obj)'s.
-    pub(super) fn at(address: usize) -> Self {
+    pub(crate) fn at(address: usize) -> Self {
         // SAFETY: the address is null or one the runtime passed as an object.
         Self::from_obj(unsafe { rt::Object::from_ptr(address as *mut c_void) })
     }

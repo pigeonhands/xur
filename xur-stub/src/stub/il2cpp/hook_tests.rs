@@ -52,95 +52,62 @@ enum Returned {
 
 /// The hook path these tests characterise.
 mod path {
-    use super::super::hook::{
-        ScriptHook, marshal_arg, marshal_call_result, return_class, value_to_return,
-        write_arg_to_regs,
-    };
+    use super::super::hook::{install, loose_native, override_value, param_of};
+    use super::super::signature::{Kind, ManagedType, MethodDescription};
     use super::{Method, ReturnRegister, Returned};
-    use hao_il2cpp_runtime as rt;
-    use hooking::{DispatchResult, ReturnClass, ReturnValue};
-    use std::ptr::NonNull;
+    use crate::stub::native_hook::declared::{InstalledHook, Param};
+    use crate::stub::native_hook::registers;
+    use hooking::native::Type;
+    use hooking::{ArgValue, ReturnClass, ReturnValue};
     use xur_runtime::Value;
     use xur_runtime::convert::ConvertCx;
 
-    fn type_info(element: i32) -> rt::TypeInfo {
-        rt::TypeInfo {
-            element,
-            value_type: false,
-            is_enum: false,
-            byref: false,
-            namespace: "",
-            name: "",
-        }
+    fn managed_type(element: i32) -> ManagedType {
+        ManagedType::of_element(element, false, None).unwrap()
     }
 
-    fn is_float(element: i32) -> bool {
-        matches!(element, rt::element::R4 | rt::element::R8)
-    }
-
-    /// A parameter of `element` type in the first register of its kind.
-    fn first_register(element: i32) -> rt::GenericParam {
-        rt::GenericParam {
-            slot: if is_float(element) {
-                rt::ParamSlot::FloatReg(0)
-            } else {
-                rt::ParamSlot::IntReg(0)
-            },
-            type_info: type_info(element),
-            name: "value".to_owned(),
-        }
-    }
-
-    /// Runs `inspect` on saved registers whose first integer and first float
-    /// register both hold `bits`, and gives what they hold afterwards.
-    fn with_registers<T>(
-        bits: u64,
-        inspect: impl FnOnce(&hooking::SavedRegs) -> T,
-    ) -> (T, u64, u64) {
-        let mut int_regs = [0u64; hooking::hooks::INT_ARG_REGS];
-        let mut sse_regs = [[0u8; 16]; hooking::hooks::SSE_ARG_REGS];
-        int_regs[0] = bits;
-        sse_regs[0][..8].copy_from_slice(&bits.to_le_bytes());
-        // SAFETY: the arrays are as long as the accessors index and outlive
-        // the registers made from them.
-        let regs =
-            unsafe { hooking::SavedRegs::from_raw(int_regs.as_mut_ptr(), sse_regs.as_mut_ptr()) };
-        let result = inspect(&regs);
-        let float = u64::from_le_bytes(sse_regs[0][..8].try_into().unwrap());
-        (result, int_regs[0], float)
+    /// How a value of `element` type converts.
+    fn param(element: i32) -> Param {
+        param_of(&managed_type(element))
     }
 
     /// What a callback sees for an argument of `element` type whose register
     /// holds `bits`.
     pub(super) fn argument_value(cx: &dyn ConvertCx, element: i32, bits: u64) -> Value {
-        let parameter = first_register(element);
-        with_registers(bits, |regs| marshal_arg(cx, regs, &parameter).unwrap()).0
+        let param = param(element);
+        let register = match param.native {
+            Type::F32 => ArgValue::F32(f32::from_bits(bits as u32)),
+            Type::F64 => ArgValue::F64(f64::from_bits(bits)),
+            Type::Pointer => ArgValue::Ptr(bits as usize),
+            _ => ArgValue::Int(bits),
+        };
+        param.to_xur(cx, &registers::native_argument(&param, Some(register)))
     }
 
     /// The bits an argument of `element` type is passed as once a callback
     /// has replaced it with `value`; `None` if the argument is left as it
     /// was.
     pub(super) fn argument_bits(element: i32, value: &Value) -> Option<u64> {
-        const UNTOUCHED: u64 = 0xdead_beef_dead_beef;
-        let parameter = first_register(element);
-        let ((), integer, float) =
-            with_registers(UNTOUCHED, |regs| write_arg_to_regs(regs, &parameter, value));
-        let bits = if is_float(element) { float } else { integer };
-        match element {
-            // Only the low half of the register is the `float`.
-            rt::element::R4 if bits as u32 != UNTOUCHED as u32 => Some(bits & 0xffff_ffff),
-            rt::element::R4 => None,
-            _ if bits != UNTOUCHED => Some(bits),
-            _ => None,
-        }
+        let vm = super::any_vm();
+        let native = loose_native(&param(element), &vm.shared_handle(), value)?;
+        Some(match registers::register_argument(&native)? {
+            ArgValue::Int(bits) => bits,
+            ArgValue::Ptr(address) => address as u64,
+            ArgValue::F32(value) => u64::from(value.to_bits()),
+            ArgValue::F64(value) => value.to_bits(),
+            other => panic!("{other:?}"),
+        })
     }
 
-    /// The register a method returning `element` returns in.
+    /// The register a method returning `element` returns in. `rax` holds
+    /// an object's pointer and an integer alike (a raw address is one):
+    /// which it is shows in what a callback gets and gives.
     pub(super) fn return_register(element: i32) -> ReturnRegister {
-        match return_class(element) {
+        let returned = managed_type(element);
+        match registers::return_class(&returned.native).unwrap() {
             ReturnClass::Void => ReturnRegister::Nothing,
-            ReturnClass::Int => ReturnRegister::Integer,
-            ReturnClass::Ptr => ReturnRegister::Pointer,
+            ReturnClass::Ptr if returned.kind == Kind::Object => ReturnRegister::Pointer,
+            ReturnClass::Int | ReturnClass::Ptr => ReturnRegister::Integer,
             ReturnClass::F32 => ReturnRegister::Single,
             ReturnClass::F64 => ReturnRegister::Double,
             other => panic!("{other:?}"),
@@ -150,7 +117,9 @@ mod path {
     /// What a method returning `element` returns when a callback overrides
     /// its result with `value`.
     pub(super) fn override_bits(element: i32, value: Value) -> Returned {
-        match value_to_return(value, element).unwrap() {
+        let vm = super::any_vm();
+        let returned = override_value(&param(element), &vm.shared_handle(), &value);
+        match registers::return_value(&returned) {
             ReturnValue::Void => Returned::Integer(0),
             ReturnValue::Int(bits) => Returned::Integer(bits),
             ReturnValue::Ptr(address) => Returned::Integer(address as u64),
@@ -163,7 +132,9 @@ mod path {
     /// What `ctx.call()` gives a callback when the original, returning
     /// `element`, returned `returned`.
     pub(super) fn result_value(cx: &dyn ConvertCx, element: i32, returned: Returned) -> Value {
-        let returned = match (return_class(element), returned) {
+        let param = param(element);
+        let class = registers::return_class(&param.native).unwrap();
+        let returned = match (class, returned) {
             (ReturnClass::Void, _) => ReturnValue::Void,
             (ReturnClass::Int, Returned::Integer(bits)) => ReturnValue::Int(bits),
             (ReturnClass::Ptr, Returned::Integer(bits)) => ReturnValue::Ptr(bits as usize),
@@ -173,11 +144,11 @@ mod path {
             (ReturnClass::F64, Returned::Float(bits)) => ReturnValue::F64(f64::from_bits(bits)),
             (class, returned) => panic!("{class:?} is not returned as {returned:?}"),
         };
-        marshal_call_result(cx, returned, element).unwrap()
+        param.to_xur(cx, &registers::returned_value(&param.native, returned))
     }
 
     /// An applied hook.
-    pub(super) struct Applied(hooking::SavedRegisterHook<'static>);
+    pub(super) struct Applied(InstalledHook);
 
     impl Applied {
         pub(super) fn remove(mut self) {
@@ -194,54 +165,19 @@ mod path {
         handle: xur_vm::SharedHandle,
         callback: Value,
     ) -> Applied {
-        // Each parameter takes the next register of its kind.
-        let mut integers = 0u8;
-        let mut floats = 0u8;
-        let mut params = Vec::new();
-        let mut place = |name: &str, element: i32| {
-            let slot = if is_float(element) {
-                floats += 1;
-                rt::ParamSlot::FloatReg(floats - 1)
-            } else {
-                integers += 1;
-                rt::ParamSlot::IntReg(integers - 1)
-            };
-            params.push(rt::GenericParam {
-                slot,
-                type_info: type_info(element),
-                name: name.to_owned(),
-            });
-        };
-        if method.is_instance {
-            place("this", rt::element::OBJECT);
-        }
-        for parameter in method.parameters {
-            place(parameter.name, parameter.element);
-        }
-        let meta = rt::GenericHookMeta {
-            params,
-            return_type: type_info(method.return_element),
-            return_through_pointer: false,
-            is_instance: method.is_instance,
+        let description = MethodDescription {
             signature: method.signature.to_owned(),
+            is_instance: method.is_instance,
+            parameters: method
+                .parameters
+                .iter()
+                .map(|parameter| (parameter.name.to_owned(), managed_type(parameter.element)))
+                .collect(),
+            return_type: managed_type(method.return_element),
         };
-        let script_hook = ScriptHook::new(
-            handle,
-            callback,
-            method.signature.to_owned(),
-            method.return_element,
-        );
+        let mut hook = install(target, &description, handle, callback).unwrap();
         // SAFETY: `target` is a function of this file taking `method`'s
-        // parameters, all in registers.
-        let mut hook = unsafe {
-            hooking::HookBuilder::at(NonNull::new(target.cast()).unwrap()).detour_save_registers_fn(
-                move |dispatch| -> DispatchResult {
-                    script_hook.dispatch(dispatch.original.as_ptr() as usize, &meta, dispatch.regs)
-                },
-            )
-        }
-        .unwrap();
-        // SAFETY: as above.
+        // parameters.
         unsafe { hook.apply_hook() }.unwrap();
         Applied(hook)
     }
@@ -887,3 +823,5 @@ fn per_call_cost_of_a_method_hook() {
     println!("method hook, reading an argument: {read:.0} calls/s");
     println!("method hook, `Some(ctx.call() + 1)`: {called:.0} calls/s");
 }
+
+mod by_value;

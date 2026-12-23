@@ -116,6 +116,40 @@ fn decimal() -> ValueType {
     }
 }
 
+/// An IL2CPP object: a pointer in native code, and in a script an object
+/// value that keeps it alive. An integer written in its place is the
+/// address of an object.
+#[cfg(feature = "il2cpp-runtime")]
+pub(crate) fn il2cpp_object() -> &'static ValueType {
+    use crate::stub::il2cpp::XurUnityObject;
+    use facet::Facet;
+    static OBJECT: ValueType = ValueType {
+        shape: XurUnityObject::SHAPE,
+        native: || Type::Pointer,
+        read: |cx, at| {
+            // SAFETY: the caller's pointer holds a reference (its native
+            // type is a pointer's).
+            let address = unsafe { at.cast::<usize>().read_unaligned() };
+            xur_runtime::convert::into_value(cx, XurUnityObject::at(address))
+                .unwrap_or_else(|_| Value::int(address as i64))
+        },
+        write: |_cx, value, at| {
+            let Value::Native(native) = value else {
+                return false;
+            };
+            match native.with(|object: &XurUnityObject| object.address()) {
+                Some(address) => {
+                    // SAFETY: the caller's pointer has room for a reference.
+                    unsafe { at.cast::<usize>().write_unaligned(address) };
+                    true
+                }
+                None => false,
+            }
+        },
+    };
+    &OBJECT
+}
+
 /// Every native type a hook can pass by value.
 fn all() -> Vec<ValueType> {
     #[allow(unused_mut)]

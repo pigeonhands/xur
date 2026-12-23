@@ -4,8 +4,9 @@ use hao_il2cpp_runtime::{self as rt, Il2Cpp};
 use xur_runtime::registry::{ModuleBuilder, RawSig};
 use xur_runtime::{RuntimeError, TypeDesc, Value};
 
-use super::hook::{ScriptHook, XurHookContext};
+use super::hook::XurHookContext;
 use super::invoke::do_invoke;
+use super::signature::MethodDescription;
 use super::types::{XurUnityMethod, XurUnityObject, XurVoidBlockHook};
 use super::{Error, extract_method, extract_object, rt_err};
 
@@ -138,22 +139,17 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
                     .ok_or_else(|| RuntimeError::new("hook requires VM support"))?;
                 let handle = *handle;
 
-                let signature = method.signature();
-                let return_element = {
-                    let il2cpp =
-                        Il2Cpp::get().ok_or_else(|| RuntimeError::new("il2cpp not loaded"))?;
-                    let ret_ty =
-                        unsafe { (il2cpp.api().il2cpp_method_get_return_type)(method.as_ptr()) };
-                    unsafe { (il2cpp.api().il2cpp_type_get_type)(ret_ty) }
-                };
-
-                let script_hook = ScriptHook::new(handle, callback, signature, return_element);
-                // Dropping the returned hook leaves it in place, for good.
-                method
-                    .hook_generic(move |original, meta, regs| {
-                        script_hook.dispatch(original, meta, regs)
-                    })
-                    .map_err(rt_err)?;
+                let failed = |why: String| RuntimeError::new(format!("hook failed: {why}"));
+                let description = MethodDescription::of(&method)
+                    .map_err(|why| failed(format!("{}: {why}", method.signature())))?;
+                let code = method.code().map_err(rt_err)?;
+                let mut hook = super::hook::install(code.cast(), &description, handle, callback)
+                    .map_err(failed)?;
+                // SAFETY: `code` is the method's compiled code, whose
+                // signature its metadata gave.
+                unsafe { hook.apply_hook() }.map_err(|e| failed(e.to_string()))?;
+                // The hook stays in place for good.
+                hook.leak();
                 Ok(Value::Unit)
             },
         );

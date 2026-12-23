@@ -57,6 +57,9 @@ pub(crate) enum Conversion {
     /// A struct of no type xur knows: no value converts to or from it.
     #[cfg(any(feature = "hao-runtime", feature = "mono"))]
     Opaque,
+    /// A struct of no type xur knows, as the `bytes` of its native type.
+    #[cfg(feature = "il2cpp-runtime")]
+    Bytes,
 }
 
 /// One declared parameter (or the return): its native type and conversion.
@@ -123,6 +126,14 @@ impl Param {
             }
             #[cfg(any(feature = "hao-runtime", feature = "mono"))]
             (Conversion::Opaque, _) => XurValue::Unit,
+            #[cfg(feature = "il2cpp-runtime")]
+            (Conversion::Bytes, value) => {
+                let mut bytes = vec![0u8; layout_size(&self.native)];
+                // SAFETY: `bytes` has room for the param's native type, which
+                // is `value`'s.
+                unsafe { value.write_to(bytes.as_mut_ptr().cast()) };
+                XurValue::bytes(bytes)
+            }
             (Conversion::Float | Conversion::Pointer, _) => XurValue::Unit,
         }
     }
@@ -156,6 +167,17 @@ impl Param {
             }
             #[cfg(any(feature = "hao-runtime", feature = "mono"))]
             (Conversion::Opaque, _) => return None,
+            #[cfg(feature = "il2cpp-runtime")]
+            (Conversion::Bytes, XurValue::Bytes(bytes)) => {
+                let bytes = xur_runtime::lock(bytes);
+                if bytes.len() != layout_size(&self.native) {
+                    return None;
+                }
+                // SAFETY: `bytes` is as long as the param's native type.
+                unsafe { Value::read(&self.native, bytes.as_ptr().cast()) }
+            }
+            #[cfg(feature = "il2cpp-runtime")]
+            (Conversion::Bytes, _) => return None,
             (Conversion::Int | Conversion::Bool | Conversion::Float | Conversion::Pointer, _) => {
                 return None;
             }
@@ -211,6 +233,8 @@ impl Param {
                     // The value type reads and writes the argument's bytes.
                     Conversion::Value(_) => layout_size(&param.native) == layout_size(native),
                     Conversion::Opaque => false,
+                    #[cfg(feature = "il2cpp-runtime")]
+                    Conversion::Bytes => false,
                 };
                 if !compatible {
                     return Err(format!(
@@ -546,7 +570,7 @@ pub(crate) enum InstalledHook {
 impl InstalledHook {
     /// Gives the hook up for good: applied, it keeps running its detour for
     /// the rest of the process.
-    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    #[cfg(any(feature = "hao-runtime", feature = "mono", feature = "il2cpp-runtime"))]
     pub(crate) fn leak(self) {
         match self {
             InstalledHook::Native(hook) => hook.leak(),

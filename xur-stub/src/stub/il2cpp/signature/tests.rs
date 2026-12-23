@@ -257,49 +257,6 @@ fn register_arguments_are_where_the_next_register_of_each_kind_is() {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
-#[test]
-fn the_return_register_is_the_one_the_table_of_return_types_gives() {
-    use super::super::hook::return_class;
-    use hooking::ReturnClass;
-    for element in [
-        element::VOID,
-        element::BOOLEAN,
-        element::CHAR,
-        element::I1,
-        element::U2,
-        element::I4,
-        element::U8,
-        element::I,
-        element::R4,
-        element::R8,
-        element::PTR,
-        element::STRING,
-        element::CLASS,
-        element::OBJECT,
-        element::GENERICINST,
-        element::SZARRAY,
-        element::ARRAY,
-    ] {
-        let plan = system_v(&method(false, &[], plain(element)));
-        let by_table = return_class(element);
-        match &plan.ret {
-            RetPlan::Void => assert_eq!(by_table, ReturnClass::Void),
-            RetPlan::Regs(pieces) => match pieces.as_slice() {
-                [piece] if piece.loc == Loc::Gpr(0) => {
-                    assert!(matches!(by_table, ReturnClass::Int | ReturnClass::Ptr))
-                }
-                [piece] if piece.loc == Loc::Sse(0) && piece.size == 4 => {
-                    assert_eq!(by_table, ReturnClass::F32)
-                }
-                [piece] if piece.loc == Loc::Sse(0) => assert_eq!(by_table, ReturnClass::F64),
-                other => panic!("element {element:#x}: {other:?}"),
-            },
-            other => panic!("element {element:#x}: {other:?}"),
-        }
-    }
-}
-
 #[test]
 fn this_comes_first_and_the_method_info_last() {
     let instance = method(true, &[plain(element::R4)], plain(element::VOID));

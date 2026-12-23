@@ -1,96 +1,323 @@
-//! Marshalling between saved registers and script values for method hooks,
-//! and the `HookContext` a hook callback receives.
+//! A method hook: the script callback it runs, and the `HookContext` the
+//! callback receives.
+//!
+//! The hooked method's [native signature](super::signature), from its
+//! metadata, says where each argument is and how it converts. A method
+//! whose arguments are all in registers, and that returns in one, is hooked
+//! through the saved registers: a callback that returns `None` resumes the
+//! method as if it had not been hooked. Any other method (a struct by value,
+//! an argument on the stack, a struct returned) is hooked as a `hooking`
+//! native hook, which reads each argument where the calling convention puts
+//! it and calls the original itself.
 
-use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use facet::Facet;
-use hao_il2cpp_runtime as rt;
+use hooking::NativeCall;
+use hooking::native::{CallConv, StructValue, Type, Value as NativeValue};
 use xur_runtime::convert::{ConvertCx, into_value};
 use xur_runtime::desc::{Any, ListOf};
 use xur_runtime::registry::{ModuleBuilder, RawSig};
-use xur_runtime::{Dyn, FloatValue, Raise, RuntimeError, TypeDesc, Value};
+use xur_runtime::{Dyn, Raise, RuntimeError, TypeDesc, Value};
 
-use super::types::{XurUnityObject, XurVoidBlockHook};
+use super::signature::{Kind, ManagedType, MethodDescription};
+use super::types::XurVoidBlockHook;
+use crate::stub::native_hook::declared::{Conversion, InstalledHook, Param, int_native};
+#[cfg(target_arch = "x86_64")]
+use crate::stub::native_hook::registers;
+use crate::stub::native_hook::value_types;
 
-/// What every call of one hooked method has in common.
-pub(super) struct HookShape {
+/// What every call of one hooked method has in common, made once when the
+/// hook is installed.
+struct HookShape {
     /// The managed signature, for display.
     signature: String,
-    /// The parameters, `this` first for an instance method.
-    params: Vec<rt::GenericParam>,
-    /// The `Il2CppTypeEnum` value of the return type.
-    return_element: i32,
+    /// The name of each argument the callback sees, `this` first for an
+    /// instance method.
+    names: Vec<String>,
+    /// How each of those arguments converts. (The method's compiled code
+    /// takes one more, the trailing `MethodInfo*`, which passes through.)
+    params: Vec<Param>,
+    /// How the return value converts.
+    ret: Param,
 }
 
-/// The saved registers of a hooked call that is still running.
-struct LiveRegisters {
-    /// The hook's original function.
-    original: usize,
-    int_regs: *mut u64,
-    sse_regs: *mut [u8; 16],
+impl HookShape {
+    /// The shape of a hook on `method`.
+    fn new(method: &MethodDescription) -> Self {
+        let (names, params) = method
+            .arguments()
+            .into_iter()
+            .map(|(name, ty)| (name, param_of(&ty)))
+            .unzip();
+        Self {
+            signature: method.signature.clone(),
+            names,
+            params,
+            ret: param_of(&method.return_type),
+        }
+    }
 }
 
-/// What a hook callback did, and the registers it may still act on.
+/// How a value of the managed type `ty` converts to and from a xur value.
+pub(super) fn param_of(ty: &ManagedType) -> Param {
+    let conversion = match ty.kind {
+        Kind::Nothing => Conversion::Unit,
+        Kind::Bool => Conversion::Bool,
+        Kind::Integer | Kind::Address => Conversion::Int,
+        Kind::Float => Conversion::Float,
+        Kind::Object => Conversion::Value(value_types::il2cpp_object()),
+        Kind::Struct => Conversion::Bytes,
+    };
+    Param {
+        native: ty.native.clone(),
+        conversion,
+    }
+}
+
+/// `value` as a native value of `param`'s type, by the loose rules of a
+/// hook context, whose values carry no declared type: beside a value of the
+/// param's own kind, an integer parameter takes a bool, a float (truncated)
+/// or an object (its address), a bool takes an integer, and an object takes
+/// an integer address. `None` for a value that is none of those.
+pub(super) fn loose_native(
+    param: &Param,
+    cx: &dyn ConvertCx,
+    value: &Value,
+) -> Option<NativeValue> {
+    match (param.conversion, value) {
+        (Conversion::Bool, Value::Int(number)) => {
+            int_native(&param.native, i128::from(number.to_i128() != 0))
+        }
+        (Conversion::Int, Value::Bool(flag)) => int_native(&param.native, i128::from(*flag)),
+        (Conversion::Int, Value::Float(number)) => {
+            int_native(&param.native, number.as_f64() as i128)
+        }
+        (Conversion::Int, Value::Native(_)) => {
+            let mut address = 0usize;
+            let object = value_types::il2cpp_object();
+            (object.write)(cx, value, (&raw mut address).cast())
+                .then(|| int_native(&param.native, address as i128))
+                .flatten()
+        }
+        (Conversion::Value(_), Value::Int(address)) if param.native == Type::Pointer => {
+            int_native(&param.native, address.to_i128())
+        }
+        // Every other value converts as one of the param's own type does.
+        (_, value) => param.to_native(cx, value),
+    }
+}
+
+/// The zero of the native type `native`.
+fn zero(native: &Type) -> NativeValue {
+    match native {
+        Type::F32 => NativeValue::F32(0.0),
+        Type::F64 => NativeValue::F64(0.0),
+        Type::Struct(layout) => StructValue::zeroed(layout.clone()).into(),
+        integer => int_native(integer, 0).unwrap_or(NativeValue::Void),
+    }
+}
+
+/// A hook's override `value` as the method's return value: a value the
+/// return type takes (see [`loose_native`]) is returned, and anything else
+/// (`Skip`, `()`) returns zero.
+pub(super) fn override_value(ret: &Param, cx: &dyn ConvertCx, value: &Value) -> NativeValue {
+    loose_native(ret, cx, value).unwrap_or_else(|| zero(&ret.native))
+}
+
+/// The running call of a hook, as its dispatch was given it. The lifetimes
+/// are erased: a pointer is only used while the call is live.
+#[derive(Clone, Copy)]
+enum LiveCall {
+    /// A call read from its saved registers.
+    #[cfg(target_arch = "x86_64")]
+    Registers(*const hooking::Call<'static>),
+    /// A call read through its native signature.
+    Native(*const NativeCall<'static>),
+}
+
+impl LiveCall {
+    #[cfg(target_arch = "x86_64")]
+    fn registers(call: &hooking::Call<'_>) -> Self {
+        Self::Registers(std::ptr::from_ref(call).cast())
+    }
+
+    fn native(call: &NativeCall<'_>) -> Self {
+        Self::Native(std::ptr::from_ref(call).cast())
+    }
+
+    /// Argument `index` of the call, which converts as `param`.
+    ///
+    /// # Safety
+    /// The dispatch the call was given to must still be running.
+    unsafe fn argument(self, index: usize, param: &Param) -> NativeValue {
+        match self {
+            #[cfg(target_arch = "x86_64")]
+            // SAFETY: the caller says the call's dispatch is still running.
+            Self::Registers(call) => {
+                registers::native_argument(param, unsafe { &*call }.arg(index))
+            }
+            // SAFETY: as above.
+            Self::Native(call) => unsafe { &*call.cast::<NativeCall<'_>>() }
+                .args()
+                .value(index),
+        }
+    }
+
+    /// Runs the original with the call's arguments, those in `modified`
+    /// replaced, and gives what it returned.
+    ///
+    /// # Safety
+    /// The dispatch the call was given to must still be running.
+    unsafe fn run_original(
+        self,
+        shape: &HookShape,
+        cx: &dyn ConvertCx,
+        modified: &[(usize, Value)],
+    ) -> NativeValue {
+        match self {
+            #[cfg(target_arch = "x86_64")]
+            Self::Registers(call) => {
+                // SAFETY: the caller says the call's dispatch is still running.
+                let call = unsafe { &*call };
+                rewrite_registers(call, shape, cx, modified);
+                registers::returned_value(&shape.ret.native, call.call_original_forwarded_raw())
+            }
+            Self::Native(call) => {
+                // SAFETY: as above.
+                run_native_original(
+                    unsafe { &*call.cast::<NativeCall<'_>>() },
+                    shape,
+                    cx,
+                    modified,
+                )
+            }
+        }
+    }
+}
+
+/// The arguments of `shape`'s method that `modified` replaces, each as a
+/// native value of its parameter's type. A replacement of no kind its
+/// parameter takes is logged, and left out.
+fn replacements<'a>(
+    shape: &'a HookShape,
+    cx: &'a dyn ConvertCx,
+    modified: &'a [(usize, Value)],
+) -> impl Iterator<Item = (usize, NativeValue)> + 'a {
+    modified.iter().filter_map(move |(index, value)| {
+        let param = shape.params.get(*index)?;
+        let native = loose_native(param, cx, value);
+        if native.is_none() {
+            crate::log_error(format_args!(
+                "parameter `{}` can't be set to a value of kind {}: not rewritten",
+                shape.names[*index],
+                value.kind()
+            ));
+        }
+        Some((*index, native?))
+    })
+}
+
+/// Writes the arguments `modified` replaces to the saved registers of
+/// `call`, which the original then runs with.
+#[cfg(target_arch = "x86_64")]
+fn rewrite_registers(
+    call: &hooking::Call<'_>,
+    shape: &HookShape,
+    cx: &dyn ConvertCx,
+    modified: &[(usize, Value)],
+) {
+    for (index, native) in replacements(shape, cx, modified) {
+        let written = registers::register_argument(&native)
+            .ok_or_else(|| "it is in no register".to_owned())
+            .and_then(|argument| call.set_arg(index, argument).map_err(|e| e.to_string()));
+        if let Err(why) = written {
+            crate::log_error(format_args!(
+                "parameter `{}` was not rewritten: {why}",
+                shape.names[index]
+            ));
+        }
+    }
+}
+
+/// Runs the original of `call` with its arguments, those in `modified`
+/// replaced, and gives what it returned.
+fn run_native_original(
+    call: &NativeCall<'_>,
+    shape: &HookShape,
+    cx: &dyn ConvertCx,
+    modified: &[(usize, Value)],
+) -> NativeValue {
+    if modified.is_empty() {
+        return call.call_original();
+    }
+    let arguments = call.args();
+    let mut values: Vec<NativeValue> = (0..arguments.len())
+        .map(|index| arguments.value(index))
+        .collect();
+    for (index, native) in replacements(shape, cx, modified) {
+        values[index] = native;
+    }
+    call.call_original_with(&values).unwrap_or_else(|error| {
+        crate::log_error(format_args!(
+            "hook: calling the original with the replaced arguments failed ({error}); \
+             calling it with its own"
+        ));
+        call.call_original()
+    })
+}
+
+/// What a hook callback did, and the call it may still act on.
 struct CallState {
-    /// The call's saved registers, until its dispatch returns.
-    live: Option<LiveRegisters>,
-    /// The arguments the callback replaced, by parameter index.
+    /// The call, until its dispatch returns.
+    live: Option<LiveCall>,
+    /// The arguments the callback replaced, by index.
     modified: Vec<(usize, Value)>,
     /// What `ctx.call()` returned, once it has run the original: the hook
     /// then never lets the original run again.
-    returned: Option<hooking::ReturnValue>,
+    returned: Option<NativeValue>,
 }
 
-/// One hooked call, shared by every copy of its `HookContext`. The saved
-/// registers are only valid while the hook's dispatch runs, so everything
-/// that touches them goes through [`HookCall::while_live`], and the dispatch
+/// One hooked call, shared by every copy of its `HookContext`. The call is
+/// only valid while the hook's dispatch runs, so everything that touches it
+/// goes through [`HookCall::while_live`], and the dispatch
 /// [retires](HookCall::retire) the call before it returns.
 pub(super) struct HookCall {
     state: Mutex<CallState>,
 }
 
-// SAFETY: the register pointers are only dereferenced under the mutex while
-// `live` is set, which the dispatch that owns them clears (under the same
-// mutex) before it returns; nothing else in the state is thread-bound.
+// SAFETY: the call pointer is only dereferenced under the mutex while
+// `live` is set, which the dispatch that owns the call clears (under the
+// same mutex) before it returns; nothing else in the state is thread-bound.
 unsafe impl Send for HookCall {}
 // SAFETY: as for `Send`; all access is through the mutex.
 unsafe impl Sync for HookCall {}
 
 /// What a retired call's callback asked for.
-pub(super) struct CallOutcome {
-    pub(super) modified: Vec<(usize, Value)>,
-    pub(super) returned: Option<hooking::ReturnValue>,
+struct CallOutcome {
+    modified: Vec<(usize, Value)>,
+    returned: Option<NativeValue>,
 }
 
 impl HookCall {
-    /// A running call of the hook whose original function is `original`.
+    /// A running call.
     ///
     /// # Safety
-    /// `int_regs` and `sse_regs` must be the saved registers a hook dispatch
-    /// was given, and stay valid until [`retire`](Self::retire) is called.
-    pub(super) unsafe fn begin(
-        original: usize,
-        int_regs: *mut u64,
-        sse_regs: *mut [u8; 16],
-    ) -> Self {
+    /// `call` must stay valid until [`retire`](Self::retire) is called.
+    unsafe fn begin(call: LiveCall) -> Self {
         Self {
             state: Mutex::new(CallState {
-                live: Some(LiveRegisters {
-                    original,
-                    int_regs,
-                    sse_regs,
-                }),
+                live: Some(call),
                 modified: Vec::new(),
                 returned: None,
             }),
         }
     }
 
-    /// Ends the call: the registers are not touched after this returns, and
-    /// later `set_arg`/`call` on the context raise. Gives what the callback
-    /// asked for; a second call gives nothing.
-    pub(super) fn retire(&self) -> CallOutcome {
+    /// Ends the call: it is not touched after this returns, and later
+    /// `set_arg`/`call` on the context raise. Gives what the callback asked
+    /// for; a second call gives nothing.
+    fn retire(&self) -> CallOutcome {
         let mut state = xur_runtime::lock(&self.state);
         state.live = None;
         CallOutcome {
@@ -99,8 +326,8 @@ impl HookCall {
         }
     }
 
-    /// Runs `action` on the call's state while its registers are valid, or
-    /// raises if the hook has already returned.
+    /// Runs `action` on the call's state while the call is valid, or raises
+    /// if the hook has already returned.
     fn while_live<T>(
         &self,
         action: impl FnOnce(&mut CallState) -> Result<T, RuntimeError>,
@@ -122,42 +349,32 @@ impl HookCall {
         })
     }
 
-    /// Runs the original with the saved registers (after writing the
-    /// replaced arguments to them) and gives what it returned. The original
-    /// runs at most once: a second call gives the first one's result.
-    #[cfg(target_arch = "x86_64")]
-    fn call_original(&self, shape: &HookShape) -> Result<hooking::ReturnValue, RuntimeError> {
+    /// Runs the original with the call's arguments, the replaced ones
+    /// replaced, and gives what it returned. The original runs at most
+    /// once: a second call gives the first one's result.
+    fn call_original(
+        &self,
+        shape: &HookShape,
+        cx: &dyn ConvertCx,
+    ) -> Result<NativeValue, RuntimeError> {
         self.while_live(|state| {
-            if let Some(earlier) = state.returned {
-                return Ok(earlier);
+            if let Some(earlier) = &state.returned {
+                return Ok(earlier.clone());
             }
-            let live = state.live.as_ref().expect("while_live checked it");
-            // SAFETY: the call is live, so the pointers are the saved
-            // registers its dispatch was given and still hold; the dispatch
-            // does not use them while the callback (this) runs, and the
-            // mutex keeps it from returning meanwhile.
-            let regs = unsafe { hooking::SavedRegs::from_raw(live.int_regs, live.sse_regs) };
-            for (index, value) in &state.modified {
-                if let Some(param) = shape.params.get(*index) {
-                    write_arg_to_regs(&regs, param, value);
-                }
-            }
-            let original = std::ptr::NonNull::new(live.original as *mut c_void)
-                .ok_or_else(|| RuntimeError::new("the hook has no original function"))?;
-            // SAFETY: `original` is the hook's original function, and the
-            // pointers are its live saved registers (see above).
-            let raw =
-                unsafe { hooking::call_with_saved_regs(original, live.int_regs, live.sse_regs) };
-            let result =
-                hooking::ReturnValue::from_call_result(&raw, return_class(shape.return_element));
-            state.returned = Some(result);
-            Ok(result)
+            let Some(live) = state.live else {
+                return Err(RuntimeError::new("this HookContext's hook has returned"));
+            };
+            // SAFETY: the call is live, so its dispatch is still running,
+            // and the mutex keeps it from returning meanwhile.
+            let returned = unsafe { live.run_original(shape, cx, &state.modified) };
+            state.returned = Some(returned.clone());
+            Ok(returned)
         })
     }
 }
 
-/// Retires a [`HookCall`] when dropped, so its registers are never used
-/// after the dispatch that owns them has returned, however it returns.
+/// Retires a [`HookCall`] when dropped, so the call is never used after the
+/// dispatch that owns it has returned, however it returns.
 struct RetireOnDrop<'a>(&'a HookCall);
 
 impl Drop for RetireOnDrop<'_> {
@@ -172,9 +389,9 @@ impl Drop for RetireOnDrop<'_> {
 #[derive(Facet, Clone)]
 #[facet(opaque)]
 pub(super) struct XurHookContext {
-    shape: std::sync::Arc<HookShape>,
+    shape: Arc<HookShape>,
     args: Vec<Value>,
-    call: std::sync::Arc<HookCall>,
+    call: Arc<HookCall>,
     handle: xur_vm::SharedHandle,
 }
 
@@ -188,9 +405,9 @@ impl XurHookContext {
                 .ok_or_else(|| RuntimeError::new(format!("arg index {index} out of range")))?,
             Value::Str(name) => self
                 .shape
-                .params
+                .names
                 .iter()
-                .position(|param| param.name.as_str() == name.as_ref())
+                .position(|parameter| parameter.as_str() == name.as_ref())
                 .ok_or_else(|| RuntimeError::new(format!("no arg named \"{name}\"")))?,
             _ => {
                 return Err(RuntimeError::new(
@@ -212,341 +429,150 @@ impl std::fmt::Display for XurHookContext {
 }
 
 /// A script callback installed as a method hook.
-#[cfg(target_arch = "x86_64")]
-pub(super) struct ScriptHook {
+struct ScriptHook {
     handle: xur_vm::SharedHandle,
     callback: Value,
-    signature: String,
-    return_element: i32,
-    /// Built from the hook's metadata at the first call.
-    shape: std::sync::OnceLock<std::sync::Arc<HookShape>>,
+    shape: Arc<HookShape>,
 }
 
-#[cfg(target_arch = "x86_64")]
+/// What a callback's result asks for: `Some(v)` (or a bare value) overrides
+/// the return with `v`; `None` (or a bare `()`) doesn't.
+fn override_of(result: Value, lang: &xur_resolve::LangItems) -> Option<Value> {
+    match result {
+        Value::Adt(adt) if adt.ctor == lang.none => None,
+        Value::Adt(adt) if adt.ctor == lang.some => {
+            Some(adt.fields.first().cloned().unwrap_or(Value::Unit))
+        }
+        // A callback with no result lets the method run.
+        Value::Unit => None,
+        other => Some(other),
+    }
+}
+
 impl ScriptHook {
-    /// A hook that calls `callback` on `handle`'s VM, for a method with
-    /// this `signature` and return type.
-    pub(super) fn new(
-        handle: xur_vm::SharedHandle,
-        callback: Value,
-        signature: String,
-        return_element: i32,
-    ) -> Self {
+    /// A hook that calls `callback` on `handle`'s VM, for a method of this
+    /// `shape`.
+    fn new(handle: xur_vm::SharedHandle, callback: Value, shape: HookShape) -> Self {
         Self {
             handle,
             callback,
-            signature,
-            return_element,
-            shape: std::sync::OnceLock::new(),
+            shape: Arc::new(shape),
         }
     }
 
-    /// Runs the callback for one call of the hooked method and says what
-    /// the hook does: pass through to the original, or return a value.
-    pub(super) fn dispatch(
-        &self,
-        original: usize,
-        meta: &rt::GenericHookMeta,
-        regs: &hooking::SavedRegs,
-    ) -> hooking::DispatchResult {
-        let shape = self.shape.get_or_init(|| {
-            std::sync::Arc::new(HookShape {
-                signature: self.signature.clone(),
-                params: meta.params.clone(),
-                return_element: self.return_element,
-            })
-        });
-        let mut args = Vec::with_capacity(shape.params.len());
-        for param in &shape.params {
-            match marshal_arg(&self.handle, regs, param) {
-                Ok(value) => args.push(value),
-                Err(_) => return hooking::DispatchResult::Passthrough,
-            }
-        }
+    /// Runs the callback for the call `live` of the hooked method, and says
+    /// how the call ends.
+    ///
+    /// # Safety
+    /// `live` must be the call of the dispatch this runs in.
+    unsafe fn dispatch(&self, live: LiveCall) -> Ending {
+        let shape = &self.shape;
+        let cx: &dyn ConvertCx = &self.handle;
+        let args = shape
+            .params
+            .iter()
+            .enumerate()
+            // SAFETY: the caller's dispatch is running.
+            .map(|(index, param)| param.to_xur(cx, &unsafe { live.argument(index, param) }))
+            .collect();
 
-        // SAFETY: the pointers are this dispatch's saved registers, and
-        // `retire` below ends the call before the dispatch returns.
-        let call = std::sync::Arc::new(unsafe {
-            HookCall::begin(original, regs.int_regs(), regs.sse_regs())
-        });
-        let retire = RetireOnDrop(&call);
+        // SAFETY: `retire` below ends the call before this dispatch, which
+        // `live` outlives, returns.
+        let hook_call = Arc::new(unsafe { HookCall::begin(live) });
+        let retire = RetireOnDrop(&hook_call);
         let context = XurHookContext {
-            shape: shape.clone(),
+            shape: Arc::clone(shape),
             args,
-            call: call.clone(),
+            call: Arc::clone(&hook_call),
             handle: self.handle.clone(),
         };
-        let Ok(context) = into_value(&self.handle, context) else {
-            return hooking::DispatchResult::Passthrough;
-        };
-
-        let result = match self
-            .handle
-            .call_closure(&self.callback, std::slice::from_ref(&context))
-        {
-            Ok(value) => value,
+        let result = into_value(cx, context).and_then(|context| {
+            self.handle
+                .call_closure(&self.callback, std::slice::from_ref(&context))
+        });
+        let outcome = retire.0.retire();
+        let overridden = match result {
+            Ok(result) => override_of(result, cx.lang()),
             Err(e) => {
                 crate::log_error(format_args!("hook error: {}", e.message()));
-                return hooking::DispatchResult::Passthrough;
+                // The original runs with its own arguments, unless the
+                // callback ran it before it failed.
+                return match outcome.returned {
+                    Some(returned) => Ending::Return(returned),
+                    None => Ending::Original(Vec::new()),
+                };
             }
         };
+        match (overridden, outcome.returned) {
+            (Some(value), _) => Ending::Return(override_value(&shape.ret, cx, &value)),
+            (None, Some(returned)) => Ending::Return(returned),
+            (None, None) => Ending::Original(outcome.modified),
+        }
+    }
+}
 
-        let outcome = retire.0.retire();
-        // Write back the replaced arguments (unless ctx.call() already did).
-        if outcome.returned.is_none() {
-            for (index, value) in &outcome.modified {
-                if let Some(param) = shape.params.get(*index) {
-                    write_arg_to_regs(regs, param, value);
+/// How a hooked call ends.
+enum Ending {
+    /// It returns this value, and the original doesn't run (again).
+    Return(NativeValue),
+    /// The original runs, with these arguments replaced.
+    Original(Vec<(usize, Value)>),
+}
+
+/// Makes a hook on the compiled code at `target` of `method`, running
+/// `callback` on `handle`'s VM for every call. The returned hook owns it; it
+/// must be applied, and kept alive (or leaked, to keep it for good).
+pub(super) fn install(
+    target: *mut u8,
+    method: &MethodDescription,
+    handle: xur_vm::SharedHandle,
+    callback: Value,
+) -> Result<InstalledHook, String> {
+    let hook = ScriptHook::new(handle, callback, HookShape::new(method));
+    let target = crate::stub::native_hook::code_address(target)?;
+    let builder = hooking::HookBuilder::at(target);
+    let signature = method.native_signature(CallConv::default())?;
+
+    #[cfg(target_arch = "x86_64")]
+    if let Some(returned) = registers::return_class(signature.ret())
+        && let Ok(in_registers) = registers::signature_of(signature.args(), returned)
+    {
+        let detour = move |call: &hooking::Call<'_>| {
+            registers::pass_through_on_panic(|| {
+                // SAFETY: `call` is this dispatch's.
+                match unsafe { hook.dispatch(LiveCall::registers(call)) } {
+                    Ending::Return(value) => {
+                        hooking::Outcome::Return(registers::return_value(&value))
+                    }
+                    Ending::Original(modified) => {
+                        rewrite_registers(call, &hook.shape, &hook.handle, &modified);
+                        hooking::Outcome::Passthrough
+                    }
                 }
-            }
-        }
-        interpret_hook_result(
-            result,
-            self.return_element,
-            self.handle.lang(),
-            outcome.returned,
-        )
+            })
+        };
+        // SAFETY: the caller vouches that `target` is the code of a method
+        // whose metadata gave `method`, whose arguments are all in
+        // registers.
+        return unsafe { builder.detour_save_registers_call(in_registers, detour) }
+            .map(InstalledHook::Registers)
+            .map_err(|e| e.to_string());
     }
-}
 
-// ---------------------------------------------------------------------------
-// Generic hook marshalling
-// ---------------------------------------------------------------------------
-
-#[cfg(target_arch = "x86_64")]
-pub(super) fn marshal_arg(
-    cx: &dyn ConvertCx,
-    regs: &hooking::SavedRegs,
-    param: &rt::GenericParam,
-) -> Result<Value, RuntimeError> {
-    use rt::element;
-    match param.slot {
-        rt::ParamSlot::IntReg(i) => {
-            let raw = regs.read_int(i);
-            match param.type_info.element {
-                element::VOID => Ok(Value::Unit),
-                element::BOOLEAN => Ok(Value::Bool(raw != 0)),
-                element::I1 => Ok(Value::Int((raw as i8).into())),
-                element::U1 => Ok(Value::Int((raw as u8).into())),
-                element::I2 => Ok(Value::Int((raw as i16).into())),
-                element::U2 => Ok(Value::Int((raw as u16).into())),
-                element::I4 => Ok(Value::Int((raw as i32).into())),
-                element::U4 => Ok(Value::Int((raw as u32).into())),
-                element::I8 => Ok(Value::Int((raw as i64).into())),
-                element::U8 => Ok(Value::Int(raw.into())),
-                element::R4 => Ok(Value::Float(f32::from_bits(raw as u32).into())),
-                element::R8 => Ok(Value::Float(f64::from_bits(raw).into())),
-                element::STRING
-                | element::CLASS
-                | element::OBJECT
-                | element::GENERICINST
-                | element::SZARRAY
-                | element::ARRAY => into_value(cx, XurUnityObject::at(raw as usize)),
-                _ => Ok(Value::int(raw as i64)),
+    let detour = move |call: &NativeCall<'_>| {
+        // SAFETY: `call` is this dispatch's.
+        match unsafe { hook.dispatch(LiveCall::native(call)) } {
+            Ending::Return(value) => value,
+            Ending::Original(modified) => {
+                run_native_original(call, &hook.shape, &hook.handle, &modified)
             }
-        }
-        rt::ParamSlot::FloatReg(i) => match param.type_info.element {
-            element::R4 => Ok(Value::Float(regs.read_f32(i).into())),
-            _ => Ok(Value::Float(regs.read_f64(i).into())),
-        },
-        rt::ParamSlot::Stack { offset } => Err(RuntimeError::new(format!(
-            "parameter `{}` is passed on the stack (offset {offset}), not in a saved register",
-            param.name
-        ))),
-        other => Err(RuntimeError::new(format!(
-            "parameter `{}` is passed in an unsupported slot: {other:?}",
-            param.name
-        ))),
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-pub(super) fn write_arg_to_regs(regs: &hooking::SavedRegs, param: &rt::GenericParam, val: &Value) {
-    match param.slot {
-        rt::ParamSlot::IntReg(i) => {
-            let raw: u64 = match val {
-                Value::Bool(b) => *b as u64,
-                Value::Int(n) => n.to_i128() as u64,
-                Value::Float(f) => f.as_f64() as u64,
-                Value::Native(n) => n.with(|o: &XurUnityObject| o.address() as u64).unwrap_or(0),
-                _ => return,
-            };
-            regs.write_int(i, raw);
-        }
-        rt::ParamSlot::FloatReg(i) => match val {
-            Value::Float(f) => {
-                if param.type_info.element == rt::element::R4 {
-                    regs.write_f32(i, f.as_f32());
-                } else {
-                    regs.write_f64(i, f.as_f64());
-                }
-            }
-            Value::Int(n) => {
-                if param.type_info.element == rt::element::R4 {
-                    regs.write_f32(i, n.as_f64() as f32);
-                } else {
-                    regs.write_f64(i, n.as_f64());
-                }
-            }
-            _ => {}
-        },
-        rt::ParamSlot::Stack { offset } => crate::log_error(format_args!(
-            "parameter `{}` is passed on the stack (offset {offset}): not rewritten",
-            param.name
-        )),
-        other => crate::log_error(format_args!(
-            "parameter `{}` is passed in an unsupported slot ({other:?}): not rewritten",
-            param.name
-        )),
-    }
-}
-
-/// The register a method with this managed return type returns in.
-#[cfg(target_arch = "x86_64")]
-pub(super) fn return_class(return_element: i32) -> hooking::ReturnClass {
-    use rt::element;
-    match return_element {
-        element::VOID => hooking::ReturnClass::Void,
-        element::R4 => hooking::ReturnClass::F32,
-        element::R8 => hooking::ReturnClass::F64,
-        element::STRING
-        | element::CLASS
-        | element::OBJECT
-        | element::GENERICINST
-        | element::SZARRAY
-        | element::ARRAY => hooking::ReturnClass::Ptr,
-        _ => hooking::ReturnClass::Int,
-    }
-}
-
-/// A hook's override value as the method's return value: numbers convert to
-/// its return class (an `f32` stays an `f32` in `xmm0`), an object returns its
-/// pointer, and `Skip` or `()` return zero. Fails for a return class with no
-/// register known here.
-#[cfg(target_arch = "x86_64")]
-pub(super) fn value_to_return(
-    val: Value,
-    return_element: i32,
-) -> Result<hooking::ReturnValue, String> {
-    use hooking::{ReturnClass, ReturnValue};
-    let class = return_class(return_element);
-    let unsupported = |class: ReturnClass| format!("unsupported return class {class:?}");
-    let int = |n: u64| match class {
-        ReturnClass::Ptr => Ok(ReturnValue::Ptr(n as usize)),
-        ReturnClass::Void | ReturnClass::Int | ReturnClass::F32 | ReturnClass::F64 => {
-            Ok(ReturnValue::Int(n))
-        }
-        other => Err(unsupported(other)),
-    };
-    match val {
-        Value::Unit => int(0),
-        Value::Bool(b) => int(b as u64),
-        Value::Int(i) => match class {
-            ReturnClass::F32 => Ok(ReturnValue::F32(i.as_f64() as f32)),
-            ReturnClass::F64 => Ok(ReturnValue::F64(i.as_f64())),
-            ReturnClass::Void | ReturnClass::Int | ReturnClass::Ptr => int(i.to_i128() as u64),
-            other => Err(unsupported(other)),
-        },
-        Value::Float(f) => match class {
-            ReturnClass::F32 => Ok(ReturnValue::F32(f.as_f32())),
-            ReturnClass::Void | ReturnClass::Int | ReturnClass::Ptr | ReturnClass::F64 => {
-                Ok(ReturnValue::F64(f.as_f64()))
-            }
-            other => Err(unsupported(other)),
-        },
-        Value::Native(ref n) => match n.with(|o: &XurUnityObject| o.address() as u64) {
-            Some(ptr) => int(ptr),
-            // `Skip`, or another native value: return zero.
-            None => int(0),
-        },
-        _ => int(0),
-    }
-}
-
-/// Interprets the hook callback's return value: `Some(v)` overrides the
-/// return with `v`; `None` (or a bare `()`) lets the original run — or, if
-/// the hook already ran it with `ctx.call()`, returns what that returned.
-#[cfg(target_arch = "x86_64")]
-pub(super) fn interpret_hook_result(
-    result: Value,
-    return_element: i32,
-    lang: &xur_resolve::LangItems,
-    returned: Option<hooking::ReturnValue>,
-) -> hooking::DispatchResult {
-    let pass_through = || pass_through_after(returned);
-    // An override that can't be returned leaves the call to the original.
-    let override_with = |value: Value| match value_to_return(value, return_element) {
-        Ok(value) => value.into_dispatch(),
-        Err(why) => {
-            crate::log_error(format_args!("hook override: {why}"));
-            pass_through()
         }
     };
-    if let Value::Adt(ref adt) = result {
-        if adt.ctor == lang.none {
-            return pass_through();
-        }
-        if adt.ctor == lang.some {
-            let inner = adt.fields.first().cloned().unwrap_or(Value::Unit);
-            return override_with(inner);
-        }
-    }
-    // Backwards compat: bare Unit still means passthrough
-    if matches!(result, Value::Unit) {
-        return pass_through();
-    }
-    override_with(result)
-}
-
-/// Passing through: the original runs, unless the hook already ran it with
-/// `ctx.call()`, in which case that result is returned (it never runs twice).
-#[cfg(target_arch = "x86_64")]
-pub(super) fn pass_through_after(
-    returned: Option<hooking::ReturnValue>,
-) -> hooking::DispatchResult {
-    returned
-        .map(hooking::ReturnValue::into_dispatch)
-        .unwrap_or(hooking::DispatchResult::Passthrough)
-}
-
-/// The original's return value as a xur value, by the managed return type.
-/// Fails for a return value of a kind not known here.
-#[cfg(target_arch = "x86_64")]
-pub(super) fn marshal_call_result(
-    cx: &dyn ConvertCx,
-    returned: hooking::ReturnValue,
-    return_element: i32,
-) -> Result<Value, RuntimeError> {
-    use hooking::ReturnValue;
-    use rt::element;
-    let int_val = match returned {
-        ReturnValue::Int(n) => n,
-        ReturnValue::Ptr(p) => p as u64,
-        ReturnValue::Void | ReturnValue::F32(_) | ReturnValue::F64(_) => 0,
-        other => {
-            return Err(RuntimeError::new(format!(
-                "unsupported return value {other:?}"
-            )));
-        }
-    };
-    Ok(match (return_element, returned) {
-        (_, ReturnValue::Void) => Value::Unit,
-        (_, ReturnValue::F32(f)) => Value::Float(FloatValue::F32(f)),
-        (_, ReturnValue::F64(f)) => Value::Float(FloatValue::F64(f)),
-        (element::BOOLEAN, _) => Value::Bool(int_val != 0),
-        (element::I1, _) => Value::Int((int_val as i8).into()),
-        (element::U1, _) => Value::Int((int_val as u8).into()),
-        (element::I2, _) => Value::Int((int_val as i16).into()),
-        (element::U2, _) => Value::Int((int_val as u16).into()),
-        (element::I4 | element::VALUETYPE, _) => Value::Int((int_val as i32).into()),
-        (element::U4, _) => Value::Int((int_val as u32).into()),
-        (element::I8, _) => Value::Int((int_val as i64).into()),
-        (element::U8, _) => Value::Int(int_val.into()),
-        (_, ReturnValue::Ptr(p)) => {
-            into_value(cx, XurUnityObject::at(p)).unwrap_or_else(|_| Value::int(p as i64))
-        }
-        _ => Value::int(int_val as i64),
-    })
+    // SAFETY: the caller vouches that `target` is the code of a method whose
+    // metadata gave `signature`.
+    unsafe { builder.detour_native(signature, detour) }
+        .map(InstalledHook::Native)
+        .map_err(|e| e.to_string())
 }
 
 pub(super) fn register(m: &mut ModuleBuilder<'_>) {
@@ -588,13 +614,11 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
             ctx.shape.signature.clone()
         })
         .method("call", |ctx: &XurHookContext| -> Raise<Value> {
-            #[cfg(target_arch = "x86_64")]
-            let result = ctx.call.call_original(&ctx.shape).and_then(|returned| {
-                marshal_call_result(&ctx.handle, returned, ctx.shape.return_element)
-            });
-            #[cfg(not(target_arch = "x86_64"))]
-            let result = Err(RuntimeError::new("call is only supported on x86_64"));
-            Raise(result)
+            Raise(
+                ctx.call
+                    .call_original(&ctx.shape, &ctx.handle)
+                    .map(|returned| ctx.shape.ret.to_xur(&ctx.handle, &returned)),
+            )
         });
 
     m.ty_named::<XurVoidBlockHook>("VoidBlockHook")
@@ -621,126 +645,4 @@ fn with_context<T>(
     native
         .with(action)
         .ok_or_else(|| RuntimeError::new("expected a `HookContext`"))?
-}
-
-#[cfg(all(test, target_arch = "x86_64"))]
-mod tests {
-    use super::*;
-    use hooking::{DispatchResult, ReturnClass, ReturnValue};
-
-    #[test]
-    fn return_classes_follow_the_managed_return_type() {
-        assert_eq!(return_class(rt::element::VOID), ReturnClass::Void);
-        assert_eq!(return_class(rt::element::R4), ReturnClass::F32);
-        assert_eq!(return_class(rt::element::R8), ReturnClass::F64);
-        assert_eq!(return_class(rt::element::STRING), ReturnClass::Ptr);
-        assert_eq!(return_class(rt::element::I4), ReturnClass::Int);
-    }
-
-    #[test]
-    fn a_float_override_of_a_float_method_keeps_its_width() {
-        // An R4 method reads only xmm0's low 32 bits: they must hold the f32.
-        let returned = value_to_return(Value::float(1.5), rt::element::R4).unwrap();
-        assert_eq!(returned, ReturnValue::F32(1.5));
-        let DispatchResult::OverrideFloat(bits) = returned.into_dispatch() else {
-            panic!("not a float override");
-        };
-        assert_eq!(f32::from_bits(bits.to_bits() as u32), 1.5);
-        // An integer for a float method converts too.
-        assert_eq!(
-            value_to_return(Value::int(2), rt::element::R8),
-            Ok(ReturnValue::F64(2.0))
-        );
-    }
-
-    #[test]
-    fn integer_and_object_overrides_return_in_rax() {
-        assert_eq!(
-            value_to_return(Value::int(7), rt::element::I4),
-            Ok(ReturnValue::Int(7))
-        );
-        assert_eq!(
-            value_to_return(Value::Bool(true), rt::element::BOOLEAN),
-            Ok(ReturnValue::Int(1))
-        );
-        assert_eq!(
-            value_to_return(Value::Unit, rt::element::VOID),
-            Ok(ReturnValue::Int(0))
-        );
-    }
-
-    #[test]
-    fn passing_through_after_calling_the_original_returns_its_result() {
-        assert_eq!(pass_through_after(None), DispatchResult::Passthrough);
-        assert_eq!(
-            pass_through_after(Some(ReturnValue::Int(42))),
-            DispatchResult::OverrideInt(42)
-        );
-    }
-
-    static ORIGINAL_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-    extern "C" fn add_first_two(first: u64, second: u64) -> u64 {
-        ORIGINAL_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        first + second
-    }
-
-    fn shape_returning(return_element: i32) -> HookShape {
-        HookShape {
-            signature: String::new(),
-            params: Vec::new(),
-            return_element,
-        }
-    }
-
-    #[test]
-    fn a_context_runs_the_original_once_while_its_hook_is_running() {
-        let mut int_regs = [0u64; hooking::hooks::INT_ARG_REGS];
-        let mut sse_regs = [[0u8; 16]; hooking::hooks::SSE_ARG_REGS];
-        // SAFETY: the arrays are as long as the accessors index and outlive
-        // the registers made from them.
-        let regs =
-            unsafe { hooking::SavedRegs::from_raw(int_regs.as_mut_ptr(), sse_regs.as_mut_ptr()) };
-        regs.write_int(0, 40);
-        regs.write_int(1, 2);
-        // SAFETY: the arrays outlive `call`, which is retired below.
-        let call = unsafe {
-            HookCall::begin(
-                add_first_two as *const () as usize,
-                int_regs.as_mut_ptr(),
-                sse_regs.as_mut_ptr(),
-            )
-        };
-        let shape = shape_returning(rt::element::I8);
-        assert_eq!(call.call_original(&shape), Ok(ReturnValue::Int(42)));
-        // A second call gives the first result without running it again.
-        assert_eq!(call.call_original(&shape), Ok(ReturnValue::Int(42)));
-        assert_eq!(ORIGINAL_CALLS.load(std::sync::atomic::Ordering::Relaxed), 1);
-        assert_eq!(call.retire().returned, Some(ReturnValue::Int(42)));
-    }
-
-    #[test]
-    fn a_context_kept_past_its_hook_raises_instead_of_touching_the_registers() {
-        let mut int_regs = [0u64; hooking::hooks::INT_ARG_REGS];
-        let mut sse_regs = [[0u8; 16]; hooking::hooks::SSE_ARG_REGS];
-        // SAFETY: the arrays outlive `call`, which is retired below.
-        let call = unsafe { HookCall::begin(0, int_regs.as_mut_ptr(), sse_regs.as_mut_ptr()) };
-        assert!(call.set_arg(0, Value::int(1)).is_ok());
-        {
-            let _retire = RetireOnDrop(&call);
-        }
-        // The registers are gone: both entry points raise.
-        let after = call.set_arg(0, Value::int(2)).unwrap_err();
-        assert!(
-            after.message().contains("has returned"),
-            "{}",
-            after.message()
-        );
-        assert!(
-            call.call_original(&shape_returning(rt::element::I8))
-                .is_err()
-        );
-        // Retiring took what the callback asked for; nothing is left.
-        assert!(call.retire().modified.is_empty());
-    }
 }

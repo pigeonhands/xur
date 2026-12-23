@@ -145,6 +145,16 @@ to skip the original without a return value. Arguments changed with
 .B set_arg()
 are written back before the original runs. A callback error is logged
 and the original runs.
+.IP
+The method's signature is read from its metadata when the hook is made, and
+each argument is read where the platform's calling convention puts it: in a
+register or on the stack. A method whose arguments are all in registers, and
+that returns in one, is resumed on
+.B None
+as if it had not been hooked. For any other method (a struct passed or
+returned by value, an argument on the stack) the hook calls the original
+itself. Raises if a parameter's or the return's type can't be laid out,
+naming it.
 .TP
 .B hook_void_block() -> Result<VoidBlockHook, Error>
 Install a simple block/unblock hook. While blocked, the method returns
@@ -167,15 +177,42 @@ Available inside a
 .B arg(index_or_name: i64 | str) -> any
 An argument, marshalled to a Xur value, by index or parameter name.
 Raises for an unknown index or name.
+.B this
+is argument 0 of an instance method. By its managed type an argument is: a
+.B bool
+for
+.BR bool ;
+an integer for an integer type,
+.B char
+or an enum, at the type's own width and sign; a float for
+.BR float " and " double ;
+an
+.B Object
+for a reference type; an integer address for a pointer and for a
+.BR ref / out
+parameter; and for any other value type (a struct such as
+.BR Vector3 )
+the
+.B bytes
+of its fields, as they lie in memory.
 .TP
 .B args() -> list<any>
 All arguments, in order.
 .TP
 .B set_arg(index_or_name: i64 | str, value: any) -> ()
-Replace an argument. Changes are written back to the saved registers
-before the original runs (on
+Replace an argument. The original runs with the replaced arguments (on
 .B call()
 or after the callback returns).
+The value is one of the argument's own kind (see
+.BR arg() );
+an integer argument also takes a bool, a float (truncated) or an
+.B Object
+(its address), an
+.B Object
+argument an integer address, and a struct argument
+.B bytes
+of exactly its size. A value of another kind is logged, and the argument
+left as it was.
 .TP
 .B signature() -> str
 The hooked method's signature string.
@@ -190,6 +227,16 @@ the original a second time.
 A float result (a C#
 .BR float " or " double )
 reads back, and overrides return, at the method's own width.
+A struct result is its
+.BR bytes .
+An override
+.RB ( Some(value) )
+converts as
+.B set_arg()
+does; a value the return type doesn't take
+.RB ( hooking::Skip() ,
+.BR () )
+returns zero.
 .SH OBJECT METHODS
 .TP
 .B address() -> i64
