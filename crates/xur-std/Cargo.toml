@@ -118,4 +118,6 @@ xur-runtime = { workspace = true, features = ["testing"] }
 # without a version is left out of the published manifest.
 xur-vm = { path = "../xur-vm" }
 xur-span.workspace = true
+# `fixtures::GameFixture` builds the game the il2cpp tests read.
+hao-il2cpp = { workspace = true, features = ["test-fixtures"] }
 egui = "0.38"
