@@ -15,7 +15,7 @@
 use std::sync::{Arc, Mutex};
 
 use facet::Facet;
-use hao::dotnet::entries::ConstantValue;
+use hao::dotnet::entries::{ConstantValue, FieldSpecialName};
 use hao_il2cpp::{FieldView, Game, MethodView, ParameterView, PropertyView, TypeView};
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Registry, XurStr};
@@ -67,7 +67,7 @@ struct Il2CppFieldInfo {
     name: String,
     type_name: String,
     is_static: bool,
-    special_name: Option<String>,
+    special_name: Option<FieldSpecialName>,
     constant: Option<ConstantValue>,
 }
 
@@ -147,7 +147,7 @@ fn snapshot_field(view: FieldView<'_>) -> Il2CppFieldInfo {
         name: view.name().to_owned(),
         type_name: view.type_name(),
         is_static: view.is_static(),
-        special_name: view.special_name().map(|n| n.as_str().to_string()),
+        special_name: view.special_name(),
         constant: view.constant(),
     }
 }
@@ -372,10 +372,12 @@ pub(super) fn register(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
         .method("name", |f: &Il2CppFieldInfo| f.name.clone())
         .method("type_name", |f: &Il2CppFieldInfo| f.type_name.clone())
         .method("is_static", |f: &Il2CppFieldInfo| f.is_static)
-        // `"value__"` for an enum's underlying-value backing field, else `none`.
-        .method("special_name", |f: &Il2CppFieldInfo| -> Option<String> {
-            f.special_name.clone()
-        })
+        // `Value` for an enum's underlying-value backing field (`value__`),
+        // else `none`.
+        .method(
+            "special_name",
+            |f: &Il2CppFieldInfo| -> Option<FieldSpecialName> { f.special_name },
+        )
         .method("constant", |f: &Il2CppFieldInfo| -> Option<ConstantValue> {
             f.constant.clone()
         });

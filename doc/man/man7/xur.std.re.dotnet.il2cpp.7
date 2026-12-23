@@ -161,10 +161,12 @@ The field's type, such as
 .B is_static() -> bool
 Whether the field is static.
 .TP
-.B special_name() -> str?
-.B \(dqvalue__\(dq
-for an enum's underlying\-value backing field, else
-.BR none .
+.B special_name() -> Option<FieldSpecialName>
+.B dotnet::FieldSpecialName::Value
+for an enum's underlying\-value backing field
+.RB ( value__ ),
+else
+.BR None .
 .TP
 .B constant() -> Option<ConstantValue>
 The field's compile\-time constant (enum members and

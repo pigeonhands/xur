@@ -89,7 +89,7 @@ fn main() -> Result<()> {
     for ty in loaded.all_types() {
         for m in ty.methods() {
             match m.special_name() {
-                Some(name) => io::println("  {} -> special name \"{}\"", m.name(), name),
+                Some(special) => io::println("  {} -> special name \"{}\" ({})", m.name(), special.name(), special),
                 None => io::println("  {} -> (ordinary method)", m.name()),
             }
         }

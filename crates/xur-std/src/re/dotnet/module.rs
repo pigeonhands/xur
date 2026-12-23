@@ -39,8 +39,11 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     dotnet
         .named_function(
             "new",
-            &["name", "kind"],
-            |name: XurStr, kind: OptionalArg<OneOf<ModuleKindArg>>| -> Raise<DotnetModule> {
+            &["name", "kind", "target_runtime"],
+            |name: XurStr,
+             kind: OptionalArg<OneOf<ModuleKindArg>>,
+             target_runtime: OptionalArg<TargetRuntime>|
+             -> Raise<DotnetModule> {
                 let kind = match kind.0.map(|kind| kind.0) {
                     None => ModuleKind::Dll,
                     Some(ModuleKindArg::Kind(kind)) => kind,
@@ -51,7 +54,8 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                         }
                     }
                 };
-                let module = hao::Module::new(&name, kind, TargetRuntime::NetCore(9));
+                let target_runtime = target_runtime.0.unwrap_or(TargetRuntime::NetCore(9));
+                let module = hao::Module::new(&name, kind, target_runtime);
                 Raise(Ok(DotnetModule(Arc::new(Mutex::new(module)))))
             },
         )
@@ -168,6 +172,12 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "load_dependencies",
             &["self", "resolve"],
             resolve::load_dependencies,
+        )
+        // The core library the module references, as `dotnet::new` takes
+        // it; `none` when it references none of the three.
+        .method(
+            "target_runtime",
+            |m: &DotnetModule| -> Option<TargetRuntime> { lock(&m.0).target_runtime() },
         )
         .method("runtime_version", |m: &DotnetModule| {
             lock(&m.0).runtime_version.clone()

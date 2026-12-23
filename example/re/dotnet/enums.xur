@@ -1,0 +1,54 @@
+// The vocabulary of a .NET module as enum values rather than strings: the
+// runtime it targets, special member names, how a call dispatches, the
+// flags a reflection lookup takes, and the constructors exception types
+// share.
+//
+//     xur run example/re/dotnet/enums.xur
+
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::{
+    ArgumentNullExceptionMethod, BindingFlags, CallKind, ConsoleMethod, ExceptionConstructor,
+    ExceptionConstructorKind, MethodSpecialName, TargetRuntime,
+};
+
+fn main() -> Result<()> {
+    let sig = dotnet::sig;
+
+    // A module for .NET Framework or Mono references mscorlib.
+    let module = dotnet::new("Legacy", dotnet::ModuleKind::Dll, TargetRuntime::NetFramework);
+    io::println("{} references {}", module.target_runtime().unwrap(), module.assembly_refs()[0].name());
+    io::println("the default is {}", dotnet::new("Modern").target_runtime().unwrap());
+
+    // A constructor is told from other methods by its special name.
+    let widget = dotnet::class(module, "Legacy", "Widget");
+    module.add_type(widget);
+    let body = { let e = dotnet::il::emitter(); e.ret(); e.finish() };
+    widget.add_method(dotnet::constructor([], body));
+    widget.add_method(dotnet::public_static_method("Run", sig::method_static(sig::void(), []), body));
+    for method in widget.methods() {
+        match method.special_name() {
+            Some(MethodSpecialName::Ctor) => io::println("{} is an instance constructor", method.name()),
+            Some(MethodSpecialName::Cctor) => io::println("{} is a type initializer", method.name()),
+            None => io::println("{} is an ordinary method", method.name()),
+        }
+    }
+
+    // How a catalog method is called.
+    match dotnet::well_known_call_kind(ConsoleMethod::WriteLineStr) {
+        CallKind::Static => io::println("Console.WriteLine is called with no receiver"),
+        CallKind::Instance => io::println("Console.WriteLine takes a receiver"),
+        CallKind::Virtual => io::println("Console.WriteLine is dispatched on its receiver"),
+        CallKind::Ctor => io::println("Console.WriteLine is a constructor"),
+    }
+
+    // The integer `Type.GetMethod(name, flags)` takes.
+    let lookup = BindingFlags::NON_PUBLIC | BindingFlags::INSTANCE;
+    io::println("ldc.i4 {} asks for {}", lookup, dotnet::binding_flags_names(lookup));
+
+    // `new ArgumentNullException(paramName)`, by its shape.
+    let made = ExceptionConstructor::from_method(ArgumentNullExceptionMethod::NewMessage).unwrap();
+    io::println("{} of {}", made.kind, made.exception);
+    io::println("takes one string: {}", made.kind == ExceptionConstructorKind::NewMessage);
+    Ok(())
+}

@@ -42,6 +42,7 @@ mod deob;
 mod emitter;
 mod entry_edit;
 mod entry_parts;
+mod exceptions;
 mod foreign_import;
 #[cfg(feature = "re-dotnet-il2cpp")]
 pub(super) mod il2cpp;
@@ -73,6 +74,7 @@ pub use types::{
 use facet::Facet;
 // Most hao types come from its prelude (`WellKnown`, `WellKnownMethod`, the flag
 // sets, …).
+use bitflags::Flags;
 use hao::prelude::*;
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{OneOf, Registry};
@@ -183,6 +185,7 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
         .named_function("module_of", &["w"], |w: WellKnown| w.module());
 
     constants::register(&mut dotnet);
+    exceptions::register(&mut dotnet);
     body::register_written_offsets(&mut dotnet);
 
     #[cfg(feature = "re-dotnet-il2cpp")]
@@ -274,6 +277,7 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
 
     members::register_type_def_methods(dotnet);
     members::register_method_entry_methods(dotnet);
+    members::register_special_names(dotnet);
     members::register_field_methods(dotnet);
     members::register_property_event_param(dotnet);
     members::register_custom_attributes(dotnet);
@@ -303,4 +307,17 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     super::flags::register_flags!(dotnet, "property_flags", PropertyFlags, u16);
     super::flags::register_flags!(dotnet, "assembly_flags", AssemblyFlags, u32);
     super::flags::register_flags!(dotnet, "generic_param_flags", GenericParamFlags, u16);
+    // What a reflection lookup (`Type.GetMethod`, `GetFields`, ...) takes to
+    // say which members it wants: the integer an `ldc.i4` loads for it.
+    super::flags::register_flags!(
+        dotnet,
+        "binding_flags",
+        hao::dotnet::entries::well_known::BindingFlags,
+        i32
+    );
+    // The same flags as values, to combine with `|`.
+    dotnet.repr_enum(
+        "BindingFlags",
+        &super::flags::flag_variants!(hao::dotnet::entries::well_known::BindingFlags, i32),
+    );
 }

@@ -481,6 +481,7 @@ There are complete programs in [`example/`](example):
 | [`re/dotnet/cfg.xur`](example/re/dotnet/cfg.xur) | a method body as basic blocks |
 | [`re/dotnet/tokens.xur`](example/re/dotnet/tokens.xur) | following the tokens and offsets a decompiler shows back to members |
 | [`re/dotnet/emit.xur`](example/re/dotnet/emit.xur) | emit helpers for well-known methods, constructors and special names |
+| [`re/dotnet/enums.xur`](example/re/dotnet/enums.xur) | the target runtime, special names, call kinds, binding flags and exception constructors as enum values |
 | [`re/dotnet/pdb.xur`](example/re/dotnet/pdb.xur) | writing a portable PDB and reading a method's source mapping back |
 | [`re/dotnet/load_options.xur`](example/re/dotnet/load_options.xur) | options for parsing and loading assemblies |
 | [`re/dotnet/resolve_deps.xur`](example/re/dotnet/resolve_deps.xur) | resolving a module's assembly references with a callback |

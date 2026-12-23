@@ -5,7 +5,6 @@ use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{OptionalArg, Raise, RuntimeError};
 
 use super::args::AnyWellKnownMethod;
-use super::body;
 use super::types::*;
 use crate::error_text;
 use xur_runtime::lock;
@@ -157,6 +156,6 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     dotnet.named_function(
         "well_known_call_kind",
         &["method"],
-        |method: AnyWellKnownMethod| -> body::CallKind { method.0.default_call_kind().into() },
+        |method: AnyWellKnownMethod| -> hao::dotnet::il::CallKind { method.0.default_call_kind() },
     );
 }

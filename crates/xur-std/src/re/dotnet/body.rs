@@ -7,8 +7,8 @@
 
 use facet::Facet;
 use hao::dotnet::il::{
-    CallKind as HaoCallKind, Const, Instruction, InstructionFormat, InstructionFormatter, Label,
-    MemberToken, Operand, SlotAccess, WrittenIlOffsets,
+    CallKind, Const, Instruction, InstructionFormat, InstructionFormatter, Label, MemberToken,
+    Operand, SlotAccess, WrittenIlOffsets,
 };
 use hao::prelude::*;
 use xur_runtime::OptionalArg;
@@ -115,31 +115,6 @@ fn project_call_arg(a: hao::dotnet::il::CallArg<'_>, listing: &Listing<'_>) -> C
     }
 }
 
-/// How a call dispatches, as scripts see it.
-#[derive(Facet, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum CallKind {
-    /// `call`, no receiver.
-    Static,
-    /// `call`, receiver first (a non-virtual instance call).
-    Instance,
-    /// `callvirt`, receiver first.
-    Virtual,
-    /// `newobj`: a constructor call that makes the receiver.
-    Ctor,
-}
-
-impl From<HaoCallKind> for CallKind {
-    fn from(kind: HaoCallKind) -> Self {
-        match kind {
-            HaoCallKind::Static => CallKind::Static,
-            HaoCallKind::Instance => CallKind::Instance,
-            HaoCallKind::Virtual => CallKind::Virtual,
-            HaoCallKind::Ctor => CallKind::Ctor,
-        }
-    }
-}
-
 /// The metadata token of an entry: its table in the top byte, its row below.
 pub fn token(table: u32, rid: u32) -> i64 {
     i64::from((table << 24) | rid)
@@ -209,7 +184,7 @@ impl<'body> Listing<'body> {
                 _ => None,
             },
             is_call: instr.is_call(),
-            call_kind: instr.call_kind().map(CallKind::from),
+            call_kind: instr.call_kind(),
             arg_count: instr.arg_count().map(|n| n as i64),
             const_value: instr.const_value(),
             local: slot_use(instr.local_access()),
@@ -428,6 +403,8 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     // their variants (like `AssemblyLoadResult`, mod.rs).
     dotnet.ty::<Const>();
     dotnet.ty::<CallArg>();
+    // How a call dispatches. Registered here, ahead of the shape walk, so
+    // it is `dotnet::CallKind`.
     dotnet.ty::<CallKind>();
     dotnet.ty::<CallSite>();
     dotnet.ty::<OpcodeFlow>();

@@ -1039,3 +1039,71 @@ fn main() -> Result<()> {
          true true\n205 IL_0000: br IL_00cd\nSome(1)\n5\n"
     );
 }
+
+#[test]
+fn special_names_call_kinds_and_runtimes_are_enum_values() {
+    let printed = common::output(
+        r#"use std::io;
+use std::re::dotnet;
+use std::re::dotnet::{CallKind, ConsoleMethod, FieldSpecialName, MethodSpecialName, TargetRuntime};
+fn main() -> Result<()> {
+    let sig = dotnet::sig;
+    let module = dotnet::new("App", dotnet::ModuleKind::Dll, TargetRuntime::NetFramework);
+    io::println("{} {}", module.target_runtime(), module.assembly_refs().map(|reference| reference.name()));
+    io::println("{}", dotnet::new("Default").target_runtime());
+    io::println("{}", dotnet::new("Core", "dll", TargetRuntime::NetCoreImplementation(8)).target_runtime());
+
+    let widget = dotnet::class(module, "App", "Widget");
+    module.add_type(widget);
+    let body = { let e = dotnet::il::emitter(); e.ret(); e.finish() };
+    let ctor = widget.add_method(dotnet::constructor([], body));
+    let plain = widget.add_method(dotnet::public_static_method("Run", sig::method_static(sig::void(), []), body));
+    match ctor.special_name() {
+        Some(MethodSpecialName::Ctor) => io::println("a constructor, named {}", MethodSpecialName::Ctor.name()),
+        Some(MethodSpecialName::Cctor) => io::println("a type initializer"),
+        None => io::println("ordinary"),
+    }
+    io::println("{} {}", plain.special_name(), MethodSpecialName::Cctor.name());
+    let value = widget.add_field("value__", sig::int32());
+    io::println("{} {} {}", value.special_name(), widget.add_field("other", sig::int32()).special_name(), FieldSpecialName::Value.name());
+
+    io::println("{}", dotnet::well_known_call_kind(ConsoleMethod::WriteLineStr) == CallKind::Static);
+    let call = { let e = dotnet::il::emitter(); e.call(plain.member_token()); e.ret(); e.finish() };
+    io::println("{} {}", call.at(0).unwrap().call_kind, call.at(1).unwrap().call_kind);
+    Ok(())
+}"#,
+    );
+    assert_eq!(
+        printed,
+        "Some(TargetRuntime::NetFramework) [\"mscorlib\"]\nSome(TargetRuntime::NetCore(9))\n\
+         Some(TargetRuntime::NetCoreImplementation(8))\n\
+         a constructor, named .ctor\nNone .cctor\n\
+         Some(FieldSpecialName::Value) None value__\ntrue\nSome(CallKind::Static) None\n"
+    );
+}
+
+#[test]
+fn binding_flags_and_exception_constructors_are_named() {
+    let printed = common::output(
+        r#"use std::io;
+use std::re::dotnet;
+use std::re::dotnet::{BindingFlags, ExceptionConstructor, ExceptionConstructorKind};
+fn main() -> Result<()> {
+    let flags = BindingFlags::PUBLIC | BindingFlags::STATIC;
+    io::println("{} {}", flags, dotnet::binding_flags_names(flags));
+    io::println("{} {}", dotnet::binding_flags(["INSTANCE", "NON_PUBLIC"])?, dotnet::binding_flags_names(BindingFlags::INSTANCE));
+    io::println("{}", dotnet::binding_flags(["NOPE"]).is_err());
+
+    let made = ExceptionConstructor::from_method(dotnet::ArgumentExceptionMethod::NewMessage).unwrap();
+    io::println("{} {}", made.kind, made.kind == ExceptionConstructorKind::NewMessage);
+    io::println("{}", made.method() == Some(dotnet::WellKnownMethod::ArgumentException(dotnet::ArgumentExceptionMethod::NewMessage)));
+    io::println("{}", ExceptionConstructor::from_method(dotnet::ConsoleMethod::WriteLineStr));
+    Ok(())
+}"#,
+    );
+    assert_eq!(
+        printed,
+        "24 [\"STATIC\", \"PUBLIC\"]\n36 [\"INSTANCE\"]\ntrue\n\
+         ExceptionConstructorKind::NewMessage true\ntrue\nNone\n"
+    );
+}

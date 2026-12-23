@@ -189,11 +189,12 @@ pub(super) fn register_method_entry_methods(dotnet: &mut ModuleBuilder<'_>) {
         })
         .method("is_ctor", |m: &DotnetMethodEntry| m.0.get().is_ctor())
         .method("is_cctor", |m: &DotnetMethodEntry| m.0.get().is_cctor())
-        // The runtime-special meaning of the method name, if any: `".ctor"` or
-        // `".cctor"`; `none` for an ordinary method.
-        .method("special_name", |m: &DotnetMethodEntry| -> Option<String> {
-            m.0.get().special_name().map(|n| n.as_str().to_string())
-        })
+        // The runtime-special meaning of the method name, if any: `Ctor`
+        // (`.ctor`) or `Cctor` (`.cctor`); `none` for an ordinary method.
+        .method(
+            "special_name",
+            |m: &DotnetMethodEntry| -> Option<MethodSpecialName> { m.0.get().special_name() },
+        )
         // The method as an instruction operand (`call` / `newobj` take it):
         // for calling a method of the module being built.
         .method("member_token", |m: &DotnetMethodEntry| {
@@ -228,6 +229,18 @@ fn register_method_body(dotnet: &mut ModuleBuilder<'_>) {
     body::register(dotnet);
 }
 
+/// The names the runtime treats specially, as `special_name()` gives them.
+pub(super) fn register_special_names(dotnet: &mut ModuleBuilder<'_>) {
+    dotnet
+        .ty::<MethodSpecialName>()
+        // The name as the metadata holds it: `.ctor` or `.cctor`.
+        .method("name", |special: &MethodSpecialName| special.as_str());
+    dotnet
+        .ty::<FieldSpecialName>()
+        // The name as the metadata holds it: `value__`.
+        .method("name", |special: &FieldSpecialName| special.as_str());
+}
+
 pub(super) fn register_field_methods(dotnet: &mut ModuleBuilder<'_>) {
     dotnet
         .ty_named::<DotnetField>("FieldEntry")
@@ -235,9 +248,10 @@ pub(super) fn register_field_methods(dotnet: &mut ModuleBuilder<'_>) {
         .method("name", |f: &DotnetField| f.0.get().name.clone())
         .method("is_static", |f: &DotnetField| f.0.get().is_static())
         // `"value__"` for an enum's underlying-value backing field, else `none`.
-        .method("special_name", |f: &DotnetField| -> Option<String> {
-            f.0.get().special_name().map(|n| n.as_str().to_string())
-        })
+        .method(
+            "special_name",
+            |f: &DotnetField| -> Option<FieldSpecialName> { f.0.get().special_name() },
+        )
         .method("field_type", |f: &DotnetField| -> DotnetTypeSig {
             DotnetTypeSig(f.0.get().signature.ty.clone())
         })

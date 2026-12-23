@@ -103,6 +103,28 @@ the branch's operand: @4
     );
 }
 
+// The target runtime, special names, call kinds, binding flags and exception
+// constructors come to scripts as enum values.
+#[test]
+fn re_dotnet_enums_example_runs() {
+    assert_eq!(
+        run_files(&[(
+            "example/re/dotnet/enums.xur",
+            include_str!("../../../../example/re/dotnet/enums.xur"),
+        )]),
+        Ok("TargetRuntime::NetFramework references mscorlib
+the default is TargetRuntime::NetCore(9)
+.ctor is an instance constructor
+Run is an ordinary method
+Console.WriteLine is called with no receiver
+ldc.i4 36 asks for [\"INSTANCE\", \"NON_PUBLIC\"]
+ExceptionConstructorKind::NewMessage of WellKnown::System(SystemType::ArgumentNullException)
+takes one string: true
+"
+        .into())
+    );
+}
+
 // Portable PDB round-trip: emit a PE + standalone .pdb carrying a document and
 // sequence points, read the pair back, and confirm the debug info survives.
 #[test]

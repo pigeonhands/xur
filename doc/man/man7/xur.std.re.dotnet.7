@@ -128,10 +128,20 @@ The same as
 followed by
 .BR Module.attach_pdb() .
 .TP
-.B new(name: str, kind?: ModuleKind | str) -> Module
+.B new(name: str, kind?: ModuleKind | str, target_runtime?: TargetRuntime) -> Module
 Start an empty module named
-.I name
-that targets .NET 9.
+.IR name .
+.I target_runtime
+says which core library it references:
+.B TargetRuntime::NetCore(major)
+.RB ( System.Runtime
+of that .NET version; .NET 9 is the default),
+.B TargetRuntime::NetFramework
+.RB ( mscorlib ,
+for .NET Framework, Mono and Unity) or
+.B TargetRuntime::NetCoreImplementation(major)
+.RB ( System.Private.CoreLib ,
+for code that runs only on the runtime it is made for).
 .I kind
 is
 .B ModuleKind::Dll
@@ -367,6 +377,27 @@ How the method is called:
 or
 .BR CallKind::Ctor .
 .TP
+.B ExceptionConstructor::from_method(method: AnyWellKnownMethod) -> Option<ExceptionConstructor>
+The exception constructor a well\-known method is, whatever its exception
+type, so one match handles the same constructor of every type;
+.B None
+for any other method. An
+.B ExceptionConstructor
+has the fields
+.B exception
+(the
+.B WellKnown
+type it constructs) and
+.B kind
+(an
+.BR ExceptionConstructorKind :
+.BR New ,
+.BR NewMessage ,
+.BR NewInner ,
+and the parameter\-name forms the argument exceptions have), and the method
+.BR "method() -> Option<WellKnownMethod>" ,
+the catalog method it is.
+.TP
 .B name(v: WellKnownModule | WellKnown) -> str
 The name of a well\-known value: a type's name such as
 .B \(dqUri\(dq
@@ -524,6 +555,26 @@ Combine generic parameter attribute names into an integer.
 The generic parameter attribute names set in
 .IR bits .
 .TP
+.B binding_flags(names: list<str>) -> Result<i32, str>
+Combine the names of
+.B System.Reflection.BindingFlags
+values, such as
+.BR [\(dqINSTANCE\(dq,\ \(dqNON_PUBLIC\(dq] ,
+into the integer a reflection lookup
+.RB ( Type.GetMethod(string,\ BindingFlags) ,
+\&...) takes, for an
+.B ldc.i4
+to load.
+.TQ
+.B binding_flags_names(bits: i32) -> list<str>
+The names of the binding flags set in
+.IR bits .
+The enum
+.B BindingFlags
+names the same bits, to combine with
+.BR | :
+.BR "BindingFlags::PUBLIC | BindingFlags::STATIC" .
+.TP
 .B manifest_resource_flags(names: list<str>) -> Result<u32, str>
 Combine manifest resource attribute names (\fBPublic\fR, \fBPrivate\fR) into an
 integer.
@@ -536,6 +587,13 @@ The manifest resource attribute names set in
 .B name() -> str
 The module's name, such as
 .BR \(dqGame.dll\(dq .
+.TP
+.B target_runtime() -> Option<TargetRuntime>
+The core library the module references, as
+.B dotnet::new
+takes it;
+.B None
+when it references none of the three.
 .TP
 .B runtime_version() -> str
 The metadata version string, such as
@@ -1325,13 +1383,18 @@ Whether it is an instance constructor
 Whether it is a static constructor
 .RB ( .cctor ).
 .TP
-.B special_name() -> str?
+.B special_name() -> Option<MethodSpecialName>
 The runtime\-special meaning of the method name, if any:
-.B \(dq.ctor\(dq
+.B MethodSpecialName::Ctor
+.RB ( .ctor )
 or
-.BR \(dq.cctor\(dq ;
-.B none
-for an ordinary method.
+.B MethodSpecialName::Cctor
+.RB ( .cctor );
+.B None
+for an ordinary method. A
+.BR MethodSpecialName 's
+.B name() -> str
+is the name as the metadata holds it.
 .TP
 .B member_token() -> MemberToken
 The method as an instruction operand, to
@@ -1950,10 +2013,14 @@ The field's name.
 .B is_static() -> bool
 Whether it is static.
 .TP
-.B special_name() -> str?
-.B \(dqvalue__\(dq
-for an enum's underlying\-value backing field, else
-.BR none .
+.B special_name() -> Option<FieldSpecialName>
+.B FieldSpecialName::Value
+for an enum's underlying\-value backing field
+.RB ( value__ ,
+which its
+.B name()
+gives), else
+.BR None .
 .TP
 .B field_type() -> TypeSigDef
 The field's type.
