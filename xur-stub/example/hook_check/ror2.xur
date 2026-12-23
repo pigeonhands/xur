@@ -192,9 +192,9 @@ fn call_original_in_hook(rt: mono::Runtime) -> Result<str> {
 
 // 10: a hooked method that throws. `String.PadLeft(int)` throws for a
 // negative width. The script calls it through Mono's reflective invoke,
-// whose managed wrapper catches the exception and gives it back as an error:
-// a script's direct call of a method that throws ends the game, hooked or
-// not. Gives the exception's type, or "returned".
+// whose managed wrapper catches the exception and gives it back as an error
+// (as a `call` of a method pointer resolved by name does too, raising in the
+// script). Gives the exception's type, or "returned".
 fn thrown_by_pad_left(rt: mono::Runtime) -> Result<str> {
     match rt.string("hook check").invoke("PadLeft", -1) {
         Ok(_) => Ok("returned"),

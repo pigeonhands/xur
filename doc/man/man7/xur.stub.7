@@ -232,6 +232,14 @@ report (see
 .BR LOGGING )
 says when a signal came while an original was running under its hook's
 frames.
+.PP
+A script's own call of a managed method is made through a route of the
+runtime that catches what the method throws, and raises it in the script:
+on CoreCLR every
+.BR call() ,
+on Mono a call of a method resolved by name (see
+.BR xur.std.stub.mono (7),
+HOW A CALL IS MADE, for the calls that jump straight to the code instead).
 .SH MODULES
 On top of
 .BR xur.std (7),

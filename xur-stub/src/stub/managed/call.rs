@@ -34,6 +34,7 @@ use xur_runtime::{RuntimeError, Value};
 use super::object::ObjectValue;
 use super::rooted::Rooted;
 use super::{RUNTIME, release};
+use crate::stub::native_hook::metadata::ManagedMethod;
 
 /// One argument of a call, marshalled from a script value.
 enum Argument {
@@ -48,6 +49,11 @@ enum Argument {
 #[derive(Default)]
 pub(crate) struct Arguments {
     arguments: Vec<Argument>,
+    /// The method the call is of, when it is to be made through the
+    /// runtime's invoke where the runtime has one that catches what the
+    /// method throws (see [`invoke_route`](super::invoke_route)).
+    #[cfg_attr(not(feature = "mono"), allow(dead_code))]
+    invoked: Option<&'static ManagedMethod>,
     /// Whether the first argument is an object or a null one: the call's
     /// instance, which the fixed helpers read out of a handle.
     receiver_first: bool,
@@ -135,6 +141,61 @@ impl Arguments {
         Ok(arguments)
     }
 
+    /// These arguments, for a call of `method` (`None` for a call of an
+    /// address alone, which jumps to it).
+    pub(crate) fn of_method(mut self, method: Option<&'static ManagedMethod>) -> Self {
+        self.invoked = method;
+        self
+    }
+
+    /// Makes the call through the runtime's invoke, if it is of a method
+    /// the runtime invokes: `None` when the call is to be made by jumping to
+    /// the method's code.
+    ///
+    /// # Safety
+    /// As for [`call`](Self::call).
+    #[cfg(feature = "mono")]
+    unsafe fn call_through_invoke(
+        &self,
+        runtime: &Runtime,
+        trailing: TrailingFloat,
+        result_kind: HandleCallResultKind,
+    ) -> Option<Result<HandleCallResult, RuntimeError>> {
+        use super::invoke_route::{self, LastFloat, Slot};
+        let method = self.invoked?;
+        if runtime.backend() != Backend::Mono {
+            return None;
+        }
+        runtime.attach_thread();
+        // The addresses stay in locals of this thread, which the runtime
+        // has attached, from here to the call: the collector neither moves
+        // nor frees what they name.
+        let slots: Result<Vec<Slot>, RuntimeError> = self
+            .arguments
+            .iter()
+            .map(|argument| match argument {
+                Argument::Integer(slot) => Ok(Slot::Integer(*slot)),
+                Argument::Object(rooted) => rooted
+                    .address()
+                    .map(Slot::Object)
+                    .map_err(|error| RuntimeError::new(format!("call arg: {error}"))),
+            })
+            .collect();
+        let slots = match slots {
+            Ok(slots) => slots,
+            Err(error) => return Some(Err(error)),
+        };
+        let last = match trailing {
+            TrailingFloat::None => LastFloat::None,
+            TrailingFloat::Float32(value) => LastFloat::Float32(value),
+            TrailingFloat::Float64(value) => LastFloat::Float64(value),
+        };
+        // SAFETY: the caller's contract; the object slots were read just
+        // above on this attached thread.
+        unsafe { invoke_route::call(runtime, method, &slots, last, result_kind) }
+            .map(|result| result.map_err(call_error))
+    }
+
     fn push_integer(&mut self, slot: u64) {
         self.arguments.push(Argument::Integer(slot));
     }
@@ -203,6 +264,11 @@ impl Arguments {
     ) -> Result<HandleCallResult, RuntimeError> {
         let runtime = runtime()?;
         release::free_pending_here();
+        #[cfg(feature = "mono")]
+        // SAFETY: the caller's contract.
+        if let Some(result) = unsafe { self.call_through_invoke(runtime, trailing, result_kind) } {
+            return result;
+        }
         if !self.has_an_object() && !self.receiver_first {
             // SAFETY: the caller's contract; the slots are the arguments.
             return unsafe {

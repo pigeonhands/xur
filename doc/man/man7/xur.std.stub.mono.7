@@ -159,7 +159,8 @@ A
 or
 .B call_void_f64()
 whose method throws raises instead, with the message
-.BR "managed exception <type_name>: <message>" .
+.BR "managed exception <type_name>: <message>" ,
+when the call is made through the runtime's invoke (see HOW A CALL IS MADE).
 .SH RUNTIME METHODS
 The Runtime handle is returned by
 .BR mono::attach() .
@@ -272,6 +273,12 @@ Like
 .BR call_void_f() ,
 for a method whose last argument is a
 .BR double .
+.TP
+.B direct() -> MethodPtr
+This pointer, with calls that jump straight to the method's code and skip the
+runtime's invoke (see HOW A CALL IS MADE). Nothing catches an exception the
+method throws under such a call: Mono ends the process. For a method that
+does not throw, called often enough for the invoke to cost.
 .TP
 .B address() -> i64
 The raw native code address of the method.
@@ -613,6 +620,35 @@ as 0. Mono JIT-compiled method pointers take the managed calling convention,
 so static methods take no implicit
 .I this
 and instance methods take the object as the first argument.
+.SH HOW A CALL IS MADE
+A call of a method the script resolved by name
+.RB ( Runtime.method() ", " Runtime.find_method() )
+is made through Mono's own invoke, which runs the method under a handler: an
+exception the method throws raises in the script (see ERRORS), and the game
+carries on. The method's metadata, read from the game's assemblies, says how
+each argument is passed, so an argument has to be of its parameter's kind: an
+integer, bool or enum for a value, an
+.BR Object ,
+.B str
+or
+.B ()
+for a reference, and a float only as the last argument of
+.B call_void_f()
+or
+.BR call_void_f64() .
+A value the method returns is read at the width and sign of its type.
+.PP
+The call jumps straight to the method's code instead, where nothing catches
+an exception and Mono ends the process if the method throws, when
+.IP \(bu 2
+the script asked for it with
+.BR direct() ,
+.IP \(bu 2
+the pointer was not resolved by name, or
+.IP \(bu 2
+the method takes or returns a struct by value, has overloads the name and
+parameter count don't tell apart, or its assembly can't be read: the first
+such call of a method says so in the log.
 .SH OBJECTS ARE HANDLES
 An Object is not an address. It holds a garbage-collector handle to the
 object: the object stays alive for as long as any copy of the value does,

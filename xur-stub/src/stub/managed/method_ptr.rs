@@ -34,6 +34,13 @@ pub(crate) trait MethodPointer:
 
     /// How a hook on a method of this frontend's runtime is entered.
     fn entered_from() -> EnteredFrom;
+
+    /// The method a `call*` of this pointer invokes through the runtime, in
+    /// place of jumping to the pointer's address: for a runtime whose
+    /// invoke is what catches an exception the method throws. `None` jumps.
+    fn invoked_method(&self) -> Option<&'static metadata::ManagedMethod> {
+        None
+    }
 }
 
 /// One argument of a `call*` method: a script value of a type
@@ -68,9 +75,11 @@ fn call_method<P: MethodPointer, R>(
     arguments: &[CallArgument<P::Object>],
     call: impl FnOnce(Arguments, usize) -> RunResult<R>,
 ) -> Raise<R> {
+    let invoked = pointer.invoked_method();
     Raise(code_to_call(pointer).and_then(|address| {
         let values = arguments.iter().map(|argument| &argument.0);
-        call(Arguments::marshal::<P::Object>(values)?, address)
+        let arguments = Arguments::marshal::<P::Object>(values)?;
+        call(arguments.of_method(invoked), address)
     }))
 }
 

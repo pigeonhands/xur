@@ -385,11 +385,18 @@ fn write_the_assembly_beside_the_test() {
 /// Runs `kind` in a process of its own. Gives what the process printed if it
 /// got through every throw, and how it ended otherwise.
 fn outcome_of(kind: &Kind) -> Result<String, String> {
+    outcome_in_a_process("one_kind_in_this_process", KIND_VARIABLE, kind.name)
+}
+
+/// Runs the test `test` of this binary in a process of its own, with
+/// `variable` set to `name`. Gives what the process printed if it printed
+/// `survived <name>`, and how it ended otherwise.
+fn outcome_in_a_process(test: &str, variable: &str, name: &str) -> Result<String, String> {
     write_the_assembly_beside_the_test();
     let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "one_kind_in_this_process", "--nocapture"])
+        .args(["--exact", test, "--nocapture"])
         .args(["--test-threads", "1"])
-        .env(KIND_VARIABLE, kind.name)
+        .env(variable, name)
         // Mono writes a crash report into the directory it dies in, and
         // runs a debugger over itself for a backtrace.
         .env("MONO_CRASH_NOFILE", "1")
@@ -398,18 +405,95 @@ fn outcome_of(kind: &Kind) -> Result<String, String> {
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    if output.status.success() && stdout.contains(&format!("survived {}", kind.name)) {
+    if output.status.success() && stdout.contains(&format!("survived {name}")) {
         return Ok(stdout);
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     let tail: Vec<&str> = stderr.lines().rev().take(12).collect();
     let tail: Vec<&str> = tail.into_iter().rev().collect();
     Err(format!(
-        "{}: {}\n{stdout}\n{}",
-        kind.name,
+        "{name}: {}\n{stdout}\n{}",
         output.status,
         tail.join("\n")
     ))
+}
+
+/// Names, for the process a script's own call of the throwing method runs
+/// in, the route the call takes: `invoked` or `direct`.
+const CALL_VARIABLE: &str = "XUR_MONO_THROWING_CALL";
+
+/// Hosts the runtime and has a script call the method that throws itself,
+/// with no hook and no managed caller to catch: only in a process started
+/// for it.
+#[test]
+fn one_call_in_this_process() {
+    let Ok(route) = std::env::var(CALL_VARIABLE) else {
+        return;
+    };
+    leave_no_core_file();
+    let runtime = Runtime::mono(&MonoOptions::default()).unwrap();
+    runtime.load_assembly_bytes(ASSEMBLY, &assembly()).unwrap();
+    assert!(hao_runtime::set_runtime(runtime).is_ok());
+    let throws = match route.as_str() {
+        "invoked" => r#"ops("Throws")"#,
+        "direct" => r#"ops("Throws").direct()"#,
+        other => panic!("{other}"),
+    };
+    let vm = load(&format!(
+        r#"
+use std::stub::mono;
+
+fn ops(name: str) -> mono::MethodPtr {{
+    mono::attach().unwrap().method("MonoHookThrow", "MonoHookThrow.Ops", name).unwrap()
+}}
+
+fn returning() -> i64 {{ {throws}.call("text", 41) + ops("ThrowsWide").call(1, 0, 0, 0, 0, 0, -7) }}
+fn throwing() -> i64 {{ {throws}.call((), 13) }}
+"#
+    ));
+    let run = |function: &str| vm.run_fn(function).expect("no such function");
+    let returns = || match run("returning") {
+        Ok(returned) => assert_eq!(integer(&returned), 42 - 6),
+        Err(error) => panic!("returning: {}", error.message()),
+    };
+    returns();
+    println!("{RETURNED}");
+    for _ in 0..3 {
+        let error = run("throwing").expect_err("the method threw");
+        assert_eq!(
+            error.message(),
+            "managed exception System.InvalidOperationException: boom"
+        );
+        returns();
+    }
+    println!("survived {route}");
+}
+
+/// A script's call of a method it resolved by name goes through the
+/// runtime's invoke, which catches what the method throws: the script gets
+/// an error, and the runtime carries on.
+#[test]
+fn an_exception_of_a_method_a_script_calls_is_an_error_in_the_script() {
+    if !mono_is_installed() {
+        return;
+    }
+    if let Err(ending) = outcome_in_a_process("one_call_in_this_process", CALL_VARIABLE, "invoked")
+    {
+        panic!("{ending}");
+    }
+}
+
+/// The call a script asks to be made straight to the code has nothing to
+/// catch the exception, and the runtime ends the process.
+#[test]
+fn an_exception_of_a_method_called_directly_ends_the_process() {
+    if !mono_is_installed() {
+        return;
+    }
+    let ending = outcome_in_a_process("one_call_in_this_process", CALL_VARIABLE, "direct")
+        .expect_err("direct");
+    assert!(ending.contains(RETURNED), "{ending}");
+    assert!(ending.contains("InvalidOperationException"), "{ending}");
 }
 
 fn mono_is_installed() -> bool {

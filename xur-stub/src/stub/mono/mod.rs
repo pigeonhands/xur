@@ -66,6 +66,9 @@ impl std::fmt::Display for MonoRuntime {
 struct MonoMethodPtr {
     address: usize,
     method: Option<&'static native_hook::metadata::ManagedMethod>,
+    /// Whether the script asked for calls that jump straight to the code
+    /// (`direct()`), which nothing catches an exception of.
+    direct: bool,
 }
 
 impl MonoMethodPtr {
@@ -86,6 +89,7 @@ impl MonoMethodPtr {
         Self {
             address,
             method: Some(method.intern()),
+            direct: false,
         }
     }
 }
@@ -101,6 +105,10 @@ impl MethodPointer for MonoMethodPtr {
 
     fn method(&self) -> Option<&'static native_hook::metadata::ManagedMethod> {
         self.method
+    }
+
+    fn invoked_method(&self) -> Option<&'static native_hook::metadata::ManagedMethod> {
+        if self.direct { None } else { self.method }
     }
 
     /// Mono threads carry no GC mode for a detour to mark.
@@ -357,6 +365,13 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
 fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
     let mut ty = m.ty_named::<MonoMethodPtr>("MethodPtr");
     managed::method_ptr::register_method_ptr(&mut ty);
+    // This pointer, with calls that jump straight to the method's code and
+    // skip the runtime's invoke: nothing catches an exception the method
+    // throws there, and the runtime ends the process.
+    ty.method("direct", |p: &MonoMethodPtr| MonoMethodPtr {
+        direct: true,
+        ..*p
+    });
 }
 
 fn register_object(m: &mut ModuleBuilder<'_>) {

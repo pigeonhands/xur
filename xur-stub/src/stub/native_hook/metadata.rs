@@ -12,6 +12,7 @@ use std::sync::{Mutex, OnceLock};
 
 use hao::dotnet::entries::AssemblyRef;
 use hao::dotnet::module::resolver::{AssemblyLoadResult, AssemblyResolver, PathAssemblyResolver};
+use hao::dotnet::signature::{PrimitiveType, TypeSig};
 use hooking::native::Signature;
 
 /// A managed method, by the names a script resolved it with.
@@ -77,6 +78,11 @@ impl Metadata {
     /// The native signature `method`'s compiled code is called with, or why
     /// there is none.
     pub(crate) fn native_signature(&mut self, method: &ManagedMethod) -> Result<Signature, String> {
+        self.shape(method).map(|shape| shape.signature)
+    }
+
+    /// What `method` takes and returns, or why that can't be told.
+    pub(crate) fn shape(&mut self, method: &ManagedMethod) -> Result<ManagedShape, String> {
         let reference = AssemblyRef {
             name: method.assembly.clone(),
             ..AssemblyRef::default()
@@ -126,16 +132,70 @@ impl Metadata {
                 "`{method}` has overloads: resolve it with find_method and a parameter count"
             ));
         }
-        found.get().native_signature().map_err(|e| e.to_string())
+        let found = found.get();
+        let signature = found.native_signature().map_err(|e| e.to_string())?;
+        Ok(ManagedShape {
+            signature,
+            is_instance: found.signature.has_this(),
+            references: found.signature.params.iter().map(is_reference).collect(),
+            returns_reference: is_reference(&found.signature.ret),
+        })
     }
+}
+
+/// What a method takes and returns, as its metadata declares it.
+pub(crate) struct ManagedShape {
+    /// The native signature of the method's compiled code: `this` first for
+    /// an instance method.
+    pub(crate) signature: Signature,
+    /// Whether the method takes a `this`.
+    #[cfg_attr(not(feature = "mono"), allow(dead_code))]
+    pub(crate) is_instance: bool,
+    /// Whether each declared parameter (not counting `this`) is a reference
+    /// to an object, and not a value.
+    #[cfg_attr(not(feature = "mono"), allow(dead_code))]
+    pub(crate) references: Vec<bool>,
+    /// Whether the method returns a reference to an object.
+    #[cfg_attr(not(feature = "mono"), allow(dead_code))]
+    pub(crate) returns_reference: bool,
+}
+
+/// Whether a value of type `ty` is a reference to an object on the heap.
+fn is_reference(ty: &TypeSig) -> bool {
+    match ty {
+        TypeSig::Primitive(primitive) => {
+            matches!(primitive, PrimitiveType::String | PrimitiveType::Object)
+        }
+        TypeSig::Class(_) | TypeSig::SzArray(_) | TypeSig::Array { .. } => true,
+        TypeSig::GenericInst { generic, .. } => is_reference(generic),
+        TypeSig::Modified { ty, .. } | TypeSig::Pinned(ty) => is_reference(ty),
+        // A type parameter is one only where it is instantiated over one,
+        // which the metadata of the method alone doesn't say.
+        TypeSig::ValueType(_)
+        | TypeSig::Ptr(_)
+        | TypeSig::ByRef(_)
+        | TypeSig::Var(_)
+        | TypeSig::MVar(_)
+        | TypeSig::FnPtr(_) => false,
+    }
+}
+
+/// [`Metadata::shape`] from this game's assemblies.
+#[cfg(feature = "mono")]
+pub(crate) fn shape(method: &ManagedMethod) -> Result<ManagedShape, String> {
+    xur_runtime::lock(this_games()).shape(method)
+}
+
+/// This game's metadata, loaded once and kept.
+fn this_games() -> &'static Mutex<Metadata> {
+    static METADATA: OnceLock<Mutex<Metadata>> = OnceLock::new();
+    METADATA.get_or_init(|| Mutex::new(Metadata::for_this_game()))
 }
 
 /// [`Metadata::native_signature`] from this game's assemblies, loaded once
 /// and kept.
 pub(crate) fn native_signature(method: &ManagedMethod) -> Result<Signature, String> {
-    static METADATA: OnceLock<Mutex<Metadata>> = OnceLock::new();
-    let metadata = METADATA.get_or_init(|| Mutex::new(Metadata::for_this_game()));
-    xur_runtime::lock(metadata).native_signature(method)
+    xur_runtime::lock(this_games()).native_signature(method)
 }
 
 /// What [`hook_for_good`] did.
