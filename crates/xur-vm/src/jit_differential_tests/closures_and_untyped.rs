@@ -373,7 +373,7 @@ differential!(
 );
 
 differential!(
-    an_untyped_parameter_given_another_type_interprets,
+    an_untyped_parameter_given_another_type_is_compiled_for_it_too,
     ["main::closure#0"],
     "39800 abab 3\n",
     r#"
@@ -381,7 +381,8 @@ differential!(
         let f = |x| x + x;
         let t = 0;
         for i in 0..200 { t = t + f(i); }
-        // Compiled for an `i64` argument: a string or a float interprets.
+        // Compiled for an `i64` argument: a string and a float each get a
+        // version of their own.
         std::io::println("{} {} {}", t, f("ab"), f(1.5));
     }"#
 );
@@ -403,5 +404,105 @@ differential!(
         let t = 0;
         for i in 0..200 { t = t + f(i); }
         std::io::println("{}", t + 200 - 100 * 2 + 200);
+    }"#
+);
+
+// ---- one closure, several sets of input types ------------------------------
+
+/// How often the JIT reported `outcome` (`compiled`, or `fallback`) for the
+/// closure `name` while running `src`.
+fn closure_events(src: &str, name: &str, outcome: &str) -> usize {
+    run_files(&[("main.xur", src.to_owned())])
+        .events
+        .iter()
+        .filter(|event| event.starts_with(&format!("{name} {outcome}")))
+        .count()
+}
+
+const SQUARED_AS_INTS_THEN_FLOATS: &str = r#"
+    fn main() {
+        let square = |x| x * x;
+        let ints = 0;
+        for i in 0..300 { ints = ints + square(i); }
+        let floats = 0.0;
+        for i in 0..300 { floats = floats + square(0.5); }
+        for i in 0..300 { ints = ints + square(i); }
+        std::io::println("{} {}", ints, floats);
+    }"#;
+
+differential!(
+    a_closure_called_with_two_sets_of_types_runs_compiled_for_both,
+    ["main::closure#0"],
+    "17910100 75\n",
+    SQUARED_AS_INTS_THEN_FLOATS
+);
+
+#[test]
+fn a_closure_is_compiled_once_for_each_set_of_types() {
+    let compiled = closure_events(SQUARED_AS_INTS_THEN_FLOATS, "main::closure#0", "compiled");
+    assert_eq!(compiled, 2);
+}
+
+const DOUBLED_AS_SIX_TYPES: &str = r#"
+    fn main() {
+        let double = |x| x + x;
+        let n = 0;
+        for i in 0..200 { n = n + double(i); }
+        let small = 0 as u8;
+        for i in 0..200 { small = double(1 as u8); }
+        let wide = 0 as u32;
+        for i in 0..200 { wide = double(7 as u32); }
+        let text = "";
+        for i in 0..200 { text = double("ab"); }
+        let ratio = 0.0;
+        for i in 0..200 { ratio = double(0.25); }
+        let short = 0 as u16;
+        for i in 0..200 { short = double(300 as u16); }
+        std::io::println("{} {} {} {} {} {}", n, small, wide, text, ratio, short);
+    }"#;
+
+differential!(
+    a_closure_called_with_more_sets_of_types_than_it_has_versions,
+    ["main::closure#0"],
+    "39800 2 14 abab 0.5 600\n",
+    DOUBLED_AS_SIX_TYPES
+);
+
+#[test]
+fn a_closure_has_a_limited_number_of_versions() {
+    let name = "main::closure#0";
+    let made = closure_events(DOUBLED_AS_SIX_TYPES, name, "compiled")
+        + closure_events(DOUBLED_AS_SIX_TYPES, name, "fallback");
+    assert_eq!(made, crate::interp::closure_jit::MAX_CLOSURE_VERSIONS);
+}
+
+#[test]
+fn types_a_closure_cannot_be_compiled_for_are_tried_once() {
+    // A literal above `i64::MAX` keeps the body interpreted, whatever it is
+    // called with: one attempt for the integers, none for the later calls.
+    let src = r#"
+    fn main() {
+        let big = |x| if x > 0 { 18446744073709551615 } else { 0 };
+        let last = 0;
+        for i in 0..400 { last = big(i - 500); }
+        std::io::println("{}", last);
+    }"#;
+    assert_eq!(closure_events(src, "main::closure#0", "fallback"), 1);
+    assert_eq!(closure_events(src, "main::closure#0", "compiled"), 0);
+}
+
+differential!(
+    an_error_in_a_closure_s_second_version_keeps_its_place,
+    ["main::closure#0"],
+    "50 5\n",
+    r#"
+    fn main() {
+        let into_ten = |x| 10 / x;
+        let n = 0;
+        for i in 0..200 { n = into_ten(5) + n * 0; }
+        let small = 0 as u8;
+        for i in 0..200 { small = into_ten(2 as u8); }
+        std::io::println("{} {}", n * 25, small);
+        std::io::println("{}", into_ten(0 as u8));
     }"#
 );

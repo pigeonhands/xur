@@ -21,8 +21,14 @@
 //!   entry, as an interpreted call does.
 //!
 //! None of these is promised by the program (a declared type isn't checked
-//! when a variable is assigned), so every call checks its inputs still have
-//! the types compiled for first, and interprets the call if not.
+//! when a variable is assigned), so every call checks its inputs have the
+//! types some version was compiled for first.
+//!
+//! A closure called with other types than it was compiled for (`|x| x * x`
+//! with integers, then with floats) is compiled again for those, up to
+//! [`MAX_CLOSURE_VERSIONS`] versions of one closure's code. A set of types
+//! the closure can't be compiled for takes one of those places too, so it is
+//! tried once. Past the limit, a call no version takes is interpreted.
 
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError};
@@ -34,10 +40,31 @@ use xur_runtime::{FloatValue, Value};
 use super::Interp;
 use crate::{JitFns, Shared};
 
-/// A closure's code compiled for one set of input types.
-pub(crate) struct CompiledClosure {
-    pub(crate) code: xur_jit::CompiledFn,
+/// The most versions of one closure's code, each for its own set of input
+/// types (see the module docs).
+pub(crate) const MAX_CLOSURE_VERSIONS: usize = 4;
+
+/// What became of a closure's code for one set of input types.
+pub(crate) struct ClosureVersion {
+    /// The compiled code, or `None` if it can't be compiled for these types.
+    code: Option<xur_jit::CompiledFn>,
     inputs: InputTypes,
+}
+
+/// The versions of a closure's code, in the order they were made.
+type ClosureVersions = Vec<Arc<ClosureVersion>>;
+
+/// The version among `versions` that takes `captures` and `args`.
+fn version_for<'v>(
+    versions: &'v [Arc<ClosureVersion>],
+    interp: &Interp<'_>,
+    captures: &[Value],
+    args: &[Value],
+) -> Option<&'v ClosureVersion> {
+    versions
+        .iter()
+        .map(|version| &**version)
+        .find(|version| version.inputs.accept(interp, captures, args))
 }
 
 /// The types a closure's code is compiled for (see the module docs). For each
@@ -63,13 +90,18 @@ pub(crate) struct ClosureJitEntry {
 enum ClosureJitState {
     /// Interpreted so far; this many calls.
     Counting(u32),
-    /// Settled: compiled code to run, or `None` to interpret.
-    Settled(Option<Arc<CompiledClosure>>),
+    /// Hot: the versions made so far, and whether a thread is making one
+    /// more (others interpret meanwhile, instead of making the same one).
+    Hot {
+        versions: ClosureVersions,
+        compiling: bool,
+    },
 }
 
-/// An [`Interp`]'s cached outcome for a closure's code: compiled code to run,
-/// or `None` to interpret.
-pub(crate) type ClosureDecision = Option<Arc<CompiledClosure>>;
+/// An [`Interp`]'s copy of the versions of a hot closure's code: it asks the
+/// shared table again only for a call none of them takes, while there is
+/// room for one more.
+pub(crate) type ClosureDecision = ClosureVersions;
 
 /// The key for a closure's code: its body's address.
 fn code_key(body: &Arc<Function>) -> usize {
@@ -185,33 +217,45 @@ impl Interp<'_> {
         body: &Arc<Function>,
         captures: &[Value],
         args: &[Value],
-    ) -> Option<Arc<CompiledClosure>> {
+    ) -> Option<xur_jit::CompiledFn> {
         if !self.shared.jit_switches.is_adaptive() {
             return None;
         }
         let key = code_key(body);
-        let compiled = match self.closure_jit.get(&key) {
-            Some(decision) => decision.clone(),
-            None => {
-                let input_types = || InputTypes::observe(self, body, captures, args);
-                let settled = self.shared.count_closure_call(body, input_types)?;
-                self.closure_jit.insert(key, settled.clone());
-                settled
-            }
+        let entry_of = |version: &ClosureVersion| {
+            let code = version.code.as_ref()?;
+            Some(xur_jit::CompiledFn::from_entry(code.entry()))
         };
-        compiled.filter(|compiled| compiled.inputs.accept(self, captures, args))
+        if let Some(versions) = self.closure_jit.get(&key) {
+            if let Some(version) = version_for(versions, self, captures, args) {
+                return entry_of(version);
+            }
+            if versions.len() >= MAX_CLOSURE_VERSIONS {
+                return None;
+            }
+        }
+        let versions = self.shared.closure_versions(
+            body,
+            |versions| version_for(versions, self, captures, args).is_some(),
+            || InputTypes::observe(self, body, captures, args),
+        )?;
+        let compiled = version_for(&versions, self, captures, args).and_then(entry_of);
+        self.closure_jit.insert(key, versions);
+        compiled
     }
 }
 
 impl Shared {
-    /// Counts a call to the closure body `body`, compiling it for
-    /// `input_types()` once it is hot. `Some(outcome)` once settled
-    /// (compiled, or `None` if it can't be); `None` while still counting.
-    fn count_closure_call(
+    /// Counts a call to the closure body `body` and, once it is hot, gives
+    /// the versions of its code, making one for `input_types()` first if
+    /// there is room and none of them `takes_call`. `None` while still
+    /// counting.
+    fn closure_versions(
         &self,
         body: &Arc<Function>,
+        takes_call: impl Fn(&[Arc<ClosureVersion>]) -> bool,
         input_types: impl FnOnce() -> InputTypes,
-    ) -> Option<ClosureDecision> {
+    ) -> Option<ClosureVersions> {
         let key = code_key(body);
         {
             let mut table = self
@@ -223,37 +267,51 @@ impl Shared {
                 state: ClosureJitState::Counting(0),
             });
             match &mut entry.state {
-                ClosureJitState::Settled(compiled) => return Some(compiled.clone()),
                 ClosureJitState::Counting(calls) => {
                     *calls += 1;
                     if *calls < self.jit_switches.call_threshold() {
                         return None;
                     }
-                    // Settle now (as interpreted) so no other thread starts
-                    // the same compile; replaced by the outcome below.
-                    entry.state = ClosureJitState::Settled(None);
+                    entry.state = ClosureJitState::Hot {
+                        versions: Vec::new(),
+                        compiling: true,
+                    };
+                }
+                ClosureJitState::Hot {
+                    versions,
+                    compiling,
+                } => {
+                    if *compiling || versions.len() >= MAX_CLOSURE_VERSIONS || takes_call(versions)
+                    {
+                        return Some(versions.clone());
+                    }
+                    *compiling = true;
                 }
             }
         }
-        let compiled = self.compile_closure(body, input_types());
-        if let Some(entry) = self
+        // Compiled with the table unlocked: other threads interpret their
+        // calls meanwhile.
+        let version = Arc::new(self.compile_closure(body, input_types()));
+        let mut table = self
             .closure_jit
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_mut(&key)
-        {
-            entry.state = ClosureJitState::Settled(compiled.clone());
-        }
-        Some(compiled)
+            .unwrap_or_else(PoisonError::into_inner);
+        let entry = table.get_mut(&key)?;
+        let ClosureJitState::Hot {
+            versions,
+            compiling,
+        } = &mut entry.state
+        else {
+            return None;
+        };
+        versions.push(version);
+        *compiling = false;
+        Some(versions.clone())
     }
 
     /// Compiles the closure body `body` for `inputs`, with the functions it
-    /// calls; `None` if it can't be.
-    fn compile_closure(
-        &self,
-        body: &Arc<Function>,
-        inputs: InputTypes,
-    ) -> Option<Arc<CompiledClosure>> {
+    /// calls; the version has no code if it can't be.
+    fn compile_closure(&self, body: &Arc<Function>, inputs: InputTypes) -> ClosureVersion {
         let outcome = {
             let source = JitFns(self);
             self.jit
@@ -268,16 +326,14 @@ impl Shared {
                 })
                 .ok()
         };
-        match outcome {
+        let code = match outcome {
             Some(Ok(compiled)) => {
                 self.record_compiled(compiled.callees);
-                Some(Arc::new(CompiledClosure {
-                    code: compiled.closure,
-                    inputs,
-                }))
+                Some(compiled.closure)
             }
             Some(Err(_)) | None => None,
-        }
+        };
+        ClosureVersion { code, inputs }
     }
 }
 

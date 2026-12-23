@@ -697,7 +697,7 @@ impl<'s> Interp<'s> {
             if closure.type_args.is_empty()
                 && let Some(compiled) = self.closure_jit_decide(&function, &captures, args)
             {
-                break 'run self.run_compiled_inputs(&compiled.code, &function, captures, args);
+                break 'run self.run_compiled_inputs(&compiled, &function, captures, args);
             }
             self.run(&function, captures, args, closure.type_args.clone())
         };
