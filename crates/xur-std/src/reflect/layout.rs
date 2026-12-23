@@ -26,8 +26,8 @@ use std::sync::Arc;
 
 use crate::describe::Record as RecordDesc;
 use facet::Facet;
-use xur_ast::{Attribute, LitKind, MetaItem, MetaItemInner, MetaItemKind};
-use xur_resolve::DefId;
+use xur_ast::{Attribute, LitKind};
+use xur_resolve::{DefId, NormalizedArgument, NormalizedAttr};
 use xur_runtime::convert::into_value;
 use xur_runtime::desc::ListOf;
 use xur_runtime::registry::RawSig;
@@ -515,12 +515,19 @@ fn layout_of_adt(cx: &dyn Context, info: &AdtInfo, depth: usize) -> RunResult<La
         let mut at = None;
         let mut size = None;
         for attr in &field.attrs {
-            if attr_name(&attr.meta) == Some("field") {
-                for (key, value) in name_values(&attr.meta)? {
+            let normalized = NormalizedAttr::new(attr);
+            if normalized.name.is("field") {
+                for (key, value) in name_values(&normalized)? {
                     match key.as_str() {
                         "offset" => at = Some(value),
                         "size" => size = Some(value),
-                        _ => return Err(attr_error(attr, "expected `offset = n` or `size = n`")),
+                        _ => {
+                            return Err(attr_error(
+                                attr,
+                                &normalized,
+                                "expected `offset = n` or `size = n`",
+                            ));
+                        }
                     }
                 }
             }
@@ -559,80 +566,101 @@ fn field_kind(
 
 /// `#[repr(..)]` and `#[endian(..)]`; other attributes are ignored.
 fn apply_struct_attr(data: &mut LayoutData, attr: &Attribute) -> RunResult<()> {
-    let meta = &attr.meta;
-    match attr_name(meta) {
-        Some("repr") => {
-            for item in list(meta) {
-                match (attr_name(item), &item.kind) {
-                    (Some("C" | "Rust"), MetaItemKind::Word) => {}
-                    (Some("packed"), MetaItemKind::Word) => data.packed = true,
-                    (Some("align"), MetaItemKind::List(args)) => {
-                        let align = match args.as_slice() {
-                            [MetaItemInner::Lit(lit)] => match lit.kind {
-                                LitKind::Int(n) if n > 0 && (n as u128).is_power_of_two() => {
-                                    usize::try_from(n).map_err(|_| {
-                                        attr_error(attr, "the alignment is too large")
-                                    })?
-                                }
-                                _ => return Err(attr_error(attr, "alignments are powers of two")),
-                            },
-                            _ => return Err(attr_error(attr, "expected `align(n)`")),
-                        };
-                        data.min_align = data.min_align.max(align);
-                    }
-                    _ => return Err(attr_error(attr, "expected `C`, `packed` or `align(n)`")),
+    let normalized = NormalizedAttr::new(attr);
+    if normalized.name.is("repr") {
+        for argument in normalized.list() {
+            match argument {
+                NormalizedArgument::Word(name) if name.is("C") || name.is("Rust") => {}
+                NormalizedArgument::Word(name) if name.is("packed") => data.packed = true,
+                NormalizedArgument::List(name, arguments) if name.is("align") => {
+                    let align = match arguments.as_slice() {
+                        [NormalizedArgument::Literal(lit)] => match lit.kind {
+                            LitKind::Int(n) if n > 0 && (n as u128).is_power_of_two() => {
+                                usize::try_from(n).map_err(|_| {
+                                    attr_error(attr, &normalized, "the alignment is too large")
+                                })?
+                            }
+                            LitKind::Int(_)
+                            | LitKind::Str(_)
+                            | LitKind::ByteStr(_)
+                            | LitKind::Float(_)
+                            | LitKind::Bool(_)
+                            | LitKind::Err => {
+                                return Err(attr_error(
+                                    attr,
+                                    &normalized,
+                                    "alignments are powers of two",
+                                ));
+                            }
+                        },
+                        _ => return Err(attr_error(attr, &normalized, "expected `align(n)`")),
+                    };
+                    data.min_align = data.min_align.max(align);
                 }
+                NormalizedArgument::Word(_)
+                | NormalizedArgument::Pair(..)
+                | NormalizedArgument::List(..) => {
+                    return Err(attr_error(
+                        attr,
+                        &normalized,
+                        "expected `C`, `packed` or `align(n)`",
+                    ));
+                }
+                // A literal alone names no representation.
+                NormalizedArgument::Literal(_) => {}
             }
         }
-        Some("endian") => {
-            for item in list(meta) {
-                data.big_endian = match attr_name(item) {
-                    Some("Little") => false,
-                    Some("Big") => true,
-                    _ => return Err(attr_error(attr, "expected `Little` or `Big`")),
-                };
-            }
+    } else if normalized.name.is("endian") {
+        for argument in normalized.list() {
+            let name = match argument {
+                NormalizedArgument::Word(name)
+                | NormalizedArgument::Pair(name, _)
+                | NormalizedArgument::List(name, _) => name,
+                NormalizedArgument::Literal(_) => continue,
+            };
+            data.big_endian = if name.is("Little") {
+                false
+            } else if name.is("Big") {
+                true
+            } else {
+                return Err(attr_error(attr, &normalized, "expected `Little` or `Big`"));
+            };
         }
-        _ => {}
     }
     Ok(())
 }
 
-fn attr_name(meta: &MetaItem) -> Option<&'static str> {
-    meta.path.as_ident().map(|ident| ident.name.as_str())
-}
-
-/// The items of `name(a, b)`.
-fn list(meta: &MetaItem) -> impl Iterator<Item = &MetaItem> {
-    let items = match &meta.kind {
-        MetaItemKind::List(items) => items.as_slice(),
-        _ => &[],
-    };
-    items.iter().filter_map(|item| match item {
-        MetaItemInner::MetaItem(meta) => Some(meta),
-        MetaItemInner::Lit(_) => None,
-    })
-}
-
-/// The `key = n` items of `name(key = n, ...)`.
-fn name_values(meta: &MetaItem) -> RunResult<Vec<(String, usize)>> {
-    list(meta)
-        .map(|item| match (&item.kind, attr_name(item)) {
-            (MetaItemKind::NameValue(lit), Some(key)) => match lit.kind {
-                LitKind::Int(n) => usize::try_from(n)
-                    .map(|n| (key.to_owned(), n))
-                    .map_err(|_| {
+/// The `key = n` items of a `#[field(key = n, ...)]`.
+fn name_values(field: &NormalizedAttr) -> RunResult<Vec<(String, usize)>> {
+    field
+        .list()
+        .iter()
+        .filter(|argument| !matches!(argument, NormalizedArgument::Literal(_)))
+        .map(|argument| match argument {
+            NormalizedArgument::Pair(name, lit) if name.single().is_some() => {
+                let key = name.joined();
+                match lit.kind {
+                    LitKind::Int(n) => usize::try_from(n).map(|n| (key.clone(), n)).map_err(|_| {
                         RuntimeError::new(format!("`{key}` is not a size or offset that fits"))
                     }),
-                _ => Err(RuntimeError::new(format!("`{key}` must be a number"))),
-            },
-            _ => Err(RuntimeError::new("expected `name = value`")),
+                    LitKind::Str(_)
+                    | LitKind::ByteStr(_)
+                    | LitKind::Float(_)
+                    | LitKind::Bool(_)
+                    | LitKind::Err => Err(RuntimeError::new(format!("`{key}` must be a number"))),
+                }
+            }
+            NormalizedArgument::Pair(..)
+            | NormalizedArgument::Word(_)
+            | NormalizedArgument::List(..)
+            | NormalizedArgument::Literal(_) => Err(RuntimeError::new("expected `name = value`")),
         })
         .collect()
 }
 
-fn attr_error(attr: &Attribute, expected: &str) -> RuntimeError {
-    let name = attr_name(&attr.meta).unwrap_or("attribute");
+fn attr_error(attr: &Attribute, normalized: &NormalizedAttr, expected: &str) -> RuntimeError {
+    let name = normalized.name.single();
+    let name = name.as_ref().map_or("attribute", |name| name.as_str());
     RuntimeError::new(format!("bad `#[{name}(..)]`: {expected}")).at(attr.span)
 }
 
