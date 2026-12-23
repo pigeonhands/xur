@@ -13,9 +13,7 @@ use xur_runtime::convert::ConvertCx;
 
 use super::{Ended, HookId, Returned, object, rooted};
 use crate::stub::managed::rooted::Rooted;
-use crate::stub::native_hook::declared::{
-    Conversion, Param, int_native, int_value, layout_size, struct_of_one_integer,
-};
+use crate::stub::native_hook::declared::{Conversion, Param, int_value, struct_of_one_integer};
 use crate::stub::native_hook::metadata::{self, ManagedMethod, PassedToInvoke};
 
 thread_local! {
@@ -221,7 +219,11 @@ impl Invocation {
                         .map_err(|error| error.to_string())?;
                     object(cx, runtime, rooted).map(Returned::Object)
                 }
-                _ => int_native(&ret.native, returned as i128)
+                _ => ret
+                    .native
+                    .is_integer()
+                    .then(|| Value::from_int(&ret.native, returned as i128))
+                    .flatten()
                     .map(Returned::Native)
                     .ok_or_else(|| "the result is not an address".to_owned()),
             };
@@ -240,7 +242,7 @@ impl Invocation {
 fn same_kind(first: &Type, second: &Type) -> bool {
     let is_float = |ty: &Type| matches!(ty, Type::F32 | Type::F64);
     match (first, second) {
-        (Type::Struct(_), Type::Struct(_)) => layout_size(first) == layout_size(second),
+        (Type::Struct(_), Type::Struct(_)) => first.size() == second.size(),
         (Type::Struct(_), _) | (_, Type::Struct(_)) => false,
         (Type::Void, _) | (_, Type::Void) => matches!((first, second), (Type::Void, Type::Void)),
         (first, second) => is_float(first) == is_float(second),
@@ -265,21 +267,22 @@ fn convert(value: Value, ty: &Type) -> Option<Value> {
         (Value::F32(number), Type::F64) => Some(Value::F64(f64::from(*number))),
         (Value::F64(number), Type::F32) => Some(Value::F32(*number as f32)),
         (Value::Struct(_), Type::Struct(_)) => {
-            let mut bytes = vec![0u8; layout_size(ty).max(layout_size(&value.ty()))];
+            let mut bytes = vec![0u8; ty.size().max(value.ty().size())];
             // SAFETY: `bytes` has room for either type.
             unsafe {
                 value.write_to(bytes.as_mut_ptr().cast());
                 Some(Value::read(ty, bytes.as_ptr().cast()))
             }
         }
-        (value, ty) => int_native(ty, int_value(value)?.to_i128()),
+        (value, ty) if ty.is_integer() => Value::from_int(ty, int_value(value)?.to_i128()),
+        (_, _) => None,
     }
 }
 
 /// The bytes of `value` as one of `ty`.
 fn to_bytes(value: &Value, ty: &Type) -> Option<Vec<u8>> {
     let value = convert(value.clone(), ty)?;
-    let mut bytes = vec![0u8; layout_size(ty)];
+    let mut bytes = vec![0u8; ty.size()];
     // SAFETY: `bytes` has room for the value's type.
     unsafe { value.write_to(bytes.as_mut_ptr().cast()) };
     Some(bytes)

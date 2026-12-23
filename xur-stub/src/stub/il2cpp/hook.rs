@@ -25,7 +25,7 @@ use xur_runtime::{Dyn, Raise, RuntimeError, TypeDesc, Value};
 
 use super::signature::MethodDescription;
 use super::types::XurVoidBlockHook;
-use crate::stub::native_hook::declared::{Conversion, InstalledHook, Param, int_native};
+use crate::stub::native_hook::declared::{Conversion, InstalledHook, Param};
 #[cfg(target_arch = "x86_64")]
 use crate::stub::native_hook::original_under_hook;
 use crate::stub::native_hook::registers;
@@ -95,21 +95,23 @@ pub(super) fn loose_native(
 ) -> Option<NativeValue> {
     match (param.conversion, value) {
         (Conversion::Bool, Value::Int(number)) => {
-            int_native(&param.native, i128::from(number.to_i128() != 0))
+            NativeValue::from_int(&param.native, i128::from(number.to_i128() != 0))
         }
-        (Conversion::Int, Value::Bool(flag)) => int_native(&param.native, i128::from(*flag)),
+        (Conversion::Int, Value::Bool(flag)) => {
+            NativeValue::from_int(&param.native, i128::from(*flag))
+        }
         (Conversion::Int, Value::Float(number)) => {
-            int_native(&param.native, number.as_f64() as i128)
+            NativeValue::from_int(&param.native, number.as_f64() as i128)
         }
         (Conversion::Int, Value::Native(_)) => {
             let mut address = 0usize;
             let object = value_types::il2cpp_object();
             (object.write)(cx, value, (&raw mut address).cast())
-                .then(|| int_native(&param.native, address as i128))
+                .then(|| NativeValue::from_int(&param.native, address as i128))
                 .flatten()
         }
         (Conversion::Value(_), Value::Int(address)) if param.native == Type::Pointer => {
-            int_native(&param.native, address.to_i128())
+            NativeValue::from_int(&param.native, address.to_i128())
         }
         // Every other value converts as one of the param's own type does.
         (_, value) => param.to_native(cx, value),
@@ -119,10 +121,8 @@ pub(super) fn loose_native(
 /// The zero of the native type `native`.
 fn zero(native: &Type) -> NativeValue {
     match native {
-        Type::F32 => NativeValue::F32(0.0),
-        Type::F64 => NativeValue::F64(0.0),
         Type::Struct(layout) => StructValue::zeroed(layout.clone()).into(),
-        integer => int_native(integer, 0).unwrap_or(NativeValue::Void),
+        scalar => NativeValue::from_int(scalar, 0).unwrap_or(NativeValue::Void),
     }
 }
 
@@ -163,7 +163,7 @@ impl LiveCall {
             #[cfg(target_arch = "x86_64")]
             // SAFETY: the caller says the call's dispatch is still running.
             Self::Registers(call) => {
-                registers::native_argument(param, unsafe { &*call }.arg(index))
+                registers::argument(&param.native, unsafe { &*call }.arg(index))
             }
             // SAFETY: as above.
             Self::Native(call) => unsafe { &*call.cast::<NativeCall<'_>>() }
@@ -189,7 +189,9 @@ impl LiveCall {
                 // SAFETY: the caller says the call's dispatch is still running.
                 let call = unsafe { &*call };
                 rewrite_registers(call, shape, cx, modified);
-                registers::returned_value(&shape.ret.native, call.call_original_forwarded_raw())
+                call.call_original_forwarded_raw()
+                    .to_native(&shape.ret.native)
+                    .unwrap_or(NativeValue::Void)
             }
             Self::Native(call) => {
                 // SAFETY: as above.
@@ -236,7 +238,7 @@ fn rewrite_registers(
     modified: &[(usize, Value)],
 ) {
     for (index, native) in replacements(shape, cx, modified) {
-        let written = registers::register_argument(&native)
+        let written = hooking::ArgValue::from_native(&native)
             .ok_or_else(|| "it is in no register".to_owned())
             .and_then(|argument| call.set_arg(index, argument).map_err(|e| e.to_string()));
         if let Err(why) = written {
@@ -569,22 +571,16 @@ pub(super) fn install(
     let signature = method.native_signature(CallConv::default())?;
 
     #[cfg(target_arch = "x86_64")]
-    if let Some(returned) = registers::return_class(signature.ret())
-        && let Ok(in_registers) = registers::signature_of(signature.args(), returned)
-    {
+    if let Ok(in_registers) = hooking::Signature::from_native(&signature) {
         let detour = move |call: &hooking::Call<'_>| {
-            registers::pass_through_on_panic(|| {
-                // SAFETY: `call` is this dispatch's.
-                match unsafe { hook.dispatch(LiveCall::registers(call)) } {
-                    Ending::Return(value) => {
-                        hooking::Outcome::Return(registers::return_value(&value))
-                    }
-                    Ending::Original(modified) => {
-                        rewrite_registers(call, &hook.shape, &hook.handle, &modified);
-                        hooking::Outcome::Passthrough
-                    }
+            // SAFETY: `call` is this dispatch's.
+            match unsafe { hook.dispatch(LiveCall::registers(call)) } {
+                Ending::Return(value) => hooking::Outcome::Return(registers::return_value(&value)),
+                Ending::Original(modified) => {
+                    rewrite_registers(call, &hook.shape, &hook.handle, &modified);
+                    hooking::Outcome::Passthrough
                 }
-            })
+            }
         };
         // SAFETY: the caller vouches that `target` is the code of a method
         // whose metadata gave `method`, whose arguments are all in

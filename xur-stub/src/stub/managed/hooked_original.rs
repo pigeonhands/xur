@@ -34,7 +34,7 @@ use xur_runtime::convert::{ConvertCx, into_value};
 
 use super::object::ObjectValue;
 use super::rooted::Rooted;
-use crate::stub::native_hook::declared::{Conversion, Param, int_native, int_value};
+use crate::stub::native_hook::declared::{Conversion, Param, int_value};
 use crate::stub::native_hook::metadata::ManagedMethod;
 use crate::stub::native_hook::{rethrow, value_types};
 
@@ -307,7 +307,8 @@ impl HandleCall {
                 Returned::Native(Value::Void)
             }
             HandleCallResult::Integer(bits) => Returned::Native(
-                int_native(&ret.native, i128::from(bits)).ok_or("the result is not an integer")?,
+                Value::from_int(&ret.native, i128::from(bits))
+                    .ok_or("the result is not an integer")?,
             ),
             HandleCallResult::Float32(value) => Returned::Native(Value::F32(value)),
             HandleCallResult::Float64(value) => Returned::Native(Value::F64(value)),
@@ -394,7 +395,7 @@ fn object(
 fn two_integers(value: &Value) -> [u64; 2] {
     let mut halves = [0u64; 2];
     if let Value::Struct(_) = value
-        && crate::stub::native_hook::declared::layout_size(&value.ty()) == size_of_val(&halves)
+        && value.ty().size() == size_of_val(&halves)
     {
         // SAFETY: the value is as large as `halves`.
         unsafe { value.write_to(halves.as_mut_ptr().cast()) };

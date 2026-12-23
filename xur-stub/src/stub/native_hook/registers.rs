@@ -17,100 +17,18 @@
 //! floats, and a 16-byte pair of integers. A struct of another shape, a
 //! struct return or an argument on the stack needs a native hook.
 
-use hooking::native::{Struct, Type, Value};
-use hooking::{ArgClass, ArgSlot, ArgValue, Outcome, ReturnClass, ReturnValue};
+use hooking::native::{self, Type, Value};
+use hooking::{ArgValue, NotInRegisters, Outcome, ReturnClass, ReturnValue};
 use xur_runtime::Value as XurValue;
 
 use xur_runtime::convert::ConvertCx;
 
-use super::declared::{DeclaredHook, Mode, Param, Returned, int_native, int_value};
-
-/// A 16-byte value of two 64-bit integers, such as `System.Decimal`: the one
-/// struct the saved registers hold.
-fn integer_pair() -> Type {
-    Struct::builder()
-        .fields([Type::U64, Type::U64])
-        .build()
-        .into()
-}
-
-/// How the saved registers hold an argument of the native type `native`, or
-/// `None` for a type they don't hold.
-fn argument_class(native: &Type) -> Option<ArgClass> {
-    Some(match native {
-        Type::I8
-        | Type::U8
-        | Type::I16
-        | Type::U16
-        | Type::I32
-        | Type::U32
-        | Type::I64
-        | Type::U64 => ArgClass::Int,
-        Type::Pointer => ArgClass::Ptr,
-        Type::F32 => ArgClass::F32,
-        Type::F64 => ArgClass::F64,
-        Type::Struct(_) if *native == integer_pair() => ArgClass::IntPair,
-        Type::Void | Type::Struct(_) => return None,
-        // A kind of type `native` adds later.
-        _ => return None,
-    })
-}
+use super::declared::{DeclaredHook, Mode, Param, Returned};
 
 /// What to do about an argument the saved registers don't hold.
 const DECLARE_THE_RETURN: &str = "a hook that reads it must know what the function returns: \
      declare the callback's return type (`-> Option<R>`), or the whole signature with \
      `hook_as::<fn(..) -> R>` (`create_as` for an address or a symbol)";
-
-/// The register a function returning `native` returns in, or `None` for a
-/// struct, which is not returned in one register.
-pub(crate) fn return_class(native: &Type) -> Option<ReturnClass> {
-    Some(match native {
-        Type::Void => ReturnClass::Void,
-        Type::I8
-        | Type::U8
-        | Type::I16
-        | Type::U16
-        | Type::I32
-        | Type::U32
-        | Type::I64
-        | Type::U64 => ReturnClass::Int,
-        Type::Pointer => ReturnClass::Ptr,
-        Type::F32 => ReturnClass::F32,
-        Type::F64 => ReturnClass::F64,
-        Type::Struct(_) => return None,
-        // A kind of type `native` adds later.
-        _ => return None,
-    })
-}
-
-/// The signature hooking reads the saved registers through, for a function
-/// taking `arguments` and returning in `returned`. Fails, naming the
-/// argument, if one isn't in a saved register.
-pub(crate) fn signature_of<'a>(
-    arguments: impl IntoIterator<Item = &'a Type>,
-    returned: ReturnClass,
-) -> Result<hooking::Signature, String> {
-    let classes = arguments
-        .into_iter()
-        .enumerate()
-        .map(|(index, native)| {
-            argument_class(native).ok_or_else(|| {
-                format!("argument {index} is a struct passed by value, and {DECLARE_THE_RETURN}")
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let signature = hooking::Signature::new(classes, returned);
-    match signature
-        .slots()
-        .iter()
-        .position(|slot| matches!(slot, ArgSlot::Stack))
-    {
-        Some(index) => Err(format!(
-            "argument {index} is passed on the stack, and {DECLARE_THE_RETURN}"
-        )),
-        None => Ok(signature),
-    }
-}
 
 /// The signature hooking reads the saved registers through, for arguments of
 /// `params` and a return the callback says is `said_return` (if it says).
@@ -121,79 +39,52 @@ pub(super) fn signature(
     said_return: Option<&Param>,
 ) -> Result<hooking::Signature, String> {
     if let Some(Param { native, .. }) = said_return
-        && return_class(native).is_none()
+        && ReturnClass::of(native).is_none()
     {
-        return Err(format!(
-            "a `{native}` is returned by value, which a hook reading the saved registers can't do"
-        ));
+        return Err(refused(NotInRegisters::Return { ty: native.clone() }));
     }
-    // The return class is never read: these detours don't call the
-    // original, and an override's register comes from the value returned.
-    signature_of(params.iter().map(|param| &param.native), ReturnClass::Int)
+    // Any return in a register does: these detours don't call the original,
+    // and an override's register comes from the value returned.
+    let signature = native::Signature::builder()
+        .args(params.iter().map(|param| param.native.clone()))
+        .ret(Type::U64)
+        .build()
+        .map_err(|error| error.to_string())?;
+    hooking::Signature::from_native(&signature).map_err(refused)
 }
 
-/// The argument a saved register holds, as a value of the param's native
-/// type. An integer register is read at the type's own width.
-pub(crate) fn native_argument(param: &Param, argument: Option<ArgValue>) -> Value {
-    let integer = |bits: u64| int_native(&param.native, i128::from(bits)).unwrap_or(Value::Void);
-    match argument {
-        Some(ArgValue::Int(bits)) => integer(bits),
-        Some(ArgValue::Ptr(address)) => integer(address as u64),
-        Some(ArgValue::F32(value)) => Value::F32(value),
-        Some(ArgValue::F64(value)) => Value::F64(value),
-        Some(ArgValue::IntPair(halves)) => {
-            // SAFETY: an argument is a pair only for a param whose native
-            // type is the 16-byte pair, which `halves` holds.
-            unsafe { Value::read(&param.native, halves.as_ptr().cast()) }
+/// Why a hook can't read the saved registers, and what a script can do about
+/// it.
+fn refused(why: NotInRegisters) -> String {
+    match why {
+        NotInRegisters::Argument { index, .. } => {
+            format!("argument {index} is a struct passed by value, and {DECLARE_THE_RETURN}")
         }
-        // Every argument is in a saved register (`signature` saw to it), in
-        // one of the classes above.
-        Some(_) | None => Value::Void,
+        NotInRegisters::ArgumentOnStack { index } => {
+            format!("argument {index} is passed on the stack, and {DECLARE_THE_RETURN}")
+        }
+        NotInRegisters::Return { ty } => format!(
+            "a `{ty}` is returned by value, which a hook reading the saved registers can't do"
+        ),
+        NotInRegisters::Variadic | NotInRegisters::Convention { .. } => why.to_string(),
+        // A reason hooking adds later.
+        _ => why.to_string(),
     }
 }
 
-/// `value` as the saved register of its argument holds it.
-pub(crate) fn register_argument(value: &Value) -> Option<ArgValue> {
-    Some(match value {
-        Value::F32(value) => ArgValue::F32(*value),
-        Value::F64(value) => ArgValue::F64(*value),
-        Value::Ptr(address) => ArgValue::Ptr(*address as usize),
-        Value::Struct(_) => {
-            let mut halves = [0u64; 2];
-            // SAFETY: the only struct a param here has is the 16-byte pair
-            // (`signature` saw to it), which `halves` has room for.
-            unsafe { value.write_to(halves.as_mut_ptr().cast()) };
-            ArgValue::IntPair(halves)
-        }
-        integer => ArgValue::Int(int_value(integer)?.to_i128() as u64),
-    })
+/// The argument a saved register holds, as a value of its native type `ty`.
+/// (Every argument is in a register of its type's class: the hook's
+/// signature saw to it.)
+pub(crate) fn argument(ty: &Type, register: Option<ArgValue>) -> Value {
+    register
+        .and_then(|register| register.to_native(ty))
+        .unwrap_or(Value::Void)
 }
 
 /// `value` as a function returns it in a register. A struct, which no
 /// single register returns, gives 0.
 pub(crate) fn return_value(value: &Value) -> ReturnValue {
-    match value {
-        Value::Void => ReturnValue::Void,
-        Value::F32(value) => ReturnValue::F32(*value),
-        Value::F64(value) => ReturnValue::F64(*value),
-        Value::Ptr(address) => ReturnValue::Ptr(*address as usize),
-        integer => ReturnValue::Int(int_value(integer).map_or(0, |n| n.to_i128() as u64)),
-    }
-}
-
-/// What a function returning `native` returned in `returned`'s register,
-/// as a value of that type.
-#[cfg(feature = "il2cpp-runtime")]
-pub(crate) fn returned_value(native: &Type, returned: ReturnValue) -> Value {
-    match returned {
-        ReturnValue::Void => Value::Void,
-        ReturnValue::Int(bits) => int_native(native, i128::from(bits)).unwrap_or(Value::Void),
-        ReturnValue::Ptr(address) => int_native(native, address as i128).unwrap_or(Value::Void),
-        ReturnValue::F32(value) => Value::F32(value),
-        ReturnValue::F64(value) => Value::F64(value),
-        // A kind of register hooking adds later.
-        _ => Value::Void,
-    }
+    ReturnValue::from_native(value).unwrap_or(ReturnValue::Int(0))
 }
 
 /// What a detour's `Option` result does to the call: `None` runs the
@@ -238,7 +129,7 @@ impl DeclaredHook {
             .params
             .iter()
             .enumerate()
-            .map(|(index, param)| param.to_xur(cx, &native_argument(param, call.arg(index))))
+            .map(|(index, param)| param.to_xur(cx, &argument(&param.native, call.arg(index))))
             .collect();
         let result = match self.callback.call(&inputs) {
             Ok(result) => result,
@@ -278,7 +169,7 @@ impl DeclaredHook {
                     let Some(rewritten) = param
                         .to_native(cx, output)
                         .as_ref()
-                        .and_then(register_argument)
+                        .and_then(ArgValue::from_native)
                     else {
                         continue;
                     };
@@ -292,27 +183,6 @@ impl DeclaredHook {
     }
 }
 
-/// `payload` of a caught panic as text.
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    payload
-        .downcast_ref::<&str>()
-        .map(|text| (*text).to_owned())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "<non-string panic>".to_owned())
-}
-
-/// Runs `detour` for a call; a panic in it is logged, and the call passes
-/// through to the original.
-pub(crate) fn pass_through_on_panic(detour: impl FnOnce() -> Outcome) -> Outcome {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(detour)).unwrap_or_else(|payload| {
-        crate::log_error(format_args!(
-            "hook dispatch panicked ({}); passing through",
-            panic_message(&*payload)
-        ));
-        Outcome::Passthrough
-    })
-}
-
 /// Installs `hook` on `builder`'s target, reading its arguments through
 /// `signature` (the [`signature`] of its params).
 pub(super) fn install(
@@ -324,8 +194,7 @@ pub(super) fn install(
     // taking the hook's arguments, which are all in registers.
     unsafe {
         builder.detour_save_registers_call(signature, move |call| {
-            hook.entered_from
-                .run(|| pass_through_on_panic(|| hook.dispatch_registers(call)))
+            hook.entered_from.run(|| hook.dispatch_registers(call))
         })
     }
     .map_err(|e| e.to_string())
@@ -340,7 +209,7 @@ pub(crate) fn install_first_argument_observer(
     entered_from: super::EnteredFrom,
     observe: impl Fn(usize) + Send + Sync + 'static,
 ) -> Result<hooking::SavedRegisterHook<'static>, String> {
-    let signature = hooking::Signature::new([ArgClass::Ptr], ReturnClass::Int);
+    let signature = hooking::Signature::new([hooking::ArgClass::Ptr], ReturnClass::Int);
     let target = super::code_address(target)?;
     // SAFETY: the caller vouches that `target` is the start of a function
     // whose first argument is a pointer.
@@ -349,14 +218,54 @@ pub(crate) fn install_first_argument_observer(
             .with_writer(super::hook_writer())
             .detour_save_registers_call(signature, move |call| {
                 entered_from.run(|| {
-                    pass_through_on_panic(|| {
-                        if let Some(ArgValue::Ptr(first)) = call.arg(0) {
-                            observe(first);
-                        }
-                        Outcome::Passthrough
-                    })
+                    if let Some(ArgValue::Ptr(first)) = call.arg(0) {
+                        observe(first);
+                    }
+                    Outcome::Passthrough
                 })
             })
     }
     .map_err(|e| e.to_string())
+}
+
+#[cfg(all(test, feature = "hao-runtime"))]
+mod tests {
+    use std::hint::black_box;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use hao_runtime::gc_mode::is_cooperative;
+
+    use super::super::EnteredFrom;
+    use super::*;
+
+    #[inline(never)]
+    extern "C" fn first_plus(first: usize, second: i64) -> i64 {
+        black_box(first as i64 + second)
+    }
+
+    #[test]
+    fn a_call_whose_detour_panics_runs_the_original_and_leaves_no_mark() {
+        let seen = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&seen);
+        let mut hook = install_first_argument_observer(
+            first_plus as *mut u8,
+            EnteredFrom::CoreClrManaged,
+            move |first| {
+                observed.fetch_add(1, Ordering::SeqCst);
+                assert_ne!(first, 40, "a detour that panics");
+            },
+        )
+        .unwrap();
+        let call: extern "C" fn(usize, i64) -> i64 = black_box(first_plus);
+        // SAFETY: the target is this test's own function.
+        unsafe { hooking::HookKind::apply_hook(&mut hook) }.unwrap();
+        for (first, result) in [(1, 3), (40, 42), (2, 4)] {
+            assert_eq!(call(first, 2), result);
+            assert!(!is_cooperative());
+        }
+        // SAFETY: no call of it is running.
+        unsafe { hooking::HookKind::remove_hook(&mut hook) }.unwrap();
+        assert_eq!(seen.load(Ordering::SeqCst), 3);
+    }
 }

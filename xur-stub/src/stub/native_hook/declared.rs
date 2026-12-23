@@ -19,7 +19,7 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use hooking::native::{CallConv, DataModel, Signature, Type, Value};
+use hooking::native::{CallConv, Signature, Type, Value};
 use hooking::{HookTarget, NativeCall, NativeHook, NativeOutcome};
 use xur_resolve::{FloatKind, IntKind, PrimTy, RtType};
 use xur_runtime::convert::ConvertCx;
@@ -143,7 +143,7 @@ impl Param {
             (Conversion::Float, Value::F64(x)) => XurValue::Float(FloatValue::F64(*x)),
             (Conversion::Pointer, Value::Ptr(p)) => XurValue::Ptr(*p as usize as u64),
             (Conversion::Value(value_type), value) => {
-                let mut bytes = vec![0u8; layout_size(&self.native)];
+                let mut bytes = vec![0u8; self.native.size()];
                 // SAFETY: `bytes` has room for the param's native type, which
                 // is `value`'s.
                 unsafe { value.write_to(bytes.as_mut_ptr().cast()) };
@@ -153,7 +153,7 @@ impl Param {
             (Conversion::Opaque, _) => XurValue::Unit,
             #[cfg(feature = "il2cpp-runtime")]
             (Conversion::Bytes, value) => {
-                let mut bytes = vec![0u8; layout_size(&self.native)];
+                let mut bytes = vec![0u8; self.native.size()];
                 // SAFETY: `bytes` has room for the param's native type, which
                 // is `value`'s.
                 unsafe { value.write_to(bytes.as_mut_ptr().cast()) };
@@ -168,8 +168,8 @@ impl Param {
     pub(crate) fn to_native(&self, cx: &dyn ConvertCx, value: &XurValue) -> Option<Value> {
         Some(match (self.conversion, value) {
             (Conversion::Unit, _) => Value::Void,
-            (Conversion::Int, XurValue::Int(n)) => int_native(&self.native, n.to_i128())?,
-            (Conversion::Bool, XurValue::Bool(b)) => int_native(&self.native, i128::from(*b))?,
+            (Conversion::Int, XurValue::Int(n)) => Value::from_int(&self.native, n.to_i128())?,
+            (Conversion::Bool, XurValue::Bool(b)) => Value::from_int(&self.native, i128::from(*b))?,
             (Conversion::Float, XurValue::Float(x)) => match self.native {
                 Type::F32 => Value::F32(x.as_f32()),
                 _ => Value::F64(x.as_f64()),
@@ -183,7 +183,7 @@ impl Param {
                 Value::Ptr(n.to_i128() as usize as *mut c_void)
             }
             (Conversion::Value(value_type), value) => {
-                let mut bytes = vec![0u8; layout_size(&self.native)];
+                let mut bytes = vec![0u8; self.native.size()];
                 if !(value_type.write)(cx, value, bytes.as_mut_ptr().cast()) {
                     return None;
                 }
@@ -195,7 +195,7 @@ impl Param {
             #[cfg(feature = "il2cpp-runtime")]
             (Conversion::Bytes, XurValue::Bytes(bytes)) => {
                 let bytes = xur_runtime::lock(bytes);
-                if bytes.len() != layout_size(&self.native) {
+                if bytes.len() != self.native.size() {
                     return None;
                 }
                 // SAFETY: `bytes` is as long as the param's native type.
@@ -246,7 +246,7 @@ impl Param {
                     None => {
                         return Err(format!(
                             "a struct of {} bytes: declare its type in the callback (types passed by value: {})",
-                            layout_size(native),
+                            native.size(),
                             value_types::names()
                         ));
                     }
@@ -261,7 +261,7 @@ impl Param {
                     Conversion::Int | Conversion::Bool | Conversion::Pointer => is_integer,
                     Conversion::Float => matches!(native, Type::F32 | Type::F64),
                     // The value type reads and writes the argument's bytes.
-                    Conversion::Value(_) => layout_size(&param.native) == layout_size(native),
+                    Conversion::Value(_) => param.native.size() == native.size(),
                     Conversion::Opaque => false,
                     #[cfg(feature = "il2cpp-runtime")]
                     Conversion::Bytes => false,
@@ -299,10 +299,12 @@ pub(crate) fn struct_of_one_integer(native: &Type) -> Option<Type> {
     let Type::Struct(fields) = native else {
         return None;
     };
-    match fields.scalars(DataModel::host()).as_slice() {
+    match fields
+        .scalars(hooking::native::DataModel::host())
+        .as_slice()
+    {
         [(0, integer)]
-            if !matches!(integer, Type::F32 | Type::F64)
-                && layout_size(integer) == layout_size(native) =>
+            if !matches!(integer, Type::F32 | Type::F64) && integer.size() == native.size() =>
         {
             Some(integer.clone())
         }
@@ -348,22 +350,6 @@ pub(crate) fn int_value(value: &Value) -> Option<IntValue> {
     })
 }
 
-/// `n` as a native integer of type `ty`, truncated to its width.
-pub(crate) fn int_native(ty: &Type, n: i128) -> Option<Value> {
-    Some(match ty {
-        Type::I8 => Value::I8(n as i8),
-        Type::I16 => Value::I16(n as i16),
-        Type::I32 => Value::I32(n as i32),
-        Type::I64 => Value::I64(n as i64),
-        Type::U8 => Value::U8(n as u8),
-        Type::U16 => Value::U16(n as u16),
-        Type::U32 => Value::U32(n as u32),
-        Type::U64 => Value::U64(n as u64),
-        Type::Pointer => Value::Ptr(n as usize as *mut c_void),
-        _ => return None,
-    })
-}
-
 /// Whether a callback parameter declared `callback_type` takes a value of
 /// `signature_type`. A native type is the same type however it was named.
 fn same_type(callback_type: &RtType, signature_type: &RtType) -> bool {
@@ -379,11 +365,6 @@ fn same_type(callback_type: &RtType, signature_type: &RtType) -> bool {
         ) => callback_id == signature_id,
         (callback_type, signature_type) => callback_type == signature_type,
     }
-}
-
-/// The size of `ty` in this process.
-pub(crate) fn layout_size(ty: &Type) -> usize {
-    ty.layout(DataModel::host()).size
 }
 
 /// What a hooked function returns, as far as its hook knows.

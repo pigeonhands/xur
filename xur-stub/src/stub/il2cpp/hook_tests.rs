@@ -79,7 +79,7 @@ mod path {
             Type::Pointer => ArgValue::Ptr(bits as usize),
             _ => ArgValue::Int(bits),
         };
-        param.to_xur(cx, &registers::native_argument(&param, Some(register)))
+        param.to_xur(cx, &registers::argument(&param.native, Some(register)))
     }
 
     /// The bits an argument of `element` type is passed as once a callback
@@ -88,7 +88,7 @@ mod path {
     pub(super) fn argument_bits(element: i32, value: &Value) -> Option<u64> {
         let vm = super::any_vm();
         let native = loose_native(&param(element), &vm.shared_handle(), value)?;
-        Some(match registers::register_argument(&native)? {
+        Some(match ArgValue::from_native(&native)? {
             ArgValue::Int(bits) => bits,
             ArgValue::Ptr(address) => address as u64,
             ArgValue::F32(value) => u64::from(value.to_bits()),
@@ -102,7 +102,7 @@ mod path {
     /// which it is shows in what a callback gets and gives.
     pub(super) fn return_register(element: i32) -> ReturnRegister {
         let (native_type, kind) = plain(element);
-        match registers::return_class(&native_type).unwrap() {
+        match ReturnClass::of(&native_type).unwrap() {
             ReturnClass::Void => ReturnRegister::Nothing,
             ReturnClass::Ptr if kind == NativeKind::Object => ReturnRegister::Pointer,
             ReturnClass::Int | ReturnClass::Ptr => ReturnRegister::Integer,
@@ -131,7 +131,7 @@ mod path {
     /// `element`, returned `returned`.
     pub(super) fn result_value(cx: &dyn ConvertCx, element: i32, returned: Returned) -> Value {
         let param = param(element);
-        let class = registers::return_class(&param.native).unwrap();
+        let class = ReturnClass::of(&param.native).unwrap();
         let returned = match (class, returned) {
             (ReturnClass::Void, _) => ReturnValue::Void,
             (ReturnClass::Int, Returned::Integer(bits)) => ReturnValue::Int(bits),
@@ -142,7 +142,7 @@ mod path {
             (ReturnClass::F64, Returned::Float(bits)) => ReturnValue::F64(f64::from_bits(bits)),
             (class, returned) => panic!("{class:?} is not returned as {returned:?}"),
         };
-        param.to_xur(cx, &registers::returned_value(&param.native, returned))
+        param.to_xur(cx, &returned.to_native(&param.native).unwrap())
     }
 
     /// An applied hook.
