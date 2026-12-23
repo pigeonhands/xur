@@ -70,17 +70,20 @@ display_address!(Camera, Transform, GameObject);
 
 impl Camera {
     fn hao(&self) -> unity::Camera {
-        unity::Camera(self.0.obj())
+        // SAFETY: only Unity's own `Camera.main` makes one.
+        unsafe { unity::Camera::from_object(self.0.obj()) }
     }
 }
 impl Transform {
     fn hao(&self) -> unity::Transform {
-        unity::Transform(self.0.obj())
+        // SAFETY: `Transform.of` takes the script's word that its object is one.
+        unsafe { unity::Transform::from_object(self.0.obj()) }
     }
 }
 impl GameObject {
     fn hao(&self) -> unity::GameObject {
-        unity::GameObject(self.0.obj())
+        // SAFETY: only Unity's own `GameObject.Find` makes one.
+        unsafe { unity::GameObject::from_object(self.0.obj()) }
     }
 }
 
@@ -108,7 +111,7 @@ fn register_camera(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
         unity::Camera::main()
             .ok()
             .flatten()
-            .map(|camera| Camera(XurUnityObject::from_obj(camera.0)))
+            .map(|camera| Camera(XurUnityObject::from_obj(camera.object())))
     });
     ty.named_method(
         "world_to_screen_point",
@@ -164,7 +167,7 @@ fn register_game_object(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
         unity::GameObject::find(&name)
             .ok()
             .flatten()
-            .map(|found| GameObject(XurUnityObject::from_obj(found.0)))
+            .map(|found| GameObject(XurUnityObject::from_obj(found.object())))
     });
     ty.method(
         "transform",
@@ -173,7 +176,7 @@ fn register_game_object(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
                 .hao()
                 .transform()
                 .raise_with("GameObject.transform", |transform| {
-                    Transform(XurUnityObject::from_obj(transform.0))
+                    Transform(XurUnityObject::from_obj(transform.object()))
                 })
         },
     );
@@ -187,7 +190,9 @@ fn register_game_object(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
 fn world_to_overlay(transform: rt::Object) -> Option<ScreenPos> {
     started::runtime().ok()?;
     let camera = unity::Camera::main().ok().flatten()?;
-    let position = unity::Transform(transform).position().ok()?;
+    // SAFETY: the script's word that the object is a transform.
+    let transform = unsafe { unity::Transform::from_object(transform) };
+    let position = transform.position().ok()?;
     let point = camera.world_to_overlay(position).ok().flatten()?;
     Some(ScreenPos {
         x: point.x.into(),
