@@ -1,0 +1,372 @@
+// Hook check, Megabonk: Unity + IL2CPP, native Linux.
+//
+// Hooks real methods of the game, and reports each case to
+// /tmp/hook-check-megabonk.log (see report.xur). Most cases drive themselves from the
+// main menu: the script hooks a side-effect-free method of the game and
+// calls it itself, on Unity's main thread. One needs a run: jump, so that the
+// player's air movement runs. Nothing is written to a save: every hook passes
+// the call through, or changes the result of a pure helper only for the
+// script's own call.
+//
+//     cargo build --release -p xur-stub
+//     # Steam > Megabonk > Properties > Launch options:
+//     XUR_STUB_PATH=/path/to/xur/xur-stub/example/hook_check/megabonk.xur \
+//         LD_PRELOAD=/path/to/xur/target/release/libxur_stub.so %command%
+//
+// The cases, and the method each one hooks (all in Assembly-CSharp):
+//   01_instance_int_passthrough   DataManager.GetWeapon(EWeapon), called by
+//                                 the script on DataManager.Instance
+//   02_float_argument             FalloffGenerator.Evaluate(float): the
+//   04_return_override_restored   script calls it with a value per case, and
+//   06_argument_rewrite           one hook reads the float, overrides the
+//   07_call_original_in_hook      result, replaces the argument, or calls the
+//   08_static_method              original and changes what it returned
+//   11_call_object_kept           ... and keeps its call object, which must
+//                                 raise when used after the hook
+//   03_object_kept_past_hook      LanguageStartup.MapSteamLangToLocale(string)
+//                                 : the string is kept, and looked at 5 s and
+//                                 two collections later
+//   05_struct_by_value            PlayerMovement.AirAccelerate(Vector3,
+//   05_stack_arguments            Vector3, float x5) -> Vector3: two structs
+//                                 as bytes, the last float on the stack, a
+//                                 struct returned   [start a run and jump]
+//   09_declared_object_hook       skipped: the CoreCLR case
+//   10_throw_through_register_hook  SimpleEncryptor.Decrypt(string), with
+//                                   text that is not what it encrypts to
+//   10_throw_through_struct_hook  skipped: a throw under a hook that reads
+//                                 stack or struct arguments ends the game
+//
+// If the 10_throw case ends the game, set HOOK_CHECK_NO_THROW=1 beside
+// XUR_STUB_PATH and run again: the other cases then report.
+
+use std::cell;
+use std::fmt;
+use std::mem;
+use std::time;
+use std::stub::il2cpp;
+
+use ::report::{self, expect, first};
+
+fn game_class(rt: il2cpp::Runtime, name: str) -> Result<il2cpp::Class> {
+    rt.class("Assembly-CSharp", "", name)
+}
+
+// Two full collections, on the calling thread.
+fn collect(rt: il2cpp::Runtime) -> Result<()> {
+    let collect = rt.class("mscorlib", "System", "GC")?.method("Collect", 0)?;
+    collect.invoke(il2cpp::null());
+    collect.invoke(il2cpp::null());
+    Ok(())
+}
+
+// 01: an instance method with an integer argument, passed through.
+fn instance_int_passthrough(rt: il2cpp::Runtime) -> Result<str> {
+    let data_manager = game_class(rt, "DataManager")?;
+    let instance = data_manager.field("Instance")?.read_static();
+    if instance.is_null() { return Ok("DataManager.Instance is null"); }
+    let get_weapon = data_manager.method("GetWeapon", 1)?;
+    let before = get_weapon.invoke(instance, 0);
+    let calls = cell::new(0);
+    let seen_weapon = cell::new(-1);
+    let seen_class = cell::new("");
+    get_weapon.hook(|ctx| {
+        calls.set(calls.get() + 1);
+        let this = ctx.arg(0);
+        seen_class.set(if this.is_null() { "null" } else { this.class().name() });
+        seen_weapon.set(ctx.arg(1));
+        None
+    });
+    let during = get_weapon.invoke(instance, 0);
+    Ok(first([
+        if calls.get() >= 1 { "" } else { "the hook did not run for the script's call" },
+        expect(seen_class.get(), "DataManager"),
+        expect(seen_weapon.get(), 0),
+        expect(during.address(), before.address()),
+    ]))
+}
+
+// What the one hook on FalloffGenerator.Evaluate does, by the argument the
+// script calls it with. Each value is a float that an f32 holds exactly.
+fn passed_through() -> f64 { 0.25 }
+fn overridden() -> f64 { 0.375 }
+fn rewritten() -> f64 { 0.125 }
+fn rewritten_to() -> f64 { 0.5 }
+fn original_called() -> f64 { 0.625 }
+fn context_kept() -> f64 { 0.875 }
+
+struct Evaluated {
+    calls: cell::Cell<i64>
+    seen: cell::Cell<[f64]>
+    kept: cell::Cell<Option<il2cpp::HookContext>>
+}
+
+// 02, 04, 06, 07, 08 and 11, through one hook on a static method that takes
+// and returns a float.
+fn evaluate_cases(rt: il2cpp::Runtime, checks: report::Checks, evaluated: Evaluated) -> Result<str> {
+    let evaluate = game_class(rt, "FalloffGenerator")?.method("Evaluate", 1)?;
+    let nothing = il2cpp::null();
+    let before_passed = evaluate.invoke(nothing, passed_through());
+    let before_overridden = evaluate.invoke(nothing, overridden());
+    let before_rewritten_to = evaluate.invoke(nothing, rewritten_to());
+    let before_original = evaluate.invoke(nothing, original_called());
+    evaluate.hook(|ctx| {
+        evaluated.calls.set(evaluated.calls.get() + 1);
+        let value = ctx.arg(0);
+        let seen = evaluated.seen.get();
+        seen.push(value);
+        evaluated.seen.set(seen);
+        if value == overridden() { return Some(99.5); }
+        if value == rewritten() { ctx.set_arg(0, rewritten_to()); return None; }
+        if value == original_called() { return Some(ctx.call() + 100.0); }
+        if value == context_kept() { evaluated.kept.set(Some(ctx)); }
+        None
+    });
+
+    let passed = evaluate.invoke(nothing, passed_through());
+    checks.check("08_static_method", first([
+        expect(evaluated.calls.get(), 1),
+        expect(passed, before_passed),
+    ]));
+    checks.check("02_float_argument", expect(evaluated.seen.get(), [passed_through()]));
+
+    let override_result = evaluate.invoke(nothing, overridden());
+    checks.check("04_return_override_restored", first([
+        expect(override_result, 99.5),
+        // Every other value is left alone.
+        expect(evaluate.invoke(nothing, passed_through()), before_passed),
+        if before_overridden == 99.5 { "Evaluate gives 99.5 by itself" } else { "" },
+    ]));
+
+    checks.check("06_argument_rewrite",
+        expect(evaluate.invoke(nothing, rewritten()), before_rewritten_to));
+
+    checks.check("07_call_original_in_hook",
+        expect(evaluate.invoke(nothing, original_called()), before_original + 100.0));
+
+    evaluate.invoke(nothing, context_kept());
+    Ok(if evaluated.kept.get().is_some() { "" } else { "the hook did not keep its call object" })
+}
+
+// 03: an object argument kept in a cell by the hook; `kept_object_is_usable`
+// looks at it five seconds and two collections later.
+fn keep_object(rt: il2cpp::Runtime, kept: cell::Cell<il2cpp::Object>) -> Result<str> {
+    let map_language = game_class(rt, "LanguageStartup")?.method("MapSteamLangToLocale", 1)?;
+    let nothing = il2cpp::null();
+    let text = rt.string("hook-check-language");
+    let before = map_language.invoke(nothing, text);
+    map_language.hook(|ctx| {
+        if kept.get().is_null() { kept.set(ctx.arg(0)); }
+        None
+    });
+    let during = map_language.invoke(nothing, text);
+    Ok(first([
+        if kept.get().is_null() { "the hook did not run for the script's call" } else { "" },
+        expect(kept.get().address(), text.address()),
+        expect(during.is_null(), before.is_null()),
+    ]))
+}
+
+fn kept_object_is_usable(rt: il2cpp::Runtime, kept: cell::Cell<il2cpp::Object>) -> Result<str> {
+    collect(rt)?;
+    let object = kept.get();
+    if object.is_null() { return Ok("nothing was kept"); }
+    // The text's length, through the object itself.
+    let length: i64 = rt.class("mscorlib", "System", "String")?.method("get_Length", 0)?.invoke(object);
+    Ok(first([
+        expect(object.class().name(), "String"),
+        expect(length, 19),
+    ]))
+}
+
+// 05: structs by value, an argument on the stack and a struct returned.
+// AirAccelerate takes two Vector3 (each in two float registers), four floats
+// in the registers left and one on the stack, and returns a Vector3.
+struct Accelerated {
+    calls: cell::Cell<i64>
+    vectors: cell::Cell<[bytes]>
+    floats: cell::Cell<[f64]>
+}
+
+fn hook_air_accelerate(rt: il2cpp::Runtime, accelerated: Accelerated) -> Result<str> {
+    let air_accelerate = game_class(rt, "PlayerMovement")?.method("AirAccelerate", 7)?;
+    air_accelerate.hook(|ctx| {
+        if accelerated.calls.get() == 0 {
+            accelerated.vectors.set([ctx.arg(0), ctx.arg(1)]);
+            accelerated.floats.set([ctx.arg(2), ctx.arg(3), ctx.arg(4), ctx.arg(5), ctx.arg(6)]);
+        }
+        accelerated.calls.set(accelerated.calls.get() + 1);
+        None
+    });
+    Ok("")
+}
+
+fn is_finite(value: f64) -> bool {
+    value == value && value > -1000000000.0 && value < 1000000000.0
+}
+
+// The three floats of a Vector3's bytes, or why they are not one.
+fn vector_problem(vector: bytes) -> Result<str> {
+    if vector.len() != 12 { return Ok(fmt::format("a Vector3 came as {} bytes", vector.len())); }
+    let x: f32 = mem::from_bytes::<f32>(vector.slice(0, 4)?);
+    let y: f32 = mem::from_bytes::<f32>(vector.slice(4, 8)?);
+    let z: f32 = mem::from_bytes::<f32>(vector.slice(8, 12)?);
+    report::say(fmt::format("05: AirAccelerate vector ({}, {}, {})", x, y, z));
+    Ok(if is_finite(x) && is_finite(y) && is_finite(z) { "" } else { "a Vector3 is not three finite floats" })
+}
+
+fn judge_air_accelerate(checks: report::Checks, accelerated: Accelerated) -> Result<str> {
+    let vectors = accelerated.vectors.get();
+    let floats = accelerated.floats.get();
+    report::say(fmt::format("05: AirAccelerate floats {}", floats));
+    checks.check("05_stack_arguments", first([
+        expect(floats.len(), 5),
+        if floats.all(|value| is_finite(value)) { "" } else { "a float argument is not finite" },
+    ]));
+    Ok(first([vector_problem(vectors[0])?, vector_problem(vectors[1])?]))
+}
+
+// Runs `case` on Unity's main thread, where the game's own calls are made.
+fn on_main(case: fn() -> Result<str>) -> Result<str> {
+    il2cpp::dispatch_call(case)
+}
+
+fn stub_main() {
+    let checks = report::start("megabonk");
+    let by_itself = "runs by itself at the main menu";
+    checks.wait("01_instance_int_passthrough", by_itself);
+    checks.wait("02_float_argument", by_itself);
+    checks.wait("03_object_kept_past_hook", by_itself);
+    checks.wait("04_return_override_restored", by_itself);
+    checks.wait("05_struct_by_value", "start a run and jump");
+    checks.wait("05_stack_arguments", "start a run and jump");
+    checks.wait("06_argument_rewrite", by_itself);
+    checks.wait("07_call_original_in_hook", by_itself);
+    checks.wait("08_static_method", by_itself);
+    checks.wait("09_declared_object_hook", by_itself);
+    checks.skip("09_declared_object_hook", "hooking compiled code by address with a declared object is the CoreCLR case");
+    checks.wait("10_throw_through_register_hook", by_itself);
+    checks.wait("10_throw_through_struct_hook", by_itself);
+    checks.skip("10_throw_through_struct_hook", report::throw_ends_the_game());
+    if report::throws_are_left_out() {
+        checks.skip("10_throw_through_register_hook", report::left_out());
+    }
+    checks.wait("11_call_object_kept", by_itself);
+
+    // The stub loads before IL2CPP has started, and the game's data a while
+    // after that.
+    let attached: Option<il2cpp::Runtime> = None;
+    while attached.is_none() {
+        match il2cpp::loaded() {
+            Ok(rt) => { attached = Some(rt); }
+            Err(_) => { time::sleep(time::from_secs(1)); }
+        }
+    }
+    let rt = attached.unwrap();
+    let waited = 0;
+    while waited < 180 {
+        let up = match game_class(rt, "DataManager") {
+            Ok(data_manager) => match data_manager.field("Instance") {
+                Ok(instance) => !instance.read_static().is_null(),
+                Err(_) => false,
+            },
+            Err(_) => false,
+        };
+        if up { break; }
+        time::sleep(time::from_secs(1));
+        waited += 1;
+    }
+    time::sleep(time::from_secs(8));
+    report::say("hook_check megabonk: the game is up, running the cases");
+
+    // The hook the player triggers goes in first, while no run is going.
+    let accelerated = Accelerated { calls: cell::new(0), vectors: cell::new([]), floats: cell::new([]) };
+    let air_hooked = cell::new("PlayerMovement.AirAccelerate could not be hooked: see /tmp/xur-stub.log");
+    il2cpp::dispatch(|| {
+        match hook_air_accelerate(rt, accelerated) {
+            Ok(_) => air_hooked.set(""),
+            Err(error) => air_hooked.set(fmt::format("hook failed: {}", error)),
+        }
+    });
+    time::sleep(time::from_secs(2));
+    if air_hooked.get() != "" {
+        checks.fail("05_struct_by_value", air_hooked.get());
+        checks.fail("05_stack_arguments", air_hooked.get());
+    }
+
+    checks.run_case("01_instance_int_passthrough", 20, || on_main(|| instance_int_passthrough(rt)));
+
+    let evaluated = Evaluated { calls: cell::new(0), seen: cell::new([]), kept: cell::new(None) };
+    checks.wait("evaluate_hook", by_itself);
+    checks.run_case("evaluate_hook", 20, || on_main(|| evaluate_cases(rt, checks, evaluated)));
+    let unreached = "the hook on FalloffGenerator.Evaluate did not get this far";
+    checks.fail("08_static_method", unreached);
+    checks.fail("02_float_argument", unreached);
+    checks.fail("04_return_override_restored", unreached);
+    checks.fail("06_argument_rewrite", unreached);
+    checks.fail("07_call_original_in_hook", unreached);
+    // 11: a call object used after its hook has returned raises in the
+    // script. The use is made on the main thread, where a raise is logged;
+    // the lines after it do not run.
+    match evaluated.kept.get() {
+        Some(context) => {
+            let stage = cell::new("using");
+            il2cpp::dispatch(|| { context.arg(0); stage.set("read an argument"); });
+            il2cpp::dispatch(|| { context.call(); stage.set("called the original"); });
+            time::sleep(time::from_secs(2));
+            checks.check("11_call_object_kept", expect(stage.get(), "using"));
+        }
+        None => checks.fail("11_call_object_kept", "no call object was kept"),
+    }
+
+    let kept = cell::new(il2cpp::null());
+    checks.wait("keep_object", by_itself);
+    checks.run_case("keep_object", 20, || on_main(|| keep_object(rt, kept)));
+    time::sleep(time::from_secs(5));
+    checks.run_case("03_object_kept_past_hook", 20, || on_main(|| kept_object_is_usable(rt, kept)));
+
+    // 10: a hooked method that throws. The call is made on the main thread,
+    // where a raise is logged; the line after it does not run.
+    match game_class(rt, "SimpleEncryptor") {
+        Ok(encryptor) => match encryptor.method("Decrypt", 1) {
+            Ok(decrypt) => {
+                let case = "10_throw_through_register_hook";
+                let garbage = rt.string("%% hook check: not encrypted %%");
+                let stage = cell::new("calling");
+                il2cpp::dispatch(|| { decrypt.invoke(il2cpp::null(), garbage); stage.set("returned"); });
+                time::sleep(time::from_secs(2));
+                if !checks.is_waiting(case) {
+                    // Left out.
+                } else if stage.get() == "returned" {
+                    checks.skip(case, "Decrypt does not throw for text that is not encrypted");
+                } else {
+                    let hooked = cell::new("installing the hook raised: see /tmp/xur-stub.log");
+                    il2cpp::dispatch(|| { decrypt.hook(|ctx| None); hooked.set(""); });
+                    time::sleep(time::from_secs(2));
+                    if hooked.get() != "" {
+                        checks.fail(case, hooked.get());
+                    } else {
+                        report::say(fmt::format("{}: calling a hooked method that throws; if the log ends here, the throw ended the game", case));
+                        let hooked_stage = cell::new("calling");
+                        il2cpp::dispatch(|| { decrypt.invoke(il2cpp::null(), garbage); hooked_stage.set("returned"); });
+                        time::sleep(time::from_secs(3));
+                        checks.check(case, expect(hooked_stage.get(), "calling"));
+                    }
+                }
+            }
+            Err(error) => checks.fail("10_throw_through_register_hook", error),
+        },
+        Err(error) => checks.fail("10_throw_through_register_hook", error),
+    }
+
+    // The case the player triggers, and where things stand every ten seconds.
+    let seconds = 0;
+    loop {
+        if checks.is_waiting("05_struct_by_value") && accelerated.calls.get() > 0 {
+            checks.run_case("05_struct_by_value", 20, || judge_air_accelerate(checks, accelerated));
+            checks.fail("05_stack_arguments", "its case did not get as far as the floats");
+        }
+        if seconds % 10 == 0 && checks.summary() { break; }
+        time::sleep(time::from_secs(1));
+        seconds += 1;
+    }
+}

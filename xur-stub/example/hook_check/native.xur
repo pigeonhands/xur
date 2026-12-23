@@ -1,0 +1,291 @@
+// Hook check, native functions: no game needed.
+//
+// Hooks libc and libm functions with xur function detours, calls each hooked
+// function itself through std::native, compares what comes back with what is
+// expected, and reports one line per case:
+//
+//     PASS <case>
+//     FAIL <case>: got .. expected ..
+//     hook_check native: N passed, M failed, 0 skipped
+//
+// The lines go to /tmp/hook-check-native.log and to standard error (see report.xur).
+//
+//     cargo build -p xur-stub
+//     XUR_STUB_PATH=xur-stub/example/hook_check/native.xur \
+//         LD_PRELOAD=target/debug/libxur_stub.so sleep 5
+//
+// The host only has to stay alive while the script runs (a second or two):
+// the stub runs scripts on a thread of its own and does not hold the host up.
+//
+// The cases:
+//   pointer_argument_and_return   getenv: a pointer in, a pointer out
+//   double_passthrough            cos: None runs the original
+//   double_override               cos: Some(v) is returned in its place
+//   float_passthrough             cosf: an f32 argument, None
+//   float_override                cosf: Some(v) returned as an f32
+//   stack_arguments_passthrough   snprintf called with nine integer arguments
+//   stack_arguments_override      (three of them on the stack), -> Option<i32>
+//   struct_return_register_hook   ldiv: a 16-byte struct returned in two
+//   struct_return_passthrough     registers, through both kinds of hook
+//   struct_return_override
+//   remove_and_reapply            a removed hook is gone, applied again it runs
+//   raising_callback              a detour that fails runs the original
+
+use std::bytes;
+use std::cell;
+use std::decimal;
+use std::fmt;
+use std::native;
+use std::stub::hooking;
+
+use ::report::{self, expect, first};
+
+// getenv(const char*) -> char*: the name pointer is read as an integer, and
+// None leaves the result the original's.
+fn pointer_argument_and_return() -> Result<str> {
+    let libc = native::open("libc.so.6")?;
+    let getenv = libc.bind::<fn(str) -> *u8>("getenv")?;
+    let before = getenv.call("PATH");
+    let calls = cell::new(0);
+    let null_names = cell::new(0);
+    let hook = hooking::by_name("getenv", |name: *u8| -> Option<*u8> {
+        calls.set(calls.get() + 1);
+        if name.is_null() { null_names.set(null_names.get() + 1); }
+        None
+    })?;
+    hook.apply()?;
+    let during = getenv.call("PATH");
+    hook.remove()?;
+    Ok(first([
+        expect(during, before),
+        if calls.get() >= 1 { "" } else { "the detour never ran" },
+        expect(null_names.get(), 0),
+    ]))
+}
+
+fn double_passthrough() -> Result<str> {
+    let libm = native::open("libm.so.6")?;
+    let cos = libm.bind::<fn(f64) -> f64>("cos")?;
+    let before = cos.call(1.0);
+    let seen = cell::new(0.0);
+    let hook = hooking::by_name("cos", |x: f64| -> Option<f64> { seen.set(x); None })?;
+    hook.apply()?;
+    let during = cos.call(1.0);
+    hook.remove()?;
+    Ok(first([expect(during, before), expect(seen.get(), 1.0)]))
+}
+
+fn double_override() -> Result<str> {
+    let libm = native::open("libm.so.6")?;
+    let cos = libm.bind::<fn(f64) -> f64>("cos")?;
+    let hook = hooking::by_name("cos", |x: f64| -> Option<f64> {
+        if x == 0.0 { Some(0.5) } else { None }
+    })?;
+    hook.apply()?;
+    let overridden = cos.call(0.0);
+    hook.remove()?;
+    Ok(expect(overridden, 0.5))
+}
+
+fn float_passthrough() -> Result<str> {
+    let libm = native::open("libm.so.6")?;
+    let cosf = libm.bind::<fn(f32) -> f32>("cosf")?;
+    let before = cosf.call(0.0);
+    let seen = cell::new(-1.0);
+    let hook = hooking::by_name("cosf", |x: f32| -> Option<f32> { seen.set(x); None })?;
+    hook.apply()?;
+    let during = cosf.call(0.0);
+    hook.remove()?;
+    Ok(first([expect(during, before), expect(during, 1.0), expect(seen.get(), 0.0)]))
+}
+
+fn float_override() -> Result<str> {
+    let libm = native::open("libm.so.6")?;
+    let cosf = libm.bind::<fn(f32) -> f32>("cosf")?;
+    let hook = hooking::by_name("cosf", |x: f32| -> Option<f32> {
+        if x == 0.0 { Some(0.25) } else { None }
+    })?;
+    hook.apply()?;
+    let overridden = cosf.call(0.0);
+    hook.remove()?;
+    Ok(expect(overridden, 0.25))
+}
+
+// snprintf(buf, size, format, ...) called with six more integers: nine
+// integer arguments, the last three on the stack.
+fn snprintf() -> Result<native::Func> {
+    let libc = native::open("libc.so.6")?;
+    libc.function("snprintf")?
+        .arg(native::Type::Pointer).arg(native::Type::U64).arg(native::Type::Pointer)
+        .variadic().ret(native::Type::I32).build()
+}
+
+// The C string at the start of `buffer`.
+fn text_in(buffer: bytes) -> Result<str> {
+    let end = buffer.find(bytes::zeroed(1)).unwrap_or(buffer.len());
+    match buffer.slice(0, end)?.decode() {
+        Ok(text) => Ok(text),
+        Err(error) => Err(fmt::format("{}", error)),
+    }
+}
+
+fn stack_arguments_passthrough() -> Result<str> {
+    let snprintf = snprintf()?;
+    let seen = cell::new([]);
+    let hook = hooking::by_name("snprintf",
+        |buffer: i64, size: i64, format: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64| -> Option<i32> {
+            seen.set([size, a, b, c, d, e, f]);
+            None
+        })?;
+    hook.apply()?;
+    let buffer = bytes::zeroed(64);
+    let written = snprintf.call_variadic(buffer, 64, "%ld %ld %ld %ld %ld %ld", 11, 22, 33, 44, 55, 66);
+    hook.remove()?;
+    Ok(first([
+        expect(seen.get(), [64, 11, 22, 33, 44, 55, 66]),
+        expect(text_in(buffer)?, "11 22 33 44 55 66"),
+        expect(written, 17),
+    ]))
+}
+
+fn stack_arguments_override() -> Result<str> {
+    let snprintf = snprintf()?;
+    let hook = hooking::by_name("snprintf",
+        |buffer: i64, size: i64, format: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64| -> Option<i32> {
+            if f == 66 { Some(-7) } else { None }
+        })?;
+    hook.apply()?;
+    let buffer = bytes::zeroed(64);
+    let overridden = snprintf.call_variadic(buffer, 64, "%ld %ld %ld %ld %ld %ld", 11, 22, 33, 44, 55, 66);
+    let other = snprintf.call_variadic(buffer, 64, "%ld %ld %ld %ld %ld %ld", 1, 2, 3, 4, 5, 6);
+    hook.remove()?;
+    Ok(first([
+        expect(overridden, -7),
+        expect(other, 11),
+        expect(text_in(buffer)?, "1 2 3 4 5 6"),
+    ]))
+}
+
+// ldiv(long, long) -> ldiv_t { long quot; long rem; }, returned in two
+// registers.
+fn ldiv() -> Result<native::Func> {
+    let libc = native::open("libc.so.6")?;
+    let ldiv_t = native::struct_type([native::Type::I64, native::Type::I64]).build();
+    libc.function("ldiv")?
+        .arg(native::Type::I64).arg(native::Type::I64).ret(ldiv_t).build()
+}
+
+fn quotient_and_remainder(result: native::StructValue) -> [i64] {
+    [result.field(0), result.field(1)]
+}
+
+// A hook that reads the registers resumes the original, whatever it returns.
+fn struct_return_register_hook() -> Result<str> {
+    let ldiv = ldiv()?;
+    let seen = cell::new([]);
+    let hook = hooking::by_name("ldiv", |numerator: i64, denominator: i64| {
+        seen.set([numerator, denominator]);
+        None
+    })?;
+    hook.apply()?;
+    let during = quotient_and_remainder(ldiv.call(47, 5));
+    hook.remove()?;
+    Ok(first([expect(during, [9, 2]), expect(seen.get(), [47, 5])]))
+}
+
+// A hook of a declared signature calls the original itself, and hands back
+// both halves of the struct. A decimal is a 16-byte struct of two integers,
+// as ldiv_t is.
+fn struct_return_passthrough() -> Result<str> {
+    let ldiv = ldiv()?;
+    let calls = cell::new(0);
+    let hook = hooking::by_name_as::<fn(i64, i64) -> decimal::Decimal>("ldiv", |numerator, denominator| {
+        calls.set(calls.get() + 1);
+        None
+    })?;
+    hook.apply()?;
+    let during = quotient_and_remainder(ldiv.call(-47, 5));
+    hook.remove()?;
+    Ok(first([expect(during, [-9, -2]), expect(calls.get(), 1)]))
+}
+
+// The decimal 7 is the two integers 0 and 7.
+fn struct_return_override() -> Result<str> {
+    let ldiv = ldiv()?;
+    let hook = hooking::by_name_as::<fn(i64, i64) -> decimal::Decimal>("ldiv", |numerator, denominator| {
+        if denominator == 0 { Some(decimal::from_int(7)) } else { None }
+    })?;
+    hook.apply()?;
+    let overridden = quotient_and_remainder(ldiv.call(1, 0));
+    let other = quotient_and_remainder(ldiv.call(9, 4));
+    hook.remove()?;
+    Ok(first([expect(overridden, [0, 7]), expect(other, [2, 1])]))
+}
+
+fn remove_and_reapply() -> Result<str> {
+    let libm = native::open("libm.so.6")?;
+    let cos = libm.bind::<fn(f64) -> f64>("cos")?;
+    let hook = hooking::by_name("cos", |x: f64| -> Option<f64> { Some(0.5) })?;
+    hook.apply()?;
+    let applied = cos.call(0.0);
+    hook.remove()?;
+    let removed = cos.call(0.0);
+    let is_applied_after_remove = hook.is_applied()?;
+    hook.apply()?;
+    let reapplied = cos.call(0.0);
+    hook.remove()?;
+    let removed_again = cos.call(0.0);
+    Ok(first([
+        expect(applied, 0.5),
+        expect(removed, 1.0),
+        expect(is_applied_after_remove, false),
+        expect(reapplied, 0.5),
+        expect(removed_again, 1.0),
+    ]))
+}
+
+// A detour that raises is logged, and the call runs the original: through a
+// hook that reads the registers, and through one of a declared signature.
+fn raising_callback() -> Result<str> {
+    let libm = native::open("libm.so.6")?;
+    let cos = libm.bind::<fn(f64) -> f64>("cos")?;
+    let nothing: [i64] = [];
+    let hook = hooking::by_name("cos", |x: f64| -> Option<f64> { nothing[3]; Some(0.5) })?;
+    hook.apply()?;
+    let from_registers = cos.call(0.0);
+    hook.remove()?;
+    let declared = hooking::by_name_as::<fn(f64) -> f64>("cos", |x| { nothing[3]; Some(0.5) })?;
+    declared.apply()?;
+    let from_declared = cos.call(0.0);
+    declared.remove()?;
+    Ok(first([expect(from_registers, 1.0), expect(from_declared, 1.0)]))
+}
+
+fn main() {
+    let checks = report::start("native");
+    checks.wait("pointer_argument_and_return", "runs by itself");
+    checks.wait("double_passthrough", "runs by itself");
+    checks.wait("double_override", "runs by itself");
+    checks.wait("float_passthrough", "runs by itself");
+    checks.wait("float_override", "runs by itself");
+    checks.wait("stack_arguments_passthrough", "runs by itself");
+    checks.wait("stack_arguments_override", "runs by itself");
+    checks.wait("struct_return_register_hook", "runs by itself");
+    checks.wait("struct_return_passthrough", "runs by itself");
+    checks.wait("struct_return_override", "runs by itself");
+    checks.wait("remove_and_reapply", "runs by itself");
+    checks.wait("raising_callback", "runs by itself");
+    checks.run_case("pointer_argument_and_return", 10, pointer_argument_and_return);
+    checks.run_case("double_passthrough", 10, double_passthrough);
+    checks.run_case("double_override", 10, double_override);
+    checks.run_case("float_passthrough", 10, float_passthrough);
+    checks.run_case("float_override", 10, float_override);
+    checks.run_case("stack_arguments_passthrough", 10, stack_arguments_passthrough);
+    checks.run_case("stack_arguments_override", 10, stack_arguments_override);
+    checks.run_case("struct_return_register_hook", 10, struct_return_register_hook);
+    checks.run_case("struct_return_passthrough", 10, struct_return_passthrough);
+    checks.run_case("struct_return_override", 10, struct_return_override);
+    checks.run_case("remove_and_reapply", 10, remove_and_reapply);
+    checks.run_case("raising_callback", 10, raising_callback);
+    checks.summary();
+}

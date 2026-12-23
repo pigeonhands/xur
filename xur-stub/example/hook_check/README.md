@@ -1,0 +1,154 @@
+# Hook check
+
+Scripts that hook real functions and report, case by case, whether each kind
+of hook did what it should. One script needs no game; the other three each
+check one managed runtime inside a real game.
+
+| Script | Runtime | Host |
+| --- | --- | --- |
+| `native.xur` | none (libc functions) | any program that stays up a few seconds |
+| `sts2.xur` | CoreCLR (.NET 9, Godot) | Slay the Spire 2, native Linux |
+| `ror2.xur` | Mono (Unity) | Risk of Rain 2, Windows build under Proton |
+| `megabonk.xur` | IL2CPP (Unity) | Megabonk, native Linux |
+
+`report.xur` is the reporter all four share.
+
+## Reading the result
+
+Every case reports once:
+
+```
+PASS <case>
+FAIL <case>: <what went wrong>
+SKIP <case>: <why it can't run here>
+WAIT <case>: <what you have to do in the game>
+```
+
+Every ten seconds the script logs where things stand and what it still waits
+for, and once every case has reported it ends with
+
+```
+hook_check <game>: N passed, M failed, K skipped
+```
+
+A run is good when that line says `0 failed`. A `SKIP` names a case the
+runtime has no equivalent of, or one that is not safe to run.
+
+Each script appends to its own log, `/tmp/hook-check-<game>.log`, and starts
+every run with a line giving the time and the process id:
+
+```
+==== hook_check sts2: run started 2026-12-02T09:30:00+13:00 pid 1234 ====
+```
+
+The same lines go to the game's standard error. The stub's own log,
+`/tmp/xur-stub.log`, is shared by everything the stub is loaded into and is
+emptied each time it loads: it holds compile errors, errors a hook callback
+raised, and the crash report if the game died. Read it before starting
+anything else with the stub.
+
+If the log stops after a `10_throw_...: calling a hooked method that throws`
+line, that case ended the game. Set `HOOK_CHECK_NO_THROW=1` beside
+`XUR_STUB_PATH` and run again: the throw cases are skipped and the others
+report.
+
+No script writes to a save. Every hook passes its call through, or changes
+the result of a pure helper for the script's own call only.
+
+## native.xur
+
+```sh
+cargo build -p xur-stub
+XUR_STUB_PATH=/path/to/xur/xur-stub/example/hook_check/native.xur \
+    LD_PRELOAD=/path/to/xur/target/debug/libxur_stub.so sleep 5
+```
+
+Nothing to do: all twelve cases run by themselves in under a second. The host
+only has to outlive the script, which runs on a thread of the stub's. Two
+`hook callback error: index 3 is out of range` lines are expected: they are
+the `raising_callback` cases. `cargo test -p xur-stub --test hook_check_native`
+runs the same thing.
+
+## sts2.xur (CoreCLR)
+
+Steam > Slay the Spire 2 > Properties > Launch options:
+
+```sh
+XUR_STUB_PATH=/path/to/xur/xur-stub/example/hook_check/sts2.xur LD_PRELOAD=/path/to/xur/target/debug/libxur_stub.so %command%
+```
+
+Log: `/tmp/hook-check-sts2.log`.
+
+1. Start the game and wait at the main menu. About ten seconds after the
+   menu appears the script runs the cases that drive themselves (01, 03, 04,
+   05_struct_by_value, 06, 07, 08, 09, both 10_throw cases); 03 takes five
+   seconds more.
+2. Hover or click a menu button, for a UI sound: `02_float_argument`.
+3. Start a run (a new one, or continue) and play an attack card on an enemy:
+   `05_stack_arguments`.
+
+## ror2.xur (Mono)
+
+Risk of Rain 2 is a Windows game, so the stub is the Windows build, loaded by
+a proxy DLL in the game's folder:
+
+```sh
+cargo build -p xur-stub --target x86_64-pc-windows-gnu
+# copy target/x86_64-pc-windows-gnu/debug/xur_stub.dll into the game's folder
+```
+
+The proxy is a stand-in for a DLL the game loads, such as `winhttp.dll`, made
+once with `xur stub generate-proxy` (see "Proxy loading" in the repository's
+README) and left in the game's folder beside `xur_stub.dll`. A folder that
+already has one only needs the new `xur_stub.dll`.
+
+Steam > Risk of Rain 2 > Properties > Launch options (the script's path as
+Wine sees it, on the `Z:` drive):
+
+```
+WINEDLLOVERRIDES="winhttp=n,b" XUR_STUB_PATH=Z:\path\to\xur\xur-stub\example\hook_check\ror2.xur %command%
+```
+
+Log: `/tmp/hook-check-ror2.log`, on the drive the game runs from as Wine maps
+it.
+
+1. Start the game and wait at the main menu: 01, 03, 04, 06, 07, 08 and both
+   10_throw cases run by themselves.
+2. Start a run: `05_struct_by_value` (the camera asks for the shake at its
+   position every frame).
+3. Lose some health and wait for it to regenerate, or pick up a healing
+   item: `02_float_argument`.
+
+## megabonk.xur (IL2CPP)
+
+Steam > Megabonk > Properties > Launch options:
+
+```sh
+XUR_STUB_PATH=/path/to/xur/xur-stub/example/hook_check/megabonk.xur LD_PRELOAD=/path/to/xur/target/debug/libxur_stub.so %command%
+```
+
+Log: `/tmp/hook-check-megabonk.log`.
+
+1. Start the game and wait at the main menu: 01, 02, 03, 04, 06, 07, 08, 10
+   and 11 run by themselves, on Unity's main thread.
+2. Start a run and jump: `05_struct_by_value` and `05_stack_arguments`.
+
+## The cases
+
+| Case | What it checks |
+| --- | --- |
+| `01_instance_int_passthrough` | an instance method's `this` and integer argument are read, and the call goes on unchanged |
+| `02_float_argument` | a `float` argument is read as an `f32` |
+| `03_object_kept_past_hook` | an object a hook was called with is still the same object five seconds and two collections later |
+| `04_return_override_restored` | `Some(v)` replaces the return value, and the method is itself again afterwards |
+| `05_struct_by_value` | a struct argument (a decimal, a `Vector3`) is read by value |
+| `05_stack_arguments` | arguments past the registers are read, and the call goes on unchanged |
+| `06_argument_rewrite` | a hook changes an argument and the original runs with it |
+| `07_call_original_in_hook` | a hook calls the original itself and changes its result |
+| `08_static_method` | a static method is hooked |
+| `09_declared_object_hook` | (CoreCLR) a hook made with `hooking::create_as` on the compiled code gets a managed object |
+| `10_throw_through_register_hook`, `10_throw_through_declared_hook` | the hooked method throws, the exception reaches the caller that catches it, and the game keeps running |
+| `10_throw_through_stack_hook` / `_struct_hook` | always skipped: under a hook that reads stack or struct arguments a throw ends the game (see `xur.stub(7)`, HOOKS AND EXCEPTIONS) |
+| `11_call_object_kept` | (IL2CPP) a hook's call object used after its hook returned raises instead of reading a dead call |
+
+Which method of the game each case hooks is listed at the top of its script.

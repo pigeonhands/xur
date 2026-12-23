@@ -1,0 +1,183 @@
+// Hook check: the cases of one check script and what each reported.
+//
+// A script names its cases up front with `wait`, saying what has to happen
+// for the case to report (a case the script drives itself says "runs by
+// itself"). Each case then reports once, from wherever it finishes — the
+// script's thread, the game's main thread or a hook:
+//
+//     PASS <case>
+//     FAIL <case>: <what went wrong>
+//     SKIP <case>: <why it can't run here>
+//
+// `run_until_done` logs where things stand every ten seconds, naming what is
+// still waited for, and ends with
+//
+//     hook_check <name>: N passed, M failed, K skipped
+//
+// Every line goes to the script's own log, /tmp/hook-check-<name>.log, and to
+// standard error. The log is appended to: each run starts with a line giving
+// its time and process id, and no run empties what an earlier one wrote.
+
+use std::cell;
+use std::datetime;
+use std::env;
+use std::fmt;
+use std::io;
+use std::log;
+use std::re::proc;
+use std::thread;
+use std::time;
+
+pub struct Case {
+    name: str
+    // "WAIT", "PASS", "FAIL" or "SKIP".
+    state: str
+    // What the player does for a waiting case; what was reported otherwise.
+    note: str
+}
+
+pub struct Checks {
+    name: str
+    cases: cell::Cell<[Case]>
+}
+
+pub fn say(line: str) {
+    log::info("{}", line);
+    io::println("{}", line);
+}
+
+// Where the script `name` logs.
+pub fn log_path(name: str) -> str {
+    fmt::format("/tmp/hook-check-{}.log", name)
+}
+
+// The checks of the script `name`, logging to its own file.
+pub fn start(name: str) -> Checks {
+    log::subscriber().to_file(log_path(name))
+        .with_max_level(log::Level::Info).init();
+    say(fmt::format("==== hook_check {}: run started {} pid {} ====",
+        name, datetime::now().iso(), proc::current_pid()));
+    Checks { name: name, cases: cell::new([]) }
+}
+
+// Whether the cases that make a hooked method throw are left out. Set
+// HOOK_CHECK_NO_THROW=1 beside XUR_STUB_PATH to run the others when one of
+// those cases ended the game.
+pub fn throws_are_left_out() -> bool {
+    match env::get("HOOK_CHECK_NO_THROW") {
+        Some(value) => value != "" && value != "0",
+        None => false,
+    }
+}
+
+pub fn left_out() -> str { "HOOK_CHECK_NO_THROW is set" }
+
+// Why no script makes a method throw under a hook that calls the original
+// from inside its detour.
+pub fn throw_ends_the_game() -> str {
+    "a hook that reads stack or struct arguments calls the original from native code, and an exception thrown there ends the game: see xur.stub(7), HOOKS AND EXCEPTIONS"
+}
+
+// "" when `got` is `expected`, else the difference in words.
+pub fn expect<T>(got: T, expected: T) -> str {
+    if got == expected { "" } else { fmt::format("got {} expected {}", got, expected) }
+}
+
+// The first of `problems` that is one.
+pub fn first(problems: [str]) -> str {
+    for problem in problems {
+        if problem != "" { return problem; }
+    }
+    ""
+}
+
+impl Checks {
+    // Names a case, and what has to happen for it to report.
+    pub fn wait(self, name: str, needs: str) {
+        let cases = self.cases.get();
+        cases.push(Case { name: name, state: "WAIT", note: needs });
+        self.cases.set(cases);
+        say(fmt::format("WAIT {}: {}", name, needs));
+    }
+
+    // Whether the case has not reported yet.
+    pub fn is_waiting(self, name: str) -> bool {
+        self.cases.get().any(|case| case.name == name && case.state == "WAIT")
+    }
+
+    // The case's report. Only its first report counts: a hook that runs every
+    // frame reports once.
+    fn settle(self, name: str, state: str, note: str) {
+        if !self.is_waiting(name) { return; }
+        let cases = self.cases.get().map(|case| {
+            if case.name == name { Case { name: name, state: state, note: note } } else { case }
+        });
+        self.cases.set(cases);
+        if note == "" {
+            say(fmt::format("{} {}", state, name));
+        } else {
+            say(fmt::format("{} {}: {}", state, name, note));
+        }
+    }
+
+    pub fn pass(self, name: str) { self.settle(name, "PASS", ""); }
+    pub fn fail(self, name: str, problem: str) { self.settle(name, "FAIL", problem); }
+    pub fn skip(self, name: str, reason: str) { self.settle(name, "SKIP", reason); }
+
+    // Passes the case when `problem` is "", and fails it with `problem`
+    // otherwise.
+    pub fn check(self, name: str, problem: str) {
+        if problem == "" { self.pass(name); } else { self.fail(name, problem); }
+    }
+
+    // As `check`, for a case that can also end in an error.
+    pub fn result(self, name: str, outcome: Result<str>) {
+        match outcome {
+            Ok(problem) => self.check(name, problem),
+            Err(error) => self.fail(name, fmt::format("error: {}", error)),
+        }
+    }
+
+    // Runs a case the script drives itself, on a thread of its own, and
+    // waits up to `seconds` for its report: a case that raises (a hook that
+    // can't be installed, a call that fails) ends its thread and fails here,
+    // and the cases after it still run.
+    pub fn run_case(self, name: str, seconds: i64, case: fn() -> Result<str>) {
+        if !self.is_waiting(name) { return; }
+        thread::spawn(|| { self.result(name, case()); });
+        let polls = 0;
+        while self.is_waiting(name) && polls < seconds * 20 {
+            thread::sleep(50);
+            polls += 1;
+        }
+        self.fail(name, "raised or did not finish: see /tmp/xur-stub.log");
+    }
+
+    fn count(self, state: str) -> i64 {
+        self.cases.get().filter(|case| case.state == state).len()
+    }
+
+    // Logs the counts so far and the cases still waited for; true once
+    // every case has reported.
+    pub fn summary(self) -> bool {
+        let waiting = self.cases.get().filter(|case| case.state == "WAIT");
+        if waiting.is_empty() {
+            say(fmt::format("hook_check {}: {} passed, {} failed, {} skipped",
+                self.name, self.count("PASS"), self.count("FAIL"), self.count("SKIP")));
+            return true;
+        }
+        say(fmt::format("hook_check {}: so far {} passed, {} failed, {} skipped, {} waiting",
+            self.name, self.count("PASS"), self.count("FAIL"), self.count("SKIP"), waiting.len()));
+        for case in waiting {
+            say(fmt::format("WAIT {}: {}", case.name, case.note));
+        }
+        false
+    }
+
+    // Logs a summary every ten seconds until every case has reported.
+    pub fn run_until_done(self) {
+        while !self.summary() {
+            time::sleep(time::from_secs(10));
+        }
+    }
+}

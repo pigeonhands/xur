@@ -558,6 +558,7 @@ There are complete programs in [`example/`](example):
 | [`xur-stub/example/godot.xur`](xur-stub/example/godot.xur) | Godot (.NET) game inspector |
 | [`xur-stub/example/megabonk/`](xur-stub/example/megabonk/) | Megabonk (Unity Il2Cpp) trainer mod with egui overlay |
 | [`xur-stub/example/sts2/`](xur-stub/example/sts2/) | Slay the Spire 2 (Godot CoreCLR) game analysis |
+| [`xur-stub/example/hook_check/`](xur-stub/example/hook_check/) | self-reporting checks of every kind of hook, on libc and on real CoreCLR, Mono and IL2CPP games |
 
 ## In-process injection with xur-stub
 

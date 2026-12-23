@@ -1,0 +1,391 @@
+// Hook check, Risk of Rain 2: Unity + Mono, a Windows game run under Proton.
+//
+// Hooks real methods of the game, and reports each case to
+// /tmp/hook-check-ror2.log (see report.xur). Most cases drive themselves from the
+// main menu: the script hooks a side-effect-free method of the game and calls
+// it itself. Two need a run: health regeneration, and the camera's shake
+// lookup. Nothing is written to a save: every hook passes the call through,
+// or changes the result of a pure helper only for the script's own call.
+//
+// RoR2 is Windows-only, so the stub is the Windows build, loaded by a proxy
+// DLL (see README.md beside this file):
+//
+//     cargo build -p xur-stub --target x86_64-pc-windows-gnu
+//     # copy xur_stub.dll into the RoR2 folder, beside the proxy DLL, then
+//     # Steam > Risk of Rain 2 > Properties > Launch options:
+//     XUR_STUB_PATH=Z:\path\to\xur\xur-stub\example\hook_check\ror2.xur %command%
+//
+// The cases, and the method each one hooks (all in RoR2.dll):
+//   01_instance_int_passthrough   ItemDef.ContainsTag(ItemTag), called by the
+//                                 script with a tag no item has
+//   02_float_argument             HealthComponent.Heal(float, ProcChainMask,
+//                                 bool): the amount, read as an f32
+//                                 [start a run, lose some health, wait]
+//   03_object_kept_past_hook      Util.EscapeQuotes(string): the string is
+//                                 kept, and read 5 s and two collections later
+//   04_return_override_restored   DroneUpgradeUtils
+//   08_static_method              .GetDroneCountFromUpgradeCount(int)
+//   05_struct_by_value            ShakeEmitter.ComputeTotalShakeAtPoint(
+//                                 Vector3) -> Vector3   [start a run]
+//   05_stack_arguments            skipped: no side-effect-free method with an
+//                                 argument past the registers was found
+//   06_argument_rewrite           KarmaManager.GetLevelIconGuid(int)
+//   07_call_original_in_hook      TextSerialization.ParseIntInvariant(string)
+//   09_declared_object_hook       skipped: hooking a method's code by address
+//                                 is the CoreCLR case; Mono's MethodPtr is
+//                                 the code
+//   10_throw_through_register_hook  System.String.PadLeft(int) with a
+//   10_throw_through_declared_hook  negative width, called through Mono's
+//                                   reflective invoke, which catches the
+//                                   exception (both hooks resume the
+//                                   original, and are removed afterwards)
+//   10_throw_through_stack_hook   skipped: a throw under a hook that reads
+//                                 stack or struct arguments ends the game
+//   11_call_object_kept           skipped: a Mono hook has no call object
+//
+// If a 10_throw case ends the game, set HOOK_CHECK_NO_THROW=1 beside
+// XUR_STUB_PATH and run again: the other cases then report.
+
+use std::cell;
+use std::fmt;
+use std::thread;
+use std::time;
+use std::stub::hooking;
+use std::stub::mono;
+use std::stub::mono::unity;
+
+use ::report::{self, expect, first};
+
+fn assembly() -> str { "RoR2" }
+
+// The full name of an object's type, through reflection. Not for a hook's
+// callback.
+fn type_name(object: mono::Object) -> Result<str> {
+    let ty = object.invoke("GetType")?;
+    Ok(ty.invoke("get_FullName")?.read_string()?)
+}
+
+// Two full collections.
+fn collect(rt: mono::Runtime) -> Result<()> {
+    let collect = rt.find_method("mscorlib", "System.GC", "Collect", 0)?;
+    collect.call();
+    collect.call();
+    Ok(())
+}
+
+// 01: an instance method with an integer argument, passed through.
+fn instance_int_passthrough(rt: mono::Runtime) -> Result<str> {
+    let item = rt.find_method(assembly(), "RoR2.ItemCatalog", "GetItemDef", 1)?.call_ptr(0);
+    if item.is_null() { return Ok("ItemCatalog.GetItemDef(0) is null"); }
+    let contains_tag = rt.method(assembly(), "RoR2.ItemDef", "ContainsTag")?;
+    // An ItemTag no item carries.
+    let no_such_tag = 987654;
+    let before = contains_tag.call(item, no_such_tag);
+    let calls = cell::new(0);
+    let seen_this = cell::new(mono::null());
+    contains_tag.hook(|this: mono::Object, tag: i32| -> Option<bool> {
+        if tag == no_such_tag {
+            calls.set(calls.get() + 1);
+            seen_this.set(this);
+        }
+        None
+    });
+    let during = contains_tag.call(item, no_such_tag);
+    contains_tag.call(item, no_such_tag);
+    let this = seen_this.get();
+    if this.is_null() { return Ok(fmt::format("this was null, or the hook did not run ({} calls seen)", calls.get())); }
+    Ok(first([
+        expect(calls.get(), 2),
+        expect(during, before),
+        expect(this.same_object(item), true),
+        expect(type_name(this)?, "RoR2.ItemDef"),
+    ]))
+}
+
+// 03: an object argument kept in a cell by the hook, and used five seconds
+// and two collections later.
+fn object_kept_past_hook(rt: mono::Runtime) -> Result<str> {
+    let escape = rt.method(assembly(), "RoR2.Util", "EscapeQuotes")?;
+    let text = "hook check kept text";
+    let before = escape.call_string(text);
+    let kept = cell::new(mono::null());
+    escape.hook(|input: mono::Object| {
+        if kept.get().is_null() { kept.set(input); }
+        None
+    });
+    let during = escape.call_string(text);
+    if kept.get().is_null() { return Ok("the hook did not run for the script's call"); }
+    time::sleep(time::from_secs(5));
+    collect(rt)?;
+    let object = kept.get();
+    Ok(first([
+        expect(during, before),
+        expect(object.read_string()?, text),
+        expect(type_name(object)?, "System.String"),
+    ]))
+}
+
+// 04 and 08: a static method's result overridden, then left alone again.
+fn drone_count(rt: mono::Runtime, checks: report::Checks) -> Result<str> {
+    let count = rt.method(assembly(), "RoR2.DroneUpgradeUtils", "GetDroneCountFromUpgradeCount")?;
+    let before = count.call(3);
+    let calls = cell::new(0);
+    let seen = cell::new(0);
+    let overriding = cell::new(false);
+    count.hook(|upgrades: i32| -> Option<i32> {
+        calls.set(calls.get() + 1);
+        seen.set(upgrades);
+        if overriding.get() { Some(424242) } else { None }
+    });
+    let passed_through = count.call(3);
+    checks.check("08_static_method", first([
+        expect(passed_through, before),
+        expect(calls.get(), 1),
+        expect(seen.get(), 3),
+    ]));
+    overriding.set(true);
+    let overridden = count.call(3);
+    overriding.set(false);
+    let restored = count.call(3);
+    Ok(first([expect(overridden, 424242), expect(restored, before)]))
+}
+
+// 06: an argument rewritten before the method runs, seen in what it returns.
+fn argument_rewrite(rt: mono::Runtime) -> Result<str> {
+    let icon = rt.method(assembly(), "RoR2.KarmaManager", "GetLevelIconGuid")?;
+    let of_1 = icon.call_string(1);
+    let of_2 = icon.call_string(2);
+    if of_1 == of_2 { return Ok("GetLevelIconGuid gives one text for levels 1 and 2: nothing to tell a rewrite by"); }
+    icon.hook_args(|level: i32| {
+        if level == 1 { 2 } else { level }
+    });
+    Ok(first([
+        expect(icon.call_string(1), of_2),
+        expect(icon.call_string(2), of_2),
+    ]))
+}
+
+// 07: the original called from inside the hook, and its result changed. The
+// hook is removed afterwards. The string is handed on as the address it came
+// in as.
+fn call_original_in_hook(rt: mono::Runtime) -> Result<str> {
+    let parse = rt.find_method(assembly(), "TextSerialization", "ParseIntInvariant", 1)?;
+    let before = parse.call("41");
+    let original = cell::new(None);
+    let hook = hooking::create(parse.address(), |text: i64| -> Option<i32> {
+        match original.get() {
+            Some(run) => Some(run.call(text) + 1000),
+            None => None,
+        }
+    })?;
+    original.set(Some(hook.original_fn::<fn(i64) -> i32>()));
+    hook.apply()?;
+    let during = parse.call("41");
+    hook.remove()?;
+    let after = parse.call("41");
+    Ok(first([expect(before, 41), expect(during, 1041), expect(after, 41)]))
+}
+
+// 10: a hooked method that throws. `String.PadLeft(int)` throws for a
+// negative width. The script calls it through Mono's reflective invoke,
+// whose managed wrapper catches the exception and gives it back as an error:
+// a script's direct call of a method that throws ends the game, hooked or
+// not. Gives the exception's type, or "returned".
+fn thrown_by_pad_left(rt: mono::Runtime) -> Result<str> {
+    match rt.string("hook check").invoke("PadLeft", -1) {
+        Ok(_) => Ok("returned"),
+        Err(mono::Error::Managed { type_name, message }) => Ok(type_name),
+        Err(error) => Err(fmt::format("{}", error)),
+    }
+}
+
+fn pad_left(rt: mono::Runtime) -> Result<mono::MethodPtr> {
+    match rt.find_method("mscorlib", "System.String", "PadLeft", 1) {
+        Ok(method) => Ok(method),
+        Err(error) => Err(fmt::format("{}", error)),
+    }
+}
+
+fn was_called(calls: cell::Cell<i64>) -> str {
+    if calls.get() > 0 { "" } else { "the hook was not called" }
+}
+
+// The exception has to come out of the hooked call as it does out of the
+// method itself, and the game has to keep running. Both hooks resume the
+// original, and are removed afterwards.
+fn throw_through_register_hook(rt: mono::Runtime) -> Result<str> {
+    let before = thrown_by_pad_left(rt)?;
+    if before == "returned" { return Err("PadLeft(-1) did not throw"); }
+    let calls = cell::new(0);
+    let hook = hooking::create(pad_left(rt)?.address(), |text: i64, width: i64| {
+        calls.set(calls.get() + 1);
+        None
+    })?;
+    hook.apply()?;
+    report::say("10_throw_through_register_hook: calling a hooked method that throws; if the log ends here, the throw ended the game");
+    let during = thrown_by_pad_left(rt);
+    hook.remove()?;
+    let after = thrown_by_pad_left(rt)?;
+    Ok(first([expect(during?, before), expect(after, before), was_called(calls)]))
+}
+
+fn throw_through_declared_hook(rt: mono::Runtime) -> Result<str> {
+    let before = thrown_by_pad_left(rt)?;
+    if before == "returned" { return Err("PadLeft(-1) did not throw"); }
+    let calls = cell::new(0);
+    let hook = hooking::create_as::<fn(mono::Object, i32) -> mono::Object>(pad_left(rt)?.address(), |text, width| {
+        calls.set(calls.get() + 1);
+        None
+    })?;
+    hook.apply()?;
+    report::say("10_throw_through_declared_hook: calling a hooked method that throws; if the log ends here, the throw ended the game");
+    let during = thrown_by_pad_left(rt);
+    hook.remove()?;
+    let after = thrown_by_pad_left(rt)?;
+    Ok(first([expect(during?, before), expect(after, before), was_called(calls)]))
+}
+
+// 02: a float argument, read as an f32, on a method the game calls when a
+// body regenerates health. The hook only keeps what it was called with.
+struct Healed {
+    this: cell::Cell<mono::Object>
+    amount: cell::Cell<f32>
+    calls: cell::Cell<i64>
+}
+
+fn hook_heal(rt: mono::Runtime, healed: Healed) -> Result<str> {
+    let heal = rt.method(assembly(), "RoR2.HealthComponent", "Heal")?;
+    heal.hook(|this: mono::Object, amount: f32, proc_chain_mask: u32, non_regen: bool| -> Option<f32> {
+        if healed.calls.get() == 0 {
+            healed.this.set(this);
+            healed.amount.set(amount);
+        }
+        healed.calls.set(healed.calls.get() + 1);
+        None
+    });
+    Ok("")
+}
+
+fn judge_heal(healed: Healed) -> Result<str> {
+    let amount = healed.amount.get();
+    report::say(fmt::format("02_float_argument: HealthComponent.Heal({}, ..)", amount));
+    Ok(first([
+        expect(type_name(healed.this.get())?, "RoR2.HealthComponent"),
+        if amount > 0.0 && amount < 1000000.0 { "" } else { fmt::format("amount {} is not a heal amount", amount) },
+    ]))
+}
+
+// 05: a struct by value, in and out: ComputeTotalShakeAtPoint takes and
+// returns a Vector3. The hook has the method's signature declared, reads the
+// position where the platform puts a 12-byte struct, and runs the original.
+struct Shaken {
+    position: cell::Cell<unity::Vector3>
+    calls: cell::Cell<i64>
+}
+
+fn hook_shake(rt: mono::Runtime, shaken: Shaken) -> Result<str> {
+    let shake = rt.method(assembly(), "RoR2.ShakeEmitter", "ComputeTotalShakeAtPoint")?;
+    shake.hook_as::<fn(unity::Vector3) -> unity::Vector3>(|position| {
+        if shaken.calls.get() == 0 { shaken.position.set(position); }
+        shaken.calls.set(shaken.calls.get() + 1);
+        None
+    })?;
+    Ok("")
+}
+
+fn is_coordinate(value: f64) -> bool {
+    value == value && value > -1000000.0 && value < 1000000.0
+}
+
+fn judge_shake(shaken: Shaken) -> Result<str> {
+    let at = shaken.position.get();
+    report::say(fmt::format("05_struct_by_value: ComputeTotalShakeAtPoint(({}, {}, {}))", at.x(), at.y(), at.z()));
+    Ok(if is_coordinate(at.x()) && is_coordinate(at.y()) && is_coordinate(at.z()) { "" }
+       else { "the position is not three finite coordinates" })
+}
+
+fn stub_main() {
+    let checks = report::start("ror2");
+    let by_itself = "runs by itself at the main menu";
+    checks.wait("01_instance_int_passthrough", by_itself);
+    checks.wait("02_float_argument", "start a run, lose some health and wait for it to regenerate (or pick up a healing item)");
+    checks.wait("03_object_kept_past_hook", by_itself);
+    checks.wait("04_return_override_restored", by_itself);
+    checks.wait("05_struct_by_value", "start a run: the camera asks for the shake at its position every frame");
+    checks.wait("05_stack_arguments", by_itself);
+    checks.skip("05_stack_arguments", "no side-effect-free method with an argument past the registers was found");
+    checks.wait("06_argument_rewrite", by_itself);
+    checks.wait("07_call_original_in_hook", by_itself);
+    checks.wait("08_static_method", by_itself);
+    checks.wait("09_declared_object_hook", by_itself);
+    checks.skip("09_declared_object_hook", "hooking compiled code by address is the CoreCLR case: a Mono MethodPtr is the code");
+    checks.wait("10_throw_through_register_hook", by_itself);
+    checks.wait("10_throw_through_declared_hook", by_itself);
+    checks.wait("10_throw_through_stack_hook", by_itself);
+    checks.skip("10_throw_through_stack_hook", report::throw_ends_the_game());
+    checks.wait("11_call_object_kept", by_itself);
+    checks.skip("11_call_object_kept", "a Mono hook has no call object to keep");
+
+    // The stub loads long before the Mono runtime exists, and the game's
+    // catalogs fill in a while after that.
+    let attached: Option<mono::Runtime> = None;
+    while attached.is_none() {
+        match mono::attach() {
+            Ok(rt) => { attached = Some(rt); }
+            Err(_) => { time::sleep(time::from_secs(1)); }
+        }
+    }
+    let rt = attached.unwrap();
+    let waited = 0;
+    while waited < 180 {
+        let up = match rt.find_method(assembly(), "RoR2.ItemCatalog", "GetItemDef", 1) {
+            Ok(get_item) => !get_item.call_ptr(0).is_null(),
+            Err(_) => false,
+        };
+        if up { break; }
+        time::sleep(time::from_secs(1));
+        waited += 1;
+    }
+    time::sleep(time::from_secs(8));
+    report::say("hook_check ror2: the game is up, running the cases");
+
+    // The hooks the game triggers go in first, while no run is going.
+    let healed = Healed { this: cell::new(mono::null()), amount: cell::new(0.0), calls: cell::new(0) };
+    let shaken = Shaken { position: cell::new(unity::Vector3::new(0.0, 0.0, 0.0)), calls: cell::new(0) };
+    let heal_hooked = cell::new(false);
+    let shake_hooked = cell::new(false);
+    thread::spawn(|| { match hook_heal(rt, healed) { Ok(_) => heal_hooked.set(true), Err(_) => {} } });
+    thread::spawn(|| { match hook_shake(rt, shaken) { Ok(_) => shake_hooked.set(true), Err(_) => {} } });
+    time::sleep(time::from_secs(2));
+    if !heal_hooked.get() { checks.fail("02_float_argument", "HealthComponent.Heal could not be hooked: see /tmp/xur-stub.log"); }
+    if !shake_hooked.get() { checks.fail("05_struct_by_value", "ShakeEmitter.ComputeTotalShakeAtPoint could not be hooked: see /tmp/xur-stub.log"); }
+
+    checks.run_case("01_instance_int_passthrough", 20, || instance_int_passthrough(rt));
+    checks.run_case("03_object_kept_past_hook", 30, || object_kept_past_hook(rt));
+    checks.run_case("04_return_override_restored", 20, || drone_count(rt, checks));
+    checks.fail("08_static_method", "its case did not get as far as the passthrough");
+    checks.run_case("06_argument_rewrite", 20, || argument_rewrite(rt));
+    checks.run_case("07_call_original_in_hook", 20, || call_original_in_hook(rt));
+
+    if report::throws_are_left_out() {
+        checks.skip("10_throw_through_register_hook", report::left_out());
+        checks.skip("10_throw_through_declared_hook", report::left_out());
+    }
+    checks.run_case("10_throw_through_register_hook", 20, || throw_through_register_hook(rt));
+    checks.run_case("10_throw_through_declared_hook", 20, || throw_through_declared_hook(rt));
+
+    // The cases the player triggers, and where things stand every ten
+    // seconds.
+    let seconds = 0;
+    loop {
+        if checks.is_waiting("02_float_argument") && healed.calls.get() > 0 {
+            checks.run_case("02_float_argument", 20, || judge_heal(healed));
+        }
+        if checks.is_waiting("05_struct_by_value") && shaken.calls.get() > 0 {
+            checks.run_case("05_struct_by_value", 20, || judge_shake(shaken));
+        }
+        if seconds % 10 == 0 && checks.summary() { break; }
+        time::sleep(time::from_secs(1));
+        seconds += 1;
+    }
+}

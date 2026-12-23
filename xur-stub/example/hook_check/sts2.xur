@@ -1,0 +1,484 @@
+// Hook check, Slay the Spire 2: Godot + CoreCLR (.NET 9), native Linux.
+//
+// Hooks real methods of the game, and reports each case to
+// /tmp/hook-check-sts2.log (see report.xur). Most cases drive themselves from the
+// main menu: the script hooks a side-effect-free method of the game and calls
+// it itself. Two need the player: hover or click a menu button (a UI sound),
+// and start a run and play an attack card on an enemy. Nothing is written to
+// a save: every hook passes the call through or changes the result of a pure
+// helper only for the script's own call.
+//
+//     cargo build --release -p xur-stub
+//     # Steam > Slay the Spire 2 > Properties > Launch options:
+//     XUR_STUB_PATH=/path/to/xur/xur-stub/example/hook_check/sts2.xur \
+//         LD_PRELOAD=/path/to/xur/target/release/libxur_stub.so %command%
+//
+// The cases, and the method each one hooks (all in sts2.dll):
+//   01_instance_int_passthrough   NGame._Notification(int), called by the
+//                                 script with a number the game ignores
+//   02_float_argument             NAudioManager.PlayOneShot(string, float):
+//                                 the volume, read as an f32   [hover a button]
+//   03_object_kept_past_hook      StringHelper.Slugify(string): the string is
+//                                 kept, and read 5 s and two collections later
+//   04_return_override_restored   ScoreUtility.GetScoreForBossesSlain(int)
+//   05_struct_by_value            ArabicPluralRule.Select(decimal, int) and
+//                                 SelectCldr(decimal): a System.Decimal is the
+//                                 16-byte struct. No method takes a struct a
+//                                 script can declare otherwise: a Godot
+//                                 Vector2 or Color has no script value type.
+//   05_stack_arguments            Hook.ModifyDamage(.. 11 arguments ..), six
+//                                 of them on the stack   [attack an enemy]
+//   06_argument_rewrite           StringHelper.Radix(int)
+//   07_call_original_in_hook      ScoreUtility.GetScoreForElitesKilled(int)
+//   08_static_method              ScoreUtility.GetScoreForBossesSlain(int)
+//   09_declared_object_hook       StringHelper.Capitalize(string), through
+//                                 hooking::create_as on the compiled code
+//   10_throw_through_register_hook  ModelIdSerializationCache
+//   10_throw_through_declared_hook  .GetNetIdForCategory / .GetNetIdForEntry
+//                                   with a name that is not registered
+//                                   (both hooks resume the original, so
+//                                   the exception crosses them)
+//   10_throw_through_stack_hook   skipped: a throw under a hook that reads
+//                                 stack or struct arguments ends the game
+//   11_call_object_kept           skipped: a CoreCLR hook has no call object
+//
+// If a 10_throw case ends the game, set HOOK_CHECK_NO_THROW=1 beside
+// XUR_STUB_PATH and run again: the other cases then report.
+
+use std::cell;
+use std::decimal;
+use std::fmt;
+use std::thread;
+use std::time;
+use std::stub::coreclr;
+use std::stub::godot;
+use std::stub::hooking;
+
+use ::report::{self, expect, first};
+
+fn assembly() -> str { "sts2" }
+fn ngame() -> str { "MegaCrit.Sts2.Core.Nodes.NGame" }
+fn audio_manager() -> str { "MegaCrit.Sts2.Core.Nodes.Audio.NAudioManager" }
+fn string_helper() -> str { "MegaCrit.Sts2.Core.Helpers.StringHelper" }
+fn score_utility() -> str { "MegaCrit.Sts2.Core.Runs.ScoreUtility" }
+fn plural_rule() -> str { "MegaCrit.Sts2.Core.Localization.ArabicPluralRule" }
+fn hooks() -> str { "MegaCrit.Sts2.Core.Hooks.Hook" }
+fn id_cache() -> str { "MegaCrit.Sts2.Core.Multiplayer.Serialization.ModelIdSerializationCache" }
+
+// The compiled code of a method that has run, to hook: the method's entry is
+// a stub, and `resolve_jit_body` follows every stub to the code. None while
+// the method has not been compiled.
+fn code_of(method: coreclr::MethodPtr) -> Option<coreclr::MethodPtr> {
+    let code = method.resolve_jit_body()?;
+    if code.looks_jitted() { Some(code) } else { None }
+}
+
+// As `code_of`, for a method the script has just called.
+fn compiled(method: coreclr::MethodPtr, name: str) -> Result<coreclr::MethodPtr> {
+    match code_of(method) {
+        Some(code) => Ok(code),
+        None => Err(fmt::format("{} has no compiled code to hook", name)),
+    }
+}
+
+// The full name of an object's type. Not for a hook's callback: a method is
+// looked up by name off the hooked method's thread.
+fn type_name(rt: coreclr::Runtime, object: coreclr::ManagedObject) -> Result<str> {
+    let get_type = rt.method("System.Private.CoreLib", "System.Object", "GetType")?;
+    let to_string = rt.find_method("System.Private.CoreLib", "System.RuntimeType", "ToString", 0)?;
+    Ok(to_string.call_string(get_type.call_ptr(object)))
+}
+
+// Two full, blocking collections.
+fn collect(rt: coreclr::Runtime) -> Result<()> {
+    let collect = rt.find_method("System.Private.CoreLib", "System.GC", "Collect", 0)?;
+    collect.call();
+    collect.call();
+    Ok(())
+}
+
+// 01: an instance method with an integer argument, passed through.
+fn instance_int_passthrough(rt: coreclr::Runtime) -> Result<str> {
+    let game = rt.method(assembly(), ngame(), "get_Instance")?.call_ptr();
+    if game.is_null() { return Ok("NGame.Instance is null"); }
+    let notification = rt.method(assembly(), ngame(), "_Notification")?;
+    // A notification number no Godot or game code acts on.
+    let unused = 990099;
+    notification.call(game, unused);
+    let calls = cell::new(0);
+    let seen_this = cell::new(coreclr::null());
+    compiled(notification, "NGame._Notification")?.hook(|this: coreclr::ManagedObject, what: i32| {
+        if what == unused {
+            calls.set(calls.get() + 1);
+            seen_this.set(this);
+        }
+        None
+    });
+    notification.call(game, unused);
+    notification.call(game, unused);
+    let this = seen_this.get();
+    if this.is_null() { return Ok(fmt::format("this was null, or the hook did not run ({} calls seen)", calls.get())); }
+    Ok(first([
+        expect(calls.get(), 2),
+        expect(this.same_object(game), true),
+        expect(type_name(rt, this)?, ngame()),
+    ]))
+}
+
+// 03: an object argument kept in a cell by the hook, and used five seconds
+// and two collections later.
+fn object_kept_past_hook(rt: coreclr::Runtime) -> Result<str> {
+    let slugify = rt.method(assembly(), string_helper(), "Slugify")?;
+    let text = "Hook Check Kept Text";
+    let before = slugify.call_string(text);
+    let kept = cell::new(coreclr::null());
+    compiled(slugify, "StringHelper.Slugify")?.hook(|input: coreclr::ManagedObject| {
+        if kept.get().is_null() { kept.set(input); }
+        None
+    });
+    let during = slugify.call_string(text);
+    if kept.get().is_null() { return Ok("the hook did not run for the script's call"); }
+    time::sleep(time::from_secs(5));
+    collect(rt)?;
+    let object = kept.get();
+    Ok(first([
+        expect(during, before),
+        expect(object.read_string()?, text),
+        expect(type_name(rt, object)?, "System.String"),
+    ]))
+}
+
+// 04 and 08: a static method's result overridden, then left alone again.
+fn score_for_bosses(rt: coreclr::Runtime, checks: report::Checks) -> Result<str> {
+    let score = rt.method(assembly(), score_utility(), "GetScoreForBossesSlain")?;
+    let before = score.call(3);
+    let calls = cell::new(0);
+    let seen = cell::new(0);
+    let overriding = cell::new(false);
+    compiled(score, "ScoreUtility.GetScoreForBossesSlain")?.hook(|bosses: i32| -> Option<i32> {
+        calls.set(calls.get() + 1);
+        seen.set(bosses);
+        if overriding.get() { Some(424242) } else { None }
+    });
+    let passed_through = score.call(3);
+    checks.check("08_static_method", first([
+        expect(passed_through, before),
+        expect(calls.get(), 1),
+        expect(seen.get(), 3),
+    ]));
+    overriding.set(true);
+    let overridden = score.call(3);
+    overriding.set(false);
+    let restored = score.call(3);
+    Ok(first([expect(overridden, 424242), expect(restored, before)]))
+}
+
+// 05: a System.Decimal by value, in two registers, through a hook that reads
+// the registers and through one of a declared signature.
+fn struct_by_value(rt: coreclr::Runtime) -> Result<str> {
+    let select = rt.method(assembly(), plural_rule(), "Select")?;
+    let eleven = decimal::from_int(11);
+    let before = select.call(eleven, 6);
+    let seen = cell::new(decimal::from_int(0));
+    let seen_count = cell::new(0);
+    compiled(select, "ArabicPluralRule.Select")?.hook(|value: decimal::Decimal, words: i32| -> Option<i32> {
+        seen.set(value);
+        seen_count.set(words);
+        None
+    });
+    let during = select.call(eleven, 6);
+
+    let select_cldr = rt.method(assembly(), plural_rule(), "SelectCldr")?;
+    let before_declared = select_cldr.call(eleven);
+    let seen_declared = cell::new(decimal::from_int(0));
+    compiled(select_cldr, "ArabicPluralRule.SelectCldr")?
+        .hook_as::<fn(decimal::Decimal) -> i32>(|value| {
+            seen_declared.set(value);
+            if value.to_int().unwrap_or(0) == 12 { Some(77) } else { None }
+        })?;
+    let during_declared = select_cldr.call(eleven);
+    let overridden = select_cldr.call(decimal::from_int(12));
+    Ok(first([
+        expect(during, before),
+        expect(seen.get().to_int()?, 11),
+        expect(seen_count.get(), 6),
+        expect(during_declared, before_declared),
+        expect(seen_declared.get().to_int()?, 12),
+        expect(overridden, 77),
+    ]))
+}
+
+// 06: an argument rewritten before the method runs, seen in what it returns.
+fn argument_rewrite(rt: coreclr::Runtime) -> Result<str> {
+    let radix = rt.method(assembly(), string_helper(), "Radix")?;
+    let of_7001 = radix.call_string(7001);
+    let of_7002 = radix.call_string(7002);
+    if of_7001 == of_7002 { return Ok("Radix gives one text for 7001 and 7002: nothing to tell a rewrite by"); }
+    compiled(radix, "StringHelper.Radix")?.hook_args(|value: i32| {
+        if value == 7001 { 7002 } else { value }
+    });
+    Ok(first([
+        expect(radix.call_string(7001), of_7002),
+        expect(radix.call_string(7002), of_7002),
+        expect(radix.call_string(55), radix.call_string(55)),
+    ]))
+}
+
+// 07: the original called from inside the hook, and its result changed. The
+// hook is removed afterwards.
+fn call_original_in_hook(rt: coreclr::Runtime) -> Result<str> {
+    let score = rt.method(assembly(), score_utility(), "GetScoreForElitesKilled")?;
+    let before = score.call(4);
+    let code = compiled(score, "ScoreUtility.GetScoreForElitesKilled")?;
+    let original = cell::new(None);
+    let hook = hooking::create(code.address(), |elites: i32| -> Option<i32> {
+        match original.get() {
+            Some(run) => Some(run.call(elites) + 1000),
+            None => None,
+        }
+    })?;
+    original.set(Some(hook.original_fn::<fn(i32) -> i32>()));
+    hook.apply()?;
+    let during = score.call(4);
+    hook.remove()?;
+    let after = score.call(4);
+    Ok(first([expect(during, before + 1000), expect(after, before)]))
+}
+
+// 09: a hook of a declared signature on a method's compiled code, taking and
+// returning an object.
+fn declared_object_hook(rt: coreclr::Runtime) -> Result<str> {
+    let capitalize = rt.method(assembly(), string_helper(), "Capitalize")?;
+    let text = "hook check";
+    let before = capitalize.call_string(text);
+    let code = compiled(capitalize, "StringHelper.Capitalize")?;
+    let kept = cell::new(coreclr::null());
+    let hook = hooking::create_as::<fn(coreclr::ManagedObject) -> coreclr::ManagedObject>(
+        code.address(),
+        |input| { kept.set(input); None },
+    )?;
+    hook.apply()?;
+    let during = capitalize.call_string(text);
+    hook.remove()?;
+    let after = capitalize.call_string(text);
+    if kept.get().is_null() { return Ok("the hook did not run for the script's call"); }
+    Ok(first([
+        expect(during, before),
+        expect(kept.get().read_string()?, text),
+        expect(after, before),
+    ]))
+}
+
+// 10: a hooked method that throws. `lookup` throws for a name that is not
+// registered; the exception has to come out of the hooked call as it does out
+// of the method itself, and the game has to keep running. A call that throws
+// raises in the script and ends its thread, so each call is made on a thread
+// of its own that notes how far it got.
+fn throw_through_hook(checks: report::Checks, case: str, lookup: coreclr::MethodPtr, install: fn(coreclr::MethodPtr) -> Result<()>) {
+    if !checks.is_waiting(case) { return; }
+    let no_such_name = "hook-check-no-such-name";
+    let stage = cell::new("calling");
+    thread::spawn(|| { lookup.call(no_such_name); stage.set("returned"); });
+    time::sleep(time::from_secs(1));
+    if stage.get() == "returned" {
+        checks.skip(case, "the method does not throw for an unknown name");
+        return;
+    }
+    let code = match code_of(lookup) {
+        Some(code) => code,
+        None => { checks.fail(case, "no compiled code to hook"); return; }
+    };
+    let installing = cell::new("installing the hook raised: see /tmp/xur-stub.log");
+    thread::spawn(|| {
+        match install(code) {
+            Ok(()) => installing.set("installed"),
+            Err(error) => installing.set(fmt::format("hook failed: {}", error)),
+        }
+    });
+    time::sleep(time::from_secs(1));
+    if installing.get() != "installed" { checks.fail(case, installing.get()); return; }
+    report::say(fmt::format("{}: calling a hooked method that throws; if the log ends here, the throw ended the game", case));
+    let hooked_stage = cell::new("calling");
+    thread::spawn(|| { lookup.call(no_such_name); hooked_stage.set("returned"); });
+    time::sleep(time::from_secs(2));
+    // Still running: the exception came out of the call and was raised in
+    // the calling thread.
+    checks.check(case, expect(hooked_stage.get(), "calling"));
+}
+
+// 02: a float argument, read as an f32, on a method the game calls for its UI
+// sounds. The hook is installed on the game's main thread, once the method
+// has been compiled, and again when the runtime compiles it anew. It only
+// keeps what it was called with; `judge_play_one_shot` looks at that from the
+// script's own thread.
+struct Played {
+    this: cell::Cell<coreclr::ManagedObject>
+    path: cell::Cell<coreclr::ManagedObject>
+    volume: cell::Cell<f32>
+    calls: cell::Cell<i64>
+    hooked_at: cell::Cell<i64>
+}
+
+fn watch_play_one_shot(rt: coreclr::Runtime, checks: report::Checks, played: Played) {
+    let play = match rt.find_method(assembly(), audio_manager(), "PlayOneShot", 2) {
+        Ok(play) => play,
+        Err(error) => { checks.fail("02_float_argument", fmt::format("PlayOneShot not found: {}", error)); return; }
+    };
+    let code = match code_of(play) { Some(code) => code, None => return };
+    if code.address() == played.hooked_at.get() { return; }
+    played.hooked_at.set(code.address());
+    godot::dispatch(|| {
+        code.hook(|this: coreclr::ManagedObject, path: coreclr::ManagedObject, volume: f32| {
+            if played.calls.get() == 0 {
+                played.this.set(this);
+                played.path.set(path);
+                played.volume.set(volume);
+            }
+            played.calls.set(played.calls.get() + 1);
+            None
+        });
+    });
+}
+
+fn judge_play_one_shot(rt: coreclr::Runtime, played: Played) -> Result<str> {
+    let name = played.path.get().read_string()?;
+    let volume = played.volume.get();
+    report::say(fmt::format("02_float_argument: PlayOneShot(\"{}\", {})", name, volume));
+    Ok(first([
+        expect(type_name(rt, played.this.get())?, audio_manager()),
+        if volume >= 0.0 && volume <= 4.0 { "" } else { fmt::format("volume {} is not a volume", volume) },
+        if name.contains("/") { "" } else { fmt::format("path {} is not a sound path", name) },
+    ]))
+}
+
+// 05: arguments on the stack. ModifyDamage takes four objects and a decimal
+// in the registers, and three integers and three references on the stack.
+fn watch_modify_damage(rt: coreclr::Runtime, checks: report::Checks, hooked_at: cell::Cell<i64>) {
+    let modify = match rt.method(assembly(), hooks(), "ModifyDamage") {
+        Ok(modify) => modify,
+        Err(error) => { checks.fail("05_stack_arguments", fmt::format("ModifyDamage not found: {}", error)); return; }
+    };
+    let code = match code_of(modify) { Some(code) => code, None => return };
+    if code.address() == hooked_at.get() { return; }
+    hooked_at.set(code.address());
+    godot::dispatch(|| {
+        code.hook(|run_state, combat_state, target, dealer, damage: decimal::Decimal, props: i32,
+                   card_source, card_play, hook_type: i32, preview_mode: i32, modifiers|
+                   -> Option<decimal::Decimal> {
+            if checks.is_waiting("05_stack_arguments") {
+                let amount = damage.to_float().unwrap_or(-1.0);
+                report::say(fmt::format(
+                    "05_stack_arguments: ModifyDamage(damage {}, props {}, hook type {}, preview mode {})",
+                    damage, props, hook_type, preview_mode));
+                checks.check("05_stack_arguments", first([
+                    if amount >= 0.0 && amount <= 100000.0 { "" } else { fmt::format("damage {} is not a damage amount", damage) },
+                    if props >= 0 && props < 128 { "" } else { fmt::format("props {} is not a ValueProp", props) },
+                    if [0, 2, 4, 8, 14].contains(hook_type) { "" } else { fmt::format("hook type {} is not a ModifyDamageHookType", hook_type) },
+                    if preview_mode >= 0 && preview_mode <= 3 { "" } else { fmt::format("preview mode {} is not a CardPreviewMode", preview_mode) },
+                    if modifiers == 0 { "the out parameter is null" } else { "" },
+                ]));
+            }
+            None
+        });
+    });
+}
+
+fn ctor() {
+    // A pump on the game's main thread, from the main menu on.
+    godot::hook_scene_tree();
+}
+
+fn stub_main() {
+    let checks = report::start("sts2");
+    let by_itself = "runs by itself at the main menu";
+    checks.wait("01_instance_int_passthrough", by_itself);
+    checks.wait("02_float_argument", "hover or click a button in the main menu (a UI sound)");
+    checks.wait("03_object_kept_past_hook", by_itself);
+    checks.wait("04_return_override_restored", by_itself);
+    checks.wait("05_struct_by_value", by_itself);
+    checks.wait("05_stack_arguments", "start a run and play an attack card on an enemy");
+    checks.wait("06_argument_rewrite", by_itself);
+    checks.wait("07_call_original_in_hook", by_itself);
+    checks.wait("08_static_method", by_itself);
+    checks.wait("09_declared_object_hook", by_itself);
+    checks.wait("10_throw_through_register_hook", by_itself);
+    checks.wait("10_throw_through_declared_hook", by_itself);
+    checks.wait("10_throw_through_stack_hook", by_itself);
+    checks.skip("10_throw_through_stack_hook", report::throw_ends_the_game());
+    checks.wait("11_call_object_kept", by_itself);
+    checks.skip("11_call_object_kept", "a CoreCLR hook has no call object to keep");
+
+    let rt = match godot::init(9) {
+        Ok(rt) => rt,
+        Err(error) => {
+            report::say(fmt::format("hook_check sts2: no CoreCLR runtime: {}", error));
+            return;
+        }
+    };
+    // The game is up once its root node exists; give its start-up a moment
+    // more to register what the cases look up.
+    let waited = 0;
+    while waited < 120 {
+        let up = match rt.method(assembly(), ngame(), "get_Instance") {
+            Ok(get_instance) => !get_instance.call_ptr().is_null(),
+            Err(_) => false,
+        };
+        if up { break; }
+        time::sleep(time::from_secs(1));
+        waited += 1;
+    }
+    time::sleep(time::from_secs(8));
+    report::say("hook_check sts2: the game is up, running the cases");
+
+    checks.run_case("01_instance_int_passthrough", 20, || instance_int_passthrough(rt));
+    checks.run_case("03_object_kept_past_hook", 30, || object_kept_past_hook(rt));
+    checks.run_case("04_return_override_restored", 20, || score_for_bosses(rt, checks));
+    checks.fail("08_static_method", "its case did not get as far as the passthrough");
+    checks.run_case("05_struct_by_value", 20, || struct_by_value(rt));
+    checks.run_case("06_argument_rewrite", 20, || argument_rewrite(rt));
+    checks.run_case("07_call_original_in_hook", 20, || call_original_in_hook(rt));
+    checks.run_case("09_declared_object_hook", 20, || declared_object_hook(rt));
+
+    // 10: last of the cases that drive themselves, since a throw the hook
+    // does not survive ends the game.
+    if report::throws_are_left_out() {
+        checks.skip("10_throw_through_register_hook", report::left_out());
+        checks.skip("10_throw_through_declared_hook", report::left_out());
+    }
+    match rt.method(assembly(), id_cache(), "GetNetIdForCategory") {
+        Ok(lookup) => throw_through_hook(checks, "10_throw_through_register_hook", lookup, |code| {
+            code.hook(|name: coreclr::ManagedObject| -> Option<i32> { None });
+            Ok(())
+        }),
+        Err(error) => checks.fail("10_throw_through_register_hook", fmt::format("{}", error)),
+    }
+    match rt.method(assembly(), id_cache(), "GetNetIdForEntry") {
+        Ok(lookup) => throw_through_hook(checks, "10_throw_through_declared_hook", lookup, |code| {
+            code.hook_as::<fn(coreclr::ManagedObject) -> i32>(|name| None)?;
+            Ok(())
+        }),
+        Err(error) => checks.fail("10_throw_through_declared_hook", fmt::format("{}", error)),
+    }
+
+    // The cases the player triggers: keep their hooks on the methods' current
+    // code, and say where things stand every ten seconds.
+    let played = Played {
+        this: cell::new(coreclr::null()), path: cell::new(coreclr::null()),
+        volume: cell::new(0.0), calls: cell::new(0), hooked_at: cell::new(0),
+    };
+    let damage_hooked_at = cell::new(0);
+    let seconds = 0;
+    loop {
+        if checks.is_waiting("02_float_argument") {
+            if played.calls.get() > 0 {
+                checks.run_case("02_float_argument", 20, || judge_play_one_shot(rt, played));
+            } else {
+                watch_play_one_shot(rt, checks, played);
+            }
+        }
+        if checks.is_waiting("05_stack_arguments") { watch_modify_damage(rt, checks, damage_hooked_at); }
+        if seconds % 10 == 0 && checks.summary() { break; }
+        time::sleep(time::from_secs(1));
+        seconds += 1;
+    }
+}
