@@ -422,8 +422,17 @@ a pointer field). Never aim it at a field that holds an object reference:
 the collector tracks every such field, is not told of a raw write, and a
 collection after one corrupts the heap. A reference field is written
 through the runtime, by
-.BR write_object() ,
-which this version does not have yet.
+.BR write_object() .
+.TP
+.B write_object(offset: i64, other: Object) -> Result<(), Error>
+Store a reference to
+.I other
+(null for a null object) in the reference field at the given byte offset.
+The runtime makes the store, so the collector is told of the new reference.
+The offset has to be that of a field (or an array element) that holds an
+object reference of a type
+.I other
+fits: neither is checked. An error for a null object or a negative offset.
 .TP
 .B write_u8(offset: i64, value: i64) -> Result<(), Error>
 Write one byte at the given byte offset;
@@ -609,6 +618,7 @@ not something to keep.
 A read or a write at an offset is made while the runtime holds the object
 in place.
 .BR deref() ,
+.BR write_object() ,
 .B enumerate()
 and
 .B same_object()

@@ -8,15 +8,18 @@
 //! - a read or a write of a value field is made while the runtime holds the
 //!   object in place ([`with_address`]);
 //! - a reference field is read, and what it names rooted, inside the
-//!   runtime ([`object_at_offset`]);
+//!   runtime ([`object_at_offset`]), and written there too, so the collector
+//!   is told of the new reference ([`write_object_at_offset`]);
 //! - a collection is walked inside the runtime, each element rooted as it is
 //!   produced ([`elements`]);
 //! - two handles are compared inside the runtime ([`same_object`]).
 
 use std::sync::Arc;
 
-use super::Error;
+use hao_runtime::ObjectHandle;
+
 use super::rooted::Rooted;
+use super::{Error, RUNTIME};
 
 /// The most elements [`elements`] roots: each is a GC handle of its own.
 pub(crate) const MAX_ELEMENTS: usize = 1_000_000;
@@ -52,6 +55,27 @@ pub(crate) fn object_at_offset(rooted: &Rooted, offset: i64) -> Result<Option<Ar
     // the eight bytes there were just seen to be readable.
     let handle = unsafe { rooted.handle().read_object_field(field) }?;
     Ok(Rooted::from_handle(handle))
+}
+
+/// Stores `value` (`None` for `null`) in the reference field at `offset` of
+/// `rooted`'s object, as the runtime stores a reference: the collector is
+/// told of it.
+pub(crate) fn write_object_at_offset(
+    rooted: &Rooted,
+    offset: i64,
+    value: Option<&Arc<Rooted>>,
+) -> Result<(), Error> {
+    let field = field_offset(offset)?;
+    let runtime = RUNTIME.get().ok_or(Error::NotInitialized)?;
+    // As for a read: the store itself is unchecked.
+    with_address(rooted, |base| super::deref_at(base, offset).map(drop))?;
+    // SAFETY: 0 is the handle for `null`, which owns nothing.
+    let null = unsafe { ObjectHandle::from_raw(runtime, 0) };
+    let value = value.map_or(&null, |value| value.handle());
+    // SAFETY: the script vouches that a reference field is at the offset
+    // and that its type takes the object stored.
+    unsafe { rooted.handle().write_object_field(field, value) }?;
+    Ok(())
 }
 
 /// The elements of the managed `IEnumerable` in `rooted`, the first

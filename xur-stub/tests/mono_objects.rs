@@ -624,6 +624,36 @@ fn main() -> str {
 }
 
 #[test]
+fn a_reference_is_stored_in_a_reference_field() {
+    let Some(_runtime) = runtime() else { return };
+    let _guard = one_at_a_time();
+    let vm = load(
+        r#"
+fn main() -> str {
+    let first = ops("Text").call_ptr();
+    let array = ops("ArrayOf").call_ptr(first);
+    collect();
+    // An object[]'s elements start 32 bytes in. An old array is given a
+    // young string: the store has to tell the collector of it.
+    array.write_object(40, ops("Text").call_ptr()).unwrap();
+    collect();
+    collect();
+    let second = array.deref(40);
+    assert::is_true(!second.same_object(first));
+    assert::is_true(array.deref(32).same_object(first));
+    assert::is_true(ops("TextOf").call_string(second) == "item-7");
+    array.write_object(32, mono::null()).unwrap();
+    assert::is_true(array.deref(32).is_null());
+    assert::is_true(mono::null().write_object(32, first).is_err());
+    assert::is_true(array.write_object(-8, first).is_err());
+    ops("TextOf").call_string(array.deref(40))
+}
+"#,
+    );
+    assert_eq!(text(run_main(&vm)), "item-7");
+}
+
+#[test]
 fn a_float_is_passed_or_returned_beside_an_object() {
     let Some(_runtime) = runtime() else { return };
     let _guard = one_at_a_time();

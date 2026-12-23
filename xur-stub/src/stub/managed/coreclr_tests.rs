@@ -846,6 +846,42 @@ fn main() -> fn() -> i64 {
 }
 
 #[test]
+fn a_reference_is_stored_in_a_reference_field() {
+    let Some(_runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    let vm = load(&script(
+        r#"
+fn main() -> str {
+    let first = ops("Text").call_ptr();
+    let array = ops("ArrayOf").call_ptr(first);
+    collect();
+    // An old array is given a young string: the store has to tell the
+    // collector, or the next young collection frees the string.
+    array.write_object(24, ops("Text").call_ptr()).unwrap();
+    collect();
+    collect();
+    let second = array.deref(24);
+    assert::is_true(!second.same_object(first));
+    assert::is_true(array.deref(16).same_object(first));
+    assert::is_true(ops("TextOf").call_string(second) == "item-7");
+    // Null is stored as a null reference.
+    array.write_object(16, coreclr::null()).unwrap();
+    assert::is_true(array.deref(16).is_null());
+    assert::is_true(array.read_i64(16).unwrap() == 0);
+    // A null object has no field, and neither has a negative offset.
+    assert::is_true(coreclr::null().write_object(16, first).is_err());
+    assert::is_true(array.write_object(-8, first).is_err());
+    ops("TextOf").call_string(array.deref(24))
+}
+"#,
+    ));
+    assert_eq!(run_main_text(&vm), "item-7");
+}
+
+#[test]
 fn a_float_is_passed_or_returned_beside_an_object() {
     let Some(_runtime) = runtime() else {
         eprintln!("skipping: .NET is not installed");

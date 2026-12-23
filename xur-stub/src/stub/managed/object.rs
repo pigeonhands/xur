@@ -177,7 +177,7 @@ pub(crate) fn register_object_functions<O: ObjectValue>(m: &mut ModuleBuilder<'_
 
 /// Registers the methods every frontend's object has: `address`, `is_null`,
 /// `non_null`, `same_object`, the reads and writes at an offset,
-/// `read_string` and `read_bytes`.
+/// `write_object`, `read_string` and `read_bytes`.
 pub(crate) fn register_object<O: ObjectValue>(ty: &mut TypeBuilder<'_, O>) {
     // Where the object is right now: an identity to compare or log. The
     // collector can move the object, so the address is not one to keep.
@@ -256,10 +256,18 @@ pub(crate) fn register_object<O: ObjectValue>(ty: &mut TypeBuilder<'_, O>) {
             write(o, |base| super::write_i64_at(base, offset, value))
         },
     )
-    // `write_object(offset, other)`, the write of a reference field, belongs
-    // here and is not registered: a reference has to be stored by the
-    // runtime, which tells the collector of it. A raw write of the other
-    // object's address (what `write_i64` would do) is not one.
+    // Stores a reference (or null) in a reference field. The runtime makes
+    // the store, which tells the collector of the new reference; a raw
+    // write of the other object's address (what `write_i64` would do)
+    // doesn't.
+    .named_method(
+        "write_object",
+        &["offset", "other"],
+        |o: &O, offset: i64, other: O| -> Result<(), Error> {
+            release::free_pending_here();
+            access::write_object_at_offset(non_null(o)?, offset, other.rooted())
+        },
+    )
     .named_method(
         "write_u8",
         &["offset", "value"],
