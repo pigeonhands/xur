@@ -11,7 +11,9 @@
 use std::ffi::c_void;
 
 use hao_il2cpp_runtime::{self as rt, Il2Cpp, element};
-use hooking::native::{CallConv, DataModel, Signature, Struct, Type};
+use hooking::native::{CallConv, Signature, Type};
+#[cfg(test)]
+use hooking::native::{DataModel, Struct};
 
 /// What a hook callback sees a value of a managed type as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,7 +157,7 @@ impl MethodDescription {
                 let name = method.parameter_name(index);
                 // SAFETY: `index` is below the method's parameter count.
                 let parameter = unsafe { (api.il2cpp_method_get_param)(method.as_ptr(), index) };
-                let ty = managed_type(il2cpp, parameter, 0)
+                let ty = managed_type(il2cpp, parameter)
                     .map_err(|why| format!("parameter `{name}`: {why}"))?;
                 Ok((name, ty))
             })
@@ -163,7 +165,7 @@ impl MethodDescription {
         // SAFETY: the method is one the runtime gave.
         let returned = unsafe { (api.il2cpp_method_get_return_type)(method.as_ptr()) };
         let return_type =
-            managed_type(il2cpp, returned, 0).map_err(|why| format!("return type: {why}"))?;
+            managed_type(il2cpp, returned).map_err(|why| format!("return type: {why}"))?;
         Ok(Self {
             signature: method.signature(),
             is_instance: method.is_instance(),
@@ -173,28 +175,12 @@ impl MethodDescription {
     }
 }
 
-/// How deep value types may nest before a type is given up on.
-const MAX_NESTING: u32 = 16;
-
-/// An object's header, which the field offsets of a value type count from.
-const OBJECT_HEADER_SIZE: usize = 2 * std::mem::size_of::<usize>();
-
-/// `FIELD_ATTRIBUTE_STATIC` in a field's flags.
-const FIELD_STATIC: i32 = 0x0010;
-
-/// The type of `il2cpp_type` (an `Il2CppType*`), a value type's layout read
-/// from its class.
-fn managed_type(
-    il2cpp: &Il2Cpp,
-    il2cpp_type: *mut c_void,
-    nesting: u32,
-) -> Result<ManagedType, String> {
+/// The type of `il2cpp_type` (an `Il2CppType*`). A value type's C type is
+/// the layout the runtime's own description of its class gives.
+fn managed_type(il2cpp: &Il2Cpp, il2cpp_type: *mut c_void) -> Result<ManagedType, String> {
     let api = il2cpp.api();
     if il2cpp_type.is_null() {
         return Err("it has no type".to_owned());
-    }
-    if nesting > MAX_NESTING {
-        return Err("its value types nest too deep".to_owned());
     }
     // SAFETY (each call): `il2cpp_type` is a type the runtime gave, and the
     // class of a type is asked of the runtime before it is used.
@@ -204,65 +190,31 @@ fn managed_type(
             (api.il2cpp_type_is_byref)(il2cpp_type),
         )
     };
-    let value_class = || {
+    let is_value_type = || {
         // SAFETY: as above.
         let class = unsafe { (api.il2cpp_class_from_type)(il2cpp_type) };
         // SAFETY: the class is checked for null before it is asked about.
-        let is_value_type = !class.is_null()
-            && (element == element::VALUETYPE || unsafe { (api.il2cpp_class_is_valuetype)(class) });
-        is_value_type.then_some(class)
+        !class.is_null()
+            && (element == element::VALUETYPE || unsafe { (api.il2cpp_class_is_valuetype)(class) })
     };
     let value_layout = match element {
-        element::VALUETYPE | element::GENERICINST if !by_reference => match value_class() {
-            Some(class) => Some(value_layout(il2cpp, class, nesting)?),
-            None => None,
-        },
+        element::VALUETYPE | element::GENERICINST if !by_reference && is_value_type() => {
+            // SAFETY: `il2cpp_type` is a type the runtime gave.
+            Some(unsafe { il2cpp.native_type(il2cpp_type) }.map_err(|e| e.to_string())?)
+        }
         _ => None,
     };
     ManagedType::of_element(element, by_reference, value_layout)
 }
 
-/// The C type of the value type `class`: its underlying integer for an enum,
-/// else a struct of its instance fields.
-fn value_layout(il2cpp: &Il2Cpp, class: *mut c_void, nesting: u32) -> Result<Type, String> {
-    let api = il2cpp.api();
-    // SAFETY (each call below): `class` is a non-null class of the runtime,
-    // and each field one its iterator gave.
-    if unsafe { (api.il2cpp_class_is_enum)(class) } {
-        let underlying = unsafe { (api.il2cpp_class_enum_basetype)(class) };
-        return managed_type(il2cpp, underlying, nesting + 1).map(|ty| ty.native);
-    }
-    let mut fields = Vec::new();
-    let mut iterator: *mut c_void = std::ptr::null_mut();
-    loop {
-        let field = unsafe { (api.il2cpp_class_get_fields)(class, &mut iterator) };
-        if field.is_null() {
-            break;
-        }
-        if unsafe { (api.il2cpp_field_get_flags)(field) } & FIELD_STATIC != 0 {
-            continue;
-        }
-        let offset = unsafe { (api.il2cpp_field_get_offset)(field) }
-            .checked_sub(OBJECT_HEADER_SIZE)
-            .ok_or("a field of a value type lies inside the object header")?;
-        let field_type = unsafe { (api.il2cpp_field_get_type)(field) };
-        fields.push((
-            offset,
-            managed_type(il2cpp, field_type, nesting + 1)?.native,
-        ));
-    }
-    let mut alignment = 0u32;
-    let size = unsafe { (api.il2cpp_class_value_size)(class, &mut alignment) };
-    let size = usize::try_from(size).map_err(|_| "a value type of negative size")?;
-    Ok(Type::Struct(struct_of(&fields, size)))
-}
-
-/// A struct of `fields` (offset and type each) that is `size` bytes long.
+/// A struct of `fields` (offset and type each) that is `size` bytes long,
+/// for a test to describe a value type with.
 ///
 /// A managed struct declared larger than its fields (an explicit size, or no
 /// fields at all) is compiled to a union with a byte array of that size,
 /// which the bytes added here stand for: one in each eight bytes, as that is
 /// what the calling conventions classify by.
+#[cfg(test)]
 pub(super) fn struct_of(fields: &[(usize, Type)], size: usize) -> Struct {
     let build = |padded: bool| {
         let mut builder = Struct::builder();
