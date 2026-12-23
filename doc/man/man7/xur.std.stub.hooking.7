@@ -418,6 +418,18 @@ Raises on a missing/invalid turbofish. The trampoline lives in the stub's
 static hook arena, so the returned caller stays valid even after the
 .B Hook
 is dropped.
+.IP
+The caller jumps straight to the code. When the hooked function is a compiled
+\&.NET or Mono method, call it from the hook's own callback only, where the
+thread is one the runtime takes for running managed code. From a thread of the
+script use the method's
+.B MethodPtr
+(see
+.BR xur.std.stub.mono (7)
+and
+.BR xur.std.stub.coreclr (7)):
+Mono does not wait for such a thread when it collects, and a method called
+straight from it can find its objects moved.
 .TP
 .B original_builder() -> Result<Builder, HookError>
 A dynamic

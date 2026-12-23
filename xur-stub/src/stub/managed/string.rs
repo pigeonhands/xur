@@ -73,11 +73,12 @@ pub(crate) fn rooted_string(text: &str) -> Result<Arc<Rooted>, Error> {
             Rooted::from_handle(handle)
         }
         Backend::Mono => {
-            let string = runtime.new_managed_string(text)?;
-            // SAFETY: the runtime just returned the string's address to this
-            // thread, which it attached and which has held the address in a
-            // local since: the collector neither moves nor frees it.
-            unsafe { Rooted::from_address(string.addr()) }?
+            super::held_addresses::with_addresses_held(runtime, || {
+                let string = runtime.new_managed_string(text)?;
+                // SAFETY: the runtime just returned the string's address, and
+                // the collector waits for this thread until it is rooted.
+                unsafe { Rooted::from_address(string.addr()) }
+            })??
         }
     };
     rooted.ok_or_else(|| Error::Clr("the runtime made no string".to_owned()))

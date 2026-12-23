@@ -199,34 +199,32 @@ impl Arguments {
         if runtime.backend() != Backend::Mono {
             return None;
         }
-        runtime.attach_thread();
-        // The addresses stay in locals of this thread, which the runtime
-        // has attached, from here to the call: the collector neither moves
-        // nor frees what they name.
-        let slots: Result<Vec<Slot>, RuntimeError> = self
-            .arguments
-            .iter()
-            .map(|argument| match argument {
-                Argument::Integer(slot) => Ok(Slot::Integer(*slot)),
-                Argument::Object(rooted) => rooted
-                    .address()
-                    .map(Slot::Object)
-                    .map_err(|error| RuntimeError::new(format!("call arg: {error}"))),
-            })
-            .collect();
-        let slots = match slots {
-            Ok(slots) => slots,
-            Err(error) => return Some(Err(error.into())),
-        };
+        // Looked up before any address is held: it can wait for a thread
+        // that looks another method up.
+        let plan = invoke_route::plan(runtime, method)?;
         let last = match trailing {
             TrailingFloat::None => LastFloat::None,
             TrailingFloat::Float32(value) => LastFloat::Float32(value),
             TrailingFloat::Float64(value) => LastFloat::Float64(value),
         };
-        // SAFETY: the caller's contract; the object slots were read just
-        // above on this attached thread.
-        unsafe { invoke_route::call(runtime, method, &slots, last, result_kind) }
-            .map(|result| result.map_err(call_error))
+        let called = super::held_addresses::with_addresses_held(runtime, || {
+            let slots = self
+                .arguments
+                .iter()
+                .map(|argument| match argument {
+                    Argument::Integer(slot) => Ok(Slot::Integer(*slot)),
+                    Argument::Object(rooted) => rooted
+                        .address()
+                        .map(Slot::Object)
+                        .map_err(|error| RuntimeError::new(format!("call arg: {error}"))),
+                })
+                .collect::<Result<Vec<Slot>, RuntimeError>>()?;
+            // SAFETY: the caller's contract; the object slots were read just
+            // above, and nothing moves what they name.
+            unsafe { invoke_route::invoke(runtime, method, &plan, &slots, last, result_kind) }
+                .map_err(call_error)
+        });
+        Some(called.map_err(call_error).and_then(|result| result))
     }
 
     fn push_integer(&mut self, slot: u64) {

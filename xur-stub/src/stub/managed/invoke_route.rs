@@ -8,7 +8,8 @@
 //! the method's metadata says how its arguments are passed:
 //!
 //! - a reference is passed as the object's address,
-//! - an integer, a boolean, an enum or a pointer as the bytes of its type,
+//! - a `ref` or a pointer as the address it is,
+//! - an integer, a boolean or an enum as the bytes of its type,
 //! - a float only as the call's trailing float.
 //!
 //! A method with a struct by value, or whose metadata can't be read, has no
@@ -23,7 +24,7 @@ use hao_runtime::{
 };
 use hooking::native::{DataModel, Type};
 
-use crate::stub::native_hook::metadata::{self, ManagedMethod, ManagedShape};
+use crate::stub::native_hook::metadata::{self, ManagedMethod, ManagedShape, PassedToInvoke};
 
 /// One argument of the call: an integer slot, or an object's address.
 #[derive(Clone, Copy)]
@@ -41,14 +42,14 @@ pub(super) enum LastFloat {
 }
 
 /// How one method is invoked.
-struct Plan {
+pub(super) struct Plan {
     handle: MethodHandle,
     shape: ManagedShape,
 }
 
 /// The plan for `method`, made once: `None` when its calls have to go
 /// straight to its code, which is logged the first time.
-fn plan(runtime: &Runtime, method: &'static ManagedMethod) -> Option<Arc<Plan>> {
+pub(super) fn plan(runtime: &Runtime, method: &'static ManagedMethod) -> Option<Arc<Plan>> {
     type Plans = HashMap<&'static ManagedMethod, Option<Arc<Plan>>>;
     static PLANS: Mutex<Option<Plans>> = Mutex::new(None);
     let mut plans = xur_runtime::lock(&PLANS);
@@ -73,6 +74,12 @@ fn make_plan(runtime: &Runtime, method: &'static ManagedMethod) -> Result<Plan, 
     let is_struct = |ty: &Type| matches!(ty, Type::Struct(_));
     if shape.signature.args().iter().any(is_struct) || is_struct(shape.signature.ret()) {
         return Err("it takes or returns a struct by value".to_owned());
+    }
+    if shape
+        .passed_to_invoke
+        .contains(&PassedToInvoke::Unsupported)
+    {
+        return Err("it takes a function pointer or a value of a type parameter".to_owned());
     }
     let count = i32::try_from(shape.references.len()).map_err(|e| e.to_string())?;
     let handle = runtime
@@ -103,32 +110,16 @@ fn integer_bytes(ty: &Type, slot: u64) -> Option<([u8; 8], usize)> {
     Some((slot.to_le_bytes(), size))
 }
 
-/// Calls `method` through the runtime's invoke with `slots` and then
-/// `last`, reading its result as `result_kind`. `None` when the method has
-/// no plan, and the call is the caller's to make another way.
+/// Calls `method` through the runtime's invoke, as `plan` says, with `slots`
+/// and then `last`, reading its result as `result_kind`.
 ///
 /// # Safety
-/// `runtime` is Mono, attached to this thread; each object slot is the
-/// address of a live object, held in a local of this thread since it was
-/// read; and the script vouches that the arguments are the method's.
-pub(super) unsafe fn call(
-    runtime: &Runtime,
-    method: &'static ManagedMethod,
-    slots: &[Slot],
-    last: LastFloat,
-    result_kind: HandleCallResultKind,
-) -> Option<Result<HandleCallResult, hao_runtime::Error>> {
-    if runtime.backend() != Backend::Mono {
-        return None;
-    }
-    let plan = plan(runtime, method)?;
-    // SAFETY: the caller's contract.
-    Some(unsafe { invoke(runtime, method, &plan, slots, last, result_kind) })
-}
-
-/// # Safety
-/// As for [`call`].
-unsafe fn invoke(
+/// `runtime` is Mono, and the caller runs [`with_addresses_held`]; each
+/// object slot is the address of a live object, read since that began; and
+/// the script vouches that the arguments are the method's.
+///
+/// [`with_addresses_held`]: super::held_addresses::with_addresses_held
+pub(super) unsafe fn invoke(
     runtime: &Runtime,
     method: &ManagedMethod,
     plan: &Plan,
@@ -159,6 +150,12 @@ unsafe fn invoke(
         let ty = &shape.signature.args()[first + index];
         let value = match (slots.get(first + index), is_reference) {
             (Some(_), true) => None,
+            // A `ref` or a pointer is the address the invoke takes.
+            (Some(Slot::Integer(_)), false)
+                if shape.passed_to_invoke[index] == PassedToInvoke::AsItself =>
+            {
+                None
+            }
             (Some(Slot::Integer(slot)), false) => Some(integer_bytes(ty, *slot).ok_or_else(|| {
                 refused(format!(
                     "argument {index} of `{method}` is a float: only the last argument can be one \

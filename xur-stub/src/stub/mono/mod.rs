@@ -482,30 +482,29 @@ fn invoke_on(
     let count =
         i32::try_from(args.len()).map_err(|_| Error::Clr("too many arguments".to_string()))?;
     managed::release::free_pending_here();
-    // The addresses stay in locals of this thread, which the runtime
-    // attaches, from here to the call: the collector neither moves nor frees
-    // what they name.
-    let this = rooted.address()?;
-    let packed = args
-        .iter()
-        .map(|argument| {
-            Ok(match argument {
-                InvokeArgument::Bool(flag) => InvokeArg::Bool(*flag),
-                InvokeArgument::I32(integer) => InvokeArg::I32(*integer),
-                InvokeArgument::F32(float) => InvokeArg::F32(*float),
-                InvokeArgument::Object(object) => {
-                    InvokeArg::Object(managed::rooted::address_of(object.as_ref())?)
-                }
+    managed::held_addresses::with_addresses_held(rt, || {
+        let this = rooted.address()?;
+        let packed = args
+            .iter()
+            .map(|argument| {
+                Ok(match argument {
+                    InvokeArgument::Bool(flag) => InvokeArg::Bool(*flag),
+                    InvokeArgument::I32(integer) => InvokeArg::I32(*integer),
+                    InvokeArgument::F32(float) => InvokeArg::F32(*float),
+                    InvokeArgument::Object(object) => {
+                        InvokeArg::Object(managed::rooted::address_of(object.as_ref())?)
+                    }
+                })
             })
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
-    // SAFETY: `this` is the address of the live object the handle roots.
-    let handle = unsafe { rt.object_method(this, method, count) }.map_err(Error::from)?;
-    // SAFETY: `handle` is a method of the object's class taking `args.len()`
-    // parameters, resolved just above; the script vouches that `args` are of
-    // the parameters' types, and each object argument is one a handle roots.
-    let result = unsafe { rt.invoke_method(handle, this, &packed) }.map_err(Error::from)?;
-    // SAFETY: the runtime just returned the result's address to this
-    // attached thread, which has held it in a local since.
-    unsafe { managed::object::at_address(result) }
+            .collect::<Result<Vec<_>, Error>>()?;
+        // SAFETY: `this` is the address of the live object the handle roots.
+        let handle = unsafe { rt.object_method(this, method, count) }.map_err(Error::from)?;
+        // SAFETY: `handle` is a method of the object's class taking `args.len()`
+        // parameters, resolved just above; the script vouches that `args` are of
+        // the parameters' types, and each object argument is one a handle roots.
+        let result = unsafe { rt.invoke_method(handle, this, &packed) }.map_err(Error::from)?;
+        // SAFETY: the runtime just returned the result's address, and the
+        // collector waits for this thread until it is rooted.
+        unsafe { managed::object::at_address(result) }
+    })?
 }
