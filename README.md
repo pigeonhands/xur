@@ -470,6 +470,7 @@ There are complete programs in [`example/`](example):
 | [`re/dotnet/new.xur`](example/re/dotnet/new.xur) | creating a .NET assembly from scratch |
 | [`re/dotnet/constants.xur`](example/re/dotnet/constants.xur) | constants of fields, parameters and properties, and declared accessibility |
 | [`re/dotnet/il.xur`](example/re/dotnet/il.xur) | emitting IL bytecode for a .NET method |
+| [`re/dotnet/format.xur`](example/re/dotnet/format.xur) | instructions as text, with branch targets by offset or by index, and written offsets |
 | [`re/dotnet/csharp.xur`](example/re/dotnet/csharp.xur) | generating C# source from a .NET assembly |
 | [`re/dotnet/runtime.xur`](example/re/dotnet/runtime.xur) | reading a .NET runtime header |
 | [`re/dotnet/il2cpp.xur`](example/re/dotnet/il2cpp.xur) | reading Unity Il2Cpp metadata |

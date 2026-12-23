@@ -1459,15 +1459,36 @@ with branch targets written as labels, and one
 line per exception handler.
 .TP
 .B instructions() -> list<str>
-The instructions as the body holds them, each as a line of the listing
+The instructions, each as a line of the listing
 .B disassemble
 gives, such as
 .BR \(dqIL_0005:\ call\ void\ System.Console::WriteLine(string)\(dq :
 labelled by byte offset, a field or method written with its signature, a
 string escaped, a branch target written as the label of its instruction.
-.B disassemble
-lists the code as it is written to a module, so a short form that does not
-fit appears there in its long form; here it appears as held.
+Like
+.BR disassemble ,
+it lists the code as it is written to a module, so a short form that does
+not fit appears in its long form.
+.TP
+.B format_instruction(index: usize, format: InstructionFormat) -> Option<str>
+.TQ
+.B format_operand(index: usize, format: InstructionFormat) -> Option<str>
+One instruction as text (its mnemonic, then its operand if it has one), and
+its operand alone (empty for an instruction that takes none);
+.B None
+when the body has no instruction
+.IR index .
+An
+.B il::InstructionFormat
+has one field,
+.BR branch_targets :
+.B il::BranchTargetStyle::IlOffset
+writes a branch target as the label of its instruction
+.RB ( IL_0009 ),
+as the listing does, and
+.B il::BranchTargetStyle::Index
+as the instruction's index
+.RB ( @4 ).
 .TP
 .B list() -> list<Instruction>
 Every instruction as a record:
@@ -1518,7 +1539,25 @@ last.
 Writing uses the long form of a short branch whose target is out of its
 reach, and the offsets count that; they are the offsets
 .B instruction_at_offset()
-looks up.
+looks up. A body with a branch to no instruction cannot be written, and
+gives the offsets of the instructions as they stand.
+.TP
+.B written_il_offsets() -> Result<WrittenIlOffsets, str>
+The same offsets as a record, or an error for a body that cannot be
+written: an
+.B il::WrittenIlOffsets
+has
+.B instruction_offsets
+(one per instruction) and
+.BR code_size ,
+and the methods
+.B offset_of(index: usize) -> Option<u32>
+(the offset of an instruction, or the code size for the index one past the
+last),
+.B instruction_at(offset: u32) -> Option<usize>
+(the instruction that starts exactly there) and
+.B label_at(offset: u32) -> Option<usize>
+(the same, and the instruction count for the code size).
 .TP
 .B debug() -> Option<MethodDebug>
 The body's Portable PDB debug info, or

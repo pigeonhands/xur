@@ -960,3 +960,82 @@ fn main() {
         "true false\ntrue false\ntrue\ntrue\ntrue true\nfalse\n"
     );
 }
+
+#[test]
+fn an_instruction_is_formatted_with_branch_targets_by_offset_or_index() {
+    let printed = common::output(
+        r#"use std::io;
+use std::re::dotnet;
+use std::re::dotnet::OpCode;
+use std::re::dotnet::il::{BranchTargetStyle, InstructionFormat};
+fn main() -> Result<()> {
+    let e = dotnet::il::emitter();
+    let done = e.label();
+    e.ldarg(0);
+    e.branch(OpCode::Brfalse_S, done);
+    e.ldc_i4(1000);
+    e.pop();
+    e.mark(done);
+    e.ret();
+    let body = e.finish();
+    let by_offset = InstructionFormat { branch_targets: BranchTargetStyle::IlOffset };
+    let by_index = InstructionFormat { branch_targets: BranchTargetStyle::Index };
+    io::println("{} | {}", body.format_instruction(1, by_offset).unwrap(), body.format_instruction(1, by_index).unwrap());
+    io::println("{} | {}", body.format_operand(1, by_offset).unwrap(), body.format_operand(1, by_index).unwrap());
+    io::println("{} {} {}", body.format_operand(2, by_index), body.format_operand(4, by_index), body.format_instruction(5, by_index));
+
+    // The listing and the instructions are the same text.
+    io::println("{}", body.instructions());
+    io::println("{}", body.at(1).unwrap().operand == body.format_operand(1, by_offset).unwrap());
+    Ok(())
+}"#,
+    );
+    assert_eq!(
+        printed,
+        "brfalse.s IL_0009 | brfalse.s @4\nIL_0009 | @4\nSome(\"1000\") Some(\"\") None\n\
+         [\"IL_0000: ldarg.0\", \"IL_0001: brfalse.s IL_0009\", \"IL_0003: ldc.i4 1000\", \"IL_0008: pop\", \"IL_0009: ret\"]\n\
+         true\n"
+    );
+}
+
+#[test]
+fn written_offsets_count_the_branches_writing_widens() {
+    let printed = common::output(
+        r#"use std::io;
+use std::re::dotnet;
+use std::re::dotnet::OpCode;
+fn main() -> Result<()> {
+    // A short branch over 200 one-byte instructions is out of its reach,
+    // so it is written in its long form: five bytes, not two.
+    let e = dotnet::il::emitter();
+    let end = e.label();
+    e.branch(OpCode::Br_S, end);
+    for _ in 0..200 {
+        e.op(OpCode::Nop);
+    }
+    e.mark(end);
+    e.ret();
+    let body = e.finish();
+
+    let written = body.written_il_offsets()?;
+    io::println("{} {} {}", written.instruction_offsets.len(), written.instruction_offsets[1], written.code_size);
+    io::println("{} {} {}", written.offset_of(201), written.offset_of(202), written.offset_of(203));
+    io::println("{} {} {}", written.instruction_at(5), written.instruction_at(3), written.instruction_at(written.code_size));
+    io::println("{} {}", written.label_at(written.code_size), written.label_at(3));
+
+    // Everything that names an offset agrees with them.
+    let offsets = body.offsets();
+    io::println("{} {}", offsets[1] == written.instruction_offsets[1], offsets[202] == written.code_size);
+    io::println("{} {}", body.at(201).unwrap().offset, body.instructions()[0]);
+    io::println("{}", body.instruction_at_offset(5));
+    let cfg = body.cfg()?;
+    io::println("{}", cfg.blocks[1].instructions[0].offset);
+    Ok(())
+}"#,
+    );
+    assert_eq!(
+        printed,
+        "202 5 206\nSome(205) Some(206) None\nSome(1) None None\nSome(202) None\n\
+         true true\n205 IL_0000: br IL_00cd\nSome(1)\n5\n"
+    );
+}

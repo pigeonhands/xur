@@ -1,0 +1,41 @@
+// Instructions as text, and where they land in the written code.
+//
+//     xur run example/re/dotnet/format.xur
+//
+// A branch names its target either as the label a listing gives that
+// instruction (`IL_0009`, its byte offset) or as the instruction's index
+// (`@4`), which stays put while the body is edited.
+
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::OpCode;
+use std::re::dotnet::il::{BranchTargetStyle, InstructionFormat};
+
+fn main() -> Result<()> {
+    // return arg0 ? 1000 : 0, more or less
+    let body = {
+        let e = dotnet::il::emitter();
+        let done = e.label();
+        e.ldarg(0);
+        e.branch(OpCode::Brfalse_S, done);
+        e.ldc_i4(1000);
+        e.pop();
+        e.mark(done);
+        e.ldc_i4(0);
+        e.ret();
+        e.finish()
+    };
+
+    let by_offset = InstructionFormat { branch_targets: BranchTargetStyle::IlOffset };
+    let by_index = InstructionFormat { branch_targets: BranchTargetStyle::Index };
+    let written = body.written_il_offsets()?;
+    for index in 0..body.size() {
+        io::println("{:x}  {}  |  {}: {}", written.instruction_offsets[index], body.format_instruction(index, by_offset).unwrap(), index, body.format_instruction(index, by_index).unwrap());
+    }
+    io::println("{} bytes of code", written.code_size);
+
+    // Between offsets and instructions.
+    io::println("offset 9 starts instruction {}; offset 4 starts {}", written.instruction_at(9), written.instruction_at(4));
+    io::println("the branch's operand: {}", body.format_operand(1, by_index).unwrap());
+    Ok(())
+}

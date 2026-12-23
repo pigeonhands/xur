@@ -213,11 +213,12 @@ impl DotnetMethodBody {
     /// these offsets count that. A body with a branch to no instruction can't
     /// be written; its offsets are those of the instructions as they stand.
     pub(crate) fn offsets(&self) -> std::sync::Arc<[u32]> {
-        std::sync::Arc::clone(self.1.get_or_init(|| {
-            written_offsets(&self.0.instructions)
-                .unwrap_or_else(|| hao::dotnet::il::instruction_offsets(&self.0.instructions))
-                .into()
-        }))
+        std::sync::Arc::clone(self.1.get_or_init(|| written_offsets(&self.0).into()))
+    }
+
+    /// The body's instructions as scripts read them.
+    pub(super) fn listing(&self) -> super::body::Listing<'_> {
+        super::body::Listing::new(&self.0, self.offsets())
     }
 
     /// The index of the instruction that starts at byte `offset`.
@@ -236,18 +237,18 @@ impl DotnetMethodBody {
     }
 }
 
-/// The offset each of `instructions` is written at, then the size of the
-/// code; `None` when a branch targets no instruction.
-fn written_offsets(instructions: &[hao::dotnet::il::Instruction]) -> Option<Vec<u32>> {
-    // One more instruction at the end, whose offset is the size of the code
-    // before it.
-    let mut body = hao::dotnet::il::MethodBody {
-        instructions: instructions.to_vec(),
-        ..Default::default()
-    };
-    body.instructions
-        .push(hao::dotnet::il::Instruction::simple(OpCode::Nop));
-    body.il_offsets().ok()
+/// The byte offset each instruction of `body` is written at, then the size
+/// of the code. A body with a branch to no instruction can't be written;
+/// its offsets are those of the instructions as they stand.
+pub(crate) fn written_offsets(body: &hao::dotnet::il::MethodBody) -> Vec<u32> {
+    match body.written_il_offsets() {
+        Ok(written) => {
+            let mut offsets = written.instruction_offsets;
+            offsets.push(written.code_size);
+            offsets
+        }
+        Err(_) => hao::dotnet::il::instruction_offsets(&body.instructions),
+    }
 }
 
 impl std::fmt::Display for DotnetMethodBody {

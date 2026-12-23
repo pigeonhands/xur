@@ -18,7 +18,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use facet::Facet;
-use hao::dotnet::il::{Instruction, OpCode, instruction_offsets};
+use hao::dotnet::il::{Instruction, OpCode};
 use hao_vm::{Ctx, Emulator, Step, Vm, builtin_step};
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Raise, XurFn};
@@ -140,10 +140,9 @@ fn run_override(
     if error.borrow().is_some() {
         return Step::Bail;
     }
-    let offsets = instruction_offsets(ctx.code);
     let state = OpState {
         opcode: insn.opcode.name().to_owned(),
-        operand: super::super::body::operand_text(insn, &offsets),
+        operand: super::super::body::operand_text_in_code(ctx.code, ctx.pc),
         depth: ctx.depth as i64,
         pc: ctx.pc as i64,
         args: emu.args().iter().cloned().map(project).collect(),

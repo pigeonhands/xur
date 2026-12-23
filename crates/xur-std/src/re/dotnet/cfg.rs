@@ -31,11 +31,10 @@ use facet::Facet;
 use hao::dotnet::il::cfg::{
     BlockGraph, BlockId, ExceptionRegion, HandlerEntryStack, RegionHandler, Terminator,
 };
-use hao::dotnet::il::instruction_offsets;
 use xur_runtime::lock;
 use xur_runtime::registry::ModuleBuilder;
 
-use super::body::{ExceptionHandlerInfo, IlInstruction, info};
+use super::body::{ExceptionHandlerInfo, IlInstruction, Listing};
 use super::types::DotnetMethodBody;
 use crate::error_text;
 
@@ -174,7 +173,7 @@ fn project_region(region: &ExceptionRegion) -> CfgRegion {
 }
 
 fn project(body: &hao::dotnet::il::MethodBody, graph: &BlockGraph) -> Cfg {
-    let offsets = instruction_offsets(&body.instructions);
+    let listing = Listing::new(body, super::types::written_offsets(body).into());
     let blocks = graph
         .block_ids()
         .map(|id| {
@@ -185,10 +184,7 @@ fn project(body: &hao::dotnet::il::MethodBody, graph: &BlockGraph) -> Cfg {
                 id: id.index() as i64,
                 start: range.start as i64,
                 end: range.end as i64,
-                instructions: range
-                    .clone()
-                    .filter_map(|i| info(body, &offsets, i))
-                    .collect(),
+                instructions: range.clone().filter_map(|i| listing.info(i)).collect(),
                 terminator: block
                     .instructions
                     .last()

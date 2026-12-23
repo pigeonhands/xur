@@ -7,7 +7,8 @@
 
 use facet::Facet;
 use hao::dotnet::il::{
-    CallKind as HaoCallKind, Const, Instruction, MemberToken, Operand, SlotAccess,
+    CallKind as HaoCallKind, Const, Instruction, InstructionFormat, InstructionFormatter, Label,
+    MemberToken, Operand, SlotAccess, WrittenIlOffsets,
 };
 use hao::prelude::*;
 use xur_runtime::OptionalArg;
@@ -96,11 +97,7 @@ pub enum CallArg {
 
 /// Projects a hao `il::CallArg`, building owned [`IlInstruction`]s for a
 /// computed arg's producing run (its absolute indices are `start..start+len`).
-fn project_call_arg(
-    a: hao::dotnet::il::CallArg<'_>,
-    body: &hao::dotnet::il::MethodBody,
-    offsets: &[u32],
-) -> CallArg {
+fn project_call_arg(a: hao::dotnet::il::CallArg<'_>, listing: &Listing<'_>) -> CallArg {
     use hao::dotnet::il::CallArg as H;
     match a {
         H::Static(c) => CallArg::Static(c),
@@ -112,7 +109,7 @@ fn project_call_arg(
         } => CallArg::Compute {
             start: start as i64,
             instructions: (start..start + instructions.len())
-                .filter_map(|i| info(body, offsets, i))
+                .filter_map(|i| listing.info(i))
                 .collect(),
         },
     }
@@ -161,93 +158,82 @@ pub fn member_token(token_: &MemberToken) -> i64 {
     }
 }
 
-/// The label of instruction `index`, as a listing writes it: its byte
-/// offset, or `IL_????` for an index past the body.
-fn label(offsets: &[u32], index: usize) -> String {
-    match offsets.get(index) {
-        Some(offset) => format!("IL_{offset:04x}"),
-        None => "IL_????".to_owned(),
-    }
+/// One body's instructions as scripts read them: each with the byte offset
+/// it is written at and its operand as text, in the style of the body's
+/// disassembly.
+pub(super) struct Listing<'body> {
+    body: &'body hao::dotnet::il::MethodBody,
+    /// The offset of each instruction, then the size of the code.
+    offsets: std::sync::Arc<[u32]>,
+    formatter: InstructionFormatter<'body>,
 }
 
-/// The operand of `instruction` as the body's listing writes it.
-///
-/// The text is the instruction's own `Display` without its mnemonic, except
-/// for a branch: a lone instruction names its target by index (`@7`), and
-/// here the target is the `IL_xxxx` label of that instruction, from
-/// `offsets`.
-pub(super) fn operand_text(instruction: &Instruction, offsets: &[u32]) -> String {
-    match &instruction.operand {
-        Operand::Target(target) => label(offsets, target.0),
-        Operand::Switch(targets) => {
-            let labels: Vec<String> = targets.iter().map(|l| label(offsets, l.0)).collect();
-            format!("({})", labels.join(", "))
-        }
-        Operand::None
-        | Operand::Int32(_)
-        | Operand::Int64(_)
-        | Operand::Float32(_)
-        | Operand::Float64(_)
-        | Operand::Local(_)
-        | Operand::Arg(_)
-        | Operand::Token(_)
-        | Operand::String(_)
-        | Operand::RawString(_)
-        | Operand::Sig(_) => {
-            let text = instruction.to_string();
-            let operand = text
-                .strip_prefix(instruction.opcode.name())
-                .unwrap_or(&text);
-            operand.trim_start().to_owned()
+impl<'body> Listing<'body> {
+    /// A listing of `body`, whose instructions are written at `offsets` (see
+    /// [`written_offsets`](super::types::written_offsets)).
+    pub(super) fn new(
+        body: &'body hao::dotnet::il::MethodBody,
+        offsets: std::sync::Arc<[u32]>,
+    ) -> Self {
+        Self {
+            body,
+            offsets,
+            formatter: body.instruction_formatter(&InstructionFormat::default()),
         }
     }
-}
 
-/// `instruction` as one line of the body's listing: `IL_xxxx: mnemonic
-/// operand`.
-fn instruction_line(instruction: &Instruction, offsets: &[u32], index: usize) -> String {
-    let mut line = format!("{}: {}", label(offsets, index), instruction.opcode.name());
-    let operand = operand_text(instruction, offsets);
-    if !operand.is_empty() {
-        line.push(' ');
-        line.push_str(&operand);
+    /// Instruction `index` as one line: `IL_xxxx: mnemonic operand`.
+    fn line(&self, index: usize) -> Option<String> {
+        let instruction = self.formatter.instruction(index)?;
+        Some(format!(
+            "{}: {instruction}",
+            self.formatter.label(Label(index))
+        ))
     }
-    line
+
+    /// Instruction `index` with everything a script asks of it.
+    pub(super) fn info(&self, index: usize) -> Option<IlInstruction> {
+        let (body, offsets) = (self.body, &*self.offsets);
+        let instr = body.instructions.get(index)?;
+        Some(IlInstruction {
+            index: index as i64,
+            offset: i64::from(offsets[index]),
+            opcode: instr.opcode.to_string(),
+            operand: self.formatter.operand(index).unwrap_or_default(),
+            token: match &instr.operand {
+                Operand::Token(t) => Some(member_token(t)),
+                _ => None,
+            },
+            target: match &instr.operand {
+                Operand::Target(l) => offsets.get(l.0).map(|&o| i64::from(o)),
+                _ => None,
+            },
+            is_call: instr.is_call(),
+            call_kind: instr.call_kind().map(CallKind::from),
+            arg_count: instr.arg_count().map(|n| n as i64),
+            const_value: instr.const_value(),
+            local: slot_use(instr.local_access()),
+            arg: slot_use(instr.arg_access()),
+            is_pure: instr.opcode.is_pure(),
+            size: instr.size() as i64,
+            targets: instr
+                .branch_targets()
+                .iter()
+                .filter_map(|label| offsets.get(label.0).map(|&offset| i64::from(offset)))
+                .collect(),
+        })
+    }
 }
 
-pub(super) fn info(
-    body: &hao::dotnet::il::MethodBody,
-    offsets: &[u32],
-    index: usize,
-) -> Option<IlInstruction> {
-    let instr = body.instructions.get(index)?;
-    Some(IlInstruction {
-        index: index as i64,
-        offset: i64::from(offsets[index]),
-        opcode: instr.opcode.to_string(),
-        operand: operand_text(instr, offsets),
-        token: match &instr.operand {
-            Operand::Token(t) => Some(member_token(t)),
-            _ => None,
-        },
-        target: match &instr.operand {
-            Operand::Target(l) => offsets.get(l.0).map(|&o| i64::from(o)),
-            _ => None,
-        },
-        is_call: instr.is_call(),
-        call_kind: instr.call_kind().map(CallKind::from),
-        arg_count: instr.arg_count().map(|n| n as i64),
-        const_value: instr.const_value(),
-        local: slot_use(instr.local_access()),
-        arg: slot_use(instr.arg_access()),
-        is_pure: instr.opcode.is_pure(),
-        size: instr.size() as i64,
-        targets: instr
-            .branch_targets()
-            .iter()
-            .filter_map(|label| offsets.get(label.0).map(|&offset| i64::from(offset)))
-            .collect(),
-    })
+/// The operand of instruction `index` of `code` as text, for a frame that
+/// has its instructions but not the body they came from.
+pub(super) fn operand_text_in_code(code: &[Instruction], index: usize) -> String {
+    let body = hao::dotnet::il::MethodBody {
+        instructions: code.to_vec(),
+        ..Default::default()
+    };
+    body.format_operand(index, &InstructionFormat::default())
+        .unwrap_or_default()
 }
 
 /// The most locals a body can declare.
@@ -459,27 +445,24 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         // `IL_xxxx: mnemonic operand`, one line per instruction as the body
         // holds it, in the listing's text.
         .method("instructions", |b: &DotnetMethodBody| -> Vec<String> {
-            let offsets = b.offsets();
-            b.0.instructions
-                .iter()
-                .enumerate()
-                .map(|(index, instruction)| instruction_line(instruction, &offsets, index))
+            let listing = b.listing();
+            (0..b.0.instructions.len())
+                .filter_map(|index| listing.line(index))
                 .collect()
         })
         .named_method(
             "at",
             &["index"],
             |b: &DotnetMethodBody, index: i64| -> Option<IlInstruction> {
-                let offsets = b.offsets();
                 usize::try_from(index)
                     .ok()
-                    .and_then(|i| info(&b.0, &offsets, i))
+                    .and_then(|i| b.listing().info(i))
             },
         )
         .method("list", |b: &DotnetMethodBody| -> Vec<IlInstruction> {
-            let offsets = b.offsets();
+            let listing = b.listing();
             (0..b.0.instructions.len())
-                .filter_map(|i| info(&b.0, &offsets, i))
+                .filter_map(|i| listing.info(i))
                 .collect()
         })
         // The stack depth the body's header declares, as read from an
@@ -510,6 +493,33 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         .method("offsets", |b: &DotnetMethodBody| -> Vec<i64> {
             b.offsets().iter().copied().map(i64::from).collect()
         })
+        // Where each instruction lands in the written code, with the size
+        // of that code. An error when a branch targets no instruction.
+        .method(
+            "written_il_offsets",
+            |b: &DotnetMethodBody| -> Result<WrittenIlOffsets, String> {
+                b.0.written_il_offsets().map_err(error_text)
+            },
+        )
+        // Instruction `index` as text: its mnemonic, then its operand if it
+        // has one, with branch targets written as `format` says. `none`
+        // when the body has no such instruction.
+        .named_method(
+            "format_instruction",
+            &["index", "format"],
+            |b: &DotnetMethodBody, index: usize, format: InstructionFormat| {
+                b.0.format_instruction(index, &format)
+            },
+        )
+        // The operand of instruction `index` as text, without the mnemonic;
+        // empty for an instruction that takes none.
+        .named_method(
+            "format_operand",
+            &["index", "format"],
+            |b: &DotnetMethodBody, index: usize, format: InstructionFormat| {
+                b.0.format_operand(index, &format)
+            },
+        )
         // The body's Portable PDB debug info (source document, sequence points,
         // local scopes), or `None` if the body carries none — present after a
         // `dotnet::parse_with_pdb` / `module.attach_pdb`, or on a body the
@@ -543,11 +553,11 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             "call_arguments",
             &["index"],
             |b: &DotnetMethodBody, index: i64| -> Option<Vec<CallArg>> {
-                let offsets = b.offsets();
+                let listing = b.listing();
                 let args = b.0.call_arguments(usize::try_from(index).ok()?)?;
                 Some(
                     args.into_iter()
-                        .map(|a| project_call_arg(a, &b.0, &offsets))
+                        .map(|a| project_call_arg(a, &listing))
                         .collect(),
                 )
             },
@@ -696,17 +706,17 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         .method(
             "calls_with_arguments",
             |b: &DotnetMethodBody| -> Vec<CallSite> {
-                let offsets = b.offsets();
+                let listing = b.listing();
                 b.0.calls_with_arguments()
                     .into_iter()
                     .filter_map(|(index, _, arguments)| {
                         Some(CallSite {
                             index: index as i64,
-                            call: info(&b.0, &offsets, index)?,
+                            call: listing.info(index)?,
                             arguments: arguments.map(|arguments| {
                                 arguments
                                     .into_iter()
-                                    .map(|arg| project_call_arg(arg, &b.0, &offsets))
+                                    .map(|arg| project_call_arg(arg, &listing))
                                     .collect()
                             }),
                         })
@@ -785,6 +795,36 @@ pub(super) use hao::dotnet::il::ExceptionHandler as HandlerExceptionHandler;
 
 /// The opcode-level queries, free functions over the reflected `OpCode` enum
 /// (a reflected value has no owned Rust value to hang a method on).
+/// Methods of the reflected `il::WrittenIlOffsets`, which the shape walk
+/// registers. Scripts name an instruction by its index, and the position
+/// one past the last instruction by the instruction count.
+pub(super) fn register_written_offsets(dotnet: &mut ModuleBuilder<'_>) {
+    dotnet
+        .ty_existing::<WrittenIlOffsets>()
+        // The offset instruction `index` is written at, or the code size
+        // for the index one past the last instruction; `none` further out.
+        .named_method(
+            "offset_of",
+            &["index"],
+            |offsets: &WrittenIlOffsets, index: usize| offsets.offset_of(Label(index)),
+        )
+        // The index of the instruction that starts exactly at `offset`.
+        .named_method(
+            "instruction_at",
+            &["offset"],
+            |offsets: &WrittenIlOffsets, offset: u32| offsets.instruction_at(offset),
+        )
+        // As `instruction_at`, and the instruction count for the code size:
+        // the inverse of `offset_of`.
+        .named_method(
+            "label_at",
+            &["offset"],
+            |offsets: &WrittenIlOffsets, offset: u32| -> Option<usize> {
+                offsets.label_at(offset).map(|label| label.0)
+            },
+        );
+}
+
 fn register_opcode_functions(dotnet: &mut ModuleBuilder<'_>) {
     dotnet
         // The opcode's ILAsm mnemonic (`"ldc.i4.s"`).

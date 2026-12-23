@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
 use facet::Facet;
-use hao::dotnet::il::instruction_offsets;
+use hao::dotnet::il::InstructionFormat;
 use hao_vm::{DebugAction, DebugHook};
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Raise, RunResult, RuntimeError, XurFn};
@@ -58,7 +58,7 @@ impl DebugHook for Stepper<'_> {
         if self.error.borrow().is_some() {
             return DebugAction::Stop;
         }
-        let offsets = instruction_offsets(&frame.body.instructions);
+        let offsets = super::super::types::written_offsets(&frame.body);
         let insn = &frame.body.instructions[frame.pc];
         let state = FrameState {
             method: frame.method.map_or_else(String::new, |m| {
@@ -72,7 +72,10 @@ impl DebugHook for Stepper<'_> {
             index: frame.pc as i64,
             offset: i64::from(offsets.get(frame.pc).copied().unwrap_or(0)),
             opcode: insn.opcode.to_string(),
-            operand: super::super::body::operand_text(insn, &offsets),
+            operand: frame
+                .body
+                .format_operand(frame.pc, &InstructionFormat::default())
+                .unwrap_or_default(),
             args: frame.emu.args().iter().cloned().map(project).collect(),
             locals: frame.emu.locals().iter().cloned().map(project).collect(),
             stack: frame.emu.stack.iter().cloned().map(project).collect(),

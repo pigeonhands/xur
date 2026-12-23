@@ -183,6 +183,7 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
         .named_function("module_of", &["w"], |w: WellKnown| w.module());
 
     constants::register(&mut dotnet);
+    body::register_written_offsets(&mut dotnet);
 
     #[cfg(feature = "re-dotnet-il2cpp")]
     il2cpp::register(registry, &mut dotnet);

@@ -80,6 +80,29 @@ Max still constant: false
     );
 }
 
+// One instruction as text in either branch-target style, beside the offsets
+// the body is written at.
+#[test]
+fn re_dotnet_format_example_runs() {
+    assert_eq!(
+        run_files(&[(
+            "example/re/dotnet/format.xur",
+            include_str!("../../../../example/re/dotnet/format.xur"),
+        )]),
+        Ok("0  ldarg.0  |  0: ldarg.0
+1  brfalse.s IL_0009  |  1: brfalse.s @4
+3  ldc.i4 1000  |  2: ldc.i4 1000
+8  pop  |  3: pop
+9  ldc.i4.0  |  4: ldc.i4.0
+a  ret  |  5: ret
+11 bytes of code
+offset 9 starts instruction Some(4); offset 4 starts None
+the branch's operand: @4
+"
+        .into())
+    );
+}
+
 // Portable PDB round-trip: emit a PE + standalone .pdb carrying a document and
 // sequence points, read the pair back, and confirm the debug info survives.
 #[test]
