@@ -29,8 +29,7 @@ use crate::stub::native_hook::declared::{Conversion, InstalledHook, Param};
 #[cfg(target_arch = "x86_64")]
 use crate::stub::native_hook::original_under_hook;
 use crate::stub::native_hook::registers;
-use crate::stub::native_hook::set_after_the_original;
-use crate::stub::native_hook::value_types;
+use crate::stub::native_hook::{self, set_after_the_original, value_types};
 
 /// What every call of one hooked method has in common, made once when the
 /// hook is installed.
@@ -571,8 +570,8 @@ pub(super) fn install(
     callback: Value,
 ) -> Result<InstalledHook, String> {
     let hook = ScriptHook::new(handle, callback, HookShape::new(method));
-    let target = crate::stub::native_hook::code_address(target)?;
-    let builder = hooking::HookBuilder::at(target);
+    let target = native_hook::code_address(target)?;
+    let builder = hooking::HookBuilder::at(target).with_writer(native_hook::hook_writer());
     let signature = method.native_signature(CallConv::default())?;
 
     #[cfg(target_arch = "x86_64")]
