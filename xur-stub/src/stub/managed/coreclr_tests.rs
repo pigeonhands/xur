@@ -1193,7 +1193,7 @@ fn main() -> str {
         if code.looks_jitted() && code.address() != hooked_at.get() {
             hooked_at.set(code.address());
             hooks = hooks + 1;
-            code.hook(|_this| { calls.set(calls.get() + 1); None });
+            code.hook(|_object, _x| { calls.set(calls.get() + 1); None });
         }
     }
     let result = ops("CallResolved").call(41);

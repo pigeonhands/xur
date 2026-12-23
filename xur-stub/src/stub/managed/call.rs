@@ -16,7 +16,7 @@ use hao_runtime::{
 use xur_runtime::{RuntimeError, Value};
 
 use super::object::{self, ObjectValue};
-use crate::stub::native_hook::metadata::ManagedMethod;
+use crate::stub::native_hook::managed_method::ManagedMethod;
 
 /// One argument of a call, marshalled from a script value.
 #[derive(Debug)]
@@ -174,8 +174,8 @@ impl Arguments {
             None => CallTarget::Address(address),
         };
         #[cfg(feature = "mono")]
-        if let Some(name) = self.method
-            && let Some(value_type) = super::by_ref_result::value_type(runtime, name)
+        if self.method.is_some()
+            && let Some(value_type) = super::by_ref_result::value_type(runtime, address)
         {
             // SAFETY: the caller's contract; the method returns a `ref` to
             // a value of that type.

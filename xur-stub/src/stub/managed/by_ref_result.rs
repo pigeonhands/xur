@@ -1,8 +1,8 @@
 //! Mono methods that return a `ref`, called by name.
 //!
 //! Such a call gives a script the value the `ref` leads to, as a C# caller
-//! that writes `int slot = Slot();` gets it. The method's metadata says it
-//! returns a `ref`, and to what.
+//! that writes `int slot = Slot();` gets it. The runtime says whether the
+//! method returns a `ref`, and to what.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -13,20 +13,19 @@ use hao_runtime::{
 };
 use hooking::native::Type;
 
-use crate::stub::native_hook::metadata::{self, ManagedMethod};
-
-/// The type of the value behind the `ref` that `method` returns, read from
-/// its metadata once; `None` for a method that returns none, one whose
-/// metadata can't be read, and on CoreCLR, where a call gives the address.
-pub(super) fn value_type(runtime: &Runtime, method: &'static ManagedMethod) -> Option<Type> {
-    static VALUE_TYPES: Mutex<Option<HashMap<&ManagedMethod, Option<Type>>>> = Mutex::new(None);
+/// The type of the value behind the `ref` that the method with compiled code
+/// at `code` returns, asked of the runtime once; `None` for a method that
+/// returns none, one the runtime can't describe, and on CoreCLR, where a
+/// call gives the address.
+pub(super) fn value_type(runtime: &Runtime, code: usize) -> Option<Type> {
+    static VALUE_TYPES: Mutex<Option<HashMap<usize, Option<Type>>>> = Mutex::new(None);
     if runtime.backend() != Backend::Mono {
         return None;
     }
     xur_runtime::lock(&VALUE_TYPES)
         .get_or_insert_with(HashMap::new)
-        .entry(method)
-        .or_insert_with(|| metadata::behind_returned_ref(method))
+        .entry(code)
+        .or_insert_with(|| runtime.returned_ref_type(code).ok().flatten())
         .clone()
 }
 

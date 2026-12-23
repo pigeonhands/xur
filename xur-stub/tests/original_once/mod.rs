@@ -9,7 +9,7 @@
 
 use std::path::Path;
 use std::process::Command;
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 
 use hao::{
     Module,
@@ -504,7 +504,7 @@ struct Case {
     name: &'static str,
     shape: &'static str,
     /// The signature to declare, `OBJECT` standing for the runtime's object
-    /// type; empty to hook with the one in the method's metadata.
+    /// type; empty to hook with the one the runtime gives.
     signature: &'static str,
     body: &'static str,
     /// What the caller gets when the original returns; `None` for what it
@@ -518,7 +518,7 @@ struct Case {
     only_on: &'static str,
 }
 
-/// The signature a method with a decimal is hooked with: its metadata has a
+/// The signature a method with a decimal is hooked with: the runtime gives a
 /// struct of 16 bytes there.
 const fn signature_of(shape: &'static str) -> &'static str {
     match shape.as_bytes() {
@@ -862,20 +862,6 @@ pub fn run_case_in_this_process(frontend: &Frontend) {
     println!("survived {name}");
 }
 
-/// Puts the assembly beside this test binary, where a hook on a method found
-/// by name reads the method's signature.
-fn write_the_assembly_beside_the_test(target: TargetRuntime) {
-    static WRITTEN: Once = Once::new();
-    WRITTEN.call_once(|| {
-        let directory = std::env::current_exe().unwrap();
-        let directory = directory.parent().unwrap();
-        // Renamed into place, so a process that reads it reads all of it.
-        let unfinished = directory.join(format!("{ASSEMBLY}.{}.tmp", std::process::id()));
-        std::fs::write(&unfinished, assembly(target)).unwrap();
-        std::fs::rename(&unfinished, directory.join(format!("{ASSEMBLY}.dll"))).unwrap();
-    });
-}
-
 /// Runs every case for `frontend`, each in a process of its own, and fails
 /// with how the ones that didn't get through ended.
 pub fn run_every_case(frontend: &Frontend) {
@@ -898,7 +884,6 @@ pub fn run_every_stack(frontend: &Frontend) {
 }
 
 fn run_each(frontend: &Frontend, names: impl Iterator<Item = String>, variables: &[(&str, &str)]) {
-    write_the_assembly_beside_the_test(frontend.target);
     let failures: Vec<String> = names
         .filter_map(|name| {
             let output = Command::new(std::env::current_exe().unwrap())

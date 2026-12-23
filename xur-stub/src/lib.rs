@@ -159,6 +159,14 @@ pub(crate) fn log_error(msg: std::fmt::Arguments<'_>) {
     tracing::error!("{msg}");
 }
 
+/// Logs something that is wrong only if a script goes on to do what the
+/// message names. Used by the hooks a script has a `Call` of.
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+pub(crate) fn log_warning(msg: std::fmt::Arguments<'_>) {
+    log(format_args!("warning: {msg}"));
+    tracing::warn!("{msg}");
+}
+
 /// Compiled script ready to run.
 struct Script {
     vm: Vm,

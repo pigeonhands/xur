@@ -1,27 +1,18 @@
-//! Signatures read from an assembly written to disk, and hooks made with them.
-
-use std::path::PathBuf;
+//! Hooks made with the signatures of managed methods.
 
 use hao::dotnet::entries::well_known::SystemType;
 use hao::dotnet::entries::{Field, Method, TypeDef, TypeDefOrRef};
 use hao::dotnet::md::streams::tables_stream::{FieldFlags, MethodFlags, TypeAttributes};
 use hao::dotnet::signature::{FieldSig, MethodSig, SignatureFlags, TypeSig};
 use hao::prelude::*;
-use hooking::native::{Struct, Type};
+use hooking::native::{Signature, Struct, Type};
 
-#[cfg(feature = "mono")]
-use super::intern;
-use super::{ManagedMethod, Metadata};
-
-/// A folder holding `Game.dll`, with `struct Game.Vector3 { float x, y, z; }`
+/// The signature of a method of an assembly with `struct Game.Vector3 { float x, y, z; }`
 /// and `class Game.Player` with:
 ///
 /// - `float Teleport(Vector3 position, float yaw, int a, int b, int c, int d)`
-/// - `static void Damage(int amount)` and `static void Damage(int amount, int kind)`
 /// - `float Heal(float amount, Mask mask)`, of `struct Game.Mask { uint bits; }`
-/// - `Vector3 Position(int bone)`, `static Vector3 PositionOf(string name)`
-///   and `static Vector3 PositionAt(int index)`
-fn game_assembly() -> PathBuf {
+fn player_signature(method: &str) -> Signature {
     let mut module = Module::new("Game", ModuleKind::Dll, TargetRuntime::NetCore(9));
     let value_type = module.corlib_type(SystemType::ValueType).unwrap();
     let vector3 = module.add_type(TypeDef::new(
@@ -77,116 +68,9 @@ fn game_assembly() -> PathBuf {
     );
     heal.flags |= SignatureFlags::HAS_THIS;
     TypeDef::add_method(&player, Method::new(abstract_method, "Heal", heal));
-    for params in [vec![TypeSig::INT32], vec![TypeSig::INT32, TypeSig::INT32]] {
-        let damage = MethodSig::new_static(TypeSig::VOID, params);
-        TypeDef::add_method(&player, Method::new(abstract_method, "Damage", damage));
-    }
-    for (name, is_instance, param) in [
-        ("Position", true, TypeSig::INT32),
-        ("PositionOf", false, TypeSig::STRING),
-        ("PositionAt", false, TypeSig::INT32),
-    ] {
-        let returned = TypeSig::ValueType(TypeDefOrRef::TypeDef(vector3.clone()));
-        let mut position = MethodSig::new_static(returned, vec![param]);
-        if is_instance {
-            position.flags |= SignatureFlags::HAS_THIS;
-        }
-        TypeDef::add_method(&player, Method::new(abstract_method, name, position));
-    }
-
-    static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "xur-stub-metadata-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Game.dll"), module.write().unwrap()).unwrap();
-    dir
-}
-
-fn player_method(method: &str, param_count: Option<usize>) -> ManagedMethod {
-    ManagedMethod {
-        assembly: "Game".to_owned(),
-        type_name: "Game.Player".to_owned(),
-        method: method.to_owned(),
-        param_count,
-    }
-}
-
-#[test]
-fn reads_a_method_signature_with_a_struct() {
-    let dir = game_assembly();
-    let mut metadata = Metadata::new(vec![dir.clone()]);
-    let signature = metadata
-        .native_signature(&player_method("Teleport", None), false)
-        .unwrap();
-    let vector3 = Struct::builder()
-        .fields([Type::F32, Type::F32, Type::F32])
-        .build();
-    assert_eq!(
-        signature.args(),
-        [
-            Type::Pointer,
-            vector3.into(),
-            Type::F32,
-            Type::I32,
-            Type::I32,
-            Type::I32,
-            Type::I32
-        ]
-    );
-    assert_eq!(signature.ret(), &Type::F32);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn mono_takes_a_first_object_before_the_pointer_to_return_a_struct_through() {
-    let dir = game_assembly();
-    let mut metadata = Metadata::new(vec![dir.clone()]);
-    for (method, on_coreclr, on_mono) in [
-        ("Position", true, true),
-        ("PositionOf", false, true),
-        ("PositionAt", false, false),
-    ] {
-        let mut signature = |is_mono| {
-            metadata
-                .native_signature(&player_method(method, None), is_mono)
-                .unwrap()
-        };
-        let (coreclr, mono) = (signature(false), signature(true));
-        assert_eq!(coreclr.this_before_hidden_return(), on_coreclr, "{method}");
-        assert_eq!(mono.this_before_hidden_return(), on_mono, "{method}");
-        assert_eq!(coreclr.args(), mono.args());
-        assert_eq!(coreclr.ret(), mono.ret());
-    }
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn an_overload_needs_its_parameter_count() {
-    let dir = game_assembly();
-    let mut metadata = Metadata::new(vec![dir.clone()]);
-    let why = metadata
-        .native_signature(&player_method("Damage", None), false)
-        .unwrap_err();
-    assert!(why.contains("has 2 overloads"), "{why}");
-    let signature = metadata
-        .native_signature(&player_method("Damage", Some(2)), false)
-        .unwrap();
-    assert_eq!(signature.args(), [Type::I32, Type::I32]);
-
-    let why = metadata
-        .native_signature(
-            &ManagedMethod {
-                assembly: "Missing".to_owned(),
-                ..player_method("Damage", Some(1))
-            },
-            false,
-        )
-        .unwrap_err();
-    assert!(why.contains("`Missing` was not found"), "{why}");
-    std::fs::remove_dir_all(dir).unwrap();
+    let found = player.get().find_method(method).unwrap();
+    let signature = found.get().native_signature();
+    signature.unwrap()
 }
 
 #[cfg(feature = "mono")]
@@ -197,7 +81,7 @@ mod hooks {
     use super::super::super::declared::{DeclaredHook, Mode, install};
     use super::super::super::test_scripts::{callback_from_main, load, run_main};
     use super::*;
-    use hooking::native::{CallConv, Signature};
+    use hooking::native::CallConv;
     use xur_runtime::{FromValue, Value as XurValue, XurCallback};
 
     #[repr(C)]
@@ -230,12 +114,9 @@ mod hooks {
     }
 
     #[test]
-    fn hooks_with_the_signature_from_metadata() {
-        let dir = game_assembly();
-        let signature = Metadata::new(vec![dir.clone()])
-            .native_signature(&player_method("Teleport", None), false)
-            .unwrap();
-        // Only the struct's type is declared; the rest come from metadata.
+    fn hooks_with_the_signature_of_the_method() {
+        let signature = player_signature("Teleport");
+        // Only the struct's type is declared; the rest are the method's.
         let vm = load(
             r#"
 use std::stub::mono;
@@ -265,7 +146,6 @@ fn main() -> fn(i64, mono::unity::Vector3, f32, i64, i64, i64, i64) -> Option<f3
             5.0 + 1.0 + 20.0 + 300.0 + 250.0 + 100000.0
         );
         unsafe { hook.remove_hook() }.unwrap();
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// What a method that returns three 64-bit integers returns, through the
@@ -357,34 +237,6 @@ fn main() -> (fn(i64, i64) -> Option<i64>, fn() -> (i64, i64)) {
         assert_hooked_with_this_first!(wide_of_win64, "win64", CallConv::Win64);
     }
 
-    /// The types a script declares for a method don't say where it takes the
-    /// pointer it returns a struct through: its metadata does.
-    #[test]
-    fn a_declared_signature_takes_the_place_of_the_return_from_metadata() {
-        let dir = game_assembly();
-        // Where the metadata of this process's game is read from.
-        let beside_the_test = std::env::current_exe().unwrap().with_file_name("Game.dll");
-        std::fs::copy(dir.join("Game.dll"), &beside_the_test).unwrap();
-        let vm = load(
-            r#"
-use std::stub::mono;
-
-fn main() -> fn(i64, i32) -> Option<mono::unity::Vector3> {
-    |this: i64, bone: i32| -> Option<mono::unity::Vector3> { None }
-}
-"#,
-        );
-        let callback = callback_from_main(&vm);
-        for (method, expected) in [("Position", true), ("PositionAt", false)] {
-            let hook = DeclaredHook::from_callback(callback.clone(), Mode::Detour)
-                .unwrap()
-                .returning_as_a_method(Some(intern(player_method(method, None))));
-            assert_eq!(hook.this_before_hidden_return, expected, "{method}");
-        }
-        std::fs::remove_file(beside_the_test).unwrap();
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
     /// A struct of one `u32`, as the hooked function takes it.
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -400,10 +252,7 @@ fn main() -> fn(i64, i32) -> Option<mono::unity::Vector3> {
 
     #[test]
     fn a_struct_of_one_integer_is_declared_as_the_integer() {
-        let dir = game_assembly();
-        let signature = Metadata::new(vec![dir.clone()])
-            .native_signature(&player_method("Heal", None), false)
-            .unwrap();
+        let signature = player_signature("Heal");
         let vm = load(
             r#"
 fn main() -> fn(i64, f32, u32) -> Option<f32> {
@@ -432,15 +281,11 @@ fn main() -> fn(i64, f32, f32) -> Option<f32> {
             .err()
             .unwrap();
         assert!(why.starts_with("parameter 2: it is `Struct"), "{why}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn a_callback_type_unlike_the_metadata_fails() {
-        let dir = game_assembly();
-        let signature = Metadata::new(vec![dir.clone()])
-            .native_signature(&player_method("Teleport", None), false)
-            .unwrap();
+    fn a_callback_type_unlike_the_method_s_fails() {
+        let signature = player_signature("Teleport");
         let vm = load(
             r#"
 fn main() -> fn(i64, f32, f32, i64, i64, i64, i64) -> Option<f32> {
@@ -452,6 +297,5 @@ fn main() -> fn(i64, f32, f32, i64, i64, i64, i64) -> Option<f32> {
             .err()
             .unwrap();
         assert!(why.starts_with("parameter 1: it is `Struct"), "{why}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -1,6 +1,6 @@
 //! Hooks on a function of a known native signature. The signature is the
-//! one a script declared (`hook_as::<fn(A, ..) -> R>`), the one a method's
-//! metadata gives, or the one a callback's own parameter and return types
+//! one a script declared (`hook_as::<fn(A, ..) -> R>`), the one the
+//! runtime says a method has, or the one a callback's own parameter and return types
 //! describe ([`from_callback`](DeclaredHook::from_callback)). The hook is a
 //! `hooking` native hook, which reads each argument where the platform's
 //! convention puts it: structs by value, arguments on the stack, any return
@@ -268,7 +268,7 @@ impl Param {
                 };
                 if !compatible {
                     return Err(format!(
-                        "it is `{native:?}` in the method's metadata, not a `{declared}`"
+                        "it is `{native:?}` in the method's signature, not a `{declared}`"
                     ));
                 }
                 param.conversion
@@ -281,10 +281,11 @@ impl Param {
         Ok(Self { native, conversion })
     }
 
-    /// The param for a return value of the native type `native`: a struct
-    /// of no value type xur knows can't be returned by a detour (`Some(v)`
-    /// runs the original instead), but its method can still be hooked.
-    fn returned(cx: &dyn ConvertCx, native: &Type) -> Self {
+    /// The param for a value of the native type `native` a script can do
+    /// without: a struct of no value type xur knows is `()` to it. A detour
+    /// can't return one (`Some(v)` runs the original instead) and a `Call`
+    /// can't replace one, but the method can still be hooked.
+    fn known_or_opaque(cx: &dyn ConvertCx, native: &Type) -> Self {
         Self::from_native(cx, native, None).unwrap_or_else(|_| Self {
             native: native.clone(),
             conversion: Conversion::Opaque,
@@ -370,8 +371,8 @@ fn same_type(callback_type: &RtType, signature_type: &RtType) -> bool {
 /// What a hooked function returns, as far as its hook knows.
 #[derive(Clone)]
 pub(super) enum Returned {
-    /// A value of this type: the function's signature was declared, or read
-    /// from metadata.
+    /// A value of this type: the function's signature was declared, or
+    /// given by the runtime.
     Declared(Param),
     /// What the hook's callback says of it, by the return type it declares:
     /// the `R` of `-> Option<R>`, or nothing.
@@ -403,7 +404,7 @@ pub(crate) struct DeclaredHook {
     pub(super) call_shape: Option<Arc<super::call_object::Shape>>,
     /// The method the hook is on, when a script found it by name.
     #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-    pub(super) method: Option<&'static super::metadata::ManagedMethod>,
+    pub(super) method: Option<&'static super::managed_method::ManagedMethod>,
 }
 
 impl DeclaredHook {
@@ -466,11 +467,12 @@ impl DeclaredHook {
         })
     }
 
-    /// A hook running `callback` for a function of `signature` (from a
-    /// method's metadata). Each parameter the callback declares a type for
+    /// A hook running `callback` for a function of `signature` (what the
+    /// runtime says a method's is). Each parameter the callback declares a type for
     /// must take a value of the signature's type: an integer for an integer
     /// or pointer, a float for a float, a value type of the struct's size.
-    /// An undeclared struct parameter fails, naming it.
+    /// An undeclared struct parameter fails, naming it, except where the
+    /// callback takes the `Call`, which has it as `()`.
     #[cfg(any(feature = "hao-runtime", feature = "mono"))]
     pub(crate) fn from_signature(
         callback: XurCallback,
@@ -499,6 +501,9 @@ impl DeclaredHook {
             .iter()
             .enumerate()
             .map(|(i, native)| {
+                if mode == Mode::CallObject {
+                    return Ok(Param::known_or_opaque(cx, native));
+                }
                 let declared = callback_types
                     .as_ref()
                     .and_then(|types| types.get(i))
@@ -507,7 +512,7 @@ impl DeclaredHook {
                     .map_err(|why| format!("parameter {i}: {why}"))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let ret = Param::returned(cx, signature.ret());
+        let ret = Param::known_or_opaque(cx, signature.ret());
         Ok(Self {
             callback,
             mode,
@@ -530,15 +535,12 @@ impl DeclaredHook {
         self
     }
 
-    /// This hook, for a managed method (`method`, if a script found it by
-    /// name), of types the script declared. They don't say where the method
-    /// takes the pointer it returns a struct through: its metadata does,
-    /// and with none to read, on Mono, a first argument that is an object.
+    /// This hook, for the managed method with compiled code at `code`, of
+    /// types the script declared. They don't say where the method takes the
+    /// pointer it returns a struct through: the runtime does, and when it
+    /// can't, on Mono, a first argument that is an object.
     #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-    pub(crate) fn returning_as_a_method(
-        mut self,
-        method: Option<&'static super::metadata::ManagedMethod>,
-    ) -> Self {
+    pub(crate) fn returning_as_a_method(mut self, code: usize) -> Self {
         let (Returned::Declared(ret) | Returned::SaidByCallback(Some(ret))) = &self.ret else {
             return self;
         };
@@ -548,12 +550,10 @@ impl DeclaredHook {
         if !matches!(ret.native, Type::Struct(_)) {
             return self;
         }
-        let from_metadata =
-            method.and_then(|method| super::metadata::native_signature(method).ok());
-        self.this_before_hidden_return = match from_metadata {
-            Some(signature) => signature.this_before_hidden_return(),
-            None => {
-                super::metadata::is_on_mono()
+        self.this_before_hidden_return = match super::managed_method::native_signature(code) {
+            Ok(signature) => signature.this_before_hidden_return(),
+            Err(_) => {
+                super::managed_method::is_on_mono()
                     && matches!(
                         first.conversion,
                         Conversion::Value(value_type) if value_type.passed_by.is_some()
@@ -567,7 +567,7 @@ impl DeclaredHook {
     #[cfg(any(feature = "hao-runtime", feature = "mono"))]
     pub(crate) fn of_method(
         mut self,
-        method: Option<&'static super::metadata::ManagedMethod>,
+        method: Option<&'static super::managed_method::ManagedMethod>,
     ) -> Self {
         self.method = method;
         self
@@ -862,8 +862,8 @@ pub(crate) fn install(
         hook.call_shape = Some(shape);
     }
     // SAFETY: the target's signature, convention included, was declared by
-    // the script (beside the callback or in its own types) or read from the
-    // method's metadata.
+    // the script (beside the callback or in its own types) or given by the
+    // runtime, whose method it is.
     unsafe {
         builder.detour_native_resumable(signature, move |call| {
             hook.entered_from.run(|| match &hook.call_shape {
@@ -887,7 +887,7 @@ pub(crate) fn hook_method(
     mode: Mode,
     signature: &xur_std::native::FnSig,
     entered_from: EnteredFrom,
-    found_as: Option<&'static super::metadata::ManagedMethod>,
+    found_as: Option<&'static super::managed_method::ManagedMethod>,
 ) -> Result<InstalledHook, String> {
     let hook = DeclaredHook::new(
         callback,
@@ -896,7 +896,7 @@ pub(crate) fn hook_method(
         &signature.ret,
         CallConv::default(),
     )?
-    .returning_as_a_method(found_as)
+    .returning_as_a_method(method as usize)
     .entered_from(entered_from)
     .of_method(found_as);
     apply(method, hook)
@@ -907,8 +907,8 @@ pub(crate) fn hook_method(
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 pub(crate) fn apply(method: *mut u8, hook: DeclaredHook) -> Result<InstalledHook, String> {
     let mut hook = install(super::code_address(method)?, hook)?;
-    // SAFETY: the hook's signature is the method's: declared, from its
-    // metadata, or the callback's own, which the script vouches for.
+    // SAFETY: the hook's signature is the method's: declared, what the
+    // runtime says it is, or the callback's own, which the script vouches for.
     unsafe { applied::apply(&mut *hook) }.map_err(|error| error.to_string())?;
     super::note_managed_original(hook.original_function().as_ptr() as usize);
     Ok(hook)

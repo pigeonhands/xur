@@ -434,7 +434,7 @@ fn per_call_cost_of_a_callback_hook() {
 }
 
 /// Hooks made from Rust, as a method pointer's `hook` and `hook_args` make
-/// them when the method has no signature in metadata.
+/// them when the runtime gives the method no signature.
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 mod from_a_method_pointer {
     use super::super::code_address;

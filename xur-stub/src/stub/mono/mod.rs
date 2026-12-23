@@ -46,12 +46,12 @@ impl std::fmt::Display for MonoRuntime {
 }
 
 /// A method's native entry point, and the method itself when the script
-/// resolved it by name, from whose metadata `hook` reads its signature.
+/// resolved it by name.
 #[derive(Facet, Clone, Copy)]
 #[facet(opaque)]
 struct MonoMethodPtr {
     address: usize,
-    method: Option<&'static native_hook::metadata::ManagedMethod>,
+    method: Option<&'static native_hook::managed_method::ManagedMethod>,
     /// Whether the script asked for calls by the address alone
     /// (`direct()`), whose arguments nothing checks.
     direct: bool,
@@ -66,7 +66,7 @@ impl MonoMethodPtr {
         method: &str,
         param_count: Option<usize>,
     ) -> Self {
-        let method = native_hook::metadata::ManagedMethod {
+        let method = native_hook::managed_method::ManagedMethod {
             assembly: assembly.to_owned(),
             type_name: type_name.to_owned(),
             method: method.to_owned(),
@@ -74,7 +74,7 @@ impl MonoMethodPtr {
         };
         Self {
             address,
-            method: Some(native_hook::metadata::intern(method)),
+            method: Some(native_hook::managed_method::intern(method)),
             direct: false,
         }
     }
@@ -89,11 +89,11 @@ impl PtrVal for MonoMethodPtr {
 impl MethodPointer for MonoMethodPtr {
     type Object = MonoObject;
 
-    fn method(&self) -> Option<&'static native_hook::metadata::ManagedMethod> {
+    fn method(&self) -> Option<&'static native_hook::managed_method::ManagedMethod> {
         self.method
     }
 
-    fn invoked_method(&self) -> Option<&'static native_hook::metadata::ManagedMethod> {
+    fn invoked_method(&self) -> Option<&'static native_hook::managed_method::ManagedMethod> {
         if self.direct { None } else { self.method }
     }
 

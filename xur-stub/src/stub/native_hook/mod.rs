@@ -4,8 +4,8 @@
 //!
 //! Every hook is a [`DeclaredHook`](declared::DeclaredHook): the hooked
 //! function's parameters, each with its native type and its conversion to a
-//! xur value. The types come from a signature the script declared, from a
-//! method's metadata ([`metadata`]), or from the callback's own parameter
+//! xur value. The types come from a signature the script declared, from
+//! what the runtime says of a method ([`managed_method`]), or from the callback's own parameter
 //! types ([`callback_signature`]). The native signature made of them says
 //! where the platform's convention puts each argument, so one path reads
 //! integers, floats, objects and structs by value, in registers or on the
@@ -25,7 +25,7 @@ mod callback_tests;
 pub(crate) mod declared;
 mod entered_from;
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-pub(crate) mod metadata;
+pub(crate) mod managed_method;
 pub(crate) mod original_under_hook;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod registers;

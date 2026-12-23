@@ -6,7 +6,7 @@
 //! cross (see [`original_under_hook`](super::original_under_hook)). So
 //! every hook whose arguments and return are all in registers is a
 //! `hooking` save-registers hook instead, whether its types were declared,
-//! read from metadata or are the callback's own: its detour reads and
+//! given by the runtime or are the callback's own: its detour reads and
 //! rewrites the saved argument registers, and to run the original it
 //! returns to a trampoline that jumps there with those registers, whatever
 //! comes back.

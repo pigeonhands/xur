@@ -25,7 +25,7 @@ use xur_runtime::convert::{ConvertCx, into_value};
 
 use super::object::{ObjectValue, in_handle};
 use crate::stub::native_hook::declared::{Conversion, Param};
-use crate::stub::native_hook::metadata::ManagedMethod;
+use crate::stub::native_hook::managed_method::ManagedMethod;
 
 /// How the original of one hook is called from its callback.
 pub(crate) enum Route {

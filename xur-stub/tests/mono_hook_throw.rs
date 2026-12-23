@@ -16,7 +16,7 @@
 
 use std::path::Path;
 use std::process::Command;
-use std::sync::{Arc, Once, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use hao::{
     Module,
@@ -206,7 +206,7 @@ const fn resuming(name: &'static str, hook: &'static str) -> Kind {
 
 const KINDS: &[Kind] = &[
     resuming("no_hook", ""),
-    // A method found by name is hooked with its signature from metadata.
+    // A hook with the signature the runtime gives.
     resuming(
         "method_pass_through",
         "code.hook(|o: mono::Object, x: i32| None);",
@@ -428,20 +428,6 @@ fn one_kind_in_this_process() {
     println!("survived {}", kind.name);
 }
 
-/// Puts the assembly beside this test binary, where a hook on a method found
-/// by name reads the method's signature.
-fn write_the_assembly_beside_the_test() {
-    static WRITTEN: Once = Once::new();
-    WRITTEN.call_once(|| {
-        let directory = std::env::current_exe().unwrap();
-        let directory = directory.parent().unwrap();
-        // Renamed into place, so a process that reads it reads all of it.
-        let unfinished = directory.join(format!("{ASSEMBLY}.{}.tmp", std::process::id()));
-        std::fs::write(&unfinished, assembly()).unwrap();
-        std::fs::rename(&unfinished, directory.join(format!("{ASSEMBLY}.dll"))).unwrap();
-    });
-}
-
 /// Runs `kind` in a process of its own. Gives what the process printed if it
 /// got through every throw, and how it ended otherwise.
 fn outcome_of(kind: &Kind) -> Result<String, String> {
@@ -452,7 +438,6 @@ fn outcome_of(kind: &Kind) -> Result<String, String> {
 /// `variable` set to `name`. Gives what the process printed if it printed
 /// `survived <name>`, and how it ended otherwise.
 fn outcome_in_a_process(test: &str, variable: &str, name: &str) -> Result<String, String> {
-    write_the_assembly_beside_the_test();
     let output = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture"])
         .args(["--test-threads", "1"])

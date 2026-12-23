@@ -64,7 +64,7 @@ impl std::fmt::Display for CoreClrRuntime {
 }
 
 /// A method's native entry point, and the method itself when the script
-/// resolved it by name, from whose metadata `hook` reads its signature.
+/// resolved it by name.
 #[derive(Facet, Clone, Copy)]
 #[facet(opaque)]
 struct MethodPtr {
@@ -73,7 +73,7 @@ struct MethodPtr {
     /// point as the runtime gave it, which leads to the code in use whenever
     /// it is asked.
     entry: usize,
-    method: Option<&'static native_hook::metadata::ManagedMethod>,
+    method: Option<&'static native_hook::managed_method::ManagedMethod>,
 }
 
 impl MethodPtr {
@@ -85,7 +85,7 @@ impl MethodPtr {
         method: &str,
         param_count: Option<usize>,
     ) -> Self {
-        let method = native_hook::metadata::ManagedMethod {
+        let method = native_hook::managed_method::ManagedMethod {
             assembly: assembly.to_owned(),
             type_name: type_name.to_owned(),
             method: method.to_owned(),
@@ -94,7 +94,7 @@ impl MethodPtr {
         Self {
             address,
             entry: address,
-            method: Some(native_hook::metadata::intern(method)),
+            method: Some(native_hook::managed_method::intern(method)),
         }
     }
 }
@@ -108,7 +108,7 @@ impl PtrVal for MethodPtr {
 impl MethodPointer for MethodPtr {
     type Object = ManagedObject;
 
-    fn method(&self) -> Option<&'static native_hook::metadata::ManagedMethod> {
+    fn method(&self) -> Option<&'static native_hook::managed_method::ManagedMethod> {
         self.method
     }
 

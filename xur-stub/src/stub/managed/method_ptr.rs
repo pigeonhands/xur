@@ -20,7 +20,7 @@ use crate::stub::hooking::XurHook;
 use crate::stub::native_hook::{
     self, EnteredFrom, applied,
     declared::{DeclaredHook, Mode},
-    metadata,
+    managed_method,
 };
 
 /// A frontend's method-pointer type: a native code address and, when the
@@ -31,9 +31,8 @@ pub(crate) trait MethodPointer:
     /// The frontend's object type, which arguments and results are.
     type Object: ObjectValue;
 
-    /// The method the script resolved this pointer from by name, whose
-    /// metadata gives a hook its signature.
-    fn method(&self) -> Option<&'static metadata::ManagedMethod>;
+    /// The method the script resolved this pointer from by name.
+    fn method(&self) -> Option<&'static managed_method::ManagedMethod>;
 
     /// The method's entry point as the runtime gave it, where this pointer
     /// may be of the code behind it.
@@ -47,7 +46,7 @@ pub(crate) trait MethodPointer:
     /// The method a `call*` of this pointer is told to the runtime as, for
     /// one that checks and converts the arguments by what it knows of the
     /// method. `None` for a call of the pointer's address alone.
-    fn invoked_method(&self) -> Option<&'static metadata::ManagedMethod> {
+    fn invoked_method(&self) -> Option<&'static managed_method::ManagedMethod> {
         None
     }
 }
@@ -141,7 +140,7 @@ fn install_hook<P: MethodPointer>(
 
 /// Installs and applies a native hook on the method pointer in `args[0]`,
 /// running the callback in `args[1]` as `mode` says: with the method's
-/// signature from metadata when it has one, and the one the callback's own
+/// signature as the runtime gives it, and the one the callback's own
 /// types describe otherwise. Gives the script's handle to the hook.
 fn try_install_hook<P: MethodPointer>(
     cx: &mut dyn Context,
@@ -159,7 +158,7 @@ fn try_install_hook<P: MethodPointer>(
     super::warm_try_call().map_err(|error| failed(error.to_string()))?;
 
     let code = code_to_hook(pointer.ptr(), pointer.entry());
-    match metadata::hook(
+    match managed_method::hook(
         code.address,
         pointer.method(),
         &callback,
@@ -168,16 +167,16 @@ fn try_install_hook<P: MethodPointer>(
     )
     .map_err(|failure| failed(failure.to_string()))?
     {
-        metadata::FromMetadata::Hooked(hook) => {
+        managed_method::Hooked::AsTheRuntimeSays(hook) => {
             return into_value(cx, XurHook::of_method(*hook, pointer.entry()));
         }
-        metadata::FromMetadata::NoSignature => {}
+        managed_method::Hooked::NoSignature => {}
     }
-    // No metadata to read the signature from: the callback's own types
+    // The runtime gives the method no signature: the callback's own types
     // are the method's.
     let hook = DeclaredHook::from_callback(callback, mode)
         .map_err(failed)?
-        .returning_as_a_method(None)
+        .returning_as_a_method(code.address)
         .entered_from(P::entered_from());
     let hook = native_hook::declared::apply(code.address as *mut u8, hook)
         .map_err(|failure| failed(failure.to_string()))?;

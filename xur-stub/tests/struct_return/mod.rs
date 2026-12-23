@@ -9,7 +9,7 @@
 
 use std::path::Path;
 use std::process::Command;
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 
 use hao::{
     Module,
@@ -331,24 +331,9 @@ pub fn run_case_in_this_process(frontend: &Frontend) {
     println!("survived {name}");
 }
 
-/// Puts the assembly beside this test binary, where a hook on a method found
-/// by name reads the method's signature.
-fn write_the_assembly_beside_the_test(target: TargetRuntime) {
-    static WRITTEN: Once = Once::new();
-    WRITTEN.call_once(|| {
-        let directory = std::env::current_exe().unwrap();
-        let directory = directory.parent().unwrap();
-        // Renamed into place, so a process that reads it reads all of it.
-        let unfinished = directory.join(format!("{ASSEMBLY}.{}.tmp", std::process::id()));
-        std::fs::write(&unfinished, assembly(target)).unwrap();
-        std::fs::rename(&unfinished, directory.join(format!("{ASSEMBLY}.dll"))).unwrap();
-    });
-}
-
 /// Runs every case for `frontend`, each in a process of its own, and fails
 /// with how the ones that didn't get through ended.
 pub fn run_every_case(frontend: &Frontend) {
-    write_the_assembly_beside_the_test(frontend.target);
     let names = METHODS
         .iter()
         .flat_map(|method| KINDS.iter().map(move |kind| format!("{method} {kind}")));

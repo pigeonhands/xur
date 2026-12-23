@@ -27,6 +27,10 @@
 //! Once the callback has run the original, `set_arg` raises: the original
 //! doesn't run again by itself, so the argument would reach nothing.
 //!
+//! An argument that is a struct of no type xur knows is `()`. It can't be
+//! read or replaced; `()` given for it to `original` is the struct the
+//! function was called with.
+//!
 //! The argument values are the script's to keep; the call itself is only
 //! usable until the hook returns, and raises after.
 
@@ -41,6 +45,8 @@ use xur_runtime::convert::{ConvertCx, into_value};
 use xur_runtime::registry::{ModuleBuilder, RawSig, TypeBuilder};
 use xur_runtime::{RuntimeError, TypeDesc, Value as XurValue, XurCallback};
 
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+use super::declared::Conversion;
 use super::declared::Param;
 use super::original_under_hook;
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
@@ -66,7 +72,7 @@ pub(crate) struct Shape {
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 pub(super) struct ManagedOriginal {
     /// The method, when the hook found it by name.
-    pub(super) method: Option<&'static crate::stub::native_hook::metadata::ManagedMethod>,
+    pub(super) method: Option<&'static crate::stub::native_hook::managed_method::ManagedMethod>,
     pub(super) route: Route,
 }
 
@@ -83,9 +89,9 @@ pub(super) fn warn_if_refused(shape: &Shape) {
             Some(method) => format!("`{method}`"),
             None => "managed code".to_owned(),
         };
-        crate::log_error(format_args!(
-            "hook on {what}: its callback can't call the original ({why}): \
-             `call.original()` raises, and `None` lets the method run"
+        crate::log_warning(format_args!(
+            "hook on {what}: `call.original()` would raise in its callback ({why}); \
+             `None` still lets the method run"
         ));
     }
     #[cfg(not(any(feature = "hao-runtime", feature = "mono")))]
@@ -234,8 +240,16 @@ impl HookedCall {
         action(&mut state, unsafe { &*live })
     }
 
-    /// `values` as the function's arguments, or which one isn't one.
-    fn natives(&self, cx: &dyn ConvertCx, values: &[XurValue]) -> Result<Vec<Value>, RuntimeError> {
+    /// `values` as the arguments of the function `call` is a call of, or
+    /// which one isn't one.
+    fn natives(
+        &self,
+        cx: &dyn ConvertCx,
+        call: &NativeCall<'_>,
+        values: &[XurValue],
+    ) -> Result<Vec<Value>, RuntimeError> {
+        #[cfg(not(any(feature = "hao-runtime", feature = "mono")))]
+        let _ = call;
         let params = &self.shape.params;
         if values.len() != params.len() {
             return Err(RuntimeError::new(format!(
@@ -249,6 +263,13 @@ impl HookedCall {
             .zip(values)
             .enumerate()
             .map(|(index, (param, value))| {
+                #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+                if matches!(
+                    (param.conversion, value),
+                    (Conversion::Opaque, XurValue::Unit)
+                ) {
+                    return Ok(call.args().value(index));
+                }
                 param
                     .to_native(cx, value)
                     .filter(|native| native.ty() == param.native)
@@ -289,8 +310,8 @@ impl HookedCall {
 
     /// Runs the original with `values`, and gives what it returned.
     fn original(&self, cx: &dyn ConvertCx, values: &[XurValue]) -> Result<XurValue, OriginalError> {
-        let natives = self.natives(cx, values)?;
         self.while_live(|state, call| {
+            let natives = self.natives(cx, call, values)?;
             // An earlier run no longer counts: an exception it ended in is
             // freed here.
             state.ended = None;

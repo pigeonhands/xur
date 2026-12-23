@@ -172,7 +172,7 @@ fn a_hook_that_cannot_be_installed_is_logged_with_its_method() {
     let vm = load(&script(
         r#"
 fn main() -> str {
-    code_of("HookedWrongly").hook(|seen: str| None);
+    code_of("HookedWrongly").hook(|seen: str, x| None);
     "hooked"
 }
 "#,

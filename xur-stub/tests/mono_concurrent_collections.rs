@@ -238,19 +238,8 @@ fn one_case_in_this_process() {
     });
 }
 
-/// Writes the assembly beside this binary, where the stub reads a method's
-/// metadata from: a method that has it is invoked by name.
-fn write_the_assembly() {
-    let directory = std::env::current_exe().unwrap();
-    let directory = directory.parent().unwrap();
-    let unfinished = directory.join(format!("{ASSEMBLY}.{}.part", std::process::id()));
-    std::fs::write(&unfinished, assembly()).unwrap();
-    std::fs::rename(&unfinished, directory.join(format!("{ASSEMBLY}.dll"))).unwrap();
-}
-
 #[test]
 fn a_script_calls_mono_while_another_thread_collects() {
-    write_the_assembly();
     let mut failures = Vec::new();
     for (name, _) in CASES {
         let output = Command::new(std::env::current_exe().unwrap())
