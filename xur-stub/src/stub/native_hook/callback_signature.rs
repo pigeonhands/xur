@@ -90,6 +90,8 @@ impl DeclaredHook {
             entered_from: EnteredFrom::Native,
             call_shape: None,
             #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+            address: 0,
+            #[cfg(any(feature = "hao-runtime", feature = "mono"))]
             method: None,
         })
     }

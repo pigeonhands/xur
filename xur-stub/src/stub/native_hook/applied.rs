@@ -2,226 +2,134 @@
 //!
 //! A hook starts with a jump, which is also how a runtime's stubs start: code
 //! that follows stubs to a method's code would follow the hook's jump out of
-//! the method and into the hook. And a second hook on a hooked address would
-//! be made of the first one's jump, and break when that one is removed. So
-//! every hook a script holds is applied and removed through here, and
-//! [`is_hooked`] and [`check_free`] tell what is where.
+//! the method and into the hook. So every hook a script holds is applied and
+//! removed through here, and [`is_hooked`] tells where to stop.
 //!
-//! A hook that only watches and is never removed ([`apply_for_good`]) is the
-//! exception: one made over it resumes into it, and can't outlive it.
+//! One address can hold several hooks, each made over the one before: the
+//! last one's bytes are what is there, and it is the only one that can be
+//! removed. What is there now decides, not this list alone: a runtime frees
+//! the code of a method it compiled again, a module can be unloaded, and what
+//! comes to that address later was never hooked.
 
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
 use std::collections::BTreeMap;
-use std::fmt;
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
 use std::sync::Mutex;
 
 use hooking::HookKind;
 
 /// What applying a hook changed at one address.
-// Only the managed runtimes' stubs and code are compared with it.
-#[cfg_attr(not(any(feature = "hao-runtime", feature = "mono")), allow(dead_code))]
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
 struct AppliedPatch {
     /// What the hook wrote: a jump, or for a slot a function's address.
     patch: Vec<u8>,
-    /// What was there.
+    /// What was there: the hooked code, or the patch of the hook beneath.
     original: Vec<u8>,
-    /// Whether the hook is never removed, so that others can go over it.
-    for_good: bool,
-    /// The hook this one went over.
-    beneath: Option<Box<AppliedPatch>>,
 }
 
-static APPLIED: Mutex<BTreeMap<usize, AppliedPatch>> = Mutex::new(BTreeMap::new());
+/// The patches at each address, in the order they were applied.
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+static APPLIED: Mutex<BTreeMap<usize, Vec<AppliedPatch>>> = Mutex::new(BTreeMap::new());
 
-/// The address is hooked already, by a hook that is still applied.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct AlreadyHooked(pub(crate) usize);
-
-impl fmt::Display for AlreadyHooked {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{:#x} is hooked already: remove that hook before making another there",
-            self.0
-        )
-    }
-}
-
-/// Why a hook was not applied, or not made.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum HookFailure {
-    AlreadyHooked(AlreadyHooked),
-    Other(String),
-}
-
-impl fmt::Display for HookFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            HookFailure::AlreadyHooked(hooked) => hooked.fmt(f),
-            HookFailure::Other(why) => f.write_str(why),
-        }
-    }
-}
-
-impl From<AlreadyHooked> for HookFailure {
-    fn from(hooked: AlreadyHooked) -> Self {
-        HookFailure::AlreadyHooked(hooked)
-    }
-}
-
-impl From<String> for HookFailure {
-    fn from(why: String) -> Self {
-        HookFailure::Other(why)
-    }
-}
-
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
 impl AppliedPatch {
-    /// Whether a hook that takes `original` for what is at the address can
-    /// go over this one: this one stays, and `original` is its patch.
-    fn takes_over(&self, original: &[u8]) -> bool {
-        self.for_good
-            && self
-                .patch
-                .iter()
-                .zip(original)
-                .all(|(patched, read)| patched == read)
-    }
-
-    /// What was at the address before any hook.
-    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-    fn unhooked(&self) -> &[u8] {
-        match &self.beneath {
-            Some(beneath) => beneath.unhooked(),
-            None => &self.original,
-        }
-    }
-
-    /// Whether the patch is still what is at `address`. A runtime frees the
-    /// code of a method it compiled again, a module can be unloaded, and
-    /// what comes to that address later was never hooked.
+    /// Whether the patch is what is at `address` now.
     fn is_at(&self, address: usize) -> bool {
-        #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-        {
-            // SAFETY: the read checks that the address is mapped.
-            unsafe { hao_runtime::memory::read_bytes_at(address, 0, self.patch.len()) }
-                .is_ok_and(|there| there == self.patch)
-        }
-        // Only native code is hooked, which stays for as long as its module.
-        #[cfg(not(any(feature = "hao-runtime", feature = "mono")))]
-        {
-            let _ = address;
-            true
-        }
+        // SAFETY: the read checks that the address is mapped.
+        unsafe { hao_runtime::memory::read_bytes_at(address, 0, self.patch.len()) }
+            .is_ok_and(|there| there == self.patch)
     }
 }
 
-/// Runs `with` on the patch at `address`, if one is applied there; forgets
-/// one whose code is gone.
-fn patch_at<R>(
-    applied: &mut BTreeMap<usize, AppliedPatch>,
+/// The patches at `address`, the one that is there now last. Forgets those
+/// that are gone.
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+fn patches_at(
+    applied: &mut BTreeMap<usize, Vec<AppliedPatch>>,
     address: usize,
-    with: impl FnOnce(&AppliedPatch) -> R,
-) -> Option<R> {
-    let patch = applied.get(&address)?;
-    if patch.is_at(address) {
-        return Some(with(patch));
+) -> Option<&[AppliedPatch]> {
+    let patches = applied.get_mut(&address)?;
+    let there = patches.iter().rposition(|patch| patch.is_at(address));
+    patches.truncate(there.map_or(0, |top| top + 1));
+    if patches.is_empty() {
+        applied.remove(&address);
+        return None;
     }
-    applied.remove(&address);
-    None
+    applied.get(&address).map(Vec::as_slice)
 }
 
 /// Whether a script's hook is applied at `address`.
 #[cfg(feature = "hao-runtime")]
 pub(crate) fn is_hooked(address: usize) -> bool {
-    patch_at(&mut xur_runtime::lock(&APPLIED), address, |_| ()).is_some()
+    patches_at(&mut xur_runtime::lock(&APPLIED), address).is_some()
 }
 
-/// An error if a hook that can be removed is applied at `address`: another
-/// can't be made there.
-pub(crate) fn check_free(address: usize) -> Result<(), AlreadyHooked> {
-    match patch_at(&mut xur_runtime::lock(&APPLIED), address, |patch| {
-        patch.for_good
-    }) {
-        Some(false) => Err(AlreadyHooked(address)),
-        Some(true) | None => Ok(()),
-    }
-}
-
-/// The first byte a hook applied at `address` wrote over.
+/// The first byte at `address` before any hook, if one is applied there.
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 pub(crate) fn original_first_byte(address: usize) -> Option<u8> {
-    patch_at(&mut xur_runtime::lock(&APPLIED), address, |patch| {
-        patch.unhooked().first().copied()
-    })
-    .flatten()
+    patches_at(&mut xur_runtime::lock(&APPLIED), address)?
+        .first()?
+        .original
+        .first()
+        .copied()
 }
 
 /// The function's address that was in the slot a script's hook put `detour`
-/// in, if one did.
+/// in, before any hook, if one did.
 #[cfg(feature = "hao-runtime")]
 pub(crate) fn swapped_out_for(detour: usize) -> Option<usize> {
-    let applied = xur_runtime::lock(&APPLIED);
     let detour = detour.to_ne_bytes();
+    let applied = xur_runtime::lock(&APPLIED);
     applied
         .iter()
-        .find(|(slot, patch)| patch.patch == detour && patch.is_at(**slot))
-        .and_then(|(_, patch)| Some(usize::from_ne_bytes(patch.original[..].try_into().ok()?)))
+        .filter(|(slot, patches)| {
+            patches
+                .iter()
+                .any(|patch| patch.patch == detour && patch.is_at(**slot))
+        })
+        .find_map(|(_, patches)| {
+            Some(usize::from_ne_bytes(
+                patches.first()?.original[..].try_into().ok()?,
+            ))
+        })
 }
 
 /// Applies `hook`. Does nothing if it is applied.
 ///
 /// # Safety
 /// As for [`HookKind::apply_hook`].
-pub(crate) unsafe fn apply(hook: &mut (impl HookKind + ?Sized)) -> Result<(), HookFailure> {
-    // SAFETY: the caller's contract.
-    unsafe { apply_as(hook, false) }
-}
-
-/// As [`apply`], for a hook that lets every call through and is never
-/// removed: other hooks can then be made over it.
-///
-/// # Safety
-/// As for [`HookKind::apply_hook`]; the hook must stay applied.
-#[cfg(all(feature = "hao-runtime", target_arch = "x86_64"))]
-pub(crate) unsafe fn apply_for_good(
-    hook: &mut (impl HookKind + ?Sized),
-) -> Result<(), HookFailure> {
-    // SAFETY: the caller's contract.
-    unsafe { apply_as(hook, true) }
-}
-
-/// # Safety
-/// As for [`apply`], and for [`apply_for_good`] if `for_good`.
-unsafe fn apply_as(hook: &mut (impl HookKind + ?Sized), for_good: bool) -> Result<(), HookFailure> {
+pub(crate) unsafe fn apply(hook: &mut (impl HookKind + ?Sized)) -> hooking::Result<()> {
     if hook.is_applied() {
         return Ok(());
     }
-    let address = hook.target().as_ptr() as usize;
-    let patch = hook.patch_bytes().into_owned();
-    let original = hook.original_bytes().into_owned();
-    let mut applied = xur_runtime::lock(&APPLIED);
-    if patch_at(&mut applied, address, |there| there.takes_over(&original)) == Some(false) {
-        return Err(AlreadyHooked(address).into());
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    {
+        let address = hook.target().as_ptr() as usize;
+        let patch = AppliedPatch {
+            patch: hook.patch_bytes().into_owned(),
+            original: hook.original_bytes().into_owned(),
+        };
+        let mut applied = xur_runtime::lock(&APPLIED);
+        patches_at(&mut applied, address);
+        // Noted first: from the moment the hook is applied, what is called
+        // here may be what it hooks.
+        applied.entry(address).or_default().push(patch);
+        // SAFETY: the caller's contract.
+        let result = unsafe { hook.apply_hook() };
+        if result.is_err() {
+            forget_last(&mut applied, address);
+        }
+        result
     }
-    // Noted first: from the moment the hook is applied, what is called here
-    // may be what it hooks.
-    let beneath = applied.remove(&address).map(Box::new);
-    applied.insert(
-        address,
-        AppliedPatch {
-            patch,
-            original,
-            for_good,
-            beneath,
-        },
-    );
     // SAFETY: the caller's contract.
-    unsafe { hook.apply_hook() }.map_err(|error| {
-        forget_top(&mut applied, address);
-        HookFailure::Other(error.to_string())
-    })
+    #[cfg(not(any(feature = "hao-runtime", feature = "mono")))]
+    unsafe {
+        hook.apply_hook()
+    }
 }
 
-/// Removes `hook`. Does nothing if it isn't applied.
+/// Removes `hook`. Does nothing if it isn't applied. Fails, and leaves it
+/// applied, if another hook was applied over it.
 ///
 /// # Safety
 /// As for [`HookKind::remove_hook`].
@@ -229,17 +137,23 @@ pub(crate) unsafe fn remove(hook: &mut (impl HookKind + ?Sized)) -> hooking::Res
     if !hook.is_applied() {
         return Ok(());
     }
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
     let mut applied = xur_runtime::lock(&APPLIED);
     // SAFETY: the caller's contract.
     unsafe { hook.remove_hook() }?;
-    forget_top(&mut applied, hook.target().as_ptr() as usize);
+    // Its bytes were the ones there, so it was the last.
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    forget_last(&mut applied, hook.target().as_ptr() as usize);
     Ok(())
 }
 
-/// Forgets the hook applied last at `address`, leaving the one it went over.
-fn forget_top(applied: &mut BTreeMap<usize, AppliedPatch>, address: usize) {
-    let top = applied.remove(&address);
-    if let Some(beneath) = top.and_then(|top| top.beneath) {
-        applied.insert(address, *beneath);
+/// Forgets the hook applied last at `address`.
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+fn forget_last(applied: &mut BTreeMap<usize, Vec<AppliedPatch>>, address: usize) {
+    if let Some(patches) = applied.get_mut(&address) {
+        patches.pop();
+        if patches.is_empty() {
+            applied.remove(&address);
+        }
     }
 }

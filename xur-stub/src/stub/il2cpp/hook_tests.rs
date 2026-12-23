@@ -150,8 +150,12 @@ mod path {
 
     impl Applied {
         pub(super) fn remove(mut self) {
+            self.try_remove().unwrap();
+        }
+
+        pub(super) fn try_remove(&mut self) -> hooking::Result<()> {
             // SAFETY: no call of the target is running.
-            unsafe { self.0.remove_hook() }.unwrap();
+            unsafe { self.0.remove_hook() }
         }
     }
 
@@ -510,6 +514,82 @@ fn main() -> _ {
     // `None`: the original runs with its arguments.
     assert_eq!(call(1, 0.5, 0.25, 2, METHOD_INFO), 1 + 5 + 25 + 2000);
     hook.remove();
+}
+
+#[inline(never)]
+extern "C" fn stacked_few(a: i32, b: i32, _method: *const u8) -> i32 {
+    black_box(a + 2 * b)
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+extern "C" fn stacked_many(
+    a: i32,
+    b: i32,
+    c: i32,
+    d: i32,
+    e: i32,
+    f: i32,
+    g: i32,
+    h: i32,
+    _method: *const u8,
+) -> i32 {
+    black_box(a + 2 * b + c + d + e + f + g + h)
+}
+
+/// Two hooks on one method, each of every kind, whose arguments are in
+/// registers and on the stack.
+#[test]
+fn hooks_on_one_method_stack_and_the_last_one_comes_off_first() {
+    const NAMES: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let few = || {
+        let call: extern "C" fn(i32, i32, *const u8) -> i32 = black_box(stacked_few);
+        call(1, 1, METHOD_INFO)
+    };
+    let many = || {
+        let call: extern "C" fn(i32, i32, i32, i32, i32, i32, i32, i32, *const u8) -> i32 =
+            black_box(stacked_many);
+        call(1, 1, 1, 1, 1, 1, 1, 1, METHOD_INFO)
+    };
+    let parameters: &'static [Parameter] =
+        Box::leak(Box::new(NAMES.map(|name| parameter(name, element::I4))));
+    let method = |parameters| Method {
+        signature: "System.Int32 Stacked::Sum()",
+        is_instance: false,
+        parameters,
+        return_element: element::I4,
+    };
+    // What each callback adds to the result.
+    let kinds = [
+        ("fn main() -> _ { |ctx| None }", 0),
+        ("fn main() -> _ { |ctx| Some(ctx.call() + 1000) }", 1000),
+        (
+            "fn main() -> _ { |ctx| { ctx.set_arg(1, ctx.arg(1) + 1); None } }",
+            2,
+        ),
+    ];
+    let targets: [(*mut u8, Method, &dyn Fn() -> i32); 2] = [
+        (stacked_few as *mut u8, method(&parameters[..2]), &few),
+        (stacked_many as *mut u8, method(parameters), &many),
+    ];
+    for (target, method, call) in &targets {
+        let plain = call();
+        for (beneath, beneath_adds) in kinds {
+            for (above, above_adds) in kinds {
+                let pair = format!("{above} over {beneath}");
+                let (_vm, mut beneath) = hook(*target, method, beneath);
+                assert_eq!(call(), plain + beneath_adds, "{pair}");
+                let (_vm, above) = hook(*target, method, above);
+                assert_eq!(call(), plain + beneath_adds + above_adds, "{pair}");
+                assert!(beneath.try_remove().is_err(), "{pair}");
+                assert_eq!(call(), plain + beneath_adds + above_adds, "{pair}");
+                above.remove();
+                assert_eq!(call(), plain + beneath_adds, "{pair}");
+                beneath.remove();
+                assert_eq!(call(), plain, "{pair}");
+            }
+        }
+    }
 }
 
 #[inline(never)]

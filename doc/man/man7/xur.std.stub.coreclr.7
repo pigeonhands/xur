@@ -97,8 +97,6 @@ Fallible functions and methods return
 (not x86_64),
 .B Clr(message)
 (a CoreCLR operation failed),
-.B AlreadyHooked(address)
-(a hook is applied on the method's code already: remove it first),
 .B Memory(message)
 (an unreadable address) or
 .B Managed { type_name, message }
@@ -299,9 +297,8 @@ Install a lightweight hook that keeps the first argument (the
 object) of every call, in a handle, then runs the original.
 Use this to capture object references from methods you cannot call
 yourself, such as singleton accessors the game calls. The hook stays for
-good, and the method can still be hooked; on a method that is hooked
-already it is an
-.BR AlreadyHooked .
+good. The method can still be hooked, and a hook made after it can be removed;
+one that was applied before it is beneath it and can't be removed any more.
 .TP
 .B hook(callback: fn(..) -> Option<i64>) -> Hook
 Hook the method, and apply the hook. The result is the hook's handle, a

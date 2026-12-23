@@ -230,6 +230,9 @@ fn outcome(result: &XurValue, said_return: Option<&Param>, cx: &dyn ConvertCx) -
 impl DeclaredHook {
     /// Runs the callback for one call, read from its saved registers.
     fn dispatch_registers(&self, call: &hooking::Call<'_>) -> Outcome {
+        if self.is_the_original_called() {
+            return Outcome::Passthrough;
+        }
         let cx = self.callback.cx();
         let inputs: Vec<XurValue> = self
             .params

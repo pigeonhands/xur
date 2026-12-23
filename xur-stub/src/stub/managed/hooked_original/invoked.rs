@@ -11,7 +11,7 @@ use hooking::native::{Type, Value};
 use xur_runtime::Value as XurValue;
 use xur_runtime::convert::ConvertCx;
 
-use super::{Ended, Returned, object, rooted};
+use super::{Ended, HookId, Returned, object, rooted};
 use crate::stub::managed::rooted::Rooted;
 use crate::stub::native_hook::declared::{
     Conversion, Param, int_native, int_value, layout_size, struct_of_one_integer,
@@ -19,28 +19,30 @@ use crate::stub::native_hook::declared::{
 use crate::stub::native_hook::metadata::{self, ManagedMethod, PassedToInvoke};
 
 thread_local! {
-    /// The hook whose next entry on this thread is the call of its own
-    /// original, made by the runtime's invoke: 0 for none.
-    static PASSING: Cell<usize> = const { Cell::new(0) };
+    /// The hook whose original the runtime's invoke is calling on this
+    /// thread, until that call has reached the hook.
+    static PASSING: Cell<Option<HookId>> = const { Cell::new(None) };
 }
 
-/// Whether this entry of the hook `hook` (any value that is the hook's own)
-/// is the call an [`Invocation`] is making of the hook's original. Only the
-/// first entry after the call starts is: a call the method makes of itself
-/// is a call like any other.
-pub(crate) fn pass_through(hook: usize) -> bool {
-    PASSING.with(|passing| {
-        if passing.get() == hook {
-            passing.set(0);
+/// Whether this entry of `hook` is on the way of the call an [`Invocation`]
+/// is making of a hook's original, and so to be let through. The runtime
+/// enters the method at its start, where a hook made over the one that calls
+/// comes first: that one has seen the call already, and lets it through to
+/// the one beneath. Only the first entry of the hook that calls is let
+/// through: a call the method makes of itself is a call like any other.
+pub(crate) fn pass_through(hook: HookId) -> bool {
+    PASSING.with(|passing| match passing.get() {
+        Some(calling) if calling == hook => {
+            passing.set(None);
             true
-        } else {
-            false
         }
+        Some(calling) => calling.address == hook.address,
+        None => false,
     })
 }
 
 /// Puts back what was passing when a call ends, however it ends.
-struct Passing(usize);
+struct Passing(Option<HookId>);
 
 impl Drop for Passing {
     fn drop(&mut self) {
@@ -138,7 +140,7 @@ impl Invocation {
     pub(super) fn call(
         &self,
         cx: &dyn ConvertCx,
-        hook: usize,
+        hook: HookId,
         values: &[XurValue],
         natives: &[Value],
         ret: &Param,
@@ -184,7 +186,7 @@ impl Invocation {
             })
             .collect();
         let outcome = {
-            let _passing = Passing(PASSING.with(|passing| passing.replace(hook)));
+            let _passing = Passing(PASSING.with(|passing| passing.replace(Some(hook))));
             // SAFETY: the handle is the method's, whose metadata says how
             // each argument is passed; the objects are held in place by
             // `addresses`.

@@ -389,31 +389,61 @@ makes one on an address.
 A hook on the target for a function of the declared signature, as
 .B create_as()
 makes one.
+.SH STACKED HOOKS
+A function can have several hooks, of any kinds. Each is made from the code
+it finds, so one made while another is applied goes over it: a call runs the
+last one first, and what that one runs as the original is the hook beneath.
+.IP \(bu 2
+Remove them in the opposite order. Removing one that has another over it
+fails with
+.BR HookError::RemoveFailed ,
+"changed by something else", and changes nothing. A
+.B HookGuard
+that goes away then leaves its hook applied, and can't say so.
+.IP \(bu 2
+Apply a hook before making the next one. A hook is only applied to the code it
+was made for: of two hooks made first and applied after,
+.B apply()
+of the second fails with
+.BR HookError::ApplyFailed ,
+"changed by something else", and changes nothing. In the same way a hook that
+was made over another is not put back without it: make a new one.
+A slot hook likewise fails to apply on a slot that holds another function than
+when it was made.
+.IP \(bu 2
+On Mono, a callback of a
+.B MethodPtr
+hook that runs an original taking or returning a struct by value, or more than
+16 arguments, enters the method again from its start. The hooks over it that
+run a xur function let that call through. One whose detour is an address runs
+a second time.
+.PP
+A slot hook is on the slot, not on the function the slot holds.
 .SH HOOK METHODS
 These return a
 .B Result
 whose error is a
 .B HookError
-(\fBLockPoisoned\fR, \fBCreateFailed\fR, \fBAlreadyHooked\fR, \fBApplyFailed\fR or \fBRemoveFailed\fR)
+(\fBLockPoisoned\fR, \fBCreateFailed\fR, \fBApplyFailed\fR or \fBRemoveFailed\fR)
 \(em thread them with
 .BR ? .
-.B AlreadyHooked
-carries the address, the others but
+All but
 .B LockPoisoned
-a message.
-.PP
-One hook at a time is applied at an address. Making one where another is
-applied, or applying one there, fails with
-.BR HookError::AlreadyHooked ;
-remove the other first. A slot hook counts for the slot, not for the
-function the slot holds.
+carry a message. For several hooks on one function see STACKED HOOKS.
 .TP
 .B apply() -> Result<(), HookError>
 Activate the hook. Calls to the target are redirected to the
 destination.
+Fails with
+.BR HookError::ApplyFailed ,
+and changes nothing, if the target no longer holds the code the hook was made
+for, as when another hook was applied to it since (see STACKED HOOKS).
 .TP
 .B remove() -> Result<(), HookError>
-Remove the hook and restore the original code.
+Remove the hook and restore the original code. Fails with
+.BR HookError::RemoveFailed ,
+and leaves the hook applied, if the target no longer holds what the hook
+wrote, as when another hook was applied over it.
 .TP
 .B original() -> Result<i64, HookError>
 Get the address of the trampoline that calls the original function.

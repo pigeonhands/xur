@@ -17,8 +17,7 @@ use super::object::ObjectValue;
 use super::{Error, PtrVal, extract_ptr};
 use crate::stub::hooking::XurHook;
 use crate::stub::native_hook::{
-    self, EnteredFrom,
-    applied::{self, HookFailure},
+    self, EnteredFrom, applied,
     declared::{DeclaredHook, Mode},
     metadata,
 };
@@ -107,10 +106,7 @@ fn hook_as<P: MethodPointer>(
         pointer.method(),
     )
     .map(XurHook::of_function)
-    .map_err(|failure| match failure {
-        HookFailure::AlreadyHooked(hooked) => Error::AlreadyHooked(hooked.0),
-        HookFailure::Other(why) => Error::Clr(format!("hook failed: {why}")),
-    })
+    .map_err(|why| Error::Clr(format!("hook failed: {why}")))
 }
 
 /// As [`try_install_hook`]. A failure is logged as well as raised: a raise

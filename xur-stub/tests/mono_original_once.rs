@@ -31,3 +31,12 @@ fn the_original_a_callback_runs_runs_once_and_its_exception_reaches_the_caller()
     }
     original_once::run_every_case(&MONO);
 }
+
+#[test]
+fn two_hooks_on_a_method_both_run_and_the_last_one_comes_off_first() {
+    if let Err(error) = Runtime::mono(&MonoOptions::default()) {
+        eprintln!("skipping: {error}");
+        return;
+    }
+    original_once::run_every_stack(&MONO);
+}

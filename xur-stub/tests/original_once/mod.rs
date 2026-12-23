@@ -29,6 +29,8 @@ use xur_resolve::Program;
 use xur_span::MemoryFileLoader;
 use xur_vm::Vm;
 
+mod stacked;
+
 pub const ASSEMBLY: &str = "OriginalOnce";
 const TYPE: &str = "OriginalOnce.Ops";
 /// Names, for the process a case runs in, the case.
@@ -791,7 +793,7 @@ pub fn run_case_in_this_process(frontend: &Frontend) {
     let Ok(name) = std::env::var(CASE_VARIABLE) else {
         return;
     };
-    let case = CASES.iter().find(|case| case.name == name).unwrap();
+    let case = CASES.iter().find(|case| case.name == name);
     // SAFETY: `setrlimit` reads the limit it is given and nothing else.
     unsafe {
         let one_byte = libc::rlimit {
@@ -805,6 +807,11 @@ pub fn run_case_in_this_process(frontend: &Frontend) {
         .load_assembly_bytes(ASSEMBLY, &assembly(frontend.target))
         .unwrap();
     assert!(hao_runtime::set_runtime(runtime.clone()).is_ok());
+    let Some(case) = case else {
+        stacked::run_in_this_process(frontend, &name);
+        println!("survived {name}");
+        return;
+    };
     let vm = load(&script(frontend, case));
     if let Err(error) = vm.run_fn("install").expect("no such function") {
         panic!("install: {}", error.message());
@@ -865,15 +872,33 @@ fn write_the_assembly_beside_the_test(target: TargetRuntime) {
 /// Runs every case for `frontend`, each in a process of its own, and fails
 /// with how the ones that didn't get through ended.
 pub fn run_every_case(frontend: &Frontend) {
-    write_the_assembly_beside_the_test(frontend.target);
-    let failures: Vec<String> = CASES
+    let names = CASES
         .iter()
         .filter(|case| case.only_on.is_empty() || case.only_on == frontend.module)
-        .filter_map(|case| {
+        .map(|case| case.name.to_owned());
+    run_each(frontend, names, &[]);
+}
+
+/// Runs every pair of hooks on one method for `frontend`, as
+/// [`run_every_case`] does its cases.
+pub fn run_every_stack(frontend: &Frontend) {
+    // A method CoreCLR compiled again would leave its hooks behind.
+    run_each(
+        frontend,
+        stacked::names(),
+        &[("DOTNET_TieredCompilation", "0")],
+    );
+}
+
+fn run_each(frontend: &Frontend, names: impl Iterator<Item = String>, variables: &[(&str, &str)]) {
+    write_the_assembly_beside_the_test(frontend.target);
+    let failures: Vec<String> = names
+        .filter_map(|name| {
             let output = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", frontend.test, "--nocapture"])
                 .args(["--test-threads", "1"])
-                .env(CASE_VARIABLE, case.name)
+                .env(CASE_VARIABLE, &name)
+                .envs(variables.iter().copied())
                 // Mono writes a crash report into the directory it dies in,
                 // and runs a debugger over itself for a backtrace.
                 .env("MONO_CRASH_NOFILE", "1")
@@ -882,17 +907,12 @@ pub fn run_every_case(frontend: &Frontend) {
                 .output()
                 .unwrap();
             let stdout = String::from_utf8_lossy(&output.stdout);
-            if output.status.success() && stdout.contains(&format!("survived {}", case.name)) {
+            if output.status.success() && stdout.contains(&format!("survived {name}")) {
                 return None;
             }
             let stderr = String::from_utf8_lossy(&output.stderr);
             let tail: Vec<&str> = stderr.lines().take(12).collect();
-            Some(format!(
-                "{}: {}\n{}",
-                case.name,
-                output.status,
-                tail.join("\n")
-            ))
+            Some(format!("{name}: {}\n{}", output.status, tail.join("\n")))
         })
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));

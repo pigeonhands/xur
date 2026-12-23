@@ -27,7 +27,7 @@ use xur_runtime::{FloatValue, IntValue, Value as XurValue, XurCallback};
 
 use super::EnteredFrom;
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-use super::applied::{self, HookFailure};
+use super::applied;
 use super::value_types::{self, ValueType};
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 use crate::stub::managed::hooked_original;
@@ -414,6 +414,9 @@ pub(crate) struct DeclaredHook {
     /// and not before every argument, as a C function does.
     pub(super) this_before_hidden_return: bool,
     pub(super) entered_from: EnteredFrom,
+    /// The hooked address, once the hook is installed.
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    pub(super) address: usize,
     /// What the calls of a [`Mode::CallObject`] hook share, once the hook
     /// is installed.
     pub(super) call_shape: Option<Arc<super::call_object::Shape>>,
@@ -476,6 +479,8 @@ impl DeclaredHook {
             entered_from: EnteredFrom::Native,
             call_shape: None,
             #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+            address: 0,
+            #[cfg(any(feature = "hao-runtime", feature = "mono"))]
             method: None,
         })
     }
@@ -531,6 +536,7 @@ impl DeclaredHook {
             this_before_hidden_return: signature.this_before_hidden_return(),
             entered_from: EnteredFrom::Native,
             call_shape: None,
+            address: 0,
             method: None,
         })
     }
@@ -607,9 +613,29 @@ impl DeclaredHook {
                 method: self.method,
                 route: hooked_original::route(self.method, &self.params, ret),
             }),
+            #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+            address: self.address,
             params: self.params.clone(),
             ret: ret.clone(),
         })
+    }
+
+    /// Whether this entry of the hook is a callback's call of the original,
+    /// made by a hook beneath this one, to be let through to it. (This
+    /// hook's own callback calls none: one that does takes the call, and
+    /// has a [`Shape`](super::call_object::Shape).)
+    pub(super) fn is_the_original_called(&self) -> bool {
+        #[cfg(feature = "mono")]
+        {
+            hooked_original::pass_through(hooked_original::HookId {
+                address: self.address,
+                own: 0,
+            })
+        }
+        #[cfg(not(feature = "mono"))]
+        {
+            false
+        }
     }
 
     /// Prepares the managed runtime for this hook, if it passes the
@@ -668,6 +694,9 @@ impl DeclaredHook {
     /// after the hook is off the stack (where the hook is frameless), with
     /// the caller's arguments or the rewritten ones.
     fn dispatch(&self, ret: &Param, call: &NativeCall<'_>) -> NativeOutcome {
+        if self.is_the_original_called() {
+            return NativeOutcome::Resume;
+        }
         let cx = self.callback.cx();
         let args = call.args();
         let inputs: Vec<XurValue> = self
@@ -803,8 +832,12 @@ pub(crate) fn install(
     #[cfg_attr(not(any(feature = "hao-runtime", feature = "mono")), allow(unused_mut))]
     mut hook: DeclaredHook,
 ) -> Result<InstalledHook, String> {
+    let target = target.into();
     #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-    hook.prepare_for_objects()?;
+    {
+        hook.address = target.address();
+        hook.prepare_for_objects()?;
+    }
     let builder = hooking::HookBuilder::at(target).with_writer(super::hook_writer());
     let ret = match &hook.ret {
         Returned::Declared(ret) => {
@@ -888,7 +921,7 @@ pub(crate) fn hook_method(
     signature: &xur_std::native::FnSig,
     entered_from: EnteredFrom,
     found_as: Option<&'static super::metadata::ManagedMethod>,
-) -> Result<InstalledHook, HookFailure> {
+) -> Result<InstalledHook, String> {
     let hook = DeclaredHook::new(
         callback,
         mode,
@@ -905,12 +938,11 @@ pub(crate) fn hook_method(
 /// Installs `hook` at `method` and applies it. The hook stays applied, and
 /// its code allocated, when the returned handle is dropped.
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-pub(crate) fn apply(method: *mut u8, hook: DeclaredHook) -> Result<InstalledHook, HookFailure> {
-    applied::check_free(method as usize)?;
+pub(crate) fn apply(method: *mut u8, hook: DeclaredHook) -> Result<InstalledHook, String> {
     let mut hook = install(super::code_address(method)?, hook)?;
     // SAFETY: the hook's signature is the method's: declared, from its
     // metadata, or the callback's own, which the script vouches for.
-    unsafe { applied::apply(&mut *hook) }?;
+    unsafe { applied::apply(&mut *hook) }.map_err(|error| error.to_string())?;
     super::note_managed_original(hook.original_function().as_ptr() as usize);
     Ok(hook)
 }

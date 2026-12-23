@@ -43,7 +43,7 @@ use super::original_under_hook;
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 use crate::stub::managed::{
     Error,
-    hooked_original::{Ended, Returned, Route},
+    hooked_original::{Ended, HookId, Returned, Route},
 };
 
 /// What every call of one hook shares: the hooked function's types, and how
@@ -51,6 +51,9 @@ use crate::stub::managed::{
 pub(crate) struct Shape {
     pub(super) params: Vec<Param>,
     pub(super) ret: Param,
+    /// The hooked address.
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    pub(super) address: usize,
     /// For a managed runtime's code, how the callback's call of it is made.
     #[cfg(any(feature = "hao-runtime", feature = "mono"))]
     pub(super) managed: Option<ManagedOriginal>,
@@ -313,7 +316,7 @@ impl HookedCall {
         natives: &[Value],
     ) -> Result<XurValue, OriginalError> {
         let ret = &self.shape.ret;
-        let hook = Arc::as_ptr(&self.shape) as usize;
+        let hook = hook_id(&self.shape);
         let code = call.original().as_ptr() as usize;
         let ended = managed
             .route
@@ -392,12 +395,20 @@ fn outcome_of(end: OriginalEnd, ret: &Param, cx: &dyn ConvertCx) -> NativeOutcom
     }
 }
 
-/// Whether this entry of the hook of `shape` is its own callback's call of
-/// the original, to be let through to it.
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+fn hook_id(shape: &Arc<Shape>) -> HookId {
+    HookId {
+        address: shape.address,
+        own: Arc::as_ptr(shape) as usize,
+    }
+}
+
+/// Whether this entry of the hook of `shape` is a callback's call of the
+/// original, its own or that of a hook beneath, to be let through.
 pub(super) fn is_the_original_called(shape: &Arc<Shape>) -> bool {
     #[cfg(feature = "mono")]
     {
-        crate::stub::managed::hooked_original::pass_through(Arc::as_ptr(shape) as usize)
+        crate::stub::managed::hooked_original::pass_through(hook_id(shape))
     }
     #[cfg(not(feature = "mono"))]
     {

@@ -22,7 +22,7 @@ fn call(runtime: &Runtime, method: &str, x: u64) -> i32 {
 }
 
 #[test]
-fn a_hooked_method_resolves_to_its_own_code_and_is_not_hooked_twice() {
+fn a_hooked_method_resolves_to_its_own_code_however_many_hooks_are_on_it() {
     let Some(_runtime) = runtime() else {
         eprintln!("skipping: .NET is not installed");
         return;
@@ -45,54 +45,48 @@ fn main() -> str {
     assert::is_eq(code.resolve_jit().unwrap().address(), code.address());
     assert::is_true(code_of("Rehooked").looks_jitted());
 
-    // Each way of making another hook there names the address.
-    match code.hook_as::<fn(coreclr::ManagedObject, i32) -> i32>(|seen, x| Some(200)) {
-        Err(coreclr::Error::AlreadyHooked(address)) => assert::is_eq(address, code.address()),
-        Err(other) => assert::fail(other),
-        Ok(_) => assert::fail("hook_as stacked a second hook"),
-    }
-    match code.capture_this() {
-        Err(coreclr::Error::AlreadyHooked(address)) => assert::is_eq(address, code.address()),
-        Err(other) => assert::fail(other),
-        Ok(_) => assert::fail("capture_this stacked a second hook"),
-    }
-    match hooking::create(code.address(), |seen: i64, x: i32| -> Option<i32> { Some(300) }) {
-        Err(hooking::HookError::AlreadyHooked(address)) => assert::is_eq(address, code.address()),
-        Err(other) => assert::fail(other),
-        Ok(_) => assert::fail("create stacked a second hook"),
-    }
-    assert::is_eq(ops("CallRehooked").call(1), 100);
+    // More hooks there, each over the one before.
+    let is_the_code = |when: str| {
+        assert::is_eq((when, method.resolve_jit_body().unwrap().address()), (when, code.address()));
+        assert::is_eq((when, code.resolve_jit().unwrap().address()), (when, code.address()));
+        assert::is_true(code.looks_jitted());
+    };
+    let second = code.hook_as::<fn(coreclr::ManagedObject, i32) -> i32>(|seen, x| if x == 1 { Some(200) } else { None }).unwrap();
+    is_the_code("two hooks");
+    let third = hooking::create(code.address(), |seen: i64, x: i32| -> Option<i32> { if x == 2 { Some(300) } else { None } }).unwrap();
+    third.apply().unwrap();
+    is_the_code("three hooks");
+    assert::is_eq((ops("CallRehooked").call(1), ops("CallRehooked").call(2), ops("CallRehooked").call(3)), (200, 300, 100));
 
-    // Removed, the method is free, and another hook goes in and comes out.
-    hook.remove().unwrap();
-    assert::is_eq(ops("CallRehooked").call(1), 2);
-    let second = code_of("Rehooked").hook_as::<fn(coreclr::ManagedObject, i32) -> i32>(|seen, x| Some(200)).unwrap();
-    assert::is_eq(ops("CallRehooked").call(1), 200);
-    // The first can't be put back over it.
-    match hook.apply() {
-        Err(hooking::HookError::AlreadyHooked(address)) => assert::is_eq(address, code.address()),
-        Err(other) => assert::fail(other),
-        Ok(()) => assert::fail("apply went over another hook"),
-    }
+    // The ones beneath can't be removed, and are still there.
+    assert::is_true(hook.remove().is_err());
+    assert::is_true(second.remove().is_err());
+    is_the_code("still three hooks");
+    third.remove().unwrap();
+    is_the_code("two hooks again");
+    assert::is_true(hook.remove().is_err());
+    assert::is_eq((ops("CallRehooked").call(1), ops("CallRehooked").call(2)), (200, 100));
     second.remove().unwrap();
-    hook.apply().unwrap();
+    is_the_code("one hook again");
     assert::is_eq(ops("CallRehooked").call(1), 100);
     hook.remove().unwrap();
+    is_the_code("no hook");
     assert::is_eq(ops("CallRehooked").call(1), 2);
 
-    // What only watches, for good, leaves the method free to hook.
+    // What only watches stays for good; a hook over it comes and goes.
     let captured = code.capture_this().unwrap();
     let over = code.hook_as::<fn(coreclr::ManagedObject, i32) -> i32>(|seen, x| if x == 1 { Some(400) } else { None }).unwrap();
-    assert::is_eq(method.resolve_jit_body().unwrap().address(), code.address());
-    assert::is_true(code.looks_jitted());
+    is_the_code("a hook over capture_this");
     assert::is_eq(ops("CallRehooked").call(1), 400);
     assert::is_true(captured.get().is_null());
     assert::is_eq(ops("CallRehooked").call(2), 3);
     assert::is_false(captured.get().is_null());
-    assert::is_true(code.hook_as::<fn(coreclr::ManagedObject, i32) -> i32>(|seen, x| None).is_err());
-    over.remove().unwrap();
-    assert::is_eq(ops("CallRehooked").call(1), 2);
-    assert::is_eq(method.resolve_jit_body().unwrap().address(), code.address());
+    // Another over the hook, which then stays too.
+    let watched = code.capture_this().unwrap();
+    assert::is_eq(ops("CallRehooked").call(1), 400);
+    assert::is_false(watched.get().is_null());
+    assert::is_true(over.remove().is_err());
+    is_the_code("capture_this over a hook");
     "done"
 }
 "#,
@@ -165,14 +159,12 @@ fn a_hook_that_cannot_be_installed_is_logged_with_its_method() {
         return;
     };
     let _guard = one_at_a_time();
-    assert_eq!(call(runtime, "CallHookedTwice", 1), 2);
+    assert_eq!(call(runtime, "CallHookedWrongly", 1), 2);
     let vm = load(&script(
         r#"
 fn main() -> str {
-    let code = code_of("HookedTwice");
-    code.hook(|seen: coreclr::ManagedObject, x: i32| None);
-    code.hook(|seen: coreclr::ManagedObject, x: i32| None);
-    "hooked twice"
+    code_of("HookedWrongly").hook(|seen: str| None);
+    "hooked"
 }
 "#,
     ));
@@ -182,16 +174,16 @@ fn main() -> str {
         .with_writer(move || writer.clone())
         .finish();
     let raised = tracing::subscriber::with_default(subscriber, || vm.run_fn("main").unwrap());
-    let raised = raised.expect_err("the second hook raises");
+    let raised = raised.expect_err("the hook raises");
     assert!(
-        raised.message().contains("is hooked already"),
+        raised.message().contains("parameter 0"),
         "{}",
         raised.message()
     );
     let logged = String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
     assert!(logged.contains("no hook on `"), "{logged}");
-    assert!(logged.contains("HookedTwice"), "{logged}");
-    assert!(logged.contains("is hooked already"), "{logged}");
+    assert!(logged.contains("HookedWrongly"), "{logged}");
+    assert!(logged.contains("parameter 0"), "{logged}");
 }
 
 /// The slot the `jmp [rip + offset]` at a method's entry goes through.

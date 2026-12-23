@@ -7,13 +7,13 @@ use std::ptr::NonNull;
 
 use xur_runtime::registry::ModuleBuilder;
 
-use super::{HeldHook, HookError, XurHook, c_string};
+use super::{HookError, XurHook, c_string};
 use crate::stub::native_hook;
 
 /// The script's handle to `hook`, or why there is none.
 fn held(hook: hooking::Result<hooking::SlotHook>, what: &str) -> Result<XurHook, HookError> {
-    let hook = hook.map_err(|error| HookError::CreateFailed(format!("{what}: {error}")))?;
-    HeldHook(Box::new(hook)).on_a_free_target()
+    hook.map(|hook| XurHook::new(Box::new(hook)))
+        .map_err(|error| HookError::CreateFailed(format!("{what}: {error}")))
 }
 
 fn code(address: usize, what: &str) -> Result<NonNull<c_void>, HookError> {

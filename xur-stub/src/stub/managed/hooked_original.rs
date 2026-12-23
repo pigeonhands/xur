@@ -43,6 +43,15 @@ mod invoked;
 #[cfg(feature = "mono")]
 pub(crate) use invoked::pass_through;
 
+/// One hook, among those on its method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HookId {
+    /// Where the hook is: the start of the method's code.
+    pub(crate) address: usize,
+    /// Any value that no other hook at the address has.
+    pub(crate) own: usize,
+}
+
 /// How the original of one hook is called from its callback.
 pub(crate) enum Route {
     /// Through the runtime's catching helper.
@@ -310,15 +319,14 @@ impl HandleCall {
 }
 
 impl Route {
-    /// Calls the original of the hook `hook` (any value that is the hook's
-    /// own) with the script's `values`, which are `natives` as the hook's
+    /// Calls the original of `hook` with the script's `values`, which are `natives` as the hook's
     /// types. `code` is the hook's way to the method's own code, and `ret`
     /// what the hook has the method return. An error is one of making the
     /// call: the method has not run.
     pub(crate) fn call(
         &self,
         cx: &dyn ConvertCx,
-        hook: usize,
+        hook: HookId,
         code: usize,
         values: &[XurValue],
         natives: &[Value],
