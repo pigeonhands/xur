@@ -1,4 +1,4 @@
-.TH XUR.STD.STUB.CORECLR 7 "2026-12-23" "xur 0.1.16" "Xur Manual"
+.TH XUR.STD.STUB.CORECLR 7 "2026-12-24" "xur 0.1.16" "Xur Manual"
 .SH NAME
 xur.std.stub.coreclr \- interact with a live CoreCLR (.NET) game
 .SH SYNOPSIS
@@ -193,11 +193,12 @@ The field is looked up on the named type itself: name the declaring
 class for an inherited field.
 .SH METHODPTR METHODS
 A MethodPtr is a native code pointer to a managed method. Calling and
-hooking use the System V AMD64 ABI and are only supported on x86_64.
+hooking use the platform's calling convention (System V on Linux, Windows x64
+on Windows) and are only supported on x86_64.
 .TP
 .B call(...args?: i64 | bool | f64 | ManagedObject | str | Decimal | ()) -> i64
 Call the method and return the raw integer result. Arguments are
-marshalled to integer registers (see ARGUMENT MARSHALLING).
+passed as integers (see ARGUMENT MARSHALLING).
 .TP
 .B call_ptr(...args?: i64 | bool | f64 | ManagedObject | str | Decimal | ()) -> ManagedObject
 Call the method and return the object it returns, in a handle made before
@@ -206,7 +207,7 @@ the thread leaves managed code (the null object for
 Use this when the method returns a managed reference.
 .TP
 .B call_float(...args?: i64 | bool | f64 | ManagedObject | str | Decimal | ()) -> f64
-Call the method and return the floating-point result from XMM0.
+Call the method and return its floating-point result.
 .TP
 .B call_string(...args?: i64 | bool | f64 | ManagedObject | str | Decimal | ()) -> str
 Call the method and read the returned reference as a
@@ -238,7 +239,7 @@ Call a void method whose
 .B last
 argument is a
 .BR float ,
-placing that value in the SSE register the C ABI expects (the integer
+placing that value in the float register the convention expects (the integer
 .BR call() / call_ptr()
 paths route every argument through a general-purpose register and so cannot
 pass a float at all). The last argument given must be an
@@ -315,7 +316,7 @@ marshalled from the call's arguments by their Xur types: an
 .B f32
 or
 .B f64
-from the next SSE register, a
+from the next float register, a
 .B coreclr::ManagedObject
 from the next integer register, a
 .B decimal::Decimal
@@ -363,7 +364,7 @@ of a float or a struct for such a method declares its return type as
 with none declared, the return value is taken to be an integer.
 .TP
 .B Methods .NET compiles again
-.NET compiles a method that is called often a second time, optimized, and its
+\&.NET compiles a method that is called often a second time, optimized, and its
 callers then run the new code. A method with a hook on its compiled code keeps
 that code until the last hook on it is removed, so a hook goes on seeing every
 call; meanwhile the method runs as slowly as it was first compiled. The hook
@@ -474,8 +475,11 @@ address to keep. Raises if the handle can't be read.
 .B same_object(other: ManagedObject) -> bool
 Whether both values are the same managed object (or both null), however
 each was come by.
+The same comparison as
+.BR == ,
+but it raises when the runtime can't make it, where
 .B ==
-on two objects is true only for copies of one value.
+is false.
 .TP
 .B is_null() -> bool
 Whether this is a null reference.
@@ -588,8 +592,6 @@ or
 .BR CapturedRef.get() ,
 or as a hook callback's parameter declared
 .BR coreclr::ManagedObject .
-Two values can be different handles to one object, so compare objects with
-.BR same_object() .
 .B address()
 gives where the object is at that moment: good for a log line or a
 comparison made at once, not something to keep.
@@ -614,7 +616,7 @@ result.
 .B call_float()
 and
 .B call_string()
-pass every argument in integer registers (System V AMD64):
+pass every argument as a 64-bit integer:
 an
 .B i64
 as is; a

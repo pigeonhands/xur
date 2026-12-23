@@ -1,4 +1,4 @@
-.TH XUR.STD.STUB.MONO.UNITY 7 "2026-12-17" "xur 0.1.16" "Xur Manual"
+.TH XUR.STD.STUB.MONO.UNITY 7 "2026-12-24" "xur 0.1.16" "Xur Manual"
 .SH NAME
 xur.std.stub.mono.unity \- common UnityEngine type wrappers for Mono games
 .SH SYNOPSIS
@@ -60,23 +60,23 @@ Build a handle from a managed object or a raw address.
 Where the object is right now (an identity to log or compare at once, not an
 address to keep), and the object itself.
 .TP
-.B Transform.position() -> Result<Vector3>
+.B Transform.position() -> Result<Vector3, Error>
 The world-space position (\c
 .BR get_position ).
 .TP
-.B Transform.set_position(position: Vector3) -> Result<()>
+.B Transform.set_position(position: Vector3) -> Result<(), Error>
 Set the world-space position (\c
 .BR set_position ).
 .TP
-.B Transform.local_scale() -> Result<Vector3>
+.B Transform.local_scale() -> Result<Vector3, Error>
 The local scale (\c
 .BR get_localScale ).
 .TP
-.B Transform.set_local_scale(scale: Vector3) -> Result<()>
+.B Transform.set_local_scale(scale: Vector3) -> Result<(), Error>
 Set the local scale (\c
 .BR set_localScale ).
 .TP
-.B Transform.parent() -> Result<Transform>
+.B Transform.parent() -> Result<Transform, Error>
 The parent transform (\c
 .BR get_parent ).
 .SS GameObject
@@ -90,14 +90,14 @@ Build a handle.
 Where the object is right now (an identity to log or compare at once, not an
 address to keep), and the object itself.
 .TP
-.B GameObject.transform() -> Result<Transform>
+.B GameObject.transform() -> Result<Transform, Error>
 The object's transform.
 .TP
-.B GameObject.set_active(active: bool) -> Result<()>
+.B GameObject.set_active(active: bool) -> Result<(), Error>
 Activate or deactivate the object (\c
 .BR SetActive ).
 .TP
-.B GameObject.active_self() -> Result<bool>
+.B GameObject.active_self() -> Result<bool, Error>
 Whether the object is itself active (\c
 .BR get_activeSelf ).
 .SS Component
@@ -111,10 +111,10 @@ Build a handle.
 Where the object is right now (an identity to log or compare at once, not an
 address to keep), and the object itself.
 .TP
-.B Component.transform() -> Result<Transform>
+.B Component.transform() -> Result<Transform, Error>
 The component's transform.
 .TP
-.B Component.game_object() -> Result<GameObject>
+.B Component.game_object() -> Result<GameObject, Error>
 The component's game object.
 .SS UnityObject
 A managed
@@ -131,7 +131,7 @@ Build a handle.
 Where the object is right now (an identity to log or compare at once, not an
 address to keep), and the object itself.
 .TP
-.B UnityObject.name() -> Result<Option<String>>
+.B UnityObject.name() -> Result<Option<str>, Error>
 The object's name, or
 .B None
 if it has none.
@@ -147,10 +147,10 @@ Build a handle.
 Where the object is right now (an identity to log or compare at once, not an
 address to keep), and the object itself.
 .TP
-.B Sprite.texture() -> Result<Texture2D>
+.B Sprite.texture() -> Result<Texture2D, Error>
 The texture holding the sprite's pixels (an atlas when the sprite is packed).
 .TP
-.B Sprite.read_rgba() -> Result<Image>
+.B Sprite.read_rgba() -> Result<Image, Error>
 The sprite's pixels as top-down RGBA8: its texture read back (see
 .BR Texture2D.read_rgba ),
 cropped to the sprite's
@@ -168,14 +168,14 @@ Build a handle.
 Where the object is right now (an identity to log or compare at once, not an
 address to keep), and the object itself.
 .TP
-.BR "Texture2D.width() -> Result<i64>" ", " "Texture2D.height() -> Result<i64>"
+.BR "Texture2D.width() -> Result<i64, Error>" ", " "Texture2D.height() -> Result<i64, Error>"
 The size in pixels.
 .TP
-.B Texture2D.is_readable() -> Result<bool>
+.B Texture2D.is_readable() -> Result<bool, Error>
 Whether the texture has a CPU copy (Read/Write enabled on import). Game
 assets usually do not.
 .TP
-.B Texture2D.read_rgba() -> Result<Image>
+.B Texture2D.read_rgba() -> Result<Image, Error>
 The pixels as top-down RGBA8. A readable texture is read directly
 .RB ( GetPixels32 );
 otherwise the texture is read back through the GPU: blitted into a temporary
@@ -214,7 +214,7 @@ back to the overlay to upload.
 .nf
 use std::stub::mono;
 
-fn teleport_up(obj: mono::Object) -> Result<()> {
+fn teleport_up(obj: mono::Object) -> Result<(), Error> {
     let t = mono::unity::Transform::from_object(obj);
     let p = t.position()?;
     t.set_position(mono::unity::Vector3::new(p.x(), p.y() + 10.0, p.z()))?;

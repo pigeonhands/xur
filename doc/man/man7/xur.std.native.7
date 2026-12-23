@@ -1,4 +1,4 @@
-.TH XUR.STD.NATIVE 7 "2026-12-16" "xur 0.1.16" "Xur Manual"
+.TH XUR.STD.NATIVE 7 "2026-12-24" "xur 0.1.16" "Xur Manual"
 .SH NAME
 xur.std.native \- call functions in a native shared library
 .SH SYNOPSIS
@@ -25,7 +25,7 @@ and calls its functions, via the
 .B native
 crate's ctypes\-style FFI. There are two ways to describe a function's
 signature, both yielding the same callable
-.BR Function :
+.BR Func :
 .BR bind ,
 whose turbofish
 .B fn(A, ..) -> R
@@ -62,15 +62,15 @@ or a
 .BR ptr .
 .SH FUNCTIONS
 .TP
-.B open(path: str) -> Result<Library>
+.B open(path: str) -> Result<Lib>
 Load (dlopen) the library at
 .IR path .
 Running a library's initializers can do anything, so this is the trusted entry.
 .TP
-.B loaded(path: str) -> Result<Library>
+.B loaded(path: str) -> Result<Lib>
 The library if it is already loaded, without loading it.
 .TP
-.B current() -> Result<Library>
+.B current() -> Result<Lib>
 The main program itself.
 .TP
 .B find_symbol(name: str, module: str?) -> Result<ptr>
@@ -103,10 +103,10 @@ The first mapped image named
 (matched loosely), among those
 .B mapped_libraries
 lists. It gives a description and not a
-.BR Library ,
+.BR Lib ,
 since the loader may be unable to open the image.
 .TP
-.B find(name: str) -> Result<Library>
+.B find(name: str) -> Result<Lib>
 The already loaded library named
 .IR name ,
 matched loosely
@@ -115,13 +115,13 @@ finds
 .BR libc.so.6 ).
 Nothing is loaded.
 .TP
-.B from_info(info: ModuleInfo) -> Result<Library>
+.B from_info(info: ModuleInfo) -> Result<Lib>
 The loaded library that
 .I info
 describes, such as an entry of
 .BR loaded_libraries .
 .TP
-.B containing(address: int | ptr) -> Result<Library>
+.B containing(address: int | ptr) -> Result<Lib>
 The loaded library whose image holds
 .IR address ,
 such as a function pointer handed over by other code.
@@ -221,7 +221,7 @@ with no library symbol \(em e.g. a hook trampoline from
 .BR xur.std.stub.hooking (7).
 The dynamic form of a bare-address caller.
 .TP
-.B bind_at::<fn(A, ..) -> R>(addr: int | ptr) -> Function
+.B bind_at::<fn(A, ..) -> R>(addr: int | ptr) -> Func
 The typed form of a bare-address caller: like
 .B bind
 but for a bare code address rather than a resolved symbol, with the signature
@@ -231,15 +231,15 @@ is a function matching the declared signature and convention (unsound otherwise,
 as in any FFI). Unlike
 .BR bind ,
 it returns the
-.B Function
+.B Func
 directly and
 .I raises
 on failure: a bare address has no \(lqnot found\(rq to recover from, so every
 failure \(em a malformed turbofish, an un-representable type, a bad signature \(em
 is a bug.
-.SH "Library METHODS"
+.SH "Lib METHODS"
 .TP
-.B bind::<fn(A, ..) -> R>(name: str) -> Result<Function>
+.B bind::<fn(A, ..) -> R>(name: str) -> Result<Func>
 Resolve
 .I name
 with the signature given in the turbofish, mapping each parameter and the
@@ -290,7 +290,7 @@ lists it.
 .B leak() -> ()
 Keep the library loaded for the rest of the process, for symbols that stay
 in use with no
-.B Library
+.B Lib
 value around (a hook's target, a stored function pointer).
 .SH "ModuleInfo"
 A library's or mapped image's file and place:
@@ -363,12 +363,12 @@ Replace everything declared so far (arguments, return type, convention,
 variadic) with
 .IR signature .
 .TP
-.B build() -> Result<Function>
+.B build() -> Result<Func>
 Freeze the signature into a callable
-.BR Function ;
+.BR Func ;
 .B Err
 on an invalid signature.
-.SH "Function METHODS"
+.SH "Func METHODS"
 .TP
 .B call(args...) -> value
 Call the function. Arguments are marshalled by the fixed signature: a
@@ -408,7 +408,7 @@ for a function built
 .BR variadic :
 the fixed prefix follows the signature, the rest are passed by their own type.
 .TP
-.B with_variadic_types(types: [Type]) -> Result<Function>
+.B with_variadic_types(types: [Type]) -> Result<Func>
 A variadic function prepared for calls whose variadic arguments have
 .I types
 (already promoted as C promotes them: an
@@ -428,7 +428,7 @@ The function's signature. It prints as C declares it, such as
 .B address() -> u64
 The function's code address.
 .TP
-.B library() -> Option<Library>
+.B library() -> Option<Lib>
 The library the function was resolved from;
 .B None
 for one at a bare address.

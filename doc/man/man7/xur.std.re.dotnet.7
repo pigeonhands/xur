@@ -1,4 +1,4 @@
-.TH XUR.STD.RE.DOTNET 7 "2026-12-18" "xur 0.1.16" "Xur Manual"
+.TH XUR.STD.RE.DOTNET 7 "2026-12-24" "xur 0.1.16" "Xur Manual"
 .SH NAME
 xur.std.re.dotnet \- read, construct and write .NET assemblies
 .SH DESCRIPTION
@@ -369,7 +369,7 @@ A well\-known method's full name, such as
 for
 .BR ConsoleMethod::WriteLineStr .
 .TP
-.B well_known_call_kind(m: AnyWellKnownMethod) -> CallKind
+.B well_known_call_kind(method: AnyWellKnownMethod) -> CallKind
 How the method is called:
 .BR CallKind::Static ,
 .BR CallKind::Instance ,
@@ -471,7 +471,7 @@ The kind of operand it takes
 .BR Method ,
 .BR Type ,
 .BR String ,
-...).
+\&...).
 .TP
 .B opcode_stack_behaviour(opcode: OpCode) -> OpcodeStack
 How many values it pops and pushes, each
@@ -627,7 +627,7 @@ Like
 but also follows type forwarders into the loaded assemblies this one
 references.
 .TP
-.B load_dependencies(resolve: fn(str) -> AssemblyLoadResult) -> Module
+.B load_dependencies(resolve: fn(str) -> AssemblyLoadResult) -> Result<Module, str>
 Resolves every referenced assembly by calling
 .I resolve
 with its simple name (e.g.\&
@@ -967,7 +967,7 @@ A token for a well\-known method, such as
 .BR ConsoleMethod::WriteLineStr ,
 with no assembly, type or signature to spell out.
 .TP
-.B import_well_known_field(field: WellKnownField) -> Result<MemberToken, str>
+.B import_well_known_field(field: AnyWellKnownField) -> Result<MemberToken, str>
 A token for one of the catalog's static fields, such as
 .B StringField::Empty
 (or the full
@@ -1689,9 +1689,9 @@ a well\-known method, such as
 .BR ConsoleMethod::WriteLineStr :
 instruction indices.
 .TP
-.B insert(index: i64, other: MethodBody)
+.B insert(index: i64, body: MethodBody) -> Result<(), str>
 Puts
-.IR other 's
+.IR body 's
 instructions (an emitter's
 .BR finish() )
 before
@@ -1702,18 +1702,18 @@ along.
 Branches of this body keep their targets.
 An error when the two bodies have more than 65534 locals together.
 .TP
-.B remove(index: i64, count: i64 = 1)
+.B remove(index: i64, count: i64 = 1) -> Result<(), str>
 Removes instructions; branches to them go to the next one.
 .TP
-.B replace(index: i64, count: i64, other: MethodBody)
+.B replace(index: i64, count: i64, body: MethodBody) -> Result<(), str>
 .I count
 instructions from
 .I index
 become
-.IR other 's.
+.IR body 's.
 A branch to the first of them reaches the first new instruction; a branch to
 any other of them, or to any of them when
-.I other
+.I body
 is empty, reaches what follows the new code.
 Edits change this copy: give it back with the method's
 .BR set_body .
@@ -1848,7 +1848,7 @@ Whether the runtime zeroes the locals before the body runs.
 .B locals() -> list<TypeSigDef>
 The types of the body's locals, by local index.
 .TP
-.B exception_handlers() -> list<ExceptionHandler>
+.B exception_handlers() -> list<ExceptionHandlerInfo>
 The body's exception handlers, each with its
 .B kind
 (a
@@ -2716,7 +2716,7 @@ has
 .BR Array ,
 .BR Var ,
 .BR Modified ,
-...),
+\&...),
 .B element_type() -> Option<TypeSigDef>
 (what a pointer, reference, array or modifier wraps, or a generic instance's
 open type),
@@ -2833,7 +2833,7 @@ The short and long forms are both fine: writing widens a short branch whose
 target is out of range.
 An opcode that isn't a branch raises.
 .TP
-.B declare_local(ty: TypeSig) -> i64
+.B declare_local(ty: TypeSigDef) -> i64
 Add a local variable of type
 .I ty
 (from

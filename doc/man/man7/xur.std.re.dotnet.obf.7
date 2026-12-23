@@ -1,4 +1,4 @@
-.TH XUR.STD.RE.DOTNET.OBF 7 "2026-12-06" "xur 0.1.16" "Xur Manual"
+.TH XUR.STD.RE.DOTNET.OBF 7 "2026-12-24" "xur 0.1.16" "Xur Manual"
 .SH NAME
 xur.std.re.dotnet.obf \- obfuscate .NET assemblies
 .SH DESCRIPTION
@@ -161,7 +161,7 @@ and
 It only observes: during the run the module's handle reads as an empty module.
 Chainable.
 .TP
-.B write(module: Module) -> bytes
+.B write(module: Module) -> Result<bytes, str>
 Serialize the module, applying the protections' writer hooks (prefer over
 .BR Module.write ).
 .TP

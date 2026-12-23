@@ -1,4 +1,4 @@
-.TH XUR.STD.RE.DOTNET.VM 7 "2026-12-16" "xur 0.1.16" "Xur Manual"
+.TH XUR.STD.RE.DOTNET.VM 7 "2026-12-24" "xur 0.1.16" "Xur Manual"
 .SH NAME
 xur.std.re.dotnet.vm \- statically evaluate .NET IL
 .SH DESCRIPTION
@@ -150,7 +150,7 @@ whose elements are all known integers that fit a byte, or
 the inverse of
 .BR bytes .
 .TP
-.B object(ty: TypeDef, fields: [(str, Value)]) -> Value
+.B object(ty: TypeDefEntry, fields: [(str, Value)]) -> Value
 An object argument of the given type with its fields set. The real object is
 materialized inside the call that consumes it.
 .SH "Value"
@@ -468,9 +468,9 @@ Whether this is a
 The arguments, receiver first, as the stack holds them; reading them doesn't
 consume them.
 .TP
-.B type_arg(i: usize) -> TypeSig?
+.B type_arg(i: usize) -> TypeSigDef?
 .TQ
-.B method_type_arg(i: usize) -> TypeSig?
+.B method_type_arg(i: usize) -> TypeSigDef?
 The
 .IR i th
 type argument of the declaring generic type, or of a generic method.

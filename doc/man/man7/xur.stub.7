@@ -1,4 +1,4 @@
-.TH XUR.STUB 7 "2026-12-16" "xur 0.1.16" "Xur Manual"
+.TH XUR.STUB 7 "2026-12-24" "xur 0.1.16" "Xur Manual"
 .SH NAME
 xur.stub \- running Xur scripts inside another process
 .SH SYNOPSIS
@@ -37,8 +37,10 @@ Start the host with
 (and usually
 .BR XUR_STUB_PATH ).
 The stub's constructor runs before the host's
-.BR main ,
-so scripts can install hooks before the program starts.
+.BR main .
+It starts a thread that compiles and runs the scripts, and returns at once,
+so the host starts up meanwhile (see
+.BR LIFECYCLE ).
 .TP
 .B xur stub inject
 Load the stub into an already running process (Linux x86-64, via
@@ -116,14 +118,18 @@ USE DECLARATIONS).
 .B ctor()
 If a script defines
 .BR "fn ctor()" ,
-it runs first, for every script in turn, while the host waits: the
-stub's library constructor blocks until all
-.B ctor()
-functions have returned, so they finish before the host's
-.B main
-starts. Put early hooks here (e.g.
+it runs first, for every script in turn, once all of them are compiled.
+Put early hooks here (e.g.
 .BR egui::init() ).
-Keep it short: the host is stalled until it returns. Errors are logged.
+Keep it short: no script's
+.B stub_main()
+starts until every
+.B ctor()
+has returned. The host does not wait: it is starting up on its own threads,
+and its
+.B main
+may have begun. A script that must act before a certain call of the host
+hooks that call. Errors are logged.
 .TP
 .B stub_main()
 Then each script's
@@ -132,7 +138,7 @@ Then each script's
 .B fn main()
 if it has no
 .B stub_main
-\(em starts on its own background thread, and the host carries on.
+\(em starts on its own background thread.
 It may run forever (e.g. an overlay's draw loop). Defining
 .B stub_main
 lets one file be both a CLI program
@@ -156,10 +162,7 @@ file or directory. It finds scripts there as above, then runs the
 .B ctor()
 functions and starts the
 .B stub_main()
-threads, all on a new thread of its own, and returns at once. Nothing
-waits for
-.B ctor()
-here, since the host is already running.
+threads, all on a new thread of its own, and returns at once.
 .SH LOGGING
 The stub truncates
 .B /tmp/xur-stub.log
@@ -294,12 +297,9 @@ says when a signal came while an original was running under its hook's
 frames.
 .PP
 A script's own call of a managed method is made through a route of the
-runtime that catches what the method throws, and raises it in the script:
-on CoreCLR every
-.BR call() ,
-on Mono a call of a method resolved by name (see
-.BR xur.std.stub.mono (7),
-HOW A CALL IS MADE, for the calls that jump straight to the code instead).
+runtime that catches what the method throws, and raises it in the script, or
+gives it as a value for a
+.BR try_call() .
 .SH MODULES
 On top of
 .BR xur.std (7),
@@ -308,7 +308,8 @@ the stub registers these modules (each behind a cargo feature of
 all on by default):
 .TP
 .B std::stub::hooking
-Inline function hooks by address or symbol; see
+Inline function hooks by address, symbol, byte pattern or module offset, and
+hooks on pointer slots; see
 .BR xur.std.stub.hooking (7).
 .TP
 .B std::stub::il2cpp
@@ -323,6 +324,14 @@ An egui overlay drawn by a Unity game; see
 Unity's time scale and frame timing; see
 .BR xur.std.stub.il2cpp.unity.time (7).
 .TP
+.B std::stub::mono
+Calling, reading and hooking the embedded Mono runtime of a Unity game; see
+.BR xur.std.stub.mono (7).
+.TP
+.B std::stub::mono::unity
+Unity's common classes and value types in such a game; see
+.BR xur.std.stub.mono.unity (7).
+.TP
 .B std::stub::coreclr
 Calling, reading and hooking a CoreCLR (.NET) runtime; see
 .BR xur.std.stub.coreclr (7).
@@ -332,6 +341,10 @@ Attach to a Godot .NET game, run code on its main thread, walk its scene
 tree; see
 .BR xur.std.stub.godot (7).
 .TP
+.B std::stub::overlay
+Shapes and text drawn on the game's screen; see
+.BR xur.std.stub.overlay (7).
+.TP
 .B std::stub::overlay::egui
 An egui overlay for any OpenGL or Vulkan game; see
 .BR xur.std.stub.overlay.egui (7).
@@ -340,7 +353,7 @@ An egui overlay for any OpenGL or Vulkan game; see
 Unreal Engine 4/5 object and class introspection; see
 .BR xur.std.stub.unreal (7).
 .TP
-.BR std::stub::il2cpp::unity ", " std::stub::il2cpp_runtime ", " std::stub::godot
+.BR std::stub::il2cpp::unity ", " std::stub::il2cpp_runtime
 Data types of the engine libraries the modules above are built on.
 .SH ENVIRONMENT
 .TP
@@ -388,7 +401,7 @@ use std::log;
 use std::xur;
 
 fn ctor() {
-    // Runs before the host's main; keep it short.
+    // Runs before any script's stub_main; keep it short.
     log::info("loaded by {}", xur::invoked_by());
 }
 
@@ -428,5 +441,6 @@ echo 'Z:\\home\\me\\src\\xur\\xur-stub\\example\\ror2\\main.xur' > xur-script
 .BR xur.std.stub.il2cpp.unity.time (7),
 .BR xur.std.stub.mono (7),
 .BR xur.std.stub.mono.unity (7),
+.BR xur.std.stub.overlay (7),
 .BR xur.std.stub.overlay.egui (7),
 .BR xur.std.stub.unreal (7)
