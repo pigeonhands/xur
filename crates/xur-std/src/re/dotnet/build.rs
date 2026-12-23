@@ -2,7 +2,7 @@
 
 use hao::prelude::*;
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{Raise, RuntimeError};
+use xur_runtime::{OptionalArg, Raise, RuntimeError};
 
 use super::args::AnyWellKnownMethod;
 use super::body;
@@ -12,6 +12,45 @@ use xur_runtime::lock;
 
 pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     // --- type/method construction ---
+
+    // A type with explicit flags and base type, for one `class` and
+    // `static_class` don't cover: an interface, a struct (base
+    // `System.ValueType`), an enum, or a non-public type. `base` is `none`
+    // for an interface or `System.Object`.
+    dotnet.named_function(
+        "type_def",
+        &["namespace", "name", "flags", "base"],
+        |namespace: String,
+         name: String,
+         flags: u32,
+         base: Option<DotnetTypeRef>|
+         -> DotnetTypeDef {
+            let td = TypeDef::new(
+                TypeAttributes::from_bits_retain(flags),
+                &namespace,
+                &name,
+                base.map(|base| base.0),
+            );
+            DotnetTypeDef(Entry::new(td))
+        },
+    );
+
+    // A method with explicit flags, for one the presets don't cover: a
+    // private, virtual or abstract method. `body` is left out for an abstract
+    // or `extern` method. Pair instance methods with `sig::method_instance`.
+    dotnet.named_function(
+        "method",
+        &["name", "sig", "flags", "body"],
+        |name: String,
+         sig: DotnetMethodSig,
+         flags: u16,
+         body: OptionalArg<DotnetMethodBody>|
+         -> DotnetMethodEntry {
+            let mut method = Method::new(MethodFlags::from_bits_retain(flags), &name, sig.0);
+            method.body = body.0.map(|body| body.0);
+            DotnetMethodEntry(Entry::new(method))
+        },
+    );
 
     dotnet.named_function(
         "static_class",

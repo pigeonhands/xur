@@ -40,10 +40,12 @@ mod convert;
 mod deob;
 mod emitter;
 mod entry_edit;
+mod entry_parts;
 #[cfg(feature = "re-dotnet-il2cpp")]
 pub(super) mod il2cpp;
 mod members;
 mod module;
+mod module_more;
 #[cfg(feature = "re-dotnet-nuget")]
 pub mod nuget;
 #[cfg(feature = "re-dotnet-obf")]
@@ -60,8 +62,9 @@ mod vm;
 
 pub use body::IlInstruction;
 pub use types::{
-    DotnetAssemblyRef, DotnetEvent, DotnetField, DotnetMethodBody, DotnetMethodEntry, DotnetModule,
-    DotnetModuleRef, DotnetParam, DotnetProperty, DotnetTypeDef, DotnetWriteOutput,
+    DotnetAssemblyRef, DotnetEvent, DotnetField, DotnetGenericParam, DotnetMethodBody,
+    DotnetMethodEntry, DotnetModule, DotnetModuleRef, DotnetParam, DotnetProperty, DotnetTypeDef,
+    DotnetWriteOutput,
 };
 
 use facet::Facet;
@@ -72,7 +75,7 @@ use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{OneOf, Registry};
 
 pub(crate) use args::AnyWellKnownMethod;
-pub use args::{AssemblyNameArg, TypeNameArg, WellKnownAny};
+pub use args::{AssemblyNameArg, TypeArg, TypeNameArg, WellKnownAny};
 use types::*;
 
 // ---------------------------------------------------------------------------
@@ -140,6 +143,20 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
             &["recover"],
             |o: &ModuleLoadOptions, recover: bool| -> ModuleLoadOptions {
                 o.with_recover_clr_header(recover)
+            },
+        )
+        .named_method(
+            "strict_stream_bounds",
+            &["strict"],
+            |o: &ModuleLoadOptions, strict: bool| -> ModuleLoadOptions {
+                o.with_strict_stream_bounds(strict)
+            },
+        )
+        .named_method(
+            "strict_resources",
+            &["strict"],
+            |o: &ModuleLoadOptions, strict: bool| -> ModuleLoadOptions {
+                o.with_strict_resources(strict)
             },
         );
 
@@ -256,9 +273,11 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
     members::register_custom_attributes(dotnet);
 
     module::register(dotnet);
+    module_more::register(dotnet);
     assembly_refs::register(dotnet);
     type_edit::register(dotnet);
     entry_edit::register(dotnet);
+    entry_parts::register(dotnet);
     sig::register_signature_methods(dotnet);
 
     build::register(dotnet);

@@ -7,6 +7,8 @@ use hao::prelude::well_known::*;
 use hao::prelude::*;
 use xur_runtime::{Nested, XurStr, one_of};
 
+use super::types::{DotnetTypeDef, DotnetTypeRef};
+
 one_of! {
     /// A .NET type name argument, mirroring hao's `TypeName`: a `WellKnown`
     /// value (`dotnet::WellKnown::System(..)`) or any namespace's bare type
@@ -122,3 +124,23 @@ one_of! {
 /// variant by reflection, so every group in hao's catalog is accepted as it is
 /// added, with no list to keep in sync. Shown as `AnyWellKnownMethod`.
 pub(crate) type AnyWellKnownMethod = Nested<WellKnownMethod>;
+
+one_of! {
+    /// A type, in either form a script holds one: a module's own type
+    /// definition (`TypeDefEntry`), or a reference to a type (`BaseTypeRef`,
+    /// from `corlib_type`, `import_type`, `base_type()`, ...).
+    pub enum TypeArg as "AnyType" {
+        Def(DotnetTypeDef),
+        Ref(DotnetTypeRef),
+    }
+}
+
+impl TypeArg {
+    /// The type as hao names one where a definition or a reference will do.
+    pub(super) fn into_type(self) -> TypeDefOrRef {
+        match self {
+            TypeArg::Def(definition) => TypeDefOrRef::TypeDef(definition.0),
+            TypeArg::Ref(reference) => reference.0,
+        }
+    }
+}

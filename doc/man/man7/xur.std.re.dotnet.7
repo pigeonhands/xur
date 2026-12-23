@@ -213,6 +213,14 @@ Require the metadata heaps to be present (off tolerates a missing optional heap)
 .B ModuleLoadOptions.recover_clr_header(recover: bool) -> ModuleLoadOptions
 Recover from a shrunk or malformed CLI header directory rather than failing.
 .TP
+.B ModuleLoadOptions.strict_stream_bounds(strict: bool) -> ModuleLoadOptions
+Require every metadata stream to lie within the file (off clamps a stream that
+runs past the end).
+.TP
+.B ModuleLoadOptions.strict_resources(strict: bool) -> ModuleLoadOptions
+Require embedded resources to lie within the file (off tolerates a resource
+whose offset is out of range).
+.TP
 .B static_class(module: Module, namespace: str, name: str) -> TypeDefEntry
 A new public static class (abstract and sealed, extending
 .BR System.Object ).
@@ -259,6 +267,33 @@ delegates (such as
 .BR "module.corlib_type(\(dqSystem.EventHandler\(dq)" ),
 with its accessors; add it with
 .BR TypeDefEntry.add_event() .
+.TP
+.B type_def(namespace: str, name: str, flags: u32, base: Option<BaseTypeRef>) -> TypeDefEntry
+A type with explicit attributes and base, for one
+.B class()
+and
+.B static_class()
+don't cover: an interface, a struct (base
+.BR System.ValueType ),
+an enum, or a non\-public type.
+.I base
+is
+.B none
+for an interface or
+.BR System.Object .
+See
+.B type_attributes()
+for the flags.
+.TP
+.B method(name: str, sig: MethodSigDef, flags: u16, body: MethodBody = ...) -> MethodEntry
+A method with explicit attributes, for one the presets don't cover: a private,
+virtual or abstract method.
+.I body
+is left out for an abstract or
+.B extern
+method.
+Pair instance methods with
+.BR sig::method_instance() .
 .TP
 .B public_static_method(name: str, sig: MethodSigDef, body: MethodBody) -> MethodEntry
 A new public static method with signature
@@ -373,6 +408,16 @@ The method implementation attribute names set in
 for example from
 .BR MethodEntry.impl_flags() .
 .TP
+.B pinvoke_map_flags(names: list<str>) -> Result<u16, str>
+Combine P/Invoke attribute names (\fBNoMangle\fR, \fBCharSetUnicode\fR,
+\fBCallConvCdecl\fR, ...) into an integer.
+.TQ
+.B pinvoke_map_flags_names(bits: u16) -> list<str>
+The P/Invoke attribute names set in
+.IR bits ,
+for example from
+.BR MethodEntry.impl_map() .
+.TP
 .B param_flags(names: list<str>) -> Result<u16, str>
 Combine parameter attribute names into an integer.
 .TQ
@@ -412,6 +457,14 @@ Combine generic parameter attribute names into an integer.
 .TQ
 .B generic_param_flags_names(bits: u16) -> list<str>
 The generic parameter attribute names set in
+.IR bits .
+.TP
+.B manifest_resource_flags(names: list<str>) -> Result<u32, str>
+Combine manifest resource attribute names (\fBPublic\fR, \fBPrivate\fR) into an
+integer.
+.TQ
+.B manifest_resource_flags_names(bits: u32) -> list<str>
+The manifest resource attribute names set in
 .IR bits .
 .SH MODULE METHODS
 .TP
@@ -605,6 +658,110 @@ Rename the assembly and the module file, which keeps its extension.
 The method the program starts in;
 .B none
 for a library.
+.TP
+.B types() -> list<TypeDefEntry>
+The top\-level types, in metadata order;
+.B all_types()
+also has the types nested in them.
+.TP
+.B module_refs() -> list<ModuleRefEntry>
+The native libraries and sibling modules this module refers to.
+.TP
+.B add_static_class(namespace: str, name: str) -> Result<TypeDefEntry, str>
+Add a
+.B public static class
+to the module and return it.
+.TP
+.B add_delegate(namespace: str, name: str, invoke: MethodSigDef) -> Result<TypeDefEntry, str>
+Add a
+.B public sealed
+delegate whose
+.B Invoke
+has signature
+.IR invoke ,
+with its runtime\-implemented
+.B .ctor
+and
+.BR Invoke .
+.TP
+.B types_with_attribute(attribute: TypeName) -> list<TypeDefEntry>
+.TQ
+.B methods_with_attribute(attribute: TypeName) -> list<MethodEntry>
+Every type or method (nested types included) carrying a custom attribute of
+this type, such as all
+.B [Obsolete]
+types.
+.TP
+.B types_named_by_attribute(attribute: CustomAttribute) -> list<TypeDefEntry>
+The type definitions this attribute names: its own type, and the types its
+.B typeof
+and enum arguments name.
+.TP
+.B resolve_serialized_type(type_name: str) -> Option<TypeDefEntry>
+The type a serialized name
+.RB ( "Ns.Type, Assembly" ,
+with nesting and generic arguments) names, looked up here and in loaded
+dependencies; a generic instance resolves to its definition.
+.TP
+.B import_type(ty: TypeName) -> Result<BaseTypeRef, str>
+A reference to a type for signatures and instructions: this module's
+definition, an existing reference, or a loaded dependency's type.
+.TP
+.B import_type_from(assembly: AssemblyName, ty: TypeName) -> Result<BaseTypeRef, str>
+A reference to a type in an already\-referenced assembly (see
+.BR add_assembly_ref ()).
+.TP
+.B import_method_on(ty: BaseTypeRef, name: str, sig: MethodSigDef) -> Result<MemberToken, str>
+A token for a method of a type already referenced: the method itself when the
+type is this module's, else a
+.B MemberRef
+on it.
+.TP
+.B import_field(ty: TypeName, name: str, field_type: TypeSigDef) -> Result<MemberToken, str>
+.TQ
+.B import_field_on(ty: BaseTypeRef, name: str, field_type: TypeSigDef) -> Result<MemberToken, str>
+A token for a field, ready for
+.B ldfld
+/
+.BR ldsfld :
+of a named type, or of one already referenced.
+.TP
+.B load_all_bodies() -> Result<i64, str>
+Read every IL method body still unread (for a module loaded with
+.BR skip_method_bodies ),
+and report how many it read.
+.TP
+.B load_body(method: MethodEntry) -> Result<bool, str>
+Read
+.IR method 's
+body if it is unread, storing it on the method;
+.B false
+when it was already read or the method has none.
+.TP
+.B read_body_at_rva(rva: u32) -> Result<MethodBody, str>
+The method body stored at an image RVA, decoded with the options the module
+was loaded with; errors when the module was not read from an image.
+.TP
+.B resources() -> list<ResourceEntry>
+The module's manifest resources.
+.TP
+.B add_embedded_resource(name: str, bytes: bytes, public: bool = true) -> ResourceEntry
+Add a resource whose bytes are stored in this module's image, and return it.
+.I public
+exports it from the assembly.
+.TP
+.B find_resource(name: str) -> Option<ResourceEntry>
+The manifest resource with this name.
+.TP
+.B embedded_resource(name: str) -> Option<bytes>
+The bytes of the embedded resource with this name;
+.B none
+when there is no such resource or it is stored in another file.
+.TP
+.B remove_resource(name: str) -> bool
+Remove the resource with this name;
+.B true
+when one was removed.
 .TP
 .B set_runtime_version(version: str)
 Set the metadata version string.
@@ -920,6 +1077,83 @@ Remove a member of this type;
 .B false
 when it is not one.
 A removed field or method no longer has a declaring type.
+.TP
+.B as_type_ref() -> BaseTypeRef
+The type as a reference to it, for where a base type, an interface or a
+constraint is named.
+Where a method takes
+.BR AnyType ,
+it takes a
+.B TypeDefEntry
+or a
+.B BaseTypeRef
+alike.
+.TP
+.B add_nested_type(nested_type: TypeDefEntry) -> TypeDefEntry
+Nest a type in this one and return it.
+This type becomes its declaring type, and it the declaring type of the
+members it lists; give it one of the
+.B Nested
+visibilities with
+.BR set_flags() .
+.TP
+.B find_nested_type_path(names: list<str>) -> Option<TypeDefEntry>
+The type reached by following
+.I names
+through the nested types, one level per name.
+.TP
+.B is_same_or_nested_in(enclosing_type: TypeDefEntry) -> bool
+Whether this is
+.I enclosing_type
+or nested in it at any depth.
+.TP
+.B is_family_of(base_type: TypeDefEntry) -> bool
+Whether this type, or one it is nested in, derives from
+.IR base_type :
+what reaching a
+.B protected
+member of it takes.
+.TP
+.B base_types_of_instance(type_args: list<TypeSigDef>) -> list<BaseType>
+.B base_types()
+of this type instantiated with
+.IR type_args .
+.TP
+.B interfaces() -> list<BaseTypeRef>
+The interfaces the type declares it implements.
+.TP
+.B add_interface(interface: AnyType)
+.TQ
+.B remove_interface(interface: AnyType) -> bool
+Declare an interface, or stop declaring one
+.RB ( false
+when the type did not).
+.TP
+.B class_layout() -> Option<ClassLayout>
+The explicit layout
+.RB ( [StructLayout] ),
+when the type has one:
+.B packing_size
+is the field alignment in bytes and
+.B class_size
+the total size.
+.TP
+.B set_class_layout(packing_size: u16, class_size: u32)
+.TQ
+.B clear_class_layout()
+Set the explicit layout (0 leaves a value to the runtime), or remove it.
+.TP
+.B generic_params() -> list<GenericParamEntry>
+The type's generic parameters, in order.
+.TP
+.B add_generic_param(name: str) -> GenericParamEntry
+Append a generic parameter, numbered after those the type has.
+A generic type's name ends in a backtick and the count
+.RB ( Widget\(ga2 ).
+.TP
+.B has_attribute(name: TypeName) -> bool
+Whether the type carries a custom attribute of type
+.IR name .
 .SH METHODENTRY METHODS
 .TP
 .B name() -> str
@@ -1048,6 +1282,46 @@ counted from 1; 0 is the return value.
 The type the method is a member of;
 .B none
 for a method not added to a type, or removed from it.
+.TP
+.B impl_map() -> Option<PInvokeMap>
+The native function a P/Invoke method stands for:
+.B import_name
+of the library
+.B scope
+(a
+.BR ModuleRefEntry ,
+whose
+.B name()
+is the library's), with
+.B flags
+(see
+.BR pinvoke_map_flags_names() ).
+.TP
+.B set_impl_map(scope: ModuleRefEntry, import_name: str, flags: u16 = 0)
+.TQ
+.B clear_impl_map()
+Name the native function the method stands for, or stop.
+The method's own flags are left alone;
+.B pinvoke_method()
+builds a P/Invoke method whole.
+.TP
+.B is_externally_visible() -> bool
+Whether code in another assembly can name the method: its accessibility, and
+that of every type around it.
+.TP
+.B param(sequence: u16) -> Option<ParamEntry>
+The parameter row with this sequence number: 0 is the return value, 1 the
+first parameter.
+.TP
+.B generic_params() -> list<GenericParamEntry>
+.TQ
+.B add_generic_param(name: str) -> GenericParamEntry
+The method's generic parameters, and one more appended.
+The signature's own count of them is the script's to keep in step.
+.TP
+.B has_attribute(name: TypeName) -> bool
+Whether the method carries a custom attribute of type
+.IR name .
 .SH METHODBODY METHODS
 .TP
 .B size() -> i64
@@ -1460,6 +1734,25 @@ Set the field's type.
 The type the field is a member of;
 .B none
 once it is removed.
+.TP
+.B offset() -> Option<u32>
+.TQ
+.B set_offset(offset: Option<u32>)
+The field's byte offset in a type with explicit layout.
+.TP
+.B initial_value() -> Option<bytes>
+.TQ
+.B set_initial_value(initial_value: Option<bytes>)
+The bytes a field flagged
+.B HasFieldRVA
+starts with, stored in the image: an array initializer's data, say.
+.TP
+.B is_externally_visible() -> bool
+Whether code in another assembly can name the field.
+.TP
+.B has_attribute(name: TypeName) -> bool
+Whether the field carries a custom attribute of type
+.IR name .
 .SH PROPERTYENTRY METHODS
 .TP
 .B name() -> str
@@ -1495,6 +1788,17 @@ Set its property attributes; see
 Set an accessor (a method of the same type);
 .B None
 leaves the property without it.
+.TP
+.B property_type() -> TypeSigDef
+.TQ
+.B set_property_type(property_type: TypeSigDef)
+The property's type: what its getter returns.
+.TP
+.B custom_attributes() -> list<CustomAttribute>
+.TQ
+.B has_attribute(name: TypeName) -> bool
+The property's custom attributes, and whether one is of type
+.IR name .
 .SH EVENTENTRY METHODS
 .TP
 .B name() -> str
@@ -1540,6 +1844,12 @@ Set the delegate type of the event's handlers.
 Set an accessor (a method of the same type);
 .B None
 leaves the event without it.
+.TP
+.B custom_attributes() -> list<CustomAttribute>
+.TQ
+.B has_attribute(name: TypeName) -> bool
+The event's custom attributes, and whether one is of type
+.IR name .
 .SH PARAMENTRY METHODS
 .TP
 .B name() -> str
@@ -1564,6 +1874,52 @@ Set which parameter the row describes, counted from 1; 0 is the return value.
 .B set_flags(flags: u16)
 Set its parameter attributes; see
 .BR param_flags() .
+.TP
+.B custom_attributes() -> list<CustomAttribute>
+.TQ
+.B has_attribute(name: TypeName) -> bool
+The parameter's custom attributes, and whether one is of type
+.IR name .
+.SH GENERICPARAMENTRY METHODS
+A generic parameter of a type or method
+.RB ( T ),
+from
+.B generic_params()
+or
+.BR add_generic_param() .
+.TP
+.B name() -> str
+.TQ
+.B set_name(name: str)
+The parameter's name.
+.TP
+.B number() -> u16
+.TQ
+.B set_number(number: u16)
+Its position among its owner's generic parameters, from 0.
+.TP
+.B flags() -> u16
+.TQ
+.B set_flags(flags: u16)
+Variance and the special constraints
+.RB ( class ,
+.BR struct ,
+.BR new() );
+see
+.B generic_param_flags()
+and
+.BR generic_param_flags_names() .
+.TP
+.B constraints() -> list<BaseTypeRef>
+.TQ
+.B add_constraint(constraint: AnyType)
+The types an argument for it must derive from or implement.
+.TP
+.B custom_attributes() -> list<CustomAttribute>
+.TQ
+.B has_attribute(name: TypeName) -> bool
+The parameter's custom attributes, and whether one is of type
+.IR name .
 .SH BASETYPEREF METHODS
 A reference to a type: one defined in this module, one in another assembly,
 or a generic instance.
@@ -1586,6 +1942,35 @@ Whether the type is
 The type's definition, if it is in this module or a loaded referenced one.
 .B None
 for a generic instance.
+.SH RESOURCEENTRY METHODS
+A manifest resource, from
+.B Module.resources() ,
+.B add_embedded_resource()
+or
+.BR find_resource() .
+.TP
+.B name() -> str
+.TQ
+.B set_name(name: str)
+The resource's name.
+.TP
+.B flags() -> u32
+.TQ
+.B set_flags(flags: u32)
+Its attribute bits; see
+.B manifest_resource_flags()
+and
+.BR manifest_resource_flags_names() .
+.TP
+.B is_public() -> bool
+Whether the resource is exported from the assembly.
+.TP
+.B data() -> Option<bytes>
+.TQ
+.B set_data(data: bytes)
+The resource's bytes when embedded in this module's image
+.RB ( none
+when stored in another file), and a way to set them.
 .SH ASSEMBLYREFENTRY METHODS
 A reference to another assembly, from
 .BR Module.add_assembly_ref() ,

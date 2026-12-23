@@ -317,6 +317,29 @@ impl std::fmt::Display for DotnetParam {
     }
 }
 
+/// A generic parameter of a type or method (`T`).
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+pub struct DotnetGenericParam(pub(crate) Entry<GenericParam>);
+
+/// A resource of the assembly (`ManifestResource`): embedded bytes or a
+/// pointer into another file.
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+pub struct DotnetResource(pub(crate) Entry<ManifestResource>);
+
+impl std::fmt::Display for DotnetResource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Resource({})", self.0.get().name)
+    }
+}
+
+impl std::fmt::Display for DotnetGenericParam {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "GenericParam({})", self.0.get().name)
+    }
+}
+
 impl DotnetModule {
     /// A script handle on a module the host keeps too.
     pub fn from_shared(module: Arc<Mutex<hao::Module>>) -> Self {
