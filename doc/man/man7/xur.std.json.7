@@ -23,6 +23,8 @@ Parses JSON text into a Xur value, or returns
 .B Err
 with the parser's message.
 A key an object repeats has the last value given for it.
+Each distinct key takes a little memory until the program ends, however often
+it is parsed: text with millions of different keys adds up.
 .TP
 .B stringify(value: any) -> Result<str, str>
 Serialises
