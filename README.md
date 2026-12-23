@@ -977,7 +977,7 @@ printed (with example names):
 - a type conversion the JIT doesn't model
 - a range bound that isn't a native integer
 - a range loop over non-i64 values
-- more than 64 heap values: live at once in one function.
+- more than 256 heap values: held by one function.
 - register r1 holds a heap value the JIT can't own
 - an `as` cast from f64: or from a bool or a heap value.
 - input r1 holds an untyped integer used as u8

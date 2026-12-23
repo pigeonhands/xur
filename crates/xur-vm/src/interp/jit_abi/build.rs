@@ -315,20 +315,22 @@ pub(super) extern "C" fn clone_slot(slot: *mut u8, mask: *mut u64, bit: u32, src
 /// function exit path (return or raise).
 ///
 /// # Safety
-/// `spill_base` is the function's spill area and `mask` its live `u64`; each
-/// set bit `i` means slot `i` (at `spill_base + i * size_of::<Value>()`)
-/// holds an initialised `Value`.
-pub(super) extern "C" fn drop_values(spill_base: *mut u8, mask: *mut u64) {
-    let m = unsafe { *mask };
-    if m == 0 {
-        return;
-    }
-    // Cleared first: no slot is dropped twice, whatever a `Drop` does.
-    unsafe { *mask = 0 };
+/// `spill_base` is the function's spill area of `slots` slots and `mask` its
+/// liveness mask, one `u64` for each 64 slots; bit `i % 64` of word `i / 64`
+/// set means slot `i` (at `spill_base + i * size_of::<Value>()`) holds an
+/// initialised `Value`.
+pub(super) extern "C" fn drop_values(spill_base: *mut u8, mask: *mut u64, slots: u32) {
     let size = std::mem::size_of::<Value>();
-    for i in 0..64usize {
-        if m & (1u64 << i) != 0 {
-            let slot = unsafe { spill_base.add(i * size) } as *mut Value;
+    for word_index in 0..slots.div_ceil(64) as usize {
+        // SAFETY: the mask has a word for each 64 slots.
+        let word = unsafe { mask.add(word_index) };
+        let mut live = unsafe { *word };
+        // Cleared first: no slot is dropped twice, whatever a `Drop` does.
+        unsafe { *word = 0 };
+        while live != 0 {
+            let slot_index = word_index * 64 + live.trailing_zeros() as usize;
+            live &= live - 1;
+            let slot = unsafe { spill_base.add(slot_index * size) } as *mut Value;
             // A value's `Drop` can be a native type's own code: its panic
             // waits for the compiled function to return, and the other
             // slots are still dropped.

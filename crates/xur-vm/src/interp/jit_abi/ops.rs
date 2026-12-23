@@ -382,7 +382,8 @@ pub(super) extern "C" fn check_slot(
         // the JIT keeps as long as its code; `mask` is the function's live mask.
         let interp = unsafe { &*(interp as *const Interp) };
         let ty = unsafe { &*(ty as *const xur_resolve::RtType) };
-        let live = unsafe { *mask } & (1u64 << bit) != 0;
+        let (word, bitmask) = unsafe { mask_bit(mask, bit) };
+        let live = unsafe { *word } & bitmask != 0;
         let checked = if live {
             // SAFETY: the set bit says `*slot` holds an initialised `Value`.
             interp.strict_check_type(unsafe { &*(slot as *const Value) }, ty)

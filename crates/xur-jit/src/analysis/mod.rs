@@ -43,6 +43,11 @@ pub(crate) struct Cast {
     pub(crate) target: IntKind,
 }
 
+/// The most owned heap values one compiled function holds: each has a slot
+/// of the VM's value size in the function's native stack frame for the whole
+/// call, so the limit bounds how much stack a compiled call takes.
+pub(crate) const MAX_HEAP_SLOTS: u32 = 256;
+
 /// The result of analysing a function for compilation, produced once by
 /// [`analyze`] and reused by the builders: the native type of every register,
 /// and the parameter and return native types (for the inner signature).
@@ -58,8 +63,8 @@ pub(crate) struct Analysis {
     /// register that is native or a *borrowed* heap value (a param). Owned slots
     /// live in a native spill area and are dropped on every exit (see codegen).
     pub(crate) heap_slots: Vec<Option<u32>>,
-    /// How many owned-heap spill slots the function needs (`<= 64`; the liveness
-    /// mask is a `u64`).
+    /// How many owned-heap spill slots the function needs (at most
+    /// [`MAX_HEAP_SLOTS`]).
     pub(crate) n_heap_slots: u32,
     /// Recognised int→int `as` casts, keyed by the (fresh) dst register they
     /// land in. The dst is typed as the cast's target and its defining `Copy` is
@@ -632,8 +637,7 @@ pub(crate) fn analyze_with_captures(
             n_heap_slots += 1;
         }
     }
-    // The liveness mask is a `u64`.
-    if n_heap_slots > 64 {
+    if n_heap_slots > MAX_HEAP_SLOTS {
         return Err(Reject::TooManyHeapValues);
     }
     // Every heap register must now be an unassigned input (borrowed) or an

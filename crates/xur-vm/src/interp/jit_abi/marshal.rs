@@ -207,26 +207,38 @@ pub(super) fn write_native_result(
     }
 }
 
+/// Where slot `bit` is in a function's liveness mask at `mask`: its word,
+/// and its bit there.
+///
+/// # Safety
+/// `mask` points at the mask of a function with more than `bit` slots: one
+/// `u64` for each 64 of them.
+pub(super) unsafe fn mask_bit(mask: *mut u64, bit: u32) -> (*mut u64, u64) {
+    // SAFETY: the mask has a word for slot `bit`, by the caller's promise.
+    (unsafe { mask.add((bit / 64) as usize) }, 1u64 << (bit % 64))
+}
+
 /// Stores `value` into owned-heap spill slot `*slot`, dropping any live
-/// prior value there, and sets bit `bit` of `*mask`. All the kernel's
-/// `Value` construction/drop happens here and in [`drop_values`], never in
-/// the compiled code.
+/// prior value there, and sets bit `bit` of the mask at `mask`. All the
+/// kernel's `Value` construction/drop happens here and in [`drop_values`],
+/// never in the compiled code.
 ///
 /// # Safety
 /// `slot` points at a `Value`-sized, `Value`-aligned cell and `mask` at the
-/// function's live `u64`; if bit `bit` of `*mask` is set, `*slot` holds an
-/// initialised `Value`.
+/// function's liveness mask (see [`mask_bit`]); if bit `bit` of it is set,
+/// `*slot` holds an initialised `Value`.
 pub(super) unsafe fn jit_store_slot(slot: *mut u8, mask: *mut u64, bit: u32, value: Value) {
     let slot = slot as *mut Value;
-    let bitmask = 1u64 << bit;
-    let m = unsafe { *mask };
+    // SAFETY: `mask` is the function's mask and `bit` one of its slots.
+    let (word, bitmask) = unsafe { mask_bit(mask, bit) };
+    let m = unsafe { *word };
     if m & bitmask != 0 {
         // Marked empty while the old value drops: its `Drop` can panic.
-        unsafe { *mask = m & !bitmask };
+        unsafe { *word = m & !bitmask };
         guarded_infallible(|| unsafe { std::ptr::drop_in_place(slot) });
     }
     unsafe { std::ptr::write(slot, value) };
-    unsafe { *mask = m | bitmask };
+    unsafe { *word = m | bitmask };
 }
 
 /// Reads `n` field-name `Symbol` ids from the parallel `names` array the JIT

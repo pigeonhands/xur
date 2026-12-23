@@ -57,8 +57,11 @@ pub(super) fn emit_error_block(b: &mut FunctionBuilder, ctx: InnerCtx<'_>) {
 /// A no-op when the function holds no owned heap values.
 pub(super) fn emit_drop_values(b: &mut FunctionBuilder, ctx: InnerCtx<'_>) {
     if let Some(heap) = ctx.heap {
-        b.ins()
-            .call(ctx.helper(Helper::DropValues), &[heap.base, heap.mask]);
+        let slots = b.ins().iconst(types::I32, i64::from(heap.slot_count));
+        b.ins().call(
+            ctx.helper(Helper::DropValues),
+            &[heap.base, heap.mask, slots],
+        );
     }
 }
 

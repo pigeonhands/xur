@@ -55,7 +55,7 @@ pub enum Reject {
     RangeBound,
     /// A `for` loop over a range whose bounds or item aren't `i64`.
     RangeLoopType,
-    /// More live heap values than the JIT tracks (64).
+    /// More heap values than one compiled function holds (256).
     TooManyHeapValues,
     /// A heap value produced by an instruction the JIT doesn't own.
     UnownedHeapValue { register: u32 },
@@ -118,7 +118,7 @@ impl fmt::Display for Reject {
             Reject::Coercion => f.write_str("a type conversion the JIT doesn't model"),
             Reject::RangeBound => f.write_str("a range bound that isn't a native integer"),
             Reject::RangeLoopType => f.write_str("a range loop over non-i64 values"),
-            Reject::TooManyHeapValues => f.write_str("more than 64 heap values"),
+            Reject::TooManyHeapValues => f.write_str("more than 256 heap values"),
             Reject::UnownedHeapValue { register } => {
                 write!(
                     f,

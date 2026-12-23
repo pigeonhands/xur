@@ -313,7 +313,9 @@ pub enum Helper {
     #[strum(serialize = "xur_jit_store_captures")]
     StoreCaptures,
     /// Drops every live owned-heap spill slot and clears the mask, on a
-    /// function exit path (return / raise). `(spill_base, mask)`.
+    /// function exit path (return / raise). `slots` is how many slots the
+    /// function has: the mask is one `u64` for each 64 of them, slot `i`
+    /// being bit `i % 64` of word `i / 64`. `(spill_base, mask, slots)`.
     #[strum(serialize = "xur_jit_drop_values")]
     DropValues,
     /// Builds an owned ADT value `ctor(fields…)` (a `DefId` constructor) from
@@ -463,7 +465,7 @@ impl Helper {
             Helper::BuildRange => &[I64, I32, I64, I32, I32, Ptr, Ptr, I32],
             Helper::CloneSlot => &[Ptr, Ptr, I32, Ptr],
             Helper::StoreCaptures => &[Ptr, Ptr, Ptr, Ptr, I32],
-            Helper::DropValues => &[Ptr, Ptr],
+            Helper::DropValues => &[Ptr, Ptr, I32],
             Helper::BuildAdt => &[I32, Ptr, Ptr, I32, Ptr, Ptr, I32],
             Helper::BuildRecordLit => &[Ptr, Ptr, Ptr, I32, Ptr, Ptr, I32],
             Helper::BuildRecord => &[Ptr, I32, I32, I8, Ptr, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],

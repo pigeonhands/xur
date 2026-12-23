@@ -262,3 +262,52 @@ differential!(
     fn drive(n: i64) -> i64 { let a = 7; for i in 0..n { a = step(a, i); } a }
     fn main() { std::io::println("{}", drive(5000)); }"#
 );
+
+// ---- more heap values than one word of the liveness mask ------------------
+
+/// A function holding `count` strings at once, each made by its own call,
+/// and joining every one of them: more than the 64 a single mask word marks.
+fn many_strings(count: usize, fail_at: Option<usize>) -> String {
+    let mut body = String::new();
+    for index in 0..count {
+        body.push_str(&format!("        let s{index} = tag({index});\n"));
+        if fail_at == Some(index) {
+            body.push_str("        let stop = 1 / (n - n);\n");
+        }
+    }
+    let joined: Vec<String> = (0..count).map(|index| format!("s{index}")).collect();
+    format!(
+        r#"
+    fn tag(i: i64) -> str {{ std::fmt::format("<{{}}>", i) }}
+    #[jit(always)]
+    fn build(n: i64) -> str {{
+{body}        {}
+    }}
+    fn main() {{ std::io::println("{{}}", build(3)); }}"#,
+        joined.join(" + ")
+    )
+}
+
+#[test]
+fn a_function_holding_more_heap_values_than_one_mask_word_compiles() {
+    let printed = same_compiled_and_interpreted(&many_strings(100, None), &["build"]);
+    let expected: String = (0..100).map(|index| format!("<{index}>")).collect();
+    assert_eq!(printed, format!("{expected}\n"));
+}
+
+#[test]
+fn an_error_drops_the_heap_values_of_every_mask_word() {
+    // Raised with 91 strings live, across two words of the mask.
+    let printed = same_compiled_and_interpreted(&many_strings(100, Some(90)), &["build"]);
+    assert_eq!(printed, "");
+}
+
+#[test]
+fn a_function_holding_too_many_heap_values_is_interpreted() {
+    let outcome = run_files(&[("main.xur", many_strings(300, None))]);
+    assert_eq!(
+        outcome.events[0],
+        "build fallback: more than 256 heap values"
+    );
+    assert!(outcome.error.is_none());
+}

@@ -192,7 +192,7 @@ fn loop_heads(function: &Function) -> HashMap<usize, xur_span::Span> {
 /// The helper refs and threaded pointers an inner function's instructions need.
 /// All fields are `Copy` (the map borrows are shared references).
 /// The owned-heap spill area of a compiled function: a native stack region of
-/// `Value`-sized slots plus a `u64` liveness mask. Every unsafe `Value`
+/// `Value`-sized slots plus a liveness mask of one `u64` for each 64 slots. Every unsafe `Value`
 /// write/drop happens in a VM helper; the JIT only passes these pointers and a
 /// slot's bit index. `None` on [`InnerCtx`] means the function holds no owned
 /// heap values.
@@ -200,9 +200,11 @@ fn loop_heads(function: &Function) -> HashMap<usize, xur_span::Span> {
 struct HeapSpill<'a> {
     /// Base of the spill area; owned slot `i` is at `base + i * value_size`.
     base: Value,
-    /// Pointer to the `u64` liveness mask (bit `i` set ⇒ slot `i` holds a live
-    /// `Value` to drop).
+    /// Pointer to the liveness mask (bit `i % 64` of word `i / 64` set ⇒
+    /// slot `i` holds a live `Value` to drop).
     mask: Value,
+    /// How many slots the area has.
+    slot_count: u32,
     /// Each register's owned-heap slot index (`None` = native or a borrowed
     /// heap param); from [`Analysis::heap_slots`](crate::analysis::Analysis).
     slots: &'a [Option<u32>],
@@ -430,14 +432,21 @@ pub(crate) fn build_inner(
                 analysis.n_heap_slots * layout.value_size,
                 layout.value_align.trailing_zeros() as u8,
             ));
-            let mask_slot =
-                b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+            let mask_words = analysis.n_heap_slots.div_ceil(64);
+            let mask_slot = b.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                8 * mask_words,
+                3,
+            ));
             let base = b.ins().stack_addr(ptr, spill_slot, 0);
             let mask = b.ins().stack_addr(ptr, mask_slot, 0);
             // Clear the mask before the depth guard — the overflow path below
             // returns without dropping, relying on the mask being empty.
             let zero64 = b.ins().iconst(types::I64, 0);
-            b.ins().stack_store(ptr, zero64, mask_slot, 0);
+            for word in 0..mask_words {
+                b.ins()
+                    .stack_store(ptr, zero64, mask_slot, (8 * word) as i32);
+            }
             // Point each owned-heap register's variable at its (constant) slot
             // address; the producing helper fills the slot's contents later, and
             // a use of the register as a receiver/arg passes this pointer.
@@ -452,6 +461,7 @@ pub(crate) fn build_inner(
             Some(HeapSpill {
                 base,
                 mask,
+                slot_count: analysis.n_heap_slots,
                 slots: &analysis.heap_slots,
             })
         } else {
