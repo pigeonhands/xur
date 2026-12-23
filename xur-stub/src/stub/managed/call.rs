@@ -104,6 +104,13 @@ fn call_error(error: hao_runtime::Error) -> CallError {
     CallError::Runtime(error)
 }
 
+/// Whether a call of `method` is made through the runtime's invoke, which
+/// catches what the method throws.
+#[cfg(feature = "mono")]
+pub(crate) fn is_invoked(runtime: &Runtime, method: &'static ManagedMethod) -> bool {
+    super::invoke_route::has_plan(runtime, method)
+}
+
 fn runtime() -> Result<&'static Runtime, RuntimeError> {
     if !cfg!(target_arch = "x86_64") {
         return Err(RuntimeError::new("calls are only supported on x86_64"));

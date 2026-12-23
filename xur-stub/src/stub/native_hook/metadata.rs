@@ -214,7 +214,7 @@ pub(crate) enum FromMetadata {
 /// is. Fails if the callback's declared parameters don't fit that signature.
 pub(crate) fn hook(
     address: usize,
-    method: Option<&ManagedMethod>,
+    method: Option<&'static ManagedMethod>,
     callback: &xur_runtime::XurCallback,
     mode: super::declared::Mode,
     entered_from: super::EnteredFrom,
@@ -233,7 +233,8 @@ pub(crate) fn hook(
     };
     let hook = super::declared::DeclaredHook::from_signature(callback.clone(), mode, &signature)
         .map_err(|why| format!("{method}: {why}"))?
-        .entered_from(entered_from);
+        .entered_from(entered_from)
+        .of_method(Some(method));
     super::declared::apply(address as *mut u8, hook)
         .map(Box::new)
         .map(FromMetadata::Hooked)

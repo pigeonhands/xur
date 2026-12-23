@@ -103,6 +103,7 @@ fn hook_as<P: MethodPointer>(
         mode,
         &signature,
         P::entered_from(),
+        pointer.method(),
     )
     .map(XurHook::of_function)
     .map_err(|e| Error::Clr(format!("hook failed: {e}")))

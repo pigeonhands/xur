@@ -411,6 +411,7 @@ pub(crate) fn register(registry: &Registry) {
             },
         );
 
+        native_hook::call_object::register(m);
         places::register(m);
         slots::register(m);
 
@@ -428,7 +429,9 @@ pub(crate) fn register(registry: &Registry) {
 
         ty.method("original", |h: &XurHook| -> Result<usize, HookError> {
             let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-            Ok(guard.original_function().as_ptr() as usize)
+            let original = guard.original_function().as_ptr() as usize;
+            native_hook::warn_if_managed_original(original);
+            Ok(original)
         });
 
         ty.method("target", |h: &XurHook| -> Result<usize, HookError> {
@@ -503,6 +506,7 @@ pub(crate) fn register(registry: &Registry) {
                     Ok(g) => g.original_function().as_ptr() as usize,
                     Err(_) => return Raise(Err(RuntimeError::new("hook lock poisoned"))),
                 };
+                native_hook::warn_if_managed_original(addr);
                 Raise(func_at_addr(addr, &sig.params, &sig.ret).map_err(RuntimeError::new))
             },
         )

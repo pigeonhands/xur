@@ -648,6 +648,16 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
             ctx.shape.signature.clone()
         })
         .method("call", |ctx: &XurHookContext| -> Raise<Value> {
+            // Said once: the original this runs is beneath the hook's
+            // frames, which nothing unwinds an exception through.
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                crate::log_error(format_args!(
+                    "`ctx.call()` runs the hooked method beneath its hook: an exception the \
+                     method throws there ends the process (a hook that returns without it \
+                     lets the method run once the hook is off the stack)"
+                ));
+            });
             Raise(
                 ctx.call
                     .call_original(&ctx.shape, &ctx.handle)

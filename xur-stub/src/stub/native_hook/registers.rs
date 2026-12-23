@@ -241,7 +241,9 @@ impl DeclaredHook {
             Ok(result) => result,
             Err(e) => {
                 let which = match self.mode {
-                    Mode::Detour => "hook",
+                    // A hook whose callback takes the call is never one
+                    // of these: it is installed with its signature.
+                    Mode::Detour | Mode::CallObject => "hook",
                     Mode::RewriteArgs => "hook_args",
                 };
                 crate::log_error(format_args!("{which} callback error: {}", e.message()));
@@ -249,7 +251,7 @@ impl DeclaredHook {
             }
         };
         match self.mode {
-            Mode::Detour => {
+            Mode::Detour | Mode::CallObject => {
                 let said_return = match &self.ret {
                     Returned::SaidByCallback(said) => said.as_ref(),
                     Returned::Declared(ret) => Some(ret),

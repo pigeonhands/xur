@@ -246,6 +246,79 @@ object of its class) is hooked.
 A hook on the function pointer stored at the address
 .IR slot :
 an entry of a table whose address the script has.
+.SH THE CALL
+A callback declared with one parameter of type
+.BR Call ,
+on a hook with a declared signature
+.RB ( create_as() ,
+.BR by_name_as() ,
+.BR in_module_as() ,
+a target's
+.BR hook_as() ,
+a method pointer's
+.B hook_as()
+or, for a method whose metadata gives its signature,
+.BR hook() ),
+takes the call itself in place of the function's arguments:
+.PP
+.nf
+hooking::create_as::<fn(i64, f32) \-> f32>(addr, |call: hooking::Call| {
+    if call.arg(1) > 100.0 { call.set_arg(1, 100.0); }
+    None
+})
+.fi
+.PP
+Its
+.B Option
+result decides the call as any detour's does:
+.B Some(v)
+returns
+.IR v ,
+and
+.B None
+lets the original run with the arguments as they now are, once the detour
+has returned. An original the callback has already run is not run again:
+.B None
+then returns what it returned. The values are the script's to keep; the call
+itself raises once its hook has returned.
+.TP
+.B arg(index: i64) -> any
+Argument
+.IR index ,
+as the type the signature declares for it; what
+.B set_arg()
+put there, if it replaced it.
+.TP
+.B arg_count() -> i64
+The number of arguments.
+.TP
+.B set_arg(index: i64, value: any) -> ()
+Replace argument
+.IR index .
+Raises for a value that is not of the argument's declared type.
+.TP
+.B original(...args: any) -> any
+Run the original with
+.IR args ,
+one for each argument the function takes, and give what it returns.
+.TP
+.B original_unchanged() -> any
+Run the original with the arguments the caller passed, whatever
+.B set_arg()
+replaced.
+.TP
+.B is_live() -> bool
+Whether the call's hook is still running, so that
+.BR set_arg() ,
+.B original()
+and
+.B original_unchanged()
+can be used.
+.PP
+For what an exception thrown by a managed original does to a callback that
+runs it, see
+.BR xur.stub (7),
+HOOKS AND EXCEPTIONS.
 .SH TARGET METHODS
 A
 .B Target

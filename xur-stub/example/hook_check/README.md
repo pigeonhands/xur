@@ -98,7 +98,7 @@ XUR_STUB_PATH=/path/to/xur/xur-stub/example/hook_check/native.xur \
     LD_PRELOAD=/path/to/xur/target/debug/libxur_stub.so sleep 5
 ```
 
-Nothing to do: all fourteen cases run by themselves in under a second. The host
+Nothing to do: all fifteen cases run by themselves in under a second. The host
 only has to outlive the script, which runs on a thread of the stub's. Two
 `hook callback error: index 3 is out of range` lines are expected: they are
 the `raising_callback` cases. `cargo test -p xur-stub --test hook_check_native`
@@ -184,6 +184,7 @@ Log: `/tmp/hook-check-megabonk.log`.
 | `09_declared_object_hook` | (CoreCLR) a hook made with `hooking::create_as` on the compiled code gets a managed object |
 | `10_throw_through_register_hook`, `10_throw_through_declared_hook` | the hooked method throws, the exception reaches the caller that catches it, and the game keeps running |
 | `10_throw_through_stack_hook` | the same for a library method with an argument on the stack (`String.Compare`, `String.CompareOrdinal`), whose hook reads the stack and still resumes the method |
+| `14_call_object` | (StS2, RoR2) a callback that takes the `hooking::Call`: replaces an argument with `set_arg`, runs the original with `call.original(..)`, and the same original throwing inside the callback reaches the method's caller as its exception |
 | `13_try_call` | (StS2, RoR2) a library method that throws, called with `try_call`: the script gets `Error::Managed` with the exception's type |
 | `12_method_hook_removed` | (StS2) a method hook's handle: `remove()` takes the hook off the method, `apply()` puts it back |
 | `11_call_object_kept` | (IL2CPP) a hook's call object used after its hook returned raises instead of reading a dead call |

@@ -12,6 +12,7 @@
 
 pub(crate) mod access;
 pub(crate) mod call;
+pub(crate) mod hooked_original;
 #[cfg(feature = "mono")]
 mod invoke_route;
 pub(crate) mod method_ptr;

@@ -231,6 +231,40 @@ const KINDS: &[Kind] = &[
          if ops(\"CallThrows\").call(5) != 1000 { std::panic(\"the hook was not applied again\"); } \
          hook.remove().unwrap();",
     ),
+    // A callback that takes the call. It lets the method run, with its
+    // arguments or ones it replaced, as any hook does; and the original it
+    // runs itself is called through the runtime, which catches: the
+    // callback fails, and the method throws to its caller.
+    resuming(
+        "call_object_pass_through",
+        "code.hook_as::<fn(coreclr::ManagedObject, i32) -> i32>(|call: hooking::Call| None).unwrap();",
+    ),
+    resuming(
+        "call_object_replaces_an_argument",
+        "code.hook_as::<fn(coreclr::ManagedObject, i32) -> i32>(|call: hooking::Call| { \
+             call.set_arg(1, call.arg(1)); None }).unwrap();",
+    ),
+    resuming(
+        "call_object_calls_the_original",
+        "code.hook_as::<fn(coreclr::ManagedObject, i32) -> i32>(|call: hooking::Call| { \
+             let returned = call.original_unchanged(); \
+             Some(returned) }).unwrap();",
+    ),
+    resuming(
+        "method_call_object_calls_the_original",
+        "code.hook(|call: hooking::Call| Some(call.original(call.arg(0), call.arg(1))));",
+    ),
+    // The runtime's catching call of an address passes the arguments the
+    // registers hold. With one more the callback's call of the original is
+    // made from the detour (installing the hook says so), and what the
+    // method throws there ends the process.
+    Kind {
+        name: "call_object_calls_the_original_with_stack_arguments",
+        stack_arguments: true,
+        hook: "code.hook_as::<fn(i32, i32, i32, i32, i32, i32, i32) -> i32>(\
+             |call: hooking::Call| Some(call.original_unchanged())).unwrap();",
+        resumes_the_original: false,
+    },
     Kind {
         name: "create_calls_the_original",
         stack_arguments: false,

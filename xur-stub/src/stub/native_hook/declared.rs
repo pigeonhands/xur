@@ -18,6 +18,7 @@
 
 use std::ffi::{CStr, c_void};
 use std::ptr::NonNull;
+use std::sync::Arc;
 
 use hooking::native::{CallConv, DataModel, Signature, Type, Value};
 use hooking::{NativeCall, NativeHook, NativeOutcome};
@@ -38,6 +39,26 @@ pub(crate) enum Mode {
     /// original runs with them. (Only method pointers make these.)
     #[cfg_attr(not(any(feature = "hao-runtime", feature = "mono")), allow(dead_code))]
     RewriteArgs,
+    /// The callback takes the [call](super::call_object) itself, to read
+    /// and replace its arguments and run the original; its `Option` result
+    /// is a detour's. (What a callback declaring a `Call` makes its hook.)
+    CallObject,
+}
+
+/// The mode of a hook asked for as `mode` whose callback is `callback`: a
+/// callback that takes the call makes its hook a [`Mode::CallObject`].
+fn mode_for(callback: &XurCallback, mode: Mode) -> Result<Mode, String> {
+    if !super::call_object::takes_call(callback) {
+        return Ok(mode);
+    }
+    match mode {
+        Mode::Detour | Mode::CallObject => Ok(Mode::CallObject),
+        Mode::RewriteArgs => Err(
+            "a callback that takes the `Call` replaces arguments with `set_arg`: \
+             hook it as a detour"
+                .to_owned(),
+        ),
+    }
 }
 
 /// How a declared type converts between native and xur values.
@@ -362,6 +383,12 @@ pub(crate) struct DeclaredHook {
     pub(super) ret: Returned,
     pub(super) conv: CallConv,
     pub(super) entered_from: EnteredFrom,
+    /// What the calls of a [`Mode::CallObject`] hook share, once the hook
+    /// is installed.
+    pub(super) call_shape: Option<Arc<super::call_object::Shape>>,
+    /// The method the hook is on, when a script found it by name.
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    pub(super) method: Option<&'static super::metadata::ManagedMethod>,
 }
 
 impl DeclaredHook {
@@ -385,7 +412,10 @@ impl DeclaredHook {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let ret = Param::from_declared(cx, ret).map_err(|why| format!("return type: {why}"))?;
-        if let Some(callback_types) = callback.param_types() {
+        let mode = mode_for(&callback, mode)?;
+        if mode != Mode::CallObject
+            && let Some(callback_types) = callback.param_types()
+        {
             if callback_types.len() != params.len() {
                 return Err(format!(
                     "the signature has {} parameters, the callback {}",
@@ -412,6 +442,9 @@ impl DeclaredHook {
             ret: Returned::Declared(ret),
             conv,
             entered_from: EnteredFrom::Native,
+            call_shape: None,
+            #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+            method: None,
         })
     }
 
@@ -427,7 +460,12 @@ impl DeclaredHook {
         signature: &Signature,
     ) -> Result<Self, String> {
         let cx = callback.cx();
-        let callback_types = callback.param_types();
+        let mode = mode_for(&callback, mode)?;
+        // A callback that takes the call declares none of the arguments.
+        let callback_types = match mode {
+            Mode::CallObject => None,
+            Mode::Detour | Mode::RewriteArgs => callback.param_types(),
+        };
         if let Some(callback_types) = &callback_types
             && callback_types.len() != signature.args().len()
         {
@@ -459,6 +497,8 @@ impl DeclaredHook {
             ret: Returned::Declared(ret),
             conv: signature.conv(),
             entered_from: EnteredFrom::Native,
+            call_shape: None,
+            method: None,
         })
     }
 
@@ -468,6 +508,39 @@ impl DeclaredHook {
     pub(crate) fn entered_from(mut self, entered_from: EnteredFrom) -> Self {
         self.entered_from = entered_from;
         self
+    }
+
+    /// This hook, on `method` (`None` for a hook on an address alone).
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    pub(crate) fn of_method(
+        mut self,
+        method: Option<&'static super::metadata::ManagedMethod>,
+    ) -> Self {
+        self.method = method;
+        self
+    }
+
+    /// Whether a parameter or the return is a managed runtime's object.
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    fn passes_objects(&self, ret: &Param) -> bool {
+        self.params.iter().chain([ret]).any(|param| {
+            matches!(param.conversion, Conversion::Value(value_type) if value_type.passed_by.is_some())
+        })
+    }
+
+    /// What the calls of this hook share, when its callback takes the call
+    /// and the hooked function returns `ret`.
+    fn shape_of_calls(&self, ret: &Param) -> Arc<super::call_object::Shape> {
+        Arc::new(super::call_object::Shape {
+            params: self.params.clone(),
+            ret: ret.clone(),
+            #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+            method: self.method,
+            #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+            managed: self.method.is_some()
+                || self.entered_from != EnteredFrom::Native
+                || self.passes_objects(ret),
+        })
     }
 
     /// Prepares the managed runtime for this hook, if it passes the
@@ -498,6 +571,12 @@ impl DeclaredHook {
                     Conversion::Bytes => None,
                 });
         let Some(passed_by) = passed_by else {
+            // The callback of a hook on managed code may still call the
+            // original through the runtime: nothing is lost if none is
+            // attached, or the function isn't its code.
+            if self.mode == Mode::CallObject {
+                let _ = crate::stub::managed::warm_try_call();
+            }
             return Ok(());
         };
         crate::stub::managed::warm_try_call().map_err(|error| {
@@ -540,7 +619,9 @@ impl DeclaredHook {
             }
         };
         match self.mode {
-            Mode::Detour => match returned(ret, cx, result) {
+            // Not reached: a hook whose callback takes the call is
+            // dispatched with its call shape.
+            Mode::Detour | Mode::CallObject => match returned(ret, cx, result) {
                 Some(value) => NativeOutcome::Return(value),
                 None => NativeOutcome::Resume,
             },
@@ -575,7 +656,7 @@ impl DeclaredHook {
 
 /// The return value, of type `ret`, a detour's `Option` result asks for:
 /// `None` (and a value not of the return type) runs the original.
-fn returned(ret: &Param, cx: &dyn ConvertCx, result: XurValue) -> Option<Value> {
+pub(super) fn returned(ret: &Param, cx: &dyn ConvertCx, result: XurValue) -> Option<Value> {
     let XurValue::Adt(adt) = result else {
         return None;
     };
@@ -717,7 +798,8 @@ pub(crate) fn install(
             // of calling it, so no frame of the hook is under the original
             // when it throws or unwinds.
             #[cfg(target_arch = "x86_64")]
-            if hook.conv == CallConv::default()
+            if hook.mode != Mode::CallObject
+                && hook.conv == CallConv::default()
                 && let Ok(signature) = super::registers::signature(&hook.params, Some(ret))
             {
                 return super::registers::install(builder, signature, hook)
@@ -759,12 +841,20 @@ pub(crate) fn install(
         }
     };
     let signature = hook.signature(&ret)?;
+    if hook.mode == Mode::CallObject {
+        let shape = hook.shape_of_calls(&ret);
+        super::call_object::warn_if_uncaught(&shape);
+        hook.call_shape = Some(shape);
+    }
     // SAFETY: the target's signature, convention included, was declared by
     // the script (beside the callback or in its own types) or read from the
     // method's metadata.
     unsafe {
         builder.detour_native_resumable(signature, move |call| {
-            hook.entered_from.run(|| hook.dispatch(&ret, call))
+            hook.entered_from.run(|| match &hook.call_shape {
+                Some(shape) => super::call_object::dispatch(shape, &hook.callback, call),
+                None => hook.dispatch(&ret, call),
+            })
         })
     }
     .map(InstalledHook::Native)
@@ -774,7 +864,7 @@ pub(crate) fn install(
 /// Installs and applies a hook on the managed method at `method`, of the
 /// signature `signature` in the host's convention: what a method pointer's
 /// `hook_as` and `hook_args_as` do. `entered_from` is the kind of code the
-/// method is.
+/// method is, and `found_as` the method, if a script found it by name.
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 pub(crate) fn hook_method(
     method: *mut u8,
@@ -782,6 +872,7 @@ pub(crate) fn hook_method(
     mode: Mode,
     signature: &xur_std::native::FnSig,
     entered_from: EnteredFrom,
+    found_as: Option<&'static super::metadata::ManagedMethod>,
 ) -> Result<InstalledHook, String> {
     let hook = DeclaredHook::new(
         callback,
@@ -790,7 +881,8 @@ pub(crate) fn hook_method(
         &signature.ret,
         CallConv::default(),
     )?
-    .entered_from(entered_from);
+    .entered_from(entered_from)
+    .of_method(found_as);
     apply(method, hook)
 }
 
@@ -802,6 +894,7 @@ pub(crate) fn apply(method: *mut u8, hook: DeclaredHook) -> Result<InstalledHook
     // SAFETY: the hook's signature is the method's: declared, from its
     // metadata, or the callback's own, which the script vouches for.
     unsafe { hook.apply_hook() }.map_err(|e| format!("apply hook failed: {e}"))?;
+    super::note_managed_original(hook.original_function().as_ptr() as usize);
     Ok(hook)
 }
 

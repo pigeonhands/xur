@@ -30,6 +30,10 @@
 //   struct_return_override
 //   remove_and_reapply            a removed hook is gone, applied again it runs
 //   raising_callback              a detour that fails runs the original
+//   call_object                   a callback that takes the call: reads and
+//                                 replaces arguments by index, runs the
+//                                 original, and a call kept past its hook
+//                                 raises
 //   hook_bytes                    the jump a hook writes, the bytes it puts
 //                                 back, and whether it resumes the original
 //                                 with nothing of itself on the stack
@@ -249,6 +253,38 @@ fn remove_and_reapply() -> Result<str> {
     ]))
 }
 
+// A callback that takes the call itself, on labs(long): it reads the
+// argument, replaces it, and runs the original for its result. Kept past the
+// hook, the call still gives its arguments and raises for the rest.
+fn call_object() -> Result<str> {
+    let libc = native::open("libc.so.6")?;
+    let labs = libc.bind::<fn(i64) -> i64>("labs")?;
+    let kept = cell::new(None);
+    let hook = hooking::by_name_as::<fn(i64) -> i64>("labs", |call: hooking::Call| {
+        let value: i64 = call.arg(0);
+        if value == -5 { call.set_arg(0, -50); return None; }
+        if value == -6 { return Some(call.original(-60) + call.original_unchanged()); }
+        if value == -7 { kept.set(Some(call)); }
+        None
+    })?;
+    hook.apply()?;
+    let replaced = labs.call(-5);
+    let run_twice = labs.call(-6);
+    let passed = labs.call(-7);
+    hook.remove()?;
+    let old: hooking::Call = match kept.get() {
+        Some(call) => call,
+        None => { return Ok("the hook did not keep its call"); }
+    };
+    Ok(first([
+        expect(replaced, 50),
+        expect(run_twice, 66),
+        expect(passed, 7),
+        expect(old.arg(0), -7),
+        expect(old.is_live(), false),
+    ]))
+}
+
 // What a hook writes over its target and what it puts back. Unapplied, the
 // target still holds its own bytes; a hook that reads the registers, and one
 // of a declared signature with arguments on the stack, both resume the
@@ -317,6 +353,7 @@ fn main() {
     checks.wait("struct_return_override", "runs by itself");
     checks.wait("remove_and_reapply", "runs by itself");
     checks.wait("raising_callback", "runs by itself");
+    checks.wait("call_object", "runs by itself");
     checks.wait("hook_bytes", "runs by itself");
     checks.wait("pattern_not_found", "runs by itself");
     checks.run_case("pointer_argument_and_return", 10, pointer_argument_and_return);
@@ -331,6 +368,7 @@ fn main() {
     checks.run_case("struct_return_override", 10, struct_return_override);
     checks.run_case("remove_and_reapply", 10, remove_and_reapply);
     checks.run_case("raising_callback", 10, raising_callback);
+    checks.run_case("call_object", 10, call_object);
     checks.run_case("hook_bytes", 10, hook_bytes);
     checks.run_case("pattern_not_found", 10, pattern_not_found);
     checks.summary();

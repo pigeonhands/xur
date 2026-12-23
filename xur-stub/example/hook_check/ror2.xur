@@ -43,6 +43,11 @@
 //                                 int, string, int, int) with a negative
 //                                 length: its fifth argument is on the stack
 //   11_call_object_kept           skipped: a Mono hook has no call object
+//   14_call_object                TextSerialization.ParseIntInvariant(string)
+//                                 through a callback that takes the
+//                                 hooking::Call: set_arg, call.original;
+//                                 then String.PadLeft(int) throwing inside
+//                                 call.original
 //   13_try_call                   System.String.PadLeft(int) with a negative
 //                                 width, through try_call_string: the
 //                                 exception is a value with its type
@@ -204,6 +209,50 @@ fn thrown_by_pad_left(rt: mono::Runtime) -> Result<str> {
         Err(mono::Error::Managed { type_name, message }) => Ok(type_name),
         Err(error) => Err(fmt::format("{}", error)),
     }
+}
+
+// 14: a callback that takes the call. On ParseIntInvariant(string) it
+// replaces the argument, and runs the original for its result; on
+// String.PadLeft(int) the original it runs throws, which the runtime's invoke
+// catches for the callback: the callback fails, the method runs, and its
+// exception reaches the caller.
+fn call_object(rt: mono::Runtime) -> Result<str> {
+    let parse = rt.find_method(assembly(), "TextSerialization", "ParseIntInvariant", 1)?;
+    let seven = rt.string("7");
+    let hook = parse.hook_as::<fn(mono::Object) -> i32>(|call: hooking::Call| {
+        let parsed: i32 = call.original_unchanged();
+        if parsed == 41 { call.set_arg(0, seven); return None; }
+        if parsed == 42 { return Some(parsed + call.original(seven)); }
+        None
+    })?;
+    let replaced = parse.call("41");
+    let summed = parse.call("42");
+    let passed = parse.call("43");
+    hook.remove()?;
+
+    let pad = pad_left(rt)?;
+    let text = rt.string("hook check");
+    let ran = cell::new(0);
+    let thrower = pad.hook_as::<fn(mono::Object, i32) -> mono::Object>(|call: hooking::Call| {
+        ran.set(ran.get() + 1);
+        Some(call.original_unchanged())
+    })?;
+    let padded = pad.try_call_string(text, 12);
+    report::say("14_call_object: a hook's callback runs an original that throws; if the log ends here, the throw ended the game");
+    let thrown = match pad.try_call_string(text, -1) {
+        Ok(_) => "returned",
+        Err(mono::Error::Managed { type_name, message }) => type_name,
+        Err(other) => fmt::format("{}", other),
+    };
+    thrower.remove()?;
+    Ok(first([
+        expect(replaced, 7),
+        expect(summed, 49),
+        expect(passed, 43),
+        expect(padded.unwrap_or("failed"), "  hook check"),
+        expect(thrown, "System.ArgumentOutOfRangeException"),
+        expect(ran.get(), 2),
+    ]))
 }
 
 // 13: what a method throws, as a value: String.PadLeft(int) refuses a
@@ -393,6 +442,7 @@ fn stub_main() {
     checks.wait("10_throw_through_declared_hook", by_itself);
     checks.wait("10_throw_through_stack_hook", by_itself);
     checks.wait("13_try_call", by_itself);
+    checks.wait("14_call_object", by_itself);
     checks.wait("11_call_object_kept", by_itself);
     checks.skip("11_call_object_kept", "a Mono hook has no call object to keep");
 
@@ -442,8 +492,10 @@ fn stub_main() {
         checks.skip("10_throw_through_declared_hook", report::left_out());
         checks.skip("10_throw_through_stack_hook", report::left_out());
         checks.skip("13_try_call", report::left_out());
+        checks.skip("14_call_object", report::left_out());
     }
     checks.run_case("13_try_call", 20, || try_call(rt));
+    checks.run_case("14_call_object", 20, || call_object(rt));
     checks.run_case("10_throw_through_register_hook", 20, || throw_through_register_hook(rt));
     checks.run_case("10_throw_through_declared_hook", 20, || throw_through_declared_hook(rt));
     checks.run_case("10_throw_through_stack_hook", 20, || throw_through_stack_hook(rt));

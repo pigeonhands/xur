@@ -68,6 +68,16 @@ fn main() -> Result<()> {
     cos_hook.remove()?;
     io::println("[hooking] unhooked: cos(0) = {}", cos.call(0.0));
 
+    // A callback that takes the call itself reads and replaces arguments by
+    // index, and can run the original to see what it returns.
+    let doubled = hooking::by_name_as::<fn(f64) -> f64>("sin", |call: hooking::Call| {
+        Some(call.original(call.arg(0) * 2.0))
+    })?;
+    doubled.apply()?;
+    let sin = libm.bind::<fn(f64) -> f64>("sin")?;
+    io::println("[hooking] sin hooked to double its angle: sin(pi/4) = {}", sin.call(0.7853981633974483));
+    doubled.remove()?;
+
     // A target found in a module when the hook is made: where a byte pattern
     // matches. A pattern that is nowhere says so, naming itself.
     match hooking::at_pattern("libm.so.6", "de ad be ef 00 11 22 33 44 55 66 77").hook(half_cos) {

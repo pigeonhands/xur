@@ -15,6 +15,9 @@
 //! ([`declared`]); one that doesn't reads the saved argument registers
 //! ([`registers`]).
 
+pub(crate) mod call_object;
+#[cfg(test)]
+mod call_object_tests;
 mod callback_signature;
 #[cfg(test)]
 mod callback_tests;
@@ -70,6 +73,41 @@ pub(crate) fn object_argument<O: ObjectValue>(cx: &dyn ConvertCx, address: usize
 pub(crate) fn object_address<O: ObjectValue>(cx: &dyn ConvertCx, value: &Value) -> Option<usize> {
     let returned = from_value::<O>(cx, value).ok()?;
     object::address(&returned).ok()
+}
+
+/// The ways back to their methods' own code of the hooks on managed
+/// methods, and whether a script has been told what calling one risks.
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+static MANAGED_ORIGINALS: std::sync::Mutex<Vec<(usize, bool)>> = std::sync::Mutex::new(Vec::new());
+
+/// Records that `original` is a hook's way to a managed method's own code.
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+pub(crate) fn note_managed_original(original: usize) {
+    xur_runtime::lock(&MANAGED_ORIGINALS).push((original, false));
+}
+
+/// Says, the first time a script asks for `original` to call it itself,
+/// what a call of a managed method's original from a hook's callback risks.
+pub(crate) fn warn_if_managed_original(original: usize) {
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    {
+        let mut originals = xur_runtime::lock(&MANAGED_ORIGINALS);
+        let Some(told) = originals
+            .iter_mut()
+            .find(|(address, told)| *address == original && !*told)
+        else {
+            return;
+        };
+        told.1 = true;
+        crate::log_error(format_args!(
+            "hook on a managed method: its original, called from the hook's callback, runs \
+             beneath the hook, and an exception the method throws there ends the process; a \
+             callback that takes a `hooking::Call` runs it with `call.original(..)`, which \
+             the runtime catches for"
+        ));
+    }
+    #[cfg(not(any(feature = "hao-runtime", feature = "mono")))]
+    let _ = original;
 }
 
 /// The writer every stub hook is made with: it patches the target's own

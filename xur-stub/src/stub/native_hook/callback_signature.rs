@@ -47,7 +47,7 @@ fn returned_by(callback: &XurCallback, mode: Mode) -> Result<Returned, String> {
     match mode {
         // The callback returns the arguments, not the function's result.
         Mode::RewriteArgs => Ok(Returned::SaidByCallback(None)),
-        Mode::Detour => match callback.returned_option_item_type() {
+        Mode::Detour | Mode::CallObject => match callback.returned_option_item_type() {
             None | Some(RtType::Any) => Ok(Returned::SaidByCallback(None)),
             Some(item) => Param::from_declared(callback.cx(), &item)
                 .map(|ret| Returned::SaidByCallback(Some(ret)))
@@ -61,6 +61,13 @@ impl DeclaredHook {
     /// callback's declared parameters, in the host's convention. Fails,
     /// naming the parameter, if one is of a type no argument has.
     pub(crate) fn from_callback(callback: XurCallback, mode: Mode) -> Result<Self, String> {
+        if super::call_object::takes_call(&callback) {
+            return Err(
+                "a callback that takes the `Call` needs the function's signature: \
+                 declare it (`create_as::<fn(..) -> R>`, `hook_as::<fn(..) -> R>`)"
+                    .to_owned(),
+            );
+        }
         let cx = callback.cx();
         let params = callback
             .param_types()
@@ -80,6 +87,9 @@ impl DeclaredHook {
             ret,
             conv: CallConv::default(),
             entered_from: EnteredFrom::Native,
+            call_shape: None,
+            #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+            method: None,
         })
     }
 }

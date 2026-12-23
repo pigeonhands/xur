@@ -13,6 +13,8 @@ const ANY_ALLOWED: &[&str] = &[
     "std::stub::il2cpp::Method",
     "std::stub::il2cpp::HookContext",
     "std::stub::il2cpp.null",
+    // A hooked call's arguments and result, of the hooked function's types.
+    "std::stub::hooking::Call",
     "std::stub::coreclr",
     "std::stub::unreal",
     "std::stub::godot",
