@@ -400,3 +400,26 @@ differential!(
         std::io::println("{} {} {} {}", -a, f(5, 2), small + -0, -200);
     }"#
 );
+
+// ---- a local with a declared integer type ----------------------------------
+
+differential!(
+    a_loop_over_a_local_declared_u32_compiles,
+    ["count", "accumulate"],
+    "10 7\n",
+    r#"
+    #[jit(always)]
+    fn count(limit: u32) -> u32 {
+        let n: u32 = 0;
+        while n < limit { n = n + 1; }
+        n
+    }
+    #[jit(always)]
+    fn accumulate(limit: i64) -> u8 {
+        let total: u8 = 1;
+        let i = 0;
+        while i < limit { total = total + 2; i = i + 1; }
+        total
+    }
+    fn main() { std::io::println("{} {}", count(10), accumulate(3)); }"#
+);
