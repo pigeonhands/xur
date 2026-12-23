@@ -7,7 +7,7 @@ use hao::dotnet::il::EmitCall;
 use hao::prelude::well_known::*;
 use hao::prelude::*;
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{Nested, OneOf, OptionalArg, Raise, XurStr, one_of};
+use xur_runtime::{Nested, OneOf, OptionalArg, Raise, XurBytes, XurStr, one_of};
 
 use super::args::{AnyWellKnownMethod, AssemblyNameArg, TypeNameArg};
 use super::resolve;
@@ -228,8 +228,10 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         .method("global_type", |m: &DotnetModule| -> Option<DotnetTypeDef> {
             lock(&m.0).global_type().map(DotnetTypeDef)
         })
-        .method("original_image", |m: &DotnetModule| {
-            lock(&m.0).original_image().to_vec()
+        // The script's bytes as they are: a `Vec` returned is copied into them.
+        .method("original_image", |m: &DotnetModule| -> XurBytes {
+            let image = lock(&m.0).original_image().to_vec();
+            XurBytes(Arc::new(Mutex::new(image)))
         })
         .method("to_csharp", |m: &DotnetModule| lock(&m.0).to_csharp())
         .method("write", |m: &DotnetModule| -> Result<Vec<u8>, String> {
