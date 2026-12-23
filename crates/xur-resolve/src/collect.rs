@@ -69,7 +69,7 @@ impl<'a> Resolver<'a> {
             // Imports and impls introduce no names of their own; see
             // `resolve_imports` and `collect_impls`.
             ItemKind::Use(_) | ItemKind::Impl(_) => {}
-            ItemKind::Const(konst) => match self.static_import_target(&konst.expr) {
+            ItemKind::Const(konst) => match self.static_import_target(module, &konst.expr) {
                 // `const math = std::import("...")` names a module, which is
                 // both a value and a path prefix.
                 Some(target) => {
@@ -297,14 +297,15 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// The module `expr` loads, if it is `std::import` with a literal path.
-    pub(crate) fn static_import_target(&self, expr: &Expr) -> Option<DefId> {
+    /// The module `expr`, which is in `module`, loads, if it is `std::import`
+    /// with a literal path.
+    pub(crate) fn static_import_target(&self, module: DefId, expr: &Expr) -> Option<DefId> {
         let (callee, _, _) = static_import(expr)?;
-        self.krate
-            .modules
-            .iter()
-            .find_map(|module| module.imports.get(&callee))
-            .map(|&idx| self.module_def(idx))
+        // Modules are declared in the order they are loaded, so their
+        // definitions are in order too.
+        let importer = ModuleIdx(self.module_defs.binary_search(&module).ok()?);
+        let target = self.krate.module(importer).imports.get(&callee)?;
+        Some(self.module_def(*target))
     }
 
     /// Declares `ident` in `namespaces` of the scope of `scope`. A clash is

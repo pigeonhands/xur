@@ -467,7 +467,7 @@ impl LateResolver<'_, '_> {
                 Some(&Res::Def(DefKind::Mod, module)) => Some(module),
                 _ => None,
             },
-            _ => self.r.static_import_target(expr),
+            _ => self.r.static_import_target(self.module, expr),
         }
     }
 }
