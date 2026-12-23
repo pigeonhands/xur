@@ -139,7 +139,28 @@ impl FnCtxt<'_, '_> {
                     matches!(self.table.shallow(r1), Ty::Unit) || self.compatible(r1, r2, conv);
                 p1.len() == p2.len() && self.all_compatible(p2, p1, conv) && ret
             }
-            _ => false,
+            // Types of two different kinds. The kinds are named so that a new
+            // one is given its own case above.
+            (
+                Ty::Unknown
+                | Ty::Never
+                | Ty::Unit
+                | Ty::Prim(_)
+                | Ty::Tuple(_)
+                | Ty::List(_)
+                | Ty::Map(..)
+                | Ty::Ptr(_)
+                | Ty::Range(_)
+                | Ty::Fn { .. }
+                | Ty::Adt { .. }
+                | Ty::Native(_)
+                | Ty::Param(_)
+                | Ty::Module
+                | Ty::Union(_)
+                | Ty::Untyped
+                | Ty::Var(_),
+                _,
+            ) => false,
         }
     }
 
@@ -188,7 +209,28 @@ impl FnCtxt<'_, '_> {
             | (Ty::Fn { .. }, Ty::Fn { .. })
             | (Ty::Ptr(_), Ty::Ptr(_))
             | (Ty::Range(_), Ty::Range(_)) => true,
-            _ => false,
+            // Types of two different kinds. The kinds are named so that a new
+            // one is given its own case above.
+            (
+                Ty::Unknown
+                | Ty::Never
+                | Ty::Unit
+                | Ty::Prim(_)
+                | Ty::Tuple(_)
+                | Ty::List(_)
+                | Ty::Map(..)
+                | Ty::Ptr(_)
+                | Ty::Range(_)
+                | Ty::Fn { .. }
+                | Ty::Adt { .. }
+                | Ty::Native(_)
+                | Ty::Param(_)
+                | Ty::Module
+                | Ty::Union(_)
+                | Ty::Untyped
+                | Ty::Var(_),
+                _,
+            ) => false,
         }
     }
 
@@ -205,7 +247,6 @@ impl FnCtxt<'_, '_> {
         matches!(ty, Ty::Prim(PrimTy::Int(_))) || self.table.var_kind(ty) == Some(VarKind::Int)
     }
 
-    /// A `#[repr(..)]` enum, whose values are integers.
     /// Whether values of type `ty` pass for integers when `conv` converts
     /// them: a native repr enum's always are integers, but a Xur repr enum's
     /// are its variants, which only a native function reads as their

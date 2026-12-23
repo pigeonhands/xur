@@ -122,7 +122,23 @@ impl Table {
                 let params = self.unify_all(p1, p2) && p1.len() == p2.len();
                 self.unify(r1, r2) && params
             }
-            _ => false,
+            // Types of two different kinds. The kinds are named so that a new
+            // one is given its own case above.
+            (
+                Ty::Unit
+                | Ty::Prim(_)
+                | Ty::Tuple(_)
+                | Ty::List(_)
+                | Ty::Map(..)
+                | Ty::Ptr(_)
+                | Ty::Range(_)
+                | Ty::Fn { .. }
+                | Ty::Adt { .. }
+                | Ty::Native(_)
+                | Ty::Param(_)
+                | Ty::Module,
+                _,
+            ) => false,
         }
     }
 

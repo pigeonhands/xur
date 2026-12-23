@@ -98,7 +98,22 @@ pub(crate) fn field_names(env: &Env<'_>, receiver: &Ty) -> Vec<String> {
         }
         Ty::Tuple(elems) => (0..elems.len()).map(|i| i.to_string()).collect(),
         Ty::Native(id) => env.natives.type_fields(*id).unwrap_or_default(),
-        _ => Vec::new(),
+        // An enum's value has no fields until it is matched on.
+        Ty::Adt { .. }
+        | Ty::Unknown
+        | Ty::Never
+        | Ty::Unit
+        | Ty::Prim(_)
+        | Ty::List(_)
+        | Ty::Map(..)
+        | Ty::Ptr(_)
+        | Ty::Range(_)
+        | Ty::Fn { .. }
+        | Ty::Param(_)
+        | Ty::Module
+        | Ty::Union(_)
+        | Ty::Untyped
+        | Ty::Var(_) => Vec::new(),
     }
 }
 

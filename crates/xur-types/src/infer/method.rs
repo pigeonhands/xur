@@ -46,7 +46,17 @@ pub(crate) fn builtin_of(ty: &Ty) -> Option<BuiltinReceiver> {
         Ty::Ptr(_) => BuiltinReceiver::Ptr,
         Ty::Range(_) => BuiltinReceiver::Range,
         Ty::Adt { .. } => BuiltinReceiver::Struct,
-        _ => return None,
+        // Not values of one known type, or without built-in methods.
+        Ty::Unknown
+        | Ty::Never
+        | Ty::Unit
+        | Ty::Fn { .. }
+        | Ty::Native(_)
+        | Ty::Param(_)
+        | Ty::Module
+        | Ty::Union(_)
+        | Ty::Untyped
+        | Ty::Var(_) => return None,
     })
 }
 
