@@ -471,6 +471,18 @@ fn ops(name: str) -> coreclr::MethodPtr {
     coreclr::attach().unwrap().method("ScriptObjects", "ScriptObjects.Ops", name).unwrap()
 }
 
+// The compiled code of a method that has run, to hook. The method's entry is
+// a stub, which can lead to the code through further stubs: each is followed.
+fn code_of(name: str) -> coreclr::MethodPtr {
+    let code = ops(name).resolve_jit_body().unwrap();
+    let stubs = 0;
+    while !code.looks_jitted() && stubs < 8 {
+        code = code.resolve_jit_body().unwrap();
+        stubs += 1;
+    }
+    code
+}
+
 fn collect() {
     ops("Garbage").call(512);
     ops("Collect").call(3);
@@ -615,7 +627,7 @@ fn main() -> fn() -> str {
     let kept = cell::new(coreclr::null());
     // Compiled by a first call, then hooked at its code.
     ops("CallDetoured").call(1);
-    let detoured = ops("Detoured").resolve_jit_body().unwrap();
+    let detoured = code_of("Detoured");
     let captured = detoured.capture_this().unwrap();
     detoured.hook(|seen: coreclr::ManagedObject, x: i64| {
         kept.set(seen);
@@ -659,7 +671,7 @@ fn main() -> _ {
     let kept = cell::new(coreclr::null());
     // Compiled by a first call, then hooked at its code.
     assert::is_true(ops("CallMixed").call_float(3) == 3.75);
-    let mixed = ops("Mixed").resolve_jit_body().unwrap();
+    let mixed = code_of("Mixed");
     mixed.hook(|o: coreclr::ManagedObject, x: i64, f: f32, d: f64| {
         if x == 7 && f == 0.5 && d == 0.25 {
             kept.set(o);
@@ -704,7 +716,7 @@ fn main() -> _ {
     let kept = cell::new(coreclr::null());
     // Compiled by a first call, then hooked at its code.
     assert::is_true(ops("CallSpread").call_float(6) == 67.25);
-    let spread = ops("Spread").resolve_jit_body().unwrap();
+    let spread = code_of("Spread");
     spread.hook(|o: coreclr::ManagedObject, a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: f64|
         -> Option<f64> {
         // `f` is the last argument in a register, `g` the first on the stack.
@@ -749,7 +761,7 @@ fn a_rewriting_hook_replaces_an_object_an_integer_and_a_double() {
 fn main() -> f64 {
     // Compiled by a first call, then hooked at its code.
     assert::is_true(ops("CallBlend").call_float(5) == 5.25);
-    let blend = ops("Blend").resolve_jit_body().unwrap();
+    let blend = code_of("Blend");
     // The second object becomes the first, so the method sees them equal.
     blend.hook_args(|a: coreclr::ManagedObject, b: coreclr::ManagedObject, x: i64, d: f64| {
         (a, a, x + 1, d * 2.0)
