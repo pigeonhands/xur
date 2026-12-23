@@ -9,9 +9,11 @@
 //!   re-entry; a call to anything else goes through the runtime trampoline
 //!   (`xur_jit_call`). `ok == 0` means it raised: the error has been written to
 //!   `err_out` (the top-level result slot, threaded down unchanged) and every
-//!   caller propagates by returning `(0, 0)`. Recursion depth is bounded by the
-//!   `xur_jit_enter`/`xur_jit_exit` helpers so infinite recursion raises rather
-//!   than overflowing the real stack.
+//!   caller propagates by returning `(0, 0)`. Recursion depth is bounded: each
+//!   call counts itself into the interpreter's call depth and out again (in
+//!   place when it is given the interpreter's layout, through the
+//!   `xur_jit_enter`/`xur_jit_exit` helpers otherwise), so infinite recursion
+//!   raises rather than overflowing the real stack.
 //! - a *wrapper* function `fn(interp, frame, out)` (the [`crate::JitEntry`] ABI)
 //!   that the VM calls: it loads the parameters from the call `Frame`, invokes
 //!   the inner function, and boxes the result (or leaves the error in `out`).
@@ -56,7 +58,7 @@ use crate::abi::{AbiTy, CellKind, Helper, Raised, ResultKind, ScalarConst};
 use crate::analysis::{Analysis, Cast, DeclaredInt, NativeTy};
 use crate::loops::RangeLoops;
 use crate::param_checks::CallArgs;
-use crate::{JitError, ValueLayout};
+use crate::{InterpLayout, JitError, ValueLayout};
 
 /// Declares the inner and wrapper functions for the group member named `name`
 /// (its xur path), returning `(inner_id, wrapper_id)`. The symbols are
@@ -250,6 +252,9 @@ struct InnerCtx<'a> {
     call_args: &'a HashMap<(usize, usize), CallArgs>,
     /// The VM's value and call-result layout.
     layout: ValueLayout,
+    /// Where the interpreter keeps its call depth, when the compiled code
+    /// counts calls itself (see [`emit_leave`]).
+    interp_layout: Option<InterpLayout>,
     /// The function being compiled, which the [`Jit`](crate::Jit) keeps alive
     /// as long as its code: a `Closure` builds its value from this function's
     /// `closures[idx]`. A pointer rather than a `DefId`, as a closure body
@@ -331,6 +336,7 @@ pub(crate) fn build_inner(
     direct_calls: &HashSet<(usize, usize)>,
     analysis: &Analysis,
     layout: ValueLayout,
+    interp_layout: Option<InterpLayout>,
     checked_types: &HashMap<*const RtType, *const RtType>,
     param_types: &[*const RtType],
     ctx: &mut cranelift::codegen::Context,
@@ -468,14 +474,62 @@ pub(crate) fn build_inner(
             None
         };
 
-        // Depth guard: `enter` increments the counter, or (on overflow) writes
-        // the "nested too deep" error to err_out and returns 0, in which case we
-        // bail without a matching `exit`.
-        let enter_call = b.ins().call(helpers.get(Helper::Enter), &[interp, err_out]);
-        let ok = b.inst_results(enter_call)[0];
+        // Depth guard: count this call in, or leave with the error of a call
+        // nested too deep or of a program asked to stop. With the
+        // interpreter's layout the count is a load, a compare and a store
+        // here; `enter` is called only to raise (it writes the error to
+        // err_out and returns 0, in which case we bail with no matching
+        // exit). Without the layout `enter` does the counting too.
         let start = b.create_block();
         let overflow = b.create_block();
-        b.ins().brif(ok, start, &[], overflow, &[]);
+        let entered_interrupt_flag = match interp_layout {
+            Some(interp_layout) => {
+                let refused = b.create_block();
+                b.set_cold_block(refused);
+                let field = cranelift::codegen::ir::MemFlagsData::new()
+                    .with_notrap()
+                    .with_aligned(true);
+                let flag = b.ins().load(
+                    ptr,
+                    field,
+                    interp,
+                    interp_layout.interrupt_flag_offset as i32,
+                );
+                // Another thread sets the byte.
+                let requested = b.ins().load(types::I8, field.with_volatile(true), flag, 0);
+                let depth = b
+                    .ins()
+                    .load(ptr, field, interp, interp_layout.depth_offset as i32);
+                let max_depth =
+                    b.ins()
+                        .load(ptr, field, interp, interp_layout.max_depth_offset as i32);
+                let too_deep = b
+                    .ins()
+                    .icmp(IntCC::UnsignedGreaterThanOrEqual, depth, max_depth);
+                let stopped = b.ins().icmp_imm_u(IntCC::NotEqual, requested, 0);
+                let refuse = b.ins().bor(too_deep, stopped);
+                let admitted = b.create_block();
+                b.ins().brif(refuse, refused, &[], admitted, &[]);
+                b.switch_to_block(admitted);
+                let deeper = b.ins().iadd_imm_u(depth, 1);
+                b.ins()
+                    .store(field, deeper, interp, interp_layout.depth_offset as i32);
+                b.ins().jump(start, &[]);
+                // `enter` decides again: it raises, or admits a call whose
+                // stop request was withdrawn meanwhile.
+                b.switch_to_block(refused);
+                let enter_call = b.ins().call(helpers.get(Helper::Enter), &[interp, err_out]);
+                let ok = b.inst_results(enter_call)[0];
+                b.ins().brif(ok, start, &[], overflow, &[]);
+                Some(flag)
+            }
+            None => {
+                let enter_call = b.ins().call(helpers.get(Helper::Enter), &[interp, err_out]);
+                let ok = b.inst_results(enter_call)[0];
+                b.ins().brif(ok, start, &[], overflow, &[]);
+                None
+            }
+        };
 
         b.switch_to_block(overflow);
         let z_ok = b.ins().iconst(types::I8, 0);
@@ -509,8 +563,10 @@ pub(crate) fn build_inner(
         // jump. A function with no loop is stopped where it is entered.
         let loop_heads = loop_heads(function);
         let interrupt_flag = (!loop_heads.is_empty()).then(|| {
-            let call = b.ins().call(helpers.get(Helper::InterruptFlag), &[interp]);
-            b.inst_results(call)[0]
+            entered_interrupt_flag.unwrap_or_else(|| {
+                let call = b.ins().call(helpers.get(Helper::InterruptFlag), &[interp]);
+                b.inst_results(call)[0]
+            })
         });
         b.ins().jump(bytecode_blocks[0], &[]);
 
@@ -530,6 +586,7 @@ pub(crate) fn build_inner(
             param_types,
             call_args: &analysis.param_checks.calls,
             layout,
+            interp_layout,
             owner: function,
             capture_writeback: capture_frame.map(|frame| CaptureWriteback {
                 frame,
@@ -659,7 +716,7 @@ pub(crate) fn build_inner(
                             .call(ctx.helper(Helper::ReturnValue), &[err_out, value_ptr]);
                         emit_capture_writeback(&mut b, ctx);
                         emit_drop_values(&mut b, ctx);
-                        b.ins().call(ctx.helper(Helper::Exit), &[interp]);
+                        emit_leave(&mut b, ctx);
                         let ok = b.ins().iconst(types::I8, 1);
                         let dummy = typed_zero(&mut b, ret_ty);
                         b.ins().return_(&[ok, dummy]);
@@ -669,7 +726,7 @@ pub(crate) fn build_inner(
                         let result = b.use_var(vars[reg.0 as usize]);
                         emit_capture_writeback(&mut b, ctx);
                         emit_drop_values(&mut b, ctx);
-                        b.ins().call(ctx.helper(Helper::Exit), &[interp]);
+                        emit_leave(&mut b, ctx);
                         let ok = b.ins().iconst(types::I8, 1);
                         b.ins().return_(&[ok, result]);
                     }
@@ -690,7 +747,7 @@ pub(crate) fn build_inner(
                             .call(ctx.helper(Helper::ReturnValue), &[err_out, value_ptr]);
                         emit_capture_writeback(&mut b, ctx);
                         emit_drop_values(&mut b, ctx);
-                        b.ins().call(ctx.helper(Helper::Exit), &[interp]);
+                        emit_leave(&mut b, ctx);
                         let ok = b.ins().iconst(types::I8, 1);
                         let dummy = typed_zero(&mut b, ret_ty);
                         b.ins().return_(&[ok, dummy]);
@@ -698,7 +755,7 @@ pub(crate) fn build_inner(
                         let result = b.use_var(vars[reg.0 as usize]);
                         emit_capture_writeback(&mut b, ctx);
                         emit_drop_values(&mut b, ctx);
-                        b.ins().call(ctx.helper(Helper::Exit), &[interp]);
+                        emit_leave(&mut b, ctx);
                         let ok = b.ins().iconst(types::I8, 1);
                         b.ins().return_(&[ok, result]);
                     }

@@ -47,10 +47,27 @@ pub(super) fn emit_error_block(b: &mut FunctionBuilder, ctx: InnerCtx<'_>) {
         .call(ctx.helper(Helper::ErrorAt), &[ctx.err_out, start, end]);
     emit_capture_writeback(b, ctx);
     emit_drop_values(b, ctx);
-    b.ins().call(ctx.helper(Helper::Exit), &[ctx.interp]);
+    emit_leave(b, ctx);
     let ok = b.ins().iconst(types::I8, 0);
     let value = typed_zero(b, ctx.ret_ty);
     b.ins().return_(&[ok, value]);
+}
+
+/// Counts the call out, on every path that leaves a function it was counted
+/// into: lowers the interpreter's call depth in place when its layout is
+/// known, and calls [`Helper::Exit`] to otherwise.
+pub(super) fn emit_leave(b: &mut FunctionBuilder, ctx: InnerCtx<'_>) {
+    let Some(interp_layout) = ctx.interp_layout else {
+        b.ins().call(ctx.helper(Helper::Exit), &[ctx.interp]);
+        return;
+    };
+    let field = cranelift::codegen::ir::MemFlagsData::new()
+        .with_notrap()
+        .with_aligned(true);
+    let offset = interp_layout.depth_offset as i32;
+    let depth = b.ins().load(ctx.ptr_ty, field, ctx.interp, offset);
+    let shallower = b.ins().iadd_imm_s(depth, -1);
+    b.ins().store(field, shallower, ctx.interp, offset);
 }
 
 /// Drops every live owned-heap spill slot (and clears the mask) on an exit path.

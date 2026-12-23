@@ -78,7 +78,7 @@ use xur_bytecode::{Function, RtType};
 pub use abi::{AbiTy, CellKind, Helper, Raised, ResultKind, ScalarConst};
 pub use event::{JitEmitter, JitEvent, JitEventSink, JitOutcome};
 pub use memory::MemoryUse;
-pub use options::{JitOptions, OptLevel};
+pub use options::{InterpLayout, JitOptions, OptLevel};
 pub use reject::Reject;
 use strum::IntoEnumIterator;
 
@@ -302,6 +302,9 @@ pub struct Jit {
     next_func: u32,
     /// The VM's value and call-result layout.
     layout: ValueLayout,
+    /// Where the VM's interpreter keeps its call depth (see
+    /// [`JitOptions::interp_layout`]).
+    interp_layout: Option<InterpLayout>,
     /// What the memory of the functions compiled so far comes to.
     memory_use: MemoryUse,
     /// Reports each compile decision to a debugging sink, if one is installed.
@@ -392,6 +395,7 @@ impl Jit {
             builder_ctx: FunctionBuilderContext::new(),
             next_func: 0,
             layout,
+            interp_layout: options.interp_layout,
             memory_use,
             emitter: JitEmitter::default(),
             checked_types: Vec::new(),
@@ -693,6 +697,7 @@ impl Jit {
                 &member.direct_calls,
                 analysis,
                 self.layout,
+                self.interp_layout,
                 &checked_types,
                 &param_types,
                 &mut self.ctx,

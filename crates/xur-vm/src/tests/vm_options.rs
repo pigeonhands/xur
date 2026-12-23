@@ -165,6 +165,53 @@ fn an_interrupt_stops_compiled_recursion_without_loops() {
     assert_eq!(error.kind(), RuntimeErrorKind::Interrupted);
 }
 
+#[cfg(feature = "jit")]
+#[test]
+fn compiled_calls_count_themselves_in_and_out() {
+    // Each compiled call counts itself into the call depth and out again,
+    // on a return and on an error alike: were one left counted, the limit
+    // of 40 would be met long before the last of these calls.
+    let options = VmOptions {
+        max_call_depth: 40,
+        ..VmOptions::default()
+    };
+    let src = "
+        #[jit(always)]
+        fn down(n: i64) -> i64 { if n == 0 { 0 } else { 1 + down(n - 1) } }
+        #[jit(always)]
+        fn fails(n: i64) -> i64 { if n == 0 { 1 / n } else { fails(n - 1) } }
+        fn shallow() -> i64 { down(30) }
+        fn failing() -> i64 { fails(30) }
+        fn deep() -> i64 { down(60) }";
+    let (vm, _) = vm_with(&[("main.xur", src)], options);
+    for _ in 0..50 {
+        assert!(matches!(vm.run_fn("shallow"), Some(Ok(Value::Int(_)))));
+        let error = vm.run_fn("failing").unwrap().unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::Arithmetic);
+    }
+    let error = vm.run_fn("deep").unwrap().unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::DepthExceeded);
+    assert!(error.message().contains("more than 40 deep"), "{error:?}");
+    // The calls the limit stopped were counted out too.
+    assert!(matches!(vm.run_fn("shallow"), Some(Ok(Value::Int(_)))));
+}
+
+#[cfg(feature = "jit")]
+#[test]
+fn an_interrupt_stops_a_compiled_call_until_it_is_cleared() {
+    let src = "
+        #[jit(always)]
+        fn answer() -> i64 { 42 }";
+    let vm = vm(src);
+    let handle = vm.interrupt_handle();
+    assert!(matches!(vm.run_fn("answer"), Some(Ok(Value::Int(_)))));
+    handle.interrupt();
+    let error = vm.run_fn("answer").unwrap().unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::Interrupted);
+    handle.clear();
+    assert!(matches!(vm.run_fn("answer"), Some(Ok(Value::Int(_)))));
+}
+
 #[test]
 fn an_instruction_budget_stops_the_program() {
     let options = VmOptions {

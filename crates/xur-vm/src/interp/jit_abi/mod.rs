@@ -15,6 +15,7 @@ use calls::*;
 use frame::*;
 use iter::*;
 use marshal::*;
+pub(crate) use misc::interp_layout;
 use misc::*;
 use ops::*;
 pub(super) use panics::take_panic;

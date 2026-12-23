@@ -138,12 +138,15 @@ impl LazyJit {
         let mut state = self.lock();
         if let JitState::NotBuilt(sink) = &mut *state {
             let sink = sink.take();
-            let built = xur_jit::Jit::new(
+            let mut options = xur_jit::JitOptions::default();
+            options.interp_layout = Some(crate::interp::jit_abi::interp_layout());
+            let built = xur_jit::Jit::with_options(
                 &crate::interp::jit_abi::symbols(),
                 xur_jit::ValueLayout::of::<
                     xur_runtime::Value,
                     xur_runtime::RunResult<xur_runtime::Value>,
                 >(),
+                options,
             );
             *state = match built {
                 Ok(mut jit) => {

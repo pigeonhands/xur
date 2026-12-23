@@ -100,6 +100,11 @@ pub(crate) struct Interp<'s> {
     /// How many calls are running, counting those of the interpreters this
     /// one is nested in through native callbacks.
     pub(crate) depth: usize,
+    /// The depth at which a call raises instead of running: the VM's
+    /// `max_call_depth`, here beside `depth` for the code that checks it on
+    /// every call (compiled code reads both by their place in this struct,
+    /// see `jit_abi::interp_layout`).
+    max_call_depth: usize,
     /// Set when the program has been asked to stop; checked at every call
     /// and loop iteration.
     interrupted: &'s std::sync::atomic::AtomicBool,
@@ -270,6 +275,7 @@ impl<'s> Interp<'s> {
             module: None,
             native_type_args: Vec::new(),
             depth: inherited_depth(),
+            max_call_depth: shared.max_call_depth,
             interrupted: limits.interrupted(),
             budgeted: limits.is_budgeted(),
             try_trail: Vec::new(),
@@ -583,9 +589,9 @@ impl<'s> Interp<'s> {
                 return (Err(error), None);
             }
         };
-        // The recursion-depth guard lives in the compiled code itself (the
-        // `xur_jit_enter`/`exit` helpers around each inner function), so it
-        // covers native-to-native recursion too; this doesn't guard.
+        // The recursion-depth guard lives in the compiled code itself (each
+        // inner function counts itself in and out), so it covers
+        // native-to-native recursion too; this doesn't guard.
         let mut regs = self.stack.push(function.registers as usize);
         let slots = regs.as_mut_slice().iter_mut();
         match checked_args {
@@ -838,8 +844,8 @@ impl<'s> Interp<'s> {
         if let Err(error) = self.poll_interrupt() {
             return (Err(error), regs);
         }
-        if self.depth >= self.shared.max_call_depth {
-            return (Err(depth_exceeded(self.shared.max_call_depth)), regs);
+        if self.depth >= self.max_call_depth {
+            return (Err(depth_exceeded(self.max_call_depth)), regs);
         }
         self.depth += 1;
         let mut frame = Frame {

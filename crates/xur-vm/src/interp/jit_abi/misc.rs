@@ -70,6 +70,20 @@ pub(super) extern "C" fn frem(a: f64, b: f64) -> f64 {
     a % b
 }
 
+/// Where compiled code finds the fields [`enter`] and [`exit`] work on, to
+/// count a call in and out itself: it calls `enter` only when a call must
+/// not run, for the error.
+pub(crate) fn interp_layout() -> xur_jit::InterpLayout {
+    use std::mem::offset_of;
+    // The stop request is read through the reference as one byte.
+    const _: () = assert!(std::mem::size_of::<std::sync::atomic::AtomicBool>() == 1);
+    xur_jit::InterpLayout {
+        depth_offset: offset_of!(Interp<'_>, depth) as u32,
+        max_depth_offset: offset_of!(Interp<'_>, max_call_depth) as u32,
+        interrupt_flag_offset: offset_of!(Interp<'_>, interrupted) as u32,
+    }
+}
+
 /// Enters a compiled activation: bumps the recursion-depth counter, or (on
 /// overflow) writes the "nested too deep" error to `err_out` and returns 0
 /// without bumping (so no matching [`exit`] is owed). This is the sole depth
@@ -85,7 +99,7 @@ pub(super) extern "C" fn enter(interp: *mut u8, err_out: *mut u8) -> u8 {
             unsafe { (err_out as *mut RunResult<Value>).write(Err(stopped)) };
             return 0;
         }
-        let max_call_depth = interp.shared.max_call_depth;
+        let max_call_depth = interp.max_call_depth;
         if interp.depth >= max_call_depth {
             // SAFETY: `err_out` is the result slot; the compiled code returns at
             // once after a 0, so it is written exactly once.
