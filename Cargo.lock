@@ -2177,6 +2177,7 @@ dependencies = [
 name = "hooking"
 version = "0.9.2"
 dependencies = [
+ "libc",
  "native",
  "stubbing",
  "thiserror 2.0.21",
