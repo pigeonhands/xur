@@ -28,11 +28,10 @@ are already loaded, so they resolve by name without a path.
 Attach to the Mono runtime already running in this process and return its
 Runtime handle (stored globally; later calls return the same handle). With no
 .IR library ,
-the common Unity Mono library names
-.RB ( libmonobdwgc-2.0.so ", " libmonosgen-2.0.so ,
-.BR mono-2.0-bdwgc.dll ", " mono-2.0-sgen.dll )
-are tried in turn \(em opening by bare name returns the instance Unity already
-loaded. Pass an explicit path or name to override.
+the Mono the game loaded is found by the names Unity gives the library
+.RB ( libmonobdwgc-2.0.so ", " mono-2.0-bdwgc.dll
+and so on). Pass the library's own name or path for another. Fails if no Mono
+is running; none is ever loaded.
 .TP
 .B null() -> Object
 A null managed object reference.

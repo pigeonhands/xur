@@ -31,6 +31,8 @@
 //! `"f32"`, `"u32"`, ….
 
 use facet::Facet;
+use hao_runtime::memory;
+use hooking::native::{Type, Value as NativeValue};
 use xur_runtime::registry::{ModuleBuilder, RawSig};
 use xur_runtime::{BuiltinType, Context, NativeObject, RunResult, RuntimeError, Value};
 
@@ -78,6 +80,24 @@ impl Kind {
         })
     }
 
+    /// The type a field of this width is stored as.
+    fn native_type(self) -> Type {
+        match self {
+            Kind::I8 => Type::I8,
+            Kind::U8 | Kind::Bool => Type::U8,
+            Kind::I16 => Type::I16,
+            Kind::U16 => Type::U16,
+            Kind::I32 => Type::I32,
+            Kind::U32 => Type::U32,
+            Kind::I64 => Type::I64,
+            Kind::U64 => Type::U64,
+            Kind::Usize => Type::usize(),
+            Kind::Isize => Type::isize(),
+            Kind::F32 => Type::F32,
+            Kind::F64 => Type::F64,
+        }
+    }
+
     /// The coarse Xur builtin, for the `Field<T>` type argument's display.
     fn builtin(self) -> BuiltinType {
         match self {
@@ -99,78 +119,54 @@ impl Kind {
 
 /// Reads a value of width `kind` at `addr`, as the Xur value matching it.
 fn read_kind(addr: usize, kind: Kind) -> Result<Value, Error> {
-    let mem = |e: hao_runtime::Error| Error::Memory(e.to_string());
     // SAFETY: the read is checked to be of readable memory; the caller gives
     // the address of a field of this width.
-    Ok(unsafe {
-        match kind {
-            Kind::I8 => Value::int(hao_runtime::memory::read_at::<i8>(addr).map_err(mem)? as i64),
-            Kind::U8 => Value::int(hao_runtime::memory::read_at::<u8>(addr).map_err(mem)? as i64),
-            Kind::I16 => Value::int(hao_runtime::memory::read_at::<i16>(addr).map_err(mem)? as i64),
-            Kind::U16 => Value::int(hao_runtime::memory::read_at::<u16>(addr).map_err(mem)? as i64),
-            Kind::I32 => Value::int(hao_runtime::memory::read_at::<i32>(addr).map_err(mem)? as i64),
-            Kind::U32 => Value::int(hao_runtime::memory::read_at::<u32>(addr).map_err(mem)? as i64),
-            Kind::I64 => Value::int(hao_runtime::memory::read_at::<i64>(addr).map_err(mem)?),
-            Kind::U64 => Value::int(hao_runtime::memory::read_at::<u64>(addr).map_err(mem)? as i64),
-            Kind::Usize => {
-                Value::int(hao_runtime::memory::read_at::<usize>(addr).map_err(mem)? as i64)
-            }
-            Kind::Isize => {
-                Value::int(hao_runtime::memory::read_at::<isize>(addr).map_err(mem)? as i64)
-            }
-            Kind::F32 => {
-                Value::float(hao_runtime::memory::read_at::<f32>(addr).map_err(mem)? as f64)
-            }
-            Kind::F64 => Value::float(hao_runtime::memory::read_at::<f64>(addr).map_err(mem)?),
-            Kind::Bool => Value::Bool(hao_runtime::memory::read_at::<u8>(addr).map_err(mem)? != 0),
-        }
+    let value = unsafe { memory::read_value_at(&kind.native_type(), addr) }
+        .map_err(|error| Error::Memory(error.to_string()))?;
+    Ok(match (value.as_i64(), value.as_f64()) {
+        (Some(integer), _) if kind == Kind::Bool => Value::Bool(integer != 0),
+        (Some(integer), _) => Value::int(integer),
+        (None, float) => Value::float(float.unwrap_or_default()),
     })
+}
+
+/// `value` as a field of width `kind` stores it: an integer cut to the
+/// width, any number but 0 as `true`.
+fn stored_as(kind: Kind, value: &Value) -> Result<NativeValue, Error> {
+    let native_type = kind.native_type();
+    let converted = match (kind.builtin(), value) {
+        (BuiltinType::Float, Value::Float(float)) => {
+            NativeValue::from_float(&native_type, float.as_f64())
+        }
+        (BuiltinType::Float, Value::Int(integer)) => {
+            NativeValue::from_int(&native_type, integer.to_i64().unwrap_or(0).into())
+        }
+        (BuiltinType::Float, _) => return Err(Error::Clr("expected a number".into())),
+        (builtin, value) => {
+            let integer = match value {
+                Value::Int(integer) => integer
+                    .to_i64()
+                    .ok_or_else(|| Error::Clr("integer out of range".into()))?,
+                Value::Bool(flag) => i64::from(*flag),
+                Value::Float(float) => float.as_f64() as i64,
+                _ => return Err(Error::Clr("expected an integer".into())),
+            };
+            let stored = match builtin {
+                BuiltinType::Bool => i64::from(integer != 0),
+                _ => integer,
+            };
+            NativeValue::from_int(&native_type, stored.into())
+        }
+    };
+    converted.ok_or_else(|| Error::Clr(format!("no number is stored as `{native_type}`")))
 }
 
 /// Writes `value` at `addr`, coercing it to the width `kind`.
 fn write_kind(addr: usize, kind: Kind, value: &Value) -> Result<(), Error> {
-    let mem = |e: hao_runtime::Error| Error::Memory(e.to_string());
-    let as_i64 = || -> Result<i64, Error> {
-        match value {
-            Value::Int(i) => i
-                .to_i64()
-                .ok_or_else(|| Error::Clr("integer out of range".into())),
-            Value::Bool(b) => Ok(*b as i64),
-            Value::Float(f) => Ok(f.as_f64() as i64),
-            _ => Err(Error::Clr("expected an integer".into())),
-        }
-    };
-    let as_f64 = || -> Result<f64, Error> {
-        match value {
-            Value::Float(f) => Ok(f.as_f64()),
-            Value::Int(i) => Ok(i.to_i64().unwrap_or(0) as f64),
-            _ => Err(Error::Clr("expected a number".into())),
-        }
-    };
+    let stored = stored_as(kind, value)?;
     // SAFETY: as in `read_kind`, for a checked write.
-    unsafe {
-        match kind {
-            Kind::I8 => hao_runtime::memory::write_at::<i8>(addr, as_i64()? as i8).map_err(mem),
-            Kind::U8 => hao_runtime::memory::write_at::<u8>(addr, as_i64()? as u8).map_err(mem),
-            Kind::I16 => hao_runtime::memory::write_at::<i16>(addr, as_i64()? as i16).map_err(mem),
-            Kind::U16 => hao_runtime::memory::write_at::<u16>(addr, as_i64()? as u16).map_err(mem),
-            Kind::I32 => hao_runtime::memory::write_at::<i32>(addr, as_i64()? as i32).map_err(mem),
-            Kind::U32 => hao_runtime::memory::write_at::<u32>(addr, as_i64()? as u32).map_err(mem),
-            Kind::I64 => hao_runtime::memory::write_at::<i64>(addr, as_i64()?).map_err(mem),
-            Kind::U64 => hao_runtime::memory::write_at::<u64>(addr, as_i64()? as u64).map_err(mem),
-            Kind::Usize => {
-                hao_runtime::memory::write_at::<usize>(addr, as_i64()? as usize).map_err(mem)
-            }
-            Kind::Isize => {
-                hao_runtime::memory::write_at::<isize>(addr, as_i64()? as isize).map_err(mem)
-            }
-            Kind::F32 => hao_runtime::memory::write_at::<f32>(addr, as_f64()? as f32).map_err(mem),
-            Kind::F64 => hao_runtime::memory::write_at::<f64>(addr, as_f64()?).map_err(mem),
-            Kind::Bool => {
-                hao_runtime::memory::write_at::<u8>(addr, (as_i64()? != 0) as u8).map_err(mem)
-            }
-        }
-    }
+    unsafe { memory::write_value_at(addr, &stored) }
+        .map_err(|error| Error::Memory(error.to_string()))
 }
 
 /// A typed view of a managed field: the object (kept alive by the field),

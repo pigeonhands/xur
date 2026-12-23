@@ -31,17 +31,6 @@ use super::managed::object::ObjectValue;
 use super::managed::{self, Error, PtrVal, method_ptr::MethodPointer};
 use super::native_hook;
 
-/// The embedded-Mono library names to try when a script calls `attach()` with
-/// no explicit path. Opening by bare name returns the instance Unity already
-/// loaded into the process rather than a fresh copy. `bdwgc` is the
-/// Boehm-GC build Unity ships; `sgen` covers the generational-GC variant.
-const MONO_LIBRARY_NAMES: &[&str] = &[
-    "libmonobdwgc-2.0.so",
-    "libmonosgen-2.0.so",
-    "mono-2.0-bdwgc.dll",
-    "mono-2.0-sgen.dll",
-];
-
 // ---------------------------------------------------------------------------
 // Opaque wrappers (Mono-named; logic delegates to `managed`)
 // ---------------------------------------------------------------------------
@@ -131,36 +120,23 @@ managed::object::object_value! {
 // ---------------------------------------------------------------------------
 
 /// Attaches to the Mono runtime already running in this process, which becomes
-/// the process's shared one, and returns the handle. `library` optionally overrides which Mono
-/// shared library to bind — by default the common Unity names are tried in turn
-/// (opening by bare name returns the already-loaded instance).
+/// the process's shared one, and returns the handle. `library` names the
+/// game's Mono library; without it a loaded Mono is found by its usual names.
 fn attach(library: Option<String>) -> Result<MonoRuntime, Error> {
     if managed::runtime().is_ok() {
         return Ok(MonoRuntime);
     }
-    let candidates: Vec<String> = match library {
-        Some(lib) => vec![lib],
-        None => MONO_LIBRARY_NAMES.iter().map(|s| s.to_string()).collect(),
+    let options = MonoOptions {
+        library: library.map(Into::into),
+        ..Default::default()
     };
-    let mut last_err = Error::Clr("no Mono library candidate attached".to_string());
-    for name in candidates {
-        let options = MonoOptions {
-            library: Some(name.into()),
-            ..Default::default()
-        };
-        match Runtime::mono_attach(&options) {
-            Ok(rt) => {
-                // Another module may have raced us; keep whichever landed first.
-                hao_runtime::set_runtime(rt).ok();
-                // Handles of dropped objects are freed by the script's
-                // `drain` calls, once it has started making them.
-                hao_runtime::free_handles_on(dispatch::queue());
-                return Ok(MonoRuntime);
-            }
-            Err(e) => last_err = Error::from(e),
-        }
-    }
-    Err(last_err)
+    let runtime = Runtime::mono_attach(&options)?;
+    // Another module may have raced us; keep whichever landed first.
+    hao_runtime::set_runtime(runtime).ok();
+    // Handles of dropped objects are freed by the script's `drain` calls,
+    // once it has started making them.
+    hao_runtime::free_handles_on(dispatch::queue());
+    Ok(MonoRuntime)
 }
 
 // ---------------------------------------------------------------------------

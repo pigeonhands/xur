@@ -12,12 +12,19 @@
 //! });
 //! ```
 
+use std::sync::Once;
+
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{RunResult, Value};
 
 use crate::stub::il2cpp::started;
 use crate::stub::main_thread::{self, MainThread};
-use crate::stub::queue_watch::QueueWatch;
+use crate::stub::queue_watch;
+
+/// What runs the queue, for a script whose closures nothing runs.
+const RUN_BY: &str = "It runs when the game reads UnityEngine.Time.frameCount, which \
+    a game that is loading, or never does, leaves waiting; and in each frame of the egui \
+    overlay.";
 
 /// Unity's main thread, which runs the queue once a frame.
 struct UnityMainThread;
@@ -26,13 +33,12 @@ impl MainThread for UnityMainThread {
     const ENGINE: &'static str = "il2cpp";
     type Error = String;
 
-    fn watch() -> &'static QueueWatch {
-        static WATCH: QueueWatch = QueueWatch::new(
-            "il2cpp",
-            "It runs when the game reads UnityEngine.Time.frameCount, which a game that is \
-             loading, or never does, leaves waiting; and in each frame of the egui overlay.",
-        );
-        &WATCH
+    fn watch() {
+        static WATCHED: Once = Once::new();
+        WATCHED.call_once(|| {
+            let queue = hao_il2cpp_unity::dispatch::main_thread_queue();
+            queue_watch::watch(queue, Self::ENGINE, RUN_BY);
+        });
     }
 
     fn queue(job: impl FnOnce() + Send + 'static) -> Result<(), Self::Error> {

@@ -11,8 +11,6 @@ use xur_runtime::marshal::{Dyn, Raise, XurFn, desc};
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{RunResult, RuntimeError, Value};
 
-use crate::stub::queue_watch::QueueWatch;
-
 /// An engine's main-thread queue.
 pub(crate) trait MainThread: 'static {
     /// The engine's name in a logged callback error.
@@ -20,8 +18,10 @@ pub(crate) trait MainThread: 'static {
     /// Why the queue didn't take a closure.
     type Error: Display;
 
-    /// Reports a queue nothing runs.
-    fn watch() -> &'static QueueWatch;
+    /// Has the log say so when nothing runs the queue (see
+    /// [`queue_watch`](crate::stub::queue_watch)). Called before each closure
+    /// is handed over; only the first call does anything.
+    fn watch();
 
     /// Hands `job` to the main thread and returns at once.
     fn queue(job: impl FnOnce() + Send + 'static) -> Result<(), Self::Error>;
@@ -35,8 +35,8 @@ pub(crate) trait MainThread: 'static {
 /// Queues `callback` for the main thread of `M`. An error the callback
 /// raises there has no caller to go to, so it is logged.
 pub(crate) fn dispatch<M: MainThread>(callback: XurFn<fn()>) -> Raise<()> {
-    let watch = M::watch();
-    M::queue(watch.watched(move || {
+    M::watch();
+    M::queue(move || {
         if let Err(e) = callback.call() {
             crate::log_error(format_args!(
                 "{} dispatch callback error: {}",
@@ -44,8 +44,7 @@ pub(crate) fn dispatch<M: MainThread>(callback: XurFn<fn()>) -> Raise<()> {
                 e.message()
             ));
         }
-    }))
-    .map(|()| watch.took_one())
+    })
     .map_err(|e| RuntimeError::new(e.to_string()))
     .into()
 }
@@ -64,14 +63,8 @@ pub(crate) fn dispatch_call<M: MainThread>(
 pub(crate) fn call<M: MainThread>(
     job: impl FnOnce() -> RunResult<Value> + Send + 'static,
 ) -> RunResult<Value> {
-    let watch = M::watch();
-    // The call returns once the closure ran, so that is waited for from
-    // before it is made.
-    watch.took_one();
-    M::call(watch.watched(job)).map_err(|e| {
-        watch.refused_one();
-        RuntimeError::new(e.to_string())
-    })?
+    M::watch();
+    M::call(job).map_err(|e| RuntimeError::new(e.to_string()))?
 }
 
 /// Registers `dispatch` and `dispatch_call` for the main thread of `M`.

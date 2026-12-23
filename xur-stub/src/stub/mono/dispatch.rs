@@ -20,37 +20,46 @@
 //! A callback that raises is logged and one that panics is caught, and the
 //! rest of the batch still runs.
 
+use std::sync::Once;
+
 use hao_runtime::dispatch::MainThreadQueue;
 use xur_runtime::RuntimeError;
 use xur_runtime::marshal::{Raise, XurFn};
 use xur_runtime::registry::ModuleBuilder;
 
-use crate::stub::queue_watch::QueueWatch;
+use crate::stub::queue_watch;
 
 /// Closures queued by `dispatch`, run by `drain`.
 static QUEUE: MainThreadQueue = MainThreadQueue::new();
 
-static WATCH: QueueWatch = QueueWatch::new(
-    "mono",
-    "It runs when the script calls mono::drain(), usually from a hook on a method the game calls \
-     every frame: is that hook installed, and has the game called the method?",
-);
+/// Has the log say so when the script never drains the queue.
+fn watch() {
+    static WATCHED: Once = Once::new();
+    WATCHED.call_once(|| {
+        queue_watch::watch(
+            &QUEUE,
+            "mono",
+            "It runs when the script calls mono::drain(), usually from a hook on a method the \
+             game calls every frame: is that hook installed, and has the game called the method?",
+        );
+    });
+}
 
 /// Queues `callback` for the next `drain`. An error it raises is logged.
 fn dispatch(callback: XurFn<fn()>) -> Raise<()> {
     // The script's own `drain` calls are what runs the queue, so work is
     // accepted before the first of them.
     QUEUE.mark_pump_installed();
+    watch();
     QUEUE
-        .queue(WATCH.watched(move || {
+        .queue(move || {
             if let Err(e) = callback.call() {
                 crate::log_error(format_args!(
                     "mono dispatch callback error: {}",
                     e.message()
                 ));
             }
-        }))
-        .map(|()| WATCH.took_one())
+        })
         .map_err(|e| RuntimeError::new(e.to_string()))
         .into()
 }
