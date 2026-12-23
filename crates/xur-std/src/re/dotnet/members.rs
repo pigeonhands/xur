@@ -184,8 +184,8 @@ pub(super) fn register_method_entry_methods(dotnet: &mut ModuleBuilder<'_>) {
         .method("is_abstract", |m: &DotnetMethodEntry| {
             m.0.get().flags.contains(MethodFlags::Abstract)
         })
-        .method("flags", |m: &DotnetMethodEntry| {
-            m.0.get().flags.bits() as i64
+        .method("flags", |m: &DotnetMethodEntry| -> u16 {
+            m.0.get().flags.bits()
         })
         .method("is_ctor", |m: &DotnetMethodEntry| m.0.get().is_ctor())
         .method("is_cctor", |m: &DotnetMethodEntry| m.0.get().is_cctor())
@@ -257,7 +257,9 @@ pub(super) fn register_property_event_param(dotnet: &mut ModuleBuilder<'_>) {
     dotnet
         .ty_named::<DotnetProperty>("PropertyEntry")
         .method("name", |p: &DotnetProperty| p.0.get().name.clone())
-        .method("flags", |p: &DotnetProperty| p.0.get().flags.bits() as i64)
+        .method("flags", |p: &DotnetProperty| -> u16 {
+            p.0.get().flags.bits()
+        })
         .method(
             "getter",
             |p: &DotnetProperty| -> Option<DotnetMethodEntry> {
@@ -277,7 +279,7 @@ pub(super) fn register_property_event_param(dotnet: &mut ModuleBuilder<'_>) {
     dotnet
         .ty_named::<DotnetEvent>("EventEntry")
         .method("name", |e: &DotnetEvent| e.0.get().name.clone())
-        .method("flags", |e: &DotnetEvent| e.0.get().flags.bits() as i64)
+        .method("flags", |e: &DotnetEvent| -> u16 { e.0.get().flags.bits() })
         .method("event_type", |e: &DotnetEvent| -> Option<DotnetTypeRef> {
             e.0.get().event_type.clone().map(DotnetTypeRef)
         })
@@ -295,7 +297,7 @@ pub(super) fn register_property_event_param(dotnet: &mut ModuleBuilder<'_>) {
         .ty_named::<DotnetParam>("ParamEntry")
         .method("name", |p: &DotnetParam| p.0.get().name.clone())
         .method("sequence", |p: &DotnetParam| p.0.get().sequence as i64)
-        .method("flags", |p: &DotnetParam| p.0.get().flags.bits() as i64)
+        .method("flags", |p: &DotnetParam| -> u16 { p.0.get().flags.bits() })
         .method("constant", |p: &DotnetParam| -> Option<ConstantValue> {
             p.0.get().constant.as_ref().and_then(|c| c.decode())
         });

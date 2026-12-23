@@ -164,6 +164,15 @@ fn native_fields_display_and_equality() {
 }
 
 #[test]
+fn native_objects_inside_other_values_are_equal_by_value() {
+    let registry = registry();
+    let mut cx = TestCx::new(&registry, TEST_PRELUDE);
+    let mut list_of = |x: f64| Value::list(vec![new_point(&mut cx, x, 2.0)]);
+    assert_eq!(list_of(1.0), list_of(1.0));
+    assert_ne!(list_of(1.0), list_of(3.0));
+}
+
+#[test]
 fn bad_calls_are_runtime_errors() {
     let registry = registry();
     let mut cx = TestCx::new(&registry, TEST_PRELUDE);

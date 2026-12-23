@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use xur_span::Symbol;
 
-use super::{ListData, Value, with_pair};
+use super::{ListData, NativeObject, Value, with_pair};
 
 /// Structural equality, as `==` sees it. Values of different kinds are
 /// never equal; in particular `1 == 1.0` is false.
@@ -75,9 +75,14 @@ fn values_equal(left: &Value, right: &Value, in_progress: &mut InProgress) -> bo
         (Adt(a), Adt(b)) => {
             Arc::ptr_eq(a, b) || (a.ctor == b.ctor && all_equal(&a.fields, &b.fields, in_progress))
         }
-        // Native objects are compared by identity here; the interpreter
-        // compares their Rust values when the type supports it.
-        (Native(a), Native(b)) => Arc::ptr_eq(a, b),
+        // Two native objects of one type are equal when their Rust values
+        // are, by the type's `PartialEq`; a type without one, and an object
+        // a running method holds, equals only itself.
+        (Native(a), Native(b)) => {
+            Arc::ptr_eq(a, b)
+                || (a.ty == b.ty
+                    && NativeObject::try_with_peek_pair(a, b, |a, b| a == b).unwrap_or(false))
+        }
         (NativeEnum(a), NativeEnum(b)) => {
             Arc::ptr_eq(a, b)
                 || (a.object.ty == b.object.ty
@@ -162,6 +167,7 @@ fn holds_values(value: &Value) -> bool {
         | Value::List(_)
         | Value::Map(_)
         | Value::Bytes(_)
+        | Value::Native(_)
         | Value::NativeEnum(_)
         | Value::Record(_) => true,
         Value::Adt(adt) => !adt.fields.is_empty(),
@@ -171,7 +177,6 @@ fn holds_values(value: &Value) -> bool {
         | Value::Float(_)
         | Value::Str(_)
         | Value::Ptr(_)
-        | Value::Native(_)
         | Value::Fn(_)
         | Value::Ctor(_)
         | Value::NativeFn(_)

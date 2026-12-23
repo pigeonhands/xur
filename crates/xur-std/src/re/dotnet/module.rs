@@ -33,6 +33,32 @@ const MODULE_KIND_NAMES: [(&str, ModuleKind); 4] = [
     ("windows", ModuleKind::Windows),
 ];
 
+/// Gives `ty` the declaring type `declaring_type` (none for a top-level
+/// type), and makes `ty` the declaring type of the fields, methods and
+/// nested types it lists: what adding a type to a module or nesting it in
+/// another does to it.
+pub(super) fn adopt_members(ty: &Entry<TypeDef>, declaring_type: WeakEntry<TypeDef>) {
+    let weak = ty.downgrade();
+    let (fields, methods, nested_types) = {
+        let mut ty = ty.get_mut();
+        ty.declaring_type = declaring_type;
+        (
+            ty.fields.clone(),
+            ty.methods.clone(),
+            ty.nested_types.clone(),
+        )
+    };
+    for field in fields {
+        field.get_mut().declaring_type = weak.clone();
+    }
+    for method in methods {
+        method.get_mut().declaring_type = weak.clone();
+    }
+    for nested in nested_types {
+        nested.get_mut().declaring_type = weak.clone();
+    }
+}
+
 pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     // --- module creation / loading ---
 
@@ -261,8 +287,8 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         .named_method(
             "add_assembly_ref",
             &["assembly"],
-            |m: &DotnetModule, assembly: OneOf<AssemblyNameArg>| {
-                lock(&m.0).add_assembly_ref(assembly.0);
+            |m: &DotnetModule, assembly: OneOf<AssemblyNameArg>| -> DotnetAssemblyRef {
+                DotnetAssemblyRef(lock(&m.0).add_assembly_ref(assembly.0))
             },
         )
         .named_method(
@@ -445,8 +471,10 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         .named_method(
             "add_type",
             &["typedef"],
-            |m: &DotnetModule, typedef: DotnetTypeDef| {
-                lock(&m.0).types.push(typedef.0);
+            |m: &DotnetModule, typedef: DotnetTypeDef| -> DotnetTypeDef {
+                adopt_members(&typedef.0, WeakEntry::new());
+                lock(&m.0).types.push(typedef.0.clone());
+                typedef
             },
         )
         .named_method(

@@ -534,13 +534,31 @@ already\-loaded methods, filling each
 Rows are matched to methods by RID; methods with no debug info (or no loaded
 body) are left untouched.
 .TP
-.B add_assembly_ref(assembly: AssemblyName) -> ()
-Add a reference to an assembly, unless there already is one.
+.B add_assembly_ref(assembly: AssemblyName) -> AssemblyRefEntry
+Add a reference to an assembly, unless there already is one; either way the
+reference is returned.
 .TP
-.B add_type(typedef: TypeDefEntry) -> ()
+.B assembly_refs() -> list<AssemblyRefEntry>
+The assemblies the module refers to.
+.TP
+.B find_assembly_ref(name: str) -> Option<AssemblyRefEntry>
+The reference to the assembly with this simple name.
+.TP
+.B corlib() -> Option<AssemblyRefEntry>
+The reference to the core library, where
+.B System.Object
+lives.
+.TP
+.B add_type(typedef: TypeDefEntry) -> TypeDefEntry
 Add a type built with
+.B class()
+or
 .B static_class()
-to the module.
+(or a
+.BR deep_clone() )
+to the module as a top\-level type, and return it.
+It becomes the declaring type of the fields, methods and nested types it
+lists, and has none itself.
 .TP
 .B set_entry_point(method: MethodEntry) -> ()
 Make
@@ -915,7 +933,7 @@ The method's signature.
 .B return_type() -> TypeSigDef
 The return type from its signature.
 .TP
-.B flags() -> i64
+.B flags() -> u16
 Its method attributes; see
 .BR method_flags_names() .
 .TP
@@ -1092,7 +1110,12 @@ The instruction at
 .IR index .
 .TP
 .B offsets() -> list<i64>
-Each instruction's byte offset, and the body's size last.
+Each instruction's byte offset as the body is written, and the body's size
+last.
+Writing uses the long form of a short branch whose target is out of its
+reach, and the offsets count that; they are the offsets
+.B instruction_at_offset()
+looks up.
 .TP
 .B debug() -> Option<MethodDebug>
 The body's Portable PDB debug info, or
@@ -1173,6 +1196,10 @@ instructions from
 .I index
 become
 .IR other 's.
+A branch to the first of them reaches the first new instruction; a branch to
+any other of them, or to any of them when
+.I other
+is empty, reaches what follows the new code.
 Edits change this copy: give it back with the method's
 .BR set_body .
 .TP
@@ -1438,7 +1465,7 @@ once it is removed.
 .B name() -> str
 The property's name.
 .TP
-.B flags() -> i64
+.B flags() -> u16
 Its property attributes; see
 .BR property_flags_names() .
 .TP
@@ -1473,7 +1500,7 @@ leaves the property without it.
 .B name() -> str
 The event's name.
 .TP
-.B flags() -> i64
+.B flags() -> u16
 Its event attributes; see
 .BR event_flags_names() .
 .TP
@@ -1521,7 +1548,7 @@ The parameter's name.
 .B sequence() -> i64
 Its position: 0 for the return value, 1 for the first parameter.
 .TP
-.B flags() -> i64
+.B flags() -> u16
 Its parameter attributes (in, out, optional...); see
 .BR param_flags_names() .
 .TP
@@ -1559,6 +1586,52 @@ Whether the type is
 The type's definition, if it is in this module or a loaded referenced one.
 .B None
 for a generic instance.
+.SH ASSEMBLYREFENTRY METHODS
+A reference to another assembly, from
+.BR Module.add_assembly_ref() ,
+.BR assembly_refs() ,
+.B find_assembly_ref()
+or
+.BR corlib() .
+Setters change the module's reference, as when retargeting it to another
+version.
+.TP
+.B name() -> str
+.TQ
+.B set_name(name: str)
+The assembly's simple name, such as
+.BR System.Runtime .
+.TP
+.B version() -> Version
+.TQ
+.B set_version(major: u16, minor: u16, build: u16, revision: u16)
+The version referred to.
+.TP
+.B flags() -> u32
+.TQ
+.B set_flags(flags: u32)
+The reference's attributes; see
+.B assembly_flags()
+and
+.BR assembly_flags_names() .
+.TP
+.B public_key_or_token() -> bytes
+.TQ
+.B set_public_key_or_token(public_key_or_token: bytes)
+The assembly's public key or, more often, its 8 byte token; empty for an
+unsigned assembly.
+.TP
+.B culture() -> str
+.TQ
+.B set_culture(culture: str)
+The culture of a satellite assembly; empty for a neutral one.
+.TP
+.B is_corlib() -> bool
+Whether it names the core library.
+.TP
+.B is_base_class_library() -> bool
+Whether it names an assembly of the base class library: the core library, a
+well\-known assembly, or one signed with a platform key.
 .SH EXAMPLES
 List every type and method:
 .PP
@@ -1765,6 +1838,9 @@ has
 and
 .B has_this() -> bool
 (whether it is an instance method's).
+Two signatures are equal
+.RB ( == )
+when they describe the same type or method, wherever they came from.
 .SS std::re::dotnet::il \(em an IL emitter
 Builds a
 .B MethodBody

@@ -533,7 +533,10 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                 Ok(())
             },
         )
-        // `count` instructions from `index` become `other`'s.
+        // `count` instructions from `index` become `other`'s. A branch to the
+        // first of them reaches the first new instruction; one to any other
+        // of them, or to any of them when `other` is empty, reaches what
+        // follows the new code.
         .named_method_mut(
             "replace",
             &["index", "count", "body"],
@@ -547,8 +550,16 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                     .ok()
                     .filter(|&i| i + count <= b.0.instructions.len())
                     .ok_or_else(|| format!("no {count} instruction(s) at {index}"))?;
-                let added = insert_body(b.edit(), at, &other.0)?;
-                for _ in 0..count {
+                if count == 0 {
+                    insert_body(b.edit(), at, &other.0)?;
+                    return Ok(());
+                }
+                // The new code goes in after the first replaced instruction,
+                // which is then removed: labels on it stay where they are,
+                // and so name the instruction that takes its place.
+                let added = insert_body(b.edit(), at + 1, &other.0)?;
+                b.edit().remove(at);
+                for _ in 1..count {
                     b.edit().remove(at + added);
                 }
                 Ok(())

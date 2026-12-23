@@ -119,6 +119,15 @@ impl std::fmt::Display for DotnetToken {
 #[facet(opaque)]
 pub struct DotnetTypeSig(pub(crate) TypeSig);
 
+/// Two type signatures are equal when they name the same type, as hao's
+/// signature comparer decides it: a reference and the definition it resolves
+/// to are one type.
+impl PartialEq for DotnetTypeSig {
+    fn eq(&self, other: &Self) -> bool {
+        hao::dotnet::signature::SigComparer::new().eq_type(&self.0, &other.0)
+    }
+}
+
 impl std::fmt::Display for DotnetTypeSig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{:?}", self.0)
@@ -128,6 +137,14 @@ impl std::fmt::Display for DotnetTypeSig {
 #[derive(Facet, Clone)]
 #[facet(opaque)]
 pub struct DotnetMethodSig(pub(crate) MethodSig);
+
+/// Two method signatures are equal when their calling conventions, return
+/// types and parameter types are, compared as [`DotnetTypeSig`]s are.
+impl PartialEq for DotnetMethodSig {
+    fn eq(&self, other: &Self) -> bool {
+        hao::dotnet::signature::SigComparer::new().eq_method_sig(&self.0, &other.0)
+    }
+}
 
 impl std::fmt::Display for DotnetMethodSig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -188,13 +205,27 @@ impl DotnetMethodBody {
         Self(body, std::sync::OnceLock::new())
     }
 
-    /// The byte offset of each instruction. Kept between calls, so asking
-    /// for instruction after instruction doesn't lay the body out each time.
+    /// The byte offset of each instruction as the body is written, and the
+    /// size of the code last. Kept between calls, so asking for instruction
+    /// after instruction doesn't lay the body out each time.
+    ///
+    /// Writing widens a short branch whose target is out of its reach, and
+    /// these offsets count that. A body with a branch to no instruction can't
+    /// be written; its offsets are those of the instructions as they stand.
     pub(crate) fn offsets(&self) -> std::sync::Arc<[u32]> {
-        std::sync::Arc::clone(
-            self.1
-                .get_or_init(|| hao::dotnet::il::instruction_offsets(&self.0.instructions).into()),
-        )
+        std::sync::Arc::clone(self.1.get_or_init(|| {
+            written_offsets(&self.0.instructions)
+                .unwrap_or_else(|| hao::dotnet::il::instruction_offsets(&self.0.instructions))
+                .into()
+        }))
+    }
+
+    /// The index of the instruction that starts at byte `offset`.
+    pub(crate) fn instruction_at_offset(&self, offset: u32) -> Option<usize> {
+        let offsets = self.offsets();
+        offsets[..self.0.instructions.len()]
+            .binary_search(&offset)
+            .ok()
     }
 
     /// The body, to change: every change goes through here, since it moves
@@ -203,6 +234,20 @@ impl DotnetMethodBody {
         self.1 = std::sync::OnceLock::new();
         &mut self.0
     }
+}
+
+/// The offset each of `instructions` is written at, then the size of the
+/// code; `None` when a branch targets no instruction.
+fn written_offsets(instructions: &[hao::dotnet::il::Instruction]) -> Option<Vec<u32>> {
+    // One more instruction at the end, whose offset is the size of the code
+    // before it.
+    let mut body = hao::dotnet::il::MethodBody {
+        instructions: instructions.to_vec(),
+        ..Default::default()
+    };
+    body.instructions
+        .push(hao::dotnet::il::Instruction::simple(OpCode::Nop));
+    body.il_offsets().ok()
 }
 
 impl std::fmt::Display for DotnetMethodBody {
@@ -228,6 +273,17 @@ pub struct DotnetField(pub(crate) Entry<Field>);
 impl std::fmt::Display for DotnetField {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Field({})", self.0.get().name)
+    }
+}
+
+/// A reference to another assembly (`AssemblyRef`).
+#[derive(Facet, Clone)]
+#[facet(opaque)]
+pub struct DotnetAssemblyRef(pub(crate) Entry<AssemblyRef>);
+
+impl std::fmt::Display for DotnetAssemblyRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AssemblyRef({})", self.0.get().name)
     }
 }
 

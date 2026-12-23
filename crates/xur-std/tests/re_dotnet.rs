@@ -812,3 +812,151 @@ fn signatures_are_built_and_taken_apart() {
         "true 2 false\n[Ptr(Primitive(U1)), Primitive(TypedByRef)] false\ntrue\n"
     );
 }
+
+#[test]
+fn a_branch_to_a_replaced_instruction_reaches_the_replacement() {
+    let printed = common::output(
+        r#"use std::io;
+use std::re::dotnet;
+use std::re::dotnet::OpCode;
+fn main() -> Result<()> {
+    let e = dotnet::il::emitter();
+    let target = e.label();
+    e.branch(OpCode::Br, target);
+    e.mark(target);
+    e.op(OpCode::Nop);
+    e.op(OpCode::Nop);
+    e.ret();
+    let body = e.finish();
+    let replacement = dotnet::il::emitter();
+    replacement.ldnull();
+    replacement.pop();
+    body.replace(1, 2, replacement.finish())?;
+    let list = body.list();
+    io::println("{} {}", list.len(), list[1].opcode);
+    io::println("{}", list[0].target == Some(list[1].offset));
+    // With nothing to put in its place, the branch goes to what follows.
+    body.replace(1, 2, dotnet::il::emitter().finish())?;
+    let list = body.list();
+    io::println("{} {}", list.len(), list[0].target == Some(list[1].offset));
+    Ok(())
+}"#,
+    );
+    assert_eq!(printed, "4 ldnull\ntrue\n2 true\n");
+}
+
+#[test]
+fn offsets_and_instruction_at_offset_agree_on_a_branch_too_far_for_its_short_form() {
+    let printed = common::output(
+        r#"use std::io;
+use std::re::dotnet;
+use std::re::dotnet::OpCode;
+fn main() -> Result<()> {
+    let e = dotnet::il::emitter();
+    let end = e.label();
+    e.branch(OpCode::Br_S, end);
+    let i = 0;
+    while i < 200 { e.op(OpCode::Nop); i += 1; }
+    e.mark(end);
+    e.ret();
+    let body = e.finish();
+    let offsets = body.offsets();
+    let agree = true;
+    let index = 0;
+    while index < body.size() {
+        if body.instruction_at_offset(offsets[index]) != Some(index) { agree = false; }
+        index += 1;
+    }
+    // The branch is written in its long form: five bytes, and 200 one-byte
+    // instructions before the last, with the body's size after them all.
+    io::println("{} {} {}", agree, offsets[1], offsets[body.size()]);
+    Ok(())
+}"#,
+    );
+    assert_eq!(printed, "true 5 206\n");
+}
+
+#[test]
+fn a_type_added_to_a_module_is_the_declaring_type_of_what_it_lists() {
+    let printed = common::output(&format!(
+        r#"use std::io;
+use std::re::dotnet;
+{TYPES_MODULE}
+fn main() {{
+    let module = build();
+    let leaf = module.find_type("App.Leaf").unwrap();
+    let copy = leaf.deep_clone();
+    copy.set_name("Copy");
+    module.add_type(copy);
+    let get = copy.find_method("Get").unwrap();
+    io::println("{{}}", get.declaring_type().map(|ty| ty.name()));
+    io::println("{{}}", copy.find_field("count").unwrap().declaring_type().map(|ty| ty.name()));
+}}"#
+    ));
+    assert_eq!(printed, "Some(\"Copy\")\nSome(\"Copy\")\n");
+}
+
+#[test]
+fn add_assembly_ref_gives_the_reference_it_added_or_found() {
+    let printed = common::output(
+        r#"use std::io;
+use std::re::dotnet;
+fn main() {
+    let module = dotnet::new("App");
+    let before = module.assembly_refs().len();
+    let reference = module.add_assembly_ref(("Helper", (1, 2, 3, 4)));
+    io::println("{} {}", reference.name(), reference.version());
+    let again = module.add_assembly_ref("Helper");
+    io::println("{}", module.assembly_refs().len() - before);
+    again.set_version(2, 0, 0, 0);
+    io::println("{}", module.find_assembly_ref("Helper").unwrap().version().major);
+    io::println("{}", module.find_assembly_ref("Missing").is_none());
+}"#,
+    );
+    assert_eq!(printed, "Helper 1.2.3.4\n1\n2\ntrue\n");
+}
+
+#[test]
+fn flags_are_read_with_the_width_they_are_set_with() {
+    let tree = xur_runtime::doc::dump(&xur_std::registry(), &["std::test"]);
+    let mut checked = 0;
+    for module in tree
+        .modules
+        .iter()
+        .filter(|module| module.path.starts_with("std::re::dotnet"))
+    {
+        for ty in &module.types {
+            let read = ty.methods.iter().find(|method| method.name == "flags");
+            let set = ty.methods.iter().find(|method| method.name == "set_flags");
+            let (Some(read), Some(set)) = (read, set) else {
+                continue;
+            };
+            assert_eq!(read.ret, set.params[0].ty, "{}::{}", module.path, ty.name);
+            checked += 1;
+        }
+    }
+    assert!(checked >= 6, "{checked}");
+}
+
+#[test]
+fn equal_signatures_are_equal_wherever_they_are_held() {
+    let printed = common::output(
+        r#"use std::io;
+use std::re::dotnet;
+fn main() {
+    let sig = dotnet::sig;
+    io::println("{} {}", sig::int32() == sig::int32(), sig::int32() == sig::int64());
+    io::println("{} {}", [sig::sz_array(sig::string())] == [sig::sz_array(sig::string())], [sig::int32()] == [sig::int64()]);
+    io::println("{}", Some(sig::object()) == Some(sig::object()));
+    io::println("{}", (sig::int32(), 1) == (sig::int32(), 1));
+    let a = sig::method_static(sig::void(), [sig::int32()]);
+    let b = sig::method_static(sig::void(), [sig::int32()]);
+    io::println("{} {}", a == b, a.params() == b.params());
+    io::println("{}", a == sig::method_instance(sig::void(), [sig::int32()]));
+}"#,
+    );
+    assert_eq!(
+        printed,
+        "true false\ntrue false\ntrue\ntrue\ntrue true\nfalse\n"
+    );
+}
