@@ -44,6 +44,9 @@ use xur_std::native::{Builder, FnSig, Func, builder_at_addr, func_at_addr};
 use super::native_hook;
 use super::native_hook::declared::{DeclaredHook, DeclaredTarget, InstalledHook, Mode};
 
+mod places;
+mod slots;
+
 #[derive(Facet, Clone)]
 #[facet(opaque)]
 pub(crate) struct XurSkip;
@@ -63,6 +66,53 @@ impl std::fmt::Display for XurSkip {
 enum HeldHook {
     Detour(hooking::Hook<'static>),
     Function(InstalledHook),
+    /// A function pointer swapped for another: an import of a module, an
+    /// entry of a table of functions. With the address it is swapped for.
+    Slot(hooking::SlotHook, usize),
+}
+
+impl HeldHook {
+    /// What applying the hook writes: the jump over the start of the
+    /// target, or the pointer put in the slot.
+    fn patch_bytes(&self) -> Vec<u8> {
+        match self {
+            HeldHook::Detour(hook) => hook.patch_bytes().to_vec(),
+            HeldHook::Function(hook) => hook.patch_bytes().to_vec(),
+            HeldHook::Slot(_, detour) => detour.to_ne_bytes().to_vec(),
+        }
+    }
+
+    /// What removing the hook writes back: the target's own bytes, or the
+    /// pointer the slot held.
+    fn original_bytes(&self) -> Vec<u8> {
+        match self {
+            HeldHook::Detour(hook) => hook.original_bytes().to_vec(),
+            HeldHook::Function(hook) => hook.original_bytes().to_vec(),
+            HeldHook::Slot(hook, _) => (hook.original_function().as_ptr() as usize)
+                .to_ne_bytes()
+                .to_vec(),
+        }
+    }
+
+    /// The code the patch jumps to on the way to the detour, when the hook
+    /// placed any.
+    fn trampoline(&self) -> Option<usize> {
+        match self {
+            HeldHook::Detour(hook) => Some(hook.trampoline().as_ptr() as usize),
+            HeldHook::Function(hook) => hook.trampoline().map(|code| code.as_ptr() as usize),
+            HeldHook::Slot(..) => None,
+        }
+    }
+
+    /// Whether the original, when the detour lets a call through, runs with
+    /// nothing of the hook on the stack. A detour that is an address is
+    /// jumped to, and whatever it does is its own.
+    fn is_frameless(&self) -> bool {
+        match self {
+            HeldHook::Detour(_) | HeldHook::Slot(..) => true,
+            HeldHook::Function(hook) => hook.is_frameless(),
+        }
+    }
 }
 
 // A hook is pointers to its patched target and placed code, which any thread
@@ -77,6 +127,7 @@ impl std::ops::Deref for HeldHook {
         match self {
             HeldHook::Detour(hook) => hook,
             HeldHook::Function(hook) => &**hook,
+            HeldHook::Slot(hook, _) => hook,
         }
     }
 }
@@ -86,6 +137,7 @@ impl std::ops::DerefMut for HeldHook {
         match self {
             HeldHook::Detour(hook) => hook,
             HeldHook::Function(hook) => &mut **hook,
+            HeldHook::Slot(hook, _) => hook,
         }
     }
 }
@@ -348,6 +400,9 @@ pub(crate) fn register(registry: &Registry) {
             },
         );
 
+        places::register(m);
+        slots::register(m);
+
         let mut ty = m.ty_named::<XurHook>("Hook");
 
         ty.method("apply", |h: &XurHook| -> Result<(), HookError> {
@@ -379,6 +434,42 @@ pub(crate) fn register(registry: &Registry) {
         ty.method("patch_len", |h: &XurHook| -> Result<usize, HookError> {
             let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
             Ok(guard.patch_len())
+        });
+
+        // What applying the hook writes over the target (the jump), or
+        // into the slot (the pointer).
+        ty.method("patch_bytes", |h: &XurHook| -> Result<Vec<u8>, HookError> {
+            let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
+            Ok(guard.patch_bytes())
+        });
+
+        // What removing the hook writes back: the target's own bytes, or
+        // the pointer the slot held.
+        ty.method(
+            "original_bytes",
+            |h: &XurHook| -> Result<Vec<u8>, HookError> {
+                let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
+                Ok(guard.original_bytes())
+            },
+        );
+
+        // The code the patch jumps to on the way to the detour; None for a
+        // hook that placed none (a slot hook, a detour in reach of the
+        // patch's own jump).
+        ty.method(
+            "trampoline",
+            |h: &XurHook| -> Result<Option<usize>, HookError> {
+                let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
+                Ok(guard.trampoline())
+            },
+        );
+
+        // Whether the original, when the detour lets a call through, runs
+        // with nothing of the hook on the stack: what an exception a
+        // managed original throws needs to reach its caller.
+        ty.method("is_frameless", |h: &XurHook| -> Result<bool, HookError> {
+            let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
+            Ok(guard.is_frameless())
         });
 
         // `guard()`: apply the hook, and remove it when the guard goes away.
@@ -519,5 +610,253 @@ fn main() -> hooking::Hook {{
         // The script's handle going away leaves the hook applied.
         drop(hook);
         assert_eq!(call(black_box(7)), 21);
+    }
+    #[inline(never)]
+    extern "C" fn quartered(value: i64) -> i64 {
+        black_box(value / 4)
+    }
+
+    fn integer(value: &xur_runtime::Value) -> i64 {
+        match value {
+            xur_runtime::Value::Int(integer) => integer.to_i64().unwrap(),
+            other => panic!("{}", other.kind()),
+        }
+    }
+
+    #[test]
+    fn a_hook_gives_the_bytes_it_writes_and_restores_and_says_it_is_frameless() {
+        let target = quartered as *const () as usize;
+        let before = unsafe { std::slice::from_raw_parts(target as *const u8, 5) }.to_vec();
+        let vm = load(&format!(
+            r#"
+use std::stub::hooking;
+
+fn main() -> (i64, i64, i64, bool, bool, bool) {{
+    let hook = hooking::create({target}, |value: i64| None).unwrap();
+    let patch = hook.patch_bytes().unwrap();
+    let original = hook.original_bytes().unwrap();
+    let length = hook.patch_len().unwrap();
+    (
+        patch.len() - length,
+        original.len() - length,
+        original[0],
+        patch[0] != original[0],
+        hook.trampoline().unwrap().is_some(),
+        hook.is_frameless().unwrap(),
+    )
+}}
+"#
+        ));
+        let xur_runtime::Value::Tuple(seen) = run_main(&vm) else {
+            panic!("main returns a tuple");
+        };
+        assert_eq!(integer(&seen[0]), 0);
+        assert_eq!(integer(&seen[1]), 0);
+        assert_eq!(integer(&seen[2]), i64::from(before[0]));
+        assert_eq!(seen[3], xur_runtime::Value::Bool(true));
+        assert_eq!(seen[4], xur_runtime::Value::Bool(true));
+        assert_eq!(seen[5], xur_runtime::Value::Bool(true));
+    }
+
+    /// A function whose code is found by its bytes: it starts with a
+    /// constant no other code holds.
+    #[inline(never)]
+    extern "C" fn marked(value: i64) -> i64 {
+        black_box(value ^ 0x5eed_c0de_1234_5678)
+    }
+
+    /// As `marked`, for the test that hooks it by its offset.
+    #[inline(never)]
+    extern "C" fn marked_by_offset(value: i64) -> i64 {
+        black_box(black_box(value) ^ 0x5eed_c0de_1234_5678)
+    }
+
+    /// Calls `marked` through a `call` of its own, for a pattern to find.
+    #[inline(never)]
+    extern "C" fn calls_marked(value: i64) -> i64 {
+        black_box(marked(black_box(value))) + 1
+    }
+
+    /// The offset of `address` from the base of the test binary.
+    #[cfg(all(unix, any(feature = "hao-runtime", feature = "mono")))]
+    fn offset_in_this_program(address: usize) -> usize {
+        let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is a valid place for the answer.
+        assert_ne!(unsafe { libc::dladdr(address as *const _, &mut info) }, 0);
+        address - info.dli_fbase as usize
+    }
+
+    #[cfg(all(unix, any(feature = "hao-runtime", feature = "mono")))]
+    #[test]
+    fn a_function_is_hooked_by_its_offset_in_its_module() {
+        let offset = offset_in_this_program(marked_by_offset as *const () as usize);
+        let vm = load(&format!(
+            r#"
+use std::stub::hooking;
+
+fn main() -> fn() {{
+    let hook = hooking::at_offset("", {offset})
+        .hook_as::<fn(i64) -> i64>(|value| if value == 7 {{ Some(70) }} else {{ None }})
+        .unwrap();
+    hook.apply().unwrap();
+    || hook.remove().unwrap()
+}}
+"#
+        ));
+        let remove = super::native_hook::test_scripts::callback_from_main(&vm);
+        let call: extern "C" fn(i64) -> i64 = black_box(marked_by_offset);
+        assert_eq!(call(black_box(7)), 70);
+        assert_eq!(call(black_box(1)), 1 ^ 0x5eed_c0de_1234_5678);
+        remove.call(&[]).unwrap();
+        assert_eq!(call(black_box(7)), 7 ^ 0x5eed_c0de_1234_5678);
+    }
+
+    #[test]
+    fn a_pattern_that_matches_nowhere_names_itself_and_its_module() {
+        let vm = load(
+            r#"
+use std::fmt;
+use std::stub::hooking;
+
+fn main() -> str {
+    let nowhere = hooking::at_pattern("", "de ad be ef 00 11 22 33 44 55 66 77 88 99 aa bb cc dd fe ed");
+    match nowhere.offset(4).follow_call().hook(|value: i64| None) {
+        Ok(_) => "hooked",
+        Err(error) => fmt::format("{}", error),
+    }
+}
+"#,
+        );
+        let xur_runtime::Value::Str(error) = run_main(&vm) else {
+            panic!("main returns text");
+        };
+        assert!(error.contains("de ad be ef"), "{error}");
+        assert!(error.contains("the main program"), "{error}");
+        assert!(error.contains("moved by 4, call followed"), "{error}");
+    }
+
+    #[test]
+    fn a_call_found_by_a_pattern_is_followed_to_the_function_it_calls() {
+        // The `call rel32` in `calls_marked` that goes to `marked`, with
+        // enough of the code before it to match nowhere else.
+        let caller = calls_marked as *const () as usize;
+        let callee = marked as *const () as usize;
+        // SAFETY: the function is at least this long: it calls and adds.
+        let code = unsafe { std::slice::from_raw_parts(caller as *const u8, 64) };
+        let call_at = (0..code.len() - 5)
+            .find(|&at| {
+                code[at] == 0xe8 && {
+                    let operand = i32::from_le_bytes(code[at + 1..at + 5].try_into().unwrap());
+                    (caller + at + 5).wrapping_add_signed(operand as isize) == callee
+                }
+            })
+            .expect("calls_marked calls marked");
+        let pattern: Vec<String> = code[..call_at + 1]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .chain((0..4).map(|_| "??".to_owned()))
+            .collect();
+        let (pattern, back) = (pattern.join(" "), call_at);
+        let vm = load(&format!(
+            r#"
+use std::stub::hooking;
+
+fn main() -> hooking::Hook {{
+    let hook = hooking::at_pattern("", "{pattern}")
+        .offset({back}).follow_call()
+        .hook(|value: i64| if value == 9 {{ Some(90) }} else {{ None }})
+        .unwrap();
+    hook.apply().unwrap();
+    hook
+}}
+"#
+        ));
+        let _hook = run_main(&vm);
+        let call: extern "C" fn(i64) -> i64 = black_box(calls_marked);
+        assert_eq!(call(black_box(9)), 91);
+        assert_eq!(call(black_box(2)), (2 ^ 0x5eed_c0de_1234_5678) + 1);
+    }
+
+    #[inline(never)]
+    extern "C" fn plus_one(value: i64) -> i64 {
+        black_box(value + 1)
+    }
+
+    #[inline(never)]
+    extern "C" fn plus_hundred(value: i64) -> i64 {
+        black_box(value + 100)
+    }
+
+    #[test]
+    fn a_slot_hook_swaps_a_table_entry_and_gives_the_pointer_it_held() {
+        // An object that starts with a pointer to its table of functions.
+        let table: &'static mut [usize; 2] =
+            Box::leak(Box::new([0, plus_one as *const () as usize]));
+        let object: &'static mut usize = Box::leak(Box::new(table.as_ptr() as usize));
+        let (object, entry) = (object as *mut usize as usize, &raw const table[1]);
+        let detour = plus_hundred as *const () as usize;
+        let vm = load(&format!(
+            r#"
+use std::stub::hooking;
+
+fn main() -> (i64, bool, i64, bool) {{
+    let hook = hooking::vtable_slot({object}, 1, {detour}).unwrap();
+    hook.apply().unwrap();
+    let applied = hook.is_applied().unwrap();
+    let original = hook.original().unwrap();
+    hook.remove().unwrap();
+    let again = hooking::pointer_slot(hook.target().unwrap(), {detour}).unwrap();
+    again.apply().unwrap();
+    (original, applied, again.target().unwrap(), again.trampoline().unwrap().is_none())
+}}
+"#
+        ));
+        let xur_runtime::Value::Tuple(seen) = run_main(&vm) else {
+            panic!("main returns a tuple");
+        };
+        assert_eq!(integer(&seen[0]) as usize, plus_one as *const () as usize);
+        assert_eq!(seen[1], xur_runtime::Value::Bool(true));
+        assert_eq!(integer(&seen[2]) as usize, entry as usize);
+        assert_eq!(seen[3], xur_runtime::Value::Bool(true));
+        // SAFETY: the entry holds one of the two functions, of this type.
+        let through_the_table: extern "C" fn(i64) -> i64 =
+            unsafe { std::mem::transmute(entry.read_volatile()) };
+        assert_eq!(through_the_table(1), 101);
+    }
+    extern "C" fn no_parent() -> libc::pid_t {
+        -77
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_import_slot_hook_redirects_the_calls_of_the_importing_module_only() {
+        let detour = no_parent as *const () as usize;
+        let vm = load(&format!(
+            r#"
+use std::fmt;
+use std::stub::hooking;
+
+fn main() -> str {{
+    let missing = match hooking::import_slot("", "", "no_such_symbol_is_imported", {detour}) {{
+        Ok(_) => "hooked",
+        Err(error) => fmt::format("{{}}", error),
+    }};
+    let hook = hooking::import_slot("", "", "getppid", {detour}).unwrap();
+    hook.apply().unwrap();
+    missing
+}}
+"#
+        ));
+        let xur_runtime::Value::Str(missing) = run_main(&vm) else {
+            panic!("main returns text");
+        };
+        assert!(
+            missing.contains("no_such_symbol_is_imported") && missing.contains("the main program"),
+            "{missing}"
+        );
+        // The hook stays: nothing else here asks for the parent process.
+        // SAFETY: `getppid` only reads; the call goes through this
+        // program's import of it.
+        assert_eq!(black_box(unsafe { libc::getppid() }), -77);
     }
 }

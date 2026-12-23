@@ -30,6 +30,11 @@
 //   struct_return_override
 //   remove_and_reapply            a removed hook is gone, applied again it runs
 //   raising_callback              a detour that fails runs the original
+//   hook_bytes                    the jump a hook writes, the bytes it puts
+//                                 back, and whether it resumes the original
+//                                 with nothing of itself on the stack
+//   pattern_not_found             a target found by a byte pattern: one that
+//                                 matches nowhere names itself and its module
 
 use std::bytes;
 use std::cell;
@@ -244,6 +249,43 @@ fn remove_and_reapply() -> Result<str> {
     ]))
 }
 
+// What a hook writes over its target and what it puts back. Unapplied, the
+// target still holds its own bytes; a hook that reads the registers, and one
+// of a declared signature with arguments on the stack, both resume the
+// original once the detour has returned.
+fn hook_bytes() -> Result<str> {
+    let hook = hooking::by_name("cos", |x: f64| None)?;
+    let patch = hook.patch_bytes()?;
+    let original = hook.original_bytes()?;
+    let wide = hooking::by_name_as::<fn(*u8, usize, *u8, i32, i32, i32, i32, i32, i32) -> i32>(
+        "snprintf", |out, size, format, a, b, c, d, e, f| None)?;
+    Ok(first([
+        expect(patch.len(), hook.patch_len()?),
+        expect(original.len(), hook.patch_len()?),
+        expect(patch == original, false),
+        expect(hook.trampoline()?.is_some(), true),
+        expect(hook.is_frameless()?, true),
+        expect(wide.is_frameless()?, true),
+    ]))
+}
+
+// A place in a module, found when the hook is made: where a byte pattern
+// matches, moved on by offsets and by following a call.
+fn pattern_not_found() -> Result<str> {
+    let nowhere = hooking::at_pattern("libc.so.6", "de ad be ef 00 11 22 33 44 55 66 77 88 99 aa bb")
+        .offset(9).follow_call();
+    match nowhere.hook(|x: i64| None) {
+        Ok(_) => Ok("a pattern that is nowhere was hooked"),
+        Err(error) => {
+            let said = fmt::format("{}", error);
+            Ok(first([
+                expect(said.contains("de ad be ef"), true),
+                expect(said.contains("libc.so.6"), true),
+            ]))
+        }
+    }
+}
+
 // A detour that raises is logged, and the call runs the original: through a
 // hook that reads the registers, and through one of a declared signature.
 fn raising_callback() -> Result<str> {
@@ -275,6 +317,8 @@ fn main() {
     checks.wait("struct_return_override", "runs by itself");
     checks.wait("remove_and_reapply", "runs by itself");
     checks.wait("raising_callback", "runs by itself");
+    checks.wait("hook_bytes", "runs by itself");
+    checks.wait("pattern_not_found", "runs by itself");
     checks.run_case("pointer_argument_and_return", 10, pointer_argument_and_return);
     checks.run_case("double_passthrough", 10, double_passthrough);
     checks.run_case("double_override", 10, double_override);
@@ -287,5 +331,7 @@ fn main() {
     checks.run_case("struct_return_override", 10, struct_return_override);
     checks.run_case("remove_and_reapply", 10, remove_and_reapply);
     checks.run_case("raising_callback", 10, raising_callback);
+    checks.run_case("hook_bytes", 10, hook_bytes);
+    checks.run_case("pattern_not_found", 10, pattern_not_found);
     checks.summary();
 }

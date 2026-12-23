@@ -98,7 +98,7 @@ XUR_STUB_PATH=/path/to/xur/xur-stub/example/hook_check/native.xur \
     LD_PRELOAD=/path/to/xur/target/debug/libxur_stub.so sleep 5
 ```
 
-Nothing to do: all twelve cases run by themselves in under a second. The host
+Nothing to do: all fourteen cases run by themselves in under a second. The host
 only has to outlive the script, which runs on a thread of the stub's. Two
 `hook callback error: index 3 is out of range` lines are expected: they are
 the `raising_callback` cases. `cargo test -p xur-stub --test hook_check_native`

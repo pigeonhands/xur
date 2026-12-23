@@ -63,8 +63,17 @@ fn main() -> Result<()> {
     let cos_hook = hooking::by_name("cos", half_cos)?;
     cos_hook.apply()?;
     io::println("[hooking] cos(0) = {} (overridden), cos(1) = {}", cos.call(0.0), cos.call(1.0));
+    io::println("[hooking] cos hook: {} bytes of jump over {} of the function's own, frameless: {}",
+        cos_hook.patch_bytes()?.len(), cos_hook.original_bytes()?.len(), cos_hook.is_frameless()?);
     cos_hook.remove()?;
     io::println("[hooking] unhooked: cos(0) = {}", cos.call(0.0));
+
+    // A target found in a module when the hook is made: where a byte pattern
+    // matches. A pattern that is nowhere says so, naming itself.
+    match hooking::at_pattern("libm.so.6", "de ad be ef 00 11 22 33 44 55 66 77").hook(half_cos) {
+        Ok(_) => io::println("[hooking] the pattern matched"),
+        Err(error) => io::println("[hooking] {}", error),
+    }
 
     with_cos_overridden()?;
     io::println("[hooking] guard gone: cos(0) = {}", cos.call(0.0));
@@ -73,6 +82,13 @@ fn main() -> Result<()> {
     //   hooking::create(target_addr, log_getenv)             — hook by address
     //   hooking::in_module("libc.so.6", "getenv", log_getenv) — within a module
     //   hooking::by_name("getenv", detour_addr)              — detour is an address
+    //   hooking::at_pattern("game.so", "48 89 5c 24 ?? e8 ?? ?? ?? ??")
+    //       .offset(5).follow_call().hook(detour)            — the function a call found by its bytes goes to
+    //   hooking::at_offset("game.so", 0x1a2b30)
+    //       .hook_as::<fn(i64, f32) -> f32>(|this, x| None)  — a function at a known offset in a module
+    //   hooking::import_slot("game.so", "", "malloc", detour_addr)
+    //                                                        — the calls one module makes to an import
+    //   hooking::vtable_slot(object_addr, 3, detour_addr)    — an entry of an object's table of functions
     //
     // An applied hook keeps running after its `Hook` value is dropped (like
     // `getenv` here); `hook.remove()?` restores the original code, and

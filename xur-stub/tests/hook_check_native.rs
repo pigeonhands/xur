@@ -65,6 +65,6 @@ fn every_case_of_the_native_hook_check_passes() {
         .iter()
         .filter(|line| line.starts_with("PASS "))
         .count();
-    assert_eq!(passed, 12, "{output}");
+    assert_eq!(passed, 14, "{output}");
     assert!(!output.contains("FAIL "), "{output}");
 }

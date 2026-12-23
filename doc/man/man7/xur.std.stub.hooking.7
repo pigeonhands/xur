@@ -194,6 +194,88 @@ with a declared signature, as for
 .BR in_module() ,
 with a declared signature, as for
 .BR create_as() .
+.TP
+.B at_pattern(module: str, pattern: str) -> Target
+A target found when the hook is made: where
+.I pattern
+matches in the code of the loaded
+.I module
+.RB ( \(dq\(dq
+for the main program). The pattern is hex bytes separated by spaces, with
+.B ??
+for any byte:
+.BR "\(dq48 8b ?? ?? e8\(dq" .
+See TARGET METHODS.
+.TP
+.B at_offset(module: str, offset: i64) -> Target
+A target
+.I offset
+bytes from the base of the loaded
+.I module
+.RB ( \(dq\(dq
+for the main program): a function found once in a disassembler.
+.TP
+.B import_slot(module: str, imported_from: str, symbol: str, detour: i64) -> Result<Hook, HookError>
+A hook on
+.IR module 's
+import of
+.I symbol
+.RB ( \(dq\(dq
+for the main program's), from the module
+.I imported_from
+.RB ( \(dq\(dq
+for whichever provides it). The function's code is left alone: the pointer
+.I module
+calls it through is swapped for
+.IR detour ,
+the address of a function of the same signature. Only calls
+.I module
+makes are redirected.
+.B original()
+is the pointer the import held, to call the real function with.
+.TP
+.B vtable_slot(object: i64, index: i64, detour: i64) -> Result<Hook, HookError>
+A hook on entry
+.I index
+of the table of functions the object at
+.I object
+starts with a pointer to. Every object sharing the table (normally every
+object of its class) is hooked.
+.TP
+.B pointer_slot(slot: i64, detour: i64) -> Result<Hook, HookError>
+A hook on the function pointer stored at the address
+.IR slot :
+an entry of a table whose address the script has.
+.SH TARGET METHODS
+A
+.B Target
+is a place in a module, resolved when a hook is made on it. A failure names
+the module, the pattern or offset, and the moves made from it.
+.TP
+.B offset(bytes: i64) -> Target
+The target moved by
+.I bytes
+(negative to move back): to the start of a function a pattern matched
+inside, or on to an instruction to follow.
+.TP
+.B follow_call() -> Target
+Where the
+.B call
+(or
+.BR jmp )
+with a 32-bit relative operand at the target goes: for a pattern that matches
+a call site, the function called. At most four calls are followed for one
+target.
+.TP
+.B hook(detour: Detour) -> Result<Hook, HookError>
+A hook on the target, as
+.B create()
+makes one on an address.
+.TP
+.B hook_as::<fn(A, ..) -> R>(detour: fn(A, ..) -> Option<R>, conv: CallConv?) -> Result<Hook, HookError>
+A hook on the target for a function of the declared signature, as
+.B create_as()
+makes one.
 .SH HOOK METHODS
 These return a
 .B Result
@@ -247,6 +329,26 @@ Whether the hook is applied right now.
 .TP
 .B patch_len() -> Result<i64, HookError>
 How many bytes of code at the target applying the hook overwrites.
+.TP
+.B patch_bytes() -> Result<bytes, HookError>
+What applying the hook writes: the jump over the start of the target, or for
+a slot hook the pointer put in the slot.
+.TP
+.B original_bytes() -> Result<bytes, HookError>
+What removing the hook writes back: the target's own bytes, as many as the
+patch, or for a slot hook the pointer the slot held.
+.TP
+.B trampoline() -> Result<Option<i64>, HookError>
+The address of the code the patch jumps to on the way to the detour;
+.B None
+for a hook that placed none (a slot hook).
+.TP
+.B is_frameless() -> Result<bool, HookError>
+Whether the original, when the detour lets a call through, runs with nothing
+of the hook on the stack: what an exception thrown by a managed original
+needs to reach its caller (see
+.BR xur.stub (7),
+HOOKS AND EXCEPTIONS). True for every xur function detour on x86\-64.
 .TP
 .B guard() -> Result<HookGuard, HookError>
 Apply the hook and return a

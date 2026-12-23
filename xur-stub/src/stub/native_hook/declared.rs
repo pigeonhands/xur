@@ -17,6 +17,7 @@
 //! one isn't.
 
 use std::ffi::{CStr, c_void};
+use std::ptr::NonNull;
 
 use hooking::native::{CallConv, DataModel, Signature, Type, Value};
 use hooking::{NativeCall, NativeHook, NativeOutcome};
@@ -595,13 +596,15 @@ fn returned(ret: &Param, cx: &dyn ConvertCx, result: XurValue) -> Option<Value> 
     }
 }
 
-/// Where a declared hook goes: an address, or an exported symbol.
+/// Where a declared hook goes: an address, an exported symbol, or a place
+/// found in a module.
 pub(crate) enum DeclaredTarget<'a> {
     Address(*mut u8),
     Symbol {
         module: Option<&'a CStr>,
         symbol: &'a CStr,
     },
+    Place(&'a super::place::Place),
 }
 
 /// An installed hook, by how it reads each call.
@@ -623,6 +626,47 @@ impl InstalledHook {
             InstalledHook::Native(hook) => hook.leak(),
             #[cfg(target_arch = "x86_64")]
             InstalledHook::Registers(hook) => hook.leak(),
+        }
+    }
+}
+
+impl InstalledHook {
+    /// The jump applying the hook writes over the start of the target.
+    pub(crate) fn patch_bytes(&self) -> &[u8] {
+        match self {
+            InstalledHook::Native(hook) => hook.patch_bytes(),
+            #[cfg(target_arch = "x86_64")]
+            InstalledHook::Registers(hook) => hook.patch_bytes(),
+        }
+    }
+
+    /// The target's own bytes, which removing the hook writes back.
+    pub(crate) fn original_bytes(&self) -> &[u8] {
+        match self {
+            InstalledHook::Native(hook) => hook.original_bytes(),
+            #[cfg(target_arch = "x86_64")]
+            InstalledHook::Registers(hook) => hook.original_bytes(),
+        }
+    }
+
+    /// The code the patch jumps to on the way to the detour, when the hook
+    /// placed any.
+    pub(crate) fn trampoline(&self) -> Option<NonNull<c_void>> {
+        match self {
+            InstalledHook::Native(hook) => hook.thunk(),
+            #[cfg(target_arch = "x86_64")]
+            InstalledHook::Registers(hook) => Some(hook.trampoline()),
+        }
+    }
+
+    /// Whether the original, when the detour lets a call through, runs with
+    /// nothing of the hook on the stack.
+    pub(crate) fn is_frameless(&self) -> bool {
+        match self {
+            InstalledHook::Native(hook) => hook.is_frameless(),
+            // It resumes the original by a jump, always.
+            #[cfg(target_arch = "x86_64")]
+            InstalledHook::Registers(_) => true,
         }
     }
 }
@@ -659,10 +703,13 @@ pub(crate) fn install(
     #[cfg(any(feature = "hao-runtime", feature = "mono"))]
     hook.prepare_for_objects()?;
     let builder = match target {
-        DeclaredTarget::Address(address) => hooking::HookBuilder::at(super::code_address(address)?),
-        DeclaredTarget::Symbol { module, symbol } => hooking::HookBuilder::symbol(module, symbol),
-    }
-    .with_writer(super::hook_writer());
+        DeclaredTarget::Address(address) => hooking::HookBuilder::at(super::code_address(address)?)
+            .with_writer(super::hook_writer()),
+        DeclaredTarget::Symbol { module, symbol } => {
+            hooking::HookBuilder::symbol(module, symbol).with_writer(super::hook_writer())
+        }
+        DeclaredTarget::Place(place) => place.builder()?,
+    };
     let ret = match &hook.ret {
         Returned::Declared(ret) => {
             // A function whose arguments and return are all in registers is
