@@ -3,23 +3,15 @@
 mod de;
 mod ser;
 
+use serde::de::DeserializeSeed;
 use xur_runtime::TypeDesc;
 use xur_runtime::registry::RawSig;
 use xur_runtime::{Context, Record, Registry, RunResult, RuntimeError, Value, lock};
 use xur_span::Symbol;
 
-/// A newtype so `serde::Deserialize` and `serde::Serialize` can be
-/// implemented for xur values without orphan issues.
-pub(crate) struct JsonValue(pub Value);
-
-impl JsonValue {
-    /// JSON null, as xur's `None`.
-    fn null() -> Self {
-        // Constructed with a placeholder DefId; the real None ctor is set
-        // by the `parse` function which has access to Context.
-        Self(Value::Unit)
-    }
-}
+/// A newtype so `serde::Serialize` can be implemented for xur values without
+/// orphan issues.
+struct JsonValue(pub Value);
 
 pub(crate) fn register(registry: &Registry) {
     registry
@@ -44,10 +36,16 @@ pub(crate) fn register(registry: &Registry) {
 /// become records, arrays lists, and `null` becomes `None`. For hosts and
 /// other modules (`std::http`) that read JSON.
 pub fn parse_str(cx: &dyn Context, text: &str) -> RunResult<Value> {
-    match serde_json::from_str::<JsonValue>(text) {
-        Ok(JsonValue(value)) => Ok(fixup_nulls(cx, &value)),
-        Err(e) => Err(RuntimeError::new(crate::error_text(e))),
-    }
+    parse_text(cx, text).map_err(|e| RuntimeError::new(crate::error_text(e)))
+}
+
+/// The one value `text` is.
+fn parse_text(cx: &dyn Context, text: &str) -> serde_json::Result<Value> {
+    let null = crate::option(cx, None);
+    let mut deserializer = serde_json::Deserializer::from_str(text);
+    let value = de::AnyValue { null: &null }.deserialize(&mut deserializer)?;
+    deserializer.end()?;
+    Ok(value)
 }
 
 /// A xur value as JSON text, as `std::json::stringify` does: structs and
@@ -72,10 +70,7 @@ fn parse(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     let [Value::Str(text)] = args else {
         return Err(RuntimeError::new("`json::parse` takes a single string"));
     };
-    let res = match serde_json::from_str::<JsonValue>(text) {
-        Ok(JsonValue(value)) => Ok(fixup_nulls(cx, &value)),
-        Err(e) => Err(crate::error_text(e)),
-    };
+    let res = parse_text(cx, text).map_err(crate::error_text);
     Ok(crate::result(cx, res))
 }
 
@@ -192,34 +187,6 @@ fn map_key_name(cx: &mut dyn Context, key: &Value) -> String {
     }
 }
 
-/// The deserializer cannot build `None` ADTs (it doesn't have a Context),
-/// so they are left as `Unit` and fixed up here.
-fn fixup_nulls(cx: &dyn Context, value: &Value) -> Value {
-    match value {
-        Value::Unit => crate::option(cx, None),
-        Value::List(items) => {
-            let items = lock(items);
-            Value::list(items.iter().map(|v| fixup_nulls(cx, v)).collect())
-        }
-        Value::Record(record) => {
-            let fields = record
-                .fields
-                .iter()
-                .map(|(name, v)| (*name, fixup_nulls(cx, v)))
-                .collect();
-            Value::Record(
-                Record {
-                    ty: record.ty,
-                    variant: record.variant,
-                    fields,
-                }
-                .into(),
-            )
-        }
-        other => other.clone(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use xur_runtime::testing::{TestCx, fn_id};
@@ -311,6 +278,33 @@ mod tests {
             panic!("expected None ADT for null, got {x:?}");
         };
         assert_eq!(adt.ctor, cx.lang.none);
+    }
+
+    #[test]
+    fn a_null_anywhere_is_none() {
+        let reg = registry();
+        let mut cx = TestCx::new(&reg, crate::PRELUDE);
+        let none = crate::option(&cx, None);
+        let result = call_parse(&mut cx, "null");
+        assert_eq!(unwrap_ok(&cx, &result), none);
+        let result = call_parse(&mut cx, r#"[null, {"x": [null]}]"#);
+        let Value::List(items) = unwrap_ok(&cx, &result) else {
+            panic!("expected list");
+        };
+        let items = lock(&items);
+        assert_eq!(items[0], none);
+        assert_eq!(field(&items[1], "x"), Value::list(vec![none]));
+    }
+
+    #[test]
+    fn text_after_the_value_is_an_error() {
+        let reg = registry();
+        let mut cx = TestCx::new(&reg, crate::PRELUDE);
+        let result = call_parse(&mut cx, "{} {}");
+        assert_eq!(
+            unwrap_err(&cx, &result),
+            "trailing characters at line 1 column 4"
+        );
     }
 
     #[test]
