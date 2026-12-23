@@ -5,6 +5,8 @@
 mod any;
 mod elf;
 mod pe;
+mod pe_build;
+mod pe_tables;
 
 use facet::{Facet, Shape};
 use pewter::PEFile;
@@ -29,6 +31,9 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
         <PeImage as Facet>::SHAPE,
     ];
     walk::register(registry, re, &roots(), submodule_of, &skip);
+    // The walk has registered the types these add methods to.
+    pe_tables::register_type_methods(&mut re.submodule("pe"));
+    pe_build::register_type_methods(&mut re.submodule("pe"));
 }
 
 /// pewter's shapes to start the walk from: its roots, and types that only
@@ -40,6 +45,19 @@ fn roots() -> Vec<&'static Shape> {
         <pewter::elf::Symbol<'static> as Facet>::SHAPE,
         <pewter::pe::sections::edata::ExportTableDataDirectory as Facet>::SHAPE,
         <pewter::pe::sections::idata::ImportTableDataDirectory as Facet>::SHAPE,
+        <pewter::pe::sections::certificate::CertificateDataDirectory as Facet>::SHAPE,
+        <pewter::pe::sections::cor20::ImageCor20Header as Facet>::SHAPE,
+        <pewter::pe::sections::pdata::ExceptionHandlerDataDirectory as Facet>::SHAPE,
+        <pewter::pe::sections::base_relocation::BaseRelocationDataDitectory as Facet>::SHAPE,
+        <pewter::pe::sections::tls::TlsDirectory as Facet>::SHAPE,
+        <pewter::pe::sections::debug::CodeViewPdb70 as Facet>::SHAPE,
+        <pewter::pe::sections::debug::DebugType as Facet>::SHAPE,
+        <pewter::pe::sections::load_config::LoadConfig as Facet>::SHAPE,
+        <pewter::pe::sections::unwind::UnwindInfo as Facet>::SHAPE,
+        <pewter::pe::symbols::CoffSymbol as Facet>::SHAPE,
+        <pewter::pe::sections::edata::ExportDef as Facet>::SHAPE,
+        <pewter::pe::optional_header::ImageSubsystem as Facet>::SHAPE,
+        <pewter::pe::optional_header::data_directories::SectionName as Facet>::SHAPE,
     ]);
     roots
 }

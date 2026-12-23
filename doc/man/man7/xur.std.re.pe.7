@@ -98,6 +98,27 @@ The names of the DLL characteristics set in
 .IR bits ,
 for example in the optional header's
 .BR dll_characteristics .
+.TP
+.B checksum(data: bytes, checksum_offset: usize) -> u32
+The PE checksum of
+.IR data ,
+skipping the 4\-byte checksum field at
+.IR checksum_offset .
+.B PEFile.checksum()
+computes it for a parsed file.
+.TP
+.B forward_all_exports(exports: list<Export>, module: str) -> (u32, list<ExportDef>)
+Export definitions that forward every one of
+.I exports
+(as
+.B AnyImage.exports
+lists them) to the same symbol in
+.IR module ,
+a module name without its
+.B .dll
+extension, and the ordinal base to give
+.B ImageDef.add_export_table
+with them. Exports keep their ordinals.
 .SH PEFILE METHODS
 .TP
 .B PEFile::open(path: str) -> Result<PEFile, str>
@@ -172,6 +193,150 @@ The CLR runtime header of a .NET assembly, or
 .B None
 for a native file.
 .TP
+.B tls() -> Result<Option<TlsDirectory>, str>
+The TLS directory:
+.BR start_address_of_raw_data ,
+.BR end_address_of_raw_data ,
+.B address_of_index
+and
+.B address_of_callbacks
+(virtual addresses),
+.B size_of_zero_fill
+and
+.BR characteristics .
+.TP
+.B debug_entries() -> Result<list<DebugEntry>, str>
+The entries of the debug directory; empty when the image has none. A
+.B DebugEntry
+has the directory's fields
+.RB ( characteristics ,
+.BR time_date_stamp ,
+.BR major_version ,
+.BR minor_version ,
+.BR debug_type ,
+.BR size_of_data ,
+.BR address_of_raw_data ,
+.BR pointer_to_raw_data )
+and
+.BR data ,
+a copy of the record it points at. Its methods are
+.B is_portable_pdb() -> bool
+and
+.B codeview() -> Option<CodeViewPdb70>
+(the record of a CodeView entry).
+.B debug_type
+is a
+.B DebugType
+.RB ( DebugType::CodeView ,
+.BR DebugType::Repro ,
+\&...), which has
+.B to_u32()
+and
+.BR DebugType::from_u32(value) .
+.TP
+.B codeview() -> Result<Option<CodeViewPdb70>, str>
+The
+.B RSDS
+record naming the image's PDB, if any: its
+.BR path ,
+.B age
+and
+.B guid
+(16 bytes), with
+.B guid_string() -> str
+giving the GUID as debuggers print it.
+.TP
+.B load_config() -> Result<Option<LoadConfig>, str>
+The load config directory:
+.BR size ,
+.BR security_cookie ,
+the SafeSEH table
+.RB ( se_handler_table ,
+.BR se_handler_count )
+and the Control Flow Guard fields
+.RB ( guard_cf_check_function_pointer ,
+.BR guard_cf_dispatch_function_pointer ,
+.BR guard_cf_function_table ,
+.BR guard_cf_function_count ,
+.BR guard_flags ).
+.B guard_cf_stride() -> usize
+is the size of one entry of the guard function table.
+.TP
+.B guard_cf_functions() -> Result<list<u32>, str>
+.TQ
+.B se_handlers() -> Result<list<u32>, str>
+The RVAs in the Control Flow Guard function table (function starts) and in
+the SafeSEH handler table of an x86 image; empty without one.
+.TP
+.B x64_functions() -> Result<list<(X64ExceptionHandlerTable, X64ExceptionHandlerTable)>, str>
+The x64
+.B .pdata
+entries with chained fragments resolved: each pair is the function (the root
+of the chain) and the fragment. An entry has
+.BR begin_address ,
+.B end_address
+and
+.BR unwind_infomation ,
+all RVAs.
+.TP
+.B unwind_info(rva: u32) -> Result<Option<UnwindInfo>, str>
+The
+.B UNWIND_INFO
+at
+.IR rva :
+.BR version ,
+.BR flags ,
+.BR prolog_size ,
+.BR frame_register ,
+.BR frame_offset ,
+.B codes
+(the unwind code slots),
+.B exception_handler
+(an RVA, if any) and
+.B chained
+(the parent entry, if the information is chained).
+.B None
+when
+.I rva
+has no file data.
+.TP
+.B unwind_root(entry: X64ExceptionHandlerTable) -> X64ExceptionHandlerTable
+The function a
+.B .pdata
+entry belongs to: the entry itself, or the root of its chain.
+.TP
+.B coff_symbols() -> Result<list<CoffSymbol>, str>
+The COFF symbols, with long names resolved; empty when the image has none. A
+.B CoffSymbol
+has
+.BR name ,
+.BR value ,
+.BR section_number ,
+.BR symbol_type ,
+.B storage_class
+and
+.BR aux_count ,
+and
+.B is_function() -> bool
+.TP
+.B coff_symbol_rva(symbol: CoffSymbol) -> Option<u32>
+The RVA of a symbol defined in a section.
+.TP
+.B section_name(row: SectionTableRow) -> str
+A section's full name: a
+.B /N
+name is looked up in the COFF string table.
+.TP
+.B data_at_rva(rva: u32) -> Option<bytes>
+The file data mapped from
+.I rva
+to the end of its section.
+.TP
+.B checksum() -> u32
+The checksum the file's bytes give, to compare with the
+.B check_sum
+of the optional header.
+.TP
 .B to_image_def() -> ImageDef
 An editable copy of the file.
 .SH IMAGEDEF METHODS
@@ -180,6 +345,15 @@ An editable copy of the file.
 A new, empty DLL for
 .IR machine :
 PE32+ for a 64\-bit machine, PE32 otherwise.
+.TP
+.B ImageDef::new(machine: ImageFileMachine, characteristics: u16, optional_header: OptionalHeader) -> ImageDef
+A new image with no sections, from an optional header made with
+.B OptionalHeader::new_pe32
+or
+.BR OptionalHeader::new_pe32_plus .
+.I characteristics
+are the COFF header's flags
+.RB ( FileCharacteristics ).
 .TP
 .B ImageDef::open(path: str) -> Result<ImageDef, str>
 Read the PE file at
@@ -249,6 +423,125 @@ by name from
 so the loader loads that DLL too.
 Returns the table's RVA.
 .TP
+.B add_export_table(dll_name: str, ordinal_base: u32, exports: list<ExportDef>) -> Result<u32, str>
+Add an export table named
+.I dll_name
+in a new
+.B .edata
+section and return the table's RVA. Entry
+.I i
+has the ordinal
+.IR ordinal_base " + " i .
+Each entry is made with
+.B ExportDef::rva(name: str, rva: u32)
+(code or data in this image) or
+.B ExportDef::forwarder(name: str, forwarder: str)
+(a symbol of another DLL, as
+.B \(dqOtherDll.Name\(dq
+or
+.BR \(dqOtherDll.#27\(dq );
+.B forward_all_exports
+makes a whole list.
+.TP
+.B file_alignment() -> usize
+.TQ
+.B section_alignment() -> usize
+The alignment of section data in the file and of sections in memory.
+.TP
+.B next_section_rva() -> u32
+The RVA
+.B add_section
+would give the next section.
+.TP
+.B data_at_rva(rva: u32) -> Option<bytes>
+The data from
+.I rva
+to the end of its section.
+.TP
+.B section_at_rva(rva: u32) -> Option<SectionHeap>
+The section that holds
+.IR rva .
+.TP
+.B has_overlapping_sections() -> bool
+Whether two sections cover the same RVA.
+.TP
+.B tls() -> Result<Option<TlsDirectory>, str>
+The TLS directory, as
+.B PEFile.tls
+reads it.
+.TP
+.B data_directory(name: SectionName) -> Option<ImageDataDirectory>
+.TQ
+.B set_data_directory(name: SectionName, virtual_address: u32, size: u32) -> ()
+Read and set one data directory of the optional header.
+.B SectionName
+names the sixteen:
+.BR ExportTable ,
+.BR ImportTable ,
+.BR ResourceTable ,
+.BR ExceptionTable ,
+.BR CertificateTable ,
+.BR BaseRelocationTable ,
+.BR Debug ,
+.BR Architecture ,
+.BR GlobalPtr ,
+.BR TlsTable ,
+.BR LoadConfigTable ,
+.BR BoundImport ,
+.BR Ita ,
+.BR DelayImportDescriptor ,
+.B ClrRuntimeHeader
+and
+.BR Reserved .
+.B data_directory
+is
+.B None
+for one past the header's
+.BR number_of_rva_and_sizes .
+.TP
+.B set_image_base(value: u64) -> ()
+.TQ
+.B set_section_alignment(value: u32) -> ()
+.TQ
+.B set_file_alignment(value: u32) -> ()
+.TQ
+.B set_subsystem(value: ImageSubsystem) -> ()
+.TQ
+.B set_dll_characteristics(bits: u16) -> ()
+.TQ
+.B set_check_sum(value: u32) -> ()
+Set a field of the optional header's Windows\-specific part. A
+.B check_sum
+that is not zero makes
+.B write
+compute the real checksum. The other fields have setters named alike:
+.BR set_major_operating_system_version ,
+.BR set_minor_operating_system_version ,
+.BR set_major_image_version ,
+.BR set_minor_image_version ,
+.BR set_major_subsystem_version ,
+.BR set_minor_subsystem_version ,
+.BR set_win32_version_value ,
+.BR set_size_of_image ,
+.BR set_size_of_headers ,
+.BR set_size_of_stack_reserve ,
+.BR set_size_of_stack_commit ,
+.BR set_size_of_heap_reserve ,
+.BR set_size_of_heap_commit ,
+.B set_loader_flags
+and
+.BR set_number_of_rva_and_sizes .
+.TP
+.B fix_headers() -> Result<(), str>
+Recompute the header sizes, section file offsets and directory count from
+the sections, as
+.B write
+does first.
+.TP
+.B write_no_fix() -> Result<bytes, str>
+The file as the headers stand, with nothing recomputed and no checksum
+written.
+.TP
 .B strip_certificate() -> ()
 Remove the certificate table.
 Any edit invalidates the signature anyway.
@@ -256,6 +549,47 @@ Any edit invalidates the signature anyway.
 .B write() -> Result<bytes, str>
 Serialize the image, recomputing header sizes, section offsets and the
 checksum.
+.SH TYPE METHODS
+.TP
+.B OptionalHeader::new_pe32(subsystem: ImageSubsystem, image_base: u32) -> OptionalHeader
+.TQ
+.B OptionalHeader::new_pe32_plus(subsystem: ImageSubsystem, image_base: u64) -> OptionalHeader
+A PE32 or PE32+ optional header with the usual linker defaults and all 16
+data directories, for
+.BR ImageDef::new .
+.B ImageSubsystem
+is an enum
+.RB ( ImageSubsystem::WindowsGui ,
+.BR ImageSubsystem::WindowsCui ,
+.BR ImageSubsystem::Native ,
+\&...).
+.TP
+.B size() -> usize
+An
+.BR OptionalHeader 's
+size in the file, with its data directories.
+.TP
+.B try_get_data_directory(name: SectionName) -> Option<ImageDataDirectory>
+The data directory
+.I name
+of an
+.BR OptionalHeader ,
+if the header counts that many.
+.TP
+.B is_64_bit() -> bool
+Whether images for an
+.B ImageFileMachine
+use the PE32+ format.
+.TP
+.B to_u16() -> u16
+.TQ
+.B ImageFileMachine::from_u16(value: u16) -> ImageFileMachine
+An
+.B ImageFileMachine
+as the number in the COFF header, and back.
+.TP
+.B ImageFileMachine::from_elf(machine: ElfMachine) -> Option<ImageFileMachine>
+The PE machine for an ELF machine, if there is one.
 .SH EXAMPLES
 List a DLL's sections and their flags:
 .PP

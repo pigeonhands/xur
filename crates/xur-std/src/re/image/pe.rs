@@ -188,6 +188,9 @@ pub(super) fn register(registry: &Registry, pe: &mut ModuleBuilder<'_>) {
             def.write_file().map_err(error_text)
         });
 
+    super::pe_tables::register(pe);
+    super::pe_build::register(pe);
+
     register_flags!(pe, "section_flags", SectionFlags, u32);
     register_flags!(pe, "file_characteristics", ImageFileCharacteristics, u16);
     register_flags!(pe, "dll_characteristics", ImageDllCharacteristics, u16);
