@@ -59,7 +59,9 @@ const TYPE: &str = "ScriptObjects.Ops";
 ///     public static int CallHooked(int x) => Hooked(string.Concat("seen", "-9"), x);
 ///     [NoInlining] public static int Reentered(object o, int x) => x + 1;  // long enough to patch
 ///     public static int CallReentered(int x) => Reentered(string.Concat("seen", "-9"), x);
-///     // As Hooked and CallHooked: Rehooked, HookedWhileCold,
+///     [NoInlining] public static int Resolved(object o, int x) => x + 1;   // long enough to patch
+///     public static int CallResolved(int x) => Resolved(string.Concat("seen", "-9"), x);
+///     // As Hooked and CallHooked: Retried, Rehooked, HookedWhileCold,
 ///     // HookedTwice and Slotted.
 ///     public static object ListOf(object o) => new ArrayList { o, o, null };
 ///     public static double Weight(int x, object o) => o == null ? -1.0 : x + 0.5;
@@ -223,6 +225,8 @@ fn assembly() -> Vec<u8> {
     add_detoured("Detoured", "CallDetoured");
     add_detoured("Hooked", "CallHooked");
     add_detoured("Reentered", "CallReentered");
+    add_detoured("Retried", "CallRetried");
+    add_detoured("Resolved", "CallResolved");
     add_detoured("Rehooked", "CallRehooked");
     add_detoured("HookedWhileCold", "CallHookedWhileCold");
     add_detoured("HookedTwice", "CallHookedTwice");
@@ -1177,6 +1181,73 @@ fn main() -> str {
 "#,
     ));
     assert_eq!(run_main_text(&vm), "42 11");
+}
+
+#[test]
+fn a_hook_can_try_a_call_through_the_pointer_being_tried() {
+    let Some(_runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    let vm = load(&script(
+        r#"
+use std::cell;
+
+fn main() -> str {
+    let outer = ops("CallRetried");
+    // Compiled by a first call, then hooked at its code.
+    outer.call(1);
+    let hooked = ops("Retried").resolve_jit_body().unwrap();
+    let hooked = if hooked.looks_jitted() { hooked } else { hooked.resolve_jit_body().unwrap() };
+    let inner = cell::new(0);
+    hooked.hook(|seen: coreclr::ManagedObject, x: i64| {
+        // Once: the call made here runs this hook again.
+        if x == 41 { inner.set(outer.try_call(10).unwrap()); }
+        None
+    });
+    let result = outer.try_call(41).unwrap();
+    std::fmt::format("{} {}", result, inner.get())
+}
+"#,
+    ));
+    assert_eq!(run_main_text(&vm), "42 11");
+}
+
+#[test]
+fn a_hooked_method_still_resolves_to_its_own_code() {
+    let Some(_runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    // What a script that hooks each new version of a method relies on: were
+    // the hook's own jump followed, its code would look like a new version.
+    let vm = load(&script(
+        r#"
+use std::cell;
+
+fn main() -> str {
+    // Compiled by a first call, then hooked at its code.
+    ops("CallResolved").call(1);
+    let method = ops("Resolved");
+    let calls = cell::new(0);
+    let hooked_at = cell::new(0);
+    let hooks = 0;
+    for _ in 0..5 {
+        let code = method.resolve_jit_body().unwrap();
+        if code.looks_jitted() && code.address() != hooked_at.get() {
+            hooked_at.set(code.address());
+            hooks = hooks + 1;
+            code.hook(|_this| { calls.set(calls.get() + 1); None });
+        }
+    }
+    let result = ops("CallResolved").call(41);
+    std::fmt::format("{} hooks, {} calls, {}", hooks, calls.get(), result)
+}
+"#,
+    ));
+    assert_eq!(run_main_text(&vm), "1 hooks, 1 calls, 42");
 }
 
 #[test]
