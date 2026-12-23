@@ -1,6 +1,6 @@
 //! The Xur language server, run by `xur lsp`.
 //!
-//! The open files are kept in a [`Workspace`], which decides the program
+//! The open files are kept in a `Workspace`, which decides the program
 //! each is analysed in. Analysis runs off the async threads, a short pause
 //! after the last edit; a request waits for the analysis of the text it
 //! was sent against, so its positions mean what the editor meant.

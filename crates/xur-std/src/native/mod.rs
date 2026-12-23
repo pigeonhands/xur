@@ -23,10 +23,10 @@
 //! ```
 //!
 //! A function with no library symbol — a bare code address — is called with
-//! [`at`] (dynamic) or `bind_at::<fn(..) -> ..>` (typed); the caller guarantees
+//! `at` (dynamic) or `bind_at::<fn(..) -> ..>` (typed); the caller guarantees
 //! the address and the declared signature match (see [`builder_at_addr`]).
 //!
-//! A library is opened with [`open`] (and friends). A `Function` is described
+//! A library is opened with `open` (and friends). A [`Func`] is described
 //! either by [`bind`](Lib)'s `fn(..) -> ..` turbofish (each type mapped to a
 //! native type automatically) or with a runtime [builder](Builder) —
 //! `arg`/`ret`/`conv`/`variadic` — then `build`. Each builder step returns a

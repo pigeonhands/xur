@@ -1,15 +1,13 @@
 //! `std::re`: reverse engineering — reading executables, live processes and
 //! machine code.
 //!
-//! Each backing library has its own place: [`pewter`] for files on disk
+//! Each backing library has its own place: `pewter` for files on disk
 //! (`AnyImage` at `std::re`, the `pe` and `elf` submodules), procodile for
-//! running processes ([`proc`], at `std::re::proc`), and iced-x86 for x86
-//! disassembly and assembly ([`asm::x86`]), and hao for .NET assemblies
-//! ([`dotnet`], at `std::re::dotnet`). The generic pieces are the
-//! [`native`] helpers for values that borrow their bytes, and the
-//! bit[`flags`] helper. (The facet-shape registration helper that was here
-//! lives at [`crate::reflect::walk`] — it registers a runtime's reflected
-//! types, which is not reverse engineering.)
+//! running processes (`proc`, at `std::re::proc`), and iced-x86 for x86
+//! disassembly and assembly (`asm::x86`), and hao for .NET assemblies
+//! (`dotnet`, at `std::re::dotnet`). The generic pieces are the
+//! `native` helpers for values that borrow their bytes, and the
+//! `flags` helper for bit flags.
 //!
 //! ```text
 //! let image = std::re::AnyImage::open("game.dll").unwrap();

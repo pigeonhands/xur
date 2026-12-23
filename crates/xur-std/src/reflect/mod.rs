@@ -13,7 +13,7 @@
 //! ```
 //!
 //! `methods` lists a type's own methods, not `to_bytes` and `byte_size`,
-//! which every struct has (see [`layout`]).
+//! which every struct has (see `layout`).
 //!
 //! [`walk`] is the Rust-only counterpart: given a library's facet shapes it
 //! registers each reachable struct and enum as a Xur type in a chosen module
