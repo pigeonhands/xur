@@ -27,6 +27,7 @@ use std::fmt;
 use std::io;
 use std::log;
 use std::re::proc;
+use std::sync;
 use std::thread;
 use std::time;
 
@@ -43,6 +44,10 @@ pub struct Checks {
     name: str
     cases: cell::Cell<[Case]>
     started: time::Instant
+    // One token goes round these: the thread that has taken it is the one
+    // changing `cases`, and gives it back when it is done (see `change`).
+    turn_given: sync::Sender
+    turn_taken: sync::Receiver
 }
 
 pub fn say(line: str) {
@@ -61,7 +66,9 @@ pub fn start(name: str) -> Checks {
         .with_max_level(log::Level::Info).init();
     say(fmt::format("==== hook_check {}: run started {} pid {} ====",
         name, datetime::now().iso(), proc::current_pid()));
-    Checks { name: name, cases: cell::new([]), started: time::now() }
+    let (turn_given, turn_taken) = sync::channel();
+    turn_given.send(0);
+    Checks { name: name, cases: cell::new([]), started: time::now(), turn_given: turn_given, turn_taken: turn_taken }
 }
 
 // Whether the cases that make a hooked method throw are left out. Set
@@ -102,10 +109,39 @@ pub fn first(problems: [str]) -> str {
 impl Checks {
     // Names a case, and what has to happen for it to report.
     pub fn wait(self, name: str, needs: str) {
-        let cases = self.cases.get();
-        cases.push(Case { name: name, state: "WAIT", note: needs });
-        self.cases.set(cases);
+        self.change(|cases| {
+            cases.push(Case { name: name, state: "WAIT", note: needs });
+            Some(cases)
+        });
         say(fmt::format("WAIT {}: {}", name, needs));
+    }
+
+    // Changes the cases, one thread at a time: cases report from the
+    // script's threads, the game's main thread and hooks, and a change is a
+    // read of the list followed by a write of it. `change` gives the new
+    // list, or None to leave it as it is; whether it changed is returned.
+    // Taking the token waits for the thread that has it.
+    fn change(self, change: fn([Case]) -> Option<[Case]>) -> bool {
+        self.turn_taken.recv();
+        let changed = match change(self.cases.get()) {
+            Some(cases) => { self.cases.set(cases); true }
+            None => false
+        };
+        self.turn_given.send(0);
+        changed
+    }
+
+    // Moves the case from one of the states in `from` to `state`; false,
+    // and nothing changed, when it is in none of them.
+    fn move_case(self, name: str, from: [str], state: str, note: Option<str>) -> bool {
+        self.change(|cases| {
+            if !cases.any(|case| case.name == name && from.contains(case.state)) { return None; }
+            Some(cases.map(|case| {
+                if case.name != name { return case; }
+                let kept = match note { Some(note) => note, None => case.note };
+                Case { name: name, state: state, note: kept }
+            }))
+        })
     }
 
     // Whether the case has not reported yet.
@@ -116,12 +152,7 @@ impl Checks {
     // Says the script is in the case now: if the game freezes or dies, the
     // last `RUN` line names where.
     pub fn running(self, name: str) {
-        if !self.cases.get().any(|case| case.name == name && case.state == "WAIT") { return; }
-        let cases = self.cases.get().map(|case| {
-            if case.name == name { Case { name: name, state: "RUN", note: case.note } } else { case }
-        });
-        self.cases.set(cases);
-        say(fmt::format("RUN {}", name));
+        if self.move_case(name, ["WAIT"], "RUN", None) { say(fmt::format("RUN {}", name)); }
     }
 
     // The cases as they stand, for something that shows them: one copy,
@@ -136,11 +167,7 @@ impl Checks {
     // The case's report. Only its first report counts: a hook that runs every
     // frame reports once.
     fn settle(self, name: str, state: str, note: str) {
-        if !self.is_waiting(name) { return; }
-        let cases = self.cases.get().map(|case| {
-            if case.name == name { Case { name: name, state: state, note: note } } else { case }
-        });
-        self.cases.set(cases);
+        if !self.move_case(name, ["WAIT", "RUN"], state, Some(note)) { return; }
         if note == "" {
             say(fmt::format("{} {}", state, name));
         } else {
