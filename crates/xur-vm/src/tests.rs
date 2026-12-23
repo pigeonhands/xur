@@ -40,6 +40,7 @@ mod tuple_ctors;
 mod typed_lets;
 mod typed_lists;
 mod types_and_layout;
+mod unjoined_threads;
 mod use_files;
 mod vm_options;
 

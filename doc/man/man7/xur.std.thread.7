@@ -30,6 +30,33 @@ returned. If
 stopped with a runtime error, so does
 .BR join .
 Joining the same thread twice is a runtime error.
+.SH ERRORS NOBODY JOINS
+A thread that stops with a runtime error, or panics, does not stop the
+program. Its error is raised by
+.BR join() ;
+if nothing can join the thread any more, because every copy of its
+.B JoinHandle
+is gone, it is reported instead, with the script position it was raised at:
+.PP
+.nf
+error in a thread nothing joined: attempt to divide by zero (at main.xur:4:29)
+.fi
+.PP
+The report is made when the thread stops, or when the last handle goes if
+that is later. The handle of a
+.B thread::spawn(...);
+statement, and one kept in a variable that is never used, are gone at once;
+one that is used or kept in a value goes with the function or the value that
+holds it. The report goes to standard error, and in a script the stub runs to
+the stub's log (see
+.BR xur.stub (7)).
+.PP
+A thread that is still running when the program ends, or that was stopped with
+the program, is not reported. An
+.B Err
+that
+.I f
+returns is a result like any other, and is not reported either.
 .SH EXAMPLES
 .nf
 use std::thread;

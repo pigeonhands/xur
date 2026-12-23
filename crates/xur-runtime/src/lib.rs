@@ -121,6 +121,7 @@ mod error;
 pub mod marshal;
 pub mod reflect;
 pub mod registry;
+mod script_thread;
 pub mod signatures;
 mod value;
 
@@ -137,6 +138,7 @@ pub use registry::{
     BuiltinBuilder, Context, ElemHint, ModuleBuilder, NativeFn, RawParam, RawSig, RecordCtor,
     Registry, ReturnHint, Signature, TypeBuilder, XurType,
 };
+pub use script_thread::{ScriptThread, UnjoinedErrorReport};
 pub use value::{
     Adt, BuiltinType, Closure, FloatValue, IntValue, ListData, ListElem, MapKey, NativeObject,
     Range, Record, Value, ValueIter, lock, with_pair,

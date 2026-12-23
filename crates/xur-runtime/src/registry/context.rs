@@ -1,11 +1,9 @@
 //! What a native function can ask of the running program.
 
-use std::thread::JoinHandle;
-
 use xur_resolve::{DefId, RtType};
 
 use crate::convert::ConvertCx;
-use crate::{AdtInfo, RunResult, RuntimeError, Value};
+use crate::{AdtInfo, RunResult, RuntimeError, ScriptThread, Value};
 
 /// What a native function can ask of the running program.
 pub trait Context: ConvertCx {
@@ -29,8 +27,9 @@ pub trait Context: ConvertCx {
     /// Calls a function, closure or constructor value.
     fn call(&mut self, callee: &Value, args: &[Value]) -> RunResult<Value>;
     /// Calls `f`, a function or closure taking no arguments, on a new
-    /// thread; joining the thread gives its result.
-    fn spawn(&mut self, f: Value) -> RunResult<JoinHandle<RunResult<Value>>>;
+    /// thread; joining the thread gives its result. An error the thread ends
+    /// in is reported by the engine if the thread is dropped without a join.
+    fn spawn(&mut self, f: Value) -> RunResult<ScriptThread>;
 
     // Reflection, for `std::reflect`.
 

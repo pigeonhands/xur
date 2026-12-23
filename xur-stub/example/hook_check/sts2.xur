@@ -476,6 +476,7 @@ fn declared_object_hook(rt: coreclr::Runtime) -> Result<str> {
 fn throw_through_hook(checks: report::Checks, case: str, method: coreclr::MethodPtr, target: str, throwing: fn(), install: fn(coreclr::MethodPtr) -> Result<hooking::Hook>, also: fn() -> str) {
     if !checks.is_waiting(case) { return; }
     checks.running(case);
+    report::expect_error(case, fmt::format("{} throws, called without a hook and then with one", target));
     let stage = cell::new("calling");
     thread::spawn(|| { throwing(); stage.set("returned"); });
     time::sleep(time::from_secs(1));

@@ -44,6 +44,13 @@
 //! from another thread. Either way the program ends with a
 //! [`RuntimeError`] whose [`kind`](RuntimeError::kind) says why.
 //!
+//! # Threads
+//!
+//! `std::thread::spawn` starts a thread with an interpreter of its own. The
+//! error it ends in is raised by `join`; one that nothing joins is written
+//! to the program's standard error, or given to the host's sink (see
+//! [`Vm::set_unjoined_thread_errors`]).
+//!
 //! # Growing a program
 //!
 //! `std::import` loads a module while the program runs, and
@@ -68,6 +75,7 @@ mod options;
 mod records;
 mod reflect;
 mod repr;
+mod thread_errors;
 mod types;
 mod world;
 
@@ -97,6 +105,7 @@ pub use jit_inspect::JitVerdict;
 #[cfg(feature = "jit")]
 pub use jit_mode::JitMode;
 pub use options::{VmError, VmOptions};
+pub use thread_errors::UnjoinedThreadErrorSink;
 
 /// Re-exported so callers of [`SharedHandle::callee_param_types`] can name the
 /// parameter types without depending on `xur-bytecode` directly.
@@ -141,7 +150,9 @@ struct Shared {
     stdout: Mutex<Box<dyn Write + Send>>,
     /// Where `eprint` writes: the process's stderr unless redirected with
     /// [`Vm::set_stderr`].
-    stderr: Mutex<Box<dyn Write + Send>>,
+    stderr: thread_errors::SharedStderr,
+    /// Where the error of a thread nothing joined goes.
+    unjoined_thread_errors: Arc<thread_errors::UnjoinedThreadErrors>,
     /// Diagnostics for modules imported while running.
     diags: Mutex<Vec<Diag>>,
     /// Whether to record where an error passed through `?`, shown if it
@@ -241,6 +252,7 @@ impl Vm {
             };
             (never, auto_off)
         };
+        let stderr = Arc::new(Mutex::new(options.stderr));
         let shared = Shared {
             world: world::WorldLock::new(program),
             registry,
@@ -250,7 +262,10 @@ impl Vm {
             ctor_facts: ctor_facts::CtorFactsTable::default(),
             decorated: Mutex::new(HashMap::new()),
             stdout: Mutex::new(options.stdout),
-            stderr: Mutex::new(options.stderr),
+            unjoined_thread_errors: Arc::new(thread_errors::UnjoinedThreadErrors::new(Arc::clone(
+                &stderr,
+            ))),
+            stderr,
             diags: Mutex::new(Vec::new()),
             tracing: AtomicBool::new(options.tracing),
             max_call_depth: options.max_call_depth,
@@ -288,6 +303,26 @@ impl Vm {
     /// Turns `?` error tracing on or off. It is on by default.
     pub fn set_tracing(&self, on: bool) {
         self.shared.tracing.store(on, Ordering::Relaxed);
+    }
+
+    /// Gives the errors of script threads that nothing joined to `sink`,
+    /// instead of writing them to the program's standard error.
+    ///
+    /// A thread's error is its joiner's. It is reported once nothing can
+    /// join the thread any more: when it fails, if its `JoinHandle` is gone
+    /// by then, and otherwise when the last handle goes. A thread stopped
+    /// by an [`interrupt_handle`](Self::interrupt_handle) or the
+    /// instruction budget is not reported. `sink` runs on whichever thread
+    /// that is, and must not run code in this `Vm`.
+    ///
+    /// ```
+    /// # use xur_vm::Vm;
+    /// fn log_thread_errors(vm: &Vm) {
+    ///     vm.set_unjoined_thread_errors(Box::new(|error| eprintln!("script: {error}")));
+    /// }
+    /// ```
+    pub fn set_unjoined_thread_errors(&self, sink: UnjoinedThreadErrorSink) {
+        self.shared.unjoined_thread_errors.set_sink(sink);
     }
 
     /// Installs a sink notified with a [`xur_jit::JitEvent`] each time the JIT

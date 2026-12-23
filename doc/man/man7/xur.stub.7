@@ -171,6 +171,14 @@ Each line also goes to standard error with a
 prefix. Rust panics inside the stub are logged with their location and
 a backtrace.
 .PP
+An error that has no caller to go to is logged as an
+.B error:
+line: a hook callback's, a queued callback's, and that of a thread a script
+started and nothing joins (a
+.B thread error
+with its script position; see
+.BR xur.std.thread (7)).
+.PP
 On Unix the stub also installs a handler for
 .BR SIGSEGV ,
 .B SIGBUS

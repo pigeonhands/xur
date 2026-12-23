@@ -62,7 +62,7 @@ impl fmt::Debug for XurCallback {
 
 /// `error` with its script location and `?`-trace notes, as
 /// `message (at main.xur:42:9)` followed by one indented line per note.
-fn describe_error(cx: &dyn ConvertCx, error: &RuntimeError) -> String {
+pub fn describe_error(cx: &dyn ConvertCx, error: &RuntimeError) -> String {
     let mut text = error.message().to_owned();
     if let Some(span) = error.span() {
         let location = cx.describe_span(span);

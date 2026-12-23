@@ -21,6 +21,19 @@ pub(super) fn reached_unreachable() -> RuntimeError {
     RuntimeError::new("reached code that should be unreachable")
 }
 
+/// Whether no instruction of `function` reads `reg`, and nothing else does
+/// when it returns, as with a closure's captured variables.
+fn is_never_read(function: &Function, reg: Reg) -> bool {
+    reg.0 >= function.captures
+        && function.blocks.iter().all(|block| {
+            !block.term.operands().contains(&reg)
+                && block
+                    .insts
+                    .iter()
+                    .all(|inst| !inst.kind.operands().contains(&reg))
+        })
+}
+
 impl Interp<'_> {
     pub(super) fn run_frame(&mut self, frame: &mut Frame<'_>) -> RunResult<Value> {
         let function = frame.function;
@@ -241,8 +254,17 @@ impl Interp<'_> {
                 let callee = frame.get(*callee).clone();
                 let args = frame.values(args);
                 let type_args = resolve_type_args(frame, type_args);
+                self.thread_started_at = None;
                 let value = self.call_value(&callee, &args, type_args, span)?;
-                frame.set(*dst, value);
+                // The handle of a thread nothing will join is let go of at
+                // once, and not when the function returns (`main` may never
+                // do so): the thread's error is reported from then on.
+                if self.thread_started_at == Some(self.depth) && is_never_read(frame.function, *dst)
+                {
+                    frame.set(*dst, Value::Unit);
+                } else {
+                    frame.set(*dst, value);
+                }
             }
             InstKind::TyParamCall {
                 dst,

@@ -309,8 +309,8 @@ of
 takes the hook off the method and
 .B apply()
 puts it back, and a handle that is dropped leaves the hook on. A hook that can't
-be installed raises, and is also logged with its method: a raise that ends a
-thread of the script's is shown nowhere else. The callback's declared parameters are
+be installed raises, and is also logged with its method, whatever
+becomes of the raise. The callback's declared parameters are
 marshalled from the call's arguments by their Xur types: an
 .B f32
 or

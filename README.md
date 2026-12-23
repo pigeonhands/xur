@@ -313,6 +313,9 @@ let (sender, receiver) = std::sync::channel();
 std::thread::spawn(|| sender.send(6 * 7).unwrap());
 io::println("{}", receiver.recv().unwrap()); // 42
 
+// `join` raises the thread's error; one nothing joins goes to stderr.
+let answer = std::thread::spawn(|| 6 * 7).join();
+
 let listener = std::net::TcpListener::bind("127.0.0.1:7878").unwrap();
 let (client, peer) = listener.accept().unwrap();
 client.write(client.read_line().unwrap()).unwrap();

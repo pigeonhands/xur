@@ -19,7 +19,7 @@ use crate::RuntimeError;
 use crate::Value;
 use crate::convert::{self, ConvertCx};
 
-pub use callback::{XurCallback, XurFn};
+pub use callback::{XurCallback, XurFn, describe_error};
 pub use dynamic::{Describe, Dyn, desc};
 pub use nested::Nested;
 pub use rest::Rest;

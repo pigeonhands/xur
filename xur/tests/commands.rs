@@ -28,6 +28,23 @@ fn run_starts_at_the_entry_function_named() {
 }
 
 #[test]
+fn run_prints_the_error_of_a_thread_nothing_joins() {
+    let dir = TempDir::new("run-thread-error");
+    let program = "\
+fn main() {
+    std::thread::spawn(|| 1 / 0);
+    std::thread::sleep(1000);
+}
+";
+    let output = xur(&dir.0, &["run", "-"], program);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stderr(&output),
+        "error in a thread nothing joined: attempt to divide by zero (at <stdin>:2:27)\n"
+    );
+}
+
+#[test]
 fn run_checked_can_be_strict() {
     let dir = TempDir::new("run-strict");
     let program = "fn main() { let mixed = [1, \"a\"]; }\n";

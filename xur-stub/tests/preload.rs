@@ -1,8 +1,9 @@
 //! The stub's constructor, in a host the library is preloaded into.
 #![cfg(all(target_os = "linux", feature = "init"))]
 
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// The stub's shared library, in the build's profile directory: the nearest
 /// directory above this test's binary that holds it.
@@ -62,4 +63,45 @@ fn the_stub_does_nothing_in_a_listed_program() {
     assert!(!starts_in("launcher", Some("other, Launcher")));
     assert!(starts_in("crashpad_handler", Some("launcher")));
     assert!(starts_in("crashpad_handler", Some("")));
+}
+
+/// A script's thread that nothing joins, in a script that never returns.
+#[test]
+fn the_error_of_a_thread_nothing_joins_is_logged() {
+    let script = std::env::temp_dir().join(format!("thread-error-{}.xur", std::process::id()));
+    std::fs::write(
+        &script,
+        "use std::thread;\n\
+         fn stub_main() {\n    \
+             thread::spawn(|| [1][5]);\n    \
+             loop { thread::sleep(10); }\n\
+         }\n",
+    )
+    .unwrap();
+    let mut host = Command::new("sleep")
+        .arg("30")
+        .env("LD_PRELOAD", stub_library())
+        .env(xur_stub::SCRIPT_PATH_VARIABLE, &script)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = Vec::new();
+    for line in BufReader::new(host.stderr.take().unwrap()).lines() {
+        said.push(line.unwrap());
+        if said.last().is_some_and(|line| line.contains("error:")) {
+            break;
+        }
+    }
+    host.kill().unwrap();
+    host.wait().unwrap();
+    std::fs::remove_file(&script).unwrap();
+    let last = said.last().map_or("", String::as_str);
+    assert!(
+        last.starts_with("[xur-stub] error: thread error: "),
+        "{said:#?}"
+    );
+    assert!(
+        last.ends_with(&format!("(at {}:3:22)", script.display())),
+        "{said:#?}"
+    );
 }

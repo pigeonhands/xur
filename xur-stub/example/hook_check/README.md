@@ -68,7 +68,7 @@ every run with a line giving the time and the process id:
 The same lines go to the game's standard error. The stub's own log,
 `/tmp/xur-stub.log`, is shared by everything the stub is loaded into and is
 emptied each time it loads: it holds compile errors, errors a hook callback
-raised, and the crash report if the game died. Read it before starting
+or a thread nothing joined raised, and the crash report if the game died. Read it before starting
 anything else with the stub. Some cases make an error on purpose, and a line
 `[hook_check] <case>: expected, and provoked by the case, are the errors
 that follow: ...` comes before it.

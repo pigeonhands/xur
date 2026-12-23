@@ -122,7 +122,7 @@ impl Context for TestCx<'_> {
         }
     }
 
-    fn spawn(&mut self, _f: Value) -> RunResult<std::thread::JoinHandle<RunResult<Value>>> {
+    fn spawn(&mut self, _f: Value) -> RunResult<crate::ScriptThread> {
         Err(RuntimeError::new("cannot spawn threads in tests"))
     }
 

@@ -26,8 +26,8 @@
 //!
 //! [`LOG_FILE_PATH`] (`/tmp/xur-stub.log`) is emptied when the stub loads and then gets a line
 //! for each step (scripts compiled, started, their errors), each also written
-//! to stderr. An error that has no caller to return to (a hook's or a queued
-//! callback's) is written there too, and is a `tracing` error event for a
+//! to stderr. An error that has no caller to return to (a hook's, a queued
+//! callback's, a script thread's that nothing joined) is written there too, and is a `tracing` error event for a
 //! subscriber the script installed. A Rust panic is logged with its location
 //! and a backtrace.
 //!
@@ -100,10 +100,9 @@ fn log(msg: std::fmt::Arguments<'_>) {
     }
 }
 
-/// Reports an error nothing can return to its caller (a hook's or a queued
-/// callback's): a line in the stub log, which needs no set-up to be seen, and
+/// Reports an error nothing can return to its caller (a hook's, a queued
+/// callback's, a script thread's that nothing joined): a line in the stub log, which needs no set-up to be seen, and
 /// a `tracing` error event for a subscriber the script installed.
-#[cfg_attr(not(feature = "hooking"), allow(dead_code))]
 pub(crate) fn log_error(msg: std::fmt::Arguments<'_>) {
     log(format_args!("error: {msg}"));
     tracing::error!("{msg}");
@@ -273,6 +272,9 @@ fn compile_script(path: &Path) -> Result<Vm, String> {
     }
 
     let vm = Vm::new(program, registry, Box::new(io::stderr()));
+    vm.set_unjoined_thread_errors(Box::new(|error| {
+        log_error(format_args!("thread error: {error}"));
+    }));
     jit_events::install(&vm, path);
     Ok(vm)
 }

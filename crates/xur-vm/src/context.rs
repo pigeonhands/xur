@@ -2,13 +2,14 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::thread::{self, JoinHandle};
 
 use xur_bytecode::Function;
 use xur_resolve::{DefId, LangItems};
 use xur_runtime::convert::ConvertCx;
+use xur_runtime::marshal::describe_error;
 use xur_runtime::{
-    AdtInfo, Context, FnInfo, Registry, RunResult, RuntimeError, TypeRef, Value, lock,
+    AdtInfo, Context, FnInfo, Registry, RunResult, RuntimeError, RuntimeErrorKind, ScriptThread,
+    TypeRef, UnjoinedErrorReport, Value, lock,
 };
 use xur_span::{Span, Symbol};
 
@@ -69,18 +70,32 @@ impl Context for Interp<'_> {
     }
 
     /// Runs `f` on a new thread, with its own interpreter over the shared
-    /// program.
-    fn spawn(&mut self, f: Value) -> RunResult<JoinHandle<RunResult<Value>>> {
+    /// program. An error nothing joins it for goes to the VM's
+    /// [`UnjoinedThreadErrors`](crate::thread_errors::UnjoinedThreadErrors).
+    fn spawn(&mut self, f: Value) -> RunResult<ScriptThread> {
         let shared = Arc::clone(self.shared);
         let module = self.module;
-        thread::Builder::new()
-            .stack_size(crate::THREAD_STACK_SIZE)
-            .spawn(move || {
-                let mut interp = Interp::new(&shared);
-                interp.module = module;
-                interp.call_value(&f, &[], Vec::new(), Span::default())
-            })
-            .map_err(|error| RuntimeError::new(format!("couldn't spawn a thread: {error}")))
+        let run = move || {
+            let mut interp = Interp::new(&shared);
+            interp.module = module;
+            interp.call_value(&f, &[], Vec::new(), Span::default())
+        };
+        let shared = Arc::clone(self.shared);
+        let prepare_report = move |error: &RuntimeError| -> Option<UnjoinedErrorReport> {
+            // The program was stopped from outside, and this thread with it.
+            if error.kind() == RuntimeErrorKind::Interrupted {
+                return None;
+            }
+            // The report may be made as the program is torn down, so it
+            // holds the text and not the program.
+            let described = describe_error(&*shared, error);
+            let errors = Arc::clone(&shared.unjoined_thread_errors);
+            Some(Box::new(move || errors.report(&described)))
+        };
+        let thread = ScriptThread::start(crate::THREAD_STACK_SIZE, run, prepare_report)
+            .map_err(|error| RuntimeError::new(format!("couldn't spawn a thread: {error}")))?;
+        self.thread_started_at = Some(self.depth);
+        Ok(thread)
     }
 
     fn print(&mut self, text: &str) -> RunResult<()> {

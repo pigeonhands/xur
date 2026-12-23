@@ -97,6 +97,11 @@ pub(crate) struct Interp<'s> {
     pub(crate) module: Option<ModuleIdx>,
     /// The type arguments of the native function being called.
     pub(crate) native_type_args: Vec<TypeRef>,
+    /// The call depth a native function last started a thread at, for the
+    /// instruction that called it: whether the thread's handle is used is
+    /// seen there. A call further out has another depth, and its result is
+    /// not the handle.
+    pub(crate) thread_started_at: Option<usize>,
     /// How many calls are running, counting those of the interpreters this
     /// one is nested in through native callbacks.
     pub(crate) depth: usize,
@@ -282,6 +287,7 @@ impl<'s> Interp<'s> {
             shared,
             module: None,
             native_type_args: Vec::new(),
+            thread_started_at: None,
             depth: inherited_depth(),
             max_call_depth: shared.max_call_depth,
             interrupted: limits.interrupted(),

@@ -117,9 +117,9 @@ fn hook_as<P: MethodPointer>(
     .map_err(|why| Error::Clr(format!("hook failed: {why}")))
 }
 
-/// As [`try_install_hook`]. A failure is logged as well as raised: a raise
-/// that ends a script's thread is shown to nobody, and a hook that is not
-/// there looks like one that is never called.
+/// As [`try_install_hook`]. A failure is logged as well as raised: whatever
+/// becomes of the raise, the log says which method has no hook, which looks
+/// like one that is never called.
 fn install_hook<P: MethodPointer>(
     cx: &mut dyn Context,
     args: &[Value],
