@@ -44,7 +44,7 @@ Attach to the game's CoreCLR, where
 .I major
 is the game's .NET major version (e.g. 9). Blocks until the game has
 initialised the CLR (immediately if it already has), then starts the
-SceneTree pump if
+per-frame pump if
 .B hook_scene_tree()
 asked for it. Returns the
 .B coreclr::Runtime
@@ -52,15 +52,17 @@ for finding and calling managed methods.
 .SS Frame lifecycle
 .TP
 .B hook_scene_tree() -> ()
-Ask for a per-frame pump on GodotSharp's
-.BR SceneTree ,
-which works for any Godot .NET game. Call it from
+Ask for a per-frame pump that works for any Godot .NET game: on
+GodotSharp's
+.BR ScriptManagerBridge.FrameCallback ,
+which the engine calls once a frame, from the first frame on. Call it from
 .B ctor()
 so the GodotSharp assembly can be rewritten as it loads; if it was
-already loaded (e.g. the stub was injected), the pump falls back to
-patching native code when
+already loaded (e.g. the stub was injected), or on Windows, the method's
+compiled code is hooked once
 .B init()
-attaches.
+has attached. The pump is logged when it is asked for, when the hook goes
+in and when it runs its first frame. Only on x86_64.
 .TP
 .B intercept_process(assembly: str, type_name: str, method: str) -> ()
 Pump from a specific game method instead: rewrite

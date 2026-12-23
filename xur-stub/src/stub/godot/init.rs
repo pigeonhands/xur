@@ -30,9 +30,7 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
             hao_godot::set_runtime(rt.clone()).ok();
 
             #[cfg(target_arch = "x86_64")]
-            if let Err(e) = hao_godot::lifecycle::ensure_scene_tree_pump(&rt) {
-                tracing::debug!("scene tree pump deferred (IL rewrite pending): {e}");
-            }
+            super::frame_pump::ensure(&rt);
 
             // The per-frame pump reaches its callbacks through a P/Invoke,
             // so they run in preemptive mode and their managed calls catch

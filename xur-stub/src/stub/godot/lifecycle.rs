@@ -6,8 +6,8 @@ use xur_runtime::{RuntimeError, Value};
 
 pub(super) fn register(m: &mut ModuleBuilder<'_>) {
     m.function("hook_scene_tree", || {
-        let lib = super::detect_lib_name();
-        hao_godot::lifecycle::hook_scene_tree(&lib);
+        #[cfg(target_arch = "x86_64")]
+        super::frame_pump::request();
     });
 
     m.named_function(
@@ -16,6 +16,7 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
         |assembly: String, type_name: String, method: String| {
             #[cfg(all(unix, target_arch = "x86_64"))]
             {
+                super::frame_pump::note_the_first_frame();
                 let lib = super::detect_lib_name();
                 hao_godot::lifecycle::intercept_process(&assembly, &type_name, &method, &lib);
             }
