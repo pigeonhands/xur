@@ -154,6 +154,14 @@ pub(crate) struct Interp<'s> {
     /// [`closure_jit`]).
     #[cfg(feature = "jit")]
     closure_jit: std::collections::HashMap<usize, closure_jit::ClosureDecision>,
+    /// How many more times this interpreter goes round loops before it
+    /// counts them towards the function that is looping (see [`loop_jit`]).
+    #[cfg(feature = "jit")]
+    loop_rounds_left: u64,
+    /// The rounds counted towards each function so far, by the address of
+    /// its code (see [`loop_jit`]).
+    #[cfg(feature = "jit")]
+    loop_rounds: std::collections::HashMap<usize, u64>,
     /// What `receiver.method()` resolved to, by receiver type and name.
     pub(crate) method_cache: MethodCache,
     /// Native functions already fetched from the registry, by id.
@@ -291,6 +299,10 @@ impl<'s> Interp<'s> {
             jit_counts: std::collections::HashMap::new(),
             #[cfg(feature = "jit")]
             closure_jit: learnt.closure_jit,
+            #[cfg(feature = "jit")]
+            loop_rounds_left: loop_jit::ROUNDS_PER_COUNT,
+            #[cfg(feature = "jit")]
+            loop_rounds: std::collections::HashMap::new(),
             method_cache: learnt.method_cache,
             native_fns: learnt.native_fns,
         }

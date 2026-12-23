@@ -136,3 +136,41 @@ fn a_loop_in_a_closure_is_not_counted() {
     );
     assert!(events.is_empty(), "{events:?}");
 }
+
+const SHORT_LOOPS_OVER_FIVE_CALLS: &str = r#"
+    fn work(n: i64) -> i64 {
+        let sum = 0;
+        let i = 0;
+        while i < n { sum = sum + i; i = i + 1; }
+        sum
+    }
+    fn main() {
+        std::io::println("{}", work(2000) + work(2000) + work(2000) + work(2000) + work(2000));
+    }"#;
+
+differential!(
+    the_rounds_of_a_function_s_loops_add_up_over_its_calls,
+    ["work"],
+    "9995000\n",
+    SHORT_LOOPS_OVER_FIVE_CALLS
+);
+
+#[test]
+fn rounds_are_counted_towards_the_function_that_loops() {
+    // `main` calls `inner` from a loop of its own, but nearly every round
+    // is one of `inner`'s loop: `inner` is what gets hot.
+    let events = events_of(
+        r#"
+    fn inner(n: i64) -> i64 {
+        let i = 0;
+        while i < n { i = i + 1; }
+        i
+    }
+    fn main() {
+        let total = 0;
+        for k in 0..8 { total = total + inner(2000); }
+        std::io::println("{}", total);
+    }"#,
+    );
+    assert_eq!(events, ["inner compiled"]);
+}

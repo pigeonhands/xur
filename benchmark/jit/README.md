@@ -250,7 +250,7 @@ carries the same trace as one from the interpreter. These are coverage wins
 ## Adaptive auto-JIT
 
 A function with no `#[jit]` attribute is now **auto-compiled once it gets hot**
-(called past a threshold, or one call going round its loops often enough, which
+(called past a threshold, or its loops going round often enough, which
 the next call then gains from), so hot code speeds up without annotating every
 function; `#[jit(always)]` still forces compilation up front, `#[jit(never)]`
 opts out. This only happens in a `jit`-enabled build, and `XUR_JIT=off` turns
