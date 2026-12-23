@@ -36,6 +36,12 @@ Build `xur` with the `jit` feature and run them:
 - `index_{jit,interp}.xur` — the same shape but reading list elements by index
   (each an `Index` dispatched to the VM, operands marshalled as trampoline
   cells).
+- `setfield_{jit,interp}.xur` — a loop assigning two fields of a local struct
+  (each a `SetField` dispatched to the VM, which writes the field in place).
+- `strlit_{jit,interp}.xur` — a loop evaluating a string literal each
+  iteration (the value shares the literal's text).
+- `byteslit_{jit,interp}.xur` — a loop evaluating a 64-byte `b"..."` literal
+  each iteration (a new buffer each time, copied from the literal's bytes).
 
 Both halves of each pair print the same result; only the time differs.
 
@@ -118,8 +124,8 @@ the interpreter's exact `` expected `T`, found N `` raise when it doesn't fit
 (the check runs in `i128` so it is exact even at the `u64`/`i64` boundary). As
 `cast` shows (~14×), a narrow-int loop is now fully native. Int↔float `as`
 (which xur raises on — it is not a numeric converter) still falls back to the
-interpreter, and a typed binding (`let x: u8 = …`) that isn't written with `as`
-can still bail.
+interpreter. An integer literal takes the type a binding declares for it
+(`let x: u8 = 5`), so a loop over such a variable is native too.
 
 **Method calls on heap receivers** (strings, lists, structs — `s.len()`,
 `s.contains(t)`, …) and non-inlined numeric methods (`n.min(m)`, `n.pow(k)`)
