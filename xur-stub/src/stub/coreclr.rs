@@ -8,9 +8,9 @@
 //!
 //! A `ManagedObject` is a GC handle, not an address: the object stays alive
 //! for as long as a script holds the value, and the value keeps naming it
-//! wherever the collector moves it. The backend-agnostic machinery (the
-//! shared `RUNTIME` handle, the handles, argument marshalling, calls,
-//! managed-string decode) lives in [`super::managed`]; this module owns the
+//! wherever the collector moves it. The backend-agnostic machinery (a
+//! script's object, argument marshalling, calls, managed-string decode)
+//! lives in [`super::managed`]; this module owns the
 //! CoreCLR-named types and wires their methods to those helpers.
 //!
 //! ```text
@@ -35,22 +35,19 @@
 //! method.hook(|this: coreclr::ManagedObject| { seen.set(this); None });
 //! ```
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use facet::Facet;
+use hao_runtime::{ObjectHandle, SharedObjectHandle};
 
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{Registry, XurStr};
 
 use super::managed::object::ObjectValue;
-use super::managed::rooted::Rooted;
 use super::managed::{self, Error, PtrVal, method_ptr::MethodPointer};
 use super::native_hook;
 #[cfg(target_arch = "x86_64")]
 use super::native_hook::applied;
-
-// Re-exported for `godot::init`, which attaches CoreCLR and returns the handle.
-pub(crate) use super::managed::RUNTIME;
 
 // ---------------------------------------------------------------------------
 // Opaque wrappers (CoreCLR-named; logic delegates to `managed`)
@@ -118,9 +115,9 @@ impl MethodPointer for MethodPtr {
 /// How a method of the attached runtime enters a hook's detour: a CoreCLR
 /// method is JIT-compiled code that jumps to the detour in cooperative mode.
 pub(crate) fn entered_from_a_method() -> native_hook::EnteredFrom {
-    match RUNTIME.get().map(hao_runtime::Runtime::backend) {
-        Some(hao_runtime::Backend::CoreClr) => native_hook::EnteredFrom::CoreClrManaged,
-        Some(hao_runtime::Backend::Mono) | None => native_hook::EnteredFrom::Native,
+    match managed::runtime().map(hao_runtime::Runtime::backend) {
+        Ok(hao_runtime::Backend::CoreClr) => native_hook::EnteredFrom::CoreClrManaged,
+        Ok(hao_runtime::Backend::Mono) | Err(_) => native_hook::EnteredFrom::Native,
     }
 }
 
@@ -140,11 +137,11 @@ managed::object::object_value! {
 /// the captured one. Shared by the hook (for the life of the process) and
 /// the script's `CapturedRef` values.
 #[derive(Default)]
-pub(crate) struct CapturedObject(Mutex<Option<Arc<Rooted>>>);
+pub(crate) struct CapturedObject(Mutex<Option<SharedObjectHandle>>);
 
 impl CapturedObject {
     /// The captured object, `None` before the method's first call.
-    pub(crate) fn get(&self) -> Option<Arc<Rooted>> {
+    pub(crate) fn get(&self) -> Option<SharedObjectHandle> {
         xur_runtime::lock(&self.0).clone()
     }
 
@@ -158,13 +155,13 @@ impl CapturedObject {
     pub(crate) unsafe fn capture(&self, address: usize) -> Result<(), Error> {
         // No call into the runtime is made with the slot locked.
         if let Some(captured) = self.get()
-            && captured.address()? == address
+            && captured.target_address()? == address
         {
             return Ok(());
         }
-        // SAFETY: the caller's contract is `from_address`'s.
-        let rooted = unsafe { Rooted::from_address(address) }?;
-        *xur_runtime::lock(&self.0) = rooted;
+        // SAFETY: the caller's contract is `from_object_address`'s.
+        let handle = unsafe { ObjectHandle::from_object_address(managed::runtime()?, address) }?;
+        *xur_runtime::lock(&self.0) = managed::object::shared(handle);
         Ok(())
     }
 }
@@ -196,16 +193,13 @@ pub(crate) fn register(registry: &Registry) {
 
         // The CoreCLR the process's embedder registered as its shared
         // runtime, for a host that is not one of the engines with a module
-        // of its own. A runtime attached earlier stays the one in use.
+        // of its own.
         m.named_function("attach", &[], || -> Result<CoreClrRuntime, Error> {
-            if RUNTIME.get().is_none() {
-                let runtime = hao_runtime::runtime().map_err(Error::from)?;
-                if runtime.backend() != hao_runtime::Backend::CoreClr {
-                    return Err(Error::Clr(
-                        "the process's shared runtime is not a CoreCLR".to_owned(),
-                    ));
-                }
-                RUNTIME.set(runtime.clone()).ok();
+            let runtime = hao_runtime::runtime().map_err(Error::from)?;
+            if runtime.backend() != hao_runtime::Backend::CoreClr {
+                return Err(Error::Clr(
+                    "the process's shared runtime is not a CoreCLR".to_owned(),
+                ));
             }
             Ok(CoreClrRuntime)
         });
@@ -217,7 +211,7 @@ pub(crate) fn register(registry: &Registry) {
             "load_library",
             &["name", "bytes"],
             |name: String, bytes: Vec<u8>| -> Result<(), Error> {
-                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+                let rt = managed::runtime()?;
                 rt.load_assembly_bytes(&name, &bytes).map_err(Error::from)
             },
         );
@@ -240,7 +234,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
          type_name: XurStr,
          method: XurStr|
          -> Result<MethodPtr, Error> {
-            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let rt = managed::runtime()?;
             rt.method_pointer_from_loaded(&assembly, &type_name, &method)
                 .or_else(|_| rt.method_pointer(&assembly, &type_name, &method))
                 .map(|ptr| MethodPtr::resolved(ptr as usize, &assembly, &type_name, &method, None))
@@ -256,7 +250,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
          method: XurStr,
          param_count: i64|
          -> Result<MethodPtr, Error> {
-            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let rt = managed::runtime()?;
             let pc = i32::try_from(param_count)
                 .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
             rt.find_method_from_loaded(&assembly, &type_name, &method, pc)
@@ -291,7 +285,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
          param_count: i64,
          first_param: XurStr|
          -> Result<MethodPtr, Error> {
-            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let rt = managed::runtime()?;
             let pc = i32::try_from(param_count)
                 .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
             rt.find_method_from_loaded_typed(&assembly, &type_name, &method, pc, &first_param)
@@ -318,7 +312,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
          method: XurStr,
          param_types: Vec<String>|
          -> Result<MethodPtr, Error> {
-            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let rt = managed::runtime()?;
             let params: Vec<&str> = param_types.iter().map(String::as_str).collect();
             rt.find_method_from_loaded_sig(&assembly, &type_name, &method, &params)
                 .map(|ptr| {
@@ -337,7 +331,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
     .method(
         "dotnet_major",
         |_this: &CoreClrRuntime| -> Result<Option<i64>, Error> {
-            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let rt = managed::runtime()?;
             Ok(rt.dotnet_major().map(i64::from))
         },
     )
@@ -353,7 +347,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
          type_name: XurStr,
          field: XurStr|
          -> Result<i64, Error> {
-            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let rt = managed::runtime()?;
             rt.field_offset(&assembly, &type_name, &field)
                 .map(|off| off as i64)
                 .map_err(Error::from)
@@ -363,7 +357,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
         "load_assembly",
         &["path"],
         |_this: &CoreClrRuntime, path: XurStr| -> Result<(), Error> {
-            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let rt = managed::runtime()?;
             rt.load_assembly(&*path).map_err(Error::from)
         },
     )
@@ -371,7 +365,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
         "type_names",
         &["assembly"],
         |_this: &CoreClrRuntime, assembly: XurStr| -> Result<Vec<String>, Error> {
-            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let rt = managed::runtime()?;
             rt.type_names(&assembly).map_err(Error::from)
         },
     )
@@ -382,7 +376,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
          assembly: XurStr,
          type_name: XurStr|
          -> Result<Vec<String>, Error> {
-            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let rt = managed::runtime()?;
             rt.method_names(&assembly, &type_name).map_err(Error::from)
         },
     );
@@ -516,6 +510,6 @@ fn register_managed_object(m: &mut ModuleBuilder<'_>) {
 fn register_captured_ref(m: &mut ModuleBuilder<'_>) {
     m.ty::<CapturedRef>()
         .method("get", |c: &CapturedRef| -> ManagedObject {
-            ManagedObject::from_rooted(c.0.get())
+            ManagedObject::from_handle(c.0.get())
         });
 }

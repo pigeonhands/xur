@@ -22,18 +22,16 @@
 //!   the method's name, and it enters the hooked code again: the hook lets
 //!   that one entry [through](pass_through) to the method.
 
-use std::sync::Arc;
-
 use hao_runtime::{
     Backend, CaughtException, HandleCallArgument, HandleCallArgumentKind, HandleCallOutcome,
     HandleCallResult, HandleCallResultKind, MAX_HANDLE_CALL_ARGUMENTS, ObjectHandle, Runtime,
+    SharedObjectHandle,
 };
 use hooking::native::{Type, Value};
 use xur_runtime::Value as XurValue;
 use xur_runtime::convert::{ConvertCx, into_value};
 
 use super::object::ObjectValue;
-use super::rooted::Rooted;
 use crate::stub::native_hook::declared::{Conversion, Param, int_value};
 use crate::stub::native_hook::metadata::ManagedMethod;
 use crate::stub::native_hook::{rethrow, value_types};
@@ -123,7 +121,7 @@ pub(crate) fn route(
     params: &[Param],
     ret: &Param,
 ) -> Route {
-    let Some(runtime) = super::RUNTIME.get() else {
+    let Ok(runtime) = super::runtime() else {
         return Route::Refused("no managed runtime is attached".to_owned());
     };
     let why = match HandleCall::new(params, ret) {
@@ -256,13 +254,11 @@ impl HandleCall {
         natives: &[Value],
         ret: &Param,
     ) -> Result<Ended, String> {
-        let runtime = super::RUNTIME
-            .get()
-            .ok_or("no managed runtime is attached")?;
+        let runtime = super::runtime().map_err(|error| error.to_string())?;
         // SAFETY: 0 is the handle for `null`, which owns nothing.
         let null = unsafe { ObjectHandle::from_raw(runtime, 0) };
         // What the arguments below refer to, kept until the call is over.
-        let objects: Vec<Option<Arc<Rooted>>> = values.iter().map(rooted).collect();
+        let objects: Vec<Option<SharedObjectHandle>> = values.iter().map(handle_of).collect();
         let copies: Vec<[u64; 2]> = natives.iter().map(two_integers).collect();
         let mut arguments = Vec::with_capacity(MAX_HANDLE_CALL_ARGUMENTS);
         for (index, (passed, native)) in self.passed.iter().zip(natives).enumerate() {
@@ -274,9 +270,7 @@ impl HandleCall {
                     arguments.push(HandleCallArgument::Float64(*value));
                 }
                 (Passed::Object, _) => arguments.push(HandleCallArgument::Handle(
-                    objects[index]
-                        .as_ref()
-                        .map_or(&null, |rooted| rooted.handle()),
+                    objects[index].as_ref().map_or(&null, |object| &**object),
                 )),
                 (Passed::TwoIntegers, _) => arguments.extend(
                     copies[index]
@@ -313,7 +307,7 @@ impl HandleCall {
             HandleCallResult::Float32(value) => Returned::Native(Value::F32(value)),
             HandleCallResult::Float64(value) => Returned::Native(Value::F64(value)),
             HandleCallResult::Handle(handle) => {
-                Returned::Object(object(cx, runtime, Rooted::from_handle(handle))?)
+                Returned::Object(object(cx, runtime, super::object::shared(handle))?)
             }
         }))
     }
@@ -333,7 +327,7 @@ impl Route {
         natives: &[Value],
         ret: &Param,
     ) -> Result<Ended, String> {
-        super::release::free_pending_here();
+        hao_runtime::free_pending_handles();
         match self {
             Route::Caught(call) => call.call(cx, code, values, natives, ret),
             #[cfg(feature = "mono")]
@@ -348,21 +342,21 @@ impl Route {
 
 /// The handle of a frontend's object value: `None` for a null object, and
 /// for a value that is none.
-fn rooted(value: &XurValue) -> Option<Arc<Rooted>> {
+fn handle_of(value: &XurValue) -> Option<SharedObjectHandle> {
     let XurValue::Native(native) = value else {
         return None;
     };
     #[cfg(feature = "hao-runtime")]
-    if let Some(rooted) =
-        native.with(|object: &crate::stub::coreclr::ManagedObject| object.rooted().cloned())
+    if let Some(handle) =
+        native.with(|object: &crate::stub::coreclr::ManagedObject| object.handle().cloned())
     {
-        return rooted;
+        return handle;
     }
     #[cfg(feature = "mono")]
-    if let Some(rooted) =
-        native.with(|object: &crate::stub::mono::MonoObject| object.rooted().cloned())
+    if let Some(handle) =
+        native.with(|object: &crate::stub::mono::MonoObject| object.handle().cloned())
     {
-        return rooted;
+        return handle;
     }
     None
 }
@@ -370,19 +364,19 @@ fn rooted(value: &XurValue) -> Option<Arc<Rooted>> {
 #[cfg(not(all(feature = "hao-runtime", feature = "mono")))]
 const NO_OBJECTS: &str = "this build has no objects of the attached runtime";
 
-/// `rooted` as the object of `runtime`'s frontend.
+/// The object in `handle` as one of `runtime`'s frontend.
 fn object(
     cx: &dyn ConvertCx,
     runtime: &Runtime,
-    rooted: Option<Arc<Rooted>>,
+    handle: Option<SharedObjectHandle>,
 ) -> Result<XurValue, String> {
     let value = match runtime.backend() {
         #[cfg(feature = "hao-runtime")]
         Backend::CoreClr => {
-            into_value(cx, crate::stub::coreclr::ManagedObject::from_rooted(rooted))
+            into_value(cx, crate::stub::coreclr::ManagedObject::from_handle(handle))
         }
         #[cfg(feature = "mono")]
-        Backend::Mono => into_value(cx, crate::stub::mono::MonoObject::from_rooted(rooted)),
+        Backend::Mono => into_value(cx, crate::stub::mono::MonoObject::from_handle(handle)),
         #[cfg(not(feature = "hao-runtime"))]
         Backend::CoreClr => return Err(NO_OBJECTS.to_owned()),
         #[cfg(not(feature = "mono"))]

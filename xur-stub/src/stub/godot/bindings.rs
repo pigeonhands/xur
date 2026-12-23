@@ -54,7 +54,7 @@ macro_rules! display_object {
     ($($t:ident),*) => {$(
         impl std::fmt::Display for $t {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                managed::object::show(f, stringify!($t), self.0.rooted())
+                managed::object::show(f, stringify!($t), self.0.handle())
             }
         }
     )*};

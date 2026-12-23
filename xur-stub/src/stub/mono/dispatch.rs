@@ -55,10 +55,10 @@ fn dispatch(callback: XurFn<fn()>) -> Raise<()> {
         .into()
 }
 
-/// Queues `job` for the next `drain`, once the script has started queueing
-/// work of its own (which is when it also drains); `false` before that.
-pub(super) fn queue_on_main_thread(job: Box<dyn FnOnce() + Send>) -> bool {
-    QUEUE.queue(job).is_ok()
+/// The queue `drain` runs, which takes work once the script has started
+/// queueing some of its own (which is when it also drains).
+pub(super) fn queue() -> &'static MainThreadQueue {
+    &QUEUE
 }
 
 /// Runs everything queued so far on the calling thread. A callback that

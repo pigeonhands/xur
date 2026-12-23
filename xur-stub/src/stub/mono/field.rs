@@ -193,14 +193,14 @@ impl Field {
 
     /// Read the field, as the Xur value matching its width.
     fn read_value(&self) -> Result<Value, Error> {
-        managed::object::read(&self.object, |base| {
+        managed::object::at_its_address(&self.object, |base| {
             read_kind(base.wrapping_add_signed(self.offset as isize), self.kind)
         })
     }
 
     /// Write `value` to the field, coercing it to the field's width.
     fn write_value(&self, value: &Value) -> Result<(), Error> {
-        managed::object::write(&self.object, |base| {
+        managed::object::at_its_address(&self.object, |base| {
             write_kind(
                 base.wrapping_add_signed(self.offset as isize),
                 self.kind,

@@ -3,7 +3,6 @@
 //! collections, in calls, reads, hooks and after its last copy is dropped.
 //! Every test passes without running anything where .NET is not installed.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use hao::{
@@ -22,10 +21,9 @@ use hao::{
         signature::{MethodSig, TypeSig},
     },
 };
-use hao_runtime::Runtime;
+use hao_runtime::{Runtime, free_pending_handles};
 use xur_runtime::Value;
 
-use super::release;
 use crate::stub::native_hook::test_scripts::{callback_from_main, load, run_main, run_main_text};
 
 const ASSEMBLY: &str = "ScriptObjects";
@@ -432,21 +430,10 @@ pub(super) fn runtime() -> Option<&'static Runtime> {
         runtime.load_assembly_bytes(ASSEMBLY, &assembly()).unwrap();
         // What `coreclr::attach()` attaches to.
         assert!(hao_runtime::set_runtime(runtime).is_ok());
-        release::free_on(|job| {
-            let taking = TAKING_JOBS.load(Ordering::Acquire);
-            if taking {
-                JOBS.lock().unwrap().push(job);
-            }
-            taking
-        });
         true
     });
     started.then(|| hao_runtime::runtime().unwrap())
 }
-
-/// The jobs the stand-in main thread's queue took, while it is taking any.
-static JOBS: Mutex<Vec<Box<dyn FnOnce() + Send>>> = Mutex::new(Vec::new());
-static TAKING_JOBS: AtomicBool = AtomicBool::new(false);
 
 /// One test at a time collects, counts the handles waiting to be freed and
 /// calls through the hook.
@@ -591,7 +578,7 @@ fn main() -> fn(i64) -> coreclr::ManagedObject {
     let from_address = callback_from_main(&vm);
     let text = entry(runtime, "Text");
     // Compiled before the region: no helper is built while it is open.
-    release::free_pending();
+    free_pending_handles();
     let warm = from_address.call(&[Value::int(0)]).unwrap();
     drop(warm);
     // The bare address of a fresh string only this thread holds, inside a
@@ -790,9 +777,6 @@ fn a_dropped_object_is_freed_later_and_not_by_the_thread_that_dropped_it() {
         return;
     };
     let _guard = one_at_a_time();
-    release::free_pending();
-    assert_eq!(release::pending(), 0);
-
     let vm = load(&script(
         r#"
 fn main() -> coreclr::ManagedObject {
@@ -800,17 +784,18 @@ fn main() -> coreclr::ManagedObject {
 }
 "#,
     ));
-    let object = run_main(&vm);
-    let second = object.clone();
+    let (object, other) = (run_main(&vm), run_main(&vm));
+    free_pending_handles();
     // A copy dropped while another lives frees nothing.
-    drop(second);
-    assert_eq!(release::pending(), 0);
+    drop(object.clone());
+    assert_eq!(free_pending_handles(), 0);
     // The last copy goes on a thread the runtime has never seen: the drop
     // makes no call into the runtime, and the handle waits.
     std::thread::spawn(move || drop(object)).join().unwrap();
-    assert_eq!(release::pending(), 1);
+    assert_eq!(free_pending_handles(), 1);
 
-    // The next operation that calls the runtime anyway frees it.
+    // The next operation that calls the runtime anyway frees it: what waits
+    // afterwards is what that script dropped itself.
     let vm = load(&script(
         r#"
 fn main() -> str {
@@ -819,41 +804,11 @@ fn main() -> str {
 "#,
     ));
     assert_eq!(run_main_text(&vm), "item-7");
-    // That script's own objects were dropped after its last call.
-    assert!(release::pending() <= 2, "{}", release::pending());
-    assert!(release::free_pending() <= 2);
-    assert_eq!(release::pending(), 0);
+    let its_own = free_pending_handles();
+    drop(other);
+    assert_eq!(run_main_text(&vm), "item-7");
+    assert_eq!(free_pending_handles(), its_own);
     collect(runtime);
-}
-
-#[test]
-fn a_main_thread_queue_frees_dropped_objects_when_it_runs() {
-    let Some(_runtime) = runtime() else {
-        eprintln!("skipping: .NET is not installed");
-        return;
-    };
-    let _guard = one_at_a_time();
-    release::free_pending();
-    TAKING_JOBS.store(true, Ordering::Release);
-    let vm = load(&script(
-        r#"
-fn main() -> (coreclr::ManagedObject, coreclr::ManagedObject) {
-    (ops("Text").call_ptr(), ops("Text").call_ptr())
-}
-"#,
-    ));
-    let objects = run_main(&vm);
-    let before = release::pending();
-    std::thread::spawn(move || drop(objects)).join().unwrap();
-    assert_eq!(release::pending(), before + 2);
-    // One job is queued for the whole list, and a call made meanwhile
-    // leaves the list to it.
-    assert_eq!(JOBS.lock().unwrap().len(), 1);
-    assert_eq!(release::free_pending_here(), 0);
-    let job = JOBS.lock().unwrap().pop().unwrap();
-    TAKING_JOBS.store(false, Ordering::Release);
-    job();
-    assert_eq!(release::pending(), 0);
 }
 
 #[test]
@@ -1096,9 +1051,9 @@ fn main() -> fn(i64) -> i64 {
     ));
     let call = callback_from_main(&vm);
     let pending_after = |which: i64| {
-        release::free_pending();
+        free_pending_handles();
         call.call(&[Value::int(which)]).unwrap();
-        release::pending()
+        free_pending_handles()
     };
     // The one string made for the argument waits to be freed.
     assert_eq!(pending_after(0), 1);
@@ -1106,7 +1061,6 @@ fn main() -> fn(i64) -> i64 {
     assert_eq!(pending_after(1), 3);
     // A string the script made once and keeps costs a call nothing.
     assert_eq!(pending_after(2), 0);
-    release::free_pending();
 }
 
 #[test]
@@ -1350,27 +1304,4 @@ fn main() -> str {
 "#,
     ));
     assert_eq!(run_main_text(&vm), "item-7");
-}
-
-#[test]
-fn an_object_is_held_in_place_while_a_call_takes_its_address() {
-    let Some(runtime) = runtime() else {
-        eprintln!("skipping: .NET is not installed");
-        return;
-    };
-    let _guard = one_at_a_time();
-    // SAFETY: `string Text()` is static.
-    let text = unsafe { runtime.call_returning_handle(entry(runtime, "Text"), &[]) }.unwrap();
-    let text = super::rooted::Rooted::from_handle(text).unwrap();
-    let length = super::access::with_address(&text, |address| {
-        let before = address;
-        collect(runtime);
-        assert_eq!(text.address().unwrap(), before);
-        // SAFETY: `int Length(string)` is static, and the string is at
-        // `address` until this closure returns.
-        unsafe { runtime.try_call_integers(entry(runtime, "Length"), &[address as u64]) }
-            .map_err(super::Error::from)
-    })
-    .unwrap();
-    assert_eq!(length as i32, 6);
 }

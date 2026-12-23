@@ -114,11 +114,11 @@ fn integer_bytes(ty: &Type, slot: u64) -> Option<([u8; 8], usize)> {
 /// and then `last`, reading its result as `result_kind`.
 ///
 /// # Safety
-/// `runtime` is Mono, and the caller runs [`with_addresses_held`]; each
+/// `runtime` is Mono, and the caller runs [`with_objects_held`]; each
 /// object slot is the address of a live object, read since that began; and
 /// the script vouches that the arguments are the method's.
 ///
-/// [`with_addresses_held`]: super::held_addresses::with_addresses_held
+/// [`with_objects_held`]: Runtime::with_objects_held
 pub(super) unsafe fn invoke(
     runtime: &Runtime,
     method: &ManagedMethod,

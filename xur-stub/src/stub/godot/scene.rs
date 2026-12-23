@@ -10,8 +10,7 @@ use xur_runtime::registry::ModuleBuilder;
 
 use super::GodotError;
 use crate::stub::coreclr::ManagedObject;
-use crate::stub::managed::object::ObjectValue;
-use crate::stub::managed::rooted::Rooted;
+use crate::stub::managed::object::{self, ObjectValue};
 
 fn failed(error: hao_runtime::Error) -> GodotError {
     GodotError::Failed(error.to_string())
@@ -32,8 +31,8 @@ fn object_from(
         // arguments and returning an object, checked when it was resolved.
         unsafe { runtime.call_on_handle_returning_handle(pointer, receiver, arguments) }
     })
-    .map(Rooted::from_handle)?
-    .map(|rooted| ManagedObject::from_rooted(Some(rooted)))
+    .map(object::shared)?
+    .map(|node| ManagedObject::from_handle(Some(node)))
     .ok_or(GodotError::NullPointer)
 }
 
@@ -45,7 +44,7 @@ fn with_handle<T>(
 ) -> Result<T, GodotError> {
     // SAFETY: 0 is the handle for `null`, which owns nothing.
     let null = unsafe { ObjectHandle::from_raw(runtime, 0) };
-    let handle = node.rooted().map_or(&null, |rooted| rooted.handle());
+    let handle = node.handle().map_or(&null, |node| &**node);
     call(handle).map_err(failed)
 }
 
@@ -54,8 +53,8 @@ fn scene_tree(runtime: &Runtime) -> Result<ManagedObject, GodotError> {
     let get_main_loop = engine::GET_MAIN_LOOP.resolve(runtime).map_err(failed)?;
     // SAFETY: `MainLoop Engine.GetMainLoop()` is static and takes nothing.
     let tree = unsafe { runtime.call_returning_handle(get_main_loop, &[]) }.map_err(failed)?;
-    Rooted::from_handle(tree)
-        .map(|rooted| ManagedObject::from_rooted(Some(rooted)))
+    object::shared(tree)
+        .map(|tree| ManagedObject::from_handle(Some(tree)))
         .ok_or(GodotError::NullPointer)
 }
 

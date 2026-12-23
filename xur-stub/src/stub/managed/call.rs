@@ -23,17 +23,13 @@
 //! A result that is an object comes back rooted in a handle, and a string
 //! as a copy, both made before the thread leaves managed code.
 
-use std::sync::Arc;
-
 use hao_runtime::{
     Backend, HandleCallArgument, HandleCallArgumentKind, HandleCallResult, HandleCallResultKind,
-    ObjectHandle, Runtime,
+    ObjectHandle, Runtime, SharedObjectHandle, free_pending_handles,
 };
 use xur_runtime::{RuntimeError, Value};
 
-use super::object::ObjectValue;
-use super::rooted::Rooted;
-use super::{RUNTIME, release};
+use super::object::{self, ObjectValue};
 use crate::stub::native_hook::metadata::ManagedMethod;
 
 /// One argument of a call, marshalled from a script value.
@@ -42,7 +38,7 @@ enum Argument {
     /// 64-bit slot.
     Integer(u64),
     /// An object, read out of its handle when the call is made.
-    Object(Arc<Rooted>),
+    Object(SharedObjectHandle),
 }
 
 /// A call's arguments, marshalled from script values, in order.
@@ -108,9 +104,7 @@ fn runtime() -> Result<&'static Runtime, RuntimeError> {
     if !cfg!(target_arch = "x86_64") {
         return Err(RuntimeError::new("calls are only supported on x86_64"));
     }
-    RUNTIME
-        .get()
-        .ok_or_else(|| RuntimeError::new("managed runtime not initialized"))
+    super::runtime().map_err(|error| RuntimeError::new(error.to_string()))
 }
 
 /// Whether the failure is of the call with handles itself, reported before
@@ -150,7 +144,7 @@ impl Arguments {
                         continue;
                     }
                     let object = native
-                        .with(|object: &O| object.rooted().cloned())
+                        .with(|object: &O| object.handle().cloned())
                         .ok_or_else(|| {
                             RuntimeError::new(
                                 "call arg: a native value that is not a managed object",
@@ -161,9 +155,10 @@ impl Arguments {
                 // The string made here is freed once the call has dropped
                 // these arguments.
                 Value::Str(text) => {
-                    let string = super::string::rooted_string(text)
+                    let string = super::runtime()
+                        .and_then(|runtime| Ok(runtime.new_string_handle(text)?))
                         .map_err(|error| RuntimeError::new(format!("call arg: {error}")))?;
-                    arguments.push_object(index, Some(string));
+                    arguments.push_object(index, object::shared(string));
                 }
                 // No other kind of value has an integer slot.
                 _ => {
@@ -207,14 +202,14 @@ impl Arguments {
             TrailingFloat::Float32(value) => LastFloat::Float32(value),
             TrailingFloat::Float64(value) => LastFloat::Float64(value),
         };
-        let called = super::held_addresses::with_addresses_held(runtime, || {
+        let called = runtime.with_objects_held(|| {
             let slots = self
                 .arguments
                 .iter()
                 .map(|argument| match argument {
                     Argument::Integer(slot) => Ok(Slot::Integer(*slot)),
-                    Argument::Object(rooted) => rooted
-                        .address()
+                    Argument::Object(object) => object
+                        .target_address()
                         .map(Slot::Object)
                         .map_err(|error| RuntimeError::new(format!("call arg: {error}"))),
                 })
@@ -233,10 +228,10 @@ impl Arguments {
 
     /// Adds the object argument at `index` of the script's values (`None`
     /// for a null object).
-    fn push_object(&mut self, index: usize, object: Option<Arc<Rooted>>) {
+    fn push_object(&mut self, index: usize, object: Option<SharedObjectHandle>) {
         self.receiver_first |= index == 0;
         self.arguments.push(match object {
-            Some(rooted) => Argument::Object(rooted),
+            Some(object) => Argument::Object(object),
             None => Argument::Integer(0),
         });
     }
@@ -294,7 +289,7 @@ impl Arguments {
         result_kind: HandleCallResultKind,
     ) -> Result<HandleCallResult, CallError> {
         let runtime = runtime()?;
-        release::free_pending_here();
+        free_pending_handles();
         #[cfg(feature = "mono")]
         // SAFETY: the caller's contract.
         if let Some(result) = unsafe { self.call_through_invoke(runtime, trailing, result_kind) } {
@@ -325,7 +320,7 @@ impl Arguments {
         let null = unsafe { ObjectHandle::from_raw(runtime, 0) };
         if fixed_helper_takes_it {
             let receiver = match self.arguments.first() {
-                Some(Argument::Object(rooted)) => rooted.handle(),
+                Some(Argument::Object(object)) => &**object,
                 Some(Argument::Integer(_)) | None => &null,
             };
             let rest = self.integers_after_the_first();
@@ -359,7 +354,7 @@ impl Arguments {
             .iter()
             .map(|argument| match argument {
                 Argument::Integer(slot) => HandleCallArgument::Integer(*slot),
-                Argument::Object(rooted) => HandleCallArgument::Handle(rooted.handle()),
+                Argument::Object(object) => HandleCallArgument::Handle(object),
             })
             .collect();
         match trailing {
@@ -431,14 +426,13 @@ impl Arguments {
                 .enumerate()
                 .skip(index)
                 .find_map(|(position, argument)| match argument {
-                    Argument::Object(rooted) => Some((position, rooted)),
+                    Argument::Object(object) => Some((position, object)),
                     Argument::Integer(_) => None,
                 });
-        let Some((position, rooted)) = next_object else {
+        let Some((position, object)) = next_object else {
             return call(slots);
         };
-        rooted
-            .handle()
+        object
             .with_pinned_address(|address| {
                 hao_runtime::memory::check_readable(address, 8)
                     .map_err(|error| RuntimeError::new(format!("call arg: {error}")))?;
@@ -516,11 +510,14 @@ impl Arguments {
 
     /// Calls the method at `pointer`, which returns an object, and roots
     /// the result (`None` for `null`).
-    pub(crate) fn call_object(&self, pointer: usize) -> Result<Option<Arc<Rooted>>, CallError> {
+    pub(crate) fn call_object(
+        &self,
+        pointer: usize,
+    ) -> Result<Option<SharedObjectHandle>, CallError> {
         // SAFETY: as for `call_integer`, for a method returning an object
         // reference.
         match unsafe { self.call(pointer, TrailingFloat::None, HandleCallResultKind::Handle) }? {
-            HandleCallResult::Handle(handle) => Ok(Rooted::from_handle(handle)),
+            HandleCallResult::Handle(handle) => Ok(object::shared(handle)),
             other => Err(unexpected(&other).into()),
         }
     }

@@ -252,9 +252,8 @@ fn this_games() -> &'static Mutex<Metadata> {
 
 /// Whether the attached runtime is Mono.
 pub(crate) fn is_on_mono() -> bool {
-    crate::stub::managed::RUNTIME
-        .get()
-        .is_some_and(|runtime| runtime.backend() == hao_runtime::Backend::Mono)
+    crate::stub::managed::runtime()
+        .is_ok_and(|runtime| runtime.backend() == hao_runtime::Backend::Mono)
 }
 
 /// [`Metadata::native_signature`] from this game's assemblies, loaded once

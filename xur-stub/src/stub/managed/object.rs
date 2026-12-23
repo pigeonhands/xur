@@ -1,24 +1,32 @@
 //! The managed-object script type both managed frontends register
 //! (`coreclr::ManagedObject`, `mono::Object`): a GC handle to an object, and
 //! reads and writes at offsets from the object's address of the moment.
-
-use std::sync::Arc;
+//!
+//! A handle keeps its object alive but doesn't pin it, so an address read out
+//! of a handle is only good where nothing can move the object. A value field
+//! is read or written while the runtime holds the object in place; a
+//! reference field, the elements of a collection and whether two objects are
+//! the same are left to the runtime, which roots each object it hands out.
 
 use facet::Facet;
+use hao_runtime::{ObjectHandle, SharedObjectHandle, free_pending_handles};
 use xur_runtime::registry::{ModuleBuilder, TypeBuilder};
 use xur_runtime::{Raise, RuntimeError};
 
-use super::rooted::{self, Rooted};
-use super::{Error, RUNTIME, access, release};
+use super::Error;
 
-/// A frontend's script object: a null object, or a managed object rooted in
-/// a handle its copies share.
+/// The most elements `enumerate` returns: each is a GC handle of its own.
+const MAX_ELEMENTS: usize = 1_000_000;
+
+/// A frontend's script object: a null object, or a managed object in a GC
+/// handle its copies share, which is freed after the last is dropped.
 pub(crate) trait ObjectValue: Facet<'static> + Clone + Send + Sync + 'static {
     /// The handle, `None` for a null object.
-    fn rooted(&self) -> Option<&Arc<Rooted>>;
+    fn handle(&self) -> Option<&SharedObjectHandle>;
 
-    /// The script object for `rooted` (null for `None`).
-    fn from_rooted(rooted: Option<Arc<Rooted>>) -> Self;
+    /// The script object for `handle` (null for `None`), which is not the
+    /// handle for `null`.
+    fn from_handle(handle: Option<SharedObjectHandle>) -> Self;
 }
 
 /// Declares a frontend's script object type `$name`, shown as `$shown`.
@@ -28,26 +36,25 @@ macro_rules! object_value {
         #[derive(facet::Facet, Clone)]
         #[facet(opaque)]
         $visibility struct $name(
-            Option<std::sync::Arc<$crate::stub::managed::rooted::Rooted>>,
+            Option<hao_runtime::SharedObjectHandle>,
         );
 
         impl $crate::stub::managed::object::ObjectValue for $name {
-            fn rooted(&self) -> Option<&std::sync::Arc<$crate::stub::managed::rooted::Rooted>> {
+            fn handle(&self) -> Option<&hao_runtime::SharedObjectHandle> {
                 self.0.as_ref()
             }
 
-            fn from_rooted(
-                rooted: Option<std::sync::Arc<$crate::stub::managed::rooted::Rooted>>,
-            ) -> Self {
-                Self(rooted)
+            fn from_handle(handle: Option<hao_runtime::SharedObjectHandle>) -> Self {
+                Self(handle)
             }
         }
 
         /// Two script objects are equal when they are the same object,
-        /// whichever handles they hold it by.
+        /// whichever handles they hold it by. A comparison the runtime can't
+        /// make is of two different objects.
         impl PartialEq for $name {
             fn eq(&self, other: &Self) -> bool {
-                $crate::stub::managed::object::is_same(self.0.as_ref(), other.0.as_ref())
+                $crate::stub::managed::object::is_same(self, other).unwrap_or(false)
             }
         }
 
@@ -60,20 +67,13 @@ macro_rules! object_value {
 }
 pub(crate) use object_value;
 
-/// Whether two script objects are the same object: null is only null, and
-/// two handles are compared by the runtime, wherever the object now is. A
-/// comparison the runtime can't make is of two different objects.
-pub(crate) fn is_same(first: Option<&Arc<Rooted>>, second: Option<&Arc<Rooted>>) -> bool {
-    match (first, second) {
-        (None, None) => true,
-        (Some(first), Some(second)) => {
-            Arc::ptr_eq(first, second)
-                || first
-                    .handle()
-                    .is_same_object(second.handle())
-                    .unwrap_or(false)
-        }
-        (None, Some(_)) | (Some(_), None) => false,
+/// Whether two script objects are the same managed object, wherever the
+/// collector has it now. Null is only null.
+pub(crate) fn is_same<O: ObjectValue>(first: &O, second: &O) -> Result<bool, Error> {
+    match (first.handle(), second.handle()) {
+        (None, None) => Ok(true),
+        (Some(first), Some(second)) => first.is_same_object(second).map_err(Error::from),
+        (None, Some(_)) | (Some(_), None) => Ok(false),
     }
 }
 
@@ -82,63 +82,71 @@ pub(crate) fn is_same(first: Option<&Arc<Rooted>>, second: Option<&Arc<Rooted>>)
 pub(crate) fn show(
     f: &mut std::fmt::Formatter<'_>,
     name: &str,
-    rooted: Option<&Arc<Rooted>>,
+    handle: Option<&SharedObjectHandle>,
 ) -> std::fmt::Result {
-    match rooted.map(|rooted| rooted.address()) {
-        None => write!(f, "{name}(null)"),
-        Some(Ok(address)) => write!(f, "{name}(0x{address:x})"),
-        Some(Err(_)) => write!(f, "{name}(handle 0x{:x})", rooted.map_or(0, handle_bits)),
+    let Some(handle) = handle else {
+        return write!(f, "{name}(null)");
+    };
+    match handle.target_address() {
+        Ok(address) => write!(f, "{name}(0x{address:x})"),
+        Err(_) => write!(f, "{name}(handle 0x{:x})", handle.as_raw()),
     }
-}
-
-fn handle_bits(rooted: &Arc<Rooted>) -> isize {
-    rooted.handle().as_raw()
 }
 
 /// The null object of a frontend.
 pub(crate) fn null<O: ObjectValue>() -> O {
-    O::from_rooted(None)
+    O::from_handle(None)
 }
 
-/// The object at `address`, rooted now.
+/// The object in `handle`, null for the handle of `null`.
+pub(crate) fn in_handle<O: ObjectValue>(handle: ObjectHandle) -> O {
+    O::from_handle(shared(handle))
+}
+
+/// `handle` for script values to share; `None` for the handle of `null`.
+pub(crate) fn shared(handle: ObjectHandle) -> Option<SharedObjectHandle> {
+    (!handle.is_null()).then(|| handle.into())
+}
+
+/// The object at `address` (null for 0), rooted now.
 ///
 /// # Safety
-/// As for [`Rooted::from_address`].
+/// As for [`ObjectHandle::from_object_address`]: `address` is 0 or the
+/// address of a live object of the attached runtime, which the collector has
+/// not been able to move or free since the caller read the address.
 pub(crate) unsafe fn at_address<O: ObjectValue>(address: usize) -> Result<O, Error> {
+    if address == 0 {
+        return Ok(null());
+    }
     // SAFETY: the caller's contract is this function's.
-    unsafe { Rooted::from_address(address) }.map(O::from_rooted)
+    let handle = unsafe { ObjectHandle::from_object_address(super::runtime()?, address) }?;
+    Ok(in_handle(handle))
 }
 
 /// The object's address right now, 0 for a null object.
 pub(crate) fn address<O: ObjectValue>(object: &O) -> Result<usize, Error> {
-    rooted::address_of(object.rooted())
+    let address = object
+        .handle()
+        .map_or(Ok(0), |handle| handle.target_address());
+    address.map_err(Error::from)
 }
 
 /// The handle of an object a read or write is made on: a null object has no
 /// memory.
-fn non_null<O: ObjectValue>(object: &O) -> Result<&Rooted, Error> {
+fn non_null<O: ObjectValue>(object: &O) -> Result<&SharedObjectHandle, Error> {
     object
-        .rooted()
-        .map(|rooted| &**rooted)
+        .handle()
         .ok_or_else(|| Error::Memory("the object is null".to_owned()))
 }
 
-/// Reads from `object` at its address, held in place for the read (see
-/// [`access::with_address`]).
-pub(crate) fn read<O: ObjectValue, T>(
+/// Runs `access`, a read or a write, with `object`'s address, which stays
+/// its address meanwhile: the runtime holds the object in place, on any
+/// thread.
+pub(crate) fn at_its_address<O: ObjectValue, T>(
     object: &O,
-    read: impl FnOnce(usize) -> Result<T, Error>,
+    access: impl FnOnce(usize) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    access::with_address(non_null(object)?, read)
-}
-
-/// Writes to `object` at its address, held in place for the write (see
-/// [`access::with_address`]).
-pub(crate) fn write<O: ObjectValue>(
-    object: &O,
-    write: impl FnOnce(usize) -> Result<(), Error>,
-) -> Result<(), Error> {
-    access::with_address(non_null(object)?, write)
+    non_null(object)?.with_pinned_address(access)?
 }
 
 /// Runs `use_address` with `object`'s address (0 for a null object), held
@@ -148,10 +156,43 @@ pub(crate) fn with_address<O: ObjectValue, T>(
     object: &O,
     use_address: impl FnOnce(usize) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    match object.rooted() {
-        Some(rooted) => access::with_address(rooted, use_address),
+    match object.handle() {
+        Some(handle) => handle.with_pinned_address(use_address)?,
         None => use_address(0),
     }
+}
+
+/// A script's offset as the offset of a field: not negative.
+fn field_offset(offset: i64) -> Result<usize, Error> {
+    usize::try_from(offset)
+        .map_err(|_| Error::Memory(format!("offset {offset} is not the offset of a field")))
+}
+
+/// A failure to reach a reference field: of the memory it is in, or of the
+/// runtime.
+fn field_error(error: hao_runtime::Error) -> Error {
+    match error {
+        hao_runtime::Error::Memory(why) => Error::Memory(why),
+        other => other.into(),
+    }
+}
+
+/// The object the reference field at `offset` of `object` holds.
+fn read_object<O: ObjectValue>(object: &O, offset: i64) -> Result<O, Error> {
+    let (handle, offset) = (non_null(object)?, field_offset(offset)?);
+    // SAFETY: the script vouches that a reference field is at the offset.
+    let held = unsafe { handle.read_object_field_checked(offset) }.map_err(field_error)?;
+    Ok(in_handle(held))
+}
+
+/// Stores `value` in the reference field at `offset` of `object`, as the
+/// runtime stores a reference: the collector is told of it.
+fn write_object<O: ObjectValue>(object: &O, offset: i64, value: &O) -> Result<(), Error> {
+    let (handle, offset) = (non_null(object)?, field_offset(offset)?);
+    let value = value.handle().map(|value| &**value);
+    // SAFETY: the script vouches that a reference field is at the offset and
+    // that its type takes the object stored.
+    unsafe { handle.write_object_field_checked(offset, value) }.map_err(field_error)
 }
 
 /// Registers the module functions that make objects: `null`,
@@ -166,13 +207,16 @@ pub(crate) fn register_object_functions<O: ObjectValue>(m: &mut ModuleBuilder<'_
         let address = usize::try_from(addr)
             .map_err(|_| RuntimeError::new(format!("{addr} is not an address")));
         Raise(address.and_then(|address| {
-            release::free_pending_here();
             // SAFETY: the script vouches that the address is null or that of
             // a live object the collector has not been able to move since
             // the script got it: a hook's argument inside that hook's
             // callback, or an address it read on this thread just now.
-            unsafe { at_address(address) }
-                .map_err(|error| RuntimeError::new(format!("from_address: {error}")))
+            let object = unsafe { at_address(address) }
+                .map_err(|error| RuntimeError::new(format!("from_address: {error}")));
+            // Only now: freeing a handle can let a collection move the
+            // object from the address the script gave.
+            free_pending_handles();
+            object
         }))
     });
 
@@ -180,19 +224,19 @@ pub(crate) fn register_object_functions<O: ObjectValue>(m: &mut ModuleBuilder<'_
     // dictionary views — whose layout pointer math cannot read) into a list
     // of its elements, walked inside the runtime.
     m.named_function("enumerate", &["obj"], |obj: O| -> Result<Vec<O>, Error> {
-        let Some(rooted) = obj.rooted() else {
+        let Some(handle) = obj.handle() else {
             return Ok(Vec::new());
         };
-        release::free_pending_here();
-        let elements = access::elements(rooted)?;
-        Ok(elements.into_iter().map(O::from_rooted).collect())
+        free_pending_handles();
+        let elements = handle.enumerate_objects(MAX_ELEMENTS)?;
+        Ok(elements.into_iter().map(in_handle).collect())
     });
 
     // Prepares `enumerate` for a hook's thread, which can't prepare it for
     // itself: on CoreCLR that is what `warm_try_call` compiles, on Mono the
     // enumerator's methods are looked up.
     m.named_function("warm_enumerate", &[], || -> Result<(), Error> {
-        let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+        let rt = super::runtime()?;
         match rt.backend() {
             hao_runtime::Backend::CoreClr => super::warm_try_call(),
             hao_runtime::Backend::Mono => rt.warm_enumerate().map_err(Error::from),
@@ -213,13 +257,13 @@ pub(crate) fn register_object<O: ObjectValue>(ty: &mut TypeBuilder<'_, O>) {
                 .map_err(|error| RuntimeError::new(format!("address: {error}"))),
         )
     })
-    .method("is_null", |o: &O| -> bool { o.rooted().is_none() })
+    .method("is_null", |o: &O| -> bool { o.handle().is_none() })
     // Null-safe accessor: `Some(obj)` when the object is non-null, `None`
     // otherwise. Prefer this over returning a null sentinel so callers get
     // a compiler-checked `Option` instead of an easy-to-forget
     // `.is_null()` check.
     .method("non_null", |o: &O| -> Option<O> {
-        o.rooted().is_some().then(|| o.clone())
+        o.handle().is_some().then(|| o.clone())
     })
     // Whether two values are one managed object (or both null), however
     // each was come by.
@@ -228,7 +272,7 @@ pub(crate) fn register_object<O: ObjectValue>(ty: &mut TypeBuilder<'_, O>) {
         &["other"],
         |o: &O, other: O| -> Raise<bool> {
             Raise(
-                access::same_object(o.rooted(), other.rooted())
+                is_same(o, &other)
                     .map_err(|error| RuntimeError::new(format!("same_object: {error}"))),
             )
         },
@@ -237,7 +281,7 @@ pub(crate) fn register_object<O: ObjectValue>(ty: &mut TypeBuilder<'_, O>) {
         "read_i64",
         &["offset"],
         |o: &O, offset: i64| -> Result<i64, Error> {
-            read(o, |base| super::read_i64_at(base, offset))
+            at_its_address(o, |base| super::read_i64_at(base, offset))
         },
     )
     // Bare object via `Raise`, not `Result`: pointer-chasing reads a
@@ -246,39 +290,34 @@ pub(crate) fn register_object<O: ObjectValue>(ty: &mut TypeBuilder<'_, O>) {
     // unreadable memory is a fault worth raising, which the draw-error
     // handler reports with its span.
     .named_method("deref", &["offset"], |o: &O, offset: i64| -> Raise<O> {
-        Raise(
-            non_null(o)
-                .and_then(|rooted| access::object_at_offset(rooted, offset))
-                .map(O::from_rooted)
-                .map_err(|error| RuntimeError::new(format!("deref: {error}"))),
-        )
+        Raise(read_object(o, offset).map_err(|error| RuntimeError::new(format!("deref: {error}"))))
     })
     .named_method(
         "read_u8",
         &["offset"],
         |o: &O, offset: i64| -> Result<i64, Error> {
-            read(o, |base| super::read_u8_at(base, offset))
+            at_its_address(o, |base| super::read_u8_at(base, offset))
         },
     )
     .named_method(
         "read_i32",
         &["offset"],
         |o: &O, offset: i64| -> Result<i64, Error> {
-            read(o, |base| super::read_i32_at(base, offset))
+            at_its_address(o, |base| super::read_i32_at(base, offset))
         },
     )
     .named_method(
         "write_i32",
         &["offset", "value"],
         |o: &O, offset: i64, value: i64| -> Result<(), Error> {
-            write(o, |base| super::write_i32_at(base, offset, value))
+            at_its_address(o, |base| super::write_i32_at(base, offset, value))
         },
     )
     .named_method(
         "write_i64",
         &["offset", "value"],
         |o: &O, offset: i64, value: i64| -> Result<(), Error> {
-            write(o, |base| super::write_i64_at(base, offset, value))
+            at_its_address(o, |base| super::write_i64_at(base, offset, value))
         },
     )
     // Stores a reference (or null) in a reference field. The runtime makes
@@ -289,19 +328,19 @@ pub(crate) fn register_object<O: ObjectValue>(ty: &mut TypeBuilder<'_, O>) {
         "write_object",
         &["offset", "other"],
         |o: &O, offset: i64, other: O| -> Result<(), Error> {
-            release::free_pending_here();
-            access::write_object_at_offset(non_null(o)?, offset, other.rooted())
+            free_pending_handles();
+            write_object(o, offset, &other)
         },
     )
     .named_method(
         "write_u8",
         &["offset", "value"],
         |o: &O, offset: i64, value: i64| -> Result<(), Error> {
-            write(o, |base| super::write_u8_at(base, offset, value))
+            at_its_address(o, |base| super::write_u8_at(base, offset, value))
         },
     )
     .method("read_string", |o: &O| -> Result<String, Error> {
-        read(o, |base| {
+        at_its_address(o, |base| {
             super::read_managed_string(base).map_err(Error::Memory)
         })
     })
@@ -309,7 +348,7 @@ pub(crate) fn register_object<O: ObjectValue>(ty: &mut TypeBuilder<'_, O>) {
         "read_bytes",
         &["offset", "count"],
         |o: &O, offset: i64, count: i64| -> Result<Vec<u8>, Error> {
-            read(o, |base| super::read_bytes_at(base, offset, count))
+            at_its_address(o, |base| super::read_bytes_at(base, offset, count))
         },
     );
 }

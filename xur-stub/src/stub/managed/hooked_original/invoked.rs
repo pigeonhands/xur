@@ -6,13 +6,13 @@ use std::cell::Cell;
 use std::hint::black_box;
 
 use hao_runtime::caught_exception::InvokeMethodOutcome;
-use hao_runtime::{InvokeArg, MethodHandle, Runtime};
+use hao_runtime::{InvokeArg, MethodHandle, ObjectHandle, Runtime};
 use hooking::native::{Type, Value};
 use xur_runtime::Value as XurValue;
 use xur_runtime::convert::ConvertCx;
 
-use super::{Ended, HookId, Returned, object, rooted};
-use crate::stub::managed::rooted::Rooted;
+use super::{Ended, HookId, Returned, handle_of, object};
+use crate::stub::managed::object::shared;
 use crate::stub::native_hook::declared::{Conversion, Param, int_value, struct_of_one_integer};
 use crate::stub::native_hook::metadata::{self, ManagedMethod, PassedToInvoke};
 
@@ -143,9 +143,7 @@ impl Invocation {
         natives: &[Value],
         ret: &Param,
     ) -> Result<Ended, String> {
-        let runtime = crate::stub::managed::RUNTIME
-            .get()
-            .ok_or("no managed runtime is attached")?;
+        let runtime = crate::stub::managed::runtime().map_err(|error| error.to_string())?;
         let first = usize::from(self.is_instance);
         // Each value's bytes, kept until the call is over.
         let mut bytes: Vec<Vec<u8>> = Vec::with_capacity(self.arguments.len());
@@ -162,8 +160,8 @@ impl Invocation {
         // frees what an address in this array names.
         let mut addresses = [0usize; MAX_ADDRESSES];
         for (address, (value, native)) in addresses.iter_mut().zip(values.iter().zip(natives)) {
-            *address = match (rooted(value), native) {
-                (Some(rooted), _) => rooted.address().map_err(|error| error.to_string())?,
+            *address = match (handle_of(value), native) {
+                (Some(object), _) => object.target_address().map_err(|error| error.to_string())?,
                 (None, native) => int_value(native).map_or(0, |integer| integer.to_i128() as usize),
             };
         }
@@ -215,9 +213,9 @@ impl Invocation {
                 Conversion::Value(value_type) if value_type.passed_by.is_some() => {
                     // SAFETY: the runtime just returned the address to this
                     // thread, which it scans.
-                    let rooted = unsafe { Rooted::from_address(returned) }
+                    let handle = unsafe { ObjectHandle::from_object_address(runtime, returned) }
                         .map_err(|error| error.to_string())?;
-                    object(cx, runtime, rooted).map(Returned::Object)
+                    object(cx, runtime, shared(handle)).map(Returned::Object)
                 }
                 _ => ret
                     .native

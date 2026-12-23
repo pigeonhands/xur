@@ -14,8 +14,6 @@
 //! let take_damage = rt.find_method("Assembly-CSharp", "RoR2.HealthComponent", "TakeDamage", 2)?;
 //! ```
 
-use std::sync::Arc;
-
 use facet::Facet;
 
 mod dispatch;
@@ -27,11 +25,10 @@ use xur_runtime::convert::{from_value, into_value};
 use xur_runtime::registry::{ModuleBuilder, RawSig};
 use xur_runtime::{OptionalArg, Registry, RuntimeError, TypeDesc, Value, XurStr};
 
-use hao_runtime::{MonoOptions, Runtime};
+use hao_runtime::{MonoOptions, Runtime, SharedObjectHandle};
 
 use super::managed::object::ObjectValue;
-use super::managed::rooted::Rooted;
-use super::managed::{self, Error, PtrVal, RUNTIME, method_ptr::MethodPointer};
+use super::managed::{self, Error, PtrVal, method_ptr::MethodPointer};
 use super::native_hook;
 
 /// The embedded-Mono library names to try when a script calls `attach()` with
@@ -133,12 +130,12 @@ managed::object::object_value! {
 // Attach
 // ---------------------------------------------------------------------------
 
-/// Attaches to the Mono runtime already running in this process (set the shared
-/// [`RUNTIME`]), returning the handle. `library` optionally overrides which Mono
+/// Attaches to the Mono runtime already running in this process, which becomes
+/// the process's shared one, and returns the handle. `library` optionally overrides which Mono
 /// shared library to bind — by default the common Unity names are tried in turn
 /// (opening by bare name returns the already-loaded instance).
 fn attach(library: Option<String>) -> Result<MonoRuntime, Error> {
-    if RUNTIME.get().is_some() {
+    if managed::runtime().is_ok() {
         return Ok(MonoRuntime);
     }
     let candidates: Vec<String> = match library {
@@ -154,10 +151,10 @@ fn attach(library: Option<String>) -> Result<MonoRuntime, Error> {
         match Runtime::mono_attach(&options) {
             Ok(rt) => {
                 // Another module may have raced us; keep whichever landed first.
-                RUNTIME.set(rt).ok();
+                hao_runtime::set_runtime(rt).ok();
                 // Handles of dropped objects are freed by the script's
                 // `drain` calls, once it has started making them.
-                managed::release::free_on(dispatch::queue_on_main_thread);
+                hao_runtime::free_handles_on(dispatch::queue());
                 return Ok(MonoRuntime);
             }
             Err(e) => last_err = Error::from(e),
@@ -197,7 +194,7 @@ pub(crate) fn register(registry: &Registry) {
             "load_library",
             &["name", "bytes"],
             |name: String, bytes: Vec<u8>| -> Result<(), Error> {
-                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+                let rt = managed::runtime()?;
                 rt.load_assembly_bytes(&name, &bytes).map_err(Error::from)
             },
         );
@@ -224,7 +221,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
          type_name: XurStr,
          method: XurStr|
          -> Result<MonoMethodPtr, Error> {
-            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let rt = managed::runtime()?;
             rt.method_pointer_from_loaded(&assembly, &type_name, &method)
                 .map(|ptr| {
                     MonoMethodPtr::resolved(ptr as usize, &assembly, &type_name, &method, None)
@@ -241,7 +238,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
          method: XurStr,
          param_count: i64|
          -> Result<MonoMethodPtr, Error> {
-            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let rt = managed::runtime()?;
             let pc = i32::try_from(param_count)
                 .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
             rt.find_method_from_loaded(&assembly, &type_name, &method, pc)
@@ -275,7 +272,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
          param_count: i64,
          first_param: XurStr|
          -> Result<MonoMethodPtr, Error> {
-            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let rt = managed::runtime()?;
             let pc = i32::try_from(param_count)
                 .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
             rt.find_method_from_loaded_typed(&assembly, &type_name, &method, pc, &first_param)
@@ -303,7 +300,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
          method: XurStr,
          param_types: Vec<String>|
          -> Result<MonoMethodPtr, Error> {
-            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let rt = managed::runtime()?;
             let params: Vec<&str> = param_types.iter().map(String::as_str).collect();
             // Metadata picks the overload by its parameter count only: one
             // sharing it with another is hooked through the registers.
@@ -330,7 +327,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
          type_name: XurStr,
          field: XurStr|
          -> Result<i64, Error> {
-            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let rt = managed::runtime()?;
             rt.field_offset(&assembly, &type_name, &field)
                 .map(|off| off as i64)
                 .map_err(Error::from)
@@ -340,7 +337,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
         "load_assembly",
         &["path"],
         |_this: &MonoRuntime, path: XurStr| -> Result<(), Error> {
-            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let rt = managed::runtime()?;
             rt.load_assembly(&*path).map_err(Error::from)
         },
     )
@@ -348,7 +345,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
         "type_names",
         &["assembly"],
         |_this: &MonoRuntime, assembly: XurStr| -> Result<Vec<String>, Error> {
-            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let rt = managed::runtime()?;
             rt.type_names(&assembly).map_err(Error::from)
         },
     )
@@ -356,7 +353,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
         "method_names",
         &["assembly", "type_name"],
         |_this: &MonoRuntime, assembly: XurStr, type_name: XurStr| -> Result<Vec<String>, Error> {
-            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let rt = managed::runtime()?;
             rt.method_names(&assembly, &type_name).map_err(Error::from)
         },
     );
@@ -381,14 +378,14 @@ fn register_object(m: &mut ModuleBuilder<'_>) {
         "read_f32",
         &["offset"],
         |o: &MonoObject, offset: i64| -> Result<f64, Error> {
-            managed::object::read(o, |base| managed::read_f32_at(base, offset))
+            managed::object::at_its_address(o, |base| managed::read_f32_at(base, offset))
         },
     )
     .named_method(
         "write_f32",
         &["offset", "value"],
         |o: &MonoObject, offset: i64, value: f64| -> Result<(), Error> {
-            managed::object::write(o, |base| managed::write_f32_at(base, offset, value))
+            managed::object::at_its_address(o, |base| managed::write_f32_at(base, offset, value))
         },
     )
     // Calls `method` on this object's runtime class (or a base class)
@@ -430,7 +427,7 @@ enum InvokeArgument {
     F32(f32),
     /// A reference: the object (`None` for null), passed by its address of
     /// the moment the call is made.
-    Object(Option<Arc<Rooted>>),
+    Object(Option<SharedObjectHandle>),
 }
 
 /// Converts `Object.invoke`'s trailing arguments: an `int` passes as a 32-bit
@@ -450,10 +447,11 @@ fn invoke_args(args: &[Value]) -> Result<Vec<InvokeArgument>, RuntimeError> {
             }
             Value::Float(f) => Ok(InvokeArgument::F32(f.as_f64() as f32)),
             Value::Native(n) => n
-                .with(|o: &MonoObject| InvokeArgument::Object(o.rooted().cloned()))
+                .with(|o: &MonoObject| InvokeArgument::Object(o.handle().cloned()))
                 .ok_or_else(|| RuntimeError::new("invoke arg: expected a mono::Object")),
-            Value::Str(text) => managed::string::rooted_string(text)
-                .map(|string| InvokeArgument::Object(Some(string)))
+            Value::Str(text) => managed::runtime()
+                .and_then(|runtime| Ok(runtime.new_string_handle(text)?))
+                .map(|string| InvokeArgument::Object(managed::object::shared(string)))
                 .map_err(|error| RuntimeError::new(format!("invoke arg: {error}"))),
             Value::Unit => Ok(InvokeArgument::Object(None)),
             _ => Err(RuntimeError::new("unsupported argument type for invoke")),
@@ -475,15 +473,15 @@ fn invoke_on(
     args: &[InvokeArgument],
 ) -> Result<MonoObject, Error> {
     use hao_runtime::InvokeArg;
-    let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-    let Some(rooted) = object.rooted() else {
+    let rt = managed::runtime()?;
+    let Some(handle) = object.handle() else {
         return Err(Error::Memory("invoke on a null object".to_string()));
     };
     let count =
         i32::try_from(args.len()).map_err(|_| Error::Clr("too many arguments".to_string()))?;
-    managed::release::free_pending_here();
-    managed::held_addresses::with_addresses_held(rt, || {
-        let this = rooted.address()?;
+    hao_runtime::free_pending_handles();
+    rt.with_objects_held(|| {
+        let this = handle.target_address()?;
         let packed = args
             .iter()
             .map(|argument| {
@@ -492,17 +490,17 @@ fn invoke_on(
                     InvokeArgument::I32(integer) => InvokeArg::I32(*integer),
                     InvokeArgument::F32(float) => InvokeArg::F32(*float),
                     InvokeArgument::Object(object) => {
-                        InvokeArg::Object(managed::rooted::address_of(object.as_ref())?)
+                        InvokeArg::Object(object.as_ref().map_or(Ok(0), |o| o.target_address())?)
                     }
                 })
             })
             .collect::<Result<Vec<_>, Error>>()?;
         // SAFETY: `this` is the address of the live object the handle roots.
-        let handle = unsafe { rt.object_method(this, method, count) }.map_err(Error::from)?;
-        // SAFETY: `handle` is a method of the object's class taking `args.len()`
+        let method = unsafe { rt.object_method(this, method, count) }.map_err(Error::from)?;
+        // SAFETY: `method` is a method of the object's class taking `args.len()`
         // parameters, resolved just above; the script vouches that `args` are of
         // the parameters' types, and each object argument is one a handle roots.
-        let result = unsafe { rt.invoke_method(handle, this, &packed) }.map_err(Error::from)?;
+        let result = unsafe { rt.invoke_method(method, this, &packed) }.map_err(Error::from)?;
         // SAFETY: the runtime just returned the result's address, and the
         // collector waits for this thread until it is rooted.
         unsafe { managed::object::at_address(result) }

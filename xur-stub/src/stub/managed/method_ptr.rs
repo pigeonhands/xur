@@ -218,7 +218,7 @@ pub(crate) fn register_method_ptr<P: MethodPointer>(ty: &mut TypeBuilder<'_, P>)
         &["self", "args"],
         |pointer: P, args: CallArguments<P>| -> Raise<P::Object> {
             call_method(pointer, &args.0, |arguments, address| {
-                Ok(P::Object::from_rooted(arguments.call_object(address)?))
+                Ok(P::Object::from_handle(arguments.call_object(address)?))
             })
         },
     )
@@ -261,7 +261,7 @@ pub(crate) fn register_method_ptr<P: MethodPointer>(ty: &mut TypeBuilder<'_, P>)
         |pointer: P, args: CallArguments<P>| -> Raise<Result<P::Object, Error>> {
             call_method(pointer, &args.0, |arguments, address| {
                 let result = arguments.call_object(address);
-                Ok(result.map(P::Object::from_rooted).map_err(Error::from))
+                Ok(result.map(P::Object::from_handle).map_err(Error::from))
             })
         },
     )

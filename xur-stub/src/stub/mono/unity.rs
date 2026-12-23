@@ -38,11 +38,11 @@ use xur_runtime::registry::TypeBuilder;
 use xur_runtime::{Raise, Registry, RuntimeError};
 
 use super::MonoObject;
-use super::managed::{self, Error, RUNTIME};
+use super::managed::{self, Error};
 
 /// The attached Mono runtime, or an error if `attach` hasn't run yet.
 fn runtime() -> Result<&'static hao_runtime::Runtime, Error> {
-    RUNTIME.get().ok_or(Error::NotInitialized)
+    managed::runtime()
 }
 
 /// Maps a hao-runtime error to the module's [`Error`].

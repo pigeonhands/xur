@@ -185,7 +185,7 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
         "texture_to_rgba",
         &["tex"],
         |tex: ManagedObject| -> Result<(i64, i64, Vec<u8>), String> {
-            if tex.rooted().is_none() {
+            if tex.handle().is_none() {
                 return Err("null texture".into());
             }
             let rt = hao_godot::runtime().map_err(|e| e.to_string())?;
@@ -197,7 +197,7 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
         "texture_to_rgba_direct",
         &["tex"],
         |tex: ManagedObject| -> Result<(i64, i64, Vec<u8>), String> {
-            if tex.rooted().is_none() {
+            if tex.handle().is_none() {
                 return Err("null texture".into());
             }
             let rt = hao_godot::runtime().map_err(|e| e.to_string())?;

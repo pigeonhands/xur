@@ -1,81 +1,42 @@
 //! xur-specific glue over the backend-agnostic managed-runtime bindings
 //! (`std::stub::coreclr` and `std::stub::mono`).
 //!
-//! The reusable machinery — the readability probe, address reads/writes, the
-//! typed [`Field`](hao_runtime::memory::Field), the `System.String` decode
-//! and the GC handles — lives in [`hao_runtime`]. What is here is the part
-//! that is xur's own: the shared `RUNTIME` handle, a script's object as a
-//! shared GC handle ([`rooted`], freed through [`release`]), reads and
-//! writes at the object's address of the moment ([`access`]), calls with
-//! script arguments ([`call`]), managed strings made from script text
-//! ([`string`]), and the script-facing [`Error`].
+//! The reusable machinery (the runtime every module calls, GC handles that
+//! can be dropped anywhere, reads and writes, managed strings, calls) lives
+//! in [`hao_runtime`]. What is here is the part that is xur's own: a script's
+//! object ([`object`]), calls with script arguments ([`call`]), and the
+//! script-facing [`Error`].
 
-pub(crate) mod access;
 pub(crate) mod call;
-pub(crate) mod held_addresses;
 pub(crate) mod hooked_original;
 #[cfg(feature = "mono")]
 mod invoke_route;
 pub(crate) mod method_ptr;
 pub(crate) mod object;
-pub(crate) mod release;
 #[cfg(all(feature = "hao-runtime", target_arch = "x86_64"))]
 pub(crate) mod resolve;
-pub(crate) mod rooted;
 pub(crate) mod string;
-
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use xur_runtime::{RuntimeError, TypeDesc, Value};
 
-/// The attached managed runtime (CoreCLR or Mono). A process hosts one managed
-/// runtime, so a single cell serves both frontends; whichever attaches first
-/// (`godot::init` for CoreCLR, `mono::attach` for Mono) sets it.
-pub(crate) static RUNTIME: OnceLock<hao_runtime::Runtime> = OnceLock::new();
+/// The attached managed runtime (CoreCLR or Mono), which the frontend that
+/// attached it stored as the process's.
+pub(crate) fn runtime() -> Result<&'static hao_runtime::Runtime, Error> {
+    hao_runtime::runtime().map_err(|_| Error::NotInitialized)
+}
 
 /// The backend of the attached runtime, defaulting to CoreCLR layout when none
 /// is attached yet (only reached by string decode, which needs a layout).
 fn backend() -> hao_runtime::Backend {
-    RUNTIME
-        .get()
-        .map(|r| r.backend())
-        .unwrap_or(hao_runtime::Backend::CoreClr)
+    runtime().map_or(hao_runtime::Backend::CoreClr, |runtime| runtime.backend())
 }
-
-/// Whether [`warm_try_call`] has prepared this process's runtime.
-static WARMED: AtomicBool = AtomicBool::new(false);
 
 /// Prepares the runtime's calls for a thread in cooperative mode (a hook's
 /// detour): on CoreCLR it compiles the helpers those calls go through, which
-/// can only be done off such a thread. Nothing to do on Mono.
+/// can only be done off such a thread. Nothing to do on Mono, or a second
+/// time.
 pub(crate) fn warm_try_call() -> Result<(), Error> {
-    let runtime = RUNTIME.get().ok_or(Error::NotInitialized)?;
-    if WARMED.load(Ordering::Acquire) {
-        return Ok(());
-    }
-    runtime.warm_try_call().map_err(Error::from)?;
-    // Best effort: without it a hook's calls still work, and one that passes
-    // text says what is missing.
-    if let Err(error) = string::warm(runtime) {
-        tracing::debug!("managed strings are not ready for a hook's thread: {error}");
-    }
-    WARMED.store(true, Ordering::Release);
-    Ok(())
-}
-
-/// Whether the calling thread can call into the runtime now: any thread on
-/// Mono; on CoreCLR every thread but one in cooperative mode whose helpers
-/// [`warm_try_call`] has not compiled.
-pub(crate) fn can_call_the_runtime_here() -> bool {
-    RUNTIME
-        .get()
-        .is_some_and(|runtime| match runtime.backend() {
-            hao_runtime::Backend::Mono => true,
-            hao_runtime::Backend::CoreClr => {
-                !hao_runtime::gc_mode::is_cooperative() || WARMED.load(Ordering::Acquire)
-            }
-        })
+    runtime()?.warm_try_call().map_err(Error::from)
 }
 
 /// Adapts a [`hao_runtime::Error`] from the memory layer to the script-facing
@@ -297,14 +258,6 @@ pub(crate) fn write_f32_at(base: usize, offset: i64, value: f64) -> Result<(), E
     let addr = offset_address(base, offset)?;
     // SAFETY: as for `write_i64_at`, for a 32-bit float field.
     unsafe { hao_runtime::memory::write_at::<f32>(addr, value as f32) }.map_err(to_mem)
-}
-
-/// Reads the pointer at `base + offset`.
-pub(crate) fn deref_at(base: usize, offset: i64) -> Result<usize, Error> {
-    let addr = offset_address(base, offset)?;
-    // SAFETY: as for `read_i64_at`: the eight bytes are read as an integer,
-    // which is all a `usize` is until a caller treats it as an address.
-    unsafe { hao_runtime::memory::deref_at(addr, 0) }.map_err(to_mem)
 }
 
 /// Reads `count` bytes at `base + offset`, checked to be readable first.
