@@ -1,0 +1,16 @@
+// A tight loop evaluating a 64-byte `bytes` literal each time round. Each
+// evaluation makes a new buffer (changing one must not change the literal),
+// copied from the bytes the program holds.
+#[jit(always)]
+fn compute(n: i64) -> i64 {
+    let total = 0;
+    let i = 0;
+    while i < n {
+        let block = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        total = total + block.len();
+        i = i + 1;
+    }
+    total
+}
+
+fn main() { std::io::println("{}", compute(10000000)); }

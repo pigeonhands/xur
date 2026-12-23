@@ -1,0 +1,16 @@
+// A tight loop evaluating a string literal each time round and calling a
+// method on it. The literal's value shares the text the program holds, so an
+// evaluation counts a reference instead of allocating a copy.
+#[jit(always)]
+fn compute(n: i64) -> i64 {
+    let total = 0;
+    let i = 0;
+    while i < n {
+        let label = "a string literal of some forty characters";
+        total = total + label.len();
+        i = i + 1;
+    }
+    total
+}
+
+fn main() { std::io::println("{}", compute(20000000)); }

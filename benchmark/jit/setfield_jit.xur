@@ -1,0 +1,17 @@
+// A tight loop assigning a struct field (`p.x = v`, a `SetField` dispatched to
+// the VM). The struct is the function's own, so the VM writes the field where
+// it is instead of copying the struct for each assignment.
+struct Point { x: i64 y: i64 }
+#[jit(always)]
+fn compute(n: i64) -> i64 {
+    let p = Point { x: 0, y: 7 };
+    let i = 0;
+    while i < n {
+        p.x = i;
+        p.y = i + 1;
+        i = i + 1;
+    }
+    p.x + p.y
+}
+
+fn main() { std::io::println("{}", compute(20000000)); }
