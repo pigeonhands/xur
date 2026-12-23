@@ -529,13 +529,17 @@ pub(super) extern "C" fn is_try_unwrap_heap(
     })
 }
 
-/// A field assignment `base.field = value`, via `Interp::set_field` — which
-/// returns the *updated* struct (leaving `base` untouched) and raises the
-/// exact no-such-field error. `base` is a borrowed `*const Value`; `value`
-/// is one trampoline cell. The updated struct is stored into spill slot
-/// `*slot` (bit `bit` of `*mask` set), which is base's own slot when
-/// dst == base — so the store drops the old struct, after `set_field` has
-/// already produced the independent new one.
+/// A field assignment `base.field = value`. `base` is a borrowed
+/// `*const Value`; `value` is one trampoline cell; the result is in spill
+/// slot `*slot` (bit `bit` of `*mask` set).
+///
+/// When `slot` is `base` itself (an assignment to a local's field), the
+/// struct is changed where it is by [`Interp::set_field_of`], which the
+/// interpreter runs for the same assignment: copied first only if something
+/// else shares it. Otherwise `Interp::set_field` makes a changed copy,
+/// leaving `base` untouched, and the copy is stored. Both raise the exact
+/// no-such-field error, with the slot as it was. `field_slot` is the
+/// assignment's cache of where the field is.
 #[allow(clippy::too_many_arguments)]
 pub(super) extern "C" fn set_field(
     interp: *mut u8,
@@ -546,25 +550,39 @@ pub(super) extern "C" fn set_field(
     slot: *mut u8,
     mask: *mut u64,
     bit: u32,
+    field_slot: *const u8,
     out: *mut u8,
 ) -> u8 {
     guarded(out, 0, || {
-        // SAFETY: `interp` is the live `*mut Interp` (`set_field` takes `&self`);
-        // `base` is a live borrowed `*const Value`; `val_args`/`val_kinds` point
-        // at one valid cell, as the JIT's marshalling guarantees.
+        // SAFETY: `interp` is the live `*mut Interp` (both setters take
+        // `&self`); `val_args`/`val_kinds` point at one valid cell, as the
+        // JIT's marshalling guarantees.
         let interp = unsafe { &*(interp as *const Interp) };
-        let base = unsafe { &*(base as *const Value) };
+        let field = xur_span::Symbol::from_u32(sym);
+        // Rebuilt (a heap cell cloned) before the struct is touched, so a
+        // value read from the struct itself is its own by now.
         let value = unsafe { rebuild_args(val_args, val_kinds, 1) }
             .pop()
             .expect("one value cell");
-        match interp.set_field(base, xur_span::Symbol::from_u32(sym), value) {
-            Ok(updated) => {
+        let updated = if std::ptr::eq(base, slot) {
+            // SAFETY: `base` is this register's own live slot, which nothing
+            // else refers to during the call (`value` was cloned out above);
+            // `field_slot` is the instruction's `FieldSlot`, in the function
+            // the JIT keeps alive as long as its code.
+            let target = unsafe { &mut *(slot as *mut Value) };
+            let field_slot = unsafe { &*(field_slot as *const xur_bytecode::FieldSlot) };
+            interp.set_field_of(target, field, field_slot, value)
+        } else {
+            // SAFETY: `base` is a live borrowed `*const Value`.
+            let base = unsafe { &*(base as *const Value) };
+            interp.set_field(base, field, value).map(|updated| {
                 // SAFETY: the JIT passes an owned slot + its mask. `set_field`
-                // has returned, so the `&base` borrow is over before any drop of
-                // the (possibly same) slot.
+                // has returned, so the `&base` borrow is over.
                 unsafe { jit_store_slot(slot, mask, bit, updated) };
-                1
-            }
+            })
+        };
+        match updated {
+            Ok(()) => 1,
             Err(e) => {
                 // SAFETY: `out` is the caller's result slot; it returns at once.
                 unsafe { (out as *mut RunResult<Value>).write(Err(e)) };

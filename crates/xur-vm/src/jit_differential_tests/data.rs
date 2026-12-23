@@ -311,3 +311,107 @@ fn a_function_holding_too_many_heap_values_is_interpreted() {
     );
     assert!(outcome.error.is_none());
 }
+
+// ---- assigning a field of a local in place ---------------------------------
+
+differential!(
+    a_field_assigned_in_a_loop_accumulates,
+    ["count"],
+    "1000 3\n",
+    r#"
+    struct Counter { hits: i64, name: str }
+    #[jit(always)]
+    fn count(n: i64) -> Counter {
+        let c = Counter { hits: 0, name: "" };
+        let i = 0;
+        while i < n { c.hits = c.hits + 1; c.name = c.name + "x"; i = i + 1; }
+        c.name = std::fmt::format("{}", c.name.len() - 997);
+        c
+    }
+    fn main() { let c = count(1000); std::io::println("{} {}", c.hits, c.name); }"#
+);
+
+differential!(
+    assigning_a_field_leaves_every_other_holder_of_the_struct_alone,
+    ["change"],
+    "9 1 1 1\n",
+    r#"
+    struct P { x: i64 }
+    #[jit(always)]
+    fn change(p: P, keep: [P]) -> i64 {
+        let before = p;
+        let list = [p, p];
+        p.x = 9;
+        keep[0].x + before.x * 0 + p.x - list[0].x - list[1].x + before.x
+    }
+    fn main() {
+        let mine = P { x: 1 };
+        let kept = [mine];
+        let got = change(mine, kept);
+        std::io::println("{} {} {} {}", got + 1 - mine.x, mine.x, kept[0].x, mine.x);
+    }"#
+);
+
+differential!(
+    a_field_assigned_from_the_struct_itself,
+    ["nest"],
+    "2 1\n",
+    r#"
+    struct Node { depth: i64, inner: Option<Node> }
+    #[jit(always)]
+    fn nest(n: Node) -> Node { n.inner = Some(n); n.depth = n.depth + 1; n }
+    fn main() {
+        let n = nest(Node { depth: 1, inner: None });
+        match n.inner { Some(inner) => std::io::println("{} {}", n.depth, inner.depth), None => {} }
+    }"#
+);
+
+differential!(
+    assigning_a_field_a_value_of_the_wrong_type_raises,
+    ["spoil"],
+    "",
+    r#"
+    struct P { x: i64, tag: str }
+    #[jit(always)]
+    fn spoil<T>(p: P, tag: T) -> P { p.x = 5; p.tag = tag; p }
+    fn main() { std::io::println("{}", spoil(P { x: 1, tag: "a" }, 7).x); }"#
+);
+
+differential!(
+    assigning_a_field_the_value_does_not_have_raises,
+    ["poke"],
+    "1\n",
+    r#"
+    struct P { x: i64 }
+    struct Q { y: i64 }
+    #[jit(always)]
+    fn poke<T>(v: T) -> i64 { let w = v; w.y = 2; 1 }
+    fn main() { std::io::println("{}", poke(Q { y: 1 })); std::io::println("{}", poke(P { x: 1 })); }"#
+);
+
+differential!(
+    a_narrow_integer_field_takes_a_literal_in_place,
+    ["set"],
+    "200 7\n",
+    r#"
+    struct Pixel { level: u8, id: i64 }
+    #[jit(always)]
+    fn set(p: Pixel) -> Pixel { p.level = 200; p.id = 7; p }
+    fn main() { let p = set(Pixel { level: 1 as u8, id: 0 }); std::io::println("{} {}", p.level, p.id); }"#
+);
+
+differential!(
+    a_field_of_a_record_and_of_a_tuple_is_assigned,
+    ["edit"],
+    "5 b 9\n",
+    r#"
+    #[jit(always)]
+    fn edit(n: i64) -> str {
+        let r = @{ a: 1, b: "b" };
+        r.a = n;
+        let t = (1, 2);
+        t.1 = 9;
+        std::fmt::format("{} {} {}", r.a, r.b, t.1)
+    }
+    fn main() { std::io::println("{}", edit(5)); }"#
+);

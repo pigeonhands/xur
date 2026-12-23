@@ -219,13 +219,16 @@ pub enum Helper {
     /// `(interp, elem, args, kinds, n, slot, mask, bit, out) -> ok`.
     #[strum(serialize = "xur_jit_build_typed_list")]
     BuildTypedList,
-    /// A field assignment `base.field = value`, via `Interp::set_field` (which
-    /// returns the *updated* struct, leaving `base` untouched). `sym` is the
-    /// field's `Symbol` id; `base` is a borrowed `*const Value`; `value` is one
-    /// marshalled cell. The updated struct is stored into owned-heap spill slot
-    /// `*slot` (bit `bit` of `*mask` set) — the same slot as `base` when
-    /// `dst == base`, so the store drops the old struct. A no-such-field error
-    /// raises. `(interp, sym, base, val_args, val_kinds, slot, mask, bit, out)`.
+    /// A field assignment `base.field = value`. `sym` is the field's `Symbol`
+    /// id; `base` is a borrowed `*const Value`; `value` is one marshalled
+    /// cell. The updated struct lands in owned-heap spill slot `*slot` (bit
+    /// `bit` of `*mask` set). When `slot` is `base` (an assignment to a
+    /// local's field) the struct is changed where it is, copied first only if
+    /// something else shares it; otherwise a changed copy is stored and
+    /// `base` is left as it was. `field_slot` is the assignment's
+    /// `xur_bytecode::FieldSlot`, its cache of where the field is. A
+    /// no-such-field error raises.
+    /// `(interp, sym, base, val_args, val_kinds, slot, mask, bit, field_slot, out)`.
     #[strum(serialize = "xur_jit_set_field")]
     SetField,
     /// Builds an owned `Value::str` from an interned `Symbol` id into spill slot
@@ -457,7 +460,7 @@ impl Helper {
             Helper::CheckParam => &[Ptr, Ptr, I32, Ptr, Ptr],
             Helper::BuildCollection => &[Ptr, I32, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::BuildTypedList => &[Ptr, Ptr, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
-            Helper::SetField => &[Ptr, I32, Ptr, Ptr, Ptr, Ptr, Ptr, I32, Ptr],
+            Helper::SetField => &[Ptr, I32, Ptr, Ptr, Ptr, Ptr, Ptr, I32, Ptr, Ptr],
             Helper::NewStr => &[Ptr, Ptr, I32, I32],
             Helper::NewBytes => &[Ptr, Ptr, I32, Ptr, I32],
             Helper::NewScalar => &[Ptr, Ptr, I32, I32, I64],

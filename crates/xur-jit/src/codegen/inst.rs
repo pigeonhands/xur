@@ -237,8 +237,8 @@ pub(super) fn translate_inst(
             base,
             field,
             value,
-            ..
-        } => emit_set_field(b, ctx, vars, *dst, *base, *field, *value),
+            slot,
+        } => emit_set_field(b, ctx, vars, *dst, *base, *field, *value, slot),
         // Collection literals: `coll` selects the kind (0 list, 1 tuple, 2 map);
         // a map's `entries` are interleaved keys and values.
         // (3 is a list of integer literals, its width left undecided.)

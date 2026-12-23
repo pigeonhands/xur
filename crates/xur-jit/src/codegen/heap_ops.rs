@@ -557,13 +557,15 @@ pub(super) fn emit_check_slot(
     b.switch_to_block(cont);
 }
 
-/// Emits a field assignment `base.field = value`, via `Interp::set_field`
-/// (which returns the updated struct without mutating `base`). `base` crosses as
-/// a borrowed `*const Value` and `value` as one marshalled cell; the updated
-/// struct is stored into `dst`'s owned slot. When `dst == base` that is base's
-/// own slot, so the store drops the old struct — and because `set_field` has
-/// already produced the independent updated value before the store runs, the
-/// read-then-overwrite of the same slot is sound. A raise leaves the bit clear.
+/// Emits a field assignment `base.field = value` (see [`Helper::SetField`]).
+/// `base` crosses as a borrowed `*const Value` and `value` as one marshalled
+/// cell; the result is in `dst`'s owned slot. When `dst == base` that is
+/// base's own slot, and the VM changes the struct there in place, as the
+/// interpreter does for an assignment to a local's field; otherwise it stores
+/// a changed copy. `field_slot` is the instruction's cache of where the
+/// field is, in the function this code is kept alive with. A raise leaves
+/// the slot as it was.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_set_field(
     b: &mut FunctionBuilder,
     ctx: InnerCtx<'_>,
@@ -572,6 +574,7 @@ pub(super) fn emit_set_field(
     base: Reg,
     field: Symbol,
     value: Reg,
+    field_slot: &xur_bytecode::FieldSlot,
 ) {
     let heap = ctx
         .heap
@@ -582,6 +585,9 @@ pub(super) fn emit_set_field(
     let slot_ptr = b.use_var(vars[dst.0 as usize]);
     let sym_v = b.ins().iconst(types::I32, field.as_u32() as i64);
     let bit_v = b.ins().iconst(types::I32, bit as i64);
+    let field_slot_v = b
+        .ins()
+        .iconst(ctx.ptr_ty, std::ptr::from_ref(field_slot) as i64);
     let call = b.ins().call(
         ctx.helper(Helper::SetField),
         &[
@@ -593,6 +599,7 @@ pub(super) fn emit_set_field(
             slot_ptr,
             heap.mask,
             bit_v,
+            field_slot_v,
             ctx.err_out,
         ],
     );

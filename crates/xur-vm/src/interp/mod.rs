@@ -388,11 +388,9 @@ impl<'s> Interp<'s> {
         }
     }
 
-    /// `reg.field = value`, mutating the struct in place in its register when it
-    /// is uniquely owned — `Arc::make_mut` deep-clones the `Adt` only when it is
-    /// shared (e.g. after `let q = p`), so value semantics are preserved. The
-    /// lowerer emits `dst == base` (this path) only when the assignment target
-    /// is a local; any non-struct value falls back to the copying `set_field`.
+    /// `reg.field = value`, mutating the struct in place in its register (see
+    /// [`set_field_of`](Self::set_field_of)). The lowerer emits `dst == base`
+    /// (this path) only when the assignment target is a local.
     fn set_field_in_place(
         &self,
         frame: &mut Frame<'_>,
@@ -401,9 +399,26 @@ impl<'s> Interp<'s> {
         slot: &FieldSlot,
         value: Value,
     ) -> RunResult<()> {
-        // Resolve ctor + index under a short shared borrow of the register,
-        // from the instruction's cache when it was filled for this type.
-        let resolved = if let Value::Adt(adt) = frame.get(reg) {
+        self.set_field_of(frame.get_mut(reg), field, slot, value)
+    }
+
+    /// `target.field = value`, mutating the struct in place when it is
+    /// uniquely owned: `Arc::make_mut` deep-clones the `Adt` only when it is
+    /// shared (e.g. after `let q = p`), so value semantics are preserved. Any
+    /// non-struct value falls back to the copying `set_field`. `slot` is the
+    /// assignment's own cache of where the field is. On an error `target` is
+    /// as it was.
+    #[inline]
+    pub(crate) fn set_field_of(
+        &self,
+        target: &mut Value,
+        field: Symbol,
+        slot: &FieldSlot,
+        value: Value,
+    ) -> RunResult<()> {
+        // Resolve ctor + index from the instruction's cache when it was
+        // filled for this type.
+        let resolved = if let Value::Adt(adt) = &*target {
             slot.index_for(adt.ctor)
                 .filter(|&index| index < adt.fields.len())
                 .or_else(|| {
@@ -421,13 +436,12 @@ impl<'s> Interp<'s> {
             // Not a struct, or no such field: the copying path produces the
             // right value (for a record/tuple) or the right error.
             Err(()) => {
-                let updated = self.set_field(frame.get(reg), field, value)?;
-                frame.set(reg, updated);
+                *target = self.set_field(target, field, value)?;
                 return Ok(());
             }
         };
         let value = self.coerce_field(ctor, index, value)?;
-        if let Value::Adt(adt) = frame.get_mut(reg) {
+        if let Value::Adt(adt) = target {
             Arc::make_mut(adt).fields[index] = value;
         }
         Ok(())
