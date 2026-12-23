@@ -172,6 +172,7 @@ fn try_install_hook<P: MethodPointer>(
     // are the method's.
     let hook = DeclaredHook::from_callback(callback, mode)
         .map_err(failed)?
+        .returning_as_a_method(None)
         .entered_from(P::entered_from());
     let hook = native_hook::declared::apply(pointer.ptr() as *mut u8, hook)
         .map_err(|failure| failed(failure.to_string()))?;

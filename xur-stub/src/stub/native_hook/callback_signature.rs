@@ -86,6 +86,7 @@ impl DeclaredHook {
             params,
             ret,
             conv: CallConv::default(),
+            this_before_hidden_return: false,
             entered_from: EnteredFrom::Native,
             call_shape: None,
             #[cfg(any(feature = "hao-runtime", feature = "mono"))]

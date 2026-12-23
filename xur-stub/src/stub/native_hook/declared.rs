@@ -387,6 +387,10 @@ pub(crate) struct DeclaredHook {
     pub(super) params: Vec<Param>,
     pub(super) ret: Returned,
     pub(super) conv: CallConv,
+    /// Whether a struct returned through a hidden pointer has that pointer
+    /// after the first argument, as a managed method has it after `this`,
+    /// and not before every argument, as a C function does.
+    pub(super) this_before_hidden_return: bool,
     pub(super) entered_from: EnteredFrom,
     /// What the calls of a [`Mode::CallObject`] hook share, once the hook
     /// is installed.
@@ -446,6 +450,7 @@ impl DeclaredHook {
             params: declared,
             ret: Returned::Declared(ret),
             conv,
+            this_before_hidden_return: false,
             entered_from: EnteredFrom::Native,
             call_shape: None,
             #[cfg(any(feature = "hao-runtime", feature = "mono"))]
@@ -501,6 +506,7 @@ impl DeclaredHook {
             params,
             ret: Returned::Declared(ret),
             conv: signature.conv(),
+            this_before_hidden_return: signature.this_before_hidden_return(),
             entered_from: EnteredFrom::Native,
             call_shape: None,
             method: None,
@@ -512,6 +518,39 @@ impl DeclaredHook {
     #[cfg(any(feature = "hao-runtime", feature = "mono"))]
     pub(crate) fn entered_from(mut self, entered_from: EnteredFrom) -> Self {
         self.entered_from = entered_from;
+        self
+    }
+
+    /// This hook, for a managed method (`method`, if a script found it by
+    /// name), of types the script declared. They don't say where the method
+    /// takes the pointer it returns a struct through: its metadata does,
+    /// and with none to read, on Mono, a first argument that is an object.
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    pub(crate) fn returning_as_a_method(
+        mut self,
+        method: Option<&'static super::metadata::ManagedMethod>,
+    ) -> Self {
+        let (Returned::Declared(ret) | Returned::SaidByCallback(Some(ret))) = &self.ret else {
+            return self;
+        };
+        let Some(first) = self.params.first() else {
+            return self;
+        };
+        if !matches!(ret.native, Type::Struct(_)) {
+            return self;
+        }
+        let from_metadata =
+            method.and_then(|method| super::metadata::native_signature(method).ok());
+        self.this_before_hidden_return = match from_metadata {
+            Some(signature) => signature.this_before_hidden_return(),
+            None => {
+                super::metadata::is_on_mono()
+                    && matches!(
+                        first.conversion,
+                        Conversion::Value(value_type) if value_type.passed_by.is_some()
+                    )
+            }
+        };
         self
     }
 
@@ -592,12 +631,14 @@ impl DeclaredHook {
 
     /// The native signature of the hooked function, returning `ret`.
     pub(super) fn signature(&self, ret: &Param) -> Result<Signature, String> {
-        Signature::builder()
+        let mut signature = Signature::builder()
             .conv(self.conv)
             .args(self.params.iter().map(|param| param.native.clone()))
-            .ret(ret.native.clone())
-            .build()
-            .map_err(|e| e.to_string())
+            .ret(ret.native.clone());
+        if self.this_before_hidden_return {
+            signature = signature.this_before_hidden_return();
+        }
+        signature.build().map_err(|e| e.to_string())
     }
 
     /// Runs the callback for one call of a function returning `ret`, and
@@ -894,6 +935,7 @@ pub(crate) fn hook_method(
         &signature.ret,
         CallConv::default(),
     )?
+    .returning_as_a_method(found_as)
     .entered_from(entered_from)
     .of_method(found_as);
     apply(method, hook)

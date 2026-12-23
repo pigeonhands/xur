@@ -77,10 +77,27 @@ impl Metadata {
         Self::new(PathAssemblyResolver::for_game(&game_dir).search_paths)
     }
 
-    /// The native signature `method`'s compiled code is called with, or why
-    /// there is none.
-    pub(crate) fn native_signature(&mut self, method: &ManagedMethod) -> Result<Signature, String> {
-        self.shape(method).map(|shape| shape.signature)
+    /// The native signature `method`'s compiled code is called with, on Mono
+    /// if `on_mono` and on CoreCLR otherwise, or why there is none.
+    pub(crate) fn native_signature(
+        &mut self,
+        method: &ManagedMethod,
+        on_mono: bool,
+    ) -> Result<Signature, String> {
+        let shape = self.shape(method)?;
+        // Mono passes a static method's first argument, if it is an object,
+        // where an instance method's `this` goes: before the pointer to
+        // return a struct through.
+        if on_mono && !shape.is_instance && shape.references.first() == Some(&true) {
+            return Signature::builder()
+                .conv(shape.signature.conv())
+                .args(shape.signature.args().iter().cloned())
+                .ret(shape.signature.ret().clone())
+                .this_before_hidden_return()
+                .build()
+                .map_err(|e| e.to_string());
+        }
+        Ok(shape.signature)
     }
 
     /// What `method` takes and returns, or why that can't be told.
@@ -155,14 +172,13 @@ impl Metadata {
 /// What a method takes and returns, as its metadata declares it.
 pub(crate) struct ManagedShape {
     /// The native signature of the method's compiled code: `this` first for
-    /// an instance method.
+    /// an instance method. It is CoreCLR's:
+    /// [`native_signature`](Metadata::native_signature) gives Mono's.
     pub(crate) signature: Signature,
     /// Whether the method takes a `this`.
-    #[cfg_attr(not(feature = "mono"), allow(dead_code))]
     pub(crate) is_instance: bool,
     /// Whether each declared parameter (not counting `this`) is a reference
     /// to an object, and not a value.
-    #[cfg_attr(not(feature = "mono"), allow(dead_code))]
     pub(crate) references: Vec<bool>,
     /// How a runtime's own invoke of the method takes each declared
     /// parameter.
@@ -236,10 +252,17 @@ fn this_games() -> &'static Mutex<Metadata> {
     METADATA.get_or_init(|| Mutex::new(Metadata::for_this_game()))
 }
 
+/// Whether the attached runtime is Mono.
+pub(crate) fn is_on_mono() -> bool {
+    crate::stub::managed::RUNTIME
+        .get()
+        .is_some_and(|runtime| runtime.backend() == hao_runtime::Backend::Mono)
+}
+
 /// [`Metadata::native_signature`] from this game's assemblies, loaded once
-/// and kept.
+/// and kept, on the attached runtime.
 pub(crate) fn native_signature(method: &ManagedMethod) -> Result<Signature, String> {
-    xur_runtime::lock(this_games()).native_signature(method)
+    xur_runtime::lock(this_games()).native_signature(method, is_on_mono())
 }
 
 /// What [`hook`] did.
