@@ -110,6 +110,17 @@ impl XurCallback {
         self.handle.param_types(&self.callee)
     }
 
+    /// The callback's declared return type, when it declares one.
+    pub fn return_type(&self) -> Option<xur_resolve::RtType> {
+        self.handle.return_type(&self.callee)
+    }
+
+    /// The type `T` of a callback declared to return `Option<T>`; `None` if
+    /// it declares no return type, or another one.
+    pub fn returned_option_item_type(&self) -> Option<xur_resolve::RtType> {
+        self.handle.option_item_type(&self.return_type()?)
+    }
+
     /// The underlying callable value.
     pub fn value(&self) -> &Value {
         &self.callee

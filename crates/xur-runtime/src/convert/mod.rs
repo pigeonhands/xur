@@ -93,6 +93,19 @@ pub trait CallHandle: ConvertCx + Send + Sync {
         let _ = callee;
         None
     }
+    /// The callable's declared return type; `None` if it declares none, if
+    /// `callee` isn't callable or if its types are unavailable.
+    fn return_type(&self, callee: &Value) -> Option<xur_resolve::RtType> {
+        let _ = callee;
+        None
+    }
+    /// The type `T` when `ty` is `Option<T>` written with its type argument;
+    /// `None` for any other type, and for an `Option` whose argument isn't
+    /// known.
+    fn option_item_type(&self, ty: &xur_resolve::RtType) -> Option<xur_resolve::RtType> {
+        let _ = ty;
+        None
+    }
 }
 
 /// Converts a Rust value to a Xur value, cloning it if it is of a

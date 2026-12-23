@@ -1,13 +1,18 @@
-//! Hooks with a declared signature: the script states the hooked function's
-//! parameter and return types (`hook_as::<fn(A, ..) -> R>`), and the hook is
-//! a `hooking` native hook, which reads each argument where the platform's
-//! convention puts it. So, unlike the register hooks in the parent module,
-//! these take structs by value, arguments on the stack, any return type and
-//! any calling convention (x86 `stdcall`, `thiscall`, …).
+//! Hooks on a function of a known native signature. The signature is the
+//! one a script declared (`hook_as::<fn(A, ..) -> R>`), the one a method's
+//! metadata gives, or the one a callback's own parameter and return types
+//! describe ([`from_callback`](DeclaredHook::from_callback)). The hook is a
+//! `hooking` native hook, which reads each argument where the platform's
+//! convention puts it: structs by value, arguments on the stack, any return
+//! type and any calling convention (x86 `stdcall`, `thiscall`, …).
 //!
-//! Each declared type is converted between its native value and a xur value
-//! by a [`Param`]: integers, floats, `bool` and raw pointers directly, and
-//! the [value types](super::value_types) through their own layout.
+//! Each type is converted between its native value and a xur value by a
+//! [`Param`]: integers, floats, `bool` and raw pointers directly, and the
+//! [value types](super::value_types) through their own layout.
+//!
+//! A hook whose return type nobody stated can't be a native hook, which
+//! calls the original itself and so must know what it returns: such a hook
+//! [reads the saved registers](super::registers) instead.
 
 use std::ffi::{CStr, c_void};
 
@@ -34,7 +39,7 @@ pub(crate) enum Mode {
 
 /// How a declared type converts between native and xur values.
 #[derive(Clone, Copy)]
-enum Conversion {
+pub(crate) enum Conversion {
     /// `()`: no value.
     Unit,
     /// An integer of the param's native type.
@@ -54,14 +59,14 @@ enum Conversion {
 
 /// One declared parameter (or the return): its native type and conversion.
 #[derive(Clone)]
-struct Param {
-    native: Type,
-    conversion: Conversion,
+pub(crate) struct Param {
+    pub(crate) native: Type,
+    pub(crate) conversion: Conversion,
 }
 
 impl Param {
     /// The param a declared xur type stands for, or why it can't be passed.
-    fn from_declared(cx: &dyn ConvertCx, declared: &RtType) -> Result<Self, String> {
+    pub(super) fn from_declared(cx: &dyn ConvertCx, declared: &RtType) -> Result<Self, String> {
         let (native, conversion) = match declared {
             RtType::Unit => (Type::Void, Conversion::Unit),
             RtType::Ptr => (Type::Pointer, Conversion::Pointer),
@@ -95,7 +100,7 @@ impl Param {
     }
 
     /// `value`, of this param's native type, as a xur value.
-    fn to_xur(&self, cx: &dyn ConvertCx, value: &Value) -> XurValue {
+    pub(crate) fn to_xur(&self, cx: &dyn ConvertCx, value: &Value) -> XurValue {
         match (self.conversion, value) {
             (Conversion::Unit, _) => XurValue::Unit,
             (Conversion::Int, value) => int_value(value)
@@ -122,7 +127,7 @@ impl Param {
 
     /// `value` as a native value of this param's type, or `None` if it isn't
     /// one of the declared type.
-    fn to_native(&self, cx: &dyn ConvertCx, value: &XurValue) -> Option<Value> {
+    pub(crate) fn to_native(&self, cx: &dyn ConvertCx, value: &XurValue) -> Option<Value> {
         Some(match (self.conversion, value) {
             (Conversion::Unit, _) => Value::Void,
             (Conversion::Int, XurValue::Int(n)) => int_native(&self.native, n.to_i128())?,
@@ -231,7 +236,7 @@ impl Param {
 }
 
 /// The native integer type of a xur integer kind.
-fn int_type(kind: IntKind) -> Type {
+pub(super) fn int_type(kind: IntKind) -> Type {
     match kind {
         IntKind::I8 => Type::I8,
         IntKind::I16 => Type::I16,
@@ -247,7 +252,7 @@ fn int_type(kind: IntKind) -> Type {
 }
 
 /// A native integer as a xur integer.
-fn int_value(value: &Value) -> Option<IntValue> {
+pub(crate) fn int_value(value: &Value) -> Option<IntValue> {
     Some(match *value {
         Value::I8(n) => IntValue::from(i64::from(n)),
         Value::I16(n) => IntValue::from(i64::from(n)),
@@ -269,7 +274,7 @@ fn int_value(value: &Value) -> Option<IntValue> {
 }
 
 /// `n` as a native integer of type `ty`, truncated to its width.
-fn int_native(ty: &Type, n: i128) -> Option<Value> {
+pub(crate) fn int_native(ty: &Type, n: i128) -> Option<Value> {
     Some(match ty {
         Type::I8 => Value::I8(n as i8),
         Type::I16 => Value::I16(n as i16),
@@ -302,18 +307,29 @@ fn same_type(callback_type: &RtType, signature_type: &RtType) -> bool {
 }
 
 /// The size of `ty` in this process.
-fn layout_size(ty: &Type) -> usize {
+pub(crate) fn layout_size(ty: &Type) -> usize {
     ty.layout(DataModel::host()).size
 }
 
-/// A hook whose signature the script declared.
+/// What a hooked function returns, as far as its hook knows.
+#[derive(Clone)]
+pub(super) enum Returned {
+    /// A value of this type.
+    Declared(Param),
+    /// Nobody said: the hook never calls the original itself, and an
+    /// override goes back in the register of the overriding value's own
+    /// kind.
+    Unknown,
+}
+
+/// A hook on a function of a known signature.
 pub(crate) struct DeclaredHook {
-    callback: XurCallback,
-    mode: Mode,
-    params: Vec<Param>,
-    ret: Param,
-    conv: CallConv,
-    entered_from: EnteredFrom,
+    pub(super) callback: XurCallback,
+    pub(super) mode: Mode,
+    pub(super) params: Vec<Param>,
+    pub(super) ret: Returned,
+    pub(super) conv: CallConv,
+    pub(super) entered_from: EnteredFrom,
 }
 
 impl DeclaredHook {
@@ -361,7 +377,7 @@ impl DeclaredHook {
             callback,
             mode,
             params: declared,
-            ret,
+            ret: Returned::Declared(ret),
             conv,
             entered_from: EnteredFrom::Native,
         })
@@ -408,7 +424,7 @@ impl DeclaredHook {
             callback,
             mode,
             params,
-            ret,
+            ret: Returned::Declared(ret),
             conv: signature.conv(),
             entered_from: EnteredFrom::Native,
         })
@@ -422,18 +438,19 @@ impl DeclaredHook {
         self
     }
 
-    /// The native signature the hook reads each call through.
-    fn signature(&self) -> Result<Signature, String> {
+    /// The native signature of the hooked function, returning `ret`.
+    pub(super) fn signature(&self, ret: &Param) -> Result<Signature, String> {
         Signature::builder()
             .conv(self.conv)
             .args(self.params.iter().map(|param| param.native.clone()))
-            .ret(self.ret.native.clone())
+            .ret(ret.native.clone())
             .build()
             .map_err(|e| e.to_string())
     }
 
-    /// Runs the callback for one call, and returns the call's result.
-    fn dispatch(&self, call: &NativeCall<'_>) -> Value {
+    /// Runs the callback for one call of a function returning `ret`, and
+    /// returns the call's result.
+    fn dispatch(&self, ret: &Param, call: &NativeCall<'_>) -> Value {
         let cx = self.callback.cx();
         let args = call.args();
         let inputs: Vec<XurValue> = self
@@ -450,9 +467,7 @@ impl DeclaredHook {
             }
         };
         match self.mode {
-            Mode::Detour => self
-                .returned(cx, result)
-                .unwrap_or_else(|| call.call_original()),
+            Mode::Detour => returned(ret, cx, result).unwrap_or_else(|| call.call_original()),
             Mode::RewriteArgs => {
                 // The callback returns a tuple of the arguments, or the one
                 // argument itself.
@@ -477,28 +492,28 @@ impl DeclaredHook {
             }
         }
     }
+}
 
-    /// The return value a detour's `Option` result asks for: `None` (and a
-    /// value not of the declared return type) runs the original.
-    fn returned(&self, cx: &dyn ConvertCx, result: XurValue) -> Option<Value> {
-        let XurValue::Adt(adt) = result else {
-            return None;
-        };
-        if adt.ctor != cx.lang().some {
-            return None;
-        }
-        match adt.fields.first() {
-            Some(value) => {
-                let native = self.ret.to_native(cx, value);
-                if native.is_none() {
-                    crate::log_error(format_args!(
-                        "hook callback returned a value not of the declared return type"
-                    ));
-                }
-                native
+/// The return value, of type `ret`, a detour's `Option` result asks for:
+/// `None` (and a value not of the return type) runs the original.
+fn returned(ret: &Param, cx: &dyn ConvertCx, result: XurValue) -> Option<Value> {
+    let XurValue::Adt(adt) = result else {
+        return None;
+    };
+    if adt.ctor != cx.lang().some {
+        return None;
+    }
+    match adt.fields.first() {
+        Some(value) => {
+            let native = ret.to_native(cx, value);
+            if native.is_none() {
+                crate::log_error(format_args!(
+                    "hook callback returned a value not of the declared return type"
+                ));
             }
-            None => None,
+            native
         }
+        None => None,
     }
 }
 
@@ -511,25 +526,82 @@ pub(crate) enum DeclaredTarget<'a> {
     },
 }
 
+/// An installed hook, by how it reads each call.
+pub(crate) enum InstalledHook {
+    /// Through the hooked function's whole native signature.
+    Native(NativeHook<'static>),
+    /// Through the saved argument registers: the hook of a function whose
+    /// return type nobody stated.
+    #[cfg(target_arch = "x86_64")]
+    Registers(hooking::SavedRegisterHook<'static>),
+}
+
+impl InstalledHook {
+    /// Gives the hook up for good: applied, it keeps running its detour for
+    /// the rest of the process.
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    pub(crate) fn leak(self) {
+        match self {
+            InstalledHook::Native(hook) => hook.leak(),
+            #[cfg(target_arch = "x86_64")]
+            InstalledHook::Registers(hook) => hook.leak(),
+        }
+    }
+}
+
+impl std::ops::Deref for InstalledHook {
+    type Target = dyn hooking::HookKind;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            InstalledHook::Native(hook) => hook,
+            #[cfg(target_arch = "x86_64")]
+            InstalledHook::Registers(hook) => hook,
+        }
+    }
+}
+
+impl std::ops::DerefMut for InstalledHook {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            InstalledHook::Native(hook) => hook,
+            #[cfg(target_arch = "x86_64")]
+            InstalledHook::Registers(hook) => hook,
+        }
+    }
+}
+
 /// Installs `hook` at `target`. The returned hook owns it; it must be
 /// applied, and kept alive (or leaked, to keep it for good).
 pub(crate) fn install(
     target: DeclaredTarget<'_>,
     hook: DeclaredHook,
-) -> Result<NativeHook<'static>, String> {
-    let signature = hook.signature()?;
+) -> Result<InstalledHook, String> {
     let builder = match target {
         DeclaredTarget::Address(address) => hooking::HookBuilder::at(super::code_address(address)?),
         DeclaredTarget::Symbol { module, symbol } => hooking::HookBuilder::symbol(module, symbol),
-    };
-    // SAFETY: the script declared the target's signature, convention included.
-    unsafe {
-        builder
-            .with_writer(super::hook_writer())
-            .detour_native(signature, move |call| {
-                hook.entered_from.run(|| hook.dispatch(call))
-            })
     }
+    .with_writer(super::hook_writer());
+    let ret = match &hook.ret {
+        Returned::Declared(ret) => ret.clone(),
+        Returned::Unknown => {
+            #[cfg(target_arch = "x86_64")]
+            return super::registers::install(builder, hook).map(InstalledHook::Registers);
+            #[cfg(not(target_arch = "x86_64"))]
+            return Err(
+                "a hook with no declared return type is only supported on x86_64".to_owned(),
+            );
+        }
+    };
+    let signature = hook.signature(&ret)?;
+    // SAFETY: the target's signature, convention included, was declared by
+    // the script or read from the method's metadata.
+    unsafe {
+        builder.detour_native(signature, move |call| {
+            hook.entered_from.run(|| hook.dispatch(&ret, call))
+        })
+    }
+    .map(InstalledHook::Native)
     .map_err(|e| e.to_string())
 }
 
@@ -561,8 +633,8 @@ pub(crate) fn hook_method_for_good(
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 pub(crate) fn apply_for_good(method: *mut u8, hook: DeclaredHook) -> Result<(), String> {
     let mut hook = install(DeclaredTarget::Address(method), hook)?;
-    // SAFETY: the hook's signature is the method's, declared or from its
-    // metadata.
+    // SAFETY: the hook's signature is the method's: declared, from its
+    // metadata, or the callback's own, which the script vouches for.
     unsafe { hook.apply_hook() }.map_err(|e| format!("apply hook failed: {e}"))?;
     hook.leak();
     Ok(())

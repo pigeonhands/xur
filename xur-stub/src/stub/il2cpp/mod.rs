@@ -23,6 +23,9 @@ mod method;
 mod proxy;
 mod runtime;
 mod scalar;
+// Not yet what makes a hook: only its tests use it.
+#[allow(dead_code)]
+mod signature;
 mod types;
 #[cfg(any(feature = "egui", feature = "il2cpp-unity"))]
 mod unity;

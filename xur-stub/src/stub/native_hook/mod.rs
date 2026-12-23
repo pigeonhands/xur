@@ -13,12 +13,18 @@
 //! argument on the stack, an x86 convention) declares the hooked function's
 //! signature instead, and is a native hook: see [`declared`].
 
+// Not yet what makes a hook: only its tests use it.
+#[allow(dead_code)]
+mod callback_signature;
 #[cfg(test)]
 mod callback_tests;
 pub(crate) mod declared;
 mod entered_from;
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 pub(crate) mod metadata;
+#[cfg(target_arch = "x86_64")]
+#[allow(dead_code)]
+mod registers;
 #[cfg(test)]
 pub(crate) mod test_scripts;
 mod value_types;

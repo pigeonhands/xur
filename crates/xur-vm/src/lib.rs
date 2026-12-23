@@ -573,6 +573,26 @@ impl xur_runtime::convert::CallHandle for Shared {
         };
         Some(function.param_types.clone())
     }
+
+    fn return_type(&self, callee: &Value) -> Option<xur_bytecode::RtType> {
+        let function = match callee {
+            Value::Closure(c) => Arc::clone(&c.code).downcast::<Function>().ok()?,
+            Value::Fn(def) => self.code(*def).ok()?,
+            _ => return None,
+        };
+        function.ret_type.clone()
+    }
+
+    fn option_item_type(&self, ty: &xur_bytecode::RtType) -> Option<xur_bytecode::RtType> {
+        let xur_bytecode::RtType::Adt { def, args, .. } = ty else {
+            return None;
+        };
+        let option = self.ctor_facts(self.lang.none).ty;
+        match args.as_slice() {
+            [item] if *def == option => Some(item.clone()),
+            _ => None,
+        }
+    }
 }
 
 impl xur_runtime::convert::ConvertCx for SharedHandle {

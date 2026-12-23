@@ -63,7 +63,7 @@ impl std::fmt::Display for XurSkip {
 /// allocated then, applied or not: a call may still be running them.
 enum HeldHook {
     Detour(hooking::Hook<'static>),
-    Declared(hooking::NativeHook<'static>),
+    Declared(native_hook::declared::InstalledHook),
     #[cfg(target_arch = "x86_64")]
     Function(hooking::SavedRegisterHook<'static>),
 }
@@ -79,7 +79,7 @@ impl std::ops::Deref for HeldHook {
     fn deref(&self) -> &Self::Target {
         match self {
             HeldHook::Detour(hook) => hook,
-            HeldHook::Declared(hook) => hook,
+            HeldHook::Declared(hook) => &**hook,
             #[cfg(target_arch = "x86_64")]
             HeldHook::Function(hook) => hook,
         }
@@ -90,7 +90,7 @@ impl std::ops::DerefMut for HeldHook {
     fn deref_mut(&mut self) -> &mut Self::Target {
         match self {
             HeldHook::Detour(hook) => hook,
-            HeldHook::Declared(hook) => hook,
+            HeldHook::Declared(hook) => &mut **hook,
             #[cfg(target_arch = "x86_64")]
             HeldHook::Function(hook) => hook,
         }
