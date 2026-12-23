@@ -222,6 +222,15 @@ impl Interp<'_> {
                 ty,
                 coerce: false,
             } if crate::types::is_exact_number(frame.get(*value), ty) => {}
+            // A `match` on an enum tests one constructor after another.
+            InstKind::IsCtor { dst, value, ctor } => {
+                let is = self.is_ctor(frame.get(*value), *ctor);
+                frame.set(*dst, Value::Bool(is));
+            }
+            InstKind::Project { dst, value, index } => {
+                let element = self.project(frame.get(*value), *index)?;
+                frame.set(*dst, element);
+            }
             _ => return self.exec_cold(frame, inst, span),
         }
         Ok(())
@@ -421,10 +430,6 @@ impl Interp<'_> {
                 );
                 frame.set(*dst, closure);
             }
-            InstKind::IsCtor { dst, value, ctor } => {
-                let is = self.is_ctor(frame.get(*value), *ctor);
-                frame.set(*dst, Value::Bool(is));
-            }
             InstKind::RecordLit { dst, fields } => {
                 let fields: Vec<_> = fields
                     .iter()
@@ -476,10 +481,6 @@ impl Interp<'_> {
                 let is = self.is_list(frame.get(*value), *len, *at_least);
                 frame.set(*dst, Value::Bool(is));
             }
-            InstKind::Project { dst, value, index } => {
-                let element = self.project(frame.get(*value), *index)?;
-                frame.set(*dst, element);
-            }
             InstKind::CheckType { value, ty, coerce } => {
                 let result = if *coerce {
                     self.check_type(frame.get(*value), ty)?
@@ -520,7 +521,9 @@ impl Interp<'_> {
             | InstKind::Binary { .. }
             | InstKind::CallStatic { .. }
             | InstKind::Field { .. }
-            | InstKind::SetField { .. } => {
+            | InstKind::SetField { .. }
+            | InstKind::IsCtor { .. }
+            | InstKind::Project { .. } => {
                 unreachable!("hot instruction kinds are handled by `exec`")
             }
         }
