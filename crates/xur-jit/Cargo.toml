@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "A Cranelift JIT for Xur bytecode"
+readme = "README.md"
 
 [lib]
 name = "xur_jit"

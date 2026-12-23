@@ -1,8 +1,8 @@
 # xur vs Python benchmark
 
-Local, git-ignored harness comparing the release `xur` interpreter against
-CPython on equivalent compute tasks, with timestamped results for spotting
-regressions over time.
+A harness comparing the release `xur` interpreter against
+CPython on equivalent compute tasks, with timestamped results (kept
+out of git) for spotting regressions over time.
 
 ## Run
 

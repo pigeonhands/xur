@@ -43,6 +43,71 @@
 //! the VM (see [`Raised`]) and placed at the instruction that failed, so it
 //! reads as the interpreter's.
 //!
+//! # What the JIT would do with a function
+//!
+//! ```
+//! use std::path::Path;
+//! use std::sync::Arc;
+//!
+//! use strum::IntoEnumIterator;
+//! use xur_bytecode::{Function, ItemIndex, fold_copies, lower};
+//! use xur_jit::{FnSource, Helper, Jit, ValueLayout};
+//! use xur_resolve::{DefId, DefKind, Namespace, NativeModule, Program, Res};
+//! use xur_span::{MemoryFileLoader, Symbol};
+//!
+//! /// The functions of a program, lowered when the JIT asks for them.
+//! struct Functions<'a> {
+//!     program: &'a Program,
+//!     items: &'a ItemIndex,
+//! }
+//!
+//! impl FnSource for Functions<'_> {
+//!     fn get(&self, def: u32) -> Option<Arc<Function>> {
+//!         let (mut function, _) = lower(self.program, self.items, DefId::from_u32(def))?;
+//!         fold_copies(&mut function);
+//!         Some(Arc::new(function))
+//!     }
+//! }
+//!
+//! let source = "
+//!     fn double(n: i64) -> i64 { n * 2 }
+//!     fn quadruple(n: i64) -> i64 { double(double(n)) }
+//!     fn whole(x: f64) -> i64 { x as i64 }";
+//! let (program, diagnostics) = Program::load(
+//!     Path::new("main.xur"),
+//!     Box::new(MemoryFileLoader::new([("main.xur", source)])),
+//!     Box::new(Vec::<NativeModule>::new()),
+//!     None,
+//! )
+//! .unwrap();
+//! assert!(diagnostics.is_empty());
+//! let functions = Functions { program: &program, items: &ItemIndex::new(&program) };
+//! let id_of = |name| {
+//!     let resolutions = program.resolutions();
+//!     let root = resolutions.module_def(program.krate.root);
+//!     match resolutions.lookup(root, Namespace::Value, Symbol::intern(name)) {
+//!         Some(Res::Def(DefKind::Fn, id)) => id.as_u32(),
+//!         _ => panic!("`{name}` is a function"),
+//!     }
+//! };
+//!
+//! // The VM gives the address of each helper compiled code calls. Nothing is
+//! // compiled here, so none is called.
+//! let helpers: Vec<_> = Helper::iter().map(|helper| (helper.name(), std::ptr::null())).collect();
+//! let jit = Jit::new(&helpers, ValueLayout::of::<u64, Result<u64, String>>()).unwrap();
+//!
+//! // A function is compiled together with those it calls.
+//! let verdicts = jit.explain(id_of("quadruple"), &functions);
+//! assert_eq!(verdicts.len(), 2);
+//! assert!(verdicts.iter().all(|(_, verdict)| verdict.is_ok()));
+//!
+//! let verdicts = jit.explain(id_of("whole"), &functions);
+//! let reason = verdicts[0].1.as_ref().unwrap_err();
+//! assert_eq!(reason.to_string(), "an `as` cast from f64");
+//! ```
+//!
+//! # Where to look
+//!
 //! See `analysis` for the kernel/type check
 //! and `codegen` for the two-entry (wrapper + inner) codegen and the
 //! runtime-helper ABI ([`Helper`]).
@@ -82,14 +147,16 @@ pub use options::{InterpLayout, JitOptions, OptLevel};
 pub use reject::Reject;
 use strum::IntoEnumIterator;
 
+/// Compiles the examples of the README as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;
+
 /// Supplies the bytecode of functions the JIT may pull into a compile group, by
 /// their `DefId` index. `None` means a call to that function must go through the
 /// trampoline (it is native, `#[jit(never)]`, missing, or otherwise off-limits).
 pub trait FnSource {
     fn get(&self, def: u32) -> Option<Arc<Function>>;
-    /// A function's human-readable name, for JIT event reporting. Defaults to
-    /// the raw def number; the VM overrides it with the resolved path. Only
-    /// called when a [`JitEmitter`] sink is installed.
     /// The function `def`, for its declared types (parameters, return)
     /// rather than to compile it: unlike [`get`](Self::get), also a function
     /// that must not be compiled (`#[jit(never)]`), whose calls still need
@@ -98,6 +165,9 @@ pub trait FnSource {
         self.get(def)
     }
 
+    /// A function's human-readable name, for JIT event reporting. Defaults to
+    /// the raw def number; the VM overrides it with the resolved path. Only
+    /// called when a [`JitEmitter`] sink is installed.
     fn name(&self, def: u32) -> String {
         def.to_string()
     }
