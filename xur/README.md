@@ -88,8 +88,8 @@ behind a feature of that name:
 `xur-std`'s own features pass through this crate (each also enables `std`): `os`,
 `http`, `regex`, `datetime`, `json`, `gui`, `random`, `hash`, `re`, `re-image`,
 `re-proc`, `re-asm`, `re-dotnet`, `re-dotnet-il2cpp`, `re-dotnet-runtime`,
-`re-dotnet-vm`, `re-dotnet-obf`, `re-dotnet-obf-integrity`, `re-dotnet-deob`,
-`re-dotnet-nuget`, `re-demangle`. So an embedder compiles only what it needs:
+`re-dotnet-vm`, `re-dotnet-obf`, `re-dotnet-obf-integrity`,
+`re-dotnet-obf-signing`, `re-dotnet-deob`, `re-dotnet-nuget`, `re-demangle`. So an embedder compiles only what it needs:
 
 ```toml
 # Only the .NET assembly reader and the pipeline to run scripts that use it:
