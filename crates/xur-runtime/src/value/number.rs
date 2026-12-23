@@ -332,12 +332,25 @@ impl FloatValue {
         }
     }
 
-    /// This value's type, preserving width.
-    pub fn rt_type(self) -> RtType {
-        RtType::from(match self {
+    /// Which float type this value is of.
+    pub fn kind(self) -> FloatKind {
+        match self {
             Self::F32(_) => FloatKind::F32,
             Self::F64(_) => FloatKind::F64,
-        })
+        }
+    }
+
+    /// This value as a float of type `kind`, rounded to the nearest one.
+    pub fn as_type(self, kind: FloatKind) -> Self {
+        match kind {
+            FloatKind::F32 => Self::F32(self.as_f32()),
+            FloatKind::F64 => Self::F64(self.as_f64()),
+        }
+    }
+
+    /// This value's type, preserving width.
+    pub fn rt_type(self) -> RtType {
+        RtType::from(self.kind())
     }
 }
 

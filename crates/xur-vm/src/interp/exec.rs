@@ -208,7 +208,7 @@ impl Interp<'_> {
                 value,
                 ty,
                 coerce: false,
-            } if crate::types::is_exact_int(frame.get(*value), ty) => {}
+            } if crate::types::is_exact_number(frame.get(*value), ty) => {}
             _ => return self.exec_cold(frame, inst, span),
         }
         Ok(())

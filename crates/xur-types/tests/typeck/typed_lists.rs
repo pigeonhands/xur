@@ -109,3 +109,20 @@ fn a_typed_list_takes_only_items_of_its_type() {
         ],
     );
 }
+
+/// A list literal takes the float width it's declared with; a list that has
+/// one already is of no other.
+#[test]
+fn a_list_of_floats_is_of_one_width() {
+    assert_errors(
+        "fn main() {
+    let narrow: [f32] = [0.1, 0.2];
+    let wide: [f64] = [0.1];
+    let cast = wide as [f32];
+    let single: f32 = 0.1;
+    let widened: f64 = single;
+    let wrong: [f32] = wide;
+}",
+        &["7:24: expected `[f32]`, found `[f64]`"],
+    );
+}

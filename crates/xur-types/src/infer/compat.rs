@@ -104,8 +104,7 @@ impl FnCtxt<'_, '_> {
         }
         match (&e, &f) {
             (Ty::Unit, Ty::Unit) | (Ty::Module, Ty::Module) => true,
-            // Any float fits any float width: the runtime checks only that
-            // it's a float.
+            // Any float fits any float width: it is rounded to it.
             (Ty::Prim(PrimTy::Float(_)), Ty::Prim(PrimTy::Float(_))) => true,
             (Ty::Prim(p), Ty::Prim(q)) => p == q,
             (Ty::Native(p), Ty::Native(q)) => p == q,
@@ -170,7 +169,6 @@ impl FnCtxt<'_, '_> {
             return options.iter().any(|o| self.same_elem(&e, o));
         }
         match (&e, &f) {
-            (Ty::Prim(PrimTy::Float(_)), Ty::Prim(PrimTy::Float(_))) => true,
             (Ty::Prim(p), Ty::Prim(q)) => p == q,
             (Ty::Unit, Ty::Unit) | (Ty::Module, Ty::Module) => true,
             (Ty::Native(p), Ty::Native(q)) => p == q,

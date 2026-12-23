@@ -89,8 +89,8 @@ pub(super) unsafe fn rebuild_args(args: *const i64, kinds: *const u32, n: u32) -
 /// The bits a cell of `kind` holds `value` as, or `None` when `value` is not
 /// of that kind. Compiled code computes with a register at one fixed type,
 /// so a value of another (a `u8` where it works in `i64`) cannot enter it:
-/// the interpreter would compute at the value's own width. An `f32` where it
-/// works in `f64` can: nothing is lost by it.
+/// the interpreter would compute at the value's own width. A float converts,
+/// as it does wherever a float type is declared.
 ///
 /// An integer literal with no type yet takes the register's, as it would
 /// meeting a typed integer. `isize` and `usize` are held as the 64-bit types.
@@ -98,11 +98,9 @@ fn native_bits(value: &Value, kind: CellKind) -> Option<i64> {
     match (value, kind) {
         (Value::Unit, CellKind::Unit) => Some(0),
         (Value::Bool(b), CellKind::Bool) => Some(*b as i64),
-        (Value::Float(xur_runtime::FloatValue::F32(f)), CellKind::F32) => {
-            Some((*f as f64).to_bits() as i64)
-        }
-        // A native call's `f32`, stored where an `f64` is declared, is still
-        // an `f32`.
+        // Compiled code works in `f32` only where one is declared, which
+        // rounds.
+        (Value::Float(float), CellKind::F32) => Some((float.as_f32() as f64).to_bits() as i64),
         (Value::Float(float), CellKind::F64) => Some(float.as_f64().to_bits() as i64),
         (Value::Int(int), kind) => {
             let held = cell_int_kind(kind)?;

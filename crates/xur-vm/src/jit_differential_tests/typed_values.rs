@@ -18,7 +18,7 @@ differential!(
 differential!(
     float_fields_in_arithmetic,
     [],
-    "3.5 0.30000000000000004\n",
+    "3.5 0.3\n",
     r#"
     struct V { x: f64, y: f32 }
     #[jit(always)]

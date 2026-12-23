@@ -302,7 +302,9 @@ is looked up when the program runs and may be private.
 Integers.
 .TP
 .BR f32 ", " f64
-Floats.
+Floats. A literal is an
+.B f64
+unless its place says otherwise.
 .TP
 .BR bool ", " str ", " bytes
 Booleans, strings, byte strings.
@@ -335,6 +337,23 @@ Any type.
 .IB Name < "A, B" >
 A struct, enum or native type, with its type arguments. A module is not
 a type.
+.PP
+A number takes the number type of the place it goes to: a
+.B let
+or a field with a type, a parameter, a return value, an item of a typed list,
+or an
+.B as
+cast. A float is rounded to it, so
+.B 0.1 as f32
+is the nearest
+.BR f32 .
+An integer that doesn't fit is an error. A list isn't converted on the way: a
+.B [f64]
+is no
+.BR [f32] ,
+and
+.B xs as [f32]
+makes one.
 .SH PATTERNS
 .TP
 .B _

@@ -394,7 +394,7 @@ impl<'s> Interp<'s> {
             }
         };
         match types.get(index) {
-            Some(Some(ty)) if crate::types::is_exact_int(&value, ty) => Ok(value),
+            Some(Some(ty)) if crate::types::is_exact_number(&value, ty) => Ok(value),
             Some(Some(ty)) => Ok(self.strict_check_type(&value, ty)?.unwrap_or(value)),
             _ => Ok(value),
         }

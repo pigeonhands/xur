@@ -9,7 +9,7 @@
 
 use crate::interp::Interp;
 use std::sync::{Arc, Mutex};
-use xur_bytecode::{IntKind, PrimTy, RtType};
+use xur_bytecode::{PrimTy, RtType};
 
 use xur_runtime::{
     IntValue, ListData, ListElem, RunResult, RuntimeError, RuntimeErrorKind, Value, lock,
@@ -19,7 +19,7 @@ impl Interp<'_> {
     /// Checks that `value` matches `ty`, returning a coerced value when a
     /// conversion was needed (Record → Adt).
     pub(crate) fn check_type(&self, value: &Value, ty: &RtType) -> RunResult<Option<Value>> {
-        if let Some(result) = self.retype_int(value, ty) {
+        if let Some(result) = self.retype_number(value, ty) {
             return result;
         }
         if self.has_type(value, ty) {
@@ -75,7 +75,7 @@ impl Interp<'_> {
     /// Type check that allows Record → Adt coercion but not Adt → Adt.
     /// Use `check_type` (via `as`) for full coercion including Adt → Adt.
     pub(crate) fn strict_check_type(&self, value: &Value, ty: &RtType) -> RunResult<Option<Value>> {
-        if let Some(result) = self.retype_int(value, ty) {
+        if let Some(result) = self.retype_number(value, ty) {
             return result;
         }
         if self.has_type(value, ty) {
@@ -91,26 +91,20 @@ impl Interp<'_> {
         Err(self.type_error(value, ty))
     }
 
-    /// When `value` is an integer checked against an integer type, normalises
-    /// the value's tag to that type, so an int takes the type of its position:
-    /// `let x: usize = 5` makes `x` a `usize`, a parameter `n: u8` receives a
-    /// `u8`, and `v as u16` yields a `u16`. Returns:
-    /// - `None` — not an int→int-type case, or the value is out of the target's
-    ///   range (left for the caller's error path to report `expected …, found N`);
+    /// Gives a number checked against a number type of the same sort that
+    /// type, so a number takes the type of its position: `let x: usize = 5`
+    /// makes `x` a `usize`, a parameter `n: u8` receives a `u8`, `v as u16`
+    /// yields a `u16`, and `let x: f32 = 0.1` rounds to an `f32`. Returns:
+    /// - `None` — not such a case, or an integer out of the target's range
+    ///   (left for the caller's error path to report `expected …, found N`);
     /// - `Some(Ok(None))` — already exactly that type, nothing to change;
-    /// - `Some(Ok(Some(v)))` — `value` retagged to the target type.
+    /// - `Some(Ok(Some(v)))` — `value` converted to the target type.
     #[inline]
-    fn retype_int(&self, value: &Value, ty: &RtType) -> Option<RunResult<Option<Value>>> {
-        let Value::Int(i) = value else {
-            return None;
-        };
-        let RtType::Prim(PrimTy::Int(target)) = ty else {
-            return None;
-        };
-        if is_exact_int(value, ty) {
+    fn retype_number(&self, value: &Value, ty: &RtType) -> Option<RunResult<Option<Value>>> {
+        if is_exact_number(value, ty) {
             return Some(Ok(None));
         }
-        IntValue::as_type(i.to_i128(), *target).map(|v| Ok(Some(Value::Int(v))))
+        convert_number(value, ty).map(|converted| Ok(Some(converted)))
     }
 
     /// Tries to coerce `value` into a value matching `ty`.
@@ -275,7 +269,7 @@ impl Interp<'_> {
     }
 
     /// A list of `elem`s from `items`, each checked as a value where `elem`
-    /// is written (so an integer takes `elem`'s width if it fits).
+    /// is written (so a number takes `elem`'s width if it fits).
     pub(crate) fn typed_list(&self, items: Vec<Value>, elem: &RtType) -> RunResult<Value> {
         let items = items
             .into_iter()
@@ -289,7 +283,7 @@ impl Interp<'_> {
 
     /// `item`, about to go into `list`, as the list holds it: checked
     /// against a typed list's element type as a value where that type is
-    /// written (so an integer that fits takes its width), and setting the
+    /// written (so a number that fits takes its width), and setting the
     /// type of an empty list whose type isn't decided yet.
     pub(crate) fn admit(&self, list: &Arc<Mutex<ListData>>, item: Value) -> RunResult<Value> {
         match self.list_elem(list) {
@@ -323,9 +317,7 @@ impl Interp<'_> {
         if *want == RtType::Any {
             return true;
         }
-        if let RtType::Prim(PrimTy::Int(kind)) = want
-            && retype_undecided_ints(list, *kind)
-        {
+        if retype_undecided_numbers(list, want) {
             return true;
         }
         match self.list_elem(list) {
@@ -357,7 +349,7 @@ impl Interp<'_> {
         elem
     }
 
-    /// The type all of `items` have, exactly (integers of one width), or
+    /// The type all of `items` have, exactly (numbers of one width), or
     /// untyped if they differ.
     pub(crate) fn infer_elem(&self, items: &[Value]) -> ListElem {
         let Some(first) = items.first() else {
@@ -387,14 +379,14 @@ impl Interp<'_> {
         (ty != RtType::Any).then_some(ty)
     }
 
-    /// Whether `value` is exactly of the element type `ty`: an integer of
-    /// that very width (a float of any), a list of that very element type. (`Any`
+    /// Whether `value` is exactly of the element type `ty`: a number of
+    /// that very width, a list of that very element type. (`Any`
     /// in `ty` stands for an untyped part, and holds anything.)
     fn is_exactly(&self, value: &Value, ty: &RtType) -> bool {
         match (ty, value) {
             (RtType::Any, _) => true,
             (RtType::Prim(PrimTy::Int(kind)), Value::Int(i)) => i.kind() == *kind,
-            (RtType::Prim(PrimTy::Float(_)), Value::Float(_)) => true,
+            (RtType::Prim(PrimTy::Float(kind)), Value::Float(float)) => float.kind() == *kind,
             (RtType::List(elem), Value::List(list)) => match self.list_elem(list) {
                 ListElem::Typed(have) => *have == **elem,
                 ListElem::Untyped => **elem == RtType::Any,
@@ -420,10 +412,13 @@ impl Interp<'_> {
     }
 }
 
-/// Gives the integers of `list`, if its type isn't decided yet and its
-/// items are all integers that fit, the type `kind`, making it a `[kind]`.
-/// Whether it did.
-fn retype_undecided_ints(list: &Arc<Mutex<ListData>>, kind: IntKind) -> bool {
+/// Gives the numbers of `list`, if its type isn't decided yet and its items
+/// are all numbers that convert to the number type `want`, that type, making
+/// it a `[want]`. Whether it did.
+fn retype_undecided_numbers(list: &Arc<Mutex<ListData>>, want: &RtType) -> bool {
+    if !matches!(want, RtType::Prim(PrimTy::Int(_) | PrimTy::Float(_))) {
+        return false;
+    }
     let mut data = lock(list);
     if data.elem != ListElem::Unset || data.items.is_empty() {
         return false;
@@ -431,17 +426,28 @@ fn retype_undecided_ints(list: &Arc<Mutex<ListData>>, kind: IntKind) -> bool {
     let retyped: Option<Vec<Value>> = data
         .items
         .iter()
-        .map(|item| match item {
-            Value::Int(i) => IntValue::as_type(i.to_i128(), kind).map(Value::Int),
-            _ => None,
-        })
+        .map(|item| convert_number(item, want))
         .collect();
     let Some(retyped) = retyped else {
         return false;
     };
     data.items = retyped;
-    data.elem = ListElem::Typed(Arc::new(RtType::Prim(PrimTy::Int(kind))));
+    data.elem = ListElem::Typed(Arc::new(want.clone()));
     true
+}
+
+/// `value` as the number type `ty`: an integer that fits an integer type, or
+/// a float rounded to a float type. `None` for anything else.
+fn convert_number(value: &Value, ty: &RtType) -> Option<Value> {
+    match (value, ty) {
+        (Value::Int(int), RtType::Prim(PrimTy::Int(kind))) => {
+            IntValue::as_type(int.to_i128(), *kind).map(Value::Int)
+        }
+        (Value::Float(float), RtType::Prim(PrimTy::Float(kind))) => {
+            Some(Value::Float(float.as_type(*kind)))
+        }
+        _ => None,
+    }
 }
 
 /// Whether a list whose elements are `have` passes where `[want]` is
@@ -451,8 +457,6 @@ fn retype_undecided_ints(list: &Arc<Mutex<ListData>>, kind: IntKind) -> bool {
 fn elem_matches(want: &RtType, have: &RtType) -> bool {
     match (want, have) {
         (RtType::Any, _) => true,
-        // Any float passes for any float width, as a single value does.
-        (RtType::Prim(PrimTy::Float(_)), RtType::Prim(PrimTy::Float(_))) => true,
         (RtType::Prim(a), RtType::Prim(b)) => a == b,
         (RtType::Unit, RtType::Unit) | (RtType::Ptr, RtType::Ptr) => true,
         (RtType::Fn { .. }, RtType::Fn { .. }) => true,
@@ -466,14 +470,17 @@ fn elem_matches(want: &RtType, have: &RtType) -> bool {
     }
 }
 
-/// Whether `value` is an int already tagged exactly as the int type `ty`, so a
+/// Whether `value` is a number already of exactly the number type `ty`, so a
 /// `check` of it changes nothing. This is the common case (an `i64` argument to
 /// an `i64` parameter on every call) and a plain enum comparison. An untyped
 /// literal is never exact: it always takes the target type, even `i64`.
 #[inline]
-pub(crate) fn is_exact_int(value: &Value, ty: &RtType) -> bool {
-    matches!(
-        (value, ty),
-        (Value::Int(i), RtType::Prim(PrimTy::Int(target))) if i.kind() == *target && !i.is_untyped()
-    )
+pub(crate) fn is_exact_number(value: &Value, ty: &RtType) -> bool {
+    match (value, ty) {
+        (Value::Int(int), RtType::Prim(PrimTy::Int(target))) => {
+            int.kind() == *target && !int.is_untyped()
+        }
+        (Value::Float(float), RtType::Prim(PrimTy::Float(target))) => float.kind() == *target,
+        _ => false,
+    }
 }
