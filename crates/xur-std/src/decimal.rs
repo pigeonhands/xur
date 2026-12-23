@@ -1,4 +1,5 @@
-//! `std::decimal` — arbitrary-precision decimal numbers backed by `rust_decimal`.
+//! `std::decimal` — exact decimal numbers backed by `rust_decimal`: up to 28 or 29
+//! significant digits (96 bits), at most 28 of them after the point.
 
 use facet::Facet;
 use rust_decimal::Decimal;

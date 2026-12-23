@@ -14,8 +14,7 @@
 //!
 //! The script is responsible for calling `drain()` from a point it knows runs
 //! on the main thread — typically a hook on a method the game calls every
-//! frame (the RoR2 trainer drains from its `GenericSkill.CanExecute` hook).
-
+//! frame (the RoR2 trainer drains from its `Run.FixedUpdate` hook).
 //!
 //! A callback that raises is logged and one that panics is caught, and the
 //! rest of the batch still runs.

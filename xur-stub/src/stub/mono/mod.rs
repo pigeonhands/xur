@@ -10,8 +10,8 @@
 //! use std::stub::mono;
 //!
 //! let rt = mono::attach()?;                       // attach to the game's Mono
-//! let hp = rt.field_offset("Assembly-CSharp", "RoR2.HealthComponent", "health")?;
-//! let take_damage = rt.find_method("Assembly-CSharp", "RoR2.HealthComponent", "TakeDamage", 2)?;
+//! let hp = rt.field_offset("RoR2", "RoR2.HealthComponent", "health")?;
+//! let take_damage = rt.find_method("RoR2", "RoR2.HealthComponent", "TakeDamage", 1)?;
 //! ```
 
 use facet::Facet;
