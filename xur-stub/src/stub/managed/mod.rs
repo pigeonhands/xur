@@ -187,28 +187,38 @@ pub(crate) fn extract_ptr<P: PtrVal + facet::Facet<'static>>(
 // Address read/write — thin adapters over `hao_runtime::memory`
 // ---------------------------------------------------------------------------
 //
-// SAFETY (all of the below): each address is derived from a live managed
-// object and a field offset the caller resolved; the raw read/write is the
-// game-memory access this RE layer exists to expose. hao made these primitives
-// `unsafe` to mark that the address is unchecked, which these adapters carry.
+// An address here is an object's address of the moment plus an offset a
+// script gave, so nothing is known about it but what is checked: the
+// primitives copy only bytes that are mapped (and, for a write, writable),
+// and report anything else as an error. What they can't check is what the
+// script vouches for: that the bytes are the field it means, and that the
+// game is not writing them at the same instant.
 
 /// Reads a managed `System.String`, choosing its layout from the live backend.
 pub(crate) fn read_managed_string(addr: usize) -> Result<String, String> {
+    // SAFETY: the length and the characters are copied only where they are
+    // readable, the length read is bounded, and any UTF-16 units decode
+    // (lossily). The script vouches that the object is a string; on another
+    // object this reads that object's bytes as one, nothing more.
     unsafe { hao_runtime::memory::read_managed_string(addr, backend()) }.map_err(|e| e.to_string())
 }
 
 pub(crate) fn read_i64_at(base: usize, offset: i64) -> Result<i64, Error> {
     let addr = offset_address(base, offset)?;
+    // SAFETY: the eight bytes are copied only if they are readable, and
+    // every bit pattern is an `i64`.
     unsafe { hao_runtime::memory::read_at::<i64>(addr) }.map_err(to_mem)
 }
 
 pub(crate) fn read_i32_at(base: usize, offset: i64) -> Result<i64, Error> {
     let addr = offset_address(base, offset)?;
+    // SAFETY: as for `read_i64_at`, for the four bytes of an `i32`.
     Ok(unsafe { hao_runtime::memory::read_at::<i32>(addr) }.map_err(to_mem)? as i64)
 }
 
 pub(crate) fn read_u8_at(base: usize, offset: i64) -> Result<i64, Error> {
     let addr = offset_address(base, offset)?;
+    // SAFETY: as for `read_i64_at`, for one byte.
     Ok(unsafe { hao_runtime::memory::read_at::<u8>(addr) }.map_err(to_mem)? as i64)
 }
 
@@ -219,6 +229,7 @@ pub(crate) fn write_i32_at(base: usize, offset: i64, value: i64) -> Result<(), E
     let value = i32::try_from(value)
         .or_else(|_| u32::try_from(value).map(|unsigned| unsigned as i32))
         .map_err(|_| Error::Memory(format!("{value} does not fit a 32-bit field")))?;
+    // SAFETY: as for `write_i64_at`, for a 32-bit field.
     unsafe { hao_runtime::memory::write_at::<i32>(addr, value) }.map_err(to_mem)
 }
 
@@ -226,7 +237,8 @@ pub(crate) fn write_i32_at(base: usize, offset: i64, value: i64) -> Result<(), E
 pub(crate) fn write_i64_at(base: usize, offset: i64, value: i64) -> Result<(), Error> {
     let addr = offset_address(base, offset)?;
     // SAFETY: the write is checked to be to writable memory before it is
-    // made; the script vouches that a 64-bit field is there.
+    // made. The script vouches that a 64-bit value field is there and that
+    // the game is not using it at this instant: neither can be checked.
     unsafe { hao_runtime::memory::write_at::<i64>(addr, value) }.map_err(to_mem)
 }
 
@@ -245,6 +257,7 @@ pub(crate) fn write_u8_at(base: usize, offset: i64, value: i64) -> Result<(), Er
 #[cfg(feature = "mono")]
 pub(crate) fn read_f32_at(base: usize, offset: i64) -> Result<f64, Error> {
     let addr = offset_address(base, offset)?;
+    // SAFETY: as for `read_i64_at`: every four bytes are an `f32`.
     Ok(unsafe { hao_runtime::memory::read_at::<f32>(addr) }.map_err(to_mem)? as f64)
 }
 
@@ -252,14 +265,15 @@ pub(crate) fn read_f32_at(base: usize, offset: i64) -> Result<f64, Error> {
 #[cfg(feature = "mono")]
 pub(crate) fn write_f32_at(base: usize, offset: i64, value: f64) -> Result<(), Error> {
     let addr = offset_address(base, offset)?;
+    // SAFETY: as for `write_i64_at`, for a 32-bit float field.
     unsafe { hao_runtime::memory::write_at::<f32>(addr, value as f32) }.map_err(to_mem)
 }
 
 /// Reads the pointer at `base + offset`.
 pub(crate) fn deref_at(base: usize, offset: i64) -> Result<usize, Error> {
     let addr = offset_address(base, offset)?;
-    // SAFETY: the read is checked to be of readable memory before it is
-    // made; a pointer is plain data.
+    // SAFETY: as for `read_i64_at`: the eight bytes are read as an integer,
+    // which is all a `usize` is until a caller treats it as an address.
     unsafe { hao_runtime::memory::deref_at(addr, 0) }.map_err(to_mem)
 }
 
@@ -268,6 +282,8 @@ pub(crate) fn deref_at(base: usize, offset: i64) -> Result<usize, Error> {
 pub(crate) fn read_bytes_at(base: usize, offset: i64, count: i64) -> Result<Vec<u8>, Error> {
     let count = byte_count(count)?;
     let addr = offset_address(base, offset)?;
+    // SAFETY: the bytes are copied only if all of them are readable, into a
+    // buffer of `count` bytes; any byte is a `u8`.
     unsafe { hao_runtime::memory::read_bytes_at(addr, 0, count) }.map_err(to_mem)
 }
 
