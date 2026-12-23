@@ -35,6 +35,8 @@ for Unity's main thread, which runs its queue once a frame, and return
 at once. An error
 .I callback
 raises there is logged.
+If no queued callback has run five seconds after the first was queued, the
+stub's log says so once, with what the queue is run by.
 .TP
 .B dispatch_call(callback: fn() -> T) -> T
 Run

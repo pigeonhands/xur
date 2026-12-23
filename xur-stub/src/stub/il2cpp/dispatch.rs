@@ -17,6 +17,7 @@ use xur_runtime::{RunResult, Value};
 
 use crate::stub::il2cpp::started;
 use crate::stub::main_thread::{self, MainThread};
+use crate::stub::queue_watch::QueueWatch;
 
 /// Unity's main thread, which runs the queue once a frame.
 struct UnityMainThread;
@@ -24,6 +25,15 @@ struct UnityMainThread;
 impl MainThread for UnityMainThread {
     const ENGINE: &'static str = "il2cpp";
     type Error = String;
+
+    fn watch() -> &'static QueueWatch {
+        static WATCH: QueueWatch = QueueWatch::new(
+            "il2cpp",
+            "It runs when the game reads UnityEngine.Time.frameCount, which a game that is \
+             loading, or never does, leaves waiting; and in each frame of the egui overlay.",
+        );
+        &WATCH
+    }
 
     fn queue(job: impl FnOnce() + Send + 'static) -> Result<(), Self::Error> {
         // The first closure looks the per-frame method to hook up.
@@ -37,6 +47,11 @@ impl MainThread for UnityMainThread {
         started::runtime()?;
         hao_il2cpp_unity::dispatch::call(job).map_err(|error| error.to_string())
     }
+}
+
+/// Runs `job` on Unity's main thread and waits for its result.
+pub(super) fn call(job: impl FnOnce() -> RunResult<Value> + Send + 'static) -> RunResult<Value> {
+    main_thread::call::<UnityMainThread>(job)
 }
 
 pub(super) fn register(m: &mut ModuleBuilder<'_>) {

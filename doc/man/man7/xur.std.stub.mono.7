@@ -111,6 +111,8 @@ triggered from the overlay's render thread \(em notably anything that makes
 Unity instantiate objects or load assets (e.g.
 .BR Inventory.GiveItem ,
 which synchronously pumps an Addressables load and crashes off-thread).
+If no queued callback has run five seconds after the first was queued, the
+stub's log says so once, with what the queue is run by.
 .TP
 .B drain()
 Run every callback queued by

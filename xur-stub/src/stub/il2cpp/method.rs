@@ -74,12 +74,7 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
                     .ok_or_else(|| RuntimeError::new("invoke_on_main requires VM support"))?;
 
                 let call_args: Vec<Value> = call_args.to_vec();
-                super::started::runtime().map_err(RuntimeError::new)?;
-
-                hao_il2cpp_unity::dispatch::call(move || {
-                    do_invoke(&*handle, method, this_obj, &call_args)
-                })
-                .map_err(rt_err)?
+                super::dispatch::call(move || do_invoke(&*handle, method, this_obj, &call_args))
             }
         })
         .method("name", |m: &XurUnityMethod| -> String {

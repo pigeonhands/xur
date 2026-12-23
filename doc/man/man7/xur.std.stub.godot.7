@@ -98,6 +98,8 @@ to run on the main thread on the next frame and return at once. Raises
 if no pump is running. Errors in
 .I callback
 are logged.
+If no queued callback has run five seconds after the first was queued, the
+stub's log says so once, with what the queue is run by.
 .TP
 .B dispatch_call(callback: fn() -> T) -> T
 Run

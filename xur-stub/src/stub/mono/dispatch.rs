@@ -25,8 +25,16 @@ use xur_runtime::RuntimeError;
 use xur_runtime::marshal::{Raise, XurFn};
 use xur_runtime::registry::ModuleBuilder;
 
+use crate::stub::queue_watch::QueueWatch;
+
 /// Closures queued by `dispatch`, run by `drain`.
 static QUEUE: MainThreadQueue = MainThreadQueue::new();
+
+static WATCH: QueueWatch = QueueWatch::new(
+    "mono",
+    "It runs when the script calls mono::drain(), usually from a hook on a method the game calls \
+     every frame: is that hook installed, and has the game called the method?",
+);
 
 /// Queues `callback` for the next `drain`. An error it raises is logged.
 fn dispatch(callback: XurFn<fn()>) -> Raise<()> {
@@ -34,14 +42,15 @@ fn dispatch(callback: XurFn<fn()>) -> Raise<()> {
     // accepted before the first of them.
     QUEUE.mark_pump_installed();
     QUEUE
-        .queue(move || {
+        .queue(WATCH.watched(move || {
             if let Err(e) = callback.call() {
                 crate::log_error(format_args!(
                     "mono dispatch callback error: {}",
                     e.message()
                 ));
             }
-        })
+        }))
+        .map(|()| WATCH.took_one())
         .map_err(|e| RuntimeError::new(e.to_string()))
         .into()
 }
