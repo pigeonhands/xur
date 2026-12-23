@@ -14,12 +14,8 @@ use crate::stub::il2cpp::XurUnityObject;
 
 #[derive(Facet)]
 #[repr(C)]
-// A script reads the variants and what they carry, through reflection.
-#[allow(dead_code)]
 enum EguiError {
     InvalidScale,
-    NotInitialized,
-    UnknownKey(String),
 }
 
 /// The overlay's frames, from Unity's main thread to the script's draw loop.

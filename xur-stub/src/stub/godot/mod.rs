@@ -25,11 +25,10 @@ use xur_runtime::Registry;
 
 #[derive(Facet)]
 #[repr(C)]
-// A script reads the variants and what they carry, through reflection.
+// A script reads what `Failed` carries, through reflection.
 #[allow(dead_code)]
 pub(super) enum GodotError {
     NullPointer,
-    NotInitialized,
     Failed(String),
 }
 
