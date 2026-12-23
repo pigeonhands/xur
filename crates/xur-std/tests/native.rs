@@ -404,3 +404,31 @@ fn a_native_value_is_read_and_written_at_an_address() {
     let error = with_libc("    native::read(Type::Void, 16);").unwrap_err();
     assert!(error.contains("`void` has no value"), "{error}");
 }
+
+#[test]
+fn a_call_plan_says_where_arguments_and_the_return_value_go() {
+    let printed = with_libc(
+        r#"    let pair = native::struct_type([Type::I64, Type::F64]).build();
+    let signature = native::Signature::builder().args([Type::I32, Type::F64, pair]).ret(Type::I16).build()?;
+    let plan = native::CallPlan::new(signature)?;
+    io::println("{} {} {} {} {}", plan.conv, plan.stack_size, plan.shadow_space, plan.callee_pops, plan.sse_count);
+    for argument in plan.args {
+        for piece in argument.pieces() {
+            io::println("{} {} {} {}", piece.offset, piece.size, piece.ext, piece.loc);
+        }
+    }
+    io::println("{}", plan.ret);
+    let win = native::CallPlan::new(signature.to_builder().conv(native::CallConv::Win64).build()?, native::Flavor::Msvc)?;
+    io::println("{} {} {}", win.shadow_space, win.args[2], win.args[2].pieces().len());
+    // A signature with a variadic argument that cannot be passed is refused.
+    io::println("{}", native::CallPlan::new(signature.with_variadic_args([Type::Void])).is_err());"#,
+    )
+    .unwrap();
+    assert_eq!(
+        printed,
+        "CallConv::SysV64 0 0 0 None\n0 4 Ext::Sign Loc::Gpr(0)\n0 8 Ext::Zero Loc::Sse(0)\n\
+         0 8 Ext::Zero Loc::Gpr(1)\n8 8 Ext::Zero Loc::Sse(1)\n\
+         RetPlan::Regs([Piece { offset: 0, size: 2, ext: Sign, loc: Gpr(0) }])\n\
+         32 ArgPlan::ByRef { size: 16, align: 8, loc: Loc::Gpr(2) } 0\ntrue\n"
+    );
+}

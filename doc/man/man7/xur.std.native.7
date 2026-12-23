@@ -497,6 +497,70 @@ A builder that starts from this signature.
 .TP
 .B to_str() -> str
 The signature as C declares it.
+.SH "CallPlan"
+Where each argument and the return value of a call go, for looking at what a
+signature means on a convention.
+.TP
+.B CallPlan::new(signature: Signature, flavor: Flavor?) -> Result<CallPlan>
+The plan of a call with
+.I signature
+as
+.I flavor
+(this process's when left out) builds it;
+.B Err
+for a signature that does not pass its checks. A
+.B CallPlan
+is a record:
+.BR conv ,
+.B args
+(one
+.B ArgPlan
+per argument),
+.B ret
+(a
+.BR RetPlan ),
+.B stack_size
+and
+.B shadow_space
+(bytes of stack the arguments and the callee's register area take),
+.B callee_pops
+(bytes the callee removes on return) and
+.B sse_count
+(for a variadic System V call, the vector registers used).
+.PP
+An
+.B ArgPlan
+is
+.B ArgPlan::Value(pieces)
+or
+.B ArgPlan::ByRef { size, align, loc }
+(a copy passed by pointer), and its
+.B pieces() -> [Piece]
+gives the pieces of one passed by value. A
+.B RetPlan
+is
+.BR RetPlan::Void ,
+.BR RetPlan::Regs(pieces) ,
+.B RetPlan::X87 { size }
+(on the x87 stack) or
+.B RetPlan::Indirect { loc }
+(written through a hidden pointer). A
+.B Piece
+has
+.B offset
+and
+.B size
+(the bytes of the value it carries),
+.B ext
+.RB ( Ext::Zero
+or
+.BR Ext::Sign )
+and
+.BR loc :
+.BR Loc::Gpr(n) ,
+.B Loc::Sse(n)
+or
+.BR Loc::Stack(offset) .
 .SH "StructBuilder METHODS"
 Each method returns a new
 .BR StructBuilder .

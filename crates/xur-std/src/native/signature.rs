@@ -4,7 +4,7 @@
 use facet::Facet;
 use xur_runtime::marshal::Raise;
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{RunResult, RuntimeError};
+use xur_runtime::{OptionalArg, RunResult, RuntimeError};
 
 use super::{Builder, ffi};
 
@@ -146,6 +146,37 @@ pub(super) fn register(native: &mut ModuleBuilder<'_>) {
         .method("to_str", |signature: &Signature| -> String {
             signature.0.to_string()
         });
+
+    // Where each argument and the return value of a call go: reflected
+    // records and enums, read field by field.
+    native.ty::<ffi::abi::Ext>();
+    native.ty::<ffi::abi::Loc>();
+    native.ty::<ffi::abi::Piece>();
+    native.ty::<ffi::abi::RetPlan>();
+    native
+        .ty::<ffi::abi::ArgPlan>()
+        // The pieces of an argument passed by value; none for one passed
+        // by reference.
+        .method(
+            "pieces",
+            |plan: &ffi::abi::ArgPlan| -> Vec<ffi::abi::Piece> { plan.pieces().to_vec() },
+        );
+    native.ty::<ffi::abi::CallPlan>().named_function(
+        "new",
+        &["signature", "flavor"],
+        |signature: Signature,
+         flavor: OptionalArg<ffi::abi::Flavor>|
+         -> Result<ffi::abi::CallPlan, String> {
+            // A signature made by `with_variadic_args` has not been checked.
+            let checked = ffi::SignatureBuilder::from(signature.0)
+                .build()
+                .map_err(|error| error.to_string())?;
+            Ok(ffi::abi::CallPlan::new(
+                &checked,
+                flavor.0.unwrap_or(ffi::abi::Flavor::host()),
+            ))
+        },
+    );
 
     // Replace everything the builder has declared with `signature`.
     native.ty_existing::<Builder>().named_method(
