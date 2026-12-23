@@ -103,7 +103,10 @@ fn install_jit_events(vm: &Vm, enabled: bool) {
         return;
     }
     vm.set_jit_events(Box::new(|event: &xur_vm::JitEvent| match &event.outcome {
-        xur_vm::JitOutcome::Compiled => eprintln!("jit: compiled {}", event.name),
+        xur_vm::JitOutcome::Compiled => eprintln!(
+            "jit: compiled {} (group took {:.2?})",
+            event.name, event.group_compile_time
+        ),
         xur_vm::JitOutcome::Fallback { reason } => {
             eprintln!("jit: {} stays interpreted: {reason}", event.name)
         }

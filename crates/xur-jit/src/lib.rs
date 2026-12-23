@@ -644,7 +644,9 @@ impl Jit {
         source: &dyn FnSource,
         entry_inputs: EntryInputs<'_>,
     ) -> Result<Vec<(u32, CompiledFn)>, JitError> {
+        let started = std::time::Instant::now();
         let result = self.compile_group_inner(entry, source, entry_inputs);
+        let group_compile_time = started.elapsed();
         let event_def = |def: u32| (def != CLOSURE_ENTRY).then_some(def);
         if self.emitter.is_enabled() {
             match &result {
@@ -654,6 +656,7 @@ impl Jit {
                             name: source.name(*def),
                             def: event_def(*def),
                             outcome: JitOutcome::Compiled,
+                            group_compile_time,
                         });
                     }
                 }
@@ -667,6 +670,7 @@ impl Jit {
                             other => other.to_string(),
                         },
                     },
+                    group_compile_time,
                 }),
             }
         }

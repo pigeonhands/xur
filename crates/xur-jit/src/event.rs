@@ -25,6 +25,10 @@ pub struct JitEvent {
     pub def: Option<u32>,
     /// What the JIT decided for it.
     pub outcome: JitOutcome,
+    /// How long the compile attempt took for the whole group this function
+    /// was compiled in: the functions compiled together share one time. For
+    /// a compile on the calling thread, this is how long the call paused.
+    pub group_compile_time: std::time::Duration,
 }
 
 /// A callback that receives [`JitEvent`]s as the JIT makes its decisions.
