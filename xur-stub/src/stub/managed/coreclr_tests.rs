@@ -59,7 +59,8 @@ const TYPE: &str = "ScriptObjects.Ops";
 ///     public static int CallHooked(int x) => Hooked(string.Concat("seen", "-9"), x);
 ///     [NoInlining] public static int Reentered(object o, int x) => x + 1;  // long enough to patch
 ///     public static int CallReentered(int x) => Reentered(string.Concat("seen", "-9"), x);
-///     // As Hooked and CallHooked: Rehooked, HookedWhileCold and Slotted.
+///     // As Hooked and CallHooked: Rehooked, HookedWhileCold,
+///     // HookedTwice and Slotted.
 ///     public static object ListOf(object o) => new ArrayList { o, o, null };
 ///     public static double Weight(int x, object o) => o == null ? -1.0 : x + 0.5;
 ///     public static void TakesObjectThenFloat(object o, float f) { last = o == null ? -1.0 : f; }
@@ -224,6 +225,7 @@ fn assembly() -> Vec<u8> {
     add_detoured("Reentered", "CallReentered");
     add_detoured("Rehooked", "CallRehooked");
     add_detoured("HookedWhileCold", "CallHookedWhileCold");
+    add_detoured("HookedTwice", "CallHookedTwice");
     add_detoured("Slotted", "CallSlotted");
     let mixed = add(
         "Mixed",

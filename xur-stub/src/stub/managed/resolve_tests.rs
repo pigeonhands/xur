@@ -1,6 +1,7 @@
 //! Following a hooked method's stubs on a real CoreCLR: it ends at the
 //! method's code, and never in the hook.
 
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hao_runtime::{Runtime, jit};
@@ -140,6 +141,57 @@ fn main() -> str {
     assert!(!applied::is_hooked(second));
     // SAFETY: the method's code, which is readable.
     assert_eq!(unsafe { jit::stub_target(second) }, None);
+}
+
+/// Collects what is logged.
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_hook_that_cannot_be_installed_is_logged_with_its_method() {
+    let Some(runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    assert_eq!(call(runtime, "CallHookedTwice", 1), 2);
+    let vm = load(&script(
+        r#"
+fn main() -> str {
+    let code = code_of("HookedTwice");
+    code.hook(|seen: coreclr::ManagedObject, x: i32| None);
+    code.hook(|seen: coreclr::ManagedObject, x: i32| None);
+    "hooked twice"
+}
+"#,
+    ));
+    let logged = Logged::default();
+    let writer = logged.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .finish();
+    let raised = tracing::subscriber::with_default(subscriber, || vm.run_fn("main").unwrap());
+    let raised = raised.expect_err("the second hook raises");
+    assert!(
+        raised.message().contains("is hooked already"),
+        "{}",
+        raised.message()
+    );
+    let logged = String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
+    assert!(logged.contains("no hook on `"), "{logged}");
+    assert!(logged.contains("HookedTwice"), "{logged}");
+    assert!(logged.contains("is hooked already"), "{logged}");
 }
 
 /// The slot the `jmp [rip + offset]` at a method's entry goes through.

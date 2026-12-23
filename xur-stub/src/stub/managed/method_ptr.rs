@@ -113,11 +113,33 @@ fn hook_as<P: MethodPointer>(
     })
 }
 
+/// As [`try_install_hook`]. A failure is logged as well as raised: a raise
+/// that ends a script's thread is shown to nobody, and a hook that is not
+/// there looks like one that is never called.
+fn install_hook<P: MethodPointer>(
+    cx: &mut dyn Context,
+    args: &[Value],
+    mode: Mode,
+) -> Result<Value, RuntimeError> {
+    try_install_hook::<P>(cx, args, mode).inspect_err(|error| {
+        let method = args.first().and_then(|this| extract_ptr::<P>(this).ok());
+        let on = match method
+            .as_ref()
+            .map(|pointer| (pointer.method(), pointer.ptr()))
+        {
+            Some((Some(method), address)) => format!("`{method}` at {address:#x}"),
+            Some((None, address)) => format!("the method at {address:#x}"),
+            None => "a method".to_owned(),
+        };
+        crate::log_error(format_args!("no hook on {on}: {}", error.message()));
+    })
+}
+
 /// Installs and applies a native hook on the method pointer in `args[0]`,
 /// running the callback in `args[1]` as `mode` says: with the method's
 /// signature from metadata when it has one, and the one the callback's own
 /// types describe otherwise. Gives the script's handle to the hook.
-fn install_hook<P: MethodPointer>(
+fn try_install_hook<P: MethodPointer>(
     cx: &mut dyn Context,
     args: &[Value],
     mode: Mode,
