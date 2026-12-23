@@ -638,7 +638,7 @@ fn jit_example_range_sum_runs() {
 #[test]
 fn jit_example_f32_dot_runs() {
     let src = include_str!("../../../../example/jit/f32_dot.xur");
-    assert_eq!(run(src), Ok("11\n".into()));
+    assert_eq!(run(src), Ok("11\n1.5\n".into()));
 }
 
 #[test]

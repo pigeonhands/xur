@@ -18,9 +18,9 @@
 //!
 //! So the callee's body skips its entry checks ([`ParamChecks::entry_count`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use xur_bytecode::{Function, InstKind, RtType};
+use xur_bytecode::{Function, InstKind, IntKind, PrimTy, RtType};
 use xur_span::Span;
 
 use crate::FnSource;
@@ -28,12 +28,30 @@ use crate::analysis::{NativeTy, checks_heap_type, native_ty};
 
 /// How a direct call passes its arguments.
 pub(crate) enum CallArgs {
-    /// Call the callee's compiled body directly, first checking each listed
-    /// `(argument register, pinned type, span of the callee's own check)`.
-    Direct(Vec<(u32, usize, Span)>),
+    /// Call the callee's compiled body directly, once each of these checks,
+    /// in order, has passed.
+    Direct(Vec<ArgCheck>),
     /// Call through the callee's wrapper, which checks (and may coerce) every
     /// parameter: some argument may need a coercion.
     ViaWrapper,
+}
+
+/// A check of one argument of a direct call. `span` is that of the callee's
+/// own check of the parameter, which an error is placed at.
+pub(crate) enum ArgCheck {
+    /// The heap value in `register` against a pinned type.
+    Heap {
+        register: u32,
+        pinned: usize,
+        span: Span,
+    },
+    /// The untyped integer passed as argument `index`, which takes the
+    /// parameter's type.
+    UntypedInt {
+        index: usize,
+        kind: IntKind,
+        span: Span,
+    },
 }
 
 /// The parameter checks a function's compiled code runs. Types are indices
@@ -82,17 +100,18 @@ pub(crate) fn entry_checks(function: &Function) -> Vec<(u32, &RtType, Span)> {
         .collect()
 }
 
-/// Plans `function`'s parameter checks, given its registers' native types.
+/// Plans `function`'s parameter checks, given its registers' native types,
+/// which of them hold untyped integers, and their declared types.
 pub(crate) fn plan(
     function: &Function,
     source: &dyn FnSource,
     types: &[NativeTy],
-    captures: &[Option<RtType>],
+    untyped_ints: &HashSet<usize>,
+    declared: &[Option<RtType>],
 ) -> ParamChecks {
     let mut checks = ParamChecks::default();
     let entry = entry_checks(function);
     checks.entry_count = entry.len();
-    let declared = crate::static_types::declared_types(function, source, captures);
     for (reg, ty, span) in entry {
         let pinned = checks.pin(ty);
         checks.entry.push((reg, pinned, span));
@@ -105,7 +124,7 @@ pub(crate) fn plan(
             let Some(callee) = source.get(def.as_u32()) else {
                 continue;
             };
-            let call = call_args(&callee, args, types, &declared, &mut checks);
+            let call = call_args(&callee, args, types, untyped_ints, declared, &mut checks);
             checks.calls.insert((block_index, inst_index), call);
         }
     }
@@ -117,6 +136,7 @@ fn call_args(
     callee: &Function,
     args: &[xur_bytecode::Reg],
     types: &[NativeTy],
+    untyped_ints: &HashSet<usize>,
     declared: &[Option<RtType>],
     checks: &mut ParamChecks,
 ) -> CallArgs {
@@ -125,6 +145,16 @@ fn call_args(
         let Some(arg) = args.get(param as usize) else {
             continue;
         };
+        if untyped_ints.contains(&(arg.0 as usize))
+            && let RtType::Prim(PrimTy::Int(kind)) = ty
+        {
+            arg_checks.push(ArgCheck::UntypedInt {
+                index: param as usize,
+                kind: *kind,
+                span,
+            });
+            continue;
+        }
         if declared[arg.0 as usize].as_ref() == Some(ty) {
             // Proven: the caller's value already has the parameter's type.
             continue;
@@ -141,7 +171,11 @@ fn call_args(
             return CallArgs::ViaWrapper;
         }
         let pinned = checks.pin(ty);
-        arg_checks.push((arg.0, pinned, span));
+        arg_checks.push(ArgCheck::Heap {
+            register: arg.0,
+            pinned,
+            span,
+        });
     }
     CallArgs::Direct(arg_checks)
 }

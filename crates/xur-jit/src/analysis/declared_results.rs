@@ -69,7 +69,7 @@ pub(crate) fn declared_results(
 }
 
 /// The register of a result a VM helper writes.
-fn dynamic_result(kind: &InstKind) -> Option<Reg> {
+pub(super) fn dynamic_result(kind: &InstKind) -> Option<Reg> {
     match kind {
         InstKind::Binary { dst, .. }
         | InstKind::Field { dst, .. }

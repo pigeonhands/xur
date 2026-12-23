@@ -22,7 +22,8 @@ use xur_resolve::DefId;
 use crate::FnSource;
 
 /// `function` ready to analyse and compile: its unreachable blocks emptied
-/// (see `prune`) and its method calls on declared structs and enums made
+/// (see `prune`), each number a check converts in a register of its own (see
+/// `conversions`) and its method calls on declared structs and enums made
 /// direct calls. A closure body's captures have the types in
 /// `capture_types`.
 pub(crate) fn prepare(
@@ -31,6 +32,7 @@ pub(crate) fn prepare(
     capture_types: &[Option<RtType>],
 ) -> Arc<Function> {
     let function = crate::prune::prune_unreachable(function);
+    let function = crate::conversions::separate_conversions(function);
     let declared = crate::static_types::declared_types(&function, source, capture_types);
     // The method the VM would call, if it takes the receiver and `arg_count`
     // arguments (a call with the wrong number stays dynamic, to raise there).

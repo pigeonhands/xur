@@ -1,6 +1,7 @@
 //! Integer and float arithmetic, comparisons, shifts and casts.
 
 use super::*;
+use xur_bytecode::IntKind;
 
 /// Emits a zero-arg numeric intrinsic method on the native receiver `x`. The
 /// conversions match Rust's `as` (the interpreter's semantics): `to_int` is
@@ -56,6 +57,9 @@ pub(super) fn emit_int_cast(
     target: xur_bytecode::IntKind,
 ) -> Value {
     let tgt = crate::analysis::int_native_ty(target);
+    if tgt == src_ty {
+        return src;
+    }
     // The target's inclusive range as `i128` bounds.
     let bits = tgt.bits();
     let (lo, hi): (i128, i128) = if tgt.is_signed() {
@@ -98,6 +102,189 @@ pub(super) fn emit_int_cast(
     b.ins().ireduce(tgt.clif(), v128)
 }
 
+/// The integer literal `value` as a constant of type `ty`, which holds it.
+pub(super) fn int_const(b: &mut FunctionBuilder, ty: NativeTy, value: i64) -> Value {
+    let wide = b.ins().iconst(types::I64, value);
+    if ty.bits() == 64 {
+        wide
+    } else {
+        b.ins().ireduce(ty.clif(), wide)
+    }
+}
+
+/// Emits the conversion `cast`: an integer checked to fit the type, a float
+/// rounded to it.
+pub(super) fn emit_cast(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    cast: Cast,
+) -> Value {
+    let from = ctx.ty(cast.src);
+    let ctx = InnerCtx {
+        span: cast.check,
+        ..ctx
+    };
+    match cast.target {
+        CastTarget::Int(kind) if ctx.untyped_ints.contains(&(cast.src.0 as usize)) => {
+            emit_untyped_as(b, ctx, vars, cast.src, kind)
+        }
+        CastTarget::Int(kind) => {
+            let src = b.use_var(vars[cast.src.0 as usize]);
+            emit_int_cast(b, ctx, src, from, kind)
+        }
+        CastTarget::Float(_) => {
+            let src = b.use_var(vars[cast.src.0 as usize]);
+            emit_float_cast(b, src, from, cast.target.native_ty())
+        }
+    }
+}
+
+/// The float `value` of type `from` as one of type `to`.
+fn emit_float_cast(b: &mut FunctionBuilder, value: Value, from: NativeTy, to: NativeTy) -> Value {
+    match (from, to) {
+        (NativeTy::F32, NativeTy::F64) => b.ins().fpromote(types::F64, value),
+        (NativeTy::F64, NativeTy::F32) => b.ins().fdemote(types::F32, value),
+        _ => value,
+    }
+}
+
+/// The untyped integer in `reg` given the type `kind`, raising if it doesn't
+/// fit.
+pub(super) fn emit_untyped_as(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    reg: Reg,
+    kind: xur_bytecode::IntKind,
+) -> Value {
+    let ty = crate::analysis::int_native_ty(kind);
+    if let Some(&literal) = ctx.int_literals.get(&(reg.0 as usize))
+        && ty.holds(literal)
+    {
+        return int_const(b, ty, literal);
+    }
+    let value = b.use_var(vars[reg.0 as usize]);
+    emit_int_cast(b, ctx, value, NativeTy::I64, kind)
+}
+
+/// Emits a binary op on two native operands, brought to the type they are
+/// computed or compared as (see [`operands_type`](crate::untyped_ints)).
+pub(super) fn emit_native_binary(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    op: BinOpKind,
+    lhs: Reg,
+    rhs: Reg,
+) -> Value {
+    let (lhs_ty, rhs_ty) = (ctx.ty(lhs), ctx.ty(rhs));
+    let shift = matches!(op, BinOpKind::Shl | BinOpKind::Shr);
+    if lhs_ty == rhs_ty || shift {
+        let l = b.use_var(vars[lhs.0 as usize]);
+        let r = b.use_var(vars[rhs.0 as usize]);
+        return if lhs_ty.is_float() {
+            emit_float_binary(b, ctx, op, l, r)
+        } else {
+            emit_int_binary(b, ctx, op, l, r, lhs_ty, rhs_ty)
+        };
+    }
+    let ty = crate::untyped_ints::operands_type(ctx.types, ctx.untyped_ints, lhs, rhs)
+        .expect("analysis checks that the operands share a type");
+    if ty.is_float() {
+        let l = b.use_var(vars[lhs.0 as usize]);
+        let l = emit_float_cast(b, l, lhs_ty, ty);
+        let r = b.use_var(vars[rhs.0 as usize]);
+        let r = emit_float_cast(b, r, rhs_ty, ty);
+        return emit_float_binary(b, ctx, op, l, r);
+    }
+    // One operand is an untyped integer, in an `i64` register.
+    let fits = |reg: Reg| {
+        ctx.ty(reg) == ty
+            || ctx
+                .int_literals
+                .get(&(reg.0 as usize))
+                .is_some_and(|&literal| ty.holds(literal))
+    };
+    if crate::analysis::is_comparison(op) && !(fits(lhs) && fits(rhs)) {
+        // Compared as numbers, whatever the type of either.
+        let l = b.use_var(vars[lhs.0 as usize]);
+        let r = b.use_var(vars[rhs.0 as usize]);
+        if ty.widens_to_i64() {
+            let l = extend_to_i64(b, l, lhs_ty);
+            let r = extend_to_i64(b, r, rhs_ty);
+            return emit_int_binary(b, ctx, op, l, r, NativeTy::I64, NativeTy::I64);
+        }
+        return emit_mixed_sign_comparison(b, op, (l, lhs_ty), (r, rhs_ty));
+    }
+    let typed = if ctx.untyped_ints.contains(&(lhs.0 as usize)) {
+        rhs
+    } else {
+        lhs
+    };
+    let kind = match ty {
+        NativeTy::I8 => IntKind::I8,
+        NativeTy::I16 => IntKind::I16,
+        NativeTy::I32 => IntKind::I32,
+        NativeTy::U8 => IntKind::U8,
+        NativeTy::U16 => IntKind::U16,
+        NativeTy::U32 => IntKind::U32,
+        // Analysis lets only a literal that fits through where it can't tell
+        // which of the two it is.
+        NativeTy::U64 => ctx.unsigned_64_kinds.kind(typed).unwrap_or(IntKind::U64),
+        NativeTy::I64 => IntKind::I64,
+        NativeTy::F32 | NativeTy::F64 | NativeTy::Bool | NativeTy::Unit | NativeTy::Heap => {
+            unreachable!("the operands are integers")
+        }
+    };
+    let mut operand = |reg: Reg| {
+        if ctx.untyped_ints.contains(&(reg.0 as usize)) {
+            emit_untyped_as(b, ctx, vars, reg, kind)
+        } else {
+            b.use_var(vars[reg.0 as usize])
+        }
+    };
+    let (l, r) = (operand(lhs), operand(rhs));
+    emit_int_binary(b, ctx, op, l, r, ty, ty)
+}
+
+/// Compares two integers of any types as the numbers they are, in `i128`,
+/// which holds them all.
+fn emit_mixed_sign_comparison(
+    b: &mut FunctionBuilder,
+    op: BinOpKind,
+    lhs: (Value, NativeTy),
+    rhs: (Value, NativeTy),
+) -> Value {
+    let mut wide = |(value, ty): (Value, NativeTy)| {
+        if ty.is_signed() {
+            b.ins().sextend(types::I128, value)
+        } else {
+            b.ins().uextend(types::I128, value)
+        }
+    };
+    let (l, r) = (wide(lhs), wide(rhs));
+    let bit = b.ins().icmp(int_condition(op, true), l, r);
+    b.ins().uextend(types::I64, bit)
+}
+
+/// The condition a comparison of integers tests.
+fn int_condition(op: BinOpKind, signed: bool) -> IntCC {
+    match (op, signed) {
+        (BinOpKind::Eq, _) => IntCC::Equal,
+        (BinOpKind::Ne, _) => IntCC::NotEqual,
+        (BinOpKind::Lt, true) => IntCC::SignedLessThan,
+        (BinOpKind::Lt, false) => IntCC::UnsignedLessThan,
+        (BinOpKind::Le, true) => IntCC::SignedLessThanOrEqual,
+        (BinOpKind::Le, false) => IntCC::UnsignedLessThanOrEqual,
+        (BinOpKind::Gt, true) => IntCC::SignedGreaterThan,
+        (BinOpKind::Gt, false) => IntCC::UnsignedGreaterThan,
+        (BinOpKind::Ge, true) => IntCC::SignedGreaterThanOrEqual,
+        (BinOpKind::Ge, false) => IntCC::UnsignedGreaterThanOrEqual,
+        (other, _) => unreachable!("{other:?} is no comparison"),
+    }
+}
+
 /// Emits an integer binary op at the operands' native width `ty` (`rhs_ty`
 /// is the right operand's own type, which only a shift's count may differ
 /// in). Arithmetic
@@ -131,18 +318,7 @@ pub(super) fn emit_int_binary(
         | BinOpKind::Le
         | BinOpKind::Gt
         | BinOpKind::Ge => {
-            let cc = match (op, signed) {
-                (BinOpKind::Eq, _) => IntCC::Equal,
-                (BinOpKind::Ne, _) => IntCC::NotEqual,
-                (BinOpKind::Lt, true) => IntCC::SignedLessThan,
-                (BinOpKind::Lt, false) => IntCC::UnsignedLessThan,
-                (BinOpKind::Le, true) => IntCC::SignedLessThanOrEqual,
-                (BinOpKind::Le, false) => IntCC::UnsignedLessThanOrEqual,
-                (BinOpKind::Gt, true) => IntCC::SignedGreaterThan,
-                (BinOpKind::Gt, false) => IntCC::UnsignedGreaterThan,
-                (_, true) => IntCC::SignedGreaterThanOrEqual,
-                (_, false) => IntCC::UnsignedGreaterThanOrEqual,
-            };
+            let cc = int_condition(op, signed);
             let bit = b.ins().icmp(cc, l, r);
             b.ins().uextend(types::I64, bit)
         }

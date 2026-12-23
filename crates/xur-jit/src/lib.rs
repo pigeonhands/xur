@@ -115,6 +115,7 @@
 mod abi;
 mod analysis;
 mod codegen;
+mod conversions;
 mod devirtualize;
 mod event;
 mod explain;
@@ -479,9 +480,6 @@ impl Jit {
         })
     }
 
-    /// Keeps a copy of each heap type `function` checks a value against, for
-    /// its compiled code to point at; by the address of the type in
-    /// `function`.
     /// Keeps a copy of each of `types` for compiled code to point at, for as
     /// long as the code lives; returns their addresses in order.
     fn pin_types(&mut self, types: &[RtType]) -> Vec<*const RtType> {
@@ -496,6 +494,9 @@ impl Jit {
             .collect()
     }
 
+    /// Keeps a copy of each heap type `function` checks a value against, for
+    /// its compiled code to point at; by the address of the type in
+    /// `function`.
     fn pin_checked_types(&mut self, function: &Function) -> HashMap<*const RtType, *const RtType> {
         let mut pinned = HashMap::new();
         for inst in function.blocks.iter().flat_map(|block| &block.insts) {
@@ -826,10 +827,6 @@ fn codegen_error(error: JitError, name: String) -> JitError {
     }
 }
 
-/// Collects the compile group: `entry` plus the transitive set of functions it
-/// reaches through direct calls that are themselves compilable. A callee that
-/// can't be fetched or isn't in the kernel is left out (its call sites use the
-/// trampoline). Errors only if `entry` itself isn't compilable.
 /// What a compile group's entry knows about its inputs beyond their declared
 /// types: a closure's captured values' types, and which inputs hold untyped
 /// integers. A plain function has neither.
@@ -846,6 +843,10 @@ impl EntryInputs<'_> {
     };
 }
 
+/// Collects the compile group: `entry` plus the transitive set of functions it
+/// reaches through direct calls that are themselves compilable. A callee that
+/// can't be fetched or isn't in the kernel is left out (its call sites use the
+/// trampoline). Errors only if `entry` itself isn't compilable.
 fn collect_group(
     entry: u32,
     source: &dyn FnSource,

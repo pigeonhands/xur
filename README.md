@@ -999,8 +999,12 @@ printed (with example names):
 - a range loop over non-i64 values
 - more than 256 heap values: held by one function.
 - register r1 holds a heap value the JIT can't own
-- an `as` cast from f64: or from a bool or a heap value.
+- an `as` cast from f64: to an integer type, or to a float type from an
+  integer; or the conversion a declared type asks for, `let n: u32 = 0.5`.
 - input r1 holds an untyped integer used as u8
+- a u8 is computed from integers that may still be untyped: `let i = 200;
+  i = i + 100;` computes as i64 until `i` has met a typed integer; declare the
+  type of `i`.
 - it returns an untyped integer on some paths only
 - it holds the result of `f` as another type than that returns: the two are
   compiled together and disagree; give `f` a `-> T`.
@@ -1009,6 +1013,10 @@ printed (with example names):
   error.
 
 An integer literal above `i64::MAX` is one of the unsupported instructions.
+Any other number literal compiles as the type it is given: a declared one
+(`let n: u32 = 0`), or for an integer that of the typed operand beside it
+(`n + 1`). A float literal is an `f64`, so `a * 0.5` with an `f32` `a` is an
+`f64`, compiled as interpreted; `let half: f32 = a * 0.5` rounds it.
 Compiled code holds each number at one fixed type. Where nothing declares
 what a collection holds (`fn sum(xs: [_])`), a value of another width than the
 code was compiled for raises a type error that says so, where the interpreter

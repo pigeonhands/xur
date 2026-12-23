@@ -29,6 +29,7 @@ use cranelift_module::FuncId;
 use xur_bytecode::{Function, InstKind};
 
 use crate::analysis::{Analysis, NativeTy};
+use crate::param_checks::{ArgCheck, CallArgs};
 use crate::reject::Reject;
 
 /// A function being compiled with the others of its group.
@@ -116,7 +117,13 @@ pub(crate) fn settle(
                     else {
                         continue;
                     };
-                    match call_shape(caller, callee, dst.0 as usize, args) {
+                    match call_shape(
+                        caller,
+                        callee,
+                        (block_index, inst_index),
+                        dst.0 as usize,
+                        args,
+                    ) {
                         CallShape::Direct => {
                             sites.insert((block_index, inst_index));
                         }
@@ -151,11 +158,12 @@ pub(crate) fn settle(
     }
 }
 
-/// How `caller`'s call of `callee`, with the result in register `dst` and the
-/// arguments in `args`, can be made.
+/// How `caller`'s call of `callee` at `site`, with the result in register
+/// `dst` and the arguments in `args`, can be made.
 fn call_shape(
     caller: &Member,
     callee: &Member,
+    site: (usize, usize),
     dst: usize,
     args: &[xur_bytecode::Reg],
 ) -> CallShape {
@@ -180,11 +188,23 @@ fn call_shape(
         && callee.function.module == caller.function.module
         && callee.function.captures == 0
         && callee.analysis.assigned_captures.is_empty();
+    // An untyped integer is passed at the parameter's type, once checked.
+    let converted = |index: usize| {
+        matches!(
+            caller.analysis.param_checks.calls.get(&site),
+            Some(CallArgs::Direct(checks)) if checks.iter().any(|check| matches!(
+                check, ArgCheck::UntypedInt { index: checked, .. } if *checked == index
+            ))
+        )
+    };
     let arguments_agree = args.len() == callee.analysis.params.len()
         && args
             .iter()
             .zip(&callee.analysis.params)
-            .all(|(arg, param)| caller.analysis.types[arg.0 as usize] == *param);
+            .enumerate()
+            .all(|(index, (arg, param))| {
+                caller.analysis.types[arg.0 as usize] == *param || converted(index)
+            });
     if only_runs_the_body && arguments_agree {
         CallShape::Direct
     } else {

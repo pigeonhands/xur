@@ -13,12 +13,14 @@ mod infer;
 mod kernel;
 mod native_ty;
 pub(crate) mod session;
+mod unsigned_kinds;
 
 use call_types::*;
 pub(crate) use declared_results::DeclaredInt;
 use infer::*;
 pub(crate) use kernel::*;
 pub(crate) use native_ty::*;
+pub(crate) use unsigned_kinds::UnsignedKinds;
 
 use std::collections::{HashMap, HashSet};
 
@@ -32,15 +34,39 @@ use crate::FnSource;
 use crate::abi::CellKind;
 use crate::loops::{RangeLoops, recognize_range_loops};
 use crate::reject::{Reject, variant_name};
+use crate::untyped_ints::{
+    UntypedResults, maybe_untyped_registers, operands_type, untyped_int_registers,
+};
 
-/// A recognised `as` cast: the register `src` whose value is converted to the
-/// integer kind `target`, landing in the `Copy`'s (fresh) dst register. See
+/// A recognised conversion: the register `src` whose number is converted to
+/// the type `target`, landing in the `Copy`'s dst register. See
 /// [`find_casts`]; the dst is pinned to `target`'s native type and the `Copy`
-/// is lowered as a checked conversion.
+/// is lowered as the conversion.
 #[derive(Clone, Copy)]
 pub(crate) struct Cast {
     pub(crate) src: Reg,
-    pub(crate) target: IntKind,
+    pub(crate) target: CastTarget,
+    /// Where the check is, which the error for a number that doesn't fit
+    /// points at.
+    pub(crate) check: xur_span::Span,
+}
+
+/// The number type a [`Cast`] converts to: an integer, checked to fit, or a
+/// float, rounded to it.
+#[derive(Clone, Copy)]
+pub(crate) enum CastTarget {
+    Int(IntKind),
+    Float(FloatKind),
+}
+
+impl CastTarget {
+    pub(crate) fn native_ty(self) -> NativeTy {
+        match self {
+            CastTarget::Int(kind) => int_native_ty(kind),
+            CastTarget::Float(FloatKind::F32) => NativeTy::F32,
+            CastTarget::Float(FloatKind::F64) => NativeTy::F64,
+        }
+    }
 }
 
 /// The most owned heap values one compiled function holds: each has a slot
@@ -66,9 +92,9 @@ pub(crate) struct Analysis {
     /// How many owned-heap spill slots the function needs (at most
     /// [`MAX_HEAP_SLOTS`]).
     pub(crate) n_heap_slots: u32,
-    /// Recognised int→int `as` casts, keyed by the (fresh) dst register they
-    /// land in. The dst is typed as the cast's target and its defining `Copy` is
-    /// lowered as a checked conversion (see [`find_casts`] and codegen).
+    /// Recognised conversions, keyed by the dst register they land in. The dst
+    /// is typed as the cast's target and its defining `Copy` is lowered as the
+    /// conversion (see [`find_casts`] and codegen).
     pub(crate) casts: HashMap<u32, Cast>,
     /// Where the compiled code checks parameter types (see
     /// [`crate::param_checks`]).
@@ -82,6 +108,10 @@ pub(crate) struct Analysis {
     /// The `i64` registers holding untyped integers (see `untyped_ints`),
     /// boxed as untyped when they leave native code.
     pub(crate) untyped_ints: HashSet<usize>,
+    /// The value of each register that only ever holds one integer literal.
+    pub(crate) int_literals: HashMap<usize, i64>,
+    /// Which of `u64` and `usize` each `u64` register holds.
+    pub(crate) unsigned_64_kinds: UnsignedKinds,
     /// Whether the function, written without `-> T`, returns an untyped
     /// integer.
     pub(crate) returns_untyped: bool,
@@ -192,27 +222,23 @@ pub(crate) fn analyze_with_captures(
         }
     }
     let casts = find_casts(function);
-    let inferred = register_types(
-        function,
-        source,
-        &casts,
-        captures,
-        capture_types,
-        &untyped_inputs,
-    )?;
-    // An untyped input used with a narrower integer would take its type at
-    // that operation, range-checked, which the compiled code doesn't do.
-    for &input in &untyped_inputs {
-        if let Some(ty) = inferred[input].filter(|&ty| ty != NativeTy::I64) {
-            return Err(Reject::UntypedIntInput {
-                register: input as u32,
-                ty: ty.name(),
+    // A field or index read takes the type its struct or list declares.
+    let declared = crate::static_types::declared_types(function, source, capture_types);
+    let mut results = UntypedResults::new(|def| call_returns_untyped(def, source));
+    let untyped = untyped_int_registers(function, &untyped_inputs, &mut results);
+    let int_literals = int_literals(function);
+    let inferred = register_types(function, source, &casts, captures, &declared, &untyped)?;
+    // An integer is a number whatever its uses say: one typed `()` or `bool`
+    // (a `return 1` beside a `()` return) would compile to the wrong value.
+    for &reg in &untyped {
+        if let Some(ty) = inferred[reg].filter(|ty| !ty.is_integer() && !ty.is_heap()) {
+            return Err(Reject::TypeConflict {
+                register: reg as u32,
+                first: "an integer",
+                second: ty.name(),
             });
         }
     }
-    // An integer literal is a number whatever its uses say: one typed `()` or
-    // `bool` (a `return 1` beside a `()` return) would compile to the wrong
-    // value.
     for inst in function.blocks.iter().flat_map(|block| &block.insts) {
         if let InstKind::Const {
             dst,
@@ -325,28 +351,82 @@ pub(crate) fn analyze_with_captures(
             break;
         }
     }
+    // An untyped integer is an `i64` in its register, whatever type it takes
+    // where it is used.
     let types: Vec<NativeTy> = resolved
         .iter()
-        .map(|t| t.unwrap_or(NativeTy::I64))
+        .enumerate()
+        .map(|(reg, ty)| match ty {
+            Some(ty) if ty.is_integer() && untyped.contains(&reg) => NativeTy::I64,
+            Some(ty) => *ty,
+            None => NativeTy::I64,
+        })
         .collect();
+    // An untyped input arrives as an `i64`. One that holds typed integers
+    // later, or that must be a whole value, can't start as one.
+    for &input in &untyped_inputs {
+        let ty = types[input];
+        if ty != NativeTy::I64 {
+            return Err(Reject::UntypedIntInput {
+                register: input as u32,
+                ty: ty.name(),
+            });
+        }
+    }
+    let untyped_ints: HashSet<usize> = untyped
+        .into_iter()
+        .filter(|&reg| types[reg] == NativeTy::I64)
+        .collect();
+    let maybe_untyped =
+        maybe_untyped_registers(function, &untyped_inputs, &casts, &declared, &mut results);
+    let unsigned_64_kinds = UnsignedKinds::of(function, &types, &casts, &declared);
 
     // Type-level checks over every operation.
     for block in &function.blocks {
         for inst in &block.insts {
+            check_result_type(&inst.kind, &types, &untyped_ints, &maybe_untyped)?;
             match &inst.kind {
-                InstKind::Binary { op, lhs, rhs, .. } => {
-                    // Binary operands must share a native type (no mixing). An
-                    // integer literal has its operand's type, as when
-                    // interpreted (it is untyped until it meets one).
-                    let (lt, rt) = (types[lhs.0 as usize], types[rhs.0 as usize]);
-                    // A shift's count is an integer of any width beside an
-                    // integer; its type never changes the result's.
-                    let shift_of_integers = is_shift(*op) && lt.is_integer() && rt.is_integer();
-                    if lt != rt && !shift_of_integers {
-                        return Err(Reject::MixedOperands {
-                            lhs: lt.name(),
-                            rhs: rt.name(),
+                InstKind::Copy { dst, src } if !casts.contains_key(&dst.0) => {
+                    let (to, from) = (types[dst.0 as usize], types[src.0 as usize]);
+                    // A literal is made at the type its copy has.
+                    let literal = int_literals.get(&(src.0 as usize));
+                    if to != from && !(to.is_integer() && literal.is_some_and(|&n| to.holds(n))) {
+                        return Err(Reject::TypeConflict {
+                            register: dst.0,
+                            first: to.name(),
+                            second: from.name(),
                         });
+                    }
+                }
+                InstKind::Binary { op, lhs, rhs, .. } => {
+                    let (lhs_ty, rhs_ty) = (types[lhs.0 as usize], types[rhs.0 as usize]);
+                    let mixed = || Reject::MixedOperands {
+                        lhs: lhs_ty.name(),
+                        rhs: rhs_ty.name(),
+                    };
+                    // A shift's count is an integer of any width beside an
+                    // integer; its type never changes the result's. The
+                    // operands of any other operator are brought to one type.
+                    let lt = if is_shift(*op) && lhs_ty.is_integer() && rhs_ty.is_integer() {
+                        lhs_ty
+                    } else {
+                        operands_type(&types, &untyped_ints, *lhs, *rhs).ok_or_else(mixed)?
+                    };
+                    // An untyped integer made a `u64` or `usize` names which
+                    // of the two it doesn't fit when it is negative.
+                    if lt == NativeTy::U64
+                        && !is_comparison(*op)
+                        && !is_shift(*op)
+                        && [lhs, rhs].into_iter().any(|operand| {
+                            untyped_ints.contains(&(operand.0 as usize))
+                                && int_literals.get(&(operand.0 as usize)).is_none_or(|&n| n < 0)
+                        })
+                        && [lhs, rhs].into_iter().all(|operand| {
+                            untyped_ints.contains(&(operand.0 as usize))
+                                || unsigned_64_kinds.kind(*operand).is_none()
+                        })
+                    {
+                        return Err(mixed());
                     }
                     // A heap operator (string/list `+`, a heap comparison, …)
                     // dispatches to the VM's `binary` (which also raises the
@@ -470,11 +550,10 @@ pub(crate) fn analyze_with_captures(
                     }
                 }
                 InstKind::CheckType { value, ty, coerce } => {
-                    if casts.contains_key(&value.0) {
-                        // A recognised `as` cast: the checked conversion is
-                        // emitted at the preceding `Copy`, so this is a no-op.
-                        // The target width may differ from the source's.
-                    } else if types[value.0 as usize].is_heap() && *coerce {
+                    // A recognised conversion is emitted at the `Copy` before
+                    // its check, which is then a no-op, as is a second check
+                    // of the same type.
+                    if types[value.0 as usize].is_heap() && *coerce {
                         // An `as` on a heap value may make a new one (`xs as
                         // [u8]` copies), which the kernel has nowhere to put.
                         return Err(Reject::HeapCoercion);
@@ -488,6 +567,7 @@ pub(crate) fn analyze_with_captures(
                 // Nothing here constrains an operand's native type: each
                 // takes its operands as whatever they are held as.
                 InstKind::Const { .. }
+                // A conversion, checked with the others below.
                 | InstKind::Copy { .. }
                 | InstKind::Def { .. }
                 | InstKind::CallStatic { .. }
@@ -508,10 +588,10 @@ pub(crate) fn analyze_with_captures(
                 InstKind::IterStart { .. } | InstKind::Range { .. } => {}
             }
         }
-        // A fused compare-branch is a comparison: its operands must share a
-        // native type (f64 comparisons are always in the kernel).
+        // A fused compare-branch is a comparison: its operands are brought to
+        // one native type (f64 comparisons are always in the kernel).
         if let Terminator::BranchCmp { lhs, rhs, .. } = &block.term
-            && types[lhs.0 as usize] != types[rhs.0 as usize]
+            && operands_type(&types, &untyped_ints, *lhs, *rhs).is_none()
         {
             return Err(Reject::MixedOperands {
                 lhs: types[lhs.0 as usize].name(),
@@ -671,15 +751,39 @@ pub(crate) fn analyze_with_captures(
         }
     }
 
-    // Every recognised cast must convert *from* a native integer. A non-integer
-    // source (an `f64 as i32` float→int cast, or a `bool`/heap source) isn't a
-    // checked int retag — xur's `as` raises on it, so leave it to the
-    // interpreter by bailing the whole function.
+    // A conversion is between two integers or two floats: anything else (an
+    // `f64 as i32`, a `bool`) raises, which is left to the interpreter.
     for cast in casts.values() {
         let src = types[cast.src.0 as usize];
-        if src.is_float() || src.is_heap() || matches!(src, NativeTy::Bool | NativeTy::Unit) {
+        let converts = match cast.target {
+            CastTarget::Int(_) => src.is_integer(),
+            CastTarget::Float(_) => src.is_float(),
+        };
+        if src.is_heap() {
+            return Err(Reject::TypeConflict {
+                register: cast.src.0,
+                first: src.name(),
+                second: cast.target.native_ty().name(),
+            });
+        }
+        if !converts {
             return Err(Reject::CastSource(src.name()));
         }
+    }
+
+    // The compiled function returns one native type.
+    let mut returned = function.blocks.iter().filter_map(|block| match block.term {
+        Terminator::Return(reg) | Terminator::TryReturn(reg) => Some(reg),
+        _ => None,
+    });
+    if let Some(first) = returned.next()
+        && let Some(other) = returned.find(|reg| types[reg.0 as usize] != types[first.0 as usize])
+    {
+        return Err(Reject::TypeConflict {
+            register: other.0,
+            first: types[first.0 as usize].name(),
+            second: types[other.0 as usize].name(),
+        });
     }
 
     // An integer literal must fit the type it's inferred as: `300` passed to a
@@ -700,10 +804,6 @@ pub(crate) fn analyze_with_captures(
         }
     }
 
-    let untyped_ints =
-        crate::untyped_ints::untyped_int_registers(function, &types, &untyped_inputs, |def| {
-            call_returns_untyped(def, source)
-        });
     // A function without `-> T` returns its value as it is, untyped or not;
     // the compiled code boxes every return one way.
     let returns_untyped = if function.ret_type.is_none() {
@@ -725,7 +825,8 @@ pub(crate) fn analyze_with_captures(
         false
     };
 
-    let param_checks = crate::param_checks::plan(function, source, &types, capture_types);
+    let param_checks =
+        crate::param_checks::plan(function, source, &types, &untyped_ints, &declared);
     let declared_results = declared_results::declared_results(function, &types, &assigned_captures);
     Ok(Analysis {
         types,
@@ -742,7 +843,56 @@ pub(crate) fn analyze_with_captures(
             assigned
         },
         untyped_ints,
+        int_literals,
+        unsigned_64_kinds,
         returns_untyped,
         declared_results,
     })
+}
+
+/// Turns down an instruction that computes an integer narrower than `i64`
+/// from operands that may all be untyped: untyped they compute as `i64`, so
+/// the result can differ.
+fn check_result_type(
+    inst: &InstKind,
+    types: &[NativeTy],
+    untyped_ints: &HashSet<usize>,
+    maybe_untyped: &HashSet<usize>,
+) -> Result<(), Reject> {
+    let (dst, operands): (&Reg, &[&Reg]) = match inst {
+        InstKind::Binary { dst, op, lhs, .. } if is_shift(*op) => (dst, &[lhs]),
+        InstKind::Binary {
+            dst, op, lhs, rhs, ..
+        } if !is_comparison(*op) => (dst, &[lhs, rhs]),
+        InstKind::Unary {
+            dst,
+            op: UnOp::Neg | UnOp::BitNot,
+            src,
+        } => (dst, &[src]),
+        _ => return Ok(()),
+    };
+    let ty = types[dst.0 as usize];
+    let operand_types = operands.iter().map(|reg| types[reg.0 as usize]);
+    if !ty.is_integer() || !operand_types.clone().all(NativeTy::is_integer) {
+        return Ok(());
+    }
+    let all_untyped =
+        |set: &HashSet<usize>| operands.iter().all(|reg| set.contains(&(reg.0 as usize)));
+    if ty != NativeTy::I64 && all_untyped(maybe_untyped) {
+        return Err(Reject::MaybeUntyped { ty: ty.name() });
+    }
+    // What is computed has the type of its typed operand, which the register
+    // it goes to must have.
+    let computed = operands
+        .iter()
+        .find(|reg| !untyped_ints.contains(&(reg.0 as usize)))
+        .map_or(NativeTy::I64, |reg| types[reg.0 as usize]);
+    if computed != ty {
+        return Err(Reject::TypeConflict {
+            register: dst.0,
+            first: ty.name(),
+            second: computed.name(),
+        });
+    }
+    Ok(())
 }

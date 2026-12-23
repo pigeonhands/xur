@@ -55,7 +55,7 @@ pub(super) fn translate_inst(
         // A callee the compiler can't fetch: never one compiled with this
         // function, so the call goes through the VM.
         InstKind::CallStatic { dst, def, args, .. } => {
-            emit_call(b, ctx, vars, *dst, def.as_u32(), args, true)
+            emit_call(b, ctx, vars, *dst, def.as_u32(), args, None)
         }
         InstKind::Const { dst, value } => match value {
             // A string literal is an owned heap value: build it into this
@@ -104,18 +104,9 @@ pub(super) fn translate_inst(
             _ => {
                 let v = match value {
                     Constant::Float(f) => b.ins().f64const(*f),
-                    // An integer literal's register may now be any int width
-                    // (its type was inferred from how the literal is used, not
-                    // fixed at i64). Emit the value at i64 and narrow it to the
-                    // register's clif type so it matches the variable Cranelift
-                    // declared for it.
-                    Constant::Int(n) => {
-                        let wide = b.ins().iconst(types::I64, *n);
-                        match ctx.types[dst.0 as usize].clif() {
-                            t if t == types::I64 => wide,
-                            t => b.ins().ireduce(t, wide),
-                        }
-                    }
+                    // A register that also holds typed integers is of their
+                    // type, whatever its width.
+                    Constant::Int(n) => int_const(b, ctx.ty(*dst), *n),
                     Constant::Bool(x) => b.ins().iconst(types::I64, *x as i64),
                     // Unit is a dead placeholder here; 0 is never read as a value.
                     _ => b.ins().iconst(types::I64, 0),
@@ -125,11 +116,9 @@ pub(super) fn translate_inst(
         },
         InstKind::Copy { dst, src } => {
             if let Some(cast) = ctx.casts.get(&dst.0) {
-                // The dst of an `as` cast (this `Copy` is immediately followed by
-                // its `CheckType`): lower the pair as one checked int→int
-                // conversion. `cast.src == *src`; read it, range-check, convert.
-                let src_val = b.use_var(vars[cast.src.0 as usize]);
-                let converted = emit_int_cast(b, ctx, src_val, ctx.ty(cast.src), cast.target);
+                // The dst of a conversion (this `Copy` is immediately followed
+                // by its `CheckType`): lower the pair as one. `cast.src == *src`.
+                let converted = emit_cast(b, ctx, vars, *cast);
                 b.def_var(vars[dst.0 as usize], converted);
             } else if ctx.ty(*dst).is_heap() {
                 // A heap `Copy` (a `let` binding of a heap value) clones into the
@@ -146,7 +135,10 @@ pub(super) fn translate_inst(
                     &[dst_ptr, heap.mask, bit_v, src_ptr],
                 );
             } else {
-                let v = b.use_var(vars[src.0 as usize]);
+                let v = match ctx.int_literals.get(&(src.0 as usize)) {
+                    Some(&literal) => int_const(b, ctx.ty(*dst), literal),
+                    None => b.use_var(vars[src.0 as usize]),
+                };
                 b.def_var(vars[dst.0 as usize], v);
             }
         }
@@ -342,13 +334,7 @@ pub(super) fn translate_inst(
                     b.def_var(vars[dst.0 as usize], v);
                 }
             } else {
-                let l = b.use_var(vars[lhs.0 as usize]);
-                let r = b.use_var(vars[rhs.0 as usize]);
-                let v = if ctx.ty(*lhs).is_float() {
-                    emit_float_binary(b, ctx, *op, l, r)
-                } else {
-                    emit_int_binary(b, ctx, *op, l, r, ctx.ty(*lhs), ctx.ty(*rhs))
-                };
+                let v = emit_native_binary(b, ctx, vars, *op, *lhs, *rhs);
                 b.def_var(vars[dst.0 as usize], v);
             }
         }

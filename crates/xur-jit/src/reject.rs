@@ -59,11 +59,15 @@ pub enum Reject {
     TooManyHeapValues,
     /// A heap value produced by an instruction the JIT doesn't own.
     UnownedHeapValue { register: u32 },
-    /// An `as` cast from a float, bool or heap value.
+    /// A conversion from a value of another sort: an integer type from a
+    /// float or bool, a float type from an integer or bool.
     CastSource(&'static str),
-    /// An input holding an untyped integer is used with a narrower integer,
-    /// whose type it would take, range-checked, at that operation.
+    /// An input holding an untyped integer is assigned one of another type,
+    /// or used as a value of any type.
     UntypedIntInput { register: u32, ty: &'static str },
+    /// A result narrower than `i64` is computed from integers that may all
+    /// still be untyped, which would compute as `i64`.
+    MaybeUntyped { ty: &'static str },
     /// A function without `-> T` returns an untyped integer on some paths and
     /// a typed one on others.
     MixedIntReturn,
@@ -103,6 +107,12 @@ impl fmt::Display for Reject {
             Reject::FloatOp(op) => write!(f, "`{op}` on floats isn't supported"),
             Reject::UntypedIntInput { register, ty } => {
                 write!(f, "input r{register} holds an untyped integer used as {ty}")
+            }
+            Reject::MaybeUntyped { ty } => {
+                write!(
+                    f,
+                    "a {ty} is computed from integers that may still be untyped"
+                )
             }
             Reject::MixedIntReturn => {
                 f.write_str("it returns an untyped integer on some paths only")
@@ -153,7 +163,7 @@ mod tests {
     use super::*;
 
     /// How many reasons there are; [`position`] numbers them.
-    const REASONS: usize = 26;
+    const REASONS: usize = 27;
 
     /// A number for each reason, so that a new one cannot be added without
     /// this test learning of it.
@@ -185,6 +195,7 @@ mod tests {
             Reject::CallResultMismatch { .. } => 23,
             Reject::GenericClosure => 24,
             Reject::UnsignedNeg(..) => 25,
+            Reject::MaybeUntyped { .. } => 26,
         }
     }
 
@@ -228,6 +239,7 @@ mod tests {
                 register: 1,
                 ty: "u8",
             },
+            Reject::MaybeUntyped { ty: "u8" },
             Reject::MixedIntReturn,
             Reject::CallResultMismatch {
                 callee: "f".to_owned(),

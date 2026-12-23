@@ -2,7 +2,41 @@
 
 use super::*;
 
-/// Emits a call. An in-group callee is a direct native call to its inner entry
+/// Runs the `checks` of a direct call's arguments, in order, and returns the
+/// arguments as they are passed: an untyped integer at its parameter's type.
+/// A failed check is the callee's parameter's.
+pub(super) fn emit_checked_args(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    args: &[Reg],
+    checks: &[ArgCheck],
+) -> Vec<Value> {
+    let mut passed: Vec<Value> = args
+        .iter()
+        .map(|arg| b.use_var(vars[arg.0 as usize]))
+        .collect();
+    for check in checks {
+        match *check {
+            ArgCheck::Heap {
+                register,
+                pinned,
+                span,
+            } => {
+                let at_param = InnerCtx { span, ..ctx };
+                emit_check_type(b, at_param, vars, Reg(register), ctx.param_types[pinned]);
+            }
+            ArgCheck::UntypedInt { index, kind, span } => {
+                let at_param = InnerCtx { span, ..ctx };
+                passed[index] = emit_untyped_as(b, at_param, vars, args[index], kind);
+            }
+        }
+    }
+    passed
+}
+
+/// Emits a call. `direct` are the arguments for a call straight to the
+/// callee's body, or `None` for one through the VM. An in-group callee is a direct native call to its inner entry
 /// (arguments in registers); anything else goes through the trampoline. Either
 /// way, a raised error (`ok == 0`) is propagated by returning `(0, 0)` after
 /// `exit`; a successful i64 result is stored into `dst`.
@@ -13,23 +47,18 @@ pub(super) fn emit_call(
     dst: Reg,
     callee_def: u32,
     args: &[Reg],
-    via_wrapper: bool,
+    direct: Option<Vec<Value>>,
 ) {
-    let direct = if via_wrapper {
-        None
-    } else {
-        ctx.inner_refs.get(&callee_def).copied()
-    };
+    let direct =
+        direct.and_then(|passed| Some((ctx.inner_refs.get(&callee_def).copied()?, passed)));
     if ctx.ty(dst).is_heap() {
         emit_call_heap(b, ctx, vars, dst, callee_def, args, direct);
         return;
     }
-    let (ok, value) = if let Some(inner_ref) = direct {
+    let (ok, value) = if let Some((inner_ref, passed)) = direct {
         // Direct native call: pass interp + err_out + the argument registers.
         let mut call_args = vec![ctx.interp, ctx.err_out];
-        for arg in args {
-            call_args.push(b.use_var(vars[arg.0 as usize]));
-        }
+        call_args.extend(passed);
         let call = b.ins().call(inner_ref, &call_args);
         (b.inst_results(call)[0], b.inst_results(call)[1])
     } else {
@@ -84,7 +113,7 @@ pub(super) fn emit_call_heap(
     dst: Reg,
     callee_def: u32,
     args: &[Reg],
-    direct: Option<FuncRef>,
+    direct: Option<(FuncRef, Vec<Value>)>,
 ) {
     let heap = ctx
         .heap
@@ -92,7 +121,7 @@ pub(super) fn emit_call_heap(
     let bit = heap.slots[dst.0 as usize].expect("a heap call result is an owned slot");
     let slot_ptr = b.use_var(vars[dst.0 as usize]);
     let bit_v = b.ins().iconst(types::I32, bit as i64);
-    let ok = if let Some(inner_ref) = direct {
+    let ok = if let Some((inner_ref, passed)) = direct {
         let result_slot = b.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
             ctx.layout.result_size,
@@ -100,9 +129,7 @@ pub(super) fn emit_call_heap(
         ));
         let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
         let mut call_args = vec![ctx.interp, result_addr];
-        for arg in args {
-            call_args.push(b.use_var(vars[arg.0 as usize]));
-        }
+        call_args.extend(passed);
         // The callee's `ok` flag is also in the result it wrote.
         b.ins().call(inner_ref, &call_args);
         let take = b.ins().call(

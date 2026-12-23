@@ -78,6 +78,16 @@ pub(crate) fn declared_types(
         });
         for (position, inst) in positioned {
             let variant = variants.get(&position).copied();
+            // A number copied to be converted by the check that follows is of
+            // the check's type.
+            let (block, index) = position;
+            if let Some(ty) = converted_copy(&function.blocks[block].insts, index) {
+                let InstKind::Copy { dst, .. } = &inst.kind else {
+                    unreachable!("only a copy is a converted copy");
+                };
+                changed |= define(&mut types, dst.0 as usize, Declared::Known(ty.clone()));
+                continue;
+            }
             for (dst, ty) in definition(&inst.kind, &types, source, variant) {
                 changed |= define(&mut types, dst, ty);
             }
@@ -104,6 +114,22 @@ pub(crate) fn declared_types(
             Declared::Unseen | Declared::Unknown => None,
         })
         .collect()
+}
+
+/// The number type the copy at `index` of `insts` is converted to: that of
+/// the check of its register right after it. `None` for any other instruction.
+pub(crate) fn converted_copy(insts: &[xur_bytecode::Inst], index: usize) -> Option<&RtType> {
+    let InstKind::Copy { dst, .. } = &insts[index].kind else {
+        return None;
+    };
+    match &insts.get(index + 1)?.kind {
+        InstKind::CheckType { value, ty, .. }
+            if value == dst && crate::conversions::is_number(ty) =>
+        {
+            Some(ty)
+        }
+        _ => None,
+    }
 }
 
 /// Records one more definition of `dst`, of type `ty`; says whether that

@@ -11,13 +11,19 @@ use super::*;
 /// pinned by how the result is used. Returns `None` on a type conflict; a
 /// register that never gets a type stays `None` (dead, or — for a method result
 /// — a heap/unused result the caller [`analyze`] then rejects).
+///
+/// `untyped` are the registers holding untyped integers. One takes the type
+/// of what it is used with only in that use, so it never conflicts with
+/// another integer type and gives none to what it is used with, except to a
+/// value nothing else types: the entry of such a register is the first
+/// integer type it met, a hint and not what it is held as.
 pub(super) fn register_types(
     function: &Function,
     source: &dyn FnSource,
     casts: &HashMap<u32, Cast>,
     captures: &[NativeTy],
-    capture_types: &[Option<RtType>],
-    untyped_inputs: &HashSet<usize>,
+    declared: &[Option<RtType>],
+    untyped: &HashSet<usize>,
 ) -> Result<Vec<Option<NativeTy>>, Reject> {
     let n = function.registers as usize;
     let mut types: Vec<Option<NativeTy>> = vec![None; n];
@@ -29,8 +35,8 @@ pub(super) fn register_types(
             Some(param_native_ty(ty.as_ref()).ok_or(Reject::UntypedParam { index })?);
     }
     // An untyped integer input starts with no type, like a literal.
-    for &input in untyped_inputs {
-        types[input] = None;
+    for &reg in untyped {
+        types[reg] = None;
     }
     let ret_native = function.ret_type.as_ref().and_then(native_ty);
     // Each callee's result type, worked out once: an untyped callee's comes
@@ -56,8 +62,8 @@ pub(super) fn register_types(
             .and_then(native_ty)
     };
 
-    // A field or index read takes the type its struct or list declares.
-    let declared = crate::static_types::declared_types(function, source, capture_types);
+    let is_untyped = |reg: usize| untyped.contains(&reg);
+    let rounded = rounded_results(function);
 
     // Registers holding only a float or bool literal (their sole definition).
     // Such a literal compared with, or combined with, a heap value becomes a
@@ -75,6 +81,8 @@ pub(super) fn register_types(
             ($reg:expr, $ty:expr) => {{
                 let (reg, ty) = ($reg, $ty);
                 match types[reg] {
+                    Some(existing)
+                        if is_untyped(reg) && existing.is_integer() && ty.is_integer() => {}
                     Some(existing) if existing != ty => {
                         return Err(Reject::TypeConflict {
                             register: reg as u32,
@@ -91,14 +99,29 @@ pub(super) fn register_types(
             }};
         }
         // Propagate a known type between two registers that must share one.
+        // An untyped integer passes none on to a typed register. Nor does
+        // meeting an `f32` make an `f32` of a value nothing types: held as
+        // one, an `f64` would be rounded before it is used.
         macro_rules! equate {
             ($a:expr, $b:expr) => {{
                 let (a, b) = ($a, $b);
-                if let Some(t) = types[a] {
-                    unify!(b, t);
+                for (from, to) in [(a, b), (b, a)] {
+                    if let Some(ty) = types[from]
+                        && (types[to].is_some() || ty != NativeTy::F32)
+                        && (!is_untyped(from) || is_untyped(to) || !ty.is_integer())
+                    {
+                        unify!(to, ty);
+                    }
                 }
-                if let Some(t) = types[b] {
-                    unify!(a, t);
+            }};
+        }
+        // The operands of an operator share a type, but floats of two widths
+        // meet as `f64`s.
+        macro_rules! equate_operands {
+            ($a:expr, $b:expr) => {{
+                let (a, b) = ($a, $b);
+                if !floats_of_two_widths(types[a], types[b]) {
+                    equate!(a, b);
                 }
             }};
         }
@@ -116,13 +139,10 @@ pub(super) fn register_types(
                     InstKind::Const { dst, value } => match value {
                         Constant::Float(_) => unify!(dst.0 as usize, NativeTy::F64),
                         Constant::Bool(_) => unify!(dst.0 as usize, NativeTy::Bool),
-                        // An integer literal has no width of its own: it adopts
-                        // the width of whatever it is combined with (through the
-                        // `equate!`s above), defaulting to i64 only when nothing
-                        // constrains it. This lets `n + 1` compile when `n` is
-                        // u64/usize or a narrow int, not just i64 — the literal
-                        // picks up the operand's type instead of conflicting
-                        // with it as a fixed i64 would.
+                        // An integer literal has no width of its own: it takes
+                        // that of whatever it is combined with, so `n + 1`
+                        // compiles whatever the type of `n`. In a register
+                        // that also holds typed integers it is made at theirs.
                         Constant::Int(_) => {}
                         // A literal above `i64::MAX` is a typed `u64` value,
                         // which `inst_supported` leaves to the interpreter.
@@ -136,14 +156,19 @@ pub(super) fn register_types(
                     },
                     InstKind::Copy { dst, src } => {
                         if let Some(cast) = casts.get(&dst.0) {
-                            // The dst of an `as` cast: pin it to the cast's
-                            // target integer type. Do NOT equate it with `src`
-                            // — the two differ in width/sign, and the `Copy` is
-                            // lowered as a checked conversion, not a move. `src`
-                            // is typed by whatever produced it.
-                            unify!(dst.0 as usize, int_native_ty(cast.target));
+                            // The dst of a conversion: pin it to the target
+                            // type. Do NOT equate it with `src` — the two can
+                            // differ, and the `Copy` is lowered as the
+                            // conversion, not a move. `src` is typed by
+                            // whatever produced it.
+                            unify!(dst.0 as usize, cast.target.native_ty());
                         } else {
-                            equate!(dst.0 as usize, src.0 as usize);
+                            let (dst, src) = (dst.0 as usize, src.0 as usize);
+                            // A copy is what it copies, an `f32` too.
+                            if let (None, Some(NativeTy::F32)) = (types[dst], types[src]) {
+                                unify!(dst, NativeTy::F32);
+                            }
+                            equate!(dst, src);
                         }
                     }
                     InstKind::Unary { dst, op, src } => match op {
@@ -161,7 +186,11 @@ pub(super) fn register_types(
                             unify!(src.0 as usize, NativeTy::Bool);
                         }
                         UnOp::BitNot | UnOp::Neg => {
-                            equate!(dst.0 as usize, src.0 as usize)
+                            let (dst, src) = (dst.0 as usize, src.0 as usize);
+                            if let (None, Some(NativeTy::F32)) = (types[dst], types[src]) {
+                                unify!(dst, NativeTy::F32);
+                            }
+                            equate!(dst, src)
                         }
                     },
                     InstKind::Binary { dst, op, lhs, rhs } => {
@@ -180,17 +209,25 @@ pub(super) fn register_types(
                         // Operands share a type, except a shift's: its
                         // count has its own, and the result the type of the
                         // value shifted.
+                        let (dst, lhs, rhs) = (dst.0 as usize, lhs.0 as usize, rhs.0 as usize);
                         if !is_shift(*op) {
-                            equate!(lhs.0 as usize, rhs.0 as usize);
+                            equate_operands!(lhs, rhs);
                         }
                         if is_comparison(*op) {
-                            unify!(dst.0 as usize, NativeTy::Bool);
+                            unify!(dst, NativeTy::Bool);
+                        } else if is_shift(*op) {
+                            equate!(dst, lhs);
+                        } else if floats_of_two_widths(types[lhs], types[rhs]) {
+                            unify!(dst, NativeTy::F64);
+                        } else if types[lhs] == Some(NativeTy::F32)
+                            && types[rhs] == Some(NativeTy::F32)
+                        {
+                            unify!(dst, NativeTy::F32);
                         } else {
-                            // Arithmetic/bitwise: result shares the operand type.
-                            equate!(dst.0 as usize, lhs.0 as usize);
-                            if !is_shift(*op) {
-                                equate!(dst.0 as usize, rhs.0 as usize);
-                            }
+                            // Arithmetic/bitwise: result shares the operand
+                            // type (the typed one's, beside an untyped).
+                            equate!(dst, lhs);
+                            equate!(dst, rhs);
                         }
                     }
                     // A call's result takes the callee's declared return native
@@ -224,6 +261,11 @@ pub(super) fn register_types(
                             unify!(dst.0 as usize, ty);
                         } else if args.is_empty()
                             && let Some(recv) = types[receiver.0 as usize]
+                            && let recv = if is_untyped(receiver.0 as usize) && recv.is_integer() {
+                                NativeTy::I64
+                            } else {
+                                recv
+                            }
                             && let Some(result) = numeric_intrinsic(recv, method.as_str())
                         {
                             unify!(dst.0 as usize, result);
@@ -267,7 +309,15 @@ pub(super) fn register_types(
                     // The `?` test's flag is a bool; its `inner` is typed by use
                     // (like a projection), joining the Heap fallback below.
                     InstKind::IsTryUnwrap { dst, .. } => unify!(dst.0 as usize, NativeTy::Bool),
-                    InstKind::CheckType { .. } => {}
+                    // A result a check rounds as soon as it is produced can be
+                    // held rounded from the start.
+                    InstKind::CheckType { value, ty, .. } => {
+                        if rounded.contains(&(value.0 as usize))
+                            && let Some(ty) = native_ty(ty)
+                        {
+                            unify!(value.0 as usize, ty);
+                        }
+                    }
                     // A result typed by how it is used (a value loaded, called
                     // or projected), a heap value the caller of this function
                     // defaults, or an instruction with no result.
@@ -287,7 +337,9 @@ pub(super) fn register_types(
             }
             match &block.term {
                 Terminator::Return(reg) | Terminator::TryReturn(reg) => {
-                    if let Some(rt) = ret_native {
+                    if let Some(rt) = ret_native
+                        && !is_untyped(reg.0 as usize)
+                    {
                         unify!(reg.0 as usize, rt);
                     }
                     // With no `-> T` the returns still share one type (the
@@ -306,16 +358,127 @@ pub(super) fn register_types(
                 }
                 Terminator::Branch { cond, .. } => unify!(cond.0 as usize, NativeTy::Bool),
                 Terminator::BranchCmp { lhs, rhs, .. } => {
-                    equate!(lhs.0 as usize, rhs.0 as usize)
+                    equate_operands!(lhs.0 as usize, rhs.0 as usize)
                 }
                 Terminator::Goto(_) | Terminator::NoMatch | Terminator::Unreachable => {}
             }
         }
-        if !changed {
+        if !changed && !take_hint(function, is_untyped, &mut types) {
             break;
         }
     }
     Ok(types)
+}
+
+fn floats_of_two_widths(a: Option<NativeTy>, b: Option<NativeTy>) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if a != b && a.is_float() && b.is_float())
+}
+
+/// Types one register nothing else types by the type declared for what it is
+/// copied to, or by the type of the untyped integer it is used with; says
+/// whether there was one. A VM helper that hands over a value of another type
+/// raises.
+///
+/// An `as` says nothing of its operand, which can be of any number type. Nor
+/// does a declared `f32`: the operand may be an `f64` that is used unrounded.
+fn take_hint(
+    function: &Function,
+    is_untyped: impl Fn(usize) -> bool,
+    types: &mut [Option<NativeTy>],
+) -> bool {
+    for pair in function
+        .blocks
+        .iter()
+        .flat_map(|block| block.insts.windows(2))
+    {
+        if let InstKind::Copy { dst, src } = &pair[0].kind
+            && let InstKind::CheckType {
+                value,
+                ty,
+                coerce: false,
+            } = &pair[1].kind
+            && value == dst
+            && let Some(ty) = native_ty(ty).filter(|ty| ty.is_integer() || *ty == NativeTy::F64)
+            && types[src.0 as usize].is_none()
+            && !is_untyped(src.0 as usize)
+        {
+            types[src.0 as usize] = Some(ty);
+            return true;
+        }
+    }
+    for block in &function.blocks {
+        let operators = block.insts.iter().filter_map(|inst| match &inst.kind {
+            InstKind::Binary { op, lhs, rhs, .. } if !is_shift(*op) => Some((*lhs, *rhs)),
+            _ => None,
+        });
+        let compared = match &block.term {
+            Terminator::BranchCmp { lhs, rhs, .. } => Some((*lhs, *rhs)),
+            _ => None,
+        };
+        for (lhs, rhs) in operators.chain(compared) {
+            for (from, to) in [(lhs, rhs), (rhs, lhs)] {
+                if is_untyped(from.0 as usize)
+                    && let Some(ty) = types[from.0 as usize].filter(|ty| ty.is_integer())
+                    && types[to.0 as usize].is_none()
+                    && !is_untyped(to.0 as usize)
+                {
+                    types[to.0 as usize] = Some(ty);
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The registers holding only results of VM helpers that a float check
+/// converts right after the result.
+fn rounded_results(function: &Function) -> HashSet<usize> {
+    let is_float = |ty: &RtType| matches!(ty, RtType::Prim(PrimTy::Float(_)));
+    let mut definitions = vec![0usize; function.registers as usize];
+    for block in &function.blocks {
+        for inst in &block.insts {
+            for reg in crate::static_types::defined_registers(&inst.kind) {
+                definitions[reg] += 1;
+            }
+        }
+        for reg in block.term.defined() {
+            definitions[reg.0 as usize] += 1;
+        }
+    }
+    let mut rounded = HashSet::new();
+    for pair in function
+        .blocks
+        .iter()
+        .flat_map(|block| block.insts.windows(2))
+    {
+        if !matches!(pair[0].kind, InstKind::Binary { .. })
+            && let Some(result) = declared_results::dynamic_result(&pair[0].kind)
+            && definitions[result.0 as usize] == 1
+            && let InstKind::CheckType { value, ty, .. } = &pair[1].kind
+            && *value == result
+            && is_float(ty)
+        {
+            rounded.insert(result.0 as usize);
+        }
+    }
+    rounded
+}
+
+/// The value of each register whose only definition is an integer literal,
+/// and which no `check` retypes.
+pub(super) fn int_literals(function: &Function) -> HashMap<usize, i64> {
+    let literals = literal_registers(function, |value| matches!(value, Constant::Int(_)));
+    let instructions = function.blocks.iter().flat_map(|block| &block.insts);
+    instructions
+        .filter_map(|inst| match &inst.kind {
+            InstKind::Const {
+                dst,
+                value: Constant::Int(value),
+            } if literals.contains(&(dst.0 as usize)) => Some((dst.0 as usize, *value)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The registers whose only definition is a literal `is_kind` accepts, and

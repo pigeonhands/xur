@@ -55,9 +55,9 @@ use xur_bytecode::{
 use xur_span::Symbol;
 
 use crate::abi::{AbiTy, CellKind, Helper, Raised, ResultKind, ScalarConst};
-use crate::analysis::{Analysis, Cast, DeclaredInt, NativeTy};
+use crate::analysis::{Analysis, Cast, CastTarget, DeclaredInt, NativeTy, UnsignedKinds};
 use crate::loops::RangeLoops;
-use crate::param_checks::CallArgs;
+use crate::param_checks::{ArgCheck, CallArgs};
 use crate::{InterpLayout, JitError, ValueLayout};
 
 /// Declares the inner and wrapper functions for the group member named `name`
@@ -237,9 +237,9 @@ struct InnerCtx<'a> {
     ptr_ty: Type,
     /// The owned-heap spill area, if the function holds any owned heap values.
     heap: Option<HeapSpill<'a>>,
-    /// Recognised int→int `as` casts, keyed by the dst register they land in
-    /// (from [`Analysis::casts`](crate::analysis::Analysis)). The `Copy` that
-    /// defines such a dst is lowered as a checked conversion.
+    /// Recognised conversions, keyed by the dst register they land in (from
+    /// [`Analysis::casts`](crate::analysis::Analysis)). The `Copy` that
+    /// defines such a dst is lowered as the conversion.
     casts: &'a HashMap<u32, Cast>,
     /// The heap types this function's `check`s compare against, by the
     /// address of each in the bytecode: a copy the [`Jit`](crate::Jit) keeps
@@ -265,6 +265,10 @@ struct InnerCtx<'a> {
     /// The `i64` registers holding untyped integers, boxed as untyped when
     /// marshalled (see [`Analysis::untyped_ints`](crate::analysis::Analysis)).
     untyped_ints: &'a HashSet<usize>,
+    /// The value of each register that is one integer literal.
+    int_literals: &'a HashMap<usize, i64>,
+    /// Which of `u64` and `usize` each `u64` register holds.
+    unsigned_64_kinds: &'a UnsignedKinds,
     /// The integer type the result of the instruction or terminator being
     /// lowered is declared as (see
     /// [`Analysis::declared_results`](crate::analysis::Analysis)).
@@ -594,6 +598,8 @@ pub(crate) fn build_inner(
                 vars: &vars,
             }),
             untyped_ints: &analysis.untyped_ints,
+            int_literals: &analysis.int_literals,
+            unsigned_64_kinds: &analysis.unsigned_64_kinds,
             declared: None,
             span: function.span,
             error_block: b.create_block(),
@@ -630,17 +636,11 @@ pub(crate) fn build_inner(
                     // the arguments its skipped entry checks would have.
                     let direct = match call {
                         CallArgs::Direct(checks) if direct_calls.contains(&(bi, ii)) => {
-                            // A failed check is the callee's parameter's.
-                            for &(reg, ty, span) in checks {
-                                let at_param = InnerCtx { span, ..ctx };
-                                let ty = ctx.param_types[ty];
-                                emit_check_type(&mut b, at_param, &vars, Reg(reg), ty);
-                            }
-                            true
+                            Some(emit_checked_args(&mut b, ctx, &vars, args, checks))
                         }
-                        CallArgs::Direct(_) | CallArgs::ViaWrapper => false,
+                        CallArgs::Direct(_) | CallArgs::ViaWrapper => None,
                     };
-                    emit_call(&mut b, ctx, &vars, *dst, def.as_u32(), args, !direct);
+                    emit_call(&mut b, ctx, &vars, *dst, def.as_u32(), args, direct);
                     continue;
                 }
                 translate_inst(&mut b, &inst.kind, &vars, ctx);
@@ -685,13 +685,7 @@ pub(crate) fn build_inner(
                     let c = if ctx.ty(lhs).is_heap() {
                         emit_binary_heap_native(&mut b, ctx, &vars, op, lhs, rhs, NativeTy::Bool)
                     } else {
-                        let l = b.use_var(vars[lhs.0 as usize]);
-                        let r = b.use_var(vars[rhs.0 as usize]);
-                        if ctx.ty(lhs).is_float() {
-                            emit_float_binary(&mut b, ctx, op, l, r)
-                        } else {
-                            emit_int_binary(&mut b, ctx, op, l, r, ctx.ty(lhs), ctx.ty(rhs))
-                        }
+                        emit_native_binary(&mut b, ctx, &vars, op, lhs, rhs)
                     };
                     b.ins().brif(
                         c,

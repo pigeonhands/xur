@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) fn is_comparison(op: BinOpKind) -> bool {
+pub(crate) fn is_comparison(op: BinOpKind) -> bool {
     matches!(
         op,
         BinOpKind::Eq
@@ -44,36 +44,41 @@ pub(crate) fn numeric_intrinsic(recv: NativeTy, method: &str) -> Option<NativeTy
     }
 }
 
-/// Recognises the `as` cast pattern: a `CheckType { value, ty: int, .. }`
-/// immediately preceded in the same block by a `Copy { dst: value, src }` (the
-/// exact lowering of `x as T` — `crates/xur-bytecode/src/lower/expr.rs`). Keyed
-/// by the dst register. The dst is fresh in that lowering, so pinning it to the
-/// target integer type (rather than the source's) is sound: it is never read at
-/// the source type. A non-int target (an int→float cast) is left unrecognised,
-/// so the function falls back and the interpreter raises `as`'s own error.
+/// Finds the conversions: a `Copy { dst, src }` right before a
+/// `check dst: T` with `T` a number type, which is how `x as T` lowers and
+/// what every other conversion is made into (see `conversions`). Keyed by the
+/// dst register, which must have no other definition, so that all it ever
+/// holds is of type `T`.
 pub(super) fn find_casts(function: &Function) -> HashMap<u32, Cast> {
+    let mut definitions = vec![0u32; function.registers as usize];
+    for block in &function.blocks {
+        if let Terminator::Next { item, .. } = &block.term {
+            definitions[item.0 as usize] += 1;
+        }
+        for inst in &block.insts {
+            for reg in crate::static_types::defined_registers(&inst.kind) {
+                definitions[reg] += 1;
+            }
+        }
+    }
     let mut casts = HashMap::new();
     for block in &function.blocks {
-        for (i, inst) in block.insts.iter().enumerate() {
-            let InstKind::CheckType {
-                value,
-                ty: RtType::Prim(PrimTy::Int(target)),
-                ..
-            } = &inst.kind
-            else {
+        for (index, inst) in block.insts.iter().enumerate() {
+            let InstKind::Copy { dst, src } = &inst.kind else {
                 continue;
             };
-            if i == 0 {
-                continue;
-            }
-            if let InstKind::Copy { dst, src } = &block.insts[i - 1].kind
-                && dst.0 == value.0
-            {
+            let target = match crate::static_types::converted_copy(&block.insts, index) {
+                Some(RtType::Prim(PrimTy::Int(kind))) => CastTarget::Int(*kind),
+                Some(RtType::Prim(PrimTy::Float(kind))) => CastTarget::Float(*kind),
+                _ => continue,
+            };
+            if definitions[dst.0 as usize] == 1 && dst.0 as usize >= inputs(function) {
                 casts.insert(
-                    value.0,
+                    dst.0,
                     Cast {
                         src: *src,
-                        target: *target,
+                        target,
+                        check: block.insts[index + 1].span,
                     },
                 );
             }
@@ -124,10 +129,10 @@ pub(super) fn inst_supported(kind: &InstKind) -> bool {
             ..
         }
         | InstKind::Copy { .. } => true,
-        // A `check` against a native type (i64/f64) is a no-op when it matches
-        // the register's inferred type (verified in `analyze`); a real coercion
-        // (e.g. `n as f64`) has a non-native or mismatched target and is
-        // rejected, so the function falls back.
+        // A `check` against a native type is a no-op when it matches the
+        // register's inferred type (verified in `analyze`), and a conversion
+        // right after a `Copy` (see `find_casts`); any other is rejected, so
+        // the function falls back.
         InstKind::CheckType { ty, .. } => native_ty(ty).is_some(),
         InstKind::Unary {
             op: UnOp::Neg | UnOp::BitNot | UnOp::Not,
