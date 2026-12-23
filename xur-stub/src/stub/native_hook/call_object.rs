@@ -12,13 +12,17 @@
 //! The original the hook lets run is resumed once the detour is off the
 //! stack. One the callback runs is beneath the detour's frames, which a
 //! managed runtime can't take an exception across; so for a hook on managed
-//! code the call is made through the runtime's catching helper where there
-//! is one (see [`hooked_original`](crate::stub::managed::hooked_original)),
-//! and the callback gets the exception as a script error. A callback that
-//! fails lets the original run, so the method then throws to its caller as
-//! if there were no hook (having run twice as far as the throw). Where no
-//! helper can make the call, [installing](warn_if_uncaught) the hook says
-//! so.
+//! code the call is made through the runtime's catching helper (see
+//! [`hooked_original`](crate::stub::managed::hooked_original)), and the
+//! callback gets the exception as a script error, or as a value from
+//! `try_original` and `try_original_unchanged`. What the callback then
+//! returns decides the call as ever: `Some(v)` returns `v`, and the
+//! exception is gone; with `None`, or when the callback fails, the caller
+//! catches the exception the original threw. Of several runs of the
+//! original the last is the one that counts.
+//!
+//! Where no helper can make the call, asking for it is an error before
+//! anything runs, and [installing](warn_if_refused) the hook says so.
 //!
 //! The argument values are the script's to keep; the call itself is only
 //! usable until the hook returns, and raises after.
@@ -31,85 +35,106 @@ use hooking::NativeOutcome;
 use hooking::native::Value;
 use xur_resolve::RtType;
 use xur_runtime::convert::{ConvertCx, into_value};
-use xur_runtime::registry::{ModuleBuilder, RawSig};
+use xur_runtime::registry::{ModuleBuilder, RawSig, TypeBuilder};
 use xur_runtime::{RuntimeError, TypeDesc, Value as XurValue, XurCallback};
 
 use super::declared::Param;
-#[cfg(any(feature = "hao-runtime", feature = "mono"))]
-use super::declared::{Conversion, int_native, int_value};
 use super::original_under_hook;
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-use crate::stub::managed::hooked_original::{self, Got, Wanted};
-#[cfg(any(feature = "hao-runtime", feature = "mono"))]
-use hooking::native::Type;
+use crate::stub::managed::{
+    Error,
+    hooked_original::{Ended, Returned, Route},
+};
 
 /// What every call of one hook shares: the hooked function's types, and how
 /// its original is called from a callback.
 pub(crate) struct Shape {
     pub(super) params: Vec<Param>,
     pub(super) ret: Param,
-    /// The method the hook is on, when it was found by name.
+    /// For a managed runtime's code, how the callback's call of it is made.
     #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-    pub(super) method: Option<&'static crate::stub::native_hook::metadata::ManagedMethod>,
-    /// Whether the hooked function is a managed runtime's code.
-    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-    pub(super) managed: bool,
+    pub(super) managed: Option<ManagedOriginal>,
 }
 
+/// A managed method as the original of a hook.
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-impl Shape {
-    /// What the runtime's catching call reads the original's result as:
-    /// `None` when that call can't carry the function's arguments or its
-    /// result (a float argument, a struct by value).
-    fn wanted(&self) -> Option<Wanted> {
-        let is_object = |param: &Param| matches!(param.conversion, Conversion::Value(value_type) if value_type.passed_by.is_some());
-        let in_an_integer_slot = |param: &Param| match param.conversion {
-            Conversion::Int | Conversion::Bool | Conversion::Pointer => true,
-            Conversion::Value(_) => is_object(param),
-            Conversion::Unit | Conversion::Float | Conversion::Opaque => false,
-            #[cfg(feature = "il2cpp-runtime")]
-            Conversion::Bytes => false,
-        };
-        if !self.params.iter().all(in_an_integer_slot) {
-            return None;
-        }
-        match self.ret.conversion {
-            Conversion::Unit | Conversion::Int | Conversion::Bool | Conversion::Pointer => {
-                Some(Wanted::Integer)
-            }
-            Conversion::Float if self.ret.native == Type::F64 => Some(Wanted::Float64),
-            Conversion::Value(_) if is_object(&self.ret) => Some(Wanted::Object),
-            Conversion::Float | Conversion::Value(_) | Conversion::Opaque => None,
-            #[cfg(feature = "il2cpp-runtime")]
-            Conversion::Bytes => None,
-        }
-    }
-
-    /// Whether a callback's call of the original is made so that the
-    /// runtime catches what the method throws.
-    fn original_is_caught(&self) -> bool {
-        self.wanted().is_some() && hooked_original::catches(self.method, self.params.len())
-    }
+pub(super) struct ManagedOriginal {
+    /// The method, when the hook found it by name.
+    pub(super) method: Option<&'static crate::stub::native_hook::metadata::ManagedMethod>,
+    pub(super) route: Route,
 }
 
 /// Says, when a hook whose callback takes a `Call` is installed on managed
-/// code and nothing can catch for it, that the original the callback runs
-/// must not throw. `name` is what the hook is on.
-pub(super) fn warn_if_uncaught(shape: &Shape) {
+/// code whose original can't be called from it, that it can't.
+pub(super) fn warn_if_refused(shape: &Shape) {
     #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-    if shape.managed && !shape.original_is_caught() {
-        let what = match shape.method {
+    if let Some(ManagedOriginal {
+        method,
+        route: Route::Refused(why),
+    }) = &shape.managed
+    {
+        let what = match method {
             Some(method) => format!("`{method}`"),
             None => "managed code".to_owned(),
         };
         crate::log_error(format_args!(
-            "hook on {what}: `call.original()` runs the method beneath the hook, where \
-             nothing catches for it: an exception it throws there ends the process \
-             (returning `None` to let the method run is safe)"
+            "hook on {what}: its callback can't call the original ({why}): \
+             `call.original()` raises, and `None` lets the method run"
         ));
     }
     #[cfg(not(any(feature = "hao-runtime", feature = "mono")))]
     let _ = shape;
+}
+
+/// How the last run of the original a callback made ended.
+enum OriginalEnd {
+    /// It returned this, in both forms.
+    Returned {
+        /// `None` for a runtime's object, which is only an address at the
+        /// moment it is written back.
+        native: Option<Value>,
+        value: XurValue,
+    },
+    /// It threw, and nobody has been told but the callback.
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    Threw(hao_runtime::CaughtException),
+}
+
+/// Why a callback's call of the original gave it nothing.
+pub(super) enum OriginalError {
+    /// The call could not be made: nothing ran.
+    NotCalled(RuntimeError),
+    /// The original threw.
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    Threw { type_name: String, message: String },
+}
+
+impl From<RuntimeError> for OriginalError {
+    fn from(error: RuntimeError) -> Self {
+        Self::NotCalled(error)
+    }
+}
+
+impl From<OriginalError> for RuntimeError {
+    fn from(error: OriginalError) -> Self {
+        match error {
+            OriginalError::NotCalled(error) => error,
+            #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+            OriginalError::Threw { type_name, message } => {
+                RuntimeError::new(Error::Managed { type_name, message }.to_string())
+            }
+        }
+    }
+}
+
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+impl From<OriginalError> for Error {
+    fn from(error: OriginalError) -> Self {
+        match error {
+            OriginalError::NotCalled(error) => Error::Clr(error.message().to_owned()),
+            OriginalError::Threw { type_name, message } => Error::Managed { type_name, message },
+        }
+    }
 }
 
 /// Whether `callback` takes the call itself: one parameter, declared
@@ -131,8 +156,8 @@ struct State {
     current: Vec<XurValue>,
     /// Whether `set_arg` replaced one.
     changed: bool,
-    /// What the original returned, once the callback has run it.
-    returned: Option<XurValue>,
+    /// How the original ended, once the callback has run it.
+    ended: Option<OriginalEnd>,
 }
 
 /// One hooked call, shared by every copy of its `Call`.
@@ -187,15 +212,16 @@ impl HookedCall {
 
     /// Runs `action` on the call's state while the call is running, or
     /// raises if its hook has returned.
-    fn while_live<T>(
+    fn while_live<T, E: From<RuntimeError>>(
         &self,
-        action: impl FnOnce(&mut State, &NativeCall<'_>) -> Result<T, RuntimeError>,
-    ) -> Result<T, RuntimeError> {
+        action: impl FnOnce(&mut State, &NativeCall<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
         let mut state = xur_runtime::lock(&self.state);
         let Some(live) = state.live else {
             return Err(RuntimeError::new(
                 "this Call's hook has returned: it can only be used inside its callback",
-            ));
+            )
+            .into());
         };
         // SAFETY: the call is live, so its dispatch is still running, and
         // the mutex keeps it from returning meanwhile.
@@ -253,71 +279,127 @@ impl HookedCall {
     }
 
     /// Runs the original with `values`, and gives what it returned.
-    fn original(&self, cx: &dyn ConvertCx, values: &[XurValue]) -> Result<XurValue, RuntimeError> {
+    fn original(&self, cx: &dyn ConvertCx, values: &[XurValue]) -> Result<XurValue, OriginalError> {
         let natives = self.natives(cx, values)?;
         self.while_live(|state, call| {
+            // An earlier run no longer counts: an exception it ended in is
+            // freed here.
+            state.ended = None;
             #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-            if let Some(returned) = self.caught_original(cx, call, values, &natives) {
-                let returned = returned?;
-                state.returned = Some(returned.clone());
-                return Ok(returned);
+            if let Some(managed) = &self.shape.managed {
+                return self.managed_original(state, managed, cx, call, values, &natives);
             }
             let returned = original_under_hook::run(|| call.call_original_with(&natives))
                 .map_err(|error| RuntimeError::new(format!("calling the original: {error}")))?;
-            let returned = self.shape.ret.to_xur(cx, &returned);
-            state.returned = Some(returned.clone());
-            Ok(returned)
+            let value = self.shape.ret.to_xur(cx, &returned);
+            state.ended = Some(OriginalEnd::Returned {
+                native: Some(returned),
+                value: value.clone(),
+            });
+            Ok(value)
         })
     }
 
-    /// The original run through the managed runtime's catching call:
-    /// `None` when the function is not managed code, or no such call can be
-    /// made of it.
+    /// Runs the original through the managed runtime, which catches what it
+    /// throws.
     #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-    fn caught_original(
+    fn managed_original(
         &self,
+        state: &mut State,
+        managed: &ManagedOriginal,
         cx: &dyn ConvertCx,
         call: &NativeCall<'_>,
         values: &[XurValue],
         natives: &[Value],
-    ) -> Option<Result<XurValue, RuntimeError>> {
-        let shape = &self.shape;
-        if !shape.managed {
-            return None;
-        }
-        let wanted = shape.wanted()?;
-        // An integer, a bool or a pointer goes as the integer it is; an
-        // object as the script's value of it.
-        let passed: Vec<XurValue> = natives
-            .iter()
-            .zip(values)
-            .map(|(native, value)| match int_value(native) {
-                Some(integer) => XurValue::Int(integer),
-                None => value.clone(),
-            })
-            .collect();
+    ) -> Result<XurValue, OriginalError> {
+        let ret = &self.shape.ret;
+        let hook = Arc::as_ptr(&self.shape) as usize;
         let code = call.original().as_ptr() as usize;
-        let hook = Arc::as_ptr(shape) as usize;
-        let got = hooked_original::call(cx, hook, code, shape.method, &passed, wanted)?;
-        Some(got.map(|got| match got {
-            Got::Integer(bits) => match int_native(&shape.ret.native, i128::from(bits)) {
-                Some(native) => shape.ret.to_xur(cx, &native),
-                None => XurValue::Unit,
-            },
-            Got::Float64(value) => shape.ret.to_xur(cx, &Value::F64(value)),
-            Got::Object(object) => object,
-        }))
+        let ended = managed
+            .route
+            .call(cx, hook, code, values, natives, ret)
+            .map_err(RuntimeError::new)?;
+        let (native, value) = match ended {
+            Ended::Threw(caught) => {
+                let error = OriginalError::Threw {
+                    type_name: caught.type_name.clone(),
+                    message: caught.message.clone(),
+                };
+                state.ended = Some(OriginalEnd::Threw(caught));
+                return Err(error);
+            }
+            Ended::Returned(Returned::Object(object)) => (None, object),
+            Ended::Returned(Returned::Native(native)) => {
+                let value = ret.to_xur(cx, &native);
+                (Some(native), value)
+            }
+        };
+        state.ended = Some(OriginalEnd::Returned {
+            native,
+            value: value.clone(),
+        });
+        Ok(value)
+    }
+
+    /// As [`original`](Self::original), as the `Result` a script matches
+    /// on.
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    fn try_original(
+        &self,
+        cx: &dyn ConvertCx,
+        values: &[XurValue],
+    ) -> Result<XurValue, RuntimeError> {
+        // The error's type is registered with the managed frontends: a
+        // script that names none of them can still ask what the error is.
+        for frontend in ["coreclr", "mono"] {
+            cx.registry()
+                .try_expand(&["std", "stub", frontend].map(String::from));
+        }
+        Ok(match self.original(cx, values) {
+            Ok(returned) => XurValue::adt(cx.lang().ok, vec![returned]),
+            Err(error) => {
+                let error = into_value(cx, Error::from(error))?;
+                XurValue::adt(cx.lang().err, vec![error])
+            }
+        })
+    }
+}
+
+/// The original's own end of a call whose callback gave none, if the
+/// callback ran it: the original has run, and isn't run again.
+fn outcome_of(end: OriginalEnd, ret: &Param, cx: &dyn ConvertCx) -> NativeOutcome {
+    match end {
+        OriginalEnd::Returned {
+            native: Some(native),
+            ..
+        } => NativeOutcome::Return(native),
+        OriginalEnd::Returned {
+            native: None,
+            value,
+        } => NativeOutcome::Return(
+            ret.to_native(cx, &value)
+                .filter(|native| native.ty() == ret.native)
+                .unwrap_or_else(|| {
+                    crate::log_error(format_args!(
+                        "hook: the object the original returned can't be read any more; \
+                         its caller gets null"
+                    ));
+                    Value::Ptr(std::ptr::null_mut())
+                }),
+        ),
+        #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+        OriginalEnd::Threw(caught) => super::rethrow::outcome(caught),
     }
 }
 
 /// Whether this entry of the hook of `shape` is its own callback's call of
 /// the original, to be let through to it.
 pub(super) fn is_the_original_called(shape: &Arc<Shape>) -> bool {
-    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    #[cfg(feature = "mono")]
     {
-        hooked_original::pass_through(Arc::as_ptr(shape) as usize)
+        crate::stub::managed::hooked_original::pass_through(Arc::as_ptr(shape) as usize)
     }
-    #[cfg(not(any(feature = "hao-runtime", feature = "mono")))]
+    #[cfg(not(feature = "mono"))]
     {
         let _ = shape;
         false
@@ -350,7 +432,7 @@ pub(super) fn dispatch(
             live: Some(std::ptr::from_ref(call).cast()),
             current: entry.clone(),
             changed: false,
-            returned: None,
+            ended: None,
         }),
         entry,
     });
@@ -361,7 +443,6 @@ pub(super) fn dispatch(
             Err(error) => Err(error),
         }
     };
-    let mut state = xur_runtime::lock(&hooked.state);
     let overridden = match result {
         Ok(result) => super::declared::returned(&shape.ret, cx, result),
         Err(error) => {
@@ -369,18 +450,16 @@ pub(super) fn dispatch(
             None
         }
     };
-    // What the original returned to the callback stands when the callback
-    // gives nothing else: the original has run, and isn't run again.
-    let returned = overridden.or_else(|| {
-        let returned = state.returned.take()?;
-        shape
-            .ret
-            .to_native(cx, &returned)
-            .filter(|native| native.ty() == shape.ret.native)
-    });
-    if let Some(value) = returned {
+    // Taken out of the call, which the script may keep. An exception the
+    // callback answered for is freed with it, outside the call's lock.
+    let ended = xur_runtime::lock(&hooked.state).ended.take();
+    if let Some(value) = overridden {
         return NativeOutcome::Return(value);
     }
+    if let Some(ended) = ended {
+        return outcome_of(ended, &shape.ret, cx);
+    }
+    let mut state = xur_runtime::lock(&hooked.state);
     if !state.changed {
         return NativeOutcome::Resume;
     }
@@ -401,6 +480,36 @@ pub(super) fn dispatch(
     NativeOutcome::ResumeWith(rewritten)
 }
 
+/// Registers `try_original` and `try_original_unchanged`: the original's
+/// exception as a value, `Error::Managed`, to match on.
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+fn register_try_original(ty: &mut TypeBuilder<'_, XurCall>) {
+    let ended = || TypeDesc::result(TypeDesc::ANY, TypeDesc::of::<Error>());
+    ty.raw_method_sig(
+        "try_original",
+        RawSig::new().rest("args", TypeDesc::ANY).returns(ended()),
+        |cx, args| {
+            let Some((this, values)) = args.split_first() else {
+                return Err(RuntimeError::new("`try_original` takes self"));
+            };
+            with_call(this, |call| call.try_original(cx, values))
+        },
+    )
+    .raw_method_sig(
+        "try_original_unchanged",
+        RawSig::new().returns(ended()),
+        |cx, args| {
+            let [this] = args else {
+                return Err(RuntimeError::new("`try_original_unchanged` takes nothing"));
+            };
+            with_call(this, |call| call.try_original(cx, &call.entry))
+        },
+    );
+}
+
+#[cfg(not(any(feature = "hao-runtime", feature = "mono")))]
+fn register_try_original(_ty: &mut TypeBuilder<'_, XurCall>) {}
+
 /// Runs `action` on the `Call` in `value`.
 fn with_call<T>(
     value: &XurValue,
@@ -415,60 +524,61 @@ fn with_call<T>(
 }
 
 pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
-    m.ty_named::<XurCall>("Call")
-        .named_method(
-            "arg",
-            &["index"],
-            |call: &XurCall, index: i64| -> xur_runtime::Raise<XurValue> {
-                xur_runtime::Raise(call.0.index(index).map(|index| {
-                    xur_runtime::lock(&call.0.state)
-                        .current
-                        .get(index)
-                        .unwrap_or(&call.0.entry[index])
-                        .clone()
-                }))
-            },
-        )
-        .method("arg_count", |call: &XurCall| -> i64 {
-            call.0.entry.len() as i64
-        })
-        .method("is_live", |call: &XurCall| -> bool {
-            xur_runtime::lock(&call.0.state).live.is_some()
-        })
-        .raw_method_sig(
-            "set_arg",
-            RawSig::new()
-                .param("index", TypeDesc::of::<i64>())
-                .param("value", TypeDesc::ANY),
-            |cx, args| {
-                let [this, XurValue::Int(index), value] = args else {
-                    return Err(RuntimeError::new("`set_arg` takes an index and a value"));
-                };
-                let index = index.to_i64().unwrap_or(-1);
-                with_call(this, |call| call.set_arg(cx, index, value))?;
-                Ok(XurValue::Unit)
-            },
-        )
-        .raw_method_sig(
-            "original",
-            RawSig::new()
-                .rest("args", TypeDesc::ANY)
-                .returns(TypeDesc::ANY),
-            |cx, args| {
-                let Some((this, values)) = args.split_first() else {
-                    return Err(RuntimeError::new("`original` takes self"));
-                };
-                with_call(this, |call| call.original(cx, values))
-            },
-        )
-        .raw_method_sig(
-            "original_unchanged",
-            RawSig::new().returns(TypeDesc::ANY),
-            |cx, args| {
-                let [this] = args else {
-                    return Err(RuntimeError::new("`original_unchanged` takes nothing"));
-                };
-                with_call(this, |call| call.original(cx, &call.entry))
-            },
-        );
+    let mut ty = m.ty_named::<XurCall>("Call");
+    register_try_original(&mut ty);
+    ty.named_method(
+        "arg",
+        &["index"],
+        |call: &XurCall, index: i64| -> xur_runtime::Raise<XurValue> {
+            xur_runtime::Raise(call.0.index(index).map(|index| {
+                xur_runtime::lock(&call.0.state)
+                    .current
+                    .get(index)
+                    .unwrap_or(&call.0.entry[index])
+                    .clone()
+            }))
+        },
+    )
+    .method("arg_count", |call: &XurCall| -> i64 {
+        call.0.entry.len() as i64
+    })
+    .method("is_live", |call: &XurCall| -> bool {
+        xur_runtime::lock(&call.0.state).live.is_some()
+    })
+    .raw_method_sig(
+        "set_arg",
+        RawSig::new()
+            .param("index", TypeDesc::of::<i64>())
+            .param("value", TypeDesc::ANY),
+        |cx, args| {
+            let [this, XurValue::Int(index), value] = args else {
+                return Err(RuntimeError::new("`set_arg` takes an index and a value"));
+            };
+            let index = index.to_i64().unwrap_or(-1);
+            with_call(this, |call| call.set_arg(cx, index, value))?;
+            Ok(XurValue::Unit)
+        },
+    )
+    .raw_method_sig(
+        "original",
+        RawSig::new()
+            .rest("args", TypeDesc::ANY)
+            .returns(TypeDesc::ANY),
+        |cx, args| {
+            let Some((this, values)) = args.split_first() else {
+                return Err(RuntimeError::new("`original` takes self"));
+            };
+            with_call(this, |call| Ok(call.original(cx, values)?))
+        },
+    )
+    .raw_method_sig(
+        "original_unchanged",
+        RawSig::new().returns(TypeDesc::ANY),
+        |cx, args| {
+            let [this] = args else {
+                return Err(RuntimeError::new("`original_unchanged` takes nothing"));
+            };
+            with_call(this, |call| Ok(call.original(cx, &call.entry)?))
+        },
+    );
 }

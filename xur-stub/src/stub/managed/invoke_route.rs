@@ -68,11 +68,6 @@ fn plan(runtime: &Runtime, method: &'static ManagedMethod) -> Option<Arc<Plan>> 
         .clone()
 }
 
-/// Whether `method` is invoked by the runtime (see [`call`]).
-pub(super) fn has_plan(runtime: &Runtime, method: &'static ManagedMethod) -> bool {
-    runtime.backend() == Backend::Mono && plan(runtime, method).is_some()
-}
-
 fn make_plan(runtime: &Runtime, method: &'static ManagedMethod) -> Result<Plan, String> {
     let shape = metadata::shape(method)?;
     let is_struct = |ty: &Type| matches!(ty, Type::Struct(_));

@@ -25,6 +25,10 @@ pub(crate) struct ValueType {
     pub(crate) shape: &'static Shape,
     /// Its native layout.
     pub(crate) native: fn() -> Type,
+    /// The module that registers the xur type, for a hook that finds the
+    /// type by its layout: its script may name neither.
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    registered_in: &'static [&'static str],
     /// Read one from native memory, as a xur value. The pointer holds a
     /// value of [`native`](Self::native)'s type.
     pub(crate) read: fn(&dyn ConvertCx, *const c_void) -> Value,
@@ -45,6 +49,8 @@ pub(crate) struct ValueType {
 fn object<O: ObjectValue>(passed_by: fn() -> super::EnteredFrom) -> ValueType {
     ValueType {
         shape: O::SHAPE,
+        // A pointer is never told from its layout.
+        registered_in: &[],
         passed_by: Some(passed_by),
         native: || Type::Pointer,
         read: |cx, at| {
@@ -66,12 +72,13 @@ fn object<O: ObjectValue>(passed_by: fn() -> super::EnteredFrom) -> ValueType {
 
 /// A [`NativeType`] that is also a xur native type, converted as itself.
 #[cfg(feature = "mono")]
-fn plain<T>() -> ValueType
+fn plain<T>(registered_in: &'static [&'static str]) -> ValueType
 where
     T: Facet<'static> + NativeType + Copy + Send + 'static,
 {
     ValueType {
         shape: T::SHAPE,
+        registered_in,
         #[cfg(any(feature = "hao-runtime", feature = "mono"))]
         passed_by: None,
         native: T::native_type,
@@ -98,6 +105,7 @@ fn decimal() -> ValueType {
     use xur_std::decimal::XurDecimal;
     ValueType {
         shape: XurDecimal::SHAPE,
+        registered_in: &["std", "decimal"],
         #[cfg(any(feature = "hao-runtime", feature = "mono"))]
         passed_by: None,
         native: || {
@@ -135,6 +143,8 @@ pub(crate) fn il2cpp_object() -> &'static ValueType {
     use facet::Facet;
     static OBJECT: ValueType = ValueType {
         shape: XurUnityObject::SHAPE,
+        #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+        registered_in: &[],
         #[cfg(any(feature = "hao-runtime", feature = "mono"))]
         passed_by: None,
         native: || Type::Pointer,
@@ -179,7 +189,9 @@ fn all() -> Vec<ValueType> {
         types.push(object::<super::super::mono::MonoObject>(|| {
             super::EnteredFrom::Native
         }));
-        types.push(plain::<super::super::mono::unity::Vector3>());
+        types.push(plain::<super::super::mono::unity::Vector3>(&[
+            "std", "stub", "mono", "unity",
+        ]));
     }
     types
 }
@@ -197,10 +209,34 @@ pub(crate) fn find(cx: &dyn ConvertCx, id: NativeTypeId) -> Option<&'static Valu
         .find(|ty| cx.registry().type_of_shape(ty.shape) == Some(id))
 }
 
-/// The value type laid out exactly as `native`, if there is one.
+/// The value type laid out exactly as `native`, if there is one, its xur
+/// type registered.
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-pub(crate) fn find_native(native: &Type) -> Option<&'static ValueType> {
-    types().iter().find(|ty| (ty.native)() == *native)
+pub(crate) fn find_native(cx: &dyn ConvertCx, native: &Type) -> Option<&'static ValueType> {
+    let found = types().iter().find(|ty| (ty.native)() == *native)?;
+    let module: Vec<String> = found
+        .registered_in
+        .iter()
+        .map(|&part| part.to_owned())
+        .collect();
+    cx.registry().try_expand(&module);
+    Some(found)
+}
+
+/// Whether `value_type` is a `System.Decimal`: a struct of 16 bytes, all of
+/// them integers.
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+pub(crate) fn is_decimal(value_type: &ValueType) -> bool {
+    #[cfg(feature = "xur-decimal")]
+    {
+        use facet::Facet;
+        value_type.shape == xur_std::decimal::XurDecimal::SHAPE
+    }
+    #[cfg(not(feature = "xur-decimal"))]
+    {
+        let _ = value_type;
+        false
+    }
 }
 
 /// The names of the types [`find`] knows, for error messages.

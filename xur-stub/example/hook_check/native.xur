@@ -34,6 +34,9 @@
 //                                 replaces arguments by index, runs the
 //                                 original, and a call kept past its hook
 //                                 raises
+//   call_object_stack_arguments   the same with nine integer arguments: the
+//                                 original run once by the callback, its
+//                                 result kept, dropped and replaced
 //   hook_bytes                    the jump a hook writes, the bytes it puts
 //                                 back, and whether it resumes the original
 //                                 with nothing of itself on the stack
@@ -297,6 +300,42 @@ fn call_object() -> Result<str> {
     ]))
 }
 
+// The original of a function with arguments on the stack, run by the callback
+// through the call. What it returned stands when the callback then gives
+// nothing, and it isn't run again.
+fn call_object_stack_arguments() -> Result<str> {
+    let snprintf = snprintf()?;
+    let calls = cell::new(0);
+    let hook = hooking::by_name_as::<fn(*u8, usize, *u8, i64, i64, i64, i64, i64, i64) -> i32>(
+        "snprintf", |call: hooking::Call| {
+            calls.set(calls.get() + 1);
+            let last: i64 = call.arg(8);
+            let written: i32 = call.original_unchanged();
+            if last == 66 { return Some(written + 100); }
+            if last == 6 { return None; }
+            Some(call.original(call.arg(0), call.arg(1), call.arg(2), 9, 8, 7, 6, 5, 40))
+        })?;
+    hook.apply()?;
+    report::hooked("call_object_stack_arguments", "snprintf", hook);
+    let format = "%ld %ld %ld %ld %ld %ld";
+    let added_to = bytes::zeroed(64);
+    let more = snprintf.call_variadic(added_to, 64, format, 11, 22, 33, 44, 55, 66);
+    let kept = bytes::zeroed(64);
+    let unchanged = snprintf.call_variadic(kept, 64, format, 1, 2, 3, 4, 5, 6);
+    let replaced = bytes::zeroed(64);
+    let second = snprintf.call_variadic(replaced, 64, format, 1, 2, 3, 4, 5, 7);
+    hook.remove()?;
+    Ok(first([
+        expect(more, 117),
+        expect(text_in(added_to)?, "11 22 33 44 55 66"),
+        expect(unchanged, 11),
+        expect(text_in(kept)?, "1 2 3 4 5 6"),
+        expect(second, 12),
+        expect(text_in(replaced)?, "9 8 7 6 5 40"),
+        expect(calls.get(), 3),
+    ]))
+}
+
 // What a hook writes over its target and what it puts back. Unapplied, the
 // target still holds its own bytes; a hook that reads the registers, and one
 // of a declared signature with arguments on the stack, both resume the
@@ -368,6 +407,7 @@ fn main() {
     checks.wait("remove_and_reapply", "runs by itself");
     checks.wait("raising_callback", "runs by itself");
     checks.wait("call_object", "runs by itself");
+    checks.wait("call_object_stack_arguments", "runs by itself");
     checks.wait("hook_bytes", "runs by itself");
     checks.wait("pattern_not_found", "runs by itself");
     checks.run_case("pointer_argument_and_return", 10, pointer_argument_and_return);
@@ -383,6 +423,7 @@ fn main() {
     checks.run_case("remove_and_reapply", 10, remove_and_reapply);
     checks.run_case("raising_callback", 10, raising_callback);
     checks.run_case("call_object", 10, call_object);
+    checks.run_case("call_object_stack_arguments", 10, call_object_stack_arguments);
     checks.run_case("hook_bytes", 10, hook_bytes);
     checks.run_case("pattern_not_found", 10, pattern_not_found);
     checks.summary();

@@ -3,10 +3,11 @@
 //! A hooked CoreCLR method whose original throws. Under a hook that resumes
 //! the original (every hook of a method whose arguments and return are in
 //! registers) the exception reaches the managed caller that catches it, as
-//! it does with no hook. Under a hook that calls the original from inside its
-//! detour (stack arguments, or a callback that calls the original itself)
-//! the detour's native frames are between the two, the runtime can't take
-//! the exception across them, and the process dies.
+//! it does with no hook. So it does under a hook whose callback runs the
+//! original through its `Call`, which catches the exception and throws it
+//! again. Under a hook that calls the original's address from inside its
+//! detour the detour's native frames are between the two, the runtime can't
+//! take the exception across them, and the process dies.
 //!
 //! Each kind of hook runs in a process of its own (this test binary, run
 //! again for the one test that hosts the runtime). Passes without running
@@ -234,7 +235,7 @@ const KINDS: &[Kind] = &[
     // A callback that takes the call. It lets the method run, with its
     // arguments or ones it replaced, as any hook does; and the original it
     // runs itself is called through the runtime, which catches: the
-    // callback fails, and the method throws to its caller.
+    // callback fails, and the caller catches what the original threw.
     resuming(
         "call_object_pass_through",
         "code.hook_as::<fn(coreclr::ManagedObject, i32) -> i32>(|call: hooking::Call| None).unwrap();",
@@ -254,16 +255,12 @@ const KINDS: &[Kind] = &[
         "method_call_object_calls_the_original",
         "code.hook(|call: hooking::Call| Some(call.original(call.arg(0), call.arg(1))));",
     ),
-    // The runtime's catching call of an address passes the arguments the
-    // registers hold. With one more the callback's call of the original is
-    // made from the detour (installing the hook says so), and what the
-    // method throws there ends the process.
     Kind {
         name: "call_object_calls_the_original_with_stack_arguments",
         stack_arguments: true,
         hook: "code.hook_as::<fn(i32, i32, i32, i32, i32, i32, i32) -> i32>(\
              |call: hooking::Call| Some(call.original_unchanged())).unwrap();",
-        resumes_the_original: false,
+        resumes_the_original: true,
     },
     Kind {
         name: "create_calls_the_original",

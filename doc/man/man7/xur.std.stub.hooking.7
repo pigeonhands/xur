@@ -279,7 +279,7 @@ and
 lets the original run with the arguments as they now are, once the detour
 has returned. An original the callback has already run is not run again:
 .B None
-then returns what it returned. The values are the script's to keep; the call
+then returns what it returned, or throws what it threw. The values are the script's to keep; the call
 itself raises once its hook has returned.
 .TP
 .B arg(index: i64) -> any
@@ -307,16 +307,42 @@ Run the original with the arguments the caller passed, whatever
 .B set_arg()
 replaced.
 .TP
-.B is_live() -> bool
-Whether the call's hook is still running, so that
-.BR set_arg() ,
+.B try_original(...args: any) -> Result<any, Error>
+.TQ
+.B try_original_unchanged() -> Result<any, Error>
+As
 .B original()
 and
-.B original_unchanged()
-can be used.
+.BR original_unchanged() ,
+with a failure as a value, the
+.B Error
+of
+.BR std::stub::coreclr " and " std::stub::mono :
+an exception a managed original threw is
+.BR "Error::Managed { type_name, message }" ,
+and a call that could not be made is
+.BR Error::Clr(message) .
+A callback that then returns
+.B Some(v)
+has handled the exception.
+.IP
+.nf
+code.hook_as::<fn(coreclr::ManagedObject, i32) \-> i32>(|call: hooking::Call| {
+    match call.try_original_unchanged() {
+        Ok(result) => Some(result),
+        Err(coreclr::Error::Managed { type_name, message }) => Some(0),
+        Err(other) => None,
+    }
+})
+.fi
+.TP
+.B is_live() -> bool
+Whether the call's hook is still running, so that
+.B set_arg()
+and the calls of the original can be used.
 .PP
-For what an exception thrown by a managed original does to a callback that
-runs it, see
+For what a managed original's exception does, and which managed methods'
+originals a callback can call, see
 .BR xur.stub (7),
 HOOKS AND EXCEPTIONS.
 .SH TARGET METHODS

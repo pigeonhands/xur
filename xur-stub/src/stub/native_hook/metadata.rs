@@ -140,6 +140,13 @@ impl Metadata {
             signature,
             is_instance: found.signature.has_this(),
             references: found.signature.params.iter().map(is_reference).collect(),
+            #[cfg(feature = "mono")]
+            passed_to_invoke: found
+                .signature
+                .params
+                .iter()
+                .map(passed_to_invoke)
+                .collect(),
             returns_reference: is_reference(&found.signature.ret),
         })
     }
@@ -157,9 +164,44 @@ pub(crate) struct ManagedShape {
     /// to an object, and not a value.
     #[cfg_attr(not(feature = "mono"), allow(dead_code))]
     pub(crate) references: Vec<bool>,
+    /// How a runtime's own invoke of the method takes each declared
+    /// parameter.
+    #[cfg(feature = "mono")]
+    pub(crate) passed_to_invoke: Vec<PassedToInvoke>,
     /// Whether the method returns a reference to an object.
     #[cfg_attr(not(feature = "mono"), allow(dead_code))]
     pub(crate) returns_reference: bool,
+}
+
+/// How an invoke that takes an array of pointers takes one argument.
+#[cfg(feature = "mono")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PassedToInvoke {
+    /// As a pointer to the value.
+    ByAddress,
+    /// As the pointer the argument itself is: an object, a `ref`, a `T*`.
+    AsItself,
+    /// Not at all: a function pointer, a type parameter.
+    Unsupported,
+}
+
+#[cfg(feature = "mono")]
+fn passed_to_invoke(ty: &TypeSig) -> PassedToInvoke {
+    match ty {
+        TypeSig::Primitive(_) | TypeSig::GenericInst { .. } if is_reference(ty) => {
+            PassedToInvoke::AsItself
+        }
+        TypeSig::Primitive(_) | TypeSig::GenericInst { .. } | TypeSig::ValueType(_) => {
+            PassedToInvoke::ByAddress
+        }
+        TypeSig::Class(_)
+        | TypeSig::SzArray(_)
+        | TypeSig::Array { .. }
+        | TypeSig::Ptr(_)
+        | TypeSig::ByRef(_) => PassedToInvoke::AsItself,
+        TypeSig::Modified { ty, .. } | TypeSig::Pinned(ty) => passed_to_invoke(ty),
+        TypeSig::Var(_) | TypeSig::MVar(_) | TypeSig::FnPtr(_) => PassedToInvoke::Unsupported,
+    }
 }
 
 /// Whether a value of type `ty` is a reference to an object on the heap.

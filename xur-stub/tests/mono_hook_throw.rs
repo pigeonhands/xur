@@ -3,11 +3,12 @@
 //! A hooked Mono method whose original throws. Under a hook that resumes
 //! the original (every hook of a method whose arguments and return are in
 //! registers) the exception reaches the managed caller that catches it, as
-//! it does with no hook. Under a hook that calls the original from inside its
-//! detour (stack arguments, or a callback that calls the original itself)
-//! the detour's native frames are between the two: Mono's unwinder passes
-//! over the caller's handler with them, finds no other, and ends the process
-//! with the exception unhandled.
+//! it does with no hook. So it does under a hook whose callback runs the
+//! original through its `Call`, which catches the exception and throws it
+//! again. Under a hook that calls the original's address from inside its
+//! detour the detour's native frames are between the two: Mono's unwinder
+//! passes over the caller's handler with them, finds no other, and ends the
+//! process with the exception unhandled.
 //!
 //! Each kind of hook runs in a process of its own (this test binary, run
 //! again for the one test that hosts the runtime). Passes without running
@@ -256,7 +257,7 @@ const KINDS: &[Kind] = &[
     // A callback that takes the call. It lets the method run, with its
     // arguments or ones it replaced, as any hook does; and the original it
     // runs itself is called through the runtime, which catches: the
-    // callback fails, and the method throws to its caller.
+    // callback fails, and the caller catches what the original threw.
     resuming(
         "call_object_pass_through",
         "code.hook_as::<fn(mono::Object, i32) -> i32>(|call: hooking::Call| None).unwrap();",

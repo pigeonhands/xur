@@ -31,6 +31,8 @@ use super::EnteredFrom;
 use super::applied::HookFailure;
 use super::applied::{self, AlreadyHooked};
 use super::value_types::{self, ValueType};
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+use crate::stub::managed::hooked_original;
 
 /// What the detour does with each call.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -236,7 +238,7 @@ impl Param {
             None | Some(RtType::Any) => match native {
                 Type::Void => Conversion::Unit,
                 Type::F32 | Type::F64 => Conversion::Float,
-                Type::Struct(_) => match value_types::find_native(native) {
+                Type::Struct(_) => match value_types::find_native(cx, native) {
                     Some(value_type) => Conversion::Value(value_type),
                     None => {
                         return Err(format!(
@@ -534,15 +536,18 @@ impl DeclaredHook {
     /// What the calls of this hook share, when its callback takes the call
     /// and the hooked function returns `ret`.
     fn shape_of_calls(&self, ret: &Param) -> Arc<super::call_object::Shape> {
+        #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+        let is_managed = self.method.is_some()
+            || self.entered_from != EnteredFrom::Native
+            || self.passes_objects(ret);
         Arc::new(super::call_object::Shape {
+            #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+            managed: is_managed.then(|| super::call_object::ManagedOriginal {
+                method: self.method,
+                route: hooked_original::route(self.method, &self.params, ret),
+            }),
             params: self.params.clone(),
             ret: ret.clone(),
-            #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-            method: self.method,
-            #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-            managed: self.method.is_some()
-                || self.entered_from != EnteredFrom::Native
-                || self.passes_objects(ret),
         })
     }
 
@@ -574,12 +579,6 @@ impl DeclaredHook {
                     Conversion::Bytes => None,
                 });
         let Some(passed_by) = passed_by else {
-            // The callback of a hook on managed code may still call the
-            // original through the runtime: nothing is lost if none is
-            // attached, or the function isn't its code.
-            if self.mode == Mode::CallObject {
-                let _ = crate::stub::managed::warm_try_call();
-            }
             return Ok(());
         };
         crate::stub::managed::warm_try_call().map_err(|error| {
@@ -857,7 +856,7 @@ pub(crate) fn install(
     let signature = hook.signature(&ret)?;
     if hook.mode == Mode::CallObject {
         let shape = hook.shape_of_calls(&ret);
-        super::call_object::warn_if_uncaught(&shape);
+        super::call_object::warn_if_refused(&shape);
         hook.call_shape = Some(shape);
     }
     // SAFETY: the target's signature, convention included, was declared by

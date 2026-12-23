@@ -53,6 +53,12 @@
 //                                 set_arg, call.original; then
 //                                 String.Compare throwing inside
 //                                 call.original (left out with the throws)
+//   16_original_throws_once       System.String.Compare with seven arguments
+//                                 and a negative length: the callback runs
+//                                 the original once, and gives its caller a
+//                                 result in place of the exception or lets
+//                                 it have the exception (left out with the
+//                                 throws)
 //   12_method_hook_removed        ScoreUtility.GetScoreForBossesSlain(int):
 //                                 a method hook's handle takes the hook
 //                                 off, and puts it back
@@ -224,8 +230,8 @@ fn try_call(compare: coreclr::MethodPtr) -> Result<str> {
 // 14: a callback that takes the call. On ScoreUtility.GetScoreForElitesKilled
 // it replaces the argument, and runs the original for its result; on
 // String.Compare(string, int, string, int, int, bool) the original it runs
-// throws, which the runtime catches for the callback: the callback fails, the
-// method runs, and its exception reaches the caller.
+// throws, which the runtime catches for the callback: the callback fails, and
+// the caller catches what the original threw.
 fn call_object(rt: coreclr::Runtime, compare_seven: coreclr::MethodPtr) -> Result<str> {
     let score = rt.method(assembly(), score_utility(), "GetScoreForElitesKilled")?;
     let for_four = score.call(4);
@@ -269,6 +275,44 @@ fn call_object(rt: coreclr::Runtime, compare_seven: coreclr::MethodPtr) -> Resul
         expect(thrown, "System.ArgumentOutOfRangeException"),
         // The game's own threads may compare strings meanwhile.
         expect(ran.get() >= 2, true),
+    ]))
+}
+
+// 16: an original of seven arguments that throws, run by the callback, which
+// sees the exception as a value. For a length of -2 it answers in the
+// method's place, and the caller never hears of the exception; for -1 it
+// gives nothing, and the caller catches the exception.
+fn original_throws_once(compare: coreclr::MethodPtr) -> Result<str> {
+    compare.call("hook", 0, "hook", 0, 4, 0, 0);
+    let seen = cell::new([]);
+    let hook = compiled(compare, "String.Compare")?
+        .hook_as::<fn(coreclr::ManagedObject, i32, coreclr::ManagedObject, i32, i32, bool, coreclr::ManagedObject) -> i32>(|call: hooking::Call| {
+            let length: i32 = call.arg(4);
+            if length >= 0 { return Some(call.original_unchanged()); }
+            match call.try_original_unchanged() {
+                Ok(order) => { seen.set(seen.get() + ["returned"]); },
+                Err(coreclr::Error::Managed { type_name, message }) => { seen.set(seen.get() + [type_name]); },
+                Err(other) => { seen.set(seen.get() + [fmt::format("{}", other)]); },
+            }
+            if length == -2 { Some(4242) } else { None }
+        })?;
+    report::hooked("16_original_throws_once", "String.Compare", hook);
+    let equal = compare.try_call("hook", 0, "hook", 0, 4, 0, 0);
+    report::say("16_original_throws_once: a hook's callback runs an original that throws; if the log ends here, the throw ended the game");
+    let answered = compare.try_call("hook", 0, "hook", 0, -2, 0, 0);
+    let thrown = match compare.try_call("hook", 0, "hook", 0, -1, 0, 0) {
+        Ok(_) => "returned",
+        Err(coreclr::Error::Managed { type_name, message }) => type_name,
+        Err(other) => fmt::format("{}", other),
+    };
+    hook.remove()?;
+    let out_of_range = "System.ArgumentOutOfRangeException";
+    Ok(first([
+        expect(equal.unwrap_or(-9), 0),
+        expect(answered.unwrap_or(-9), 4242),
+        expect(thrown, out_of_range),
+        // Once for each call.
+        expect(seen.get(), [out_of_range, out_of_range]),
     ]))
 }
 
@@ -565,6 +609,7 @@ fn stub_main() {
     checks.wait("13_try_call", by_itself);
     checks.wait("14_call_object", by_itself);
     checks.wait("15_main_thread_dispatch", by_itself);
+    checks.wait("16_original_throws_once", by_itself);
 
     report::say("waiting for the game's .NET runtime");
     let rt = match godot::init(9) {
@@ -610,6 +655,7 @@ fn stub_main() {
         checks.skip("10_throw_through_declared_hook", report::left_out());
         checks.skip("10_throw_through_stack_hook", report::left_out());
         checks.skip("14_call_object", report::left_out());
+        checks.skip("16_original_throws_once", report::left_out());
     }
     let no_such_name = "hook-check-no-such-name";
     match rt.method(assembly(), id_cache(), "GetNetIdForCategory") {
@@ -636,6 +682,7 @@ fn stub_main() {
             compare.call("hook", 0, "hook", 0, 4, 0, 0);
             checks.run_case("13_try_call", 20, || try_call(compare));
             checks.run_case("14_call_object", 20, || call_object(rt, compare));
+            checks.run_case("16_original_throws_once", 20, || original_throws_once(compare));
             throw_through_hook(checks, "10_throw_through_stack_hook", compare, "String.Compare", || { compare.call("hook", 0, "hook", 0, -1, 0, 0); }, |code| {
                 Ok(code.hook_as::<fn(coreclr::ManagedObject, i32, coreclr::ManagedObject, i32, i32, bool, i64) -> i32>(|a, at_a, b, at_b, length, ignore_case, culture| {
                     if length == -1 { stack_hook_calls.set(stack_hook_calls.get() + 1); }
@@ -647,6 +694,7 @@ fn stub_main() {
             checks.skip("10_throw_through_stack_hook", fmt::format("no String.Compare to hook: {}", error));
             checks.skip("13_try_call", fmt::format("no String.Compare to call: {}", error));
             checks.skip("14_call_object", fmt::format("no String.Compare to hook: {}", error));
+            checks.skip("16_original_throws_once", fmt::format("no String.Compare to hook: {}", error));
         }
     }
 

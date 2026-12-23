@@ -117,7 +117,7 @@ XUR_STUB_PATH=/path/to/xur/xur-stub/example/hook_check/native.xur \
     LD_PRELOAD=/path/to/xur/target/debug/libxur_stub.so sleep 5
 ```
 
-Nothing to do: all fifteen cases run by themselves in under a second. The host
+Nothing to do: all sixteen cases run by themselves in under a second. The host
 only has to outlive the script, which runs on a thread of the stub's. Two
 `hook callback error: index 3 is out of range` lines are expected: they are
 the `raising_callback` cases. `cargo test -p xur-stub --test hook_check_native`
@@ -135,7 +135,7 @@ Log: `/tmp/hook-check-sts2.log`.
 
 1. Start the game and wait at the main menu. About ten seconds after the
    menu appears the script runs the cases that drive themselves (01, 03, 04,
-   05_struct_by_value, 06 to 09, the 10_throw cases, 11 to 15); 03 takes
+   05_struct_by_value, 06 to 09, the 10_throw cases, 11 to 16); 03 takes
    five seconds more.
 2. Hover or click a menu button, for a UI sound: `02_float_argument`.
 3. Start a run (a new one, or continue) and play an attack card on an enemy:
@@ -167,7 +167,7 @@ Log: `/tmp/hook-check-ror2.log`, on the drive the game runs from as Wine maps
 it.
 
 1. Start the game and wait at the main menu: 01, 03, 04, 06, 07, 08, 11, 13,
-   14 and the 10_throw cases run by themselves.
+   14, 16 and the 10_throw cases run by themselves.
 2. Start a run: `05_struct_by_value` (the camera asks for the shake at its
    position every frame).
 3. Lose some health and wait for it to regenerate, or pick up a healing
@@ -205,6 +205,7 @@ Log: `/tmp/hook-check-megabonk.log`.
 | `10_throw_through_register_hook`, `10_throw_through_declared_hook` | the hooked method throws, the exception reaches the caller that catches it, and the game keeps running |
 | `10_throw_through_stack_hook` | the same for a library method with an argument on the stack (`String.Compare`, `String.CompareOrdinal`), whose hook reads the stack and still resumes the method |
 | `14_call_object` | (StS2, RoR2) a callback that takes the `hooking::Call`: replaces an argument with `set_arg`, runs the original with `call.original(..)`, and the same original throwing inside the callback reaches the method's caller as its exception |
+| `16_original_throws_once` | (StS2, RoR2) a callback runs an original that throws, once, and sees the exception as a value: `Some(v)` answers in its place, `None` lets the caller catch it |
 | `13_try_call` | (StS2, RoR2) a library method that throws, called with `try_call`: the script gets `Error::Managed` with the exception's type |
 | `12_method_hook_removed` | (StS2) a method hook's handle: `remove()` takes the hook off the method, `apply()` puts it back |
 | `11_call_object_kept` | a hook's call object used after its hook returned raises instead of reading a dead call |

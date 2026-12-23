@@ -227,19 +227,45 @@ runs it with
 or
 .BR call.original_unchanged() .
 For a hook on a managed method that call is made through the runtime's own
-catching call, which stops the exception beneath the hook: the callback
-gets it as a script error, and a callback that fails lets the method run, so
-the method then throws to its caller as with no hook (having run twice, as
-far as the throw). This is so on CoreCLR for a method of at most six
-arguments that are integers, pointers or objects, returning one of those,
-a
-.B double
-or nothing; and on Mono for such a method of any number of arguments that
-was hooked through a method pointer found by name. For any other hook on
-managed code the call is made directly, and installing the hook logs that
-its original must not throw.
+catching call, which stops the exception beneath the hook. The original runs
+once, whatever it does, and what it threw is the callback's to decide:
+.IP \(bu 2
+.B original()
+and
+.B original_unchanged()
+raise it as a script error. A callback that fails for it, or for anything
+else after it, gives nothing in the original's place: the method's caller
+catches the exception, the same object the original threw.
+.IP \(bu 2
+.B try_original()
+and
+.B try_original_unchanged()
+give it as
+.BR "Err(Error::Managed { type_name, message })" ,
+to match on. The callback can then return
+.BR None ,
+and the caller catches the exception, or
+.BR Some(v) ,
+and the caller gets
+.I v
+and never hears of the exception, which is freed.
 .PP
-A direct call of the original (that one, a
+Of several runs of the original by one callback the last is the one that
+counts, as it is for what the original returned.
+.PP
+Such a call passes integers, pointers, objects, floats and doubles in any
+order, up to 16 of them, and gives back one of those or nothing. A
+.B System.Decimal
+is passed too, as two of the 16, unless it is split between the registers
+and the stack. Mono passes any number of arguments and structs by value, and
+returns them, for a method hooked through a pointer found by name. A method
+beyond that (more arguments; on CoreCLR another struct by value, or one
+returned) can't have its original called from a callback: the call is an
+error in the script before anything runs, installing the hook logs so, and
+.B None
+lets the method run as with any hook.
+.PP
+A direct call of the original (a
 .B hooking
 hook's
 .B original()

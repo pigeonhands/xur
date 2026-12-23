@@ -30,6 +30,8 @@ pub(crate) mod original_under_hook;
 pub(crate) mod place;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod registers;
+#[cfg(all(any(feature = "hao-runtime", feature = "mono"), target_arch = "x86_64"))]
+pub(crate) mod rethrow;
 #[cfg(test)]
 pub(crate) mod test_scripts;
 pub(crate) mod value_types;

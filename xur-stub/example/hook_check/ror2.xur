@@ -50,6 +50,11 @@
 //                                 hooking::Call: set_arg, call.original;
 //                                 then String.PadLeft(int) throwing inside
 //                                 call.original
+//   16_original_throws_once       System.String.CompareOrdinal(string, int,
+//                                 string, int, int) with a negative length:
+//                                 the callback runs the original once, and
+//                                 gives its caller a result in place of the
+//                                 exception or lets it have the exception
 //   13_try_call                   System.String.PadLeft(int) with a negative
 //                                 width, through try_call_string: the
 //                                 exception is a value with its type
@@ -220,9 +225,9 @@ fn thrown_by_pad_left(rt: mono::Runtime) -> Result<str> {
 
 // 14: a callback that takes the call. On ParseIntInvariant(string) it
 // replaces the argument, and runs the original for its result; on
-// String.PadLeft(int) the original it runs throws, which the runtime's invoke
-// catches for the callback: the callback fails, the method runs, and its
-// exception reaches the caller.
+// String.PadLeft(int) the original it runs throws, which the runtime catches
+// for the callback: the callback fails, and the caller catches what the
+// original threw.
 fn call_object(rt: mono::Runtime) -> Result<str> {
     let parse = rt.find_method(assembly(), "TextSerialization", "ParseIntInvariant", 1)?;
     let seven = rt.string("7");
@@ -261,6 +266,47 @@ fn call_object(rt: mono::Runtime) -> Result<str> {
         expect(padded.unwrap_or("failed"), "  hook check"),
         expect(thrown, "System.ArgumentOutOfRangeException"),
         expect(ran.get(), 2),
+    ]))
+}
+
+// 16: an original that throws, run by the callback, which sees the exception
+// as a value. For a length of -2 it answers in the method's place, and the
+// caller never hears of the exception; for -1 it gives nothing, and the
+// caller catches the exception. The fifth argument is on the stack.
+fn original_throws_once(rt: mono::Runtime) -> Result<str> {
+    let compare = match rt.find_method("mscorlib", "System.String", "CompareOrdinal", 5) {
+        Ok(method) => method,
+        Err(error) => { return Err(fmt::format("{}", error)); }
+    };
+    let text = rt.string("hook check");
+    let seen = cell::new([]);
+    let hook = compare.hook_as::<fn(mono::Object, i32, mono::Object, i32, i32) -> i32>(|call: hooking::Call| {
+        let length: i32 = call.arg(4);
+        if length >= 0 { return Some(call.original_unchanged()); }
+        match call.try_original_unchanged() {
+            Ok(order) => { seen.set(seen.get() + ["returned"]); },
+            Err(mono::Error::Managed { type_name, message }) => { seen.set(seen.get() + [type_name]); },
+            Err(other) => { seen.set(seen.get() + [fmt::format("{}", other)]); },
+        }
+        if length == -2 { Some(4242) } else { None }
+    })?;
+    report::hooked("16_original_throws_once", "String.CompareOrdinal", hook);
+    let equal = compare.try_call(text, 0, text, 0, 4);
+    report::say("16_original_throws_once: a hook's callback runs an original that throws; if the log ends here, the throw ended the game");
+    let answered = compare.try_call(text, 0, text, 0, -2);
+    let thrown = match compare.try_call(text, 0, text, 0, -1) {
+        Ok(_) => "returned",
+        Err(mono::Error::Managed { type_name, message }) => type_name,
+        Err(other) => fmt::format("{}", other),
+    };
+    hook.remove()?;
+    let out_of_range = "System.ArgumentOutOfRangeException";
+    Ok(first([
+        expect(equal.unwrap_or(-9), 0),
+        expect(answered.unwrap_or(-9), 4242),
+        expect(thrown, out_of_range),
+        // Once for each call.
+        expect(seen.get(), [out_of_range, out_of_range]),
     ]))
 }
 
@@ -490,6 +536,7 @@ fn stub_main() {
     checks.wait("10_throw_through_stack_hook", by_itself);
     checks.wait("13_try_call", by_itself);
     checks.wait("14_call_object", by_itself);
+    checks.wait("16_original_throws_once", by_itself);
     checks.wait("11_call_object_kept", by_itself);
 
     // The stub loads long before the Mono runtime exists, and the game's
@@ -537,9 +584,11 @@ fn stub_main() {
         checks.skip("10_throw_through_stack_hook", report::left_out());
         checks.skip("13_try_call", report::left_out());
         checks.skip("14_call_object", report::left_out());
+        checks.skip("16_original_throws_once", report::left_out());
     }
     checks.run_case("13_try_call", 20, || try_call(rt));
     checks.run_case("14_call_object", 20, || call_object(rt));
+    checks.run_case("16_original_throws_once", 20, || original_throws_once(rt));
     checks.run_case("10_throw_through_register_hook", 20, || throw_through_register_hook(rt));
     checks.run_case("10_throw_through_declared_hook", 20, || throw_through_declared_hook(rt));
     checks.run_case("10_throw_through_stack_hook", 20, || throw_through_stack_hook(rt));
