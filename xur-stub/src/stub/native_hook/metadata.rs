@@ -13,43 +13,24 @@ use std::sync::{Mutex, OnceLock};
 use hao::dotnet::entries::AssemblyRef;
 use hao::dotnet::module::resolver::{AssemblyLoadResult, AssemblyResolver, PathAssemblyResolver};
 use hao::dotnet::signature::{PrimitiveType, TypeSig};
-use hooking::native::Signature;
-
 /// A managed method, by the names a script resolved it with.
-#[derive(Debug, PartialEq, Eq, Hash)]
-pub(crate) struct ManagedMethod {
-    /// The assembly's simple name, e.g. `Assembly-CSharp`.
-    pub(crate) assembly: String,
-    /// The declaring type's full name, `Namespace.Type` (`Outer+Inner` for
-    /// a nested type).
-    pub(crate) type_name: String,
-    /// The method's name.
-    pub(crate) method: String,
-    /// The number of parameters (not counting `this`), when the script named
-    /// it to pick an overload.
-    pub(crate) param_count: Option<usize>,
-}
+pub(crate) use hao_runtime::ManagedMethodName as ManagedMethod;
+use hooking::native::Signature;
+#[cfg(feature = "mono")]
+use hooking::native::Type;
 
-impl ManagedMethod {
-    /// This method, kept for the life of the process: method pointers hold
-    /// it by reference and are `Copy`. Each distinct method is kept once.
-    pub(crate) fn intern(self) -> &'static ManagedMethod {
-        static INTERNED: Mutex<Option<HashSet<&'static ManagedMethod>>> = Mutex::new(None);
-        let mut interned = xur_runtime::lock(&INTERNED);
-        let interned = interned.get_or_insert_with(HashSet::new);
-        if let Some(existing) = interned.get(&self) {
-            return existing;
-        }
-        let method: &'static ManagedMethod = Box::leak(Box::new(self));
-        interned.insert(method);
-        method
+/// `method`, kept for the life of the process: method pointers hold it by
+/// reference and are `Copy`. Each distinct method is kept once.
+pub(crate) fn intern(method: ManagedMethod) -> &'static ManagedMethod {
+    static INTERNED: Mutex<Option<HashSet<&'static ManagedMethod>>> = Mutex::new(None);
+    let mut interned = xur_runtime::lock(&INTERNED);
+    let interned = interned.get_or_insert_with(HashSet::new);
+    if let Some(existing) = interned.get(&method) {
+        return existing;
     }
-}
-
-impl std::fmt::Display for ManagedMethod {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}::{}", self.type_name, self.method)
-    }
+    let method: &'static ManagedMethod = Box::leak(Box::new(method));
+    interned.insert(method);
+    method
 }
 
 /// Loads assemblies and finds methods' signatures in them.
@@ -163,6 +144,9 @@ impl Metadata {
                 .map(passed_to_invoke)
                 .collect(),
             returns_reference: is_reference(&found.signature.ret),
+            #[cfg(feature = "mono")]
+            behind_returned_ref: behind_ref(&found.signature.ret)
+                .and_then(|value| value.native_type().ok()),
         })
     }
 }
@@ -185,6 +169,9 @@ pub(crate) struct ManagedShape {
     /// Whether the method returns a reference to an object.
     #[cfg_attr(not(feature = "mono"), allow(dead_code))]
     pub(crate) returns_reference: bool,
+    /// The type of the value the method returns a `ref` to, if it does.
+    #[cfg(feature = "mono")]
+    pub(crate) behind_returned_ref: Option<Type>,
 }
 
 /// How an invoke that takes an array of pointers takes one argument.
@@ -215,6 +202,27 @@ fn passed_to_invoke(ty: &TypeSig) -> PassedToInvoke {
         | TypeSig::ByRef(_) => PassedToInvoke::AsItself,
         TypeSig::Modified { ty, .. } | TypeSig::Pinned(ty) => passed_to_invoke(ty),
         TypeSig::Var(_) | TypeSig::MVar(_) | TypeSig::FnPtr(_) => PassedToInvoke::Unsupported,
+    }
+}
+
+/// The type of the value a `ref` of type `ty` leads to; `None` for any other
+/// type.
+#[cfg(feature = "mono")]
+fn behind_ref(ty: &TypeSig) -> Option<&TypeSig> {
+    match ty {
+        TypeSig::ByRef(value) => Some(value),
+        // `ref readonly` is a `ref` with a modifier.
+        TypeSig::Modified { ty, .. } | TypeSig::Pinned(ty) => behind_ref(ty),
+        TypeSig::Primitive(_)
+        | TypeSig::Class(_)
+        | TypeSig::ValueType(_)
+        | TypeSig::SzArray(_)
+        | TypeSig::Array { .. }
+        | TypeSig::GenericInst { .. }
+        | TypeSig::Ptr(_)
+        | TypeSig::Var(_)
+        | TypeSig::MVar(_)
+        | TypeSig::FnPtr(_) => None,
     }
 }
 

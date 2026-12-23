@@ -22,13 +22,13 @@ use hao::{
     Module,
     dotnet::{
         entries::{
-            Method,
+            Field, Method,
             well_known::{InvalidOperationExceptionMethod, StringMethod, SystemType},
         },
-        il::{Emitter, OpCode},
+        il::{Emitter, Instruction, OpCode, Operand},
         md::streams::tables_stream::MethodImplFlags,
         module::{ModuleKind, TargetRuntime},
-        signature::{MethodSig, TypeSig},
+        signature::{FieldSig, MethodSig, TypeSig},
     },
 };
 use hao_runtime::{MonoOptions, Runtime};
@@ -58,6 +58,8 @@ const KIND_VARIABLE: &str = "XUR_MONO_HOOK_THROW_KIND";
 ///     public static int CallThrowsWide(int x) {
 ///         try { return ThrowsWide(x, 0, 0, 0, 0, 0, 1); } catch { return -1; }
 ///     }
+///     public static int slot;
+///     public static ref int Slot(int x) { slot = x; return ref slot; }
 /// }
 /// ```
 fn assembly() -> Vec<u8> {
@@ -110,6 +112,16 @@ fn assembly() -> Vec<u8> {
             },
         );
         e.ldloc(result).ret();
+    });
+    let slot = ty.add_field(Field::public_static("slot", FieldSig::new(TypeSig::INT32)));
+    let to_int = TypeSig::ByRef(Box::new(TypeSig::INT32));
+    add("Slot", to_int, vec![TypeSig::INT32], &|e| {
+        e.ldarg(0).stsfld(slot.clone());
+        e.emit(Instruction::new(
+            OpCode::Ldsflda,
+            Operand::Token(slot.clone().into()),
+        ));
+        e.ret();
     });
     let throws_wide = add(
         "ThrowsWide",
@@ -467,7 +479,8 @@ fn outcome_in_a_process(test: &str, variable: &str, name: &str) -> Result<String
 }
 
 /// Names, for the process a script's own call of the throwing method runs
-/// in, the route the call takes: `invoked` or `direct`.
+/// in, what calls it: `invoked` the method by its names, `direct` its
+/// address, and `ref` a method that returns a `ref`.
 const CALL_VARIABLE: &str = "XUR_MONO_THROWING_CALL";
 
 /// Hosts the runtime and has a script call the method that throws itself,
@@ -524,23 +537,68 @@ fn tried() -> str {{
         );
         returns();
     }
-    if route == "invoked" {
-        match run("tried") {
-            Ok(Value::Str(said)) => assert_eq!(
-                said.to_string(),
-                "42 System.InvalidOperationException: boom"
-            ),
-            Ok(other) => panic!("tried: {}", other.kind()),
-            Err(error) => panic!("tried: {}", error.message()),
-        }
-        returns();
+    match run("tried") {
+        Ok(Value::Str(said)) => assert_eq!(
+            said.to_string(),
+            "42 System.InvalidOperationException: boom"
+        ),
+        Ok(other) => panic!("tried: {}", other.kind()),
+        Err(error) => panic!("tried: {}", error.message()),
     }
+    returns();
     println!("survived {route}");
 }
 
-/// A script's call of a method it resolved by name goes through the
-/// runtime's invoke, which catches what the method throws: the script gets
-/// an error, and the runtime carries on.
+/// A method that returns a `ref`, called by name, gives the value the `ref`
+/// leads to, in the value's own width and sign: only in a process started
+/// for it.
+#[test]
+fn one_call_returning_a_ref_in_this_process() {
+    if std::env::var(CALL_VARIABLE).as_deref() != Ok("ref") {
+        return;
+    }
+    let runtime = Runtime::mono(&MonoOptions::default()).unwrap();
+    runtime.load_assembly_bytes(ASSEMBLY, &assembly()).unwrap();
+    assert!(hao_runtime::set_runtime(runtime).is_ok());
+    let vm = load(
+        r#"
+use std::stub::mono;
+
+fn ops(name: str) -> mono::MethodPtr {
+    mono::attach().unwrap().method("MonoHookThrow", "MonoHookThrow.Ops", name).unwrap()
+}
+
+fn main() -> str {
+    std::fmt::format(
+        "{} {} {}",
+        ops("Slot").call(42),
+        ops("Slot").call(-5),
+        ops("Slot").try_call_ptr(1).is_err(),
+    )
+}
+"#,
+    );
+    match vm.run_fn("main").expect("no main") {
+        Ok(Value::Str(said)) => assert_eq!(said.to_string(), "42 -5 true"),
+        Ok(other) => panic!("{}", other.kind()),
+        Err(error) => panic!("{}", error.message()),
+    }
+    println!("survived ref");
+}
+
+#[test]
+fn a_method_returning_a_ref_gives_a_script_the_value_behind_it() {
+    if !mono_is_installed() {
+        return;
+    }
+    let test = "one_call_returning_a_ref_in_this_process";
+    if let Err(ending) = outcome_in_a_process(test, CALL_VARIABLE, "ref") {
+        panic!("{ending}");
+    }
+}
+
+/// What a method throws that a script calls by its names is an error in the
+/// script, and the runtime carries on.
 #[test]
 fn an_exception_of_a_method_a_script_calls_is_an_error_in_the_script() {
     if !mono_is_installed() {
@@ -552,17 +610,15 @@ fn an_exception_of_a_method_a_script_calls_is_an_error_in_the_script() {
     }
 }
 
-/// The call a script asks to be made straight to the code has nothing to
-/// catch the exception, and the runtime ends the process.
+/// So does the exception of a method called by its address alone.
 #[test]
-fn an_exception_of_a_method_called_directly_ends_the_process() {
+fn an_exception_of_a_method_called_directly_is_an_error_in_the_script() {
     if !mono_is_installed() {
         return;
     }
-    let ending = outcome_in_a_process("one_call_in_this_process", CALL_VARIABLE, "direct")
-        .expect_err("direct");
-    assert!(ending.contains(RETURNED), "{ending}");
-    assert!(ending.contains("InvalidOperationException"), "{ending}");
+    if let Err(ending) = outcome_in_a_process("one_call_in_this_process", CALL_VARIABLE, "direct") {
+        panic!("{ending}");
+    }
 }
 
 fn mono_is_installed() -> bool {

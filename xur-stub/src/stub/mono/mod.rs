@@ -63,8 +63,8 @@ impl std::fmt::Display for MonoRuntime {
 struct MonoMethodPtr {
     address: usize,
     method: Option<&'static native_hook::metadata::ManagedMethod>,
-    /// Whether the script asked for calls that jump straight to the code
-    /// (`direct()`), which nothing catches an exception of.
+    /// Whether the script asked for calls by the address alone
+    /// (`direct()`), whose arguments nothing checks.
     direct: bool,
 }
 
@@ -85,7 +85,7 @@ impl MonoMethodPtr {
         };
         Self {
             address,
-            method: Some(method.intern()),
+            method: Some(native_hook::metadata::intern(method)),
             direct: false,
         }
     }
@@ -362,9 +362,8 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
 fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
     let mut ty = m.ty_named::<MonoMethodPtr>("MethodPtr");
     managed::method_ptr::register_method_ptr(&mut ty);
-    // This pointer, with calls that jump straight to the method's code and
-    // skip the runtime's invoke: nothing catches an exception the method
-    // throws there, and the runtime ends the process.
+    // This pointer, with calls of the method's address alone: the runtime
+    // neither checks nor converts the arguments.
     ty.method("direct", |p: &MonoMethodPtr| MonoMethodPtr {
         direct: true,
         ..*p

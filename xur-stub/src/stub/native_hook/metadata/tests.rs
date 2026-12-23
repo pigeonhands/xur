@@ -9,7 +9,7 @@ use hao::dotnet::signature::{FieldSig, MethodSig, SignatureFlags, TypeSig};
 use hao::prelude::*;
 use hooking::native::{Struct, Type};
 
-use super::{ManagedMethod, Metadata};
+use super::{ManagedMethod, Metadata, intern};
 
 /// A folder holding `Game.dll`, with `struct Game.Vector3 { float x, y, z; }`
 /// and `class Game.Player` with:
@@ -376,7 +376,7 @@ fn main() -> fn(i64, i32) -> Option<mono::unity::Vector3> {
         for (method, expected) in [("Position", true), ("PositionAt", false)] {
             let hook = DeclaredHook::from_callback(callback.clone(), Mode::Detour)
                 .unwrap()
-                .returning_as_a_method(Some(player_method(method, None).intern()));
+                .returning_as_a_method(Some(intern(player_method(method, None))));
             assert_eq!(hook.this_before_hidden_return, expected, "{method}");
         }
         std::fs::remove_file(beside_the_test).unwrap();

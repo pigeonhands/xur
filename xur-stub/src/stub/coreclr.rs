@@ -89,7 +89,7 @@ impl MethodPtr {
         };
         Self {
             address,
-            method: Some(method.intern()),
+            method: Some(native_hook::metadata::intern(method)),
         }
     }
 }

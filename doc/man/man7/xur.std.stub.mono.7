@@ -270,8 +270,6 @@ method throws is
 (the exception's full type name and its message), to match on, and anything
 else is
 .BR Error::Clr(message) .
-On Mono this holds for a call the runtime's invoke makes (see HOW A CALL IS
-MADE); a call that jumps straight to the code has nothing to catch with.
 .TP
 .B call_void_f(...args?: i64 | bool | f64 | Object | str | Decimal | ()) -> ()
 Call a void method whose
@@ -299,10 +297,11 @@ for a method whose last argument is a
 .BR double .
 .TP
 .B direct() -> MethodPtr
-This pointer, with calls that jump straight to the method's code and skip the
-runtime's invoke (see HOW A CALL IS MADE). Nothing catches an exception the
-method throws under such a call: Mono ends the process. For a method that
-does not throw, called often enough for the invoke to cost.
+This pointer, with calls made at the address of the method's code, without
+the runtime's check and conversion of the arguments (see HOW A CALL IS MADE):
+the arguments have to be right. For a method called often enough for that to
+matter: such a call takes about 0.6 microseconds in place of 1. An exception
+the method throws raises in the script all the same.
 .TP
 .B address() -> i64
 The raw native code address of the method.
@@ -658,11 +657,10 @@ and instance methods take the object as the first argument.
 .SH HOW A CALL IS MADE
 A call of a method the script resolved by name
 .RB ( Runtime.method() ", " Runtime.find_method() )
-is made through Mono's own invoke, which runs the method under a handler: an
-exception the method throws raises in the script (see ERRORS), and the game
-carries on. The method's metadata, read from the game's assemblies, says how
-each argument is passed, so an argument has to be of its parameter's kind: an
-integer, bool or enum for a value, an
+is made through Mono's own invoke, by what the runtime knows of the method's
+signature. The number of arguments has to be right, an instance method needs
+an object that is not null, and an argument has to be of its parameter's
+kind: an integer, bool or enum for a value, an
 .BR Object ,
 .B str
 or
@@ -671,19 +669,25 @@ for a reference, and a float only as the last argument of
 .B call_void_f()
 or
 .BR call_void_f64() .
-A value the method returns is read at the width and sign of its type.
+A value the method returns is read at the width and sign of its type, and so
+is the value behind a
+.B ref
+it returns.
 .PP
-The call jumps straight to the method's code instead, where nothing catches
-an exception and Mono ends the process if the method throws, when
+The call is made at the address of the method's code instead, with every
+argument in a register as it is and none of it checked, when
 .IP \(bu 2
 the script asked for it with
 .BR direct() ,
 .IP \(bu 2
 the pointer was not resolved by name, or
 .IP \(bu 2
-the method takes or returns a struct by value, has overloads the name and
-parameter count don't tell apart, or its assembly can't be read: the first
-such call of a method says so in the log.
+the method takes or returns a struct by value, returns a
+.BR ref ,
+or has overloads the name and parameter count don't tell apart.
+.PP
+Either way an exception the method throws raises in the script (see ERRORS),
+and the game carries on.
 .SH OBJECTS ARE HANDLES
 An Object is not an address. It holds a garbage-collector handle to the
 object: the object stays alive for as long as any copy of the value does,

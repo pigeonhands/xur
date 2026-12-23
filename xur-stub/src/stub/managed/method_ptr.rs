@@ -37,9 +37,9 @@ pub(crate) trait MethodPointer:
     /// How a hook on a method of this frontend's runtime is entered.
     fn entered_from() -> EnteredFrom;
 
-    /// The method a `call*` of this pointer invokes through the runtime, in
-    /// place of jumping to the pointer's address: for a runtime whose
-    /// invoke is what catches an exception the method throws. `None` jumps.
+    /// The method a `call*` of this pointer is told to the runtime as, for
+    /// one that checks and converts the arguments by what it knows of the
+    /// method. `None` for a call of the pointer's address alone.
     fn invoked_method(&self) -> Option<&'static metadata::ManagedMethod> {
         None
     }

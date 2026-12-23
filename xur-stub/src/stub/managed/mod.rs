@@ -7,10 +7,10 @@
 //! object ([`object`]), calls with script arguments ([`call`]), and the
 //! script-facing [`Error`].
 
+#[cfg(feature = "mono")]
+mod by_ref_result;
 pub(crate) mod call;
 pub(crate) mod hooked_original;
-#[cfg(feature = "mono")]
-mod invoke_route;
 pub(crate) mod method_ptr;
 pub(crate) mod object;
 #[cfg(all(feature = "hao-runtime", target_arch = "x86_64"))]
