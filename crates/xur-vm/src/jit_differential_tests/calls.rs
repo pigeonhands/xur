@@ -387,30 +387,22 @@ fn a_vm_that_cannot_compile_says_why() {
 
 // ---- compiled code is released with its VM ---------------------------------
 
-/// The pages this process has mapped.
-#[cfg(target_os = "linux")]
-fn mapped_pages() -> u64 {
-    let statm = std::fs::read_to_string("/proc/self/statm").unwrap();
-    statm.split_whitespace().next().unwrap().parse().unwrap()
-}
-
-#[cfg(target_os = "linux")]
 #[test]
 fn dropping_a_vm_releases_its_compiled_code() {
-    let run_one = || {
-        let (vm, compiled) = vm_and_compiled(MARKED_AND_UNMARKED, crate::VmOptions::default());
-        call_each(&vm, 1);
-        assert_eq!(*compiled.lock().unwrap(), ["marked"]);
-    };
-    // Let the allocator and the first compile settle before measuring.
-    for _ in 0..20 {
-        run_one();
-    }
-    let before = mapped_pages();
-    for _ in 0..200 {
-        run_one();
-    }
-    let grown = mapped_pages().saturating_sub(before);
-    // Code kept for each VM would be at least a page per VM.
-    assert!(grown < 100, "{grown} pages still mapped after 200 VMs");
+    let (vm, compiled) = vm_and_compiled(MARKED_AND_UNMARKED, crate::VmOptions::default());
+    assert!(vm.shared.jit.memory_use().is_none(), "nothing compiled yet");
+    call_each(&vm, 1);
+    assert_eq!(*compiled.lock().unwrap(), ["marked"]);
+    let memory = vm
+        .shared
+        .jit
+        .memory_use()
+        .expect("a compiler was built to compile `marked`");
+    assert!(memory.bytes() > 0, "the compiled code takes memory");
+    drop(vm);
+    assert_eq!(
+        memory.bytes(),
+        0,
+        "bytes of compiled code kept after its VM"
+    );
 }

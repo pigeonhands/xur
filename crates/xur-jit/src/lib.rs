@@ -56,6 +56,7 @@ mod explain;
 mod group;
 mod guarded_variants;
 mod loops;
+mod memory;
 mod options;
 mod param_checks;
 mod prune;
@@ -74,6 +75,7 @@ use xur_bytecode::{Function, RtType};
 
 pub use abi::{AbiTy, CellKind, Helper, Raised, ResultKind, ScalarConst};
 pub use event::{JitEmitter, JitEvent, JitEventSink, JitOutcome};
+pub use memory::MemoryUse;
 pub use options::{JitOptions, OptLevel};
 pub use reject::Reject;
 use strum::IntoEnumIterator;
@@ -298,6 +300,8 @@ pub struct Jit {
     next_func: u32,
     /// The VM's value and call-result layout.
     layout: ValueLayout,
+    /// What the memory of the functions compiled so far comes to.
+    memory_use: MemoryUse,
     /// Reports each compile decision to a debugging sink, if one is installed.
     emitter: JitEmitter,
     /// The types compiled code checks heap values against, which it holds
@@ -373,6 +377,8 @@ impl Jit {
         for (name, ptr) in symbols {
             builder.symbol(*name, *ptr);
         }
+        let memory_use = MemoryUse::default();
+        builder.memory_provider(Box::new(memory::CountedMemory::new(memory_use.clone())));
         let module = JITModule::new(builder);
         let ctx = module.make_context();
         Ok(Self {
@@ -381,6 +387,7 @@ impl Jit {
             builder_ctx: FunctionBuilderContext::new(),
             next_func: 0,
             layout,
+            memory_use,
             emitter: JitEmitter::default(),
             checked_types: Vec::new(),
             bodies: Vec::new(),
@@ -445,6 +452,12 @@ impl Jit {
     /// body (not of the wrapper the VM enters it through). A debugging view.
     pub fn set_ir_sink(&mut self, sink: IrSink) {
         self.ir_sink = Some(sink);
+    }
+
+    /// How much memory this `Jit` holds for what it compiled. The handle
+    /// stays good after [`free`](Self::free), when it reads zero.
+    pub fn memory_use(&self) -> MemoryUse {
+        self.memory_use.clone()
     }
 
     /// Releases the memory of every function this `Jit` compiled.

@@ -159,6 +159,16 @@ impl LazyJit {
         }
     }
 
+    /// How much memory the compiler holds for what it compiled, if it has
+    /// been built.
+    #[cfg(test)]
+    pub(crate) fn memory_use(&self) -> Option<xur_jit::MemoryUse> {
+        match &*self.lock() {
+            JitState::Ready(jit) => Some(jit.memory_use()),
+            JitState::NotBuilt(_) | JitState::Failed(_) => None,
+        }
+    }
+
     /// Installs `sink` for the compiler's events, now or when it is built.
     pub(crate) fn set_events(&self, sink: xur_jit::JitEventSink) {
         match &mut *self.lock() {
