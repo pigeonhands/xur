@@ -44,8 +44,8 @@ impl Rooted {
         }
         let runtime = RUNTIME.get().ok_or(Error::NotInitialized)?;
         // SAFETY: the caller's contract is this function's.
-        let handle = unsafe { ObjectHandle::from_object_address(runtime, address) }
-            .map_err(|error| Error::Clr(error.to_string()))?;
+        let handle =
+            unsafe { ObjectHandle::from_object_address(runtime, address) }.map_err(Error::from)?;
         Ok(Self::from_handle(handle))
     }
 
@@ -59,9 +59,7 @@ impl Rooted {
     /// call only under the conditions [`ObjectHandle::target_address`]
     /// lists; anywhere else an identity to compare or log.
     pub(crate) fn address(&self) -> Result<usize, Error> {
-        self.handle
-            .target_address()
-            .map_err(|error| Error::Clr(error.to_string()))
+        self.handle.target_address().map_err(Error::from)
     }
 }
 

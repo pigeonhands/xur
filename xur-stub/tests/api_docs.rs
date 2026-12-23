@@ -89,3 +89,51 @@ fn every_stub_function_documents_its_signature() {
         out.join("\n")
     );
 }
+
+/// The type `name` of the module `path`.
+#[cfg(all(feature = "hao-runtime", feature = "mono"))]
+fn documented_type<'a>(
+    tree: &'a xur_runtime::doc::DocTree,
+    path: &str,
+    name: &str,
+) -> &'a xur_runtime::doc::DocType {
+    let module = tree.modules.iter().find(|module| module.path == path);
+    let module = module.unwrap_or_else(|| panic!("no module {path}"));
+    let found = module.types.iter().find(|ty| ty.name == name);
+    found.unwrap_or_else(|| panic!("no type {name} in {path}"))
+}
+
+#[cfg(all(feature = "hao-runtime", feature = "mono"))]
+#[test]
+fn a_managed_error_has_a_variant_for_a_thrown_exception() {
+    let registry = xur_std::registry();
+    xur_stub::register_modules(&registry);
+    let tree = dump(&registry, &["std::test"]);
+    for path in ["std::stub::coreclr", "std::stub::mono"] {
+        let error = documented_type(&tree, path, "Error");
+        let variants: Vec<String> = error
+            .variants
+            .iter()
+            .map(|variant| {
+                let fields: Vec<String> = variant
+                    .fields
+                    .iter()
+                    .map(|field| format!("{}: {}", field.name, field.ty))
+                    .collect();
+                format!("{}({})", variant.name, fields.join(", "))
+            })
+            .collect();
+        assert_eq!(
+            variants,
+            [
+                "NotInitialized()",
+                "NullPointer()",
+                "Unsupported()",
+                "Clr(0: str)",
+                "Memory(0: str)",
+                "Managed(type_name: str, message: str)",
+            ],
+            "{path}"
+        );
+    }
+}

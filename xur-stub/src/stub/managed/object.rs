@@ -153,7 +153,7 @@ pub(crate) fn register_object_functions<O: ObjectValue>(m: &mut ModuleBuilder<'_
     // thread (at init) before any `enumerate` call on the game thread.
     m.named_function("warm_enumerate", &[], || -> Result<(), Error> {
         let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-        rt.warm_enumerate().map_err(|e| Error::Clr(e.to_string()))
+        rt.warm_enumerate().map_err(Error::from)
     });
 }
 

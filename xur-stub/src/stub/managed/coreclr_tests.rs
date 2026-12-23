@@ -11,7 +11,7 @@ use hao::{
     dotnet::{
         entries::{
             Method,
-            well_known::{GcMethod, StringMethod, SystemType},
+            well_known::{GcMethod, InvalidOperationExceptionMethod, StringMethod, SystemType},
         },
         il::{Emitter, OpCode},
         md::streams::tables_stream::MethodImplFlags,
@@ -43,6 +43,7 @@ const TYPE: &str = "ScriptObjects.Ops";
 ///     public static void TakesFloat(float f) { last = f; }
 ///     public static void TakesDouble(double d) { last = d; }
 ///     public static double Last() => last;
+///     public static int Throws(object o) => throw new InvalidOperationException("boom");
 /// }
 /// ```
 fn assembly() -> Vec<u8> {
@@ -61,6 +62,9 @@ fn assembly() -> Vec<u8> {
             "ToString",
             MethodSig::new_instance(TypeSig::STRING, vec![]),
         )
+        .unwrap();
+    let invalid_operation = module
+        .import_well_known_method(InvalidOperationExceptionMethod::NewMessage)
         .unwrap();
     let byte = module.corlib_type(SystemType::Byte).unwrap();
     let object = module.corlib_type(SystemType::Object).unwrap();
@@ -186,6 +190,9 @@ fn assembly() -> Vec<u8> {
     });
     add("Last", TypeSig::FLOAT64, vec![], &|e| {
         e.ldsfld(last.clone()).ret();
+    });
+    add("Throws", TypeSig::INT32, vec![TypeSig::OBJECT], &|e| {
+        e.ldstr("boom").newobj(invalid_operation.clone()).throw();
     });
     module.write().unwrap()
 }
@@ -574,4 +581,30 @@ fn main() -> str {
 "#,
     ));
     assert_eq!(run_main_text(&vm), "Item-7");
+}
+
+#[test]
+fn a_call_that_throws_raises_the_exception_s_type_and_message() {
+    let Some(_runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    for call in [
+        r#"ops("Throws").call(())"#,
+        r#"ops("Throws").call(ops("Text").call_ptr())"#,
+        r#"ops("Throws").call_ptr(())"#,
+        r#"ops("Throws").call_string(())"#,
+        r#"ops("Throws").call_float(())"#,
+        r#"ops("Throws").call_void_f((), 1.0)"#,
+        r#"ops("Throws").call_void_f64((), 1.0)"#,
+    ] {
+        let vm = load(&script(&format!("fn main() {{ {call}; }}")));
+        let error = vm.run_fn("main").unwrap().expect_err(call);
+        assert_eq!(
+            error.message(),
+            "managed exception System.InvalidOperationException: boom",
+            "{call}"
+        );
+    }
 }

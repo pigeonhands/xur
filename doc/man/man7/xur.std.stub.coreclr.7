@@ -88,9 +88,35 @@ Fallible functions and methods return
 .B Unsupported
 (not x86_64),
 .B Clr(message)
-(a CoreCLR operation failed) or
+(a CoreCLR operation failed),
 .B Memory(message)
-(an unreadable address).
+(an unreadable address) or
+.B Managed { type_name, message }
+(managed code threw: the exception type's full name, such as
+.BR System.InvalidOperationException ,
+and its message; either is empty where it couldn't be read). Match on
+.I type_name
+to tell exceptions apart:
+.PP
+.nf
+match result {
+    Err(coreclr::Error::Managed { type_name, message }) =>
+        if type_name == "System.InvalidOperationException" { /* ... */ },
+    Err(other) => log::info("failed: {}", other),
+    Ok(result) => { /* ... */ }
+}
+.fi
+.PP
+A
+.BR call() ,
+.BR call_ptr() ,
+.BR call_string() ,
+.BR call_float() ,
+.B call_void_f()
+or
+.B call_void_f64()
+whose method throws raises instead, with the message
+.BR "managed exception <type_name>: <message>" .
 .SH RUNTIME METHODS
 The Runtime handle is obtained from the engine module (e.g.
 .BR godot::init() ).

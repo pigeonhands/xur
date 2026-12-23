@@ -12,9 +12,12 @@ use hao::{
     Module,
     dotnet::{
         entries::{
-            Method,
-            well_known::{GcMethod, StringMethod, SystemType},
+            Method, TypeDef,
+            well_known::{
+                GcMethod, InvalidOperationExceptionMethod, ObjectMethod, StringMethod, SystemType,
+            },
         },
+        flags::{MethodFlags, TypeAttributes},
         il::{Emitter, OpCode},
         md::streams::tables_stream::MethodImplFlags,
         module::{ModuleKind, TargetRuntime},
@@ -45,6 +48,10 @@ const TYPE: &str = "MonoScriptObjects.Ops";
 ///     public static void TakesFloat(float f) { last = f; }
 ///     public static void TakesDouble(double d) { last = d; }
 ///     public static double Last() => last;
+///     public static object NewThrower() => new Thrower();
+/// }
+/// public class MonoScriptObjects.Thrower {
+///     public int Throw() => throw new InvalidOperationException("boom");
 /// }
 /// ```
 fn assembly() -> Vec<u8> {
@@ -60,9 +67,32 @@ fn assembly() -> Vec<u8> {
             MethodSig::new_instance(TypeSig::STRING, vec![]),
         )
         .unwrap();
+    let invalid_operation = module
+        .import_well_known_method(InvalidOperationExceptionMethod::NewMessage)
+        .unwrap();
+    let object_constructor = module.import_well_known_method(ObjectMethod::Ctor).unwrap();
     let byte = module.corlib_type(SystemType::Byte).unwrap();
     let int32 = module.corlib_type(SystemType::Int32).unwrap();
     let object = module.corlib_type(SystemType::Object).unwrap();
+    let thrower = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        ASSEMBLY,
+        "Thrower",
+        Some(object.clone()),
+    ));
+    let new_thrower = thrower.add_method(Method::new_ctor(vec![]).with_body(Emitter::build(|e| {
+        e.ldarg(0).call(object_constructor.clone()).ret();
+    })));
+    thrower.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::HideBySig,
+            "Throw",
+            MethodSig::new_instance(TypeSig::INT32, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldstr("boom").newobj(invalid_operation.clone()).throw();
+        })),
+    );
     let ty = module.add_static_class(ASSEMBLY, "Ops").unwrap();
     let last = ty.add_field(hao::dotnet::entries::Field::public_static(
         "last",
@@ -153,6 +183,9 @@ fn assembly() -> Vec<u8> {
     });
     add("Last", TypeSig::FLOAT64, vec![], &|e| {
         e.ldsfld(last.clone()).ret();
+    });
+    add("NewThrower", TypeSig::OBJECT, vec![], &|e| {
+        e.newobj(new_thrower.clone()).ret();
     });
     module.write().unwrap()
 }
@@ -460,4 +493,38 @@ fn main() -> fn(bytes) -> i64 {
         Value::Int(sum) => assert_eq!(sum.to_i64(), Some(44)),
         other => panic!("{}", other.kind()),
     }
+}
+
+#[test]
+fn an_exception_a_reflective_invoke_throws_is_an_error_with_its_type_and_message() {
+    let Some(_runtime) = runtime() else { return };
+    let _guard = one_at_a_time();
+    let vm = load(
+        r#"
+use std::fmt;
+
+fn main() -> str {
+    let thrower = ops("NewThrower").call_ptr();
+    let thrown = thrower.invoke("Throw");
+    // No such method is not an exception.
+    let missing = match thrower.invoke("NoSuchMethod") {
+        Err(mono::Error::Clr(_)) => "not found",
+        Err(mono::Error::Managed { type_name, message }) => type_name,
+        _ => "another result",
+    };
+    assert::is_true(missing == "not found");
+    match thrown {
+        Err(mono::Error::Managed { type_name, message }) =>
+            if type_name == "System.InvalidOperationException" {
+                fmt::format("invalid operation: {}", message)
+            } else {
+                type_name
+            },
+        Err(mono::Error::Clr(message)) => fmt::format("flattened: {}", message),
+        _ => "another result",
+    }
+}
+"#,
+    );
+    assert_eq!(text(run_main(&vm)), "invalid operation: boom");
 }

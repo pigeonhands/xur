@@ -130,7 +130,7 @@ pub(crate) fn register(registry: &Registry) {
         register_node2d(m);
 
         m.named_function("warm", &[], || -> Result<(), Error> {
-            warm_map_bindings().map_err(|e| Error::Clr(e.to_string()))
+            warm_map_bindings().map_err(Error::from)
         });
     });
 }

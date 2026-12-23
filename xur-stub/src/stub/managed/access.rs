@@ -87,7 +87,7 @@ pub(crate) fn object_at_offset(rooted: &Rooted, offset: i64) -> Result<Option<Ar
         // thread in cooperative mode no collection has run since. On any
         // other CoreCLR thread one may have, which is checked below.
         let handle = unsafe { ObjectHandle::from_object_address(runtime, reference) }
-            .map_err(|error| Error::Clr(error.to_string()))?;
+            .map_err(Error::from)?;
         if !can_move {
             return Ok(Rooted::from_handle(handle));
         }
@@ -111,7 +111,7 @@ pub(crate) fn elements(rooted: &Rooted) -> Result<Vec<Option<Arc<Rooted>>>, Erro
         let address = rooted.address()?;
         // SAFETY: the handle keeps the object, which the script vouches is
         // an `IEnumerable`, alive; its address was read just now.
-        unsafe { runtime.enumerate(address) }.map_err(|error| Error::Clr(error.to_string()))
+        unsafe { runtime.enumerate(address) }.map_err(Error::from)
     };
     let root_all = |addresses: &[usize]| -> Result<Vec<ObjectHandle>, Error> {
         addresses
@@ -120,8 +120,7 @@ pub(crate) fn elements(rooted: &Rooted) -> Result<Vec<Option<Arc<Rooted>>>, Erro
                 // SAFETY: the address is an element the runtime just listed.
                 // On Mono and in cooperative mode nothing has moved it; on
                 // any other CoreCLR thread that is checked by the caller.
-                unsafe { ObjectHandle::from_object_address(runtime, address) }
-                    .map_err(|error| Error::Clr(error.to_string()))
+                unsafe { ObjectHandle::from_object_address(runtime, address) }.map_err(Error::from)
             })
             .collect()
     };

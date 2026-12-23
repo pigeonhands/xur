@@ -152,7 +152,7 @@ fn attach(library: Option<String>) -> Result<MonoRuntime, Error> {
                 managed::release::free_on(dispatch::queue_on_main_thread);
                 return Ok(MonoRuntime);
             }
-            Err(e) => last_err = Error::Clr(e.to_string()),
+            Err(e) => last_err = Error::from(e),
         }
     }
     Err(last_err)
@@ -190,8 +190,7 @@ pub(crate) fn register(registry: &Registry) {
             &["name", "bytes"],
             |name: String, bytes: Vec<u8>| -> Result<(), Error> {
                 let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                rt.load_assembly_bytes(&name, &bytes)
-                    .map_err(|e| Error::Clr(e.to_string()))
+                rt.load_assembly_bytes(&name, &bytes).map_err(Error::from)
             },
         );
 
@@ -221,7 +220,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
                     .map(|ptr| {
                         MonoMethodPtr::resolved(ptr as usize, &assembly, &type_name, &method, None)
                     })
-                    .map_err(|e| Error::Clr(e.to_string()))
+                    .map_err(Error::from)
             },
         )
         .named_method(
@@ -246,7 +245,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
                             usize::try_from(pc).ok(),
                         )
                     })
-                    .map_err(|e| Error::Clr(e.to_string()))
+                    .map_err(Error::from)
             },
         )
         // Like `find_method`, but also requires the first parameter's type (by
@@ -280,7 +279,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
                             usize::try_from(pc).ok(),
                         )
                     })
-                    .map_err(|e| Error::Clr(e.to_string()))
+                    .map_err(Error::from)
             },
         )
         // Overloads that share a parameter count, picked by parameter types:
@@ -309,7 +308,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
                             Some(params.len()),
                         )
                     })
-                    .map_err(|e| Error::Clr(e.to_string()))
+                    .map_err(Error::from)
             },
         )
         // The byte offset of an instance field within a type, for reading or
@@ -325,7 +324,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
                 let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
                 rt.field_offset(&assembly, &type_name, &field)
                     .map(|off| off as i64)
-                    .map_err(|e| Error::Clr(e.to_string()))
+                    .map_err(Error::from)
             },
         )
         .named_method(
@@ -333,8 +332,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
             &["path"],
             |_this: &MonoRuntime, path: XurStr| -> Result<(), Error> {
                 let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                rt.load_assembly(&*path)
-                    .map_err(|e| Error::Clr(e.to_string()))
+                rt.load_assembly(&*path).map_err(Error::from)
             },
         )
         .named_method(
@@ -342,8 +340,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
             &["assembly"],
             |_this: &MonoRuntime, assembly: XurStr| -> Result<Vec<String>, Error> {
                 let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                rt.type_names(&assembly)
-                    .map_err(|e| Error::Clr(e.to_string()))
+                rt.type_names(&assembly).map_err(Error::from)
             },
         )
         .named_method(
@@ -354,8 +351,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
              type_name: XurStr|
              -> Result<Vec<String>, Error> {
                 let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                rt.method_names(&assembly, &type_name)
-                    .map_err(|e| Error::Clr(e.to_string()))
+                rt.method_names(&assembly, &type_name).map_err(Error::from)
             },
         );
 }
@@ -485,13 +481,11 @@ fn invoke_on(
         })
         .collect::<Result<Vec<_>, Error>>()?;
     // SAFETY: `this` is the address of the live object the handle roots.
-    let handle =
-        unsafe { rt.object_method(this, method, count) }.map_err(|e| Error::Clr(e.to_string()))?;
+    let handle = unsafe { rt.object_method(this, method, count) }.map_err(Error::from)?;
     // SAFETY: `handle` is a method of the object's class taking `args.len()`
     // parameters, resolved just above; the script vouches that `args` are of
     // the parameters' types, and each object argument is one a handle roots.
-    let result = unsafe { rt.invoke_method(handle, this, &packed) }
-        .map_err(|e| Error::Clr(e.to_string()))?;
+    let result = unsafe { rt.invoke_method(handle, this, &packed) }.map_err(Error::from)?;
     // SAFETY: the runtime just returned the result's address to this
     // attached thread, which has held it in a local since.
     unsafe { managed::object::at_address(result) }

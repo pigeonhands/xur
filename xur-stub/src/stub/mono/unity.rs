@@ -47,7 +47,7 @@ fn runtime() -> Result<&'static hao_runtime::Runtime, Error> {
 
 /// Maps a hao-runtime error to the module's [`Error`].
 fn clr<T>(r: hao_runtime::Result<T>) -> Result<T, Error> {
-    r.map_err(|e| Error::Clr(e.to_string()))
+    r.map_err(Error::from)
 }
 
 /// A `UnityEngine.Vector3` value (three `f32`), used for positions and scales.

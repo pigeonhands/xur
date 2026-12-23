@@ -47,9 +47,7 @@ pub(crate) fn warm_try_call() -> Result<(), Error> {
     if WARMED.load(Ordering::Acquire) {
         return Ok(());
     }
-    runtime
-        .warm_try_call()
-        .map_err(|error| Error::Clr(error.to_string()))?;
+    runtime.warm_try_call().map_err(Error::from)?;
     WARMED.store(true, Ordering::Release);
     Ok(())
 }
@@ -93,6 +91,30 @@ pub enum Error {
     Clr(String),
     /// A memory access failed (unreadable address), with its message.
     Memory(String),
+    /// Managed code threw.
+    Managed {
+        /// The exception type's full name, such as
+        /// `System.InvalidOperationException`; empty where it couldn't be
+        /// read.
+        type_name: String,
+        /// The exception's `Message`; empty where it couldn't be read.
+        message: String,
+    },
+}
+
+/// A failure of the runtime layer as scripts see it: a thrown exception
+/// keeps its parts, anything else is its message.
+impl From<hao_runtime::Error> for Error {
+    fn from(error: hao_runtime::Error) -> Self {
+        match error {
+            hao_runtime::Error::Managed { type_name, message } => {
+                Error::Managed { type_name, message }
+            }
+            // Every other failure, those of later versions of the runtime
+            // layer included, has only a message to give.
+            other => Error::Clr(other.to_string()),
+        }
+    }
 }
 
 impl std::fmt::Display for Error {
@@ -102,6 +124,9 @@ impl std::fmt::Display for Error {
             Error::NullPointer => f.write_str("null pointer"),
             Error::Unsupported => f.write_str("only supported on x86_64"),
             Error::Clr(m) | Error::Memory(m) => f.write_str(m),
+            Error::Managed { type_name, message } => {
+                write!(f, "managed exception {type_name}: {message}")
+            }
         }
     }
 }

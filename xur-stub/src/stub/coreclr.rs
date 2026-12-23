@@ -193,8 +193,7 @@ pub(crate) fn register(registry: &Registry) {
         // of its own. A runtime attached earlier stays the one in use.
         m.named_function("attach", &[], || -> Result<CoreClrRuntime, Error> {
             if RUNTIME.get().is_none() {
-                let runtime =
-                    hao_runtime::runtime().map_err(|error| Error::Clr(error.to_string()))?;
+                let runtime = hao_runtime::runtime().map_err(Error::from)?;
                 if runtime.backend() != hao_runtime::Backend::CoreClr {
                     return Err(Error::Clr(
                         "the process's shared runtime is not a CoreCLR".to_owned(),
@@ -213,8 +212,7 @@ pub(crate) fn register(registry: &Registry) {
             &["name", "bytes"],
             |name: String, bytes: Vec<u8>| -> Result<(), Error> {
                 let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                rt.load_assembly_bytes(&name, &bytes)
-                    .map_err(|e| Error::Clr(e.to_string()))
+                rt.load_assembly_bytes(&name, &bytes).map_err(Error::from)
             },
         );
 
@@ -241,7 +239,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
                     .map(|ptr| {
                         MethodPtr::resolved(ptr as usize, &assembly, &type_name, &method, None)
                     })
-                    .map_err(|e| Error::Clr(e.to_string()))
+                    .map_err(Error::from)
             },
         )
         .named_method(
@@ -266,7 +264,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
                             usize::try_from(pc).ok(),
                         )
                     })
-                    .map_err(|e| Error::Clr(e.to_string()))
+                    .map_err(Error::from)
             },
         )
         // Like `find_method`, but also requires the first parameter's type (by
@@ -301,7 +299,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
                             usize::try_from(pc).ok(),
                         )
                     })
-                    .map_err(|e| Error::Clr(e.to_string()))
+                    .map_err(Error::from)
             },
         )
         // Picks the overload by its full parameter list: each entry of
@@ -327,7 +325,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
                             Some(params.len()),
                         )
                     })
-                    .map_err(|e| Error::Clr(e.to_string()))
+                    .map_err(Error::from)
             },
         )
         // The .NET major version the runtime was started or attached with.
@@ -353,7 +351,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
                 let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
                 rt.field_offset(&assembly, &type_name, &field)
                     .map(|off| off as i64)
-                    .map_err(|e| Error::Clr(e.to_string()))
+                    .map_err(Error::from)
             },
         )
         .named_method(
@@ -361,8 +359,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
             &["path"],
             |_this: &CoreClrRuntime, path: XurStr| -> Result<(), Error> {
                 let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                rt.load_assembly(&*path)
-                    .map_err(|e| Error::Clr(e.to_string()))
+                rt.load_assembly(&*path).map_err(Error::from)
             },
         )
         .named_method(
@@ -370,8 +367,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
             &["assembly"],
             |_this: &CoreClrRuntime, assembly: XurStr| -> Result<Vec<String>, Error> {
                 let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                rt.type_names(&assembly)
-                    .map_err(|e| Error::Clr(e.to_string()))
+                rt.type_names(&assembly).map_err(Error::from)
             },
         )
         .named_method(
@@ -382,8 +378,7 @@ fn register_runtime(m: &mut ModuleBuilder<'_>) {
              type_name: XurStr|
              -> Result<Vec<String>, Error> {
                 let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                rt.method_names(&assembly, &type_name)
-                    .map_err(|e| Error::Clr(e.to_string()))
+                rt.method_names(&assembly, &type_name).map_err(Error::from)
             },
         );
 }

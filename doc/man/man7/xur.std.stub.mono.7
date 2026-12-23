@@ -128,9 +128,35 @@ Fallible functions and methods return
 .B Unsupported
 (not x86_64),
 .B Clr(message)
-(a Mono operation failed) or
+(a Mono operation failed),
 .B Memory(message)
-(an unreadable address).
+(an unreadable address) or
+.B Managed { type_name, message }
+(managed code threw: the exception type's full name, such as
+.BR System.InvalidOperationException ,
+and its message; either is empty where it couldn't be read). Match on
+.I type_name
+to tell exceptions apart:
+.PP
+.nf
+match obj.invoke("Refresh") {
+    Err(mono::Error::Managed { type_name, message }) =>
+        if type_name == "System.InvalidOperationException" { /* ... */ },
+    Err(other) => log::info("failed: {}", other),
+    Ok(result) => { /* ... */ }
+}
+.fi
+.PP
+A
+.BR call() ,
+.BR call_ptr() ,
+.BR call_string() ,
+.BR call_float() ,
+.B call_void_f()
+or
+.B call_void_f64()
+whose method throws raises instead, with the message
+.BR "managed exception <type_name>: <message>" .
 .SH RUNTIME METHODS
 The Runtime handle is returned by
 .BR mono::attach() .
@@ -448,8 +474,8 @@ as is, an
 for null) as a reference. Returns the result object in a handle: a reference
 as is, a value type boxed (its data starts 16 bytes in), the null Object for
 .BR void .
-A managed exception is returned as an
-.B Err
+A managed exception is returned as
+.B Err(Error::Managed { type_name, message })
 instead of crashing. Slower than a
 .BR MethodPtr ;
 use it for occasional calls.

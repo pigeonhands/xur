@@ -38,3 +38,90 @@ fn a_32_bit_write_takes_any_32_bit_value_and_refuses_the_rest() {
     // The refused write left the field as it was.
     assert_eq!(read_i32_at(base, 0).unwrap(), -7);
 }
+
+#[test]
+fn a_thrown_exception_keeps_its_parts_and_reads_as_it_did() {
+    let thrown = hao_runtime::Error::Managed {
+        type_name: "System.InvalidOperationException".to_owned(),
+        message: "boom".to_owned(),
+    };
+    let text = thrown.to_string();
+    let error = Error::from(thrown);
+    assert!(matches!(
+        &error,
+        Error::Managed { type_name, message }
+            if type_name == "System.InvalidOperationException" && message == "boom"
+    ));
+    assert_eq!(error.to_string(), text);
+    assert_eq!(
+        text,
+        "managed exception System.InvalidOperationException: boom"
+    );
+
+    // Any other failure of the runtime layer is its message.
+    let other = Error::from(hao_runtime::Error::NotFound("the method".to_owned()));
+    assert!(matches!(&other, Error::Clr(message) if message == "could not find the method"));
+}
+
+#[cfg(feature = "hao-runtime")]
+#[test]
+fn a_script_matches_a_thrown_exception_on_its_type_name() {
+    use crate::stub::native_hook::test_scripts::{callback_from_main, load};
+    use xur_runtime::convert::into_value;
+
+    let vm = load(
+        r#"
+use std::stub::coreclr;
+use std::fmt;
+
+fn main() -> fn(coreclr::Error) -> str {
+    |error: coreclr::Error| match error {
+        coreclr::Error::Managed { type_name, message } =>
+            if type_name == "System.InvalidOperationException" {
+                fmt::format("invalid operation: {}", message)
+            } else if type_name == "" {
+                fmt::format("{}", error)
+            } else {
+                type_name
+            },
+        coreclr::Error::Clr(message) => fmt::format("clr: {}", message),
+        other => fmt::format("{}", other),
+    }
+}
+"#,
+    );
+    let describe = callback_from_main(&vm);
+    let described = |error: Error| {
+        let error = into_value(&vm.shared_handle(), error).unwrap();
+        match describe.call(&[error]).unwrap() {
+            Value::Str(text) => text.to_string(),
+            other => panic!("{}", other.kind()),
+        }
+    };
+    let thrown = |type_name: &str| {
+        Error::from(hao_runtime::Error::Managed {
+            type_name: type_name.to_owned(),
+            message: "boom".to_owned(),
+        })
+    };
+    assert_eq!(
+        described(thrown("System.InvalidOperationException")),
+        "invalid operation: boom"
+    );
+    assert_eq!(
+        described(thrown("System.ArgumentException")),
+        "System.ArgumentException"
+    );
+    assert_eq!(
+        described(Error::from(hao_runtime::Error::Other(
+            "no such thing".to_owned()
+        ))),
+        "clr: no such thing"
+    );
+    // Printed, an error is its variant and what it carries.
+    assert_eq!(described(Error::NotInitialized), "Error::NotInitialized");
+    assert_eq!(
+        described(thrown("")),
+        r#"Error::Managed { type_name: "", message: "boom" }"#
+    );
+}
