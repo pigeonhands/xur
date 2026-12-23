@@ -1,0 +1,50 @@
+// Forwarding proxies for a PE and an ELF library, and what the built files
+// say about themselves.
+//
+//     xur run example/re/image/proxy.xur
+//
+// A proxy stands in for a real library: it forwards every export to a
+// renamed copy of the real one and makes the loader load a payload beside it.
+
+use std::io;
+use std::re;
+use std::re::elf;
+use std::re::elf::{ElfClass, ElfMachine};
+use std::re::pe;
+use std::re::pe::{FileCharacteristics, ImageFileMachine, ImageSubsystem, SectionFlags};
+
+fn main() -> Result<()> {
+    // --- a PE DLL built from its headers up ---
+    let header = pe::OptionalHeader::new_pe32_plus(ImageSubsystem::WindowsCui, 0x180000000);
+    let characteristics = FileCharacteristics::EXECUTABLE_IMAGE | FileCharacteristics::FILE_DLL;
+    let dll = pe::ImageDef::new(ImageFileMachine::Amd64, characteristics, header);
+    dll.set_file_alignment(0x400);
+    let code = SectionFlags::CNT_CODE | SectionFlags::MEM_EXECUTE | SectionFlags::MEM_READ;
+    let text = dll.add_section(".text", code, b"\xc3");
+    dll.add_export_table("real.dll", 1, [
+        pe::ExportDef::rva("render", text),
+        pe::ExportDef::forwarder("sleep", "kernel32.Sleep"),
+    ])?;
+    let real = re::AnyImage::load(dll.write()?)?;
+
+    // The proxy forwards both exports to real_orig.dll and imports the payload.
+    let proxy = real.forwarding_proxy("real.dll", "real_orig", "payload.dll", "payload_init", false)?;
+    for export in re::AnyImage::load(proxy)?.exports()? {
+        match export.location {
+            re::ExportLocation::Forwarder(target) => io::println("{} -> {}", export.name.unwrap(), target),
+            re::ExportLocation::Address(address) => io::println("{} at {}", export.name.unwrap(), address),
+        }
+    }
+    let file = pe::PEFile::parse(proxy)?;
+    io::println("the proxy imports {}", file.imports()?.unwrap().entries.0[0].dll_name);
+    io::println("PE32+ machine: {}", file.coff_header.machine.is_64_bit());
+
+    // --- the same for an ELF shared object ---
+    let so = re::AnyImage::load(elf::dynamic_proxy(ElfClass::Elf64, ElfMachine::X86_64, "libreal.so", [])?)?;
+    so.add_needed("libm.so.6")?;
+    let edited = elf::ElfFile::parse(so.write()?)?;
+    io::println("{} needs {}", edited.soname()?.unwrap(), edited.needed()?);
+    let so_proxy = so.forwarding_proxy("libreal.so", "libreal_orig.so", "libpayload.so", "", false)?;
+    io::println("its proxy needs {}", elf::ElfFile::parse(so_proxy)?.needed()?);
+    Ok(())
+}

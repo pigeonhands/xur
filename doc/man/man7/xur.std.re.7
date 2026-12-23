@@ -156,6 +156,63 @@ which is an
 .B ExportLocation
 (an address, or a PE forwarder such as
 .BR \(dqNTDLL.RtlAllocateHeap\(dq ).
+An
+.B Export
+has the method
+.BR "forwarder_in(module: str) -> Option<str>" :
+a PE forwarder string for the same symbol in
+.IR module ,
+.B module.Name
+or, for an export by ordinal only,
+.BR module.#N .
+.TP
+.B pointer_slots(start: u64, end: u64) -> Result<list<u64>, str>
+The virtual addresses of the pointer\-sized slots from
+.I start
+up to
+.IR end ,
+such as one of
+.BR data_segments ,
+each still holding a whole pointer: for scanning a segment for a structure.
+.B Err
+for a range of more than 16777216 slots.
+.TP
+.B forwarding_proxy(module_name: str, forward_to: str, payload: str, payload_symbol: str, reexport: bool) -> Result<bytes, str>
+Build a proxy library of this image's format, named
+.IR module_name .
+It forwards the image's exports to
+.I forward_to
+(a renamed copy of the real library) and makes the loader load
+.I payload
+with it. For a PE the proxy's export table forwards each export, and
+.I payload_symbol
+is imported from
+.I payload
+so the loader binds it; for an ELF both libraries become
+.B DT_NEEDED
+entries and
+.I payload_symbol
+is not used.
+.I reexport
+asks an ELF proxy to re\-export the real symbols.
+.TP
+.B add_raw_section(name: str, section_type: SectionType, flags: u64, data: bytes) -> Result<u64, str>
+ELF only: append a section of any
+.B elf::SectionType
+and
+.B elf::SectionFlags
+bits, and return its virtual address (0 for one that is not loaded).
+.B Err
+for a PE.
+.TP
+.B add_needed(soname: str) -> Result<(), str>
+ELF only: add a
+.B DT_NEEDED
+entry, so the loader loads
+.I soname
+with this file.
+.B Err
+for a PE, or an ELF with no dynamic section.
 .TP
 .B add_section(name: str, data: bytes, perms: SectionPermissions | str) -> Result<u64, str>
 Append a loaded section holding

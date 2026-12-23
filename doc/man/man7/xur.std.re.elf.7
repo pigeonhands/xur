@@ -68,6 +68,14 @@ The names of the segment flags set in
 .IR bits ,
 for example in a program header's
 .BR flags .
+.PP
+The enums
+.B SectionFlags
+and
+.B SegmentFlags
+name the same bits, to combine with
+.BR | :
+.BR "SectionFlags::ALLOC | SectionFlags::WRITE" .
 .TP
 .B is_elf(data: bytes) -> bool
 Whether
@@ -158,6 +166,113 @@ or
 if they aren't all inside one segment's file data (so
 .B .bss
 can't be read).
+.TP
+.B read_pointer(vaddr: u64, relocations: list<(u64, u64)>) -> Option<u64>
+The pointer at
+.I vaddr
+as the loader would leave it: the value
+.I relocations
+(the list
+.B relocated_pointers
+returns) gives that location, else the word in the file.
+.B None
+if
+.I vaddr
+has no file data.
+.TP
+.B dynamic_entries() -> Result<list<DynamicEntry>, str>
+The entries of the dynamic section up to its end marker, each a
+.B tag
+and a
+.BR value ;
+empty for a file with no dynamic section. The enum
+.B DynamicTag
+names the tags
+.BR NULL ,
+.BR NEEDED ,
+.B STRTAB
+and
+.BR SONAME .
+.TP
+.B needed() -> Result<list<str>, str>
+The libraries the file asks the loader for (its
+.B DT_NEEDED
+entries), in order.
+.TP
+.B soname() -> Result<Option<str>, str>
+The name the file gives itself
+.RB ( DT_SONAME ).
+.TP
+.B fde_ranges() -> list<FdeRange>
+The code range of every frame description in
+.BR .eh_frame ,
+sorted by start: where the functions are, with no symbols needed. Each has
+.BR pc_begin ,
+.B pc_end
+and
+.B offset
+(of the description in the section).
+.SH TYPE METHODS
+.TP
+.B symbol_type() -> Option<SymbolType>
+What a
+.B Symbol
+names:
+.BR SymbolType::NoType ,
+.BR Object ,
+.BR Func ,
+.BR Section ,
+.BR File ,
+.B Common
+or
+.BR Tls ;
+.B None
+for a value the format does not define.
+.TP
+.B binding() -> Option<SymbolBinding>
+How a
+.B Symbol
+is bound:
+.BR SymbolBinding::Local ,
+.BR Global ,
+.B Weak
+or
+.BR GnuUnique .
+.TP
+.B is_defined() -> bool
+Whether a
+.B Symbol
+is defined in this file, rather than imported.
+.TP
+.B relative_relocation_type() -> Option<u32>
+.TQ
+.B absolute_relocation_types() -> list<u32>
+For an
+.BR ElfMachine :
+the relocation type that adds the load address to a pointer, and the types
+that store a symbol's address.
+.TP
+.B to_u16() -> u16
+.TQ
+.B ElfMachine::from_u16(value: u16) -> ElfMachine
+.TQ
+.B ElfType::from_u16(value: u16) -> ElfType
+An
+.B ElfMachine
+or
+.B ElfType
+as the number in the header, and back.
+.TP
+.B to_u32() -> u32
+.TQ
+.B SectionType::from_u32(value: u32) -> SectionType
+.TQ
+.B SegmentType::from_u32(value: u32) -> SegmentType
+A
+.B SectionType
+or
+.B SegmentType
+as the number in its header, and back.
 .SH IMAGEDEF METHODS
 .TP
 .B ImageDef::new_shared(class: ElfClass, machine: ElfMachine) -> ImageDef

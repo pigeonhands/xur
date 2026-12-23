@@ -34,6 +34,8 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
     // The walk has registered the types these add methods to.
     pe_tables::register_type_methods(&mut re.submodule("pe"));
     pe_build::register_type_methods(&mut re.submodule("pe"));
+    elf::register_type_methods(&mut re.submodule("elf"));
+    any::register_type_methods(re);
 }
 
 /// pewter's shapes to start the walk from: its roots, and types that only
@@ -43,6 +45,11 @@ fn roots() -> Vec<&'static Shape> {
     roots.extend([
         <pewter::image::Export as Facet>::SHAPE,
         <pewter::elf::Symbol<'static> as Facet>::SHAPE,
+        <pewter::elf::Relocation as Facet>::SHAPE,
+        <pewter::elf::DynamicEntry as Facet>::SHAPE,
+        <pewter::elf::FdeRange as Facet>::SHAPE,
+        <pewter::elf::SymbolType as Facet>::SHAPE,
+        <pewter::elf::SymbolBinding as Facet>::SHAPE,
         <pewter::pe::sections::edata::ExportTableDataDirectory as Facet>::SHAPE,
         <pewter::pe::sections::idata::ImportTableDataDirectory as Facet>::SHAPE,
         <pewter::pe::sections::certificate::CertificateDataDirectory as Facet>::SHAPE,
