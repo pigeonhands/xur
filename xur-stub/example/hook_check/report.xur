@@ -237,6 +237,18 @@ impl Checks {
         if self.move_case(name, ["WAIT"], "RUN", None) { say(fmt::format("RUN {}", name)); }
     }
 
+    // How a waiting case's hook on `target` stands, in the log and in the
+    // case's note: `needs` is what makes the game call the method, and a hook
+    // that has seen no call after that is on a method the game does not reach.
+    pub fn waiting_on(self, name: str, target: str, calls: i64, needs: str) {
+        let note = if calls == 0 {
+            fmt::format("{} (0 calls of {} so far: if this was done already, the game does not call it)", needs, target)
+        } else {
+            fmt::format("{} calls of {} seen, being looked at", calls, target)
+        };
+        self.move_case(name, ["WAIT"], "WAIT", Some(note));
+    }
+
     // The cases as they stand, for something that shows them: one copy,
     // taken at once.
     pub fn snapshot(self) -> [Case] { self.cases.get() }

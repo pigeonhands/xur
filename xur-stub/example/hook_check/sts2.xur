@@ -574,6 +574,12 @@ fn watch_modify_damage(rt: coreclr::Runtime, checks: report::Checks, hooked_at: 
     if hook.is_some() { hooked_at.set(code.address()); }
 }
 
+// What the player does for 02_float_argument, after what the case checks.
+fn needs_float_argument() -> str { "a float argument as an f32: hover or click a button in the main menu (a UI sound)" }
+
+// What the player does for 05_stack_arguments, after what the case checks.
+fn needs_stack_arguments() -> str { "arguments on the stack: start a run and play an attack card on an enemy" }
+
 fn ctor() {
     // A pump on the game's main thread, from the main menu on.
     godot::hook_scene_tree();
@@ -593,11 +599,11 @@ fn stub_main() {
     }
     let by_itself = "runs by itself at the main menu";
     checks.wait("01_instance_int_passthrough", by_itself);
-    checks.wait("02_float_argument", "hover or click a button in the main menu (a UI sound)");
+    checks.wait("02_float_argument", needs_float_argument());
     checks.wait("03_object_kept_past_hook", by_itself);
     checks.wait("04_return_override_restored", by_itself);
     checks.wait("05_struct_by_value", by_itself);
-    checks.wait("05_stack_arguments", "start a run and play an attack card on an enemy");
+    checks.wait("05_stack_arguments", needs_stack_arguments());
     checks.wait("06_argument_rewrite", by_itself);
     checks.wait("07_call_original_in_hook", by_itself);
     checks.wait("08_static_method", by_itself);
@@ -722,12 +728,15 @@ fn stub_main() {
                     Ok(play) => where_is("02_float_argument: PlayOneShot", play),
                     Err(error) => report::say(fmt::format("02_float_argument: PlayOneShot not found: {}", error)),
                 }
+                checks.waiting_on("02_float_argument", "NAudioManager.PlayOneShot", played.calls.get(), needs_float_argument());
             }
             if checks.is_waiting("05_stack_arguments") {
                 match rt.method(assembly(), hooks(), "ModifyDamage") {
                     Ok(modify) => where_is("05_stack_arguments: ModifyDamage", modify),
                     Err(error) => report::say(fmt::format("05_stack_arguments: ModifyDamage not found: {}", error)),
                 }
+                // Its hook reports on the first call it sees.
+                checks.waiting_on("05_stack_arguments", "Hook.ModifyDamage", 0, needs_stack_arguments());
             }
             if checks.summary() { break; }
         }

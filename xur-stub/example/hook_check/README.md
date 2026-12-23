@@ -183,10 +183,9 @@ XUR_STUB_PATH=/path/to/xur/xur-stub/example/hook_check/megabonk.xur LD_PRELOAD=/
 
 Log: `/tmp/hook-check-megabonk.log`.
 
-1. Start the game and wait at the main menu: 15 runs first, then 01, 02, 03,
-   04, 06, 07, 08, 10 and 11, all on Unity's main thread. If 15 fails,
-   nothing runs that thread's queue, and every other case fails for it.
-2. Start a run and jump: `05_struct_by_value` and `05_stack_arguments`.
+Start the game and wait at the main menu: 15 runs first, then every other
+case, all on Unity's main thread. No case needs the player. If 15 fails,
+nothing runs that thread's queue, and every other case fails for it.
 
 ## The cases
 

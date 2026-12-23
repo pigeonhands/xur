@@ -3,8 +3,7 @@
 // Hooks real methods of the game, and reports each case to
 // /tmp/hook-check-megabonk.log (see report.xur). Most cases drive themselves from the
 // main menu: the script hooks a side-effect-free method of the game and
-// calls it itself, on Unity's main thread. One needs a run: jump, so that the
-// player's air movement runs. Nothing is written to a save: every hook passes
+// calls it itself, on Unity's main thread. None needs the player. Nothing is written to a save: every hook passes
 // the call through, or changes the result of a pure helper only for the
 // script's own call.
 //
@@ -28,9 +27,10 @@
 //                                 : the string is kept, and looked at 5 s and
 //                                 two collections later
 //   05_struct_by_value            PlayerMovement.AirAccelerate(Vector3,
-//   05_stack_arguments            Vector3, float x5) -> Vector3: two structs
-//                                 as bytes, the last float on the stack, a
-//                                 struct returned   [start a run and jump]
+//   05_stack_arguments            Vector3, float x5) -> Vector3, whose compiled
+//                                 code the script calls: two structs as
+//                                 bytes, the last float on the stack, a
+//                                 struct returned
 //   09_declared_object_hook       skipped: the CoreCLR case
 //   10_throw_through_register_hook  SimpleEncryptor.Decrypt(string), with
 //                                   text that is not what it encrypts to
@@ -47,7 +47,6 @@
 
 use std::cell;
 use std::fmt;
-use std::mem;
 use std::native;
 use std::thread;
 use std::time;
@@ -206,53 +205,66 @@ fn kept_object_is_usable(rt: il2cpp::Runtime, kept: cell::Cell<il2cpp::Object>) 
 
 // 05: structs by value, an argument on the stack and a struct returned.
 // AirAccelerate takes two Vector3 (each in two float registers), four floats
-// in the registers left and one on the stack, and returns a Vector3.
-struct Accelerated {
-    // Where the hooked method's code is.
-    code: cell::Cell<i64>
-    calls: cell::Cell<i64>
-    vectors: cell::Cell<[bytes]>
-    floats: cell::Cell<[f64]>
+// in the registers left and one on the stack, and returns a Vector3. It is
+// arithmetic on its arguments and nothing else, and the game's own calls of
+// it were all inlined by the compiler, so the script calls the compiled code
+// itself: a reflective invoke takes no Vector3.
+fn air_accelerate_code(method: il2cpp::Method) -> Result<_> {
+    let float = native::Type::F32;
+    let vector = native::struct_type([float, float, float]).build();
+    // The last argument is the `MethodInfo*` every compiled method takes.
+    native::at(method.code_address())
+        .args([vector, vector, float, float, float, float, float, native::Type::Pointer])
+        .ret(vector)
+        .build()
 }
 
-fn hook_air_accelerate(rt: il2cpp::Runtime, accelerated: Accelerated) -> Result<str> {
-    let air_accelerate = game_class(rt, "PlayerMovement")?.method("AirAccelerate", 7)?;
-    accelerated.code.set(air_accelerate.code_address());
-    air_accelerate.hook(|ctx| {
-        if accelerated.calls.get() == 0 {
-            accelerated.vectors.set([ctx.arg(0), ctx.arg(1)]);
-            accelerated.floats.set([ctx.arg(2), ctx.arg(3), ctx.arg(4), ctx.arg(5), ctx.arg(6)]);
-        }
-        accelerated.calls.set(accelerated.calls.get() + 1);
+// The three floats of a Vector3's bytes, or none when they are not one.
+fn vector_floats(vector: bytes) -> [f32] {
+    if vector.len() != 12 { return []; }
+    [vector.read_f32_le(0), vector.read_f32_le(4), vector.read_f32_le(8)]
+}
+
+fn air_accelerate(rt: il2cpp::Runtime, checks: report::Checks) -> Result<str> {
+    let method = game_class(rt, "PlayerMovement")?.method("AirAccelerate", 7)?;
+    let code = air_accelerate_code(method)?;
+    let vector = code.signature().args()[0];
+    // Every value is one an f32 holds exactly. The speed left to gain is
+    // min(wishspeed, airCap) - velocity.wishdir = 2, times the gain on the
+    // stack 0.25, which is less than the acceleration allows: the result is
+    // the direction times 0.5.
+    let velocity = [0.5, 2.0, 0.25];
+    let direction = [1.0, 0.5, 2.0];
+    let floats = [8.0, 1.0, 4.0, 1.0, 0.25];
+    let accelerate = || {
+        let result = code.call(native::struct_value(vector, velocity), native::struct_value(vector, direction),
+            floats[0], floats[1], floats[2], floats[3], floats[4], 0);
+        vector_floats(result.bytes())
+    };
+    let before = accelerate();
+
+    let calls = cell::new(0);
+    let vectors: cell::Cell<[bytes]> = cell::new([]);
+    let seen_floats: cell::Cell<[f64]> = cell::new([]);
+    method.hook(|ctx| {
+        calls.set(calls.get() + 1);
+        vectors.set([ctx.arg(0), ctx.arg(1)]);
+        seen_floats.set([ctx.arg(2), ctx.arg(3), ctx.arg(4), ctx.arg(5), ctx.arg(6)]);
         None
     });
-    hooked("05_struct_by_value", "PlayerMovement.AirAccelerate", air_accelerate);
-    Ok("")
-}
+    hooked("05_struct_by_value", "PlayerMovement.AirAccelerate", method);
+    let during = accelerate();
 
-fn is_finite(value: f64) -> bool {
-    value == value && value > -1000000000.0 && value < 1000000000.0
-}
-
-// The three floats of a Vector3's bytes, or why they are not one.
-fn vector_problem(vector: bytes) -> Result<str> {
-    if vector.len() != 12 { return Ok(fmt::format("a Vector3 came as {} bytes", vector.len())); }
-    let x: f32 = mem::from_bytes::<f32>(vector.slice(0, 4)?);
-    let y: f32 = mem::from_bytes::<f32>(vector.slice(4, 8)?);
-    let z: f32 = mem::from_bytes::<f32>(vector.slice(8, 12)?);
-    report::say(fmt::format("05: AirAccelerate vector ({}, {}, {})", x, y, z));
-    Ok(if is_finite(x) && is_finite(y) && is_finite(z) { "" } else { "a Vector3 is not three finite floats" })
-}
-
-fn judge_air_accelerate(checks: report::Checks, accelerated: Accelerated) -> Result<str> {
-    let vectors = accelerated.vectors.get();
-    let floats = accelerated.floats.get();
-    report::say(fmt::format("05: AirAccelerate floats {}", floats));
     checks.check("05_stack_arguments", first([
-        expect(floats.len(), 5),
-        if floats.all(|value| is_finite(value)) { "" } else { "a float argument is not finite" },
+        expect(calls.get(), 1),
+        expect(seen_floats.get(), floats),
     ]));
-    Ok(first([vector_problem(vectors[0])?, vector_problem(vectors[1])?]))
+    Ok(first([
+        expect(before, [0.5, 0.25, 1.0]),
+        expect(calls.get(), 1),
+        expect(vectors.get().map(|seen| vector_floats(seen)), [velocity, direction]),
+        expect(during, before),
+    ]))
 }
 
 // Runs `case` on Unity's main thread, where the game's own calls are made.
@@ -329,8 +341,8 @@ fn stub_main() {
     checks.wait("02_float_argument", by_itself);
     checks.wait("03_object_kept_past_hook", by_itself);
     checks.wait("04_return_override_restored", by_itself);
-    checks.wait("05_struct_by_value", "start a run and jump");
-    checks.wait("05_stack_arguments", "start a run and jump");
+    checks.wait("05_struct_by_value", "struct arguments as bytes, a struct returned: runs by itself at the main menu");
+    checks.wait("05_stack_arguments", "an argument on the stack: runs by itself at the main menu");
     checks.wait("06_argument_rewrite", by_itself);
     checks.wait("07_call_original_in_hook", by_itself);
     checks.wait("08_static_method", by_itself);
@@ -381,23 +393,10 @@ fn stub_main() {
         return;
     }
 
-    // The hook the player triggers goes in first, while no run is going.
-    let accelerated = Accelerated { code: cell::new(0), calls: cell::new(0), vectors: cell::new([]), floats: cell::new([]) };
-    let air_problem = cell::new("");
-    let installing = outcome_on_main(|| {
-        match hook_air_accelerate(rt, accelerated) {
-            Ok(_) => {}
-            Err(error) => air_problem.set(fmt::format("{}", error)),
-        }
-    });
-    if installing != "returned" { air_problem.set(fmt::format("installing it {}: see /tmp/xur-stub.log", installing)); }
-    if air_problem.get() != "" {
-        let problem = fmt::format("no hook on PlayerMovement.AirAccelerate: {}", air_problem.get());
-        checks.fail("05_struct_by_value", problem);
-        checks.fail("05_stack_arguments", problem);
-    }
-
     checks.run_case("01_instance_int_passthrough", 20, || on_main(|| instance_int_passthrough(rt)));
+
+    checks.run_case("05_struct_by_value", 20, || on_main(|| air_accelerate(rt, checks)));
+    checks.fail("05_stack_arguments", "its case did not get as far as the hooked call");
 
     let evaluated = Evaluated { calls: cell::new(0), seen: cell::new([]), kept: cell::new(None) };
     checks.wait("evaluate_hook", by_itself);
@@ -466,21 +465,5 @@ fn stub_main() {
         Err(error) => checks.skip("10_throw_through_stack_hook", fmt::format("no System.String: {}", error)),
     }
 
-    // The case the player triggers, and where things stand every ten seconds.
-    let seconds = 0;
-    loop {
-        if checks.is_waiting("05_struct_by_value") && accelerated.calls.get() > 0 {
-            checks.run_case("05_struct_by_value", 20, || judge_air_accelerate(checks, accelerated));
-            checks.fail("05_stack_arguments", "its case did not get as far as the floats");
-        }
-        if seconds % 10 == 0 {
-            if checks.is_waiting("05_struct_by_value") {
-                report::say(fmt::format("05_struct_by_value: the hook on PlayerMovement.AirAccelerate at {:x} has seen {} calls",
-                    accelerated.code.get(), accelerated.calls.get()));
-            }
-            if checks.summary() { break; }
-        }
-        time::sleep(time::from_secs(1));
-        seconds += 1;
-    }
+    checks.run_until_done();
 }

@@ -504,6 +504,12 @@ fn where_is(case: str, target: str, hook: Option<hooking::Hook>, calls: i64) {
     }
 }
 
+// What the player does for 02_float_argument, after what the case checks.
+fn needs_float_argument() -> str { "a float argument as an f32: start a run, lose some health and wait for it to regenerate (or pick up a healing item)" }
+
+// What the player does for 05_struct_by_value, after what the case checks.
+fn needs_struct_by_value() -> str { "a struct argument and a struct returned: start a run (the camera asks for the shake at its position every frame)" }
+
 fn ctor() {
     // The overlay's render hooks go in before the game makes its renderer.
     if report::overlay_is_wanted() {
@@ -524,10 +530,10 @@ fn stub_main() {
     }
     let by_itself = "runs by itself at the main menu";
     checks.wait("01_instance_int_passthrough", by_itself);
-    checks.wait("02_float_argument", "start a run, lose some health and wait for it to regenerate (or pick up a healing item)");
+    checks.wait("02_float_argument", needs_float_argument());
     checks.wait("03_object_kept_past_hook", by_itself);
     checks.wait("04_return_override_restored", by_itself);
-    checks.wait("05_struct_by_value", "start a run: the camera asks for the shake at its position every frame");
+    checks.wait("05_struct_by_value", needs_struct_by_value());
     checks.wait("05_stack_arguments", by_itself);
     checks.skip("05_stack_arguments", "no side-effect-free method with an argument past the registers was found");
     checks.wait("06_argument_rewrite", by_itself);
@@ -610,9 +616,11 @@ fn stub_main() {
         if seconds % 10 == 0 {
             if checks.is_waiting("02_float_argument") {
                 where_is("02_float_argument", "HealthComponent.Heal", heal_hook, healed.calls.get());
+                checks.waiting_on("02_float_argument", "HealthComponent.Heal", healed.calls.get(), needs_float_argument());
             }
             if checks.is_waiting("05_struct_by_value") {
                 where_is("05_struct_by_value", "ShakeEmitter.ComputeTotalShakeAtPoint", shake_hook, shaken.calls.get());
+                checks.waiting_on("05_struct_by_value", "ShakeEmitter.ComputeTotalShakeAtPoint", shaken.calls.get(), needs_struct_by_value());
             }
             if checks.summary() { break; }
         }
