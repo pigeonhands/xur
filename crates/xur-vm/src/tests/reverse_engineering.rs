@@ -19,6 +19,14 @@ fn re_image_examples_run() {
         include_str!("../../../../example/re/image/loaded.xur"),
         "answer at 180002000: b82a000000c3\n",
     );
+    re_image_example(
+        "example/re/image/sections.xur",
+        include_str!("../../../../example/re/image/sections.xur"),
+        "appended at .data+8\n\
+         growing into the next section fails: true\n\
+         valid before: false\nvalid after: true\n\
+         .rdata holds b\"new\"\n",
+    );
 }
 
 // Parse/load options: the reflected `ModuleLoadOptions` record gains chainable

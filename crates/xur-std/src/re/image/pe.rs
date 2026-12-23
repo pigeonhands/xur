@@ -190,6 +190,7 @@ pub(super) fn register(registry: &Registry, pe: &mut ModuleBuilder<'_>) {
 
     super::pe_tables::register(pe);
     super::pe_build::register(pe);
+    super::pe_edit::register(pe);
 
     register_flags!(pe, "section_flags", SectionFlags, u32);
     register_flags!(pe, "file_characteristics", ImageFileCharacteristics, u16);

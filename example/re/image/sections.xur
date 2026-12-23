@@ -1,0 +1,41 @@
+// Editing the data of a PE image's sections by name, then giving the
+// written file a valid checksum.
+//
+//     xur run example/re/image/sections.xur
+//
+// A section keeps its RVA when its data changes, and so does every section
+// after it: a section grows only up to the next one, and the last section
+// grows freely.
+
+use std::io;
+use std::re::pe;
+use std::re::pe::{ImageFileMachine, SectionFlags};
+
+fn main() -> Result<()> {
+    let dll = pe::ImageDef::new_dll(ImageFileMachine::Amd64);
+    let read_only = SectionFlags::CNT_INITIALIZED_DATA | SectionFlags::MEM_READ;
+    let data = dll.add_section(".data", read_only, b"abc");
+    dll.add_section(".rdata", read_only, b"old contents");
+
+    // Append on an 8-byte boundary; the appended bytes' RVA comes back.
+    dll.align_section_data(".data", 8)?;
+    let appended = dll.append_section_data(".data", b"appended")?;
+    io::println("appended at .data+{}", appended - data);
+
+    // Replace a section's whole contents; a shorter one shrinks it.
+    dll.replace_section_data(".rdata", b"new")?;
+
+    // `.data` cannot grow into `.rdata`.
+    let too_much = std::bytes::zeroed(dll.section_alignment());
+    io::println("growing into the next section fails: {}", dll.append_section_data(".data", too_much).is_err());
+
+    // The checksum goes in last: any later change to the bytes invalidates it.
+    let image = dll.write()?;
+    io::println("valid before: {}", pe::verify_checksum(image)?.is_valid());
+    pe::update_checksum(image)?;
+    io::println("valid after: {}", pe::verify_checksum(image)?.is_valid());
+
+    let file = pe::PEFile::parse(image)?;
+    io::println(".rdata holds {}", file.section(".rdata").unwrap().data.slice(0, 3)?);
+    Ok(())
+}

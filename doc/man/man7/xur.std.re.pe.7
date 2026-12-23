@@ -107,6 +107,32 @@ skipping the 4\-byte checksum field at
 .B PEFile.checksum()
 computes it for a parsed file.
 .TP
+.B checksum_offset(data: bytes) -> Result<usize, str>
+The file offset of the optional header's checksum field in the image
+.IR data .
+An error when the bytes are not a PE image, have no optional header, end
+before the field or place it at an odd offset.
+.TP
+.B verify_checksum(data: bytes) -> Result<ChecksumCheck, str>
+The checksum stored in the image
+.I data
+beside the one its bytes add up to. A
+.B ChecksumCheck
+has the fields
+.B stored
+and
+.B computed
+and the method
+.BR "is_valid() -> bool" ,
+which is true when the two are equal. An image that was never given a
+checksum stores zero and is not valid.
+.TP
+.B update_checksum(data: bytes) -> Result<u32, str>
+Write the correct checksum into the image
+.IR data ,
+in place, and return it. Do this last: any later change to the bytes
+invalidates it.
+.TP
 .B forward_all_exports(exports: list<Export>, module: str) -> (u32, list<ExportDef>)
 Export definitions that forward every one of
 .I exports
@@ -337,6 +363,17 @@ The checksum the file's bytes give, to compare with the
 .B check_sum
 of the optional header.
 .TP
+.B checksum_offset() -> Option<usize>
+The file offset of the optional header's checksum field;
+.B None
+when the file has no optional header or one too short to hold it.
+.TP
+.B verify_checksum() -> Result<ChecksumCheck, str>
+The file's stored checksum beside the one its bytes add up to, as the
+function
+.B verify_checksum
+gives them.
+.TP
 .B to_image_def() -> ImageDef
 An editable copy of the file.
 .SH IMAGEDEF METHODS
@@ -382,6 +419,37 @@ with
 .IR data .
 They must fit inside the data of the section holding
 .IR rva .
+.TP
+.B append_section_data(section_name: str, data: bytes) -> Result<u32, str>
+Append
+.I data
+to the section named
+.I section_name
+and return the RVA of the appended bytes. Every section keeps its RVA, so a
+section can grow only up to the RVA of the section after it (the last
+section can always grow). An error, with the image unchanged, when no
+section has that name or the section would grow into the next one.
+.TP
+.B align_section_data(section_name: str, alignment: usize) -> Result<u32, str>
+Pad the section's data with zeros to a multiple of
+.IR alignment ,
+a power of two, so that the next
+.B append_section_data
+lands on that boundary within the section. Returns the RVA that append
+would get.
+.TP
+.B replace_section_data(section_name: str, data: bytes) -> Result<(), str>
+Make
+.I data
+the whole contents of the section; a shorter replacement shrinks it. Data
+directories and other references into the section are not adjusted. An
+error, with the image unchanged, when no section has that name or
+.I data
+does not fit before the next section.
+.TP
+.B checksum_offset() -> usize
+The file offset the optional header's checksum field has in the written
+image.
 .TP
 .B exports() -> Result<Option<ExportTableDataDirectory>, str>
 The export table, or
@@ -639,6 +707,25 @@ fn main() -> Result<(), str> {
     let rva = image.add_section(".hook", flags, b"\\xc3");
     image.strip_certificate();
     fs::write_bytes("game_patched.dll", image.write()?);
+    Ok(())
+}
+.fi
+.RE
+.PP
+Append to a section of a DLL, then give the written file a valid checksum:
+.PP
+.RS
+.nf
+use std::fs;
+use std::re::pe;
+
+fn main() -> Result<(), str> {
+    let image = pe::ImageDef::open("game.dll")?;
+    image.align_section_data(".rdata", 8)?;
+    let rva = image.append_section_data(".rdata", b"extra data")?;
+    let patched = image.write()?;
+    pe::update_checksum(patched)?;
+    fs::write_bytes("game_patched.dll", patched);
     Ok(())
 }
 .fi

@@ -6,6 +6,7 @@ mod any;
 mod elf;
 mod pe;
 mod pe_build;
+mod pe_edit;
 mod pe_tables;
 
 use facet::{Facet, Shape};

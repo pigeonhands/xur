@@ -408,3 +408,75 @@ fn main() -> Result<()> {
         "[\"MEM_READ\"]\n[\"MEM_EXECUTE\"]\n[\"EXECUTABLE_IMAGE\"]\n"
     );
 }
+
+#[test]
+fn a_sections_data_is_edited_by_the_sections_name() {
+    let printed = output(
+        r#"use std::io;
+use std::re::pe;
+use std::re::pe::{ImageFileMachine, SectionFlags};
+fn main() -> Result<()> {
+    let dll = pe::ImageDef::new_dll(ImageFileMachine::Amd64);
+    let data = SectionFlags::CNT_INITIALIZED_DATA | SectionFlags::MEM_READ;
+    let first = dll.add_section(".data", data, b"abc");
+    let second = dll.add_section(".rdata", data, b"constant");
+    io::println("{}", dll.align_section_data(".data", 8)? - first);
+    io::println("{}", dll.append_section_data(".data", b"appended")? - first);
+    dll.replace_section_data(".rdata", b"new")?;
+
+    // A section cannot grow into the next one, and nothing changes then.
+    io::println("{}", dll.append_section_data(".data", std::bytes::zeroed(dll.section_alignment())).is_err());
+    io::println("{}", dll.replace_section_data(".data", std::bytes::zeroed(dll.section_alignment() + 1)).is_err());
+    io::println("{}", dll.align_section_data(".data", 3).is_err());
+    io::println("{}", dll.append_section_data(".nope", b"x").is_err());
+    io::println("{}", dll.section(".data").unwrap().data.len());
+
+    let file = pe::PEFile::parse(dll.write()?)?;
+    io::println("{}", file.data_at_rva(first).unwrap().slice(0, 16)?);
+    io::println("{} {}", file.section(".rdata").unwrap().row.virtual_address == second, file.section(".rdata").unwrap().row.virtual_size);
+    io::println("{}", file.data_at_rva(second).unwrap().slice(0, 3)?);
+    Ok(())
+}"#,
+    );
+    assert_eq!(
+        printed,
+        "8\n8\ntrue\ntrue\ntrue\ntrue\n16\n\
+         b\"abc\\x00\\x00\\x00\\x00\\x00appended\"\ntrue 3\nb\"new\"\n"
+    );
+}
+
+#[test]
+fn an_images_checksum_is_located_verified_and_updated() {
+    let printed = output(
+        r#"use std::io;
+use std::re::pe;
+use std::re::pe::{ImageFileMachine, SectionFlags};
+fn main() -> Result<()> {
+    let dll = pe::ImageDef::new_dll(ImageFileMachine::Amd64);
+    dll.add_section(".data", SectionFlags::CNT_INITIALIZED_DATA | SectionFlags::MEM_READ, b"an odd number of bytes!");
+    let image = dll.write()?;
+
+    let unset = pe::PEFile::parse(image)?;
+    let offset = pe::checksum_offset(image)?;
+    io::println("{} {}", offset == dll.checksum_offset(), unset.checksum_offset() == Some(offset));
+    let before = pe::verify_checksum(image)?;
+    io::println("{} {} {}", before.stored, before.computed == unset.checksum(), before.is_valid());
+
+    // The bytes are changed in place.
+    let written = pe::update_checksum(image)?;
+    io::println("{} {}", written == before.computed, image[offset] == written & 0xff);
+    let after = pe::verify_checksum(image)?;
+    io::println("{} {}", after.is_valid(), after.stored == written);
+    let file = pe::PEFile::parse(image)?;
+    let check = file.verify_checksum()?;
+    io::println("{} {}", check.is_valid(), check.computed == pe::checksum(image, offset));
+
+    io::println("{} {}", pe::checksum_offset(b"MZ").is_err(), pe::update_checksum(b"not an image").is_err());
+    Ok(())
+}"#,
+    );
+    assert_eq!(
+        printed,
+        "true true\n0 true false\ntrue true\ntrue true\ntrue true\ntrue true\n"
+    );
+}

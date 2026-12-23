@@ -1,12 +1,11 @@
 //! What a PE file's data directories point at, beyond the tables `pe.rs`
 //! reads: TLS, debug records, load config, unwind information and COFF
-//! symbols; and the PE checksum.
+//! symbols.
 
 use facet::Facet;
 use pewter::PEFile;
 use pewter::elf::ElfMachine;
 use pewter::pe::coff::ImageFileMachine;
-use pewter::pe::file::definition::pe_checksum;
 use pewter::pe::sections::SectionTableRow;
 use pewter::pe::sections::base_relocation::BaseRelocationType;
 use pewter::pe::sections::certificate::{CertificateRevision, CertificateType};
@@ -67,12 +66,6 @@ impl ScriptDebugEntry {
             data: &self.data,
         }
     }
-}
-
-/// Where the checksum field is in a PE file whose optional header follows
-/// the COFF header at `e_lfanew`: 64 bytes into the optional header.
-fn checksum_offset(file: &PEFile<'_>) -> usize {
-    file.dos_header.e_lfanew as usize + 4 + 20 + 64
 }
 
 /// Methods of `pe::PEFile` and the functions of `std::re::pe` for the
@@ -151,20 +144,7 @@ pub(super) fn register(pe: &mut ModuleBuilder<'_>) {
         // The file data mapped from `rva` to the end of its section.
         .named_method("data_at_rva", &["rva"], |f: &PEFile<'static>, rva: u32| {
             f.sections.find_rva_data(rva as usize).map(<[u8]>::to_vec)
-        })
-        // The checksum the file's bytes give, for comparing with the
-        // header's `check_sum`.
-        .method("checksum", |f: &PEFile<'static>| -> u32 {
-            pe_checksum(f.file_bytes(), checksum_offset(f))
         });
-
-    // The PE checksum of `data`, skipping the 4-byte checksum field at
-    // `checksum_offset`.
-    pe.named_function(
-        "checksum",
-        &["data", "checksum_offset"],
-        |data: Vec<u8>, checksum_offset: usize| pe_checksum(&data, checksum_offset),
-    );
 }
 
 /// Methods of the types the shape walk registers.
