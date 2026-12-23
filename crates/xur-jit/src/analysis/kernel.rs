@@ -109,8 +109,8 @@ pub(crate) fn direct_callees(function: &Function) -> Vec<u32> {
 pub(super) fn inst_supported(kind: &InstKind) -> bool {
     match kind {
         // Int, float, bool and (dead) unit literals, plus string and bytes
-        // literals (owned heap `Value`s: a string interned to a `Symbol`, a
-        // bytes literal emitted as immediate stores into a stack buffer).
+        // literals (owned heap `Value`s the VM builds from the literal where
+        // it is in the function).
         // Not `Constant::UInt`: a function using a literal above `i64::MAX`
         // is interpreted.
         InstKind::Const {

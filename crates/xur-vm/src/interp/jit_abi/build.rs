@@ -185,17 +185,21 @@ pub(super) extern "C" fn build_typed_list(
     })
 }
 
-/// Builds an owned `Value::str` from an interned `Symbol` id into owned-heap
-/// spill slot `*slot`, setting bit `bit` of `*mask`.
-pub(super) extern "C" fn new_str(slot: *mut u8, mask: *mut u64, bit: u32, sym: u32) {
-    let s = xur_span::Symbol::from_u32(sym).as_str();
+/// Builds the value of a string literal into owned-heap spill slot `*slot`,
+/// setting bit `bit` of `*mask`: it shares the literal's text, as the
+/// interpreter's does. `literal` points at the literal's `Arc<str>`.
+pub(super) extern "C" fn new_str(slot: *mut u8, mask: *mut u64, bit: u32, literal: *const u8) {
+    // SAFETY: `literal` is the `Arc<str>` of a string constant in the
+    // function being run, which the JIT keeps alive as long as its code.
+    let text = unsafe { &*(literal as *const Arc<str>) };
     // SAFETY: the JIT passes an owned slot + its mask (see the `Const::Str` lowering).
-    unsafe { jit_store_slot(slot, mask, bit, Value::str(s)) };
+    unsafe { jit_store_slot(slot, mask, bit, Value::str_shared(Arc::clone(text))) };
 }
 
-/// Builds an owned `Value::bytes` by copying `len` bytes from `*src` (a stack
-/// buffer the JIT filled with the literal's bytes) into owned-heap spill slot
-/// `*slot`, setting bit `bit` of `*mask`.
+/// Builds an owned `Value::bytes` by copying `len` bytes from `*src` (the
+/// bytes of the literal) into owned-heap spill slot `*slot`, setting bit
+/// `bit` of `*mask`. Each evaluation makes a new buffer, so changing one
+/// doesn't change the literal.
 pub(super) extern "C" fn new_bytes(
     slot: *mut u8,
     mask: *mut u64,
@@ -203,7 +207,8 @@ pub(super) extern "C" fn new_bytes(
     src: *const u8,
     len: u32,
 ) {
-    // SAFETY: `src` points at `len` valid bytes (the JIT's stack buffer).
+    // SAFETY: `src` points at the `len` bytes of a bytes constant in the
+    // function being run, which the JIT keeps alive as long as its code.
     let bytes = unsafe { std::slice::from_raw_parts(src, len as usize) }.to_vec();
     // SAFETY: the JIT passes an owned slot + its mask (see `Const::Bytes`).
     unsafe { jit_store_slot(slot, mask, bit, Value::bytes(bytes)) };

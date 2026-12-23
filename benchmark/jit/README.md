@@ -190,10 +190,10 @@ bounds into the spill area, and the existing index path slices it. Open-ended
 an out-of-range slice raises exactly as the interpreter does. It is
 allocation-bound (`slice` ~1.1×).
 
-**`bytes` literals** compile too: unlike a string literal (interned to a global
-symbol), a `b"..."` literal's bytes are emitted as immediate stores into a stack
-buffer the VM copies into an owned `bytes` value — so no pointer into the
-bytecode's storage is held.
+**`bytes` literals** compile too: each evaluation of a `b"..."` literal has the
+VM copy the literal's bytes, where the program holds them, into a new `bytes`
+value (so changing one never changes the literal). A string literal's value
+shares the text the program holds, as when interpreted.
 
 **Closures** compile as well. A `|..| ..` literal is built natively: its
 captures are marshalled as trampoline cells and the VM constructs an owned

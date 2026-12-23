@@ -59,48 +59,39 @@ pub(super) fn translate_inst(
         }
         InstKind::Const { dst, value } => match value {
             // A string literal is an owned heap value: build it into this
-            // register's spill slot (interned to a `Symbol`, so its bytes are
-            // `'static` — the bytecode's `Arc<str>` may not outlive the code).
-            Constant::Str(s) => {
+            // register's spill slot, sharing the literal's text. The helper
+            // is handed the `Arc<str>` where it is in the function, which is
+            // kept alive as long as this code (see `InnerCtx::owner`).
+            Constant::Str(literal) => {
                 let heap = ctx
                     .heap
                     .expect("a Str const implies an owned-heap spill area");
                 let bit = heap.slots[dst.0 as usize].expect("a Str const dst is an owned slot");
                 let slot_ptr = b.use_var(vars[dst.0 as usize]);
-                let sym_v = b
+                let literal_v = b
                     .ins()
-                    .iconst(types::I32, Symbol::intern(s).as_u32() as i64);
+                    .iconst(ctx.ptr_ty, std::ptr::from_ref(literal) as i64);
                 let bit_v = b.ins().iconst(types::I32, bit as i64);
                 b.ins().call(
                     ctx.helper(Helper::NewStr),
-                    &[slot_ptr, heap.mask, bit_v, sym_v],
+                    &[slot_ptr, heap.mask, bit_v, literal_v],
                 );
             }
-            // A bytes literal is an owned heap value. Its bytes are compile-time
-            // constants, so emit them as immediate stores into a stack buffer and
-            // have the VM copy them out — no pointer into the bytecode's `Arc`
-            // (which may not outlive the code), no rodata data object.
+            // A bytes literal is an owned heap value, a new buffer for each
+            // evaluation: the VM copies it from the literal's bytes, where
+            // they are in the function kept alive with this code.
             Constant::Bytes(bytes) => {
                 let heap = ctx
                     .heap
                     .expect("a Bytes const implies an owned-heap spill area");
                 let bit = heap.slots[dst.0 as usize].expect("a Bytes const dst is an owned slot");
                 let slot_ptr = b.use_var(vars[dst.0 as usize]);
-                let buf = b.create_sized_stack_slot(StackSlotData::new(
-                    StackSlotKind::ExplicitSlot,
-                    bytes.len().max(1) as u32,
-                    0,
-                ));
-                for (i, &byte) in bytes.iter().enumerate() {
-                    let v = b.ins().iconst(types::I8, byte as i64);
-                    b.ins().stack_store(ctx.ptr_ty, v, buf, i as i32);
-                }
-                let buf_ptr = b.ins().stack_addr(ctx.ptr_ty, buf, 0);
+                let bytes_ptr = b.ins().iconst(ctx.ptr_ty, bytes.as_ptr() as i64);
                 let bit_v = b.ins().iconst(types::I32, bit as i64);
                 let len_v = b.ins().iconst(types::I32, bytes.len() as i64);
                 b.ins().call(
                     ctx.helper(Helper::NewBytes),
-                    &[slot_ptr, heap.mask, bit_v, buf_ptr, len_v],
+                    &[slot_ptr, heap.mask, bit_v, bytes_ptr, len_v],
                 );
             }
             // A scalar literal in a heap register: build the `Value` the

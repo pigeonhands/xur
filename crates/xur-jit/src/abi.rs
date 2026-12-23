@@ -231,15 +231,16 @@ pub enum Helper {
     /// `(interp, sym, base, val_args, val_kinds, slot, mask, bit, field_slot, out)`.
     #[strum(serialize = "xur_jit_set_field")]
     SetField,
-    /// Builds an owned `Value::str` from an interned `Symbol` id into spill slot
-    /// `*slot` (dropping any live prior value) and sets bit `bit` of `*mask`.
-    /// `(slot, mask, bit, sym)`.
+    /// Builds the value of a string literal into spill slot `*slot` (dropping
+    /// any live prior value) and sets bit `bit` of `*mask`. `literal` points
+    /// at the `Arc<str>` of the literal in the function being run, which the
+    /// value shares. `(slot, mask, bit, literal)`.
     #[strum(serialize = "xur_jit_new_str")]
     NewStr,
-    /// Builds an owned `Value::bytes` by copying `len` bytes from `*src` (a stack
-    /// buffer the JIT fills with the literal's immediate bytes, so no program
-    /// `Arc` is borrowed) into spill slot `*slot` (dropping any live prior value)
-    /// and sets bit `bit` of `*mask`. `(slot, mask, bit, src, len)`.
+    /// Builds an owned `Value::bytes` by copying `len` bytes from `*src` (the
+    /// bytes of the literal in the function being run) into spill slot
+    /// `*slot` (dropping any live prior value) and sets bit `bit` of `*mask`.
+    /// `(slot, mask, bit, src, len)`.
     #[strum(serialize = "xur_jit_new_bytes")]
     NewBytes,
     /// Builds an owned scalar `Value` from a literal whose register is a heap
@@ -461,7 +462,7 @@ impl Helper {
             Helper::BuildCollection => &[Ptr, I32, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::BuildTypedList => &[Ptr, Ptr, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::SetField => &[Ptr, I32, Ptr, Ptr, Ptr, Ptr, Ptr, I32, Ptr, Ptr],
-            Helper::NewStr => &[Ptr, Ptr, I32, I32],
+            Helper::NewStr => &[Ptr, Ptr, I32, Ptr],
             Helper::NewBytes => &[Ptr, Ptr, I32, Ptr, I32],
             Helper::NewScalar => &[Ptr, Ptr, I32, I32, I64],
             Helper::Closure => &[Ptr, I32, Ptr, Ptr, I32, Ptr, Ptr, I32],

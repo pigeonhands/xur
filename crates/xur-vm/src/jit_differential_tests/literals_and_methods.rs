@@ -439,3 +439,62 @@ differential!(
     fn total(counts: map, extra: i64) -> i64 { let n = counts.len(); n * 5 + extra }
     fn main() { std::io::println("{}", total(#{ "a": 1, "b": 2 }, 2)); }"#
 );
+
+// ---- literals built from the function's own constants ----------------------
+
+differential!(
+    each_evaluation_of_a_bytes_literal_is_a_new_buffer,
+    ["fill"],
+    "b\"\\t\\x02\\x03\" b\"\\x01\\x02\\x03\" 0 70\n",
+    r#"
+    #[jit(always)]
+    fn fill(n: i64) -> str {
+        let seen = [];
+        let i = 0;
+        while i < n {
+            let block = b"\x01\x02\x03";
+            if i == 0 { block[0] = 9; }
+            seen.push(block);
+            i = i + 1;
+        }
+        let empty = b"";
+        let long = b"0123456789012345678901234567890123456789012345678901234567890123456789";
+        std::fmt::format("{} {} {} {}", seen[0], seen[1], empty.len(), long.len())
+    }
+    fn main() { std::io::println("{}", fill(2)); }"#
+);
+
+differential!(
+    a_string_literal_keeps_its_text_whatever_is_done_with_its_value,
+    ["grow"],
+    "ab! ab!  2\n",
+    r#"
+    #[jit(always)]
+    fn grow(n: i64) -> str {
+        let out = "";
+        let i = 0;
+        while i < n {
+            let word = "ab";
+            word = word + "!";
+            out = out + word + " ";
+            i = i + 1;
+        }
+        let empty = "";
+        out + empty + " " + std::fmt::format("{}", "é!".len())
+    }
+    fn main() { std::io::println("{}", grow(2)); }"#
+);
+
+differential!(
+    a_hot_closure_with_literals_keeps_them_after_its_maker_returned,
+    [],
+    "300 x-0|x-1|x-2\n",
+    r#"
+    fn labeller() -> fn(i64) -> str { |i| "x-" + std::fmt::format("{}", i) + b"|".len().to_string().slice(0, 0) }
+    fn main() {
+        let label = labeller();
+        let total = 0;
+        for i in 0..300 { total = total + label(i).len() - label(i).len() + 1; }
+        std::io::println("{} {}|{}|{}", total, label(0), label(1), label(2));
+    }"#
+);
