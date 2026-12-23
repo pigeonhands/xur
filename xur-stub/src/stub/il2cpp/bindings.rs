@@ -198,28 +198,15 @@ fn register_game_object(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
     });
 }
 
-/// Projects a transform's world position to overlay points, or `None` when it is
-/// behind the camera or anything along the way fails. Fetches the main camera
-/// itself, flips Unity's bottom-left screen origin to egui's top-left, and
-/// divides by the overlay scale so the result is in the same points the overlay
-/// `Canvas` draws in.
+/// Where a transform is on the overlay, seen by the main camera; `None` when
+/// it is behind the camera or anything along the way fails.
 fn world_to_overlay(transform: rt::Object) -> Option<ScreenPos> {
     started::runtime().ok()?;
     let camera = unity::Camera::main().ok().flatten()?;
-    let world = unity::Transform(transform).position().ok()?;
-    let screen = camera.world_to_screen_point(world).ok()?;
-    if screen.z <= 0.0 {
-        // Behind the camera: there is no on-screen point.
-        return None;
-    }
-    // Without the egui overlay nothing scales the points: they are pixels.
-    #[cfg(feature = "egui")]
-    let scale = unity::egui::ui_scale() as f64;
-    #[cfg(not(feature = "egui"))]
-    let scale = 1.0;
-    let height = camera.pixel_height().ok()? as f64;
+    let position = unity::Transform(transform).position().ok()?;
+    let point = camera.world_to_overlay(position).ok().flatten()?;
     Some(ScreenPos {
-        x: screen.x as f64 / scale,
-        y: (height - screen.y as f64) / scale,
+        x: point.x.into(),
+        y: point.y.into(),
     })
 }

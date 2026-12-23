@@ -99,6 +99,7 @@ Write
 .I value
 to this instance field on
 .IR object .
+A constant can't be written.
 .TP
 .B read_static() -> any
 Read this static field's value.
@@ -125,8 +126,37 @@ Call the method through
 .I object
 is the instance, or
 .B null()
-(or left out) for a static method. The remaining arguments are boxed and
-passed to the method; the result is unboxed by the return type.
+(or left out) for a static method; an instance method called without one is
+an error. For a method of a value type
+.I object
+is the value in its box (see
+.BR new_object() ).
+.IP
+Each remaining argument has to be of its parameter's kind: an
+.B Object
+for a reference type, a bool or an integer for
+.BR bool ,
+an integer (wrapped to the type's width) or a bool for an integer type,
+.B char
+or an enum, a float or an integer for
+.BR float " and " double ,
+and for a struct an integer: the struct's first 64 bits, with zeros in the
+rest of a larger one. So 0 is the default value of any struct. A
+.BR ref ", " out " or " in
+parameter takes a value in the same way, and what the method leaves there is
+not given back.
+.IP
+The result is an
+.BR Object ,
+a bool, an integer or a float by the return type. A struct is an integer, its
+first 32 bits; a
+.B Nullable<T>
+is its value in that way, or
+.B null()
+when it has none, and so is a void method's result. An exception the method
+throws raises in the script. So does a method that returns a
+.BR ref ,
+which can't be invoked.
 .TP
 .B invoke_on_main(object?: Object, ...args?: any) -> any
 Like

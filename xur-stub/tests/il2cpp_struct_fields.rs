@@ -29,10 +29,8 @@ const OTHER_EXPORTS: &[&str] = &[
     "il2cpp_class_get_namespace",
     "il2cpp_class_get_parent",
     "il2cpp_class_is_subclass_of",
-    "il2cpp_class_from_type",
     "il2cpp_class_get_element_class",
     "il2cpp_class_get_method_from_name",
-    "il2cpp_class_get_fields",
     "il2cpp_method_get_class",
     "il2cpp_method_get_name",
     "il2cpp_method_get_token",
@@ -45,7 +43,6 @@ const OTHER_EXPORTS: &[&str] = &[
     "il2cpp_method_get_param_name",
     "il2cpp_method_get_return_type",
     "il2cpp_method_is_instance",
-    "il2cpp_type_is_byref",
     "il2cpp_type_get_name",
     "il2cpp_class_get_methods",
     "il2cpp_runtime_invoke",
@@ -140,7 +137,10 @@ const char *il2cpp_field_get_name(Field *field) { return field->name; }
 void *il2cpp_field_get_type(Field *field) { return &field->type; }
 int il2cpp_field_get_flags(Field *field) { return field->is_static ? STATIC : 0; }
 size_t il2cpp_field_get_offset(Field *field) { return HEADER + field->index * SLOT + BEFORE; }
+_Bool il2cpp_type_is_byref(Type *type) { return 0; }
 int il2cpp_type_get_type(Type *type) { return type->element; }
+void *il2cpp_class_from_type(Type *type) { return type; }
+void *il2cpp_class_get_fields(Type *class, void **iterator) { return 0; }
 void *il2cpp_type_get_class_or_element_class(Type *type) { return type; }
 _Bool il2cpp_class_is_valuetype(Type *class) { return 1; }
 _Bool il2cpp_class_is_enum(Type *class) { return 0; }

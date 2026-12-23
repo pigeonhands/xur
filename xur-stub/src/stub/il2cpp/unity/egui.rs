@@ -28,18 +28,15 @@ fn init_early() {
     if INITIALISED.swap(true, Ordering::SeqCst) {
         return;
     }
-    hao_il2cpp_unity::on_init(move |il2cpp| {
-        let quit_result = il2cpp
-            .class("UnityEngine.CoreModule", "UnityEngine", "Application")
-            .and_then(|app| app.method("Quit", 1));
-        if let Ok(quit) = quit_result {
-            let _ = quit.hook(
-                move |exit_code: i32, original: hao_il2cpp_runtime::Original<_, ()>| {
-                    hao_il2cpp_unity::shutdown();
-                    BRIDGE.shut_down();
-                    original.call((exit_code,));
-                },
-            );
+    hao_il2cpp_unity::on_init(move |_il2cpp| {
+        let watched = hao_il2cpp_unity::on_quit(|_exit_code| {
+            hao_il2cpp_unity::shutdown();
+            BRIDGE.shut_down();
+        });
+        if let Err(error) = watched {
+            crate::log_error(format_args!(
+                "egui: the overlay is not shut down when the game quits: {error}"
+            ));
         }
 
         // Unity draws on its main thread, so while that thread waits for the
@@ -172,32 +169,14 @@ fn run_frames(draw: &XurFn<fn(EguiCtx)>) -> RunResult<()> {
         })
 }
 
-/// The Unity key `name` names, in any letter case.
+/// The Unity key `name` names, in any letter case: by a short name most keys
+/// of a trainer have, or the one Unity gives it.
 fn parse_keycode(name: &str) -> Option<KeyCode> {
-    const KEYS: &[(&str, KeyCode)] = &[
-        ("f1", KeyCode::F1),
-        ("f2", KeyCode::F2),
-        ("f3", KeyCode::F3),
-        ("f4", KeyCode::F4),
-        ("f5", KeyCode::F5),
-        ("f6", KeyCode::F6),
-        ("escape", KeyCode::ESCAPE),
+    const SHORT_NAMES: &[(&str, KeyCode)] = &[
         ("esc", KeyCode::ESCAPE),
-        ("space", KeyCode::SPACE),
-        ("tab", KeyCode::TAB),
-        ("return", KeyCode::RETURN),
         ("enter", KeyCode::RETURN),
-        ("backspace", KeyCode::BACKSPACE),
-        ("insert", KeyCode::INSERT),
         ("ins", KeyCode::INSERT),
-        ("delete", KeyCode::DELETE),
         ("del", KeyCode::DELETE),
-        ("home", KeyCode::HOME),
-        ("end", KeyCode::END),
-        ("left", KeyCode::LEFT),
-        ("right", KeyCode::RIGHT),
-        ("up", KeyCode::UP),
-        ("down", KeyCode::DOWN),
         ("lshift", KeyCode::LEFT_SHIFT),
         ("rshift", KeyCode::RIGHT_SHIFT),
         ("lctrl", KeyCode::LEFT_CONTROL),
@@ -205,15 +184,53 @@ fn parse_keycode(name: &str) -> Option<KeyCode> {
         ("lalt", KeyCode::LEFT_ALT),
         ("ralt", KeyCode::RIGHT_ALT),
     ];
-    KEYS.iter()
-        .find(|(known, _)| known.eq_ignore_ascii_case(name))
-        .map(|(_, code)| *code)
+    SHORT_NAMES
+        .iter()
+        .find(|(short, _)| short.eq_ignore_ascii_case(name))
+        .map(|&(_, code)| code)
+        .or_else(|| KeyCode::from_name(name))
 }
 
-#[cfg(all(test, feature = "overlay"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_key_has_its_short_name_and_the_one_unity_gives_it() {
+        for (name, key) in [
+            ("f1", KeyCode::F1),
+            ("F6", KeyCode::F6),
+            ("esc", KeyCode::ESCAPE),
+            ("escape", KeyCode::ESCAPE),
+            ("space", KeyCode::SPACE),
+            ("tab", KeyCode::TAB),
+            ("enter", KeyCode::RETURN),
+            ("return", KeyCode::RETURN),
+            ("backspace", KeyCode::BACKSPACE),
+            ("ins", KeyCode::INSERT),
+            ("insert", KeyCode::INSERT),
+            ("del", KeyCode::DELETE),
+            ("delete", KeyCode::DELETE),
+            ("home", KeyCode::HOME),
+            ("end", KeyCode::END),
+            ("left", KeyCode::LEFT),
+            ("right", KeyCode::RIGHT),
+            ("up", KeyCode::UP),
+            ("down", KeyCode::DOWN),
+            ("LShift", KeyCode::LEFT_SHIFT),
+            ("rshift", KeyCode::RIGHT_SHIFT),
+            ("lctrl", KeyCode::LEFT_CONTROL),
+            ("rctrl", KeyCode::RIGHT_CONTROL),
+            ("lalt", KeyCode::LEFT_ALT),
+            ("ralt", KeyCode::RIGHT_ALT),
+            ("LeftShift", KeyCode::LEFT_SHIFT),
+        ] {
+            assert_eq!(parse_keycode(name), Some(key), "{name}");
+        }
+        assert_eq!(parse_keycode("no such key"), None);
+    }
+
+    #[cfg(feature = "overlay")]
     #[test]
     fn a_panel_has_the_look_of_the_overlay() {
         let ctx = Context::default();

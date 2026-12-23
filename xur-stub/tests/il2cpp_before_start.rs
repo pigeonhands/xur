@@ -98,6 +98,7 @@ const RUNTIME: &str = r#"
 #include <unistd.h>
 
 static volatile int core_library, returned;
+static __thread void *attached;
 static void started(const char *name) {
     if (!returned) {
         fprintf(stderr, "%s before the runtime started\n", name);
@@ -119,10 +120,10 @@ void *il2cpp_domain_get(void) { started("il2cpp_domain_get"); return (void *)&co
 void *il2cpp_thread_attach(void *domain) {
     started("il2cpp_thread_attach");
     fprintf(stderr, "a thread was attached\n");
-    return domain;
+    return attached = domain;
 }
-void *il2cpp_thread_current(void) { return 0; }
-void il2cpp_thread_detach(void *thread) { (void)thread; }
+void *il2cpp_thread_current(void) { return attached; }
+void il2cpp_thread_detach(void *thread) { (void)thread; attached = 0; }
 "#;
 
 /// The stub's shared library, in the build's profile directory: the nearest
