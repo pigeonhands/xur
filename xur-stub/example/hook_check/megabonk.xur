@@ -42,9 +42,13 @@
 use std::cell;
 use std::fmt;
 use std::mem;
+use std::thread;
 use std::time;
 use std::stub::il2cpp;
 
+use std::stub::il2cpp::unity::egui;
+
+use ::panel;
 use ::report::{self, expect, first};
 
 fn game_class(rt: il2cpp::Runtime, name: str) -> Result<il2cpp::Class> {
@@ -230,8 +234,21 @@ fn on_main(case: fn() -> Result<str>) -> Result<str> {
     il2cpp::dispatch_call(case)
 }
 
+fn ctor() {
+    // The overlay's render hooks go in before the game's runtime starts.
+    if report::overlay_is_wanted() { egui::init(); }
+}
+
 fn stub_main() {
     let checks = report::start("megabonk");
+    // The status panel, on the overlay's own draw loop.
+    if report::overlay_is_wanted() {
+        let status = panel::new(checks);
+        thread::spawn(|| { egui::run(|ctx| status.draw(ctx)); });
+        status.watch(|| egui::frame_count());
+    } else {
+        panel::left_out();
+    }
     let by_itself = "runs by itself at the main menu";
     checks.wait("01_instance_int_passthrough", by_itself);
     checks.wait("02_float_argument", by_itself);
@@ -334,6 +351,7 @@ fn stub_main() {
                 let stage = cell::new("calling");
                 il2cpp::dispatch(|| { decrypt.invoke(il2cpp::null(), garbage); stage.set("returned"); });
                 time::sleep(time::from_secs(2));
+                checks.running(case);
                 if !checks.is_waiting(case) {
                     // Left out.
                 } else if stage.get() == "returned" {

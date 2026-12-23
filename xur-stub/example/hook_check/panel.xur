@@ -1,0 +1,123 @@
+// Hook check: the status panel a game script shows on the game's overlay.
+//
+// One small window in the top-left corner, titled `hook_check <game>`: the
+// counts and the seconds since the script started, a row per case, and the
+// log's path. It shows what report.xur holds and nothing else: every frame
+// it takes one copy of the cases and draws that. The log remains the record;
+// the panel is for seeing the checks move while playing.
+//
+// A script draws it from its overlay's own draw loop:
+//
+//     let status = panel::new(checks);
+//     thread::spawn(|| { egui::run(|ctx| status.draw(ctx)); });
+//     status.watch(|| egui::frame_count());
+//
+// The draw loop runs on a thread of the script's, never in a hook. It holds
+// no lock while it draws: `snapshot` copies the cases out of their cell, and
+// a hook that reports meanwhile writes the cell without waiting for the
+// frame. The render thread waits for a frame's drawing only for a bounded
+// time, so a slow or stuck script cannot stop the game's frames.
+//
+// The panel can't fail a check. `watch` says in the log, once, whether the
+// overlay is drawing; when it is not (no frame came through a renderer the
+// overlay hooks, or the draw loop never started) the line is
+//
+//     overlay: unavailable (<reason>)
+//
+// and the checks go on with the log alone.
+
+use std::cell;
+use std::fmt;
+use std::gui;
+use std::thread;
+use std::time;
+
+use ::report;
+
+pub struct Panel {
+    checks: report::Checks
+    // Frames drawn so far: the heartbeat, and how `watch` knows it draws.
+    frames: cell::Cell<i64>
+}
+
+pub fn new(checks: report::Checks) -> Panel {
+    Panel { checks: checks, frames: cell::new(0) }
+}
+
+// Logs that the overlay is left out because the player asked.
+pub fn left_out() {
+    report::say("overlay: unavailable (HOOK_CHECK_NO_OVERLAY is set)");
+}
+
+fn count(cases: [report::Case], state: str) -> i64 {
+    cases.filter(|case| case.state == state).len()
+}
+
+// One case: a coloured marker, its name, and what it waits for or reported.
+fn row(ui: gui::Ui, case: report::Case) {
+    let text = if case.note == "" {
+        fmt::format("{}  {}", case.state, case.name)
+    } else {
+        fmt::format("{}  {}: {}", case.state, case.name, case.note)
+    };
+    if case.state == "PASS" {
+        ui.colored_label(61, 220, 132, text);
+    } else if case.state == "FAIL" {
+        ui.colored_label(248, 81, 73, text);
+    } else if case.state == "RUN" {
+        ui.colored_label(88, 166, 255, fmt::format("RUNNING  {}", case.name));
+    } else if case.state == "WAIT" {
+        ui.colored_label(227, 179, 65, text);
+    } else {
+        ui.colored_label(125, 133, 144, text);
+    }
+}
+
+impl Panel {
+    // Draws the panel for one frame.
+    pub fn draw(self, ctx: gui::Ctx) {
+        let frame = self.frames.get() + 1;
+        self.frames.set(frame);
+        let cases = self.checks.snapshot();
+        let waiting = count(cases, "WAIT") + count(cases, "RUN");
+        let spinner = ["|", "/", "-", "\\"];
+        let window = gui::Window::new(fmt::format("hook_check {}", self.checks.name))
+            .anchor(gui::Anchor::TopLeft, 8.0, 8.0)
+            .resizable(false)
+            .collapsible(false)
+            .movable(false);
+        ctx.show(window, |ui| {
+            ui.label(fmt::format("{} passed  {} failed  {} skipped  {} waiting   {} s   {} frame {}",
+                count(cases, "PASS"), count(cases, "FAIL"), count(cases, "SKIP"), waiting,
+                self.checks.elapsed_secs(), spinner[frame % 4], frame));
+            ui.separator();
+            for case in cases {
+                row(ui, case);
+            }
+            ui.separator();
+            ui.small(fmt::format("log: {}", self.checks.log_path()));
+            if waiting == 0 {
+                ui.colored_label(61, 220, 132, "DONE");
+            }
+        });
+    }
+
+    // Logs once whether the panel is being drawn. `frames_presented` is the
+    // overlay's own count of the frames its render hook has seen.
+    pub fn watch(self, frames_presented: fn() -> i64) {
+        thread::spawn(|| {
+            let waited = 0;
+            while self.frames.get() == 0 && waited < 60 {
+                time::sleep(time::from_secs(1));
+                waited += 1;
+            }
+            if self.frames.get() > 0 {
+                report::say("overlay: drawing the status panel");
+            } else if frames_presented() == 0 {
+                report::say("overlay: unavailable (no frame came through a renderer the overlay hooks in 60 s)");
+            } else {
+                report::say("overlay: unavailable (the render hook sees frames, but the draw loop was given none in 60 s: see /tmp/xur-stub.log)");
+            }
+        });
+    }
+}

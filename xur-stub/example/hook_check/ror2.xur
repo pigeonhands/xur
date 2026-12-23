@@ -54,6 +54,9 @@ use std::stub::hooking;
 use std::stub::mono;
 use std::stub::mono::unity;
 
+use std::stub::overlay::egui;
+
+use ::panel;
 use ::report::{self, expect, first};
 
 fn assembly() -> str { "RoR2" }
@@ -304,8 +307,21 @@ fn judge_shake(shaken: Shaken) -> Result<str> {
        else { "the position is not three finite coordinates" })
 }
 
+fn ctor() {
+    // The overlay's render hooks go in before the game makes its renderer.
+    if report::overlay_is_wanted() { egui::init(); }
+}
+
 fn stub_main() {
     let checks = report::start("ror2");
+    // The status panel, on the overlay's own draw loop.
+    if report::overlay_is_wanted() {
+        let status = panel::new(checks);
+        thread::spawn(|| { egui::run(|ctx| status.draw(ctx)); });
+        status.watch(|| egui::frame_count());
+    } else {
+        panel::left_out();
+    }
     let by_itself = "runs by itself at the main menu";
     checks.wait("01_instance_int_passthrough", by_itself);
     checks.wait("02_float_argument", "start a run, lose some health and wait for it to regenerate (or pick up a healing item)");

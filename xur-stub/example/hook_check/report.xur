@@ -9,6 +9,8 @@
 //     FAIL <case>: <what went wrong>
 //     SKIP <case>: <why it can't run here>
 //
+// A case the script drives logs `RUN <case>` when it starts.
+//
 // `run_until_done` logs where things stand every ten seconds, naming what is
 // still waited for, and ends with
 //
@@ -30,7 +32,8 @@ use std::time;
 
 pub struct Case {
     name: str
-    // "WAIT", "PASS", "FAIL" or "SKIP".
+    // "WAIT", "RUN" (the script is in the case now), "PASS", "FAIL" or
+    // "SKIP".
     state: str
     // What the player does for a waiting case; what was reported otherwise.
     note: str
@@ -39,6 +42,7 @@ pub struct Case {
 pub struct Checks {
     name: str
     cases: cell::Cell<[Case]>
+    started: time::Instant
 }
 
 pub fn say(line: str) {
@@ -57,7 +61,7 @@ pub fn start(name: str) -> Checks {
         .with_max_level(log::Level::Info).init();
     say(fmt::format("==== hook_check {}: run started {} pid {} ====",
         name, datetime::now().iso(), proc::current_pid()));
-    Checks { name: name, cases: cell::new([]) }
+    Checks { name: name, cases: cell::new([]), started: time::now() }
 }
 
 // Whether the cases that make a hooked method throw are left out. Set
@@ -71,6 +75,16 @@ pub fn throws_are_left_out() -> bool {
 }
 
 pub fn left_out() -> str { "HOOK_CHECK_NO_THROW is set" }
+
+// Whether a game script shows its status panel on the game's overlay (see
+// panel.xur). Set HOOK_CHECK_NO_OVERLAY=1 to leave the overlay's render hooks
+// out of the run altogether.
+pub fn overlay_is_wanted() -> bool {
+    match env::get("HOOK_CHECK_NO_OVERLAY") {
+        Some(value) => value == "" || value == "0",
+        None => true,
+    }
+}
 
 // Why no script makes a method throw under a hook that calls the original
 // from inside its detour.
@@ -102,8 +116,28 @@ impl Checks {
 
     // Whether the case has not reported yet.
     pub fn is_waiting(self, name: str) -> bool {
-        self.cases.get().any(|case| case.name == name && case.state == "WAIT")
+        self.cases.get().any(|case| case.name == name && (case.state == "WAIT" || case.state == "RUN"))
     }
+
+    // Says the script is in the case now: if the game freezes or dies, the
+    // last `RUN` line names where.
+    pub fn running(self, name: str) {
+        if !self.cases.get().any(|case| case.name == name && case.state == "WAIT") { return; }
+        let cases = self.cases.get().map(|case| {
+            if case.name == name { Case { name: name, state: "RUN", note: case.note } } else { case }
+        });
+        self.cases.set(cases);
+        say(fmt::format("RUN {}", name));
+    }
+
+    // The cases as they stand, for something that shows them: one copy,
+    // taken at once.
+    pub fn snapshot(self) -> [Case] { self.cases.get() }
+
+    // Seconds since the script started.
+    pub fn elapsed_secs(self) -> i64 { self.started.elapsed().secs() }
+
+    pub fn log_path(self) -> str { log_path(self.name) }
 
     // The case's report. Only its first report counts: a hook that runs every
     // frame reports once.
@@ -144,6 +178,7 @@ impl Checks {
     // and the cases after it still run.
     pub fn run_case(self, name: str, seconds: i64, case: fn() -> Result<str>) {
         if !self.is_waiting(name) { return; }
+        self.running(name);
         thread::spawn(|| { self.result(name, case()); });
         let polls = 0;
         while self.is_waiting(name) && polls < seconds * 20 {
@@ -160,7 +195,7 @@ impl Checks {
     // Logs the counts so far and the cases still waited for; true once
     // every case has reported.
     pub fn summary(self) -> bool {
-        let waiting = self.cases.get().filter(|case| case.state == "WAIT");
+        let waiting = self.cases.get().filter(|case| case.state == "WAIT" || case.state == "RUN");
         if waiting.is_empty() {
             say(fmt::format("hook_check {}: {} passed, {} failed, {} skipped",
                 self.name, self.count("PASS"), self.count("FAIL"), self.count("SKIP")));
@@ -169,7 +204,7 @@ impl Checks {
         say(fmt::format("hook_check {}: so far {} passed, {} failed, {} skipped, {} waiting",
             self.name, self.count("PASS"), self.count("FAIL"), self.count("SKIP"), waiting.len()));
         for case in waiting {
-            say(fmt::format("WAIT {}: {}", case.name, case.note));
+            say(fmt::format("{} {}: {}", case.state, case.name, case.note));
         }
         false
     }

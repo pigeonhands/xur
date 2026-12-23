@@ -11,7 +11,8 @@ check one managed runtime inside a real game.
 | `ror2.xur` | Mono (Unity) | Risk of Rain 2, Windows build under Proton |
 | `megabonk.xur` | IL2CPP (Unity) | Megabonk, native Linux |
 
-`report.xur` is the reporter all four share.
+`report.xur` is the reporter all four share, and `panel.xur` the status panel
+the three game scripts draw on the game's overlay.
 
 ## Reading the result
 
@@ -22,7 +23,11 @@ PASS <case>
 FAIL <case>: <what went wrong>
 SKIP <case>: <why it can't run here>
 WAIT <case>: <what you have to do in the game>
+RUN <case>
 ```
+
+`RUN` is logged when the script starts a case it drives itself: if the game
+freezes or dies, the last `RUN` line names the case it was in.
 
 Every ten seconds the script logs where things stand and what it still waits
 for, and once every case has reported it ends with
@@ -51,6 +56,36 @@ If the log stops after a `10_throw_...: calling a hooked method that throws`
 line, that case ended the game. Set `HOOK_CHECK_NO_THROW=1` beside
 `XUR_STUB_PATH` and run again: the throw cases are skipped and the others
 report.
+
+## The status panel
+
+The game scripts also show their status in the game, in a small window pinned
+to the top-left corner and titled `hook_check <game>`:
+
+- a first line with the counts (`N passed  M failed  K skipped  W waiting`),
+  the seconds since the script started, and a spinner with a frame counter.
+  The counter moves with every frame the script draws: if it stands still
+  while the game still renders, the script is stuck;
+- one row per case: yellow `WAIT` with what to do in the game, blue
+  `RUNNING` for the case the script is in right now, green `PASS`, red `FAIL`
+  with what went wrong, grey `SKIP` with the reason;
+- the log's path, and a green `DONE` once every case has reported.
+
+The panel draws what the log lines are made from and nothing else, and the
+log remains the record: read the result there. About a minute after start the
+log says once whether the panel is up:
+
+```
+overlay: drawing the status panel
+overlay: unavailable (<reason>)
+```
+
+Without the overlay the checks run as before, with the log alone. Set
+`HOOK_CHECK_NO_OVERLAY=1` beside `XUR_STUB_PATH` to leave the overlay's
+render hooks out of a run. `sts2.xur` and `ror2.xur` draw through
+`std::stub::overlay::egui` (the OpenGL/Vulkan present hook), `megabonk.xur`
+through `std::stub::il2cpp::unity::egui` (drawn by Unity). The scripts need a
+stub built with the default features, which include both.
 
 No script writes to a save. Every hook passes its call through, or changes
 the result of a pure helper for the script's own call only.

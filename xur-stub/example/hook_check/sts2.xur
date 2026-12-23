@@ -54,6 +54,9 @@ use std::stub::coreclr;
 use std::stub::godot;
 use std::stub::hooking;
 
+use std::stub::overlay::egui;
+
+use ::panel;
 use ::report::{self, expect, first};
 
 fn assembly() -> str { "sts2" }
@@ -276,6 +279,7 @@ fn declared_object_hook(rt: coreclr::Runtime) -> Result<str> {
 // of its own that notes how far it got.
 fn throw_through_hook(checks: report::Checks, case: str, lookup: coreclr::MethodPtr, install: fn(coreclr::MethodPtr) -> Result<()>) {
     if !checks.is_waiting(case) { return; }
+    checks.running(case);
     let no_such_name = "hook-check-no-such-name";
     let stage = cell::new("calling");
     thread::spawn(|| { lookup.call(no_such_name); stage.set("returned"); });
@@ -386,10 +390,20 @@ fn watch_modify_damage(rt: coreclr::Runtime, checks: report::Checks, hooked_at: 
 fn ctor() {
     // A pump on the game's main thread, from the main menu on.
     godot::hook_scene_tree();
+    // The overlay's render hooks go in before the game makes its renderer.
+    if report::overlay_is_wanted() { egui::init(); }
 }
 
 fn stub_main() {
     let checks = report::start("sts2");
+    // The status panel, on the overlay's own draw loop.
+    if report::overlay_is_wanted() {
+        let status = panel::new(checks);
+        thread::spawn(|| { egui::run(|ctx| status.draw(ctx)); });
+        status.watch(|| egui::frame_count());
+    } else {
+        panel::left_out();
+    }
     let by_itself = "runs by itself at the main menu";
     checks.wait("01_instance_int_passthrough", by_itself);
     checks.wait("02_float_argument", "hover or click a button in the main menu (a UI sound)");
