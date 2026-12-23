@@ -90,8 +90,11 @@ into a list of its elements by driving the enumerator through Mono's embedding
 API. Reads collections whose layout pointer math cannot \(em lazy iterators,
 LINQ chains, dictionary views \(em not just arrays and
 .BR List<T> .
-Each element is an Object with a handle of its own. Returns an empty list for
-a null argument.
+Each element is an Object with a handle of its own, made as the enumerator
+produces it; an element of a value type is boxed. Returns an empty list for
+a null argument; an object that is not an
+.B IEnumerable
+is an error, and so is an exception its enumerator throws.
 .TP
 .B warm_enumerate() -> Result<(), Error>
 Resolve and cache the enumerator helper methods so
@@ -555,8 +558,7 @@ as 0 or 1; an
 .B f64
 cast to an integer (truncated); an
 .B Object
-as its address of the moment (checked readable first; see OBJECTS ARE
-HANDLES); a
+as the object itself (see OBJECTS ARE HANDLES); a
 .B str
 as a new managed
 .B System.String
@@ -604,10 +606,24 @@ comparison made at once (such as against a hook parameter declared
 .BR i64 ),
 not something to keep.
 .PP
-Reads and writes at an offset go to the object's address of the moment. A
-call passes each object argument by its address read just before the call,
-from a thread the runtime scans, so the collector neither frees nor moves
-it on the way.
+A read or a write at an offset is made while the runtime holds the object
+in place.
+.BR deref() ,
+.B enumerate()
+and
+.B same_object()
+work on the handles. A call of up to six arguments, none a float, reads
+each object argument out of its handle on a thread the runtime scans;
+.B call_void_f()
+and
+.B call_void_f64()
+with an object argument hold the object in place and pass its address.
+.B invoke()
+and the
+.B std::stub::mono::unity
+types pass an object by its address read just before the call, from a
+thread the runtime scans, so the collector neither frees nor moves it on
+the way.
 .SH MEMORY SAFETY
 All pointer reads are validated before access using a
 .B /dev/null

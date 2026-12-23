@@ -11,7 +11,10 @@ use hao::{
     dotnet::{
         entries::{
             Method,
-            well_known::{GcMethod, InvalidOperationExceptionMethod, StringMethod, SystemType},
+            well_known::{
+                ArrayListMethod, GcMethod, InvalidOperationExceptionMethod, StringMethod,
+                SystemType,
+            },
         },
         il::{Emitter, OpCode},
         md::streams::tables_stream::MethodImplFlags,
@@ -48,6 +51,11 @@ const TYPE: &str = "ScriptObjects.Ops";
 ///     public static string Joined(object o, string s, int x) => string.Concat(o, s, x);
 ///     [NoInlining] public static int Hooked(object o, int x) => x + 1;     // long enough to patch
 ///     public static int CallHooked(int x) => Hooked(string.Concat("seen", "-9"), x);
+///     public static object ListOf(object o) => new ArrayList { o, o, null };
+///     public static double Weight(int x, object o) => o == null ? -1.0 : x + 0.5;
+///     public static void TakesObjectThenFloat(object o, float f) { last = o == null ? -1.0 : f; }
+///     public static void TakesTwoThenDouble(int x, object a, object b, double d) { last = a == b ? d + x : -1.0; }
+///     public static int OnlyFromAHook(int x, int y, object a, object b) => a == b ? x + y : 0;
 /// }
 /// ```
 fn assembly() -> Vec<u8> {
@@ -75,6 +83,12 @@ fn assembly() -> Vec<u8> {
         .unwrap();
     let concat_objects = module
         .import_well_known_method(StringMethod::ConcatObj3)
+        .unwrap();
+    let new_list = module
+        .import_well_known_method(ArrayListMethod::New)
+        .unwrap();
+    let add_to_list = module
+        .import_well_known_method(ArrayListMethod::Add)
         .unwrap();
     let byte = module.corlib_type(SystemType::Byte).unwrap();
     let int32 = module.corlib_type(SystemType::Int32).unwrap();
@@ -220,6 +234,80 @@ fn assembly() -> Vec<u8> {
         &|e| {
             e.ldarg(0).ldarg(1).ldarg(2).box_(int32.clone());
             e.call(concat_objects.clone()).ret();
+        },
+    );
+    add("ListOf", TypeSig::OBJECT, vec![TypeSig::OBJECT], &|e| {
+        e.newobj(new_list.clone());
+        e.dup().ldarg(0).callvirt(add_to_list.clone()).pop();
+        e.dup().ldarg(0).callvirt(add_to_list.clone()).pop();
+        e.dup().ldnull().callvirt(add_to_list.clone()).pop();
+        e.ret();
+    });
+    add(
+        "Weight",
+        TypeSig::FLOAT64,
+        vec![TypeSig::INT32, TypeSig::OBJECT],
+        &|e| {
+            e.ldarg(1).if_else(
+                |e| {
+                    e.ldarg(0).op(OpCode::Conv_R8).ldc_r8(0.5).op(OpCode::Add);
+                },
+                |e| {
+                    e.ldc_r8(-1.0);
+                },
+            );
+            e.ret();
+        },
+    );
+    add(
+        "TakesObjectThenFloat",
+        TypeSig::VOID,
+        vec![TypeSig::OBJECT, TypeSig::FLOAT32],
+        &|e| {
+            e.ldarg(0).if_else(
+                |e| {
+                    e.ldarg(1).op(OpCode::Conv_R8);
+                },
+                |e| {
+                    e.ldc_r8(-1.0);
+                },
+            );
+            e.stsfld(last.clone()).ret();
+        },
+    );
+    add(
+        "TakesTwoThenDouble",
+        TypeSig::VOID,
+        vec![
+            TypeSig::INT32,
+            TypeSig::OBJECT,
+            TypeSig::OBJECT,
+            TypeSig::FLOAT64,
+        ],
+        &|e| {
+            e.ldarg(1).ldarg(2).op(OpCode::Ceq).if_else(
+                |e| {
+                    e.ldarg(3).ldarg(0).op(OpCode::Conv_R8).op(OpCode::Add);
+                },
+                |e| {
+                    e.ldc_r8(-1.0);
+                },
+            );
+            e.stsfld(last.clone()).ret();
+        },
+    );
+    add(
+        "OnlyFromAHook",
+        TypeSig::INT32,
+        vec![
+            TypeSig::INT32,
+            TypeSig::INT32,
+            TypeSig::OBJECT,
+            TypeSig::OBJECT,
+        ],
+        &|e| {
+            e.ldarg(2).ldarg(3).op(OpCode::Ceq);
+            e.ldarg(0).ldarg(1).op(OpCode::Add).op(OpCode::Mul).ret();
         },
     );
     module.write().unwrap()
@@ -727,6 +815,9 @@ fn main() -> fn() -> i64 {
     let lengths = cell::new(0);
     let length = ops("Length");
     let joined = ops("Joined");
+    // No call of this shape (two integers, then two objects) is made but
+    // from the hook, whose thread can't prepare one.
+    let only_from_a_hook = ops("OnlyFromAHook");
     // Compiled by a first call, then hooked at its code.
     ops("CallHooked").call(1);
     // A stub can lead to the method's code through a second one.
@@ -734,7 +825,8 @@ fn main() -> fn() -> i64 {
     let hooked = if hooked.looks_jitted() { hooked } else { hooked.resolve_jit_body().unwrap() };
     hooked.hook(|seen: coreclr::ManagedObject, x: i64| {
         let text = joined.call_string(seen, " in a hook", x);
-        lengths.set(length.call("in a hook") * 1000 + length.call(text));
+        let sum = only_from_a_hook.call(x, 1, seen, seen);
+        lengths.set(sum * 1000000 + length.call("in a hook") * 1000 + length.call(text));
         None
     });
     || lengths.get()
@@ -746,9 +838,98 @@ fn main() -> fn() -> i64 {
     // SAFETY: `int CallHooked(int)` is static.
     let returned = unsafe { runtime.invoke(call_hooked, &[41]) }.unwrap();
     assert_eq!(returned as i32, 42);
-    // "in a hook" is 9 long, "seen-9 in a hook41" 18.
+    // 41 + 1, then "in a hook" is 9 long, "seen-9 in a hook41" 18.
     match lengths.call(&[]).unwrap() {
-        Value::Int(lengths) => assert_eq!(lengths.to_i64(), Some(9018)),
+        Value::Int(lengths) => assert_eq!(lengths.to_i64(), Some(42_009_018)),
         other => panic!("{}", other.kind()),
     }
+}
+
+#[test]
+fn a_float_is_passed_or_returned_beside_an_object() {
+    let Some(_runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    let vm = load(&script(
+        r#"
+fn main() -> f64 {
+    let text = ops("Text").call_ptr();
+    let other = ops("Text").call_ptr();
+    collect();
+    assert::is_true(ops("Weight").call_float(4, text) == 4.5);
+    assert::is_true(ops("Weight").call_float(4, coreclr::null()) == -1.0);
+    assert::is_true(ops("Weight").call_float(7, "text") == 7.5);
+    ops("TakesObjectThenFloat").call_void_f(text, 2.5);
+    assert::is_true(ops("Last").call_float() == 2.5);
+    ops("TakesObjectThenFloat").call_void_f(coreclr::null(), 2.5);
+    assert::is_true(ops("Last").call_float() == -1.0);
+    ops("TakesTwoThenDouble").call_void_f64(3, text, other, 0.25);
+    assert::is_true(ops("Last").call_float() == -1.0);
+    ops("TakesTwoThenDouble").call_void_f64(3, text, text, 0.25);
+    ops("Last").call_float()
+}
+"#,
+    ));
+    match run_main(&vm) {
+        Value::Float(value) => assert_eq!(value.as_f64(), 3.25),
+        other => panic!("{}", other.kind()),
+    }
+}
+
+#[test]
+fn a_collection_that_is_not_an_array_is_walked_and_its_elements_rooted() {
+    let Some(_runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    let vm = load(&script(
+        r#"
+fn main() -> str {
+    let text = ops("Text").call_ptr();
+    let elements = coreclr::enumerate(ops("ListOf").call_ptr(text)).unwrap();
+    collect();
+    assert::is_true(elements.len() == 3);
+    assert::is_true(elements[0].same_object(text));
+    assert::is_true(elements[1].same_object(text));
+    assert::is_true(elements[2].is_null());
+    // A string's elements are its characters, each boxed.
+    let characters = coreclr::enumerate(text).unwrap();
+    collect();
+    assert::is_true(characters.len() == 6);
+    assert::is_true(ops("TextOf").call_string(characters[5]) == "7");
+    // Nothing is walked in null, and an object that is no collection is an
+    // error.
+    assert::is_true(coreclr::enumerate(coreclr::null()).unwrap().len() == 0);
+    assert::is_true(coreclr::enumerate(characters[0]).is_err());
+    ops("TextOf").call_string(elements[0])
+}
+"#,
+    ));
+    assert_eq!(run_main_text(&vm), "item-7");
+}
+
+#[test]
+fn an_object_is_held_in_place_while_a_call_takes_its_address() {
+    let Some(runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    // SAFETY: `string Text()` is static.
+    let text = unsafe { runtime.call_returning_handle(entry(runtime, "Text"), &[]) }.unwrap();
+    let text = super::rooted::Rooted::from_handle(text).unwrap();
+    let length = super::access::with_address(&text, |address| {
+        let before = address;
+        collect(runtime);
+        assert_eq!(text.address().unwrap(), before);
+        // SAFETY: `int Length(string)` is static, and the string is at
+        // `address` until this closure returns.
+        unsafe { runtime.try_call_integers(entry(runtime, "Length"), &[address as u64]) }
+            .map_err(super::Error::from)
+    })
+    .unwrap();
+    assert_eq!(length as i32, 6);
 }

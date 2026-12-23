@@ -55,9 +55,10 @@ impl Rooted {
         &self.handle
     }
 
-    /// The object's address right now. Good for a read, a write or a raw
-    /// call only under the conditions [`ObjectHandle::target_address`]
-    /// lists; anywhere else an identity to compare or log.
+    /// The object's address right now: an identity to log, and an address
+    /// to use only under the conditions [`ObjectHandle::target_address`]
+    /// lists (a hook's detour, an attached Mono thread that keeps it in a
+    /// local). Anything else goes through [`access`](super::access).
     pub(crate) fn address(&self) -> Result<usize, Error> {
         self.handle.target_address().map_err(Error::from)
     }
@@ -74,35 +75,4 @@ impl Drop for Rooted {
 /// The address of the object `rooted` holds, 0 for a null object.
 pub(crate) fn address_of(rooted: Option<&Arc<Rooted>>) -> Result<usize, Error> {
     rooted.map_or(Ok(0), |rooted| rooted.address())
-}
-
-/// Whether two script objects are the same managed object: both null, or
-/// handles to one object.
-pub(crate) fn same_object(
-    left: Option<&Arc<Rooted>>,
-    right: Option<&Arc<Rooted>>,
-) -> Result<bool, Error> {
-    let (left, right) = match (left, right) {
-        (None, None) => return Ok(true),
-        (None, Some(_)) | (Some(_), None) => return Ok(false),
-        (Some(left), Some(right)) => (left, right),
-    };
-    if Arc::ptr_eq(left, right) {
-        return Ok(true);
-    }
-    // Two addresses read one after the other name one object only if the
-    // collector moved nothing in between: read the first again to see that
-    // it didn't.
-    for _ in 0..super::access::ATTEMPTS {
-        let first = left.address()?;
-        let second = right.address()?;
-        if !super::access::collector_can_move_objects_under_this_thread()
-            || left.address()? == first
-        {
-            return Ok(first == second);
-        }
-    }
-    Err(Error::Clr(
-        "the objects kept moving while they were compared".to_owned(),
-    ))
 }

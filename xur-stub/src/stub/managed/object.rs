@@ -98,20 +98,35 @@ fn non_null<O: ObjectValue>(object: &O) -> Result<&Rooted, Error> {
         .ok_or_else(|| Error::Memory("the object is null".to_owned()))
 }
 
-/// Reads from `object` at its address of the moment (see [`access::read`]).
+/// Reads from `object` at its address, held in place for the read (see
+/// [`access::with_address`]).
 pub(crate) fn read<O: ObjectValue, T>(
     object: &O,
-    read: impl Fn(usize) -> Result<T, Error>,
+    read: impl FnOnce(usize) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    access::read(non_null(object)?, read)
+    access::with_address(non_null(object)?, read)
 }
 
-/// Writes to `object` at its address of the moment (see [`access::write`]).
+/// Writes to `object` at its address, held in place for the write (see
+/// [`access::with_address`]).
 pub(crate) fn write<O: ObjectValue>(
     object: &O,
-    write: impl Fn(usize) -> Result<(), Error>,
+    write: impl FnOnce(usize) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    access::write(non_null(object)?, write)
+    access::with_address(non_null(object)?, write)
+}
+
+/// Runs `use_address` with `object`'s address (0 for a null object), held
+/// in place meanwhile: for a call that takes its object by address.
+#[cfg(feature = "godot")]
+pub(crate) fn with_address<O: ObjectValue, T>(
+    object: &O,
+    use_address: impl FnOnce(usize) -> Result<T, Error>,
+) -> Result<T, Error> {
+    match object.rooted() {
+        Some(rooted) => access::with_address(rooted, use_address),
+        None => use_address(0),
+    }
 }
 
 /// Registers the module functions that make objects: `null`,
@@ -138,8 +153,7 @@ pub(crate) fn register_object_functions<O: ObjectValue>(m: &mut ModuleBuilder<'_
 
     // Materializes any managed `IEnumerable` (lazy iterators, LINQ chains,
     // dictionary views — whose layout pointer math cannot read) into a list
-    // of its elements. The runtime must have warmed its helper off a hook's
-    // thread first (see `warm_enumerate`).
+    // of its elements, walked inside the runtime.
     m.named_function("enumerate", &["obj"], |obj: O| -> Result<Vec<O>, Error> {
         let Some(rooted) = obj.rooted() else {
             return Ok(Vec::new());
@@ -149,11 +163,15 @@ pub(crate) fn register_object_functions<O: ObjectValue>(m: &mut ModuleBuilder<'_
         Ok(elements.into_iter().map(O::from_rooted).collect())
     });
 
-    // JIT-compiles and caches the enumerate helper. Call once off the game
-    // thread (at init) before any `enumerate` call on the game thread.
+    // Prepares `enumerate` for a hook's thread, which can't prepare it for
+    // itself: on CoreCLR that is what `warm_try_call` compiles, on Mono the
+    // enumerator's methods are looked up.
     m.named_function("warm_enumerate", &[], || -> Result<(), Error> {
         let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-        rt.warm_enumerate().map_err(Error::from)
+        match rt.backend() {
+            hao_runtime::Backend::CoreClr => super::warm_try_call(),
+            hao_runtime::Backend::Mono => rt.warm_enumerate().map_err(Error::from),
+        }
     });
 }
 
@@ -185,7 +203,7 @@ pub(crate) fn register_object<O: ObjectValue>(ty: &mut TypeBuilder<'_, O>) {
         &["other"],
         |o: &O, other: O| -> Raise<bool> {
             Raise(
-                rooted::same_object(o.rooted(), other.rooted())
+                access::same_object(o.rooted(), other.rooted())
                     .map_err(|error| RuntimeError::new(format!("same_object: {error}"))),
             )
         },
@@ -240,9 +258,8 @@ pub(crate) fn register_object<O: ObjectValue>(ty: &mut TypeBuilder<'_, O>) {
     )
     // `write_object(offset, other)`, the write of a reference field, belongs
     // here and is not registered: a reference has to be stored by the
-    // runtime, which tells the collector of it, and the runtime layer has
-    // no such store. A raw write of the other object's address (what
-    // `write_i64` would do) is not one.
+    // runtime, which tells the collector of it. A raw write of the other
+    // object's address (what `write_i64` would do) is not one.
     .named_method(
         "write_u8",
         &["offset", "value"],

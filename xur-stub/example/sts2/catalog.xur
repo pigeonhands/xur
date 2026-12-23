@@ -23,10 +23,11 @@ pub struct CardCatalog {
 }
 
 // Reads any managed collection into a list of its elements by letting the CLR
-// enumerate it (coreclr::enumerate -> Hao.Loader::Enumerate). Unlike hand-walked
-// pointer math, this reads a `get_AllCards`-style lazy iterator, not just plain
-// arrays and `List<T>`. MUST run on the cooperative (game) thread, so every
-// caller here is reached through a `godot::dispatch` closure.
+// enumerate it (coreclr::enumerate). Unlike hand-walked pointer math, this
+// reads a `get_AllCards`-style lazy iterator, not just plain arrays and
+// `List<T>`. It works on any thread; the callers here are reached through a
+// `godot::dispatch` closure because the game's collections are the main
+// thread's to touch.
 fn enumerate(obj: coreclr::ManagedObject) -> [coreclr::ManagedObject] {
     match coreclr::enumerate(obj) {
         Ok(items) => items,

@@ -66,38 +66,64 @@ fn runtime() -> hao_runtime::Result<&'static hao_runtime::Runtime> {
     hao_godot::runtime()
 }
 
-/// The node's address right now, for the one binding call made next: the
-/// bindings take their instance by address.
-fn address_now(node: &ManagedObject) -> hao_runtime::Result<usize> {
-    managed::object::address(node).map_err(|error| hao_runtime::Error::Other(error.to_string()))
+/// Runs a binding call with the node's address (0 for a null node): the
+/// bindings take their instance by address, and the node is held in place
+/// until the call returns.
+fn with_address<T>(
+    node: &ManagedObject,
+    call: impl FnOnce(usize) -> hao_runtime::Result<T>,
+) -> hao_runtime::Result<T> {
+    managed::object::with_address(node, |address| Ok(call(address)))
+        .map_err(|error| hao_runtime::Error::Other(error.to_string()))?
 }
 
 fn control_global_position(node: &ManagedObject) -> hao_runtime::Result<Vector2> {
-    hao_godot::engine::control::get_global_position(runtime()?, address_now(node)?)
+    let runtime = runtime()?;
+    with_address(node, |node| {
+        hao_godot::engine::control::get_global_position(runtime, node)
+    })
 }
 
 fn control_tooltip_text(node: &ManagedObject) -> hao_runtime::Result<Option<String>> {
-    hao_godot::engine::control::get_tooltip_text(runtime()?, address_now(node)?)
+    let runtime = runtime()?;
+    with_address(node, |node| {
+        hao_godot::engine::control::get_tooltip_text(runtime, node)
+    })
 }
 
 fn control_is_visible_in_tree(node: &ManagedObject) -> hao_runtime::Result<bool> {
-    hao_godot::engine::control::is_visible_in_tree(runtime()?, address_now(node)?)
+    let runtime = runtime()?;
+    with_address(node, |node| {
+        hao_godot::engine::control::is_visible_in_tree(runtime, node)
+    })
 }
 
 fn control_size(node: &ManagedObject) -> hao_runtime::Result<Vector2> {
-    hao_godot::engine::control::get_size(runtime()?, address_now(node)?)
+    let runtime = runtime()?;
+    with_address(node, |node| {
+        hao_godot::engine::control::get_size(runtime, node)
+    })
 }
 
 fn control_name(node: &ManagedObject) -> hao_runtime::Result<Option<String>> {
-    hao_godot::engine::node::get_name_string(runtime()?, address_now(node)?)
+    let runtime = runtime()?;
+    with_address(node, |node| {
+        hao_godot::engine::node::get_name_string(runtime, node)
+    })
 }
 
 fn control_is_valid(node: &ManagedObject) -> hao_runtime::Result<bool> {
-    hao_godot::engine::godot_object::is_instance_valid(runtime()?, address_now(node)?)
+    let runtime = runtime()?;
+    with_address(node, |node| {
+        hao_godot::engine::godot_object::is_instance_valid(runtime, node)
+    })
 }
 
 fn node2d_global_position(node: &ManagedObject) -> hao_runtime::Result<Vector2> {
-    hao_godot::engine::node2d::get_global_position(runtime()?, address_now(node)?)
+    let runtime = runtime()?;
+    with_address(node, |node| {
+        hao_godot::engine::node2d::get_global_position(runtime, node)
+    })
 }
 
 /// Resolve every binding the act-map label feature calls, so each is cached

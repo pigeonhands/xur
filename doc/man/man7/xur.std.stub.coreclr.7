@@ -44,24 +44,29 @@ the host registered none, or registered a Mono.
 .B enumerate(obj: ManagedObject) -> Result<list<ManagedObject>, Error>
 Materialize any managed
 .B System.Collections.IEnumerable
-into a list of its elements, using the CLR's own
-.B foreach
-(a helper injected into the running runtime). This reads collections
+into a list of its elements, walked inside the runtime with the CLR's own
+.BR foreach .
+This reads collections
 whose layout pointer math cannot \(em compiler-generated lazy
 iterators, LINQ chains and dictionary views \(em not just plain arrays and
 .BR List<T> .
 Works on any thread: in a hook callback, on the engine's main thread or on
 a thread of the script's own. Each element is a ManagedObject with a handle
-of its own.
-.B warm_enumerate()
-must have run once first. Returns an empty list for a null argument.
+of its own; an element of a value type (a character of a string, an
+.BR int )
+is boxed. Returns an empty list for a null argument; an object that is not
+an
+.B IEnumerable
+is an error, and so is an exception its enumerator throws.
 .TP
 .B warm_enumerate() -> Result<(), Error>
-JIT-compile and cache the enumerate helper. Call it once outside a hook
-callback \(em at init, alongside other warm-up \(em before the first
-.BR enumerate() :
-a hook callback runs on a thread that is inside managed code, which can't
-compile the helper. Idempotent.
+Prepare
+.B enumerate()
+for a hook callback, whose thread is inside managed code and can't compile
+what the walk runs. The same as
+.BR warm_try_call() ,
+which installing a hook already does; a script only needs it to enumerate
+from a thread it marked as managed itself. Idempotent.
 .TP
 .B load_library(name: str, bytes: bytes) -> Result<(), Error>
 Inject a .NET assembly, from its raw image bytes, into the running
@@ -485,17 +490,19 @@ Two values can be different handles to one object, so compare objects with
 gives where the object is at that moment: good for a log line or a
 comparison made at once, not something to keep.
 .PP
-Reads and writes at an offset go to the object's address of the moment and
-are repeated if the collector moved the object meanwhile. A call passes the
-first argument (the instance, for an instance method) through its handle,
-inside managed code. Any other object argument, and every object argument of
-.BR call_float() ,
-.B call_void_f()
+No route takes an object's address where the collector could move the
+object away from it. A read or a write at an offset is made while the
+runtime holds the object in place.
+.BR deref() ,
+.B enumerate()
 and
-.BR call_void_f64() ,
-is passed by its address read just before the call: exact in a hook
-callback, and elsewhere exposed to a collection in the instant between the
-read and the method's entry.
+.B same_object()
+work inside managed code, on the handles. A call reads every object
+argument out of its handle inside managed code, in any position and beside a
+float. A hook callback's thread can't prepare a call of a shape (the kinds
+of its arguments and of its result) no call was made with before; there the
+objects are held in place and passed by address instead, with the same
+result.
 .SH ARGUMENT MARSHALLING
 .BR call() ,
 .BR call_ptr() ,
@@ -540,9 +547,11 @@ let list = get_relics.call_ptr(player);
 All pointer reads are validated before access using a
 .B /dev/null
 write probe. Stale or invalid references return an error rather
-than crashing the process. However, the GC can relocate objects
-between reads, so long-lived ManagedObject values should be
-refreshed each frame.
+than crashing the process. A ManagedObject follows its object when the
+collector moves it (see OBJECTS ARE HANDLES), so a value kept across frames
+stays good; an address taken with
+.B address()
+does not.
 .SH EXAMPLES
 .SS Basic method resolution and invocation
 .nf
@@ -621,10 +630,7 @@ if !player.is_null() && player.same_object(game.player()) {
 .fi
 .SS Enumerating an IEnumerable
 .nf
-// At init, outside any hook callback: warm the helper once.
-coreclr::warm_enumerate().unwrap();
-
-// Later, on any thread: read a collection the CLR returns as an
+// On any thread: read a collection the CLR returns as an
 // IEnumerable (here a lazy iterator pointer math cannot walk).
 let all = rt.method("asm", "ModelDb", "get_AllCards").unwrap();
 for card in coreclr::enumerate(all.call_ptr()).unwrap() {

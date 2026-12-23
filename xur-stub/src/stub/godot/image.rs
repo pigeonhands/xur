@@ -32,17 +32,24 @@ struct CachedAtlas {
 
 static ATLAS_CACHE: Mutex<Option<HashMap<u64, CachedAtlas>>> = Mutex::new(None);
 
-/// The texture's address right now, to pass to the one call made next.
-fn address_now(tex: &ManagedObject) -> Result<usize, String> {
-    crate::stub::managed::object::address(tex).map_err(|e| e.to_string())
+/// Runs a binding call with the texture's address, the texture held in
+/// place until the call returns.
+fn with_address<T>(
+    tex: &ManagedObject,
+    call: impl FnOnce(usize) -> hao_runtime::Result<T>,
+) -> Result<T, String> {
+    crate::stub::managed::object::with_address(tex, |address| Ok(call(address)))
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 fn readback_direct(
     rt: &hao_runtime::Runtime,
     tex: &ManagedObject,
 ) -> Result<(i64, i64, Vec<u8>), String> {
-    let rid =
-        hao_godot::engine::texture2d::get_rid(rt, address_now(tex)?).map_err(|e| e.to_string())?;
+    let rid = with_address(tex, |texture| {
+        hao_godot::engine::texture2d::get_rid(rt, texture)
+    })?;
     if rid == 0 {
         return Err("texture RID is 0".into());
     }
@@ -55,14 +62,16 @@ fn readback_atlas(
     rt: &hao_runtime::Runtime,
     tex: &ManagedObject,
 ) -> Result<(i64, i64, Vec<u8>), String> {
-    let region = hao_godot::engine::atlas_texture::get_region(rt, address_now(tex)?)
-        .map_err(|e| e.to_string())?;
+    let region = with_address(tex, |texture| {
+        hao_godot::engine::atlas_texture::get_region(rt, texture)
+    })?;
     let [rx, ry, rw, rh] = region;
     if rw <= 0.0 || rh <= 0.0 {
         return Err("not an atlas texture".into());
     }
-    let rid =
-        hao_godot::engine::texture2d::get_rid(rt, address_now(tex)?).map_err(|e| e.to_string())?;
+    let rid = with_address(tex, |texture| {
+        hao_godot::engine::texture2d::get_rid(rt, texture)
+    })?;
     if rid == 0 {
         return Err("atlas RID is 0".into());
     }

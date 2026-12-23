@@ -51,6 +51,8 @@ const TYPE: &str = "MonoScriptObjects.Ops";
 ///     public static int Length(string s) => s.Length;
 ///     public static string Joined(object o, string s, int x) => string.Concat(o, s, x);
 ///     public static object NewThrower() => new Thrower();
+///     public static double Weight(int x, object o) => o == null ? -1.0 : x + 0.5;
+///     public static void TakesObjectThenFloat(object o, float f) { last = o == null ? -1.0 : f; }
 /// }
 /// public class MonoScriptObjects.Thrower {
 ///     public int Throw() => throw new InvalidOperationException("boom");
@@ -207,6 +209,38 @@ fn assembly() -> Vec<u8> {
     add("NewThrower", TypeSig::OBJECT, vec![], &|e| {
         e.newobj(new_thrower.clone()).ret();
     });
+    add(
+        "Weight",
+        TypeSig::FLOAT64,
+        vec![TypeSig::INT32, TypeSig::OBJECT],
+        &|e| {
+            e.ldarg(1).if_else(
+                |e| {
+                    e.ldarg(0).op(OpCode::Conv_R8).ldc_r8(0.5).op(OpCode::Add);
+                },
+                |e| {
+                    e.ldc_r8(-1.0);
+                },
+            );
+            e.ret();
+        },
+    );
+    add(
+        "TakesObjectThenFloat",
+        TypeSig::VOID,
+        vec![TypeSig::OBJECT, TypeSig::FLOAT32],
+        &|e| {
+            e.ldarg(0).if_else(
+                |e| {
+                    e.ldarg(1).op(OpCode::Conv_R8);
+                },
+                |e| {
+                    e.ldc_r8(-1.0);
+                },
+            );
+            e.stsfld(last.clone()).ret();
+        },
+    );
     module.write().unwrap()
 }
 
@@ -587,4 +621,56 @@ fn main() -> str {
 "#,
     );
     assert_eq!(text(run_main(&vm)), "invalid operation: boom");
+}
+
+#[test]
+fn a_float_is_passed_or_returned_beside_an_object() {
+    let Some(_runtime) = runtime() else { return };
+    let _guard = one_at_a_time();
+    let vm = load(
+        r#"
+fn main() -> f64 {
+    let text = ops("Text").call_ptr();
+    collect();
+    assert::is_true(ops("Weight").call_float(4, text) == 4.5);
+    assert::is_true(ops("Weight").call_float(4, mono::null()) == -1.0);
+    ops("TakesObjectThenFloat").call_void_f(mono::null(), 2.5);
+    assert::is_true(ops("Last").call_float() == -1.0);
+    ops("TakesObjectThenFloat").call_void_f(text, 2.5);
+    ops("Last").call_float()
+}
+"#,
+    );
+    match run_main(&vm) {
+        Value::Float(value) => assert_eq!(value.as_f64(), 2.5),
+        other => panic!("{}", other.kind()),
+    }
+}
+
+#[test]
+fn a_collection_is_walked_and_its_elements_rooted() {
+    let Some(_runtime) = runtime() else { return };
+    let _guard = one_at_a_time();
+    let vm = load(
+        r#"
+fn main() -> str {
+    let text = ops("Text").call_ptr();
+    // Looked up on the attached runtime.
+    mono::warm_enumerate().unwrap();
+    let array = mono::enumerate(ops("ArrayOf").call_ptr(text)).unwrap();
+    // A string's elements are its characters, each boxed.
+    let characters = mono::enumerate(text).unwrap();
+    collect();
+    assert::is_true(array.len() == 2);
+    assert::is_true(array[0].same_object(text));
+    assert::is_true(array[1].same_object(text));
+    assert::is_true(characters.len() == 6);
+    assert::is_true(ops("TextOf").call_string(characters[5]) == "7");
+    assert::is_true(mono::enumerate(mono::null()).unwrap().len() == 0);
+    assert::is_true(mono::enumerate(ops("Boxed").call_ptr(7)).is_err());
+    ops("TextOf").call_string(array[0])
+}
+"#,
+    );
+    assert_eq!(text(run_main(&vm)), "item-7");
 }

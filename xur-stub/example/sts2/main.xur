@@ -40,9 +40,9 @@ impl Trainer {
     fn init(rt: coreclr::Runtime, state: proxies::UiState) -> Result<Trainer> {
         let game = proxies::GameState::init(rt)?;
         let combat = proxies::Combat::init(rt)?;
-        // JIT-compile the IEnumerable helper now, off the game thread, so the
-        // catalog builds (which call coreclr::enumerate on the game thread) can
-        // use it. Best-effort: on failure catalogs just stay empty.
+        // Prepare coreclr::enumerate now, off the game thread, for the catalog
+        // builds that call it there. Best-effort: on failure catalogs just
+        // stay empty.
         match coreclr::warm_enumerate() {
             Ok(()) => {}
             Err(e) => { log::info(fmt::format("warm_enumerate error: {}", e)); }
