@@ -581,8 +581,8 @@ There are four ways to get it loaded:
 3. **[`xur stub generate-proxy`](#proxy-loading-xur-stub-generate-proxy)** — a proxy DLL/`.so` the game loads in place of a real library it depends on.
 4. **[`xur stub add-needed`](#direct-loading-xur-stub-add-needed)** — patch the game's own ELF to depend on the stub directly.
 
-The core stub (load + compile + run scripts) builds on Linux and Windows; the
-engine-specific modules listed further down are Linux-oriented.
+The stub builds for Linux and for Windows (`--target x86_64-pc-windows-gnu`, as
+for a Windows game under Proton).
 
 ```sh
 cargo build --release -p xur-stub

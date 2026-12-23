@@ -8,6 +8,27 @@
 //! functions, the CoreCLR, Mono and IL2CPP runtimes, the Godot, Unity and
 //! Unreal engines, and an in-game overlay.
 //!
+//! # What is the stub's, and what is not
+//!
+//! The stub is the Xur side: it loads and runs scripts, and turns their
+//! values, closures and errors into what the libraries it is built on take and
+//! give. What a module does to the host is done there, for Rust code to use
+//! without the stub:
+//!
+//! - `hooking` writes and removes the hooks of `std::stub::hooking`, and
+//!   refuses one on code it wasn't made for, as when two hooks on a function
+//!   are applied or removed out of order;
+//! - `hao-runtime` attaches to CoreCLR and Mono, holds objects by handle, makes
+//!   the calls that catch what a method throws, and keeps the code of a hooked
+//!   method from being replaced when .NET compiles the method again;
+//! - `hao-godot` runs work once a frame on the main thread of any Godot .NET
+//!   game, and `hao-il2cpp-runtime`, `hao-il2cpp-unity` and `hao-mono-unity` do
+//!   the same kind of work for Unity;
+//! - `runga` draws the overlay, and `unrealkit` reads Unreal's objects.
+//!
+//! What is here is what a script sees: a Xur function as a detour, the call
+//! object, the proxy attributes, and the log.
+//!
 //! # Where scripts come from
 //!
 //! In order: the file or directory named by `XUR_STUB_PATH`; the path in a
@@ -44,6 +65,31 @@
 //! [`register_modules`] to get the same `std::stub` modules in its own
 //! registry. The names the library is installed by ([`LOG_FILE_PATH`],
 //! [`ELF_LIBRARY_FILE_NAME`], …) are exported for tools that load it.
+//!
+//! ```
+//! use std::path::Path;
+//!
+//! use xur_resolve::Program;
+//! use xur_span::MemoryFileLoader;
+//!
+//! let source = r#"
+//!     use std::stub::hooking;
+//!     fn stub_main() -> Result<()> {
+//!         hooking::by_name("getenv", |name: i64| -> Option<i64> { None })?.apply()?;
+//!         Ok(())
+//!     }"#;
+//!
+//! let registry = xur_std::registry();
+//! xur_stub::register_modules(&registry);
+//! let (_program, diagnostics) = Program::load(
+//!     Path::new("mod.xur"),
+//!     Box::new(MemoryFileLoader::new([("mod.xur", source)])),
+//!     Box::new(registry),
+//!     Some(xur_std::PRELUDE),
+//! )
+//! .unwrap();
+//! assert!(diagnostics.is_empty());
+//! ```
 
 use std::ffi::{CStr, c_void};
 use std::io;
@@ -72,6 +118,11 @@ pub use xur_std::stub_install::{
     PE_LIBRARY_FILE_NAME, RUN_SCRIPT_SYMBOL, SCRIPT_PATH_VARIABLE, SKIPPED_PROGRAMS_VARIABLE,
     SYSTEM_LIBRARY_DIRECTORIES,
 };
+
+/// Compiles the examples of the README as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;
 
 const STACK_SIZE: usize = 256 << 20;
 
