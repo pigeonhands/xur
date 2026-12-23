@@ -1,17 +1,21 @@
 //! Hooks that read a call from its saved argument registers.
 //!
-//! A [native hook](super::declared) calls the original itself, so it must
-//! know what the original returns. A hook made from a callback's types
-//! doesn't, or only by the callback's word, and is a `hooking`
-//! save-registers hook instead: its detour reads and rewrites the saved
-//! argument registers, and to run the original it returns to a trampoline
-//! that jumps there with those registers, whatever comes back.
+//! A [native hook](super::declared) calls the original itself, from inside
+//! its detour. That needs the original's return type, and it leaves the
+//! detour's frames under the original, which a managed exception can't
+//! cross (see [`original_under_hook`](super::original_under_hook)). So
+//! every hook whose arguments and return are all in registers is a
+//! `hooking` save-registers hook instead, whether its types were declared,
+//! read from metadata or are the callback's own: its detour reads and
+//! rewrites the saved argument registers, and to run the original it
+//! returns to a trampoline that jumps there with those registers, whatever
+//! comes back.
 //!
 //! The arguments are still the [`DeclaredHook`]'s [`Param`]s: each one's
 //! native type says which register it is in, and its conversion makes the
 //! xur value. Only what a saved register can hold fits: integers, pointers,
-//! floats, and a 16-byte pair of integers. A struct of another shape or an
-//! argument on the stack needs a native hook, and so the return type.
+//! floats, and a 16-byte pair of integers. A struct of another shape, a
+//! struct return or an argument on the stack needs a native hook.
 
 use hooking::native::{Struct, Type, Value};
 use hooking::{ArgClass, ArgSlot, ArgValue, Outcome, ReturnClass, ReturnValue};
@@ -248,8 +252,7 @@ impl DeclaredHook {
             Mode::Detour => {
                 let said_return = match &self.ret {
                     Returned::SaidByCallback(said) => said.as_ref(),
-                    // A hook of a declared signature is a native one.
-                    Returned::Declared(_) => None,
+                    Returned::Declared(ret) => Some(ret),
                 };
                 outcome(&result, said_return, cx)
             }

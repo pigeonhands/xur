@@ -406,6 +406,13 @@ mod unix {
             text.push_str("\n");
             push_module(&mut text, instruction);
         }
+        #[cfg(feature = "hooking")]
+        {
+            use crate::stub::native_hook::original_under_hook;
+            if original_under_hook::is_running_on_this_thread() {
+                text.push_str(original_under_hook::CRASH_NOTE);
+            }
+        }
         report(text.as_bytes());
 
         match previous {

@@ -24,6 +24,7 @@ use super::signature::{Kind, ManagedType, MethodDescription};
 use super::types::XurVoidBlockHook;
 use crate::stub::native_hook::declared::{Conversion, InstalledHook, Param, int_native};
 #[cfg(target_arch = "x86_64")]
+use crate::stub::native_hook::original_under_hook;
 use crate::stub::native_hook::registers;
 use crate::stub::native_hook::value_types;
 
@@ -366,7 +367,9 @@ impl HookCall {
             };
             // SAFETY: the call is live, so its dispatch is still running,
             // and the mutex keeps it from returning meanwhile.
-            let returned = unsafe { live.run_original(shape, cx, &state.modified) };
+            let returned = original_under_hook::run(|| unsafe {
+                live.run_original(shape, cx, &state.modified)
+            });
             state.returned = Some(returned.clone());
             Ok(returned)
         })
@@ -563,9 +566,9 @@ pub(super) fn install(
         // SAFETY: `call` is this dispatch's.
         match unsafe { hook.dispatch(LiveCall::native(call)) } {
             Ending::Return(value) => value,
-            Ending::Original(modified) => {
+            Ending::Original(modified) => original_under_hook::run(|| {
                 run_native_original(call, &hook.shape, &hook.handle, &modified)
-            }
+            }),
         }
     };
     // SAFETY: the caller vouches that `target` is the code of a method whose

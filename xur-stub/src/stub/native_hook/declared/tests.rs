@@ -254,22 +254,34 @@ mod entered_from_managed_code {
 
     static RAN_COOPERATIVE: AtomicBool = AtomicBool::new(false);
 
-    // Stands in for a JIT-compiled method. The argument-rewriting detour
-    // calls it from inside its dispatch, so it sees the detour's GC mode.
+    // Stands in for a JIT-compiled method. Its last argument is on the
+    // stack, so the argument-rewriting detour calls it from inside its
+    // dispatch, and it sees the detour's GC mode.
     #[inline(never)]
-    extern "C" fn managed_stand_in(value: i64) -> i64 {
+    extern "C" fn managed_stand_in(
+        value: i64,
+        _b: i64,
+        _c: i64,
+        _d: i64,
+        _e: i64,
+        _f: i64,
+        on_the_stack: i64,
+    ) -> i64 {
         RAN_COOPERATIVE.store(hao_runtime::gc_mode::is_cooperative(), Ordering::Relaxed);
-        black_box(value * 2)
+        black_box(value * 2 + on_the_stack)
     }
 
     #[test]
     fn a_hook_on_coreclr_code_runs_its_detour_marked_cooperative() {
-        let vm = load("fn main() -> fn(i64) -> i64 { |value| value + 1 }");
+        let vm = load(
+            "fn main() -> fn(i64, i64, i64, i64, i64, i64, i64) -> (i64, i64, i64, i64, i64, i64, i64) { \
+                 |value, b, c, d, e, f, g| (value + 1, b, c, d, e, f, g) }",
+        );
         let int = RtType::Prim(PrimTy::Int(IntKind::I64));
         let hook = DeclaredHook::new(
             callback_from_main(&vm),
             Mode::RewriteArgs,
-            std::slice::from_ref(&int),
+            &vec![int.clone(); 7],
             &int,
             CallConv::default(),
         )
@@ -280,8 +292,9 @@ mod entered_from_managed_code {
         // SAFETY: the hook's signature is `managed_stand_in`'s.
         unsafe { hook.apply_hook() }.unwrap();
 
-        let call: extern "C" fn(i64) -> i64 = black_box(managed_stand_in);
-        assert_eq!(call(20), 42);
+        let call: extern "C" fn(i64, i64, i64, i64, i64, i64, i64) -> i64 =
+            black_box(managed_stand_in);
+        assert_eq!(call(20, 0, 0, 0, 0, 0, 5), 47);
         assert!(RAN_COOPERATIVE.load(Ordering::Relaxed));
         // The mark ended with the detour.
         assert!(!hao_runtime::gc_mode::is_cooperative());

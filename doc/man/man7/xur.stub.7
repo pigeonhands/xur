@@ -198,6 +198,42 @@ Scripts can log to their own file with
 .B std::log
 (see
 .BR xur.std.log (7)).
+.SH HOOKS AND EXCEPTIONS
+A hook on a function whose arguments and return value are all in
+registers (integers, pointers, objects, floats, a 16\-byte pair of
+integers such as a decimal) runs the original by jumping to it. Nothing
+of the hook is on the stack while the original runs, so an exception a
+managed method throws reaches its caller as it would with no hook. This
+holds however the hook was made:
+.BR hook() ,
+.BR hook_args() ,
+.BR hook_as() ,
+.BR hook_args_as() ,
+.B hooking::create()
+and
+.BR hooking::create_as() .
+.PP
+Two kinds of hook call the original from inside their native detour
+instead, and leave the detour's frames between the original and its
+caller:
+.IP \(bu 2
+a hook on a function with an argument on the stack, a struct argument
+of another shape, or a struct return value;
+.IP \(bu 2
+a callback that calls the original itself (a
+.B hooking
+hook's
+.BR original_fn() ).
+.PP
+A managed runtime cannot take an exception across those frames. If the
+original throws under such a hook, CoreCLR faults while it looks for the
+handler, and Mono passes over the caller's handlers and ends the
+process with the exception unhandled. The hook works as long as the original returns. The crash
+report (see
+.BR LOGGING )
+says when a signal came while an original was running under its hook's
+frames. Hook such a method only where it does not throw, or hook a
+register\-only method near it.
 .SH MODULES
 On top of
 .BR xur.std (7),

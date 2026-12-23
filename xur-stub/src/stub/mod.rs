@@ -15,7 +15,7 @@ mod managed;
 #[cfg(feature = "mono")]
 mod mono;
 #[cfg(feature = "hooking")]
-mod native_hook;
+pub(crate) mod native_hook;
 #[cfg(feature = "overlay")]
 mod overlay;
 #[cfg(feature = "unreal")]

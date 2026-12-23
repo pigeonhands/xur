@@ -518,6 +518,13 @@ impl DeclaredHook {
             .map_err(|e| e.to_string())
     }
 
+    /// Runs `original`, a call of the hooked function from inside this
+    /// hook's detour, marked for the crash report: an exception a managed
+    /// function throws there ends the process.
+    fn original<T>(&self, original: impl FnOnce() -> T) -> T {
+        super::original_under_hook::run(original)
+    }
+
     /// Runs the callback for one call of a function returning `ret`, and
     /// returns the call's result.
     fn dispatch(&self, ret: &Param, call: &NativeCall<'_>) -> Value {
@@ -533,11 +540,13 @@ impl DeclaredHook {
             Ok(result) => result,
             Err(e) => {
                 crate::log_error(format_args!("hook callback error: {}", e.message()));
-                return call.call_original();
+                return self.original(|| call.call_original());
             }
         };
         match self.mode {
-            Mode::Detour => returned(ret, cx, result).unwrap_or_else(|| call.call_original()),
+            Mode::Detour => {
+                returned(ret, cx, result).unwrap_or_else(|| self.original(|| call.call_original()))
+            }
             Mode::RewriteArgs => {
                 // The callback returns a tuple of the arguments, or the one
                 // argument itself.
@@ -555,9 +564,13 @@ impl DeclaredHook {
                         Some(_) | None => args.value(i),
                     })
                     .collect();
-                call.call_original_with(&rewritten).unwrap_or_else(|e| {
-                    crate::log_error(format_args!("hook_args: calling the original failed: {e}"));
-                    call.call_original()
+                self.original(|| {
+                    call.call_original_with(&rewritten).unwrap_or_else(|e| {
+                        crate::log_error(format_args!(
+                            "hook_args: calling the original failed: {e}"
+                        ));
+                        call.call_original()
+                    })
                 })
             }
         }
@@ -656,7 +669,20 @@ pub(crate) fn install(
     }
     .with_writer(super::hook_writer());
     let ret = match &hook.ret {
-        Returned::Declared(ret) => ret.clone(),
+        Returned::Declared(ret) => {
+            // A function whose arguments and return are all in registers is
+            // hooked through them: its detour resumes the original instead
+            // of calling it, so no frame of the hook is under the original
+            // when it throws or unwinds.
+            #[cfg(target_arch = "x86_64")]
+            if hook.conv == CallConv::default()
+                && let Ok(signature) = super::registers::signature(&hook.params, Some(ret))
+            {
+                return super::registers::install(builder, signature, hook)
+                    .map(InstalledHook::Registers);
+            }
+            ret.clone()
+        }
         Returned::SaidByCallback(said) => {
             #[cfg(target_arch = "x86_64")]
             let in_registers = match super::registers::signature(&hook.params, said.as_ref()) {

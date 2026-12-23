@@ -22,6 +22,7 @@ pub(crate) mod declared;
 mod entered_from;
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 pub(crate) mod metadata;
+pub(crate) mod original_under_hook;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod registers;
 #[cfg(test)]
