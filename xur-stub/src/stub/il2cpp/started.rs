@@ -21,10 +21,43 @@ pub(super) fn note_used() {
     USED.store(true, Ordering::Relaxed);
 }
 
-/// Has the game's start of its runtime watched for, if a script uses it.
-/// Called when the scripts are compiled and before any runs. (Registering
-/// the modules is not the place: a tool that only checks or documents
-/// scripts does that too, and is not to be hooked.)
+/// Has the start of the runtime watched for in a game that has yet to load
+/// its binary. Called from the stub's constructor: compiling the scripts
+/// takes longer than Unity takes to be inside `il2cpp_init`, and a hook that
+/// goes in then misses its return.
+///
+/// All this installs is a hook on the system's loader, which is safe there,
+/// also in a Windows `DllMain`: that holds the loader's lock, and the hook is
+/// made of memory calls and look-ups in modules already loaded, starts no
+/// thread and waits for none. With the binary loaded it would do more. The
+/// runtime may have started, and attaching a thread to it can wait for one
+/// that waits for that lock, so [`watch_in_a_game`] does that from a thread.
+#[cfg_attr(not(feature = "init"), allow(dead_code))]
+pub(crate) fn watch_before_the_binary_is_loaded() {
+    if hao_il2cpp_runtime::loaded_game_assembly().is_none() {
+        watch_in_a_game();
+    }
+}
+
+/// Has the start of the runtime watched for if the process is an IL2CPP
+/// game: its binary is beside the executable. Which modules the scripts use
+/// isn't known until they are compiled. Called from the thread that compiles
+/// them, before it does.
+#[cfg_attr(not(feature = "init"), allow(dead_code))]
+pub(crate) fn watch_in_a_game() {
+    let beside_the_executable = std::env::current_exe()
+        .ok()
+        .and_then(|executable| hao_il2cpp_runtime::find_game_assembly(executable.parent()?));
+    if beside_the_executable.is_some() {
+        watch();
+    }
+}
+
+/// Has the start of the runtime watched for if a script uses it, in a game
+/// that keeps its binary somewhere else. Called when the scripts are
+/// compiled and before any runs. (Registering the modules is not the place:
+/// a tool that only checks or documents scripts does that too, and is not to
+/// be hooked.)
 #[cfg_attr(not(feature = "init"), allow(dead_code))]
 pub(crate) fn watch_if_used() {
     if USED.load(Ordering::Relaxed) {
@@ -38,10 +71,16 @@ pub(crate) fn watch_if_used() {
 fn watch() {
     static WATCHING: Once = Once::new();
     WATCHING.call_once(|| {
+        let has_started = |_: &'static Il2Cpp| {
+            crate::log(format_args!("the game has started its IL2CPP runtime"));
+            Ok(())
+        };
+        crate::log(format_args!("watching for the game's IL2CPP runtime"));
+        // This one also tells the main-thread queue which thread it was.
         #[cfg(feature = "il2cpp-unity")]
-        hao_il2cpp_unity::on_init(|_| Ok(()));
+        hao_il2cpp_unity::on_init(has_started);
         #[cfg(not(feature = "il2cpp-unity"))]
-        hao_il2cpp_runtime::on_init(|_| Ok(()));
+        hao_il2cpp_runtime::on_init(has_started);
     });
 }
 

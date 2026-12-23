@@ -135,6 +135,7 @@ fn init() {
         log(format_args!("PANIC at {loc}: {msg}\n{bt}"));
     }));
     log(format_args!("init"));
+    stub::at_load();
 
     // Only auto-run scripts when a source is configured here: the LD_PRELOAD
     // path, via XUR_STUB_PATH, a `xur-script` pointer file, or an `xur` dir
@@ -171,6 +172,7 @@ fn spawn_pipeline(thread_name: &'static str, path: PathBuf) {
         .name(thread_name.to_owned())
         .stack_size(STACK_SIZE)
         .spawn(move || {
+            stub::before_scripts_are_compiled();
             let scripts = match compile_scripts_from(&path) {
                 Ok(s) => {
                     log(format_args!("compiled {} script(s)", s.len()));

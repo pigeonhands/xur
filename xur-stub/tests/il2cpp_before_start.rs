@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 
 /// Names, for the host process, the directory it shares with its script.
 const DIRECTORY_VARIABLE: &str = "XUR_IL2CPP_START_DIRECTORY";
+/// Set for a host that doesn't wait for the script before it loads its
+/// binary and starts the runtime.
+const STARTS_AT_ONCE_VARIABLE: &str = "XUR_IL2CPP_STARTS_AT_ONCE";
 
 /// The exports of the runtime a program looks up when it binds it, besides
 /// the ones the stand-in implements.
@@ -86,7 +89,9 @@ const OTHER_EXPORTS: &[&str] = &[
 
 /// The game binary: every function but the core library's getter aborts the
 /// process until `il2cpp_init` has returned, and the core library is there
-/// a while before that.
+/// a while before that. The start takes until the script has been polling for
+/// a while: however fast the script is compiled, the host is inside
+/// `il2cpp_init` as it first asks.
 const RUNTIME: &str = r#"
 #include <stdio.h>
 #include <stdlib.h>
@@ -102,6 +107,9 @@ static void started(const char *name) {
 int il2cpp_init(const char *name) {
     (void)name;
     core_library = 1;
+    char polling[4096];
+    snprintf(polling, sizeof polling, "%s/polling", getenv("XUR_IL2CPP_START_DIRECTORY"));
+    for (int tries = 0; access(polling, F_OK) != 0 && tries < 6000; tries++) usleep(5000);
     usleep(300000);
     returned = 1;
     return 1;
@@ -160,15 +168,18 @@ fn wait_for(path: &Path) {
     assert!(path.exists(), "{} never appeared", path.display());
 }
 
-/// The game's side: loads its binary once the script is polling, starts the
-/// runtime a while later, and runs until the script is done. A test only in
-/// the process the test below starts.
+/// The game's side: loads its binary, starts the runtime in it, and runs
+/// until the script is done. A test only in the processes the tests below
+/// start.
 #[test]
 fn the_host() {
     let Some(directory) = std::env::var_os(DIRECTORY_VARIABLE).map(PathBuf::from) else {
         return;
     };
-    wait_for(&directory.join("polling"));
+    let starts_at_once = std::env::var_os(STARTS_AT_ONCE_VARIABLE).is_some();
+    if !starts_at_once {
+        wait_for(&directory.join("polling"));
+    }
     let path = CString::new(directory.join("GameAssembly.so").to_str().unwrap()).unwrap();
     // SAFETY: the stand-in binary has no constructors, and exports
     // `int il2cpp_init(const char *)`.
@@ -179,14 +190,20 @@ fn the_host() {
         assert!(!init.is_null());
         std::mem::transmute(init)
     };
-    std::thread::sleep(Duration::from_millis(300));
+    if !starts_at_once {
+        std::thread::sleep(Duration::from_millis(300));
+    }
     assert_eq!(init(c"game".as_ptr()), 1);
     wait_for(&directory.join("done"));
 }
 
-#[test]
-fn a_script_that_polls_loaded_from_the_start_leaves_the_runtime_alone_until_it_has_started() {
-    let directory = std::env::temp_dir().join(format!("xur-il2cpp-start-{}", std::process::id()));
+/// Runs a host whose script polls `loaded()`, and checks that the script
+/// left the runtime alone until it had started, and then got it.
+fn poll_from_the_start(starts_at_once: bool) {
+    let directory = std::env::temp_dir().join(format!(
+        "xur-il2cpp-start-{}-{starts_at_once}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&directory).unwrap();
     if !build_runtime(&directory.join("GameAssembly.so")) {
         return;
@@ -209,7 +226,14 @@ fn stub_main() {{
     let said = [];
     let ran = cell::new("");
     fs::write(at("polling"), "").unwrap();
+    let tries = 0;
     loop {{
+        tries += 1;
+        if tries > 1000 {{
+            fs::write(at("said"), "loaded() never succeeded: " + said.join("; ")).unwrap();
+            fs::write(at("done"), "").unwrap();
+            return;
+        }}
         match il2cpp::loaded() {{
             Ok(_) => break,
             Err(why) => {{
@@ -237,7 +261,20 @@ fn stub_main() {{
         ),
     )
     .unwrap();
-    let output = Command::new(std::env::current_exe().unwrap())
+    let test_binary = std::env::current_exe().unwrap();
+    let mut host = if starts_at_once {
+        // An IL2CPP game has its binary beside its executable.
+        let game = directory.join("game");
+        if std::fs::hard_link(&test_binary, &game).is_err() {
+            std::fs::copy(&test_binary, &game).unwrap();
+        }
+        let mut host = Command::new(game);
+        host.env(STARTS_AT_ONCE_VARIABLE, "1");
+        host
+    } else {
+        Command::new(test_binary)
+    };
+    let output = host
         .args(["the_host", "--exact", "--nocapture"])
         .env("LD_PRELOAD", stub_library())
         .env(xur_stub::SCRIPT_PATH_VARIABLE, &script)
@@ -258,4 +295,17 @@ fn stub_main() {{
         "{stderr}"
     );
     std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// The scripts are compiled, and polling, before the game loads its binary,
+/// which is not beside its executable.
+#[test]
+fn a_script_that_polls_loaded_from_the_start_leaves_the_runtime_alone_until_it_has_started() {
+    poll_from_the_start(false);
+}
+
+/// The game is inside `il2cpp_init` before the scripts are compiled.
+#[test]
+fn a_game_that_starts_its_runtime_while_the_scripts_are_compiled_is_seen_to_start_it() {
+    poll_from_the_start(true);
 }
