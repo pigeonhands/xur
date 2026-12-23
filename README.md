@@ -173,6 +173,21 @@ let w: u16 = n * 1000;   // a u16
 Two typed integers of different widths give the wider type, signed if
 either is.
 
+### A variable keeps its declared type
+
+What is assigned to a variable or parameter with a written type is converted
+to it, as on its `let`. One without takes whatever it is given:
+
+```rust
+let x: f32 = 0.1;
+let v: f32 = 0.0;
+v = v + x * 0.5;         // x * 0.5 is an f64; v rounds it to an f32
+let small: u8 = 200;
+small = 300;             // error: expected `u8`, found 300
+let free = 1;
+free = "one";            // fine: nothing says what `free` holds
+```
+
 ### Lists know their type
 
 A list's element type comes from its items, so a written `[T]` is checked
@@ -1016,7 +1031,8 @@ An integer literal above `i64::MAX` is one of the unsupported instructions.
 Any other number literal compiles as the type it is given: a declared one
 (`let n: u32 = 0`), or for an integer that of the typed operand beside it
 (`n + 1`). A float literal is an `f64`, so `a * 0.5` with an `f32` `a` is an
-`f64`, compiled as interpreted; `let half: f32 = a * 0.5` rounds it.
+`f64`, compiled as interpreted; storing it in a variable declared `f32`
+(`let half: f32 = a * 0.5`, or `half = a * 0.5` later) rounds it.
 Compiled code holds each number at one fixed type. Where nothing declares
 what a collection holds (`fn sum(xs: [_])`), a value of another width than the
 code was compiled for raises a type error that says so, where the interpreter

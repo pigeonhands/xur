@@ -364,3 +364,43 @@ fn accumulators_of_every_type_match_the_interpreter() {
         }
     }
 }
+
+// An assignment converts as a `let` does, so a variable declared `f32` stays
+// one and its loop compiles.
+differential!(
+    an_assigned_number_takes_the_declared_type,
+    ["sum", "compound", "count", "wrap", "branch", "parameter"],
+    "1.6500000953674316 13.250000953674316 15 44 0.10000000149011612 0.02500000037252903\n",
+    r#"
+    #[jit(always)]
+    fn sum(x: f32, n: i64) -> f32 {
+        let v: f32 = 0.0;
+        for i in 0..n { v = v + x * 0.5; }
+        v
+    }
+    #[jit(always)]
+    fn compound(x: f32, n: i64) -> f32 {
+        let v: f32 = 0.25;
+        let i = 0;
+        while i < n { v += x * 1.3; i += 1; }
+        v
+    }
+    #[jit(always)]
+    fn count(n: u32) -> u32 {
+        let total: u32 = 0;
+        let i: u32 = 0;
+        while i < n { total = total + i; i = i + 1; }
+        total
+    }
+    #[jit(always)]
+    fn wrap(a: u8) -> u8 { let n: u8 = 200; n = n + a; n }
+    #[jit(always)]
+    fn branch(c: bool) -> f32 { let v: f32 = 0.5; if c { v = 0.1; } v }
+    #[jit(always)]
+    fn parameter(v: f32) -> f32 { v = v * 0.5; v *= 0.5; v }
+    fn main() {
+        std::io::println("{} {} {} {} {} {}",
+            sum(1.1, 3) as f64, compound(1.0, 10) as f64, count(6), wrap(100),
+            branch(true) as f64, parameter(0.1) as f64);
+    }"#
+);

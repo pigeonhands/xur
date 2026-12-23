@@ -475,7 +475,9 @@ Returns from the function.
 .TP
 .BI "let " Pattern ": " T " = " expr ;
 A statement that binds the pattern's variables. The type may be left
-out. A value the pattern does not match is a runtime error.
+out. A value the pattern does not match is a runtime error. A variable
+keeps its written type: what is assigned to it later is converted as the
+first value is.
 .SH OPERATORS
 From loosest to tightest binding:
 .TP

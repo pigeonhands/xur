@@ -5,6 +5,7 @@
 //! need no up-front work.
 
 mod expr;
+mod known_type;
 mod operands;
 mod pat;
 mod place;
@@ -231,9 +232,21 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Remembers `ty` as the declared type of the variable `pat` binds, when
-    /// `pat` is a plain name, for a closure that captures it.
+    /// Remembers `ty` as the declared type of the variable `pat` binds, for
+    /// what is assigned to it and for a closure that captures it. A tuple
+    /// pattern gives each of its variables the type in its place.
     fn record_binding_type(&mut self, pat: &xur_ast::Pat, ty: &Ty) {
+        if let TyKind::Paren(inner) = &ty.kind {
+            return self.record_binding_type(pat, inner);
+        }
+        if let (xur_ast::PatKind::Tuple(pats), TyKind::Tuple(types)) = (&pat.kind, &ty.kind)
+            && pats.len() == types.len()
+        {
+            for (pat, ty) in pats.iter().zip(types) {
+                self.record_binding_type(pat, ty);
+            }
+            return;
+        }
         if let xur_ast::PatKind::Ident(_) = &pat.kind
             && let Some(Res::Local(binding)) = self.resolutions.resolution_of(pat.id)
             && binding == pat.id
@@ -285,6 +298,34 @@ impl<'a> Lowerer<'a> {
                 span,
             );
         }
+    }
+
+    /// `value` as the declared type `ty` of the variable it is about to be
+    /// stored in, checked and converted. A check converts the register it is
+    /// given, so another variable's value is copied to a new one first.
+    fn converted(&mut self, value: Reg, ty: RtType, span: Span) -> Reg {
+        let value = if self.locals.values().any(|&local| local == value) {
+            let copy = self.new_reg();
+            self.emit(
+                InstKind::Copy {
+                    dst: copy,
+                    src: value,
+                },
+                span,
+            );
+            copy
+        } else {
+            value
+        };
+        self.emit(
+            InstKind::CheckType {
+                value,
+                ty,
+                coerce: false,
+            },
+            span,
+        );
+        value
     }
 
     /// Checks and coerces `value` to `ty` (the `as` operator).

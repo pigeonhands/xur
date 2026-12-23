@@ -9,12 +9,14 @@ use xur_ast::{BinOp, BinOpKind, Expr, ExprKind};
 use xur_span::{Span, Symbol};
 
 use super::Lowerer;
-use crate::ir::{FieldSlot, InstKind, Reg};
+use crate::ir::{FieldSlot, InstKind, Reg, RtType};
 
 /// A place whose sub-expressions have been evaluated.
 pub(super) enum Place {
-    /// A local variable, held in this register.
-    Local(Reg),
+    /// A local variable, held in this register, and the type written where it
+    /// is declared, which every value assigned to it takes; `None` when there
+    /// is none, or the value is known to be of it.
+    Local(Reg, Option<RtType>),
     /// A field of another place. Structs are values, so writing the field
     /// builds an updated struct and writes that to `base`.
     Field { base: Box<Place>, field: Symbol },
@@ -25,6 +27,17 @@ pub(super) enum Place {
     Invalid { message: &'static str, span: Span },
 }
 
+impl Place {
+    /// This place, ready for a value for which `is_of_type` tells whether it
+    /// is known to be of a type: one that is needs no conversion.
+    pub(super) fn accepting(self, is_of_type: impl FnOnce(&RtType) -> bool) -> Self {
+        match self {
+            Place::Local(local, Some(ty)) if is_of_type(&ty) => Place::Local(local, None),
+            place => place,
+        }
+    }
+}
+
 impl Lowerer<'_> {
     /// `place op= value`: reads the place, applies the operator and stores
     /// the result back, evaluating the place's sub-expressions once.
@@ -32,8 +45,9 @@ impl Lowerer<'_> {
         if matches!(op.kind, BinOpKind::And | BinOpKind::Or) {
             return self.error("this operator has no compound assignment", op.span);
         }
-        let place = self.lower_place(place);
-        let current = self.read_place(&place, span);
+        let target = self.lower_place(place);
+        let current = self.read_place(&target, span);
+        let operand = value;
         let value = self.expr(value);
         let result = self.new_reg();
         self.emit(
@@ -45,7 +59,8 @@ impl Lowerer<'_> {
             },
             span,
         );
-        self.write_place(&place, result, span);
+        let target = target.accepting(|ty| self.is_known_result(op.kind, place, operand, ty));
+        self.write_place(&target, result, span);
         self.unit(span)
     }
 
@@ -53,8 +68,10 @@ impl Lowerer<'_> {
     /// and written.
     pub(super) fn lower_place(&mut self, place: &Expr) -> Place {
         match &place.kind {
-            ExprKind::Path(_) => match self.local_place(place) {
-                Some(local) => Place::Local(local),
+            ExprKind::Path(_) => match self.local_binding(place) {
+                Some((binding, local)) => {
+                    Place::Local(local, self.local_types.get(&binding).cloned())
+                }
                 None => Place::Invalid {
                     message: "only local variables can be assigned to",
                     span: place.span,
@@ -79,7 +96,7 @@ impl Lowerer<'_> {
     /// The current value of `place`.
     pub(super) fn read_place(&mut self, place: &Place, span: Span) -> Reg {
         match place {
-            &Place::Local(local) => local,
+            &Place::Local(local, _) => local,
             Place::Field { base, field } => {
                 let base = self.read_place(base, span);
                 let dst = self.new_reg();
@@ -106,18 +123,26 @@ impl Lowerer<'_> {
     /// Stores `value` in `place`.
     pub(super) fn write_place(&mut self, place: &Place, value: Reg, span: Span) {
         match place {
-            &Place::Local(local) => self.emit(
-                InstKind::Copy {
-                    dst: local,
-                    src: value,
-                },
-                span,
-            ),
+            Place::Local(local, declared) => {
+                // Converted before it is stored: a value that isn't of the
+                // type leaves the variable as it was.
+                let value = match declared {
+                    Some(ty) => self.converted(value, ty.clone(), span),
+                    None => value,
+                };
+                self.emit(
+                    InstKind::Copy {
+                        dst: *local,
+                        src: value,
+                    },
+                    span,
+                );
+            }
             Place::Field { base, field } => {
                 // A field of a local is written in place (`dst == base`), so
                 // the VM can update the struct without copying it.
                 let (dst, current) = match **base {
-                    Place::Local(local) => (local, local),
+                    Place::Local(local, _) => (local, local),
                     _ => (self.new_reg(), self.read_place(base, span)),
                 };
                 self.emit(
@@ -130,7 +155,7 @@ impl Lowerer<'_> {
                     },
                     span,
                 );
-                if !matches!(**base, Place::Local(_)) {
+                if !matches!(**base, Place::Local(..)) {
                     self.write_place(base, dst, span);
                 }
             }

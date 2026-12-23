@@ -222,6 +222,15 @@ impl Interp<'_> {
                 ty,
                 coerce: false,
             } if crate::types::is_exact_number(frame.get(*value), ty) => {}
+            // An `f32` variable in a loop rounds what each pass assigns to it.
+            InstKind::CheckType {
+                value,
+                ty: RtType::Prim(xur_bytecode::PrimTy::Float(kind)),
+                ..
+            } if let Value::Float(float) = frame.get(*value) => {
+                let rounded = float.as_type(*kind);
+                frame.set(*value, Value::Float(rounded));
+            }
             // A `match` on an enum tests one constructor after another.
             InstKind::IsCtor { dst, value, ctor } => {
                 let is = self.is_ctor(frame.get(*value), *ctor);

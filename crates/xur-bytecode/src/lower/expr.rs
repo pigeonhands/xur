@@ -748,8 +748,12 @@ impl Lowerer<'_> {
     /// `place = value`. The value is evaluated first, then the place's own
     /// sub-expressions, once each.
     fn assign(&mut self, place: &Expr, value: &Expr, span: Span) -> Reg {
+        let assigned = value;
         let value = self.expr(value);
-        match self.lower_place(place) {
+        let place = self
+            .lower_place(place)
+            .accepting(|ty| self.is_known_number(assigned, ty));
+        match place {
             Place::Invalid { message, span } => {
                 self.error(message, span);
             }
@@ -758,14 +762,14 @@ impl Lowerer<'_> {
         self.unit(span)
     }
 
-    /// If `expr` is a path to an in-scope local, the register that holds it —
-    /// the place an assignment can write into directly.
-    pub(super) fn local_place(&self, expr: &Expr) -> Option<Reg> {
+    /// If `expr` is a path to an in-scope local, its binding and the register
+    /// that holds it — the place an assignment can write into directly.
+    pub(super) fn local_binding(&self, expr: &Expr) -> Option<(NodeId, Reg)> {
         if let ExprKind::Path(path) = &expr.kind
             && let Some(Res::Local(binding)) = self.resolutions.resolution_of(path.id)
             && let Some(&reg) = self.locals.get(&binding)
         {
-            Some(reg)
+            Some((binding, reg))
         } else {
             None
         }
@@ -928,13 +932,11 @@ impl Lowerer<'_> {
                 (init, _) => self.expr_or_unit(init, local.span),
             }
         };
-        let checked = local.ty.as_ref().filter(|_| local.init.is_some());
-        // The check converts the value it is given. That is the new
-        // variable's, not that of another the initializer names.
-        let names_variable = self.locals.values().any(|&reg| reg == init);
-        if let Some(ty) = checked.filter(|_| !names_variable) {
-            self.check_type(init, ty, local.span);
-        }
+        let declared = local.ty.as_ref().filter(|_| local.init.is_some());
+        let init = match declared.and_then(|ty| self.rt_type(ty)) {
+            Some(ty) => self.converted(init, ty, local.span),
+            None => init,
+        };
         let value = self.new_reg();
         self.emit(
             InstKind::Copy {
@@ -943,9 +945,6 @@ impl Lowerer<'_> {
             },
             local.span,
         );
-        if let Some(ty) = checked.filter(|_| names_variable) {
-            self.check_type(value, ty, local.span);
-        }
         if let Some(ty) = &local.ty {
             self.record_binding_type(&local.pat, ty);
         }

@@ -149,6 +149,14 @@ fn main() -> Result<()> {
     let buf = std::bytes::zeroed(4);
     buf.write_f32_le(0, 1.5);
     std::assert::is_eq(f32, std::any::type_of(buf.read_f32_le(0)));  // reads keep width
+
+    // A variable keeps its declared type: what is assigned to it later is
+    // converted, as on its `let`.
+    let third: f32 = 0.0;
+    third = 1.0 / 3.0;                               // rounded from an f64
+    std::assert::is_eq(f32, std::any::type_of(third));
+    third += 0.5;
+    std::assert::is_eq(f32, std::any::type_of(third));
     io::println("");
 
     Ok(())
