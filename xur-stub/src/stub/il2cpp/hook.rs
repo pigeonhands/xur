@@ -15,6 +15,7 @@
 use std::sync::{Arc, Mutex};
 
 use facet::Facet;
+use hao_il2cpp_runtime::NativeKind;
 use hooking::native::{CallConv, StructValue, Type, Value as NativeValue};
 use hooking::{NativeCall, NativeOutcome};
 use xur_runtime::convert::{ConvertCx, into_value};
@@ -22,7 +23,7 @@ use xur_runtime::desc::{Any, ListOf};
 use xur_runtime::registry::{ModuleBuilder, RawSig};
 use xur_runtime::{Dyn, Raise, RuntimeError, TypeDesc, Value};
 
-use super::signature::{Kind, ManagedType, MethodDescription};
+use super::signature::MethodDescription;
 use super::types::XurVoidBlockHook;
 use crate::stub::native_hook::declared::{Conversion, InstalledHook, Param, int_native};
 #[cfg(target_arch = "x86_64")]
@@ -49,31 +50,35 @@ impl HookShape {
     /// The shape of a hook on `method`.
     fn new(method: &MethodDescription) -> Self {
         let (names, params) = method
-            .arguments()
-            .into_iter()
-            .map(|(name, ty)| (name, param_of(&ty)))
+            .arguments
+            .iter()
+            .map(|argument| {
+                let param = param_of(&argument.native_type, argument.kind);
+                (argument.name.clone(), param)
+            })
             .unzip();
         Self {
             signature: method.signature.clone(),
             names,
             params,
-            ret: param_of(&method.return_type),
+            ret: param_of(&method.returned.native_type, method.returned.kind),
         }
     }
 }
 
-/// How a value of the managed type `ty` converts to and from a xur value.
-pub(super) fn param_of(ty: &ManagedType) -> Param {
-    let conversion = match ty.kind {
-        Kind::Nothing => Conversion::Unit,
-        Kind::Bool => Conversion::Bool,
-        Kind::Integer | Kind::Address => Conversion::Int,
-        Kind::Float => Conversion::Float,
-        Kind::Object => Conversion::Value(value_types::il2cpp_object()),
-        Kind::Struct => Conversion::Bytes,
+/// How a value passed as `native_type`, which is a `kind` to managed code,
+/// converts to and from a xur value.
+pub(super) fn param_of(native_type: &Type, kind: NativeKind) -> Param {
+    let conversion = match kind {
+        NativeKind::Nothing => Conversion::Unit,
+        NativeKind::Boolean => Conversion::Bool,
+        NativeKind::Integer | NativeKind::Address => Conversion::Int,
+        NativeKind::Float => Conversion::Float,
+        NativeKind::Object => Conversion::Value(value_types::il2cpp_object()),
+        NativeKind::Struct => Conversion::Bytes,
     };
     Param {
-        native: ty.native.clone(),
+        native: native_type.clone(),
         conversion,
     }
 }

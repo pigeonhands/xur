@@ -7,50 +7,22 @@ use std::hint::black_box;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use hao_il2cpp_runtime::element;
-use hooking::native::Type;
 use xur_runtime::Value;
 use xur_vm::Vm;
 
 use super::super::hook::install;
-use super::super::signature::{ManagedType, MethodDescription, struct_of};
+use super::super::signature::MethodDescription;
+use super::super::signature::test_types::{self, TestType, plain, three_longs, vector3};
 use super::{METHOD_INFO, MODULES};
 use crate::stub::native_hook::declared::InstalledHook;
 use crate::stub::native_hook::test_scripts::{load, run_main};
 
-fn plain(element: i32) -> ManagedType {
-    ManagedType::of_element(element, false, None).unwrap()
-}
-
-/// A value type with `fields` (offset and type each), `size` bytes long.
-fn value_type(fields: &[(usize, Type)], size: usize) -> ManagedType {
-    let layout = Type::Struct(struct_of(fields, size));
-    ManagedType::of_element(element::VALUETYPE, false, Some(layout)).unwrap()
-}
-
-/// `UnityEngine.Vector3`.
-fn vector3() -> ManagedType {
-    value_type(&[(0, Type::F32), (4, Type::F32), (8, Type::F32)], 12)
-}
-
-/// Three 64-bit integers.
-fn three_longs() -> ManagedType {
-    value_type(&[(0, Type::I64), (8, Type::I64), (16, Type::I64)], 24)
-}
-
 fn method(
     is_instance: bool,
-    parameters: &[(&str, ManagedType)],
-    return_type: ManagedType,
+    parameters: &[(&str, TestType)],
+    return_type: TestType,
 ) -> MethodDescription {
-    MethodDescription {
-        signature: "a method".to_owned(),
-        is_instance,
-        parameters: parameters
-            .iter()
-            .map(|(name, ty)| ((*name).to_owned(), ty.clone()))
-            .collect(),
-        return_type,
-    }
+    test_types::method("a method", is_instance, parameters, return_type)
 }
 
 /// An applied hook, removed when dropped, and the VM its callback runs on.

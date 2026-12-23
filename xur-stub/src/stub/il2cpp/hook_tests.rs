@@ -53,22 +53,20 @@ enum Returned {
 /// The hook path these tests characterise.
 mod path {
     use super::super::hook::{install, loose_native, override_value, param_of};
-    use super::super::signature::{Kind, ManagedType, MethodDescription};
+    use super::super::signature::test_types::{self, plain};
     use super::{Method, ReturnRegister, Returned};
     use crate::stub::native_hook::declared::{InstalledHook, Param};
     use crate::stub::native_hook::registers;
+    use hao_il2cpp_runtime::NativeKind;
     use hooking::native::Type;
     use hooking::{ArgValue, ReturnClass, ReturnValue};
     use xur_runtime::Value;
     use xur_runtime::convert::ConvertCx;
 
-    fn managed_type(element: i32) -> ManagedType {
-        ManagedType::of_element(element, false, None).unwrap()
-    }
-
     /// How a value of `element` type converts.
     fn param(element: i32) -> Param {
-        param_of(&managed_type(element))
+        let (native_type, kind) = plain(element);
+        param_of(&native_type, kind)
     }
 
     /// What a callback sees for an argument of `element` type whose register
@@ -103,10 +101,10 @@ mod path {
     /// an object's pointer and an integer alike (a raw address is one):
     /// which it is shows in what a callback gets and gives.
     pub(super) fn return_register(element: i32) -> ReturnRegister {
-        let returned = managed_type(element);
-        match registers::return_class(&returned.native).unwrap() {
+        let (native_type, kind) = plain(element);
+        match registers::return_class(&native_type).unwrap() {
             ReturnClass::Void => ReturnRegister::Nothing,
-            ReturnClass::Ptr if returned.kind == Kind::Object => ReturnRegister::Pointer,
+            ReturnClass::Ptr if kind == NativeKind::Object => ReturnRegister::Pointer,
             ReturnClass::Int | ReturnClass::Ptr => ReturnRegister::Integer,
             ReturnClass::F32 => ReturnRegister::Single,
             ReturnClass::F64 => ReturnRegister::Double,
@@ -165,16 +163,17 @@ mod path {
         handle: xur_vm::SharedHandle,
         callback: Value,
     ) -> Applied {
-        let description = MethodDescription {
-            signature: method.signature.to_owned(),
-            is_instance: method.is_instance,
-            parameters: method
-                .parameters
-                .iter()
-                .map(|parameter| (parameter.name.to_owned(), managed_type(parameter.element)))
-                .collect(),
-            return_type: managed_type(method.return_element),
-        };
+        let parameters: Vec<_> = method
+            .parameters
+            .iter()
+            .map(|parameter| (parameter.name, plain(parameter.element)))
+            .collect();
+        let description = test_types::method(
+            method.signature,
+            method.is_instance,
+            &parameters,
+            plain(method.return_element),
+        );
         let mut hook = install(target, &description, handle, callback).unwrap();
         // SAFETY: `target` is a function of this file taking `method`'s
         // parameters.
