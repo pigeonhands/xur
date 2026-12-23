@@ -44,10 +44,14 @@
 //!
 //! Struct types are built with `struct_type` ([`StructBuilder`]) and struct
 //! values are [`StructValue`]s. Loaded libraries and symbols are found, with
-//! nothing opened, by the functions in `library.rs`.
+//! nothing opened, by the functions in `library.rs`. A [`Signature`] is a
+//! value of its own (`signature.rs`), and `memory.rs` reads and writes one
+//! native value at an address.
 
 mod library;
 mod marshal;
+mod memory;
+mod signature;
 mod structs;
 
 use std::os::raw::c_void;
@@ -57,13 +61,14 @@ use xur_resolve::RtType;
 use xur_runtime::convert::ConvertCx;
 use xur_runtime::marshal::{FromArg, Raise};
 use xur_runtime::registry::RawSig;
-use xur_runtime::{Context, Registry, RunResult, RuntimeError, Value};
+use xur_runtime::{Context, OptionalArg, Registry, RunResult, RuntimeError, Value};
 
 use ::native as ffi;
 use xur_runtime::TypeDesc;
 
 pub use library::{Address, ModuleInfo};
 use marshal::{do_call, is_bool, rt_to_native_type};
+pub use signature::{Signature, SignatureBuilder};
 pub use structs::{StructBuilder, StructValue};
 
 /// An opened native library.
@@ -239,13 +244,61 @@ pub(crate) fn register(registry: &Registry) {
         // Whether the type is an integer or a pointer.
         .method("is_integer", |ty: &ffi::Type| ty.is_integer())
         .method("is_float", |ty: &ffi::Type| ty.is_float())
-        .method("is_signed", |ty: &ffi::Type| ty.is_signed());
+        .method("is_signed", |ty: &ffi::Type| ty.is_signed())
+        // The integer types as wide as a pointer in this process.
+        .function("isize", ffi::Type::isize)
+        .function("usize", ffi::Type::usize)
+        // The size and alignment of a value of the type under `model`, the
+        // data model of this process when not given.
+        .named_method(
+            "layout",
+            &["model"],
+            |ty: &ffi::Type, model: OptionalArg<ffi::DataModel>| -> ffi::Layout {
+                ty.layout(model.0.unwrap_or(ffi::DataModel::host()))
+            },
+        );
     registry.converter(
         <ffi::Struct as facet::Facet>::SHAPE,
         structs::struct_description,
     );
-    m.ty::<ffi::CallConv>();
-    m.ty::<ffi::abi::Flavor>();
+    m.ty::<ffi::Layout>();
+    m.ty::<ffi::DataModel>()
+        .function("host", ffi::DataModel::host)
+        .function("x86_64", || ffi::DataModel::X86_64)
+        .function("i386_sysv", || ffi::DataModel::I386_SYSV)
+        .function("i386_windows", || ffi::DataModel::I386_WINDOWS);
+    m.ty::<ffi::CallConv>()
+        // The C calling convention of this process.
+        .function("host", ffi::CallConv::default)
+        .method("bits", |conv: &ffi::CallConv| conv.bits())
+        .method("allows_variadic", |conv: &ffi::CallConv| {
+            conv.allows_variadic()
+        })
+        // How many integer and float arguments go in registers, and how
+        // many registers a returned value may take.
+        .method("int_arg_count", |conv: &ffi::CallConv| conv.int_arg_count())
+        .method("float_arg_count", |conv: &ffi::CallConv| {
+            conv.float_arg_count()
+        })
+        .method("int_ret_count", |conv: &ffi::CallConv| conv.int_ret_count())
+        .method("float_ret_count", |conv: &ffi::CallConv| {
+            conv.float_ret_count()
+        })
+        // The bytes of stack a caller reserves for the callee's register
+        // arguments, and the bytes below the stack pointer a leaf function
+        // may use.
+        .method("shadow_space", |conv: &ffi::CallConv| conv.shadow_space())
+        .method("red_zone", |conv: &ffi::CallConv| conv.red_zone());
+    m.ty::<ffi::abi::Flavor>()
+        // The flavor of this process: the rules its own compiler follows.
+        .function("host", ffi::abi::Flavor::host)
+        .named_method(
+            "data_model",
+            &["conv"],
+            |flavor: &ffi::abi::Flavor, conv: ffi::CallConv| -> ffi::DataModel {
+                flavor.data_model(conv)
+            },
+        );
     m
         // Open a library by name/path. `open` dlopens it (unsafe: running a
         // library's initializers can do anything); `loaded` finds one already
@@ -327,6 +380,7 @@ pub(crate) fn register(registry: &Registry) {
     library::register(&mut m);
     library::register_library_methods(&mut m);
     structs::register(&mut m);
+    memory::register(&mut m);
 
     {
         let mut b = m.ty::<Builder>();
@@ -398,12 +452,43 @@ pub(crate) fn register(registry: &Registry) {
                 .returns(call_result()),
             |cx: &mut dyn Context, args: &[Value]| do_call(cx, args, true),
         )
-        // The signature as C would declare it, and the function's code address.
-        .method("signature", |f: &Func| -> String {
-            f.function.signature().to_string()
+        // The signature, shown as C would declare it, and the function's
+        // code address.
+        .method("signature", |f: &Func| -> Signature {
+            Signature(f.function.signature().clone())
         })
         .method("address", |f: &Func| -> u64 {
             f.function.as_ptr() as usize as u64
-        });
+        })
+        // The library the function was resolved from; `None` for one at a
+        // bare address.
+        .method("library", |f: &Func| -> Option<Lib> {
+            f.function.library().cloned().map(Lib)
+        })
+        .method("flavor", |f: &Func| -> ffi::abi::Flavor {
+            f.function.flavor()
+        })
+        // A builder that starts from this function: same address,
+        // signature and flavor.
+        .method("to_builder", |f: &Func| -> Builder {
+            Builder(f.function.to_builder())
+        })
+        // A variadic function prepared for calls whose variadic arguments
+        // have `types` (already promoted): it is then called with `call`,
+        // taking the fixed arguments and these.
+        .named_method(
+            "with_variadic_types",
+            &["types"],
+            |f: &Func, types: Vec<ffi::Type>| -> Result<Func, String> {
+                f.function
+                    .with_variadic_types(types)
+                    .map(|function| Func {
+                        function,
+                        returns_bool: f.returns_bool,
+                    })
+                    .map_err(|e| e.to_string())
+            },
+        );
     }
+    signature::register(&mut m);
 }

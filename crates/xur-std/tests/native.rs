@@ -177,3 +177,230 @@ fn main() {
         "true false true\ntrue false false\nfalse true false\ntrue false false\nfalse false false\n"
     );
 }
+
+#[test]
+fn mapped_images_and_modules_are_found_by_name() {
+    let printed = with_libc(
+        r#"    let found = native::find("libc")?;
+    io::println("{}", found.symbol("strlen")? == libc.symbol("strlen")?);
+    io::println("{}", found.handle() != std::ptr::null());
+    io::println("{}", native::find("no_such_library_1234").is_err());
+    let info = found.info()?;
+    let strlen = libc.symbol("strlen")?;
+    io::println("{} {}", info.contains(strlen), info.contains(info.base + info.size));
+    io::println("{}", info.file_name().unwrap().starts_with("libc"));
+    let mapped = native::find_mapped("libc")?;
+    io::println("{}", mapped.contains(strlen));
+    io::println("{}", native::mapped_libraries()?.any(|image| image.base == mapped.base));
+    io::println("{}", native::from_info(info)?.symbol("strlen")? == strlen);
+    let module = native::ModuleInfo::find("libc")?;
+    io::println("{}", module.base == info.base);
+    let program = native::ModuleInfo::main_program()?;
+    io::println("{}", program.base == native::current()?.info()?.base);
+    io::println("{}", native::ModuleInfo::find("no_such_library_1234").is_err());"#,
+    )
+    .unwrap();
+    assert_eq!(
+        printed,
+        "true\ntrue\ntrue\ntrue false\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+    );
+}
+
+#[test]
+fn types_have_a_layout_under_a_data_model() {
+    let printed = with_libc(
+        r#"    let host = native::DataModel::host();
+    io::println("{} {}", host.pointer_size, Type::usize() == Type::U64);
+    io::println("{} {}", Type::isize().is_signed(), Type::usize().is_signed());
+    let layout = Type::F64.layout();
+    io::println("{} {}", layout.size, layout.align);
+    let narrow = native::DataModel::i386_sysv();
+    io::println("{} {}", Type::Pointer.layout(narrow).size, Type::U64.layout(narrow).align);
+    io::println("{}", Type::U64.layout(native::DataModel::i386_windows()).align);
+    io::println("{}", native::DataModel::x86_64() == host);
+    let pair = native::struct_type([Type::U8]).field(Type::Pointer).build();
+    let wide = native::struct_layout(pair);
+    io::println("{} {} {}", wide.size, wide.align, wide.offsets);
+    io::println("{}", native::struct_layout(pair, narrow).offsets);
+    io::println("{}", pair.layout().size);
+    let nested = native::struct_type([Type::U16, pair]).build();
+    io::println("{}", native::struct_scalars(nested));
+    let packed = native::struct_type([]).fields([Type::U8, Type::U32]).packed().build();
+    io::println("{}", native::struct_layout(packed).offsets);"#,
+    )
+    .unwrap();
+    assert_eq!(
+        printed,
+        "8 true\ntrue false\n8 8\n4 4\n8\ntrue\n16 8 [0, 8]\n[0, 4]\n16\n\
+         [(0, Type::U16), (8, Type::U8), (16, Type::Pointer)]\n[0, 1]\n"
+    );
+    let error = with_libc("    native::struct_layout(Type::I32);").unwrap_err();
+    assert!(error.contains("is not a struct type"), "{error}");
+}
+
+#[test]
+fn calling_conventions_and_flavors_describe_themselves() {
+    let printed = with_libc(
+        r#"    let host = native::CallConv::host();
+    io::println("{} {} {}", host == native::CallConv::SysV64, host.bits(), host.allows_variadic());
+    io::println("{} {} {} {}", host.int_arg_count(), host.float_arg_count(), host.int_ret_count(), host.float_ret_count());
+    io::println("{} {}", host.shadow_space(), host.red_zone());
+    let win = native::CallConv::Win64;
+    io::println("{} {} {}", win.int_arg_count(), win.shadow_space(), win.red_zone());
+    io::println("{} {}", native::CallConv::Stdcall.bits(), native::CallConv::Stdcall.allows_variadic());
+    let flavor = native::Flavor::host();
+    io::println("{}", flavor == native::Flavor::Unix);
+    io::println("{}", flavor.data_model(host) == native::DataModel::host());
+    io::println("{}", native::Flavor::Msvc.data_model(native::CallConv::Cdecl).align_8);"#,
+    )
+    .unwrap();
+    assert_eq!(
+        printed,
+        "true 64 true\n6 8 2 2\n0 128\n4 32 0\n32 false\ntrue\ntrue\n8\n"
+    );
+}
+
+#[test]
+fn a_signature_is_built_read_and_given_to_a_function() {
+    let printed = with_libc(
+        r#"    let signature = native::Signature::builder()
+        .arg(Type::Pointer).args([Type::U64, Type::Pointer])
+        .variadic()
+        .ret(Type::I32)
+        .conv(native::CallConv::host())
+        .build()?;
+    io::println("{}", signature);
+    io::println("{} {} {}", signature.args(), signature.ret(), signature.conv());
+    io::println("{} {}", signature.fixed_args(), signature.is_variadic());
+    io::println("{} {}", signature.is_variadic_arg(2), signature.is_variadic_arg(3));
+    io::println("{}", signature.this_before_hidden_return());
+    let one_call = signature.with_variadic_args([Type::I32, Type::F64]);
+    io::println("{} {}", one_call.args().len(), one_call.to_str());
+    let plain = signature.to_builder().ret(Type::Void).build()?;
+    io::println("{} {}", plain.ret(), plain == signature);
+    io::println("{}", native::Signature::builder().arg(Type::Void).build().is_err());
+
+    let strlen = native::Signature::builder().arg(Type::Pointer).ret(Type::U64).build()?;
+    let by_signature = libc.function("strlen")?.signature(strlen).build()?;
+    io::println("{} {}", by_signature.call("four"), by_signature.signature() == strlen);
+    io::println("{}", by_signature.signature().fixed_args());"#,
+    )
+    .unwrap();
+    assert_eq!(
+        printed,
+        "int32_t (void *, uint64_t, void *, ...)\n\
+         [Type::Pointer, Type::U64, Type::Pointer] Type::I32 CallConv::SysV64\n\
+         Some(3) true\nfalse true\nfalse\n\
+         5 int32_t (void *, uint64_t, void *, ..., int32_t, double)\n\
+         Type::Void false\ntrue\n4 true\nNone\n"
+    );
+}
+
+#[test]
+fn a_variadic_function_is_prepared_for_its_argument_types() {
+    let printed = with_libc(
+        r#"    let snprintf = libc.function("snprintf")?
+        .args([Type::Pointer, Type::U64, Type::Pointer])
+        .variadic()
+        .ret(Type::I32)
+        .build()?;
+    let format_pair = snprintf.with_variadic_types([Type::I32, Type::F64])?;
+    io::println("{}", format_pair.signature());
+    let buffer = std::bytes::zeroed(16);
+    let written = format_pair.call(buffer, 16, "%d %.1f", 4, 2.5);
+    io::println("{} {}", written, buffer.slice(0, written)?);
+    // The same call with the types taken from the arguments.
+    let again = std::bytes::zeroed(16);
+    io::println("{} {}", snprintf.call_variadic(again, 16, "%d|%s", 12, "ab"), again.slice(0, 5)?);
+    io::println("{}", format_pair.address() == snprintf.address());
+    io::println("{} {}", snprintf.flavor() == native::Flavor::host(), snprintf.library().is_some());
+    io::println("{}", native::at(snprintf.address()).ret(Type::Void).build()?.library().is_none());
+    let rebuilt = snprintf.to_builder().build()?;
+    io::println("{}", rebuilt.signature() == snprintf.signature());
+    let strlen = libc.bind::<fn(str) -> u64>("strlen")?;
+    io::println("{}", strlen.with_variadic_types([Type::I32]).is_err());"#,
+    )
+    .unwrap();
+    assert_eq!(
+        printed,
+        "int32_t (void *, uint64_t, void *, ..., int32_t, double)\n5 b\"4 2.5\"\n5 b\"12|ab\"\ntrue\n\
+         true true\ntrue\ntrue\ntrue\n"
+    );
+}
+
+#[test]
+fn struct_values_are_made_from_fields_and_from_bytes() {
+    let printed = with_libc(
+        r#"    // ldiv_t ldiv(long numerator, long denominator): { long quot; long rem; }
+    let ldiv_t = native::struct_type([Type::I64, Type::I64]).build();
+    let ldiv = libc.function("ldiv")?.args([Type::I64, Type::I64]).ret(ldiv_t).build()?;
+    let result = ldiv.call(-17, 5);
+    io::println("{} {}", result.field(0), result.field(1));
+
+    // char *inet_ntoa(struct in_addr): the struct is passed by value.
+    let in_addr = native::struct_type([Type::U32]).build();
+    let inet_ntoa = libc.function("inet_ntoa")?.arg(in_addr).ret(Type::Pointer).build()?;
+    let text = inet_ntoa.call(native::struct_value(in_addr, [16777343]));
+    io::println("{}", std::mem::read_bytes(text, 9));
+
+    // int clock_gettime(clockid_t, struct timespec *): the struct is filled
+    // through a pointer to the script's buffer.
+    let timespec = native::struct_type([Type::I64, Type::I64]).build();
+    let clock_gettime = libc.bind::<fn(i32, bytes) -> i32>("clock_gettime")?;
+    let buffer = std::bytes::zeroed(native::size_of(timespec));
+    io::println("{}", clock_gettime.call(1, buffer));
+    let now = native::struct_from_bytes(timespec, buffer);
+    io::println("{} {}", now.field(0) > 0, now.field(1) >= 0 && now.field(1) < 1000000000);
+
+    let mixed = native::struct_type([Type::U8, Type::F64]).build();
+    let made = native::struct_value(mixed, [200, 1.5]);
+    io::println("{} {} {}", made.field(0), made.field(1), made.bytes().len());"#,
+    )
+    .unwrap();
+    assert_eq!(printed, "-3 -2\nb\"127.0.0.1\"\n0\ntrue true\n200 1.5 16\n");
+    let error =
+        with_libc("    native::struct_value(native::struct_type([Type::U8]).build(), [1, 2]);")
+            .unwrap_err();
+    assert!(
+        error.contains("the struct has 1 field(s), not 2"),
+        "{error}"
+    );
+    let error = with_libc(
+        "    native::struct_from_bytes(native::struct_type([Type::U32]).build(), b\"ab\");",
+    )
+    .unwrap_err();
+    assert!(error.contains("4"), "{error}");
+}
+
+#[test]
+fn a_native_value_is_read_and_written_at_an_address() {
+    let printed = with_libc(
+        r#"    let page = std::mem::alloc_page(4096);
+    native::write(Type::U16, page, 513);
+    native::write(Type::F64, page + 8, 2.5);
+    native::write(Type::Pointer, page + 16, page);
+    io::println("{}", std::mem::read_bytes(page, 2));
+    io::println("{} {}", native::read(Type::U8, page), native::read(Type::U8, page + 1));
+    io::println("{} {}", native::read(Type::F64, page + 8), native::read(Type::Pointer, page + 16) == page);
+    native::write(Type::I32, page + 1, -2);
+    io::println("{} {}", native::read(Type::I32, page + 1), native::read(Type::U32, page + 1));
+    let pair = native::struct_type([Type::U8, Type::U32]).build();
+    native::write(pair, page + 32, native::struct_value(pair, [7, 9]));
+    io::println("{} {}", native::read(Type::U32, page + 36), native::read(pair, page + 32).field(0));
+    std::mem::free_page(page, 4096)?;"#,
+    )
+    .unwrap();
+    assert_eq!(
+        printed,
+        "b\"\\x01\\x02\"\n1 2\n2.5 true\n-2 4294967294\n9 7\n"
+    );
+    let error = with_libc("    native::write(Type::U8, std::ptr::null(), 1);").unwrap_err();
+    assert!(error.contains("the address is null"), "{error}");
+    let error = with_libc(
+        "    let page = std::mem::alloc_page(4096);\n    native::write(Type::U8, page, 256);",
+    )
+    .unwrap_err();
+    assert!(error.contains("256 does not fit"), "{error}");
+    let error = with_libc("    native::read(Type::Void, 16);").unwrap_err();
+    assert!(error.contains("`void` has no value"), "{error}");
+}

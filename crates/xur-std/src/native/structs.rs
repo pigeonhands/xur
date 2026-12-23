@@ -4,7 +4,7 @@
 use facet::Facet;
 use xur_runtime::marshal::Raise;
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{RunResult, RuntimeError, Value};
+use xur_runtime::{OptionalArg, RunResult, RuntimeError, Value, XurList, lock};
 
 use super::ffi;
 
@@ -78,7 +78,7 @@ fn power_of_two(what: &str, bytes: i64) -> RunResult<usize> {
 }
 
 /// The struct type behind `ty`, or an error naming what was given.
-fn struct_of(ty: ffi::Type) -> RunResult<ffi::Struct> {
+pub(super) fn struct_of(ty: ffi::Type) -> RunResult<ffi::Struct> {
     match ty {
         ffi::Type::Struct(ty) => Ok(ty),
         other => Err(RuntimeError::new(format!("`{other}` is not a struct type"))),
@@ -91,7 +91,7 @@ fn field_index(index: i64) -> RunResult<usize> {
 }
 
 /// A field's value as xur shows it: a number, a pointer, or a nested struct.
-fn field_value(value: ffi::Value) -> FieldValue {
+pub(super) fn field_value(value: ffi::Value) -> FieldValue {
     match value {
         ffi::Value::Ptr(pointer) => FieldValue::Pointer(pointer as usize as u64),
         ffi::Value::Struct(value) => FieldValue::Struct(StructValue(value)),
@@ -105,7 +105,7 @@ fn field_value(value: ffi::Value) -> FieldValue {
 }
 
 /// What `StructValue.field` returns, before it becomes a xur value.
-enum FieldValue {
+pub(super) enum FieldValue {
     Signed(i64),
     Unsigned(u64),
     Float(f64),
@@ -134,7 +134,7 @@ impl xur_runtime::marshal::IntoXurValue for FieldValue {
 }
 
 /// A xur value given for a field of native type `ty`.
-struct FieldInput(Value);
+pub(super) struct FieldInput(Value);
 
 impl xur_runtime::marshal::FromValue for FieldInput {
     fn type_desc() -> xur_runtime::TypeDesc {
@@ -146,7 +146,16 @@ impl xur_runtime::marshal::FromValue for FieldInput {
 }
 
 impl FieldInput {
-    fn into_native(self, ty: &ffi::Type) -> RunResult<ffi::Value> {
+    /// [`into_native`](Self::into_native), with an integer required to fit
+    /// the width of `ty` as a call's integer arguments are.
+    pub(super) fn into_checked_native(self, ty: &ffi::Type) -> RunResult<ffi::Value> {
+        match &self.0 {
+            Value::Int(number) => super::marshal::int_to_native(number.to_i128(), ty),
+            _ => self.into_native(ty),
+        }
+    }
+
+    pub(super) fn into_native(self, ty: &ffi::Type) -> RunResult<ffi::Value> {
         let mismatch = || RuntimeError::new(format!("this value is not a native `{ty}`"));
         match &self.0 {
             Value::Int(number) => ffi::Value::from_int(ty, number.to_i128()).ok_or_else(mismatch),
@@ -178,6 +187,71 @@ pub(super) fn register(native: &mut ModuleBuilder<'_>) {
         .named_function("size_of", &["ty"], |ty: ffi::Type| -> u64 {
             ty.size() as u64
         })
+        // Where each field of the struct type `ty` goes, and the struct's
+        // size and alignment, under `model` (this process's when not given).
+        .named_function(
+            "struct_layout",
+            &["ty", "model"],
+            |ty: ffi::Type, model: OptionalArg<ffi::DataModel>| -> Raise<ffi::StructLayout> {
+                Raise(struct_of(ty).map(|ty| ty.layout(model.0.unwrap_or(ffi::DataModel::host()))))
+            },
+        )
+        // The struct's scalars with nested structs flattened: each one's
+        // offset from the start and its type.
+        .named_function(
+            "struct_scalars",
+            &["ty", "model"],
+            |ty: ffi::Type, model: OptionalArg<ffi::DataModel>| -> Raise<Vec<(u64, ffi::Type)>> {
+                Raise(struct_of(ty).map(|ty| {
+                    ty.scalars(model.0.unwrap_or(ffi::DataModel::host()))
+                        .into_iter()
+                        .map(|(offset, scalar)| (offset as u64, scalar))
+                        .collect()
+                }))
+            },
+        )
+        // A struct of type `ty` holding `data`, which must be its size.
+        .named_function(
+            "struct_from_bytes",
+            &["ty", "data"],
+            |ty: ffi::Type, data: Vec<u8>| -> Raise<StructValue> {
+                Raise(struct_of(ty).and_then(|ty| {
+                    ffi::StructValue::new(ty, data)
+                        .map(StructValue)
+                        .map_err(|error| RuntimeError::new(error.to_string()))
+                }))
+            },
+        )
+        // A struct of type `ty` with its fields set, in order, to `fields`.
+        .named_function(
+            "struct_value",
+            &["ty", "fields"],
+            |ty: ffi::Type, fields: XurList| -> Raise<StructValue> {
+                Raise(struct_of(ty).and_then(|ty| {
+                    let fields: Vec<FieldInput> = lock(&fields.0)
+                        .items
+                        .iter()
+                        .cloned()
+                        .map(FieldInput)
+                        .collect();
+                    let types = ty.fields().to_vec();
+                    if fields.len() != types.len() {
+                        return Err(RuntimeError::new(format!(
+                            "the struct has {} field(s), not {}",
+                            types.len(),
+                            fields.len()
+                        )));
+                    }
+                    let mut value = ffi::StructValue::zeroed(ty);
+                    for (index, (field, ty)) in fields.into_iter().zip(&types).enumerate() {
+                        value
+                            .set_field(index, field.into_native(ty)?)
+                            .map_err(|error| RuntimeError::new(error.to_string()))?;
+                    }
+                    Ok(StructValue(value))
+                }))
+            },
+        )
         // A struct of type `ty` with every byte zero.
         .named_function(
             "struct_zeroed",
@@ -187,8 +261,28 @@ pub(super) fn register(native: &mut ModuleBuilder<'_>) {
             },
         );
 
+    native.ty::<ffi::StructLayout>();
     native
         .ty::<StructBuilder>()
+        // One more field, after those there are.
+        .named_method(
+            "field",
+            &["ty"],
+            |builder: &StructBuilder, ty: ffi::Type| -> StructBuilder {
+                StructBuilder(builder.0.clone().field(ty))
+            },
+        )
+        .named_method(
+            "fields",
+            &["types"],
+            |builder: &StructBuilder, types: Vec<ffi::Type>| -> StructBuilder {
+                StructBuilder(builder.0.clone().fields(types))
+            },
+        )
+        // No padding between fields: `pack(1)`.
+        .method("packed", |builder: &StructBuilder| -> StructBuilder {
+            StructBuilder(builder.0.clone().packed())
+        })
         .named_method(
             "pack",
             &["bytes"],

@@ -40,6 +40,24 @@ pub struct ModuleInfo {
     pub size: u64,
 }
 
+impl ModuleInfo {
+    /// The module as the native crate describes it.
+    fn to_native(&self) -> ffi::ModuleInfo {
+        ffi::ModuleInfo {
+            path: self.path.clone().into(),
+            base: self.base as usize,
+            size: self.size as usize,
+        }
+    }
+}
+
+/// `result` with its modules as scripts see them and its error as text.
+fn module_list(result: ffi::Result<Vec<ffi::ModuleInfo>>) -> Result<Vec<ModuleInfo>, String> {
+    result
+        .map(|modules| modules.into_iter().map(ModuleInfo::from).collect())
+        .map_err(|error| error.to_string())
+}
+
 impl From<ffi::ModuleInfo> for ModuleInfo {
     fn from(info: ffi::ModuleInfo) -> Self {
         ModuleInfo {
@@ -51,7 +69,36 @@ impl From<ffi::ModuleInfo> for ModuleInfo {
 }
 
 pub(super) fn register(native: &mut ModuleBuilder<'_>) {
-    native.ty::<ModuleInfo>();
+    native
+        .ty::<ModuleInfo>()
+        // The module named `name` (matched loosely): a loaded library, else
+        // an image mapped into the process that the loader does not list.
+        .named_function(
+            "find",
+            &["name"],
+            |name: XurStr| -> Result<ModuleInfo, String> {
+                ffi::ModuleInfo::find(&*name)
+                    .map(ModuleInfo::from)
+                    .map_err(|error| error.to_string())
+            },
+        )
+        .function("main_program", || -> Result<ModuleInfo, String> {
+            ffi::ModuleInfo::main_program()
+                .map(ModuleInfo::from)
+                .map_err(|error| error.to_string())
+        })
+        // The file's name, without its directory.
+        .method("file_name", |info: &ModuleInfo| -> Option<String> {
+            info.to_native()
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        // Whether `address` falls inside the module's image.
+        .named_method(
+            "contains",
+            &["address"],
+            |info: &ModuleInfo, address: Address| -> bool { info.to_native().contains(address.0) },
+        );
     native
         // The address of `name` in the loaded library `module` (matched
         // loosely: `libc` finds `libc.so.6`), or in any loaded library.
@@ -65,10 +112,40 @@ pub(super) fn register(native: &mut ModuleBuilder<'_>) {
             },
         )
         .function("loaded_libraries", || -> Result<Vec<ModuleInfo>, String> {
-            ffi::Library::list_loaded()
-                .map(|libraries| libraries.into_iter().map(ModuleInfo::from).collect())
+            module_list(ffi::Library::list_loaded())
+        })
+        // Every image mapped into the process, the ones the loader does not
+        // list included.
+        .function("mapped_libraries", || -> Result<Vec<ModuleInfo>, String> {
+            module_list(ffi::Library::list_mapped())
+        })
+        // The mapped image named `name` (matched loosely), loaded or not.
+        .named_function(
+            "find_mapped",
+            &["name"],
+            |name: XurStr| -> Result<ModuleInfo, String> {
+                ffi::Library::find_mapped(&*name)
+                    .map(ModuleInfo::from)
+                    .map_err(|error| error.to_string())
+            },
+        )
+        // The already loaded library named `name`, matched loosely (`libc`
+        // finds `libc.so.6`).
+        .named_function("find", &["name"], |name: XurStr| -> Result<Lib, String> {
+            ffi::Library::find(&*name)
+                .map(Lib)
                 .map_err(|error| error.to_string())
         })
+        // The loaded library `info` describes.
+        .named_function(
+            "from_info",
+            &["info"],
+            |info: ModuleInfo| -> Result<Lib, String> {
+                ffi::Library::from_info(&info.to_native())
+                    .map(Lib)
+                    .map_err(|error| error.to_string())
+            },
+        )
         // The loaded library whose image holds `address`.
         .named_function(
             "containing",
@@ -89,6 +166,11 @@ pub(super) fn register(native: &mut ModuleBuilder<'_>) {
 pub(super) fn register_library_methods(native: &mut ModuleBuilder<'_>) {
     native
         .ty_existing::<Lib>()
+        // The OS handle of the library: what `dlopen` returns, or the
+        // `HMODULE`.
+        .method("handle", |library: &Lib| -> XurPtr {
+            XurPtr(library.0.handle().0.as_ptr() as usize as u64)
+        })
         .method("info", |library: &Lib| -> Result<ModuleInfo, String> {
             library
                 .0

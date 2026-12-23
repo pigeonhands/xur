@@ -89,13 +89,37 @@ is left out. Nothing is loaded, and no library is kept loaded for the address.
 .B loaded_libraries() -> Result<[ModuleInfo]>
 Every library loaded in the process, each as a
 .B ModuleInfo
-record:
-.B path
-(its file),
-.B base
-(the address it is loaded at) and
-.B size
-(the bytes its image spans).
+(see
+.BR ModuleInfo ).
+.TP
+.B mapped_libraries() -> Result<[ModuleInfo]>
+Every image file mapped into the process, in address order: the loaded
+libraries, plus images the dynamic loader does not list, such as a Windows
+PE file that Wine maps into a Linux process.
+.TP
+.B find_mapped(name: str) -> Result<ModuleInfo>
+The first mapped image named
+.I name
+(matched loosely), among those
+.B mapped_libraries
+lists. It gives a description and not a
+.BR Library ,
+since the loader may be unable to open the image.
+.TP
+.B find(name: str) -> Result<Library>
+The already loaded library named
+.IR name ,
+matched loosely
+.RB ( libc
+finds
+.BR libc.so.6 ).
+Nothing is loaded.
+.TP
+.B from_info(info: ModuleInfo) -> Result<Library>
+The loaded library that
+.I info
+describes, such as an entry of
+.BR loaded_libraries .
 .TP
 .B containing(address: int | ptr) -> Result<Library>
 The loaded library whose image holds
@@ -121,6 +145,69 @@ A value of the struct type
 with every byte zero. Raises if
 .I ty
 is not a struct type.
+.TP
+.B struct_value(ty: Type, fields: list) -> StructValue
+A value of the struct type
+.I ty
+with its fields set, in order, to
+.IR fields ,
+each converted to its field's type as
+.B set_field
+converts it. Raises if there are not as many values as fields.
+.TP
+.B struct_from_bytes(ty: Type, data: bytes) -> StructValue
+A value of the struct type
+.I ty
+holding a copy of
+.IR data ,
+which must be exactly the struct's size: for a struct a function filled in
+through a pointer to a
+.B bytes
+buffer.
+.TP
+.B struct_layout(ty: Type, model: DataModel?) -> StructLayout
+How the struct type
+.I ty
+is laid out under
+.I model
+(this process's when left out): a record with
+.B size
+and
+.B align
+in bytes, and
+.BR offsets ,
+the byte offset of each field.
+.TP
+.B struct_scalars(ty: Type, model: DataModel?) -> [(int, Type)]
+The struct's scalars with nested structs flattened: for each, its byte offset
+from the start of the struct and its type.
+.TP
+.B read(ty: Type, address: int | ptr) -> int | float | ptr | StructValue
+The value of native type
+.I ty
+at
+.IR address ,
+which need not be aligned. The script vouches that the bytes are readable,
+as for
+.B mem::read_bytes
+in
+.BR xur.std.mem (7).
+A null address and
+.B Type::Void
+raise.
+.TP
+.B write(ty: Type, address: int | ptr, value) -> ()
+Write
+.I value
+at
+.I address
+laid out as native type
+.IR ty .
+An
+.B int
+must fit the type's width, as an argument of
+.B call
+must. The script vouches that the bytes are writable.
 .TP
 .B size_of(ty: Type) -> int
 The size in bytes of a value of
@@ -189,6 +276,12 @@ author time.
 .B symbol(name: str) -> Result<u64>
 The raw address of a symbol.
 .TP
+.B handle() -> ptr
+The OS handle of the library: what
+.B dlopen
+returns, or the
+.BR HMODULE .
+.TP
 .B info() -> Result<ModuleInfo>
 The library's file and where its image is loaded, as
 .B loaded_libraries
@@ -199,6 +292,31 @@ Keep the library loaded for the rest of the process, for symbols that stay
 in use with no
 .B Library
 value around (a hook's target, a stored function pointer).
+.SH "ModuleInfo"
+A library's or mapped image's file and place:
+.B path
+(its file),
+.B base
+(the address it is loaded at) and
+.B size
+(the bytes its image spans).
+.TP
+.B ModuleInfo::find(name: str) -> Result<ModuleInfo>
+The module named
+.I name
+(matched loosely): a loaded library if there is one, else a mapped image the
+loader does not list.
+.TP
+.B ModuleInfo::main_program() -> Result<ModuleInfo>
+The program the process was started from.
+.TP
+.B file_name() -> Option<str>
+The file's name, without its directory.
+.TP
+.B contains(address: int | ptr) -> bool
+Whether
+.I address
+falls inside the module's image.
 .SH "Builder METHODS"
 Each method returns a new
 .B Builder
@@ -239,6 +357,11 @@ under the Microsoft ABI.
 .B capture_os_error() -> Builder
 Record the OS error code as each call returns, for
 .BR last_os_error() .
+.TP
+.B signature(signature: Signature) -> Builder
+Replace everything declared so far (arguments, return type, convention,
+variadic) with
+.IR signature .
 .TP
 .B build() -> Result<Function>
 Freeze the signature into a callable
@@ -285,15 +408,107 @@ for a function built
 .BR variadic :
 the fixed prefix follows the signature, the rest are passed by their own type.
 .TP
-.B signature() -> str
-.TQ
+.B with_variadic_types(types: [Type]) -> Result<Function>
+A variadic function prepared for calls whose variadic arguments have
+.I types
+(already promoted as C promotes them: an
+.B I32
+for anything narrower, an
+.B F64
+for a float). The result is called with
+.BR call ,
+taking the fixed arguments and then these, each checked against its type.
+.B Err
+for a function that is not variadic.
+.TP
+.B signature() -> Signature
+The function's signature. It prints as C declares it, such as
+.BR "int32_t (void *, double)" .
+.TP
 .B address() -> u64
-The signature as C declares it, such as
-.BR "int32_t (void *, double)" ,
-and the function's code address.
+The function's code address.
+.TP
+.B library() -> Option<Library>
+The library the function was resolved from;
+.B None
+for one at a bare address.
+.TP
+.B flavor() -> Flavor
+The compiler family the function is called as.
+.TP
+.B to_builder() -> Builder
+A builder that starts from this function: the same address, signature and
+flavor, to change and build again. A function from a
+.B bool
+turbofish gives a builder whose return type is the one\-byte integer.
+.SH "Signature"
+A checked function signature as a value. Two signatures alike are equal, and
+one prints as C declares it.
+.TP
+.B Signature::builder() -> SignatureBuilder
+Start a signature. A
+.B SignatureBuilder
+has the methods
+.BR arg(ty) ,
+.BR args(types) ,
+.BR ret(ty) ,
+.BR conv(conv) ,
+.B variadic()
+and
+.BR this_before_hidden_return() ,
+which mean what they mean on a
+.B Builder
+and each return a new
+.BR SignatureBuilder ,
+and
+.B build() -> Result<Signature>
+which checks the signature.
+.TP
+.B args() -> [Type]
+.TQ
+.B ret() -> Type
+.TQ
+.B conv() -> CallConv
+The argument types, the return type and the calling convention.
+.TP
+.B fixed_args() -> Option<int>
+How many arguments come before the variadic ones;
+.B None
+for a signature that is not variadic.
+.TP
+.B is_variadic() -> bool
+.TQ
+.B is_variadic_arg(index: int) -> bool
+Whether the signature is variadic, and whether argument
+.I index
+is one of the variadic ones.
+.TP
+.B this_before_hidden_return() -> bool
+Whether the first argument goes before the hidden pointer a struct is
+returned through.
+.TP
+.B with_variadic_args(types: [Type]) -> Signature
+The signature of one call of a variadic function: the fixed arguments
+followed by
+.IR types .
+.TP
+.B to_builder() -> SignatureBuilder
+A builder that starts from this signature.
+.TP
+.B to_str() -> str
+The signature as C declares it.
 .SH "StructBuilder METHODS"
 Each method returns a new
 .BR StructBuilder .
+.TP
+.B field(ty: Type) -> StructBuilder
+.TQ
+.B fields(types: [Type]) -> StructBuilder
+Add one field, or several, after those there are.
+.TP
+.B packed() -> StructBuilder
+No padding between fields:
+.BR pack(1) .
 .TP
 .B pack(bytes: int) -> StructBuilder
 Align no field to more than
@@ -385,6 +600,37 @@ or
 .TP
 .B is_signed() -> bool
 Whether it is a signed integer.
+.TP
+.B Type::isize() -> Type
+.TQ
+.B Type::usize() -> Type
+The signed and unsigned integer types as wide as a pointer in this process.
+.TP
+.B layout(model: DataModel?) -> Layout
+The type's
+.B size
+and
+.B align
+in bytes under
+.I model
+(this process's when left out).
+.SH DataModel
+The sizes that differ between targets, as a record:
+.B pointer_size
+(the bytes of a pointer) and
+.B align_8
+(the alignment of an 8\-byte integer or float).
+.TP
+.B DataModel::host() -> DataModel
+The data model of this process.
+.TP
+.B DataModel::x86_64() -> DataModel
+.TQ
+.B DataModel::i386_sysv() -> DataModel
+.TQ
+.B DataModel::i386_windows() -> DataModel
+64\-bit x86 (8 and 8), 32\-bit x86 on System V (4 and 4), and 32\-bit x86
+on Windows (4 and 8).
 .SH CallConv
 .B CallConv
 is a reflected enum of calling conventions (e.g.
@@ -393,6 +639,31 @@ and the C
 .BR cdecl / stdcall
 family), for
 .BR Builder.conv .
+.TP
+.B CallConv::host() -> CallConv
+The C calling convention of this process.
+.TP
+.B bits() -> int
+32 or 64.
+.TP
+.B allows_variadic() -> bool
+Whether a variadic function can use the convention.
+.TP
+.B int_arg_count() -> int
+.TQ
+.B float_arg_count() -> int
+How many integer and float arguments go in registers.
+.TP
+.B int_ret_count() -> int
+.TQ
+.B float_ret_count() -> int
+How many integer and float registers a returned value may take.
+.TP
+.B shadow_space() -> int
+The bytes of stack a caller reserves for the callee's register arguments.
+.TP
+.B red_zone() -> int
+The bytes below the stack pointer a leaf function may use.
 .SH Flavor
 .B Flavor
 is a reflected enum of the compiler families whose struct passing differs:
@@ -402,6 +673,14 @@ is a reflected enum of the compiler families whose struct passing differs:
 .B Flavor::Msvc
 (MSVC and the compilers that follow it), for
 .BR Builder.flavor .
+.TP
+.B Flavor::host() -> Flavor
+The flavor of this process: the rules its own compiler follows.
+.TP
+.B data_model(conv: CallConv) -> DataModel
+The data model of
+.I conv
+on this flavor.
 .SH EXAMPLES
 See
 .B example/native/call_libc.xur

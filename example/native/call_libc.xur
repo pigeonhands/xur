@@ -99,6 +99,38 @@ fn main() -> Result<()> {
     let inet_ntoa = libc.function("inet_ntoa")?.arg(in_addr).ret(native::Type::Pointer).build()?;
     io::println("inet_ntoa wrote {} characters", strlen_dyn.call(inet_ntoa.call(loopback)));
 
+    // The same struct made in one step, and the layout C gives a struct type.
+    let text = inet_ntoa.call(native::struct_value(in_addr, [16777343]));
+    io::println("inet_ntoa(127.0.0.1) = {}", std::mem::read_bytes(text, 9));
+    let layout = native::struct_layout(native::struct_type([native::Type::U8, native::Type::F64]).build());
+    io::println("{{ u8, f64 }} is {} bytes, fields at {}", layout.size, layout.offsets);
+
+    // A variadic function: prepared once for the types of its extra
+    // arguments, then called like any other.
+    let snprintf = libc.function("snprintf")?
+        .args([native::Type::Pointer, native::Type::usize(), native::Type::Pointer])
+        .variadic()
+        .ret(native::Type::I32)
+        .build()?;
+    let format_pair = snprintf.with_variadic_types([native::Type::I32, native::Type::F64])?;
+    let line = std::bytes::zeroed(32);
+    let written = format_pair.call(line, 32, "%d %.1f", 4, 2.5);
+    io::println("snprintf wrote {}", line.slice(0, written)?);
+
+    // A signature is a value: built on its own, read back, given to a builder.
+    let signature = native::Signature::builder()
+        .arg(native::Type::Pointer)
+        .ret(native::Type::usize())
+        .build()?;
+    let strlen_by_signature = libc.function("strlen")?.signature(signature).build()?;
+    io::println("{} takes {} argument(s)", signature, strlen_by_signature.signature().args().len());
+
+    // One native value read and written at an address.
+    let page = std::mem::alloc_page(4096);
+    native::write(native::Type::U32, page, 3735928559);
+    io::println("read back {}", native::read(native::Type::U32, page));
+    std::mem::free_page(page, 4096)?;
+
     // A symbol and its library, found without opening anything.
     let found = native::find_symbol("strlen", "libc")?;
     let owner = native::containing(found)?.info()?;

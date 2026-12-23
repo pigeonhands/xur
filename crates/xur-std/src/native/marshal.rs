@@ -49,10 +49,10 @@ impl<'call> CallBuffers<'call> {
     }
 }
 
-/// The integer `value` as an argument of native type `ty`. It must fit the
+/// The integer `value` as a value of native type `ty`. It must fit the
 /// type's width, read as signed or unsigned: `-1` and `255` both fill a
 /// `uint8_t`, `256` does not.
-fn int_to_native(value: i128, ty: &ffi::Type) -> RunResult<ffi::Value> {
+pub(super) fn int_to_native(value: i128, ty: &ffi::Type) -> RunResult<ffi::Value> {
     let bits = match ty {
         ffi::Type::I8 | ffi::Type::U8 => 8,
         ffi::Type::I16 | ffi::Type::U16 => 16,
