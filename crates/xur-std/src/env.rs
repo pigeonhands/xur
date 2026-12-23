@@ -135,7 +135,9 @@ pub(crate) fn register(registry: &Registry) {
                 .map(|p| p.display().to_string())
                 .map_err(crate::io::Error::from)
         })
-        .function("home_dir", || std::env::var("HOME").ok())
+        .function("home_dir", || {
+            std::env::home_dir().and_then(|home| home.into_os_string().into_string().ok())
+        })
         .function("exe_path", || {
             std::env::current_exe()
                 .map(|p| p.display().to_string())
