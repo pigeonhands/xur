@@ -13,6 +13,8 @@
 //! argument on the stack, an x86 convention) declares the hooked function's
 //! signature instead, and is a native hook: see [`declared`].
 
+#[cfg(test)]
+mod callback_tests;
 pub(crate) mod declared;
 mod entered_from;
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]

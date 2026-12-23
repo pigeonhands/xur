@@ -16,6 +16,8 @@ mod bindings;
 mod dispatch;
 mod field;
 mod hook;
+#[cfg(all(test, target_arch = "x86_64"))]
+mod hook_tests;
 mod invoke;
 mod method;
 mod proxy;

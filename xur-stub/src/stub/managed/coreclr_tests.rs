@@ -43,6 +43,10 @@ const TYPE: &str = "ScriptObjects.Ops";
 ///     public static void Compact() => GC.Collect(2, GCCollectionMode.Forced, true, true);
 ///     [NoInlining] public static int Detoured(object o, int x) => x + 1;   // long enough to patch
 ///     public static int CallDetoured(int x) => Detoured(string.Concat("seen", "-9"), x);
+///     [NoInlining] public static double Mixed(object o, int x, float f, double d) => x + f + d;
+///     public static double CallMixed(int x) => Mixed(string.Concat("mixed", "-1"), x, 0.5f, 0.25);
+///     [NoInlining] public static double Blend(object a, object b, int x, double d) => (a == b ? 1000 : 0) + x + d;
+///     public static double CallBlend(int x) => Blend(string.Concat("first", "-1"), string.Concat("second", "-2"), x, 0.25);
 ///     public static void TakesFloat(float f) { last = f; }
 ///     public static void TakesDouble(double d) { last = d; }
 ///     public static double Last() => last;
@@ -215,6 +219,67 @@ fn assembly() -> Vec<u8> {
     add_detoured("Detoured", "CallDetoured");
     add_detoured("Hooked", "CallHooked");
     add_detoured("Reentered", "CallReentered");
+    let mixed = add(
+        "Mixed",
+        TypeSig::FLOAT64,
+        vec![
+            TypeSig::OBJECT,
+            TypeSig::INT32,
+            TypeSig::FLOAT32,
+            TypeSig::FLOAT64,
+        ],
+        &|e| {
+            // x == (x / 7) * 7 + x % 7
+            e.ldarg(1)
+                .ldc_i4(7)
+                .op(OpCode::Div)
+                .ldc_i4(7)
+                .op(OpCode::Mul);
+            e.ldarg(1).ldc_i4(7).op(OpCode::Rem).op(OpCode::Add);
+            e.op(OpCode::Conv_R8);
+            e.ldarg(2).op(OpCode::Conv_R8).op(OpCode::Add);
+            e.ldarg(3).op(OpCode::Add).ret();
+        },
+    );
+    mixed.get_mut().impl_flags |= MethodImplFlags::NoInlining;
+    add("CallMixed", TypeSig::FLOAT64, vec![TypeSig::INT32], &|e| {
+        e.ldstr("mixed").ldstr("-1").call(concat.clone());
+        e.ldarg(0).ldc_r4(0.5).ldc_r8(0.25);
+        e.call(mixed.clone()).ret();
+    });
+    let blend = add(
+        "Blend",
+        TypeSig::FLOAT64,
+        vec![
+            TypeSig::OBJECT,
+            TypeSig::OBJECT,
+            TypeSig::INT32,
+            TypeSig::FLOAT64,
+        ],
+        &|e| {
+            e.ldarg(0)
+                .ldarg(1)
+                .op(OpCode::Ceq)
+                .ldc_i4(1000)
+                .op(OpCode::Mul);
+            // x == (x / 7) * 7 + x % 7
+            e.ldarg(2)
+                .ldc_i4(7)
+                .op(OpCode::Div)
+                .ldc_i4(7)
+                .op(OpCode::Mul);
+            e.ldarg(2).ldc_i4(7).op(OpCode::Rem).op(OpCode::Add);
+            e.op(OpCode::Add).op(OpCode::Conv_R8);
+            e.ldarg(3).op(OpCode::Add).ret();
+        },
+    );
+    blend.get_mut().impl_flags |= MethodImplFlags::NoInlining;
+    add("CallBlend", TypeSig::FLOAT64, vec![TypeSig::INT32], &|e| {
+        e.ldstr("first").ldstr("-1").call(concat.clone());
+        e.ldstr("second").ldstr("-2").call(concat.clone());
+        e.ldarg(0).ldc_r8(0.25);
+        e.call(blend.clone()).ret();
+    });
     add("TakesFloat", TypeSig::VOID, vec![TypeSig::FLOAT32], &|e| {
         e.ldarg(0).op(OpCode::Conv_R8).stsfld(last.clone()).ret();
     });
@@ -546,6 +611,78 @@ fn main() -> fn() -> str {
     collect(runtime);
     match kept_text.call(&[]).unwrap() {
         Value::Str(text) => assert_eq!(&*text, "seen-9"),
+        other => panic!("{}", other.kind()),
+    }
+}
+
+#[test]
+fn a_hook_reads_an_object_an_integer_and_floats_and_overrides_a_double() {
+    let Some(_runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    let vm = load(&script(
+        r#"
+use std::cell;
+
+fn main() -> _ {
+    let kept = cell::new(coreclr::null());
+    // Compiled by a first call, then hooked at its code.
+    assert::is_true(ops("CallMixed").call_float(3) == 3.75);
+    let mixed = ops("Mixed").resolve_jit_body().unwrap();
+    mixed.hook(|o: coreclr::ManagedObject, x: i64, f: f32, d: f64| {
+        if x == 7 && f == 0.5 && d == 0.25 {
+            kept.set(o);
+            Some(99.5)
+        } else {
+            None
+        }
+    });
+    (|x: i64| ops("CallMixed").call_float(x), || ops("TextOf").call_string(kept.get()))
+}
+"#,
+    ));
+    let Value::Tuple(closures) = run_main(&vm) else {
+        panic!("main returns a tuple");
+    };
+    let handle = vm.shared_handle();
+    let call_mixed = |x: i64| match handle.call_closure(&closures[0], &[Value::int(x)]).unwrap() {
+        Value::Float(value) => value.as_f64(),
+        other => panic!("{}", other.kind()),
+    };
+    // `None`: the method runs, with its arguments as they were.
+    assert_eq!(call_mixed(3), 3.75);
+    assert_eq!(call_mixed(7), 99.5);
+    match handle.call_closure(&closures[1], &[]).unwrap() {
+        Value::Str(text) => assert_eq!(&*text, "mixed-1"),
+        other => panic!("{}", other.kind()),
+    }
+}
+
+#[test]
+fn a_rewriting_hook_replaces_an_object_an_integer_and_a_double() {
+    let Some(_runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    let vm = load(&script(
+        r#"
+fn main() -> f64 {
+    // Compiled by a first call, then hooked at its code.
+    assert::is_true(ops("CallBlend").call_float(5) == 5.25);
+    let blend = ops("Blend").resolve_jit_body().unwrap();
+    // The second object becomes the first, so the method sees them equal.
+    blend.hook_args(|a: coreclr::ManagedObject, b: coreclr::ManagedObject, x: i64, d: f64| {
+        (a, a, x + 1, d * 2.0)
+    });
+    ops("CallBlend").call_float(5)
+}
+"#,
+    ));
+    match run_main(&vm) {
+        Value::Float(value) => assert_eq!(value.as_f64(), 1000.0 + 6.0 + 0.5),
         other => panic!("{}", other.kind()),
     }
 }
