@@ -50,6 +50,10 @@ XUR_STUB_PATH=mod.xur LD_PRELOAD=target/release/libxur_stub.so sleep 1
 cos(0) = 0.5, cos(1) = 0.5403023058681398
 ```
 
+The library is loaded into every program the first one starts. It does nothing in
+the crash reporters games start, or in the programs you list in `XUR_SKIP_LOAD`
+(`XUR_SKIP_LOAD=crashpad_handler,launcher`) in their place.
+
 What the stub did, and what went wrong, is in `/tmp/xur-stub.log`. The ways to
 load it (`xur stub inject`, `generate-proxy`, `add-needed`), where it looks for
 scripts and the order it runs them in are in
