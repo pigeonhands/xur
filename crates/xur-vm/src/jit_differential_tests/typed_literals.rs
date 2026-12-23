@@ -189,6 +189,21 @@ differential!(
 );
 
 differential!(
+    a_typed_let_leaves_the_variable_it_reads_as_it_was,
+    ["int", "float"],
+    "70005 0.1 0.10000000149011612\n",
+    r#"
+    #[jit(always)]
+    fn int(a: i64) -> i64 { let n = 5; let m: u16 = n; let w = 70000 + n; w + a }
+    #[jit(always)]
+    fn float(x: f64) { let y: f32 = x; (x, y as f64) }
+    fn main() {
+        let (x, y) = float(0.1);
+        std::io::println("{} {} {}", int(0), x, y);
+    }"#
+);
+
+differential!(
     a_number_that_does_not_fit_a_second_let_is_named_there,
     [],
     "",

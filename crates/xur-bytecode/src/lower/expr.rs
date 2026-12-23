@@ -928,7 +928,11 @@ impl Lowerer<'_> {
                 (init, _) => self.expr_or_unit(init, local.span),
             }
         };
-        if let (Some(ty), Some(_)) = (&local.ty, &local.init) {
+        let checked = local.ty.as_ref().filter(|_| local.init.is_some());
+        // The check converts the value it is given. That is the new
+        // variable's, not that of another the initializer names.
+        let names_variable = self.locals.values().any(|&reg| reg == init);
+        if let Some(ty) = checked.filter(|_| !names_variable) {
             self.check_type(init, ty, local.span);
         }
         let value = self.new_reg();
@@ -939,6 +943,9 @@ impl Lowerer<'_> {
             },
             local.span,
         );
+        if let Some(ty) = checked.filter(|_| names_variable) {
+            self.check_type(value, ty, local.span);
+        }
         if let Some(ty) = &local.ty {
             self.record_binding_type(&local.pat, ty);
         }
