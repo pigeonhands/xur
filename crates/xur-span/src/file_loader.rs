@@ -44,6 +44,7 @@ pub trait FileLoader: Send + Sync {
 
 /// Reads files from disk. Relative paths are relative to the working
 /// directory, which the empty path names.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct RealFileLoader;
 
 /// `path`, or `.` for the empty path: a file in the working directory has
@@ -133,6 +134,7 @@ impl FileLoader for MemoryFileLoader {
 
 /// Reads from in-memory overrides first, then falls back to disk. A
 /// directory is one on disk or one an override is inside.
+#[derive(Debug)]
 pub struct OverlayFileLoader {
     overrides: HashMap<PathBuf, String>,
 }

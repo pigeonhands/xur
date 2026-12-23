@@ -38,6 +38,7 @@ use crate::use_path;
 pub struct ModuleIdx(pub usize);
 
 /// Every module of a program, parsed.
+#[derive(Debug)]
 pub struct Crate {
     pub source_map: SourceMap,
     pub modules: Vec<LoadedModule>,
@@ -114,6 +115,8 @@ impl Crate {
     }
 }
 
+/// One file of a program, parsed.
+#[derive(Debug)]
 pub struct LoadedModule {
     /// The file stem, e.g. `math` for `math.xur`.
     pub name: Symbol,

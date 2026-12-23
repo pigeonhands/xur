@@ -20,6 +20,7 @@ pub trait MacroExpander: Send + Sync {
 }
 
 /// The annotated item a macro is being asked to expand.
+#[derive(Debug, Clone)]
 pub struct MacroTrigger<'a> {
     /// Key-value pairs from the top-level attribute, e.g.
     /// `#[il2cpp_proxy(asm="X", class="Y")]` → `[("asm","X"), ("class","Y")]`.
@@ -36,6 +37,7 @@ pub struct MacroTrigger<'a> {
 }
 
 /// What kind of item triggered the expansion.
+#[derive(Debug, Clone)]
 pub enum TriggerKind {
     Struct {
         name: String,
@@ -48,6 +50,7 @@ pub enum TriggerKind {
 }
 
 /// A field of the annotated struct.
+#[derive(Debug, Clone)]
 pub struct MacroField {
     pub name: String,
     pub ty: String,
@@ -55,6 +58,7 @@ pub struct MacroField {
 }
 
 /// A function inside an annotated impl block.
+#[derive(Debug, Clone)]
 pub struct MacroFn {
     pub name: String,
     pub attrs: Vec<MacroAttr>,
@@ -62,6 +66,7 @@ pub struct MacroFn {
 }
 
 /// A parameter of a function inside an annotated impl block.
+#[derive(Debug, Clone)]
 pub struct MacroParam {
     pub name: String,
     pub ty: String,
@@ -79,6 +84,7 @@ pub struct MacroArguments {
 }
 
 /// A parsed attribute on a field or function.
+#[derive(Debug, Clone)]
 pub struct MacroAttr {
     pub name: String,
     /// Key-value pairs for `#[name(k1="v1", k2="v2")]`.

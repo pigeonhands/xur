@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -30,6 +31,17 @@ pub struct Program {
     /// that had any. A module stays loaded whatever is wrong with it, so
     /// these are what a later import of it reports.
     module_errors: HashMap<ModuleIdx, Vec<Diag>>,
+}
+
+/// Names the files that are loaded, not what is in them.
+impl fmt::Debug for Program {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let paths: Vec<_> = self.krate.modules.iter().map(|file| &file.path).collect();
+        f.debug_struct("Program")
+            .field("root", &self.krate.root)
+            .field("modules", &paths)
+            .finish_non_exhaustive()
+    }
 }
 
 /// How [`Program::load_with_options`] loads a program. The default is what
