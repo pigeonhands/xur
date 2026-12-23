@@ -225,10 +225,9 @@ fn stub_main() {
                         Ok(cr) => { if !cr.is_null() { t.combat.player_creature.set(cr); } }
                         Err(_) => {}
                     }
-                    // (Re)hook godmode/auto-draw onto the current JIT body. Runs
-                    // every in-run frame so hooks survive a method re-tiering
-                    // (Tier0 -> Tier1) when entering a new combat.
-                    t.combat.maintain_hooks(state);
+                    // Godmode, auto-draw and the energy refill: each hooks its
+                    // method in the first frame it can.
+                    t.combat.install_hooks(state);
                     match t.catalog {
                         Some(cat) => {
                             catalog::seed_preload(cat, state);

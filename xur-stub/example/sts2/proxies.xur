@@ -5,6 +5,7 @@ use std::gui;
 use std::log;
 use std::stub::coreclr;
 use std::stub::godot;
+use std::stub::hooking;
 use std::re::asm::x86;
 
 pub struct GameState {
@@ -47,14 +48,14 @@ pub struct Combat {
     lose_hp_raw: coreclr::MethodPtr
     damage_block_raw: coreclr::MethodPtr
     check_raw: coreclr::MethodPtr
-    lose_hp_body: cell::Cell<i64>
-    damage_block_body: cell::Cell<i64>
-    check_body: cell::Cell<i64>
+    lose_hp_hooked: cell::Cell<bool>
+    damage_block_hooked: cell::Cell<bool>
+    check_hooked: cell::Cell<bool>
     // Turn-start energy reset (PlayerCombatState.ResetEnergy), hooked for
     // "refill energy each turn", and the Player -> PlayerCombatState getter the
     // hook uses to find the state to refill.
     reset_energy_raw: coreclr::MethodPtr
-    reset_energy_body: cell::Cell<i64>
+    reset_energy_hooked: cell::Cell<bool>
     get_player_combat_state: coreclr::MethodPtr
 }
 
@@ -331,31 +332,25 @@ impl Combat {
             get_hand, get_draw_pile, get_discard_pile, get_exhaust_pile,
             draw_card_cmd, draw_task, run_safely, get_max_hand, godmode, player_creature,
             lose_hp_raw, damage_block_raw, check_raw,
-            lose_hp_body: cell::new(0),
-            damage_block_body: cell::new(0),
-            check_body: cell::new(0),
+            lose_hp_hooked: cell::new(false),
+            damage_block_hooked: cell::new(false),
+            check_hooked: cell::new(false),
             reset_energy_raw,
-            reset_energy_body: cell::new(0),
+            reset_energy_hooked: cell::new(false),
             get_player_combat_state,
         })
     }
 
-    // Hook (and re-hook) the current JIT body of each hooked method. Call every
-    // in-run frame: when a method re-tiers to a new address, resolve_jit() returns
-    // the new body and we hook it, so godmode/auto-draw keep working across combats
-    // without disabling tiered compilation. Hooking the precode (the raw method
-    // pointer) does NOT work here: the game's internal call sites run the JIT body,
-    // not the precode, so only a body hook intercepts them.
-    pub fn maintain_hooks(self, state: UiState) {
+    // Hook each method once, as soon as the game has compiled it. Call every
+    // in-run frame: a method the game hasn't run yet has no code to hook. A
+    // hooked method keeps its code, so one hook lasts for the whole run.
+    pub fn install_hooks(self, state: UiState) {
         let godmode = self.godmode;
         let creature = self.player_creature;
 
-        // Applying a hook rewrites the method's prologue bytes. That MUST happen on
-        // the game thread: patching from the render thread while the game thread is
-        // executing the same method corrupts control flow (it can run a half-written
-        // instruction stream). So resolve_jit() (a plain memory read) runs here, but
-        // the actual hook install is dispatched to the game thread, which patches at
-        // the dispatch-drain point when it is not inside the method.
+        // Applying a hook rewrites the method's first instructions, and the game
+        // thread must not be running them at the time. So the code is looked up
+        // here, and the hook is made on the game thread, between two frames.
         //
         // LoseHpInternal(Decimal amount, bool dryRun) and
         // DamageBlockInternal(Decimal amount, ValueProp props, bool dryRun).
@@ -363,78 +358,65 @@ impl Combat {
         // them all back, so each callback names them all and passes the ones it
         // doesn't change straight through; returning amount=0 runs the method
         // normally (valid result, not "killed").
-        // looks_jitted() gates on a REAL JIT body: before a method is compiled,
-        // resolve_jit() yields a shared CLR fixup thunk (a jump), and hooking that
-        // thunk fires for unrelated methods and corrupts them. We only hook once
-        // the body is real code, and log its first bytes to confirm.
-        if let Some(lh) = self.lose_hp_raw.resolve_jit_body() {
-            if lh.looks_jitted() && lh.address() != self.lose_hp_body.get() {
-                self.lose_hp_body.set(lh.address());
-                let prologue = disasm_prologue(lh);
-                log::info(fmt::format("godmode: hooking LoseHpInternal at 0x{:x} insns=[{}]", lh.address(), prologue));
-                godot::dispatch(|| {
-                    lh.hook_args(|this: coreclr::ManagedObject, amount: decimal::Decimal, dry_run| {
-                        if godmode.get() && this.same_object(creature.get()) { (this, decimal::from_int(0), dry_run) }
-                        else { (this, amount, dry_run) }
-                    });
+        if let Some(lh) = ready_to_hook(self.lose_hp_raw, self.lose_hp_hooked) {
+            let prologue = disasm_prologue(lh);
+            log::info(fmt::format("godmode: hooking LoseHpInternal at 0x{:x} insns=[{}]", lh.address(), prologue));
+            godot::dispatch(|| {
+                lh.hook_args(|this: coreclr::ManagedObject, amount: decimal::Decimal, dry_run| {
+                    if godmode.get() && this.same_object(creature.get()) { (this, decimal::from_int(0), dry_run) }
+                    else { (this, amount, dry_run) }
                 });
-            }
+            });
         }
 
-        if let Some(db) = self.damage_block_raw.resolve_jit_body() {
-            if db.looks_jitted() && db.address() != self.damage_block_body.get() {
-                self.damage_block_body.set(db.address());
-                let prologue = disasm_prologue(db);
-                log::info(fmt::format("godmode: hooking DamageBlockInternal at 0x{:x} insns=[{}]", db.address(), prologue));
-                godot::dispatch(|| {
-                    db.hook_args(|this: coreclr::ManagedObject, amount: decimal::Decimal, props, dry_run| {
-                        if godmode.get() && this.same_object(creature.get()) { (this, decimal::from_int(0), props, dry_run) }
-                        else { (this, amount, props, dry_run) }
-                    });
+        if let Some(db) = ready_to_hook(self.damage_block_raw, self.damage_block_hooked) {
+            let prologue = disasm_prologue(db);
+            log::info(fmt::format("godmode: hooking DamageBlockInternal at 0x{:x} insns=[{}]", db.address(), prologue));
+            godot::dispatch(|| {
+                db.hook_args(|this: coreclr::ManagedObject, amount: decimal::Decimal, props, dry_run| {
+                    if godmode.get() && this.same_object(creature.get()) { (this, decimal::from_int(0), props, dry_run) }
+                    else { (this, amount, props, dry_run) }
                 });
-            }
+            });
         }
 
-        if let Some(ck) = self.check_raw.resolve_jit_body() {
-            if ck.looks_jitted() && ck.address() != self.check_body.get() {
-                self.check_body.set(ck.address());
-                let prologue = disasm_prologue(ck);
-                log::info(fmt::format("auto-draw: hooking CheckForEmptyHand at 0x{:x} insns=[{}]", ck.address(), prologue));
-                let auto_draw = state.auto_draw;
-                let current_player = state.player;
-                let draw_cmd = self.draw_card_cmd;
-                let draw_task = self.draw_task;
-                let run_safely = self.run_safely;
-                let get_max_hand = self.get_max_hand;
-                let get_pcs = self.get_player_combat_state;
-                let get_hand = self.get_hand;
-                godot::dispatch(|| {
-                    ck.hook(|_this| {
-                        let mode = auto_draw.get();
-                        let player = current_player.get();
-                        if mode != AutoDraw::Off && !player.is_null() {
-                            godot::dispatch(|| {
-                                if mode == AutoDraw::One {
-                                    draw_cmd.call(coreclr::null(), player);
-                                    return;
-                                }
-                                // Fill hand: read the hand now (after the played
-                                // card has left it) and draw the shortfall in one
-                                // command.
-                                let pcs = get_pcs.call_ptr(player);
-                                if pcs.is_null() { return; }
-                                let in_hand = match Combat::pile_count(get_hand.call_ptr(pcs)) { Ok(n) => n, Err(_) => return };
-                                let missing = get_max_hand.call() - in_hand;
-                                if missing > 0 {
-                                    log::info(fmt::format("auto-draw: fill hand, drawing {}", missing));
-                                    draw_many(draw_task, run_safely, player, missing);
-                                }
-                            });
-                        }
-                        None
-                    });
+        if let Some(ck) = ready_to_hook(self.check_raw, self.check_hooked) {
+            let prologue = disasm_prologue(ck);
+            log::info(fmt::format("auto-draw: hooking CheckForEmptyHand at 0x{:x} insns=[{}]", ck.address(), prologue));
+            let auto_draw = state.auto_draw;
+            let current_player = state.player;
+            let draw_cmd = self.draw_card_cmd;
+            let draw_task = self.draw_task;
+            let run_safely = self.run_safely;
+            let get_max_hand = self.get_max_hand;
+            let get_pcs = self.get_player_combat_state;
+            let get_hand = self.get_hand;
+            godot::dispatch(|| {
+                ck.hook(|_call: hooking::Call| {
+                    let mode = auto_draw.get();
+                    let player = current_player.get();
+                    if mode != AutoDraw::Off && !player.is_null() {
+                        godot::dispatch(|| {
+                            if mode == AutoDraw::One {
+                                draw_cmd.call(coreclr::null(), player);
+                                return;
+                            }
+                            // Fill hand: read the hand now (after the played
+                            // card has left it) and draw the shortfall in one
+                            // command.
+                            let pcs = get_pcs.call_ptr(player);
+                            if pcs.is_null() { return; }
+                            let in_hand = match Combat::pile_count(get_hand.call_ptr(pcs)) { Ok(n) => n, Err(_) => return };
+                            let missing = get_max_hand.call() - in_hand;
+                            if missing > 0 {
+                                log::info(fmt::format("auto-draw: fill hand, drawing {}", missing));
+                                draw_many(draw_task, run_safely, player, missing);
+                            }
+                        });
+                    }
+                    None
                 });
-            }
+            });
         }
 
         // Refill energy each turn: ResetEnergy runs at the start of the player's
@@ -443,31 +425,28 @@ impl Combat {
         // dispatch drains after ResetEnergy has returned, so max energy wins. The
         // player's state is re-read from the tracked player address rather than
         // taken from the hook's `this`, so the hook needs no argument marshalling.
-        if let Some(re) = self.reset_energy_raw.resolve_jit_body() {
-            if re.looks_jitted() && re.address() != self.reset_energy_body.get() {
-                self.reset_energy_body.set(re.address());
-                let prologue = disasm_prologue(re);
-                log::info(fmt::format("refill: hooking ResetEnergy at 0x{:x} insns=[{}]", re.address(), prologue));
-                let refill = state.refill_energy;
-                let current_player = state.player;
-                let get_pcs = self.get_player_combat_state;
-                let get_max = self.get_pcs_max_energy;
-                let set_energy = self.set_energy;
-                godot::dispatch(|| {
-                    re.hook(|_this| {
-                        let player = current_player.get();
-                        if refill.get() && !player.is_null() {
-                            godot::dispatch(|| {
-                                let pcs = get_pcs.call_ptr(player);
-                                if pcs.is_null() { return; }
-                                let max = get_max.call(pcs);
-                                if max > 0 { set_energy.call(pcs, max); }
-                            });
-                        }
-                        None
-                    });
+        if let Some(re) = ready_to_hook(self.reset_energy_raw, self.reset_energy_hooked) {
+            let prologue = disasm_prologue(re);
+            log::info(fmt::format("refill: hooking ResetEnergy at 0x{:x} insns=[{}]", re.address(), prologue));
+            let refill = state.refill_energy;
+            let current_player = state.player;
+            let get_pcs = self.get_player_combat_state;
+            let get_max = self.get_pcs_max_energy;
+            let set_energy = self.set_energy;
+            godot::dispatch(|| {
+                re.hook(|_this| {
+                    let player = current_player.get();
+                    if refill.get() && !player.is_null() {
+                        godot::dispatch(|| {
+                            let pcs = get_pcs.call_ptr(player);
+                            if pcs.is_null() { return; }
+                            let max = get_max.call(pcs);
+                            if max > 0 { set_energy.call(pcs, max); }
+                        });
+                    }
+                    None
                 });
-            }
+            });
         }
     }
 
@@ -993,6 +972,18 @@ impl UiState {
     pub fn mark_relic_icon_requested(self, id: str) {
         self.relic_icons_requested.insert(id, true);
     }
+}
+
+// The method's code, the first time it is asked for once the game has compiled
+// the method: None before that, and None again afterwards. A method that isn't
+// compiled is a jump into the runtime that other methods share, and a hook there
+// would run for all of them.
+fn ready_to_hook(method: coreclr::MethodPtr, hooked: cell::Cell<bool>) -> Option<coreclr::MethodPtr> {
+    if hooked.get() { return None; }
+    let code = method.resolve_jit_body()?;
+    if !code.looks_jitted() { return None; }
+    hooked.set(true);
+    Some(code)
 }
 
 // Disassembles the first few x86 instructions at a JIT'd method body, so the
