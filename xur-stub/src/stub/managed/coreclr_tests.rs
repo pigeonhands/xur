@@ -51,6 +51,8 @@ const TYPE: &str = "ScriptObjects.Ops";
 ///     public static string Joined(object o, string s, int x) => string.Concat(o, s, x);
 ///     [NoInlining] public static int Hooked(object o, int x) => x + 1;     // long enough to patch
 ///     public static int CallHooked(int x) => Hooked(string.Concat("seen", "-9"), x);
+///     [NoInlining] public static int Reentered(object o, int x) => x + 1;  // long enough to patch
+///     public static int CallReentered(int x) => Reentered(string.Concat("seen", "-9"), x);
 ///     public static object ListOf(object o) => new ArrayList { o, o, null };
 ///     public static double Weight(int x, object o) => o == null ? -1.0 : x + 0.5;
 ///     public static void TakesObjectThenFloat(object o, float f) { last = o == null ? -1.0 : f; }
@@ -212,6 +214,7 @@ fn assembly() -> Vec<u8> {
     };
     add_detoured("Detoured", "CallDetoured");
     add_detoured("Hooked", "CallHooked");
+    add_detoured("Reentered", "CallReentered");
     add("TakesFloat", TypeSig::VOID, vec![TypeSig::FLOAT32], &|e| {
         e.ldarg(0).op(OpCode::Conv_R8).stsfld(last.clone()).ret();
     });
@@ -843,6 +846,37 @@ fn main() -> fn() -> i64 {
         Value::Int(lengths) => assert_eq!(lengths.to_i64(), Some(42_009_018)),
         other => panic!("{}", other.kind()),
     }
+}
+
+#[test]
+fn a_hook_can_call_through_the_pointer_being_called() {
+    let Some(_runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    let vm = load(&script(
+        r#"
+use std::cell;
+
+fn main() -> str {
+    let outer = ops("CallReentered");
+    // Compiled by a first call, then hooked at its code.
+    outer.call(1);
+    let hooked = ops("Reentered").resolve_jit_body().unwrap();
+    let hooked = if hooked.looks_jitted() { hooked } else { hooked.resolve_jit_body().unwrap() };
+    let inner = cell::new(0);
+    hooked.hook(|seen: coreclr::ManagedObject, x: i64| {
+        // Once: the call made here runs this hook again.
+        if x == 41 { inner.set(outer.call(10)); }
+        None
+    });
+    let result = outer.call(41);
+    std::fmt::format("{} {}", result, inner.get())
+}
+"#,
+    ));
+    assert_eq!(run_main_text(&vm), "42 11");
 }
 
 #[test]

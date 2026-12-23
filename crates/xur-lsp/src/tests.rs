@@ -566,6 +566,19 @@ fn hover_describes_stub_functions() {
     assert!(text.contains("by_name"), "{text}");
 }
 
+#[cfg(feature = "stub")]
+#[test]
+fn hover_on_a_managed_method_call_shows_what_it_takes_and_returns() {
+    let state = analyze(
+        "use std::stub::coreclr;\n\
+         fn read(getter: coreclr::MethodPtr) { getter.call(1, true); }\n\
+         fn main() {}\n",
+    );
+    let text = hover_text(&state, "getter.call", 7);
+    assert!(text.contains("MethodPtr.call(..args: "), "{text}");
+    assert!(text.contains("-> i64"), "{text}");
+}
+
 #[test]
 fn type_errors_are_published_with_the_resolvers_diagnostics() {
     let state = analyze("fn main() {\n    let n: i64 = \"one\";\n    \"a\".lne();\n}\n");

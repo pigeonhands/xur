@@ -89,9 +89,11 @@ impl Arguments {
     /// Marshals script values into a call's arguments. `O` is the frontend's
     /// object type; a native value that is neither an `O` nor a decimal is
     /// an error. Text becomes a managed string, made now.
-    pub(crate) fn marshal<O: ObjectValue>(values: &[Value]) -> Result<Self, RuntimeError> {
+    pub(crate) fn marshal<'v, O: ObjectValue>(
+        values: impl IntoIterator<Item = &'v Value>,
+    ) -> Result<Self, RuntimeError> {
         let mut arguments = Self::default();
-        for (index, value) in values.iter().enumerate() {
+        for (index, value) in values.into_iter().enumerate() {
             match value {
                 // A script integer is at most 64 bits wide, so this keeps them all.
                 Value::Int(integer) => arguments.push_integer(integer.to_i128() as u64),

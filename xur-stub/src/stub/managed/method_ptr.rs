@@ -2,15 +2,18 @@
 //! (`coreclr::MethodPtr`, `mono::MethodPtr`): calling the method with
 //! integer and object arguments (see [`call`](super::call)) and hooking it.
 
+use std::marker::PhantomData;
+
 use facet::Facet;
-use xur_runtime::convert::into_value;
 use xur_runtime::registry::{Context, RawSig, TypeBuilder};
-use xur_runtime::{FromValue, RuntimeError, TypeDesc, Value, XurCallback};
+use xur_runtime::{
+    ConvertCx, FromValue, Raise, Rest, RunResult, RuntimeError, TypeDesc, Value, XurCallback,
+};
 use xur_std::native::FnSig;
 
 use super::call::Arguments;
 use super::object::ObjectValue;
-use super::{Error, PtrVal, call_sig, extract_ptr};
+use super::{Error, PtrVal, extract_ptr};
 use crate::stub::native_hook::{self, EnteredFrom, declared::Mode, metadata};
 
 /// A frontend's method-pointer type: a native code address and, when the
@@ -29,18 +32,42 @@ pub(crate) trait MethodPointer:
     fn entered_from() -> EnteredFrom;
 }
 
-/// The receiver and the marshalled arguments of a `call*` method's `args`.
-pub(crate) fn call_parts<P: MethodPointer>(
-    args: &[Value],
-    name: &str,
-) -> Result<(P, Arguments), RuntimeError> {
-    let (receiver, arguments) = args
-        .split_first()
-        .ok_or_else(|| RuntimeError::new(format!("`{name}` takes at least self")))?;
-    Ok((
-        extract_ptr::<P>(receiver)?,
-        Arguments::marshal::<P::Object>(arguments)?,
-    ))
+/// One argument of a `call*` method: a script value of a type
+/// [`call_argument_types`](super::call_argument_types) lists. It is marshalled
+/// with the call's others, not by itself (see [`Arguments::marshal`]).
+pub(crate) struct CallArgument<O>(Value, PhantomData<fn() -> O>);
+
+impl<O: ObjectValue> FromValue for CallArgument<O> {
+    fn type_desc() -> TypeDesc {
+        super::call_argument_types::<O>()
+    }
+    fn from_value(_cx: &dyn ConvertCx, value: &Value) -> RunResult<Self> {
+        Ok(Self(value.clone(), PhantomData))
+    }
+}
+
+/// The arguments a `call*` method was given for the managed method.
+type CallArguments<P> = Rest<CallArgument<<P as MethodPointer>::Object>>;
+
+/// The code address of `pointer`, or the error for calling a null one.
+fn code_to_call<P: MethodPointer>(pointer: P) -> RunResult<usize> {
+    match pointer.ptr() {
+        0 => Err(RuntimeError::new("null MethodPtr")),
+        address => Ok(address),
+    }
+}
+
+/// Calls the method at `pointer`: `call` makes the call at its address with
+/// the marshalled `arguments`.
+fn call_method<P: MethodPointer, R>(
+    pointer: P,
+    arguments: &[CallArgument<P::Object>],
+    call: impl FnOnce(Arguments, usize) -> RunResult<R>,
+) -> Raise<R> {
+    Raise(code_to_call(pointer).and_then(|address| {
+        let values = arguments.iter().map(|argument| &argument.0);
+        call(Arguments::marshal::<P::Object>(values)?, address)
+    }))
 }
 
 /// Hooks the method at `pointer` with its declared `signature`, for good.
@@ -117,14 +144,24 @@ fn install_hook<P: MethodPointer>(
     }
 }
 
-/// Splits a float-taking call's `args` into the trailing float and the
-/// arguments before it (the receiver first).
-fn trailing_float<'a>(args: &'a [Value], name: &str) -> Result<(f64, &'a [Value]), RuntimeError> {
-    match args.split_last() {
-        Some((Value::Float(value), leading)) => Ok((value.as_f64(), leading)),
-        Some(_) | None => Err(RuntimeError::new(format!(
+/// [`call_method`] for a method whose last argument is a float, which `call`
+/// is given apart from the arguments before it. `name` is the script's name
+/// for the call.
+fn call_method_with_float<P: MethodPointer>(
+    name: &str,
+    pointer: P,
+    arguments: &[CallArgument<P::Object>],
+    call: impl FnOnce(Arguments, usize, f64) -> RunResult<()>,
+) -> Raise<()> {
+    match arguments.split_last() {
+        Some((CallArgument(Value::Float(value), _), leading)) => {
+            call_method(pointer, leading, |arguments, address| {
+                call(arguments, address, value.as_f64())
+            })
+        }
+        Some(_) | None => Raise(Err(RuntimeError::new(format!(
             "`{name}`: the last argument must be the float value"
-        ))),
+        )))),
     }
 }
 
@@ -133,42 +170,45 @@ fn trailing_float<'a>(args: &'a [Value], name: &str) -> Result<(f64, &'a [Value]
 /// the hooks, `address`,
 /// `looks_jitted` and `read_bytes`.
 pub(crate) fn register_method_ptr<P: MethodPointer>(ty: &mut TypeBuilder<'_, P>) {
-    ty.raw_method_sig(
+    // Each call takes the pointer by value: a method taking `&self` keeps the
+    // script's object in use until it returns, and the managed method can run
+    // a hook that calls through the same pointer.
+    ty.named_function(
         "call",
-        call_sig::<P::Object>(TypeDesc::of::<i64>()),
-        |_cx, args| {
-            let (pointer, arguments) = call_parts::<P>(args, "call")?;
-            let result = arguments.call_integer(pointer.ptr())?;
-            Ok(Value::int(result as i64))
+        &["self", "args"],
+        |pointer: P, args: CallArguments<P>| -> Raise<i64> {
+            call_method(pointer, &args.0, |arguments, address| {
+                Ok(arguments.call_integer(address)? as i64)
+            })
         },
     )
-    .raw_method_sig(
+    .named_function(
         "call_ptr",
-        call_sig::<P::Object>(TypeDesc::of::<P::Object>()),
-        |cx, args| {
-            let (pointer, arguments) = call_parts::<P>(args, "call_ptr")?;
-            let result = arguments.call_object(pointer.ptr())?;
-            into_value(cx, <P::Object as ObjectValue>::from_rooted(result))
+        &["self", "args"],
+        |pointer: P, args: CallArguments<P>| -> Raise<P::Object> {
+            call_method(pointer, &args.0, |arguments, address| {
+                Ok(P::Object::from_rooted(arguments.call_object(address)?))
+            })
         },
     )
-    .raw_method_sig(
+    .named_function(
         "call_float",
-        call_sig::<P::Object>(TypeDesc::of::<f64>()),
-        |_cx, args| {
-            let (pointer, arguments) = call_parts::<P>(args, "call_float")?;
-            let result = arguments.call_float(pointer.ptr())?;
-            Ok(Value::float(result))
+        &["self", "args"],
+        |pointer: P, args: CallArguments<P>| -> Raise<f64> {
+            call_method(pointer, &args.0, |arguments, address| {
+                arguments.call_float(address)
+            })
         },
     )
-    .raw_method_sig(
+    .named_function(
         "call_string",
-        call_sig::<P::Object>(TypeDesc::STR),
-        |_cx, args| {
-            let (pointer, arguments) = call_parts::<P>(args, "call_string")?;
-            let text = arguments
-                .call_string(pointer.ptr())?
-                .ok_or_else(|| RuntimeError::new("call_string: the method returned null"))?;
-            Ok(Value::str(&text))
+        &["self", "args"],
+        |pointer: P, args: CallArguments<P>| -> Raise<String> {
+            call_method(pointer, &args.0, |arguments, address| {
+                arguments
+                    .call_string(address)?
+                    .ok_or_else(|| RuntimeError::new("call_string: the method returned null"))
+            })
         },
     )
     // Calls a void method whose LAST argument is a `float`, placing it in
@@ -177,25 +217,29 @@ pub(crate) fn register_method_ptr<P: MethodPointer>(ty: &mut TypeBuilder<'_, P>)
     // float-taking method accepts). Preceding arguments (e.g. a `this`
     // receiver) marshal as integers. Used for property setters like
     // `Time.set_timeScale(float)`.
-    .raw_method_sig(
+    .named_function(
         "call_void_f",
-        RawSig::new().rest("args", super::call_argument_types::<P::Object>()),
-        |_cx, args| {
-            let (value, leading) = trailing_float(args, "call_void_f")?;
-            let (pointer, arguments) = call_parts::<P>(leading, "call_void_f")?;
-            arguments.call_void_f32(pointer.ptr(), value as f32)?;
-            Ok(Value::Unit)
+        &["self", "args"],
+        |pointer: P, args: CallArguments<P>| -> Raise<()> {
+            call_method_with_float(
+                "call_void_f",
+                pointer,
+                &args.0,
+                |arguments, address, value| arguments.call_void_f32(address, value as f32),
+            )
         },
     )
     // As `call_void_f`, for a method whose last argument is a `double`.
-    .raw_method_sig(
+    .named_function(
         "call_void_f64",
-        RawSig::new().rest("args", super::call_argument_types::<P::Object>()),
-        |_cx, args| {
-            let (value, leading) = trailing_float(args, "call_void_f64")?;
-            let (pointer, arguments) = call_parts::<P>(leading, "call_void_f64")?;
-            arguments.call_void_f64(pointer.ptr(), value)?;
-            Ok(Value::Unit)
+        &["self", "args"],
+        |pointer: P, args: CallArguments<P>| -> Raise<()> {
+            call_method_with_float(
+                "call_void_f64",
+                pointer,
+                &args.0,
+                |arguments, address, value| arguments.call_void_f64(address, value),
+            )
         },
     )
     // Overrides the method's RETURN value: the callback returns `Some(v)` to

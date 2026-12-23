@@ -21,7 +21,6 @@ pub(crate) mod string;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use xur_runtime::registry::RawSig;
 use xur_runtime::{RuntimeError, TypeDesc, Value};
 
 /// The attached managed runtime (CoreCLR or Mono). A process hosts one managed
@@ -189,14 +188,6 @@ pub(crate) fn call_argument_types<O: facet::Facet<'static>>() -> TypeDesc {
         TypeDesc::of::<xur_std::decimal::XurDecimal>(),
         TypeDesc::UNIT,
     ])
-}
-
-/// A `MethodPtr` call signature: its arguments (see
-/// [`call_argument_types`]) and what the result is read as.
-pub(crate) fn call_sig<O: facet::Facet<'static>>(ret: impl Into<TypeDesc>) -> RawSig {
-    RawSig::new()
-        .rest("args", call_argument_types::<O>())
-        .returns(ret)
 }
 
 /// Extracts a method-pointer receiver of type `P` from the self argument,
