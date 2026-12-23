@@ -538,14 +538,14 @@ The macro lives in the
 module. Import it before use:
 .PP
 .nf
-use std::stub::il2cpp::il2cpp_proxy;
+use std::stub::il2cpp::{self, il2cpp_proxy};
 .fi
 .PP
 Or use the full path directly:
 .B #[std::stub::il2cpp::il2cpp_proxy(...)]
 .SS Example
 .nf
-use std::stub::il2cpp::il2cpp_proxy;
+use std::stub::il2cpp::{self, il2cpp_proxy};
 
 #[il2cpp_proxy(asm="Assembly-CSharp", ns="", class="PlayerHealth")]
 struct HealthProxy {

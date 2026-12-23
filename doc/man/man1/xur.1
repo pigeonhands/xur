@@ -280,7 +280,8 @@ Print the syntax tree produced by the parser.
 Print what every name in the program resolves to after following imports.
 .TP
 .B debug bytecode \fIfile\fR
-Print the compiled bytecode of every function in the program.
+Print the compiled bytecode of every function in the file, not of those in the
+files it imports.
 .TP
 .B debug api \fR[\fB\-\-json\fR]
 Print every native module of this build: each module's functions with their

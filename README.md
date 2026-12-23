@@ -139,7 +139,7 @@ fn main() -> Result<()> {
     let main = dotnet::public_static_method("Main",
         sig::method_static(sig::int32(), [sig::sz_array(sig::string())]), body);
     let program = dotnet::static_class(module, "Hello", "Program");
-    let entry = dotnet::add_method(program, main);
+    let entry = program.add_method(main);
     module.add_type(program);
     module.set_entry_point(entry);
 
@@ -360,7 +360,7 @@ modules are lazy: they are only built if a program uses them.
 | `std::regex`   | `Regex` with `is_match`, `find`, `find_all`, `captures`, `replace`, `split` |
 | `std::thread`  | `spawn`, `sleep`, `JoinHandle::join`                                     |
 | `std::process` | `spawn(program, args)` an OS child process; `Process::pid/kill/wait`     |
-| `std::sync`    | `channel`, `Sender::send`, `Receiver::recv`; `Mutex`, `lock`, `try_lock` |
+| `std::sync`    | `channel`, `Sender::send`, `Receiver::recv`, `try_recv` |
 | `std::math`    | `sqrt`, `pow`, `abs`, `min`, `max`, `floor`, `ceil`, `sin`, `cos`, `atan2`, `ln`, `log2`, `PI`, `E`, `clamp`, `lerp` |
 | `std::env`     | `get`, `set`, `remove`, `vars`, `current_dir`, `home_dir`, `exe_path`    |
 | `std::random`  | `int`, `float`, `bool`, `choice`, `shuffle`, `bytes`                     |
@@ -368,7 +368,7 @@ modules are lazy: they are only built if a program uses them.
 | `std::mem`     | `size_of::<T>()`, `align_of::<T>()`, `from_bytes::<T>()`, `to_bytes`, `alloc_page`, `protect`, `free_page` |
 | `std::ptr`     | `null`, `from_int`, `to_int`, `offset`, pointer arithmetic               |
 | `std::native`  | `open` a shared library and `call` its functions — typed (`bind::<fn(..)->..>`) or dynamic (`function().arg().ret().build()`); `bytes` arguments are the script's own buffer, structs pass by value (`struct_type`), variadic functions are prepared with `with_variadic_types`, a `Signature` is a value, `struct_layout`/`Type.layout` give C layouts, `read`/`write` one native value at an address, `find`/`find_symbol`/`loaded_libraries`/`mapped_libraries`/`containing` look things up without loading |
-| `std::reflect` | `fields`, `get`, `set`, `methods`, `call`, `variants`; `layout::<T>()`, `Layout` |
+| `std::reflect` | `fields`, `get`, `set`, `methods`, `call`, `variant`, `has_field`, `has_method`; `layout::<T>()`, `Layout` |
 | `std::any`     | `type_name::<T>()`, `type_name_val()`                                    |
 | `std::cell`    | `new(value)`: a `Cell` shared between closures and threads, with `get` and `set` |
 | `std::decimal` | exact decimal numbers: construction from integers, floats and strings, rounding, arithmetic |
@@ -386,7 +386,7 @@ Built-in values have methods too: lists (`push`, `pop`, `get`, `map`,
 `flatten`, `slice`, `any`, `all`, `sum`, `min`, `max`, `join`, ...),
 strings (`split`, `trim`, `find`, `rfind`, `slice`, `chars`,
 `starts_with`, `replace`, `to_upper`, `pad_left`, `pad_right`, ...),
-numbers (`abs`, `pow`, `to_hex`, ...), bytes (`read_u32`, `write_u16`,
+numbers (`abs`, `pow`, `to_hex`, ...), bytes (`read_u32_le`, `write_u16_be`,
 ...) and records (`set_field`, `set_method`, `keys`, `values`).
 
 ### Feature flags
@@ -554,13 +554,19 @@ There are complete programs in [`example/`](example):
 | [`re/aob_scan.xur`](example/re/aob_scan.xur) | in-process AOB pattern scanning |
 | [`re/unreal/discover.xur`](example/re/unreal/discover.xur) | UE4/UE5 object discovery via `LD_PRELOAD` |
 | [`xur-stub/example/hello.xur`](xur-stub/example/hello.xur) | minimal stub injection |
+| [`xur-stub/example/hooking.xur`](xur-stub/example/hooking.xur) | inline function hooking — detour a function with a xur function, two hooks on one function |
+| [`xur-stub/example/tracing.xur`](xur-stub/example/tracing.xur) | structured logging with `std::log` |
+| [`xur-stub/example/overlay_draw.xur`](xur-stub/example/overlay_draw.xur), [`overlay_windows.xur`](xur-stub/example/overlay_windows.xur) | shapes and text, and several egui windows, on any game's screen |
 | [`xur-stub/example/game_inspector.xur`](xur-stub/example/game_inspector.xur) | in-process Unity Il2Cpp game inspector via `LD_PRELOAD` |
-| [`xur-stub/example/egui_overlay.xur`](xur-stub/example/egui_overlay.xur) | egui overlay injected into a running process |
-| [`xur-stub/example/hooking.xur`](xur-stub/example/hooking.xur) | inline function hooking — detour a function with a xur function |
-| [`xur-stub/example/tracing.xur`](xur-stub/example/tracing.xur) | structured logging with `stub::tracing` |
-| [`xur-stub/example/godot.xur`](xur-stub/example/godot.xur) | Godot (.NET) game inspector |
+| [`xur-stub/example/egui_overlay.xur`](xur-stub/example/egui_overlay.xur) | egui overlay inside a Unity Il2Cpp game |
+| [`xur-stub/example/il2cpp_hooks.xur`](xur-stub/example/il2cpp_hooks.xur) | patterns for hooking Il2Cpp methods: block, log, change arguments or the result |
+| [`xur-stub/example/mono_hello.xur`](xur-stub/example/mono_hello.xur) | attaching to a Unity game that embeds Mono |
+| [`xur-stub/example/godot.xur`](xur-stub/example/godot.xur) | whether a process is a Godot .NET game, by its modules |
+| [`xur-stub/example/godot_scene.xur`](xur-stub/example/godot_scene.xur) | the live node tree of any Godot .NET game, in an overlay |
 | [`xur-stub/example/megabonk/`](xur-stub/example/megabonk/) | Megabonk (Unity Il2Cpp) trainer mod with egui overlay |
-| [`xur-stub/example/sts2/`](xur-stub/example/sts2/) | Slay the Spire 2 (Godot CoreCLR) game analysis |
+| [`xur-stub/example/ror2/`](xur-stub/example/ror2/) | Risk of Rain 2 (Unity Mono) trainer mod with egui overlay |
+| [`xur-stub/example/sts2/`](xur-stub/example/sts2/) | Slay the Spire 2 (Godot CoreCLR) trainer mod with egui overlay |
+| [`sts2_discover.xur`](xur-stub/example/sts2_discover.xur), [`ror2_discover.xur`](xur-stub/example/ror2_discover.xur), [`megabonk_discover.xur`](xur-stub/example/megabonk_discover.xur), [`megabonk_disasm.xur`](xur-stub/example/megabonk_disasm.xur) | finding a game's classes and methods in its files, without starting it (`xur run`) |
 | [`xur-stub/example/hook_check/`](xur-stub/example/hook_check/) | self-reporting checks of every kind of hook, on libc and on real CoreCLR, Mono and IL2CPP games |
 
 ## In-process injection with xur-stub
@@ -581,19 +587,19 @@ engine-specific modules listed further down are Linux-oriented.
 ```sh
 cargo build --release -p xur-stub
 
-# Point at a script directory or a single file:
-XUR_STUB_PATH=xur-stub/example LD_PRELOAD=target/release/libxur_stub.so ./target_program
+# A single file, or a directory (its main.xur, or else every script in it):
+XUR_STUB_PATH=xur-stub/example/hello.xur LD_PRELOAD=target/release/libxur_stub.so sleep 1
 
-# Or via Steam launch options for a Unity game:
-# XUR_STUB_PATH=xur-stub/example LD_PRELOAD=target/release/libxur_stub.so %command%
+# Or via Steam launch options for a Unity game, with absolute paths:
+# XUR_STUB_PATH=/path/to/game_inspector.xur LD_PRELOAD=/path/to/libxur_stub.so %command%
 ```
 
 The stub does nothing in the crash reporters games start. `XUR_SKIP_LOAD`
 replaces that list with one of your own (`XUR_SKIP_LOAD=crashpad_handler,launcher`),
 or with none (`XUR_SKIP_LOAD=`).
 
-Build with `--features jit` to run script code under the Cranelift JIT (off by
-default, as for `xur`). Each JIT decision — a function compiled, or left to the
+Script code runs under the Cranelift JIT: the stub's `jit` feature is on by
+default, unlike `xur`'s. Each JIT decision — a function compiled, or left to the
 interpreter and why — is then written to the stub log (`/tmp/xur-stub.log`),
 the stub's equivalent of `xur run --jit-events`.
 
@@ -610,8 +616,7 @@ xur stub inject <script.xur> --name <process-name>
 ```
 
 `inject` `dlopen`s the stub into the target (via ptrace) and runs the script on a
-background thread — the same `ctor()` → `stub_main()` path as `LD_PRELOAD`, except
-the host's `main` is already running, so `ctor()` hooks install mid-flight. The
+background thread — the same `ctor()` → `stub_main()` path as `LD_PRELOAD`. The
 stub is auto-located next to the `xur` binary or on the system library path
 (override with `--stub`). By default it is mapped with the target's own loader
 (`dlopen`); `--manual` maps it manually (no linker registration) but can't set up
@@ -628,7 +633,7 @@ A third way to load the stub, for when neither `LD_PRELOAD` nor ptrace injection
 is convenient: generate a **proxy library** the game loads in place of a real
 library it already depends on (DLL/`.so` proxying, as ReShade does). The proxy
 forwards the real library's exports to a renamed copy and imports the stub, so
-the OS loader auto-loads the stub and its `ctor()` runs the script.
+the OS loader auto-loads the stub, which runs the script.
 
 ```sh
 # Generate a proxy from the real library (PE .dll or ELF .so); by default it
@@ -653,8 +658,8 @@ overrides the stub module to import/depend on (default `xur_stub.dll` for PE,
 `DT_NEEDED`-only proxy instead of re-exporting the real symbols. Point the stub at
 a script with `XUR_STUB_PATH` or a `xur/` directory beside the game.
 
-*Follow-up: ELF symbol versioning (`.gnu.version*`) isn't emitted, so a real library
-whose consumers bind versioned symbols may need it added.*
+An ELF proxy has no symbol versions (`.gnu.version*`), so it may not do for a
+library whose users bind versioned symbols.
 
 ### Direct loading: `xur stub add-needed`
 
@@ -674,9 +679,13 @@ the original segments in place. `--out <path>` names the edited library; `--stub
 <soname>` overrides the dependency added (default `libxur_stub.so`). ELF only — for
 PE, use `generate-proxy`.
 
-Scripts can define `fn ctor()` for work that must run before the host's
-`main` (e.g. installing hooks), and `fn main()` or `fn stub_main()` for
-the payload. The stub adds extra modules for game engines:
+However it is loaded, the stub compiles and runs the scripts on threads of its
+own and never holds the host up. A script can define `fn ctor()`, which runs
+first (e.g. to install hooks), and `fn stub_main()` or `fn main()` for the
+payload. The host may be past the start of its `main` by then: a script that
+must act before a certain call of the host hooks that call.
+
+The stub adds extra modules for game engines:
 
 | Module | Feature flag | Contents |
 | ------ | ------------ | -------- |
@@ -691,7 +700,7 @@ the payload. The stub adds extra modules for game engines:
 | `std::stub::coreclr` | `hao-runtime` | CoreCLR/.NET runtime reflection and method hooks |
 | `std::stub::overlay` | `overlay` | `draw(fn(Canvas))` / `clear()`: shapes and text on the game's screen, under the egui windows (ESP boxes, crosshairs) |
 | `std::stub::overlay::egui` | `overlay` | egui overlay rendering (runga): `run(fn(ctx))` hands each frame's `std::gui` `Ctx`, for any number of windows and areas |
-| `std::stub::hooking` | `hooking` | inline function hooking (a xur function or address as the detour; `create_as::<fn(..)>` for a declared signature or another convention; targets by address, symbol, byte pattern (`at_pattern`) or module offset (`at_offset`); pointer-slot hooks on imports and tables of functions) |
+| `std::stub::hooking` | `hooking` | inline function hooking (a xur function or address as the detour; `create_as::<fn(..)>` for a declared signature or another convention; targets by address, symbol, byte pattern (`at_pattern`) or module offset (`at_offset`); pointer-slot hooks on imports and tables of functions; several hooks on one function) |
 | `std::stub::unreal` | `unreal` | Unreal Engine introspection |
 
 (Logging is `std::log` from xur-std, available to any script.) See
@@ -740,6 +749,7 @@ the whole journey. `xur debug` shows each stage:
 
 ```console
 $ xur debug bytecode example/lang/math.xur
+...
 fn div (captures: 0, params: 2, registers: 8)
   bb0:
     check r0: u32
@@ -757,6 +767,10 @@ fn div (captures: 0, params: 2, registers: 8)
 | `xur debug ast <file>`     | the syntax tree of one file                              |
 | `xur debug resolve <file>` | what every name in the program refers to                 |
 | `xur debug bytecode <file>`| the bytecode of every function in one file               |
+| `xur debug api`            | every native module of the build, with its functions and types (`--json` for tools) |
+| `xur debug jit <file>`     | what the JIT would do with each function, and why        |
+| `xur repl`                 | an interactive prompt                                    |
+| `xur stub ...`             | gets the stub into another process ([above](#in-process-injection-with-xur-stub)) |
 | `xur lsp`                  | starts the language server (stdio)                       |
 
 Errors, at compile time or at runtime, are shown as annotated source
@@ -858,7 +872,7 @@ Manpages are in [`doc/man/`](doc/man): `xur(1)` for the CLI,
 
 | | Crate | Purpose |
 |-|-------|---------|
-| [![crates.io](https://img.shields.io/crates/v/xur)](https://crates.io/crates/xur) | [`xur`](xur) | CLI tool — `xur run`, `xur debug`, `xur lsp` |
+| [![crates.io](https://img.shields.io/crates/v/xur)](https://crates.io/crates/xur) | [`xur`](xur) | CLI tool, and a library that re-exports the other crates |
 | [![crates.io](https://img.shields.io/crates/v/xur-stub)](https://crates.io/crates/xur-stub) | [`xur-stub`](xur-stub) | in-process stub (LD_PRELOAD / inject / proxy / add-needed) |
 | [![crates.io](https://img.shields.io/crates/v/xur-span)](https://crates.io/crates/xur-span) | [`xur-span`](crates/xur-span) | Source map, spans and interned symbols |
 | [![crates.io](https://img.shields.io/crates/v/xur-errors)](https://crates.io/crates/xur-errors) | [`xur-errors`](crates/xur-errors) | Diagnostics and rendered error snippets |
@@ -998,21 +1012,22 @@ printed (with example names):
 
 An integer literal above `i64::MAX` is one of the unsupported instructions.
 Compiled code holds each number at one fixed type. Where nothing declares
-what a collection holds (`fn sum(xs)`), a value of another width than the
+what a collection holds (`fn sum(xs: [_])`), a value of another width than the
 code was compiled for raises a type error that says so, where the interpreter
 would compute at the value's own width: declare the type (`xs: [u8]`) or mark
-the function `#[jit(never)]`.
+the function `#[jit(never)]`. An `f32` that reaches code working in `f64` is
+the exception: it is taken as an `f64`, which holds every `f32` exactly.
 
 The JIT compiles a numeric kernel to native code and falls back to the
 interpreter for everything else: integer arithmetic (`+ - * / %`), bitwise ops
-and shifts, `f64` arithmetic and comparisons, control flow (loops, branches),
+and shifts, `f32` and `f64` arithmetic and comparisons, control flow (loops, branches),
 and direct calls to statically-known functions — including self- and mutual
 recursion, compiled as direct native calls. A method call on a value declared as
 a struct or enum (`game.bonus()` with `game: Game`) is such a direct call too,
 when the type has that method and it isn't generic, and so is one on a
-`match` arm's payload: with `o: Option<Game>`, `Some(game) => game.bonus()`. On a tight integer loop that's
-~100×+ faster than interpreting, and recursive `fib` runs native too (see
-`benchmark/jit/`). Heap values (strings, lists, structs, enums) compile as
+`match` arm's payload: with `o: Option<Game>`, `Some(game) => game.bonus()`. A tight integer loop and
+recursive `fib` run tens of times faster than interpreted
+([`benchmark/jit/`](benchmark/jit) has the measurements). Heap values (strings, lists, structs, enums) compile as
 opaque values passed back to the VM. A closure's body compiles once it is hot,
 for the types its inputs have then: a captured variable with a declared type
 (a parameter, or `let game: Game`) keeps it, any other capture and any

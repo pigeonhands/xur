@@ -85,9 +85,10 @@ instead of mutating the tree:
 ```console
 $ xur debug ast greet.xur
 Module {
+    attrs: [],
     items: [
         Item {
-            id: #5,
+            id: #8,
             attrs: [],
             vis: Inherited,
             kind: Fn(
