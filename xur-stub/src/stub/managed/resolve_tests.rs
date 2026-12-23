@@ -177,6 +177,10 @@ fn main() -> str {
 }
 "#,
     ));
+    // With one subscriber in the process, an event's first use asks only its
+    // own thread's: another test's thread, with none, would turn the event off
+    // for this one. With two, both are asked.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
     let logged = Logged::default();
     let writer = logged.clone();
     let subscriber = tracing_subscriber::fmt()

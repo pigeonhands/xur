@@ -61,25 +61,25 @@ mod tests {
     fn a_queue_nothing_runs_is_logged_with_what_should_run_it() {
         let queue = MainThreadQueue::new();
         queue.mark_pump_installed();
-        watch_for(
-            Duration::from_millis(1),
-            &queue,
-            "unrun-test",
-            "A test runs it.",
-        );
+        // The log file may hold what an earlier run of this test wrote.
+        let name = format!("unrun-test-{}", std::process::id()).leak();
+        let advice = format!("The test {name} runs it.").leak();
+        let has_waited = format!("{name} dispatch: a closure has waited");
+        watch_for(Duration::from_millis(1), &queue, name, advice);
         for _ in 0..3 {
             queue.queue(|| ()).unwrap();
         }
         let started = Instant::now();
-        while log_mentions("unrun-test dispatch: a closure has waited") == 0
-            && started.elapsed() < Duration::from_secs(20)
-        {
+        while log_mentions(&has_waited) == 0 && started.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(log_mentions("unrun-test dispatch: a closure has waited"), 1);
-        assert_eq!(log_mentions("A test runs it."), 1);
+        assert_eq!(log_mentions(&has_waited), 1);
+        assert_eq!(log_mentions(advice), 1);
         // That it runs after that is worth a line too.
         queue.run_pending();
-        assert_eq!(log_mentions("unrun-test dispatch: the queue is running"), 1);
+        assert_eq!(
+            log_mentions(&format!("{name} dispatch: the queue is running")),
+            1
+        );
     }
 }
