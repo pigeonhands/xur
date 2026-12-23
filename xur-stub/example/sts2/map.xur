@@ -23,7 +23,7 @@
 // path the relic the next chest holds.
 //
 // Threading mirrors the rest of the trainer: the game thread rebuilds the label
-// buffer (from the NRun._Process-driven egui frame), the overlay thread draws it,
+// buffer (in the on_process callback of main.xur), the overlay thread draws it,
 // the two sharing a `cell`.
 
 use std::stub::godot;
@@ -129,31 +129,39 @@ impl MapOverlay {
 
     // Whether `obj`'s native Godot object is still alive (not freed). Backed by
     // GodotObject.IsInstanceValid, which reads the wrapper's cached native pointer
-    // (zeroed on free), so it is safe on a stale/freed object — unlike a real
-    // engine method, which throws ObjectDisposedException, and that throw can't
-    // unwind back through hao's native _Process detour, so CoreCLR aborts the
-    // whole process. This is the guard that keeps such a throw from happening.
+    // (zeroed on free), so it answers for a stale/freed object — unlike a real
+    // engine method, which throws ObjectDisposedException.
     fn alive(self, obj: coreclr::ManagedObject) -> bool {
         bindings::Control::of(obj).is_valid()
     }
 
-    // Game thread: whether the map screen is genuinely open — the singleton
-    // exists, its native node is still alive (IsInstanceValid, never throws even
-    // on a stale/freed wrapper), and its IsOpen flag is set. All three checks are
-    // throw-safe (no indexed/allocating managed call), so this is safe to poll
-    // every frame. When it holds, the player is viewing the current act's map, so
-    // the run is in a settled, valid act — the precondition the forecast relies on
+    // The map screen, if it is genuinely open: the singleton exists, its native
+    // node is still alive, and its IsOpen flag is set. None without a run.
+    //
+    // NMapScreen.Instance goes through the current run's node to its global UI,
+    // which a run (and the game itself, at start) that is still being set up does
+    // not have yet: the getter throws then, and there is no open map either.
+    //
+    // The singleton is also handed back after the screen is freed, with IsOpen
+    // still true on the stale C# wrapper, so IsOpen alone does not say enough.
+    fn open_screen(self) -> Option<coreclr::ManagedObject> {
+        let screen = match self.get_instance.try_call_ptr() {
+            Ok(instance) => instance.non_null()?,
+            Err(_) => { return None; }
+        };
+        if !self.alive(screen) || self.get_is_open.call(screen) == 0 {
+            return None;
+        }
+        Some(screen)
+    }
+
+    // Game thread: whether the map screen is open. Safe to ask in any frame, in a
+    // run or not. When it is, the player is viewing the current act's map, so the
+    // run is in a settled, valid act — the precondition the forecast relies on
     // before calling RunState.get_Act (which indexes Acts[CurrentActIndex] and
-    // would throw, aborting through the native _Process detour, on a stale index).
+    // throws on a stale index).
     pub fn is_open(self) -> bool {
-        let screen = self.get_instance.call_ptr();
-        if screen.is_null() {
-            return false;
-        }
-        if !self.alive(screen) {
-            return false;
-        }
-        self.get_is_open.call(screen) != 0
+        self.open_screen().is_some()
     }
 
     // Game thread: rebuild `buf` with the current labels, or clear it when the
@@ -172,23 +180,10 @@ impl MapOverlay {
 
     fn build_labels(self, design_width: cell::Cell<f64>, fc: Option<forecast::Forecast>) -> Result<[Label]> {
         let out = [];
-        let screen = self.get_instance.call_ptr();
-        if screen.is_null() {
-            return Ok(out);  // no map screen yet (e.g. main menu)
-        }
-        // get_Instance hands back the singleton even after the map screen is
-        // freed, and the stale C# wrapper's get_IsOpen still reports true — so
-        // IsOpen alone is not safe. Ask Godot whether the native object is still
-        // alive before any scene call; a freed node makes GetChildCount throw
-        // ObjectDisposedException, which aborts the process through hao's native
-        // _Process detour (a managed calli can't catch it — only this guard
-        // prevents the throw in the first place). IsInstanceValid never throws.
-        if !self.alive(screen) {
-            return Ok(out);  // screen freed (map closed / torn down)
-        }
-        if self.get_is_open.call(screen) == 0 {
-            return Ok(out);  // alive but not open — nothing to label
-        }
+        let screen = match self.open_screen() {
+            Some(open) => open,
+            None => { return Ok(out); }  // nothing to label
+        };
         // The room nodes are the direct children of the "Points" container
         // (NMapScreen -> TheMap -> Points), each an NMapPoint (a Control). Find
         // that container by its real scene name, then label its children — no
@@ -417,9 +412,8 @@ fn kind_name(point_type: i64) -> str {
     "?"
 }
 
-// A not-yet-resolved MapOverlay, for the shared cell the egui (preemptive)
-// thread fills with `init`'s result and the _Process pump then reads. Resolving
-// `MapOverlay` needs UCO Hao.Loader calls, which fault on the cooperative pump.
+// A not-yet-resolved MapOverlay, for the shared cell the egui thread fills with
+// `init`'s result and the on_process callback then reads.
 pub fn unresolved() -> Option<MapOverlay> {
     None
 }

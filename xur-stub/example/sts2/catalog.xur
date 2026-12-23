@@ -124,7 +124,7 @@ fn dispatch_one(cat: CardCatalog, state: proxies::UiState, id: str, index: i32) 
 
 // Builds the card catalog (once) and seeds the preload queue. all_cards()
 // enumerates get_AllCards via the CLR and makes per-card managed calls, so it
-// must run on the cooperative (game) thread — dispatched here, exactly like the
+// must run on the game's main thread — dispatched here, exactly like the
 // relic catalog. The seeding flag is claimed synchronously so only one build is
 // dispatched. Call when in a run: readback needs the renderer and models up.
 pub fn seed_preload(cat: CardCatalog, state: proxies::UiState) {

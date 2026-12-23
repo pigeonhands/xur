@@ -78,7 +78,7 @@ fn ctor() {
     log::subscriber().to_file("/tmp/sts2-trainer.log").truncate().with_max_level(log::Level::Debug).init();
     egui::init();
     egui::set_scale(1.0);
-    godot::intercept_process("sts2.dll", "MegaCrit.Sts2.Core.Nodes.NRun", "_Process");
+    godot::hook_scene_tree();
 }
 
 fn stub_main() {
@@ -100,7 +100,7 @@ fn stub_main() {
 
     // Act-map room labels. The build reads Godot scene-tree / Control methods,
     // which Godot only allows on its main thread, so it runs in `on_process`
-    // (driven by the NRun._Process hook) — NOT in egui::run, which the overlay
+    // (once a frame, in the menus too) — NOT in egui::run, which the overlay
     // calls from the render thread. The draw pass only reads the shared buffer
     // and emits egui shapes, so it stays on the overlay thread, rendering the
     // labels under the trainer windows.
@@ -109,14 +109,12 @@ fn stub_main() {
     // from the map background; the draw pass scales design coords to overlay
     // points with it. 0 until the map has been opened once.
     let map_design_width = cell::new(0.0);
-    // The map overlay and forecast reader. Resolving them (rt.method +
-    // Godot binding warm) goes through UCO Hao.Loader helpers, which only work
-    // on a preemptive thread — the _Process pump runs in cooperative GC mode, so
-    // resolution there faults ("cannot call a Hao.Loader helper inside a raw
-    // detour"). So they are resolved on the egui thread (preemptive), stored in
-    // these shared cells, and the pump only *uses* the resolved handles. Their
-    // build/read calls still run on the pump (the Godot-main-thread, GC-safe
-    // point): build touches the scene tree, and the forecast getters allocate.
+    // The map overlay and forecast reader. They are resolved in egui::run, next
+    // to the trainer, once the game's assemblies are loaded, and stored in these
+    // shared cells; the pump only *uses* the resolved handles. Their build/read
+    // calls run on the pump, Godot's main thread: build touches the scene tree,
+    // and the forecast getters run the game's own list code, which the game
+    // must not be running at the same time.
     let map_overlay = cell::new(map::unresolved());
     // The "coming up" forecast buffer, read on the pump into this cell and
     // rendered by the Map tab (egui thread).
@@ -126,9 +124,8 @@ fn stub_main() {
     // on the pump (it reads the live act, like the forecast) and then cleared.
     let set_next_request = cell::new(forecast::no_request());
     godot::on_process(|| {
-        // The overlay/forecast are resolved on the egui thread (see egui::run
-        // below); here we only use the resolved handles. Resolving on this
-        // cooperative-mode pump faults in the Hao.Loader UCO helpers.
+        // This runs every frame the game draws, whether or not a run is active:
+        // is_open() is false in the menus, and no node or act is touched then.
         let want_labels = state.map_labels.get();
         let map_open = match map_overlay.get() {
             Some(mo) => mo.is_open(),
@@ -138,10 +135,10 @@ fn stub_main() {
         // labels, which carry it) AND the game's map screen is actually open. The
         // Map tab alone is not enough: it can be selected during combat, between
         // acts or after a run ends, when the live RunState is stale or absent and
-        // RunForecast::read's get_Act would index a bad act and throw — a throw
-        // that aborts the game through the native _Process detour. An open map
-        // screen means the current act is valid, so the read is safe. When it is
-        // closed we keep the last forecast.
+        // RunForecast::read's get_Act would index a bad act and throw — an error
+        // that ends this callback, and the labels with it, in every such frame.
+        // An open map screen means the current act is valid. When it is closed we
+        // keep the last forecast.
         let on_map_tab = state.tab.get() == Tab::Map;
         if map_open && (want_labels || on_map_tab) {
             match run_forecast.get() {
@@ -192,12 +189,10 @@ fn stub_main() {
             }
         }
 
-        // Resolve the map overlay + forecast here on the egui (preemptive)
-        // thread, once — their rt.method / binding resolution uses UCO
-        // Hao.Loader helpers that fault on the cooperative _Process pump. The
-        // pump above only reads these cells and calls build/read (Godot
-        // main-thread work). Done next to Trainer::init, so the game's
-        // assemblies are already loaded and the type lookups resolve.
+        // Resolve the map overlay + forecast here, once. Done next to
+        // Trainer::init, so the game's assemblies are already loaded and the type
+        // lookups resolve. The pump above only reads these cells and calls
+        // build/read (Godot main-thread work).
         if map_overlay.get().is_none() {
             match map::MapOverlay::init(rt) {
                 Ok(m) => { map_overlay.set(Some(m)); }
