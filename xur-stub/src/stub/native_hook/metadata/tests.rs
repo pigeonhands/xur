@@ -16,6 +16,7 @@ use super::{ManagedMethod, Metadata};
 ///
 /// - `float Teleport(Vector3 position, float yaw, int a, int b, int c, int d)`
 /// - `static void Damage(int amount)` and `static void Damage(int amount, int kind)`
+/// - `float Heal(float amount, Mask mask)`, of `struct Game.Mask { uint bits; }`
 /// - `Vector3 Position(int bone)`, `static Vector3 PositionOf(string name)`
 ///   and `static Vector3 PositionAt(int index)`
 fn game_assembly() -> PathBuf {
@@ -33,6 +34,17 @@ fn game_assembly() -> PathBuf {
             Field::new(FieldFlags::Public, name, FieldSig::new(TypeSig::FLOAT32)),
         );
     }
+    let value_type = module.corlib_type(SystemType::ValueType).unwrap();
+    let mask = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::SequentialLayout,
+        "Game",
+        "Mask",
+        Some(value_type),
+    ));
+    TypeDef::add_field(
+        &mask,
+        Field::new(FieldFlags::Public, "bits", FieldSig::new(TypeSig::UINT32)),
+    );
     let object = module.corlib_type(SystemType::Object).unwrap();
     let player = module.add_type(TypeDef::new(
         TypeAttributes::Public,
@@ -54,6 +66,15 @@ fn game_assembly() -> PathBuf {
     teleport.flags |= SignatureFlags::HAS_THIS;
     let abstract_method = MethodFlags::Public | MethodFlags::Abstract | MethodFlags::Virtual;
     TypeDef::add_method(&player, Method::new(abstract_method, "Teleport", teleport));
+    let mut heal = MethodSig::new_static(
+        TypeSig::FLOAT32,
+        vec![
+            TypeSig::FLOAT32,
+            TypeSig::ValueType(TypeDefOrRef::TypeDef(mask)),
+        ],
+    );
+    heal.flags |= SignatureFlags::HAS_THIS;
+    TypeDef::add_method(&player, Method::new(abstract_method, "Heal", heal));
     for params in [vec![TypeSig::INT32], vec![TypeSig::INT32, TypeSig::INT32]] {
         let damage = MethodSig::new_static(TypeSig::VOID, params);
         TypeDef::add_method(&player, Method::new(abstract_method, "Damage", damage));
@@ -358,6 +379,56 @@ fn main() -> fn(i64, i32) -> Option<mono::unity::Vector3> {
             assert_eq!(hook.this_before_hidden_return, expected, "{method}");
         }
         std::fs::remove_file(beside_the_test).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A struct of one `u32`, as the hooked function takes it.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Mask {
+        bits: u32,
+    }
+
+    /// `Player.Heal`'s compiled code, as it would be called.
+    #[inline(never)]
+    extern "C" fn heal(this: usize, amount: f32, mask: Mask) -> f32 {
+        black_box(this as f32 + amount + mask.bits as f32 * 100.0)
+    }
+
+    #[test]
+    fn a_struct_of_one_integer_is_declared_as_the_integer() {
+        let dir = game_assembly();
+        let signature = Metadata::new(vec![dir.clone()])
+            .native_signature(&player_method("Heal", None), false)
+            .unwrap();
+        let vm = load(
+            r#"
+fn main() -> fn(i64, f32, u32) -> Option<f32> {
+    |this, amount: f32, mask: u32| if mask == 7 { Some(amount + 0.5) } else { None }
+}
+"#,
+        );
+        let hook = DeclaredHook::from_signature(callback_from_main(&vm), Mode::Detour, &signature)
+            .unwrap();
+        let mut hook = install(DeclaredTarget::Address(heal as *mut u8), hook).unwrap();
+        unsafe { hook.apply_hook() }.unwrap();
+        let call: extern "C" fn(usize, f32, Mask) -> f32 = black_box(heal);
+        assert_eq!(call(1, 2.0, Mask { bits: 7 }), 2.5);
+        assert_eq!(call(1, 2.0, Mask { bits: 3 }), 303.0);
+        unsafe { hook.remove_hook() }.unwrap();
+
+        // A float is passed in another register.
+        let vm = load(
+            r#"
+fn main() -> fn(i64, f32, f32) -> Option<f32> {
+    |this, amount: f32, mask: f32| None
+}
+"#,
+        );
+        let why = DeclaredHook::from_signature(callback_from_main(&vm), Mode::Detour, &signature)
+            .err()
+            .unwrap();
+        assert!(why.starts_with("parameter 2: it is `Struct"), "{why}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

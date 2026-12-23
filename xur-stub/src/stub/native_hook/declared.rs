@@ -222,8 +222,13 @@ impl Param {
         native: &Type,
         declared: Option<&RtType>,
     ) -> Result<Self, String> {
+        // A struct of one integer has a xur type only as that integer.
+        let as_integer = match declared {
+            None | Some(RtType::Any) => None,
+            Some(_) => struct_of_one_integer(native),
+        };
         let is_integer = matches!(
-            native,
+            as_integer.as_ref().unwrap_or(native),
             Type::I8
                 | Type::I16
                 | Type::I32
@@ -271,10 +276,11 @@ impl Param {
                 param.conversion
             }
         };
-        Ok(Self {
-            native: native.clone(),
-            conversion,
-        })
+        let native = match (conversion, as_integer) {
+            (Conversion::Int | Conversion::Bool | Conversion::Pointer, Some(integer)) => integer,
+            (_, _) => native.clone(),
+        };
+        Ok(Self { native, conversion })
     }
 
     /// The param for a return value of the native type `native`: a struct
@@ -285,6 +291,24 @@ impl Param {
             native: native.clone(),
             conversion: Conversion::Opaque,
         })
+    }
+}
+
+/// The integer a struct of nothing else is passed as: managed code passes
+/// and returns it where it does the integer.
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+pub(crate) fn struct_of_one_integer(native: &Type) -> Option<Type> {
+    let Type::Struct(fields) = native else {
+        return None;
+    };
+    match fields.scalars(DataModel::host()).as_slice() {
+        [(0, integer)]
+            if !matches!(integer, Type::F32 | Type::F64)
+                && layout_size(integer) == layout_size(native) =>
+        {
+            Some(integer.clone())
+        }
+        _ => None,
     }
 }
 

@@ -13,7 +13,9 @@ use xur_runtime::convert::ConvertCx;
 
 use super::{Ended, Returned, object, rooted};
 use crate::stub::managed::rooted::Rooted;
-use crate::stub::native_hook::declared::{Conversion, Param, int_native, int_value, layout_size};
+use crate::stub::native_hook::declared::{
+    Conversion, Param, int_native, int_value, layout_size, struct_of_one_integer,
+};
 use crate::stub::native_hook::metadata::{self, ManagedMethod, PassedToInvoke};
 
 thread_local! {
@@ -90,6 +92,7 @@ impl Invocation {
         let mut arguments = Vec::with_capacity(shape.passed_to_invoke.len());
         for (index, how) in shape.passed_to_invoke.iter().enumerate() {
             let (ty, param) = (&types[first + index], &params[first + index]);
+            let ty = &as_the_hook_has_it(ty, &param.native);
             if *how == PassedToInvoke::Unsupported || !same_kind(ty, &param.native) {
                 return Err(format!(
                     "parameter {} is `{ty:?}` in the method's metadata, which can't be passed from `{:?}`",
@@ -102,7 +105,7 @@ impl Invocation {
                 how: *how,
             });
         }
-        let returned = shape.signature.ret();
+        let returned = &as_the_hook_has_it(shape.signature.ret(), &ret.native);
         let is_address = matches!(returned, Type::Pointer) && !shape.returns_reference;
         // A hook that has the method return nothing reads no result.
         let is_read = !matches!(ret.conversion, Conversion::Unit);
@@ -239,6 +242,15 @@ fn same_kind(first: &Type, second: &Type) -> bool {
         (Type::Struct(_), _) | (_, Type::Struct(_)) => false,
         (Type::Void, _) | (_, Type::Void) => matches!((first, second), (Type::Void, Type::Void)),
         (first, second) => is_float(first) == is_float(second),
+    }
+}
+
+/// `ty`, a type in the method's metadata: as an integer if it is a struct of
+/// one and the hook declares it so.
+fn as_the_hook_has_it(ty: &Type, in_hook: &Type) -> Type {
+    match in_hook {
+        Type::Struct(_) => ty.clone(),
+        _ => struct_of_one_integer(ty).unwrap_or_else(|| ty.clone()),
     }
 }
 
