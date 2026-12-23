@@ -1,4 +1,4 @@
-.TH XUR.STD.STUB.MONO 7 "2026-12-16" "xur 0.1.16" "Xur Manual"
+.TH XUR.STD.STUB.MONO 7 "2026-12-23" "xur 0.1.16" "Xur Manual"
 .SH NAME
 xur.std.stub.mono \- interact with a live Unity (embedded Mono) game
 .SH SYNOPSIS
@@ -369,8 +369,20 @@ Write the low 32 bits of
 at the given byte offset.
 .TP
 .B write_i64(offset: i64, value: i64) -> Result<(), Error>
-Write a 64-bit integer at the given byte offset. Not for a reference
-field: the collector is not told of the write.
+Write the eight bytes of a 64-bit value field at the given byte offset: a
+.B long
+or
+.BR ulong ,
+the bits of a
+.BR double ,
+or a native pointer
+.RB ( IntPtr ,
+a pointer field). Never aim it at a field that holds an object reference:
+the collector tracks every such field, is not told of a raw write, and a
+collection after one corrupts the heap. A reference field is written
+through the runtime, by
+.BR write_object() ,
+which this version does not have yet.
 .TP
 .B write_u8(offset: i64, value: i64) -> Result<(), Error>
 Write one byte at the given byte offset;

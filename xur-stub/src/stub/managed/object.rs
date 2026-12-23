@@ -238,6 +238,11 @@ pub(crate) fn register_object<O: ObjectValue>(ty: &mut TypeBuilder<'_, O>) {
             write(o, |base| super::write_i64_at(base, offset, value))
         },
     )
+    // `write_object(offset, other)`, the write of a reference field, belongs
+    // here and is not registered: a reference has to be stored by the
+    // runtime, which tells the collector of it, and the runtime layer has
+    // no such store. A raw write of the other object's address (what
+    // `write_i64` would do) is not one.
     .named_method(
         "write_u8",
         &["offset", "value"],
