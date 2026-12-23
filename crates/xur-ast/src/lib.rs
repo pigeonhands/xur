@@ -18,7 +18,47 @@
 //! Macro expansion adds the items a macro generates to the module they are
 //! for; they are ordinary nodes whose spans point into the generated text.
 //!
-//! [`visit`] walks a tree.
+//! [`visit`] walks a tree:
+//!
+//! ```
+//! use xur_ast::visit::{self, Visitor};
+//! use xur_ast::{Expr, ExprKind, Lit, LitKind, NodeIdGen};
+//! use xur_span::Span;
+//!
+//! /// Counts the calls in whatever it visits.
+//! struct CallCounter(usize);
+//!
+//! impl<'ast> Visitor<'ast> for CallCounter {
+//!     fn visit_expr(&mut self, expr: &'ast Expr) {
+//!         if let ExprKind::Call(..) = expr.kind {
+//!             self.0 += 1;
+//!         }
+//!         visit::walk_expr(self, expr);
+//!     }
+//! }
+//!
+//! // The tree of `1(1(), 1)`, built by hand; the parser builds real ones.
+//! let mut node_ids = NodeIdGen::default();
+//! let mut expr = |kind| Expr {
+//!     id: node_ids.next_id(),
+//!     kind,
+//!     span: Span::new(0, 0),
+//! };
+//! let one = || {
+//!     ExprKind::Lit(Lit {
+//!         kind: LitKind::Int(1),
+//!         span: Span::new(0, 0),
+//!     })
+//! };
+//! let inner_call = ExprKind::Call(Box::new(expr(one())), Vec::new());
+//! let arguments = vec![expr(inner_call), expr(one())];
+//! let callee = Box::new(expr(one()));
+//! let outer_call = expr(ExprKind::Call(callee, arguments));
+//!
+//! let mut counter = CallCounter(0);
+//! counter.visit_expr(&outer_call);
+//! assert_eq!(counter.0, 2);
+//! ```
 //!
 //! [`Span`]: xur_span::Span
 //! [`Ident`]: xur_span::Ident
