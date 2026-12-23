@@ -4,8 +4,8 @@
 //! target is made, so it must be loaded by then.
 
 use facet::Facet;
-use hooking::HookTarget;
 use hooking::native::CallConv;
+use hooking::{HookTarget, HookingError};
 use stubbing::os::{Host, Os};
 use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{OneOf, OptionalArg, XurCallback};
@@ -37,7 +37,14 @@ fn found_in(
     };
     let name = (!module.is_empty()).then(|| c_string(module)).transpose();
     name.and_then(|name| {
-        find(name.as_deref()).map_err(|error| HookError::CreateFailed(error.to_string()))
+        find(name.as_deref()).map_err(|error| {
+            HookError::CreateFailed(match error {
+                // What was looked for, and where, is said below.
+                HookingError::PatternNotFound { .. } => "not found".to_owned(),
+                HookingError::OffsetOutsideModule { .. } => "past its end".to_owned(),
+                error => error.to_string(),
+            })
+        })
     })
     .map(XurTarget)
     .map_err(|error| error.naming(&format!("{what} in {place}")))
@@ -187,5 +194,35 @@ mod tests {
         assert!(!is_readable(usize::MAX - 2, CALL_LENGTH));
         let here = [0u8; CALL_LENGTH];
         assert!(is_readable(here.as_ptr() as usize, here.len()));
+    }
+
+    fn failure(what: &str, error: HookingError) -> String {
+        match found_in("game.so", what, |_| Err(error)) {
+            Err(HookError::CreateFailed(why)) => why,
+            _ => panic!("no failure to create the hook"),
+        }
+    }
+
+    #[test]
+    fn an_error_says_once_what_was_looked_for() {
+        let not_found = failure(
+            "pattern \"48 89\"",
+            HookingError::PatternNotFound {
+                module: "game.so".into(),
+                pattern: "48 89".into(),
+            },
+        );
+        assert_eq!(not_found, "pattern \"48 89\" in game.so: not found");
+        let outside = failure(
+            "offset 0x10",
+            HookingError::OffsetOutsideModule {
+                module: "game.so".into(),
+                offset: 0x10,
+            },
+        );
+        assert_eq!(outside, "offset 0x10 in game.so: past its end");
+        // One that doesn't say is given it.
+        let changed = failure("offset 0x10", HookingError::InvalidDestination(1));
+        assert!(changed.contains("offset 0x10 in game.so: "), "{changed}");
     }
 }
