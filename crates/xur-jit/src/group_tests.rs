@@ -201,3 +201,16 @@ fn the_group_size_limit_counts_the_functions_built() {
     });
     assert_eq!(jit.compile_group(0, &source).expect("compiles").len(), 3);
 }
+
+#[test]
+fn a_compiler_s_memory_is_counted_until_it_is_freed() {
+    let mut jit = jit();
+    let memory = jit.memory_use();
+    assert_eq!(memory.bytes(), 0, "nothing compiled yet");
+    let source = diamonds(2);
+    jit.compile_group(0, &source).expect("compiles");
+    assert!(memory.bytes() > 0);
+    // SAFETY: no compiled function was entered, and none is afterwards.
+    unsafe { jit.free() };
+    assert_eq!(memory.bytes(), 0);
+}
