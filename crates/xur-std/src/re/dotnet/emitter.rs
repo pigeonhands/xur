@@ -6,7 +6,8 @@ use hao::dotnet::il::{
 };
 use xur_runtime::RunResult;
 
-use super::types::{DotnetEmitter, DotnetLabel, DotnetTypeSig};
+use super::args::TypeArg;
+use super::types::{DotnetEmitter, DotnetLabel, DotnetTypeDef, DotnetTypeRef, DotnetTypeSig};
 use super::{DotnetField, DotnetMethodBody, DotnetMethodSig, DotnetToken};
 
 one_of! {
@@ -24,6 +25,28 @@ impl FieldArg {
         match self {
             FieldArg::Def(field) => field.0.into(),
             FieldArg::Token(token) => token.0,
+        }
+    }
+}
+
+one_of! {
+    /// The type a type instruction names: one of the module's own types
+    /// (`TypeDefEntry`), a type reference (`BaseTypeRef`, which also carries a
+    /// constructed type such as an imported generic instance) or a member
+    /// token that resolves to a type.
+    pub(super) enum TypeTokenArg as "AnyTypeToken" {
+        Def(DotnetTypeDef),
+        Ref(DotnetTypeRef),
+        Token(DotnetToken),
+    }
+}
+
+impl TypeTokenArg {
+    fn token(self) -> MemberToken {
+        match self {
+            TypeTokenArg::Def(ty) => ty.0.into(),
+            TypeTokenArg::Ref(ty) => ty.0.into(),
+            TypeTokenArg::Token(token) => token.0,
         }
     }
 }
@@ -349,6 +372,334 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                 })
             }))
         })
+        // --- Instructions that name a type ---
+        //
+        // Each takes a type as a definition (`TypeDefEntry`), a reference
+        // (`BaseTypeRef`, including a constructed type such as an imported
+        // generic instance) or a member token.
+        //
+        // Allocates a one-dimensional array of the element type.
+        .named_method(
+            "newarr",
+            &["element_type"],
+            |e: &DotnetEmitter, element_type: OneOf<TypeTokenArg>| {
+                emit(e, |emitter| {
+                    emitter.newarr(element_type.0.token());
+                })
+            },
+        )
+        // Casts the reference on the stack to the type, throwing on failure.
+        .named_method(
+            "castclass",
+            &["ty"],
+            |e: &DotnetEmitter, ty: OneOf<TypeTokenArg>| {
+                emit(e, |emitter| {
+                    emitter.castclass(ty.0.token());
+                })
+            },
+        )
+        // Tests the reference on the stack against the type, yielding the
+        // reference or null.
+        .named_method(
+            "isinst",
+            &["ty"],
+            |e: &DotnetEmitter, ty: OneOf<TypeTokenArg>| {
+                emit(e, |emitter| {
+                    emitter.isinst(ty.0.token());
+                })
+            },
+        )
+        // Boxes the value on the stack as the type.
+        .named_method(
+            "box",
+            &["ty"],
+            |e: &DotnetEmitter, ty: OneOf<TypeTokenArg>| {
+                emit(e, |emitter| {
+                    emitter.box_(ty.0.token());
+                })
+            },
+        )
+        // Unboxes the boxed value to a managed pointer to it.
+        .named_method(
+            "unbox",
+            &["ty"],
+            |e: &DotnetEmitter, ty: OneOf<TypeTokenArg>| {
+                emit(e, |emitter| {
+                    emitter.unbox(ty.0.token());
+                })
+            },
+        )
+        // Unboxes the boxed value, or casts a reference, to the type's value.
+        .named_method(
+            "unbox_any",
+            &["ty"],
+            |e: &DotnetEmitter, ty: OneOf<TypeTokenArg>| {
+                emit(e, |emitter| {
+                    emitter.unbox_any(ty.0.token());
+                })
+            },
+        )
+        // Pushes the runtime handle of a type, field or method.
+        .named_method(
+            "ldtoken",
+            &["member"],
+            |e: &DotnetEmitter, member: OneOf<TypeTokenArg>| {
+                emit(e, |emitter| {
+                    emitter.ldtoken(member.0.token());
+                })
+            },
+        )
+        // Initialises the value type at the address on the stack to all zero.
+        .named_method(
+            "initobj",
+            &["ty"],
+            |e: &DotnetEmitter, ty: OneOf<TypeTokenArg>| {
+                emit(e, |emitter| {
+                    emitter.initobj(ty.0.token());
+                })
+            },
+        )
+        // Loads a value of the type from the address on the stack.
+        .named_method(
+            "ldobj",
+            &["ty"],
+            |e: &DotnetEmitter, ty: OneOf<TypeTokenArg>| {
+                emit(e, |emitter| {
+                    emitter.ldobj(ty.0.token());
+                })
+            },
+        )
+        // Stores the value on the stack to the address beneath it.
+        .named_method(
+            "stobj",
+            &["ty"],
+            |e: &DotnetEmitter, ty: OneOf<TypeTokenArg>| {
+                emit(e, |emitter| {
+                    emitter.stobj(ty.0.token());
+                })
+            },
+        )
+        // Loads the element of the type from an array and index.
+        .named_method(
+            "ldelem",
+            &["ty"],
+            |e: &DotnetEmitter, ty: OneOf<TypeTokenArg>| {
+                emit(e, |emitter| {
+                    emitter.ldelem(ty.0.token());
+                })
+            },
+        )
+        // Loads the address of the element of the type from an array and index.
+        .named_method(
+            "ldelema",
+            &["ty"],
+            |e: &DotnetEmitter, ty: OneOf<TypeTokenArg>| {
+                emit(e, |emitter| {
+                    emitter.ldelema(ty.0.token());
+                })
+            },
+        )
+        // Stores a value to the element of the type of an array and index.
+        .named_method(
+            "stelem",
+            &["ty"],
+            |e: &DotnetEmitter, ty: OneOf<TypeTokenArg>| {
+                emit(e, |emitter| {
+                    emitter.stelem(ty.0.token());
+                })
+            },
+        )
+        // Pushes the size in bytes of the value type.
+        .named_method(
+            "sizeof",
+            &["ty"],
+            |e: &DotnetEmitter, ty: OneOf<TypeTokenArg>| {
+                emit(e, |emitter| {
+                    emitter.emit(Instruction::new(
+                        OpCode::Sizeof,
+                        Operand::Token(ty.0.token()),
+                    ));
+                })
+            },
+        )
+        // The prefix that makes the following `callvirt` dispatch through the
+        // type, for a call on a generic parameter's value.
+        .named_method(
+            "constrained",
+            &["ty"],
+            |e: &DotnetEmitter, ty: OneOf<TypeTokenArg>| {
+                emit(e, |emitter| {
+                    emitter.emit(Instruction::new(
+                        OpCode::Constrained,
+                        Operand::Token(ty.0.token()),
+                    ));
+                })
+            },
+        )
+        // Pushes a pointer to the method (`ldftn`), or to its most derived
+        // override for the object on the stack (`ldvirtftn`).
+        .named_method(
+            "ldftn",
+            &["method"],
+            |e: &DotnetEmitter, method: DotnetToken| {
+                emit(e, |emitter| {
+                    emitter.ldftn(method.0);
+                })
+            },
+        )
+        .named_method(
+            "ldvirtftn",
+            &["method"],
+            |e: &DotnetEmitter, method: DotnetToken| {
+                emit(e, |emitter| {
+                    emitter.ldvirtftn(method.0);
+                })
+            },
+        )
+        // A `switch` over the labels: the value on the stack indexes into them,
+        // and control falls through when it is out of range.
+        .named_method(
+            "switch",
+            &["labels"],
+            |e: &DotnetEmitter, labels: Vec<DotnetLabel>| -> Raise<()> {
+                Raise((|| {
+                    for label in &labels {
+                        own_label(e, label)?;
+                    }
+                    let targets = labels.into_iter().map(|label| label.label).collect();
+                    with_emitter(e, |emitter| {
+                        emitter.switch(targets);
+                    })
+                })())
+            },
+        )
+        // --- Exception regions ---
+        //
+        // Each marks a region by the labels bounding its `try` and handler (and,
+        // for a filter, the start of the filter clause). Mark the labels at the
+        // instructions that open and close each range; a label left unmarked is
+        // caught by `finish`.
+        //
+        // A `catch` of `catch_type` (a type definition or reference).
+        .named_method(
+            "exception_catch",
+            &[
+                "catch_type",
+                "try_start",
+                "try_end",
+                "handler_start",
+                "handler_end",
+            ],
+            |e: &DotnetEmitter,
+             catch_type: OneOf<TypeArg>,
+             try_start: DotnetLabel,
+             try_end: DotnetLabel,
+             handler_start: DotnetLabel,
+             handler_end: DotnetLabel|
+             -> Raise<()> {
+                let catch = catch_type.0.into_type();
+                add_region(
+                    e,
+                    [&try_start, &try_end, &handler_start, &handler_end],
+                    move |emitter| {
+                        emitter.exception_handler(
+                            Some(catch),
+                            try_start.label,
+                            try_end.label,
+                            handler_start.label,
+                            handler_end.label,
+                        );
+                    },
+                )
+            },
+        )
+        // A `finally`, which always runs as control leaves the `try`.
+        .named_method(
+            "exception_finally",
+            &["try_start", "try_end", "handler_start", "handler_end"],
+            |e: &DotnetEmitter,
+             try_start: DotnetLabel,
+             try_end: DotnetLabel,
+             handler_start: DotnetLabel,
+             handler_end: DotnetLabel|
+             -> Raise<()> {
+                add_region(
+                    e,
+                    [&try_start, &try_end, &handler_start, &handler_end],
+                    move |emitter| {
+                        emitter.exception_finally(
+                            try_start.label,
+                            try_end.label,
+                            handler_start.label,
+                            handler_end.label,
+                        );
+                    },
+                )
+            },
+        )
+        // A filtered `catch`: the filter clause runs from `filter_start` and
+        // decides whether the handler runs.
+        .named_method(
+            "exception_filter",
+            &[
+                "try_start",
+                "try_end",
+                "filter_start",
+                "handler_start",
+                "handler_end",
+            ],
+            |e: &DotnetEmitter,
+             try_start: DotnetLabel,
+             try_end: DotnetLabel,
+             filter_start: DotnetLabel,
+             handler_start: DotnetLabel,
+             handler_end: DotnetLabel|
+             -> Raise<()> {
+                add_region(
+                    e,
+                    [
+                        &try_start,
+                        &try_end,
+                        &filter_start,
+                        &handler_start,
+                        &handler_end,
+                    ],
+                    move |emitter| {
+                        emitter.exception_filter(
+                            try_start.label,
+                            try_end.label,
+                            filter_start.label,
+                            handler_start.label,
+                            handler_end.label,
+                        );
+                    },
+                )
+            },
+        )
+        // A `fault`, which runs only when the `try` leaves by an exception.
+        .named_method(
+            "exception_fault",
+            &["try_start", "try_end", "handler_start", "handler_end"],
+            |e: &DotnetEmitter,
+             try_start: DotnetLabel,
+             try_end: DotnetLabel,
+             handler_start: DotnetLabel,
+             handler_end: DotnetLabel|
+             -> Raise<()> {
+                add_region(
+                    e,
+                    [&try_start, &try_end, &handler_start, &handler_end],
+                    move |emitter| {
+                        emitter.exception_fault(
+                            try_start.label,
+                            try_end.label,
+                            handler_start.label,
+                            handler_end.label,
+                        );
+                    },
+                )
+            },
+        )
         // Resolves the labels and returns the body. A label that is branched
         // to but was never marked, or a local that is used but was never
         // declared, is the script's mistake and raises; `try_finish` returns
@@ -393,6 +744,22 @@ fn own_label(emitter: &DotnetEmitter, label: &DotnetLabel) -> RunResult<()> {
     } else {
         Err(RuntimeError::new("the label belongs to another emitter"))
     }
+}
+
+/// Adds an exception region after checking every bounding label is this
+/// emitter's. The labels need not be marked yet; `finish` catches an unmarked
+/// one.
+fn add_region<const N: usize>(
+    emitter: &DotnetEmitter,
+    labels: [&DotnetLabel; N],
+    step: impl FnOnce(&mut hao::dotnet::il::Emitter),
+) -> Raise<()> {
+    Raise((|| {
+        for label in labels {
+            own_label(emitter, label)?;
+        }
+        with_emitter(emitter, step)
+    })())
 }
 
 /// Takes the emitter's body. The outer error is a finished emitter; the

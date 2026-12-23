@@ -2630,6 +2630,105 @@ Call it just before the instruction that begins a statement.
 .B hidden_sequence_point() -> ()
 Mark the next instruction as a hidden point, which the debugger steps over with
 no source line.
+.PP
+The instructions that name a type take it as a type definition
+.RB ( TypeDefEntry ),
+a reference
+.RB ( BaseTypeRef ,
+including a constructed type such as an imported generic instance) or a
+member token:
+.TP
+.B newarr(element_type: AnyTypeToken) -> ()
+A one\-dimensional array of
+.IR element_type .
+.TP
+.B castclass(ty: AnyTypeToken) -> ()
+.TQ
+.B isinst(ty: AnyTypeToken) -> ()
+Cast the reference on the stack to
+.IR ty ,
+throwing on failure, or test it and yield the reference or null.
+.TP
+.B box(ty: AnyTypeToken) -> ()
+.TQ
+.B unbox(ty: AnyTypeToken) -> ()
+.TQ
+.B unbox_any(ty: AnyTypeToken) -> ()
+Box the value on the stack, unbox to a managed pointer, or unbox (or cast) to
+the value.
+.TP
+.B ldobj(ty: AnyTypeToken) -> ()
+.TQ
+.B stobj(ty: AnyTypeToken) -> ()
+.TQ
+.B initobj(ty: AnyTypeToken) -> ()
+Load a value of
+.I ty
+from the address on the stack, store one to it, or zero it.
+.TP
+.B ldelem(ty: AnyTypeToken) -> ()
+.TQ
+.B ldelema(ty: AnyTypeToken) -> ()
+.TQ
+.B stelem(ty: AnyTypeToken) -> ()
+Load an array element of
+.IR ty ,
+its address, or store one.
+.TP
+.B ldtoken(member: AnyTypeToken) -> ()
+Push the runtime handle of a type, field or method.
+.TP
+.B sizeof(ty: AnyTypeToken) -> ()
+Push the size in bytes of the value type.
+.TP
+.B constrained(ty: AnyTypeToken) -> ()
+The prefix that makes the following
+.B callvirt
+dispatch through
+.IR ty .
+.TP
+.B ldftn(method: MemberToken) -> ()
+.TQ
+.B ldvirtftn(method: MemberToken) -> ()
+Push a pointer to
+.IR method ,
+or to its most derived override for the object on the stack.
+.TP
+.B switch(labels: list<EmitLabel>) -> ()
+A jump table: the value on the stack indexes into
+.IR labels ,
+falling through when out of range.
+.PP
+The exception regions mark a
+.B try
+and its handler by the labels that bound them (mark the labels at the
+instructions opening and closing each range):
+.TP
+.B exception_catch(catch_type: AnyType, try_start: EmitLabel, try_end: EmitLabel, handler_start: EmitLabel, handler_end: EmitLabel) -> ()
+A
+.B catch
+of
+.IR catch_type .
+.TP
+.B exception_finally(try_start: EmitLabel, try_end: EmitLabel, handler_start: EmitLabel, handler_end: EmitLabel) -> ()
+A
+.B finally
+that always runs as control leaves the
+.BR try .
+.TP
+.B exception_filter(try_start: EmitLabel, try_end: EmitLabel, filter_start: EmitLabel, handler_start: EmitLabel, handler_end: EmitLabel) -> ()
+A filtered
+.BR catch :
+the filter clause from
+.I filter_start
+decides whether the handler runs.
+.TP
+.B exception_fault(try_start: EmitLabel, try_end: EmitLabel, handler_start: EmitLabel, handler_end: EmitLabel) -> ()
+A
+.B fault
+that runs only when the
+.B try
+leaves by an exception.
 .TP
 .B finish() -> MethodBody
 The finished body.
