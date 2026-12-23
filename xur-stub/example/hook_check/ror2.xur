@@ -27,7 +27,7 @@
 //   08_static_method              .GetDroneCountFromUpgradeCount(int)
 //   05_struct_by_value            ShakeEmitter.ComputeTotalShakeAtPoint(
 //                                 Vector3) -> Vector3   [start a run]
-//   05_stack_arguments            skipped: no side-effect-free method with an
+//   17_stack_arguments            skipped: no side-effect-free method with an
 //                                 argument past the registers was found
 //   06_argument_rewrite           KarmaManager.GetLevelIconGuid(int)
 //   07_call_original_in_hook      TextSerialization.ParseIntInvariant(string)
@@ -35,11 +35,11 @@
 //                                 is the CoreCLR case; Mono's MethodPtr is
 //                                 the code
 //   10_throw_through_register_hook  System.String.PadLeft(int) with a
-//   10_throw_through_declared_hook  negative width, called through Mono's
+//   18_throw_through_declared_hook  negative width, called through Mono's
 //                                   reflective invoke, which catches the
 //                                   exception (both hooks resume the
 //                                   original, and are removed afterwards)
-//   10_throw_through_stack_hook   System.String.CompareOrdinal(string,
+//   19_throw_through_stack_hook   System.String.CompareOrdinal(string,
 //                                 int, string, int, int) with a negative
 //                                 length: its fifth argument is on the stack
 //   11_call_object_kept           TextSerialization.ParseIntInvariant(string):
@@ -59,7 +59,7 @@
 //                                 width, through try_call_string: the
 //                                 exception is a value with its type
 //
-// If a 10_throw case ends the game, set HOOK_CHECK_NO_THROW=1 beside
+// If a throw case (10, 18, 19) ends the game, set HOOK_CHECK_NO_THROW=1 beside
 // XUR_STUB_PATH and run again: the other cases then report.
 
 use std::cell;
@@ -232,9 +232,15 @@ fn call_object(rt: mono::Runtime) -> Result<str> {
     let parse = rt.find_method(assembly(), "TextSerialization", "ParseIntInvariant", 1)?;
     let seven = rt.string("7");
     let hook = parse.hook_as::<fn(mono::Object) -> i32>(|call: hooking::Call| {
-        let parsed: i32 = call.original_unchanged();
-        if parsed == 41 { call.set_arg(0, seven); return None; }
-        if parsed == 42 { return Some(parsed + call.original(seven)); }
+        // An original the callback has run is not run again, so an argument is
+        // replaced before any run of it.
+        let argument: mono::Object = call.arg(0);
+        let text = argument.read_string().unwrap_or("");
+        if text == "41" { call.set_arg(0, seven); return None; }
+        if text == "42" {
+            let parsed: i32 = call.original_unchanged();
+            return Some(parsed + call.original(seven));
+        }
         None
     })?;
     report::hooked("14_call_object", "TextSerialization.ParseIntInvariant", hook);
@@ -412,8 +418,8 @@ fn throw_through_stack_hook(rt: mono::Runtime) -> Result<str> {
         None
     })?;
     hook.apply()?;
-    report::hooked("10_throw_through_stack_hook", "String.CompareOrdinal", hook);
-    report::say("10_throw_through_stack_hook: calling a hooked method that throws; if the log ends here, the throw ended the game");
+    report::hooked("19_throw_through_stack_hook", "String.CompareOrdinal", hook);
+    report::say("19_throw_through_stack_hook: calling a hooked method that throws; if the log ends here, the throw ended the game");
     let during = thrown_by_compare_ordinal(rt);
     hook.remove()?;
     let after = thrown_by_compare_ordinal(rt)?;
@@ -429,8 +435,8 @@ fn throw_through_declared_hook(rt: mono::Runtime) -> Result<str> {
         None
     })?;
     hook.apply()?;
-    report::hooked("10_throw_through_declared_hook", "String.PadLeft", hook);
-    report::say("10_throw_through_declared_hook: calling a hooked method that throws; if the log ends here, the throw ended the game");
+    report::hooked("18_throw_through_declared_hook", "String.PadLeft", hook);
+    report::say("18_throw_through_declared_hook: calling a hooked method that throws; if the log ends here, the throw ended the game");
     let during = thrown_by_pad_left(rt);
     hook.remove()?;
     let after = thrown_by_pad_left(rt)?;
@@ -534,20 +540,20 @@ fn stub_main() {
     checks.wait("03_object_kept_past_hook", by_itself);
     checks.wait("04_return_override_restored", by_itself);
     checks.wait("05_struct_by_value", needs_struct_by_value());
-    checks.wait("05_stack_arguments", by_itself);
-    checks.skip("05_stack_arguments", "no side-effect-free method with an argument past the registers was found");
     checks.wait("06_argument_rewrite", by_itself);
     checks.wait("07_call_original_in_hook", by_itself);
     checks.wait("08_static_method", by_itself);
     checks.wait("09_declared_object_hook", by_itself);
     checks.skip("09_declared_object_hook", "hooking compiled code by address is the CoreCLR case: a Mono MethodPtr is the code");
     checks.wait("10_throw_through_register_hook", by_itself);
-    checks.wait("10_throw_through_declared_hook", by_itself);
-    checks.wait("10_throw_through_stack_hook", by_itself);
+    checks.wait("11_call_object_kept", by_itself);
     checks.wait("13_try_call", by_itself);
     checks.wait("14_call_object", by_itself);
     checks.wait("16_original_throws_once", by_itself);
-    checks.wait("11_call_object_kept", by_itself);
+    checks.wait("17_stack_arguments", by_itself);
+    checks.skip("17_stack_arguments", "no side-effect-free method with an argument past the registers was found");
+    checks.wait("18_throw_through_declared_hook", by_itself);
+    checks.wait("19_throw_through_stack_hook", by_itself);
 
     // The stub loads long before the Mono runtime exists, and the game's
     // catalogs fill in a while after that.
@@ -590,8 +596,8 @@ fn stub_main() {
 
     if report::throws_are_left_out() {
         checks.skip("10_throw_through_register_hook", report::left_out());
-        checks.skip("10_throw_through_declared_hook", report::left_out());
-        checks.skip("10_throw_through_stack_hook", report::left_out());
+        checks.skip("18_throw_through_declared_hook", report::left_out());
+        checks.skip("19_throw_through_stack_hook", report::left_out());
         checks.skip("13_try_call", report::left_out());
         checks.skip("14_call_object", report::left_out());
         checks.skip("16_original_throws_once", report::left_out());
@@ -600,8 +606,8 @@ fn stub_main() {
     checks.run_case("14_call_object", 20, || call_object(rt));
     checks.run_case("16_original_throws_once", 20, || original_throws_once(rt));
     checks.run_case("10_throw_through_register_hook", 20, || throw_through_register_hook(rt));
-    checks.run_case("10_throw_through_declared_hook", 20, || throw_through_declared_hook(rt));
-    checks.run_case("10_throw_through_stack_hook", 20, || throw_through_stack_hook(rt));
+    checks.run_case("18_throw_through_declared_hook", 20, || throw_through_declared_hook(rt));
+    checks.run_case("19_throw_through_stack_hook", 20, || throw_through_stack_hook(rt));
 
     // The cases the player triggers, and where things stand every ten
     // seconds.

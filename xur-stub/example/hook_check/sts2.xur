@@ -26,25 +26,22 @@
 //                                 16-byte struct. No method takes a struct a
 //                                 script can declare otherwise: a Godot
 //                                 Vector2 or Color has no script value type.
-//   05_stack_arguments            Hook.ModifyDamage(.. 11 arguments ..), six
-//                                 of them on the stack   [attack an enemy]
 //   06_argument_rewrite           StringHelper.Radix(int)
 //   07_call_original_in_hook      ScoreUtility.GetScoreForElitesKilled(int)
 //   08_static_method              ScoreUtility.GetScoreForBossesSlain(int)
 //   09_declared_object_hook       StringHelper.Capitalize(string), through
 //                                 hooking::create_as on the compiled code
 //   10_throw_through_register_hook  ModelIdSerializationCache
-//   10_throw_through_declared_hook  .GetNetIdForCategory / .GetNetIdForEntry
+//   18_throw_through_declared_hook  .GetNetIdForCategory / .GetNetIdForEntry
 //                                   with a name that is not registered
 //                                   (both hooks resume the original, so
 //                                   the exception crosses them)
-//   10_throw_through_stack_hook   System.String.Compare(string, int,
-//                                 string, int, int, bool, CultureInfo) with
-//                                 a negative length: its last argument is
-//                                 on the stack
 //   11_call_object_kept           ScoreUtility.GetScoreForElitesKilled(int):
 //                                 the hooking::Call is kept past the hook,
 //                                 where it raises when used
+//   12_method_hook_removed        ScoreUtility.GetScoreForBossesSlain(int):
+//                                 a method hook's handle takes the hook
+//                                 off, and puts it back
 //   13_try_call                   System.String.Compare with a negative
 //                                 length, through try_call: the exception
 //                                 is a value with its type and message
@@ -53,19 +50,22 @@
 //                                 set_arg, call.original; then
 //                                 String.Compare throwing inside
 //                                 call.original (left out with the throws)
+//   15_main_thread_dispatch       no hook of the script's: godot::dispatch
+//                                 runs a closure on the game's main thread
 //   16_original_throws_once       System.String.Compare with seven arguments
 //                                 and a negative length: the callback runs
 //                                 the original once, and gives its caller a
 //                                 result in place of the exception or lets
 //                                 it have the exception (left out with the
 //                                 throws)
-//   12_method_hook_removed        ScoreUtility.GetScoreForBossesSlain(int):
-//                                 a method hook's handle takes the hook
-//                                 off, and puts it back
-//   15_main_thread_dispatch       no hook of the script's: godot::dispatch
-//                                 runs a closure on the game's main thread
+//   17_stack_arguments            Hook.ModifyDamage(.. 11 arguments ..), six
+//                                 of them on the stack   [attack an enemy]
+//   19_throw_through_stack_hook   System.String.Compare(string, int,
+//                                 string, int, int, bool, CultureInfo) with
+//                                 a negative length: its last argument is
+//                                 on the stack
 //
-// If a 10_throw case ends the game, set HOOK_CHECK_NO_THROW=1 beside
+// If a throw case (10, 18, 19) ends the game, set HOOK_CHECK_NO_THROW=1 beside
 // XUR_STUB_PATH and run again: the other cases then report.
 
 use std::cell;
@@ -547,20 +547,20 @@ fn judge_play_one_shot(rt: coreclr::Runtime, played: Played) -> Result<str> {
 fn watch_modify_damage(rt: coreclr::Runtime, checks: report::Checks, hooked_at: cell::Cell<i64>) {
     let modify = match rt.method(assembly(), hooks(), "ModifyDamage") {
         Ok(modify) => modify,
-        Err(error) => { checks.fail("05_stack_arguments", fmt::format("ModifyDamage not found: {}", error)); return; }
+        Err(error) => { checks.fail("17_stack_arguments", fmt::format("ModifyDamage not found: {}", error)); return; }
     };
     let code = match code_of(modify) { Some(code) => code, None => return };
     if code.address() == hooked_at.get() { return; }
-    let hook = checks.install("05_stack_arguments", "Hook.ModifyDamage", || {
+    let hook = checks.install("17_stack_arguments", "Hook.ModifyDamage", || {
         Ok(code.hook(|run_state, combat_state, target, dealer, damage: decimal::Decimal, props: i32,
                    card_source, card_play, hook_type: i32, preview_mode: i32, modifiers|
                    -> Option<decimal::Decimal> {
-            if checks.is_waiting("05_stack_arguments") {
+            if checks.is_waiting("17_stack_arguments") {
                 let amount = damage.to_float().unwrap_or(-1.0);
                 report::say(fmt::format(
-                    "05_stack_arguments: ModifyDamage(damage {}, props {}, hook type {}, preview mode {})",
+                    "17_stack_arguments: ModifyDamage(damage {}, props {}, hook type {}, preview mode {})",
                     damage, props, hook_type, preview_mode));
-                checks.check("05_stack_arguments", first([
+                checks.check("17_stack_arguments", first([
                     if amount >= 0.0 && amount <= 100000.0 { "" } else { fmt::format("damage {} is not a damage amount", damage) },
                     if props >= 0 && props < 128 { "" } else { fmt::format("props {} is not a ValueProp", props) },
                     if [0, 2, 4, 8, 14].contains(hook_type) { "" } else { fmt::format("hook type {} is not a ModifyDamageHookType", hook_type) },
@@ -577,7 +577,7 @@ fn watch_modify_damage(rt: coreclr::Runtime, checks: report::Checks, hooked_at: 
 // What the player does for 02_float_argument, after what the case checks.
 fn needs_float_argument() -> str { "a float argument as an f32: hover or click a button in the main menu (a UI sound)" }
 
-// What the player does for 05_stack_arguments, after what the case checks.
+// What the player does for 17_stack_arguments, after what the case checks.
 fn needs_stack_arguments() -> str { "arguments on the stack: start a run and play an attack card on an enemy" }
 
 fn ctor() {
@@ -603,20 +603,20 @@ fn stub_main() {
     checks.wait("03_object_kept_past_hook", by_itself);
     checks.wait("04_return_override_restored", by_itself);
     checks.wait("05_struct_by_value", by_itself);
-    checks.wait("05_stack_arguments", needs_stack_arguments());
     checks.wait("06_argument_rewrite", by_itself);
     checks.wait("07_call_original_in_hook", by_itself);
     checks.wait("08_static_method", by_itself);
     checks.wait("09_declared_object_hook", by_itself);
     checks.wait("10_throw_through_register_hook", by_itself);
-    checks.wait("10_throw_through_declared_hook", by_itself);
-    checks.wait("10_throw_through_stack_hook", by_itself);
     checks.wait("11_call_object_kept", by_itself);
     checks.wait("12_method_hook_removed", by_itself);
     checks.wait("13_try_call", by_itself);
     checks.wait("14_call_object", by_itself);
     checks.wait("15_main_thread_dispatch", by_itself);
     checks.wait("16_original_throws_once", by_itself);
+    checks.wait("17_stack_arguments", needs_stack_arguments());
+    checks.wait("18_throw_through_declared_hook", by_itself);
+    checks.wait("19_throw_through_stack_hook", by_itself);
 
     report::say("waiting for the game's .NET runtime");
     let rt = match godot::init(9) {
@@ -659,8 +659,8 @@ fn stub_main() {
     // does not survive ends the game.
     if report::throws_are_left_out() {
         checks.skip("10_throw_through_register_hook", report::left_out());
-        checks.skip("10_throw_through_declared_hook", report::left_out());
-        checks.skip("10_throw_through_stack_hook", report::left_out());
+        checks.skip("18_throw_through_declared_hook", report::left_out());
+        checks.skip("19_throw_through_stack_hook", report::left_out());
         checks.skip("14_call_object", report::left_out());
         checks.skip("16_original_throws_once", report::left_out());
     }
@@ -672,10 +672,10 @@ fn stub_main() {
         Err(error) => checks.fail("10_throw_through_register_hook", fmt::format("{}", error)),
     }
     match rt.method(assembly(), id_cache(), "GetNetIdForEntry") {
-        Ok(lookup) => throw_through_hook(checks, "10_throw_through_declared_hook", lookup, "ModelIdSerializationCache.GetNetIdForEntry", || { lookup.call(no_such_name); }, |code| {
+        Ok(lookup) => throw_through_hook(checks, "18_throw_through_declared_hook", lookup, "ModelIdSerializationCache.GetNetIdForEntry", || { lookup.call(no_such_name); }, |code| {
             Ok(code.hook_as::<fn(coreclr::ManagedObject) -> i32>(|name| None)?)
         }, || ""),
-        Err(error) => checks.fail("10_throw_through_declared_hook", fmt::format("{}", error)),
+        Err(error) => checks.fail("18_throw_through_declared_hook", fmt::format("{}", error)),
     }
     // Seven arguments: the last is on the stack, so the hook reads the stack
     // and still resumes the method. A negative length makes it throw.
@@ -690,7 +690,7 @@ fn stub_main() {
             checks.run_case("13_try_call", 20, || try_call(compare));
             checks.run_case("14_call_object", 20, || call_object(rt, compare));
             checks.run_case("16_original_throws_once", 20, || original_throws_once(compare));
-            throw_through_hook(checks, "10_throw_through_stack_hook", compare, "String.Compare", || { compare.call("hook", 0, "hook", 0, -1, 0, 0); }, |code| {
+            throw_through_hook(checks, "19_throw_through_stack_hook", compare, "String.Compare", || { compare.call("hook", 0, "hook", 0, -1, 0, 0); }, |code| {
                 Ok(code.hook_as::<fn(coreclr::ManagedObject, i32, coreclr::ManagedObject, i32, i32, bool, i64) -> i32>(|a, at_a, b, at_b, length, ignore_case, culture| {
                     if length == -1 { stack_hook_calls.set(stack_hook_calls.get() + 1); }
                     None
@@ -698,7 +698,7 @@ fn stub_main() {
             }, || if stack_hook_calls.get() > 0 { "" } else { "the hook did not see the call that throws" });
         }
         Err(error) => {
-            checks.skip("10_throw_through_stack_hook", fmt::format("no String.Compare to hook: {}", error));
+            checks.skip("19_throw_through_stack_hook", fmt::format("no String.Compare to hook: {}", error));
             checks.skip("13_try_call", fmt::format("no String.Compare to call: {}", error));
             checks.skip("14_call_object", fmt::format("no String.Compare to hook: {}", error));
             checks.skip("16_original_throws_once", fmt::format("no String.Compare to hook: {}", error));
@@ -721,7 +721,7 @@ fn stub_main() {
                 watch_play_one_shot(rt, checks, played);
             }
         }
-        if checks.is_waiting("05_stack_arguments") { watch_modify_damage(rt, checks, damage_hooked_at); }
+        if checks.is_waiting("17_stack_arguments") { watch_modify_damage(rt, checks, damage_hooked_at); }
         if seconds % 10 == 0 {
             if checks.is_waiting("02_float_argument") {
                 match rt.find_method(assembly(), audio_manager(), "PlayOneShot", 2) {
@@ -730,13 +730,13 @@ fn stub_main() {
                 }
                 checks.waiting_on("02_float_argument", "NAudioManager.PlayOneShot", played.calls.get(), needs_float_argument());
             }
-            if checks.is_waiting("05_stack_arguments") {
+            if checks.is_waiting("17_stack_arguments") {
                 match rt.method(assembly(), hooks(), "ModifyDamage") {
-                    Ok(modify) => where_is("05_stack_arguments: ModifyDamage", modify),
-                    Err(error) => report::say(fmt::format("05_stack_arguments: ModifyDamage not found: {}", error)),
+                    Ok(modify) => where_is("17_stack_arguments: ModifyDamage", modify),
+                    Err(error) => report::say(fmt::format("17_stack_arguments: ModifyDamage not found: {}", error)),
                 }
                 // Its hook reports on the first call it sees.
-                checks.waiting_on("05_stack_arguments", "Hook.ModifyDamage", 0, needs_stack_arguments());
+                checks.waiting_on("17_stack_arguments", "Hook.ModifyDamage", 0, needs_stack_arguments());
             }
             if checks.summary() { break; }
         }

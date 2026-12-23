@@ -27,14 +27,14 @@
 //                                 : the string is kept, and looked at 5 s and
 //                                 two collections later
 //   05_struct_by_value            PlayerMovement.AirAccelerate(Vector3,
-//   05_stack_arguments            Vector3, float x5) -> Vector3, whose compiled
+//   17_stack_arguments            Vector3, float x5) -> Vector3, whose compiled
 //                                 code the script calls: two structs as
 //                                 bytes, the last float on the stack, a
 //                                 struct returned
 //   09_declared_object_hook       skipped: the CoreCLR case
 //   10_throw_through_register_hook  SimpleEncryptor.Decrypt(string), with
 //                                   text that is not what it encrypts to
-//   10_throw_through_stack_hook   System.String.Compare with six
+//   19_throw_through_stack_hook   System.String.Compare with six
 //                                 parameters and a negative length: the
 //                                 compiled method's last argument is on the
 //                                 stack
@@ -42,7 +42,7 @@
 //                                 runs a closure on Unity's main thread, which
 //                                 every other case is made on
 //
-// If the 10_throw case ends the game, set HOOK_CHECK_NO_THROW=1 beside
+// If a throw case (10, 19) ends the game, set HOOK_CHECK_NO_THROW=1 beside
 // XUR_STUB_PATH and run again: the other cases then report.
 
 use std::cell;
@@ -255,7 +255,7 @@ fn air_accelerate(rt: il2cpp::Runtime, checks: report::Checks) -> Result<str> {
     hooked("05_struct_by_value", "PlayerMovement.AirAccelerate", method);
     let during = accelerate();
 
-    checks.check("05_stack_arguments", first([
+    checks.check("17_stack_arguments", first([
         expect(calls.get(), 1),
         expect(seen_floats.get(), floats),
     ]));
@@ -342,20 +342,20 @@ fn stub_main() {
     checks.wait("03_object_kept_past_hook", by_itself);
     checks.wait("04_return_override_restored", by_itself);
     checks.wait("05_struct_by_value", "struct arguments as bytes, a struct returned: runs by itself at the main menu");
-    checks.wait("05_stack_arguments", "an argument on the stack: runs by itself at the main menu");
     checks.wait("06_argument_rewrite", by_itself);
     checks.wait("07_call_original_in_hook", by_itself);
     checks.wait("08_static_method", by_itself);
     checks.wait("09_declared_object_hook", by_itself);
     checks.skip("09_declared_object_hook", "hooking compiled code by address with a declared object is the CoreCLR case");
     checks.wait("10_throw_through_register_hook", by_itself);
-    checks.wait("10_throw_through_stack_hook", by_itself);
-    if report::throws_are_left_out() {
-        checks.skip("10_throw_through_stack_hook", report::left_out());
-        checks.skip("10_throw_through_register_hook", report::left_out());
-    }
     checks.wait("11_call_object_kept", by_itself);
     checks.wait("15_main_thread_dispatch", by_itself);
+    checks.wait("17_stack_arguments", "an argument on the stack: runs by itself at the main menu");
+    checks.wait("19_throw_through_stack_hook", by_itself);
+    if report::throws_are_left_out() {
+        checks.skip("19_throw_through_stack_hook", report::left_out());
+        checks.skip("10_throw_through_register_hook", report::left_out());
+    }
 
     // The stub loads before IL2CPP has started, and the game's data a while
     // after that.
@@ -396,7 +396,7 @@ fn stub_main() {
     checks.run_case("01_instance_int_passthrough", 20, || on_main(|| instance_int_passthrough(rt)));
 
     checks.run_case("05_struct_by_value", 20, || on_main(|| air_accelerate(rt, checks)));
-    checks.fail("05_stack_arguments", "its case did not get as far as the hooked call");
+    checks.fail("17_stack_arguments", "its case did not get as far as the hooked call");
 
     let evaluated = Evaluated { calls: cell::new(0), seen: cell::new([]), kept: cell::new(None) };
     checks.wait("evaluate_hook", by_itself);
@@ -455,14 +455,14 @@ fn stub_main() {
             Ok(compare) => {
                 let text = rt.string("hook check");
                 let seen = cell::new(0);
-                throw_through_hook(checks, "10_throw_through_stack_hook", "String.Compare", compare,
+                throw_through_hook(checks, "19_throw_through_stack_hook", "String.Compare", compare,
                     || { compare.invoke(il2cpp::null(), text, 0, text, 0, -1, 0); },
                     |ctx| { if ctx.arg(4) == -1 { seen.set(seen.get() + 1); } None },
                     || if seen.get() > 0 { "" } else { "the hook did not see the call that throws" });
             }
-            Err(error) => checks.skip("10_throw_through_stack_hook", fmt::format("no String.Compare of six parameters: {}", error)),
+            Err(error) => checks.skip("19_throw_through_stack_hook", fmt::format("no String.Compare of six parameters: {}", error)),
         },
-        Err(error) => checks.skip("10_throw_through_stack_hook", fmt::format("no System.String: {}", error)),
+        Err(error) => checks.skip("19_throw_through_stack_hook", fmt::format("no System.String: {}", error)),
     }
 
     checks.run_until_done();
