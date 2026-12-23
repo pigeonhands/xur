@@ -59,6 +59,7 @@ mod type_edit;
 mod types;
 #[cfg(feature = "re-dotnet-vm")]
 mod vm;
+mod write_options;
 
 pub use body::IlInstruction;
 pub use types::{
@@ -274,6 +275,7 @@ fn register_in(registry: &Registry, dotnet: &mut ModuleBuilder<'_>) {
 
     module::register(dotnet);
     module_more::register(dotnet);
+    write_options::register(dotnet);
     assembly_refs::register(dotnet);
     type_edit::register(dotnet);
     entry_edit::register(dotnet);

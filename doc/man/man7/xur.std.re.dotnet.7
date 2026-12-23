@@ -149,6 +149,34 @@ and
 are taken for the three as well; a string that names none of them raises an
 error that lists the names there are.
 .TP
+.B write_options() -> WriteOptions
+A fresh, empty set of options for
+.BR write_with_options ().
+Chain the builder methods below on it, in the order the tricks should apply:
+.B preserve()
+keeps the original tokens where the model allows,
+.B unsorted_tables()
+writes the tables unsorted,
+.B decoy_stream()
+adds a decoy metadata stream,
+.B shadow_heap(heap?: ShadowHeapKind)
+shadows a heap with a same-named decoy (the
+.B #Strings
+heap by default; otherwise
+.BR ShadowHeapKind::Strings ,
+.BR UserStrings ,
+.B Guid
+or
+.BR Blob ),
+.B shrink_data_directories()
+drops the CLR-header data directory,
+.B validation(enabled: bool)
+forces the metadata validation on or off, and
+.B emit_pdb(path: str)
+also writes a standalone PDB at
+.IR path .
+Each returns the same options, so the calls chain.
+.TP
 .B load_options() -> ModuleLoadOptions
 The default load options. This is hao's own
 .B ModuleLoadOptions
@@ -598,6 +626,20 @@ Serialize the module, with any changes, to a PE image.
 .B write_to_path(path: str) -> Result<(), str>
 Serialize the module and write it to
 .IR path .
+.TP
+.B write_with_options(options: WriteOptions) -> Result<WriteOutput, str>
+Serialize the module with
+.IR options ,
+a set built by
+.B dotnet::write_options
+(the writer tricks, token preservation, validation and a PDB).
+The result's
+.B pe()
+is the PE bytes and
+.B pdb()
+the PDB bytes, present only when
+.B emit_pdb
+was set and a method carried debug info.
 .TP
 .B write_pdb(pdb_path: str) -> Result<WriteOutput, str>
 Serialize the module and, alongside it, a standalone Portable PDB carrying the
