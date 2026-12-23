@@ -28,12 +28,14 @@
 use std::sync::{Arc, Mutex};
 
 use facet::Facet;
-use hao::dotnet::il::cfg::{BlockGraph, ExceptionRegion, RegionHandler, Terminator};
+use hao::dotnet::il::cfg::{
+    BlockGraph, BlockId, ExceptionRegion, HandlerEntryStack, RegionHandler, Terminator,
+};
 use hao::dotnet::il::instruction_offsets;
 use xur_runtime::lock;
 use xur_runtime::registry::ModuleBuilder;
 
-use super::body::{IlInstruction, info};
+use super::body::{ExceptionHandlerInfo, IlInstruction, info};
 use super::types::DotnetMethodBody;
 use crate::error_text;
 
@@ -91,11 +93,32 @@ pub enum CfgHandler {
     Fault,
 }
 
+/// The block a handler (or filter) is entered at, from
+/// `BlockGraph.handler_entries`.
+#[derive(Facet, Clone)]
+pub struct HandlerEntry {
+    /// The block id control enters the handler or filter at.
+    pub block: i64,
+    /// Whether the exception object is on the stack there (a `catch` or filter
+    /// block), as against an empty stack (a `finally` or `fault`).
+    pub on_exception: bool,
+}
+
 /// A body's control-flow graph as a handle that can be edited, from
 /// `MethodBody.block_graph`. Copies of the handle share the graph.
 #[derive(Facet, Clone)]
 #[facet(opaque)]
 pub struct DotnetBlockGraph(Arc<Mutex<GraphState>>);
+
+/// Turns a script block id into a `BlockId`, checking it names a block of a
+/// graph of `block_count` blocks.
+fn block_id(id: i64, block_count: usize) -> Result<BlockId, String> {
+    usize::try_from(id)
+        .ok()
+        .filter(|&index| index < block_count)
+        .map(BlockId)
+        .ok_or_else(|| format!("block {id} is not in a graph of {block_count} blocks"))
+}
 
 struct GraphState {
     graph: BlockGraph,
@@ -196,6 +219,10 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     dotnet.ty::<CfgRegion>();
     dotnet.ty::<CfgBlock>();
     dotnet.ty::<Cfg>();
+    dotnet.ty::<HandlerEntry>();
+    // `body.exception_handlers()` returns this; registered here, after
+    // `CfgHandler` (its `kind`) is.
+    dotnet.ty::<ExceptionHandlerInfo>();
     dotnet
         .ty_existing::<DotnetMethodBody>()
         // The body as basic blocks with their edges and exception regions. An
@@ -270,6 +297,99 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
             |g: &DotnetBlockGraph, region: DotnetExceptionRegion| -> Result<i64, String> {
                 let index = lock(&g.0).graph.push_region(region.0).map_err(error_text)?;
                 Ok(index as i64)
+            },
+        )
+        // The number of blocks in the graph.
+        .method("len", |g: &DotnetBlockGraph| -> i64 {
+            lock(&g.0).graph.len() as i64
+        })
+        // Sets `block`'s branch targets (its conditional and switch edges, not
+        // its fall-through), by block id, in order.
+        .named_method(
+            "set_targets",
+            &["block", "targets"],
+            |g: &DotnetBlockGraph, block: i64, targets: Vec<i64>| -> Result<(), String> {
+                let mut state = lock(&g.0);
+                let count = state.graph.len();
+                let block = block_id(block, count)?;
+                let targets = targets
+                    .into_iter()
+                    .map(|target| block_id(target, count))
+                    .collect::<Result<Vec<_>, _>>()?;
+                state.graph.set_targets(block, targets);
+                Ok(())
+            },
+        )
+        // Sets the block control falls through to when `block` doesn't branch;
+        // `none` for a block that always branches, returns or throws.
+        .named_method(
+            "set_fall_through",
+            &["block", "fall_through"],
+            |g: &DotnetBlockGraph, block: i64, fall_through: Option<i64>| -> Result<(), String> {
+                let mut state = lock(&g.0);
+                let count = state.graph.len();
+                let block = block_id(block, count)?;
+                let fall_through = fall_through
+                    .map(|target| block_id(target, count))
+                    .transpose()?;
+                state.graph.set_fall_through(block, fall_through);
+                Ok(())
+            },
+        )
+        // Points `block`'s edge to `old_target` at `new_target` instead, the
+        // fall-through included; `false` when there was no such edge.
+        .named_method(
+            "redirect_edge",
+            &["block", "old_target", "new_target"],
+            |g: &DotnetBlockGraph,
+             block: i64,
+             old_target: i64,
+             new_target: i64|
+             -> Result<bool, String> {
+                let mut state = lock(&g.0);
+                let count = state.graph.len();
+                let block = block_id(block, count)?;
+                let old_target = block_id(old_target, count)?;
+                let new_target = block_id(new_target, count)?;
+                Ok(state.graph.redirect_edge(block, old_target, new_target))
+            },
+        )
+        // Drops the blocks no path from the entry reaches, with their regions;
+        // `true` when any were dropped. Block ids are renumbered, so read
+        // `cfg()` again afterwards.
+        .method("remove_unreachable", |g: &DotnetBlockGraph| -> bool {
+            lock(&g.0).graph.remove_unreachable()
+        })
+        // Lays the blocks out in the order `layout` gives (every block id once,
+        // the entry first). An error when it is not a permutation, moves the
+        // entry, or splits an exception region. Renumbers the blocks.
+        .named_method(
+            "reorder",
+            &["layout"],
+            |g: &DotnetBlockGraph, layout: Vec<i64>| -> Result<(), String> {
+                let mut state = lock(&g.0);
+                let count = state.graph.len();
+                let layout = layout
+                    .into_iter()
+                    .map(|block| block_id(block, count))
+                    .collect::<Result<Vec<_>, _>>()?;
+                state.graph.reorder(&layout).map_err(error_text)
+            },
+        )
+        // The block each exception handler (and each filter) is entered at,
+        // and whether an exception object is on the stack there.
+        .method(
+            "handler_entries",
+            |g: &DotnetBlockGraph| -> Vec<HandlerEntry> {
+                lock(&g.0)
+                    .graph
+                    .handler_entries()
+                    .into_iter()
+                    .map(|entry| HandlerEntry {
+                        block: entry.block.index() as i64,
+                        on_exception: matches!(entry.stack, HandlerEntryStack::Exception),
+                    })
+                    .collect()
             },
         );
 }

@@ -49,6 +49,11 @@ pub struct IlInstruction {
     /// to throw: constant loads, slot loads, `add`/`xor`/`conv.*`/`ceq`, ...
     /// (not stores, `div`, field reads, calls or branches).
     pub is_pure: bool,
+    /// Its size in bytes as the body is written (opcode plus operand).
+    pub size: i64,
+    /// A branch's targets, as byte offsets: one for a conditional or
+    /// unconditional branch, every case for a `switch`, none otherwise.
+    pub targets: Vec<i64>,
 }
 
 /// How an instruction uses a local or argument slot: `access` (`Load`,
@@ -236,6 +241,12 @@ pub(super) fn info(
         local: slot_use(instr.local_access()),
         arg: slot_use(instr.arg_access()),
         is_pure: instr.opcode.is_pure(),
+        size: instr.size() as i64,
+        targets: instr
+            .branch_targets()
+            .iter()
+            .filter_map(|label| offsets.get(label.0).map(|&offset| i64::from(offset)))
+            .collect(),
     })
 }
 
@@ -357,6 +368,66 @@ fn calls(instr: &Instruction, m: WellKnownMethod) -> bool {
     name == m.method_name() && sig.is_none_or(|n| n == m.param_count() as usize)
 }
 
+/// One call site with its recovered arguments, from
+/// `MethodBody.calls_with_arguments`.
+#[derive(Facet, Clone)]
+pub struct CallSite {
+    /// The call instruction's index in the body.
+    pub index: i64,
+    /// The call instruction.
+    pub call: IlInstruction,
+    /// Its arguments in call order (receiver first for an instance call), or
+    /// `none` when the stack before it can't be balanced.
+    pub arguments: Option<Vec<CallArg>>,
+}
+
+/// A hao `OpCode`'s flow control, as scripts match it.
+#[derive(Facet, Clone, Copy)]
+#[repr(u8)]
+pub enum OpcodeFlow {
+    /// Falls through to the next instruction.
+    Next,
+    /// An unconditional branch.
+    Branch,
+    /// A conditional branch.
+    ConditionalBranch,
+    /// Returns from the method.
+    Return,
+    /// Throws.
+    Throw,
+    /// Calls a method.
+    Call,
+    /// A debugger break.
+    Break,
+    /// A prefix or `nop`, affecting the next instruction or nothing.
+    Meta,
+}
+
+impl From<hao::dotnet::il::FlowControl> for OpcodeFlow {
+    fn from(flow: hao::dotnet::il::FlowControl) -> Self {
+        use hao::dotnet::il::FlowControl as F;
+        match flow {
+            F::Next => Self::Next,
+            F::Branch => Self::Branch,
+            F::CondBranch => Self::ConditionalBranch,
+            F::Return => Self::Return,
+            F::Throw => Self::Throw,
+            F::Call => Self::Call,
+            F::Break => Self::Break,
+            F::Meta => Self::Meta,
+        }
+    }
+}
+
+/// How many values an `OpCode` pops and pushes, from
+/// `dotnet::opcode_stack_behaviour`. A count is `none` when it varies with the
+/// operand (a `call`'s, say).
+#[derive(Facet, Clone, Copy)]
+pub struct OpcodeStack {
+    pub pop: Option<i64>,
+    pub push: Option<i64>,
+}
+
 pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     // The opcode with an ILAsm mnemonic (`"ldc.i4.s"`, `"callvirt"`), or
     // `None` for a name no opcode has. Mnemonics are lower case, and the
@@ -366,11 +437,15 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         &["mnemonic"],
         |mnemonic: xur_runtime::XurStr| -> Option<OpCode> { OpCode::from_name(&mnemonic) },
     );
+    register_opcode_functions(dotnet);
     // Reflected return types for the IL-analysis queries, so scripts can match
     // their variants (like `AssemblyLoadResult`, mod.rs).
     dotnet.ty::<Const>();
     dotnet.ty::<CallArg>();
     dotnet.ty::<CallKind>();
+    dotnet.ty::<CallSite>();
+    dotnet.ty::<OpcodeFlow>();
+    dotnet.ty::<OpcodeStack>();
     dotnet.ty_named::<IlInstruction>("Instruction");
     dotnet.ty::<SlotAccess>();
     dotnet.ty::<SlotUse>();
@@ -601,7 +676,159 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         // and the long form of every other.
         .method_mut("optimize_branches", |b: &mut DotnetMethodBody| {
             b.edit().optimize_branches();
-        });
+        })
+        // The body's exception handlers, each with its kind (`catch` with the
+        // caught type's full name, `filter`, `finally`, `fault`) and the
+        // instruction indices bounding its `try` and handler ranges.
+        .method(
+            "exception_handlers",
+            |b: &DotnetMethodBody| -> Vec<ExceptionHandlerInfo> {
+                b.0.exception_handlers
+                    .iter()
+                    .map(exception_handler_info)
+                    .collect()
+            },
+        )
+        // Every call site (`call`/`callvirt`/`newobj`/`calli`) with its
+        // arguments recovered, in one pass: the call's index, the call
+        // instruction, and its arguments (`none` when the stack can't be
+        // balanced), as `call_arguments` recovers them one at a time.
+        .method(
+            "calls_with_arguments",
+            |b: &DotnetMethodBody| -> Vec<CallSite> {
+                let offsets = b.offsets();
+                b.0.calls_with_arguments()
+                    .into_iter()
+                    .filter_map(|(index, _, arguments)| {
+                        Some(CallSite {
+                            index: index as i64,
+                            call: info(&b.0, &offsets, index)?,
+                            arguments: arguments.map(|arguments| {
+                                arguments
+                                    .into_iter()
+                                    .map(|arg| project_call_arg(arg, &b.0, &offsets))
+                                    .collect()
+                            }),
+                        })
+                    })
+                    .collect()
+            },
+        )
+        // The values the instruction at `index` pops and pushes; pass whether
+        // the method returns a value, for a `ret`. An error when `index` is
+        // out of range.
+        .named_method(
+            "stack_delta",
+            &["index", "returns_value"],
+            |b: &DotnetMethodBody, index: i64, returns_value: bool| -> Result<(i64, i64), String> {
+                let instruction = usize::try_from(index)
+                    .ok()
+                    .and_then(|i| b.0.instructions.get(i))
+                    .ok_or_else(|| format!("no instruction {index}"))?;
+                let (pop, push) = instruction.stack_delta(returns_value);
+                Ok((i64::from(pop), i64::from(push)))
+            },
+        )
+        // Points the call at `index` at `method` instead, keeping its
+        // `call`/`callvirt`/`newobj` opcode. An error when `index` is not a
+        // call.
+        .named_method_mut(
+            "retarget_call",
+            &["index", "method"],
+            |b: &mut DotnetMethodBody, index: i64, method: DotnetToken| -> Result<(), String> {
+                let instruction = usize::try_from(index)
+                    .ok()
+                    .and_then(|i| b.0.instructions.get(i))
+                    .filter(|instruction| instruction.is_call())
+                    .ok_or_else(|| format!("instruction {index} is not a call"))?;
+                let _ = instruction;
+                b.edit().instructions[index as usize].retarget_call(method.0);
+                Ok(())
+            },
+        );
+}
+
+/// An exception handler of a body, from `MethodBody.exception_handlers`.
+#[derive(Facet, Clone)]
+pub struct ExceptionHandlerInfo {
+    /// The kind of handler, with its caught type or filter start.
+    pub kind: super::cfg::CfgHandler,
+    /// The instruction index the `try` block starts at.
+    pub try_start: i64,
+    /// The instruction index after the `try` block.
+    pub try_end: i64,
+    /// The instruction index the handler starts at.
+    pub handler_start: i64,
+    /// The instruction index after the handler.
+    pub handler_end: i64,
+}
+
+fn exception_handler_info(handler: &HandlerExceptionHandler) -> ExceptionHandlerInfo {
+    use hao::dotnet::il::HandlerKind;
+    ExceptionHandlerInfo {
+        kind: match &handler.kind {
+            HandlerKind::Catch(ty) => super::cfg::CfgHandler::Catch(ty.full_name()),
+            HandlerKind::Filter(start) => super::cfg::CfgHandler::Filter {
+                filter_start: start.0 as i64,
+            },
+            HandlerKind::Finally => super::cfg::CfgHandler::Finally,
+            HandlerKind::Fault => super::cfg::CfgHandler::Fault,
+        },
+        try_start: handler.try_start.0 as i64,
+        try_end: handler.try_end.0 as i64,
+        handler_start: handler.handler_start.0 as i64,
+        handler_end: handler.handler_end.0 as i64,
+    }
+}
+
+pub(super) use hao::dotnet::il::ExceptionHandler as HandlerExceptionHandler;
+
+/// The opcode-level queries, free functions over the reflected `OpCode` enum
+/// (a reflected value has no owned Rust value to hang a method on).
+fn register_opcode_functions(dotnet: &mut ModuleBuilder<'_>) {
+    dotnet
+        // The opcode's ILAsm mnemonic (`"ldc.i4.s"`).
+        .named_function("opcode_name", &["opcode"], |opcode: OpCode| -> String {
+            opcode.name().to_string()
+        })
+        // Its numeric value: the one or two bytes it is encoded as.
+        .named_function("opcode_value", &["opcode"], |opcode: OpCode| -> i64 {
+            i64::from(opcode.value())
+        })
+        // How control leaves it: next, a branch, a conditional branch, a
+        // return, a throw, a call, a break, or meta (a prefix or `nop`).
+        .named_function(
+            "opcode_flow_control",
+            &["opcode"],
+            |opcode: OpCode| -> OpcodeFlow { opcode.flow_control().into() },
+        )
+        // The kind of operand it takes, as the reflected `dotnet::OperandType`
+        // (`None`, `Branch`, `Method`, `Type`, `String`, ...).
+        .named_function(
+            "opcode_operand_type",
+            &["opcode"],
+            |opcode: OpCode| -> hao::dotnet::il::OperandType { opcode.operand_type() },
+        )
+        // How many values it pops and pushes, each `none` when it depends on
+        // the operand (a `call`'s).
+        .named_function(
+            "opcode_stack_behaviour",
+            &["opcode"],
+            |opcode: OpCode| -> OpcodeStack {
+                let behaviour = opcode.stack_behaviour();
+                OpcodeStack {
+                    pop: behaviour.pop.map(i64::from),
+                    push: behaviour.push.map(i64::from),
+                }
+            },
+        )
+        // The opcode with this numeric value (see `opcode_value`), or `none`.
+        .named_function(
+            "opcode_from_value",
+            &["value"],
+            |value: u16| -> Option<OpCode> { OpCode::from_repr(value) },
+        );
+    dotnet.ty::<hao::dotnet::il::OperandType>();
 }
 
 /// `System.Console::WriteLine`: a well-known method's full name.

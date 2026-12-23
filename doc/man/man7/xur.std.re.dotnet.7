@@ -382,6 +382,43 @@ for a name no opcode has.
 Mnemonics are lower case, and the prefixes keep their trailing dot
 .RB ( \(dqvolatile.\(dq ).
 .TP
+.B opcode_name(opcode: OpCode) -> str
+The opcode's ILAsm mnemonic.
+.TP
+.B opcode_value(opcode: OpCode) -> i64
+Its numeric value: the one or two bytes it encodes as.
+.TQ
+.B opcode_from_value(value: u16) -> Option<OpCode>
+The opcode with that value, or
+.B none
+if none has it.
+.TP
+.B opcode_flow_control(opcode: OpCode) -> OpcodeFlow
+How control leaves it:
+.BR Next ,
+.BR Branch ,
+.BR ConditionalBranch ,
+.BR Return ,
+.BR Throw ,
+.BR Call ,
+.B Break
+or
+.BR Meta .
+.TP
+.B opcode_operand_type(opcode: OpCode) -> OperandType
+The kind of operand it takes
+.RB ( None ,
+.BR Branch ,
+.BR Method ,
+.BR Type ,
+.BR String ,
+...).
+.TP
+.B opcode_stack_behaviour(opcode: OpCode) -> OpcodeStack
+How many values it pops and pushes, each
+.B none
+when it depends on the operand (a call's).
+.TP
 .B method_flags(names: list<str>) -> Result<u16, str>
 Combine method attribute names into an integer.
 .TQ
@@ -1378,6 +1415,15 @@ or
 .BR Ctor ;
 .B None
 for an instruction that is not a call).
+It also carries
+.B size
+(its length in bytes),
+.B targets
+(a branch's target offsets, every case for a
+.BR switch )
+and
+.B is_pure
+(whether it only computes from the stack).
 .TP
 .B at(index: i64) -> Option<Instruction>
 The instruction at
@@ -1606,6 +1652,51 @@ Whether the runtime zeroes the locals before the body runs.
 .TP
 .B locals() -> list<TypeSigDef>
 The types of the body's locals, by local index.
+.TP
+.B exception_handlers() -> list<ExceptionHandler>
+The body's exception handlers, each with its
+.B kind
+(a
+.BR CfgHandler :
+.B Catch
+with the caught type's full name,
+.BR Filter ,
+.B Finally
+or
+.BR Fault )
+and the instruction indices bounding its
+.B try
+and handler ranges.
+.TP
+.B calls_with_arguments() -> list<CallSite>
+Every call site with its arguments recovered in one pass: each
+.B CallSite
+has the call's
+.BR index ,
+the
+.B call
+instruction, and its
+.B arguments
+.RB ( none
+when the stack can't be balanced), as
+.B call_arguments
+recovers them one at a time.
+.TP
+.B stack_delta(index: i64, returns_value: bool) -> Result<(i64, i64), str>
+The number of values the instruction at
+.I index
+pops and pushes; pass whether the method returns a value, for a
+.BR ret .
+.TP
+.B retarget_call(index: i64, method: MemberToken) -> Result<(), str>
+Point the call at
+.I index
+at
+.I method
+instead, keeping its
+.BR call / callvirt / newobj
+opcode.
+Errors when the instruction is not a call.
 .SH BLOCKGRAPH METHODS
 From
 .BR MethodBody.block_graph() .
@@ -1642,6 +1733,53 @@ or handler range is empty or names a block the graph doesn't have.
 .B ExceptionRegion.info() -> CfgRegion
 A removed region as block ranges, like an entry of
 .BR Cfg.regions .
+.TP
+.B len() -> i64
+The number of blocks in the graph.
+.TP
+.B set_targets(block: i64, targets: list<i64>) -> Result<(), str>
+Set
+.IR block 's
+branch targets (its conditional and switch edges, not its fall\-through), by
+block id.
+.TP
+.B set_fall_through(block: i64, fall_through: Option<i64>) -> Result<(), str>
+Set the block control falls through to when
+.I block
+doesn't branch;
+.B none
+for a block that always branches, returns or throws.
+.TP
+.B redirect_edge(block: i64, old_target: i64, new_target: i64) -> Result<bool, str>
+Point
+.IR block 's
+edge to
+.I old_target
+at
+.I new_target
+instead, the fall\-through included;
+.B false
+when there was no such edge.
+.TP
+.B remove_unreachable() -> bool
+Drop the blocks no path from the entry reaches, with their regions;
+.B true
+when any were dropped.
+Block ids are renumbered, so read
+.B cfg()
+again afterwards.
+.TP
+.B reorder(layout: list<i64>) -> Result<(), str>
+Lay the blocks out in the order
+.I layout
+gives (every block id once, the entry first).
+Errors when it is not a permutation, moves the entry, or splits a region.
+Renumbers the blocks.
+.TP
+.B handler_entries() -> list<HandlerEntry>
+The block each handler (and each filter) is entered at, and whether an
+exception object is on the stack there
+.RB ( on_exception ).
 .SH MEMBERTOKEN METHODS
 .TP
 .B name() -> str
