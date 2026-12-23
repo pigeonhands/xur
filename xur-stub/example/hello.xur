@@ -1,7 +1,10 @@
 // A simple stub script: runs when the stub is loaded into a process.
 //
-// Test with:
-//     XUR_STUB_PATH=xur-stub/example/hello.xur LD_PRELOAD=target/debug/libxur_stub.so /bin/true
+// Test with any program that stays up a moment: the script runs on a thread of
+// the stub's, and ends with the program.
+//
+//     cargo build -p xur-stub
+//     XUR_STUB_PATH=xur-stub/example/hello.xur LD_PRELOAD=target/debug/libxur_stub.so sleep 1
 
 use std::io;
 use std::re::proc;

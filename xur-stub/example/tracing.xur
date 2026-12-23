@@ -5,7 +5,7 @@
 //
 //     cargo build -p xur-stub
 //     XUR_STUB_PATH=xur-stub/example/tracing.xur \
-//         LD_PRELOAD=target/debug/libxur_stub.so /bin/true
+//         LD_PRELOAD=target/debug/libxur_stub.so sleep 1
 
 use std::io;
 use std::log;

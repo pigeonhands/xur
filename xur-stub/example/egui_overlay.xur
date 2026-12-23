@@ -1,9 +1,9 @@
-// An egui overlay like hao's egui_demo, but written entirely in Xur.
+// An egui overlay for a Unity Il2Cpp game, written in Xur.
 //
 // The script creates its own windows, handles F1 toggling, and shows
 // process info alongside time-scale controls.
 //
-//     cargo build --release -p xur-stub --features egui
+//     cargo build --release -p xur-stub
 //     XUR_STUB_PATH=xur-stub/example/egui_overlay.xur \
 //         LD_PRELOAD=target/release/libxur_stub.so %command%
 

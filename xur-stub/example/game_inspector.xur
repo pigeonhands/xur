@@ -1,19 +1,20 @@
 // A game inspector mod, loaded into a Unity Il2Cpp game via LD_PRELOAD.
 //
-// Like hao's egui_demo, this runs inside the game process. It finds the
-// game's Il2Cpp metadata, dumps the type tree, and reads memory at the
-// GameAssembly's base address.
+// It runs inside the game process: reads memory at the GameAssembly's base
+// address, finds the game's Il2Cpp metadata, prints the first types with their
+// fields and methods, and writes proxy assemblies to /tmp/xur-game-proxies.
 //
 // Build the stub, then launch a Unity game with it:
 //
 //     cargo build --release -p xur-stub
 //     # Steam > game > Properties > Launch options:
-//     XUR_STUB_PATH=xur-stub/example LD_PRELOAD=target/release/libxur_stub.so %command%
+//     XUR_STUB_PATH=/path/to/xur/xur-stub/example/game_inspector.xur \
+//         LD_PRELOAD=/path/to/xur/target/release/libxur_stub.so %command%
 //
-// Or test without a real game (shows process info only):
+// Or, for the process info only, in any program that stays up a moment:
 //
 //     XUR_STUB_PATH=xur-stub/example/game_inspector.xur \
-//         LD_PRELOAD=target/debug/libxur_stub.so /bin/true
+//         LD_PRELOAD=target/debug/libxur_stub.so sleep 1
 
 use std::io;
 use std::fs;

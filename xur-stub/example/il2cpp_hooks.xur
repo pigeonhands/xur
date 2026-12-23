@@ -1,10 +1,11 @@
 // Il2Cpp method hooking patterns — intercept any method, inspect args,
 // modify args, call the original, and override return values.
 //
-// Requires a Unity Il2Cpp game. For a full working example see
-// megabonk/ which hooks DamagePlayer for godmode.
+// Requires a Unity Il2Cpp game. The class and method names below are made
+// up: put your game's in. For a full working example see megabonk/, which
+// hooks DamagePlayer for godmode.
 //
-//     cargo build --release -p xur-stub --features egui
+//     cargo build --release -p xur-stub
 //     XUR_STUB_PATH=xur-stub/example/il2cpp_hooks.xur \
 //         LD_PRELOAD=target/release/libxur_stub.so ./some_game
 
@@ -12,8 +13,11 @@ use std::cell;
 use std::stub::hooking;
 use std::stub::il2cpp;
 use std::log;
+use std::time;
 
 fn main() -> Result<()> {
+    // An error until the game has started its runtime.
+    while il2cpp::loaded().is_err() { time::sleep(100); }
     let rt = il2cpp::loaded()?;
     let asm = "Assembly-CSharp";
 

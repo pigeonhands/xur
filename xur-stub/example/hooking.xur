@@ -35,6 +35,12 @@ fn half_cos(x: f64) -> Option<f64> {
     if x == 0.0 { Some(0.5) } else { None }
 }
 
+// Made over another hook on `cos`, what this one runs as the original is the
+// hook beneath.
+fn plus_one(call: hooking::Call) -> Option<f64> {
+    Some(call.original(call.arg(0)) + 1.0)
+}
+
 fn cos_of_zero() -> f64 {
     match native::open("libm.so.6") {
         Ok(libm) => match libm.bind::<fn(f64) -> f64>("cos") {
@@ -50,6 +56,19 @@ fn cos_of_zero() -> f64 {
 fn with_cos_overridden() -> Result<()> {
     let _guard = hooking::by_name("cos", half_cos)?.guard()?;
     io::println("[hooking] guarded: cos(0) = {}", cos_of_zero());
+    Ok(())
+}
+
+// Two hooks on one function: each is applied before the next is made, and they
+// are removed in the opposite order.
+fn with_two_hooks_on_cos() -> Result<()> {
+    let first = hooking::by_name("cos", half_cos)?;
+    first.apply()?;
+    let second = hooking::by_name_as::<fn(f64) -> f64>("cos", plus_one)?;
+    second.apply()?;
+    io::println("[hooking] two hooks: cos(0) = {}", cos_of_zero());
+    second.remove()?;
+    first.remove()?;
     Ok(())
 }
 
@@ -87,6 +106,9 @@ fn main() -> Result<()> {
 
     with_cos_overridden()?;
     io::println("[hooking] guard gone: cos(0) = {}", cos.call(0.0));
+
+    with_two_hooks_on_cos()?;
+    io::println("[hooking] both gone: cos(0) = {}", cos.call(0.0));
 
     // Other forms:
     //   hooking::create(target_addr, log_getenv)             — hook by address
