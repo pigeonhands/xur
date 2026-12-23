@@ -4,7 +4,6 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::{Arc, Mutex};
 
 use xur_runtime::registry::ModuleBuilder;
 
@@ -18,8 +17,8 @@ fn held(
     what: &str,
 ) -> Result<XurHook, HookError> {
     let detour = detour.as_ptr() as usize;
-    hook.map(|hook| XurHook(Arc::new(Mutex::new(HeldHook::Slot(hook, detour)))))
-        .map_err(|error| HookError::CreateFailed(format!("{what}: {error}")))
+    let hook = hook.map_err(|error| HookError::CreateFailed(format!("{what}: {error}")))?;
+    HeldHook::Slot(hook, detour).on_a_free_target()
 }
 
 fn code(address: usize, what: &str) -> Result<NonNull<c_void>, HookError> {

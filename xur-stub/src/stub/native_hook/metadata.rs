@@ -15,6 +15,8 @@ use hao::dotnet::module::resolver::{AssemblyLoadResult, AssemblyResolver, PathAs
 use hao::dotnet::signature::{PrimitiveType, TypeSig};
 use hooking::native::Signature;
 
+use super::applied::HookFailure;
+
 /// A managed method, by the names a script resolved it with.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ManagedMethod {
@@ -218,7 +220,7 @@ pub(crate) fn hook(
     callback: &xur_runtime::XurCallback,
     mode: super::declared::Mode,
     entered_from: super::EnteredFrom,
-) -> Result<FromMetadata, String> {
+) -> Result<FromMetadata, HookFailure> {
     let Some(method) = method else {
         return Ok(FromMetadata::NoSignature);
     };

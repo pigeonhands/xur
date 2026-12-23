@@ -182,6 +182,7 @@ fn a_managed_error_has_a_variant_for_a_thrown_exception() {
                 "NotInitialized()",
                 "NullPointer()",
                 "Unsupported()",
+                "AlreadyHooked(0: usize)",
                 "Clr(0: str)",
                 "Memory(0: str)",
                 "Managed(type_name: str, message: str)",

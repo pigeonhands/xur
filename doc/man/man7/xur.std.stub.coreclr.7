@@ -97,6 +97,8 @@ Fallible functions and methods return
 (not x86_64),
 .B Clr(message)
 (a CoreCLR operation failed),
+.B AlreadyHooked(address)
+(a hook is applied on the method's code already: remove it first),
 .B Memory(message)
 (an unreadable address) or
 .B Managed { type_name, message }
@@ -279,6 +281,11 @@ Like
 but also sees through a tiered-compilation call-counting stub to the
 method's current native body. Hook this to get the real code rather than
 the Tier0 call counter.
+.IP
+It never leads into a hook of the script's own: for a hooked method it gives
+the hooked code, until the runtime compiles the method again and its stubs
+lead to the new code, which is not hooked. Where a slot hook replaced the
+pointer a stub jumps through, it gives the method's code all the same.
 .TP
 .B patch_precode_target(new_target: MethodPtr) -> Result<(), Error>
 Redirect the JIT precode stub to point at a different method.
@@ -291,7 +298,10 @@ Install a lightweight hook that keeps the first argument (the
 .I this
 object) of every call, in a handle, then runs the original.
 Use this to capture object references from methods you cannot call
-yourself, such as singleton accessors the game calls.
+yourself, such as singleton accessors the game calls. The hook stays for
+good, and the method can still be hooked; on a method that is hooked
+already it is an
+.BR AlreadyHooked .
 .TP
 .B hook(callback: fn(..) -> Option<i64>) -> Hook
 Hook the method, and apply the hook. The result is the hook's handle, a

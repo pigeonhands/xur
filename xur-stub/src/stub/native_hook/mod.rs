@@ -15,6 +15,7 @@
 //! ([`declared`]); one that doesn't reads the saved argument registers
 //! ([`registers`]).
 
+pub(crate) mod applied;
 pub(crate) mod call_object;
 #[cfg(test)]
 mod call_object_tests;

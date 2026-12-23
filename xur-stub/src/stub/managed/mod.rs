@@ -18,6 +18,8 @@ mod invoke_route;
 pub(crate) mod method_ptr;
 pub(crate) mod object;
 pub(crate) mod release;
+#[cfg(all(feature = "hao-runtime", target_arch = "x86_64"))]
+pub(crate) mod resolve;
 pub(crate) mod rooted;
 pub(crate) mod string;
 
@@ -96,6 +98,9 @@ pub enum Error {
     NullPointer,
     /// An operation is only supported on x86_64.
     Unsupported,
+    /// The method's code at this address is hooked already, by a hook that
+    /// is still applied.
+    AlreadyHooked(usize),
     /// An underlying runtime operation failed, with its message.
     Clr(String),
     /// A memory access failed (unreadable address), with its message.
@@ -129,6 +134,9 @@ impl From<hao_runtime::Error> for Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Error::AlreadyHooked(address) => {
+                crate::stub::native_hook::applied::AlreadyHooked(*address).fmt(f)
+            }
             Error::NotInitialized => f.write_str("managed runtime not initialized"),
             Error::NullPointer => f.write_str("null pointer"),
             Error::Unsupported => f.write_str("only supported on x86_64"),
@@ -321,5 +329,7 @@ pub(crate) fn readable(address: usize, count: usize) -> bool {
 
 #[cfg(all(test, feature = "hao-runtime", target_arch = "x86_64"))]
 mod coreclr_tests;
+#[cfg(all(test, feature = "hao-runtime", target_arch = "x86_64"))]
+mod resolve_tests;
 #[cfg(test)]
 mod tests;

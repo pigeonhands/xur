@@ -46,6 +46,8 @@ use super::managed::object::ObjectValue;
 use super::managed::rooted::Rooted;
 use super::managed::{self, Error, PtrVal, method_ptr::MethodPointer};
 use super::native_hook;
+#[cfg(target_arch = "x86_64")]
+use super::native_hook::applied::{self, HookFailure};
 
 // Re-exported for `godot::init`, which attaches CoreCLR and returns the handle.
 pub(crate) use super::managed::RUNTIME;
@@ -399,6 +401,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             {
                 // The hook roots `this` from the hooked method's own thread.
                 managed::warm_try_call()?;
+                applied::check_free(p.address).map_err(|hooked| Error::AlreadyHooked(hooked.0))?;
                 let slot: &'static CapturedObject = Box::leak(Box::default());
                 let mut hook = native_hook::registers::install_first_argument_observer(
                     p.address as *mut u8,
@@ -413,10 +416,17 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                     },
                 )
                 .map_err(|e| Error::Clr(format!("hook failed: {e}")))?;
+                let (patch, original) =
+                    (hook.patch_bytes().to_vec(), hook.original_bytes().to_vec());
                 // SAFETY: the script vouches the pointer is the start of a
-                // method, whose first argument the hook only reads.
-                unsafe { hook.apply_hook() }
-                    .map_err(|e| Error::Clr(format!("apply hook failed: {e:?}")))?;
+                // method, whose first argument the hook only reads. The hook
+                // is leaked below, applied.
+                unsafe { applied::apply_for_good(&mut hook, patch, original) }.map_err(
+                    |failure| match failure {
+                        HookFailure::AlreadyHooked(hooked) => Error::AlreadyHooked(hooked.0),
+                        HookFailure::Other(why) => Error::Clr(format!("apply hook failed: {why}")),
+                    },
+                )?;
                 hook.leak();
                 Ok(CapturedRef(slot))
             }
@@ -436,7 +446,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
         {
             // SAFETY: the script vouches the pointer is a method's entry
             // point (its code, or a stub the runtime made for it).
-            let r = unsafe { hao_runtime::jit::resolve_jit(p.address) };
+            let r = unsafe { managed::resolve::one_stub(p.address) };
             (r != 0).then_some(MethodPtr {
                 address: r,
                 method: p.method,
@@ -457,7 +467,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             // SAFETY: as for `resolve_jit`.
             // Every stub on the way is followed; `None` when the chain of
             // stubs does not end in code.
-            let body = unsafe { hao_runtime::jit::resolve_jit_body(p.address) }.ok()?;
+            let body = unsafe { managed::resolve::body(p.address) }?;
             (body != 0).then_some(MethodPtr {
                 address: body,
                 method: p.method,

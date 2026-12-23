@@ -354,9 +354,19 @@ These return a
 .B Result
 whose error is a
 .B HookError
-(\fBLockPoisoned\fR, \fBCreateFailed\fR, \fBApplyFailed\fR or \fBRemoveFailed\fR, each but the first carrying a message)
+(\fBLockPoisoned\fR, \fBCreateFailed\fR, \fBAlreadyHooked\fR, \fBApplyFailed\fR or \fBRemoveFailed\fR)
 \(em thread them with
 .BR ? .
+.B AlreadyHooked
+carries the address, the others but
+.B LockPoisoned
+a message.
+.PP
+One hook at a time is applied at an address. Making one where another is
+applied, or applying one there, fails with
+.BR HookError::AlreadyHooked ;
+remove the other first. A slot hook counts for the slot, not for the
+function the slot holds.
 .TP
 .B apply() -> Result<(), HookError>
 Activate the hook. Calls to the target are redirected to the

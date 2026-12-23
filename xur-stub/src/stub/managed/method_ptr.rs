@@ -18,6 +18,7 @@ use super::{Error, PtrVal, extract_ptr};
 use crate::stub::hooking::XurHook;
 use crate::stub::native_hook::{
     self, EnteredFrom,
+    applied::{self, HookFailure},
     declared::{DeclaredHook, Mode},
     metadata,
 };
@@ -106,7 +107,10 @@ fn hook_as<P: MethodPointer>(
         pointer.method(),
     )
     .map(XurHook::of_function)
-    .map_err(|e| Error::Clr(format!("hook failed: {e}")))
+    .map_err(|failure| match failure {
+        HookFailure::AlreadyHooked(hooked) => Error::AlreadyHooked(hooked.0),
+        HookFailure::Other(why) => Error::Clr(format!("hook failed: {why}")),
+    })
 }
 
 /// Installs and applies a native hook on the method pointer in `args[0]`,
@@ -135,7 +139,7 @@ fn install_hook<P: MethodPointer>(
         mode,
         P::entered_from(),
     )
-    .map_err(failed)?
+    .map_err(|failure| failed(failure.to_string()))?
     {
         metadata::FromMetadata::Hooked(hook) => {
             return into_value(cx, XurHook::of_function(*hook));
@@ -147,7 +151,8 @@ fn install_hook<P: MethodPointer>(
     let hook = DeclaredHook::from_callback(callback, mode)
         .map_err(failed)?
         .entered_from(P::entered_from());
-    let hook = native_hook::declared::apply(pointer.ptr() as *mut u8, hook).map_err(failed)?;
+    let hook = native_hook::declared::apply(pointer.ptr() as *mut u8, hook)
+        .map_err(|failure| failed(failure.to_string()))?;
     into_value(cx, XurHook::of_function(hook))
 }
 
@@ -347,11 +352,17 @@ pub(crate) fn register_method_ptr<P: MethodPointer>(ty: &mut TypeBuilder<'_, P>)
     // method that hasn't been compiled yet. Those start with a jump/call
     // (e9/eb/e8/ff) or int3 padding (cc); hooking them is unsafe because the
     // thunk is shared and fires for unrelated methods. Use this to gate hook
-    // installation until a method's JIT body actually exists.
+    // installation until a method's JIT body actually exists. A body a script
+    // hooked is judged by what the hook wrote its jump over.
     .method("looks_jitted", |pointer: &P| -> bool {
-        // SAFETY: the address is null or unmapped (both an error here) or
-        // code, whose first byte is a `u8`.
-        match unsafe { hao_runtime::memory::read_at::<u8>(pointer.ptr()) } {
+        let hooked = applied::original_first_byte(pointer.ptr());
+        let first = match hooked {
+            Some(original) => Ok(original),
+            // SAFETY: the address is null or unmapped (both an error here)
+            // or code, whose first byte is a `u8`.
+            None => unsafe { hao_runtime::memory::read_at::<u8>(pointer.ptr()) },
+        };
+        match first {
             Ok(first) => !matches!(first, 0xe9 | 0xeb | 0xe8 | 0xff | 0xcc),
             Err(_) => false,
         }

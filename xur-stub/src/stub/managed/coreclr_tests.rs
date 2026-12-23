@@ -59,6 +59,7 @@ const TYPE: &str = "ScriptObjects.Ops";
 ///     public static int CallHooked(int x) => Hooked(string.Concat("seen", "-9"), x);
 ///     [NoInlining] public static int Reentered(object o, int x) => x + 1;  // long enough to patch
 ///     public static int CallReentered(int x) => Reentered(string.Concat("seen", "-9"), x);
+///     // As Hooked and CallHooked: Rehooked, HookedWhileCold and Slotted.
 ///     public static object ListOf(object o) => new ArrayList { o, o, null };
 ///     public static double Weight(int x, object o) => o == null ? -1.0 : x + 0.5;
 ///     public static void TakesObjectThenFloat(object o, float f) { last = o == null ? -1.0 : f; }
@@ -221,6 +222,9 @@ fn assembly() -> Vec<u8> {
     add_detoured("Detoured", "CallDetoured");
     add_detoured("Hooked", "CallHooked");
     add_detoured("Reentered", "CallReentered");
+    add_detoured("Rehooked", "CallRehooked");
+    add_detoured("HookedWhileCold", "CallHookedWhileCold");
+    add_detoured("Slotted", "CallSlotted");
     let mixed = add(
         "Mixed",
         TypeSig::FLOAT64,
@@ -412,7 +416,7 @@ fn assembly() -> Vec<u8> {
 
 /// The process's CoreCLR, started once and attached as the stub's runtime;
 /// `None` where .NET is not installed.
-fn runtime() -> Option<&'static Runtime> {
+pub(super) fn runtime() -> Option<&'static Runtime> {
     static STARTED: OnceLock<bool> = OnceLock::new();
     let started = *STARTED.get_or_init(|| {
         if hao_runtime::find_dotnet_root().is_none() {
@@ -442,13 +446,13 @@ static TAKING_JOBS: AtomicBool = AtomicBool::new(false);
 /// calls through the hook.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-fn one_at_a_time() -> MutexGuard<'static, ()> {
+pub(super) fn one_at_a_time() -> MutexGuard<'static, ()> {
     ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn entry(runtime: &Runtime, method: &str) -> usize {
+pub(super) fn entry(runtime: &Runtime, method: &str) -> usize {
     runtime.method_pointer(ASSEMBLY, TYPE, method).unwrap() as usize
 }
 
@@ -487,7 +491,7 @@ fn collect() {
 }
 "#;
 
-fn script(body: &str) -> String {
+pub(super) fn script(body: &str) -> String {
     format!("{PRELUDE}\n{body}")
 }
 

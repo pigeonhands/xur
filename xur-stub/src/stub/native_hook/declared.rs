@@ -27,6 +27,9 @@ use xur_runtime::convert::ConvertCx;
 use xur_runtime::{FloatValue, IntValue, Value as XurValue, XurCallback};
 
 use super::EnteredFrom;
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+use super::applied::HookFailure;
+use super::applied::{self, AlreadyHooked};
 use super::value_types::{self, ValueType};
 
 /// What the detour does with each call.
@@ -688,6 +691,17 @@ pub(crate) enum DeclaredTarget<'a> {
     Place(&'a super::place::Place),
 }
 
+impl DeclaredTarget<'_> {
+    /// An error if this is an address a hook is applied at. A symbol or a
+    /// place is an address once a hook on it is made: see to that then.
+    pub(crate) fn check_free(&self) -> Result<(), AlreadyHooked> {
+        match self {
+            DeclaredTarget::Address(address) => applied::check_free(*address as usize),
+            DeclaredTarget::Symbol { .. } | DeclaredTarget::Place(_) => Ok(()),
+        }
+    }
+}
+
 /// An installed hook, by how it reads each call.
 pub(crate) enum InstalledHook {
     /// Through the hooked function's whole native signature.
@@ -873,7 +887,7 @@ pub(crate) fn hook_method(
     signature: &xur_std::native::FnSig,
     entered_from: EnteredFrom,
     found_as: Option<&'static super::metadata::ManagedMethod>,
-) -> Result<InstalledHook, String> {
+) -> Result<InstalledHook, HookFailure> {
     let hook = DeclaredHook::new(
         callback,
         mode,
@@ -889,11 +903,13 @@ pub(crate) fn hook_method(
 /// Installs `hook` at `method` and applies it. The hook stays applied, and
 /// its code allocated, when the returned handle is dropped.
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-pub(crate) fn apply(method: *mut u8, hook: DeclaredHook) -> Result<InstalledHook, String> {
+pub(crate) fn apply(method: *mut u8, hook: DeclaredHook) -> Result<InstalledHook, HookFailure> {
+    applied::check_free(method as usize)?;
     let mut hook = install(DeclaredTarget::Address(method), hook)?;
+    let (patch, original) = (hook.patch_bytes().to_vec(), hook.original_bytes().to_vec());
     // SAFETY: the hook's signature is the method's: declared, from its
     // metadata, or the callback's own, which the script vouches for.
-    unsafe { hook.apply_hook() }.map_err(|e| format!("apply hook failed: {e}"))?;
+    unsafe { applied::apply(&mut *hook, patch, original) }?;
     super::note_managed_original(hook.original_function().as_ptr() as usize);
     Ok(hook)
 }

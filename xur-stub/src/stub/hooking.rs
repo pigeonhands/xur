@@ -42,6 +42,7 @@ use xur_runtime::{OneOf, OptionalArg, Registry, RuntimeError, XurCallback, one_o
 use xur_std::native::{Builder, FnSig, Func, builder_at_addr, func_at_addr};
 
 use super::native_hook;
+use super::native_hook::applied::{self, AlreadyHooked, HookFailure};
 use super::native_hook::declared::{DeclaredHook, DeclaredTarget, InstalledHook, Mode};
 
 mod places;
@@ -92,6 +93,27 @@ impl HeldHook {
                 .to_ne_bytes()
                 .to_vec(),
         }
+    }
+
+    /// This hook, just made, unless what it would change is hooked already.
+    fn on_a_free_target(self) -> Result<XurHook, HookError> {
+        applied::check_free(self.target().as_ptr() as usize)?;
+        Ok(XurHook(std::sync::Arc::new(Mutex::new(self))))
+    }
+
+    fn apply(&mut self) -> Result<(), HookError> {
+        let (patch, original) = (self.patch_bytes(), self.original_bytes());
+        // SAFETY: the script vouched for the target and the detour when it
+        // made the hook.
+        unsafe { applied::apply(&mut **self, patch, original) }.map_err(|failure| match failure {
+            HookFailure::AlreadyHooked(hooked) => hooked.into(),
+            HookFailure::Other(why) => HookError::ApplyFailed(why),
+        })
+    }
+
+    fn remove(&mut self) -> hooking::Result<()> {
+        // SAFETY: as for `apply`.
+        unsafe { applied::remove(&mut **self) }
     }
 
     /// The code the patch jumps to on the way to the detour, when the hook
@@ -172,12 +194,14 @@ impl XurHook {
 
     /// Applies the hook and guards it.
     fn guard(&self) -> Result<XurHookGuard, HookError> {
-        // The guard holds its own handle, applying and removing through it.
+        xur_runtime::lock(&self.0).apply()?;
+        // The guard holds its own handle, removing through it.
+        // SAFETY: the hook is applied, and removed as `Hook.remove` does.
         let guard = unsafe {
             hooking::HookGuard::apply_with(
                 self.clone(),
-                |hook| xur_runtime::lock(&hook.0).apply_hook(),
-                |hook| xur_runtime::lock(&hook.0).remove_hook(),
+                |_applied| Ok(()),
+                |hook| xur_runtime::lock(&hook.0).remove(),
             )
         }
         .map_err(|e| HookError::ApplyFailed(e.to_string()))?;
@@ -205,8 +229,17 @@ enum HookError {
     /// The target couldn't be hooked: the symbol wasn't found, or its code
     /// couldn't be patched.
     CreateFailed(String),
+    /// What the hook would change, at this address, is hooked already, by a
+    /// hook that is still applied.
+    AlreadyHooked(usize),
     ApplyFailed(String),
     RemoveFailed(String),
+}
+
+impl From<AlreadyHooked> for HookError {
+    fn from(hooked: AlreadyHooked) -> Self {
+        HookError::AlreadyHooked(hooked.0)
+    }
 }
 
 one_of! {
@@ -227,6 +260,7 @@ fn create_hook(
     to_address: impl FnOnce(NonNull<c_void>) -> Result<hooking::Hook<'static>, String>,
     target: DeclaredTarget<'_>,
 ) -> Result<XurHook, HookError> {
+    target.check_free()?;
     let hook = match detour {
         Detour::Address(address) => native_hook::code_address(address as *mut u8)
             .and_then(to_address)
@@ -235,8 +269,7 @@ fn create_hook(
             .and_then(|hook| native_hook::declared::install(target, hook))
             .map(HeldHook::Function),
     };
-    hook.map(|hook| XurHook(std::sync::Arc::new(Mutex::new(hook))))
-        .map_err(HookError::CreateFailed)
+    hook.map_err(HookError::CreateFailed)?.on_a_free_target()
 }
 
 /// Creates a native hook at `target`, running `detour` for a function of the
@@ -247,6 +280,7 @@ fn declared_hook(
     detour: XurCallback,
     conv: Option<CallConv>,
 ) -> Result<XurHook, HookError> {
+    target.check_free()?;
     let hook = DeclaredHook::new(
         detour,
         Mode::Detour,
@@ -256,9 +290,7 @@ fn declared_hook(
     )
     .and_then(|hook| native_hook::declared::install(target, hook))
     .map_err(HookError::CreateFailed)?;
-    Ok(XurHook(std::sync::Arc::new(Mutex::new(
-        HeldHook::Function(hook),
-    ))))
+    HeldHook::Function(hook).on_a_free_target()
 }
 
 fn c_string(text: &str) -> Result<CString, HookError> {
@@ -419,12 +451,14 @@ pub(crate) fn register(registry: &Registry) {
 
         ty.method("apply", |h: &XurHook| -> Result<(), HookError> {
             let mut guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-            unsafe { guard.apply_hook() }.map_err(|e| HookError::ApplyFailed(format!("{e}")))
+            guard.apply()
         });
 
         ty.method("remove", |h: &XurHook| -> Result<(), HookError> {
             let mut guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-            unsafe { guard.remove_hook() }.map_err(|e| HookError::RemoveFailed(format!("{e}")))
+            guard
+                .remove()
+                .map_err(|e| HookError::RemoveFailed(e.to_string()))
         });
 
         ty.method("original", |h: &XurHook| -> Result<usize, HookError> {
@@ -626,6 +660,54 @@ fn main() -> hooking::Hook {{
         drop(hook);
         assert_eq!(call(black_box(7)), 21);
     }
+
+    #[inline(never)]
+    extern "C" fn negated(value: i64) -> i64 {
+        black_box(-value)
+    }
+
+    #[test]
+    fn a_second_hook_on_a_hooked_function_is_an_error_until_the_first_is_removed() {
+        let target = negated as *const () as usize;
+        let detour = tripled as *const () as usize;
+        let vm = load(&format!(
+            r#"
+use std::stub::hooking;
+
+fn refused(result: Result<hooking::Hook, hooking::HookError>) -> bool {{
+    match result {{
+        Err(hooking::HookError::AlreadyHooked(address)) => address == {target},
+        Err(_) => false,
+        Ok(_) => false,
+    }}
+}}
+
+fn main() -> (bool, bool, bool, bool) {{
+    let hook = hooking::create({target}, {detour}).unwrap();
+    hook.apply().unwrap();
+    let by_address = refused(hooking::create({target}, {detour}));
+    let declared = refused(hooking::create_as::<fn(i64) -> i64>({target}, |value| None));
+    // The hook itself is applied already, which is no error.
+    let again = hook.apply().is_ok();
+    hook.remove().unwrap();
+    let next = hooking::create({target}, {detour}).unwrap();
+    next.apply().unwrap();
+    next.remove().unwrap();
+    (by_address, declared, again, next.is_applied().unwrap())
+}}
+"#
+        ));
+        let xur_runtime::Value::Tuple(outcomes) = run_main(&vm) else {
+            panic!("main returns a tuple");
+        };
+        assert_eq!(outcomes[0], xur_runtime::Value::Bool(true));
+        assert_eq!(outcomes[1], xur_runtime::Value::Bool(true));
+        assert_eq!(outcomes[2], xur_runtime::Value::Bool(true));
+        assert_eq!(outcomes[3], xur_runtime::Value::Bool(false));
+        let call: extern "C" fn(i64) -> i64 = black_box(negated);
+        assert_eq!(call(black_box(7)), -7);
+    }
+
     #[inline(never)]
     extern "C" fn quartered(value: i64) -> i64 {
         black_box(value / 4)
