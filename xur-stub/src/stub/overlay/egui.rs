@@ -6,7 +6,9 @@ use xur_runtime::{Raise, Registry, RunResult, RuntimeError, XurFn, XurStr};
 
 use xur_std::gui::EguiCtx;
 
+use super::keys::key_named;
 use crate::stub::frame_bridge::{AlreadyRunning, FRAME_WAIT, FrameBridge};
+use crate::stub::panel_settings;
 
 #[derive(Facet)]
 #[repr(C)]
@@ -50,26 +52,6 @@ fn init_early() {
     tracing::info!("overlay::egui: init complete");
 }
 
-/// The egui key `name` names, in any letter case.
-fn key_named(name: &str) -> Option<egui::Key> {
-    const KEYS: &[(&str, egui::Key)] = &[
-        ("f1", egui::Key::F1),
-        ("f2", egui::Key::F2),
-        ("f3", egui::Key::F3),
-        ("f4", egui::Key::F4),
-        ("f5", egui::Key::F5),
-        ("escape", egui::Key::Escape),
-        ("esc", egui::Key::Escape),
-        ("space", egui::Key::Space),
-        ("tab", egui::Key::Tab),
-        ("return", egui::Key::Enter),
-        ("enter", egui::Key::Enter),
-    ];
-    KEYS.iter()
-        .find(|(known, _)| known.eq_ignore_ascii_case(name))
-        .map(|(_, key)| *key)
-}
-
 pub(crate) fn register(registry: &Registry) {
     registry.lazy_module("std::stub::overlay::egui", |m| {
         m.reflect_type::<EguiError>(EguiError::SHAPE.type_identifier);
@@ -82,12 +64,9 @@ pub(crate) fn register(registry: &Registry) {
             "set_scale",
             &["factor"],
             |factor: f64| -> Result<(), EguiError> {
-                let f = factor as f32;
-                if f <= 0.0 {
-                    return Err(EguiError::InvalidScale);
-                }
+                let scale = panel_settings::scale(factor).ok_or(EguiError::InvalidScale)?;
                 let overlay = runga::overlay().ok_or(EguiError::NotInitialized)?;
-                overlay.set_scale(f);
+                overlay.set_scale(scale);
                 Ok(())
             },
         );
@@ -139,19 +118,4 @@ fn show_script_error(ctx: &egui::Context, what: &str, message: &str) {
     egui::Window::new("xur error").show(ctx, |ui| {
         ui.colored_label(egui::Color32::RED, format!("{what}: {message}"));
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_key_name_is_matched_in_any_case() {
-        assert_eq!(key_named("F1"), Some(egui::Key::F1));
-        assert_eq!(key_named("Esc"), Some(egui::Key::Escape));
-        assert_eq!(key_named("ENTER"), Some(egui::Key::Enter));
-        assert_eq!(key_named("return"), Some(egui::Key::Enter));
-        assert_eq!(key_named("f12"), None);
-        assert_eq!(key_named(""), None);
-    }
 }

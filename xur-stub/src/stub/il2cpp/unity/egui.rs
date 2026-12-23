@@ -11,6 +11,7 @@ use xur_std::gui::{EguiCtx, Texture};
 
 use crate::stub::frame_bridge::{AlreadyRunning, FRAME_WAIT, FrameBridge};
 use crate::stub::il2cpp::XurUnityObject;
+use crate::stub::panel_settings::{self, full_key_name};
 
 #[derive(Facet)]
 #[repr(C)]
@@ -84,11 +85,8 @@ pub(crate) fn register(registry: &Registry) {
             "set_scale",
             &["factor"],
             |factor: f64| -> Result<(), EguiError> {
-                let f = factor as f32;
-                if f <= 0.0 {
-                    return Err(EguiError::InvalidScale);
-                }
-                hao_egui::set_ui_scale(f);
+                let scale = panel_settings::scale(factor).ok_or(EguiError::InvalidScale)?;
+                hao_egui::set_ui_scale(scale);
                 Ok(())
             },
         );
@@ -172,23 +170,7 @@ fn run_frames(draw: &XurFn<fn(EguiCtx)>) -> RunResult<()> {
 /// The Unity key `name` names, in any letter case: by a short name most keys
 /// of a trainer have, or the one Unity gives it.
 fn parse_keycode(name: &str) -> Option<KeyCode> {
-    const SHORT_NAMES: &[(&str, KeyCode)] = &[
-        ("esc", KeyCode::ESCAPE),
-        ("enter", KeyCode::RETURN),
-        ("ins", KeyCode::INSERT),
-        ("del", KeyCode::DELETE),
-        ("lshift", KeyCode::LEFT_SHIFT),
-        ("rshift", KeyCode::RIGHT_SHIFT),
-        ("lctrl", KeyCode::LEFT_CONTROL),
-        ("rctrl", KeyCode::RIGHT_CONTROL),
-        ("lalt", KeyCode::LEFT_ALT),
-        ("ralt", KeyCode::RIGHT_ALT),
-    ];
-    SHORT_NAMES
-        .iter()
-        .find(|(short, _)| short.eq_ignore_ascii_case(name))
-        .map(|&(_, code)| code)
-        .or_else(|| KeyCode::from_name(name))
+    KeyCode::from_name(full_key_name(name))
 }
 
 #[cfg(test)]

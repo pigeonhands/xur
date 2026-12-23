@@ -18,6 +18,8 @@ mod mono;
 pub(crate) mod native_hook;
 #[cfg(feature = "overlay")]
 mod overlay;
+#[cfg(any(feature = "overlay", feature = "egui"))]
+mod panel_settings;
 #[cfg(any(feature = "godot", feature = "il2cpp-unity", feature = "mono"))]
 mod queue_watch;
 #[cfg(feature = "unreal")]

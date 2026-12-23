@@ -105,7 +105,7 @@ Set the overlay's UI scale (1.0 = default). Fails with
 .B EguiError::InvalidScale
 if
 .I factor
-is not positive.
+is not a finite positive number.
 .TP
 .B register_texture(obj: Object) -> Result<Texture, str>
 Register a Unity texture object (e.g. a

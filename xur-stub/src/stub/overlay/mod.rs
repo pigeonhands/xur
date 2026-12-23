@@ -1,5 +1,6 @@
 pub(crate) mod canvas;
 mod egui;
+mod keys;
 
 use xur_runtime::Registry;
 

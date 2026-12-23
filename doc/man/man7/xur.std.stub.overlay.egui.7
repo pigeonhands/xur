@@ -33,14 +33,37 @@ This module also gives
 .B Ctx
 a
 .B key(name)
-method that is true while a key is held, read from egui's input. Key
-names (case-insensitive):
-.BR f1 \(en f5 ,
+method that is true while a key is held, read from egui's input. Keys
+have the names they have in
+.BR xur.std.stub.il2cpp.unity.egui (7),
+in any letter case. The overlay sees these:
+.BR f1 \(en f12 ,
 .BR escape / esc ,
 .BR space ,
 .BR tab ,
-.BR return / enter .
-Unknown names are never pressed.
+.BR return / enter ,
+.BR backspace ,
+.BR delete / del ,
+.BR home ,
+.BR end ,
+.BR pageup ,
+.BR pagedown ,
+.BR left ,
+.BR right ,
+.BR up ,
+.BR down ,
+.BR minus ,
+.BR period ,
+.BR comma ,
+the letters
+.RB ( a \(en z )
+and the digits
+.RB ( alpha0 \(en alpha9 ).
+Any other key, such as
+.B insert
+or
+.BR lshift ,
+and an unknown name are never pressed.
 .SH FUNCTIONS
 .TP
 .B init() -> ()
@@ -74,7 +97,7 @@ enlarges). Fails with
 .B EguiError::InvalidScale
 if
 .I factor
-is not positive.
+is not a finite positive number.
 .SH EXAMPLES
 .nf
 use std::stub::overlay::egui;
