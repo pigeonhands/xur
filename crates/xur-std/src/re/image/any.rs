@@ -188,25 +188,17 @@ pub(super) fn register(re: &mut ModuleBuilder<'_>) {
         // exports to `forward_to` and makes the loader load `payload`.
         .named_method(
             "forwarding_proxy",
-            &[
-                "module_name",
-                "forward_to",
-                "payload",
-                "payload_symbol",
-                "reexport",
-            ],
+            &["module_name", "forward_to", "payload", "payload_symbol"],
             |i: &AnyImage<'static>,
              module_name: String,
              forward_to: String,
              payload: String,
-             payload_symbol: String,
-             reexport: bool| {
+             payload_symbol: String| {
                 i.forwarding_proxy(&ProxyConfig {
                     module_name: &module_name,
                     forward_to: &forward_to,
                     payload: &payload,
                     payload_symbol: &payload_symbol,
-                    reexport,
                 })
                 .map_err(crate::error_text)
             },

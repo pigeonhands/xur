@@ -177,7 +177,7 @@ each still holding a whole pointer: for scanning a segment for a structure.
 .B Err
 for a range of more than 16777216 slots.
 .TP
-.B forwarding_proxy(module_name: str, forward_to: str, payload: str, payload_symbol: str, reexport: bool) -> Result<bytes, str>
+.B forwarding_proxy(module_name: str, forward_to: str, payload: str, payload_symbol: str) -> Result<bytes, str>
 Build a proxy library of this image's format, named
 .IR module_name .
 It forwards the image's exports to
@@ -193,8 +193,6 @@ so the loader binds it; for an ELF both libraries become
 entries and
 .I payload_symbol
 is not used.
-.I reexport
-asks an ELF proxy to re\-export the real symbols.
 .TP
 .B add_raw_section(name: str, section_type: SectionType, flags: u64, data: bytes) -> Result<u64, str>
 ELF only: append a section of any

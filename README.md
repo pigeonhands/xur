@@ -654,9 +654,7 @@ game resolves the real library's symbols transitively (no per-symbol thunks).
 Flags: `--out <path>` (required) names the proxy; `--forward-to <module>` overrides
 the renamed-copy name the proxy defers to (default `<name>_orig`); `--stub <name>`
 overrides the stub module to import/depend on (default `xur_stub.dll` for PE,
-`libxur_stub.so` for ELF); `--no-reexport` (ELF only) emits a minimal
-`DT_NEEDED`-only proxy instead of re-exporting the real symbols. Point the stub at
-a script with `XUR_STUB_PATH` or a `xur/` directory beside the game.
+`libxur_stub.so` for ELF). Point the stub at a script with `XUR_STUB_PATH` or a `xur/` directory beside the game.
 
 An ELF proxy has no symbol versions (`.gnu.version*`), so it may not do for a
 library whose users bind versioned symbols.

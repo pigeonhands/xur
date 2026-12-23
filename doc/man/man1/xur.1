@@ -62,7 +62,6 @@ xur \- run and inspect Xur programs
 .IR name ]
 .RB [ \-\-stub
 .IR name ]
-.RB [ \-\-no\-reexport ]
 .I real
 .br
 .B xur stub add\-needed
@@ -475,13 +474,6 @@ The stub module the proxy depends on. Defaults to
 (PE) or
 .B libxur_stub.so
 (ELF).
-.TP
-.B \-\-no\-reexport
-(ELF only) Don't re-export
-.IR real 's
-symbols; emit a minimal proxy that only adds the
-.B DT_NEEDED
-entries.
 .RE
 .TP
 .B stub add\-needed \-\-out \fIpath\fR [\fB\-\-stub \fIsoname\fR] \fIreal\fR

@@ -107,7 +107,7 @@ pub enum StubCommand {
     /// pointer file, or a `xur/` directory beside the game). The real library
     /// may be a PE `.dll` or an ELF `.so`; the output matches its format.
     GenerateProxy {
-        /// The real library to proxy. Its exports are forwarded/re-exported and
+        /// The real library to proxy. Its exports are forwarded and
         /// its format/machine determine the generated proxy.
         real: PathBuf,
         /// Output path for the proxy, named like the library the game loads
@@ -125,10 +125,6 @@ pub enum StubCommand {
         /// Defaults to `xur_stub.dll` (PE) or `libxur_stub.so` (ELF).
         #[arg(long)]
         stub: Option<String>,
-        /// (ELF only) Skip re-exporting the real symbols; emit a minimal
-        /// `DT_NEEDED`-only proxy instead.
-        #[arg(long)]
-        no_reexport: bool,
     },
     /// Edit a game's own ELF library in place to add a `DT_NEEDED` on the stub,
     /// so the OS loader auto-loads it when the game loads that library — no proxy

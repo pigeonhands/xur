@@ -36,14 +36,7 @@ pub fn run(command: StubCommand) -> Result<()> {
             out,
             forward_to,
             stub,
-            no_reexport,
-        } => generate_proxy(
-            &real,
-            &out,
-            forward_to.as_deref(),
-            stub.as_deref(),
-            no_reexport,
-        ),
+        } => generate_proxy(&real, &out, forward_to.as_deref(), stub.as_deref()),
         StubCommand::AddNeeded { real, out, stub } => add_needed(&real, &out, stub.as_deref()),
     }
 }
@@ -240,7 +233,6 @@ fn generate_proxy(
     out: &Path,
     forward_to: Option<&str>,
     stub: Option<&str>,
-    no_reexport: bool,
 ) -> Result<()> {
     let data = std::fs::read(real).with_context(|| format!("reading {}", real.display()))?;
 
@@ -254,7 +246,7 @@ fn generate_proxy(
         .and_then(|n| n.to_str())
         .unwrap_or("proxy.dll");
 
-    let proxy = build_proxy(&data, real_name, out_name, forward_to, stub, no_reexport)
+    let proxy = build_proxy(&data, real_name, out_name, forward_to, stub)
         .with_context(|| format!("generating a proxy for {}", real.display()))?;
     std::fs::write(out, &proxy.bytes).with_context(|| format!("writing {}", out.display()))?;
 
@@ -312,7 +304,6 @@ fn build_proxy(
     out_name: &str,
     forward_to: Option<&str>,
     stub: Option<&str>,
-    no_reexport: bool,
 ) -> Result<Proxy> {
     use pewter::image::{AnyImage, LoadedImage, ProxyConfig};
 
@@ -336,7 +327,6 @@ fn build_proxy(
             forward_to: &forward_to,
             payload: &payload,
             payload_symbol: STUB_ENTRY,
-            reexport: !no_reexport,
         })
         .map_err(|e| anyhow!("{e}"))?;
     Ok(Proxy {
@@ -383,7 +373,6 @@ mod tests {
             "proxy.dll",
             Some("real_orig"),
             Some("stub.dll"),
-            false,
         )
         .unwrap();
         assert_eq!(proxy.forwarded, 2);

@@ -213,7 +213,7 @@ fn main() -> Result<()> {
     io::println("{} {}", file.section(".mynote").unwrap().data, file.section(".mynote").unwrap().header.section_type);
     io::println("{}", re::AnyImage::load(written)?.c_str(loaded));
 
-    let proxy = image.forwarding_proxy("libproxy.so", "libproxy_real.so", "libpayload.so", "payload_init", false)?;
+    let proxy = image.forwarding_proxy("libproxy.so", "libproxy_real.so", "libpayload.so", "payload_init")?;
     let proxied = elf::ElfFile::parse(proxy)?;
     io::println("{} {}", proxied.soname()?, proxied.needed()?);
 
@@ -248,7 +248,7 @@ fn main() -> Result<()> {
     let exports = image.exports()?;
     io::println("{} {}", exports[0].forwarder_in("real_orig"), exports[1].forwarder_in("x"));
 
-    let proxy = re::AnyImage::load(image.forwarding_proxy("real.dll", "real_orig", "payload.dll", "payload_init", false)?)?;
+    let proxy = re::AnyImage::load(image.forwarding_proxy("real.dll", "real_orig", "payload.dll", "payload_init")?)?;
     for export in proxy.exports()? {
         io::println("{} {} {}", export.name, export.ordinal, export.location);
     }

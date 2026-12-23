@@ -28,7 +28,7 @@ fn main() -> Result<()> {
     let real = re::AnyImage::load(dll.write()?)?;
 
     // The proxy forwards both exports to real_orig.dll and imports the payload.
-    let proxy = real.forwarding_proxy("real.dll", "real_orig", "payload.dll", "payload_init", false)?;
+    let proxy = real.forwarding_proxy("real.dll", "real_orig", "payload.dll", "payload_init")?;
     for export in re::AnyImage::load(proxy)?.exports()? {
         match export.location {
             re::ExportLocation::Forwarder(target) => io::println("{} -> {}", export.name.unwrap(), target),
@@ -44,7 +44,7 @@ fn main() -> Result<()> {
     so.add_needed("libm.so.6")?;
     let edited = elf::ElfFile::parse(so.write()?)?;
     io::println("{} needs {}", edited.soname()?.unwrap(), edited.needed()?);
-    let so_proxy = so.forwarding_proxy("libreal.so", "libreal_orig.so", "libpayload.so", "", false)?;
+    let so_proxy = so.forwarding_proxy("libreal.so", "libreal_orig.so", "libpayload.so", "")?;
     io::println("its proxy needs {}", elf::ElfFile::parse(so_proxy)?.needed()?);
     Ok(())
 }
