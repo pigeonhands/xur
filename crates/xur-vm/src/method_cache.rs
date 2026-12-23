@@ -123,18 +123,26 @@ pub(crate) struct NativeFns {
 }
 
 impl NativeFns {
+    /// Takes the function `id` out, to call it without counting a reference
+    /// while the interpreter it is kept in is borrowed by the call. Give it
+    /// back with [`put_back`](Self::put_back); a call of the same function
+    /// from inside this one fetches it from the registry again.
     #[inline]
-    pub(crate) fn get(&mut self, registry: &Registry, id: NativeFnId) -> Arc<NativeFn> {
-        let index = id.0 as usize;
-        if let Some(Some(function)) = self.fns.get(index) {
-            return Arc::clone(function);
+    pub(crate) fn take(&mut self, registry: &Registry, id: NativeFnId) -> Arc<NativeFn> {
+        match self.fns.get_mut(id.0 as usize).and_then(Option::take) {
+            Some(function) => function,
+            None => registry.function(id),
         }
-        let function = registry.function(id);
+    }
+
+    /// Keeps the function `id`, for the next [`take`](Self::take).
+    #[inline]
+    pub(crate) fn put_back(&mut self, id: NativeFnId, function: Arc<NativeFn>) {
+        let index = id.0 as usize;
         if self.fns.len() <= index {
             self.fns.resize(index + 1, None);
         }
-        self.fns[index] = Some(Arc::clone(&function));
-        function
+        self.fns[index] = Some(function);
     }
 }
 

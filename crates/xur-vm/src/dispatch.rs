@@ -180,12 +180,13 @@ impl Interp<'_> {
         type_args: Vec<TypeRef>,
         span: Span,
     ) -> RunResult<Value> {
-        let function = self.native_fns.get(&self.shared.registry, id);
+        let function = self.native_fns.take(&self.shared.registry, id);
         let caller_type_args = std::mem::replace(&mut self.native_type_args, type_args);
         let result = self
             .while_in_native(|interp| function.call(interp, args))
             .map_err(|error| error.at(span));
         self.native_type_args = caller_type_args;
+        self.native_fns.put_back(id, function);
         result
     }
 
