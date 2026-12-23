@@ -1,5 +1,6 @@
-//! Every hook check script compiles and type-checks against the stub's
-//! modules: the ones for a game are only run in it.
+//! Every hook check script, and each example for a Godot game, compiles and
+//! type-checks against the stub's modules: the ones for a game are only run
+//! in it.
 #![cfg(feature = "core")]
 
 use std::path::{Path, PathBuf};
@@ -49,5 +50,15 @@ fn every_hook_check_script_compiles() {
         .map(|script| directory.join(script))
         .to_vec();
     let problems: Vec<String> = scripts.iter().flat_map(|script| problems(script)).collect();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn the_examples_for_godot_games_compile() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("example");
+    let problems: Vec<String> = ["godot_scene.xur", "sts2/main.xur"]
+        .iter()
+        .flat_map(|script| problems(&directory.join(script)))
+        .collect();
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }

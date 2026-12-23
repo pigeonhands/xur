@@ -1,8 +1,9 @@
 // Godot scene tree viewer — LD_PRELOAD overlay that shows the game's
 // live node hierarchy in an egui window.
 //
-// Hooks SceneTree._Process from GodotSharp for the per-frame pump —
-// works for any Godot game, no game-specific types needed.
+// The per-frame pump is hook_scene_tree(): on the method of GodotSharp that the
+// engine calls once a frame — works for any Godot game, no game-specific types
+// needed.
 //
 //     cargo build --release -p xur-stub
 //     # Steam > Game > Properties > Launch options:
@@ -94,8 +95,7 @@ fn stub_main() {
     let frame_count = cell::new(0);
 
     // Capture scene tree on the game thread every 60 frames.
-    // The bindings resolve lazily on first call (OnceLock) — this is
-    // safe because on_process runs on the game thread where the CLR lives.
+    // on_process runs on Godot's main thread, the only one that may touch nodes.
     godot::on_process(|| {
         let fc = frame_count.get() + 1;
         frame_count.set(fc);

@@ -61,8 +61,10 @@ so the GodotSharp assembly can be rewritten as it loads; if it was
 already loaded (e.g. the stub was injected), or on Windows, the method's
 compiled code is hooked once
 .B init()
-has attached. The pump is logged when it is asked for, when the hook goes
-in and when it runs its first frame. Only on x86_64.
+has attached, which then waits up to a second for the first frame, so that
+.B dispatch_call()
+works from there on. The pump is logged when it is asked for, when it runs its
+first frame, and if it can't be set up. Only on x86_64.
 .TP
 .B intercept_process(assembly: str, type_name: str, method: str) -> ()
 Pump from a specific game method instead: rewrite
@@ -156,9 +158,11 @@ back from the GPU as
 .B (width, height, rgba)
 with 4 bytes per pixel. An
 .B AtlasTexture
-is cropped from its atlas, which is read once and cached; anything else
-falls back to
-.BR texture_to_rgba_direct() .
+is cropped from its atlas, which is read once and cached (up to 256 MiB of
+atlases, those used longest ago dropped first); a region that reaches outside
+its atlas is an error. Anything else is read as
+.B texture_to_rgba_direct()
+does, every time.
 .TP
 .B texture_to_rgba_direct(tex: ManagedObject) -> Result<(i64, i64, bytes), str>
 Read the whole texture back from the GPU as

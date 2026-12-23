@@ -16,7 +16,7 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
         |assembly: String, type_name: String, method: String| {
             #[cfg(all(unix, target_arch = "x86_64"))]
             {
-                super::frame_pump::note_the_first_frame();
+                super::frame_pump::log_the_first_frame();
                 let lib = super::detect_lib_name();
                 hao_godot::lifecycle::intercept_process(&assembly, &type_name, &method, &lib);
             }
