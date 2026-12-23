@@ -159,7 +159,7 @@ pub(crate) fn register(registry: &Registry) {
                     };
                     let il2cpp = started::runtime().map_err(RuntimeError::new)?;
                     match il2cpp.string(value) {
-                        Ok(s) => into_value(cx, XurUnityObject::from_obj(s.0)),
+                        Ok(s) => into_value(cx, XurUnityObject::from_obj(s.as_object())),
                         Err(e) => Err(rt_err(e)),
                     }
                 },
