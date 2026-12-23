@@ -166,8 +166,17 @@ Use this for methods that instantiate GameObjects or fire events that
 touch the Unity API, which is only safe from the main thread. The call
 runs during the next frame's update.
 .TP
-.B hook(callback: fn(HookContext) -> Option<any>) -> ()
-Hook this method (x86_64 only). The callback receives a
+.B hook(callback: fn(HookContext) -> Option<any>) -> Hook
+Hook this method (x86_64 only), and apply the hook. The result is the hook's
+handle, a
+.B Hook
+of
+.BR xur.std.stub.hooking (7):
+.B remove()
+takes the hook off the method,
+.B apply()
+puts it back, and a handle that is dropped leaves the hook on. A method can
+have several hooks (see STACKED HOOKS there). The callback receives a
 .B HookContext
 with the call's arguments, and returns
 .B None
@@ -197,7 +206,8 @@ naming it.
 .B hook_void_block() -> Result<VoidBlockHook, Error>
 Install a simple block/unblock hook. While blocked, the method returns
 immediately without running. Useful for void methods you just want to
-stop. Fails with
+stop. The hook stays on the method; unblocked, it lets every call through.
+Fails with
 .BR Error::HookFailed(message) .
 .TP
 .B name() -> str

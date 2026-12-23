@@ -1,6 +1,7 @@
 //! Method invocation and the `Method` script type.
 
 use hao_il2cpp_runtime as rt;
+use xur_runtime::convert::into_value;
 use xur_runtime::registry::{ModuleBuilder, RawSig};
 use xur_runtime::{RuntimeError, TypeDesc, Value};
 
@@ -9,6 +10,8 @@ use super::invoke::do_invoke;
 use super::signature::MethodDescription;
 use super::types::{XurUnityMethod, XurUnityObject, XurVoidBlockHook};
 use super::{Error, extract_method, extract_object, rt_err};
+use crate::stub::hooking::XurHook;
+use crate::stub::native_hook::applied;
 
 // ---------------------------------------------------------------------------
 // Invoke helpers
@@ -95,19 +98,25 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
                     .method()
                     .hook_void_block()
                     .map_err(|e| Error::HookFailed(e.to_string()))?;
-                // Dropping the hook leaves it in place; its flag is static.
+                // Dropping the hook leaves it in place; its flag is static. The
+                // runtime library keeps the hook itself, so there is no `Hook`
+                // to give with the flag.
                 Ok(XurVoidBlockHook(hook.state))
             },
         )
+        // Applied at once, it gives the hook's handle, as a managed method
+        // pointer's hooks do; dropped, the hook stays.
         .raw_method_sig(
             "hook",
-            RawSig::new().param(
-                "callback",
-                TypeDesc::func(
-                    [TypeDesc::of::<XurHookContext>()],
-                    TypeDesc::option(TypeDesc::ANY),
-                ),
-            ),
+            RawSig::new()
+                .param(
+                    "callback",
+                    TypeDesc::func(
+                        [TypeDesc::of::<XurHookContext>()],
+                        TypeDesc::option(TypeDesc::ANY),
+                    ),
+                )
+                .returns(TypeDesc::of::<XurHook>()),
             |cx, args| {
                 let [this, callback] = args else {
                     return Err(RuntimeError::new("`hook` takes a callback closure"));
@@ -129,10 +138,8 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
                     .map_err(failed)?;
                 // SAFETY: `code` is the method's compiled code, whose
                 // signature its metadata gave.
-                unsafe { hook.apply_hook() }.map_err(|e| failed(e.to_string()))?;
-                // The hook stays in place for good.
-                hook.leak();
-                Ok(Value::Unit)
+                unsafe { applied::apply(&mut *hook) }.map_err(|e| failed(e.to_string()))?;
+                into_value(cx, XurHook::of_function(hook))
             },
         );
 }

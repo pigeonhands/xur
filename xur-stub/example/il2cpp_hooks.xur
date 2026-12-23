@@ -93,6 +93,18 @@ fn main() -> Result<()> {
         }
     });
 
+    // --- Pattern 6: Take a hook off again -------------------------------
+    //
+    // hook() gives the hook's handle. Dropped, as above, the hook stays on;
+    // kept, it can be removed and applied again.
+
+    let get_name = player_cls.method("GetName", 0)?;
+    let first_name = get_name.hook(|ctx| {
+        log::info("GetName: called");
+        None
+    });
+    first_name.remove()?;
+
     log::info("hooks installed");
     Ok(())
 }

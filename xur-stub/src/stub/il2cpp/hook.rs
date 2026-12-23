@@ -558,7 +558,7 @@ enum Ending {
 
 /// Makes a hook on the compiled code at `target` of `method`, running
 /// `callback` on `handle`'s VM for every call. The returned hook owns it; it
-/// must be applied, and kept alive (or leaked, to keep it for good).
+/// must be applied, and stays applied when it is dropped.
 pub(super) fn install(
     target: *mut u8,
     method: &MethodDescription,

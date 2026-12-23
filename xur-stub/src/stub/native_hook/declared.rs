@@ -768,17 +768,6 @@ impl InstalledHook {
             InstalledHook::Registers(hook) => Box::new(hook),
         }
     }
-
-    /// Gives the hook up for good: applied, it keeps running its detour for
-    /// the rest of the process.
-    #[cfg(feature = "il2cpp-runtime")]
-    pub(crate) fn leak(self) {
-        match self {
-            InstalledHook::Native(hook) => hook.leak(),
-            #[cfg(target_arch = "x86_64")]
-            InstalledHook::Registers(hook) => hook.leak(),
-        }
-    }
 }
 
 impl std::ops::Deref for InstalledHook {
