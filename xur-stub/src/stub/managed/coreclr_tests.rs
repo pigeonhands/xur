@@ -309,6 +309,8 @@ fn an_object_read_out_of_another_is_rooted_too() {
     let vm = load(&script(
         r#"
 fn main() -> str {
+    // The helper is warmed on the attached runtime.
+    let _ = coreclr::attach().unwrap();
     coreclr::warm_enumerate().unwrap();
     let array = ops("ArrayOf").call_ptr(ops("Text").call_ptr());
     // An object[]'s elements start 16 bytes in.
