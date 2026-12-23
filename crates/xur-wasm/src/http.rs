@@ -20,13 +20,32 @@ fn text(e: wasm_bindgen::JsValue) -> String {
         .unwrap_or_else(|| "the request failed".into())
 }
 
+/// A timeout as an XMLHttpRequest takes it: one longer than it can hold (49
+/// days) is the longest it can.
+const fn timeout_millis(secs: u64) -> u32 {
+    let millis = secs.saturating_mul(1000);
+    if millis > u32::MAX as u64 {
+        u32::MAX
+    } else {
+        millis as u32
+    }
+}
+
+// Checked as the crate is built: its tests don't run in a browser.
+const _: () = {
+    assert!(timeout_millis(30) == 30_000);
+    assert!(timeout_millis(4_294_967) == 4_294_967_000);
+    assert!(timeout_millis(4_294_968) == u32::MAX);
+    assert!(timeout_millis(u64::MAX) == u32::MAX);
+};
+
 impl HttpTransport for Xhr {
     fn send(&self, request: &HttpRequest) -> Result<HttpResponse, String> {
         let xhr = XmlHttpRequest::new().map_err(text)?;
         xhr.open_with_async(&request.method, &request.url, false)
             .map_err(text)?;
         xhr.set_response_type(XmlHttpRequestResponseType::Arraybuffer);
-        xhr.set_timeout(request.timeout_secs.saturating_mul(1000) as u32);
+        xhr.set_timeout(timeout_millis(request.timeout_secs));
         for (name, value) in &request.headers {
             // The browser refuses some (forbidden) headers: skip those.
             let _ = xhr.set_request_header(name, value);
