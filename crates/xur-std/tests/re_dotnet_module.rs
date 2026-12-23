@@ -115,11 +115,21 @@ fn an_embedded_resource_is_added_read_and_removed() {
     io::println("{}", back.embedded_resource("data.bin"));
     io::println("{}", back.find_resource("missing").is_none());
     io::println("{} {}", module.remove_resource("data.bin"), module.remove_resource("data.bin"));
-    io::println("{}", module.resources().map(|resource| resource.name()));"#,
+    io::println("{}", module.resources().map(|resource| resource.name()));
+
+    // Of two resources with one name, by name the first goes, and by entry
+    // the one given.
+    module.add_embedded_resource("twin", b"\x01");
+    module.add_embedded_resource("twin", b"\x02");
+    let second = module.resources()[2];
+    io::println("{} {}", module.remove_resource_entry(second), module.remove_resource_entry(second));
+    io::println("{} {}", module.resources().len(), module.embedded_resource("twin"));
+    io::println("{} {}", module.remove_resource("twin"), module.find_resource("twin").is_none());"#,
     );
     assert_eq!(
         printed,
-        "[\"data.bin\", \"secret.bin\"]\ntrue false\nSome(b\"\\x01\\x02\\x03\")\ntrue\ntrue false\n[\"secret.bin\"]\n"
+        "[\"data.bin\", \"secret.bin\"]\ntrue false\nSome(b\"\\x01\\x02\\x03\")\ntrue\ntrue false\n[\"secret.bin\"]\n\
+         true false\n2 Some(b\"\\x01\")\ntrue true\n"
     );
 }
 

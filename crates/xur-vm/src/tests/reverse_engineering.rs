@@ -60,6 +60,26 @@ fn re_dotnet_load_options_example_runs() {
     );
 }
 
+// Constants and accessibility set on a new assembly survive a write and a
+// parse.
+#[test]
+fn re_dotnet_constants_example_runs() {
+    assert_eq!(
+        run_files(&[(
+            "example/re/dotnet/constants.xur",
+            include_str!("../../../../example/re/dotnet/constants.xur"),
+        )]),
+        Ok("a top-level type cannot be private: true
+Example.Limits is MemberAccessibility::Assembly
+MemberAccessibility::Public Max = ConstantValue::I4(100) (ElementType::I4, 4 bytes)
+MemberAccessibility::Private Name = ConstantValue::String(\"limits\") (ElementType::String, 12 bytes)
+MemberAccessibility::Assembly Clamp: fallback defaults to ConstantValue::Null
+Max still constant: false
+"
+        .into())
+    );
+}
+
 // Portable PDB round-trip: emit a PE + standalone .pdb carrying a document and
 // sequence points, read the pair back, and confirm the debug info survives.
 #[test]

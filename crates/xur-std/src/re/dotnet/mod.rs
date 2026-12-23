@@ -35,6 +35,7 @@ mod assembly_refs;
 mod body;
 mod build;
 mod cfg;
+mod constants;
 mod convert;
 #[cfg(feature = "re-dotnet-deob")]
 mod deob;
@@ -180,6 +181,8 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
             w.assembly_name().to_string()
         })
         .named_function("module_of", &["w"], |w: WellKnown| w.module());
+
+    constants::register(&mut dotnet);
 
     #[cfg(feature = "re-dotnet-il2cpp")]
     il2cpp::register(registry, &mut dotnet);

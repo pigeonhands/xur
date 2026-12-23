@@ -1,0 +1,52 @@
+// Compile-time constants and declared accessibility, set on a new assembly
+// and read back.
+//
+//     xur run example/re/dotnet/constants.xur
+//
+// A `const` field, a parameter's default value and a property's constant
+// are all a `Constant`: an element type and the value's bytes.
+// `ConstantValue` is the typed form: one variant per type a constant can
+// have.
+
+use std::io;
+use std::re::dotnet;
+use std::re::dotnet::{Constant, ConstantValue, MemberAccessibility};
+
+fn main() -> Result<()> {
+    let sig = dotnet::sig;
+    let module = dotnet::new("Example");
+    let limits = dotnet::static_class(module, "Example", "Limits");
+    module.add_type(limits);
+
+    // const int Max = 100;  const string Name = "limits";
+    let max = limits.add_field("Max", sig::int32());
+    max.set_constant(Some(Constant::new(ConstantValue::I4(100))));
+    let name = limits.add_field("Name", sig::string());
+    name.set_constant(Some(Constant::new(ConstantValue::String("limits"))));
+
+    // static int Clamp(int value, object fallback = null)
+    let body = { let e = dotnet::il::emitter(); e.ldarg(0); e.ret(); e.finish() };
+    let clamp = limits.add_method(dotnet::public_static_method(
+        "Clamp", sig::method_static(sig::int32(), [sig::int32(), sig::object()]), body));
+    clamp.add_param(2, "fallback").set_constant(Some(Constant::null()));
+
+    // Narrow what other assemblies may use.
+    clamp.set_accessibility(MemberAccessibility::Assembly);
+    name.set_accessibility(MemberAccessibility::Private);
+    limits.set_accessibility(MemberAccessibility::Assembly)?;
+    io::println("a top-level type cannot be private: {}", limits.set_accessibility(MemberAccessibility::Private).is_err());
+
+    let back = dotnet::parse(module.write()?)?.find_type("Example.Limits").unwrap();
+    io::println("{} is {}", back.full_name(), back.accessibility());
+    for field in back.fields() {
+        let raw = field.raw_constant().unwrap();
+        io::println("{} {} = {} ({}, {} bytes)", field.accessibility(), field.name(), field.constant().unwrap(), raw.element_type, raw.value.len());
+    }
+    let clamp = back.find_method("Clamp").unwrap();
+    io::println("{} {}: fallback defaults to {}", clamp.accessibility(), clamp.name(), clamp.parameters()[0].constant().unwrap());
+
+    // Clearing a constant clears the flag that says there is one.
+    max.set_constant(None);
+    io::println("Max still constant: {}", max.constant().is_some());
+    Ok(())
+}

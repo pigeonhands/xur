@@ -180,3 +180,84 @@ fn every_definition_reads_its_custom_attributes() {
     );
     assert_eq!(printed, "0 0 0\nfalse false false false false false\n");
 }
+
+#[test]
+fn a_constant_is_built_set_read_back_and_cleared() {
+    let printed = with_widget(
+        r#"    let limit = widget.add_field("Limit", sig::int32());
+    io::println("{} {}", limit.constant(), dotnet::field_flags_names(limit.flags()).contains("HasDefault"));
+    limit.set_constant(Some(dotnet::Constant::new(dotnet::ConstantValue::I4(100))));
+    io::println("{} {}", limit.constant(), dotnet::field_flags_names(limit.flags()).contains("HasDefault"));
+    let raw = limit.raw_constant().unwrap();
+    io::println("{} {} {} {}", raw.element_type, raw.value, raw.as_i64(), raw.as_string());
+
+    let title = widget.add_field("Title", sig::string());
+    title.set_constant(Some(dotnet::ConstantValue::String("héllo").encode()));
+    let value = dotnet::ConstantValue::U8(7);
+    let step = get.add_param(1, "step");
+    step.set_constant(Some(dotnet::Constant::null()));
+    property.set_constant(Some(dotnet::Constant::char("x").unwrap()));
+
+    let back = dotnet::parse(module.write()?)?.find_type("App.Widget").unwrap();
+    io::println("{} {}", back.find_field("Limit").unwrap().constant(), back.find_field("Title").unwrap().constant());
+    let read = back.find_field("Title").unwrap().raw_constant().unwrap();
+    io::println("{} {} {}", read.as_string(), read.utf16_units(), read.decode());
+    io::println("{} {}", back.find_method("Get").unwrap().parameters()[0].constant(), back.properties()[0].constant());
+    io::println("{} {}", back.find_field("Limit").unwrap().raw_constant().unwrap().utf16_units(), value.element_type());
+    io::println("{} {} {}", value.as_i64(), value.as_string(), value.encode().value);
+
+    // A string .NET allows and a script string cannot hold: an unpaired
+    // surrogate keeps its exact units.
+    let lone = dotnet::Constant::from_utf16([0x41, 0xd800]);
+    io::println("{} {}", lone.utf16_units(), lone.element_type);
+    io::println("{} {}", dotnet::Constant::char("😀"), dotnet::ConstantValue::char("A"));
+
+    limit.set_constant(None);
+    io::println("{} {} {}", limit.constant(), limit.raw_constant(), dotnet::field_flags_names(limit.flags()).contains("HasDefault"));"#,
+    );
+    assert_eq!(
+        printed,
+        "None false\nSome(ConstantValue::I4(100)) true\n\
+         ElementType::I4 b\"d\\x00\\x00\\x00\" Some(100) None\n\
+         Some(ConstantValue::I4(100)) Some(ConstantValue::String(\"héllo\"))\n\
+         Some(\"héllo\") Some([104, 233, 108, 108, 111]) Some(ConstantValue::String(\"héllo\"))\n\
+         Some(ConstantValue::Null) Some(ConstantValue::Char(120))\n\
+         None ElementType::U8\n\
+         Some(7) None b\"\\x07\\x00\\x00\\x00\\x00\\x00\\x00\\x00\"\n\
+         Some([65, 55296]) ElementType::String\n\
+         None Some(ConstantValue::Char(65))\n\
+         None None false\n"
+    );
+}
+
+#[test]
+fn accessibility_is_set_on_methods_fields_and_types() {
+    let printed = with_widget(
+        r#"    io::println("{} {} {}", get.accessibility(), count.accessibility(), widget.accessibility());
+    get.set_accessibility(dotnet::MemberAccessibility::Assembly);
+    count.set_accessibility(dotnet::MemberAccessibility::Family);
+    io::println("{} {} {}", get.accessibility(), get.is_static(), count.accessibility());
+
+    // A top-level type is public or internal; only a nested one is private.
+    io::println("{}", widget.set_accessibility(dotnet::MemberAccessibility::Private).is_err());
+    widget.set_accessibility(dotnet::MemberAccessibility::Assembly)?;
+    let part = dotnet::class(module, "", "Part");
+    widget.add_nested_type(part);
+    part.set_flags(dotnet::type_attributes(["NestedPublic"])?);
+    part.set_accessibility(dotnet::MemberAccessibility::Private)?;
+    io::println("{} {}", widget.accessibility(), part.accessibility());
+    io::println("{}", dotnet::type_attributes_names(part.flags()).contains("NestedPrivate"));
+
+    let back = dotnet::parse(module.write()?)?.find_type("App.Widget").unwrap();
+    io::println("{} {}", back.accessibility(), back.find_method("Get").unwrap().accessibility());
+    io::println("{} {}", back.find_field("count").unwrap().accessibility(), back.find_nested_type_path(["Part"]).unwrap().accessibility());"#,
+    );
+    assert_eq!(
+        printed,
+        "MemberAccessibility::Public MemberAccessibility::Public MemberAccessibility::Public\n\
+         MemberAccessibility::Assembly true MemberAccessibility::Family\n\
+         true\nMemberAccessibility::Assembly MemberAccessibility::Private\ntrue\n\
+         MemberAccessibility::Assembly MemberAccessibility::Assembly\n\
+         MemberAccessibility::Family MemberAccessibility::Private\n"
+    );
+}

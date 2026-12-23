@@ -278,15 +278,22 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
                 lock(&m.0).embedded_resource(&name)
             },
         )
-        // Removes the resource with this name; `true` when one was removed.
+        // Removes the first resource with this name; `true` when there was
+        // one.
         .named_method(
             "remove_resource",
             &["name"],
             |m: &DotnetModule, name: XurStr| -> bool {
-                let mut module = lock(&m.0);
-                let before = module.resources.len();
-                module.resources.retain(|r| r.get().name != *name);
-                module.resources.len() != before
+                lock(&m.0).remove_resource(&name).is_some()
+            },
+        )
+        // Removes this very resource, leaving any other of the same name;
+        // `true` when it was in the module.
+        .named_method(
+            "remove_resource_entry",
+            &["resource"],
+            |m: &DotnetModule, resource: DotnetResource| -> bool {
+                lock(&m.0).remove_resource_entry(&resource.0)
             },
         );
 }

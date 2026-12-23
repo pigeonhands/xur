@@ -857,9 +857,14 @@ The bytes of the embedded resource with this name;
 when there is no such resource or it is stored in another file.
 .TP
 .B remove_resource(name: str) -> bool
-Remove the resource with this name;
+Remove the first resource with this name;
 .B true
-when one was removed.
+when there was one.
+.TP
+.B remove_resource_entry(resource: ResourceEntry) -> bool
+Remove this very resource, leaving any other of the same name;
+.B true
+when it was in the module.
 .TP
 .B set_runtime_version(version: str)
 Set the metadata version string.
@@ -1187,6 +1192,20 @@ or a
 .B BaseTypeRef
 alike.
 .TP
+.B accessibility() -> MemberAccessibility
+The type's declared accessibility:
+.B Public
+or
+.B Assembly
+for a top\-level type, any of the six for a nested one.
+.TP
+.B set_accessibility(accessibility: MemberAccessibility) -> Result<(), str>
+Set it, keeping the type top\-level or nested as it is. An error for a
+top\-level type asked to be anything but
+.B Public
+or
+.BR Assembly .
+.TP
 .B add_nested_type(nested_type: TypeDefEntry) -> TypeDefEntry
 Nest a type in this one and return it.
 This type becomes its declaring type, and it the declaring type of the
@@ -1283,6 +1302,9 @@ or
 .B CompilerControlled
 .RB ( public ", " protected ", " "protected internal" ", " internal ,
 .BR "private protected" ", " private ).
+.TP
+.B set_accessibility(accessibility: MemberAccessibility)
+Set its declared accessibility, leaving its other attributes as they are.
 .TP
 .B is_accessible_from(referencing_type: TypeDefEntry) -> bool
 Whether code in
@@ -1906,7 +1928,20 @@ The field's compile\-time constant (a
 .B const
 or enum member), if it has one.
 .TP
+.B set_constant(constant: Option<Constant>)
+Set the constant, or clear it with
+.BR None ;
+the
+.B HasDefault
+flag follows. See
+.BR CONSTANTS .
+.TP
+.B raw_constant() -> Option<Constant>
+The constant as it is stored: its element type and bytes.
+.TP
 .B accessibility() -> MemberAccessibility
+.TQ
+.B set_accessibility(accessibility: MemberAccessibility)
 .TQ
 .B is_accessible_from(referencing_type: TypeDefEntry) -> bool
 As for a method.
@@ -1973,6 +2008,17 @@ accessor, if any.
 .TP
 .B constant() -> Option<ConstantValue>
 The property's default value, if it has one.
+.TP
+.B set_constant(constant: Option<Constant>)
+Set the constant, or clear it with
+.BR None ;
+the
+.B HasDefault
+flag follows. See
+.BR CONSTANTS .
+.TP
+.B raw_constant() -> Option<Constant>
+The constant as it is stored: its element type and bytes.
 .TP
 .B set_name(name: str)
 Rename the property.
@@ -2064,6 +2110,17 @@ Its parameter attributes (in, out, optional...); see
 .B constant() -> Option<ConstantValue>
 Its default value, if it has one.
 .TP
+.B set_constant(constant: Option<Constant>)
+Set the constant, or clear it with
+.BR None ;
+the
+.B HasDefault
+flag follows. See
+.BR CONSTANTS .
+.TP
+.B raw_constant() -> Option<Constant>
+The constant as it is stored: its element type and bytes.
+.TP
 .B set_name(name: str)
 Rename the parameter.
 .TP
@@ -2079,6 +2136,73 @@ Set its parameter attributes; see
 .B has_attribute(name: TypeName) -> bool
 The parameter's custom attributes, and whether one is of type
 .IR name .
+.SH CONSTANTS
+A
+.B Constant
+is a compile\-time constant as the metadata stores it: the fields
+.B element_type
+(an
+.BR sig::ElementType ;
+.B Class
+for a null reference) and
+.B value
+(the bytes, little\-endian; UTF\-16 for a string). A
+.B ConstantValue
+is the typed form:
+.BR Bool ", " Char ", " I1 ", " U1 ", " I2 ", " U2 ", " I4 ", " U4 ", " I8 ", " U8 ", " R4 ", " R8 ", " String
+(each holding its value) and
+.BR Null .
+.TP
+.B Constant::new(value: ConstantValue) -> Constant
+The constant holding
+.IR value .
+.TP
+.B Constant::null() -> Constant
+The null reference constant.
+.TP
+.B Constant::char(value: char) -> Option<Constant>
+A
+.B char
+constant from a one\-character string;
+.B None
+for a character one UTF\-16 unit cannot hold.
+.TP
+.B Constant::from_utf16(units: list<u16>) -> Constant
+A string constant from its exact UTF\-16 units, which may hold an unpaired
+surrogate that a script string cannot.
+.TP
+.B utf16_units() -> Option<list<u16>>
+The exact UTF\-16 units of a string constant;
+.B None
+for any other.
+.TP
+.B decode() -> Option<ConstantValue>
+The typed value;
+.B None
+when the element type has no constant form or the bytes are too few. An
+unpaired surrogate decodes as U+FFFD.
+.TP
+.B as_i64() -> Option<i64>
+.TQ
+.B as_string() -> Option<str>
+On a
+.B Constant
+or a
+.BR ConstantValue :
+an integer, boolean or character constant as an integer, and a string
+constant's text.
+.TP
+.B ConstantValue::char(value: char) -> Option<ConstantValue>
+The
+.B Char
+value of a one\-character string.
+.TP
+.B element_type() -> ElementType
+.TQ
+.B encode() -> Constant
+On a
+.BR ConstantValue :
+the element type a constant holding it has, and that constant.
 .SH GENERICPARAMENTRY METHODS
 A generic parameter of a type or method
 .RB ( T ),

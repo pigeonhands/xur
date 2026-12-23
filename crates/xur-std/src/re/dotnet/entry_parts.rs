@@ -26,7 +26,6 @@ use xur_runtime::registry::ModuleBuilder;
 use xur_runtime::{OneOf, OptionalArg, XurStr};
 
 use super::args::{TypeArg, TypeNameArg};
-use super::module::adopt_members;
 use super::type_edit::BaseType;
 use super::types::{
     DotnetEvent, DotnetField, DotnetGenericParam, DotnetMethodEntry, DotnetModuleRef, DotnetParam,
@@ -123,7 +122,8 @@ fn register_type_def(dotnet: &mut ModuleBuilder<'_>) {
             "add_nested_type",
             &["nested_type"],
             |t: &DotnetTypeDef, nested_type: DotnetTypeDef| -> DotnetTypeDef {
-                adopt_members(&nested_type.0, t.0.downgrade());
+                nested_type.0.get_mut().declaring_type = t.0.downgrade();
+                nested_type.0.adopt_members();
                 t.0.get_mut().nested_types.push(nested_type.0.clone());
                 nested_type
             },

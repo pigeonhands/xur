@@ -468,6 +468,7 @@ There are complete programs in [`example/`](example):
 | [`re/dotnet/dump.xur`](example/re/dotnet/dump.xur) | listing types and methods in a .NET assembly |
 | [`re/dotnet/wellknown.xur`](example/re/dotnet/wellknown.xur) | matching types against well-known system types |
 | [`re/dotnet/new.xur`](example/re/dotnet/new.xur) | creating a .NET assembly from scratch |
+| [`re/dotnet/constants.xur`](example/re/dotnet/constants.xur) | constants of fields, parameters and properties, and declared accessibility |
 | [`re/dotnet/il.xur`](example/re/dotnet/il.xur) | emitting IL bytecode for a .NET method |
 | [`re/dotnet/csharp.xur`](example/re/dotnet/csharp.xur) | generating C# source from a .NET assembly |
 | [`re/dotnet/runtime.xur`](example/re/dotnet/runtime.xur) | reading a .NET runtime header |
