@@ -31,15 +31,21 @@ pub(crate) struct ValueType {
     /// Write a xur value of this type to native memory, which has room for
     /// [`native`](Self::native)'s type; `false` if the value isn't one.
     pub(crate) write: fn(&dyn ConvertCx, &Value, *mut c_void) -> bool,
+    /// For an object of a managed runtime that must be prepared for a hook
+    /// passing one (the detour roots the object on the hooked function's own
+    /// thread): how the code that passes such objects enters a detour.
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    pub(crate) passed_by: Option<fn() -> super::EnteredFrom>,
 }
 
 /// A frontend's object: a reference in native code, a handle to the object
 /// in a script. The reference is rooted as it is read, on the hooked
 /// method's thread, and written back as the object's address of the moment.
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-fn object<O: ObjectValue>() -> ValueType {
+fn object<O: ObjectValue>(passed_by: fn() -> super::EnteredFrom) -> ValueType {
     ValueType {
         shape: O::SHAPE,
+        passed_by: Some(passed_by),
         native: || Type::Pointer,
         read: |cx, at| {
             // SAFETY: the caller's pointer holds a reference (its native
@@ -66,6 +72,8 @@ where
 {
     ValueType {
         shape: T::SHAPE,
+        #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+        passed_by: None,
         native: T::native_type,
         read: |cx, at| {
             // The caller's pointer holds a `T` (its native type is T's).
@@ -90,6 +98,8 @@ fn decimal() -> ValueType {
     use xur_std::decimal::XurDecimal;
     ValueType {
         shape: XurDecimal::SHAPE,
+        #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+        passed_by: None,
         native: || {
             Struct::builder()
                 .field(Type::U64)
@@ -125,6 +135,8 @@ pub(crate) fn il2cpp_object() -> &'static ValueType {
     use facet::Facet;
     static OBJECT: ValueType = ValueType {
         shape: XurUnityObject::SHAPE,
+        #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+        passed_by: None,
         native: || Type::Pointer,
         read: |cx, at| {
             // SAFETY: the caller's pointer holds a reference (its native
@@ -156,13 +168,17 @@ fn all() -> Vec<ValueType> {
     let mut types = Vec::new();
     #[cfg(feature = "hao-runtime")]
     {
-        types.push(object::<super::super::coreclr::ManagedObject>());
+        types.push(object::<super::super::coreclr::ManagedObject>(
+            super::super::coreclr::entered_from_a_method,
+        ));
     }
     #[cfg(all(feature = "hao-runtime", feature = "xur-decimal"))]
     types.push(decimal());
     #[cfg(feature = "mono")]
     {
-        types.push(object::<super::super::mono::MonoObject>());
+        types.push(object::<super::super::mono::MonoObject>(|| {
+            super::EnteredFrom::Native
+        }));
         types.push(plain::<super::super::mono::unity::Vector3>());
     }
     types

@@ -108,9 +108,6 @@ fn load(source: &str) -> Vm {
 }
 
 #[test]
-#[ignore = "std::stub::hooking enters every detour as native code and does not prepare the \
-            runtime for a hooked method's thread: rooting the object argument there ends the \
-            process (attempted to call a UnmanagedCallersOnly method from managed code)"]
 fn a_declared_hook_on_compiled_managed_code_gets_its_object_argument() {
     if hao_runtime::find_dotnet_root().is_none() {
         eprintln!("skipping: .NET is not installed");
@@ -136,7 +133,14 @@ fn main() -> fn() -> str {
     let text_of = ops("TextOf");
     // Compiled by a first call, then hooked at its code.
     ops("CallDetoured").call(1);
+    // The method's entry is a stub, which can lead to its code through
+    // further stubs: each is followed.
     let detoured = ops("Detoured").resolve_jit_body().unwrap();
+    let stubs = 0;
+    while !detoured.looks_jitted() && stubs < 8 {
+        detoured = detoured.resolve_jit_body().unwrap();
+        stubs += 1;
+    }
     let hook = hooking::create_as::<fn(coreclr::ManagedObject, i64) -> i64>(
         detoured.address(),
         |seen, x| {

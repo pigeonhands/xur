@@ -163,12 +163,21 @@ in a register or on the stack.
 .I R
 is any of these or
 .BR () ;
-BSome(v)R returns
+\fBSome(v)\fR returns
 .I v
 as an
 .IR R .
 The detour's parameters need no types of their own; any it declares must
 match the signature's, or creating the hook fails.
+.IP
+A signature that takes or returns a managed runtime's object
+.RB ( coreclr::ManagedObject ,
+.BR mono::MonoObject )
+is that of a method's compiled code. Creating the hook prepares the attached
+runtime for it, so the detour can hold each object it is passed, and keep it
+past the call. It fails with
+.B HookError::CreateFailed
+when no runtime is attached, or the runtime can't be prepared: attach first.
 .TP
 .B by_name_as::<fn(A, ..) -> R>(symbol: str, detour: fn(A, ..) -> Option<R>, conv: CallConv?) -> Result<Hook, HookError>
 .BR by_name() ,

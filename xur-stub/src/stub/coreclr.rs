@@ -108,13 +108,17 @@ impl MethodPointer for MethodPtr {
         self.method
     }
 
-    /// A CoreCLR method is JIT-compiled code that jumps to the detour in
-    /// cooperative mode.
     fn entered_from() -> native_hook::EnteredFrom {
-        match RUNTIME.get().map(hao_runtime::Runtime::backend) {
-            Some(hao_runtime::Backend::CoreClr) => native_hook::EnteredFrom::CoreClrManaged,
-            Some(hao_runtime::Backend::Mono) | None => native_hook::EnteredFrom::Native,
-        }
+        entered_from_a_method()
+    }
+}
+
+/// How a method of the attached runtime enters a hook's detour: a CoreCLR
+/// method is JIT-compiled code that jumps to the detour in cooperative mode.
+pub(crate) fn entered_from_a_method() -> native_hook::EnteredFrom {
+    match RUNTIME.get().map(hao_runtime::Runtime::backend) {
+        Some(hao_runtime::Backend::CoreClr) => native_hook::EnteredFrom::CoreClrManaged,
+        Some(hao_runtime::Backend::Mono) | None => native_hook::EnteredFrom::Native,
     }
 }
 

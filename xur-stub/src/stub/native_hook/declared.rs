@@ -469,6 +469,45 @@ impl DeclaredHook {
         self
     }
 
+    /// Prepares the managed runtime for this hook, if it passes the
+    /// runtime's objects: its detour roots each one on the hooked function's
+    /// own thread, through helpers that can only be made ready off that
+    /// thread, so they are made ready now. A function that takes such an
+    /// object is that runtime's code, and the detour is entered as from it.
+    /// Fails if the runtime can't be prepared.
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    fn prepare_for_objects(&mut self) -> Result<(), String> {
+        let returned = match &self.ret {
+            Returned::Declared(ret) => Some(ret),
+            Returned::SaidByCallback(said) => said.as_ref(),
+        };
+        let passed_by =
+            self.params
+                .iter()
+                .chain(returned)
+                .find_map(|param| match param.conversion {
+                    Conversion::Value(value_type) => value_type.passed_by,
+                    Conversion::Unit
+                    | Conversion::Int
+                    | Conversion::Bool
+                    | Conversion::Float
+                    | Conversion::Pointer
+                    | Conversion::Opaque => None,
+                    #[cfg(feature = "il2cpp-runtime")]
+                    Conversion::Bytes => None,
+                });
+        let Some(passed_by) = passed_by else {
+            return Ok(());
+        };
+        crate::stub::managed::warm_try_call().map_err(|error| {
+            format!("the runtime can't be prepared for a hook that passes its objects: {error}")
+        })?;
+        if self.entered_from == EnteredFrom::Native {
+            self.entered_from = passed_by();
+        }
+        Ok(())
+    }
+
     /// The native signature of the hooked function, returning `ret`.
     pub(super) fn signature(&self, ret: &Param) -> Result<Signature, String> {
         Signature::builder()
@@ -606,8 +645,11 @@ impl std::ops::DerefMut for InstalledHook {
 /// applied, and kept alive (or leaked, to keep it for good).
 pub(crate) fn install(
     target: DeclaredTarget<'_>,
-    hook: DeclaredHook,
+    #[cfg_attr(not(any(feature = "hao-runtime", feature = "mono")), allow(unused_mut))]
+    mut hook: DeclaredHook,
 ) -> Result<InstalledHook, String> {
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    hook.prepare_for_objects()?;
     let builder = match target {
         DeclaredTarget::Address(address) => hooking::HookBuilder::at(super::code_address(address)?),
         DeclaredTarget::Symbol { module, symbol } => hooking::HookBuilder::symbol(module, symbol),
