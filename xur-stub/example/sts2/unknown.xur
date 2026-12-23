@@ -1,0 +1,312 @@
+// What a "?" room of the StS2 map turns into: the game's own roll, worked out
+// ahead of time.
+//
+// The game decides on entering the room (`UnknownMapPointOdds.Roll`):
+//   1. It takes the next number in [0, 1) from the run's `UnknownMapPoint`
+//      generator. Only this roll draws from it, so the n-th "?" entered always
+//      gets the n-th number, whatever happens in between.
+//   2. It adds up the odds of a fight, an elite, a treasure and a shop, in that
+//      order; the first total that reaches the number is what the room is. If
+//      none does, it is an event.
+//   3. The kind that came up goes back to its base odds. The others that could
+//      have come up grow by theirs.
+// The odds are 32-bit floats in the game, and are here too: the totals have to
+// round the same way.
+//
+// `UnknownReader` reads the odds and the generator's state from the live run.
+// The later numbers are computed from a copy of that state, so the game's own
+// generator is never advanced. The rest of the file is plain arithmetic.
+
+use std::stub::coreclr;
+
+const ASSEMBLY = "sts2";
+const RUN_STATE = "MegaCrit.Sts2.Core.Runs.RunState";
+const RUN_RNG_SET = "MegaCrit.Sts2.Core.Runs.RunRngSet";
+const RUN_ODDS_SET = "MegaCrit.Sts2.Core.Odds.RunOddsSet";
+const UNKNOWN_ODDS = "MegaCrit.Sts2.Core.Odds.UnknownMapPointOdds";
+const HISTORY_ENTRY = "MegaCrit.Sts2.Core.Runs.History.MapPointHistoryEntry";
+const PLAYER = "MegaCrit.Sts2.Core.Entities.Players.Player";
+const CARD_PILE = "MegaCrit.Sts2.Core.Entities.Cards.CardPile";
+const ABSTRACT_MODEL = "MegaCrit.Sts2.Core.Models.AbstractModel";
+const MODEL_ID = "MegaCrit.Sts2.Core.Models.ModelId";
+const GOLDEN_COMPASS = "MegaCrit.Sts2.Core.Models.Relics.GoldenCompass";
+const DOWSING = "MegaCrit.Sts2.Core.Models.Cards.Dowsing";
+const RNG = "MegaCrit.Sts2.Core.Random.Rng";
+const MEGA_RANDOM = "MegaCrit.Sts2.Core.Random.MegaRandom";
+
+// RoomType values (MegaCrit.Sts2.Core.Rooms.RoomType).
+pub const ROOM_FIGHT = 1;
+pub const ROOM_ELITE = 2;
+pub const ROOM_TREASURE = 4;
+pub const ROOM_SHOP = 5;
+pub const ROOM_EVENT = 6;
+
+// The act in which holding a Lantern Key makes every "?" an event.
+const LANTERN_KEY_ACT = 2;
+// The Dowsing card rules out a combat in the "?" entered after this many.
+const DOWSING_ROOMS = 3;
+// How many numbers are computed ahead: more than an act has rows.
+const NUMBERS_AHEAD = 24;
+
+// The chance of each kind of room. A negative one never comes up.
+pub struct Odds {
+    fight: f32
+    elite: f32
+    treasure: f32
+    shop: f32
+}
+
+// Everything the coming rolls depend on.
+pub struct Rolls {
+    // The generator's next numbers, one per "?" entered.
+    numbers: [f32]
+    odds: Odds
+    base: Odds
+    // Every "?" is an event (Golden Compass, Lantern Key).
+    events_only: bool
+    // No "?" is a fight or an elite (Juzu Bracelet).
+    no_combat: bool
+    // How many "?" rooms were entered with a Dowsing card in the deck, or None
+    // without one.
+    dowsing_entered: Option<i64>
+    // The room the player is in is, or had, a shop.
+    after_shop: bool
+}
+
+// What one roll gives, and the odds it leaves behind.
+pub struct Outcome {
+    room_type: i64
+    odds: Odds
+}
+
+impl Rolls {
+    // Rolls the "?" entered after `passed` others, at `odds`. `shop_allowed` is
+    // false right after a shop, and when every room after this one is a shop.
+    // None past the last number computed.
+    pub fn roll(self, passed: i64, odds: Odds, shop_allowed: bool) -> Option<Outcome> {
+        if passed >= self.numbers.len() { return None; }
+        if self.events_only {
+            return Some(Outcome { room_type: ROOM_EVENT, odds: odds });
+        }
+        let number = self.numbers[passed];
+        let dowsed = match self.dowsing_entered {
+            Some(entered) => entered + passed == DOWSING_ROOMS,
+            None => false,
+        };
+        let combat = !self.no_combat && !dowsed;
+        let kinds = [ROOM_FIGHT, ROOM_ELITE, ROOM_TREASURE, ROOM_SHOP];
+        let allowed = [combat, combat, true, shop_allowed];
+        let chances = [odds.fight, odds.elite, odds.treasure, odds.shop];
+
+        let room_type = ROOM_EVENT;
+        let total: f32 = 0.0;
+        for i in 0..kinds.len() {
+            if !allowed[i] || chances[i] < 0.0 { continue; }
+            total = total + chances[i];
+            if number <= total {
+                room_type = kinds[i];
+                break;
+            }
+        }
+
+        // The Deadly Events modifier is what gives elites a chance; with it the
+        // odds of a treasure grow twice as fast.
+        let base = self.base;
+        let treasure_growth = if base.elite > 0.0 { base.treasure + base.treasure } else { base.treasure };
+        Some(Outcome {
+            room_type: room_type,
+            odds: Odds {
+                fight: after_roll(odds.fight, base.fight, base.fight, room_type == ROOM_FIGHT, combat),
+                elite: after_roll(odds.elite, base.elite, base.elite, room_type == ROOM_ELITE, combat),
+                treasure: after_roll(odds.treasure, base.treasure, treasure_growth, room_type == ROOM_TREASURE, true),
+                shop: after_roll(odds.shop, base.shop, base.shop, room_type == ROOM_SHOP, shop_allowed),
+            },
+        })
+    }
+}
+
+// One kind's odds after a roll.
+fn after_roll(chance: f32, base: f32, growth: f32, came_up: bool, allowed: bool) -> f32 {
+    if came_up { return base; }
+    if allowed { chance + growth } else { chance }
+}
+
+// For when the run's can't be read: no roll gives anything.
+pub fn no_rolls() -> Rolls {
+    let never = Odds { fight: -1.0, elite: -1.0, treasure: -1.0, shop: -1.0 };
+    Rolls {
+        numbers: [], odds: never, base: never,
+        events_only: false, no_combat: false, dowsing_entered: None, after_shop: false,
+    }
+}
+
+// The next `count` numbers of a xoshiro256** generator in state `s0`..`s3`,
+// each in [0, 1), rounded to 32 bits as the game takes them.
+pub fn next_numbers(s0: i64, s1: i64, s2: i64, s3: i64, count: i64) -> [f32] {
+    let numbers = [];
+    for i in 0..count {
+        let number: f32 = next_unit(s1);
+        numbers.push(number);
+        let shifted = s1 << 17;
+        s2 = s2 ^ s0;
+        s3 = s3 ^ s1;
+        s1 = s1 ^ s2;
+        s0 = s0 ^ s3;
+        s2 = s2 ^ shifted;
+        s3 = (s3 << 45) | ((s3 >> 19) & 0x1fffffffffff);
+    }
+    numbers
+}
+
+// The next output of a xoshiro256** generator as a number in [0, 1), from its
+// `s1` state word: rotl(s1 * 5, 7) * 9, its top 53 bits scaled down. The
+// multiplications wrap, as 64-bit integer arithmetic does.
+pub fn next_unit(s1: i64) -> f64 {
+    let scrambled = s1 * 5;
+    let rotated = (scrambled << 7) | ((scrambled >> 57) & 0x7f);
+    let output = rotated * 9;
+    let top = (output >> 11) & 0x1fffffffffffff;
+    top.to_float() / 9007199254740992.0
+}
+
+// Reads `Rolls` from a live run.
+pub struct UnknownReader {
+    get_rng: coreclr::MethodPtr
+    get_unknown_rng: coreclr::MethodPtr
+    get_odds: coreclr::MethodPtr
+    get_unknown_odds: coreclr::MethodPtr
+    get_act_index: coreclr::MethodPtr
+    get_history_entry: coreclr::MethodPtr
+    has_room_of_type: coreclr::MethodPtr
+    get_players: coreclr::MethodPtr
+    get_relics: coreclr::MethodPtr
+    get_deck: coreclr::MethodPtr
+    get_cards: coreclr::MethodPtr
+    get_id: coreclr::MethodPtr
+    get_entry: coreclr::MethodPtr
+    rng_random: i64
+    random_state: [i64]
+    current_odds: i64
+    base_odds: i64
+    golden_path_act: i64
+    dowsing_rooms: i64
+}
+
+impl UnknownReader {
+    pub fn init(rt: coreclr::Runtime) -> Result<UnknownReader> {
+        Ok(UnknownReader {
+            get_rng: rt.method(ASSEMBLY, RUN_STATE, "get_Rng")?,
+            get_unknown_rng: rt.method(ASSEMBLY, RUN_RNG_SET, "get_UnknownMapPoint")?,
+            get_odds: rt.method(ASSEMBLY, RUN_STATE, "get_Odds")?,
+            get_unknown_odds: rt.method(ASSEMBLY, RUN_ODDS_SET, "get_UnknownMapPoint")?,
+            get_act_index: rt.method(ASSEMBLY, RUN_STATE, "get_CurrentActIndex")?,
+            get_history_entry: rt.method(ASSEMBLY, RUN_STATE, "get_CurrentMapPointHistoryEntry")?,
+            has_room_of_type: rt.method(ASSEMBLY, HISTORY_ENTRY, "HasRoomOfType")?,
+            get_players: rt.method(ASSEMBLY, RUN_STATE, "get_Players")?,
+            get_relics: rt.method(ASSEMBLY, PLAYER, "get_Relics")?,
+            get_deck: rt.method(ASSEMBLY, PLAYER, "get_Deck")?,
+            get_cards: rt.method(ASSEMBLY, CARD_PILE, "get_Cards")?,
+            get_id: rt.method(ASSEMBLY, ABSTRACT_MODEL, "get_Id")?,
+            get_entry: rt.method(ASSEMBLY, MODEL_ID, "get_Entry")?,
+            rng_random: rt.field_offset(ASSEMBLY, RNG, "_random")?,
+            random_state: [
+                rt.field_offset(ASSEMBLY, MEGA_RANDOM, "_s0")?,
+                rt.field_offset(ASSEMBLY, MEGA_RANDOM, "_s1")?,
+                rt.field_offset(ASSEMBLY, MEGA_RANDOM, "_s2")?,
+                rt.field_offset(ASSEMBLY, MEGA_RANDOM, "_s3")?,
+            ],
+            current_odds: rt.field_offset(ASSEMBLY, UNKNOWN_ODDS, "_nonEventOdds")?,
+            base_odds: rt.field_offset(ASSEMBLY, UNKNOWN_ODDS, "_baseOdds")?,
+            golden_path_act: rt.field_offset(ASSEMBLY, GOLDEN_COMPASS, "_goldenPathAct")?,
+            dowsing_rooms: rt.field_offset(ASSEMBLY, DOWSING, "_roomsEntered")?,
+        })
+    }
+
+    // What the next "?" rooms of the run `state` (a RunState) roll with. Game
+    // thread only: the getters run managed code.
+    pub fn read(self, state: coreclr::ManagedObject) -> Result<Rolls> {
+        let generator = self.get_unknown_rng.call_ptr(self.get_rng.call_ptr(state));
+        let random = generator.deref(self.rng_random);
+        let words = self.random_state;
+        let odds = self.get_unknown_odds.call_ptr(self.get_odds.call_ptr(state));
+
+        let events_only = false;
+        let no_combat = false;
+        let dowsing_entered: Option<i64> = None;
+        let act = self.get_act_index.call(state);
+        // The game asks every player's relics and deck.
+        for player in list_items(self.get_players.call_ptr(state))? {
+            for relic in list_items(self.get_relics.call_ptr(player))? {
+                match self.entry_of(relic)? {
+                    "JUZU_BRACELET" => { no_combat = true; }
+                    "GOLDEN_COMPASS" => {
+                        if relic.read_i32(self.golden_path_act)? == act { events_only = true; }
+                    }
+                    _ => {}
+                }
+            }
+            for card in list_items(self.get_cards.call_ptr(self.get_deck.call_ptr(player)))? {
+                match self.entry_of(card)? {
+                    "LANTERN_KEY" => { if act == LANTERN_KEY_ACT { events_only = true; } }
+                    "DOWSING" => { dowsing_entered = Some(card.read_i32(self.dowsing_rooms)?); }
+                    _ => {}
+                }
+            }
+        }
+        let entry = self.get_history_entry.call_ptr(state);
+        Ok(Rolls {
+            numbers: next_numbers(
+                random.read_i64(words[0])?, random.read_i64(words[1])?,
+                random.read_i64(words[2])?, random.read_i64(words[3])?,
+                NUMBERS_AHEAD,
+            ),
+            odds: read_odds(odds.deref(self.current_odds))?,
+            base: read_odds(odds.deref(self.base_odds))?,
+            events_only: events_only,
+            no_combat: no_combat,
+            dowsing_entered: dowsing_entered,
+            // A bool comes back in the low byte of the result register.
+            after_shop: !entry.is_null() && self.has_room_of_type.call(entry, ROOM_SHOP) & 0xff != 0,
+        })
+    }
+
+    // A model's `ModelId.Entry` ("JUZU_BRACELET").
+    fn entry_of(self, model: coreclr::ManagedObject) -> Result<str> {
+        Ok(self.get_entry.call_ptr(self.get_id.call_ptr(model)).read_string()?)
+    }
+}
+
+// The items of a List<T> of objects.
+fn list_items(list: coreclr::ManagedObject) -> Result<[coreclr::ManagedObject]> {
+    let found = [];
+    if list.is_null() { return Ok(found); }
+    let items = list.deref(8);
+    for i in 0..list.read_i32(16)? {
+        found.push(items.deref(16 + i * 8));
+    }
+    Ok(found)
+}
+
+// The odds in a Dictionary<RoomType, float>. Its entries array is at offset 16;
+// each entry is a hash code, a link, the key and the value, 4 bytes each, after
+// the array's 16-byte header.
+fn read_odds(dictionary: coreclr::ManagedObject) -> Result<Odds> {
+    let entries = dictionary.deref(16);
+    let never: f32 = -1.0;
+    let fight = never;
+    let elite = never;
+    let treasure = never;
+    let shop = never;
+    for i in 0..entries.read_i32(8)? {
+        let entry = 16 + i * 16;
+        let chance = entries.read_bytes(entry + 12, 4)?.read_f32_le(0);
+        match entries.read_i32(entry + 8)? {
+            ROOM_FIGHT => { fight = chance; }
+            ROOM_ELITE => { elite = chance; }
+            ROOM_TREASURE => { treasure = chance; }
+            ROOM_SHOP => { shop = chance; }
+            _ => {}
+        }
+    }
+    Ok(Odds { fight: fight, elite: elite, treasure: treasure, shop: shop })
+}

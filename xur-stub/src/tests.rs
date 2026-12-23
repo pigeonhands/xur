@@ -476,6 +476,11 @@ fn overlay_examples_compile() {
             "sts2/forecast.xur",
             include_str!("../example/sts2/forecast.xur"),
         ),
+        ("sts2/ahead.xur", include_str!("../example/sts2/ahead.xur")),
+        (
+            "sts2/unknown.xur",
+            include_str!("../example/sts2/unknown.xur"),
+        ),
     ]);
     compile(
         "overlay_draw.xur",
@@ -491,3 +496,6 @@ fn overlay_examples_compile() {
         include_str!("../example/godot_scene.xur"),
     );
 }
+
+#[cfg(feature = "core")]
+mod sts2_map;

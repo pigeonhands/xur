@@ -1,0 +1,187 @@
+// Runs the StS2 trainer's map forecast on made-up maps and random states, and
+// returns what it gives, one line per case. See sts2_map.rs for what each line
+// has to be.
+
+use ::unknown;
+use ::ahead;
+use std::fmt;
+
+fn odds(fight: f32, elite: f32, treasure: f32, shop: f32) -> unknown::Odds {
+    unknown::Odds { fight: fight, elite: elite, treasure: treasure, shop: shop }
+}
+
+// The generator the game makes from seed 1, 12345 or 0xdeadbeefcafe.
+fn numbers(seed: i64) -> [f32] {
+    match seed {
+        0 => unknown::next_numbers(-7995527694508729151, -4689498862643123097, -534904783426661026, 8196980753821780235, 24),
+        1 => unknown::next_numbers(2454886589211414944, 3778200017661327597, 2205171434679333405, 3248800117070709450, 24),
+        _ => unknown::next_numbers(2465603422094829423, -1565383377963770774, -5669472766653509524, 1383342811325700652, 24),
+    }
+}
+
+fn rolls_of(numbers: [f32]) -> unknown::Rolls {
+    unknown::Rolls {
+        numbers: numbers,
+        odds: odds(0.1, -1.0, 0.02, 0.03),
+        base: odds(0.1, -1.0, 0.02, 0.03),
+        events_only: false,
+        no_combat: false,
+        dowsing_entered: None,
+        after_shop: false,
+    }
+}
+
+// 24 rolls in a row under one of the rules.
+fn sequence(rule: str, seed: i64) -> str {
+    let rolls = rolls_of(numbers(seed));
+    if rule == "juzu" { rolls.no_combat = true; }
+    if rule == "deadly" {
+        rolls.odds = odds(0.1, 0.1, 0.02, 0.03);
+        rolls.base = rolls.odds;
+        // Set before the run's first roll, the elite odds start at -1.
+        rolls.odds = odds(0.1, -1.0, 0.02, 0.03);
+    }
+    let now = rolls.odds;
+    let kinds = [];
+    for i in 0..24 {
+        let shop_allowed = rule != "shop blocked" || i % 2 != 0;
+        let outcome = rolls.roll(i, now, shop_allowed).unwrap();
+        now = outcome.odds;
+        kinds.push(fmt::format("{}", outcome.room_type));
+    }
+    fmt::format("{} {}: {}", rule, seed, kinds.join(" "))
+}
+
+fn room(point_type: i64, children: [i64]) -> ahead::Room {
+    ahead::Room { point_type: point_type, children: children }
+}
+
+fn show(name: str, rooms: map, start: [i64], rolls: unknown::Rolls, limit: i64) -> str {
+    let found = ahead::walk(rooms, start, rolls, limit);
+    let parts = [];
+    for id in 0..20 {
+        match found.get(id) {
+            Some(positions) => {
+                let each = [];
+                for position in positions {
+                    each.push(fmt::format("{}#{}", kind(position.room_type), position.index));
+                }
+                parts.push(fmt::format("{}={}", id, each.join("/")));
+            }
+            None => {}
+        }
+    }
+    fmt::format("{}: {}", name, parts.join(" "))
+}
+
+fn kind(room_type: i64) -> str {
+    match room_type {
+        1 => "fight",
+        2 => "elite",
+        4 => "chest",
+        5 => "shop",
+        6 => "event",
+        _ => "?",
+    }
+}
+
+// Numbers that make every "?" a fight, or an event.
+fn all_fights() -> unknown::Rolls { rolls_of([0.0, 0.0, 0.0, 0.0]) }
+fn all_events() -> unknown::Rolls { rolls_of([0.99, 0.99, 0.99, 0.99]) }
+
+// Seven rooms a row, each leading to up to three of the next, of mixed types:
+// denser than the game's maps.
+fn full_map() -> map {
+    let rooms = #{};
+    let types = [5, 1, 5, 4, 6, 1, 2, 5, 1, 5, 6];
+    for row in 0..15 {
+        for column in 0..7 {
+            let children = [];
+            if row < 14 {
+                for next in (column - 1)..(column + 2) {
+                    if next >= 0 && next < 7 { children.push((row + 1) * 7 + next); }
+                }
+            }
+            let point_type = if row == 8 { 3 } else { types[(row * 7 + column * 3) % 11] };
+            rooms.insert(row * 7 + column, room(point_type, children));
+        }
+    }
+    rooms
+}
+
+fn full(limit: i64) -> i64 {
+    ahead::walk(full_map(), [0, 1, 2, 3, 4, 5, 6], rolls_of(numbers(0)), limit).len()
+}
+
+fn main() -> str {
+    let lines = [];
+    for rule in ["plain", "shop blocked", "juzu", "deadly"] {
+        for seed in 0..3 { lines.push(sequence(rule, seed)); }
+    }
+
+    // fight, elite, fight, chest, fight, chest
+    let straight = #{};
+    straight.insert(0, room(5, [1]));
+    straight.insert(1, room(6, [2]));
+    straight.insert(2, room(5, [3]));
+    straight.insert(3, room(3, [4]));
+    straight.insert(4, room(5, [5]));
+    straight.insert(5, room(3, []));
+    lines.push(show("straight", straight, [0], all_events(), 3));
+    lines.push(show("limit", straight, [0], all_events(), 1));
+
+    // 0 fight -> 1 fight -> 3 fight; 0 -> 2 rest -> 3
+    let fork = #{};
+    fork.insert(0, room(5, [1, 2]));
+    fork.insert(1, room(5, [3]));
+    fork.insert(2, room(4, [3]));
+    fork.insert(3, room(5, []));
+    lines.push(show("fork", fork, [0], all_events(), 3));
+
+    // ? -> fight -> ? -> fight
+    let unknowns = #{};
+    unknowns.insert(0, room(1, [1]));
+    unknowns.insert(1, room(5, [2]));
+    unknowns.insert(2, room(1, [3]));
+    unknowns.insert(3, room(5, []));
+    lines.push(show("? are fights", unknowns, [0], all_fights(), 3));
+    lines.push(show("? are events", unknowns, [0], all_events(), 3));
+    let compass = all_fights();
+    compass.events_only = true;
+    lines.push(show("events only", unknowns, [0], compass, 3));
+
+    // ancient -> ?
+    let ancient = #{};
+    ancient.insert(0, room(8, [1]));
+    ancient.insert(1, room(1, []));
+    lines.push(show("ancient", ancient, [0], all_events(), 3));
+
+    // Dowsing rules a combat out of the third "?" after the first of them.
+    let row = #{};
+    for i in 0..4 { row.insert(i, room(1, if i < 3 { [i + 1] } else { [] })); }
+    let dowsing = all_fights();
+    dowsing.dowsing_entered = Some(1);
+    lines.push(show("dowsing", row, [0], dowsing, 4));
+
+    // 0.125 is past the fight and treasure odds together and within the shop's.
+    let shops = rolls_of([0.125, 0.125, 0.125, 0.125]);
+    let after_shop = #{};
+    after_shop.insert(0, room(1, [2]));
+    after_shop.insert(1, room(2, [2]));
+    after_shop.insert(2, room(1, []));
+    lines.push(show("shop", after_shop, [0], shops, 3));
+    lines.push(show("after a shop room", after_shop, [1], shops, 3));
+    shops.after_shop = true;
+    lines.push(show("in a shop now", after_shop, [0], shops, 3));
+    shops.after_shop = false;
+    let before_shops = #{};
+    before_shops.insert(0, room(1, [1, 2]));
+    before_shops.insert(1, room(2, []));
+    before_shops.insert(2, room(2, []));
+    lines.push(show("before shops", before_shops, [0], shops, 3));
+    lines.join("\n")
+}
+
+fn walk_full_map() -> i64 {
+    full(10)
+}

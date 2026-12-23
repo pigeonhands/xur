@@ -1,0 +1,186 @@
+// Which fights, elites, events and chests lie ahead on the StS2 map, room by
+// room.
+//
+// The run hands out fights, elites and events from one list each, in the order
+// the rooms are entered. So a room's content follows from how many of its kind
+// come before it, which can differ from path to path: a room can be the second
+// fight one way and the third another. `walk` follows every path from the rooms
+// the player can enter next and says, for each room on them, which entries it
+// can be.
+//
+// A "?" room is rolled on the way (see unknown.xur). It can turn out to be a
+// fight, which takes an entry from the same list as the fight rooms, so the
+// rooms after it depend on it as well.
+//
+// This file works on plain data only: rooms are named by a number, whatever the
+// caller chooses.
+
+use ::unknown;
+use std::fmt;
+
+// MapPointType values (MegaCrit.Sts2.Core.Map.MapPointType).
+pub const POINT_UNKNOWN = 1;
+pub const POINT_SHOP = 2;
+pub const POINT_TREASURE = 3;
+pub const POINT_REST_SITE = 4;
+pub const POINT_MONSTER = 5;
+pub const POINT_ELITE = 6;
+pub const POINT_BOSS = 7;
+pub const POINT_ANCIENT = 8;
+
+// One room of the map.
+pub struct Room {
+    // Its MapPointType.
+    point_type: i64
+    // The rooms its paths lead to.
+    children: [i64]
+}
+
+// What a room can be: its kind (a `unknown::ROOM_*` value), and how many of
+// that kind the player enters before it (0 is the next one).
+pub struct Position {
+    room_type: i64
+    index: i64
+}
+
+// A way of reaching a room: what was entered before it.
+struct Arrival {
+    room: i64
+    fights: i64
+    elites: i64
+    events: i64
+    chests: i64
+    unknowns: i64
+    after_shop: bool
+    odds: unknown::Odds
+}
+
+// The positions of each room ahead, by room, soonest first. `start` is the
+// rooms the player can enter next. On each path the first `limit` fights,
+// `limit` elites, `limit` "?" rooms and the first chest are given.
+pub fn walk(rooms: map, start: [i64], rolls: unknown::Rolls, limit: i64) -> map {
+    let found = #{};
+    let seen = #{};
+    let arrivals = [];
+    for room in start {
+        arrivals.push(Arrival {
+            room: room,
+            fights: 0, elites: 0, events: 0, chests: 0, unknowns: 0,
+            after_shop: rolls.after_shop,
+            odds: rolls.odds,
+        });
+    }
+    let at = 0;
+    while at < arrivals.len() {
+        let here: Arrival = arrivals[at];
+        at = at + 1;
+        // Paths that rejoin having met the same rooms go on as one.
+        let key = arrival_key(here);
+        if seen.contains_key(key) { continue; }
+        seen.insert(key, true);
+        let room: Room = match rooms.get(here.room) { Some(room) => room, None => { continue; } };
+
+        let fights = here.fights;
+        let elites = here.elites;
+        let events = here.events;
+        let chests = here.chests;
+        let unknowns = here.unknowns;
+        let odds = here.odds;
+
+        let point_type = room.point_type;
+        let room_type = 0;
+        let wanted = true;
+        if point_type == POINT_MONSTER {
+            room_type = unknown::ROOM_FIGHT;
+            wanted = fights < limit;
+        } else if point_type == POINT_ELITE {
+            room_type = unknown::ROOM_ELITE;
+            wanted = elites < limit;
+        } else if point_type == POINT_TREASURE {
+            room_type = unknown::ROOM_TREASURE;
+        } else if point_type == POINT_SHOP {
+            room_type = unknown::ROOM_SHOP;
+            wanted = false;
+        } else if point_type == POINT_ANCIENT {
+            // Counts as an event, though not one from the list.
+            room_type = unknown::ROOM_EVENT;
+            wanted = false;
+        } else if point_type == POINT_UNKNOWN {
+            let shop_allowed = !here.after_shop && !leads_only_to_shops(rooms, room);
+            match rolls.roll(unknowns, odds, shop_allowed) {
+                Some(outcome) => {
+                    room_type = outcome.room_type;
+                    odds = outcome.odds;
+                }
+                None => { continue; }
+            }
+            wanted = unknowns < limit;
+            unknowns = unknowns + 1;
+        }
+
+        let index = 0;
+        if room_type == unknown::ROOM_FIGHT {
+            index = fights;
+            fights = fights + 1;
+        } else if room_type == unknown::ROOM_ELITE {
+            index = elites;
+            elites = elites + 1;
+        } else if room_type == unknown::ROOM_EVENT {
+            index = events;
+            events = events + 1;
+        } else if room_type == unknown::ROOM_TREASURE {
+            index = chests;
+            chests = chests + 1;
+            // A second chest's relic depends on what is picked up before it.
+            if index > 0 && point_type == POINT_TREASURE { wanted = false; }
+        }
+        if wanted && room_type != 0 {
+            add_position(found, here.room, Position { room_type: room_type, index: index });
+        }
+
+        if fights >= limit && elites >= limit && unknowns >= limit && chests > 0 { continue; }
+        for child in room.children {
+            arrivals.push(Arrival {
+                room: child,
+                fights: fights, elites: elites, events: events, chests: chests, unknowns: unknowns,
+                after_shop: room_type == unknown::ROOM_SHOP,
+                odds: odds,
+            });
+        }
+    }
+    found
+}
+
+// Two arrivals with the same key have the same rooms ahead of them.
+fn arrival_key(here: Arrival) -> str {
+    let odds = here.odds;
+    fmt::format(
+        "{} {} {} {} {} {} {} {} {} {} {}",
+        here.room, here.fights, here.elites, here.events, here.chests, here.unknowns,
+        here.after_shop, odds.fight, odds.elite, odds.treasure, odds.shop,
+    )
+}
+
+// The game gives no shop in a "?" whose every next room is one.
+fn leads_only_to_shops(rooms: map, room: Room) -> bool {
+    for child in room.children {
+        match rooms.get(child) {
+            Some(next) => { if next.point_type != POINT_SHOP { return false; } }
+            None => { return false; }
+        }
+    }
+    room.children.len() > 0
+}
+
+// Adds `position` to the room's list, kept in order of `index` and without
+// repeats.
+fn add_position(found: map, room: i64, position: Position) {
+    let known = match found.get(room) { Some(list) => list, None => [] };
+    let place = 0;
+    for other in known {
+        if other.index == position.index && other.room_type == position.room_type { return; }
+        if other.index <= position.index { place = place + 1; }
+    }
+    known.insert(place, position);
+    found.insert(room, known);
+}
