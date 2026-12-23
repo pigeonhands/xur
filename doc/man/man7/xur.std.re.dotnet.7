@@ -2343,13 +2343,90 @@ The same for an instance method, which also takes
 The signature of a native function with the C calling convention, for an
 emitter's
 .BR calli .
+.TP
+.B class(ty: AnyType) -> TypeSigDef
+.TQ
+.B value_type(ty: AnyType) -> TypeSigDef
+A class/interface/delegate, or a struct/enum, named by a type definition
+.RB ( TypeDefEntry )
+or reference
+.RB ( BaseTypeRef ).
+.TP
+.B generic_inst(generic_type: AnyType, type_args: list<TypeSigDef>) -> TypeSigDef
+.TQ
+.B generic_value_type_inst(generic_type: AnyType, type_args: list<TypeSigDef>) -> TypeSigDef
+A generic instance,
+.IR generic_type < type_args ..>,
+as a class or as a value type;
+.I generic_type
+is the open generic type (e.g.\&
+.BR List`1 ).
+.TP
+.B array(elem: TypeSigDef, rank: u32, sizes: list<u32>, bounds: list<i32>) -> TypeSigDef
+A multi\-dimensional array,
+.IR elem [,],
+with
+.I rank
+dimensions and optional
+.I sizes
+and lower
+.I bounds
+(empty for the defaults).
+.TP
+.B var(number: u32) -> TypeSigDef
+.TQ
+.B mvar(number: u32) -> TypeSigDef
+A type generic parameter
+.RB ( !number )
+or a method generic parameter
+.RB ( !!number ).
+.TP
+.B fn_ptr(signature: MethodSigDef) -> TypeSigDef
+A function pointer,
+.BR "delegate*<...>" ,
+with its signature.
+.TP
+.B modreq(modifier: AnyType, elem: TypeSigDef) -> TypeSigDef
+.TQ
+.B modopt(modifier: AnyType, elem: TypeSigDef) -> TypeSigDef
+.I elem
+with a required or optional custom modifier, such as
+.B System.Runtime.CompilerServices.IsVolatile
+on a
+.B volatile
+field.
+.TP
+.B eq(a: TypeSigDef, b: TypeSigDef) -> bool
+Whether two type signatures describe the same type (also what
+.B ==
+does).
 .PP
 A
 .B TypeSigDef
 has
 .B is_void() -> bool
 (whether it is
-.BR System.Void ).
+.BR System.Void ),
+.B kind() -> TypeSigKind
+(which shape it is:
+.BR Primitive ,
+.BR Class ,
+.BR GenericInst ,
+.BR Array ,
+.BR Var ,
+.BR Modified ,
+...),
+.B element_type() -> Option<TypeSigDef>
+(what a pointer, reference, array or modifier wraps, or a generic instance's
+open type),
+.B generic_arguments() -> list<TypeSigDef>
+(a generic instance's arguments),
+.B type_ref() -> Option<BaseTypeRef>
+(the type a class, value type, generic instance or modifier names) and
+.B param_number() -> Option<i64>
+(a
+.BR var / mvar 's
+number).
 A
 .B MethodSigDef
 has
