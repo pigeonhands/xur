@@ -248,6 +248,34 @@ pub(super) fn register(vm: &mut ModuleBuilder<'_>) {
                 drop(spec);
                 m.clone()
             },
+        )
+        // The opcodes this machine refuses, in encoding order.
+        .method("disabled", |m: &Machine| -> Vec<OpCode> {
+            build(&m.spec(), Rc::new(RefCell::new(None)))
+                .disabled()
+                .collect()
+        })
+        // Whether this machine can run `body` without reaching a disabled
+        // opcode: a pre-flight that refuses untrusted input up front.
+        .named_method(
+            "can_run",
+            &["body"],
+            |m: &Machine, body: crate::re::dotnet::DotnetMethodBody| -> bool {
+                build(&m.spec(), Rc::new(RefCell::new(None)))
+                    .can_run(&body.0)
+                    .is_ok()
+            },
+        )
+        // The first opcode of `body` this machine refuses, or `none` when it
+        // can run the whole body.
+        .named_method(
+            "refused_opcode",
+            &["body"],
+            |m: &Machine, body: crate::re::dotnet::DotnetMethodBody| -> Option<OpCode> {
+                build(&m.spec(), Rc::new(RefCell::new(None)))
+                    .can_run(&body.0)
+                    .err()
+            },
         );
 
     vm.ty_named::<Op>("Op")

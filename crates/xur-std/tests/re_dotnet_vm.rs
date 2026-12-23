@@ -151,6 +151,31 @@ fn main() -> Result<()> {
     );
 }
 
+#[test]
+fn a_machine_reports_what_it_refuses_before_a_run() {
+    let printed = common::output(
+        r#"use std::io;
+use std::re::dotnet;
+use std::re::dotnet::{vm, OpCode};
+fn main() -> Result<()> {
+    let add = { let e = dotnet::il::emitter(); e.ldc_i4(2); e.ldc_i4(3); e.op(OpCode::Add); e.ret(); e.finish() };
+    let full = vm::machine();
+    io::println("{} {}", full.can_run(add), full.refused_opcode(add));
+    io::println("{}", full.disabled().len());
+    let no_add = vm::machine().disable(OpCode::Add);
+    io::println("{} {}", no_add.can_run(add), no_add.refused_opcode(add));
+    io::println("{}", no_add.disabled().contains(OpCode::Add));
+    let empty = vm::machine_empty();
+    io::println("{}", empty.can_run(add));
+    Ok(())
+}"#,
+    );
+    assert_eq!(
+        printed,
+        "true None\n0\nfalse Some(OpCode::Add)\ntrue\nfalse\n"
+    );
+}
+
 /// Runs `2 + 3` under `options` (a script expression) and prints the result.
 fn add_under(options: &str) -> String {
     common::output(&format!(
