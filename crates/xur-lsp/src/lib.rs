@@ -4,6 +4,19 @@
 //! each is analysed in. Analysis runs off the async threads, a short pause
 //! after the last edit; a request waits for the analysis of the text it
 //! was sent against, so its positions mean what the editor meant.
+//!
+//! [`run`] serves one client over stdin and stdout, which is all the
+//! `xur-lsp` binary does:
+//!
+//! ```no_run
+//! fn main() -> anyhow::Result<()> {
+//!     xur_lsp::run()
+//! }
+//! ```
+//!
+//! The modules a script may use are read from the same registry the
+//! interpreter runs with: `xur-std`'s and, with the `stub` feature, the
+//! `std::stub` modules of `xur-stub`.
 
 mod completion;
 mod diagnostics;
@@ -31,10 +44,16 @@ use goto::definition_at;
 use state::AnalysisState;
 use workspace::Workspace;
 
+/// Compiles the examples of the README as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;
+
 /// How long after an edit its analysis starts, unless another edit or a
 /// request comes first: typing a word is one analysis, not one per key.
 const EDIT_PAUSE: Duration = Duration::from_millis(150);
 
+/// Serves one client over stdin and stdout, until it disconnects.
 pub fn run() -> anyhow::Result<()> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()

@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Language server for the Xur language"
+readme = "README.md"
 
 [lib]
 name = "xur_lsp"

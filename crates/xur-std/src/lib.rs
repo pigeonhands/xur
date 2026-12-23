@@ -3,6 +3,46 @@
 //! It is registered like any other native module, so embedders can run
 //! programs with a different standard library, or register more modules
 //! alongside it. Each submodule registers itself.
+//!
+//! [`registry`] is a registry with `std` in it, and [`register`] adds `std` to
+//! one of the host's. [`PRELUDE`] is the part written in Xur (`Option`,
+//! `Result` and their methods), which a program is loaded with. Modules that
+//! need the operating system or a large dependency are behind cargo features;
+//! [`module_feature`] says which one a module needs.
+//!
+//! # Running a program with `std`
+//!
+//! ```
+//! use std::path::Path;
+//! use std::sync::Arc;
+//!
+//! use xur_resolve::Program;
+//! use xur_runtime::Value;
+//! use xur_span::MemoryFileLoader;
+//! use xur_vm::{Vm, VmOptions};
+//!
+//! let source = r#"
+//!     use std::math;
+//!     fn main() -> f64 { math::sqrt(geo::area(3.0, 12.0)) }"#;
+//!
+//! // `std`, and a module of the host's own beside it.
+//! let registry = xur_std::registry();
+//! registry
+//!     .module("geo")
+//!     .function("area", |width: f64, height: f64| width * height);
+//! let registry = Arc::new(registry);
+//!
+//! let (program, diagnostics) = Program::load(
+//!     Path::new("main.xur"),
+//!     Box::new(MemoryFileLoader::new([("main.xur", source)])),
+//!     Box::new(Arc::clone(&registry)),
+//!     Some(xur_std::PRELUDE),
+//! )
+//! .unwrap();
+//! assert!(diagnostics.is_empty());
+//! let vm = Vm::with_options(program, registry, VmOptions::default()).unwrap();
+//! assert_eq!(vm.run_main().unwrap(), Value::float(6.0));
+//! ```
 
 mod any;
 mod assert;
@@ -68,6 +108,11 @@ mod xur;
 
 pub use features::module_feature;
 pub use xur::{set_argv, set_invoked_by};
+
+/// Compiles the examples of the README as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;
 
 include!(concat!(env!("OUT_DIR"), "/prelude.rs"));
 
