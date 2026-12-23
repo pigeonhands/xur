@@ -2,12 +2,36 @@
 //! single `xur` crate and reach each member under a short name:
 //!
 //! ```
-//! use xur::{ast, parser, resolve, runtime, std as xur_std, vm};
+//! use std::path::Path;
+//! use std::sync::Arc;
+//!
+//! use xur::resolve::Program;
+//! use xur::runtime::Value;
+//! use xur::span::MemoryFileLoader;
+//! use xur::vm::{Vm, VmOptions};
+//!
+//! let source = "fn main() -> i64 { [1, 2, 3].map(|n| n * n).sum() }";
+//! let registry = Arc::new(xur::std::registry());
+//! let (program, diagnostics) = Program::load(
+//!     Path::new("main.xur"),
+//!     Box::new(MemoryFileLoader::new([("main.xur", source)])),
+//!     Box::new(Arc::clone(&registry)),
+//!     Some(xur::std::PRELUDE),
+//! )
+//! .unwrap();
+//! assert!(diagnostics.is_empty());
+//! let vm = Vm::with_options(program, registry, VmOptions::default()).unwrap();
+//! assert_eq!(vm.run_main().unwrap(), Value::int(14));
 //! ```
 //!
 //! Each member is behind a feature of the same name (`ast`, `std`, `vm`, …);
 //! the `cli` feature (on by default) enables them all plus the command-line
 //! binary. xur-std's own features pass through (`re-dotnet`, `gui`, `json`, …).
+
+/// Compiles the examples of the README as tests.
+#[cfg(all(doctest, feature = "cli"))]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;
 
 #[cfg(feature = "ast")]
 pub use xur_ast as ast;

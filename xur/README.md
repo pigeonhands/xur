@@ -1,5 +1,9 @@
 # xur
 
+[![crates.io](https://img.shields.io/crates/v/xur)](https://crates.io/crates/xur)
+[![docs.rs](https://img.shields.io/docsrs/xur)](https://docs.rs/xur)
+[![license](https://img.shields.io/crates/l/xur)](https://github.com/pigeonhands/xur/blob/master/LICENSE-MIT)
+
 The [Xur](https://github.com/pigeonhands/xur) programming language: a small
 scripting language for reverse engineering and binary tooling, with an
 interpreter and a `std` library covering processes, PE/ELF images, x86, and
@@ -18,12 +22,13 @@ xur run script.xur
 
 | Command | Does |
 | --- | --- |
-| `xur run [--no-trace] [--checked [--strict]] [--entry <fn>] [file] [args...]` | Runs a program's `main` (or the function named by `--entry`). `file` is a `.xur` file, a directory (its `main.xur`), or `-` for stdin. Ctrl-C stops the program with an error. |
+| `xur run [--no-trace] [--jit-events] [--checked [--strict]] [--entry <fn>] [file] [args...]` | Runs a program's `main` (or the function named by `--entry`). `file` is a `.xur` file, a directory (its `main.xur`), or `-` for stdin. Ctrl-C stops the program with an error. |
 | `xur check [--strict] [file]` | Type-checks a program without running it. |
 | `xur repl` | An interactive read-eval-print loop. |
 | `xur lsp [--stdio]` | The language server, over stdio. |
 | `xur debug tokens\|ast\|resolve\|bytecode <file>` | Prints the output of one compiler stage. |
 | `xur debug api [--json]` | Lists every native module of the build with its functions and types. |
+| `xur debug jit [--fn <path>] [--ir] <file>` | What the JIT would do with each function, and why. |
 | `xur stub inject\|path\|generate-proxy\|add-needed` | Gets the stub into another process. |
 
 `man xur` (`doc/man/man1/xur.1`) describes each in full.
@@ -31,7 +36,26 @@ xur run script.xur
 ## Library
 
 ```rust
-use xur::{parser, resolve, runtime, vm, std as xur_std};
+use std::path::Path;
+use std::sync::Arc;
+
+use xur::resolve::Program;
+use xur::runtime::Value;
+use xur::span::MemoryFileLoader;
+use xur::vm::{Vm, VmOptions};
+
+let source = "fn main() -> i64 { [1, 2, 3].map(|n| n * n).sum() }";
+let registry = Arc::new(xur::std::registry());
+let (program, diagnostics) = Program::load(
+    Path::new("main.xur"),
+    Box::new(MemoryFileLoader::new([("main.xur", source)])),
+    Box::new(Arc::clone(&registry)),
+    Some(xur::std::PRELUDE),
+)
+.unwrap();
+assert!(diagnostics.is_empty());
+let vm = Vm::with_options(program, registry, VmOptions::default()).unwrap();
+assert_eq!(vm.run_main().unwrap(), Value::int(14));
 ```
 
 Each member crate is re-exported under a short name (the `xur-` prefix stripped),
