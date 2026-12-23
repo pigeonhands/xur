@@ -538,6 +538,10 @@ impl xur_runtime::convert::ConvertCx for Shared {
     fn describe_span(&self, span: xur_span::Span) -> String {
         self.program().krate.source_map.describe_pos(span)
     }
+
+    fn repr_value(&self, def: xur_resolve::DefId) -> Option<i64> {
+        self.program().resolutions().repr_value_of(def)
+    }
 }
 
 thread_local! {
@@ -584,6 +588,14 @@ impl xur_runtime::convert::ConvertCx for SharedHandle {
         let shared = Arc::clone(&self.0);
         let handle: Arc<dyn xur_runtime::convert::CallHandle> = shared;
         Some(handle)
+    }
+
+    fn describe_span(&self, span: xur_span::Span) -> String {
+        self.0.describe_span(span)
+    }
+
+    fn repr_value(&self, def: xur_resolve::DefId) -> Option<i64> {
+        self.0.repr_value(def)
     }
 }
 

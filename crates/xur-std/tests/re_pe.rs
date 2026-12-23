@@ -383,3 +383,28 @@ fn main() -> Result<()> {
          CertificateType::PkcsSignedData 2\nCertificateRevision::Revision2_0 512\n"
     );
 }
+
+#[test]
+fn a_flags_parameter_takes_one_flag_as_it_takes_several() {
+    let printed = output(
+        r#"use std::io;
+use std::re::pe;
+use std::re::pe::{FileCharacteristics, ImageFileMachine, ImageSubsystem, SectionFlags};
+fn main() -> Result<()> {
+    let dll = pe::ImageDef::new_dll(ImageFileMachine::Amd64);
+    dll.add_section(".one", SectionFlags::MEM_READ, b"\x01");
+    dll.add_section(".two", SectionFlags::MEM_READ | SectionFlags::MEM_WRITE, b"\x02");
+    dll.set_dll_characteristics(pe::DllCharacteristics::NX_COMPAT);
+    io::println("{}", pe::section_flags_names(dll.section(".one").unwrap().characteristics));
+    io::println("{}", pe::section_flags_names(SectionFlags::MEM_EXECUTE));
+    let header = pe::OptionalHeader::new_pe32_plus(ImageSubsystem::WindowsCui, 0x140000000);
+    let exe = pe::ImageDef::new(ImageFileMachine::Amd64, FileCharacteristics::EXECUTABLE_IMAGE, header);
+    io::println("{}", pe::file_characteristics_names(exe.coff_header.characteristics));
+    Ok(())
+}"#,
+    );
+    assert_eq!(
+        printed,
+        "[\"MEM_READ\"]\n[\"MEM_EXECUTE\"]\n[\"EXECUTABLE_IMAGE\"]\n"
+    );
+}

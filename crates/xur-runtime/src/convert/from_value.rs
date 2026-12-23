@@ -30,7 +30,7 @@ pub(crate) fn build(cx: &dyn ConvertCx, partial: Builder, value: &Value) -> RunR
         }
     }
     if let Some(scalar) = ScalarType::try_from_shape(shape) {
-        return set_scalar(partial, scalar, value);
+        return set_scalar(cx, partial, scalar, value);
     }
     // A `Vec<u8>` takes bytes, or a list of byte values.
     if shape == <Vec<u8>>::SHAPE {
@@ -158,9 +158,14 @@ fn build_fields<'v>(
     Ok(partial)
 }
 
-fn set_scalar(partial: Builder, scalar: ScalarType, value: &Value) -> RunResult<Builder> {
+fn set_scalar(
+    cx: &dyn ConvertCx,
+    partial: Builder,
+    scalar: ScalarType,
+    value: &Value,
+) -> RunResult<Builder> {
     let shape = partial.shape();
-    convert_scalar(partial, shape, scalar, value)
+    convert_scalar(cx, partial, shape, scalar, value)
 }
 
 /// Where [`convert_scalar`] puts the Rust value it converts a Xur value to.
@@ -195,7 +200,12 @@ impl<T: 'static> ScalarSink for Direct<'_, T> {
 
 /// Converts `value` to the Rust scalar `scalar` (of shape `shape`) and puts it
 /// in `sink`: the one table both [`build`] and [`from_value`] convert scalars by.
+///
+/// An integer takes an integer, a pointer, or a variant of a
+/// `#[repr(inttype)]` enum, which stands for its value: `Flags::A` converts
+/// as `Flags::A | Flags::B` (already an integer) does.
 pub(super) fn convert_scalar<S: ScalarSink>(
+    cx: &dyn ConvertCx,
     sink: S,
     shape: &Shape,
     scalar: ScalarType,
@@ -203,9 +213,13 @@ pub(super) fn convert_scalar<S: ScalarSink>(
 ) -> RunResult<S::Out> {
     macro_rules! int {
         ($ty:ty) => {{
-            let wide = match *value {
+            let wide = match value {
                 Value::Int(i) => i.to_i128(),
-                Value::Ptr(p) => p as i128,
+                Value::Ptr(p) => *p as i128,
+                Value::Adt(adt) if adt.fields.is_empty() => match cx.repr_value(adt.ctor) {
+                    Some(repr) => i128::from(repr),
+                    None => return Err(mismatch(shape, value)),
+                },
                 _ => return Err(mismatch(shape, value)),
             };
             let int = <$ty>::try_from(wide)

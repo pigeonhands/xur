@@ -36,6 +36,10 @@ impl ConvertCx for Interp<'_> {
     fn describe_span(&self, span: Span) -> String {
         self.shared.describe_span(span)
     }
+
+    fn repr_value(&self, def: DefId) -> Option<i64> {
+        self.shared.repr_value(def)
+    }
 }
 
 impl Context for Interp<'_> {
@@ -146,10 +150,6 @@ impl Context for Interp<'_> {
             Some(coerced) => Ok(coerced),
             None => Ok(value.clone()),
         }
-    }
-
-    fn repr_value(&self, def: DefId) -> Option<i64> {
-        self.shared.program().resolutions().repr_value_of(def)
     }
 
     fn shared_handle(&self) -> Option<Box<dyn std::any::Any + Send + Sync>> {

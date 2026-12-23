@@ -23,7 +23,7 @@ mod to_value;
 use std::sync::Arc;
 
 use facet::{Facet, Partial, Peek, ScalarType, Shape};
-use xur_resolve::NativeTypeId;
+use xur_resolve::{DefId, NativeTypeId};
 use xur_span::Span;
 
 use crate::value::{NativeObject, Record};
@@ -65,6 +65,14 @@ pub trait ConvertCx {
     fn describe_span(&self, span: Span) -> String {
         let _ = span;
         String::new()
+    }
+    /// The integer a `#[repr(inttype)]` enum variant stands for, if `def` is
+    /// one. `None` in contexts without a program (conversion/test
+    /// harnesses). An integer parameter takes such a variant as its value,
+    /// so one flag converts as a combination of flags does.
+    fn repr_value(&self, def: DefId) -> Option<i64> {
+        let _ = def;
+        None
     }
 }
 
@@ -125,7 +133,7 @@ pub fn from_value<T: Facet<'static>>(cx: &dyn ConvertCx, value: &Value) -> RunRe
         && cx.registry().type_of_shape(T::SHAPE).is_none()
     {
         let mut out = None;
-        convert_scalar(Direct(&mut out), T::SHAPE, scalar, value)?;
+        convert_scalar(cx, Direct(&mut out), T::SHAPE, scalar, value)?;
         if let Some(converted) = out {
             return Ok(converted);
         }
