@@ -39,8 +39,9 @@
 //                                   reflective invoke, which catches the
 //                                   exception (both hooks resume the
 //                                   original, and are removed afterwards)
-//   10_throw_through_stack_hook   skipped: a throw under a hook that reads
-//                                 stack or struct arguments ends the game
+//   10_throw_through_stack_hook   System.String.CompareOrdinal(string,
+//                                 int, string, int, int) with a negative
+//                                 length: its fifth argument is on the stack
 //   11_call_object_kept           skipped: a Mono hook has no call object
 //
 // If a 10_throw case ends the game, set HOOK_CHECK_NO_THROW=1 beside
@@ -232,6 +233,39 @@ fn throw_through_register_hook(rt: mono::Runtime) -> Result<str> {
     Ok(first([expect(during?, before), expect(after, before), was_called(calls)]))
 }
 
+// 10, with an argument on the stack: `String.CompareOrdinal(string, int,
+// string, int, int)` throws for a negative length, and the Windows
+// convention passes its fifth argument on the stack. The hook reads it there
+// and still resumes the method. Gives the exception's type, or "returned".
+fn thrown_by_compare_ordinal(rt: mono::Runtime) -> Result<str> {
+    let text = rt.string("hook check");
+    match text.invoke("CompareOrdinal", text, 0, text, 0, -1) {
+        Ok(_) => Ok("returned"),
+        Err(mono::Error::Managed { type_name, message }) => Ok(type_name),
+        Err(error) => Err(fmt::format("{}", error)),
+    }
+}
+
+fn throw_through_stack_hook(rt: mono::Runtime) -> Result<str> {
+    let before = thrown_by_compare_ordinal(rt)?;
+    if before == "returned" { return Err("CompareOrdinal with a negative length did not throw"); }
+    let compare = match rt.find_method("mscorlib", "System.String", "CompareOrdinal", 5) {
+        Ok(method) => method,
+        Err(error) => { return Err(fmt::format("{}", error)); }
+    };
+    let calls = cell::new(0);
+    let hook = hooking::create_as::<fn(mono::Object, i32, mono::Object, i32, i32) -> i32>(compare.address(), |a, at_a, b, at_b, length| {
+        if length == -1 { calls.set(calls.get() + 1); }
+        None
+    })?;
+    hook.apply()?;
+    report::say("10_throw_through_stack_hook: calling a hooked method that throws; if the log ends here, the throw ended the game");
+    let during = thrown_by_compare_ordinal(rt);
+    hook.remove()?;
+    let after = thrown_by_compare_ordinal(rt)?;
+    Ok(first([expect(during?, before), expect(after, before), was_called(calls)]))
+}
+
 fn throw_through_declared_hook(rt: mono::Runtime) -> Result<str> {
     let before = thrown_by_pad_left(rt)?;
     if before == "returned" { return Err("PadLeft(-1) did not throw"); }
@@ -338,7 +372,6 @@ fn stub_main() {
     checks.wait("10_throw_through_register_hook", by_itself);
     checks.wait("10_throw_through_declared_hook", by_itself);
     checks.wait("10_throw_through_stack_hook", by_itself);
-    checks.skip("10_throw_through_stack_hook", report::throw_ends_the_game());
     checks.wait("11_call_object_kept", by_itself);
     checks.skip("11_call_object_kept", "a Mono hook has no call object to keep");
 
@@ -386,9 +419,11 @@ fn stub_main() {
     if report::throws_are_left_out() {
         checks.skip("10_throw_through_register_hook", report::left_out());
         checks.skip("10_throw_through_declared_hook", report::left_out());
+        checks.skip("10_throw_through_stack_hook", report::left_out());
     }
     checks.run_case("10_throw_through_register_hook", 20, || throw_through_register_hook(rt));
     checks.run_case("10_throw_through_declared_hook", 20, || throw_through_declared_hook(rt));
+    checks.run_case("10_throw_through_stack_hook", 20, || throw_through_stack_hook(rt));
 
     // The cases the player triggers, and where things stand every ten
     // seconds.

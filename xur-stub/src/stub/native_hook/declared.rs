@@ -19,7 +19,7 @@
 use std::ffi::{CStr, c_void};
 
 use hooking::native::{CallConv, DataModel, Signature, Type, Value};
-use hooking::{NativeCall, NativeHook};
+use hooking::{NativeCall, NativeHook, NativeOutcome};
 use xur_resolve::{FloatKind, IntKind, PrimTy, RtType};
 use xur_runtime::convert::ConvertCx;
 use xur_runtime::{FloatValue, IntValue, Value as XurValue, XurCallback};
@@ -518,16 +518,11 @@ impl DeclaredHook {
             .map_err(|e| e.to_string())
     }
 
-    /// Runs `original`, a call of the hooked function from inside this
-    /// hook's detour, marked for the crash report: an exception a managed
-    /// function throws there ends the process.
-    fn original<T>(&self, original: impl FnOnce() -> T) -> T {
-        super::original_under_hook::run(original)
-    }
-
     /// Runs the callback for one call of a function returning `ret`, and
-    /// returns the call's result.
-    fn dispatch(&self, ret: &Param, call: &NativeCall<'_>) -> Value {
+    /// says what becomes of the call. The original, when it runs, runs
+    /// after the hook is off the stack (where the hook is frameless), with
+    /// the caller's arguments or the rewritten ones.
+    fn dispatch(&self, ret: &Param, call: &NativeCall<'_>) -> NativeOutcome {
         let cx = self.callback.cx();
         let args = call.args();
         let inputs: Vec<XurValue> = self
@@ -540,13 +535,14 @@ impl DeclaredHook {
             Ok(result) => result,
             Err(e) => {
                 crate::log_error(format_args!("hook callback error: {}", e.message()));
-                return self.original(|| call.call_original());
+                return NativeOutcome::Resume;
             }
         };
         match self.mode {
-            Mode::Detour => {
-                returned(ret, cx, result).unwrap_or_else(|| self.original(|| call.call_original()))
-            }
+            Mode::Detour => match returned(ret, cx, result) {
+                Some(value) => NativeOutcome::Return(value),
+                None => NativeOutcome::Resume,
+            },
             Mode::RewriteArgs => {
                 // The callback returns a tuple of the arguments, or the one
                 // argument itself.
@@ -556,22 +552,21 @@ impl DeclaredHook {
                 };
                 // An argument returned unchanged keeps its native value, bit for
                 // bit; one of another type than declared is left as it was.
+                // Either way each value is of its argument's type, which the
+                // hook needs of them to resume with them.
                 let rewritten: Vec<Value> = (0..self.params.len())
-                    .map(|i| match outputs.get(i) {
-                        Some(output) if inputs.get(i) != Some(output) => self.params[i]
-                            .to_native(cx, output)
-                            .unwrap_or_else(|| args.value(i)),
-                        Some(_) | None => args.value(i),
+                    .map(|i| {
+                        let unchanged = args.value(i);
+                        match outputs.get(i) {
+                            Some(output) if inputs.get(i) != Some(output) => self.params[i]
+                                .to_native(cx, output)
+                                .filter(|value| value.ty() == self.params[i].native)
+                                .unwrap_or(unchanged),
+                            Some(_) | None => unchanged,
+                        }
                     })
                     .collect();
-                self.original(|| {
-                    call.call_original_with(&rewritten).unwrap_or_else(|e| {
-                        crate::log_error(format_args!(
-                            "hook_args: calling the original failed: {e}"
-                        ));
-                        call.call_original()
-                    })
-                })
+                NativeOutcome::ResumeWith(rewritten)
             }
         }
     }
@@ -697,7 +692,22 @@ pub(crate) fn install(
                 "a hook with no declared return type is only supported on x86_64".to_owned();
             match said {
                 Some(ret) => ret.clone(),
-                None => return Err(in_registers),
+                // A hook that resumes the original needs no word on what
+                // it returns: an integer is assumed, which only a callback
+                // that overrides the return value relies on.
+                None => {
+                    let assumed = Param {
+                        native: Type::U64,
+                        conversion: Conversion::Int,
+                    };
+                    let frameless = hook
+                        .signature(&assumed)
+                        .is_ok_and(|signature| hooking::NativeHook::is_frameless_for(&signature));
+                    if !frameless {
+                        return Err(in_registers);
+                    }
+                    assumed
+                }
             }
         }
     };
@@ -706,7 +716,7 @@ pub(crate) fn install(
     // the script (beside the callback or in its own types) or read from the
     // method's metadata.
     unsafe {
-        builder.detour_native(signature, move |call| {
+        builder.detour_native_resumable(signature, move |call| {
             hook.entered_from.run(|| hook.dispatch(&ret, call))
         })
     }

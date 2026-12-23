@@ -12,10 +12,11 @@ whose declared parameters are the hooked function's arguments and whose
 .B Option
 return overrides the result \(em no separate type list needed. The hook reads
 each argument from its register for the platform's calling convention (System
-V on Linux, Windows x64 on Windows). A detour declared to return
+V on Linux, Windows x64 on Windows), or from the stack for one that is not
+in a register. A detour declared to return
 .B Option<R>
-also says what the function returns, which lets the hook read arguments that
-are not in a register: those on the stack, and a struct by value.
+also says what the function returns, which a detour that overrides the
+result with anything but an integer has to.
 A function of another calling convention, or one whose types the detour
 doesn't declare, is hooked with
 .BR create_as ,
@@ -111,14 +112,19 @@ for a
 .BR double ).
 .IP
 An argument that is not in a register (one on the stack, or any other struct
-by value) is read only by a detour that declares its return type as
+by value) is read where the convention puts it. On
+.B None
+the original runs with the arguments as they came, after the hook is off the
+stack, so the hook needs no word on what the function returns. A detour that
+returns
+.B Some
+of a float or a struct for such a function, and a hook on a function that
+returns a struct too large for registers, must say so by declaring
 .B Option<R>
 .RB ( Option<()>
-for a function returning nothing), which states what the function returns.
-The hook then reads every argument where the convention puts it, and on
-.B None
-calls the original itself with the arguments as they came. With no declared
-return type such a hook fails with
+for a function returning nothing); with none declared, the return value is
+taken to be an integer. On a platform where the hook cannot resume the
+original (32-bit x86) a hook with no declared return type fails with
 .BR HookError::CreateFailed ,
 naming the argument: declare the detour's return type, or use
 .BR create_as .

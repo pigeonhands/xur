@@ -4,17 +4,19 @@
 //! The hooked method's [native signature](super::signature), from its
 //! metadata, says where each argument is and how it converts. A method
 //! whose arguments are all in registers, and that returns in one, is hooked
-//! through the saved registers: a callback that returns `None` resumes the
-//! method as if it had not been hooked. Any other method (a struct by value,
-//! an argument on the stack, a struct returned) is hooked as a `hooking`
-//! native hook, which reads each argument where the calling convention puts
-//! it and calls the original itself.
+//! through the saved registers. Any other method (a struct by value, an
+//! argument on the stack, a struct returned) is hooked as a `hooking` native
+//! hook, which reads each argument where the calling convention puts it.
+//! Either way a callback that returns `None` resumes the method once the
+//! hook is off the stack, with the arguments the callback replaced; only a
+//! callback that asks for the result (`ctx.call()`) has the original called
+//! from inside the hook.
 
 use std::sync::{Arc, Mutex};
 
 use facet::Facet;
-use hooking::NativeCall;
 use hooking::native::{CallConv, StructValue, Type, Value as NativeValue};
+use hooking::{NativeCall, NativeOutcome};
 use xur_runtime::convert::{ConvertCx, into_value};
 use xur_runtime::desc::{Any, ListOf};
 use xur_runtime::registry::{ModuleBuilder, RawSig};
@@ -241,31 +243,56 @@ fn rewrite_registers(
     }
 }
 
-/// Runs the original of `call` with its arguments, those in `modified`
-/// replaced, and gives what it returned.
-fn run_native_original(
+/// The arguments of `call` with those in `modified` replaced: one value of
+/// each argument's type, as the original takes them. `None` when nothing is
+/// replaced.
+fn native_arguments(
     call: &NativeCall<'_>,
     shape: &HookShape,
     cx: &dyn ConvertCx,
     modified: &[(usize, Value)],
-) -> NativeValue {
+) -> Option<Vec<NativeValue>> {
     if modified.is_empty() {
-        return call.call_original();
+        return None;
     }
     let arguments = call.args();
     let mut values: Vec<NativeValue> = (0..arguments.len())
         .map(|index| arguments.value(index))
         .collect();
     for (index, native) in replacements(shape, cx, modified) {
-        values[index] = native;
+        // A value not of its argument's type would make the hook drop every
+        // replacement: that one argument keeps the caller's value instead.
+        if native.ty() == shape.params[index].native {
+            values[index] = native;
+        } else {
+            crate::log_error(format_args!(
+                "parameter `{}` was set to a value not of its native type: not rewritten",
+                shape.names[index]
+            ));
+        }
     }
-    call.call_original_with(&values).unwrap_or_else(|error| {
-        crate::log_error(format_args!(
-            "hook: calling the original with the replaced arguments failed ({error}); \
-             calling it with its own"
-        ));
-        call.call_original()
-    })
+    Some(values)
+}
+
+/// Runs the original of `call` from inside its detour with its arguments,
+/// those in `modified` replaced, and gives what it returned: what a
+/// callback that asks for the result gets.
+fn run_native_original(
+    call: &NativeCall<'_>,
+    shape: &HookShape,
+    cx: &dyn ConvertCx,
+    modified: &[(usize, Value)],
+) -> NativeValue {
+    match native_arguments(call, shape, cx, modified) {
+        None => call.call_original(),
+        Some(values) => call.call_original_with(&values).unwrap_or_else(|error| {
+            crate::log_error(format_args!(
+                "hook: calling the original with the replaced arguments failed ({error}); \
+                 calling it with its own"
+            ));
+            call.call_original()
+        }),
+    }
 }
 
 /// What a hook callback did, and the call it may still act on.
@@ -565,15 +592,19 @@ pub(super) fn install(
     let detour = move |call: &NativeCall<'_>| {
         // SAFETY: `call` is this dispatch's.
         match unsafe { hook.dispatch(LiveCall::native(call)) } {
-            Ending::Return(value) => value,
-            Ending::Original(modified) => original_under_hook::run(|| {
-                run_native_original(call, &hook.shape, &hook.handle, &modified)
-            }),
+            Ending::Return(value) => NativeOutcome::Return(value),
+            // The original runs once the hook is off the stack.
+            Ending::Original(modified) => {
+                match native_arguments(call, &hook.shape, &hook.handle, &modified) {
+                    Some(values) => NativeOutcome::ResumeWith(values),
+                    None => NativeOutcome::Resume,
+                }
+            }
         }
     };
     // SAFETY: the caller vouches that `target` is the code of a method whose
     // metadata gave `signature`.
-    unsafe { builder.detour_native(signature, detour) }
+    unsafe { builder.detour_native_resumable(signature, detour) }
         .map(InstalledHook::Native)
         .map_err(|e| e.to_string())
 }

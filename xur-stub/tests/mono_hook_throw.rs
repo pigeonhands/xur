@@ -252,13 +252,29 @@ const KINDS: &[Kind] = &[
         stack_arguments: true,
         hook: "code.hook_as::<fn(i32, i32, i32, i32, i32, i32, i32) -> i32>(\
              |x, b, c, d, e, f, g| None).unwrap();",
-        resumes_the_original: false,
+        resumes_the_original: true,
+    },
+    Kind {
+        name: "declared_stack_arguments_rewritten",
+        stack_arguments: true,
+        hook: "code.hook_args_as::<fn(i32, i32, i32, i32, i32, i32, i32) -> i32>(\
+             |x, b, c, d, e, f, g| (x, b, c, d, e, f, g)).unwrap();",
+        resumes_the_original: true,
     },
     Kind {
         name: "method_stack_arguments",
         stack_arguments: true,
         hook: "code.hook(|x: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32| None);",
-        resumes_the_original: false,
+        resumes_the_original: true,
+    },
+    // No return type is declared: the hook never calls the original.
+    Kind {
+        name: "create_stack_arguments",
+        stack_arguments: true,
+        hook: "hooking::create(code.address(), \
+             |x: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32| None)\
+             .unwrap().apply().unwrap();",
+        resumes_the_original: true,
     },
 ];
 

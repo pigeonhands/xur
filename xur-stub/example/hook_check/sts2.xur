@@ -38,8 +38,10 @@
 //                                   with a name that is not registered
 //                                   (both hooks resume the original, so
 //                                   the exception crosses them)
-//   10_throw_through_stack_hook   skipped: a throw under a hook that reads
-//                                 stack or struct arguments ends the game
+//   10_throw_through_stack_hook   System.String.Compare(string, int,
+//                                 string, int, int, bool, CultureInfo) with
+//                                 a negative length: its last argument is
+//                                 on the stack
 //   11_call_object_kept           skipped: a CoreCLR hook has no call object
 //
 // If a 10_throw case ends the game, set HOOK_CHECK_NO_THROW=1 beside
@@ -272,23 +274,22 @@ fn declared_object_hook(rt: coreclr::Runtime) -> Result<str> {
     ]))
 }
 
-// 10: a hooked method that throws. `lookup` throws for a name that is not
-// registered; the exception has to come out of the hooked call as it does out
+// 10: a hooked method that throws. `throwing` calls `method` so that it
+// throws; the exception has to come out of the hooked call as it does out
 // of the method itself, and the game has to keep running. A call that throws
 // raises in the script and ends its thread, so each call is made on a thread
 // of its own that notes how far it got.
-fn throw_through_hook(checks: report::Checks, case: str, lookup: coreclr::MethodPtr, install: fn(coreclr::MethodPtr) -> Result<()>) {
+fn throw_through_hook(checks: report::Checks, case: str, method: coreclr::MethodPtr, throwing: fn(), install: fn(coreclr::MethodPtr) -> Result<()>, also: fn() -> str) {
     if !checks.is_waiting(case) { return; }
     checks.running(case);
-    let no_such_name = "hook-check-no-such-name";
     let stage = cell::new("calling");
-    thread::spawn(|| { lookup.call(no_such_name); stage.set("returned"); });
+    thread::spawn(|| { throwing(); stage.set("returned"); });
     time::sleep(time::from_secs(1));
     if stage.get() == "returned" {
-        checks.skip(case, "the method does not throw for an unknown name");
+        checks.skip(case, "the method does not throw as it is called here");
         return;
     }
-    let code = match code_of(lookup) {
+    let code = match code_of(method) {
         Some(code) => code,
         None => { checks.fail(case, "no compiled code to hook"); return; }
     };
@@ -303,11 +304,11 @@ fn throw_through_hook(checks: report::Checks, case: str, lookup: coreclr::Method
     if installing.get() != "installed" { checks.fail(case, installing.get()); return; }
     report::say(fmt::format("{}: calling a hooked method that throws; if the log ends here, the throw ended the game", case));
     let hooked_stage = cell::new("calling");
-    thread::spawn(|| { lookup.call(no_such_name); hooked_stage.set("returned"); });
+    thread::spawn(|| { throwing(); hooked_stage.set("returned"); });
     time::sleep(time::from_secs(2));
     // Still running: the exception came out of the call and was raised in
     // the calling thread.
-    checks.check(case, expect(hooked_stage.get(), "calling"));
+    checks.check(case, first([expect(hooked_stage.get(), "calling"), also()]));
 }
 
 // 02: a float argument, read as an f32, on a method the game calls for its UI
@@ -418,7 +419,6 @@ fn stub_main() {
     checks.wait("10_throw_through_register_hook", by_itself);
     checks.wait("10_throw_through_declared_hook", by_itself);
     checks.wait("10_throw_through_stack_hook", by_itself);
-    checks.skip("10_throw_through_stack_hook", report::throw_ends_the_game());
     checks.wait("11_call_object_kept", by_itself);
     checks.skip("11_call_object_kept", "a CoreCLR hook has no call object to keep");
 
@@ -458,20 +458,42 @@ fn stub_main() {
     if report::throws_are_left_out() {
         checks.skip("10_throw_through_register_hook", report::left_out());
         checks.skip("10_throw_through_declared_hook", report::left_out());
+        checks.skip("10_throw_through_stack_hook", report::left_out());
     }
+    let no_such_name = "hook-check-no-such-name";
     match rt.method(assembly(), id_cache(), "GetNetIdForCategory") {
-        Ok(lookup) => throw_through_hook(checks, "10_throw_through_register_hook", lookup, |code| {
+        Ok(lookup) => throw_through_hook(checks, "10_throw_through_register_hook", lookup, || { lookup.call(no_such_name); }, |code| {
             code.hook(|name: coreclr::ManagedObject| -> Option<i32> { None });
             Ok(())
-        }),
+        }, || ""),
         Err(error) => checks.fail("10_throw_through_register_hook", fmt::format("{}", error)),
     }
     match rt.method(assembly(), id_cache(), "GetNetIdForEntry") {
-        Ok(lookup) => throw_through_hook(checks, "10_throw_through_declared_hook", lookup, |code| {
+        Ok(lookup) => throw_through_hook(checks, "10_throw_through_declared_hook", lookup, || { lookup.call(no_such_name); }, |code| {
             code.hook_as::<fn(coreclr::ManagedObject) -> i32>(|name| None)?;
             Ok(())
-        }),
+        }, || ""),
         Err(error) => checks.fail("10_throw_through_declared_hook", fmt::format("{}", error)),
+    }
+    // Seven arguments: the last is on the stack, so the hook reads the stack
+    // and still resumes the method. A negative length makes it throw.
+    let stack_hook_calls = cell::new(0);
+    match rt.find_method_sig("System.Private.CoreLib", "System.String", "Compare", [
+        "System.String", "System.Int32", "System.String", "System.Int32", "System.Int32",
+        "System.Boolean", "System.Globalization.CultureInfo",
+    ]) {
+        Ok(compare) => {
+            // Compiled by a first call that returns.
+            compare.call("hook", 0, "hook", 0, 4, 0, 0);
+            throw_through_hook(checks, "10_throw_through_stack_hook", compare, || { compare.call("hook", 0, "hook", 0, -1, 0, 0); }, |code| {
+                code.hook_as::<fn(coreclr::ManagedObject, i32, coreclr::ManagedObject, i32, i32, bool, i64) -> i32>(|a, at_a, b, at_b, length, ignore_case, culture| {
+                    if length == -1 { stack_hook_calls.set(stack_hook_calls.get() + 1); }
+                    None
+                })?;
+                Ok(())
+            }, || if stack_hook_calls.get() > 0 { "" } else { "the hook did not see the call that throws" });
+        }
+        Err(error) => checks.skip("10_throw_through_stack_hook", fmt::format("no String.Compare to hook: {}", error)),
     }
 
     // The cases the player triggers: keep their hooks on the methods' current

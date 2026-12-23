@@ -86,12 +86,6 @@ pub fn overlay_is_wanted() -> bool {
     }
 }
 
-// Why no script makes a method throw under a hook that calls the original
-// from inside its detour.
-pub fn throw_ends_the_game() -> str {
-    "a hook that reads stack or struct arguments calls the original from native code, and an exception thrown there ends the game: see xur.stub(7), HOOKS AND EXCEPTIONS"
-}
-
 // "" when `got` is `expected`, else the difference in words.
 pub fn expect<T>(got: T, expected: T) -> str {
     if got == expected { "" } else { fmt::format("got {} expected {}", got, expected) }

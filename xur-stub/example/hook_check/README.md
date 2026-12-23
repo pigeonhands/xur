@@ -116,7 +116,7 @@ Log: `/tmp/hook-check-sts2.log`.
 
 1. Start the game and wait at the main menu. About ten seconds after the
    menu appears the script runs the cases that drive themselves (01, 03, 04,
-   05_struct_by_value, 06, 07, 08, 09, both 10_throw cases); 03 takes five
+   05_struct_by_value, 06, 07, 08, 09, the 10_throw cases); 03 takes five
    seconds more.
 2. Hover or click a menu button, for a UI sound: `02_float_argument`.
 3. Start a run (a new one, or continue) and play an attack card on an enemy:
@@ -183,7 +183,7 @@ Log: `/tmp/hook-check-megabonk.log`.
 | `08_static_method` | a static method is hooked |
 | `09_declared_object_hook` | (CoreCLR) a hook made with `hooking::create_as` on the compiled code gets a managed object |
 | `10_throw_through_register_hook`, `10_throw_through_declared_hook` | the hooked method throws, the exception reaches the caller that catches it, and the game keeps running |
-| `10_throw_through_stack_hook` / `_struct_hook` | always skipped: under a hook that reads stack or struct arguments a throw ends the game (see `xur.stub(7)`, HOOKS AND EXCEPTIONS) |
+| `10_throw_through_stack_hook` | the same for a library method with an argument on the stack (`String.Compare`, `String.CompareOrdinal`), whose hook reads the stack and still resumes the method |
 | `11_call_object_kept` | (IL2CPP) a hook's call object used after its hook returned raises instead of reading a dead call |
 
 Which method of the game each case hooks is listed at the top of its script.

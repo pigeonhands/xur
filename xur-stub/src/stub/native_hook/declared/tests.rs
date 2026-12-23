@@ -214,31 +214,43 @@ fn main() -> fn(i64, mono::unity::Vector3, f32, i32, i32, i32, i32)
     }
 
     #[test]
-    fn a_register_hook_refuses_a_struct_and_names_hook_as() {
+    fn a_hook_with_no_declared_return_reads_a_struct_and_lets_the_call_run() {
         let target = take_vector as *const () as usize;
+        // The hook resumes the original, so what it returns need not be
+        // declared, though it is a float.
         let vm = load(&format!(
             r#"
-use std::fmt;
+use std::cell;
 use std::stub::hooking;
 use std::stub::mono;
 
-fn main() -> str {{
-    match hooking::create({target}, |pos: mono::unity::Vector3| None) {{
-        Ok(_) => "installed",
-        Err(e) => fmt::format("{{}}", e),
-    }}
+fn main() -> fn() -> f64 {{
+    let seen = cell::new(0.0);
+    let hook = hooking::create({target}, |pos: mono::unity::Vector3| {{
+        seen.set(pos.x() * 100.0 + pos.y() * 10.0 + pos.z());
+        None
+    }}).unwrap();
+    hook.apply().unwrap();
+    || seen.get()
 }}
 "#
         ));
-        let error = run_main_text(&vm);
-        assert!(error.contains("hook_as::<fn"), "{error}");
-        assert!(
-            black_box(take_vector)(Vector3 {
-                x: 1.0,
-                y: 2.0,
-                z: 3.0
-            }) == 6.0
-        );
+        let seen = super::super::super::test_scripts::callback_from_main(&vm);
+        let returned = black_box(take_vector)(Vector3 {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+        });
+        assert!(returned == 6.0);
+        match seen.call(&[]).unwrap() {
+            xur_runtime::Value::Float(xur_runtime::FloatValue::F32(seen)) => {
+                assert_eq!(seen, 123.0)
+            }
+            xur_runtime::Value::Float(xur_runtime::FloatValue::F64(seen)) => {
+                assert_eq!(seen, 123.0)
+            }
+            other => panic!("{}", other.kind()),
+        }
     }
 }
 
@@ -254,9 +266,8 @@ mod entered_from_managed_code {
 
     static RAN_COOPERATIVE: AtomicBool = AtomicBool::new(false);
 
-    // Stands in for a JIT-compiled method. Its last argument is on the
-    // stack, so the argument-rewriting detour calls it from inside its
-    // dispatch, and it sees the detour's GC mode.
+    // Stands in for a JIT-compiled method, and notes the GC mode it runs
+    // in. The hook resumes it once the detour is over.
     #[inline(never)]
     extern "C" fn managed_stand_in(
         value: i64,
@@ -272,7 +283,7 @@ mod entered_from_managed_code {
     }
 
     #[test]
-    fn a_hook_on_coreclr_code_runs_its_detour_marked_cooperative() {
+    fn the_cooperative_mark_of_a_hook_on_coreclr_code_ends_before_the_original_runs() {
         let vm = load(
             "fn main() -> fn(i64, i64, i64, i64, i64, i64, i64) -> (i64, i64, i64, i64, i64, i64, i64) { \
                  |value, b, c, d, e, f, g| (value + 1, b, c, d, e, f, g) }",
@@ -294,9 +305,10 @@ mod entered_from_managed_code {
 
         let call: extern "C" fn(i64, i64, i64, i64, i64, i64, i64) -> i64 =
             black_box(managed_stand_in);
+        RAN_COOPERATIVE.store(true, Ordering::Relaxed);
         assert_eq!(call(20, 0, 0, 0, 0, 0, 5), 47);
-        assert!(RAN_COOPERATIVE.load(Ordering::Relaxed));
-        // The mark ended with the detour.
+        // The detour's mark ended with the detour, before the original ran.
+        assert!(!RAN_COOPERATIVE.load(Ordering::Relaxed));
         assert!(!hao_runtime::gc_mode::is_cooperative());
         // SAFETY: no call of the target is running.
         unsafe { hook.remove_hook() }.unwrap();

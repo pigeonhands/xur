@@ -33,8 +33,10 @@
 //   09_declared_object_hook       skipped: the CoreCLR case
 //   10_throw_through_register_hook  SimpleEncryptor.Decrypt(string), with
 //                                   text that is not what it encrypts to
-//   10_throw_through_struct_hook  skipped: a throw under a hook that reads
-//                                 stack or struct arguments ends the game
+//   10_throw_through_stack_hook   System.String.Compare with six
+//                                 parameters and a negative length: the
+//                                 compiled method's last argument is on the
+//                                 stack
 //
 // If the 10_throw case ends the game, set HOOK_CHECK_NO_THROW=1 beside
 // XUR_STUB_PATH and run again: the other cases then report.
@@ -262,9 +264,9 @@ fn stub_main() {
     checks.wait("09_declared_object_hook", by_itself);
     checks.skip("09_declared_object_hook", "hooking compiled code by address with a declared object is the CoreCLR case");
     checks.wait("10_throw_through_register_hook", by_itself);
-    checks.wait("10_throw_through_struct_hook", by_itself);
-    checks.skip("10_throw_through_struct_hook", report::throw_ends_the_game());
+    checks.wait("10_throw_through_stack_hook", by_itself);
     if report::throws_are_left_out() {
+        checks.skip("10_throw_through_stack_hook", report::left_out());
         checks.skip("10_throw_through_register_hook", report::left_out());
     }
     checks.wait("11_call_object_kept", by_itself);
@@ -374,6 +376,49 @@ fn stub_main() {
             Err(error) => checks.fail("10_throw_through_register_hook", error),
         },
         Err(error) => checks.fail("10_throw_through_register_hook", error),
+    }
+
+    // The same with an argument on the stack: either `String.Compare` of six
+    // parameters takes two strings, their offsets, a length and a flag, and
+    // the compiled method one argument more, which is the seventh. A
+    // negative length makes it throw. The hook reads the stack and still
+    // resumes the method.
+    match rt.class("mscorlib", "System", "String") {
+        Ok(string) => match string.method("Compare", 6) {
+            Ok(compare) => {
+                let case = "10_throw_through_stack_hook";
+                let text = rt.string("hook check");
+                let stage = cell::new("calling");
+                il2cpp::dispatch(|| { compare.invoke(il2cpp::null(), text, 0, text, 0, -1, 0); stage.set("returned"); });
+                time::sleep(time::from_secs(2));
+                checks.running(case);
+                if !checks.is_waiting(case) {
+                    // Left out.
+                } else if stage.get() == "returned" {
+                    checks.skip(case, "String.Compare does not throw for a negative length");
+                } else {
+                    let seen = cell::new(0);
+                    let hooked = cell::new("installing the hook raised: see /tmp/xur-stub.log");
+                    il2cpp::dispatch(|| {
+                        compare.hook(|ctx| { if ctx.arg(4) == -1 { seen.set(seen.get() + 1); } None });
+                        hooked.set("");
+                    });
+                    time::sleep(time::from_secs(2));
+                    if hooked.get() != "" {
+                        checks.fail(case, hooked.get());
+                    } else {
+                        report::say(fmt::format("{}: calling a hooked method that throws; if the log ends here, the throw ended the game", case));
+                        let hooked_stage = cell::new("calling");
+                        il2cpp::dispatch(|| { compare.invoke(il2cpp::null(), text, 0, text, 0, -1, 0); hooked_stage.set("returned"); });
+                        time::sleep(time::from_secs(3));
+                        let saw = if seen.get() > 0 { "" } else { "the hook did not see the call that throws" };
+                        checks.check(case, first([expect(hooked_stage.get(), "calling"), saw]));
+                    }
+                }
+            }
+            Err(error) => checks.skip("10_throw_through_stack_hook", fmt::format("no String.Compare of six parameters: {}", error)),
+        },
+        Err(error) => checks.skip("10_throw_through_stack_hook", fmt::format("no System.String: {}", error)),
     }
 
     // The case the player triggers, and where things stand every ten seconds.

@@ -513,6 +513,68 @@ fn main() -> _ {
     hook.remove();
 }
 
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+extern "C" fn tally(
+    a: i32,
+    b: i32,
+    c: i32,
+    d: i32,
+    e: i32,
+    f: i32,
+    g: i32,
+    _method: *const u8,
+) -> i32 {
+    black_box(a + b * 10 + c * 100 + d * 1000 + e * 10000 + f * 100000 + g * 1000000)
+}
+
+const TALLY: Method = Method {
+    signature: "System.Int32 Scales::Tally(System.Int32 a, System.Int32 b, System.Int32 c, \
+                System.Int32 d, System.Int32 e, System.Int32 f, System.Int32 g)",
+    is_instance: false,
+    parameters: &[
+        parameter("a", element::I4),
+        parameter("b", element::I4),
+        parameter("c", element::I4),
+        parameter("d", element::I4),
+        parameter("e", element::I4),
+        parameter("f", element::I4),
+        parameter("g", element::I4),
+    ],
+    return_element: element::I4,
+};
+
+#[test]
+fn arguments_on_the_stack_are_read_replaced_and_passed_on() {
+    let (_vm, hook) = hook(
+        tally as *mut u8,
+        &TALLY,
+        r#"
+fn main() -> _ {
+    |ctx| {
+        if ctx.arg("g") == 9 {
+            Some(-1)
+        } else if ctx.arg(6) == 8 {
+            // One in a register and one on the stack.
+            ctx.set_arg(0, 5);
+            ctx.set_arg("g", 3);
+            None
+        } else {
+            None
+        }
+    }
+}
+"#,
+    );
+    type Tally = extern "C" fn(i32, i32, i32, i32, i32, i32, i32, *const u8) -> i32;
+    let call: Tally = black_box(tally);
+    assert_eq!(call(1, 2, 3, 4, 5, 6, 9, METHOD_INFO), -1);
+    assert_eq!(call(1, 2, 3, 4, 5, 6, 8, METHOD_INFO), 3654325);
+    assert_eq!(call(1, 2, 3, 4, 5, 6, 7, METHOD_INFO), 7654321);
+    hook.remove();
+    assert_eq!(call(1, 2, 3, 4, 5, 6, 9, METHOD_INFO), 9654321);
+}
+
 static HITS: AtomicI64 = AtomicI64::new(0);
 
 #[inline(never)]

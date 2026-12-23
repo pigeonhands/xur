@@ -326,14 +326,14 @@ of a declared
 .B Option<R>
 return type, or with none declared by the value's own kind (an integer or
 bool in the integer register, a float in the float register).
-A method with an argument on the stack is hooked only by a callback that
-declares its return type as
-.BR Option<R> ,
-which states what the method returns: the hook then reads every argument
-where the platform's convention puts it, and on
+A method with an argument on the stack or a struct argument is read where
+the platform's convention puts each argument, and on
 .B None
-calls the method itself. With no declared return type such a hook fails,
-naming the argument.
+the method runs after the hook is off the stack. A callback that returns
+.B Some
+of a float or a struct for such a method declares its return type as
+.BR Option<R> ;
+with none declared, the return value is taken to be an integer.
 .TP
 .B Signature from metadata
 A method resolved by name

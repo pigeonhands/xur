@@ -169,26 +169,28 @@ target!(nine_floats(
 ) -> f64 = a + b + c + d + e + f + g + h + i);
 
 #[test]
-fn an_argument_past_the_registers_of_a_callback_with_no_return_type_fails_at_install() {
-    let error = hook(
+fn an_argument_past_the_registers_is_read_by_a_callback_with_no_return_type() {
+    // The hook never calls the original, so it needs no word on what the
+    // function returns: `None` lets it run, and `Some` of an integer
+    // returns that.
+    let _vm = hooked(
         seven_integers as *const () as usize,
-        "|a, b, c, d, e, f, g| Some(g)",
-    )
-    .err()
-    .unwrap();
-    assert!(error.contains("argument 6"), "{error}");
-    assert!(error.contains("stack"), "{error}");
+        "|a, b, c, d, e, f, g| if g == 7 { Some(a * 1000 + g) } else { None }",
+    );
     let call: extern "C" fn(i64, i64, i64, i64, i64, i64, i64) -> i64 = black_box(seven_integers);
-    assert_eq!(call(1, 2, 3, 4, 5, 6, 7), 28);
+    assert_eq!(call(1, 2, 3, 4, 5, 6, 7), 1007);
+    assert_eq!(call(1, 2, 3, 4, 5, 6, 8), 29);
+    assert_eq!(call(-1, 0, 0, 0, 0, 0, -9), -10);
 
-    let error = hook(
+    // A float on the stack is passed on untouched, in a function that
+    // returns a float, which the hook was not told.
+    let _vm = hooked(
         nine_floats as *const () as usize,
         "|a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64, h: f64, i: f64| None",
-    )
-    .err()
-    .unwrap();
-    assert!(error.contains("argument 8"), "{error}");
-    assert!(error.contains("stack"), "{error}");
+    );
+    type NineFloats = extern "C" fn(f64, f64, f64, f64, f64, f64, f64, f64, f64) -> f64;
+    let call: NineFloats = black_box(nine_floats);
+    assert_eq!(call(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.5), 45.5);
 }
 
 target!(not_hooked(a: i64) -> i64 = a + 1);
