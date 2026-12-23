@@ -26,7 +26,7 @@ pub(super) fn value_type(runtime: &Runtime, method: &'static ManagedMethod) -> O
     xur_runtime::lock(&VALUE_TYPES)
         .get_or_insert_with(HashMap::new)
         .entry(method)
-        .or_insert_with(|| metadata::shape(method).ok()?.behind_returned_ref)
+        .or_insert_with(|| metadata::behind_returned_ref(method))
         .clone()
 }
 

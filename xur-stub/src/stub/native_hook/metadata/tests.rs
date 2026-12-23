@@ -168,7 +168,7 @@ fn an_overload_needs_its_parameter_count() {
     let why = metadata
         .native_signature(&player_method("Damage", None), false)
         .unwrap_err();
-    assert!(why.contains("has overloads"), "{why}");
+    assert!(why.contains("has 2 overloads"), "{why}");
     let signature = metadata
         .native_signature(&player_method("Damage", Some(2)), false)
         .unwrap();
@@ -183,7 +183,7 @@ fn an_overload_needs_its_parameter_count() {
             false,
         )
         .unwrap_err();
-    assert!(why.contains("`Missing` not found"), "{why}");
+    assert!(why.contains("`Missing` was not found"), "{why}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

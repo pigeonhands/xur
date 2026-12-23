@@ -606,14 +606,11 @@ impl DeclaredHook {
     /// hook's own callback calls none: one that does takes the call, and
     /// has a [`Shape`](super::call_object::Shape).)
     pub(super) fn is_the_original_called(&self) -> bool {
-        #[cfg(feature = "mono")]
+        #[cfg(any(feature = "hao-runtime", feature = "mono"))]
         {
-            hooked_original::pass_through(hooked_original::HookId {
-                address: self.address,
-                own: 0,
-            })
+            hooked_original::pass_through(self.address, None)
         }
-        #[cfg(not(feature = "mono"))]
+        #[cfg(not(any(feature = "hao-runtime", feature = "mono")))]
         {
             false
         }

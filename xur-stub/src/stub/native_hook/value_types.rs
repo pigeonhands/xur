@@ -223,22 +223,6 @@ pub(crate) fn find_native(cx: &dyn ConvertCx, native: &Type) -> Option<&'static 
     Some(found)
 }
 
-/// Whether `value_type` is a `System.Decimal`: a struct of 16 bytes, all of
-/// them integers.
-#[cfg(any(feature = "hao-runtime", feature = "mono"))]
-pub(crate) fn is_decimal(value_type: &ValueType) -> bool {
-    #[cfg(feature = "xur-decimal")]
-    {
-        use facet::Facet;
-        value_type.shape == xur_std::decimal::XurDecimal::SHAPE
-    }
-    #[cfg(not(feature = "xur-decimal"))]
-    {
-        let _ = value_type;
-        false
-    }
-}
-
 /// The names of the types [`find`] knows, for error messages.
 pub(crate) fn names() -> String {
     let names: Vec<&str> = types().iter().map(|ty| ty.shape.type_identifier).collect();

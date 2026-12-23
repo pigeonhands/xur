@@ -43,7 +43,7 @@ use super::original_under_hook;
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
 use crate::stub::managed::{
     Error,
-    hooked_original::{Ended, HookId, Returned, Route},
+    hooked_original::{self, Ended, Returned, Route},
 };
 
 /// What every call of one hook shares: the hooked function's types, and how
@@ -315,12 +315,10 @@ impl HookedCall {
         values: &[XurValue],
         natives: &[Value],
     ) -> Result<XurValue, OriginalError> {
-        let ret = &self.shape.ret;
-        let hook = hook_id(&self.shape);
         let code = call.original().as_ptr() as usize;
         let ended = managed
             .route
-            .call(cx, hook, code, values, natives, ret)
+            .call(cx, code, values, natives, &self.shape.params)
             .map_err(RuntimeError::new)?;
         let (native, value) = match ended {
             Ended::Threw(caught) => {
@@ -333,7 +331,7 @@ impl HookedCall {
             }
             Ended::Returned(Returned::Object(object)) => (None, object),
             Ended::Returned(Returned::Native(native)) => {
-                let value = ret.to_xur(cx, &native);
+                let value = self.shape.ret.to_xur(cx, &native);
                 (Some(native), value)
             }
         };
@@ -391,26 +389,19 @@ fn outcome_of(end: OriginalEnd, ret: &Param, cx: &dyn ConvertCx) -> NativeOutcom
                 }),
         ),
         #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-        OriginalEnd::Threw(caught) => super::rethrow::outcome(caught),
-    }
-}
-
-#[cfg(any(feature = "hao-runtime", feature = "mono"))]
-fn hook_id(shape: &Arc<Shape>) -> HookId {
-    HookId {
-        address: shape.address,
-        own: Arc::as_ptr(shape) as usize,
+        OriginalEnd::Threw(caught) => hooked_original::rethrown(caught, ret),
     }
 }
 
 /// Whether this entry of the hook of `shape` is a callback's call of the
 /// original, its own or that of a hook beneath, to be let through.
-pub(super) fn is_the_original_called(shape: &Arc<Shape>) -> bool {
-    #[cfg(feature = "mono")]
+fn is_the_original_called(shape: &Shape) -> bool {
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
     {
-        crate::stub::managed::hooked_original::pass_through(hook_id(shape))
+        let route = shape.managed.as_ref().map(|managed| &managed.route);
+        hooked_original::pass_through(shape.address, route)
     }
-    #[cfg(not(feature = "mono"))]
+    #[cfg(not(any(feature = "hao-runtime", feature = "mono")))]
     {
         let _ = shape;
         false
