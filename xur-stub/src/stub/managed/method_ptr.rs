@@ -202,7 +202,7 @@ pub(crate) fn register_method_ptr<P: MethodPointer>(ty: &mut TypeBuilder<'_, P>)
         &["self", "args"],
         |pointer: P, args: CallArguments<P>| -> Raise<f64> {
             call_method(pointer, &args.0, |arguments, address| {
-                arguments.call_float(address)
+                Ok(arguments.call_float(address)?)
             })
         },
     )
@@ -214,6 +214,53 @@ pub(crate) fn register_method_ptr<P: MethodPointer>(ty: &mut TypeBuilder<'_, P>)
                 arguments
                     .call_string(address)?
                     .ok_or_else(|| RuntimeError::new("call_string: the method returned null"))
+            })
+        },
+    )
+    // The calls above, with what the method throws as a value: the
+    // exception's type and message in `Error::Managed`, to match on, where
+    // the plain calls raise a script error.
+    .named_function(
+        "try_call",
+        &["self", "args"],
+        |pointer: P, args: CallArguments<P>| -> Raise<Result<i64, Error>> {
+            call_method(pointer, &args.0, |arguments, address| {
+                let result = arguments.call_integer(address);
+                Ok(result.map(|value| value as i64).map_err(Error::from))
+            })
+        },
+    )
+    .named_function(
+        "try_call_ptr",
+        &["self", "args"],
+        |pointer: P, args: CallArguments<P>| -> Raise<Result<P::Object, Error>> {
+            call_method(pointer, &args.0, |arguments, address| {
+                let result = arguments.call_object(address);
+                Ok(result.map(P::Object::from_rooted).map_err(Error::from))
+            })
+        },
+    )
+    .named_function(
+        "try_call_float",
+        &["self", "args"],
+        |pointer: P, args: CallArguments<P>| -> Raise<Result<f64, Error>> {
+            call_method(pointer, &args.0, |arguments, address| {
+                Ok(arguments.call_float(address).map_err(Error::from))
+            })
+        },
+    )
+    .named_function(
+        "try_call_string",
+        &["self", "args"],
+        |pointer: P, args: CallArguments<P>| -> Raise<Result<String, Error>> {
+            call_method(pointer, &args.0, |arguments, address| {
+                Ok(match arguments.call_string(address) {
+                    Ok(Some(text)) => Ok(text),
+                    Ok(None) => Err(Error::Clr(
+                        "try_call_string: the method returned null".to_owned(),
+                    )),
+                    Err(error) => Err(Error::from(error)),
+                })
             })
         },
     )
@@ -231,7 +278,7 @@ pub(crate) fn register_method_ptr<P: MethodPointer>(ty: &mut TypeBuilder<'_, P>)
                 "call_void_f",
                 pointer,
                 &args.0,
-                |arguments, address, value| arguments.call_void_f32(address, value as f32),
+                |arguments, address, value| Ok(arguments.call_void_f32(address, value as f32)?),
             )
         },
     )
@@ -244,7 +291,7 @@ pub(crate) fn register_method_ptr<P: MethodPointer>(ty: &mut TypeBuilder<'_, P>)
                 "call_void_f64",
                 pointer,
                 &args.0,
-                |arguments, address, value| arguments.call_void_f64(address, value),
+                |arguments, address, value| Ok(arguments.call_void_f64(address, value)?),
             )
         },
     )

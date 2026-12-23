@@ -466,6 +466,16 @@ fn ops(name: str) -> mono::MethodPtr {{
 
 fn returning() -> i64 {{ {throws}.call("text", 41) + ops("ThrowsWide").call(1, 0, 0, 0, 0, 0, -7) }}
 fn throwing() -> i64 {{ {throws}.call((), 13) }}
+// The exception as a value: its type and message, and a result in `Ok`.
+fn tried() -> str {{
+    let returned = {throws}.try_call("text", 41).unwrap();
+    match {throws}.try_call((), 13) {{
+        Err(mono::Error::Managed {{ type_name, message }}) =>
+            std::fmt::format("{{}} {{}}: {{}}", returned, type_name, message),
+        Err(other) => std::fmt::format("another error: {{}}", other),
+        Ok(_) => "no error",
+    }}
+}}
 "#
     ));
     let run = |function: &str| vm.run_fn(function).expect("no such function");
@@ -481,6 +491,17 @@ fn throwing() -> i64 {{ {throws}.call((), 13) }}
             error.message(),
             "managed exception System.InvalidOperationException: boom"
         );
+        returns();
+    }
+    if route == "invoked" {
+        match run("tried") {
+            Ok(Value::Str(said)) => assert_eq!(
+                said.to_string(),
+                "42 System.InvalidOperationException: boom"
+            ),
+            Ok(other) => panic!("tried: {}", other.kind()),
+            Err(error) => panic!("tried: {}", error.message()),
+        }
         returns();
     }
     println!("survived {route}");

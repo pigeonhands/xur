@@ -43,6 +43,9 @@
 //                                 int, string, int, int) with a negative
 //                                 length: its fifth argument is on the stack
 //   11_call_object_kept           skipped: a Mono hook has no call object
+//   13_try_call                   System.String.PadLeft(int) with a negative
+//                                 width, through try_call_string: the
+//                                 exception is a value with its type
 //
 // If a 10_throw case ends the game, set HOOK_CHECK_NO_THROW=1 beside
 // XUR_STUB_PATH and run again: the other cases then report.
@@ -201,6 +204,23 @@ fn thrown_by_pad_left(rt: mono::Runtime) -> Result<str> {
         Err(mono::Error::Managed { type_name, message }) => Ok(type_name),
         Err(error) => Err(fmt::format("{}", error)),
     }
+}
+
+// 13: what a method throws, as a value: String.PadLeft(int) refuses a
+// negative width. The call is made by the runtime's invoke, which catches.
+fn try_call(rt: mono::Runtime) -> Result<str> {
+    let pad = pad_left(rt)?;
+    let text = rt.string("hook check");
+    let padded = match pad.try_call_string(text, 12) {
+        Ok(padded) => padded,
+        Err(error) => { return Err(fmt::format("a call that returns gave {}", error)); }
+    };
+    let thrown = match pad.try_call_string(text, -1) {
+        Ok(_) => "returned",
+        Err(mono::Error::Managed { type_name, message }) => type_name,
+        Err(other) => fmt::format("{}", other),
+    };
+    Ok(first([expect(padded, "  hook check"), expect(thrown, "System.ArgumentOutOfRangeException")]))
 }
 
 fn pad_left(rt: mono::Runtime) -> Result<mono::MethodPtr> {
@@ -372,6 +392,7 @@ fn stub_main() {
     checks.wait("10_throw_through_register_hook", by_itself);
     checks.wait("10_throw_through_declared_hook", by_itself);
     checks.wait("10_throw_through_stack_hook", by_itself);
+    checks.wait("13_try_call", by_itself);
     checks.wait("11_call_object_kept", by_itself);
     checks.skip("11_call_object_kept", "a Mono hook has no call object to keep");
 
@@ -420,7 +441,9 @@ fn stub_main() {
         checks.skip("10_throw_through_register_hook", report::left_out());
         checks.skip("10_throw_through_declared_hook", report::left_out());
         checks.skip("10_throw_through_stack_hook", report::left_out());
+        checks.skip("13_try_call", report::left_out());
     }
+    checks.run_case("13_try_call", 20, || try_call(rt));
     checks.run_case("10_throw_through_register_hook", 20, || throw_through_register_hook(rt));
     checks.run_case("10_throw_through_declared_hook", 20, || throw_through_declared_hook(rt));
     checks.run_case("10_throw_through_stack_hook", 20, || throw_through_stack_hook(rt));

@@ -43,6 +43,9 @@
 //                                 a negative length: its last argument is
 //                                 on the stack
 //   11_call_object_kept           skipped: a CoreCLR hook has no call object
+//   13_try_call                   System.String.Compare with a negative
+//                                 length, through try_call: the exception
+//                                 is a value with its type and message
 //   12_method_hook_removed        ScoreUtility.GetScoreForBossesSlain(int):
 //                                 a method hook's handle takes the hook
 //                                 off, and puts it back
@@ -179,6 +182,21 @@ fn score_for_bosses(rt: coreclr::Runtime, checks: report::Checks) -> Result<str>
     overriding.set(false);
     let restored = score.call(3);
     Ok(first([expect(overridden, 424242), expect(restored, before)]))
+}
+
+// 13: what a method throws, as a value. `compare` is String.Compare(string,
+// int, string, int, int, bool, CultureInfo), which refuses a negative length.
+fn try_call(compare: coreclr::MethodPtr) -> Result<str> {
+    let equal = match compare.try_call("hook", 0, "hook", 0, 4, 0, 0) {
+        Ok(order) => order,
+        Err(error) => { return Err(fmt::format("a call that returns gave {}", error)); }
+    };
+    let thrown = match compare.try_call("hook", 0, "hook", 0, -1, 0, 0) {
+        Ok(_) => "returned",
+        Err(coreclr::Error::Managed { type_name, message }) => type_name,
+        Err(other) => fmt::format("{}", other),
+    };
+    Ok(first([expect(equal, 0), expect(thrown, "System.ArgumentOutOfRangeException")]))
 }
 
 // 12: the handle a method hook gives. Removed, the hook is off the method;
@@ -446,6 +464,7 @@ fn stub_main() {
     checks.wait("10_throw_through_stack_hook", by_itself);
     checks.wait("11_call_object_kept", by_itself);
     checks.wait("12_method_hook_removed", by_itself);
+    checks.wait("13_try_call", by_itself);
     checks.skip("11_call_object_kept", "a CoreCLR hook has no call object to keep");
 
     let rt = match godot::init(9) {
@@ -514,6 +533,7 @@ fn stub_main() {
         Ok(compare) => {
             // Compiled by a first call that returns.
             compare.call("hook", 0, "hook", 0, 4, 0, 0);
+            checks.run_case("13_try_call", 20, || try_call(compare));
             throw_through_hook(checks, "10_throw_through_stack_hook", compare, || { compare.call("hook", 0, "hook", 0, -1, 0, 0); }, |code| {
                 code.hook_as::<fn(coreclr::ManagedObject, i32, coreclr::ManagedObject, i32, i32, bool, i64) -> i32>(|a, at_a, b, at_b, length, ignore_case, culture| {
                     if length == -1 { stack_hook_calls.set(stack_hook_calls.get() + 1); }
@@ -522,7 +542,10 @@ fn stub_main() {
                 Ok(())
             }, || if stack_hook_calls.get() > 0 { "" } else { "the hook did not see the call that throws" });
         }
-        Err(error) => checks.skip("10_throw_through_stack_hook", fmt::format("no String.Compare to hook: {}", error)),
+        Err(error) => {
+            checks.skip("10_throw_through_stack_hook", fmt::format("no String.Compare to hook: {}", error));
+            checks.skip("13_try_call", fmt::format("no String.Compare to call: {}", error));
+        }
     }
 
     // The cases the player triggers: keep their hooks on the methods' current

@@ -67,8 +67,41 @@ enum TrailingFloat {
     Float64(f64),
 }
 
-fn call_error(error: hao_runtime::Error) -> RuntimeError {
-    RuntimeError::new(error.to_string())
+/// Why a call failed.
+pub(crate) enum CallError {
+    /// The runtime's word: what the method threw, or why the call could
+    /// not be made.
+    Runtime(hao_runtime::Error),
+    /// The script's arguments are not a call's, or no runtime is attached.
+    Script(RuntimeError),
+}
+
+impl From<RuntimeError> for CallError {
+    fn from(error: RuntimeError) -> Self {
+        Self::Script(error)
+    }
+}
+
+impl From<CallError> for RuntimeError {
+    fn from(error: CallError) -> Self {
+        match error {
+            CallError::Runtime(error) => RuntimeError::new(error.to_string()),
+            CallError::Script(error) => error,
+        }
+    }
+}
+
+impl From<CallError> for super::Error {
+    fn from(error: CallError) -> Self {
+        match error {
+            CallError::Runtime(error) => error.into(),
+            CallError::Script(error) => super::Error::Clr(error.message().to_owned()),
+        }
+    }
+}
+
+fn call_error(error: hao_runtime::Error) -> CallError {
+    CallError::Runtime(error)
 }
 
 fn runtime() -> Result<&'static Runtime, RuntimeError> {
@@ -160,7 +193,7 @@ impl Arguments {
         runtime: &Runtime,
         trailing: TrailingFloat,
         result_kind: HandleCallResultKind,
-    ) -> Option<Result<HandleCallResult, RuntimeError>> {
+    ) -> Option<Result<HandleCallResult, CallError>> {
         use super::invoke_route::{self, LastFloat, Slot};
         let method = self.invoked?;
         if runtime.backend() != Backend::Mono {
@@ -183,7 +216,7 @@ impl Arguments {
             .collect();
         let slots = match slots {
             Ok(slots) => slots,
-            Err(error) => return Some(Err(error)),
+            Err(error) => return Some(Err(error.into())),
         };
         let last = match trailing {
             TrailingFloat::None => LastFloat::None,
@@ -261,7 +294,7 @@ impl Arguments {
         pointer: usize,
         trailing: TrailingFloat,
         result_kind: HandleCallResultKind,
-    ) -> Result<HandleCallResult, RuntimeError> {
+    ) -> Result<HandleCallResult, CallError> {
         let runtime = runtime()?;
         release::free_pending_here();
         #[cfg(feature = "mono")]
@@ -377,7 +410,7 @@ impl Arguments {
         pointer: usize,
         trailing: TrailingFloat,
         result_kind: HandleCallResultKind,
-    ) -> Result<HandleCallResult, RuntimeError> {
+    ) -> Result<HandleCallResult, CallError> {
         let mut slots = self.integer_slots();
         self.with_objects_held_from(0, &mut slots, &mut |slots| {
             // SAFETY: the caller's contract; an object's slot holds its
@@ -392,8 +425,8 @@ impl Arguments {
         &self,
         index: usize,
         slots: &mut Vec<u64>,
-        call: &mut dyn FnMut(&[u64]) -> Result<HandleCallResult, RuntimeError>,
-    ) -> Result<HandleCallResult, RuntimeError> {
+        call: &mut dyn FnMut(&[u64]) -> Result<HandleCallResult, CallError>,
+    ) -> Result<HandleCallResult, CallError> {
         let next_object =
             self.arguments
                 .iter()
@@ -429,7 +462,7 @@ impl Arguments {
         slots: &[u64],
         trailing: TrailingFloat,
         result_kind: HandleCallResultKind,
-    ) -> Result<HandleCallResult, RuntimeError> {
+    ) -> Result<HandleCallResult, CallError> {
         // SAFETY (each): the caller's contract.
         match (trailing, result_kind) {
             (TrailingFloat::None, HandleCallResultKind::Integer) => {
@@ -474,48 +507,48 @@ impl Arguments {
     }
 
     /// Calls the method at `pointer`, which returns an integer or nothing.
-    pub(crate) fn call_integer(&self, pointer: usize) -> Result<u64, RuntimeError> {
+    pub(crate) fn call_integer(&self, pointer: usize) -> Result<u64, CallError> {
         // SAFETY: the script vouches that `pointer` is a native-callable
         // managed method taking these arguments.
         match unsafe { self.call(pointer, TrailingFloat::None, HandleCallResultKind::Integer) }? {
             HandleCallResult::Integer(value) => Ok(value),
-            other => Err(unexpected(&other)),
+            other => Err(unexpected(&other).into()),
         }
     }
 
     /// Calls the method at `pointer`, which returns an object, and roots
     /// the result (`None` for `null`).
-    pub(crate) fn call_object(&self, pointer: usize) -> Result<Option<Arc<Rooted>>, RuntimeError> {
+    pub(crate) fn call_object(&self, pointer: usize) -> Result<Option<Arc<Rooted>>, CallError> {
         // SAFETY: as for `call_integer`, for a method returning an object
         // reference.
         match unsafe { self.call(pointer, TrailingFloat::None, HandleCallResultKind::Handle) }? {
             HandleCallResult::Handle(handle) => Ok(Rooted::from_handle(handle)),
-            other => Err(unexpected(&other)),
+            other => Err(unexpected(&other).into()),
         }
     }
 
     /// Calls the method at `pointer`, which returns a string, and copies
     /// the result (`None` for `null`).
-    pub(crate) fn call_string(&self, pointer: usize) -> Result<Option<String>, RuntimeError> {
+    pub(crate) fn call_string(&self, pointer: usize) -> Result<Option<String>, CallError> {
         // SAFETY: as for `call_integer`, for a method returning a string.
         match unsafe { self.call(pointer, TrailingFloat::None, HandleCallResultKind::String) }? {
             HandleCallResult::String(text) => Ok(text),
-            other => Err(unexpected(&other)),
+            other => Err(unexpected(&other).into()),
         }
     }
 
     /// Calls the method at `pointer`, which returns a `double`.
-    pub(crate) fn call_float(&self, pointer: usize) -> Result<f64, RuntimeError> {
+    pub(crate) fn call_float(&self, pointer: usize) -> Result<f64, CallError> {
         // SAFETY: as for `call_integer`, for a method returning a `double`.
         match unsafe { self.call(pointer, TrailingFloat::None, HandleCallResultKind::Float64) }? {
             HandleCallResult::Float64(value) => Ok(value),
-            other => Err(unexpected(&other)),
+            other => Err(unexpected(&other).into()),
         }
     }
 
     /// Calls the method at `pointer`, which returns nothing and takes these
     /// arguments followed by one `float`.
-    pub(crate) fn call_void_f32(&self, pointer: usize, value: f32) -> Result<(), RuntimeError> {
+    pub(crate) fn call_void_f32(&self, pointer: usize, value: f32) -> Result<(), CallError> {
         // SAFETY: the script vouches that `pointer` is a native-callable
         // method taking these arguments and then one `f32`.
         let trailing = TrailingFloat::Float32(value);
@@ -523,7 +556,7 @@ impl Arguments {
     }
 
     /// As [`call_void_f32`](Self::call_void_f32), for a trailing `double`.
-    pub(crate) fn call_void_f64(&self, pointer: usize, value: f64) -> Result<(), RuntimeError> {
+    pub(crate) fn call_void_f64(&self, pointer: usize, value: f64) -> Result<(), CallError> {
         // SAFETY: the script vouches that `pointer` is a native-callable
         // method taking these arguments and then one `f64`.
         let trailing = TrailingFloat::Float64(value);

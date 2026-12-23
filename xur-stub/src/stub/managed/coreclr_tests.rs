@@ -926,6 +926,44 @@ fn main() -> str {
 }
 
 #[test]
+fn a_try_call_gives_the_exception_as_a_value_to_match_on() {
+    let Some(_runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    let vm = load(&script(
+        r#"
+use std::fmt;
+
+fn said(error: coreclr::Error) -> str {
+    match error {
+        coreclr::Error::Managed { type_name, message } => fmt::format("{}: {}", type_name, message),
+        other => fmt::format("another error: {}", other),
+    }
+}
+
+fn main() -> str {
+    let boom = "System.InvalidOperationException: boom";
+    match ops("Throws").try_call(()) { Err(error) => assert::is_true(said(error) == boom), Ok(_) => assert::is_true(false) }
+    match ops("Throws").try_call_ptr(()) { Err(error) => assert::is_true(said(error) == boom), Ok(_) => assert::is_true(false) }
+    match ops("Throws").try_call_float(()) { Err(error) => assert::is_true(said(error) == boom), Ok(_) => assert::is_true(false) }
+    match ops("Throws").try_call_string(()) { Err(error) => assert::is_true(said(error) == boom), Ok(_) => assert::is_true(false) }
+    // A call that returns gives its result in `Ok`.
+    assert::is_true(ops("Length").try_call("four").unwrap() == 4);
+    assert::is_true(ops("Text").try_call_string().unwrap() == "item-7");
+    assert::is_true(ops("Length").try_call(ops("Text").try_call_ptr().unwrap()).unwrap() == 6);
+    "done"
+}
+"#,
+    ));
+    match vm.run_fn("main").unwrap() {
+        Ok(_) => {}
+        Err(error) => panic!("{}", error.message()),
+    }
+}
+
+#[test]
 fn a_call_that_throws_raises_the_exception_s_type_and_message() {
     let Some(_runtime) = runtime() else {
         eprintln!("skipping: .NET is not installed");

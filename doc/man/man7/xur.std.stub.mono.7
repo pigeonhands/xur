@@ -249,6 +249,28 @@ Call the method and return the floating-point result from XMM0.
 .B call_string(...args?: i64 | bool | f64 | Object | str | Decimal | ()) -> str
 Call the method and read the returned reference as a managed string.
 .TP
+.B try_call(...args?: i64 | bool | f64 | Object | str | Decimal | ()) -> Result<i64, Error>
+.TQ
+.B try_call_ptr(...args?: i64 | bool | f64 | Object | str | Decimal | ()) -> Result<Object, Error>
+.TQ
+.B try_call_float(...args?: i64 | bool | f64 | Object | str | Decimal | ()) -> Result<f64, Error>
+.TQ
+.B try_call_string(...args?: i64 | bool | f64 | Object | str | Decimal | ()) -> Result<str, Error>
+Like
+.BR call() ,
+.BR call_ptr() ,
+.B call_float()
+and
+.BR call_string() ,
+with a failure as a value instead of a raised script error: an exception the
+method throws is
+.B Error::Managed { type_name, message }
+(the exception's full type name and its message), to match on, and anything
+else is
+.BR Error::Clr(message) .
+On Mono this holds for a call the runtime's invoke makes (see HOW A CALL IS
+MADE); a call that jumps straight to the code has nothing to catch with.
+.TP
 .B call_void_f(...args?: i64 | bool | f64 | Object | str | Decimal | ()) -> ()
 Call a void method whose
 .B last

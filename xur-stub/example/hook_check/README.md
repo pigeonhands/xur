@@ -184,6 +184,7 @@ Log: `/tmp/hook-check-megabonk.log`.
 | `09_declared_object_hook` | (CoreCLR) a hook made with `hooking::create_as` on the compiled code gets a managed object |
 | `10_throw_through_register_hook`, `10_throw_through_declared_hook` | the hooked method throws, the exception reaches the caller that catches it, and the game keeps running |
 | `10_throw_through_stack_hook` | the same for a library method with an argument on the stack (`String.Compare`, `String.CompareOrdinal`), whose hook reads the stack and still resumes the method |
+| `13_try_call` | (StS2, RoR2) a library method that throws, called with `try_call`: the script gets `Error::Managed` with the exception's type |
 | `12_method_hook_removed` | (StS2) a method hook's handle: `remove()` takes the hook off the method, `apply()` puts it back |
 | `11_call_object_kept` | (IL2CPP) a hook's call object used after its hook returned raises instead of reading a dead call |
 

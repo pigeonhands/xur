@@ -213,6 +213,26 @@ Call the method and read the returned reference as a
 .BR System.String .
 Raises if it can't be read.
 .TP
+.B try_call(...args?: i64 | bool | f64 | ManagedObject | str | Decimal | ()) -> Result<i64, Error>
+.TQ
+.B try_call_ptr(...args?: i64 | bool | f64 | ManagedObject | str | Decimal | ()) -> Result<ManagedObject, Error>
+.TQ
+.B try_call_float(...args?: i64 | bool | f64 | ManagedObject | str | Decimal | ()) -> Result<f64, Error>
+.TQ
+.B try_call_string(...args?: i64 | bool | f64 | ManagedObject | str | Decimal | ()) -> Result<str, Error>
+Like
+.BR call() ,
+.BR call_ptr() ,
+.B call_float()
+and
+.BR call_string() ,
+with a failure as a value instead of a raised script error: an exception the
+method throws is
+.B Error::Managed { type_name, message }
+(the exception's full type name and its message), to match on, and anything
+else is
+.BR Error::Clr(message) .
+.TP
 .B call_void_f(...args?: i64 | bool | f64 | ManagedObject | str | Decimal | ()) -> ()
 Call a void method whose
 .B last
