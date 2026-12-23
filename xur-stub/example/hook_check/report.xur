@@ -9,7 +9,9 @@
 //     FAIL <case>: <what went wrong>
 //     SKIP <case>: <why it can't run here>
 //
-// A case the script drives logs `RUN <case>` when it starts.
+// A case the script drives logs `RUN <case>` when it starts, and a hook that
+// is in place logs `HOOK <case>` with what it is on: a hook with no such line
+// was never installed.
 //
 // `run_until_done` logs where things stand every ten seconds, naming what is
 // still waited for, and ends with
@@ -26,7 +28,9 @@ use std::env;
 use std::fmt;
 use std::io;
 use std::log;
+use std::native;
 use std::re::proc;
+use std::stub::hooking;
 use std::sync;
 use std::thread;
 use std::time;
@@ -104,6 +108,69 @@ pub fn first(problems: [str]) -> str {
         if problem != "" { return problem; }
     }
     ""
+}
+
+// Logs that `hook`, which is on `target`, is installed: call it once the
+// hook is applied. Says too whether the hook leaves nothing of itself on the
+// stack when it lets a call through, which an exception needs.
+pub fn hooked(case: str, target: str, hook: hooking::Hook) {
+    let address = match hook.target() {
+        Ok(address) => fmt::format("{:x}", address),
+        Err(error) => fmt::format("({})", error),
+    };
+    let frameless = match hook.is_frameless() {
+        Ok(frameless) => fmt::format("{}", frameless),
+        Err(error) => fmt::format("({})", error),
+    };
+    say(fmt::format("HOOK {}: {} at {} installed, is_frameless {}", case, target, address, frameless));
+}
+
+// Waits for `what`, asking once a second what is still missing ("" once
+// nothing is), and logs that every ten seconds. False after `seconds`.
+pub fn wait_until(what: str, seconds: i64, missing: fn() -> str) -> bool {
+    say(fmt::format("waiting for {}", what));
+    let waited = 0;
+    loop {
+        let problem = missing();
+        if problem == "" {
+            say(fmt::format("{}: there after {} s", what, waited));
+            return true;
+        }
+        if waited >= seconds {
+            say(fmt::format("{}: gave up after {} s: {}", what, waited, problem));
+            return false;
+        }
+        if waited % 10 == 0 { say(fmt::format("still waiting for {}: {}", what, problem)); }
+        time::sleep(time::from_secs(1));
+        waited += 1;
+    }
+}
+
+// "" on the process's first thread, which is the one a native Linux game's
+// engine runs its frames on; else which thread this is.
+pub fn off_the_main_thread() -> Result<str> {
+    let thread_id = native::open("libc.so.6")?.bind::<fn() -> i32>("gettid")?.call();
+    Ok(if thread_id == proc::current_pid() { "" }
+       else { fmt::format("ran on thread {}, and the main one is {}", thread_id, proc::current_pid()) })
+}
+
+// "" when `call`, kept past its hook, says it is over and raises for what
+// needs it to be going on. Each use that has to raise ends a thread of its
+// own.
+pub fn dead_call_problem(call: hooking::Call) -> str {
+    let original = cell::new("raised");
+    let replaced = cell::new("raised");
+    let ran = cell::new(0);
+    thread::spawn(|| { ran.set(ran.get() + 1); call.original_unchanged(); original.set("ran the original"); });
+    thread::sleep(500);
+    thread::spawn(|| { ran.set(ran.get() + 1); call.set_arg(0, 0); replaced.set("replaced the argument"); });
+    thread::sleep(500);
+    first([
+        expect(call.is_live(), false),
+        expect(ran.get(), 2),
+        expect(original.get(), "raised"),
+        expect(replaced.get(), "raised"),
+    ])
 }
 
 impl Checks {
@@ -206,7 +273,66 @@ impl Checks {
             thread::sleep(50);
             polls += 1;
         }
-        self.fail(name, "raised or did not finish: see /tmp/xur-stub.log");
+        self.fail(name, "raised or did not finish (a hook that failed is in /tmp/xur-stub.log)");
+    }
+
+    // Installs a hook for `case` on a thread of its own, so that one that
+    // raises ends that thread and not the script, and gives the hook once it
+    // is in place. The case fails, saying why, when it isn't.
+    pub fn install(self, case: str, target: str, install: fn() -> Result<hooking::Hook>) -> Option<hooking::Hook> {
+        let installed = cell::new(None);
+        let problem = cell::new("raised or did not finish: see /tmp/xur-stub.log");
+        let is_over = cell::new(false);
+        thread::spawn(|| {
+            match install() {
+                Ok(hook) => { hooked(case, target, hook); installed.set(Some(hook)); }
+                Err(error) => problem.set(fmt::format("{}", error)),
+            }
+            is_over.set(true);
+        });
+        let polls = 0;
+        while !is_over.get() && polls < 200 {
+            thread::sleep(50);
+            polls += 1;
+        }
+        if installed.get().is_none() {
+            self.fail(case, fmt::format("no hook on {}: {}", target, problem.get()));
+        }
+        installed.get()
+    }
+
+    // Checks that `dispatch` gets a closure run on the game's main thread
+    // within `seconds`, and reports it as `case`. `queue` names what should
+    // run it. False when nothing ran it.
+    pub fn check_dispatch(self, case: str, queue: str, seconds: i64, dispatch: fn(fn())) -> bool {
+        self.running(case);
+        let stage = cell::new("dispatch has not taken the closure (it raises when nothing can run it)");
+        let outcome: cell::Cell<Option<str>> = cell::new(None);
+        thread::spawn(|| {
+            dispatch(|| {
+                outcome.set(Some(match off_the_main_thread() {
+                    Ok(problem) => problem,
+                    Err(error) => fmt::format("error: {}", error),
+                }));
+            });
+            stage.set(fmt::format("nothing has run {}'s queue", queue));
+        });
+        let ran = wait_until(fmt::format("{} to run a closure", queue), seconds,
+            || if outcome.get().is_some() { "" } else { stage.get() });
+        if !ran {
+            self.fail(case, fmt::format("no closure ran in {} s: {}", seconds, stage.get()));
+            return false;
+        }
+        self.check(case, outcome.get().unwrap_or(""));
+        true
+    }
+
+    // Fails every case that has not reported, for one reason: what they all
+    // need is not there.
+    pub fn fail_waiting(self, reason: str) {
+        for case in self.snapshot() {
+            if case.state == "WAIT" || case.state == "RUN" { self.fail(case.name, reason); }
+        }
     }
 
     fn count(self, state: str) -> i64 {

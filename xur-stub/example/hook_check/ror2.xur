@@ -42,7 +42,9 @@
 //   10_throw_through_stack_hook   System.String.CompareOrdinal(string,
 //                                 int, string, int, int) with a negative
 //                                 length: its fifth argument is on the stack
-//   11_call_object_kept           skipped: a Mono hook has no call object
+//   11_call_object_kept           TextSerialization.ParseIntInvariant(string):
+//                                 the hooking::Call is kept past the hook,
+//                                 where it raises when used
 //   14_call_object                TextSerialization.ParseIntInvariant(string)
 //                                 through a callback that takes the
 //                                 hooking::Call: set_arg, call.original;
@@ -95,13 +97,14 @@ fn instance_int_passthrough(rt: mono::Runtime) -> Result<str> {
     let before = contains_tag.call(item, no_such_tag);
     let calls = cell::new(0);
     let seen_this = cell::new(mono::null());
-    contains_tag.hook(|this: mono::Object, tag: i32| -> Option<bool> {
+    let hook = contains_tag.hook(|this: mono::Object, tag: i32| -> Option<bool> {
         if tag == no_such_tag {
             calls.set(calls.get() + 1);
             seen_this.set(this);
         }
         None
     });
+    report::hooked("01_instance_int_passthrough", "ItemDef.ContainsTag", hook);
     let during = contains_tag.call(item, no_such_tag);
     contains_tag.call(item, no_such_tag);
     let this = seen_this.get();
@@ -121,10 +124,11 @@ fn object_kept_past_hook(rt: mono::Runtime) -> Result<str> {
     let text = "hook check kept text";
     let before = escape.call_string(text);
     let kept = cell::new(mono::null());
-    escape.hook(|input: mono::Object| {
+    let hook = escape.hook(|input: mono::Object| {
         if kept.get().is_null() { kept.set(input); }
         None
     });
+    report::hooked("03_object_kept_past_hook", "Util.EscapeQuotes", hook);
     let during = escape.call_string(text);
     if kept.get().is_null() { return Ok("the hook did not run for the script's call"); }
     time::sleep(time::from_secs(5));
@@ -144,11 +148,12 @@ fn drone_count(rt: mono::Runtime, checks: report::Checks) -> Result<str> {
     let calls = cell::new(0);
     let seen = cell::new(0);
     let overriding = cell::new(false);
-    count.hook(|upgrades: i32| -> Option<i32> {
+    let hook = count.hook(|upgrades: i32| -> Option<i32> {
         calls.set(calls.get() + 1);
         seen.set(upgrades);
         if overriding.get() { Some(424242) } else { None }
     });
+    report::hooked("04_return_override_restored", "DroneUpgradeUtils.GetDroneCountFromUpgradeCount", hook);
     let passed_through = count.call(3);
     checks.check("08_static_method", first([
         expect(passed_through, before),
@@ -168,9 +173,10 @@ fn argument_rewrite(rt: mono::Runtime) -> Result<str> {
     let of_1 = icon.call_string(1);
     let of_2 = icon.call_string(2);
     if of_1 == of_2 { return Ok("GetLevelIconGuid gives one text for levels 1 and 2: nothing to tell a rewrite by"); }
-    icon.hook_args(|level: i32| {
+    let hook = icon.hook_args(|level: i32| {
         if level == 1 { 2 } else { level }
     });
+    report::hooked("06_argument_rewrite", "KarmaManager.GetLevelIconGuid", hook);
     Ok(first([
         expect(icon.call_string(1), of_2),
         expect(icon.call_string(2), of_2),
@@ -192,6 +198,7 @@ fn call_original_in_hook(rt: mono::Runtime) -> Result<str> {
     })?;
     original.set(Some(hook.original_fn::<fn(i64) -> i32>()));
     hook.apply()?;
+    report::hooked("07_call_original_in_hook", "TextSerialization.ParseIntInvariant", hook);
     let during = parse.call("41");
     hook.remove()?;
     let after = parse.call("41");
@@ -225,6 +232,7 @@ fn call_object(rt: mono::Runtime) -> Result<str> {
         if parsed == 42 { return Some(parsed + call.original(seven)); }
         None
     })?;
+    report::hooked("14_call_object", "TextSerialization.ParseIntInvariant", hook);
     let replaced = parse.call("41");
     let summed = parse.call("42");
     let passed = parse.call("43");
@@ -237,6 +245,7 @@ fn call_object(rt: mono::Runtime) -> Result<str> {
         ran.set(ran.get() + 1);
         Some(call.original_unchanged())
     })?;
+    report::hooked("14_call_object", "String.PadLeft", thrower);
     let padded = pad.try_call_string(text, 12);
     report::say("14_call_object: a hook's callback runs an original that throws; if the log ends here, the throw ended the game");
     let thrown = match pad.try_call_string(text, -1) {
@@ -252,6 +261,33 @@ fn call_object(rt: mono::Runtime) -> Result<str> {
         expect(padded.unwrap_or("failed"), "  hook check"),
         expect(thrown, "System.ArgumentOutOfRangeException"),
         expect(ran.get(), 2),
+    ]))
+}
+
+// 11: a callback's call kept in a cell and used after the hook has returned
+// and been removed. What needs the call to be going on raises in the script,
+// and the game goes on. The argument is an object, so what is read back is
+// its text.
+fn call_object_kept(rt: mono::Runtime) -> Result<str> {
+    let parse = rt.find_method(assembly(), "TextSerialization", "ParseIntInvariant", 1)?;
+    let kept = cell::new(None);
+    let hook = parse.hook_as::<fn(mono::Object) -> i32>(|call: hooking::Call| {
+        if kept.get().is_none() { kept.set(Some(call)); }
+        None
+    })?;
+    report::hooked("11_call_object_kept", "TextSerialization.ParseIntInvariant", hook);
+    let during = parse.call("44");
+    hook.remove()?;
+    let call: hooking::Call = match kept.get() {
+        Some(call) => call,
+        None => { return Ok("the hook did not keep its call"); }
+    };
+    let argument: mono::Object = call.arg(0);
+    Ok(first([
+        expect(during, 44),
+        expect(argument.read_string()?, "44"),
+        report::dead_call_problem(call),
+        expect(parse.call("44"), 44),
     ]))
 }
 
@@ -295,6 +331,7 @@ fn throw_through_register_hook(rt: mono::Runtime) -> Result<str> {
         None
     })?;
     hook.apply()?;
+    report::hooked("10_throw_through_register_hook", "String.PadLeft", hook);
     report::say("10_throw_through_register_hook: calling a hooked method that throws; if the log ends here, the throw ended the game");
     let during = thrown_by_pad_left(rt);
     hook.remove()?;
@@ -328,6 +365,7 @@ fn throw_through_stack_hook(rt: mono::Runtime) -> Result<str> {
         None
     })?;
     hook.apply()?;
+    report::hooked("10_throw_through_stack_hook", "String.CompareOrdinal", hook);
     report::say("10_throw_through_stack_hook: calling a hooked method that throws; if the log ends here, the throw ended the game");
     let during = thrown_by_compare_ordinal(rt);
     hook.remove()?;
@@ -344,6 +382,7 @@ fn throw_through_declared_hook(rt: mono::Runtime) -> Result<str> {
         None
     })?;
     hook.apply()?;
+    report::hooked("10_throw_through_declared_hook", "String.PadLeft", hook);
     report::say("10_throw_through_declared_hook: calling a hooked method that throws; if the log ends here, the throw ended the game");
     let during = thrown_by_pad_left(rt);
     hook.remove()?;
@@ -359,17 +398,16 @@ struct Healed {
     calls: cell::Cell<i64>
 }
 
-fn hook_heal(rt: mono::Runtime, healed: Healed) -> Result<str> {
+fn hook_heal(rt: mono::Runtime, healed: Healed) -> Result<hooking::Hook> {
     let heal = rt.method(assembly(), "RoR2.HealthComponent", "Heal")?;
-    heal.hook(|this: mono::Object, amount: f32, proc_chain_mask: u32, non_regen: bool| -> Option<f32> {
+    Ok(heal.hook(|this: mono::Object, amount: f32, proc_chain_mask: u32, non_regen: bool| -> Option<f32> {
         if healed.calls.get() == 0 {
             healed.this.set(this);
             healed.amount.set(amount);
         }
         healed.calls.set(healed.calls.get() + 1);
         None
-    });
-    Ok("")
+    }))
 }
 
 fn judge_heal(healed: Healed) -> Result<str> {
@@ -389,14 +427,13 @@ struct Shaken {
     calls: cell::Cell<i64>
 }
 
-fn hook_shake(rt: mono::Runtime, shaken: Shaken) -> Result<str> {
+fn hook_shake(rt: mono::Runtime, shaken: Shaken) -> Result<hooking::Hook> {
     let shake = rt.method(assembly(), "RoR2.ShakeEmitter", "ComputeTotalShakeAtPoint")?;
-    shake.hook_as::<fn(unity::Vector3) -> unity::Vector3>(|position| {
+    Ok(shake.hook_as::<fn(unity::Vector3) -> unity::Vector3>(|position| {
         if shaken.calls.get() == 0 { shaken.position.set(position); }
         shaken.calls.set(shaken.calls.get() + 1);
         None
-    })?;
-    Ok("")
+    })?)
 }
 
 fn is_coordinate(value: f64) -> bool {
@@ -408,6 +445,16 @@ fn judge_shake(shaken: Shaken) -> Result<str> {
     report::say(fmt::format("05_struct_by_value: ComputeTotalShakeAtPoint(({}, {}, {}))", at.x(), at.y(), at.z()));
     Ok(if is_coordinate(at.x()) && is_coordinate(at.y()) && is_coordinate(at.z()) { "" }
        else { "the position is not three finite coordinates" })
+}
+
+// Where a case the player triggers stands, for the log: whether its hook is
+// still on the method, and how often it ran.
+fn where_is(case: str, target: str, hook: Option<hooking::Hook>, calls: i64) {
+    match hook {
+        Some(hook) => report::say(fmt::format("{}: the hook on {} is applied: {}, calls seen: {}",
+            case, target, hook.is_applied().unwrap_or(false), calls)),
+        None => report::say(fmt::format("{}: no hook on {}", case, target)),
+    }
 }
 
 fn ctor() {
@@ -444,41 +491,37 @@ fn stub_main() {
     checks.wait("13_try_call", by_itself);
     checks.wait("14_call_object", by_itself);
     checks.wait("11_call_object_kept", by_itself);
-    checks.skip("11_call_object_kept", "a Mono hook has no call object to keep");
 
     // The stub loads long before the Mono runtime exists, and the game's
     // catalogs fill in a while after that.
-    let attached: Option<mono::Runtime> = None;
-    while attached.is_none() {
+    let attached: cell::Cell<Option<mono::Runtime>> = cell::new(None);
+    let has_runtime = report::wait_until("the game's Mono runtime", 300, || {
         match mono::attach() {
-            Ok(rt) => { attached = Some(rt); }
-            Err(_) => { time::sleep(time::from_secs(1)); }
+            Ok(rt) => { attached.set(Some(rt)); "" }
+            Err(error) => fmt::format("{}", error),
         }
+    });
+    if !has_runtime {
+        checks.fail_waiting("the game's Mono runtime never came up");
+        checks.summary();
+        return;
     }
-    let rt = attached.unwrap();
-    let waited = 0;
-    while waited < 180 {
-        let up = match rt.find_method(assembly(), "RoR2.ItemCatalog", "GetItemDef", 1) {
-            Ok(get_item) => !get_item.call_ptr(0).is_null(),
-            Err(_) => false,
-        };
-        if up { break; }
-        time::sleep(time::from_secs(1));
-        waited += 1;
-    }
+    let rt = attached.get().unwrap();
+    let is_up = report::wait_until("the game's item catalog", 180, || {
+        match rt.find_method(assembly(), "RoR2.ItemCatalog", "GetItemDef", 1) {
+            Ok(get_item) => if get_item.call_ptr(0).is_null() { "ItemCatalog.GetItemDef(0) is null" } else { "" },
+            Err(error) => fmt::format("{}", error),
+        }
+    });
     time::sleep(time::from_secs(8));
-    report::say("hook_check ror2: the game is up, running the cases");
+    report::say(if is_up { "hook_check ror2: the game is up, running the cases" }
+                else { "hook_check ror2: running the cases all the same" });
 
     // The hooks the game triggers go in first, while no run is going.
     let healed = Healed { this: cell::new(mono::null()), amount: cell::new(0.0), calls: cell::new(0) };
     let shaken = Shaken { position: cell::new(unity::Vector3::new(0.0, 0.0, 0.0)), calls: cell::new(0) };
-    let heal_hooked = cell::new(false);
-    let shake_hooked = cell::new(false);
-    thread::spawn(|| { match hook_heal(rt, healed) { Ok(_) => heal_hooked.set(true), Err(_) => {} } });
-    thread::spawn(|| { match hook_shake(rt, shaken) { Ok(_) => shake_hooked.set(true), Err(_) => {} } });
-    time::sleep(time::from_secs(2));
-    if !heal_hooked.get() { checks.fail("02_float_argument", "HealthComponent.Heal could not be hooked: see /tmp/xur-stub.log"); }
-    if !shake_hooked.get() { checks.fail("05_struct_by_value", "ShakeEmitter.ComputeTotalShakeAtPoint could not be hooked: see /tmp/xur-stub.log"); }
+    let heal_hook = checks.install("02_float_argument", "HealthComponent.Heal", || hook_heal(rt, healed));
+    let shake_hook = checks.install("05_struct_by_value", "ShakeEmitter.ComputeTotalShakeAtPoint", || hook_shake(rt, shaken));
 
     checks.run_case("01_instance_int_passthrough", 20, || instance_int_passthrough(rt));
     checks.run_case("03_object_kept_past_hook", 30, || object_kept_past_hook(rt));
@@ -486,6 +529,7 @@ fn stub_main() {
     checks.fail("08_static_method", "its case did not get as far as the passthrough");
     checks.run_case("06_argument_rewrite", 20, || argument_rewrite(rt));
     checks.run_case("07_call_original_in_hook", 20, || call_original_in_hook(rt));
+    checks.run_case("11_call_object_kept", 20, || call_object_kept(rt));
 
     if report::throws_are_left_out() {
         checks.skip("10_throw_through_register_hook", report::left_out());
@@ -510,7 +554,15 @@ fn stub_main() {
         if checks.is_waiting("05_struct_by_value") && shaken.calls.get() > 0 {
             checks.run_case("05_struct_by_value", 20, || judge_shake(shaken));
         }
-        if seconds % 10 == 0 && checks.summary() { break; }
+        if seconds % 10 == 0 {
+            if checks.is_waiting("02_float_argument") {
+                where_is("02_float_argument", "HealthComponent.Heal", heal_hook, healed.calls.get());
+            }
+            if checks.is_waiting("05_struct_by_value") {
+                where_is("05_struct_by_value", "ShakeEmitter.ComputeTotalShakeAtPoint", shake_hook, shaken.calls.get());
+            }
+            if checks.summary() { break; }
+        }
         time::sleep(time::from_secs(1));
         seconds += 1;
     }

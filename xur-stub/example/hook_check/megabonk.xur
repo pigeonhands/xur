@@ -37,6 +37,9 @@
 //                                 parameters and a negative length: the
 //                                 compiled method's last argument is on the
 //                                 stack
+//   15_main_thread_dispatch       no hook of the script's: il2cpp::dispatch
+//                                 runs a closure on Unity's main thread, which
+//                                 every other case is made on
 //
 // If the 10_throw case ends the game, set HOOK_CHECK_NO_THROW=1 beside
 // XUR_STUB_PATH and run again: the other cases then report.
@@ -55,6 +58,13 @@ use ::report::{self, expect, first};
 
 fn game_class(rt: il2cpp::Runtime, name: str) -> Result<il2cpp::Class> {
     rt.class("Assembly-CSharp", "", name)
+}
+
+// Logs that the hook just made on `method` is installed. A hook on an IL2CPP
+// method gives no handle, so there is none to ask `is_frameless`.
+fn hooked(case: str, target: str, method: il2cpp::Method) {
+    report::say(fmt::format("HOOK {}: {} at {:x} installed (no handle: is_frameless unknown)",
+        case, target, method.code_address()));
 }
 
 // Two full collections, on the calling thread.
@@ -82,6 +92,7 @@ fn instance_int_passthrough(rt: il2cpp::Runtime) -> Result<str> {
         seen_weapon.set(ctx.arg(1));
         None
     });
+    hooked("01_instance_int_passthrough", "DataManager.GetWeapon", get_weapon);
     let during = get_weapon.invoke(instance, 0);
     Ok(first([
         if calls.get() >= 1 { "" } else { "the hook did not run for the script's call" },
@@ -127,6 +138,7 @@ fn evaluate_cases(rt: il2cpp::Runtime, checks: report::Checks, evaluated: Evalua
         if value == context_kept() { evaluated.kept.set(Some(ctx)); }
         None
     });
+    hooked("evaluate_hook", "FalloffGenerator.Evaluate", evaluate);
 
     let passed = evaluate.invoke(nothing, passed_through());
     checks.check("08_static_method", first([
@@ -164,6 +176,7 @@ fn keep_object(rt: il2cpp::Runtime, kept: cell::Cell<il2cpp::Object>) -> Result<
         if kept.get().is_null() { kept.set(ctx.arg(0)); }
         None
     });
+    hooked("03_object_kept_past_hook", "LanguageStartup.MapSteamLangToLocale", map_language);
     let during = map_language.invoke(nothing, text);
     Ok(first([
         if kept.get().is_null() { "the hook did not run for the script's call" } else { "" },
@@ -188,6 +201,8 @@ fn kept_object_is_usable(rt: il2cpp::Runtime, kept: cell::Cell<il2cpp::Object>) 
 // AirAccelerate takes two Vector3 (each in two float registers), four floats
 // in the registers left and one on the stack, and returns a Vector3.
 struct Accelerated {
+    // Where the hooked method's code is.
+    code: cell::Cell<i64>
     calls: cell::Cell<i64>
     vectors: cell::Cell<[bytes]>
     floats: cell::Cell<[f64]>
@@ -195,6 +210,7 @@ struct Accelerated {
 
 fn hook_air_accelerate(rt: il2cpp::Runtime, accelerated: Accelerated) -> Result<str> {
     let air_accelerate = game_class(rt, "PlayerMovement")?.method("AirAccelerate", 7)?;
+    accelerated.code.set(air_accelerate.code_address());
     air_accelerate.hook(|ctx| {
         if accelerated.calls.get() == 0 {
             accelerated.vectors.set([ctx.arg(0), ctx.arg(1)]);
@@ -203,6 +219,7 @@ fn hook_air_accelerate(rt: il2cpp::Runtime, accelerated: Accelerated) -> Result<
         accelerated.calls.set(accelerated.calls.get() + 1);
         None
     });
+    hooked("05_struct_by_value", "PlayerMovement.AirAccelerate", air_accelerate);
     Ok("")
 }
 
@@ -234,6 +251,51 @@ fn judge_air_accelerate(checks: report::Checks, accelerated: Accelerated) -> Res
 // Runs `case` on Unity's main thread, where the game's own calls are made.
 fn on_main(case: fn() -> Result<str>) -> Result<str> {
     il2cpp::dispatch_call(case)
+}
+
+// Runs `job` on Unity's main thread without waiting for it there, and gives
+// how it went: "returned", "raised" (a raise there is logged by the stub, and
+// what follows it does not run) or "never ran".
+fn outcome_on_main(job: fn()) -> str {
+    let stage = cell::new("never ran");
+    il2cpp::dispatch(|| {
+        stage.set("raised");
+        job();
+        stage.set("returned");
+    });
+    let polls = 0;
+    while stage.get() == "never ran" && polls < 200 {
+        thread::sleep(50);
+        polls += 1;
+    }
+    // It has started: give it the time to finish.
+    let finishing = 0;
+    while stage.get() == "raised" && finishing < 60 {
+        thread::sleep(50);
+        finishing += 1;
+    }
+    stage.get()
+}
+
+// 10: hooks a method that throws, on the main thread, and calls it there as
+// `throwing` does. `also` is what else has to hold afterwards.
+fn throw_through_hook(checks: report::Checks, case: str, target: str, method: il2cpp::Method, throwing: fn(), callback: fn(il2cpp::HookContext) -> Option<i64>, also: fn() -> str) {
+    if !checks.is_waiting(case) { return; }
+    checks.running(case);
+    let unhooked = outcome_on_main(throwing);
+    if unhooked == "returned" {
+        checks.skip(case, fmt::format("{} does not throw as it is called here", target));
+        return;
+    }
+    if unhooked == "never ran" { checks.fail(case, "nothing ran the call on Unity's main thread"); return; }
+    let installing = outcome_on_main(|| { method.hook(callback); });
+    if installing != "returned" {
+        checks.fail(case, fmt::format("no hook on {}: installing it {}: see /tmp/xur-stub.log", target, installing));
+        return;
+    }
+    hooked(case, target, method);
+    report::say(fmt::format("{}: calling a hooked method that throws; if the log ends here, the throw ended the game", case));
+    checks.check(case, first([expect(outcome_on_main(throwing), "raised"), also()]));
 }
 
 fn ctor() {
@@ -270,46 +332,58 @@ fn stub_main() {
         checks.skip("10_throw_through_register_hook", report::left_out());
     }
     checks.wait("11_call_object_kept", by_itself);
+    checks.wait("15_main_thread_dispatch", by_itself);
 
     // The stub loads before IL2CPP has started, and the game's data a while
     // after that.
-    let attached: Option<il2cpp::Runtime> = None;
-    while attached.is_none() {
+    let attached: cell::Cell<Option<il2cpp::Runtime>> = cell::new(None);
+    let has_runtime = report::wait_until("the game's IL2CPP runtime", 300, || {
         match il2cpp::loaded() {
-            Ok(rt) => { attached = Some(rt); }
-            Err(_) => { time::sleep(time::from_secs(1)); }
-        }
-    }
-    let rt = attached.unwrap();
-    let waited = 0;
-    while waited < 180 {
-        let up = match game_class(rt, "DataManager") {
-            Ok(data_manager) => match data_manager.field("Instance") {
-                Ok(instance) => !instance.read_static().is_null(),
-                Err(_) => false,
-            },
-            Err(_) => false,
-        };
-        if up { break; }
-        time::sleep(time::from_secs(1));
-        waited += 1;
-    }
-    time::sleep(time::from_secs(8));
-    report::say("hook_check megabonk: the game is up, running the cases");
-
-    // The hook the player triggers goes in first, while no run is going.
-    let accelerated = Accelerated { calls: cell::new(0), vectors: cell::new([]), floats: cell::new([]) };
-    let air_hooked = cell::new("PlayerMovement.AirAccelerate could not be hooked: see /tmp/xur-stub.log");
-    il2cpp::dispatch(|| {
-        match hook_air_accelerate(rt, accelerated) {
-            Ok(_) => air_hooked.set(""),
-            Err(error) => air_hooked.set(fmt::format("hook failed: {}", error)),
+            Ok(rt) => { attached.set(Some(rt)); "" }
+            Err(error) => fmt::format("{}", error),
         }
     });
-    time::sleep(time::from_secs(2));
-    if air_hooked.get() != "" {
-        checks.fail("05_struct_by_value", air_hooked.get());
-        checks.fail("05_stack_arguments", air_hooked.get());
+    if !has_runtime {
+        checks.fail_waiting("il2cpp::loaded() never gave the game's runtime");
+        checks.summary();
+        return;
+    }
+    let rt = attached.get().unwrap();
+    let is_up = report::wait_until("the game's DataManager", 180, || {
+        match game_class(rt, "DataManager") {
+            Ok(data_manager) => match data_manager.field("Instance") {
+                Ok(instance) => if instance.read_static().is_null() { "DataManager.Instance is null" } else { "" },
+                Err(error) => fmt::format("{}", error),
+            },
+            Err(error) => fmt::format("{}", error),
+        }
+    });
+    time::sleep(time::from_secs(8));
+    report::say(if is_up { "hook_check megabonk: the game is up, running the cases" }
+                else { "hook_check megabonk: running the cases all the same" });
+
+    // Every case below is made on Unity's main thread, where the game's own
+    // calls are: without its queue there is nothing to run.
+    if !checks.check_dispatch("15_main_thread_dispatch", "Unity's main thread", 60, |job| il2cpp::dispatch(job)) {
+        checks.fail_waiting("needs Unity's main thread, and nothing runs its queue");
+        checks.summary();
+        return;
+    }
+
+    // The hook the player triggers goes in first, while no run is going.
+    let accelerated = Accelerated { code: cell::new(0), calls: cell::new(0), vectors: cell::new([]), floats: cell::new([]) };
+    let air_problem = cell::new("");
+    let installing = outcome_on_main(|| {
+        match hook_air_accelerate(rt, accelerated) {
+            Ok(_) => {}
+            Err(error) => air_problem.set(fmt::format("{}", error)),
+        }
+    });
+    if installing != "returned" { air_problem.set(fmt::format("installing it {}: see /tmp/xur-stub.log", installing)); }
+    if air_problem.get() != "" {
+        let problem = fmt::format("no hook on PlayerMovement.AirAccelerate: {}", air_problem.get());
+        checks.fail("05_struct_by_value", problem);
+        checks.fail("05_stack_arguments", problem);
     }
 
     checks.run_case("01_instance_int_passthrough", 20, || on_main(|| instance_int_passthrough(rt)));
@@ -328,11 +402,10 @@ fn stub_main() {
     // the lines after it do not run.
     match evaluated.kept.get() {
         Some(context) => {
-            let stage = cell::new("using");
-            il2cpp::dispatch(|| { context.arg(0); stage.set("read an argument"); });
-            il2cpp::dispatch(|| { context.call(); stage.set("called the original"); });
-            time::sleep(time::from_secs(2));
-            checks.check("11_call_object_kept", expect(stage.get(), "using"));
+            checks.running("11_call_object_kept");
+            let reading = outcome_on_main(|| { context.arg(0); });
+            let calling = outcome_on_main(|| { context.call(); });
+            checks.check("11_call_object_kept", first([expect(reading, "raised"), expect(calling, "raised")]));
         }
         None => checks.fail("11_call_object_kept", "no call object was kept"),
     }
@@ -343,42 +416,20 @@ fn stub_main() {
     time::sleep(time::from_secs(5));
     checks.run_case("03_object_kept_past_hook", 20, || on_main(|| kept_object_is_usable(rt, kept)));
 
-    // 10: a hooked method that throws. The call is made on the main thread,
-    // where a raise is logged; the line after it does not run.
+    // 10, with the argument in a register.
     match game_class(rt, "SimpleEncryptor") {
         Ok(encryptor) => match encryptor.method("Decrypt", 1) {
             Ok(decrypt) => {
-                let case = "10_throw_through_register_hook";
                 let garbage = rt.string("%% hook check: not encrypted %%");
-                let stage = cell::new("calling");
-                il2cpp::dispatch(|| { decrypt.invoke(il2cpp::null(), garbage); stage.set("returned"); });
-                time::sleep(time::from_secs(2));
-                checks.running(case);
-                if !checks.is_waiting(case) {
-                    // Left out.
-                } else if stage.get() == "returned" {
-                    checks.skip(case, "Decrypt does not throw for text that is not encrypted");
-                } else {
-                    let hooked = cell::new("installing the hook raised: see /tmp/xur-stub.log");
-                    il2cpp::dispatch(|| { decrypt.hook(|ctx| None); hooked.set(""); });
-                    time::sleep(time::from_secs(2));
-                    if hooked.get() != "" {
-                        checks.fail(case, hooked.get());
-                    } else {
-                        report::say(fmt::format("{}: calling a hooked method that throws; if the log ends here, the throw ended the game", case));
-                        let hooked_stage = cell::new("calling");
-                        il2cpp::dispatch(|| { decrypt.invoke(il2cpp::null(), garbage); hooked_stage.set("returned"); });
-                        time::sleep(time::from_secs(3));
-                        checks.check(case, expect(hooked_stage.get(), "calling"));
-                    }
-                }
+                throw_through_hook(checks, "10_throw_through_register_hook", "SimpleEncryptor.Decrypt", decrypt,
+                    || { decrypt.invoke(il2cpp::null(), garbage); }, |ctx| None, || "");
             }
             Err(error) => checks.fail("10_throw_through_register_hook", error),
         },
         Err(error) => checks.fail("10_throw_through_register_hook", error),
     }
 
-    // The same with an argument on the stack: either `String.Compare` of six
+    // 10, with an argument on the stack: either `String.Compare` of six
     // parameters takes two strings, their offsets, a length and a flag, and
     // the compiled method one argument more, which is the seventh. A
     // negative length makes it throw. The hook reads the stack and still
@@ -386,35 +437,12 @@ fn stub_main() {
     match rt.class("mscorlib", "System", "String") {
         Ok(string) => match string.method("Compare", 6) {
             Ok(compare) => {
-                let case = "10_throw_through_stack_hook";
                 let text = rt.string("hook check");
-                let stage = cell::new("calling");
-                il2cpp::dispatch(|| { compare.invoke(il2cpp::null(), text, 0, text, 0, -1, 0); stage.set("returned"); });
-                time::sleep(time::from_secs(2));
-                checks.running(case);
-                if !checks.is_waiting(case) {
-                    // Left out.
-                } else if stage.get() == "returned" {
-                    checks.skip(case, "String.Compare does not throw for a negative length");
-                } else {
-                    let seen = cell::new(0);
-                    let hooked = cell::new("installing the hook raised: see /tmp/xur-stub.log");
-                    il2cpp::dispatch(|| {
-                        compare.hook(|ctx| { if ctx.arg(4) == -1 { seen.set(seen.get() + 1); } None });
-                        hooked.set("");
-                    });
-                    time::sleep(time::from_secs(2));
-                    if hooked.get() != "" {
-                        checks.fail(case, hooked.get());
-                    } else {
-                        report::say(fmt::format("{}: calling a hooked method that throws; if the log ends here, the throw ended the game", case));
-                        let hooked_stage = cell::new("calling");
-                        il2cpp::dispatch(|| { compare.invoke(il2cpp::null(), text, 0, text, 0, -1, 0); hooked_stage.set("returned"); });
-                        time::sleep(time::from_secs(3));
-                        let saw = if seen.get() > 0 { "" } else { "the hook did not see the call that throws" };
-                        checks.check(case, first([expect(hooked_stage.get(), "calling"), saw]));
-                    }
-                }
+                let seen = cell::new(0);
+                throw_through_hook(checks, "10_throw_through_stack_hook", "String.Compare", compare,
+                    || { compare.invoke(il2cpp::null(), text, 0, text, 0, -1, 0); },
+                    |ctx| { if ctx.arg(4) == -1 { seen.set(seen.get() + 1); } None },
+                    || if seen.get() > 0 { "" } else { "the hook did not see the call that throws" });
             }
             Err(error) => checks.skip("10_throw_through_stack_hook", fmt::format("no String.Compare of six parameters: {}", error)),
         },
@@ -428,7 +456,13 @@ fn stub_main() {
             checks.run_case("05_struct_by_value", 20, || judge_air_accelerate(checks, accelerated));
             checks.fail("05_stack_arguments", "its case did not get as far as the floats");
         }
-        if seconds % 10 == 0 && checks.summary() { break; }
+        if seconds % 10 == 0 {
+            if checks.is_waiting("05_struct_by_value") {
+                report::say(fmt::format("05_struct_by_value: the hook on PlayerMovement.AirAccelerate at {:x} has seen {} calls",
+                    accelerated.code.get(), accelerated.calls.get()));
+            }
+            if checks.summary() { break; }
+        }
         time::sleep(time::from_secs(1));
         seconds += 1;
     }

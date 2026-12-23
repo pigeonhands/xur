@@ -29,8 +29,27 @@ RUN <case>
 `RUN` is logged when the script starts a case it drives itself: if the game
 freezes or dies, the last `RUN` line names the case it was in.
 
+A hook is logged once it is in place, with what it is on:
+
+```
+HOOK <case>: <function> at <address> installed, is_frameless <true or false>
+```
+
+`is_frameless` says whether an exception can cross the hook (an IL2CPP method
+hook gives no handle to ask). A case with no `HOOK` line never got its hook:
+its `FAIL` line, or `/tmp/xur-stub.log`, says why.
+
+What a script waits for before its cases (the game's runtime, its data, its
+main thread) is logged every ten seconds with what is still missing, and
+given up on after a few minutes:
+
+```
+still waiting for the game's IL2CPP runtime: <why it isn't there yet>
+```
+
 Every ten seconds the script logs where things stand and what it still waits
-for, and once every case has reported it ends with
+for, with the state of the hooks behind the cases you trigger, and once every
+case has reported it ends with
 
 ```
 hook_check <game>: N passed, M failed, K skipped
@@ -116,8 +135,8 @@ Log: `/tmp/hook-check-sts2.log`.
 
 1. Start the game and wait at the main menu. About ten seconds after the
    menu appears the script runs the cases that drive themselves (01, 03, 04,
-   05_struct_by_value, 06, 07, 08, 09, the 10_throw cases); 03 takes five
-   seconds more.
+   05_struct_by_value, 06 to 09, the 10_throw cases, 11 to 15); 03 takes
+   five seconds more.
 2. Hover or click a menu button, for a UI sound: `02_float_argument`.
 3. Start a run (a new one, or continue) and play an attack card on an enemy:
    `05_stack_arguments`.
@@ -147,8 +166,8 @@ WINEDLLOVERRIDES="winhttp=n,b" XUR_STUB_PATH=Z:\path\to\xur\xur-stub\example\hoo
 Log: `/tmp/hook-check-ror2.log`, on the drive the game runs from as Wine maps
 it.
 
-1. Start the game and wait at the main menu: 01, 03, 04, 06, 07, 08 and both
-   10_throw cases run by themselves.
+1. Start the game and wait at the main menu: 01, 03, 04, 06, 07, 08, 11, 13,
+   14 and the 10_throw cases run by themselves.
 2. Start a run: `05_struct_by_value` (the camera asks for the shake at its
    position every frame).
 3. Lose some health and wait for it to regenerate, or pick up a healing
@@ -164,8 +183,9 @@ XUR_STUB_PATH=/path/to/xur/xur-stub/example/hook_check/megabonk.xur LD_PRELOAD=/
 
 Log: `/tmp/hook-check-megabonk.log`.
 
-1. Start the game and wait at the main menu: 01, 02, 03, 04, 06, 07, 08, 10
-   and 11 run by themselves, on Unity's main thread.
+1. Start the game and wait at the main menu: 15 runs first, then 01, 02, 03,
+   04, 06, 07, 08, 10 and 11, all on Unity's main thread. If 15 fails,
+   nothing runs that thread's queue, and every other case fails for it.
 2. Start a run and jump: `05_struct_by_value` and `05_stack_arguments`.
 
 ## The cases
@@ -187,6 +207,7 @@ Log: `/tmp/hook-check-megabonk.log`.
 | `14_call_object` | (StS2, RoR2) a callback that takes the `hooking::Call`: replaces an argument with `set_arg`, runs the original with `call.original(..)`, and the same original throwing inside the callback reaches the method's caller as its exception |
 | `13_try_call` | (StS2, RoR2) a library method that throws, called with `try_call`: the script gets `Error::Managed` with the exception's type |
 | `12_method_hook_removed` | (StS2) a method hook's handle: `remove()` takes the hook off the method, `apply()` puts it back |
-| `11_call_object_kept` | (IL2CPP) a hook's call object used after its hook returned raises instead of reading a dead call |
+| `11_call_object_kept` | a hook's call object used after its hook returned raises instead of reading a dead call |
+| `15_main_thread_dispatch` | (StS2, Megabonk) a closure given to `dispatch` runs, on the game's main thread; fails if nothing has run it in time |
 
 Which method of the game each case hooks is listed at the top of its script.

@@ -63,6 +63,7 @@ fn pointer_argument_and_return() -> Result<str> {
         None
     })?;
     hook.apply()?;
+    report::hooked("pointer_argument_and_return", "getenv", hook);
     let during = getenv.call("PATH");
     hook.remove()?;
     Ok(first([
@@ -79,6 +80,7 @@ fn double_passthrough() -> Result<str> {
     let seen = cell::new(0.0);
     let hook = hooking::by_name("cos", |x: f64| -> Option<f64> { seen.set(x); None })?;
     hook.apply()?;
+    report::hooked("double_passthrough", "cos", hook);
     let during = cos.call(1.0);
     hook.remove()?;
     Ok(first([expect(during, before), expect(seen.get(), 1.0)]))
@@ -91,6 +93,7 @@ fn double_override() -> Result<str> {
         if x == 0.0 { Some(0.5) } else { None }
     })?;
     hook.apply()?;
+    report::hooked("double_override", "cos", hook);
     let overridden = cos.call(0.0);
     hook.remove()?;
     Ok(expect(overridden, 0.5))
@@ -103,6 +106,7 @@ fn float_passthrough() -> Result<str> {
     let seen = cell::new(-1.0);
     let hook = hooking::by_name("cosf", |x: f32| -> Option<f32> { seen.set(x); None })?;
     hook.apply()?;
+    report::hooked("float_passthrough", "cosf", hook);
     let during = cosf.call(0.0);
     hook.remove()?;
     Ok(first([expect(during, before), expect(during, 1.0), expect(seen.get(), 0.0)]))
@@ -115,6 +119,7 @@ fn float_override() -> Result<str> {
         if x == 0.0 { Some(0.25) } else { None }
     })?;
     hook.apply()?;
+    report::hooked("float_override", "cosf", hook);
     let overridden = cosf.call(0.0);
     hook.remove()?;
     Ok(expect(overridden, 0.25))
@@ -147,6 +152,7 @@ fn stack_arguments_passthrough() -> Result<str> {
             None
         })?;
     hook.apply()?;
+    report::hooked("stack_arguments_passthrough", "snprintf", hook);
     let buffer = bytes::zeroed(64);
     let written = snprintf.call_variadic(buffer, 64, "%ld %ld %ld %ld %ld %ld", 11, 22, 33, 44, 55, 66);
     hook.remove()?;
@@ -164,6 +170,7 @@ fn stack_arguments_override() -> Result<str> {
             if f == 66 { Some(-7) } else { None }
         })?;
     hook.apply()?;
+    report::hooked("stack_arguments_override", "snprintf", hook);
     let buffer = bytes::zeroed(64);
     let overridden = snprintf.call_variadic(buffer, 64, "%ld %ld %ld %ld %ld %ld", 11, 22, 33, 44, 55, 66);
     let other = snprintf.call_variadic(buffer, 64, "%ld %ld %ld %ld %ld %ld", 1, 2, 3, 4, 5, 6);
@@ -197,6 +204,7 @@ fn struct_return_register_hook() -> Result<str> {
         None
     })?;
     hook.apply()?;
+    report::hooked("struct_return_register_hook", "ldiv", hook);
     let during = quotient_and_remainder(ldiv.call(47, 5));
     hook.remove()?;
     Ok(first([expect(during, [9, 2]), expect(seen.get(), [47, 5])]))
@@ -213,6 +221,7 @@ fn struct_return_passthrough() -> Result<str> {
         None
     })?;
     hook.apply()?;
+    report::hooked("struct_return_passthrough", "ldiv", hook);
     let during = quotient_and_remainder(ldiv.call(-47, 5));
     hook.remove()?;
     Ok(first([expect(during, [-9, -2]), expect(calls.get(), 1)]))
@@ -225,6 +234,7 @@ fn struct_return_override() -> Result<str> {
         if denominator == 0 { Some(decimal::from_int(7)) } else { None }
     })?;
     hook.apply()?;
+    report::hooked("struct_return_override", "ldiv", hook);
     let overridden = quotient_and_remainder(ldiv.call(1, 0));
     let other = quotient_and_remainder(ldiv.call(9, 4));
     hook.remove()?;
@@ -236,6 +246,7 @@ fn remove_and_reapply() -> Result<str> {
     let cos = libm.bind::<fn(f64) -> f64>("cos")?;
     let hook = hooking::by_name("cos", |x: f64| -> Option<f64> { Some(0.5) })?;
     hook.apply()?;
+    report::hooked("remove_and_reapply", "cos", hook);
     let applied = cos.call(0.0);
     hook.remove()?;
     let removed = cos.call(0.0);
@@ -268,6 +279,7 @@ fn call_object() -> Result<str> {
         None
     })?;
     hook.apply()?;
+    report::hooked("call_object", "labs", hook);
     let replaced = labs.call(-5);
     let run_twice = labs.call(-6);
     let passed = labs.call(-7);
@@ -281,7 +293,7 @@ fn call_object() -> Result<str> {
         expect(run_twice, 66),
         expect(passed, 7),
         expect(old.arg(0), -7),
-        expect(old.is_live(), false),
+        report::dead_call_problem(old),
     ]))
 }
 
@@ -330,10 +342,12 @@ fn raising_callback() -> Result<str> {
     let nothing: [i64] = [];
     let hook = hooking::by_name("cos", |x: f64| -> Option<f64> { nothing[3]; Some(0.5) })?;
     hook.apply()?;
+    report::hooked("raising_callback", "cos", hook);
     let from_registers = cos.call(0.0);
     hook.remove()?;
     let declared = hooking::by_name_as::<fn(f64) -> f64>("cos", |x| { nothing[3]; Some(0.5) })?;
     declared.apply()?;
+    report::hooked("raising_callback", "cos", declared);
     let from_declared = cos.call(0.0);
     declared.remove()?;
     Ok(first([expect(from_registers, 1.0), expect(from_declared, 1.0)]))

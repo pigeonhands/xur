@@ -42,18 +42,22 @@
 //                                 string, int, int, bool, CultureInfo) with
 //                                 a negative length: its last argument is
 //                                 on the stack
-//   11_call_object_kept           skipped: a CoreCLR hook has no call object
+//   11_call_object_kept           ScoreUtility.GetScoreForElitesKilled(int):
+//                                 the hooking::Call is kept past the hook,
+//                                 where it raises when used
 //   13_try_call                   System.String.Compare with a negative
 //                                 length, through try_call: the exception
 //                                 is a value with its type and message
-//   14_call_object                StringHelper.Radix(int) through a
-//                                 callback that takes the hooking::Call:
+//   14_call_object                ScoreUtility.GetScoreForElitesKilled(int)
+//                                 through a callback that takes the call:
 //                                 set_arg, call.original; then
 //                                 String.Compare throwing inside
 //                                 call.original (left out with the throws)
 //   12_method_hook_removed        ScoreUtility.GetScoreForBossesSlain(int):
 //                                 a method hook's handle takes the hook
 //                                 off, and puts it back
+//   15_main_thread_dispatch       no hook of the script's: godot::dispatch
+//                                 runs a closure on the game's main thread
 //
 // If a 10_throw case ends the game, set HOOK_CHECK_NO_THROW=1 beside
 // XUR_STUB_PATH and run again: the other cases then report.
@@ -133,13 +137,14 @@ fn instance_int_passthrough(rt: coreclr::Runtime) -> Result<str> {
     notification.call(game, unused);
     let calls = cell::new(0);
     let seen_this = cell::new(coreclr::null());
-    compiled(notification, "NGame._Notification")?.hook(|this: coreclr::ManagedObject, what: i32| {
+    let hook = compiled(notification, "NGame._Notification")?.hook(|this: coreclr::ManagedObject, what: i32| {
         if what == unused {
             calls.set(calls.get() + 1);
             seen_this.set(this);
         }
         None
     });
+    report::hooked("01_instance_int_passthrough", "NGame._Notification", hook);
     notification.call(game, unused);
     notification.call(game, unused);
     let this = seen_this.get();
@@ -158,10 +163,11 @@ fn object_kept_past_hook(rt: coreclr::Runtime) -> Result<str> {
     let text = "Hook Check Kept Text";
     let before = slugify.call_string(text);
     let kept = cell::new(coreclr::null());
-    compiled(slugify, "StringHelper.Slugify")?.hook(|input: coreclr::ManagedObject| {
+    let hook = compiled(slugify, "StringHelper.Slugify")?.hook(|input: coreclr::ManagedObject| {
         if kept.get().is_null() { kept.set(input); }
         None
     });
+    report::hooked("03_object_kept_past_hook", "StringHelper.Slugify", hook);
     let during = slugify.call_string(text);
     if kept.get().is_null() { return Ok("the hook did not run for the script's call"); }
     time::sleep(time::from_secs(5));
@@ -181,11 +187,12 @@ fn score_for_bosses(rt: coreclr::Runtime, checks: report::Checks) -> Result<str>
     let calls = cell::new(0);
     let seen = cell::new(0);
     let overriding = cell::new(false);
-    compiled(score, "ScoreUtility.GetScoreForBossesSlain")?.hook(|bosses: i32| -> Option<i32> {
+    let hook = compiled(score, "ScoreUtility.GetScoreForBossesSlain")?.hook(|bosses: i32| -> Option<i32> {
         calls.set(calls.get() + 1);
         seen.set(bosses);
         if overriding.get() { Some(424242) } else { None }
     });
+    report::hooked("04_return_override_restored", "ScoreUtility.GetScoreForBossesSlain", hook);
     let passed_through = score.call(3);
     checks.check("08_static_method", first([
         expect(passed_through, before),
@@ -230,6 +237,7 @@ fn call_object(rt: coreclr::Runtime, compare_seven: coreclr::MethodPtr) -> Resul
             if elites == 3 { return Some(call.original(4) + call.original_unchanged()); }
             None
         })?;
+    report::hooked("14_call_object", "ScoreUtility.GetScoreForElitesKilled", hook);
     let replaced = score.call(4);
     let for_three = score.call(3);
     hook.remove()?;
@@ -245,6 +253,7 @@ fn call_object(rt: coreclr::Runtime, compare_seven: coreclr::MethodPtr) -> Resul
             ran.set(ran.get() + 1);
             Some(call.original_unchanged())
         })?;
+    report::hooked("14_call_object", "String.Compare", thrower);
     let equal = compare.try_call("hook", 0, "hook", 0, 4, 0);
     report::say("14_call_object: a hook's callback runs an original that throws; if the log ends here, the throw ended the game");
     let thrown = match compare.try_call("hook", 0, "hook", 0, -1, 0) {
@@ -263,6 +272,33 @@ fn call_object(rt: coreclr::Runtime, compare_seven: coreclr::MethodPtr) -> Resul
     ]))
 }
 
+// 11: a callback's call kept in a cell and used after the hook has returned
+// and been removed. It still gives its arguments; what needs the call to be
+// going on raises in the script, and the game goes on.
+fn call_object_kept(rt: coreclr::Runtime) -> Result<str> {
+    let score = rt.method(assembly(), score_utility(), "GetScoreForElitesKilled")?;
+    let before = score.call(5);
+    let kept = cell::new(None);
+    let hook = compiled(score, "ScoreUtility.GetScoreForElitesKilled")?
+        .hook_as::<fn(i32) -> i32>(|call: hooking::Call| {
+            if kept.get().is_none() { kept.set(Some(call)); }
+            None
+        })?;
+    report::hooked("11_call_object_kept", "ScoreUtility.GetScoreForElitesKilled", hook);
+    let during = score.call(5);
+    hook.remove()?;
+    let call: hooking::Call = match kept.get() {
+        Some(call) => call,
+        None => { return Ok("the hook did not keep its call"); }
+    };
+    Ok(first([
+        expect(during, before),
+        expect(call.arg(0), 5),
+        report::dead_call_problem(call),
+        expect(score.call(5), before),
+    ]))
+}
+
 // 12: the handle a method hook gives. Removed, the hook is off the method;
 // applied again, it is back.
 fn method_hook_removed(rt: coreclr::Runtime) -> Result<str> {
@@ -270,6 +306,7 @@ fn method_hook_removed(rt: coreclr::Runtime) -> Result<str> {
     let before = score.call(2);
     let hook = compiled(score, "ScoreUtility.GetScoreForBossesSlain")?
         .hook_as::<fn(i32) -> i32>(|bosses| Some(515151))?;
+    report::hooked("12_method_hook_removed", "ScoreUtility.GetScoreForBossesSlain", hook);
     let hooked = score.call(2);
     hook.remove()?;
     let removed = score.call(2);
@@ -293,21 +330,23 @@ fn struct_by_value(rt: coreclr::Runtime) -> Result<str> {
     let before = select.call(eleven, 6);
     let seen = cell::new(decimal::from_int(0));
     let seen_count = cell::new(0);
-    compiled(select, "ArabicPluralRule.Select")?.hook(|value: decimal::Decimal, words: i32| -> Option<i32> {
+    let hook = compiled(select, "ArabicPluralRule.Select")?.hook(|value: decimal::Decimal, words: i32| -> Option<i32> {
         seen.set(value);
         seen_count.set(words);
         None
     });
+    report::hooked("05_struct_by_value", "ArabicPluralRule.Select", hook);
     let during = select.call(eleven, 6);
 
     let select_cldr = rt.method(assembly(), plural_rule(), "SelectCldr")?;
     let before_declared = select_cldr.call(eleven);
     let seen_declared = cell::new(decimal::from_int(0));
-    compiled(select_cldr, "ArabicPluralRule.SelectCldr")?
+    let declared = compiled(select_cldr, "ArabicPluralRule.SelectCldr")?
         .hook_as::<fn(decimal::Decimal) -> i32>(|value| {
             seen_declared.set(value);
             if value.to_int().unwrap_or(0) == 12 { Some(77) } else { None }
         })?;
+    report::hooked("05_struct_by_value", "ArabicPluralRule.SelectCldr", declared);
     let during_declared = select_cldr.call(eleven);
     let overridden = select_cldr.call(decimal::from_int(12));
     Ok(first([
@@ -326,9 +365,10 @@ fn argument_rewrite(rt: coreclr::Runtime) -> Result<str> {
     let of_7001 = radix.call_string(7001);
     let of_7002 = radix.call_string(7002);
     if of_7001 == of_7002 { return Ok("Radix gives one text for 7001 and 7002: nothing to tell a rewrite by"); }
-    compiled(radix, "StringHelper.Radix")?.hook_args(|value: i32| {
+    let hook = compiled(radix, "StringHelper.Radix")?.hook_args(|value: i32| {
         if value == 7001 { 7002 } else { value }
     });
+    report::hooked("06_argument_rewrite", "StringHelper.Radix", hook);
     Ok(first([
         expect(radix.call_string(7001), of_7002),
         expect(radix.call_string(7002), of_7002),
@@ -351,6 +391,7 @@ fn call_original_in_hook(rt: coreclr::Runtime) -> Result<str> {
     })?;
     original.set(Some(hook.original_fn::<fn(i32) -> i32>()));
     hook.apply()?;
+    report::hooked("07_call_original_in_hook", "ScoreUtility.GetScoreForElitesKilled", hook);
     let during = score.call(4);
     hook.remove()?;
     let after = score.call(4);
@@ -370,6 +411,7 @@ fn declared_object_hook(rt: coreclr::Runtime) -> Result<str> {
         |input| { kept.set(input); None },
     )?;
     hook.apply()?;
+    report::hooked("09_declared_object_hook", "StringHelper.Capitalize", hook);
     let during = capitalize.call_string(text);
     hook.remove()?;
     let after = capitalize.call_string(text);
@@ -386,7 +428,7 @@ fn declared_object_hook(rt: coreclr::Runtime) -> Result<str> {
 // of the method itself, and the game has to keep running. A call that throws
 // raises in the script and ends its thread, so each call is made on a thread
 // of its own that notes how far it got.
-fn throw_through_hook(checks: report::Checks, case: str, method: coreclr::MethodPtr, throwing: fn(), install: fn(coreclr::MethodPtr) -> Result<()>, also: fn() -> str) {
+fn throw_through_hook(checks: report::Checks, case: str, method: coreclr::MethodPtr, target: str, throwing: fn(), install: fn(coreclr::MethodPtr) -> Result<hooking::Hook>, also: fn() -> str) {
     if !checks.is_waiting(case) { return; }
     checks.running(case);
     let stage = cell::new("calling");
@@ -400,15 +442,7 @@ fn throw_through_hook(checks: report::Checks, case: str, method: coreclr::Method
         Some(code) => code,
         None => { checks.fail(case, "no compiled code to hook"); return; }
     };
-    let installing = cell::new("installing the hook raised: see /tmp/xur-stub.log");
-    thread::spawn(|| {
-        match install(code) {
-            Ok(()) => installing.set("installed"),
-            Err(error) => installing.set(fmt::format("hook failed: {}", error)),
-        }
-    });
-    time::sleep(time::from_secs(1));
-    if installing.get() != "installed" { checks.fail(case, installing.get()); return; }
+    if checks.install(case, target, || install(code)).is_none() { return; }
     report::say(fmt::format("{}: calling a hooked method that throws; if the log ends here, the throw ended the game", case));
     let hooked_stage = cell::new("calling");
     thread::spawn(|| { throwing(); hooked_stage.set("returned"); });
@@ -419,8 +453,8 @@ fn throw_through_hook(checks: report::Checks, case: str, method: coreclr::Method
 }
 
 // 02: a float argument, read as an f32, on a method the game calls for its UI
-// sounds. The hook is installed on the game's main thread, once the method
-// has been compiled, and again when the runtime compiles it anew. It only
+// sounds. The hook is installed once the method has been compiled, and again
+// when the runtime compiles it anew. It only
 // keeps what it was called with; `judge_play_one_shot` looks at that from the
 // script's own thread.
 struct Played {
@@ -438,9 +472,8 @@ fn watch_play_one_shot(rt: coreclr::Runtime, checks: report::Checks, played: Pla
     };
     let code = match code_of(play) { Some(code) => code, None => return };
     if code.address() == played.hooked_at.get() { return; }
-    played.hooked_at.set(code.address());
-    report::say(fmt::format("02_float_argument: hooking PlayOneShot at {:x}", code.address()));
-        code.hook(|this: coreclr::ManagedObject, path: coreclr::ManagedObject, volume: f32| {
+    let hook = checks.install("02_float_argument", "NAudioManager.PlayOneShot", || {
+        Ok(code.hook(|this: coreclr::ManagedObject, path: coreclr::ManagedObject, volume: f32| {
             if played.calls.get() == 0 {
                 played.this.set(this);
                 played.path.set(path);
@@ -448,7 +481,9 @@ fn watch_play_one_shot(rt: coreclr::Runtime, checks: report::Checks, played: Pla
             }
             played.calls.set(played.calls.get() + 1);
             None
-        });
+        }))
+    });
+    if hook.is_some() { played.hooked_at.set(code.address()); }
 }
 
 fn judge_play_one_shot(rt: coreclr::Runtime, played: Played) -> Result<str> {
@@ -471,9 +506,8 @@ fn watch_modify_damage(rt: coreclr::Runtime, checks: report::Checks, hooked_at: 
     };
     let code = match code_of(modify) { Some(code) => code, None => return };
     if code.address() == hooked_at.get() { return; }
-    hooked_at.set(code.address());
-    report::say(fmt::format("05_stack_arguments: hooking ModifyDamage at {:x}", code.address()));
-        code.hook(|run_state, combat_state, target, dealer, damage: decimal::Decimal, props: i32,
+    let hook = checks.install("05_stack_arguments", "Hook.ModifyDamage", || {
+        Ok(code.hook(|run_state, combat_state, target, dealer, damage: decimal::Decimal, props: i32,
                    card_source, card_play, hook_type: i32, preview_mode: i32, modifiers|
                    -> Option<decimal::Decimal> {
             if checks.is_waiting("05_stack_arguments") {
@@ -490,7 +524,9 @@ fn watch_modify_damage(rt: coreclr::Runtime, checks: report::Checks, hooked_at: 
                 ]));
             }
             None
-        });
+        }))
+    });
+    if hook.is_some() { hooked_at.set(code.address()); }
 }
 
 fn ctor() {
@@ -528,29 +564,31 @@ fn stub_main() {
     checks.wait("12_method_hook_removed", by_itself);
     checks.wait("13_try_call", by_itself);
     checks.wait("14_call_object", by_itself);
-    checks.skip("11_call_object_kept", "a CoreCLR hook has no call object to keep");
+    checks.wait("15_main_thread_dispatch", by_itself);
 
+    report::say("waiting for the game's .NET runtime");
     let rt = match godot::init(9) {
         Ok(rt) => rt,
         Err(error) => {
-            report::say(fmt::format("hook_check sts2: no CoreCLR runtime: {}", error));
+            checks.fail_waiting(fmt::format("no CoreCLR runtime: {}", error));
+            checks.summary();
             return;
         }
     };
     // The game is up once its root node exists; give its start-up a moment
     // more to register what the cases look up.
-    let waited = 0;
-    while waited < 120 {
-        let up = match rt.method(assembly(), ngame(), "get_Instance") {
-            Ok(get_instance) => !get_instance.call_ptr().is_null(),
-            Err(_) => false,
-        };
-        if up { break; }
-        time::sleep(time::from_secs(1));
-        waited += 1;
-    }
+    let is_up = report::wait_until("the game's root node", 120, || {
+        match rt.method(assembly(), ngame(), "get_Instance") {
+            Ok(get_instance) => if get_instance.call_ptr().is_null() { "NGame.Instance is null" } else { "" },
+            Err(error) => fmt::format("{}", error),
+        }
+    });
     time::sleep(time::from_secs(8));
-    report::say("hook_check sts2: the game is up, running the cases");
+    report::say(if is_up { "hook_check sts2: the game is up, running the cases" }
+                else { "hook_check sts2: running the cases all the same" });
+
+    // No case below needs the queue.
+    checks.check_dispatch("15_main_thread_dispatch", "Godot's main thread", 15, |job| godot::dispatch(job));
 
     checks.run_case("01_instance_int_passthrough", 20, || instance_int_passthrough(rt));
     checks.run_case("03_object_kept_past_hook", 30, || object_kept_past_hook(rt));
@@ -563,6 +601,7 @@ fn stub_main() {
     checks.run_case("06_argument_rewrite", 20, || argument_rewrite(rt));
     checks.run_case("07_call_original_in_hook", 20, || call_original_in_hook(rt));
     checks.run_case("09_declared_object_hook", 20, || declared_object_hook(rt));
+    checks.run_case("11_call_object_kept", 20, || call_object_kept(rt));
 
     // 10: last of the cases that drive themselves, since a throw the hook
     // does not survive ends the game.
@@ -574,16 +613,14 @@ fn stub_main() {
     }
     let no_such_name = "hook-check-no-such-name";
     match rt.method(assembly(), id_cache(), "GetNetIdForCategory") {
-        Ok(lookup) => throw_through_hook(checks, "10_throw_through_register_hook", lookup, || { lookup.call(no_such_name); }, |code| {
-            code.hook(|name: coreclr::ManagedObject| -> Option<i32> { None });
-            Ok(())
+        Ok(lookup) => throw_through_hook(checks, "10_throw_through_register_hook", lookup, "ModelIdSerializationCache.GetNetIdForCategory", || { lookup.call(no_such_name); }, |code| {
+            Ok(code.hook(|name: coreclr::ManagedObject| -> Option<i32> { None }))
         }, || ""),
         Err(error) => checks.fail("10_throw_through_register_hook", fmt::format("{}", error)),
     }
     match rt.method(assembly(), id_cache(), "GetNetIdForEntry") {
-        Ok(lookup) => throw_through_hook(checks, "10_throw_through_declared_hook", lookup, || { lookup.call(no_such_name); }, |code| {
-            code.hook_as::<fn(coreclr::ManagedObject) -> i32>(|name| None)?;
-            Ok(())
+        Ok(lookup) => throw_through_hook(checks, "10_throw_through_declared_hook", lookup, "ModelIdSerializationCache.GetNetIdForEntry", || { lookup.call(no_such_name); }, |code| {
+            Ok(code.hook_as::<fn(coreclr::ManagedObject) -> i32>(|name| None)?)
         }, || ""),
         Err(error) => checks.fail("10_throw_through_declared_hook", fmt::format("{}", error)),
     }
@@ -599,12 +636,11 @@ fn stub_main() {
             compare.call("hook", 0, "hook", 0, 4, 0, 0);
             checks.run_case("13_try_call", 20, || try_call(compare));
             checks.run_case("14_call_object", 20, || call_object(rt, compare));
-            throw_through_hook(checks, "10_throw_through_stack_hook", compare, || { compare.call("hook", 0, "hook", 0, -1, 0, 0); }, |code| {
-                code.hook_as::<fn(coreclr::ManagedObject, i32, coreclr::ManagedObject, i32, i32, bool, i64) -> i32>(|a, at_a, b, at_b, length, ignore_case, culture| {
+            throw_through_hook(checks, "10_throw_through_stack_hook", compare, "String.Compare", || { compare.call("hook", 0, "hook", 0, -1, 0, 0); }, |code| {
+                Ok(code.hook_as::<fn(coreclr::ManagedObject, i32, coreclr::ManagedObject, i32, i32, bool, i64) -> i32>(|a, at_a, b, at_b, length, ignore_case, culture| {
                     if length == -1 { stack_hook_calls.set(stack_hook_calls.get() + 1); }
                     None
-                })?;
-                Ok(())
+                })?)
             }, || if stack_hook_calls.get() > 0 { "" } else { "the hook did not see the call that throws" });
         }
         Err(error) => {
@@ -621,8 +657,6 @@ fn stub_main() {
         volume: cell::new(0.0), calls: cell::new(0), hooked_at: cell::new(0),
     };
     let damage_hooked_at = cell::new(0);
-    report::say("probe: asking godot::dispatch to run a closure on the game's thread");
-    godot::dispatch(|| { report::say("probe: godot::dispatch ran the closure"); });
     let seconds = 0;
     loop {
         if checks.is_waiting("02_float_argument") {
