@@ -472,14 +472,11 @@ fn ops(name: str) -> coreclr::MethodPtr {
 }
 
 // The compiled code of a method that has run, to hook. The method's entry is
-// a stub, which can lead to the code through further stubs: each is followed.
+// a stub, which can lead to the code through further stubs: one
+// `resolve_jit_body` follows them all.
 fn code_of(name: str) -> coreclr::MethodPtr {
     let code = ops(name).resolve_jit_body().unwrap();
-    let stubs = 0;
-    while !code.looks_jitted() && stubs < 8 {
-        code = code.resolve_jit_body().unwrap();
-        stubs += 1;
-    }
+    assert::is_true(code.looks_jitted());
     code
 }
 
@@ -1049,9 +1046,7 @@ fn main() -> fn() -> i64 {
     let only_from_a_hook = ops("OnlyFromAHook");
     // Compiled by a first call, then hooked at its code.
     ops("CallHooked").call(1);
-    // A stub can lead to the method's code through a second one.
-    let hooked = ops("Hooked").resolve_jit_body().unwrap();
-    let hooked = if hooked.looks_jitted() { hooked } else { hooked.resolve_jit_body().unwrap() };
+    let hooked = code_of("Hooked");
     hooked.hook(|seen: coreclr::ManagedObject, x: i64| {
         let text = joined.call_string(seen, " in a hook", x);
         let sum = only_from_a_hook.call(x, 1, seen, seen);

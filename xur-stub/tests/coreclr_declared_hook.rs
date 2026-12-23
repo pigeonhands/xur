@@ -134,13 +134,9 @@ fn main() -> fn() -> str {
     // Compiled by a first call, then hooked at its code.
     ops("CallDetoured").call(1);
     // The method's entry is a stub, which can lead to its code through
-    // further stubs: each is followed.
+    // further stubs: one call follows them all.
     let detoured = ops("Detoured").resolve_jit_body().unwrap();
-    let stubs = 0;
-    while !detoured.looks_jitted() && stubs < 8 {
-        detoured = detoured.resolve_jit_body().unwrap();
-        stubs += 1;
-    }
+    if !detoured.looks_jitted() { std::panic("resolve_jit_body stopped at a stub"); }
     let hook = hooking::create_as::<fn(coreclr::ManagedObject, i64) -> i64>(
         detoured.address(),
         |seen, x| {
