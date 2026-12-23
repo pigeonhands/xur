@@ -611,6 +611,7 @@ fn main() -> (i64, i64, i64, bool, bool, bool) {{
     }
 
     /// As `marked`, for the test that hooks it by its offset.
+    #[cfg(all(unix, any(feature = "hao-runtime", feature = "mono")))]
     #[inline(never)]
     extern "C" fn marked_by_offset(value: i64) -> i64 {
         black_box(black_box(value) ^ 0x5eed_c0de_1234_5678)
