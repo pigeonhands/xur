@@ -12,29 +12,12 @@ use crate::enum_arg::named_value;
 
 use crate::re::native::{borrow_from, bytes_sig, keep_alive_of, open_bytes, open_path, path_sig};
 
-/// What a section added with `AnyImage.add_section` may be used for, as
-/// scripts see it.
-#[derive(Clone, Copy, PartialEq, Eq, facet::Facet)]
-#[repr(u8)]
-#[expect(
-    clippy::enum_variant_names,
-    reason = "the names pewter gives the three"
-)]
-pub enum ScriptSectionPermissions {
-    /// Read-only data.
-    ReadOnly,
-    /// Readable, writable data.
-    ReadWrite,
-    /// Readable, executable code.
-    ReadExecute,
-}
-
 one_of! {
     /// The permissions `add_section` gives a section: a
     /// `SectionPermissions`, or one of [`SECTION_PERMISSION_NAMES`] as a
     /// string.
     enum SectionPermissionsArg {
-        Permissions(ScriptSectionPermissions),
+        Permissions(SectionPermissions),
         Name(String),
     }
 }
@@ -55,15 +38,7 @@ const SECTION_PERMISSION_NAMES: [(&str, SectionPermissions); 9] = [
 /// The permissions `perms` asks for; a name is matched in any case.
 fn section_permissions(perms: SectionPermissionsArg) -> Result<SectionPermissions, String> {
     match perms {
-        SectionPermissionsArg::Permissions(ScriptSectionPermissions::ReadOnly) => {
-            Ok(SectionPermissions::ReadOnly)
-        }
-        SectionPermissionsArg::Permissions(ScriptSectionPermissions::ReadWrite) => {
-            Ok(SectionPermissions::ReadWrite)
-        }
-        SectionPermissionsArg::Permissions(ScriptSectionPermissions::ReadExecute) => {
-            Ok(SectionPermissions::ReadExecute)
-        }
+        SectionPermissionsArg::Permissions(permissions) => Ok(permissions),
         SectionPermissionsArg::Name(name) => named_value(
             "section permissions",
             &name.to_ascii_lowercase(),
@@ -115,7 +90,8 @@ pub(super) fn register_type_methods(re: &mut ModuleBuilder<'_>) {
 }
 
 pub(super) fn register(re: &mut ModuleBuilder<'_>) {
-    re.ty_named::<ScriptSectionPermissions>("SectionPermissions");
+    // What a section added with `AnyImage.add_section` may be used for.
+    re.ty::<SectionPermissions>();
     re.ty_borrowing::<AnyImage<'static>>("AnyImage")
         .raw_function_sig(
             "load",

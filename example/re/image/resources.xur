@@ -1,0 +1,59 @@
+// Reading a PE image's resources as a tree.
+//
+//     xur run example/re/image/resources.xur
+//
+// Resources are keyed three levels deep: the type (an `RT_*` id or a
+// name), the resource's own id or name, then its language. Each leaf says
+// where its bytes are. The image here is built with one `RCDATA` resource,
+// laid out by hand, so the example needs no file.
+
+use std::bytes;
+use std::io;
+use std::re::pe;
+use std::re::pe::{ImageFileMachine, ResourceType, SectionFlags, SectionName};
+
+// A resource directory at `offset` with one numbered entry: the key `id`
+// leading to `target` (a subdirectory's offset with the top bit set, or a
+// data entry's offset).
+fn directory(blob: bytes, offset: usize, id: u32, target: u32) {
+    blob.write_u16_le(offset + 14, 1);
+    blob.write_u32_le(offset + 16, id);
+    blob.write_u32_le(offset + 20, target);
+}
+
+fn main() -> Result<()> {
+    let dll = pe::ImageDef::new_dll(ImageFileMachine::Amd64);
+    let resources_rva = dll.next_section_rva();
+    let payload = b"a resource's bytes";
+
+    let subdirectory: u32 = 0x80000000;
+    let blob = bytes::zeroed(0x58);
+    directory(blob, 0x00, ResourceType::RCDATA as u32, subdirectory | 0x18);
+    directory(blob, 0x18, 7, subdirectory | 0x30);
+    directory(blob, 0x30, 1033, 0x48);
+    blob.write_u32_le(0x48, resources_rva + 0x58);
+    blob.write_u32_le(0x4c, payload.len());
+    blob.extend(payload);
+
+    let flags = SectionFlags::CNT_INITIALIZED_DATA | SectionFlags::MEM_READ;
+    dll.add_section(".rsrc", flags, blob);
+    dll.set_data_directory(SectionName::ResourceTable, resources_rva, blob.len());
+    let file = pe::PEFile::parse(dll.write()?)?;
+
+    // Every resource, with the keys that lead to it.
+    let tree = file.resource_tree()?.unwrap();
+    for leaf in tree.leaves() {
+        let kind = leaf.resource_type().unwrap();
+        let name = match kind.as_id() {
+            Some(id) => pe::resource_type_name(id).unwrap_or(kind.to_text()),
+            None => kind.to_text(),
+        };
+        io::println("{} #{} language {}: {} bytes", name, leaf.name().unwrap().to_text(), leaf.language().unwrap().to_text(), leaf.data.size);
+        io::println("  {}", file.resource_data(leaf.data).unwrap().decode()?);
+    }
+
+    // Or straight to one type.
+    let rcdata = tree.find_id(ResourceType::RCDATA).unwrap().as_directory().unwrap();
+    io::println("RCDATA holds {} resource(s); icons: {}", rcdata.entries.len(), tree.find_id(ResourceType::ICON).is_some());
+    Ok(())
+}

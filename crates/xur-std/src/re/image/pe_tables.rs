@@ -2,94 +2,104 @@
 //! reads: TLS, debug records, load config, unwind information and COFF
 //! symbols.
 
-use facet::Facet;
+use std::cell::RefCell;
+
 use pewter::PEFile;
 use pewter::elf::ElfMachine;
 use pewter::pe::coff::ImageFileMachine;
 use pewter::pe::sections::SectionTableRow;
 use pewter::pe::sections::base_relocation::BaseRelocationType;
 use pewter::pe::sections::certificate::{CertificateRevision, CertificateType};
-use pewter::pe::sections::debug::{CodeViewPdb70, DebugEntry, DebugType};
+use pewter::pe::sections::debug::{CodeViewPdb70, DebugEntry, DebugType, OwnedDebugEntry};
 use pewter::pe::sections::load_config::LoadConfig;
 use pewter::pe::sections::pdata::X64ExceptionHandlerTable;
-use pewter::pe::symbols::CoffSymbol;
+use pewter::pe::sections::tls::TlsDirectory;
+use pewter::pe::symbols::{CoffSymbol, OwnedCoffStringTable};
 use xur_runtime::registry::ModuleBuilder;
+use xur_runtime::{Raise, RunResult, XurFn};
 
 use crate::error_text;
 
-/// One entry of a PE file's debug directory, holding a copy of the record
-/// it points at.
-#[derive(Facet, Clone)]
-pub struct ScriptDebugEntry {
-    pub characteristics: u32,
-    pub time_date_stamp: u32,
-    pub major_version: u16,
-    pub minor_version: u16,
-    pub debug_type: DebugType,
-    pub size_of_data: u32,
-    /// RVA of the debug data when mapped, or 0.
-    pub address_of_raw_data: u32,
-    /// File offset of the debug data.
-    pub pointer_to_raw_data: u32,
-    /// The record itself.
-    pub data: Vec<u8>,
-}
+/// The `read_pointer_at` callback of `TlsDirectory.callbacks`: the pointer
+/// stored at a virtual address, or `none` where nothing is mapped.
+type ReadPointer = XurFn<fn(u64) -> Option<u64>>;
 
-impl From<DebugEntry<'_>> for ScriptDebugEntry {
-    fn from(entry: DebugEntry<'_>) -> Self {
-        ScriptDebugEntry {
-            characteristics: entry.characteristics,
-            time_date_stamp: entry.time_date_stamp,
-            major_version: entry.major_version,
-            minor_version: entry.minor_version,
-            debug_type: entry.debug_type,
-            size_of_data: entry.size_of_data,
-            address_of_raw_data: entry.address_of_raw_data,
-            pointer_to_raw_data: entry.pointer_to_raw_data,
-            data: entry.data.to_vec(),
+/// `TlsDirectory.callbacks`: walks the callback array through the script's
+/// `read_pointer_at`, whose error (if any) ends the walk and is raised.
+fn tls_callbacks(
+    directory: &TlsDirectory,
+    is_pe32_plus: bool,
+    read_pointer_at: &ReadPointer,
+) -> RunResult<Vec<u64>> {
+    let error = RefCell::new(None);
+    let callbacks = directory.callbacks(is_pe32_plus, |virtual_address| {
+        if error.borrow().is_some() {
+            return None;
         }
-    }
-}
-
-impl ScriptDebugEntry {
-    /// The entry as pewter holds it, borrowing this one's record.
-    fn borrowed(&self) -> DebugEntry<'_> {
-        DebugEntry {
-            characteristics: self.characteristics,
-            time_date_stamp: self.time_date_stamp,
-            major_version: self.major_version,
-            minor_version: self.minor_version,
-            debug_type: self.debug_type,
-            size_of_data: self.size_of_data,
-            address_of_raw_data: self.address_of_raw_data,
-            pointer_to_raw_data: self.pointer_to_raw_data,
-            data: &self.data,
+        match read_pointer_at.call(virtual_address) {
+            Ok(pointer) => pointer,
+            Err(raised) => {
+                *error.borrow_mut() = Some(raised);
+                None
+            }
         }
+    });
+    match error.into_inner() {
+        Some(raised) => Err(raised),
+        None => Ok(callbacks.0),
     }
 }
 
 /// Methods of `pe::PEFile` and the functions of `std::re::pe` for the
 /// tables read here.
 pub(super) fn register(pe: &mut ModuleBuilder<'_>) {
-    pe.ty_named::<ScriptDebugEntry>("DebugEntry")
+    // One entry of the debug directory, holding a copy of the record it
+    // points at.
+    pe.ty_named::<OwnedDebugEntry>("DebugEntry")
         // Whether the entry names a portable PDB, by its version stamp.
-        .method("is_portable_pdb", |entry: &ScriptDebugEntry| {
-            entry.borrowed().is_portable_pdb()
+        .method("is_portable_pdb", |entry: &OwnedDebugEntry| {
+            entry.is_portable_pdb()
         })
         // The `RSDS` record of a CodeView entry.
-        .method("codeview", |entry: &ScriptDebugEntry| {
-            entry.borrowed().codeview()
-        });
+        .method("codeview", |entry: &OwnedDebugEntry| entry.codeview());
+    // The string table after the COFF symbols, holding a copy of its bytes
+    // (the whole table, starting with its 4-byte size).
+    pe.ty_named::<OwnedCoffStringTable>("CoffStringTable")
+        // The string at `offset`; `none` past the end or before the strings.
+        .named_method(
+            "get",
+            &["offset"],
+            |table: &OwnedCoffStringTable, offset: u32| table.get(offset).map(str::to_owned),
+        )
+        // Every string with the offset that names it, in table order.
+        .method(
+            "entries",
+            |table: &OwnedCoffStringTable| -> Vec<(u32, String)> {
+                table
+                    .entries()
+                    .into_iter()
+                    .map(|(offset, string)| (offset, string.to_owned()))
+                    .collect()
+            },
+        );
 
     pe.ty_existing::<PEFile<'static>>()
         .method("tls", |f: &PEFile<'static>| {
             f.read_tls_directory().map_err(error_text)
         })
+        // The TLS callbacks as the virtual addresses the callback array
+        // stores, and as RVAs; empty without a TLS directory or an array.
+        .method("tls_callback_vas", |f: &PEFile<'static>| {
+            f.read_tls_callback_vas().map_err(error_text)
+        })
+        .method("tls_callback_rvas", |f: &PEFile<'static>| {
+            f.read_tls_callback_rvas().map_err(error_text)
+        })
         .method(
             "debug_entries",
-            |f: &PEFile<'static>| -> Result<Vec<ScriptDebugEntry>, String> {
+            |f: &PEFile<'static>| -> Result<Vec<OwnedDebugEntry>, String> {
                 f.read_debug_directory()
-                    .map(|entries| entries.into_iter().map(ScriptDebugEntry::from).collect())
+                    .map(|entries| entries.iter().map(DebugEntry::to_owned_entry).collect())
                     .map_err(error_text)
             },
         )
@@ -129,6 +139,10 @@ pub(super) fn register(pe: &mut ModuleBuilder<'_>) {
                     .map_err(error_text)
             },
         )
+        // The string table after the COFF symbols; empty without one.
+        .method("coff_string_table", |f: &PEFile<'static>| {
+            f.read_coff_string_table().to_owned_table()
+        })
         .named_method(
             "coff_symbol_rva",
             &["symbol"],
@@ -149,6 +163,22 @@ pub(super) fn register(pe: &mut ModuleBuilder<'_>) {
 
 /// Methods of the types the shape walk registers.
 pub(super) fn register_type_methods(pe: &mut ModuleBuilder<'_>) {
+    pe.ty_existing::<TlsDirectory>()
+        // The TLS callbacks: the virtual addresses in the null-terminated
+        // array at `address_of_callbacks`, read through `read_pointer_at`
+        // (the pointer stored at a virtual address, 8 bytes wide for a PE32+
+        // image and 4 otherwise, or `none` where nothing is mapped). By
+        // value, so `read_pointer_at` may use the directory.
+        .named_function(
+            "callbacks",
+            &["self", "is_pe32_plus", "read_pointer_at"],
+            |directory: TlsDirectory,
+             is_pe32_plus: bool,
+             read_pointer_at: ReadPointer|
+             -> Raise<Vec<u64>> {
+                Raise(tls_callbacks(&directory, is_pe32_plus, &read_pointer_at))
+            },
+        );
     pe.ty_existing::<CodeViewPdb70>()
         // The GUID as debuggers print it.
         .method("guid_string", |record: &CodeViewPdb70| record.guid_string());

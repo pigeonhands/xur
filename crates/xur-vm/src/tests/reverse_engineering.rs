@@ -27,6 +27,20 @@ fn re_image_examples_run() {
          valid before: false\nvalid after: true\n\
          .rdata holds b\"new\"\n",
     );
+    re_image_example(
+        "example/re/image/resources.xur",
+        include_str!("../../../../example/re/image/resources.xur"),
+        "RT_RCDATA #7 language 1033: 18 bytes\n  a resource's bytes\n\
+         RCDATA holds 1 resource(s); icons: false\n",
+    );
+    re_image_example(
+        "example/re/image/dynamic.xur",
+        include_str!("../../../../example/re/image/dynamic.xur"),
+        "DT_HASH = 232\nDT_STRTAB = 272\nDT_SYMTAB = 248\nDT_STRSZ = 32\nDT_SYMENT = 24\n\
+         DT_SONAME = 1\nDT_NEEDED = 11\nDT_NEEDED = 22\n\
+         soname: Some(\"libfoo.so\")\nneeded: [\"libreal.so\", \"libm.so.6\"]\n\
+         rpath: None, runpath: None\n2 DT_NEEDED entries\n0 hidden symbols\n",
+    );
 }
 
 // Parse/load options: the reflected `ModuleLoadOptions` record gains chainable

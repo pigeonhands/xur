@@ -1,0 +1,35 @@
+// What an ELF shared object asks its loader for: the dynamic section.
+//
+//     xur run example/re/image/dynamic.xur
+//
+// It reads a small library built on the spot; `elf::ElfFile::open(path)`
+// reads one from disk the same way.
+
+use std::io;
+use std::re::elf;
+use std::re::elf::{DynamicTag, ElfClass, ElfMachine, SymbolVisibility};
+
+fn main() -> Result<()> {
+    let library = elf::dynamic_proxy(ElfClass::Elf64, ElfMachine::X86_64, "libfoo.so", ["libreal.so", "libm.so.6"])?;
+    let file = elf::ElfFile::parse(library)?;
+
+    // Every entry, by the name of its tag.
+    for entry in file.dynamic_entries()? {
+        match entry.tag_name() {
+            Some(name) => io::println("{} = {}", name, entry.value),
+            None => io::println("tag {} = {}", entry.tag, entry.value),
+        }
+    }
+
+    // The entries that are strings, read out.
+    io::println("soname: {}", file.soname()?);
+    io::println("needed: {}", file.needed()?);
+    io::println("rpath: {}, runpath: {}", file.rpath()?, file.runpath()?);
+    let needed = file.dynamic_entries()?.filter(|entry| entry.tag == DynamicTag::NEEDED);
+    io::println("{} DT_NEEDED entries", needed.len());
+
+    // Symbols other libraries cannot bind to.
+    let hidden = file.symbols()?.filter(|symbol| symbol.visibility() == Some(SymbolVisibility::Hidden));
+    io::println("{} hidden symbols", hidden.len());
+    Ok(())
+}

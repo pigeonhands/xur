@@ -6,9 +6,9 @@
 
 use bitflags::Flags;
 use pewter::elf::{
-    DT_NEEDED, DT_NULL, DT_SONAME, DT_STRTAB, ElfClass, ElfFile, ElfImageDef, ElfMachine, ElfType,
+    DynamicEntry, DynamicTag, ElfClass, ElfFile, ElfImageDef, ElfMachine, ElfType,
     RelocatedPointers, SectionFlags, SectionType, SegmentFlags, SegmentType, Symbol, SymbolBinding,
-    SymbolType,
+    SymbolType, SymbolVisibility,
 };
 use xur_runtime::convert::to_value;
 use xur_runtime::registry::{ModuleBuilder, RawSig};
@@ -92,6 +92,24 @@ pub(super) fn register(elf: &mut ModuleBuilder<'_>) {
                     .map_err(error_text)
             },
         )
+        // The library search paths the file carries: `DT_RPATH`, searched
+        // before the environment's, and `DT_RUNPATH`, searched after it.
+        .method(
+            "rpath",
+            |f: &ElfFile<'static>| -> Result<Option<String>, String> {
+                f.rpath()
+                    .map(|path| path.map(str::to_owned))
+                    .map_err(error_text)
+            },
+        )
+        .method(
+            "runpath",
+            |f: &ElfFile<'static>| -> Result<Option<String>, String> {
+                f.runpath()
+                    .map(|path| path.map(str::to_owned))
+                    .map_err(error_text)
+            },
+        )
         // The code range of every frame description in `.eh_frame`, sorted
         // by start: where the functions are, with no symbols needed.
         .method("fde_ranges", |f: &ElfFile<'static>| f.read_fde_ranges())
@@ -122,16 +140,27 @@ pub(super) fn register(elf: &mut ModuleBuilder<'_>) {
     elf.repr_enum("SectionFlags", &variants);
     let variants = flag_variants!(SegmentFlags, u32);
     elf.repr_enum("SegmentFlags", &variants);
-    // The tags of the dynamic entries pewter itself reads.
-    elf.repr_enum(
-        "DynamicTag",
-        &[
-            ("NULL", DT_NULL as i64),
-            ("NEEDED", DT_NEEDED as i64),
-            ("STRTAB", DT_STRTAB as i64),
-            ("SONAME", DT_SONAME as i64),
-        ],
-    );
+    // The tags of dynamic entries, each named as its `DT_*` constant is
+    // without the prefix.
+    elf.repr_enum("DynamicTag", &dynamic_tags());
+    // The `DT_*` name of a dynamic entry's tag; `none` for a tag without
+    // one.
+    elf.named_function("dynamic_tag_name", &["tag"], |tag: u64| {
+        DynamicTag::from_u64(tag).name()
+    });
+}
+
+/// The dynamic tags pewter names, as `(name, value)`: the name is the
+/// `DT_*` constant's without its prefix.
+fn dynamic_tags() -> Vec<(&'static str, i64)> {
+    DynamicTag::KNOWN
+        .iter()
+        .filter_map(|tag| {
+            let name = tag.name()?;
+            let value = i64::try_from(tag.to_u64()).ok()?;
+            Some((name.strip_prefix("DT_").unwrap_or(name), value))
+        })
+        .collect()
 }
 
 /// `elf::ImageDef`: build a shared object from scratch, and `elf::dynamic_proxy`
@@ -227,12 +256,22 @@ pub(super) fn register_type_methods(elf: &mut ModuleBuilder<'_>) {
             RawSig::new().returns(TypeDesc::of::<Option<SymbolBinding>>()),
             |cx, args| to_value(cx, &symbol_of(args)?.binding()),
         )
+        // Where the symbol can be seen and bound from; `None` never, as
+        // every value of the two bits is defined.
+        .raw_method_sig(
+            "visibility",
+            RawSig::new().returns(TypeDesc::of::<Option<SymbolVisibility>>()),
+            |cx, args| to_value(cx, &symbol_of(args)?.visibility()),
+        )
         // Defined in this file, rather than imported.
         .raw_method_sig(
             "is_defined",
             RawSig::new().returns(TypeDesc::of::<bool>()),
             |_, args| Ok(Value::Bool(symbol_of(args)?.is_defined())),
         );
+    elf.ty_existing::<DynamicEntry>()
+        // The `DT_*` name of the entry's tag; `none` for a tag without one.
+        .method("tag_name", |entry: &DynamicEntry| entry.tag_name());
     elf.ty_existing::<ElfMachine>()
         .named_function("from_u16", &["value"], ElfMachine::from_u16)
         .method("to_u16", |machine: &ElfMachine| machine.to_u16())

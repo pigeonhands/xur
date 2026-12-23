@@ -7,6 +7,7 @@ mod elf;
 mod pe;
 mod pe_build;
 mod pe_edit;
+mod pe_resources;
 mod pe_tables;
 
 use facet::{Facet, Shape};
@@ -34,6 +35,7 @@ pub(super) fn register(registry: &Registry, re: &mut ModuleBuilder<'_>) {
     walk::register(registry, re, &roots(), submodule_of, &skip);
     // The walk has registered the types these add methods to.
     pe_tables::register_type_methods(&mut re.submodule("pe"));
+    pe_resources::register_type_methods(&mut re.submodule("pe"));
     pe_build::register_type_methods(&mut re.submodule("pe"));
     elf::register_type_methods(&mut re.submodule("elf"));
     any::register_type_methods(re);
@@ -51,6 +53,7 @@ fn roots() -> Vec<&'static Shape> {
         <pewter::elf::FdeRange as Facet>::SHAPE,
         <pewter::elf::SymbolType as Facet>::SHAPE,
         <pewter::elf::SymbolBinding as Facet>::SHAPE,
+        <pewter::elf::SymbolVisibility as Facet>::SHAPE,
         <pewter::pe::sections::edata::ExportTableDataDirectory as Facet>::SHAPE,
         <pewter::pe::sections::idata::ImportTableDataDirectory as Facet>::SHAPE,
         <pewter::pe::sections::certificate::CertificateDataDirectory as Facet>::SHAPE,
@@ -58,6 +61,9 @@ fn roots() -> Vec<&'static Shape> {
         <pewter::pe::sections::pdata::ExceptionHandlerDataDirectory as Facet>::SHAPE,
         <pewter::pe::sections::base_relocation::BaseRelocationDataDitectory as Facet>::SHAPE,
         <pewter::pe::sections::tls::TlsDirectory as Facet>::SHAPE,
+        <pewter::pe::sections::rsrc::ResourceDataDirectory as Facet>::SHAPE,
+        <pewter::pe::sections::rsrc::ResourceDirectory as Facet>::SHAPE,
+        <pewter::pe::sections::rsrc::ResourceLeaf as Facet>::SHAPE,
         <pewter::pe::sections::debug::CodeViewPdb70 as Facet>::SHAPE,
         <pewter::pe::sections::debug::DebugType as Facet>::SHAPE,
         <pewter::pe::sections::load_config::LoadConfig as Facet>::SHAPE,

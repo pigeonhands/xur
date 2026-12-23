@@ -480,3 +480,218 @@ fn main() -> Result<()> {
         "true true\n0 true false\ntrue true\ntrue true\ntrue true\ntrue true\n"
     );
 }
+
+const TLS_CALLBACKS_AT: u32 = 0x40;
+const RESOURCE_PAYLOAD_AT: u32 = 0xc0;
+const RESOURCE_VERSION_AT: u32 = 0xd0;
+
+/// One `IMAGE_RESOURCE_DIRECTORY` header: no flags, a time stamp, version
+/// 4.0, and the counts of its named and numbered entries.
+fn resource_directory_header(named: u16, numbered: u16) -> Vec<u8> {
+    let mut header = vec![0u8; 4];
+    header.extend(0x1234u32.to_le_bytes());
+    header.extend(4u16.to_le_bytes());
+    header.extend(0u16.to_le_bytes());
+    header.extend(named.to_le_bytes());
+    header.extend(numbered.to_le_bytes());
+    header
+}
+
+/// The bytes of a resource directory at `resource_rva`: the standard
+/// `RCDATA` type holding a resource named `PAYLOAD` in language 1033, and
+/// the standard `VERSION` type holding resource 1 in the neutral language.
+fn resource_section(resource_rva: u32) -> Vec<u8> {
+    const SUBDIRECTORY: u32 = 0x8000_0000;
+    let entry = |key: u32, target: u32| [key.to_le_bytes(), target.to_le_bytes()].concat();
+    let mut blob = vec![0u8; 0xe0];
+    // Root: types 10 (RCDATA) and 16 (VERSION).
+    put(&mut blob, 0x00, &resource_directory_header(0, 2));
+    put(&mut blob, 0x10, &entry(10, SUBDIRECTORY | 0x20));
+    put(&mut blob, 0x18, &entry(16, SUBDIRECTORY | 0x38));
+    // RCDATA: one resource, named by the string at 0xa0.
+    put(&mut blob, 0x20, &resource_directory_header(1, 0));
+    put(
+        &mut blob,
+        0x30,
+        &entry(SUBDIRECTORY | 0xa0, SUBDIRECTORY | 0x50),
+    );
+    // VERSION: resource 1.
+    put(&mut blob, 0x38, &resource_directory_header(0, 1));
+    put(&mut blob, 0x48, &entry(1, SUBDIRECTORY | 0x68));
+    // The languages of the two, leading to their data entries.
+    put(&mut blob, 0x50, &resource_directory_header(0, 1));
+    put(&mut blob, 0x60, &entry(1033, 0x80));
+    put(&mut blob, 0x68, &resource_directory_header(0, 1));
+    put(&mut blob, 0x78, &entry(0, 0x90));
+    // IMAGE_RESOURCE_DATA_ENTRY: RVA, size, code page, reserved.
+    let payload = b"hello resources";
+    let data_entry = |at: u32, size: usize, code_page: u32| {
+        [
+            (resource_rva + at).to_le_bytes(),
+            (size as u32).to_le_bytes(),
+            code_page.to_le_bytes(),
+        ]
+        .concat()
+    };
+    put(
+        &mut blob,
+        0x80,
+        &data_entry(RESOURCE_PAYLOAD_AT, payload.len(), 1252),
+    );
+    put(&mut blob, 0x90, &data_entry(RESOURCE_VERSION_AT, 4, 0));
+    // The name: a length in UTF-16 units, then the units.
+    let name: Vec<u16> = "PAYLOAD".encode_utf16().collect();
+    put(&mut blob, 0xa0, &(name.len() as u16).to_le_bytes());
+    for (index, unit) in name.iter().enumerate() {
+        put(&mut blob, 0xa2 + index * 2, &unit.to_le_bytes());
+    }
+    put(&mut blob, RESOURCE_PAYLOAD_AT as usize, payload);
+    put(&mut blob, RESOURCE_VERSION_AT as usize, &[1, 2, 3, 4]);
+    blob
+}
+
+/// An x64 DLL with a TLS directory whose callback array names two
+/// functions, and a resource directory (see [`resource_section`]).
+fn tls_and_resource_fixture() -> Vec<u8> {
+    let mut def = PEImageDef::new_dll(ImageFileMachine::Amd64);
+    let base = def.optional_header.windows_specific_fields.image_base();
+    let code = SectionFlags::CNT_CODE | SectionFlags::MEM_EXECUTE | SectionFlags::MEM_READ;
+    let data = SectionFlags::CNT_INITIALIZED_DATA | SectionFlags::MEM_READ;
+    let text = def.next_section_rva();
+    def.new_section(".text", code).data = vec![0xc3; 0x20];
+    let rdata = def.next_section_rva();
+
+    // IMAGE_TLS_DIRECTORY64, whose fourth field is the callback array's
+    // address; then the array, ended by a null pointer.
+    let mut blob = vec![0u8; 0x60];
+    put(
+        &mut blob,
+        24,
+        &(base + u64::from(rdata + TLS_CALLBACKS_AT)).to_le_bytes(),
+    );
+    for (slot, callback) in [text, text + 0x10].into_iter().enumerate() {
+        put(
+            &mut blob,
+            TLS_CALLBACKS_AT as usize + slot * 8,
+            &(base + u64::from(callback)).to_le_bytes(),
+        );
+    }
+    def.new_section(".rdata", data).data = blob;
+    let rsrc = def.next_section_rva();
+    let resources = resource_section(rsrc);
+    let resources_size = resources.len() as u32;
+    def.new_section(".rsrc", data).data = resources;
+
+    let directories = &mut def.optional_header.data_directories;
+    for (name, virtual_address, size) in [
+        (SectionName::TlsTable, rdata, 40),
+        (SectionName::ResourceTable, rsrc, resources_size),
+    ] {
+        directories.set_directory(
+            name,
+            ImageDataDirectory {
+                virtual_address,
+                size,
+            },
+        );
+    }
+    def.write_file().unwrap()
+}
+
+/// Runs `body` as [`with_fixture`] does, over [`tls_and_resource_fixture`].
+fn with_tls_and_resources(body: &str) -> String {
+    output(&format!(
+        "use std::io;\nuse std::re;\nuse std::re::pe;\n\
+         fn main() -> Result<()> {{\n    let image = {};\n    let file = pe::PEFile::parse(image)?;\n\
+         {body}\n    Ok(())\n}}",
+        bytes_literal(&tls_and_resource_fixture())
+    ))
+}
+
+#[test]
+fn a_pe_files_tls_callbacks_are_read_from_their_array() {
+    let printed = with_tls_and_resources(
+        r#"    let base = file.to_image_def().image_base();
+    let text = file.section(".text").unwrap().row.virtual_address;
+    let rvas = file.tls_callback_rvas()?;
+    io::println("{} {}", rvas.len(), rvas[0] == text && rvas[1] == text + 16);
+    let vas = file.tls_callback_vas()?;
+    io::println("{}", vas[0] == base + rvas[0] && vas[1] == base + rvas[1]);
+
+    // The same walk over memory the script reads itself.
+    let tls = file.tls()?.unwrap();
+    let asked = std::cell::Cell::new(0);
+    let walked = tls.callbacks(true, |virtual_address: u64| -> Option<u64> {
+        asked.set(asked.get() + 1);
+        let data = file.data_at_rva((virtual_address - base) as u32)?;
+        Some(data.read_u64_le(0))
+    });
+    io::println("{} {}", walked == vas, asked.get());
+    io::println("{}", tls.callbacks(true, |virtual_address: u64| -> Option<u64> { None }));
+
+    let bare = pe::PEFile::parse(pe::ImageDef::new_dll(pe::ImageFileMachine::Amd64).write()?)?;
+    io::println("{} {}", bare.tls_callback_vas()?, bare.tls_callback_rvas()?);"#,
+    );
+    assert_eq!(printed, "2 true\ntrue\ntrue 3\n[]\n[] []\n");
+}
+
+#[test]
+fn a_pe_files_resources_are_read_as_a_tree() {
+    let printed = with_tls_and_resources(
+        r#"    let tree = file.resource_tree()?.unwrap();
+    io::println("{} {} {}", tree.time_date_stamp, tree.major_version, tree.entries.len());
+    for leaf in tree.leaves() {
+        let kind = leaf.resource_type().unwrap();
+        io::println("{} {} {} {} {}", pe::resource_type_name(kind.as_id().unwrap()), leaf.name().unwrap().to_text(), leaf.language().unwrap().to_text(), leaf.data.size, leaf.data.code_page);
+        io::println("  {}", file.resource_data(leaf.data));
+    }
+
+    // Down the tree by hand: type, then name, then language.
+    let rcdata = tree.find_id(pe::ResourceType::RCDATA).unwrap().as_directory().unwrap();
+    let named = rcdata.entries[0];
+    io::println("{} {} {}", named.id, named.id.as_name(), named.id.as_id());
+    let payload = rcdata.find_name("PAYLOAD").unwrap().as_directory().unwrap();
+    let english = payload.find(pe::ResourceId::Id(1033)).unwrap();
+    io::println("{} {}", english.as_directory().is_none(), english.as_data().unwrap().size);
+    io::println("{} {}", tree.find_id(pe::ResourceType::ICON), rcdata.find_name("payload"));
+    io::println("{} {}", pe::ResourceType::VERSION, pe::resource_type_name(pe::ResourceType::MANIFEST));
+    io::println("{}", pe::resource_type_name(4000));
+
+    // The directory read on its own, and the tree of its bytes.
+    let directory = file.resources()?.unwrap();
+    let rsrc = file.section(".rsrc").unwrap().row.virtual_address;
+    io::println("{} {}", directory.virtual_address() == rsrc, directory.bytes().len());
+    let again = pe::read_resource_tree(directory.bytes())?;
+    io::println("{}", again.leaves().len() == directory.tree()?.leaves().len());
+    io::println("{}", directory.data(again.leaves()[1].data));
+    io::println("{}", pe::read_resource_tree(b"\x00\x00").is_err());
+
+    let bare = pe::PEFile::parse(pe::ImageDef::new_dll(pe::ImageFileMachine::Amd64).write()?)?;
+    io::println("{}", bare.resource_tree()?);"#,
+    );
+    assert_eq!(
+        printed,
+        "4660 4 2\n\
+         Some(\"RT_RCDATA\") PAYLOAD 1033 15 1252\n  Some(b\"hello resources\")\n\
+         Some(\"RT_VERSION\") 1 0 4 0\n  Some(b\"\\x01\\x02\\x03\\x04\")\n\
+         ResourceId::Name(\"PAYLOAD\") Some(\"PAYLOAD\") None\n\
+         true 15\nNone None\nVERSION Some(\"RT_MANIFEST\")\nNone\n\
+         true 224\ntrue\nSome(b\"\\x01\\x02\\x03\\x04\")\ntrue\nNone\n"
+    );
+}
+
+#[test]
+fn a_pe_files_coff_string_table_gives_its_strings_by_offset() {
+    let printed = with_fixture(
+        r#"    let strings = file.coff_string_table();
+    io::println("{}", strings.entries());
+    io::println("{} {} {}", strings.get(4), strings.get(6), strings.get(4000));
+    let bare = pe::PEFile::parse(pe::ImageDef::new_dll(pe::ImageFileMachine::Amd64).write()?)?;
+    io::println("{}", bare.coff_string_table().entries());"#,
+    );
+    assert_eq!(
+        printed,
+        "[(4, \"a_rather_long_symbol_name\")]\n\
+         Some(\"a_rather_long_symbol_name\") Some(\"rather_long_symbol_name\") None\n[]\n"
+    );
+}

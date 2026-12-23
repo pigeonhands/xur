@@ -455,6 +455,8 @@ There are complete programs in [`example/`](example):
 | [`re/image/loaded.xur`](example/re/image/loaded.xur) | parsing a PE/ELF from this process |
 | [`re/image/edit.xur`](example/re/image/edit.xur) | editing a loaded image (add section, patch, write) |
 | [`re/image/sections.xur`](example/re/image/sections.xur) | editing a PE section's data by name, and giving the written file a valid checksum |
+| [`re/image/resources.xur`](example/re/image/resources.xur) | a PE image's resources as a tree, by type, name and language |
+| [`re/image/dynamic.xur`](example/re/image/dynamic.xur) | an ELF file's dynamic section by tag name, its search paths and symbol visibility |
 | [`re/image/elf_build.xur`](example/re/image/elf_build.xur) | building an ELF `.so` and a forwarding proxy |
 | [`re/image/proxy.xur`](example/re/image/proxy.xur) | a PE built from its headers, forwarder exports, and forwarding proxies for a PE and an ELF |
 | [`re/asm/decode.xur`](example/re/asm/decode.xur) | decoding x86-64 bytes into instructions |

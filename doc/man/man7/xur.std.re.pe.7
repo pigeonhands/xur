@@ -230,6 +230,26 @@ and
 .B size_of_zero_fill
 and
 .BR characteristics .
+Its method
+.B callbacks(is_pe32_plus: bool, read_pointer_at: fn(u64) -> Option<u64>) -> list<u64>
+walks the callback array through memory the script reads:
+.I read_pointer_at
+gives the pointer stored at a virtual address (8 bytes wide for a PE32+
+image, 4 otherwise), or
+.B None
+where nothing is mapped, which ends the walk as a null pointer does. Use it
+for an image read from a process;
+.B tls_callback_vas
+does the same over a file.
+.TP
+.B tls_callback_vas() -> Result<list<u64>, str>
+.TQ
+.B tls_callback_rvas() -> Result<list<u32>, str>
+The TLS callbacks, which the loader runs before the entry point: the
+pointers of the null\-terminated array at the TLS directory's
+.BR address_of_callbacks ,
+as the virtual addresses the file stores and as RVAs. Empty without a TLS
+directory or an array.
 .TP
 .B debug_entries() -> Result<list<DebugEntry>, str>
 The entries of the debug directory; empty when the image has none. A
@@ -345,6 +365,29 @@ and
 and
 .B is_function() -> bool
 .TP
+.B coff_string_table() -> CoffStringTable
+The string table after the COFF symbols, which holds the names too long
+for a symbol or section record; empty when the image has none. Its methods
+are
+.BR "get(offset: u32) -> Option<str>" ,
+the string at an offset from the start of the table (as a
+.B /N
+section name gives it), and
+.BR "entries() -> list<(u32, str)>" ,
+every string with its offset.
+.TP
+.B resource_tree() -> Result<Option<ResourceDirectory>, str>
+The image's resources as a tree, or
+.B None
+when it has no resource directory. See
+.BR "RESOURCE TREE" .
+.TP
+.B resource_data(data: ResourceData) -> Option<bytes>
+The bytes of one resource, from a leaf's
+.BR data ;
+.B None
+when they are not all in the file.
+.TP
 .B coff_symbol_rva(symbol: CoffSymbol) -> Option<u32>
 The RVA of a symbol defined in a section.
 .TP
@@ -376,6 +419,112 @@ gives them.
 .TP
 .B to_image_def() -> ImageDef
 An editable copy of the file.
+.SH RESOURCE TREE
+Resources are keyed three levels deep: by type, by the resource's own id or
+name, then by language. A
+.B ResourceDirectory
+is one level: the fields
+.BR characteristics ,
+.BR time_date_stamp ,
+.B major_version
+and
+.BR minor_version ,
+and
+.BR entries ,
+each with an
+.B id
+and a
+.BR node .
+An id is
+.B ResourceId::Id(u32)
+or
+.BR ResourceId::Name(str) ;
+a node is
+.B ResourceNode::Directory(ResourceDirectory)
+or
+.BR ResourceNode::Data(ResourceData) ,
+and a
+.B ResourceData
+says where one resource's bytes are:
+.BR data_rva ,
+.B size
+and
+.BR code_page .
+.TP
+.B find(id: ResourceId) -> Option<ResourceNode>
+.TQ
+.B find_id(id: u32) -> Option<ResourceNode>
+.TQ
+.B find_name(name: str) -> Option<ResourceNode>
+On a
+.BR ResourceDirectory :
+what the entry with that key leads to. Names compare exactly.
+.TP
+.B leaves() -> list<ResourceLeaf>
+On a
+.BR ResourceDirectory :
+every resource under it, in file order. A
+.B ResourceLeaf
+has
+.B path
+(the keys that lead to it) and
+.BR data ,
+and the methods
+.BR "resource_type() -> Option<ResourceId>" ,
+.B name() -> Option<ResourceId>
+and
+.BR "language() -> Option<ResourceId>" ,
+the first three keys of the path.
+.TP
+.B as_directory() -> Option<ResourceDirectory>
+.TQ
+.B as_data() -> Option<ResourceData>
+On a
+.BR ResourceNode :
+the directory or the data it is.
+.TP
+.B as_id() -> Option<u32>
+.TQ
+.B as_name() -> Option<str>
+.TQ
+.B to_text() -> str
+On a
+.BR ResourceId :
+the number or the name it is, and either as text.
+.TP
+.B bytes() -> bytes
+.TQ
+.B virtual_address() -> u32
+.TQ
+.B tree() -> Result<ResourceDirectory, str>
+.TQ
+.B data(data: ResourceData) -> Option<bytes>
+On the
+.B ResourceDataDirectory
+that
+.B PEFile.resources()
+gives: the directory's bytes and RVA, the tree in them, and the bytes of
+one resource when they lie inside the directory.
+.TP
+.B read_resource_tree(resource_directory_bytes: bytes) -> Result<ResourceDirectory, str>
+The tree in the bytes of a resource directory. A function of the module.
+An error for bytes that end early, or a tree that loops or is nested too
+deep.
+.TP
+.B resource_type_name(resource_type_id: u32) -> Option<str>
+The
+.B RT_*
+name of a standard resource type, such as
+.BR \(dqRT_VERSION\(dq .
+A function of the module. The enum
+.B ResourceType
+names the same ids without the prefix
+.RB ( ResourceType::ICON ,
+.BR ResourceType::RCDATA ,
+.BR ResourceType::VERSION ,
+.BR ResourceType::MANIFEST ,
+\&...), for
+.BR find_id .
 .SH IMAGEDEF METHODS
 .TP
 .B ImageDef::new_dll(machine: ImageFileMachine) -> ImageDef

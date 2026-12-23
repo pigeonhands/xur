@@ -92,6 +92,13 @@ whose only job is to make the loader load the libraries in
 each).
 Because ELF symbol lookup is flat, a program linked against it still finds
 the real library's symbols.
+.TP
+.B dynamic_tag_name(tag: u64) -> Option<str>
+The
+.B DT_*
+name of a dynamic entry's tag, or
+.B None
+for a tag that has none.
 .SH ELFFILE METHODS
 .TP
 .B ElfFile::open(path: str) -> Result<ElfFile, str>
@@ -185,14 +192,23 @@ The entries of the dynamic section up to its end marker, each a
 .B tag
 and a
 .BR value ;
-empty for a file with no dynamic section. The enum
+empty for a file with no dynamic section. An entry's
+.B tag_name() -> Option<str>
+is the tag's
+.B DT_*
+name, such as
+.BR \(dqDT_NEEDED\(dq ,
+or
+.B None
+for a tag that has none. The enum
 .B DynamicTag
-names the tags
-.BR NULL ,
-.BR NEEDED ,
-.B STRTAB
-and
-.BR SONAME .
+names every tag that has one, without the prefix
+.RB ( DynamicTag::NEEDED ,
+.BR DynamicTag::RUNPATH ,
+.BR DynamicTag::GNU_HASH ,
+.BR DynamicTag::FLAGS_1 ,
+\&...), to compare with an entry's
+.BR tag .
 .TP
 .B needed() -> Result<list<str>, str>
 The libraries the file asks the loader for (its
@@ -202,6 +218,17 @@ entries), in order.
 .B soname() -> Result<Option<str>, str>
 The name the file gives itself
 .RB ( DT_SONAME ).
+.TP
+.B rpath() -> Result<Option<str>, str>
+.TQ
+.B runpath() -> Result<Option<str>, str>
+The library search paths the file carries, a colon\-separated list each:
+.B DT_RPATH
+is searched before the paths of the environment, and
+.BR DT_RUNPATH ,
+which replaces it when both are present, after them.
+.B None
+without the entry.
 .TP
 .B fde_ranges() -> list<FdeRange>
 The code range of every frame description in
@@ -238,6 +265,18 @@ is bound:
 .B Weak
 or
 .BR GnuUnique .
+.TP
+.B visibility() -> Option<SymbolVisibility>
+Where a
+.B Symbol
+can be seen and bound from:
+.B SymbolVisibility::Default
+(as its binding says),
+.BR Internal ,
+.B Hidden
+(only inside the file that defines it) or
+.B Protected
+(visible outside, but references inside the file bind to it).
 .TP
 .B is_defined() -> bool
 Whether a
