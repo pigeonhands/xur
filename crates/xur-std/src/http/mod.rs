@@ -89,7 +89,7 @@ pub(crate) fn register(registry: &Registry) {
                         Body::Text(s) => s.as_bytes().to_vec(),
                         Body::Bytes(b) => lock(&b.0).clone(),
                     };
-                    configured_rb(rb, |rb| rb.body = Some(bytes))
+                    configured_rb(rb, |rb| rb.body = Some(Arc::new(bytes)))
                 },
             )
             .raw_method_sig(
@@ -239,7 +239,8 @@ struct RequestBuilder {
     method: String,
     url: String,
     headers: Vec<(String, String)>,
-    body: Option<Vec<u8>>,
+    /// Shared by the builders made from this one, and what they send.
+    body: Option<Arc<Vec<u8>>>,
     content_type: Option<String>,
     timeout_secs: Option<u64>,
     query_params: Vec<(String, String)>,
@@ -271,7 +272,7 @@ fn rb_json_body(cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
     let json_str = crate::json::stringify_value(cx, value)?;
     with_rb(this, |rb| {
         let mut rb = rb.clone();
-        rb.body = Some(json_str.clone().into_bytes());
+        rb.body = Some(Arc::new(json_str.into_bytes()));
         rb.content_type = Some("application/json".into());
         rb
     })
@@ -420,7 +421,7 @@ fn simple_request(
         method: method.into(),
         url: url.into(),
         headers: Vec::new(),
-        body,
+        body: body.map(Arc::new),
         content_type: None,
         timeout_secs: None,
         query_params: Vec::new(),
@@ -523,7 +524,7 @@ mod tests {
             assert_eq!(seen[0].headers, vec![("Range".into(), "bytes=0-1".into())]);
             assert_eq!(seen[0].body, None);
             assert_eq!(seen[0].timeout_secs, 30);
-            assert_eq!(seen[1].body, Some(Vec::new()));
+            assert_eq!(seen[1].body, Some(Arc::default()));
             assert!(
                 seen[1]
                     .headers

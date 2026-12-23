@@ -12,7 +12,8 @@ pub struct HttpRequest {
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
-    pub body: Option<Vec<u8>>,
+    /// Shared with the request builder it came from, which may send it again.
+    pub body: Option<Arc<Vec<u8>>>,
     pub timeout_secs: u64,
 }
 
