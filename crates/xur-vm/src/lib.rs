@@ -400,19 +400,12 @@ impl Vm {
             Ok(v) => v,
             Err(e) => return Some(Err(e)),
         };
-        if let Value::Adt(adt) = &value {
-            let lang = self.shared.lang;
-            if adt.ctor == lang.err {
-                let inner = adt.fields.first().cloned().unwrap_or(Value::Unit);
-                let shown = interp.display_value(&inner);
-                let mut error = RuntimeError::new(format!("{name} returned an error: {shown}"));
-                for note in interp.try_trace() {
-                    error = error.with_note(note);
-                }
-                return Some(Err(error));
-            }
-        }
-        Some(Ok(value))
+        let returned =
+            interp.returned_error(&value, |shown| format!("{name} returned an error: {shown}"));
+        Some(match returned {
+            Some(error) => Err(error),
+            None => Ok(value),
+        })
     }
 
     /// Sends the program's standard error (`eprint`, `eprintln`) to

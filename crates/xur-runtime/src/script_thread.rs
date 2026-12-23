@@ -12,6 +12,22 @@ use crate::{RunResult, RuntimeError, Value};
 /// thread.
 pub type UnjoinedErrorReport = Box<dyn FnOnce() + Send>;
 
+/// What the function a thread ran returned.
+#[derive(Debug)]
+pub struct ThreadValue {
+    /// The value, which [`join`](ScriptThread::join) gives.
+    pub value: Value,
+    /// The error to report if nothing joins the thread, for a value that
+    /// says the function failed: an `Err(..)`.
+    pub error: Option<RuntimeError>,
+}
+
+impl From<Value> for ThreadValue {
+    fn from(value: Value) -> Self {
+        Self { value, error: None }
+    }
+}
+
 /// A thread that runs script code. [`join`](Self::join) gives its result.
 ///
 /// Dropped without a join, the thread runs on; should it fail, or have
@@ -61,20 +77,25 @@ impl Drop for ThreadEnd {
 impl ScriptThread {
     /// Runs `run` on a new thread with a stack of `stack_size` bytes.
     ///
-    /// When it fails, `prepare_report` is called with the error, on the
-    /// thread, and gives what reports it if nothing joins the thread (`None`
-    /// for an error not worth a report). A panic is an error too.
+    /// When it fails, or returns a [`ThreadValue`] with an error,
+    /// `prepare_report` is called with the error, on the thread, and gives
+    /// what reports it if nothing joins the thread (`None` for an error not
+    /// worth a report). A panic is an error too.
     pub fn start(
         stack_size: usize,
-        run: impl FnOnce() -> RunResult<Value> + Send + 'static,
+        run: impl FnOnce() -> RunResult<ThreadValue> + Send + 'static,
         prepare_report: impl FnOnce(&RuntimeError) -> Option<UnjoinedErrorReport> + Send + 'static,
     ) -> io::Result<Self> {
         Builder::new()
             .stack_size(stack_size)
             .spawn(move || match catch_unwind(AssertUnwindSafe(run)) {
-                Ok(result) => ThreadEnd {
-                    report: result.as_ref().err().and_then(prepare_report),
-                    result: Some(result),
+                Ok(Ok(ThreadValue { value, error })) => ThreadEnd {
+                    report: error.as_ref().and_then(prepare_report),
+                    result: Some(Ok(value)),
+                },
+                Ok(Err(error)) => ThreadEnd {
+                    report: prepare_report(&error),
+                    result: Some(Err(error)),
                 },
                 Err(payload) => {
                     let error = RuntimeError::new("the thread panicked");

@@ -52,11 +52,22 @@ the stub's log (see
 .BR xur.stub (7)).
 .PP
 A thread that is still running when the program ends, or that was stopped with
-the program, is not reported. An
+the program, is not reported.
+.PP
+An
 .B Err
 that
 .I f
-returns is a result like any other, and is not reported either.
+returns, as when a
+.B ?
+in it fails, is a result like any other to
+.BR join() ,
+which gives it back. If nothing joins the thread it is reported too, with the
+place of each
+.B ?
+it went through. A thread whose failure doesn't matter can end in a statement
+.RB ( "send(x);" )
+and so return nothing.
 .SH EXAMPLES
 .nf
 use std::thread;

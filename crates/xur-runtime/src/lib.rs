@@ -138,7 +138,7 @@ pub use registry::{
     BuiltinBuilder, Context, ElemHint, ModuleBuilder, NativeFn, RawParam, RawSig, RecordCtor,
     Registry, ReturnHint, Signature, TypeBuilder, XurType,
 };
-pub use script_thread::{ScriptThread, UnjoinedErrorReport};
+pub use script_thread::{ScriptThread, ThreadValue, UnjoinedErrorReport};
 pub use value::{
     Adt, BuiltinType, Closure, FloatValue, IntValue, ListData, ListElem, MapKey, NativeObject,
     Range, Record, Value, ValueIter, lock, with_pair,

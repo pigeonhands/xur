@@ -492,6 +492,28 @@ impl<'s> Interp<'s> {
             .collect()
     }
 
+    /// The runtime error an `Err(..)` returned to the host stands for, with
+    /// the `?` trace. `message` words it, given what the `Err` holds as text.
+    pub(crate) fn returned_error(
+        &mut self,
+        returned: &Value,
+        message: impl FnOnce(&str) -> String,
+    ) -> Option<RuntimeError> {
+        let Value::Adt(adt) = returned else {
+            return None;
+        };
+        if adt.ctor != self.shared.lang.err {
+            return None;
+        }
+        let held = adt.fields.first().cloned().unwrap_or(Value::Unit);
+        let error = RuntimeError::new(message(&self.display_value(&held)));
+        Some(
+            self.try_trace()
+                .into_iter()
+                .fold(error, RuntimeError::with_note),
+        )
+    }
+
     /// Calls the function `def` written in Xur.
     pub(crate) fn call_fn(
         &mut self,

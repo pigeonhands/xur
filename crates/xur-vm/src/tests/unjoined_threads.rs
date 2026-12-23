@@ -205,3 +205,33 @@ fn main() -> bool {
     let held = vm.run_main().unwrap();
     assert!(matches!(held, crate::Value::Bool(true)), "{held:?}");
 }
+
+#[test]
+fn an_err_the_function_returns_is_reported_if_nothing_joins_it() {
+    let (vm, stderr) = vm("
+fn fails() -> Result<i32, str> { Err(\"no such file\") }
+fn joined() -> bool {
+    let result = std::thread::spawn(|| fails()).join();
+    result.is_err()
+}
+fn ignored() { std::thread::spawn(|| { fails(); }); }
+fn fine() { std::thread::spawn(|| Ok(1)); }
+fn dropped() {
+    std::thread::spawn(|| -> Result<i32, str> {
+        let n = fails()?;
+        Ok(n)
+    });
+}");
+    let joined = vm.run_fn("joined").unwrap().unwrap();
+    assert!(matches!(joined, crate::Value::Bool(true)), "{joined:?}");
+    vm.run_fn("ignored").unwrap().unwrap();
+    vm.run_fn("fine").unwrap().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(text(&stderr), "");
+    vm.run_fn("dropped").unwrap().unwrap();
+    assert_eq!(
+        text_in_time(&stderr),
+        "error in a thread nothing joined: no such file\n  \
+         propagated with `?` at main.xur:11:17\n"
+    );
+}

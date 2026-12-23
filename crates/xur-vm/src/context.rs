@@ -9,7 +9,7 @@ use xur_runtime::convert::ConvertCx;
 use xur_runtime::marshal::describe_error;
 use xur_runtime::{
     AdtInfo, Context, FnInfo, Registry, RunResult, RuntimeError, RuntimeErrorKind, ScriptThread,
-    TypeRef, UnjoinedErrorReport, Value, lock,
+    ThreadValue, TypeRef, UnjoinedErrorReport, Value, lock,
 };
 use xur_span::{Span, Symbol};
 
@@ -70,7 +70,7 @@ impl Context for Interp<'_> {
     }
 
     /// Runs `f` on a new thread, with its own interpreter over the shared
-    /// program. An error nothing joins it for goes to the VM's
+    /// program. An error, or a returned `Err`, nothing joins it for goes to the VM's
     /// [`UnjoinedThreadErrors`](crate::thread_errors::UnjoinedThreadErrors).
     fn spawn(&mut self, f: Value) -> RunResult<ScriptThread> {
         let shared = Arc::clone(self.shared);
@@ -78,7 +78,9 @@ impl Context for Interp<'_> {
         let run = move || {
             let mut interp = Interp::new(&shared);
             interp.module = module;
-            interp.call_value(&f, &[], Vec::new(), Span::default())
+            let value = interp.call_value(&f, &[], Vec::new(), Span::default())?;
+            let error = interp.returned_error(&value, str::to_owned);
+            Ok(ThreadValue { value, error })
         };
         let shared = Arc::clone(self.shared);
         let prepare_report = move |error: &RuntimeError| -> Option<UnjoinedErrorReport> {

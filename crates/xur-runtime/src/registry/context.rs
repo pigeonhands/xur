@@ -28,7 +28,8 @@ pub trait Context: ConvertCx {
     fn call(&mut self, callee: &Value, args: &[Value]) -> RunResult<Value>;
     /// Calls `f`, a function or closure taking no arguments, on a new
     /// thread; joining the thread gives its result. An error the thread ends
-    /// in is reported by the engine if the thread is dropped without a join.
+    /// in, or an `Err` that `f` returns, is reported by the engine if the
+    /// thread is dropped without a join.
     fn spawn(&mut self, f: Value) -> RunResult<ScriptThread>;
 
     // Reflection, for `std::reflect`.
