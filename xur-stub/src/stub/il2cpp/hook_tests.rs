@@ -1004,7 +1004,9 @@ extern "C" fn measured_call(this: usize, frame: i64, _method: *const u8) -> i64 
     black_box(this as i64 + frame)
 }
 
-/// Calls per second through `call`, over enough calls to settle.
+/// Calls per second through `call`, over enough calls to settle. An
+/// optimised build makes one function of the measured ones that are alike, so
+/// each hook comes off before the next goes on.
 fn calls_per_second(mut call: impl FnMut(i64) -> i64) -> f64 {
     const CALLS: i64 = 400_000;
     let mut sum = 0i64;
@@ -1022,29 +1024,32 @@ fn calls_per_second(mut call: impl FnMut(i64) -> i64) -> f64 {
 #[test]
 #[ignore = "a measurement: run with --release -- --ignored --nocapture --test-threads 1"]
 fn per_call_cost_of_a_method_hook() {
-    let (_pass_vm, _pass) = hook(
+    let (_vm, applied) = hook(
         measured_pass as *mut u8,
         &TICK,
         "fn main() -> _ { |ctx| None }",
     );
     let call: extern "C" fn(usize, i64, *const u8) -> i64 = black_box(measured_pass);
     let pass = calls_per_second(|index| call(1, index, METHOD_INFO));
+    applied.remove();
 
-    let (_read_vm, _read) = hook(
+    let (_vm, applied) = hook(
         measured_read as *mut u8,
         &TICK,
         "fn main() -> _ { |ctx| if ctx.arg(1) < 0 { Some(0) } else { None } }",
     );
     let call: extern "C" fn(usize, i64, *const u8) -> i64 = black_box(measured_read);
     let read = calls_per_second(|index| call(1, index, METHOD_INFO));
+    applied.remove();
 
-    let (_call_vm, _call) = hook(
+    let (_vm, applied) = hook(
         measured_call as *mut u8,
         &TICK,
         "fn main() -> _ { |ctx| Some(ctx.call() + 1) }",
     );
     let call: extern "C" fn(usize, i64, *const u8) -> i64 = black_box(measured_call);
     let called = calls_per_second(|index| call(1, index, METHOD_INFO));
+    applied.remove();
 
     println!("method hook, `|ctx| None`: {pass:.0} calls/s");
     println!("method hook, reading an argument: {read:.0} calls/s");

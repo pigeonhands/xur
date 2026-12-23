@@ -401,27 +401,31 @@ fn calls_per_second(mut call: impl FnMut(i64) -> i64) -> f64 {
 #[test]
 #[ignore = "a measurement: run with --release -- --ignored --nocapture --test-threads 1"]
 fn per_call_cost_of_a_callback_hook() {
-    let _untyped = hooked(measured_untyped as *const () as usize, "|a, b| None");
+    let untyped_hook = hooked(measured_untyped as *const () as usize, "|a, b| None");
     let call: extern "C" fn(i64, i64) -> i64 = black_box(measured_untyped);
     let untyped = calls_per_second(|index| call(index, 1));
+    drop(untyped_hook);
 
-    let _typed = hooked(
+    let typed_hook = hooked(
         measured_typed as *const () as usize,
         "|a: i64, x: f64| -> Option<i64> { None }",
     );
     let call: extern "C" fn(i64, f64) -> i64 = black_box(measured_typed);
     let typed = calls_per_second(|index| call(index, 1.0));
+    drop(typed_hook);
 
-    let _override = hooked(measured_override as *const () as usize, "|a, b| Some(1)");
+    let override_hook = hooked(measured_override as *const () as usize, "|a, b| Some(1)");
     let call: extern "C" fn(i64, i64) -> i64 = black_box(measured_override);
     let overridden = calls_per_second(|index| call(index, 1));
+    drop(override_hook);
 
-    let _stack = hooked(
+    let stack_hook = hooked(
         measured_stack as *const () as usize,
         "|a, b, c, d, e, f, g| -> Option<i64> { None }",
     );
     let call: extern "C" fn(i64, i64, i64, i64, i64, i64, i64) -> i64 = black_box(measured_stack);
     let stack = calls_per_second(|index| call(index, 1, 1, 1, 1, 1, 1));
+    drop(stack_hook);
     println!("callback hook, seven integers `-> Option<i64> {{ None }}`: {stack:.0} calls/s");
 
     println!("callback hook, `|a, b| None`: {untyped:.0} calls/s");
