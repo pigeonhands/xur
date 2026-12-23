@@ -167,18 +167,13 @@ pub(crate) fn swapped_out_for(detour: usize) -> Option<usize> {
         .and_then(|(_, patch)| Some(usize::from_ne_bytes(patch.original[..].try_into().ok()?)))
 }
 
-/// Applies `hook`, which writes `patch` over `original`. Does nothing if it
-/// is applied.
+/// Applies `hook`. Does nothing if it is applied.
 ///
 /// # Safety
 /// As for [`HookKind::apply_hook`].
-pub(crate) unsafe fn apply(
-    hook: &mut (impl HookKind + ?Sized),
-    patch: Vec<u8>,
-    original: Vec<u8>,
-) -> Result<(), HookFailure> {
+pub(crate) unsafe fn apply(hook: &mut (impl HookKind + ?Sized)) -> Result<(), HookFailure> {
     // SAFETY: the caller's contract.
-    unsafe { apply_as(hook, patch, original, false) }
+    unsafe { apply_as(hook, false) }
 }
 
 /// As [`apply`], for a hook that lets every call through and is never
@@ -189,25 +184,20 @@ pub(crate) unsafe fn apply(
 #[cfg(all(feature = "hao-runtime", target_arch = "x86_64"))]
 pub(crate) unsafe fn apply_for_good(
     hook: &mut (impl HookKind + ?Sized),
-    patch: Vec<u8>,
-    original: Vec<u8>,
 ) -> Result<(), HookFailure> {
     // SAFETY: the caller's contract.
-    unsafe { apply_as(hook, patch, original, true) }
+    unsafe { apply_as(hook, true) }
 }
 
 /// # Safety
 /// As for [`apply`], and for [`apply_for_good`] if `for_good`.
-unsafe fn apply_as(
-    hook: &mut (impl HookKind + ?Sized),
-    patch: Vec<u8>,
-    original: Vec<u8>,
-    for_good: bool,
-) -> Result<(), HookFailure> {
+unsafe fn apply_as(hook: &mut (impl HookKind + ?Sized), for_good: bool) -> Result<(), HookFailure> {
     if hook.is_applied() {
         return Ok(());
     }
     let address = hook.target().as_ptr() as usize;
+    let patch = hook.patch_bytes().into_owned();
+    let original = hook.original_bytes().into_owned();
     let mut applied = xur_runtime::lock(&APPLIED);
     if patch_at(&mut applied, address, |there| there.takes_over(&original)) == Some(false) {
         return Err(AlreadyHooked(address).into());

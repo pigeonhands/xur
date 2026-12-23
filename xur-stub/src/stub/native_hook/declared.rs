@@ -17,7 +17,6 @@
 //! one isn't.
 
 use std::ffi::c_void;
-use std::ptr::NonNull;
 use std::sync::Arc;
 
 use hooking::native::{CallConv, DataModel, Signature, Type, Value};
@@ -754,6 +753,15 @@ pub(crate) enum InstalledHook {
 }
 
 impl InstalledHook {
+    /// This hook, as one of any kind.
+    pub(crate) fn into_kind(self) -> Box<dyn hooking::HookKind> {
+        match self {
+            InstalledHook::Native(hook) => Box::new(hook),
+            #[cfg(target_arch = "x86_64")]
+            InstalledHook::Registers(hook) => Box::new(hook),
+        }
+    }
+
     /// Gives the hook up for good: applied, it keeps running its detour for
     /// the rest of the process.
     #[cfg(feature = "il2cpp-runtime")]
@@ -762,47 +770,6 @@ impl InstalledHook {
             InstalledHook::Native(hook) => hook.leak(),
             #[cfg(target_arch = "x86_64")]
             InstalledHook::Registers(hook) => hook.leak(),
-        }
-    }
-}
-
-impl InstalledHook {
-    /// The jump applying the hook writes over the start of the target.
-    pub(crate) fn patch_bytes(&self) -> &[u8] {
-        match self {
-            InstalledHook::Native(hook) => hook.patch_bytes(),
-            #[cfg(target_arch = "x86_64")]
-            InstalledHook::Registers(hook) => hook.patch_bytes(),
-        }
-    }
-
-    /// The target's own bytes, which removing the hook writes back.
-    pub(crate) fn original_bytes(&self) -> &[u8] {
-        match self {
-            InstalledHook::Native(hook) => hook.original_bytes(),
-            #[cfg(target_arch = "x86_64")]
-            InstalledHook::Registers(hook) => hook.original_bytes(),
-        }
-    }
-
-    /// The code the patch jumps to on the way to the detour, when the hook
-    /// placed any.
-    pub(crate) fn trampoline(&self) -> Option<NonNull<c_void>> {
-        match self {
-            InstalledHook::Native(hook) => hook.thunk(),
-            #[cfg(target_arch = "x86_64")]
-            InstalledHook::Registers(hook) => Some(hook.trampoline()),
-        }
-    }
-
-    /// Whether the original, when the detour lets a call through, runs with
-    /// nothing of the hook on the stack.
-    pub(crate) fn is_frameless(&self) -> bool {
-        match self {
-            InstalledHook::Native(hook) => hook.is_frameless(),
-            // It resumes the original by a jump, always.
-            #[cfg(target_arch = "x86_64")]
-            InstalledHook::Registers(_) => true,
         }
     }
 }
@@ -941,10 +908,9 @@ pub(crate) fn hook_method(
 pub(crate) fn apply(method: *mut u8, hook: DeclaredHook) -> Result<InstalledHook, HookFailure> {
     applied::check_free(method as usize)?;
     let mut hook = install(super::code_address(method)?, hook)?;
-    let (patch, original) = (hook.patch_bytes().to_vec(), hook.original_bytes().to_vec());
     // SAFETY: the hook's signature is the method's: declared, from its
     // metadata, or the callback's own, which the script vouches for.
-    unsafe { applied::apply(&mut *hook, patch, original) }?;
+    unsafe { applied::apply(&mut *hook) }?;
     super::note_managed_original(hook.original_function().as_ptr() as usize);
     Ok(hook)
 }

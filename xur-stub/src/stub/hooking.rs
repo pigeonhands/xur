@@ -35,8 +35,8 @@ use std::ffi::CString;
 use std::sync::Mutex;
 
 use facet::Facet;
-use hooking::HookTarget;
 use hooking::native::CallConv;
+use hooking::{HookKind, HookTarget};
 use xur_runtime::marshal::Raise;
 use xur_runtime::{OneOf, OptionalArg, Registry, RuntimeError, XurCallback, one_of};
 use xur_std::native::{Builder, FnSig, Func, builder_at_addr, func_at_addr};
@@ -58,54 +58,25 @@ impl std::fmt::Display for XurSkip {
     }
 }
 
-/// A script's hook: a plain detour to an address, or a hook that owns its
-/// xur function detour.
+/// A script's hook, of any kind: a plain detour to an address, a hook that
+/// owns its xur function detour, or a function pointer swapped for another.
 ///
 /// Like a plain hook, an applied function hook keeps running after the
 /// script drops its `Hook` value. The hook's code and its detour stay
 /// allocated then, applied or not: a call may still be running them.
-enum HeldHook {
-    Detour(hooking::Hook<'static>),
-    Function(InstalledHook),
-    /// A function pointer swapped for another: an import of a module, an
-    /// entry of a table of functions. With the address it is swapped for.
-    Slot(hooking::SlotHook, usize),
-}
+struct HeldHook(Box<dyn HookKind>);
 
 impl HeldHook {
-    /// What applying the hook writes: the jump over the start of the
-    /// target, or the pointer put in the slot.
-    fn patch_bytes(&self) -> Vec<u8> {
-        match self {
-            HeldHook::Detour(hook) => hook.patch_bytes().to_vec(),
-            HeldHook::Function(hook) => hook.patch_bytes().to_vec(),
-            HeldHook::Slot(_, detour) => detour.to_ne_bytes().to_vec(),
-        }
-    }
-
-    /// What removing the hook writes back: the target's own bytes, or the
-    /// pointer the slot held.
-    fn original_bytes(&self) -> Vec<u8> {
-        match self {
-            HeldHook::Detour(hook) => hook.original_bytes().to_vec(),
-            HeldHook::Function(hook) => hook.original_bytes().to_vec(),
-            HeldHook::Slot(hook, _) => (hook.original_function().as_ptr() as usize)
-                .to_ne_bytes()
-                .to_vec(),
-        }
-    }
-
     /// This hook, just made, unless what it would change is hooked already.
     fn on_a_free_target(self) -> Result<XurHook, HookError> {
-        applied::check_free(self.target().as_ptr() as usize)?;
+        applied::check_free(self.0.target().as_ptr() as usize)?;
         Ok(XurHook(std::sync::Arc::new(Mutex::new(self))))
     }
 
     fn apply(&mut self) -> Result<(), HookError> {
-        let (patch, original) = (self.patch_bytes(), self.original_bytes());
         // SAFETY: the script vouched for the target and the detour when it
         // made the hook.
-        unsafe { applied::apply(&mut **self, patch, original) }.map_err(|failure| match failure {
+        unsafe { applied::apply(&mut *self.0) }.map_err(|failure| match failure {
             HookFailure::AlreadyHooked(hooked) => hooked.into(),
             HookFailure::Other(why) => HookError::ApplyFailed(why),
         })
@@ -113,56 +84,13 @@ impl HeldHook {
 
     fn remove(&mut self) -> hooking::Result<()> {
         // SAFETY: as for `apply`.
-        unsafe { applied::remove(&mut **self) }
-    }
-
-    /// The code the patch jumps to on the way to the detour, when the hook
-    /// placed any.
-    fn trampoline(&self) -> Option<usize> {
-        match self {
-            HeldHook::Detour(hook) => Some(hook.trampoline().as_ptr() as usize),
-            HeldHook::Function(hook) => hook.trampoline().map(|code| code.as_ptr() as usize),
-            HeldHook::Slot(..) => None,
-        }
-    }
-
-    /// Whether the original, when the detour lets a call through, runs with
-    /// nothing of the hook on the stack. A detour that is an address is
-    /// jumped to, and whatever it does is its own.
-    fn is_frameless(&self) -> bool {
-        match self {
-            HeldHook::Detour(_) | HeldHook::Slot(..) => true,
-            HeldHook::Function(hook) => hook.is_frameless(),
-        }
+        unsafe { applied::remove(&mut *self.0) }
     }
 }
 
-// A hook is pointers to its patched target and placed code, which any thread
-// may apply or remove; the script's handle serializes that through its Mutex.
+// SAFETY: a hook is pointers to its patched target and placed code, which any
+// thread may apply or remove, and a detour that any thread may run.
 unsafe impl Send for HeldHook {}
-unsafe impl Sync for HeldHook {}
-
-impl std::ops::Deref for HeldHook {
-    type Target = dyn hooking::HookKind;
-
-    fn deref(&self) -> &Self::Target {
-        match self {
-            HeldHook::Detour(hook) => hook,
-            HeldHook::Function(hook) => &**hook,
-            HeldHook::Slot(hook, _) => hook,
-        }
-    }
-}
-
-impl std::ops::DerefMut for HeldHook {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        match self {
-            HeldHook::Detour(hook) => hook,
-            HeldHook::Function(hook) => &mut **hook,
-            HeldHook::Slot(hook, _) => hook,
-        }
-    }
-}
 
 /// A script's `Hook`. Clones are handles to the same hook; what happens when
 /// the last one is dropped is [`HeldHook`]'s.
@@ -189,7 +117,7 @@ impl XurHook {
     /// The script's handle to a hook that runs a xur function.
     #[cfg(any(feature = "hao-runtime", feature = "mono"))]
     pub(crate) fn of_function(hook: InstalledHook) -> Self {
-        Self(std::sync::Arc::new(Mutex::new(HeldHook::Function(hook))))
+        Self(std::sync::Arc::new(Mutex::new(HeldHook(hook.into_kind()))))
     }
 
     /// Applies the hook and guards it.
@@ -279,13 +207,13 @@ fn create_hook(detour: Detour, target: HookTarget) -> Result<XurHook, HookError>
                         .with_writer(native_hook::hook_writer())
                         .detour_raw(detour)
                 }
-                .map(HeldHook::Detour)
+                .map(|hook| HeldHook(Box::new(hook)))
                 .map_err(|e| e.to_string())
             })
         }
         Detour::Function(callback) => DeclaredHook::from_callback(callback, Mode::Detour)
             .and_then(|hook| native_hook::declared::install(target, hook))
-            .map(HeldHook::Function),
+            .map(|hook| HeldHook(hook.into_kind())),
     };
     hook.map_err(HookError::CreateFailed)?.on_a_free_target()
 }
@@ -308,7 +236,7 @@ fn declared_hook(
     )
     .and_then(|hook| native_hook::declared::install(target, hook))
     .map_err(HookError::CreateFailed)?;
-    HeldHook::Function(hook).on_a_free_target()
+    HeldHook(hook.into_kind()).on_a_free_target()
 }
 
 fn c_string(text: &str) -> Result<CString, HookError> {
@@ -443,32 +371,32 @@ pub(crate) fn register(registry: &Registry) {
 
         ty.method("original", |h: &XurHook| -> Result<usize, HookError> {
             let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-            let original = guard.original_function().as_ptr() as usize;
+            let original = guard.0.original_function().as_ptr() as usize;
             native_hook::warn_if_managed_original(original);
             Ok(original)
         });
 
         ty.method("target", |h: &XurHook| -> Result<usize, HookError> {
             let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-            Ok(guard.target().as_ptr() as usize)
+            Ok(guard.0.target().as_ptr() as usize)
         });
 
         ty.method("is_applied", |h: &XurHook| -> Result<bool, HookError> {
             let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-            Ok(guard.is_applied())
+            Ok(guard.0.is_applied())
         });
 
         // How many bytes of the target's code applying the hook overwrites.
         ty.method("patch_len", |h: &XurHook| -> Result<usize, HookError> {
             let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-            Ok(guard.patch_len())
+            Ok(guard.0.patch_len())
         });
 
         // What applying the hook writes over the target (the jump), or
         // into the slot (the pointer).
         ty.method("patch_bytes", |h: &XurHook| -> Result<Vec<u8>, HookError> {
             let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-            Ok(guard.patch_bytes())
+            Ok(guard.0.patch_bytes().into_owned())
         });
 
         // What removing the hook writes back: the target's own bytes, or
@@ -477,7 +405,7 @@ pub(crate) fn register(registry: &Registry) {
             "original_bytes",
             |h: &XurHook| -> Result<Vec<u8>, HookError> {
                 let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-                Ok(guard.original_bytes())
+                Ok(guard.0.original_bytes().into_owned())
             },
         );
 
@@ -488,7 +416,7 @@ pub(crate) fn register(registry: &Registry) {
             "trampoline",
             |h: &XurHook| -> Result<Option<usize>, HookError> {
                 let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-                Ok(guard.trampoline())
+                Ok(guard.0.trampoline().map(|code| code.as_ptr() as usize))
             },
         );
 
@@ -497,7 +425,7 @@ pub(crate) fn register(registry: &Registry) {
         // managed original throws needs to reach its caller.
         ty.method("is_frameless", |h: &XurHook| -> Result<bool, HookError> {
             let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-            Ok(guard.is_frameless())
+            Ok(guard.0.is_frameless())
         });
 
         // `guard()`: apply the hook, and remove it when the guard goes away.
@@ -517,7 +445,7 @@ pub(crate) fn register(registry: &Registry) {
             &["signature"],
             |h: &XurHook, sig: FnSig| -> Raise<Func> {
                 let addr = match h.0.lock() {
-                    Ok(g) => g.original_function().as_ptr() as usize,
+                    Ok(g) => g.0.original_function().as_ptr() as usize,
                     Err(_) => return Raise(Err(RuntimeError::new("hook lock poisoned"))),
                 };
                 native_hook::warn_if_managed_original(addr);
@@ -529,7 +457,7 @@ pub(crate) fn register(registry: &Registry) {
             |h: &XurHook| -> Result<Builder, HookError> {
                 let addr = {
                     let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-                    guard.original_function().as_ptr() as usize
+                    guard.0.original_function().as_ptr() as usize
                 };
                 Ok(builder_at_addr(addr))
             },

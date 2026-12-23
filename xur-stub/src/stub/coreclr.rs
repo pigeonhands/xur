@@ -416,17 +416,13 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                     },
                 )
                 .map_err(|e| Error::Clr(format!("hook failed: {e}")))?;
-                let (patch, original) =
-                    (hook.patch_bytes().to_vec(), hook.original_bytes().to_vec());
                 // SAFETY: the script vouches the pointer is the start of a
                 // method, whose first argument the hook only reads. The hook
                 // is leaked below, applied.
-                unsafe { applied::apply_for_good(&mut hook, patch, original) }.map_err(
-                    |failure| match failure {
-                        HookFailure::AlreadyHooked(hooked) => Error::AlreadyHooked(hooked.0),
-                        HookFailure::Other(why) => Error::Clr(format!("apply hook failed: {why}")),
-                    },
-                )?;
+                unsafe { applied::apply_for_good(&mut hook) }.map_err(|failure| match failure {
+                    HookFailure::AlreadyHooked(hooked) => Error::AlreadyHooked(hooked.0),
+                    HookFailure::Other(why) => Error::Clr(format!("apply hook failed: {why}")),
+                })?;
                 hook.leak();
                 Ok(CapturedRef(slot))
             }

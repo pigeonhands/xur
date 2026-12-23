@@ -11,14 +11,9 @@ use super::{HeldHook, HookError, XurHook, c_string};
 use crate::stub::native_hook;
 
 /// The script's handle to `hook`, or why there is none.
-fn held(
-    hook: hooking::Result<hooking::SlotHook>,
-    detour: NonNull<c_void>,
-    what: &str,
-) -> Result<XurHook, HookError> {
-    let detour = detour.as_ptr() as usize;
+fn held(hook: hooking::Result<hooking::SlotHook>, what: &str) -> Result<XurHook, HookError> {
     let hook = hook.map_err(|error| HookError::CreateFailed(format!("{what}: {error}")))?;
-    HeldHook::Slot(hook, detour).on_a_free_target()
+    HeldHook(Box::new(hook)).on_a_free_target()
 }
 
 fn code(address: usize, what: &str) -> Result<NonNull<c_void>, HookError> {
@@ -59,7 +54,7 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
                     detour,
                 )
             };
-            held(hook, detour, &what)
+            held(hook, &what)
         },
     );
     // A hook on entry `index` of the table of functions `object` starts with
@@ -75,7 +70,6 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
             // is a function of that entry's signature and convention.
             held(
                 unsafe { hooking::SlotHook::vtable(object, index, detour) },
-                detour,
                 &what,
             )
         },
@@ -93,11 +87,7 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
             // SAFETY: the script vouches that `slot` holds a function
             // pointer that stays mapped, and that `detour` is a function of
             // its signature and convention.
-            held(
-                unsafe { hooking::SlotHook::create(slot, detour) },
-                detour,
-                &what,
-            )
+            held(unsafe { hooking::SlotHook::create(slot, detour) }, &what)
         },
     );
 }
