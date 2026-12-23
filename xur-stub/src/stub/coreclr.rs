@@ -224,163 +224,162 @@ pub(crate) fn register(registry: &Registry) {
 }
 
 fn register_runtime(m: &mut ModuleBuilder<'_>) {
-    m.ty_named::<CoreClrRuntime>("Runtime")
-        .named_method(
+    let mut ty = m.ty_named::<CoreClrRuntime>("Runtime");
+    managed::string::register_string::<CoreClrRuntime, ManagedObject>(&mut ty);
+    ty.named_method(
+        "method",
+        &["assembly", "type_name", "method"],
+        |_this: &CoreClrRuntime,
+         assembly: XurStr,
+         type_name: XurStr,
+         method: XurStr|
+         -> Result<MethodPtr, Error> {
+            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            rt.method_pointer_from_loaded(&assembly, &type_name, &method)
+                .or_else(|_| rt.method_pointer(&assembly, &type_name, &method))
+                .map(|ptr| MethodPtr::resolved(ptr as usize, &assembly, &type_name, &method, None))
+                .map_err(Error::from)
+        },
+    )
+    .named_method(
+        "find_method",
+        &["assembly", "type_name", "method", "param_count"],
+        |_this: &CoreClrRuntime,
+         assembly: XurStr,
+         type_name: XurStr,
+         method: XurStr,
+         param_count: i64|
+         -> Result<MethodPtr, Error> {
+            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let pc = i32::try_from(param_count)
+                .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
+            rt.find_method_from_loaded(&assembly, &type_name, &method, pc)
+                .map(|ptr| {
+                    MethodPtr::resolved(
+                        ptr as usize,
+                        &assembly,
+                        &type_name,
+                        &method,
+                        usize::try_from(pc).ok(),
+                    )
+                })
+                .map_err(Error::from)
+        },
+    )
+    // Like `find_method`, but also requires the first parameter's type (by
+    // full name, e.g. "System.Decimal"), to tell apart overloads with the
+    // same parameter count.
+    .named_method(
+        "find_method_typed",
+        &[
+            "assembly",
+            "type_name",
             "method",
-            &["assembly", "type_name", "method"],
-            |_this: &CoreClrRuntime,
-             assembly: XurStr,
-             type_name: XurStr,
-             method: XurStr|
-             -> Result<MethodPtr, Error> {
-                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                rt.method_pointer_from_loaded(&assembly, &type_name, &method)
-                    .or_else(|_| rt.method_pointer(&assembly, &type_name, &method))
-                    .map(|ptr| {
-                        MethodPtr::resolved(ptr as usize, &assembly, &type_name, &method, None)
-                    })
-                    .map_err(Error::from)
-            },
-        )
-        .named_method(
-            "find_method",
-            &["assembly", "type_name", "method", "param_count"],
-            |_this: &CoreClrRuntime,
-             assembly: XurStr,
-             type_name: XurStr,
-             method: XurStr,
-             param_count: i64|
-             -> Result<MethodPtr, Error> {
-                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                let pc = i32::try_from(param_count)
-                    .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
-                rt.find_method_from_loaded(&assembly, &type_name, &method, pc)
-                    .map(|ptr| {
-                        MethodPtr::resolved(
-                            ptr as usize,
-                            &assembly,
-                            &type_name,
-                            &method,
-                            usize::try_from(pc).ok(),
-                        )
-                    })
-                    .map_err(Error::from)
-            },
-        )
-        // Like `find_method`, but also requires the first parameter's type (by
-        // full name, e.g. "System.Decimal"), to tell apart overloads with the
-        // same parameter count.
-        .named_method(
-            "find_method_typed",
-            &[
-                "assembly",
-                "type_name",
-                "method",
-                "param_count",
-                "first_param",
-            ],
-            |_this: &CoreClrRuntime,
-             assembly: XurStr,
-             type_name: XurStr,
-             method: XurStr,
-             param_count: i64,
-             first_param: XurStr|
-             -> Result<MethodPtr, Error> {
-                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                let pc = i32::try_from(param_count)
-                    .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
-                rt.find_method_from_loaded_typed(&assembly, &type_name, &method, pc, &first_param)
-                    .map(|ptr| {
-                        MethodPtr::resolved(
-                            ptr as usize,
-                            &assembly,
-                            &type_name,
-                            &method,
-                            usize::try_from(pc).ok(),
-                        )
-                    })
-                    .map_err(Error::from)
-            },
-        )
-        // Picks the overload by its full parameter list: each entry of
-        // `param_types` is a parameter type's full name.
-        .named_method(
-            "find_method_sig",
-            &["assembly", "type_name", "method", "param_types"],
-            |_this: &CoreClrRuntime,
-             assembly: XurStr,
-             type_name: XurStr,
-             method: XurStr,
-             param_types: Vec<String>|
-             -> Result<MethodPtr, Error> {
-                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                let params: Vec<&str> = param_types.iter().map(String::as_str).collect();
-                rt.find_method_from_loaded_sig(&assembly, &type_name, &method, &params)
-                    .map(|ptr| {
-                        MethodPtr::resolved(
-                            ptr as usize,
-                            &assembly,
-                            &type_name,
-                            &method,
-                            Some(params.len()),
-                        )
-                    })
-                    .map_err(Error::from)
-            },
-        )
-        // The .NET major version the runtime was started or attached with.
-        .method(
-            "dotnet_major",
-            |_this: &CoreClrRuntime| -> Result<Option<i64>, Error> {
-                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                Ok(rt.dotnet_major().map(i64::from))
-            },
-        )
-        // The byte offset of an instance field within a type, for reading or
-        // writing it on an object with `obj.read_i32(off)` / `obj.write_i32(off, v)`.
-        // The field is looked up on the named type itself: name the declaring
-        // class for an inherited field.
-        .named_method(
-            "field_offset",
-            &["assembly", "type_name", "field"],
-            |_this: &CoreClrRuntime,
-             assembly: XurStr,
-             type_name: XurStr,
-             field: XurStr|
-             -> Result<i64, Error> {
-                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                rt.field_offset(&assembly, &type_name, &field)
-                    .map(|off| off as i64)
-                    .map_err(Error::from)
-            },
-        )
-        .named_method(
-            "load_assembly",
-            &["path"],
-            |_this: &CoreClrRuntime, path: XurStr| -> Result<(), Error> {
-                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                rt.load_assembly(&*path).map_err(Error::from)
-            },
-        )
-        .named_method(
-            "type_names",
-            &["assembly"],
-            |_this: &CoreClrRuntime, assembly: XurStr| -> Result<Vec<String>, Error> {
-                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                rt.type_names(&assembly).map_err(Error::from)
-            },
-        )
-        .named_method(
-            "method_names",
-            &["assembly", "type_name"],
-            |_this: &CoreClrRuntime,
-             assembly: XurStr,
-             type_name: XurStr|
-             -> Result<Vec<String>, Error> {
-                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                rt.method_names(&assembly, &type_name).map_err(Error::from)
-            },
-        );
+            "param_count",
+            "first_param",
+        ],
+        |_this: &CoreClrRuntime,
+         assembly: XurStr,
+         type_name: XurStr,
+         method: XurStr,
+         param_count: i64,
+         first_param: XurStr|
+         -> Result<MethodPtr, Error> {
+            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let pc = i32::try_from(param_count)
+                .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
+            rt.find_method_from_loaded_typed(&assembly, &type_name, &method, pc, &first_param)
+                .map(|ptr| {
+                    MethodPtr::resolved(
+                        ptr as usize,
+                        &assembly,
+                        &type_name,
+                        &method,
+                        usize::try_from(pc).ok(),
+                    )
+                })
+                .map_err(Error::from)
+        },
+    )
+    // Picks the overload by its full parameter list: each entry of
+    // `param_types` is a parameter type's full name.
+    .named_method(
+        "find_method_sig",
+        &["assembly", "type_name", "method", "param_types"],
+        |_this: &CoreClrRuntime,
+         assembly: XurStr,
+         type_name: XurStr,
+         method: XurStr,
+         param_types: Vec<String>|
+         -> Result<MethodPtr, Error> {
+            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let params: Vec<&str> = param_types.iter().map(String::as_str).collect();
+            rt.find_method_from_loaded_sig(&assembly, &type_name, &method, &params)
+                .map(|ptr| {
+                    MethodPtr::resolved(
+                        ptr as usize,
+                        &assembly,
+                        &type_name,
+                        &method,
+                        Some(params.len()),
+                    )
+                })
+                .map_err(Error::from)
+        },
+    )
+    // The .NET major version the runtime was started or attached with.
+    .method(
+        "dotnet_major",
+        |_this: &CoreClrRuntime| -> Result<Option<i64>, Error> {
+            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            Ok(rt.dotnet_major().map(i64::from))
+        },
+    )
+    // The byte offset of an instance field within a type, for reading or
+    // writing it on an object with `obj.read_i32(off)` / `obj.write_i32(off, v)`.
+    // The field is looked up on the named type itself: name the declaring
+    // class for an inherited field.
+    .named_method(
+        "field_offset",
+        &["assembly", "type_name", "field"],
+        |_this: &CoreClrRuntime,
+         assembly: XurStr,
+         type_name: XurStr,
+         field: XurStr|
+         -> Result<i64, Error> {
+            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            rt.field_offset(&assembly, &type_name, &field)
+                .map(|off| off as i64)
+                .map_err(Error::from)
+        },
+    )
+    .named_method(
+        "load_assembly",
+        &["path"],
+        |_this: &CoreClrRuntime, path: XurStr| -> Result<(), Error> {
+            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            rt.load_assembly(&*path).map_err(Error::from)
+        },
+    )
+    .named_method(
+        "type_names",
+        &["assembly"],
+        |_this: &CoreClrRuntime, assembly: XurStr| -> Result<Vec<String>, Error> {
+            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            rt.type_names(&assembly).map_err(Error::from)
+        },
+    )
+    .named_method(
+        "method_names",
+        &["assembly", "type_name"],
+        |_this: &CoreClrRuntime,
+         assembly: XurStr,
+         type_name: XurStr|
+         -> Result<Vec<String>, Error> {
+            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            rt.method_names(&assembly, &type_name).map_err(Error::from)
+        },
+    );
 }
 
 fn register_method_ptr(m: &mut ModuleBuilder<'_>) {

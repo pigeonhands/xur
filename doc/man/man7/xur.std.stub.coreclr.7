@@ -76,7 +76,10 @@ Compile the managed
 .BR try / catch
 wrappers that method\-pointer calls go through, so that a call made on a
 thread already running managed code (a hook) turns a throw into an error
-instead of aborting the game. Call it once off that thread, at start.
+instead of aborting the game, and resolve what such a thread needs to make
+a managed string from a
+.B str
+argument. Call it once off that thread, at start.
 Calling it again does nothing.
 .SH ERRORS
 Fallible functions and methods return
@@ -142,6 +145,18 @@ is a parameter type's full name (C# aliases such as
 .B int
 are accepted).
 .TP
+.B string(text: str) -> ManagedObject
+A new managed
+.B System.String
+holding
+.IR text ,
+in a handle. A call takes a
+.B str
+argument directly, but makes a new managed string for it every time; a
+script that passes the same text again and again \(em from a per\-frame hook,
+say \(em makes the string once with this and passes the object, which costs
+the calls no allocation. Raises if the string can't be made.
+.TP
 .B dotnet_major() -> Result<Option<i64>, Error>
 The .NET major version (e.g. 9) the runtime was started or attached with.
 .TP
@@ -175,25 +190,25 @@ class for an inherited field.
 A MethodPtr is a native code pointer to a managed method. Calling and
 hooking use the System V AMD64 ABI and are only supported on x86_64.
 .TP
-.B call(...args?: i64 | bool | f64 | ManagedObject | Decimal | ()) -> i64
+.B call(...args?: i64 | bool | f64 | ManagedObject | str | Decimal | ()) -> i64
 Call the method and return the raw integer result. Arguments are
 marshalled to integer registers (see ARGUMENT MARSHALLING).
 .TP
-.B call_ptr(...args?: i64 | bool | f64 | ManagedObject | Decimal | ()) -> ManagedObject
+.B call_ptr(...args?: i64 | bool | f64 | ManagedObject | str | Decimal | ()) -> ManagedObject
 Call the method and return the object it returns, in a handle made before
 the thread leaves managed code (the null object for
 .BR null ).
 Use this when the method returns a managed reference.
 .TP
-.B call_float(...args?: i64 | bool | f64 | ManagedObject | Decimal | ()) -> f64
+.B call_float(...args?: i64 | bool | f64 | ManagedObject | str | Decimal | ()) -> f64
 Call the method and return the floating-point result from XMM0.
 .TP
-.B call_string(...args?: i64 | bool | f64 | ManagedObject | Decimal | ()) -> str
+.B call_string(...args?: i64 | bool | f64 | ManagedObject | str | Decimal | ()) -> str
 Call the method and read the returned reference as a
 .BR System.String .
 Raises if it can't be read.
 .TP
-.B call_void_f(...args?: i64 | bool | f64 | ManagedObject | Decimal | ()) -> ()
+.B call_void_f(...args?: i64 | bool | f64 | ManagedObject | str | Decimal | ()) -> ()
 Call a void method whose
 .B last
 argument is a
@@ -207,7 +222,7 @@ the arguments before it \(em such as a
 .B this
 receiver \(em are marshalled as integers.
 .TP
-.B call_void_f64(...args?: i64 | bool | f64 | ManagedObject | Decimal | ()) -> ()
+.B call_void_f64(...args?: i64 | bool | f64 | ManagedObject | str | Decimal | ()) -> ()
 Like
 .BR call_void_f() ,
 for a method whose last argument is a
@@ -458,7 +473,8 @@ into the runtime.
 An object reaches a script already in a handle: as the result of
 .BR call_ptr() ,
 .BR deref() ,
-.B enumerate()
+.BR enumerate() ,
+.B Runtime.string()
 or
 .BR CapturedRef.get() ,
 or as a hook callback's parameter declared
@@ -496,6 +512,12 @@ as 0 or 1; an
 cast to an integer (truncated); a
 .B ManagedObject
 as the object itself (see OBJECTS ARE HANDLES); a
+.B str
+as a new managed
+.B System.String
+holding the text, made by the runtime for this call and freed after it (see
+.B Runtime.string()
+to make one once instead); a
 .B Decimal
 as the two 64-bit halves of a
 .BR System.Decimal ;
@@ -608,6 +630,19 @@ let all = rt.method("asm", "ModelDb", "get_AllCards").unwrap();
 for card in coreclr::enumerate(all.call_ptr()).unwrap() {
     // ... use each element ...
 }
+.fi
+.SS Passing text
+.nf
+// A str argument becomes a System.String for the one call.
+let find = rt.method("asm", "Catalog", "Find").unwrap();
+let sword = find.call_ptr(catalog, "sword");
+
+// In a per-frame hook, make the string once and pass the object.
+let key = rt.string("gold");
+tick.hook(|player: coreclr::ManagedObject| {
+    set_stat.call(player, key, 999);
+    None
+});
 .fi
 .SS Injecting a dynamic library
 .nf

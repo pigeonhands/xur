@@ -105,6 +105,57 @@ fn documented_type<'a>(
 
 #[cfg(all(feature = "hao-runtime", feature = "mono"))]
 #[test]
+fn a_managed_call_says_it_takes_text() {
+    let registry = xur_std::registry();
+    xur_stub::register_modules(&registry);
+    let tree = dump(&registry, &["std::test"]);
+    for (path, object, calls) in [
+        (
+            "std::stub::coreclr",
+            "ManagedObject",
+            &[("MethodPtr", "call")][..],
+        ),
+        (
+            "std::stub::mono",
+            "Object",
+            &[("MethodPtr", "call"), ("Object", "invoke")][..],
+        ),
+    ] {
+        let mut calls = calls.to_vec();
+        for name in [
+            "call_ptr",
+            "call_string",
+            "call_float",
+            "call_void_f",
+            "call_void_f64",
+        ] {
+            calls.push(("MethodPtr", name));
+        }
+        for (owner, name) in calls {
+            let methods = &documented_type(&tree, path, owner).methods;
+            let method = methods.iter().find(|method| method.name == name);
+            let method = method.unwrap_or_else(|| panic!("no {path}::{owner}.{name}"));
+            let arguments = method.params.iter().find(|param| param.rest);
+            let types = arguments.and_then(|param| param.ty.as_deref()).unwrap();
+            let takes = |ty: &str| types.split(" | ").any(|part| part == ty);
+            assert!(
+                takes("str") && takes(object),
+                "{path}::{owner}.{name}: {types}"
+            );
+        }
+        // And the runtime makes a string to keep.
+        let runtime = documented_type(&tree, path, "Runtime");
+        let string = runtime
+            .methods
+            .iter()
+            .find(|method| method.name == "string");
+        let string = string.unwrap_or_else(|| panic!("no {path}::Runtime.string"));
+        assert_eq!(string.ret.as_deref(), Some(object), "{path}");
+    }
+}
+
+#[cfg(all(feature = "hao-runtime", feature = "mono"))]
+#[test]
 fn a_managed_error_has_a_variant_for_a_thrown_exception() {
     let registry = xur_std::registry();
     xur_stub::register_modules(&registry);

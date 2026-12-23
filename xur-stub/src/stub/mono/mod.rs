@@ -206,154 +206,152 @@ pub(crate) fn register(registry: &Registry) {
 }
 
 fn register_runtime(m: &mut ModuleBuilder<'_>) {
-    m.ty_named::<MonoRuntime>("Runtime")
-        .named_method(
+    let mut ty = m.ty_named::<MonoRuntime>("Runtime");
+    managed::string::register_string::<MonoRuntime, MonoObject>(&mut ty);
+    ty.named_method(
+        "method",
+        &["assembly", "type_name", "method"],
+        |_this: &MonoRuntime,
+         assembly: XurStr,
+         type_name: XurStr,
+         method: XurStr|
+         -> Result<MonoMethodPtr, Error> {
+            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            rt.method_pointer_from_loaded(&assembly, &type_name, &method)
+                .map(|ptr| {
+                    MonoMethodPtr::resolved(ptr as usize, &assembly, &type_name, &method, None)
+                })
+                .map_err(Error::from)
+        },
+    )
+    .named_method(
+        "find_method",
+        &["assembly", "type_name", "method", "param_count"],
+        |_this: &MonoRuntime,
+         assembly: XurStr,
+         type_name: XurStr,
+         method: XurStr,
+         param_count: i64|
+         -> Result<MonoMethodPtr, Error> {
+            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let pc = i32::try_from(param_count)
+                .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
+            rt.find_method_from_loaded(&assembly, &type_name, &method, pc)
+                .map(|ptr| {
+                    MonoMethodPtr::resolved(
+                        ptr as usize,
+                        &assembly,
+                        &type_name,
+                        &method,
+                        usize::try_from(pc).ok(),
+                    )
+                })
+                .map_err(Error::from)
+        },
+    )
+    // Like `find_method`, but also requires the first parameter's type (by
+    // full name), to tell apart overloads with the same parameter count.
+    .named_method(
+        "find_method_typed",
+        &[
+            "assembly",
+            "type_name",
             "method",
-            &["assembly", "type_name", "method"],
-            |_this: &MonoRuntime,
-             assembly: XurStr,
-             type_name: XurStr,
-             method: XurStr|
-             -> Result<MonoMethodPtr, Error> {
-                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                rt.method_pointer_from_loaded(&assembly, &type_name, &method)
-                    .map(|ptr| {
-                        MonoMethodPtr::resolved(ptr as usize, &assembly, &type_name, &method, None)
-                    })
-                    .map_err(Error::from)
-            },
-        )
-        .named_method(
-            "find_method",
-            &["assembly", "type_name", "method", "param_count"],
-            |_this: &MonoRuntime,
-             assembly: XurStr,
-             type_name: XurStr,
-             method: XurStr,
-             param_count: i64|
-             -> Result<MonoMethodPtr, Error> {
-                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                let pc = i32::try_from(param_count)
-                    .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
-                rt.find_method_from_loaded(&assembly, &type_name, &method, pc)
-                    .map(|ptr| {
-                        MonoMethodPtr::resolved(
-                            ptr as usize,
-                            &assembly,
-                            &type_name,
-                            &method,
-                            usize::try_from(pc).ok(),
-                        )
-                    })
-                    .map_err(Error::from)
-            },
-        )
-        // Like `find_method`, but also requires the first parameter's type (by
-        // full name), to tell apart overloads with the same parameter count.
-        .named_method(
-            "find_method_typed",
-            &[
-                "assembly",
-                "type_name",
-                "method",
-                "param_count",
-                "first_param",
-            ],
-            |_this: &MonoRuntime,
-             assembly: XurStr,
-             type_name: XurStr,
-             method: XurStr,
-             param_count: i64,
-             first_param: XurStr|
-             -> Result<MonoMethodPtr, Error> {
-                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                let pc = i32::try_from(param_count)
-                    .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
-                rt.find_method_from_loaded_typed(&assembly, &type_name, &method, pc, &first_param)
-                    .map(|ptr| {
-                        MonoMethodPtr::resolved(
-                            ptr as usize,
-                            &assembly,
-                            &type_name,
-                            &method,
-                            usize::try_from(pc).ok(),
-                        )
-                    })
-                    .map_err(Error::from)
-            },
-        )
-        // Overloads that share a parameter count, picked by parameter types:
-        // `rt.find_method_sig("RoR2", "RoR2.PickupCatalog", "FindPickupIndex",
-        // ["RoR2.ItemIndex"])`.
-        .named_method(
-            "find_method_sig",
-            &["assembly", "type_name", "method", "param_types"],
-            |_this: &MonoRuntime,
-             assembly: XurStr,
-             type_name: XurStr,
-             method: XurStr,
-             param_types: Vec<String>|
-             -> Result<MonoMethodPtr, Error> {
-                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                let params: Vec<&str> = param_types.iter().map(String::as_str).collect();
-                // Metadata picks the overload by its parameter count only: one
-                // sharing it with another is hooked through the registers.
-                rt.find_method_from_loaded_sig(&assembly, &type_name, &method, &params)
-                    .map(|ptr| {
-                        MonoMethodPtr::resolved(
-                            ptr as usize,
-                            &assembly,
-                            &type_name,
-                            &method,
-                            Some(params.len()),
-                        )
-                    })
-                    .map_err(Error::from)
-            },
-        )
-        // The byte offset of an instance field within a type, for reading or
-        // writing it on an object with `obj.read_i32(off)` / `obj.write_i32(off, v)`.
-        .named_method(
-            "field_offset",
-            &["assembly", "type_name", "field"],
-            |_this: &MonoRuntime,
-             assembly: XurStr,
-             type_name: XurStr,
-             field: XurStr|
-             -> Result<i64, Error> {
-                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                rt.field_offset(&assembly, &type_name, &field)
-                    .map(|off| off as i64)
-                    .map_err(Error::from)
-            },
-        )
-        .named_method(
-            "load_assembly",
-            &["path"],
-            |_this: &MonoRuntime, path: XurStr| -> Result<(), Error> {
-                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                rt.load_assembly(&*path).map_err(Error::from)
-            },
-        )
-        .named_method(
-            "type_names",
-            &["assembly"],
-            |_this: &MonoRuntime, assembly: XurStr| -> Result<Vec<String>, Error> {
-                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                rt.type_names(&assembly).map_err(Error::from)
-            },
-        )
-        .named_method(
-            "method_names",
-            &["assembly", "type_name"],
-            |_this: &MonoRuntime,
-             assembly: XurStr,
-             type_name: XurStr|
-             -> Result<Vec<String>, Error> {
-                let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
-                rt.method_names(&assembly, &type_name).map_err(Error::from)
-            },
-        );
+            "param_count",
+            "first_param",
+        ],
+        |_this: &MonoRuntime,
+         assembly: XurStr,
+         type_name: XurStr,
+         method: XurStr,
+         param_count: i64,
+         first_param: XurStr|
+         -> Result<MonoMethodPtr, Error> {
+            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let pc = i32::try_from(param_count)
+                .map_err(|_| Error::Clr("param_count out of range".to_string()))?;
+            rt.find_method_from_loaded_typed(&assembly, &type_name, &method, pc, &first_param)
+                .map(|ptr| {
+                    MonoMethodPtr::resolved(
+                        ptr as usize,
+                        &assembly,
+                        &type_name,
+                        &method,
+                        usize::try_from(pc).ok(),
+                    )
+                })
+                .map_err(Error::from)
+        },
+    )
+    // Overloads that share a parameter count, picked by parameter types:
+    // `rt.find_method_sig("RoR2", "RoR2.PickupCatalog", "FindPickupIndex",
+    // ["RoR2.ItemIndex"])`.
+    .named_method(
+        "find_method_sig",
+        &["assembly", "type_name", "method", "param_types"],
+        |_this: &MonoRuntime,
+         assembly: XurStr,
+         type_name: XurStr,
+         method: XurStr,
+         param_types: Vec<String>|
+         -> Result<MonoMethodPtr, Error> {
+            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            let params: Vec<&str> = param_types.iter().map(String::as_str).collect();
+            // Metadata picks the overload by its parameter count only: one
+            // sharing it with another is hooked through the registers.
+            rt.find_method_from_loaded_sig(&assembly, &type_name, &method, &params)
+                .map(|ptr| {
+                    MonoMethodPtr::resolved(
+                        ptr as usize,
+                        &assembly,
+                        &type_name,
+                        &method,
+                        Some(params.len()),
+                    )
+                })
+                .map_err(Error::from)
+        },
+    )
+    // The byte offset of an instance field within a type, for reading or
+    // writing it on an object with `obj.read_i32(off)` / `obj.write_i32(off, v)`.
+    .named_method(
+        "field_offset",
+        &["assembly", "type_name", "field"],
+        |_this: &MonoRuntime,
+         assembly: XurStr,
+         type_name: XurStr,
+         field: XurStr|
+         -> Result<i64, Error> {
+            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            rt.field_offset(&assembly, &type_name, &field)
+                .map(|off| off as i64)
+                .map_err(Error::from)
+        },
+    )
+    .named_method(
+        "load_assembly",
+        &["path"],
+        |_this: &MonoRuntime, path: XurStr| -> Result<(), Error> {
+            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            rt.load_assembly(&*path).map_err(Error::from)
+        },
+    )
+    .named_method(
+        "type_names",
+        &["assembly"],
+        |_this: &MonoRuntime, assembly: XurStr| -> Result<Vec<String>, Error> {
+            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            rt.type_names(&assembly).map_err(Error::from)
+        },
+    )
+    .named_method(
+        "method_names",
+        &["assembly", "type_name"],
+        |_this: &MonoRuntime, assembly: XurStr, type_name: XurStr| -> Result<Vec<String>, Error> {
+            let rt = RUNTIME.get().ok_or(Error::NotInitialized)?;
+            rt.method_names(&assembly, &type_name).map_err(Error::from)
+        },
+    );
 }
 
 fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
@@ -403,6 +401,7 @@ fn invoke_sig() -> RawSig {
                 TypeDesc::of::<bool>(),
                 TypeDesc::of::<f64>(),
                 TypeDesc::of::<MonoObject>(),
+                TypeDesc::STR,
                 TypeDesc::UNIT,
             ]),
         )
@@ -421,7 +420,9 @@ enum InvokeArgument {
 
 /// Converts `Object.invoke`'s trailing arguments: an `int` passes as a 32-bit
 /// `int` (or int-backed enum), a `float` as a 32-bit `float`, a `bool` as is,
-/// an `Object` (or `()`, for `null`) as a reference.
+/// an `Object` (or `()`, for `null`) as a reference, and text as a reference
+/// to a managed string made here, which is freed once the arguments are
+/// dropped.
 fn invoke_args(args: &[Value]) -> Result<Vec<InvokeArgument>, RuntimeError> {
     args.iter()
         .map(|v| match v {
@@ -436,6 +437,9 @@ fn invoke_args(args: &[Value]) -> Result<Vec<InvokeArgument>, RuntimeError> {
             Value::Native(n) => n
                 .with(|o: &MonoObject| InvokeArgument::Object(o.rooted().cloned()))
                 .ok_or_else(|| RuntimeError::new("invoke arg: expected a mono::Object")),
+            Value::Str(text) => managed::string::rooted_string(text)
+                .map(|string| InvokeArgument::Object(Some(string)))
+                .map_err(|error| RuntimeError::new(format!("invoke arg: {error}"))),
             Value::Unit => Ok(InvokeArgument::Object(None)),
             _ => Err(RuntimeError::new("unsupported argument type for invoke")),
         })

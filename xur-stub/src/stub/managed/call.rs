@@ -1,7 +1,9 @@
 //! Calls of a managed method by its entry point, with a script's arguments.
 //!
-//! An argument is passed in an integer slot. A script object is a GC handle,
-//! not an address, and how it reaches the method depends on where it is:
+//! An argument is passed in an integer slot. Script text is passed as a
+//! managed string made for the call (see [`string`](super::string)), an
+//! object like any other from then on. A script object is a GC handle, not
+//! an address, and how it reaches the method depends on where it is:
 //!
 //! - as the first argument (the instance, for an instance method) it is read
 //!   out of its handle inside managed code, so its address is never held
@@ -64,7 +66,7 @@ fn address_slot(rooted: &Rooted) -> Result<u64, RuntimeError> {
 impl Arguments {
     /// Marshals script values into a call's arguments. `O` is the frontend's
     /// object type; a native value that is neither an `O` nor a decimal is
-    /// an error.
+    /// an error. Text becomes a managed string, made now.
     pub(crate) fn marshal<O: ObjectValue>(values: &[Value]) -> Result<Self, RuntimeError> {
         let mut arguments = Self::default();
         for (index, value) in values.iter().enumerate() {
@@ -89,14 +91,14 @@ impl Arguments {
                                 "call arg: a native value that is not a managed object",
                             )
                         })?;
-                    match object {
-                        object if index == 0 => arguments.receiver = Some(object),
-                        None => arguments.slots.push(0),
-                        Some(rooted) => {
-                            arguments.objects.push((arguments.slots.len(), rooted));
-                            arguments.slots.push(0);
-                        }
-                    }
+                    arguments.push_object(index, object);
+                }
+                // The string made here is freed once the call has dropped
+                // these arguments.
+                Value::Str(text) => {
+                    let string = super::string::rooted_string(text)
+                        .map_err(|error| RuntimeError::new(format!("call arg: {error}")))?;
+                    arguments.push_object(index, Some(string));
                 }
                 // No other kind of value has an integer slot.
                 _ => {
@@ -105,6 +107,19 @@ impl Arguments {
             }
         }
         Ok(arguments)
+    }
+
+    /// Adds the object argument at `index`: the receiver when it is the
+    /// first, a slot otherwise.
+    fn push_object(&mut self, index: usize, object: Option<Arc<Rooted>>) {
+        match object {
+            object if index == 0 => self.receiver = Some(object),
+            None => self.slots.push(0),
+            Some(rooted) => {
+                self.objects.push((self.slots.len(), rooted));
+                self.slots.push(0);
+            }
+        }
     }
 
     /// The slots after the receiver, each object's holding its address of
@@ -244,9 +259,9 @@ mod tests {
 
     #[test]
     fn a_value_with_no_integer_slot_is_an_error() {
-        let error = Arguments::marshal::<TestObject>(&[Value::str("text")])
+        let error = Arguments::marshal::<TestObject>(&[Value::bytes(vec![1, 2])])
             .err()
-            .expect("a string is not an argument");
+            .expect("bytes are not an argument");
         assert!(error.message().contains("unsupported argument type"));
     }
 

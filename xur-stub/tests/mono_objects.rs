@@ -48,6 +48,8 @@ const TYPE: &str = "MonoScriptObjects.Ops";
 ///     public static void TakesFloat(float f) { last = f; }
 ///     public static void TakesDouble(double d) { last = d; }
 ///     public static double Last() => last;
+///     public static int Length(string s) => s.Length;
+///     public static string Joined(object o, string s, int x) => string.Concat(o, s, x);
 ///     public static object NewThrower() => new Thrower();
 /// }
 /// public class MonoScriptObjects.Thrower {
@@ -66,6 +68,12 @@ fn assembly() -> Vec<u8> {
             "ToString",
             MethodSig::new_instance(TypeSig::STRING, vec![]),
         )
+        .unwrap();
+    let length = module
+        .import_well_known_method(StringMethod::GetLength)
+        .unwrap();
+    let concat_objects = module
+        .import_well_known_method(StringMethod::ConcatObj3)
         .unwrap();
     let invalid_operation = module
         .import_well_known_method(InvalidOperationExceptionMethod::NewMessage)
@@ -184,6 +192,18 @@ fn assembly() -> Vec<u8> {
     add("Last", TypeSig::FLOAT64, vec![], &|e| {
         e.ldsfld(last.clone()).ret();
     });
+    add("Length", TypeSig::INT32, vec![TypeSig::STRING], &|e| {
+        e.ldarg(0).callvirt(length.clone()).ret();
+    });
+    add(
+        "Joined",
+        TypeSig::STRING,
+        vec![TypeSig::OBJECT, TypeSig::STRING, TypeSig::INT32],
+        &|e| {
+            e.ldarg(0).ldarg(1).ldarg(2).box_(int32.clone());
+            e.call(concat_objects.clone()).ret();
+        },
+    );
     add("NewThrower", TypeSig::OBJECT, vec![], &|e| {
         e.newobj(new_thrower.clone()).ret();
     });
@@ -493,6 +513,46 @@ fn main() -> fn(bytes) -> i64 {
         Value::Int(sum) => assert_eq!(sum.to_i64(), Some(44)),
         other => panic!("{}", other.kind()),
     }
+}
+
+#[test]
+fn script_text_is_passed_as_a_managed_string() {
+    let Some(_runtime) = runtime() else { return };
+    let _guard = one_at_a_time();
+    let vm = load(
+        r#"
+fn main() -> str {
+    // As the only argument, where an instance would be.
+    assert::is_true(ops("Length").call("four") == 4);
+    assert::is_true(ops("Length").call("") == 0);
+    // Counted in UTF-16 code units: two for a character outside the BMP.
+    assert::is_true(ops("Length").call("naïve 日本 🦀") == 11);
+    assert::is_true(ops("TextOf").call_string("naïve 日本 🦀") == "naïve 日本 🦀");
+    assert::is_true(ops("TextOf").call_string("") == "");
+    // After an object, and as the object itself.
+    let text = ops("Text").call_ptr();
+    assert::is_true(ops("Joined").call_string(text, " and ", 3) == "item-7 and 3");
+    assert::is_true(ops("Joined").call_string("a", "b", -1) == "ab-1");
+    assert::is_true(ops("Joined").call_ptr((), "é", 0).read_string().unwrap() == "é0");
+    assert::is_true(ops("Same").call("x", "x") == 0);
+    // A reflective invoke takes text the same way.
+    assert::is_true(text.invoke("Contains", "tem").unwrap().read_u8(16).unwrap() == 1);
+    assert::is_true(text.invoke("Contains", "日本").unwrap().read_u8(16).unwrap() == 0);
+
+    // A string made once is an object like any other.
+    let made = mono::attach().unwrap().string("made once ✓");
+    collect();
+    collect();
+    assert::is_true(!made.is_null());
+    assert::is_true(made.read_string().unwrap() == "made once ✓");
+    assert::is_true(ops("Length").call(made) == 11);
+    assert::is_true(ops("Same").call(made, made) == 1);
+    assert::is_true(made.invoke("Contains", made).unwrap().read_u8(16).unwrap() == 1);
+    ops("Joined").call_string(made, "", 1)
+}
+"#,
+    );
+    assert_eq!(text(run_main(&vm)), "made once ✓1");
 }
 
 #[test]

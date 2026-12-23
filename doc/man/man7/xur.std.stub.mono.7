@@ -161,6 +161,18 @@ whose method throws raises instead, with the message
 The Runtime handle is returned by
 .BR mono::attach() .
 .TP
+.B string(text: str) -> Object
+A new managed
+.B System.String
+holding
+.IR text ,
+in a handle. A call takes a
+.B str
+argument directly, but makes a new managed string for it every time; a
+script that passes the same text again and again \(em from a per\-frame hook,
+say \(em makes the string once with this and passes the object, which costs
+the calls no allocation. Raises if the string can't be made.
+.TP
 .B method(assembly: str, type_name: str, method: str) -> Result<MethodPtr, Error>
 Resolve a managed method by assembly name, fully qualified type name, and
 method name, and JIT-compile it to a native code pointer. The assembly may be
@@ -219,21 +231,21 @@ A MethodPtr is the native code pointer to a JIT-compiled managed method.
 Calling and hooking use the System V AMD64 ABI and are only supported on
 x86_64.
 .TP
-.B call(...args?: i64 | bool | f64 | Object | Decimal | ()) -> i64
+.B call(...args?: i64 | bool | f64 | Object | str | Decimal | ()) -> i64
 Call the method and return the raw integer result. Arguments are marshalled to
 integer registers (see ARGUMENT MARSHALLING).
 .TP
-.B call_ptr(...args?: i64 | bool | f64 | Object | Decimal | ()) -> Object
+.B call_ptr(...args?: i64 | bool | f64 | Object | str | Decimal | ()) -> Object
 Call the method and wrap the result as an Object. Use this when the method
 returns a managed reference.
 .TP
-.B call_float(...args?: i64 | bool | f64 | Object | Decimal | ()) -> f64
+.B call_float(...args?: i64 | bool | f64 | Object | str | Decimal | ()) -> f64
 Call the method and return the floating-point result from XMM0.
 .TP
-.B call_string(...args?: i64 | bool | f64 | Object | Decimal | ()) -> str
+.B call_string(...args?: i64 | bool | f64 | Object | str | Decimal | ()) -> str
 Call the method and read the returned reference as a managed string.
 .TP
-.B call_void_f(...args?: i64 | bool | f64 | Object | Decimal | ()) -> ()
+.B call_void_f(...args?: i64 | bool | f64 | Object | str | Decimal | ()) -> ()
 Call a void method whose
 .B last
 argument is a
@@ -252,7 +264,7 @@ e.g.\&
 or
 .BR CharacterBody.set_attackSpeed(float) .
 .TP
-.B call_void_f64(...args?: i64 | bool | f64 | Object | Decimal | ()) -> ()
+.B call_void_f64(...args?: i64 | bool | f64 | Object | str | Decimal | ()) -> ()
 Like
 .BR call_void_f() ,
 for a method whose last argument is a
@@ -448,7 +460,7 @@ Read
 .I count
 raw bytes starting at the given offset.
 .TP
-.B invoke(method: str, ...args) -> Result<Object, Error>
+.B invoke(method: str, ...args?: i64 | bool | f64 | Object | str | ()) -> Result<Object, Error>
 Call
 .I method
 (the overload taking as many parameters as
@@ -471,7 +483,10 @@ as is, an
 .B Object
 (or
 .B ()
-for null) as a reference. Returns the result object in a handle: a reference
+for null) as a reference, a
+.B str
+as a reference to a new managed string holding the text. Returns the result
+object in a handle: a reference
 as is, a value type boxed (its data starts 16 bytes in), the null Object for
 .BR void .
 A managed exception is returned as
@@ -542,6 +557,12 @@ cast to an integer (truncated); an
 .B Object
 as its address of the moment (checked readable first; see OBJECTS ARE
 HANDLES); a
+.B str
+as a new managed
+.B System.String
+holding the text, made by the runtime for this call and freed after it (see
+.B Runtime.string()
+to make one once instead); a
 .B Decimal
 as the two 64-bit halves of a
 .BR System.Decimal ;
@@ -569,9 +590,10 @@ script makes into the runtime.
 An object reaches a script already in a handle: as the result of
 .BR call_ptr() ,
 .BR deref() ,
-.B invoke()
+.BR invoke() ,
+.B enumerate()
 or
-.BR enumerate() ,
+.BR Runtime.string() ,
 or as a hook callback's parameter declared
 .BR mono::Object .
 Two values can be different handles to one object, so compare objects with

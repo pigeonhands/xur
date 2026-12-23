@@ -44,6 +44,10 @@ const TYPE: &str = "ScriptObjects.Ops";
 ///     public static void TakesDouble(double d) { last = d; }
 ///     public static double Last() => last;
 ///     public static int Throws(object o) => throw new InvalidOperationException("boom");
+///     public static int Length(string s) => s.Length;
+///     public static string Joined(object o, string s, int x) => string.Concat(o, s, x);
+///     [NoInlining] public static int Hooked(object o, int x) => x + 1;     // long enough to patch
+///     public static int CallHooked(int x) => Hooked(string.Concat("seen", "-9"), x);
 /// }
 /// ```
 fn assembly() -> Vec<u8> {
@@ -66,7 +70,14 @@ fn assembly() -> Vec<u8> {
     let invalid_operation = module
         .import_well_known_method(InvalidOperationExceptionMethod::NewMessage)
         .unwrap();
+    let length = module
+        .import_well_known_method(StringMethod::GetLength)
+        .unwrap();
+    let concat_objects = module
+        .import_well_known_method(StringMethod::ConcatObj3)
+        .unwrap();
     let byte = module.corlib_type(SystemType::Byte).unwrap();
+    let int32 = module.corlib_type(SystemType::Int32).unwrap();
     let object = module.corlib_type(SystemType::Object).unwrap();
     let collection_mode = module.corlib_type(SystemType::GCCollectionMode).unwrap();
     let collect_compacting = module
@@ -162,26 +173,31 @@ fn assembly() -> Vec<u8> {
         e.ldc_i4(2).ldc_i4(1).ldc_i4(1).ldc_i4(1);
         e.call(collect_compacting.clone()).ret();
     });
-    let detoured = add(
-        "Detoured",
-        TypeSig::INT32,
-        vec![TypeSig::OBJECT, TypeSig::INT32],
-        &|e| {
-            // x == (x / 7) * 7 + x % 7
-            e.ldarg(1)
-                .ldc_i4(7)
-                .op(OpCode::Div)
-                .ldc_i4(7)
-                .op(OpCode::Mul);
-            e.ldarg(1).ldc_i4(7).op(OpCode::Rem).op(OpCode::Add);
-            e.ldc_i4(1).op(OpCode::Add).ret();
-        },
-    );
-    detoured.get_mut().impl_flags |= MethodImplFlags::NoInlining;
-    add("CallDetoured", TypeSig::INT32, vec![TypeSig::INT32], &|e| {
-        e.ldstr("seen").ldstr("-9").call(concat.clone());
-        e.ldarg(0).call(detoured.clone()).ret();
-    });
+    // A method to hook, and one that calls it with a fresh string.
+    let add_detoured = |name: &str, caller: &str| {
+        let detoured = add(
+            name,
+            TypeSig::INT32,
+            vec![TypeSig::OBJECT, TypeSig::INT32],
+            &|e| {
+                // x == (x / 7) * 7 + x % 7
+                e.ldarg(1)
+                    .ldc_i4(7)
+                    .op(OpCode::Div)
+                    .ldc_i4(7)
+                    .op(OpCode::Mul);
+                e.ldarg(1).ldc_i4(7).op(OpCode::Rem).op(OpCode::Add);
+                e.ldc_i4(1).op(OpCode::Add).ret();
+            },
+        );
+        detoured.get_mut().impl_flags |= MethodImplFlags::NoInlining;
+        add(caller, TypeSig::INT32, vec![TypeSig::INT32], &|e| {
+            e.ldstr("seen").ldstr("-9").call(concat.clone());
+            e.ldarg(0).call(detoured.clone()).ret();
+        });
+    };
+    add_detoured("Detoured", "CallDetoured");
+    add_detoured("Hooked", "CallHooked");
     add("TakesFloat", TypeSig::VOID, vec![TypeSig::FLOAT32], &|e| {
         e.ldarg(0).op(OpCode::Conv_R8).stsfld(last.clone()).ret();
     });
@@ -194,6 +210,18 @@ fn assembly() -> Vec<u8> {
     add("Throws", TypeSig::INT32, vec![TypeSig::OBJECT], &|e| {
         e.ldstr("boom").newobj(invalid_operation.clone()).throw();
     });
+    add("Length", TypeSig::INT32, vec![TypeSig::STRING], &|e| {
+        e.ldarg(0).callvirt(length.clone()).ret();
+    });
+    add(
+        "Joined",
+        TypeSig::STRING,
+        vec![TypeSig::OBJECT, TypeSig::STRING, TypeSig::INT32],
+        &|e| {
+            e.ldarg(0).ldarg(1).ldarg(2).box_(int32.clone());
+            e.call(concat_objects.clone()).ret();
+        },
+    );
     module.write().unwrap()
 }
 
@@ -592,6 +620,7 @@ fn a_call_that_throws_raises_the_exception_s_type_and_message() {
     let _guard = one_at_a_time();
     for call in [
         r#"ops("Throws").call(())"#,
+        r#"ops("Throws").call("text")"#,
         r#"ops("Throws").call(ops("Text").call_ptr())"#,
         r#"ops("Throws").call_ptr(())"#,
         r#"ops("Throws").call_string(())"#,
@@ -606,5 +635,120 @@ fn a_call_that_throws_raises_the_exception_s_type_and_message() {
             "managed exception System.InvalidOperationException: boom",
             "{call}"
         );
+    }
+}
+
+#[test]
+fn script_text_is_passed_as_a_managed_string() {
+    let Some(_runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    let vm = load(&script(
+        r#"
+fn main() -> str {
+    // As the only argument, where an instance would be.
+    assert::is_true(ops("Length").call("four") == 4);
+    assert::is_true(ops("Length").call("") == 0);
+    // Counted in UTF-16 code units: two for a character outside the BMP.
+    assert::is_true(ops("Length").call("naïve 日本 🦀") == 11);
+    assert::is_true(ops("TextOf").call_string("naïve 日本 🦀") == "naïve 日本 🦀");
+    assert::is_true(ops("TextOf").call_string("") == "");
+    // After an object, and as the object itself.
+    let text = ops("Text").call_ptr();
+    assert::is_true(ops("Joined").call_string(text, " and ", 3) == "item-7 and 3");
+    assert::is_true(ops("Joined").call_string("a", "b", -1) == "ab-1");
+    assert::is_true(ops("Joined").call_ptr((), "é", 0).read_string().unwrap() == "é0");
+    assert::is_true(ops("Same").call("x", "x") == 0);
+
+    // A string made once is an object like any other.
+    let made = coreclr::attach().unwrap().string("made once ✓");
+    collect();
+    assert::is_true(!made.is_null());
+    assert::is_true(made.read_string().unwrap() == "made once ✓");
+    assert::is_true(ops("Length").call(made) == 11);
+    assert::is_true(ops("Same").call(made, made) == 1);
+    ops("Joined").call_string(made, "", 1)
+}
+"#,
+    ));
+    assert_eq!(run_main_text(&vm), "made once ✓1");
+}
+
+#[test]
+fn the_string_made_for_an_argument_is_freed_after_the_call() {
+    let Some(_runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    let vm = load(&script(
+        r#"
+fn main() -> fn(i64) -> i64 {
+    let length = ops("Length");
+    let joined = ops("Joined");
+    let made = coreclr::attach().unwrap().string("kept");
+    |which: i64| match which {
+        0 => length.call("four"),
+        1 => joined.call_ptr("a", "b", 2).address() * 0,
+        _ => length.call(made),
+    }
+}
+"#,
+    ));
+    let call = callback_from_main(&vm);
+    let pending_after = |which: i64| {
+        release::free_pending();
+        call.call(&[Value::int(which)]).unwrap();
+        release::pending()
+    };
+    // The one string made for the argument waits to be freed.
+    assert_eq!(pending_after(0), 1);
+    // Two strings made for arguments, and the result the script dropped.
+    assert_eq!(pending_after(1), 3);
+    // A string the script made once and keeps costs a call nothing.
+    assert_eq!(pending_after(2), 0);
+    release::free_pending();
+}
+
+#[test]
+fn script_text_is_passed_as_a_managed_string_from_a_hook() {
+    let Some(runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    let vm = load(&script(
+        r#"
+use std::cell;
+
+fn main() -> fn() -> i64 {
+    let lengths = cell::new(0);
+    let length = ops("Length");
+    let joined = ops("Joined");
+    // Compiled by a first call, then hooked at its code.
+    ops("CallHooked").call(1);
+    // A stub can lead to the method's code through a second one.
+    let hooked = ops("Hooked").resolve_jit_body().unwrap();
+    let hooked = if hooked.looks_jitted() { hooked } else { hooked.resolve_jit_body().unwrap() };
+    hooked.hook(|seen: coreclr::ManagedObject, x: i64| {
+        let text = joined.call_string(seen, " in a hook", x);
+        lengths.set(length.call("in a hook") * 1000 + length.call(text));
+        None
+    });
+    || lengths.get()
+}
+"#,
+    ));
+    let lengths = callback_from_main(&vm);
+    let call_hooked = entry(runtime, "CallHooked");
+    // SAFETY: `int CallHooked(int)` is static.
+    let returned = unsafe { runtime.invoke(call_hooked, &[41]) }.unwrap();
+    assert_eq!(returned as i32, 42);
+    // "in a hook" is 9 long, "seen-9 in a hook41" 18.
+    match lengths.call(&[]).unwrap() {
+        Value::Int(lengths) => assert_eq!(lengths.to_i64(), Some(9018)),
+        other => panic!("{}", other.kind()),
     }
 }

@@ -7,7 +7,8 @@
 //! that is xur's own: the shared `RUNTIME` handle, a script's object as a
 //! shared GC handle ([`rooted`], freed through [`release`]), reads and
 //! writes at the object's address of the moment ([`access`]), calls with
-//! script arguments ([`call`]), and the script-facing [`Error`].
+//! script arguments ([`call`]), managed strings made from script text
+//! ([`string`]), and the script-facing [`Error`].
 
 pub(crate) mod access;
 pub(crate) mod call;
@@ -15,6 +16,7 @@ pub(crate) mod method_ptr;
 pub(crate) mod object;
 pub(crate) mod release;
 pub(crate) mod rooted;
+pub(crate) mod string;
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,6 +50,11 @@ pub(crate) fn warm_try_call() -> Result<(), Error> {
         return Ok(());
     }
     runtime.warm_try_call().map_err(Error::from)?;
+    // Best effort: without it a hook's calls still work, and one that passes
+    // text says what is missing.
+    if let Err(error) = string::warm(runtime) {
+        tracing::debug!("managed strings are not ready for a hook's thread: {error}");
+    }
     WARMED.store(true, Ordering::Release);
     Ok(())
 }
@@ -177,6 +184,7 @@ pub(crate) fn call_argument_types<O: facet::Facet<'static>>() -> TypeDesc {
         TypeDesc::of::<bool>(),
         TypeDesc::of::<f64>(),
         TypeDesc::of::<O>(),
+        TypeDesc::STR,
         #[cfg(feature = "xur-decimal")]
         TypeDesc::of::<xur_std::decimal::XurDecimal>(),
         TypeDesc::UNIT,
