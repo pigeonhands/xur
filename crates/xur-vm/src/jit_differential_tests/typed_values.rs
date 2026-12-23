@@ -661,3 +661,54 @@ fn main() {{ f([1, 2, 3]); }}"
         assert!(place.starts_with("main.xur:2:"), "{place}");
     }
 }
+
+// ---- an `f32` where an `f64` is declared -----------------------------------
+
+// `read_f32_le` gives a real `f32`, as a native call or a game's field does;
+// nothing converts it where it is stored.
+
+differential!(
+    an_f32_kept_where_an_f64_is_declared_is_read_as_one,
+    ["scaled"],
+    "3 2.5\n",
+    r#"
+    use std::cell;
+    struct Label { x: f64 }
+    #[jit(always)]
+    fn scaled(labels: cell::Cell<[Label]>, width: cell::Cell<f64>) -> str {
+        let w = width.get();
+        if w <= 0.0 { return "none"; }
+        let out = "";
+        for label in labels.get() { out = std::fmt::format("{} {}", label.x * w, label.x + 1.0); }
+        out
+    }
+    fn main() {
+        let width: cell::Cell<f64> = cell::new(0.0);
+        width.set(b"\x00\x00\x00\x40".read_f32_le(0));
+        let x = b"\x00\x00\xc0\x3f".read_f32_le(0);
+        std::io::println("{}", scaled(cell::new([Label { x: x }]), width));
+    }"#
+);
+
+differential!(
+    an_f32_passed_returned_or_added_as_an_f64,
+    [],
+    "1.75\n1.5\n1.5\n3\n",
+    r#"
+    struct Label { x: f64 }
+    #[jit(always)]
+    fn argument(x: f64) -> f64 { x + 0.25 }
+    #[jit(always)]
+    fn field(l: Label) -> f64 { l.x }
+    #[jit(always)]
+    fn item(xs: _) -> f64 { let x: f64 = xs[0]; x }
+    #[jit(always)]
+    fn total(xs: _) -> f64 { let t = 0.0; for x in xs { t = t + x; } t }
+    fn main() {
+        let v = b"\x00\x00\xc0\x3f".read_f32_le(0);
+        std::io::println("{}", argument(v));
+        std::io::println("{}", field(Label { x: v }));
+        std::io::println("{}", item([v]));
+        std::io::println("{}", total([v, v]));
+    }"#
+);
