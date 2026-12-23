@@ -30,3 +30,36 @@ fn the_constructor_starts_the_stub_in_a_host_it_is_preloaded_into() {
     // It looked for the scripts it was pointed at.
     assert!(stderr.contains("not found"), "{stderr}");
 }
+
+/// Whether the stub starts in a program of the file name `program`, with
+/// `XUR_SKIP_LOAD` as given.
+fn starts_in(program: &str, skipped_programs: Option<&str>) -> bool {
+    let folder =
+        std::env::temp_dir().join(format!("xur-skip-load-{}-{program}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let executable = folder.join(program);
+    std::fs::copy("/bin/sleep", &executable).unwrap();
+    let mut command = Command::new(&executable);
+    command
+        .arg("0")
+        .env("LD_PRELOAD", stub_library())
+        .env(xur_stub::SCRIPT_PATH_VARIABLE, folder.join("no-scripts"))
+        .env_remove(xur_stub::SKIPPED_PROGRAMS_VARIABLE);
+    if let Some(list) = skipped_programs {
+        command.env(xur_stub::SKIPPED_PROGRAMS_VARIABLE, list);
+    }
+    let output = command.output().unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert!(output.status.success());
+    String::from_utf8_lossy(&output.stderr).contains("[xur-stub] init")
+}
+
+#[test]
+fn the_stub_does_nothing_in_a_listed_program() {
+    assert!(!starts_in("crashpad_handler", None));
+    assert!(starts_in("game", None));
+    // A list takes the default one's place, and may be empty.
+    assert!(!starts_in("launcher", Some("other, Launcher")));
+    assert!(starts_in("crashpad_handler", Some("launcher")));
+    assert!(starts_in("crashpad_handler", Some("")));
+}

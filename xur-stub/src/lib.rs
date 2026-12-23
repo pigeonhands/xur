@@ -15,6 +15,13 @@
 //! to it. An injector can instead hand a path to `xur_stub_run` once the stub
 //! is loaded.
 //!
+//! # Where it does nothing
+//!
+//! A preloaded library is loaded into every program the host starts as well.
+//! In the crash reporters games start ([`DEFAULT_SKIPPED_PROGRAMS`]) the stub
+//! does nothing; `XUR_SKIP_LOAD` names other programs instead, separated by
+//! commas, or none.
+//!
 //! # The log
 //!
 //! [`LOG_FILE_PATH`] (`/tmp/xur-stub.log`) is emptied when the stub loads and then gets a line
@@ -52,6 +59,7 @@ use xur_vm::Vm;
 mod crash;
 mod jit_events;
 mod loaded_library;
+mod skipped_program;
 mod stub;
 
 pub use stub::{MODULE_FEATURES, register as register_modules};
@@ -60,8 +68,9 @@ pub use stub::{MODULE_FEATURES, register as register_modules};
 /// that load it: defined in [`xur_std::stub_install`], which a tool can read
 /// without linking the stub.
 pub use xur_std::stub_install::{
-    ELF_LIBRARY_FILE_NAME, LOG_FILE_PATH, LOG_FILE_PATH_C, PE_LIBRARY_FILE_NAME, RUN_SCRIPT_SYMBOL,
-    SCRIPT_PATH_VARIABLE, SYSTEM_LIBRARY_DIRECTORIES,
+    DEFAULT_SKIPPED_PROGRAMS, ELF_LIBRARY_FILE_NAME, LOG_FILE_PATH, LOG_FILE_PATH_C,
+    PE_LIBRARY_FILE_NAME, RUN_SCRIPT_SYMBOL, SCRIPT_PATH_VARIABLE, SKIPPED_PROGRAMS_VARIABLE,
+    SYSTEM_LIBRARY_DIRECTORIES,
 };
 
 const STACK_SIZE: usize = 256 << 20;
@@ -112,6 +121,10 @@ fn init() {
     // Linked into a tool's own executable, this constructor is not the start
     // of a stub: the tool's output, panics and signals are its own.
     if !loaded_library::loaded_as_a_library() {
+        return;
+    }
+    // Before anything else: the log is the game's, and is about to be emptied.
+    if skipped_program::is_skipped() {
         return;
     }
     xur_std::set_invoked_by("stub");

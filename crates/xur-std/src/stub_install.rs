@@ -36,6 +36,17 @@ pub const RUN_SCRIPT_SYMBOL: &str = "xur_stub_run";
 /// stub runs.
 pub const SCRIPT_PATH_VARIABLE: &str = "XUR_STUB_PATH";
 
+/// The environment variable naming the programs a preloaded stub does
+/// nothing in: file names separated by commas, in any case, with or without
+/// `.exe`. It takes the place of [`DEFAULT_SKIPPED_PROGRAMS`]; set to nothing,
+/// it has the stub run in every program.
+pub const SKIPPED_PROGRAMS_VARIABLE: &str = "XUR_SKIP_LOAD";
+
+/// The programs a preloaded stub does nothing in where
+/// [`SKIPPED_PROGRAMS_VARIABLE`] isn't set: the crash reporters games start.
+pub const DEFAULT_SKIPPED_PROGRAMS: &str =
+    "crashpad_handler,UnityCrashHandler64,UnityCrashHandler32,CrashReportClient";
+
 /// The system directories an installed stub library is looked for in, after
 /// the directory of the tool looking and before `LD_LIBRARY_PATH`.
 pub const SYSTEM_LIBRARY_DIRECTORIES: &[&str] = &["/usr/lib", "/usr/local/lib", "/usr/lib/xur"];

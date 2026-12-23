@@ -339,6 +339,21 @@ Data types of the engine libraries the modules above are built on.
 .B XUR_STUB_PATH
 The script file or directory to run when the stub loads.
 .TP
+.B XUR_SKIP_LOAD
+The programs the stub does nothing in: file names separated by commas, in any
+case, with or without
+.IR .exe .
+A preloaded library is also loaded into the programs a game starts, and there
+it would empty the log and run the scripts again. Not set, the list is of crash
+reporters:
+.IP
+.nf
+crashpad_handler,UnityCrashHandler64,UnityCrashHandler32,CrashReportClient
+.fi
+.IP
+A list of your own takes its place, so repeat the names you still want. Set to
+nothing, the stub runs everywhere.
+.TP
 .B LD_PRELOAD
 How to load the stub into a program at launch on Linux.
 .SH FILES

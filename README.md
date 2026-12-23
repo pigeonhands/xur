@@ -585,6 +585,10 @@ XUR_STUB_PATH=xur-stub/example LD_PRELOAD=target/release/libxur_stub.so ./target
 # XUR_STUB_PATH=xur-stub/example LD_PRELOAD=target/release/libxur_stub.so %command%
 ```
 
+The stub does nothing in the crash reporters games start. `XUR_SKIP_LOAD`
+replaces that list with one of your own (`XUR_SKIP_LOAD=crashpad_handler,launcher`),
+or with none (`XUR_SKIP_LOAD=`).
+
 Build with `--features jit` to run script code under the Cranelift JIT (off by
 default, as for `xur`). Each JIT decision — a function compiled, or left to the
 interpreter and why — is then written to the stub log (`/tmp/xur-stub.log`),
