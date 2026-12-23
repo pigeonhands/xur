@@ -396,3 +396,46 @@ differential!(
     fn gold(o: Option<Game>) -> i64 { match o { Some(g) => g.gold, None => 0 } }
     fn main() { std::io::println("{}", gold(Some(5))); }"#
 );
+
+// ---- methods registered with a written signature ---------------------------
+
+// `map.len` is registered raw, with its `i64` result written beside it.
+
+differential!(
+    a_raw_methods_result_returned_as_a_narrower_integer,
+    [],
+    "-1 2\n",
+    r#"
+    struct Holder { counts: map }
+    impl Holder {
+        #[jit(always)]
+        fn size(self, skip: bool) -> i32 { if skip { return -1; } self.counts.len() }
+    }
+    fn main() {
+        let h = Holder { counts: #{ "a": 1, "b": 2 } };
+        std::io::println("{} {}", h.size(true), h.size(false));
+    }"#
+);
+
+differential!(
+    a_raw_methods_result_beside_a_narrower_integer,
+    [],
+    "7\n",
+    r#"
+    #[jit(always)]
+    fn grow(counts: map, amount: i32) -> _ { counts.len() + amount }
+    fn main() {
+        let amount: i32 = 5;
+        std::io::println("{}", grow(#{ "a": 1, "b": 2 }, amount));
+    }"#
+);
+
+differential!(
+    a_raw_methods_result_compiles_as_its_written_type,
+    ["total"],
+    "12\n",
+    r#"
+    #[jit(always)]
+    fn total(counts: map, extra: i64) -> i64 { let n = counts.len(); n * 5 + extra }
+    fn main() { std::io::println("{}", total(#{ "a": 1, "b": 2 }, 2)); }"#
+);

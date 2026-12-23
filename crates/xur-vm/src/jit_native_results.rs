@@ -1,6 +1,9 @@
 //! The result types of native methods, for the JIT.
 //!
-//! A method registered in Rust declares its return type in its signature.
+//! A method registered in Rust declares its return type: in the signature
+//! its Rust types give it, or, for a raw one, in the signature written beside
+//! it. (A written one that is wrong costs an error, not a wrong result:
+//! compiled code checks the kind of each value it is given.)
 //! When that type is a scalar, `str` or `bytes`, every call returns exactly
 //! that kind of value (a `u16` return becomes a `u16` integer), so the JIT
 //! can keep the result in a native register instead of a boxed `Value`.
@@ -32,8 +35,13 @@ pub(crate) fn native_method_result(
         // signature elsewhere; the rest have no registry methods to type.
         RtType::Adt { .. } | RtType::Any | RtType::Unit | RtType::Fn { .. } => return None,
     };
-    let signature = registry.function(function).signature.clone()?;
-    result_type(&signature.ret_type)
+    let function = registry.function(function);
+    let declared = match (&function.signature, &function.raw_sig) {
+        (Some(signature), _) => &signature.ret_type,
+        (None, Some(written)) => written.ret.as_ref()?,
+        (None, None) => return None,
+    };
+    result_type(declared)
 }
 
 /// The builtin type whose methods a value of `prim` dispatches to.
