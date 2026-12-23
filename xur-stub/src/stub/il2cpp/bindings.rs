@@ -17,13 +17,11 @@
 //! (project a transform to overlay points, flipping Unity's bottom-left origin
 //! to egui's top-left) in one call.
 //!
-//! Each class is a `Copy` pointer wrapper over the managed object, bridged to
-//! and from the raw-reflection [`XurUnityObject`] (`il2cpp::Object`) with
-//! `of`/`object`. hao resolves and checks every method, so this layer stays a
+//! Each class wraps the raw-reflection [`XurUnityObject`] (`il2cpp::Object`),
+//! so it keeps the managed object alive as that does; `of`/`object` go from
+//! one to the other. hao resolves and checks every method, so this layer stays a
 //! thin, hand-written delegation (hao cannot depend on xur, so the boundary is
 //! not macro-generated); the set grows as mods need more.
-
-use std::ffi::c_void;
 
 use facet::Facet;
 use hao_il2cpp_runtime as rt;
@@ -45,60 +43,44 @@ struct ScreenPos {
 }
 
 /// `UnityEngine.Camera`.
-#[derive(Facet, Clone, Copy)]
+#[derive(Facet, Clone)]
 #[facet(opaque)]
-struct Camera(usize);
-unsafe impl Send for Camera {}
-unsafe impl Sync for Camera {}
+struct Camera(XurUnityObject);
 
 /// `UnityEngine.Transform`.
-#[derive(Facet, Clone, Copy)]
+#[derive(Facet, Clone)]
 #[facet(opaque)]
-struct Transform(usize);
-unsafe impl Send for Transform {}
-unsafe impl Sync for Transform {}
+struct Transform(XurUnityObject);
 
 /// `UnityEngine.GameObject`.
-#[derive(Facet, Clone, Copy)]
+#[derive(Facet, Clone)]
 #[facet(opaque)]
-struct GameObject(usize);
-unsafe impl Send for GameObject {}
-unsafe impl Sync for GameObject {}
+struct GameObject(XurUnityObject);
 
-macro_rules! display_ptr {
+macro_rules! display_address {
     ($($t:ident),*) => {$(
         impl std::fmt::Display for $t {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                write!(f, concat!(stringify!($t), "(0x{:x})"), self.0)
+                write!(f, concat!(stringify!($t), "(0x{:x})"), self.0.address())
             }
         }
     )*};
 }
-display_ptr!(Camera, Transform, GameObject);
-
-fn ptr_of(object: rt::Object) -> usize {
-    object.as_ptr() as usize
-}
-
-fn object_at(ptr: usize) -> rt::Object {
-    // SAFETY: the address is null, one the runtime gave the script, or one
-    // the script vouches is a live managed object.
-    unsafe { rt::Object::from_ptr(ptr as *mut c_void) }
-}
+display_address!(Camera, Transform, GameObject);
 
 impl Camera {
-    fn hao(self) -> unity::Camera {
-        unity::Camera(object_at(self.0))
+    fn hao(&self) -> unity::Camera {
+        unity::Camera(self.0.obj())
     }
 }
 impl Transform {
-    fn hao(self) -> unity::Transform {
-        unity::Transform(object_at(self.0))
+    fn hao(&self) -> unity::Transform {
+        unity::Transform(self.0.obj())
     }
 }
 impl GameObject {
-    fn hao(self) -> unity::GameObject {
-        unity::GameObject(object_at(self.0))
+    fn hao(&self) -> unity::GameObject {
+        unity::GameObject(self.0.obj())
     }
 }
 
@@ -126,7 +108,7 @@ fn register_camera(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
         unity::Camera::main()
             .ok()
             .flatten()
-            .map(|c| Camera(ptr_of(c.0)))
+            .map(|camera| Camera(XurUnityObject::from_obj(camera.0)))
     });
     ty.named_method(
         "world_to_screen_point",
@@ -155,10 +137,10 @@ fn register_camera(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
 fn register_transform(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
     let mut ty = m.ty_named::<Transform>("Transform");
     ty.named_function("of", &["object"], |object: XurUnityObject| -> Transform {
-        Transform(ptr_of(object.obj()))
+        Transform(object)
     });
     ty.method("object", |transform: &Transform| -> XurUnityObject {
-        XurUnityObject::from_obj(object_at(transform.0))
+        transform.0.clone()
     });
     ty.method("position", |transform: &Transform| -> Raise<Vector3> {
         transform.hao().position().raise("Transform.position")
@@ -182,7 +164,7 @@ fn register_game_object(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
         unity::GameObject::find(&name)
             .ok()
             .flatten()
-            .map(|g| GameObject(ptr_of(g.0)))
+            .map(|found| GameObject(XurUnityObject::from_obj(found.0)))
     });
     ty.method(
         "transform",
@@ -190,11 +172,13 @@ fn register_game_object(m: &mut xur_runtime::registry::ModuleBuilder<'_>) {
             game_object
                 .hao()
                 .transform()
-                .raise_with("GameObject.transform", |t| Transform(ptr_of(t.0)))
+                .raise_with("GameObject.transform", |transform| {
+                    Transform(XurUnityObject::from_obj(transform.0))
+                })
         },
     );
     ty.method("object", |game_object: &GameObject| -> XurUnityObject {
-        XurUnityObject::from_obj(object_at(game_object.0))
+        game_object.0.clone()
     });
 }
 
