@@ -258,6 +258,31 @@ fn hover_on_a_user_method_shows_its_signature() {
 }
 
 #[test]
+fn hover_shows_a_parameter_for_the_remaining_arguments() {
+    use xur_runtime::Rest;
+    let registry = Arc::new(crate::state::registry());
+    registry.module("demo").named_function(
+        "sum",
+        &["first", "others"],
+        |first: i64, others: Rest<i64>| first + others.0.len() as i64,
+    );
+    let src = "fn main() { demo::sum(1, 2, 3); }\n";
+    let (program, _diags) = Program::load(
+        Path::new("/proj/main.xur"),
+        Box::new(MemoryFileLoader::new([("/proj/main.xur", src)])),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    let state = AnalysisState::new(program, registry);
+    let text = hover_text(&state, "sum", 0);
+    assert!(
+        text.contains("fn demo::sum(first: i64, ..others: i64) -> i64"),
+        "{text}"
+    );
+}
+
+#[test]
 fn hover_on_a_generic_method_fills_in_the_receiver() {
     let state = analyze(
         "fn main() {\n    let o = Some(\"a\");\n    let n = o.unwrap().len();\n    let m = o.map(|s| s.len());\n}\n",

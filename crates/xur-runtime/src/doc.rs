@@ -292,8 +292,8 @@ fn describe_fn(registry: &Registry, id: NativeFnId, receiver: Receiver) -> DocFn
             .map(|(i, ty)| DocParam {
                 name: name_at(i),
                 ty: Some(registry.type_desc_name(ty)),
-                optional: i >= sig.required,
-                rest: false,
+                optional: i >= sig.required && !sig.is_rest(i),
+                rest: sig.is_rest(i),
             })
             .collect(),
         (None, None) => (skip..f.param_names.len())
@@ -393,7 +393,7 @@ mod tests {
     use facet::Facet;
 
     use super::*;
-    use crate::{OptionalArg, XurStr};
+    use crate::{OptionalArg, Rest, XurStr};
 
     /// A counter.
     #[derive(Facet, Clone)]
@@ -494,5 +494,25 @@ mod tests {
             .methods;
         assert_eq!(str_methods[0].name, "shout");
         assert_eq!(str_methods[0].params[0].name.as_deref(), Some("suffix"));
+    }
+
+    #[test]
+    fn a_rest_parameter_is_shown_as_one() {
+        let registry = Registry::new();
+        registry.module("app").named_function(
+            "sum",
+            &["first", "others"],
+            |first: i64, others: Rest<i64>| first + others.0.len() as i64,
+        );
+        let tree = dump(&registry, &[]);
+        assert_eq!(
+            tree.modules[0].functions[0].params[1],
+            DocParam {
+                name: Some("others".into()),
+                ty: Some("i64".into()),
+                optional: false,
+                rest: true,
+            }
+        );
     }
 }

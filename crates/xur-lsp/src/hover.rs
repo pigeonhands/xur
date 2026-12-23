@@ -7,7 +7,7 @@ use xur_bytecode::type_name;
 use xur_resolve::{DefKind, ItemIndex, ItemRef, Program, Res, Resolutions};
 use xur_runtime::Registry;
 use xur_span::{SourceMap, Span};
-use xur_types::MethodRes;
+use xur_types::{Callee, MethodRes};
 
 use crate::state::AnalysisState;
 
@@ -77,12 +77,13 @@ pub fn fn_signature(
                     .enumerate()
                     .map(|(i, desc)| {
                         let ty = registry.type_desc_name(desc);
+                        let dots = if sig.is_rest(i) { ".." } else { "" };
                         if let Some(pname) = native_fn.param_names.get(i)
                             && !pname.is_empty()
                         {
-                            return format!("{pname}: {ty}");
+                            return format!("{dots}{pname}: {ty}");
                         }
-                        ty
+                        format!("{dots}{ty}")
                     })
                     .collect();
                 let ret = registry.type_desc_name(&sig.ret_type);
@@ -301,13 +302,21 @@ fn fenced(code: &str) -> String {
 /// `fn Option<str>.unwrap() -> str`: the method with the receiver's type
 /// arguments filled in.
 fn method_signature(state: &AnalysisState, method: &MethodRes, name: &str) -> FnSignature {
+    let takes_rest = match method.callee {
+        Callee::Native(id) => state.registry.function(id).takes_rest(),
+        Callee::Fn(_) => false,
+    };
     let params = method
         .params
         .iter()
         .enumerate()
-        .map(|(i, ty)| match method.param_names.get(i) {
-            Some(n) if !n.is_empty() => format!("{n}: {}", state.ty_str(ty)),
-            _ => state.ty_str(ty),
+        .map(|(i, ty)| {
+            let is_rest = takes_rest && i + 1 == method.params.len();
+            let dots = if is_rest { ".." } else { "" };
+            match method.param_names.get(i) {
+                Some(n) if !n.is_empty() => format!("{dots}{n}: {}", state.ty_str(ty)),
+                _ => format!("{dots}{}", state.ty_str(ty)),
+            }
         })
         .collect();
     let receiver = state.ty_str(&method.receiver);

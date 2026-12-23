@@ -12,16 +12,55 @@ fn shape_or_unit(s: Option<&'static Shape>) -> &'static Shape {
     s.unwrap_or(<() as Facet>::SHAPE)
 }
 
-/// The "wrong number of arguments" message, a single count when all parameters
-/// are required or a range when some are optional.
-fn arity_error(min: usize, max: usize, found: usize) -> RuntimeError {
-    if min == max {
-        type_error(format!("expected {min} argument(s), found {found}"))
-    } else {
-        type_error(format!(
-            "expected {min} to {max} argument(s), found {found}"
-        ))
+/// How many arguments a native function takes, its receiver included.
+#[derive(Clone, Copy)]
+struct ArgumentCount {
+    min: usize,
+    /// `None` when the last parameter takes any number of them.
+    max: Option<usize>,
+}
+
+impl ArgumentCount {
+    /// At least `min` arguments, and at most one for each of `parameters`
+    /// unless the last of those takes any number (`rest`).
+    fn new(min: usize, parameters: usize, rest: bool) -> Self {
+        Self {
+            min,
+            max: (!rest).then_some(parameters),
+        }
     }
+
+    /// The error for a call with `found` arguments, if that is a wrong number.
+    fn check(self, found: usize) -> Result<(), RuntimeError> {
+        let Self { min, max } = self;
+        if found >= min && max.is_none_or(|max| found <= max) {
+            return Ok(());
+        }
+        let expected = match max {
+            None => format!("at least {min}"),
+            Some(max) if max == min => min.to_string(),
+            Some(max) => format!("{min} to {max}"),
+        };
+        Err(type_error(format!(
+            "expected {expected} argument(s), found {found}"
+        )))
+    }
+}
+
+/// Whether the last of a function's parameters takes all the remaining
+/// arguments, given whether each does.
+///
+/// # Panics
+/// If one before the last does: it would leave the others none.
+fn ends_with_rest(parameters: &[bool]) -> bool {
+    let Some((&last, before)) = parameters.split_last() else {
+        return false;
+    };
+    assert!(
+        !before.contains(&true),
+        "a `Rest` parameter must be a native function's last"
+    );
+    last
 }
 
 /// What a method made of its receiver, a native object of type `ty` that
@@ -121,17 +160,16 @@ macro_rules! impl_into_native_fn {
                     ret_type: <R as IntoXurValue>::type_desc(),
                     required: min,
                     receiver_first: false,
+                    rest: ends_with_rest(&[$(<$arg as FromArg>::REST),*]),
                 };
-                let max = signature.params.len();
+                let count = ArgumentCount::new(min, signature.params.len(), signature.rest);
                 let call = move |cx: &mut dyn Context, args: &[Value]| {
-                    if args.len() < min || args.len() > max {
-                        return Err(arity_error(min, max, args.len()));
-                    }
+                    count.check(args.len())?;
                     #[allow(non_snake_case, unused_mut, unused_variables)]
-                    let mut rest = args.iter();
+                    let mut remaining = args.iter();
                     $(
                         #[allow(non_snake_case)]
-                        let $arg = <$arg as FromArg>::from_arg(cx, rest.next())?;
+                        let $arg = <$arg as FromArg>::from_args(cx, &mut remaining)?;
                     )*
                     let result = self($($arg),*);
                     result.into_xur_value(cx)
@@ -176,18 +214,17 @@ macro_rules! impl_into_native_fn {
             ret_type: <$ret as IntoXurValue>::type_desc(),
             required: min,
             receiver_first: false,
+            rest: ends_with_rest(&[$(<$arg as FromArg>::REST),*]),
         };
-        let max = signature.params.len();
+        let count = ArgumentCount::new(min, signature.params.len(), signature.rest);
         let call = move |cx: &mut dyn Context, args: &[Value]| {
-            if args.len() < min || args.len() > max {
-                return Err(arity_error(min, max, args.len()));
-            }
+            count.check(args.len())?;
             #[allow(unused_mut)]
-            let mut rest = args.iter();
-            let receiver = rest.next().expect("min >= 1 guarantees a receiver");
+            let mut remaining = args.iter();
+            let receiver = remaining.next().expect("min >= 1 guarantees a receiver");
             $(
                 #[allow(non_snake_case)]
-                let $arg = <$arg as FromArg>::from_arg(cx, rest.next())?;
+                let $arg = <$arg as FromArg>::from_args(cx, &mut remaining)?;
             )*
             let result = match receiver {
                 Value::Native(object) => {
@@ -354,18 +391,17 @@ macro_rules! impl_builtin_method {
                     // The receiver isn't in `params` for builtin methods.
                     required: min - 1,
                     receiver_first: false,
+                    rest: ends_with_rest(&[$(<$arg as FromArg>::REST),*]),
                 };
-                let max = signature.params.len() + 1;
+                let count = ArgumentCount::new(min, signature.params.len() + 1, signature.rest);
                 let call = move |cx: &mut dyn Context, args: &[Value]| {
-                    if args.len() < min || args.len() > max {
-                        return Err(arity_error(min, max, args.len()));
-                    }
+                    count.check(args.len())?;
                     #[allow(unused_mut)]
-                    let mut rest = args.iter();
-                    let receiver = rest.next().expect("min >= 1 guarantees a receiver");
+                    let mut remaining = args.iter();
+                    let receiver = remaining.next().expect("min >= 1 guarantees a receiver");
                     $(
                         #[allow(non_snake_case)]
-                        let $arg = <$arg as FromArg>::from_arg(cx, rest.next())?;
+                        let $arg = <$arg as FromArg>::from_args(cx, &mut remaining)?;
                     )*
                     let result = Recv::with(receiver, |recv| self(recv, $($arg),*))?;
                     result.into_xur_value(cx)
@@ -393,18 +429,17 @@ macro_rules! impl_builtin_method {
                     // The receiver isn't in `params` for builtin methods.
                     required: min - 1,
                     receiver_first: false,
+                    rest: ends_with_rest(&[$(<$arg as FromArg>::REST),*]),
                 };
-                let max = signature.params.len() + 1;
+                let count = ArgumentCount::new(min, signature.params.len() + 1, signature.rest);
                 let call = move |cx: &mut dyn Context, args: &[Value]| {
-                    if args.len() < min || args.len() > max {
-                        return Err(arity_error(min, max, args.len()));
-                    }
+                    count.check(args.len())?;
                     #[allow(unused_mut)]
-                    let mut rest = args.iter();
-                    let receiver = rest.next().expect("min >= 1 guarantees a receiver");
+                    let mut remaining = args.iter();
+                    let receiver = remaining.next().expect("min >= 1 guarantees a receiver");
                     $(
                         #[allow(non_snake_case)]
-                        let $arg = <$arg as FromArg>::from_arg(cx, rest.next())?;
+                        let $arg = <$arg as FromArg>::from_args(cx, &mut remaining)?;
                     )*
                     let result = Recv::with_mut(receiver, |recv| self(recv, $($arg),*))?;
                     result.into_xur_value(cx)

@@ -8,6 +8,7 @@
 mod callback;
 mod dynamic;
 mod nested;
+mod rest;
 mod type_desc;
 mod wrappers;
 
@@ -21,6 +22,7 @@ use crate::convert::{self, ConvertCx};
 pub use callback::{XurCallback, XurFn};
 pub use dynamic::{Describe, Dyn, desc};
 pub use nested::Nested;
+pub use rest::Rest;
 pub use type_desc::TypeDesc;
 pub use wrappers::{XurBytes, XurList, XurPtr, XurStr};
 
@@ -89,7 +91,17 @@ pub trait FromArg: Sized + Send + 'static {
     fn type_desc() -> TypeDesc {
         TypeDesc::of_shape(Self::SHAPE)
     }
+    /// Whether this argument is all the remaining ones ([`Rest`]).
+    const REST: bool = false;
     fn from_arg(cx: &dyn ConvertCx, value: Option<&Value>) -> RunResult<Self>;
+    /// Takes this argument off the front of those that remain: one of them,
+    /// unless the type takes more ([`Rest`]).
+    fn from_args(
+        cx: &dyn ConvertCx,
+        remaining: &mut std::slice::Iter<'_, Value>,
+    ) -> RunResult<Self> {
+        Self::from_arg(cx, remaining.next())
+    }
 }
 
 impl<T: FromValue> FromArg for T {

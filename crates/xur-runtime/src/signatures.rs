@@ -28,6 +28,7 @@ impl NativeSignatures for Registry {
                     .collect(),
                 required: signature.required,
                 receiver_first: signature.receiver_first,
+                rest: signature.rest,
                 ret: self.described_ty(&signature.ret_type),
             }
         } else if let Some(raw) = &registered.raw_sig {

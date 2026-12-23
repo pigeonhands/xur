@@ -18,6 +18,7 @@ const NAMES: NativeFnId = NativeFnId(1);
 const FIND: NativeFnId = NativeFnId(2);
 const SCALED: NativeFnId = NativeFnId(3);
 const LOG: NativeFnId = NativeFnId(4);
+const SUM: NativeFnId = NativeFnId(5);
 const SENSOR: NativeTypeId = NativeTypeId(0);
 
 const I64: NativeTy = NativeTy::Prim(PrimTy::Int(IntKind::I64));
@@ -42,6 +43,7 @@ impl Host {
                 function("names", NAMES),
                 function("find", FIND),
                 function("log", LOG),
+                function("sum", SUM),
             ],
             types: vec![NativeTypeDecl {
                 name: "Sensor".to_owned(),
@@ -66,6 +68,17 @@ impl NativeSignatures for Host {
             SCALED => {
                 NativeSignature::typed([("sensor", NativeTy::Native(SENSOR)), ("by", F64)], F64)
             }
+            SUM => NativeSignature {
+                param_names: vec!["first".to_owned(), "others".to_owned()],
+                parameters: NativeParameters::Typed {
+                    params: vec![I64, I64],
+                    required: 1,
+                    receiver_first: false,
+                    rest: true,
+                    ret: I64,
+                },
+                return_hint: None,
+            },
             LOG => NativeSignature {
                 param_names: Vec::new(),
                 parameters: NativeParameters::Declared {
@@ -222,5 +235,22 @@ fn mistakes_against_hand_written_signatures_are_reported() {
             "6: no method `reset` on `Sensor`",
             "7: `host::log` takes at least 1 argument but 0 were given",
         ]
+    );
+}
+
+#[test]
+fn a_typed_function_can_take_any_number_of_arguments() {
+    let (types, errors) = check(
+        "fn main() {
+             let one = host::sum(1);
+             let many = host::sum(1, 2, 3, 4);
+             host::sum();
+         }",
+        &["one", "many"],
+    );
+    assert_eq!(types, ["i64", "i64"]);
+    assert_eq!(
+        errors,
+        ["4: `host::sum` takes at least 1 argument but 0 were given"]
     );
 }

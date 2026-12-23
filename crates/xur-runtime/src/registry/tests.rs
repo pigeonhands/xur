@@ -859,3 +859,54 @@ fn a_value_no_option_of_a_union_takes_names_the_options_and_the_value() {
         "expected f64 or Point, found string"
     );
 }
+
+#[test]
+fn a_rest_parameter_takes_every_remaining_argument() {
+    use crate::Rest;
+    let registry = registry();
+    registry
+        .module("m")
+        .function("sum", |first: i64, others: Rest<i64>| {
+            first + others.0.iter().sum::<i64>()
+        });
+    registry
+        .module("geo")
+        .ty::<Point>()
+        .method("count", |_: &Point, values: Rest<Value>| {
+            values.0.len() as i64
+        });
+    let mut cx = TestCx::new(&registry, TEST_PRELUDE);
+
+    let sum = fn_id(&registry, "m::sum");
+    let ints = |values: &[i64]| values.iter().map(|&v| Value::int(v)).collect::<Vec<_>>();
+    assert_eq!(cx.call(sum, &ints(&[1])), Ok(Value::int(1)));
+    assert_eq!(cx.call(sum, &ints(&[1, 2])), Ok(Value::int(3)));
+    assert_eq!(cx.call(sum, &ints(&[1; 40])), Ok(Value::int(40)));
+    assert_eq!(
+        cx.call(sum, &[]).unwrap_err().message(),
+        "expected at least 1 argument(s), found 0"
+    );
+    let wrong = [Value::int(1), Value::int(2), Value::str("x")];
+    assert_eq!(
+        cx.call(sum, &wrong).unwrap_err().kind(),
+        crate::RuntimeErrorKind::Type
+    );
+
+    let point = new_point(&mut cx, 3.0, 4.0);
+    let count = fn_id(&registry, "geo::Point::count");
+    assert_eq!(
+        cx.call(count, std::slice::from_ref(&point)),
+        Ok(Value::int(0))
+    );
+    let mixed = [point, Value::int(1), Value::str("x")];
+    assert_eq!(cx.call(count, &mixed), Ok(Value::int(2)));
+}
+
+#[test]
+#[should_panic(expected = "a `Rest` parameter must be a native function's last")]
+fn a_rest_parameter_before_another_is_refused() {
+    use crate::Rest;
+    Registry::new()
+        .module("m")
+        .function("f", |_: Rest<i64>, last: i64| last);
+}

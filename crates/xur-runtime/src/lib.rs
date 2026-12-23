@@ -48,7 +48,8 @@
 //! and other structs are records. [`marshal`] has the argument and return
 //! types for what a shape cannot express: [`XurList`], [`XurStr`] and
 //! [`XurBytes`] borrow a value without copying it, [`XurFn`] is a script
-//! callback, [`OptionalArg`] a trailing argument that may be left out,
+//! callback, [`OptionalArg`] a trailing argument that may be left out, [`Rest`] all
+//! the remaining ones,
 //! [`OneOf`] an argument of one of several types, and [`Opt`], [`Res`] and
 //! [`Raise`] are returns.
 //!
@@ -128,8 +129,8 @@ pub use convert::{CallHandle, ConvertCx};
 pub use error::{RunResult, RuntimeError, RuntimeErrorKind};
 pub use marshal::{
     Describe, Dyn, FromArg, FromValue, IntoXurValue, Nested, OneOf, OneOfVariants, Opt,
-    OptionalArg, Raise, RaiseExt, Res, TypeDesc, XurBytes, XurCallback, XurFn, XurList, XurPtr,
-    XurStr, desc,
+    OptionalArg, Raise, RaiseExt, Res, Rest, TypeDesc, XurBytes, XurCallback, XurFn, XurList,
+    XurPtr, XurStr, desc,
 };
 pub use reflect::{AdtInfo, FieldInfo, FnInfo, TypeRef};
 pub use registry::{

@@ -241,6 +241,9 @@ pub enum NativeParameters {
         /// method. (A native type's method lists its receiver always; see
         /// [`NativeSignatures::is_method_of`].)
         receiver_first: bool,
+        /// Whether the last of `params` stands for any number of arguments,
+        /// each of its type.
+        rest: bool,
         ret: NativeTy,
     },
     /// A function that reads its arguments itself and declares what it
@@ -283,6 +286,7 @@ impl NativeSignature {
                 required: params.len(),
                 params,
                 receiver_first: false,
+                rest: false,
                 ret,
             },
             return_hint: None,

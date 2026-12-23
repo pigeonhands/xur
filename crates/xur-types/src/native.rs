@@ -121,6 +121,7 @@ impl Env<'_> {
                 params: param_types,
                 required,
                 receiver_first,
+                rest,
                 ret,
             } => {
                 let skip = match call {
@@ -149,7 +150,7 @@ impl Env<'_> {
                 let arity =
                     (skip == 1 || !matches!(call, NativeCall::TypeMethod(_))).then(|| Arity {
                         min: required.saturating_sub(skip),
-                        max: Some(param_types.len() - skip),
+                        max: (!rest).then_some(param_types.len() - skip),
                     });
                 NativeSig {
                     params: Some(params),

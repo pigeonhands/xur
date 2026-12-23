@@ -104,6 +104,16 @@ pub struct Signature {
     /// ordinary first parameter. (A registered type's methods always list
     /// it, as their type's shape.)
     pub receiver_first: bool,
+    /// Whether the last parameter stands for any number of arguments, each
+    /// of its type (see [`Rest`](crate::Rest)).
+    pub rest: bool,
+}
+
+impl Signature {
+    /// Whether the parameter at `index` stands for any number of arguments.
+    pub fn is_rest(&self, index: usize) -> bool {
+        self.rest && index + 1 == self.params.len()
+    }
 }
 
 /// A function implemented in Rust, as registered.
@@ -151,6 +161,15 @@ impl NativeFn {
 
     pub fn call(&self, cx: &mut dyn Context, args: &[Value]) -> RunResult<Value> {
         (self.call)(cx, args)
+    }
+
+    /// Whether its last parameter stands for any number of arguments.
+    pub fn takes_rest(&self) -> bool {
+        match (&self.signature, &self.raw_sig) {
+            (Some(signature), _) => signature.rest,
+            (None, Some(raw)) => raw.params.last().is_some_and(|param| param.rest),
+            (None, None) => false,
+        }
     }
 }
 
