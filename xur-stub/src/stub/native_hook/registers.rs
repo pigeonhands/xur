@@ -227,17 +227,11 @@ impl DeclaredHook {
     /// Runs the callback for one call, read from its saved registers.
     fn dispatch_registers(&self, call: &hooking::Call<'_>) -> Outcome {
         let cx = self.callback.cx();
-        let arguments: Vec<Value> = self
-            .params
-            .iter()
-            .enumerate()
-            .map(|(index, param)| native_argument(param, call.arg(index)))
-            .collect();
         let inputs: Vec<XurValue> = self
             .params
             .iter()
-            .zip(&arguments)
-            .map(|(param, argument)| param.to_xur(cx, argument))
+            .enumerate()
+            .map(|(index, param)| param.to_xur(cx, &native_argument(param, call.arg(index))))
             .collect();
         let result = match self.callback.call(&inputs) {
             Ok(result) => result,
