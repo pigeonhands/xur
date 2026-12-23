@@ -1,5 +1,7 @@
 //! Method invocation and the `Method` script type.
 
+use std::sync::Arc;
+
 use hao_il2cpp_runtime as rt;
 use xur_runtime::convert::into_value;
 use xur_runtime::registry::{ModuleBuilder, RawSig};
@@ -98,10 +100,7 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
                     .method()
                     .hook_void_block()
                     .map_err(|e| Error::HookFailed(e.to_string()))?;
-                // Dropping the hook leaves it in place; its flag is static. The
-                // runtime library keeps the hook itself, so there is no `Hook`
-                // to give with the flag.
-                Ok(XurVoidBlockHook(hook.state))
+                Ok(XurVoidBlockHook(Arc::new(hook)))
             },
         )
         // Applied at once, it gives the hook's handle, as a managed method

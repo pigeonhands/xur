@@ -104,17 +104,15 @@ impl std::fmt::Display for XurUnityImage {
     }
 }
 
+/// A hook that can switch a method off, shared by the value's clones.
+/// Dropping the last of them leaves it in place, as it is.
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-pub(super) struct XurVoidBlockHook(pub(super) &'static std::sync::atomic::AtomicBool);
+pub(super) struct XurVoidBlockHook(pub(super) Arc<rt::VoidBlockHook>);
 
 impl std::fmt::Display for XurVoidBlockHook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "VoidBlockHook(blocked={})",
-            self.0.load(std::sync::atomic::Ordering::Relaxed)
-        )
+        write!(f, "VoidBlockHook(blocked={})", self.0.is_blocked())
     }
 }
 

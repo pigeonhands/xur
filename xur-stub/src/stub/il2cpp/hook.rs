@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use facet::Facet;
 use hao_il2cpp_runtime::NativeKind;
-use hooking::native::{CallConv, StructValue, Type, Value as NativeValue};
+use hooking::native::{StructValue, Type, Value as NativeValue};
 use hooking::{NativeCall, NativeOutcome};
 use xur_runtime::convert::{ConvertCx, into_value};
 use xur_runtime::desc::{Any, ListOf};
@@ -572,7 +572,7 @@ pub(super) fn install(
     let hook = ScriptHook::new(handle, callback, HookShape::new(method));
     let target = native_hook::code_address(target)?;
     let builder = hooking::HookBuilder::at(target).with_writer(native_hook::hook_writer());
-    let signature = method.native_signature(CallConv::default())?;
+    let signature = method.native_signature.clone();
 
     #[cfg(target_arch = "x86_64")]
     if let Ok(in_registers) = hooking::Signature::from_native(&signature) {
@@ -675,11 +675,11 @@ pub(super) fn register(m: &mut ModuleBuilder<'_>) {
             "set_blocked",
             &["blocked"],
             |h: &XurVoidBlockHook, blocked: bool| {
-                h.0.store(blocked, std::sync::atomic::Ordering::Relaxed);
+                h.0.set_blocked(blocked);
             },
         )
         .method("is_blocked", |h: &XurVoidBlockHook| -> bool {
-            h.0.load(std::sync::atomic::Ordering::Relaxed)
+            h.0.is_blocked()
         });
 }
 
