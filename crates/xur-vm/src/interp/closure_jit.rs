@@ -35,7 +35,7 @@ use std::sync::{Arc, PoisonError};
 
 use xur_bytecode::Function;
 use xur_resolve::{FloatKind, PrimTy, RtType};
-use xur_runtime::{FloatValue, Value};
+use xur_runtime::{Closure, FloatValue, Value};
 
 use super::Interp;
 use crate::{JitFns, Shared};
@@ -104,8 +104,8 @@ enum ClosureJitState {
 pub(crate) type ClosureDecision = ClosureVersions;
 
 /// The key for a closure's code: its body's address.
-fn code_key(body: &Arc<Function>) -> usize {
-    Arc::as_ptr(body) as usize
+fn code_key(body: &Function) -> usize {
+    std::ptr::from_ref(body) as usize
 }
 
 /// The scalar type `value` holds, or `None` for a heap value.
@@ -209,38 +209,62 @@ impl InputTypes {
     }
 }
 
+/// What an [`Interp`] can say of a closure call from what it has seen.
+pub(crate) enum KnownDecision {
+    /// Run this code, or interpret the call.
+    Decided(Option<xur_jit::CompiledFn>),
+    /// [`Interp::closure_jit_decide`] has to be asked.
+    Unknown,
+}
+
+/// The version's code, to run.
+fn entry_of(version: &ClosureVersion) -> Option<xur_jit::CompiledFn> {
+    let code = version.code.as_ref()?;
+    Some(xur_jit::CompiledFn::from_entry(code.entry()))
+}
+
 impl Interp<'_> {
-    /// The compiled code to run a closure with `body`, `captures` and `args`
-    /// through, or `None` to interpret this call.
+    /// How to run a closure with `body`, `captures` and `args`, as far as this
+    /// interpreter has decided it already. Compiles nothing and takes no lock
+    /// shared with other threads.
+    pub(crate) fn closure_jit_known(
+        &self,
+        body: &Function,
+        captures: &[Value],
+        args: &[Value],
+    ) -> KnownDecision {
+        if !self.shared.jit_switches.is_adaptive() {
+            return KnownDecision::Decided(None);
+        }
+        let Some(versions) = self.closure_jit.get(&code_key(body)) else {
+            return KnownDecision::Unknown;
+        };
+        match version_for(versions, self, captures, args) {
+            Some(version) => KnownDecision::Decided(entry_of(version)),
+            None if versions.len() >= MAX_CLOSURE_VERSIONS => KnownDecision::Decided(None),
+            None => KnownDecision::Unknown,
+        }
+    }
+
+    /// The compiled code to run `closure`, whose code is `body`, with
+    /// `captures` and `args` through, or `None` to interpret this call. Asks
+    /// the shared table, for a call
+    /// [`closure_jit_known`](Self::closure_jit_known) says nothing of.
     pub(crate) fn closure_jit_decide(
         &mut self,
-        body: &Arc<Function>,
+        closure: &Closure,
+        body: &Function,
         captures: &[Value],
         args: &[Value],
     ) -> Option<xur_jit::CompiledFn> {
-        if !self.shared.jit_switches.is_adaptive() {
-            return None;
-        }
-        let key = code_key(body);
-        let entry_of = |version: &ClosureVersion| {
-            let code = version.code.as_ref()?;
-            Some(xur_jit::CompiledFn::from_entry(code.entry()))
-        };
-        if let Some(versions) = self.closure_jit.get(&key) {
-            if let Some(version) = version_for(versions, self, captures, args) {
-                return entry_of(version);
-            }
-            if versions.len() >= MAX_CLOSURE_VERSIONS {
-                return None;
-            }
-        }
+        let shared_body = Arc::clone(&closure.code).downcast::<Function>().ok()?;
         let versions = self.shared.closure_versions(
-            body,
+            &shared_body,
             |versions| version_for(versions, self, captures, args).is_some(),
             || InputTypes::observe(self, body, captures, args),
         )?;
         let compiled = version_for(&versions, self, captures, args).and_then(entry_of);
-        self.closure_jit.insert(key, versions);
+        self.closure_jit.insert(code_key(body), versions);
         compiled
     }
 }

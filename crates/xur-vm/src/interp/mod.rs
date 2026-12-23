@@ -528,13 +528,13 @@ impl<'s> Interp<'s> {
         if type_args.is_empty()
             && let Some(compiled) = self.jit_decide(def)
         {
-            let (result, window) = self.run_compiled_inputs(&compiled, function, Vec::new(), args);
+            let (result, window) = self.run_compiled(&compiled, function, args);
             if let Some(window) = window {
                 self.stack.pop(window);
             }
             return result;
         }
-        let (result, window) = self.run(function, Vec::new(), args, type_args);
+        let (result, window) = self.run(function, args, type_args);
         if let Some(window) = window {
             self.stack.pop(window);
         }
@@ -618,17 +618,15 @@ impl<'s> Interp<'s> {
     }
 
     /// Runs a JIT-compiled function: after the [call
-    /// prologue](Self::enter_function), opens its registers exactly as
-    /// [`Interp::run`] does (`captures` first, then `args`), then calls the
-    /// native entry point, which fills the result slot via runtime helpers.
-    /// The window is returned open, for the caller to read captures from and
-    /// close; there is none if the prologue refused the call.
+    /// prologue](Self::enter_function), opens its registers with `args`
+    /// exactly as [`Interp::run`] does, then runs the compiled code in them.
+    /// The window is returned open, for the caller to close; there is none
+    /// if the prologue refused the call.
     #[cfg(feature = "jit")]
-    fn run_compiled_inputs(
+    fn run_compiled(
         &mut self,
         compiled: &xur_jit::CompiledFn,
         function: &Function,
-        captures: Vec<Value>,
         args: &[Value],
     ) -> (RunResult<Value>, Option<Window>) {
         let caller = match self.enter_function(function, args.len()) {
@@ -636,26 +634,34 @@ impl<'s> Interp<'s> {
             Err(error) => return (Err(error), None),
         };
         let mut type_args = Vec::new();
-        let checked_args = match self.check_generic_call(function, args, &mut type_args) {
-            Ok(checked_args) => checked_args,
+        let regs = match self.check_generic_call(function, args, &mut type_args) {
+            Ok(Some(checked)) => self.open_registers(function, &[], &checked),
+            Ok(None) => self.open_registers(function, &[], args),
             Err(error) => {
                 self.leave_function(caller);
                 return (Err(error), None);
             }
         };
+        let (result, window) = self.run_compiled_in_window(compiled, function, regs, type_args);
+        self.leave_function(caller);
+        (result, Some(window))
+    }
+
+    /// Runs the compiled code of `function` in `regs`, which already hold its
+    /// captures and arguments: calls the native entry point, which fills the
+    /// result slot via runtime helpers. The call prologue has run. The window
+    /// is returned open, for the caller to close.
+    #[cfg(feature = "jit")]
+    fn run_compiled_in_window(
+        &mut self,
+        compiled: &xur_jit::CompiledFn,
+        function: &Function,
+        regs: Window,
+        type_args: Vec<TypeRef>,
+    ) -> (RunResult<Value>, Window) {
         // The recursion-depth guard lives in the compiled code itself (each
         // inner function counts itself in and out), so it covers
         // native-to-native recursion too; this doesn't guard.
-        let mut regs = self.stack.push(function.registers as usize);
-        let slots = regs.as_mut_slice().iter_mut();
-        match checked_args {
-            Some(owned) => slots
-                .zip(captures.into_iter().chain(owned))
-                .for_each(|(reg, value)| *reg = value),
-            None => slots
-                .zip(captures.into_iter().chain(args.iter().cloned()))
-                .for_each(|(reg, value)| *reg = value),
-        }
         let mut frame = Frame {
             function,
             regs,
@@ -674,7 +680,6 @@ impl<'s> Interp<'s> {
                 out.as_mut_ptr().cast(),
             );
         }
-        self.leave_function(caller);
         // SAFETY: the compiled code initialized `out` on every path.
         let result = unsafe { out.assume_init() };
         // A panic under a helper waited for the compiled code to return;
@@ -684,7 +689,24 @@ impl<'s> Interp<'s> {
             drop(frame);
             std::panic::resume_unwind(panic);
         }
-        (result, Some(frame.regs))
+        (result, frame.regs)
+    }
+
+    /// Opens a window for a call of `function`, with `captures` and then
+    /// `args` in its first registers.
+    #[inline]
+    fn open_registers(
+        &mut self,
+        function: &Function,
+        captures: &[Value],
+        args: &[Value],
+    ) -> Window {
+        let mut regs = self.stack.push(function.registers as usize);
+        regs.as_mut_slice()
+            .iter_mut()
+            .zip(captures.iter().chain(args))
+            .for_each(|(reg, value)| *reg = value.clone());
+        regs
     }
 
     /// What every call of a function written in Xur does before its body
@@ -723,35 +745,75 @@ impl<'s> Interp<'s> {
     /// before it, and of two overlapping calls the one that returns last
     /// decides what the captures hold.
     pub(crate) fn call_closure(&mut self, closure: &Closure, args: &[Value]) -> RunResult<Value> {
-        let function = Arc::clone(&closure.code)
-            .downcast::<Function>()
-            .map_err(|_| RuntimeError::new("this closure was created by another engine"))?;
-        let captures = lock(&closure.captures).clone();
+        let function = closure
+            .code
+            .downcast_ref::<Function>()
+            .ok_or_else(|| RuntimeError::new("this closure was created by another engine"))?;
+        let caller = self.enter_function(function, args.len())?;
+        let mut type_args = closure.type_args.clone();
+        let checked_args = match self.check_generic_call(function, args, &mut type_args) {
+            Ok(checked_args) => checked_args,
+            Err(error) => {
+                self.leave_function(caller);
+                return Err(error);
+            }
+        };
+        let args = checked_args.as_deref().unwrap_or(args);
+        // The captures are copied straight into the registers, and unlocked
+        // before the body runs: it may call the closure again.
+        let captures = lock(&closure.captures);
         let num_captures = captures.len();
         // A hot closure runs as compiled code, with its captures then its
-        // arguments as inputs. Compiled code that assigns a capture stores it
-        // back into the frame, so the write-back below serves both.
-        #[cfg_attr(not(feature = "jit"), allow(unused_labels))]
-        let result = 'run: {
-            #[cfg(feature = "jit")]
-            if closure.type_args.is_empty()
-                && let Some(compiled) = self.closure_jit_decide(&function, &captures, args)
-            {
-                break 'run self.run_compiled_inputs(&compiled, &function, captures, args);
-            }
-            self.run(&function, captures, args, closure.type_args.clone())
-        };
-        let (result, window) = result;
-        if let Some(mut window) = window {
-            if function.assigns_captures {
-                let mut caps = lock(&closure.captures);
-                let frame_regs = window.as_mut_slice();
-                for i in 0..num_captures {
-                    caps[i] = std::mem::replace(&mut frame_regs[i], Value::Unit);
+        // arguments as inputs.
+        #[cfg(feature = "jit")]
+        let (compiled, regs) = {
+            use closure_jit::KnownDecision;
+            let known = if type_args.is_empty() {
+                self.closure_jit_known(function, &captures, args)
+            } else {
+                KnownDecision::Decided(None)
+            };
+            match known {
+                KnownDecision::Decided(compiled) => {
+                    let regs = self.open_registers(function, &captures, args);
+                    drop(captures);
+                    (compiled, regs)
+                }
+                // This may compile the closure: other threads can call it
+                // meanwhile. The code is chosen for these values, so the call
+                // runs on them.
+                KnownDecision::Unknown => {
+                    let copied = captures.clone();
+                    drop(captures);
+                    let compiled = self.closure_jit_decide(closure, function, &copied, args);
+                    (compiled, self.open_registers(function, &copied, args))
                 }
             }
-            self.stack.pop(window);
+        };
+        #[cfg(feature = "jit")]
+        let (result, mut window) = match compiled {
+            Some(compiled) => self.run_compiled_in_window(&compiled, function, regs, type_args),
+            None => self.run_in_window(function, regs, type_args),
+        };
+        #[cfg(not(feature = "jit"))]
+        let (result, mut window) = {
+            let regs = self.open_registers(function, &captures, args);
+            drop(captures);
+            self.run_in_window(function, regs, type_args)
+        };
+        self.leave_function(caller);
+        // Compiled code that assigns a capture stores it back into the
+        // frame, so this serves both.
+        if function.assigns_captures {
+            let mut captures = lock(&closure.captures);
+            for (capture, reg) in captures
+                .iter_mut()
+                .zip(&mut window.as_mut_slice()[..num_captures])
+            {
+                *capture = std::mem::replace(reg, Value::Unit);
+            }
         }
+        self.stack.pop(window);
         result
     }
 
@@ -818,10 +880,12 @@ impl<'s> Interp<'s> {
         Ok(value)
     }
 
+    /// Interprets `function` with `args`. The window of its registers is
+    /// returned open, for the caller to close; there is none if the call was
+    /// refused before the body ran.
     fn run(
         &mut self,
         function: &Function,
-        captures: Vec<Value>,
         args: &[Value],
         mut type_args: Vec<TypeRef>,
     ) -> (RunResult<Value>, Option<Window>) {
@@ -829,23 +893,14 @@ impl<'s> Interp<'s> {
             Ok(caller) => caller,
             Err(error) => return (Err(error), None),
         };
-        let checked_args = match self.check_generic_call(function, args, &mut type_args) {
-            Ok(checked_args) => checked_args,
+        let regs = match self.check_generic_call(function, args, &mut type_args) {
+            Ok(Some(checked)) => self.open_registers(function, &[], &checked),
+            Ok(None) => self.open_registers(function, &[], args),
             Err(error) => {
                 self.leave_function(caller);
                 return (Err(error), None);
             }
         };
-        let mut regs = self.stack.push(function.registers as usize);
-        let slots = regs.as_mut_slice().iter_mut();
-        match checked_args {
-            Some(owned) => slots
-                .zip(captures.into_iter().chain(owned))
-                .for_each(|(reg, value)| *reg = value),
-            None => slots
-                .zip(captures.into_iter().chain(args.iter().cloned()))
-                .for_each(|(reg, value)| *reg = value),
-        }
         let (result, window) = self.run_in_window(function, regs, type_args);
         self.leave_function(caller);
         (result, Some(window))
@@ -960,8 +1015,7 @@ impl<'s> Interp<'s> {
         #[cfg(feature = "jit")]
         if let Some(compiled) = self.jit_decide(def) {
             let values: Vec<Value> = registers().map(|reg| caller.get(reg).clone()).collect();
-            let (result, window) =
-                self.run_compiled_inputs(&compiled, function, Vec::new(), &values);
+            let (result, window) = self.run_compiled(&compiled, function, &values);
             if let Some(window) = window {
                 self.stack.pop(window);
             }
