@@ -388,6 +388,9 @@ pub fn draw_relics(ui: gui::Ui, rh: proxies::RelicHelper, rc: catalog::RelicCata
     });
 }
 
+// The most fights, elites and "?" rooms the map labels can name on each path.
+const MAX_ROOMS_AHEAD = 10;
+
 // Map tab: toggle the act-map room labels drawn on the overlay.
 // One queue's upcoming entries as a row of choices: the first is what is next;
 // clicking a later one asks the game thread to make it next.
@@ -463,7 +466,13 @@ pub fn draw_map(ui: gui::Ui, state: proxies::UiState, fc: Option<forecast::Forec
     if now != on {
         state.map_labels.set(now);
     }
+    if now {
+        let ahead = ui.slider_int("Rooms ahead", state.rooms_ahead.get(), 1, MAX_ROOMS_AHEAD);
+        state.rooms_ahead.set(ahead);
+    }
     ui.small("A label is drawn under each room on the act map: its kind,");
-    ui.small("or in gold what it will be, for the next fight / elite / ? /");
-    ui.small("treasure room on each path ahead and the boss.");
+    ui.small("or in gold what it will be, for the next fights, elites and");
+    ui.small("? rooms on each path, the next chest and the boss.");
+    ui.small("Several lines: it depends on the path you take.");
+    ui.small("A ? after an event: the game may skip it for another.");
 }

@@ -150,14 +150,23 @@ fn stub_main() {
                         }
                         None => {}
                     }
-                    // The queues feed the Map tab's picker only.
-                    forecast_buf.set(rf.read(on_map_tab));
+                    forecast_buf.set(rf.read());
                 }
+                None => {}
+            }
+        } else if !map_open {
+            match run_forecast.get() {
+                Some(rf) => { rf.forget_queues(); }
                 None => {}
             }
         }
         match map_overlay.get() {
-            Some(m) => { m.build(map_labels_buf, map_design_width, want_labels, forecast_buf.get()); }
+            Some(m) => {
+                m.build(
+                    map_labels_buf, map_design_width, want_labels, state.rooms_ahead.get(),
+                    run_forecast.get(), forecast_buf.get(),
+                );
+            }
             None => {}
         }
     });

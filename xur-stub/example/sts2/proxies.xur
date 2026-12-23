@@ -202,6 +202,9 @@ pub struct UiState {
     relic_icons_pending: cell::Cell<[PendingRelicIcon]>
     // Map tab: whether to draw a label next to each room on the act map.
     map_labels: cell::Cell<bool>
+    // Map tab: how many fights, elites and "?" rooms those labels name on each
+    // path.
+    rooms_ahead: cell::Cell<i32>
 }
 
 impl GameState {
@@ -875,6 +878,7 @@ impl UiState {
             relic_descs: #{},
             relic_icons_pending: cell::new([]),
             map_labels: cell::new(false),
+            rooms_ahead: cell::new(3),
         }
     }
 

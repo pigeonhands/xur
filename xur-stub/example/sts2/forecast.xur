@@ -50,6 +50,8 @@ use std::stub::coreclr;
 use std::log;
 use std::fmt;
 
+use ::unknown;
+
 const ASSEMBLY = "sts2";
 const RUN_MANAGER = "MegaCrit.Sts2.Core.Runs.RunManager";
 const RUN_STATE = "MegaCrit.Sts2.Core.Runs.RunState";
@@ -69,7 +71,8 @@ const RARITY_RARE = 4;
 const COMMON_BELOW = 0.5;
 const UNCOMMON_BELOW = 0.83;
 
-// How many upcoming entries of each queue are listed for the picker.
+// How many upcoming entries of each queue are listed, for the picker and for the
+// labels on the map.
 const QUEUE_PREVIEW = 12;
 
 // The three draw-queues of a RoomSet.
@@ -93,7 +96,7 @@ pub struct Forecast {
     next_event: str
     boss: str
     // The upcoming entries of each queue, in order from the next one. Empty
-    // unless the read asked for them.
+    // when unreadable.
     normal_queue: [str]
     elite_queue: [str]
     event_queue: [str]
@@ -150,6 +153,12 @@ pub struct RunForecast {
     event_fields: QueueFields
     // None when the treasure chain didn't resolve; the rest still works.
     treasure_fields: Option<TreasureFields>
+    // Reads what the "?" rooms roll with. None when it didn't resolve.
+    unknown_reader: Option<unknown::UnknownReader>
+    // Each queue's names as last read, by its cursor field, and what they were
+    // read from: reading them is dozens of calls, and they rarely change.
+    queue_names: map
+    queue_sources: map
 }
 
 impl RunForecast {
@@ -175,7 +184,37 @@ impl RunForecast {
                     None
                 }
             },
+            unknown_reader: match unknown::UnknownReader::init(rt) {
+                Ok(reader) => Some(reader),
+                Err(e) => {
+                    log::info(fmt::format("forecast: ? rooms not available: {}", e));
+                    None
+                }
+            },
+            queue_names: #{},
+            queue_sources: #{},
         })
+    }
+
+    // What the coming "?" rooms roll with. None when it can't be read. Same
+    // preconditions as `read`.
+    pub fn unknown_rolls(self) -> Option<unknown::Rolls> {
+        let reader = self.unknown_reader?;
+        let rm = self.get_instance.call_ptr().non_null()?;
+        let state = self.get_state.call_ptr(rm).non_null()?;
+        match reader.read(state) {
+            Ok(rolls) => Some(rolls),
+            Err(e) => {
+                log::info(fmt::format("forecast: ? rooms: {}", e));
+                None
+            }
+        }
+    }
+
+    // Has the next `read` list the queues afresh. For when the map closes: the
+    // next one shown may be another act's.
+    pub fn forget_queues(self) {
+        self.queue_sources.clear();
     }
 
     // The next treasure chest's relic. Same preconditions as `read`.
@@ -186,7 +225,7 @@ impl RunForecast {
         let random = rng.deref(fields.rng_random).non_null()?;
         let bag = fields.get_grab_bag.call_ptr(state).non_null()?;
         let roll = match random.read_i64(fields.random_s1) {
-            Ok(s1) => next_unit(s1),
+            Ok(s1) => unknown::next_unit(s1),
             Err(_) => return None,
         };
         let picked = if roll < COMMON_BELOW { 0 } else if roll < UNCOMMON_BELOW { 1 } else { 2 };
@@ -251,12 +290,18 @@ impl RunForecast {
         let visited = match rooms.read_i32(fields.visited) { Ok(n) => n, Err(_) => 0 };
         let items = list.deref(8);
         if count <= 0 || visited < 0 || items.is_null() { return names; }
+        let source = fmt::format("{:x} {} {}", list.address(), visited, count);
+        if self.queue_sources.get(fields.visited) == Some(source) {
+            return self.queue_names.get(fields.visited).unwrap();
+        }
         let shown = if count < QUEUE_PREVIEW { count } else { QUEUE_PREVIEW };
         let i = 0;
         while i < shown {
             names.push(self.name_of(items.deref(16 + ((visited + i) % count) * 8)));
             i = i + 1;
         }
+        self.queue_names.insert(fields.visited, names);
+        self.queue_sources.insert(fields.visited, source);
         names
     }
 
@@ -287,10 +332,7 @@ impl RunForecast {
     //      Acts[CurrentActIndex] and throws on a stale index, which ends the
     //      caller's callback with an error (see the file header). The null
     //      guards below handle "no run" (State null) but not that throw.
-    //
-    // `with_queues` also lists each queue's upcoming entries (for the picker);
-    // that is a few dozen more calls, so ask only while they are shown.
-    pub fn read(self, with_queues: bool) -> Option<Forecast> {
+    pub fn read(self) -> Option<Forecast> {
         let rm = self.get_instance.call_ptr().non_null()?;
         let state = self.get_state.call_ptr(rm).non_null()?;
         let act = self.get_act.call_ptr(state).non_null()?;
@@ -300,9 +342,9 @@ impl RunForecast {
             next_elite: self.name_of(self.next_elite.call_ptr(rooms)),
             next_event: self.name_of(self.next_event.call_ptr(rooms)),
             boss: self.name_of(self.get_boss.call_ptr(act)),
-            normal_queue: if with_queues { self.queue(rooms, self.normal_fields) } else { [] },
-            elite_queue: if with_queues { self.queue(rooms, self.elite_fields) } else { [] },
-            event_queue: if with_queues { self.queue(rooms, self.event_fields) } else { [] },
+            normal_queue: self.queue(rooms, self.normal_fields),
+            elite_queue: self.queue(rooms, self.elite_fields),
+            event_queue: self.queue(rooms, self.event_fields),
             treasure: self.treasure(state),
         })
     }
@@ -347,17 +389,6 @@ fn treasure_fields(rt: coreclr::Runtime) -> Result<TreasureFields> {
         rng_random: rt.field_offset(ASSEMBLY, RNG, "_random")?,
         random_s1: rt.field_offset(ASSEMBLY, MEGA_RANDOM, "_s1")?,
     })
-}
-
-// The next output of a xoshiro256** generator as a number in [0, 1), from its
-// `s1` state word: rotl(s1 * 5, 7) * 9, its top 53 bits scaled down. The
-// multiplications wrap, as 64-bit integer arithmetic does.
-fn next_unit(s1: i64) -> f64 {
-    let scrambled = s1 * 5;
-    let rotated = (scrambled << 7) | ((scrambled >> 57) & 0x7f);
-    let output = rotated * 9;
-    let top = (output >> 11) & 0x1fffffffffffff;
-    top.to_float() / 9007199254740992.0
 }
 
 // No pending "set next" request, for seeding the shared request cell.
