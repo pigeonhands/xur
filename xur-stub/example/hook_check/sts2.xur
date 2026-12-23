@@ -262,6 +262,7 @@ fn call_object(rt: coreclr::Runtime, compare_seven: coreclr::MethodPtr) -> Resul
     report::hooked("14_call_object", "String.Compare", thrower);
     let equal = compare.try_call("hook", 0, "hook", 0, 4, 0);
     report::say("14_call_object: a hook's callback runs an original that throws; if the log ends here, the throw ended the game");
+    report::expect_error("14_call_object", "the callback fails with the exception its original throws");
     let thrown = match compare.try_call("hook", 0, "hook", 0, -1, 0) {
         Ok(_) => "returned",
         Err(coreclr::Error::Managed { type_name, message }) => type_name,
@@ -338,7 +339,7 @@ fn call_object_kept(rt: coreclr::Runtime) -> Result<str> {
     Ok(first([
         expect(during, before),
         expect(call.arg(0), 5),
-        report::dead_call_problem(call),
+        report::dead_call_problem("11_call_object_kept", call),
         expect(score.call(5), before),
     ]))
 }

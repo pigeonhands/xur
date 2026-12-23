@@ -19,6 +19,10 @@
 // frame. The render thread waits for a frame's drawing only for a bounded
 // time, so a slow or stuck script cannot stop the game's frames.
 //
+// The Unity games render below the size of a large screen and are stretched
+// to it, so their scripts draw the overlay at three quarters of its size
+// (`egui::set_scale`).
+//
 // The panel can't fail a check. `watch` says in the log, once, whether the
 // overlay is drawing; when it is not (no frame came through a renderer the
 // overlay hooks, or the draw loop never started) the line is

@@ -26,6 +26,7 @@ use std::cell;
 use std::datetime;
 use std::env;
 use std::fmt;
+use std::fs;
 use std::io;
 use std::log;
 use std::native;
@@ -58,6 +59,19 @@ pub fn say(line: str) {
     log::info("{}", line);
     io::println("{}", line);
 }
+
+// Says that the stub is about to log an error the case makes on purpose:
+// in this script's log and, so that the error is not taken for a real one, in
+// the stub's own log on the line before it.
+pub fn expect_error(case: str, error: str) {
+    let line = fmt::format("{}: expected, and provoked by the case, are the errors that follow: {}", case, error);
+    say(line);
+    // Without the stub's log there is nothing to explain in it.
+    let _written = fs::append(stub_log_path(), fmt::format("[hook_check] {}\n", line));
+}
+
+// Where the stub logs: its own steps, and the errors scripts raise.
+fn stub_log_path() -> str { "/tmp/xur-stub.log" }
 
 // Where the script `name` logs.
 pub fn log_path(name: str) -> str {
@@ -157,7 +171,8 @@ pub fn off_the_main_thread() -> Result<str> {
 // "" when `call`, kept past its hook, says it is over and raises for what
 // needs it to be going on. Each use that has to raise ends a thread of its
 // own.
-pub fn dead_call_problem(call: hooking::Call) -> str {
+pub fn dead_call_problem(case: str, call: hooking::Call) -> str {
+    expect_error(case, "two uses of a Call whose hook has returned");
     let original = cell::new("raised");
     let replaced = cell::new("raised");
     let ran = cell::new(0);

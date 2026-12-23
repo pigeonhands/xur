@@ -296,7 +296,7 @@ fn call_object() -> Result<str> {
         expect(run_twice, 66),
         expect(passed, 7),
         expect(old.arg(0), -7),
-        report::dead_call_problem(old),
+        report::dead_call_problem("call_object", old),
     ]))
 }
 
@@ -382,6 +382,7 @@ fn raising_callback() -> Result<str> {
     let hook = hooking::by_name("cos", |x: f64| -> Option<f64> { nothing[3]; Some(0.5) })?;
     hook.apply()?;
     report::hooked("raising_callback", "cos", hook);
+    report::expect_error("raising_callback", "the callback of each of two hooks indexes past an empty list");
     let from_registers = cos.call(0.0);
     hook.remove()?;
     let declared = hooking::by_name_as::<fn(f64) -> f64>("cos", |x| { nothing[3]; Some(0.5) })?;

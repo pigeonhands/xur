@@ -253,6 +253,7 @@ fn call_object(rt: mono::Runtime) -> Result<str> {
     report::hooked("14_call_object", "String.PadLeft", thrower);
     let padded = pad.try_call_string(text, 12);
     report::say("14_call_object: a hook's callback runs an original that throws; if the log ends here, the throw ended the game");
+    report::expect_error("14_call_object", "the callback fails with the exception its original throws");
     let thrown = match pad.try_call_string(text, -1) {
         Ok(_) => "returned",
         Err(mono::Error::Managed { type_name, message }) => type_name,
@@ -332,7 +333,7 @@ fn call_object_kept(rt: mono::Runtime) -> Result<str> {
     Ok(first([
         expect(during, 44),
         expect(argument.read_string()?, "44"),
-        report::dead_call_problem(call),
+        report::dead_call_problem("11_call_object_kept", call),
         expect(parse.call("44"), 44),
     ]))
 }
@@ -505,7 +506,10 @@ fn where_is(case: str, target: str, hook: Option<hooking::Hook>, calls: i64) {
 
 fn ctor() {
     // The overlay's render hooks go in before the game makes its renderer.
-    if report::overlay_is_wanted() { egui::init(); }
+    if report::overlay_is_wanted() {
+        egui::init();
+        egui::set_scale(0.75);
+    }
 }
 
 fn stub_main() {

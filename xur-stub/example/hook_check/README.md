@@ -69,7 +69,9 @@ The same lines go to the game's standard error. The stub's own log,
 `/tmp/xur-stub.log`, is shared by everything the stub is loaded into and is
 emptied each time it loads: it holds compile errors, errors a hook callback
 raised, and the crash report if the game died. Read it before starting
-anything else with the stub.
+anything else with the stub. Some cases make an error on purpose, and a line
+`[hook_check] <case>: expected, and provoked by the case, are the errors
+that follow: ...` comes before it.
 
 If the log stops after a `10_throw_...: calling a hooked method that throws`
 line, that case ended the game. Set `HOOK_CHECK_NO_THROW=1` beside
@@ -118,9 +120,7 @@ XUR_STUB_PATH=/path/to/xur/xur-stub/example/hook_check/native.xur \
 ```
 
 Nothing to do: all sixteen cases run by themselves in under a second. The host
-only has to outlive the script, which runs on a thread of the stub's. Two
-`hook callback error: index 3 is out of range` lines are expected: they are
-the `raising_callback` cases. `cargo test -p xur-stub --test hook_check_native`
+only has to outlive the script, which runs on a thread of the stub's. `cargo test -p xur-stub --test hook_check_native`
 runs the same thing.
 
 ## sts2.xur (CoreCLR)
@@ -208,7 +208,7 @@ Log: `/tmp/hook-check-megabonk.log`.
 | `16_original_throws_once` | (StS2, RoR2) a callback runs an original that throws, once, and sees the exception as a value: `Some(v)` answers in its place, `None` lets the caller catch it |
 | `13_try_call` | (StS2, RoR2) a library method that throws, called with `try_call`: the script gets `Error::Managed` with the exception's type |
 | `12_method_hook_removed` | (StS2) a method hook's handle: `remove()` takes the hook off the method, `apply()` puts it back |
-| `11_call_object_kept` | a hook's call object used after its hook returned raises instead of reading a dead call |
+| `11_call_object_kept` | a hook's call object used after its hook returned still gives its arguments, and raises for what needs the call to be going on |
 | `15_main_thread_dispatch` | (StS2, Megabonk) a closure given to `dispatch` runs, on the game's main thread; fails if nothing has run it in time |
 
 Which method of the game each case hooks is listed at the top of its script.

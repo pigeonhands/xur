@@ -21,8 +21,9 @@
 //   06_argument_rewrite           one hook reads the float, overrides the
 //   07_call_original_in_hook      result, replaces the argument, or calls the
 //   08_static_method              original and changes what it returned
-//   11_call_object_kept           ... and keeps its call object, which must
-//                                 raise when used after the hook
+//   11_call_object_kept           ... and keeps its call object, which after
+//                                 the hook still gives its argument and
+//                                 raises for a call or a new argument
 //   03_object_kept_past_hook      LanguageStartup.MapSteamLangToLocale(string)
 //                                 : the string is kept, and looked at 5 s and
 //                                 two collections later
@@ -47,6 +48,7 @@
 use std::cell;
 use std::fmt;
 use std::mem;
+use std::native;
 use std::thread;
 use std::time;
 use std::stub::il2cpp;
@@ -67,11 +69,13 @@ fn hooked(case: str, target: str, method: il2cpp::Method) {
         case, target, method.code_address()));
 }
 
-// Two full collections, on the calling thread.
-fn collect(rt: il2cpp::Runtime) -> Result<()> {
-    let collect = rt.class("mscorlib", "System", "GC")?.method("Collect", 0)?;
-    collect.invoke(il2cpp::null());
-    collect.invoke(il2cpp::null());
+// Two full collections, on the calling thread. The game was built without
+// the `GC.Collect()` it never calls, so this is the runtime's own
+// `il2cpp_gc_collect(int max_generations)`.
+fn collect() -> Result<()> {
+    let collect = native::bind_at::<fn(i32) -> ()>(native::find_symbol("il2cpp_gc_collect", "GameAssembly")?);
+    collect.call(2);
+    collect.call(2);
     Ok(())
 }
 
@@ -134,7 +138,7 @@ fn evaluate_cases(rt: il2cpp::Runtime, checks: report::Checks, evaluated: Evalua
         evaluated.seen.set(seen);
         if value == overridden() { return Some(99.5); }
         if value == rewritten() { ctx.set_arg(0, rewritten_to()); return None; }
-        if value == original_called() { return Some(ctx.call() + 100.0); }
+        if value == original_called() { return Some(-ctx.call()); }
         if value == context_kept() { evaluated.kept.set(Some(ctx)); }
         None
     });
@@ -158,8 +162,11 @@ fn evaluate_cases(rt: il2cpp::Runtime, checks: report::Checks, evaluated: Evalua
     checks.check("06_argument_rewrite",
         expect(evaluate.invoke(nothing, rewritten()), before_rewritten_to));
 
-    checks.check("07_call_original_in_hook",
-        expect(evaluate.invoke(nothing, original_called()), before_original + 100.0));
+    // The method returns an f32: its negation is one too, exactly.
+    checks.check("07_call_original_in_hook", first([
+        if before_original == 0.0 { "Evaluate gives 0, whose negation tells nothing" } else { "" },
+        expect(evaluate.invoke(nothing, original_called()), -before_original),
+    ]));
 
     evaluate.invoke(nothing, context_kept());
     Ok(if evaluated.kept.get().is_some() { "" } else { "the hook did not keep its call object" })
@@ -186,7 +193,7 @@ fn keep_object(rt: il2cpp::Runtime, kept: cell::Cell<il2cpp::Object>) -> Result<
 }
 
 fn kept_object_is_usable(rt: il2cpp::Runtime, kept: cell::Cell<il2cpp::Object>) -> Result<str> {
-    collect(rt)?;
+    collect()?;
     let object = kept.get();
     if object.is_null() { return Ok("nothing was kept"); }
     // The text's length, through the object itself.
@@ -282,6 +289,7 @@ fn outcome_on_main(job: fn()) -> str {
 fn throw_through_hook(checks: report::Checks, case: str, target: str, method: il2cpp::Method, throwing: fn(), callback: fn(il2cpp::HookContext) -> Option<i64>, also: fn() -> str) {
     if !checks.is_waiting(case) { return; }
     checks.running(case);
+    report::expect_error(case, fmt::format("{} throws, called without a hook and then with one", target));
     let unhooked = outcome_on_main(throwing);
     if unhooked == "returned" {
         checks.skip(case, fmt::format("{} does not throw as it is called here", target));
@@ -300,7 +308,10 @@ fn throw_through_hook(checks: report::Checks, case: str, target: str, method: il
 
 fn ctor() {
     // The overlay's render hooks go in before the game's runtime starts.
-    if report::overlay_is_wanted() { egui::init(); }
+    if report::overlay_is_wanted() {
+        egui::init();
+        egui::set_scale(0.75);
+    }
 }
 
 fn stub_main() {
@@ -397,15 +408,21 @@ fn stub_main() {
     checks.fail("04_return_override_restored", unreached);
     checks.fail("06_argument_rewrite", unreached);
     checks.fail("07_call_original_in_hook", unreached);
-    // 11: a call object used after its hook has returned raises in the
-    // script. The use is made on the main thread, where a raise is logged;
-    // the lines after it do not run.
+    // 11: a call object kept past its hook still gives the arguments, which
+    // are the script's to keep, and raises for what needs the call to be
+    // going on. Those uses are made on the main thread, where a raise is
+    // logged; the lines after it do not run.
     match evaluated.kept.get() {
         Some(context) => {
             checks.running("11_call_object_kept");
-            let reading = outcome_on_main(|| { context.arg(0); });
+            report::expect_error("11_call_object_kept", "two uses of a HookContext whose hook has returned");
             let calling = outcome_on_main(|| { context.call(); });
-            checks.check("11_call_object_kept", first([expect(reading, "raised"), expect(calling, "raised")]));
+            let replacing = outcome_on_main(|| { context.set_arg(0, 0.0); });
+            checks.check("11_call_object_kept", first([
+                expect(context.arg(0), context_kept()),
+                expect(calling, "raised"),
+                expect(replacing, "raised"),
+            ]));
         }
         None => checks.fail("11_call_object_kept", "no call object was kept"),
     }
