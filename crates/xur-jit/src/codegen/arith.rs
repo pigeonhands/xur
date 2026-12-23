@@ -221,7 +221,8 @@ pub(super) fn emit_float_ordered(
         BinOpKind::Lt => FloatCC::LessThan,
         BinOpKind::Le => FloatCC::LessThanOrEqual,
         BinOpKind::Gt => FloatCC::GreaterThan,
-        _ => FloatCC::GreaterThanOrEqual,
+        BinOpKind::Ge => FloatCC::GreaterThanOrEqual,
+        other => unreachable!("{other:?} is no ordered comparison"),
     };
     let bit = b.ins().fcmp(cc, l, r);
     b.ins().uextend(types::I64, bit)
@@ -256,7 +257,8 @@ pub(super) fn emit_div_rem(
     if !ty.is_signed() {
         return match op {
             BinOpKind::Div => b.ins().udiv(lhs, rhs),
-            _ => b.ins().urem(lhs, rhs),
+            BinOpKind::Rem => b.ins().urem(lhs, rhs),
+            other => unreachable!("{other:?} is no division"),
         };
     }
     // Signed `sdiv`/`srem` also trap on `MIN / -1`; dividing by 1 in exactly
@@ -270,7 +272,8 @@ pub(super) fn emit_div_rem(
     let divisor = b.ins().select(overflow, one, rhs);
     match op {
         BinOpKind::Div => b.ins().sdiv(lhs, divisor),
-        _ => b.ins().srem(lhs, divisor),
+        BinOpKind::Rem => b.ins().srem(lhs, divisor),
+        other => unreachable!("{other:?} is no division"),
     }
 }
 
@@ -306,7 +309,8 @@ pub(super) fn emit_shift(
     b.switch_to_block(cont);
     match op {
         BinOpKind::Shl => b.ins().ishl(lhs, count),
-        _ if ty.is_signed() => b.ins().sshr(lhs, count),
-        _ => b.ins().ushr(lhs, count),
+        BinOpKind::Shr if ty.is_signed() => b.ins().sshr(lhs, count),
+        BinOpKind::Shr => b.ins().ushr(lhs, count),
+        other => unreachable!("{other:?} is no shift"),
     }
 }

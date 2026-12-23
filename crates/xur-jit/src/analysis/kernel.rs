@@ -241,6 +241,16 @@ pub(super) fn inst_supported(kind: &InstKind) -> bool {
         // the unwrapped inner (native or owned-heap); raises on a non-`#[try]`
         // value. Its `TryReturn` partner is allowed in `term_ok`.
         InstKind::IsTryUnwrap { .. } => true,
-        _ => false,
+        // A literal above `i64::MAX`, and what needs the type arguments or
+        // the type values of a call, a raw pointer, or an error the compiler
+        // of the script found.
+        InstKind::Const {
+            value: Constant::UInt(_),
+            ..
+        }
+        | InstKind::TyParamCall { .. }
+        | InstKind::TypeLiteral { .. }
+        | InstKind::Deref { .. }
+        | InstKind::Error { .. } => false,
     }
 }

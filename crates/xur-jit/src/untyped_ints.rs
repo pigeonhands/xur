@@ -70,7 +70,25 @@ pub(crate) fn untyped_int_registers(
                 InstKind::Copy { src, .. } => untyped.contains(&(src.0 as usize)),
                 InstKind::Binary { op, lhs, rhs, .. } => match op {
                     BinOpKind::Shl | BinOpKind::Shr => untyped.contains(&(lhs.0 as usize)),
-                    _ => untyped.contains(&(lhs.0 as usize)) && untyped.contains(&(rhs.0 as usize)),
+                    BinOpKind::Add
+                    | BinOpKind::Sub
+                    | BinOpKind::Mul
+                    | BinOpKind::Div
+                    | BinOpKind::Rem
+                    | BinOpKind::BitAnd
+                    | BinOpKind::BitOr
+                    | BinOpKind::BitXor => {
+                        untyped.contains(&(lhs.0 as usize)) && untyped.contains(&(rhs.0 as usize))
+                    }
+                    // Their result is a bool.
+                    BinOpKind::Eq
+                    | BinOpKind::Ne
+                    | BinOpKind::Lt
+                    | BinOpKind::Le
+                    | BinOpKind::Gt
+                    | BinOpKind::Ge
+                    | BinOpKind::And
+                    | BinOpKind::Or => false,
                 },
                 InstKind::Unary {
                     op: UnOp::Neg | UnOp::BitNot,
