@@ -9,7 +9,9 @@ use hao::dotnet::signature::{FieldSig, MethodSig, SignatureFlags, TypeSig};
 use hao::prelude::*;
 use hooking::native::{Struct, Type};
 
-use super::{ManagedMethod, Metadata, intern};
+#[cfg(feature = "mono")]
+use super::intern;
+use super::{ManagedMethod, Metadata};
 
 /// A folder holding `Game.dll`, with `struct Game.Vector3 { float x, y, z; }`
 /// and `class Game.Player` with:
