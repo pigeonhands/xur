@@ -1,6 +1,7 @@
 // Hook check: the status panel a game script shows on the game's overlay.
 //
-// One small window in the top-left corner, titled `hook_check <game>`: the
+// One small window that starts in the top-left corner and can be dragged
+// or collapsed out of the way, titled `hook_check <game>`: the
 // counts and the seconds since the script started, a row per case, and the
 // log's path. It shows what report.xur holds and nothing else: every frame
 // it takes one copy of the cases and draws that. The log remains the record;
@@ -82,10 +83,9 @@ impl Panel {
         let waiting = count(cases, "WAIT") + count(cases, "RUN");
         let spinner = ["|", "/", "-", "\\"];
         let window = gui::Window::new(fmt::format("hook_check {}", self.checks.name))
-            .anchor(gui::Anchor::TopLeft, 8.0, 8.0)
+            .position(8.0, 8.0)
             .resizable(false)
-            .collapsible(false)
-            .movable(false);
+            .collapsible(true);
         ctx.show(window, |ui| {
             ui.label(fmt::format("{} passed  {} failed  {} skipped  {} waiting   {} s   {} frame {}",
                 count(cases, "PASS"), count(cases, "FAIL"), count(cases, "SKIP"), waiting,

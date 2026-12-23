@@ -89,6 +89,16 @@ fn code_of(method: coreclr::MethodPtr) -> Option<coreclr::MethodPtr> {
     if code.looks_jitted() { Some(code) } else { None }
 }
 
+// Where a method stands, for the log: its entry, and what following its stubs
+// reaches.
+fn where_is(name: str, method: coreclr::MethodPtr) {
+    match method.resolve_jit_body() {
+        Some(body) => report::say(fmt::format("{}: entry {:x}, stubs lead to {:x}, compiled code there: {}",
+            name, method.address(), body.address(), body.looks_jitted())),
+        None => report::say(fmt::format("{}: entry {:x}, its stubs lead nowhere yet", name, method.address())),
+    }
+}
+
 // As `code_of`, for a method the script has just called.
 fn compiled(method: coreclr::MethodPtr, name: str) -> Result<coreclr::MethodPtr> {
     match code_of(method) {
@@ -429,7 +439,7 @@ fn watch_play_one_shot(rt: coreclr::Runtime, checks: report::Checks, played: Pla
     let code = match code_of(play) { Some(code) => code, None => return };
     if code.address() == played.hooked_at.get() { return; }
     played.hooked_at.set(code.address());
-    godot::dispatch(|| {
+    report::say(fmt::format("02_float_argument: hooking PlayOneShot at {:x}", code.address()));
         code.hook(|this: coreclr::ManagedObject, path: coreclr::ManagedObject, volume: f32| {
             if played.calls.get() == 0 {
                 played.this.set(this);
@@ -439,7 +449,6 @@ fn watch_play_one_shot(rt: coreclr::Runtime, checks: report::Checks, played: Pla
             played.calls.set(played.calls.get() + 1);
             None
         });
-    });
 }
 
 fn judge_play_one_shot(rt: coreclr::Runtime, played: Played) -> Result<str> {
@@ -463,7 +472,7 @@ fn watch_modify_damage(rt: coreclr::Runtime, checks: report::Checks, hooked_at: 
     let code = match code_of(modify) { Some(code) => code, None => return };
     if code.address() == hooked_at.get() { return; }
     hooked_at.set(code.address());
-    godot::dispatch(|| {
+    report::say(fmt::format("05_stack_arguments: hooking ModifyDamage at {:x}", code.address()));
         code.hook(|run_state, combat_state, target, dealer, damage: decimal::Decimal, props: i32,
                    card_source, card_play, hook_type: i32, preview_mode: i32, modifiers|
                    -> Option<decimal::Decimal> {
@@ -482,7 +491,6 @@ fn watch_modify_damage(rt: coreclr::Runtime, checks: report::Checks, hooked_at: 
             }
             None
         });
-    });
 }
 
 fn ctor() {
@@ -613,6 +621,8 @@ fn stub_main() {
         volume: cell::new(0.0), calls: cell::new(0), hooked_at: cell::new(0),
     };
     let damage_hooked_at = cell::new(0);
+    report::say("probe: asking godot::dispatch to run a closure on the game's thread");
+    godot::dispatch(|| { report::say("probe: godot::dispatch ran the closure"); });
     let seconds = 0;
     loop {
         if checks.is_waiting("02_float_argument") {
@@ -623,7 +633,21 @@ fn stub_main() {
             }
         }
         if checks.is_waiting("05_stack_arguments") { watch_modify_damage(rt, checks, damage_hooked_at); }
-        if seconds % 10 == 0 && checks.summary() { break; }
+        if seconds % 10 == 0 {
+            if checks.is_waiting("02_float_argument") {
+                match rt.find_method(assembly(), audio_manager(), "PlayOneShot", 2) {
+                    Ok(play) => where_is("02_float_argument: PlayOneShot", play),
+                    Err(error) => report::say(fmt::format("02_float_argument: PlayOneShot not found: {}", error)),
+                }
+            }
+            if checks.is_waiting("05_stack_arguments") {
+                match rt.method(assembly(), hooks(), "ModifyDamage") {
+                    Ok(modify) => where_is("05_stack_arguments: ModifyDamage", modify),
+                    Err(error) => report::say(fmt::format("05_stack_arguments: ModifyDamage not found: {}", error)),
+                }
+            }
+            if checks.summary() { break; }
+        }
         time::sleep(time::from_secs(1));
         seconds += 1;
     }
