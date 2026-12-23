@@ -72,7 +72,7 @@ use cranelift_module::{Module, default_libcall_names};
 use thiserror::Error;
 use xur_bytecode::{Function, RtType};
 
-pub use abi::{AbiTy, CellKind, Helper, Raised, ScalarConst};
+pub use abi::{AbiTy, CellKind, Helper, Raised, ResultKind, ScalarConst};
 pub use event::{JitEmitter, JitEvent, JitEventSink, JitOutcome};
 pub use options::{JitOptions, OptLevel};
 pub use reject::Reject;

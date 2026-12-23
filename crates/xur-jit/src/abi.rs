@@ -10,6 +10,8 @@
 //! name and a shape here, and both sides follow. (The VM's `extern "C"` bodies
 //! must still match the shape by hand — that is inherent to an FFI boundary.)
 
+use xur_bytecode::IntKind;
+
 /// An error compiled code detects itself and has the VM raise (see
 /// [`Helper::Raise`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, strum::FromRepr)]
@@ -603,4 +605,40 @@ pub enum CellKind {
     /// An integer literal that has no type yet (`IntValue::Untyped` in the
     /// VM), as its `i64` bits.
     UntypedInt,
+}
+
+/// What a helper is asked to write its result as: the `result_kind` it takes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ResultKind {
+    /// How the result cell holds the value.
+    pub cell: CellKind,
+    /// The integer type the program declares the result as. The helper
+    /// converts an integer of another type to it, as the interpreter does at
+    /// the declaration, and raises when it is out of range. The result cell
+    /// is then followed by two more, the start and end of the declaration in
+    /// the source, where such an error happened.
+    ///
+    /// Without one, a value of another type than the cell's is an error.
+    pub declared: Option<IntKind>,
+}
+
+impl ResultKind {
+    /// The number that crosses the ABI.
+    pub fn to_abi(self) -> u32 {
+        let declared = self.declared.map_or(0, |kind| kind as u32 + 1);
+        self.cell as u32 | (declared << 8)
+    }
+
+    /// The kind [`to_abi`](Self::to_abi) gave `number` for, or `None` when
+    /// it is no kind's.
+    pub fn from_abi(number: u32) -> Option<Self> {
+        let declared = match number >> 8 {
+            0 => None,
+            kind => Some(IntKind::from_repr(kind - 1)?),
+        };
+        Some(Self {
+            cell: CellKind::from_repr(number & 0xff)?,
+            declared,
+        })
+    }
 }

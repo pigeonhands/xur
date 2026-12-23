@@ -132,23 +132,60 @@ fn cell_kind_name(kind: CellKind) -> &'static str {
     }
 }
 
-/// Writes `value` to the native cell `*result` as `result_kind`, or the
-/// error for a value of another kind to `*out`; returns the `ok` flag.
+/// The error for a `value` that isn't of the integer type it is declared as,
+/// as the interpreter's check words it (but a struct or a native object is
+/// only called that, its type's name being the interpreter's to know).
+fn declared_type_error(value: &Value, declared: IntKind) -> RuntimeError {
+    let found = match value {
+        Value::Int(int) => int.to_string(),
+        other => other.kind().to_owned(),
+    };
+    RuntimeError::of_kind(
+        xur_runtime::RuntimeErrorKind::Type,
+        format!("expected `{}`, found {found}", declared.name()),
+    )
+}
+
+/// Writes `value` to the native cell `*result` as `result_kind` (a
+/// [`ResultKind`]), converting an integer to the type it is declared as. The
+/// error for a value of another kind goes to `*out`. Returns the `ok` flag.
 pub(super) fn write_native_result(
     result: *mut i64,
     result_kind: u32,
     value: Value,
     out: *mut u8,
 ) -> u8 {
-    let kind = cell_kind(result_kind);
-    match native_bits(&value, kind) {
-        Some(bits) => {
+    let ResultKind {
+        cell: kind,
+        declared,
+    } = ResultKind::from_abi(result_kind)
+        .unwrap_or_else(|| panic!("jit: no result kind {result_kind}"));
+    let bits = match (declared, &value) {
+        (Some(declared), Value::Int(int)) => {
+            xur_runtime::IntValue::as_type(int.to_i128(), declared)
+                .map(|converted| converted.to_i128() as i64)
+        }
+        (Some(_), _) => None,
+        (None, value) => native_bits(value, kind),
+    };
+    match (bits, declared) {
+        (Some(bits), _) => {
             // SAFETY: `result` is the caller's result cell; it narrows the
             // bits to the register's width.
             unsafe { *result = bits };
             1
         }
-        None => {
+        (None, Some(declared)) => {
+            // SAFETY: a declared result's cell is followed by the start and
+            // end of the declaration (see `ResultKind::declared`).
+            let (start, end) = unsafe { (*result.add(1), *result.add(2)) };
+            let place = Span::new(start as usize, end as usize);
+            let error = declared_type_error(&value, declared).at(place);
+            // SAFETY: `out` is the caller's result slot; it leaves at once.
+            unsafe { (out as *mut RunResult<Value>).write(Err(error)) };
+            0
+        }
+        (None, None) => {
             let error = RuntimeError::of_kind(
                 xur_runtime::RuntimeErrorKind::Type,
                 format!(

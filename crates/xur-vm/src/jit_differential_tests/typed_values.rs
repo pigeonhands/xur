@@ -436,6 +436,119 @@ fn a_value_of_another_width_than_compiled_code_holds_it_as_raises() {
     );
 }
 
+// ---- a declared integer type converts a value of no known type ------------
+
+// `xs: _` says nothing about its items, which arrive as `i64`s.
+
+differential!(
+    a_dynamic_result_returned_as_a_declared_integer,
+    ["narrow", "wide"],
+    "80 -1\n18446744073709551615\n",
+    r#"
+    #[jit(always)]
+    fn narrow(xs: _, i: i64) -> i32 { if i < 0 { return -1; } xs[i] }
+    #[jit(always)]
+    fn wide(f: _) -> u64 { f() }
+    fn main() {
+        let big: u64 = 18446744073709551615;
+        std::io::println("{} {}", narrow([80 as i64], 0), narrow([80 as i64], -1));
+        std::io::println("{}", wide(|| big));
+    }"#
+);
+
+differential!(
+    a_let_with_an_integer_type_computes_at_that_width,
+    ["f"],
+    "-294967296\n",
+    r#"
+    #[jit(always)]
+    fn f(xs: _) -> i32 { let x: i32 = xs[0]; x + x }
+    fn main() { std::io::println("{}", f([2000000000 as i64])); }"#
+);
+
+differential!(
+    a_let_from_the_arms_of_an_if_converts_each,
+    [],
+    "7 8\n",
+    r#"
+    #[jit(always)]
+    fn f(xs: _, first: bool) -> i32 { let x: i32 = if first { xs[0] } else { xs[1] }; x }
+    fn main() {
+        let xs = [7 as i64, 8 as i64];
+        std::io::println("{} {}", f(xs, true), f(xs, false));
+    }"#
+);
+
+differential!(
+    a_value_unwrapped_by_try_converts_to_the_declared_integer,
+    [],
+    "Some(6) None\n",
+    r#"
+    #[jit(always)]
+    fn f(v: _) -> Option<i32> { let x: i32 = v?; Some(x + x) }
+    fn main() { std::io::println("{} {}", f(Some(3 as i64)), f(None)); }"#
+);
+
+differential!(
+    a_loop_item_converts_to_the_declared_integer,
+    ["f"],
+    "6\n",
+    r#"
+    #[jit(always)]
+    fn f(xs: _) -> i32 { let t: i32 = 0; for x in xs { let y: i32 = x; t = t + y; } t }
+    fn main() { std::io::println("{}", f([1 as i64, 2 as i64, 3 as i64])); }"#
+);
+
+differential!(
+    a_dynamic_result_out_of_the_declared_range_raises,
+    ["f"],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(xs: _) -> i32 { let x: i32 = xs[0]; x + x }
+    fn main() { std::io::println("{}", f([5000000000 as i64])); }"#
+);
+
+differential!(
+    a_returned_dynamic_result_out_of_the_declared_range_raises,
+    ["f"],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(xs: _) -> usize { xs[0] }
+    fn main() { std::io::println("{}", f([-1 as i64])); }"#
+);
+
+differential!(
+    a_dynamic_result_that_is_no_integer_raises,
+    ["f"],
+    "",
+    r#"
+    #[jit(always)]
+    fn f(xs: _) -> i32 { xs[0] }
+    fn main() { std::io::println("{}", f(["a"])); }"#
+);
+
+#[test]
+fn a_value_also_used_before_its_declared_type_is_not_converted() {
+    // `v + n` is arithmetic at `v`'s own width when interpreted, whatever
+    // `y` is declared, so `v` must not become an `i32`.
+    let src = r#"
+    #[jit(always)]
+    fn f(xs: _, n: i32) -> i32 { let v = xs[0]; let sum = v + n; let y: i32 = v; y }
+    fn main() { std::io::println("{}", f([5 as i64], 1)); }"#;
+    let outcome = run_files(&[("main.xur", src.to_owned())]);
+    assert_eq!(outcome.events, ["f compiled"]);
+    let error = outcome.error.expect("the value's width raises");
+    assert!(
+        error
+            .message
+            .starts_with("compiled code holds this value as `i32`"),
+        "{}",
+        error.message
+    );
+}
+
 differential!(
     a_slice_bound_too_large_for_a_range_raises,
     [],

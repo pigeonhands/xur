@@ -25,7 +25,7 @@ use crate::records::RecordArgs;
 use std::sync::{Arc, Mutex};
 use xur_bytecode::DefRef;
 use xur_bytecode::IntKind;
-use xur_jit::{CellKind, ScalarConst};
+use xur_jit::{CellKind, ResultKind, ScalarConst};
 use xur_resolve::{DefId, NativeTypeId};
 use xur_runtime::{Closure, Record, RunResult, RuntimeError, Value};
 use xur_span::{Span, Symbol};

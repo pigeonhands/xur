@@ -52,8 +52,8 @@ use xur_bytecode::{
 };
 use xur_span::Symbol;
 
-use crate::abi::{AbiTy, CellKind, Helper, Raised, ScalarConst};
-use crate::analysis::{Analysis, Cast, NativeTy};
+use crate::abi::{AbiTy, CellKind, Helper, Raised, ResultKind, ScalarConst};
+use crate::analysis::{Analysis, Cast, DeclaredInt, NativeTy};
 use crate::loops::RangeLoops;
 use crate::param_checks::CallArgs;
 use crate::{JitError, ValueLayout};
@@ -258,6 +258,10 @@ struct InnerCtx<'a> {
     /// The `i64` registers holding untyped integers, boxed as untyped when
     /// marshalled (see [`Analysis::untyped_ints`](crate::analysis::Analysis)).
     untyped_ints: &'a HashSet<usize>,
+    /// The integer type the result of the instruction or terminator being
+    /// lowered is declared as (see
+    /// [`Analysis::declared_results`](crate::analysis::Analysis)).
+    declared: Option<DeclaredInt>,
     /// The source span of the instruction or terminator being lowered, which
     /// an error it raises takes as its place.
     span: xur_span::Span,
@@ -523,6 +527,7 @@ pub(crate) fn build_inner(
                 vars: &vars,
             }),
             untyped_ints: &analysis.untyped_ints,
+            declared: None,
             span: function.span,
             error_block: b.create_block(),
             interrupt_flag,
@@ -542,6 +547,7 @@ pub(crate) fn build_inner(
             for (ii, inst) in bytecode_block.insts.iter().enumerate() {
                 let ctx = InnerCtx {
                     span: inst.span,
+                    declared: analysis.declared_results.get(&(bi, ii)).copied(),
                     ..function_ctx
                 };
                 // The parameter checks ran where the arguments entered (see
@@ -574,6 +580,10 @@ pub(crate) fn build_inner(
             }
             let ctx = InnerCtx {
                 span: bytecode_block.term_span,
+                declared: analysis
+                    .declared_results
+                    .get(&(bi, bytecode_block.insts.len()))
+                    .copied(),
                 ..function_ctx
             };
             match bytecode_block.term {

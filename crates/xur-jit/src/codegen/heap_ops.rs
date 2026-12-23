@@ -19,11 +19,8 @@ pub(super) fn emit_binary_heap_native(
 ) -> Value {
     let lhs_ptr = b.use_var(vars[lhs.0 as usize]);
     let rhs_ptr = b.use_var(vars[rhs.0 as usize]);
-    let result_slot =
-        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-    let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
     let op_v = b.ins().iconst(types::I32, op as u32 as i64);
-    let rk_v = b.ins().iconst(types::I32, result_ty.tag() as i64);
+    let (result_slot, result_addr, rk_v) = emit_result_cell(b, ctx, result_ty);
     let call = b.ins().call(
         ctx.helper(Helper::Binary),
         &[
@@ -107,12 +104,9 @@ pub(super) fn emit_field_native(
     field: Symbol,
 ) {
     let base_ptr = b.use_var(vars[base.0 as usize]);
-    let result_slot =
-        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-    let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
     let sym_v = b.ins().iconst(types::I32, field.as_u32() as i64);
     let result_ty = ctx.ty(dst);
-    let rk_v = b.ins().iconst(types::I32, result_ty.tag() as i64);
+    let (result_slot, result_addr, rk_v) = emit_result_cell(b, ctx, result_ty);
     let call = b.ins().call(
         ctx.helper(Helper::Field),
         &[ctx.interp, sym_v, base_ptr, result_addr, rk_v, ctx.err_out],
@@ -182,13 +176,10 @@ pub(super) fn emit_def_native(
     def: DefRef,
 ) {
     let (kind, id) = def.to_abi();
-    let result_slot =
-        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-    let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
     let kind_v = b.ins().iconst(types::I32, kind as i64);
     let id_v = b.ins().iconst(types::I32, id as i64);
     let result_ty = ctx.ty(dst);
-    let rk_v = b.ins().iconst(types::I32, result_ty.tag() as i64);
+    let (result_slot, result_addr, rk_v) = emit_result_cell(b, ctx, result_ty);
     let call = b.ins().call(
         ctx.helper(Helper::Def),
         &[ctx.interp, kind_v, id_v, result_addr, rk_v, ctx.err_out],
@@ -259,12 +250,9 @@ pub(super) fn emit_project_native(
     index: u32,
 ) {
     let value_ptr = b.use_var(vars[value.0 as usize]);
-    let result_slot =
-        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-    let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
     let idx_v = b.ins().iconst(types::I32, index as i64);
     let result_ty = ctx.ty(dst);
-    let rk_v = b.ins().iconst(types::I32, result_ty.tag() as i64);
+    let (result_slot, result_addr, rk_v) = emit_result_cell(b, ctx, result_ty);
     let call = b.ins().call(
         ctx.helper(Helper::Project),
         &[ctx.interp, value_ptr, idx_v, result_addr, rk_v, ctx.err_out],
@@ -426,12 +414,9 @@ pub(super) fn emit_index_native(
     index: Reg,
 ) {
     let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, &[base, index]);
-    let result_slot =
-        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-    let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
     let n_v = b.ins().iconst(types::I32, 2);
     let result_ty = ctx.ty(dst);
-    let rk_v = b.ins().iconst(types::I32, result_ty.tag() as i64);
+    let (result_slot, result_addr, rk_v) = emit_result_cell(b, ctx, result_ty);
     let call = b.ins().call(
         ctx.helper(Helper::Index),
         &[args_addr, kinds_addr, n_v, result_addr, rk_v, ctx.err_out],

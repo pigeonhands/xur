@@ -113,10 +113,7 @@ pub(super) fn emit_collection_next(
     } else {
         // A native item: the helper writes its bits to a result cell.
         let item_ty = ctx.ty(item);
-        let result_slot =
-            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-        let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
-        let rk_v = b.ins().iconst(types::I32, item_ty.tag() as i64);
+        let (result_slot, result_addr, rk_v) = emit_result_cell(b, ctx, item_ty);
         let call = b.ins().call(
             ctx.helper(Helper::IterNext),
             &[iter_ptr, result_addr, rk_v, ctx.err_out],

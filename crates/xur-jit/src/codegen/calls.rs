@@ -36,13 +36,10 @@ pub(super) fn emit_call(
         // Trampoline for an out-of-group callee: marshal the args into cells +
         // kind tags, hand the callee's DefId to the runtime, read the result.
         let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, args);
-        let result_slot =
-            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-        let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
         let def_v = b.ins().iconst(types::I32, callee_def as i64);
         let n_v = b.ins().iconst(types::I32, args.len() as i64);
         let result_ty = ctx.ty(dst);
-        let rk_v = b.ins().iconst(types::I32, result_ty.tag() as i64);
+        let (result_slot, result_addr, rk_v) = emit_result_cell(b, ctx, result_ty);
         let call = b.ins().call(
             ctx.helper(Helper::Call),
             &[
@@ -206,6 +203,32 @@ pub(super) fn marshal_symbols(b: &mut FunctionBuilder, ctx: InnerCtx<'_>, names:
     b.ins().stack_addr(ctx.ptr_ty, slot, 0)
 }
 
+/// Makes the cell a helper writes a native result of `result_ty` to, and
+/// returns it with its address and the [`ResultKind`] to ask for. For a
+/// result declared as an integer type, the cell is followed by the place of
+/// the declaration.
+pub(super) fn emit_result_cell(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    result_ty: NativeTy,
+) -> (cranelift::codegen::ir::StackSlot, Value, Value) {
+    let size = if ctx.declared.is_some() { 24 } else { 8 };
+    let slot = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, size, 3));
+    if let Some(declared) = ctx.declared {
+        for (offset, place) in [(8, declared.check.start), (16, declared.check.end)] {
+            let place = b.ins().iconst(types::I64, place as i64);
+            b.ins().stack_store(ctx.ptr_ty, place, slot, offset);
+        }
+    }
+    let address = b.ins().stack_addr(ctx.ptr_ty, slot, 0);
+    let kind = ResultKind {
+        cell: result_ty.cell_kind(),
+        declared: ctx.declared.map(|declared| declared.kind),
+    };
+    let kind = b.ins().iconst(types::I32, kind.to_abi() as i64);
+    (slot, address, kind)
+}
+
 /// Reads a trampoline call's native result from its slot, narrowing to the
 /// destination's width (`f32` via `fdemote`, a sub-64-bit int via `ireduce`).
 pub(super) fn read_native_result(
@@ -250,13 +273,10 @@ pub(super) fn emit_method(
     cells.push(receiver);
     cells.extend_from_slice(args);
     let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, &cells);
-    let result_slot =
-        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-    let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
     let sym_v = b.ins().iconst(types::I32, method.as_u32() as i64);
     let n_v = b.ins().iconst(types::I32, cells.len() as i64);
     let result_ty = ctx.ty(dst);
-    let rk_v = b.ins().iconst(types::I32, result_ty.tag() as i64);
+    let (result_slot, result_addr, rk_v) = emit_result_cell(b, ctx, result_ty);
     let call = b.ins().call(
         ctx.helper(Helper::MethodCall),
         &[
@@ -351,12 +371,9 @@ pub(super) fn emit_dynamic_call(
     cells.push(callee);
     cells.extend_from_slice(args);
     let (args_addr, kinds_addr) = marshal_trampoline_args(b, ctx, vars, &cells);
-    let result_slot =
-        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-    let result_addr = b.ins().stack_addr(ctx.ptr_ty, result_slot, 0);
     let n_v = b.ins().iconst(types::I32, cells.len() as i64);
     let result_ty = ctx.ty(dst);
-    let rk_v = b.ins().iconst(types::I32, result_ty.tag() as i64);
+    let (result_slot, result_addr, rk_v) = emit_result_cell(b, ctx, result_ty);
     let call = b.ins().call(
         ctx.helper(Helper::CallDynamic),
         &[

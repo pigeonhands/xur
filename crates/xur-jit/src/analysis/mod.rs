@@ -8,11 +8,13 @@
 //! code generator (`codegen`), so nothing there re-derives types.
 
 mod call_types;
+mod declared_results;
 mod infer;
 mod kernel;
 mod native_ty;
 
 use call_types::*;
+pub(crate) use declared_results::DeclaredInt;
 use infer::*;
 pub(crate) use kernel::*;
 pub(crate) use native_ty::*;
@@ -77,6 +79,9 @@ pub(crate) struct Analysis {
     /// Whether the function, written without `-> T`, returns an untyped
     /// integer.
     pub(crate) returns_untyped: bool,
+    /// The results a helper converts to a declared integer type, by block
+    /// and instruction (see [`declared_results`]).
+    pub(crate) declared_results: HashMap<(usize, usize), DeclaredInt>,
 }
 
 /// Analyses `function` for compilation, or returns `None` if it isn't in the
@@ -714,6 +719,7 @@ pub(crate) fn analyze_with_captures(
     };
 
     let param_checks = crate::param_checks::plan(function, source, &types, capture_types);
+    let declared_results = declared_results::declared_results(function, &types, &assigned_captures);
     Ok(Analysis {
         types,
         params,
@@ -730,5 +736,6 @@ pub(crate) fn analyze_with_captures(
         },
         untyped_ints,
         returns_untyped,
+        declared_results,
     })
 }
