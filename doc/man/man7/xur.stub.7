@@ -264,15 +264,17 @@ and never hears of the exception, which is freed.
 Of several runs of the original by one callback the last is the one that
 counts, as it is for what the original returned.
 .PP
-Such a call passes integers, pointers, objects, floats and doubles in any
-order, up to 16 of them, and gives back one of those or nothing. A
+On CoreCLR such a call passes and returns whatever the method does, structs
+by value included. So does Mono, for a method hooked through a pointer found
+by name. Otherwise (a method Mono knows only by its address, or one on
+CoreCLR that the runtime gives no signature for, see below) it passes
+integers, pointers, objects, floats and doubles in any order, up to 16 of
+them, and gives back one of those or nothing. A
 .B System.Decimal
 is passed too, as two of the 16, unless it is split between the registers
-and the stack. Mono passes any number of arguments and structs by value, and
-returns them, for a method hooked through a pointer found by name. A method
-beyond that (more arguments; on CoreCLR another struct by value, or one
-returned) can't have its original called from a callback: the call is an
-error in the script before anything runs, installing the hook logs so, and
+and the stack. A method beyond that can't have its original called from a
+callback: the call is an error in the script before anything runs, installing
+the hook logs so, and
 .B None
 lets the method run as with any hook.
 .PP
@@ -288,18 +290,46 @@ each of which logs the risk the first time)
 is the exception: the call is made from inside the hook's native detour, and
 the detour's frames are between the original and its caller. A managed
 runtime cannot take an exception across those frames. If the original
-throws there, CoreCLR faults while it looks for the handler, and Mono passes
-over the caller's handlers and ends the process with the exception
-unhandled. Such a hook works as long as the original returns. The crash
+throws there, Mono passes over the caller's handlers and ends the process
+with the exception unhandled. Such a hook works as long as the original
+returns. For a method CoreCLR compiled,
+.B original_fn()
+and
+.B original_builder()
+raise instead: use the
+.BR hooking::Call .
+The crash
 report (see
 .BR LOGGING )
 says when a signal came while an original was running under its hook's
 frames.
 .PP
+A stack trace taken in or beneath a hooked CoreCLR method shows one more
+frame,
+.BR Hao.HookDetour.Detour :
+the managed method that the hook's callback is called from.
+.PP
 A script's own call of a managed method is made through a route of the
 runtime that catches what the method throws, and raises it in the script, or
 gives it as a value for a
 .BR try_call() .
+.SH HOOKS AND THE GARBAGE COLLECTOR
+The callback of a hook on a managed method can call game code, make objects
+and wait, and a collection it causes keeps and moves the objects the
+method's callers hold as it does without the hook. The objects the method was
+called with stay where they are until the callback returns, so an address
+taken from one is good until then.
+.PP
+On CoreCLR this needs the runtime to say how the method is called, which it
+doesn't for a generic method, for a method of a generic type, and for one
+generated at run time. A hook on such a method runs its callback where the
+collector can't see the method's callers: the callback must not call game
+code that allocates, or their objects can be lost. Installing the hook logs a
+warning that says so. A type declared for a hook
+.RB ( hook_as() ,
+.BR create_as() )
+that the runtime's own signature contradicts is an error that names the
+parameter.
 .SH MODULES
 On top of
 .BR xur.std (7),

@@ -353,7 +353,8 @@ and the calls of the original can be used.
 For what a managed original's exception does, and which managed methods'
 originals a callback can call, see
 .BR xur.stub (7),
-HOOKS AND EXCEPTIONS.
+HOOKS AND EXCEPTIONS. For what a callback may do to a managed runtime's
+objects, see HOOKS AND THE GARBAGE COLLECTOR there.
 .SH TARGET METHODS
 A
 .B Target
@@ -473,15 +474,17 @@ static hook arena, so the returned caller stays valid even after the
 .B Hook
 is dropped.
 .IP
-The caller jumps straight to the code. When the hooked function is a compiled
-\&.NET or Mono method, call it from the hook's own callback only, where the
-thread is one the runtime takes for running managed code. From a thread of the
-script use the method's
+The caller jumps straight to the code. For a method CoreCLR compiled that
+can't be done safely, and this raises: take the
+.B Call
+in the callback and use
+.BR call.original() .
+When the hooked function is a Mono method, call it from the hook's own
+callback only, where the thread is one the runtime takes for running managed
+code. From a thread of the script use the method's
 .B MethodPtr
 (see
-.BR xur.std.stub.mono (7)
-and
-.BR xur.std.stub.coreclr (7)):
+.BR xur.std.stub.mono (7)):
 Mono does not wait for such a thread when it collects, and a method called
 straight from it can find its objects moved.
 .TP
@@ -492,7 +495,8 @@ A dynamic
 for the trampoline
 .RB ( arg / ret / conv / build );
 the runtime-signature counterpart of
-.BR original_fn .
+.BR original_fn ,
+which fails where that raises.
 Mirrors
 .BR native::at .
 .TP
