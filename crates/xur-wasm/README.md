@@ -1,5 +1,9 @@
 # xur-wasm
 
+[![crates.io](https://img.shields.io/crates/v/xur-wasm)](https://crates.io/crates/xur-wasm)
+[![docs.rs](https://img.shields.io/docsrs/xur-wasm)](https://docs.rs/xur-wasm)
+[![license](https://img.shields.io/crates/l/xur-wasm)](https://github.com/pigeonhands/xur/blob/master/LICENSE-MIT)
+
 Xur in the browser. A session owns an in-memory filesystem and runs
 programs against it, with xur-std built without its host-OS modules and
 these registered in their place:
