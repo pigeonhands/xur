@@ -790,6 +790,32 @@ fn main() -> str {
 }
 
 #[test]
+fn two_script_objects_are_equal_when_they_are_the_same_object() {
+    let Some(_runtime) = runtime() else { return };
+    let _guard = one_at_a_time();
+    let vm = load(
+        r#"
+fn main() -> str {
+    let text = ops("Text").call_ptr();
+    // `string.ToString()` is the string itself, held by another handle.
+    let again = ops("TextOf").call_ptr(text);
+    assert::is_true(text == again);
+    // The same characters in another object.
+    let other = ops("Text").call_ptr();
+    assert::is_true(text != other);
+    assert::is_true(mono::null() == mono::null());
+    assert::is_true(text != mono::null());
+    collect();
+    assert::is_true(text == again);
+    assert::is_true([text, other] == [again, other]);
+    "done"
+}
+"#,
+    );
+    assert_eq!(text(run_main(&vm)), "done");
+}
+
+#[test]
 fn an_exception_a_reflective_invoke_throws_is_an_error_with_its_type_and_message() {
     let Some(_runtime) = runtime() else { return };
     let _guard = one_at_a_time();

@@ -926,6 +926,41 @@ fn main() -> str {
 }
 
 #[test]
+fn two_script_objects_are_equal_when_they_are_the_same_object() {
+    let Some(_runtime) = runtime() else {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    };
+    let _guard = one_at_a_time();
+    let vm = load(&script(
+        r#"
+fn main() -> str {
+    let text = ops("Text").call_ptr();
+    // `string.ToString()` is the string itself, held by another handle.
+    let again = ops("TextOf").call_ptr(text);
+    assert::is_true(text == again);
+    assert::is_true(again == text);
+    // The same characters in another object.
+    let other = ops("Text").call_ptr();
+    assert::is_true(text != other);
+    assert::is_true(coreclr::null() == coreclr::null());
+    assert::is_true(text != coreclr::null());
+    // Wherever a collection moved it.
+    ops("Garbage").call(512);
+    ops("Compact").call();
+    assert::is_true(text == again);
+    assert::is_true([text, other] == [again, other]);
+    "done"
+}
+"#,
+    ));
+    match vm.run_fn("main").unwrap() {
+        Ok(_) => {}
+        Err(error) => panic!("{}", error.message()),
+    }
+}
+
+#[test]
 fn a_try_call_gives_the_exception_as_a_value_to_match_on() {
     let Some(_runtime) = runtime() else {
         eprintln!("skipping: .NET is not installed");

@@ -43,6 +43,14 @@ macro_rules! object_value {
             }
         }
 
+        /// Two script objects are equal when they are the same object,
+        /// whichever handles they hold it by.
+        impl PartialEq for $name {
+            fn eq(&self, other: &Self) -> bool {
+                $crate::stub::managed::object::is_same(self.0.as_ref(), other.0.as_ref())
+            }
+        }
+
         impl std::fmt::Display for $name {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 $crate::stub::managed::object::show(f, $shown, self.0.as_ref())
@@ -51,6 +59,23 @@ macro_rules! object_value {
     };
 }
 pub(crate) use object_value;
+
+/// Whether two script objects are the same object: null is only null, and
+/// two handles are compared by the runtime, wherever the object now is. A
+/// comparison the runtime can't make is of two different objects.
+pub(crate) fn is_same(first: Option<&Arc<Rooted>>, second: Option<&Arc<Rooted>>) -> bool {
+    match (first, second) {
+        (None, None) => true,
+        (Some(first), Some(second)) => {
+            Arc::ptr_eq(first, second)
+                || first
+                    .handle()
+                    .is_same_object(second.handle())
+                    .unwrap_or(false)
+        }
+        (None, Some(_)) | (Some(_), None) => false,
+    }
+}
 
 /// Writes an object as `Name(null)` or `Name(0x<address>)`, the address
 /// being where the object is right now.

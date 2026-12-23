@@ -132,6 +132,14 @@ pub(crate) struct XurUnityObject {
     _keep_alive: Option<Arc<rt::GcHandle>>,
 }
 
+/// Two script objects are equal when they are the same object. The runtime
+/// never moves an object, so its address says which it is.
+impl PartialEq for XurUnityObject {
+    fn eq(&self, other: &Self) -> bool {
+        self.address == other.address
+    }
+}
+
 impl XurUnityObject {
     /// The null object.
     pub(crate) const NULL: Self = Self {
@@ -199,5 +207,14 @@ mod tests {
         assert!(!clone.is_null());
         assert!(XurUnityObject::NULL.is_null());
         assert_eq!(XurUnityObject::NULL.to_string(), "Object(null)");
+    }
+
+    #[test]
+    fn two_object_values_are_equal_when_they_are_the_same_object() {
+        let object = XurUnityObject::at(0x1000);
+        assert!(object == XurUnityObject::at(0x1000));
+        assert!(object != XurUnityObject::at(0x2000));
+        assert!(object != XurUnityObject::NULL);
+        assert!(XurUnityObject::NULL == XurUnityObject::at(0));
     }
 }

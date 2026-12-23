@@ -543,6 +543,13 @@ frame or from another hook. The handle is freed after the last copy is
 dropped: on the engine's main thread, or by the next call a script makes
 into the runtime.
 .PP
+Two values are equal
+.RB ( == )
+when they name the same object, by whichever handles: what
+.B Object.ReferenceEquals
+gives. Two objects with the same contents are not equal, and null equals
+only null.
+.PP
 An object reaches a script already in a handle: as the result of
 .BR call_ptr() ,
 .BR deref() ,
