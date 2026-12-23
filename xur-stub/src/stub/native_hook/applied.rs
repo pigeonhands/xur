@@ -25,6 +25,9 @@ struct AppliedPatch {
     patch: Vec<u8>,
     /// What was there: the hooked code, or the patch of the hook beneath.
     original: Vec<u8>,
+    /// Keeps the managed method the hook is on from getting other code while
+    /// the hook is applied.
+    _kept: Option<hao_runtime::hook::KeptCode>,
 }
 
 /// The patches at each address, in the order they were applied.
@@ -108,6 +111,8 @@ pub(crate) unsafe fn apply(hook: &mut (impl HookKind + ?Sized)) -> hooking::Resu
         let patch = AppliedPatch {
             patch: hook.patch_bytes().into_owned(),
             original: hook.original_bytes().into_owned(),
+            // Before the lock: it can wait for a compilation to end.
+            _kept: crate::stub::managed::kept_code::keep(address),
         };
         let mut applied = xur_runtime::lock(&APPLIED);
         patches_at(&mut applied, address);

@@ -69,6 +69,10 @@ impl std::fmt::Display for CoreClrRuntime {
 #[facet(opaque)]
 struct MethodPtr {
     address: usize,
+    /// The address the script came to this one from: the method's entry
+    /// point as the runtime gave it, which leads to the code in use whenever
+    /// it is asked.
+    entry: usize,
     method: Option<&'static native_hook::metadata::ManagedMethod>,
 }
 
@@ -89,6 +93,7 @@ impl MethodPtr {
         };
         Self {
             address,
+            entry: address,
             method: Some(native_hook::metadata::intern(method)),
         }
     }
@@ -105,6 +110,10 @@ impl MethodPointer for MethodPtr {
 
     fn method(&self) -> Option<&'static native_hook::metadata::ManagedMethod> {
         self.method
+    }
+
+    fn entry(&self) -> usize {
+        self.entry
     }
 
     fn entered_from() -> native_hook::EnteredFrom {
@@ -396,8 +405,9 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
                 // The hook roots `this` from the hooked method's own thread.
                 managed::warm_try_call()?;
                 let slot: &'static CapturedObject = Box::leak(Box::default());
+                let code = managed::kept_code::code_to_hook(p.address, p.entry);
                 let mut hook = native_hook::registers::install_first_argument_observer(
-                    p.address as *mut u8,
+                    code.address as *mut u8,
                     MethodPtr::entered_from(),
                     move |this| {
                         // SAFETY: `this` was read from the hooked call's
@@ -436,6 +446,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             let r = unsafe { managed::resolve::one_stub(p.address) };
             (r != 0).then_some(MethodPtr {
                 address: r,
+                entry: p.entry,
                 method: p.method,
             })
         }
@@ -457,6 +468,7 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
             let body = unsafe { managed::resolve::body(p.address) }?;
             (body != 0).then_some(MethodPtr {
                 address: body,
+                entry: p.entry,
                 method: p.method,
             })
         }

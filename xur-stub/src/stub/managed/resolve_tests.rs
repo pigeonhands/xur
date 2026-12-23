@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hao_runtime::{Runtime, jit};
+use xur_runtime::{FromValue, XurCallback};
 
 use super::coreclr_tests::{entry, one_at_a_time, runtime, script};
 use super::resolve;
@@ -95,7 +96,7 @@ fn main() -> str {
 }
 
 #[test]
-fn a_hooked_method_the_runtime_compiles_again_resolves_to_its_new_code() {
+fn a_method_compiled_again_after_its_hook_is_gone_resolves_to_its_new_code() {
     let Some(runtime) = runtime() else {
         eprintln!("skipping: .NET is not installed");
         return;
@@ -105,15 +106,23 @@ fn a_hooked_method_the_runtime_compiles_again_resolves_to_its_new_code() {
     let first = body_of(runtime, "HookedWhileCold");
     let vm = load(&script(
         r#"
-fn main() -> str {
-    code_of("HookedWhileCold").hook_as::<fn(coreclr::ManagedObject, i32) -> i32>(|seen, x| None).unwrap();
-    "hooked"
+use std::stub::hooking;
+
+fn hook() -> hooking::Hook {
+    code_of("HookedWhileCold").hook_as::<fn(coreclr::ManagedObject, i32) -> i32>(|seen, x| None).unwrap()
+}
+
+fn main() -> fn() -> str {
+    let hook = hook();
+    || { hook.remove().unwrap(); "removed" }
 }
 "#,
     ));
-    assert_eq!(run_main_text(&vm), "hooked");
+    let remove = vm.run_fn("main").expect("no main").unwrap();
+    let remove = XurCallback::from_value(&vm.shared_handle(), &remove).unwrap();
     assert!(applied::is_hooked(first));
     assert_eq!(body_of(runtime, "HookedWhileCold"), first);
+    assert!(remove.call(&[]).is_ok());
 
     // A method called often enough is compiled again, optimized, a moment
     // after the runtime stops compiling others.

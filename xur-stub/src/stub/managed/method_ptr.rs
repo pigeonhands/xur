@@ -13,6 +13,7 @@ use xur_runtime::{
 use xur_std::native::FnSig;
 
 use super::call::Arguments;
+use super::kept_code::code_to_hook;
 use super::object::ObjectValue;
 use super::{Error, PtrVal, extract_ptr};
 use crate::stub::hooking::XurHook;
@@ -33,6 +34,12 @@ pub(crate) trait MethodPointer:
     /// The method the script resolved this pointer from by name, whose
     /// metadata gives a hook its signature.
     fn method(&self) -> Option<&'static metadata::ManagedMethod>;
+
+    /// The method's entry point as the runtime gave it, where this pointer
+    /// may be of the code behind it.
+    fn entry(&self) -> usize {
+        self.ptr()
+    }
 
     /// How a hook on a method of this frontend's runtime is entered.
     fn entered_from() -> EnteredFrom;
@@ -97,15 +104,16 @@ fn hook_as<P: MethodPointer>(
         return Err(Error::NullPointer);
     }
     super::warm_try_call()?;
+    let code = code_to_hook(pointer.ptr(), pointer.entry());
     native_hook::declared::hook_method(
-        pointer.ptr() as *mut u8,
+        code.address as *mut u8,
         callback,
         mode,
         &signature,
         P::entered_from(),
         pointer.method(),
     )
-    .map(XurHook::of_function)
+    .map(|hook| XurHook::of_method(hook, pointer.entry()))
     .map_err(|why| Error::Clr(format!("hook failed: {why}")))
 }
 
@@ -150,8 +158,9 @@ fn try_install_hook<P: MethodPointer>(
     // through handles, from the hooked method's own thread.
     super::warm_try_call().map_err(|error| failed(error.to_string()))?;
 
+    let code = code_to_hook(pointer.ptr(), pointer.entry());
     match metadata::hook(
-        pointer.ptr(),
+        code.address,
         pointer.method(),
         &callback,
         mode,
@@ -160,7 +169,7 @@ fn try_install_hook<P: MethodPointer>(
     .map_err(|failure| failed(failure.to_string()))?
     {
         metadata::FromMetadata::Hooked(hook) => {
-            return into_value(cx, XurHook::of_function(*hook));
+            return into_value(cx, XurHook::of_method(*hook, pointer.entry()));
         }
         metadata::FromMetadata::NoSignature => {}
     }
@@ -170,9 +179,9 @@ fn try_install_hook<P: MethodPointer>(
         .map_err(failed)?
         .returning_as_a_method(None)
         .entered_from(P::entered_from());
-    let hook = native_hook::declared::apply(pointer.ptr() as *mut u8, hook)
+    let hook = native_hook::declared::apply(code.address as *mut u8, hook)
         .map_err(|failure| failed(failure.to_string()))?;
-    into_value(cx, XurHook::of_function(hook))
+    into_value(cx, XurHook::of_method(hook, pointer.entry()))
 }
 
 /// [`call_method`] for a method whose last argument is a float, which `call`

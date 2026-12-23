@@ -3,9 +3,9 @@
 //!
 //! A hooked method's code starts with the hook's jump, which reads as one
 //! more stub: followed, it leads into the hook. So following ends at an
-//! address a script hooked, which is the method's code. (Once the runtime
-//! has compiled the method again, its stubs lead to the new code, and don't
-//! come past the hooked one.)
+//! address a script hooked, which is the method's code: the runtime is kept
+//! from replacing it while the hook is there (see
+//! [`kept_code`](super::kept_code)).
 
 use hao_runtime::jit;
 

@@ -11,6 +11,7 @@
 mod by_ref_result;
 pub(crate) mod call;
 pub(crate) mod hooked_original;
+pub(crate) mod kept_code;
 pub(crate) mod method_ptr;
 pub(crate) mod object;
 #[cfg(all(feature = "hao-runtime", target_arch = "x86_64"))]

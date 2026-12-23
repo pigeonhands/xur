@@ -419,6 +419,14 @@ run a xur function let that call through. One whose detour is an address runs
 a second time.
 .PP
 A slot hook is on the slot, not on the function the slot holds.
+.PP
+A hook made on the address of a CoreCLR method's compiled code keeps .NET
+from replacing that code, from when it is made until it is removed. Put back
+after that it can be on code nothing calls any more, which it can't tell: look
+the method up again and make a new hook. See
+.B hook()
+in
+.BR xur.std.stub.coreclr (7).
 .SH HOOK METHODS
 These return a
 .B Result

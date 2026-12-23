@@ -281,8 +281,7 @@ method's current native body. Hook this to get the real code rather than
 the Tier0 call counter.
 .IP
 It never leads into a hook of the script's own: for a hooked method it gives
-the hooked code, until the runtime compiles the method again and its stubs
-lead to the new code, which is not hooked. Where a slot hook replaced the
+the hooked code. Where a slot hook replaced the
 pointer a stub jumps through, it gives the method's code all the same.
 .TP
 .B patch_precode_target(new_target: MethodPtr) -> Result<(), Error>
@@ -297,7 +296,8 @@ Install a lightweight hook that keeps the first argument (the
 object) of every call, in a handle, then runs the original.
 Use this to capture object references from methods you cannot call
 yourself, such as singleton accessors the game calls. The hook stays for
-good. The method can still be hooked, and a hook made after it can be removed;
+good, and the method keeps its code as under
+.BR hook() . The method can still be hooked, and a hook made after it can be removed;
 one that was applied before it is beneath it and can't be removed any more.
 .TP
 .B hook(callback: fn(..) -> Option<i64>) -> Hook
@@ -308,9 +308,7 @@ of
 .B remove()
 takes the hook off the method and
 .B apply()
-puts it back, and a handle that is dropped leaves the hook on. (On CoreCLR
-the hook is on the code the pointer names: a method the runtime compiles
-again gets new code, which a new hook has to be made on.) A hook that can't
+puts it back, and a handle that is dropped leaves the hook on. A hook that can't
 be installed raises, and is also logged with its method: a raise that ends a
 thread of the script's is shown nowhere else. The callback's declared parameters are
 marshalled from the call's arguments by their Xur types: an
@@ -363,6 +361,28 @@ the method runs after the hook is off the stack. A callback that returns
 of a float or a struct for such a method declares its return type as
 .BR Option<R> ;
 with none declared, the return value is taken to be an integer.
+.TP
+.B Methods .NET compiles again
+.NET compiles a method that is called often a second time, optimized, and its
+callers then run the new code. A method with a hook on its compiled code keeps
+that code until the last hook on it is removed, so a hook goes on seeing every
+call; meanwhile the method runs as slowly as it was first compiled. The hook
+goes on the code in use, also where that is newer than what
+.B resolve_jit_body()
+gave, and
+.B target()
+says where it is. A hook removed and put back with
+.B apply()
+fails with
+.B HookError::ApplyFailed
+if the method was compiled again in between: make a new one. All of this needs
+the method's compiled code, from
+.BR resolve_jit_body() ;
+the pointer
+.B method()
+gives can be to a stub that callers go past. It works on .NET 8 to 10; on
+another version, or where it fails, the log says the hook can stop seeing
+calls.
 .TP
 .B Signature from metadata
 A method resolved by name

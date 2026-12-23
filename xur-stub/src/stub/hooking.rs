@@ -41,6 +41,8 @@ use xur_runtime::marshal::Raise;
 use xur_runtime::{OneOf, OptionalArg, Registry, RuntimeError, XurCallback, one_of};
 use xur_std::native::{Builder, FnSig, Func, builder_at_addr, func_at_addr};
 
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+use super::managed::kept_code;
 use super::native_hook;
 use super::native_hook::applied;
 use super::native_hook::declared::{DeclaredHook, InstalledHook, Mode};
@@ -66,19 +68,59 @@ impl std::fmt::Display for XurSkip {
 /// Like a plain hook, an applied function hook keeps running after the
 /// script drops its `Hook` value. The hook's code and its detour stay
 /// allocated then, applied or not: a call may still be running them.
-struct HeldHook(Box<dyn HookKind>);
+struct HeldHook {
+    hook: Box<dyn HookKind>,
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    managed: ManagedTarget,
+}
+
+/// What a hook knows of the managed method it may be on.
+#[cfg(any(feature = "hao-runtime", feature = "mono"))]
+struct ManagedTarget {
+    /// The method's entry point, for a hook made through a method pointer.
+    entry: Option<usize>,
+    /// Keeps the method's code in use from the hook's making until it is
+    /// first applied, from when on an applied hook keeps it by itself.
+    until_applied: Option<hao_runtime::hook::KeptCode>,
+}
 
 impl HeldHook {
     fn apply(&mut self) -> Result<(), HookError> {
+        #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+        if !self.hook.is_applied() {
+            let target = self.hook.target().as_ptr() as usize;
+            let kept = kept_code::keep(target);
+            // Looked up after that: from there on it stays.
+            let in_use = match (&kept, self.managed.entry) {
+                (Some(_), Some(entry)) => kept_code::code_in_use(entry),
+                (Some(_) | None, _) => None,
+            };
+            if in_use.is_some_and(|code| code != target) {
+                return Err(HookError::ApplyFailed(
+                    "the method was compiled again while the hook was off it: make a new hook"
+                        .to_owned(),
+                ));
+            }
+            self.managed.until_applied = kept;
+        }
+        let result = self.apply_as_it_is();
+        #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+        if result.is_ok() {
+            self.managed.until_applied = None;
+        }
+        result
+    }
+
+    fn apply_as_it_is(&mut self) -> Result<(), HookError> {
         // SAFETY: the script vouched for the target and the detour when it
         // made the hook.
-        unsafe { applied::apply(&mut *self.0) }
+        unsafe { applied::apply(&mut *self.hook) }
             .map_err(|error| HookError::ApplyFailed(error.to_string()))
     }
 
     fn remove(&mut self) -> hooking::Result<()> {
         // SAFETY: as for `apply`.
-        unsafe { applied::remove(&mut *self.0) }
+        unsafe { applied::remove(&mut *self.hook) }
     }
 }
 
@@ -110,7 +152,29 @@ impl std::fmt::Display for XurHookGuard {
 impl XurHook {
     /// The script's handle to `hook`.
     fn new(hook: Box<dyn HookKind>) -> Self {
-        Self(std::sync::Arc::new(Mutex::new(HeldHook(hook))))
+        #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+        let managed = ManagedTarget {
+            entry: None,
+            until_applied: kept_code::keep(hook.target().as_ptr() as usize),
+        };
+        Self(std::sync::Arc::new(Mutex::new(HeldHook {
+            hook,
+            #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+            managed,
+        })))
+    }
+
+    /// The script's handle to an applied hook that runs a xur function, on
+    /// the code of the managed method with the entry point `entry`.
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    pub(crate) fn of_method(hook: InstalledHook, entry: usize) -> Self {
+        Self(std::sync::Arc::new(Mutex::new(HeldHook {
+            hook: hook.into_kind(),
+            managed: ManagedTarget {
+                entry: Some(entry),
+                until_applied: None,
+            },
+        })))
     }
 
     /// The script's handle to a hook that runs a xur function.
@@ -358,32 +422,32 @@ pub(crate) fn register(registry: &Registry) {
 
         ty.method("original", |h: &XurHook| -> Result<usize, HookError> {
             let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-            let original = guard.0.original_function().as_ptr() as usize;
+            let original = guard.hook.original_function().as_ptr() as usize;
             native_hook::warn_if_managed_original(original);
             Ok(original)
         });
 
         ty.method("target", |h: &XurHook| -> Result<usize, HookError> {
             let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-            Ok(guard.0.target().as_ptr() as usize)
+            Ok(guard.hook.target().as_ptr() as usize)
         });
 
         ty.method("is_applied", |h: &XurHook| -> Result<bool, HookError> {
             let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-            Ok(guard.0.is_applied())
+            Ok(guard.hook.is_applied())
         });
 
         // How many bytes of the target's code applying the hook overwrites.
         ty.method("patch_len", |h: &XurHook| -> Result<usize, HookError> {
             let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-            Ok(guard.0.patch_len())
+            Ok(guard.hook.patch_len())
         });
 
         // What applying the hook writes over the target (the jump), or
         // into the slot (the pointer).
         ty.method("patch_bytes", |h: &XurHook| -> Result<Vec<u8>, HookError> {
             let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-            Ok(guard.0.patch_bytes().into_owned())
+            Ok(guard.hook.patch_bytes().into_owned())
         });
 
         // What removing the hook writes back: the target's own bytes, or
@@ -392,7 +456,7 @@ pub(crate) fn register(registry: &Registry) {
             "original_bytes",
             |h: &XurHook| -> Result<Vec<u8>, HookError> {
                 let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-                Ok(guard.0.original_bytes().into_owned())
+                Ok(guard.hook.original_bytes().into_owned())
             },
         );
 
@@ -403,7 +467,7 @@ pub(crate) fn register(registry: &Registry) {
             "trampoline",
             |h: &XurHook| -> Result<Option<usize>, HookError> {
                 let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-                Ok(guard.0.trampoline().map(|code| code.as_ptr() as usize))
+                Ok(guard.hook.trampoline().map(|code| code.as_ptr() as usize))
             },
         );
 
@@ -412,7 +476,7 @@ pub(crate) fn register(registry: &Registry) {
         // managed original throws needs to reach its caller.
         ty.method("is_frameless", |h: &XurHook| -> Result<bool, HookError> {
             let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-            Ok(guard.0.is_frameless())
+            Ok(guard.hook.is_frameless())
         });
 
         // `guard()`: apply the hook, and remove it when the guard goes away.
@@ -432,7 +496,7 @@ pub(crate) fn register(registry: &Registry) {
             &["signature"],
             |h: &XurHook, sig: FnSig| -> Raise<Func> {
                 let addr = match h.0.lock() {
-                    Ok(g) => g.0.original_function().as_ptr() as usize,
+                    Ok(g) => g.hook.original_function().as_ptr() as usize,
                     Err(_) => return Raise(Err(RuntimeError::new("hook lock poisoned"))),
                 };
                 native_hook::warn_if_managed_original(addr);
@@ -444,7 +508,7 @@ pub(crate) fn register(registry: &Registry) {
             |h: &XurHook| -> Result<Builder, HookError> {
                 let addr = {
                     let guard = h.0.lock().map_err(|_| HookError::LockPoisoned)?;
-                    guard.0.original_function().as_ptr() as usize
+                    guard.hook.original_function().as_ptr() as usize
                 };
                 Ok(builder_at_addr(addr))
             },
