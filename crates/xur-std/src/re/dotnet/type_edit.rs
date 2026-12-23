@@ -17,7 +17,7 @@
 use std::collections::HashSet;
 
 use facet::Facet;
-use hao::dotnet::entries::{Event, Property};
+use hao::dotnet::entries::{Event, MemberAccessibility, Property};
 use hao::dotnet::signature::PropertySig;
 use hao::prelude::*;
 use xur_runtime::registry::ModuleBuilder;
@@ -27,41 +27,6 @@ use super::types::{
     DotnetEvent, DotnetField, DotnetMethodEntry, DotnetModule, DotnetProperty, DotnetToken,
     DotnetTypeDef, DotnetTypeRef, DotnetTypeSig,
 };
-
-/// The declared accessibility of a method or field.
-#[derive(Facet, Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
-pub enum MemberAccessibility {
-    /// Not referenceable by name; reached only through its definition token.
-    CompilerControlled,
-    /// `private`: the declaring type and the types nested in it.
-    Private,
-    /// `private protected`: derived types of this assembly.
-    FamilyAndAssembly,
-    /// `internal`: this assembly.
-    Assembly,
-    /// `protected`: derived types.
-    Family,
-    /// `protected internal`: derived types, and this assembly.
-    FamilyOrAssembly,
-    /// `public`.
-    Public,
-}
-
-impl From<hao::dotnet::entries::MemberAccessibility> for MemberAccessibility {
-    fn from(accessibility: hao::dotnet::entries::MemberAccessibility) -> Self {
-        use hao::dotnet::entries::MemberAccessibility as Declared;
-        match accessibility {
-            Declared::CompilerControlled => MemberAccessibility::CompilerControlled,
-            Declared::Private => MemberAccessibility::Private,
-            Declared::FamilyAndAssembly => MemberAccessibility::FamilyAndAssembly,
-            Declared::Assembly => MemberAccessibility::Assembly,
-            Declared::Family => MemberAccessibility::Family,
-            Declared::FamilyOrAssembly => MemberAccessibility::FamilyOrAssembly,
-            Declared::Public => MemberAccessibility::Public,
-        }
-    }
-}
 
 /// One base type of a type, from `TypeDefEntry.base_types`.
 #[derive(Facet, Clone)]
@@ -92,7 +57,6 @@ fn retain_types(module: &DotnetModule, keep: &KeepType) -> RunResult<i64> {
 }
 
 pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
-    dotnet.ty::<MemberAccessibility>();
     dotnet.ty::<BaseType>();
 
     // A property `name` of type `ty` with the given accessors, to add with
@@ -189,7 +153,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
         .ty_existing::<DotnetMethodEntry>()
         .method(
             "accessibility",
-            |m: &DotnetMethodEntry| -> MemberAccessibility { m.0.get().accessibility().into() },
+            |m: &DotnetMethodEntry| -> MemberAccessibility { m.0.get().accessibility() },
         )
         // Whether code in `referencing_type`, a type of the same assembly,
         // may call or otherwise reference this method.
@@ -204,7 +168,7 @@ pub(super) fn register(dotnet: &mut ModuleBuilder<'_>) {
     dotnet
         .ty_existing::<DotnetField>()
         .method("accessibility", |f: &DotnetField| -> MemberAccessibility {
-            f.0.get().accessibility().into()
+            f.0.get().accessibility()
         })
         .named_method(
             "is_accessible_from",

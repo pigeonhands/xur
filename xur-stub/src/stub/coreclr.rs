@@ -444,9 +444,11 @@ fn register_method_ptr(m: &mut ModuleBuilder<'_>) {
         #[cfg(target_arch = "x86_64")]
         {
             // SAFETY: as for `resolve_jit`.
-            let r = unsafe { hao_runtime::jit::resolve_jit_body(p.address) };
-            (r != 0).then_some(MethodPtr {
-                address: r,
+            // Every stub on the way is followed; `None` when the chain of
+            // stubs does not end in code.
+            let body = unsafe { hao_runtime::jit::resolve_jit_body(p.address) }.ok()?;
+            (body != 0).then_some(MethodPtr {
+                address: body,
                 method: p.method,
             })
         }
