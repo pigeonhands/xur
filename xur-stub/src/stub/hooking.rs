@@ -146,7 +146,7 @@ impl std::ops::DerefMut for HeldHook {
 /// the last one is dropped is [`HeldHook`]'s.
 #[derive(Facet, Clone)]
 #[facet(opaque)]
-struct XurHook(std::sync::Arc<Mutex<HeldHook>>);
+pub(crate) struct XurHook(std::sync::Arc<Mutex<HeldHook>>);
 
 /// A script's `HookGuard`: the hook it guards, applied, and removed when the
 /// last handle to the guard is dropped (unless removed or unguarded first).
@@ -164,6 +164,12 @@ impl std::fmt::Display for XurHookGuard {
 }
 
 impl XurHook {
+    /// The script's handle to a hook that runs a xur function.
+    #[cfg(any(feature = "hao-runtime", feature = "mono"))]
+    pub(crate) fn of_function(hook: InstalledHook) -> Self {
+        Self(std::sync::Arc::new(Mutex::new(HeldHook::Function(hook))))
+    }
+
     /// Applies the hook and guards it.
     fn guard(&self) -> Result<XurHookGuard, HookError> {
         // The guard holds its own handle, applying and removing through it.
@@ -296,7 +302,12 @@ fn name_symbol(name: &str, error: HookError) -> HookError {
 }
 
 pub(crate) fn register(registry: &Registry) {
-    registry.lazy_module("std::stub::hooking", |m| {
+    // Registered at once, not when a script first looks inside the module:
+    // a method pointer's hooks give this module's `Hook` to scripts that
+    // never name the module, and a type nobody registered has no methods.
+    let mut module = registry.module("std::stub::hooking");
+    let m = &mut module;
+    {
         m.ty_named::<XurSkip>("Skip");
         m.ty::<HookError>();
 
@@ -528,7 +539,7 @@ pub(crate) fn register(registry: &Registry) {
             }
             g.hook.clone()
         });
-    });
+    }
 }
 
 #[cfg(test)]

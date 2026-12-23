@@ -214,6 +214,23 @@ const KINDS: &[Kind] = &[
         "hooking::create_as::<fn(coreclr::ManagedObject, i32) -> i32>(code.address(), |o, x| None)\
          .unwrap().apply().unwrap();",
     ),
+    // A method hook's handle takes the hook off the method, and puts it
+    // back: while it is off, calls give what the method gives.
+    resuming(
+        "method_hook_removed",
+        "let hook = code.hook(|o: coreclr::ManagedObject, x: i32| Some(1000)); \
+         if ops(\"CallThrows\").call(5) != 1000 { std::panic(\"the hook was not applied\"); } \
+         hook.remove().unwrap();",
+    ),
+    resuming(
+        "declared_hook_removed_and_applied_again",
+        "let hook = code.hook_as::<fn(coreclr::ManagedObject, i32) -> i32>(|o, x| Some(1000)).unwrap(); \
+         hook.remove().unwrap(); \
+         if ops(\"CallThrows\").call(5) != 6 { std::panic(\"the hook was not removed\"); } \
+         hook.apply().unwrap(); \
+         if ops(\"CallThrows\").call(5) != 1000 { std::panic(\"the hook was not applied again\"); } \
+         hook.remove().unwrap();",
+    ),
     Kind {
         name: "create_calls_the_original",
         stack_arguments: false,

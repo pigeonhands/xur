@@ -5,6 +5,7 @@
 use std::marker::PhantomData;
 
 use facet::Facet;
+use xur_runtime::convert::into_value;
 use xur_runtime::registry::{Context, RawSig, TypeBuilder};
 use xur_runtime::{
     ConvertCx, FromValue, Raise, Rest, RunResult, RuntimeError, TypeDesc, Value, XurCallback,
@@ -14,6 +15,7 @@ use xur_std::native::FnSig;
 use super::call::Arguments;
 use super::object::ObjectValue;
 use super::{Error, PtrVal, extract_ptr};
+use crate::stub::hooking::XurHook;
 use crate::stub::native_hook::{
     self, EnteredFrom,
     declared::{DeclaredHook, Mode},
@@ -83,31 +85,33 @@ fn call_method<P: MethodPointer, R>(
     }))
 }
 
-/// Hooks the method at `pointer` with its declared `signature`, for good.
+/// Hooks the method at `pointer` with its declared `signature`, and applies
+/// the hook.
 fn hook_as<P: MethodPointer>(
     pointer: &P,
     signature: FnSig,
     callback: XurCallback,
     mode: Mode,
-) -> Result<(), Error> {
+) -> Result<XurHook, Error> {
     if pointer.ptr() == 0 {
         return Err(Error::NullPointer);
     }
     super::warm_try_call()?;
-    native_hook::declared::hook_method_for_good(
+    native_hook::declared::hook_method(
         pointer.ptr() as *mut u8,
         callback,
         mode,
         &signature,
         P::entered_from(),
     )
+    .map(XurHook::of_function)
     .map_err(|e| Error::Clr(format!("hook failed: {e}")))
 }
 
-/// Installs a native hook, for good, on the method pointer in `args[0]`,
+/// Installs and applies a native hook on the method pointer in `args[0]`,
 /// running the callback in `args[1]` as `mode` says: with the method's
 /// signature from metadata when it has one, and the one the callback's own
-/// types describe otherwise.
+/// types describe otherwise. Gives the script's handle to the hook.
 fn install_hook<P: MethodPointer>(
     cx: &mut dyn Context,
     args: &[Value],
@@ -123,7 +127,7 @@ fn install_hook<P: MethodPointer>(
     // through handles, from the hooked method's own thread.
     super::warm_try_call().map_err(|error| failed(error.to_string()))?;
 
-    match metadata::hook_for_good(
+    match metadata::hook(
         pointer.ptr(),
         pointer.method(),
         &callback,
@@ -132,7 +136,9 @@ fn install_hook<P: MethodPointer>(
     )
     .map_err(failed)?
     {
-        metadata::FromMetadata::Hooked => return Ok(Value::Unit),
+        metadata::FromMetadata::Hooked(hook) => {
+            return into_value(cx, XurHook::of_function(*hook));
+        }
         metadata::FromMetadata::NoSignature => {}
     }
     // No metadata to read the signature from: the callback's own types
@@ -140,8 +146,8 @@ fn install_hook<P: MethodPointer>(
     let hook = DeclaredHook::from_callback(callback, mode)
         .map_err(failed)?
         .entered_from(P::entered_from());
-    native_hook::declared::apply_for_good(pointer.ptr() as *mut u8, hook).map_err(failed)?;
-    Ok(Value::Unit)
+    let hook = native_hook::declared::apply(pointer.ptr() as *mut u8, hook).map_err(failed)?;
+    into_value(cx, XurHook::of_function(hook))
 }
 
 /// [`call_method`] for a method whose last argument is a float, which `call`
@@ -244,12 +250,17 @@ pub(crate) fn register_method_ptr<P: MethodPointer>(ty: &mut TypeBuilder<'_, P>)
     )
     // Overrides the method's RETURN value: the callback returns `Some(v)` to
     // force the result (and skip the body) or `None` to run it unchanged.
+    // Like the other hooks here it is applied at once and gives the hook's
+    // handle, a `std::stub::hooking` `Hook`: `remove()` takes the hook off
+    // the method and `apply()` puts it back; dropped, the hook stays.
     .raw_method_sig(
         "hook",
-        RawSig::new().param(
-            "callback",
-            TypeDesc::callback(TypeDesc::option(TypeDesc::of::<i64>())),
-        ),
+        RawSig::new()
+            .param(
+                "callback",
+                TypeDesc::callback(TypeDesc::option(TypeDesc::of::<i64>())),
+            )
+            .returns(TypeDesc::of::<XurHook>()),
         |cx, args| install_hook::<P>(cx, args, Mode::Detour),
     )
     // Argument-rewriting hook. The callback receives the arguments and
@@ -259,7 +270,9 @@ pub(crate) fn register_method_ptr<P: MethodPointer>(ty: &mut TypeBuilder<'_, P>)
     // so the method still returns a valid result.
     .raw_method_sig(
         "hook_args",
-        RawSig::new().param("callback", TypeDesc::callback(TypeDesc::ARGS)),
+        RawSig::new()
+            .param("callback", TypeDesc::callback(TypeDesc::ARGS))
+            .returns(TypeDesc::of::<XurHook>()),
         |cx, args| install_hook::<P>(cx, args, Mode::RewriteArgs),
     )
     // Hooks with the method's signature declared as a turbofish,
@@ -269,14 +282,14 @@ pub(crate) fn register_method_ptr<P: MethodPointer>(ty: &mut TypeBuilder<'_, P>)
     .named_method(
         "hook_as",
         &["callback", "signature"],
-        |pointer: &P, callback: XurCallback, signature: FnSig| -> Result<(), Error> {
+        |pointer: &P, callback: XurCallback, signature: FnSig| -> Result<XurHook, Error> {
             hook_as(pointer, signature, callback, Mode::Detour)
         },
     )
     .named_method(
         "hook_args_as",
         &["callback", "signature"],
-        |pointer: &P, callback: XurCallback, signature: FnSig| -> Result<(), Error> {
+        |pointer: &P, callback: XurCallback, signature: FnSig| -> Result<XurHook, Error> {
             hook_as(pointer, signature, callback, Mode::RewriteArgs)
         },
     )

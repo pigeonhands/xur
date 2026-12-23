@@ -291,8 +291,17 @@ False for a null pointer. Mono compiles on resolution, so this is normally
 true after
 .BR method() .
 .TP
-.B hook(callback: fn(..) -> Option<i64>) -> ()
-Hook the method. The callback's declared parameters are marshalled from the
+.B hook(callback: fn(..) -> Option<i64>) -> Hook
+Hook the method, and apply the hook. The result is the hook's handle, a
+.B Hook
+of
+.BR xur.std.stub.hooking (7):
+.B remove()
+takes the hook off the method and
+.B apply()
+puts it back, and a handle that is dropped leaves the hook on. (On CoreCLR
+the hook is on the code the pointer names: a method the runtime compiles
+again gets new code, which a new hook has to be made on.) The callback's declared parameters are marshalled from the
 call's arguments by their Xur types (an
 .B f32
 or
@@ -362,7 +371,7 @@ hooking fails. A method whose metadata can't be read (its assembly isn't
 found, it has overloads with its parameter count, or the runtime chooses its
 layout) is hooked through the registers as described above.
 .TP
-.B hook_args(callback: fn(..) -> (..)) -> ()
+.B hook_args(callback: fn(..) -> (..)) -> Hook
 Like
 .BR hook() ,
 but the callback returns the (possibly modified) arguments \(em a tuple with
@@ -370,7 +379,7 @@ one entry per parameter \(em which are written back before the original runs.
 Use this to rewrite a call's arguments (e.g. zero a damage amount) while
 letting the method run and return a valid result.
 .TP
-.B hook_as::<fn(A, ..) -> R>(callback: fn(A, ..) -> Option<R>) -> Result<(), Error>
+.B hook_as::<fn(A, ..) -> R>(callback: fn(A, ..) -> Option<R>) -> Result<Hook, Error>
 Like
 .BR hook() ,
 with the method's native signature declared as the turbofish (for an
@@ -391,7 +400,7 @@ A
 whose callback declares such a parameter fails, naming
 .BR hook_as .
 .TP
-.B hook_args_as::<fn(A, ..) -> R>(callback: fn(A, ..) -> (A, ..)) -> Result<(), Error>
+.B hook_args_as::<fn(A, ..) -> R>(callback: fn(A, ..) -> (A, ..)) -> Result<Hook, Error>
 Like
 .BR hook_args() ,
 with a declared signature, as for

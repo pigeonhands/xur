@@ -43,6 +43,9 @@
 //                                 a negative length: its last argument is
 //                                 on the stack
 //   11_call_object_kept           skipped: a CoreCLR hook has no call object
+//   12_method_hook_removed        ScoreUtility.GetScoreForBossesSlain(int):
+//                                 a method hook's handle takes the hook
+//                                 off, and puts it back
 //
 // If a 10_throw case ends the game, set HOOK_CHECK_NO_THROW=1 beside
 // XUR_STUB_PATH and run again: the other cases then report.
@@ -176,6 +179,28 @@ fn score_for_bosses(rt: coreclr::Runtime, checks: report::Checks) -> Result<str>
     overriding.set(false);
     let restored = score.call(3);
     Ok(first([expect(overridden, 424242), expect(restored, before)]))
+}
+
+// 12: the handle a method hook gives. Removed, the hook is off the method;
+// applied again, it is back.
+fn method_hook_removed(rt: coreclr::Runtime) -> Result<str> {
+    let score = rt.method(assembly(), score_utility(), "GetScoreForBossesSlain")?;
+    let before = score.call(2);
+    let hook = compiled(score, "ScoreUtility.GetScoreForBossesSlain")?
+        .hook_as::<fn(i32) -> i32>(|bosses| Some(515151))?;
+    let hooked = score.call(2);
+    hook.remove()?;
+    let removed = score.call(2);
+    hook.apply()?;
+    let applied_again = score.call(2);
+    hook.remove()?;
+    Ok(first([
+        expect(hooked, 515151),
+        expect(removed, before),
+        expect(applied_again, 515151),
+        expect(hook.is_applied()?, false),
+        expect(score.call(2), before),
+    ]))
 }
 
 // 05: a System.Decimal by value, in two registers, through a hook that reads
@@ -420,6 +445,7 @@ fn stub_main() {
     checks.wait("10_throw_through_declared_hook", by_itself);
     checks.wait("10_throw_through_stack_hook", by_itself);
     checks.wait("11_call_object_kept", by_itself);
+    checks.wait("12_method_hook_removed", by_itself);
     checks.skip("11_call_object_kept", "a CoreCLR hook has no call object to keep");
 
     let rt = match godot::init(9) {
@@ -446,6 +472,9 @@ fn stub_main() {
 
     checks.run_case("01_instance_int_passthrough", 20, || instance_int_passthrough(rt));
     checks.run_case("03_object_kept_past_hook", 30, || object_kept_past_hook(rt));
+    // Before the case that hooks the same method for good: this one leaves
+    // the method as it found it.
+    checks.run_case("12_method_hook_removed", 20, || method_hook_removed(rt));
     checks.run_case("04_return_override_restored", 20, || score_for_bosses(rt, checks));
     checks.fail("08_static_method", "its case did not get as far as the passthrough");
     checks.run_case("05_struct_by_value", 20, || struct_by_value(rt));

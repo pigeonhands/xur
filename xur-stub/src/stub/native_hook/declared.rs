@@ -620,7 +620,7 @@ pub(crate) enum InstalledHook {
 impl InstalledHook {
     /// Gives the hook up for good: applied, it keeps running its detour for
     /// the rest of the process.
-    #[cfg(any(feature = "hao-runtime", feature = "mono", feature = "il2cpp-runtime"))]
+    #[cfg(feature = "il2cpp-runtime")]
     pub(crate) fn leak(self) {
         match self {
             InstalledHook::Native(hook) => hook.leak(),
@@ -771,18 +771,18 @@ pub(crate) fn install(
     .map_err(|e| e.to_string())
 }
 
-/// Installs and applies, for good, a hook on the managed method at
-/// `method`, of the signature `signature` in the host's convention: what a
-/// method pointer's `hook_as` and `hook_args_as` do. `entered_from` is the
-/// kind of code the method is.
+/// Installs and applies a hook on the managed method at `method`, of the
+/// signature `signature` in the host's convention: what a method pointer's
+/// `hook_as` and `hook_args_as` do. `entered_from` is the kind of code the
+/// method is.
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-pub(crate) fn hook_method_for_good(
+pub(crate) fn hook_method(
     method: *mut u8,
     callback: XurCallback,
     mode: Mode,
     signature: &xur_std::native::FnSig,
     entered_from: EnteredFrom,
-) -> Result<(), String> {
+) -> Result<InstalledHook, String> {
     let hook = DeclaredHook::new(
         callback,
         mode,
@@ -791,19 +791,18 @@ pub(crate) fn hook_method_for_good(
         CallConv::default(),
     )?
     .entered_from(entered_from);
-    apply_for_good(method, hook)
+    apply(method, hook)
 }
 
-/// Installs `hook` at `method` and applies it, for good: the hook and its
-/// detour are leaked.
+/// Installs `hook` at `method` and applies it. The hook stays applied, and
+/// its code allocated, when the returned handle is dropped.
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
-pub(crate) fn apply_for_good(method: *mut u8, hook: DeclaredHook) -> Result<(), String> {
+pub(crate) fn apply(method: *mut u8, hook: DeclaredHook) -> Result<InstalledHook, String> {
     let mut hook = install(DeclaredTarget::Address(method), hook)?;
     // SAFETY: the hook's signature is the method's: declared, from its
     // metadata, or the callback's own, which the script vouches for.
     unsafe { hook.apply_hook() }.map_err(|e| format!("apply hook failed: {e}"))?;
-    hook.leak();
-    Ok(())
+    Ok(hook)
 }
 
 #[cfg(test)]
