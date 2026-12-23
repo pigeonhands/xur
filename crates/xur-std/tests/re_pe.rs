@@ -364,6 +364,9 @@ fn main() -> Result<()> {
     io::println("{} {}", ImageFileMachine::Amd64.is_64_bit(), ImageFileMachine::I386.is_64_bit());
     io::println("{} {}", ImageFileMachine::Amd64.to_u16(), ImageFileMachine::from_u16(0x14c));
     io::println("{} {}", ImageFileMachine::from_elf(re::elf::ElfMachine::AArch64), ImageFileMachine::from_elf(re::elf::ElfMachine::RiscV));
+    io::println("{} {} {}", pe::BaseRelocationType::from_u8(10)?, pe::BaseRelocationType::from_u8(10)?.to_u8(), pe::BaseRelocationType::from_u8(200).is_err());
+    io::println("{} {}", pe::CertificateType::from_u16(2), pe::CertificateType::from_u16(2).to_u16());
+    io::println("{} {}", pe::CertificateRevision::from_u16(0x200), pe::CertificateRevision::from_u16(0x200).to_u16());
     Ok(())
 }"#,
     );
@@ -375,6 +378,8 @@ fn main() -> Result<()> {
          false true\n3 ExportTarget::Forwarder(\"real.other\")\n\
          ExportLocation::Forwarder(\"real.start\")\n\
          true false\n34404 ImageFileMachine::I386\n\
-         Some(ImageFileMachine::Arm64) None\n"
+         Some(ImageFileMachine::Arm64) None\n\
+         BaseRelocationType::Dir64 10 true\n\
+         CertificateType::PkcsSignedData 2\nCertificateRevision::Revision2_0 512\n"
     );
 }

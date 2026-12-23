@@ -588,6 +588,22 @@ An
 .B ImageFileMachine
 as the number in the COFF header, and back.
 .TP
+.B to_u8() -> u8
+.TQ
+.B BaseRelocationType::from_u8(value: u8) -> Result<BaseRelocationType, str>
+A
+.B BaseRelocationType
+as the number in a relocation entry, and back;
+.B Err
+for a number that names no type.
+.TP
+.B CertificateType::from_u16(value: u16) -> CertificateType
+.TQ
+.B CertificateRevision::from_u16(value: u16) -> CertificateRevision
+A certificate's type and revision from the numbers in its header; each has
+.B to_u16()
+as well.
+.TP
 .B ImageFileMachine::from_elf(machine: ElfMachine) -> Option<ImageFileMachine>
 The PE machine for an ELF machine, if there is one.
 .SH EXAMPLES

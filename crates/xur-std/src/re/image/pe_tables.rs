@@ -8,6 +8,8 @@ use pewter::elf::ElfMachine;
 use pewter::pe::coff::ImageFileMachine;
 use pewter::pe::file::definition::pe_checksum;
 use pewter::pe::sections::SectionTableRow;
+use pewter::pe::sections::base_relocation::BaseRelocationType;
+use pewter::pe::sections::certificate::{CertificateRevision, CertificateType};
 use pewter::pe::sections::debug::{CodeViewPdb70, DebugEntry, DebugType};
 use pewter::pe::sections::load_config::LoadConfig;
 use pewter::pe::sections::pdata::X64ExceptionHandlerTable;
@@ -180,6 +182,21 @@ pub(super) fn register_type_methods(pe: &mut ModuleBuilder<'_>) {
     pe.ty_existing::<DebugType>()
         .named_function("from_u32", &["value"], DebugType::from_u32)
         .method("to_u32", |debug_type: &DebugType| debug_type.to_u32());
+    pe.ty_existing::<BaseRelocationType>()
+        .named_function("from_u8", &["value"], |value: u8| {
+            BaseRelocationType::from_u8(value).map_err(error_text)
+        })
+        .method("to_u8", |relocation_type: &BaseRelocationType| {
+            relocation_type.to_u8()
+        });
+    pe.ty_existing::<CertificateType>()
+        .named_function("from_u16", &["value"], CertificateType::from_u16)
+        .method("to_u16", |certificate_type: &CertificateType| {
+            certificate_type.to_u16()
+        });
+    pe.ty_existing::<CertificateRevision>()
+        .named_function("from_u16", &["value"], CertificateRevision::from_u16)
+        .method("to_u16", |revision: &CertificateRevision| revision.to_u16());
     pe.ty_existing::<ImageFileMachine>()
         .named_function("from_u16", &["value"], ImageFileMachine::from_u16)
         // The PE machine for an ELF machine, if there is one.
