@@ -46,6 +46,13 @@ fn main() -> Result<()> {
         get.accessibility(), get.is_accessible_from(copy));
     io::println("Counter refers to {} type(s) of the module",
         module.referenced_types(counter).len());
+
+    // The copy's members still name Counter as their declaring type until
+    // the copy adopts them (adding it to a module does that as well).
+    copy.set_name("CounterCopy");
+    copy.adopt_members();
+    io::println("the copy's get_Count belongs to {}",
+        copy.find_method("get_Count").unwrap().declaring_type().unwrap().name());
     let removed = module.retain_types(|ty| ty.name() != "Scratch");
     io::println("removed {} type(s)", removed);
     Ok(())

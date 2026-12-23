@@ -1272,6 +1272,16 @@ members it lists; give it one of the
 visibilities with
 .BR set_flags() .
 .TP
+.B adopt_members()
+Make this type the declaring type of every field, method and nested type it
+lists.
+.B Module.add_type
+and
+.B add_nested_type
+do this; a type used before either, such as a
+.B deep_clone
+(whose members still name the original), needs it called.
+.TP
 .B find_nested_type_path(names: list<str>) -> Option<TypeDefEntry>
 The type reached by following
 .I names

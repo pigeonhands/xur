@@ -128,6 +128,11 @@ fn register_type_def(dotnet: &mut ModuleBuilder<'_>) {
                 nested_type
             },
         )
+        // Makes this type the declaring type of every field, method and
+        // nested type it lists. Adding a type to a module or nesting it
+        // does this; a type used before either (a `deep_clone`, whose
+        // members still name the original) needs it called.
+        .method("adopt_members", |t: &DotnetTypeDef| t.0.adopt_members())
         // The type reached by following `names` through the nested types,
         // one level per name.
         .named_method(

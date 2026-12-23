@@ -261,3 +261,23 @@ fn accessibility_is_set_on_methods_fields_and_types() {
          MemberAccessibility::Family MemberAccessibility::Private\n"
     );
 }
+
+#[test]
+fn a_type_adopts_the_members_it_lists() {
+    let printed = with_widget(
+        r#"    // A deep clone's members are new entries that still name the
+    // original as their declaring type, until the clone adopts them.
+    let copy = widget.deep_clone();
+    copy.set_name("Copy");
+    let method = copy.find_method("Get").unwrap();
+    let field = copy.find_field("count").unwrap();
+    io::println("{} {}", method.declaring_type().map(|ty| ty.name()), field.declaring_type().map(|ty| ty.name()));
+    copy.adopt_members();
+    io::println("{} {}", method.declaring_type().map(|ty| ty.name()), field.declaring_type().map(|ty| ty.name()));
+    io::println("{}", widget.find_method("Get").unwrap().declaring_type().map(|ty| ty.name()));"#,
+    );
+    assert_eq!(
+        printed,
+        "Some(\"Widget\") Some(\"Widget\")\nSome(\"Copy\") Some(\"Copy\")\nSome(\"Widget\")\n"
+    );
+}
