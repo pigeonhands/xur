@@ -994,6 +994,19 @@ chooses with `Vm::set_jit_mode(JitMode::Off | ExplicitOnly | Adaptive {
 call_threshold })`. Calls are counted per VM, so a function the host calls
 often gets hot like one the script calls.
 
+A hot function is compiled by the call that got it hot, which waits for the
+compiler. A host that runs scripts on a thread with a deadline, such as one
+frame of a game, can move that work to a thread the VM starts for it: with the
+`jit-background` feature, `Vm::set_jit_thread(JitThread::Background)` has the
+call go on interpreting, and later calls run the compiled code once it is
+ready. That goes for a function its loops made hot and for closures too.
+Functions marked `#[jit(always)]` or `#[jit(eager)]` are still compiled by
+their first call. `xur-stub` is built with the feature and compiles in the
+background by default; the `xur` CLI has it as an opt-in feature of the same
+name. In both, the `XUR_JIT` environment variable chooses: `sync` for the
+calling thread, `background` for the VM's own. `xur run --jit-events` prints
+how long each compile took.
+
 Compiled code behaves as interpreted code does: an error has the same message,
 kind and place, `InterruptHandle` stops a compiled loop, and a panic in a
 native function unwinds to the embedder.

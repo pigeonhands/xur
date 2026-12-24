@@ -60,6 +60,9 @@ fn run_program(
     let vm = Vm::new(program, registry, Box::new(io::stdout()));
     vm.set_tracing(options.tracing);
     install_jit_events(&vm, options.jit_events);
+    // `XUR_JIT=background` compiles hot code on a thread of its own.
+    #[cfg(feature = "jit-background")]
+    vm.set_jit_thread(xur_vm::JitThread::from_env_or(xur_vm::JitThread::Calling));
     let result = {
         let _interruptible = crate::interrupt::stops(vm.interrupt_handle());
         crate::stack::on_interpreter_stack(|| {

@@ -39,7 +39,7 @@ hao = { workspace = true, optional = true, features = ["native"] }
 libc.workspace = true
 
 [features]
-default = ["core", "jit"]
+default = ["core", "jit", "jit-background"]
 core = [
     "init",
     "il2cpp-runtime",
@@ -67,6 +67,9 @@ init = ["dep:ctor"]
 # Cranelift JIT for script code, on by default. When on, every JIT decision
 # (compiled / left interpreted) is logged to the stub log.
 jit = ["xur-vm/jit"]
+# Compile hot script functions on a thread of their own, so the game thread
+# running a script never waits for the compiler. `XUR_JIT=sync` turns it off.
+jit-background = ["jit", "xur-vm/jit-background"]
 hooking = ["dep:hooking", "xur-re-asm"]
 hao-runtime = ["dep:hao-runtime", "dep:hao", "hooking"]
 # Embedded-Mono runtime binding (`std::stub::mono`), for Unity games that use

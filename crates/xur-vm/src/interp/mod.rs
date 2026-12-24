@@ -572,12 +572,7 @@ impl<'s> Interp<'s> {
             .map(|count| count.fetch_add(1, Ordering::Relaxed) + 1 >= call_threshold);
         match counting_hot {
             Some(false) => return None, // still warming up; interpret
-            Some(true) => {
-                self.jit_counts.remove(&def);
-                let compiled = self.shared.jit_compiled(def);
-                self.jit_cache = Some((def, compiled.clone()));
-                return compiled;
-            }
+            Some(true) => return self.jit_hot(def, call_threshold),
             None => {} // not counting yet — first time seen this run
         }
         // 3. First encounter. A decision already in the shared table (e.g. the
@@ -601,17 +596,45 @@ impl<'s> Interp<'s> {
             None if self.shared.jit_switches.is_adaptive() => {
                 // Other interpreters of this VM may have counted it already.
                 let count = self.shared.jit_call_counter(def);
-                if count.fetch_add(1, Ordering::Relaxed) + 1 >= call_threshold {
-                    let compiled = self.shared.jit_compiled(def);
-                    self.jit_cache = Some((def, compiled.clone()));
-                    return compiled;
+                let hot = count.fetch_add(1, Ordering::Relaxed) + 1 >= call_threshold;
+                self.jit_counts.insert(def, count);
+                if hot {
+                    return self.jit_hot(def, call_threshold);
                 }
-                self.jit_counts.insert(def, count); // this call interprets
-                None
+                None // this call interprets
             }
             None => {
                 self.shared.jit_mark_interpret(def);
                 self.jit_cache = Some((def, None));
+                None
+            }
+        }
+    }
+
+    /// The decision for `def`, which this interpreter is counting and has
+    /// just found hot. Usually it is settled here, by compiling the function
+    /// now. When the VM compiles on a thread of its own it may still be in
+    /// progress: this call is then interpreted, and the count is set back a
+    /// little so the function is asked about again a few calls on.
+    #[cfg(feature = "jit")]
+    fn jit_hot(&mut self, def: DefId, call_threshold: u32) -> Option<Arc<xur_jit::CompiledFn>> {
+        /// Calls of a function between two looks at whether its compile on
+        /// the VM's compile thread has finished.
+        const CALLS_BETWEEN_CHECKS: u32 = 8;
+
+        match self.shared.jit_compiled_when_hot(def) {
+            Some(decision) => {
+                self.jit_counts.remove(&def);
+                self.jit_cache = Some((def, decision.clone()));
+                decision
+            }
+            None => {
+                if let Some(count) = self.jit_counts.get(&def) {
+                    count.store(
+                        call_threshold.saturating_sub(CALLS_BETWEEN_CHECKS),
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                }
                 None
             }
         }

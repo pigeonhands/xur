@@ -68,6 +68,8 @@ vm = ["dep:xur-vm"]
 
 # Cranelift JIT, off by default (heavy). Opt in with `--features jit`.
 jit = ["vm", "xur-vm/jit"]
+# Lets `XUR_JIT=background` compile hot functions on a thread of their own.
+jit-background = ["jit", "xur-vm/jit-background"]
 
 # The command-line tool: every member plus its binary-only dependencies, with
 # the full standard library. This is what the `xur` binary requires.

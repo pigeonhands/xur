@@ -22,6 +22,7 @@
 //! it is called with (see [`closure_jit`](super::closure_jit)), which the
 //! loop has no hold of.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
 use xur_bytecode::Function;
@@ -73,10 +74,26 @@ impl Interp<'_> {
             && self.shared.jit_decided(def).is_none()
             && self.shared.jit_level(def).is_none()
         {
-            self.shared.jit_compiled(def);
-            // The next call finds the decision instead of counting on.
-            self.jit_counts.remove(&def);
+            if self.shared.jit_compiled_when_hot(def).is_some() {
+                // The next call finds the decision instead of counting on.
+                self.jit_counts.remove(&def);
+            } else {
+                self.ask_on_next_call(def);
+            }
         }
+    }
+
+    /// Makes the next call of `def` ask for its compiled code, which the VM's
+    /// compile thread is making. If it isn't there yet, that call asks again
+    /// a few calls on, as for any hot function; counting from the function's
+    /// few calls so far would take much longer.
+    fn ask_on_next_call(&mut self, def: DefId) {
+        let count = self.shared.jit_call_counter(def);
+        count.store(
+            self.shared.jit_switches.call_threshold().saturating_sub(1),
+            Ordering::Relaxed,
+        );
+        self.jit_counts.insert(def, count);
     }
 }
 
@@ -89,5 +106,75 @@ impl Shared {
             .iter()
             .find(|(_, code)| std::ptr::eq(Arc::as_ptr(code), function))
             .map(|(def, _)| *def)
+    }
+}
+
+#[cfg(all(test, feature = "jit-background"))]
+mod tests {
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use xur_resolve::Program;
+    use xur_runtime::{IntValue, Value};
+    use xur_span::MemoryFileLoader;
+
+    use super::super::Interp;
+    use crate::{JitMode, JitThread, Vm};
+
+    /// A function called once a frame must not wait for a hundred calls to
+    /// run its code because one of them came while it was being compiled.
+    #[test]
+    fn a_call_during_the_compile_does_not_start_the_count_again() {
+        let src = "fn work(n: i64) -> i64 {
+            let i = 0;
+            while i < n { i = i + 1; }
+            i
+        }";
+        let registry = std::sync::Arc::new(xur_std::registry());
+        let (program, diags) = Program::load(
+            Path::new("main.xur"),
+            Box::new(MemoryFileLoader::new([("main.xur", src)])),
+            Box::new(std::sync::Arc::clone(&registry)),
+            Some(xur_std::PRELUDE),
+        )
+        .unwrap();
+        assert!(diags.is_empty(), "{diags:?}");
+        let vm = Vm::new(program, registry, Box::new(std::io::sink()));
+        vm.set_jit_mode(JitMode::Adaptive {
+            call_threshold: JitMode::DEFAULT_CALL_THRESHOLD,
+        });
+        vm.set_jit_thread(JitThread::Background);
+        let work = {
+            let program = vm.shared.program();
+            let resolutions = program.resolutions();
+            (0..)
+                .map(xur_resolve::DefId::from_u32)
+                .find(|def| resolutions.def_path(*def) == "work")
+                .unwrap()
+        };
+
+        let mut interp = Interp::new(&vm.shared);
+        let mut call = |rounds| {
+            let rounds = Value::Int(IntValue::I64(rounds));
+            interp.call_fn(work, &[rounds], Vec::new()).unwrap();
+            interp.jit_cache.is_some()
+        };
+        // The compile thread waits for the compiler while this holds it.
+        vm.shared
+            .jit
+            .with(|_compiler| {
+                assert!(!call(10_000));
+                assert!(!call(1));
+                Ok::<(), String>(())
+            })
+            .unwrap()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while vm.shared.jit_decided(work).is_none() {
+            assert!(Instant::now() < deadline, "`work` was never compiled");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let calls = (1..=100).find(|_| call(1));
+        assert!(calls.is_some_and(|calls| calls <= 8), "{calls:?}");
     }
 }

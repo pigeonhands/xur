@@ -6,7 +6,9 @@
 //! they are called and cached; each thread of a program runs its own
 //! interpreter over the state they share. With the `jit` feature, hot
 //! numeric and recursive functions are compiled to native code from the
-//! same bytecode.
+//! same bytecode. With `jit-background` as well, a host can have that
+//! compiling done on a thread of the VM's own ([`Vm::set_jit_thread`]), so
+//! that no call waits for it.
 //!
 //! # Running a program
 //!
@@ -69,6 +71,8 @@ mod interrupt;
 mod jit_inspect;
 #[cfg(feature = "jit")]
 mod jit_mode;
+#[cfg(feature = "jit-background")]
+mod jit_worker;
 mod keep_type;
 mod method_cache;
 mod ops;
@@ -84,6 +88,8 @@ mod world;
 mod jit_differential_tests;
 #[cfg(feature = "jit")]
 mod jit_native_results;
+#[cfg(all(test, feature = "jit-background"))]
+mod jit_worker_tests;
 #[cfg(test)]
 mod tests;
 
@@ -105,6 +111,8 @@ pub use interrupt::InterruptHandle;
 pub use jit_inspect::JitVerdict;
 #[cfg(feature = "jit")]
 pub use jit_mode::JitMode;
+#[cfg(feature = "jit-background")]
+pub use jit_worker::JitThread;
 pub use options::{VmError, VmOptions};
 pub use thread_errors::UnjoinedThreadErrorSink;
 
@@ -187,6 +195,19 @@ struct Shared {
     /// `#[jit(always|eager)]`, and in imported modules too.
     #[cfg(feature = "jit")]
     jit_switches: jit_mode::JitSwitches,
+    /// The thread that compiles hot code when the host asks for one (see
+    /// [`JitThread`]), and what is waiting for it.
+    #[cfg(feature = "jit-background")]
+    jit_worker: jit_worker::JitWorker,
+}
+
+/// Stops the VM's compile thread, if it started one, waiting for the compile
+/// it is doing: the thread never outlives the VM it compiles for.
+#[cfg(feature = "jit-background")]
+impl Drop for Vm {
+    fn drop(&mut self) {
+        self.shared.jit_worker.stop();
+    }
 }
 
 impl Vm {
@@ -279,6 +300,8 @@ impl Vm {
             jit_call_counts: RwLock::new(HashMap::new()),
             #[cfg(feature = "jit")]
             closure_jit: Mutex::new(HashMap::new()),
+            #[cfg(feature = "jit-background")]
+            jit_worker: jit_worker::JitWorker::new(),
             #[cfg(feature = "jit")]
             jit_switches: jit_mode::JitSwitches::new(
                 if std::env::var("XUR_JIT").as_deref() == Ok("off") || auto_jit_off {
@@ -349,6 +372,23 @@ impl Vm {
     #[cfg(feature = "jit")]
     pub fn set_jit_mode(&self, mode: JitMode) {
         self.shared.jit_switches.set(mode);
+    }
+
+    /// Sets the thread that compiles a function or closure once it is hot
+    /// (see [`JitThread`]): the calling thread, which waits for the
+    /// compiler, or a thread the VM starts for it, so that no call does.
+    /// Call it before the program runs. (Requires the `jit-background`
+    /// feature.)
+    ///
+    /// ```
+    /// # use xur_vm::{JitThread, Vm};
+    /// fn never_pause_a_call_to_compile(vm: &Vm) {
+    ///     vm.set_jit_thread(JitThread::Background);
+    /// }
+    /// ```
+    #[cfg(feature = "jit-background")]
+    pub fn set_jit_thread(&self, thread: JitThread) {
+        self.shared.jit_worker.set_thread(thread);
     }
 
     /// Whether this VM can compile functions; `Err` says why not: the
@@ -855,10 +895,14 @@ impl Shared {
         }
     }
 
-    /// The terminal JIT decision already cached for `def`: `Some(Some(c))` = run
-    /// native, `Some(None)` = interpret (decided un-compilable); `None` = not yet
-    /// decided (still counting / not seen).
-    #[cfg(feature = "jit")]
+    /// The decision for the hot function `def`: compiled code, or `None` to
+    /// interpret it for good. Always settled here; with the `jit-background`
+    /// feature it can be still in progress instead (see `jit_worker`).
+    #[cfg(all(feature = "jit", not(feature = "jit-background")))]
+    fn jit_compiled_when_hot(&self, def: DefId) -> Option<Option<Arc<xur_jit::CompiledFn>>> {
+        Some(self.jit_compiled(def))
+    }
+
     /// Caches functions compiled as part of another's group (a closure's
     /// callees), so calling them runs their compiled code.
     #[cfg(feature = "jit")]
@@ -872,6 +916,9 @@ impl Shared {
         }
     }
 
+    /// The terminal JIT decision already cached for `def`: `Some(Some(c))` = run
+    /// native, `Some(None)` = interpret (decided un-compilable); `None` = not yet
+    /// decided (still counting / not seen).
     #[cfg(feature = "jit")]
     fn jit_decided(&self, def: DefId) -> Option<Option<Arc<xur_jit::CompiledFn>>> {
         self.jit_code

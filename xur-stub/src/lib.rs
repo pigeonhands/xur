@@ -335,6 +335,13 @@ fn compile_script(path: &Path) -> Result<Vm, String> {
         log_error(format_args!("thread error: {error}"));
     }));
     jit_events::install(&vm, path);
+    // Scripts run on the game's threads, where a call that waits for the
+    // compiler is a hitch: hot code is compiled on a thread of its own
+    // unless `XUR_JIT=sync` asks for the calling thread.
+    #[cfg(feature = "jit-background")]
+    vm.set_jit_thread(xur_vm::JitThread::from_env_or(
+        xur_vm::JitThread::Background,
+    ));
     Ok(vm)
 }
 

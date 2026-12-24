@@ -13,7 +13,9 @@ call. It lowers each function to bytecode the first time it is called, runs
 from any thread. `VmOptions` sets the output streams, the call-depth limit
 and an optional instruction budget; an `InterruptHandle` stops a running
 program from another thread. With the `jit` feature, hot numeric and
-recursive functions are compiled to native code.
+recursive functions are compiled to native code. With `jit-background` too,
+`Vm::set_jit_thread` moves that compiling to a thread of the VM's own, so no
+call waits for it.
 
 ## Usage
 

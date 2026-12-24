@@ -82,6 +82,7 @@ behind a feature of that name:
 | `lsp-stub` *(default)* | `xur lsp` also knows the stub's modules (`std::stub::*`). Links the game-hooking stack the stub uses. |
 | `wasm` | A wasm-friendly interpreter: the full pipeline plus the portable `xur-std` modules (`regex`, `json`, `http-api`, `hash`, `rust_decimal`, `random`, `datetime`, `re-asm`, `re-demangle`, `re-image`, `re-dotnet`, `re-dotnet-il2cpp`, `re-dotnet-vm`, `re-dotnet-obf`, `re-dotnet-deob`, `re-dotnet-nuget`) with `xur-std`'s defaults off: no OS or GUI modules, HTTP through a transport the host sets, and none of the CLI's dependencies. |
 | `jit` | The opt-in Cranelift JIT (pulls in `xur-vm/jit` + cranelift). Functions marked `#[jit(...)]` compile to native code; off by default (heavy dependency). |
+| `jit-background` | With `jit`: `XUR_JIT=background` compiles hot functions on a thread of their own, so no call waits for the compiler. |
 | `profiling` | An in-process CPU profiler (`pprof`); set `XUR_PROFILE=<path>` to write a flamegraph/self-time report for a run. |
 | `ast`, `bytecode`, `errors`, `parser`, `resolve`, `runtime`, `span`, `std`, `types`, `vm` | Re-export just that one member crate. |
 

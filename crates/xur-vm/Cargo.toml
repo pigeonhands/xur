@@ -15,6 +15,9 @@ path = "src/lib.rs"
 # Cranelift JIT (heavy dependency, off by default). The interpreter runs
 # everything unless a function opts in with `#[jit(...)]`.
 jit = ["dep:xur-jit"]
+# Lets a VM compile hot functions on a thread of its own, so no call waits
+# for the compiler (`Vm::set_jit_thread`). Off unless the host asks for it.
+jit-background = ["jit"]
 
 [dependencies]
 facet.workspace = true

@@ -29,6 +29,10 @@
 //! [`MAX_CLOSURE_VERSIONS`] versions of one closure's code. A set of types
 //! the closure can't be compiled for takes one of those places too, so it is
 //! tried once. Past the limit, a call no version takes is interpreted.
+//!
+//! A version is made by the call that needs it, or by the VM's compile thread
+//! if it has one (see `jit_worker`). Until that thread has it, calls no
+//! other version takes are interpreted.
 
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError};
@@ -71,7 +75,7 @@ fn version_for<'v>(
 /// capture: a scalar's own type, a heap value's type, or `None` for a heap
 /// value of any type. For each parameter: the same for an untyped one, or
 /// `None` to keep its declared type.
-struct InputTypes {
+pub(crate) struct InputTypes {
     captures: Vec<Option<RtType>>,
     params: Vec<Option<RtType>>,
     /// The inputs (captures, then parameters) holding untyped integer
@@ -275,7 +279,7 @@ impl Shared {
     /// there is room and none of them `takes_call`. `None` while still
     /// counting.
     fn closure_versions(
-        &self,
+        self: &Arc<Self>,
         body: &Arc<Function>,
         takes_call: impl Fn(&[Arc<ClosureVersion>]) -> bool,
         input_types: impl FnOnce() -> InputTypes,
@@ -313,14 +317,32 @@ impl Shared {
                 }
             }
         }
+        let inputs = input_types();
+        // With a compile thread, it makes the version and this call is
+        // interpreted.
+        #[cfg(feature = "jit-background")]
+        let inputs = match self.compile_closure_in_background(body, inputs) {
+            Ok(()) => return None,
+            Err(inputs) => inputs,
+        };
+        self.add_closure_version(body, inputs)
+    }
+
+    /// Compiles the hot closure code `body` for `inputs` and adds the version
+    /// to its versions, for every interpreter of the VM. Gives them all.
+    pub(crate) fn add_closure_version(
+        &self,
+        body: &Arc<Function>,
+        inputs: InputTypes,
+    ) -> Option<ClosureVersions> {
         // Compiled with the table unlocked: other threads interpret their
         // calls meanwhile.
-        let version = Arc::new(self.compile_closure(body, input_types()));
+        let version = Arc::new(self.compile_closure(body, inputs));
         let mut table = self
             .closure_jit
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let entry = table.get_mut(&key)?;
+        let entry = table.get_mut(&code_key(body))?;
         let ClosureJitState::Hot {
             versions,
             compiling,
