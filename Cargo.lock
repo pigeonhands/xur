@@ -2001,6 +2001,7 @@ dependencies = [
 name = "hao-godot"
 version = "0.0.21"
 dependencies = [
+ "facet",
  "hao",
  "hao-macros",
  "hao-runtime",
