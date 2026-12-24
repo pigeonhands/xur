@@ -39,7 +39,13 @@ fn starts_in(program: &str, skipped_programs: Option<&str>) -> bool {
         std::env::temp_dir().join(format!("xur-skip-load-{}-{program}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let executable = folder.join(program);
-    std::fs::copy("/bin/sleep", &executable).unwrap();
+    // Copied by another process: one that another test starts meanwhile would
+    // inherit this one's open file, and a file open for writing can't be run.
+    let copied = Command::new("cp")
+        .arg("/bin/sleep")
+        .arg(&executable)
+        .status();
+    assert!(copied.unwrap().success());
     let mut command = Command::new(&executable);
     command
         .arg("0")
