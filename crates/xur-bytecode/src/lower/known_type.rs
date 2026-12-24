@@ -1,5 +1,5 @@
 //! What the source tells of a variable's type: the one written for it, or that
-//! of a first value whose number type follows from the declared types alone.
+//! of a first value whose type follows from literals and declared types alone.
 //!
 //! In `i = i + 1`, with `i` declared `i64`, the sum is an `i64` too, so
 //! storing it needs no check. Loops are full of such assignments.
@@ -45,18 +45,86 @@ impl Lowerer<'_> {
         let Some(binding) = self.binding_of(&local.pat) else {
             return;
         };
+        let Some(init) = local.init.as_deref() else {
+            self.unset_locals.insert(binding);
+            return;
+        };
         if self.is_dynamic(binding) || self.local_types.contains_key(&binding) {
             return;
         }
-        match local.init.as_deref() {
-            Some(init) => {
-                if let Some(ty) = self.first_number_type(init) {
-                    self.local_types.insert(binding, ty);
+        if let Some(ty) = self.first_number_type(init) {
+            self.local_types.insert(binding, ty);
+            return;
+        }
+        let word_types = [PrimTy::Str, PrimTy::Bool].map(RtType::Prim);
+        if let Some(ty) = word_types.into_iter().find(|ty| self.is_known(init, ty)) {
+            self.first_types.insert(binding, ty);
+        }
+    }
+
+    /// Whether `expr`, if it has a value at all, is of exactly the type `ty`: a
+    /// number, a string or a bool. `false` when the source doesn't tell.
+    pub(super) fn is_known(&self, expr: &Expr, ty: &RtType) -> bool {
+        match ty {
+            RtType::Prim(PrimTy::Str) => self.is_known_str(expr),
+            RtType::Prim(PrimTy::Bool) => self.is_known_bool(expr),
+            _ => self.is_known_number(expr, ty),
+        }
+    }
+
+    /// Whether `expr` names a variable that always holds a value of type `ty`.
+    fn names_a(&self, expr: &Expr, ty: PrimTy) -> bool {
+        let ExprKind::Path(path) = &expr.kind else {
+            return false;
+        };
+        let Some(Res::Local(binding)) = self.resolutions.resolution_of(path.id) else {
+            return false;
+        };
+        let known = self.local_types.get(&binding);
+        known.or_else(|| self.first_types.get(&binding)) == Some(&RtType::Prim(ty))
+            // It holds `()` until it is given one.
+            && !self.unset_locals.contains(&binding)
+    }
+
+    fn is_known_str(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Lit(lit) => matches!(lit.kind, LitKind::Str(_)),
+            ExprKind::Paren(inner) => self.is_known_str(inner),
+            ExprKind::Binary(op, lhs, rhs) => {
+                op.kind == BinOpKind::Add && self.is_known_str(lhs) && self.is_known_str(rhs)
+            }
+            _ => self.names_a(expr, PrimTy::Str),
+        }
+    }
+
+    fn is_known_bool(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Lit(lit) => matches!(lit.kind, LitKind::Bool(_)),
+            ExprKind::Paren(inner) => self.is_known_bool(inner),
+            ExprKind::Unary(UnOp::Not, _) => true,
+            ExprKind::Binary(op, lhs, rhs) => match op.kind {
+                BinOpKind::Eq
+                | BinOpKind::Ne
+                | BinOpKind::Lt
+                | BinOpKind::Le
+                | BinOpKind::Gt
+                | BinOpKind::Ge => true,
+                // One of the operands.
+                BinOpKind::And | BinOpKind::Or => {
+                    self.is_known_bool(lhs) && self.is_known_bool(rhs)
                 }
-            }
-            None => {
-                self.unset_locals.insert(binding);
-            }
+                BinOpKind::Add
+                | BinOpKind::Sub
+                | BinOpKind::Mul
+                | BinOpKind::Div
+                | BinOpKind::Rem
+                | BinOpKind::BitAnd
+                | BinOpKind::BitOr
+                | BinOpKind::BitXor
+                | BinOpKind::Shl
+                | BinOpKind::Shr => false,
+            },
+            _ => self.names_a(expr, PrimTy::Bool),
         }
     }
 
@@ -126,8 +194,7 @@ impl Lowerer<'_> {
         }
     }
 
-    /// [`is_known_number`](Self::is_known_number) of `lhs op rhs`, for a number
-    /// type `ty`.
+    /// [`is_known`](Self::is_known) of the result of `lhs op rhs`.
     pub(super) fn is_known_result(
         &self,
         op: BinOpKind,
@@ -135,6 +202,9 @@ impl Lowerer<'_> {
         rhs: &Expr,
         ty: &RtType,
     ) -> bool {
+        if *ty == RtType::Prim(PrimTy::Str) {
+            return op == BinOpKind::Add && self.is_known_str(lhs) && self.is_known_str(rhs);
+        }
         let keeps_type = match op {
             BinOpKind::Add
             | BinOpKind::Sub

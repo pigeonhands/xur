@@ -31,21 +31,29 @@ pub(super) enum Stored {
     /// It is converted to the variable's declared type.
     As(RtType),
     /// It is converted to the type of the value the variable holds, if it
-    /// holds one: `may_be_unset` says it was declared without.
-    LikeCurrent { may_be_unset: bool },
+    /// holds one: `may_be_unset` says it was declared without. `first` is
+    /// that type, where the source tells it.
+    LikeCurrent {
+        may_be_unset: bool,
+        first: Option<RtType>,
+    },
     /// It is stored as it is: the variable may change type, or the value is
-    /// known to be of its type.
+    /// known to be of its type (see `counters` and `known_type`).
     Unchanged,
 }
 
 impl Place {
     /// This place, ready for a value for which `is_of_type` tells whether it
     /// is known to be of a type: one that is needs no conversion.
-    pub(super) fn accepting(self, is_of_type: impl FnOnce(&RtType) -> bool) -> Self {
+    pub(super) fn accepting(self, is_of_type: impl Fn(&RtType) -> bool) -> Self {
         match self {
-            Place::Local(local, Stored::As(ty)) if is_of_type(&ty) => {
-                Place::Local(local, Stored::Unchanged)
-            }
+            Place::Local(
+                local,
+                Stored::As(ty)
+                | Stored::LikeCurrent {
+                    first: Some(ty), ..
+                },
+            ) if is_of_type(&ty) => Place::Local(local, Stored::Unchanged),
             place => place,
         }
     }
@@ -81,11 +89,12 @@ impl Lowerer<'_> {
     fn stored(&self, binding: NodeId) -> Stored {
         if let Some(ty) = self.local_types.get(&binding) {
             Stored::As(ty.clone())
-        } else if self.is_dynamic(binding) {
+        } else if self.is_dynamic(binding) || self.counters.contains(&binding) {
             Stored::Unchanged
         } else {
             Stored::LikeCurrent {
                 may_be_unset: self.unset_locals.contains(&binding),
+                first: self.first_types.get(&binding).cloned(),
             }
         }
     }
@@ -156,7 +165,7 @@ impl Lowerer<'_> {
                         dst,
                         src: self.converted(value, ty.clone(), span),
                     },
-                    &Stored::LikeCurrent { may_be_unset } => InstKind::Assign {
+                    &Stored::LikeCurrent { may_be_unset, .. } => InstKind::Assign {
                         dst,
                         src: value,
                         may_be_unset,

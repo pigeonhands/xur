@@ -752,7 +752,7 @@ impl Lowerer<'_> {
         let value = self.expr(value);
         let place = self
             .lower_place(place)
-            .accepting(|ty| self.is_known_number(assigned, ty));
+            .accepting(|ty| self.is_known(assigned, ty));
         match place {
             Place::Invalid { message, span } => {
                 self.error(message, span);
@@ -1161,6 +1161,7 @@ impl Lowerer<'_> {
         let name = format!("{}::closure#{index}", self.name);
         let mut inner = Lowerer::new(self.program, self.items, self.module, name);
         inner.type_params = self.type_params.clone();
+        inner.counters = std::rc::Rc::clone(&self.counters);
         inner.type_param_names = self.type_param_names.clone();
         if let xur_ast::FnRetTy::Ty(ty) = &closure.decl.output {
             inner.ret_ty = inner.rt_type(ty);
@@ -1173,6 +1174,9 @@ impl Lowerer<'_> {
             }
             if self.unset_locals.contains(&binding) {
                 inner.unset_locals.insert(binding);
+            }
+            if let Some(ty) = self.first_types.get(&binding) {
+                inner.first_types.insert(binding, ty.clone());
             }
             let ty = self.local_types.get(&binding).cloned();
             if let Some(ty) = &ty {

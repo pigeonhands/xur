@@ -615,9 +615,58 @@ fn an_assignment_reading_its_own_variable_folds() {
     // `s = s + i` writes the sum into `s`'s own register.
     let self_updates = count(
         &function,
-        |kind| matches!(kind, crate::ir::InstKind::AssignBinary { dst, lhs, .. } if dst == lhs),
+        |kind| matches!(kind, crate::ir::InstKind::Binary { dst, lhs, .. } if dst == lhs),
     );
     assert_eq!(self_updates, 2, "both `s = s + i` and `i = i + 1`");
+}
+
+/// How many assignments of `source`'s `f`, its closures not counted, compare
+/// the value with the one the variable holds.
+fn checked_assignments(source: &str) -> usize {
+    let mut function = lower_fn(source, "f");
+    crate::fold_copies(&mut function);
+    count(&function, |kind| {
+        matches!(
+            kind,
+            crate::ir::InstKind::Assign { .. } | crate::ir::InstKind::AssignBinary { .. }
+        )
+    })
+}
+
+#[test]
+fn an_assignment_of_a_value_known_to_be_of_the_type_is_not_checked() {
+    for body in [
+        "let s = 0; let i = 0; while i < 5 { s = s + i; i += 1; }",
+        "let i = 0; let set = || { i = 2; }; i = 1;",
+        "let s = \"a\"; let last = \"\"; last = s; last = last + s; last += \"b\";",
+        "let on = false; on = !on; on = 1 < 2; on = on && true;",
+    ] {
+        assert_eq!(
+            checked_assignments(&format!("fn f() {{ {body} }}")),
+            0,
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn an_assignment_of_a_value_that_may_be_of_another_type_is_checked() {
+    for (body, checked) in [
+        // A typed integer gives the variable its type.
+        ("let i = 0; i = n; i = i + 1;", 2),
+        // One that counts with it is no longer untyped either.
+        ("let i = 0; let s = 0; s = s + i; i = n;", 2),
+        ("let i = 0; let set = || { i = n; }; i = 1;", 1),
+        ("let i = 0; i = 18446744073709551615;", 1),
+        // `unset` holds `()`.
+        ("let unset: str; let s = \"a\"; s = unset;", 1),
+        ("let s = \"a\"; s = v;", 1),
+        ("let on = true; on = v;", 1),
+        ("let on = true; on = on && v;", 1),
+    ] {
+        let source = format!("fn f(n: u8, v: _) {{ {body} }}");
+        assert_eq!(checked_assignments(&source), checked, "{body}");
+    }
 }
 
 #[test]

@@ -4,6 +4,7 @@
 //! program only pays for the code it runs and modules imported at runtime
 //! need no up-front work.
 
+mod counters;
 mod expr;
 mod known_type;
 mod operands;
@@ -14,6 +15,7 @@ mod program;
 pub use program::{LoweredProgram, lower_program};
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use xur_ast::{Block as AstBlock, Expr, FnRetTy, LitKind, NodeId, Param, Ty, TyKind};
@@ -69,6 +71,7 @@ pub fn lower(program: &Program, items: &ItemIndex, def: DefId) -> Option<(Functi
                 lowerer.ret_ty = lowerer.rt_type(ty);
             }
             lowerer.params(&item.decl.inputs);
+            lowerer.counters = Rc::new(counters::untyped_counters(&item.body, resolutions));
             let value = lowerer.block(&item.body);
             lowerer.ret(value, item.body.span);
             let params = item.decl.inputs.len() as u32;
@@ -109,8 +112,13 @@ struct Lowerer<'a> {
     local_types: HashMap<NodeId, RtType>,
     /// The local bindings that may change type, as `let x: _` says.
     dynamic_locals: HashSet<NodeId>,
-    /// The local bindings declared without a type or a value, `let x;`.
+    /// The local bindings declared without a value, `let x;`.
     unset_locals: HashSet<NodeId>,
+    /// The type of the first value of each local binding without a written
+    /// one, where that is a string or a bool the source tells.
+    first_types: HashMap<NodeId, RtType>,
+    /// The variables that only ever hold untyped integers.
+    counters: Rc<HashSet<NodeId>>,
     /// Whether the file says `#![dynamic_typing]`.
     has_dynamic_typing: bool,
     /// For a closure body, the declared types of its captures, in order.
@@ -169,6 +177,8 @@ impl<'a> Lowerer<'a> {
             local_types: HashMap::new(),
             dynamic_locals: HashSet::new(),
             unset_locals: HashSet::new(),
+            first_types: HashMap::new(),
+            counters: Rc::default(),
             has_dynamic_typing: resolutions.has_dynamic_typing(resolutions.module_def(module)),
             capture_types: Vec::new(),
             ret_ty: None,
