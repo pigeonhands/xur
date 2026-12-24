@@ -153,6 +153,27 @@ fn compile_files(files: &[(&str, &str)]) {
     assert!(errors.is_empty(), "{root}: type errors: {messages:#?}");
 }
 
+/// The vectors `Control.global_position` and `Node2D.global_position` return.
+#[cfg(feature = "core")]
+#[test]
+fn a_script_can_name_a_godot_vector_and_read_its_fields() {
+    compile(
+        "vector.xur",
+        "use std::stub::godot::Vector2;
+use std::stub::godot::bindings;
+
+fn sum(v: Vector2) -> f32 {
+    v.x + v.y
+}
+
+fn main() {
+    let _ = |control: bindings::Control| sum(control.global_position());
+    let _ = sum(Vector2 { x: 1.5, y: 2.0 });
+}
+",
+    );
+}
+
 // The examples use modules from every default feature.
 #[cfg(feature = "core")]
 #[test]

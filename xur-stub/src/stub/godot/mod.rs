@@ -59,7 +59,7 @@ pub(crate) fn register(registry: &Registry) {
             &hao_godot::reflect::roots(),
             |shape| {
                 let path = shape.module_path?;
-                if path.starts_with("hao_runtime") {
+                if path.starts_with("hao_runtime") || path.starts_with("hao_godot") {
                     Some("")
                 } else {
                     None
