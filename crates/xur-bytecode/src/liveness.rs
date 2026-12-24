@@ -19,6 +19,9 @@ impl InstKind {
             | InstKind::TypeLiteral { .. }
             | InstKind::Error { .. } => Vec::new(),
             InstKind::Copy { src, .. } | InstKind::Unary { src, .. } => vec![*src],
+            // The value already in the variable decides the type.
+            InstKind::Assign { dst, src, .. } => vec![*dst, *src],
+            InstKind::AssignBinary { dst, lhs, rhs, .. } => vec![*dst, *lhs, *rhs],
             InstKind::Binary { lhs, rhs, .. } => vec![*lhs, *rhs],
             InstKind::Call { callee, args, .. } => std::iter::once(*callee)
                 .chain(args.iter().copied())
@@ -61,6 +64,8 @@ impl InstKind {
         match self {
             InstKind::Const { dst, .. }
             | InstKind::Copy { dst, .. }
+            | InstKind::Assign { dst, .. }
+            | InstKind::AssignBinary { dst, .. }
             | InstKind::Def { dst, .. }
             | InstKind::Unary { dst, .. }
             | InstKind::Binary { dst, .. }

@@ -25,6 +25,7 @@ mod int_literals;
 mod jit_heap_values;
 mod jit_match_and_data;
 mod jit_numeric_and_calls;
+mod keep_type;
 mod language;
 mod native_types;
 mod operand_order;

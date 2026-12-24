@@ -86,7 +86,7 @@ fn an_assigned_value_takes_the_declared_type() {
             let point: Point = Point { x: 1 };
             point = @{ x: 2 };
             println("{}", point);
-            let free = 0;
+            let free: _ = 0;
             free = 0.5;
             println("{}", type_of(free));
         }"#;

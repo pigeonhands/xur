@@ -480,11 +480,9 @@ fn main() { same(1, \"a\"); same(\"b\", [1]); }",
 }
 
 #[test]
-fn variables_without_a_written_type_take_anything() {
+fn branches_of_different_types_are_not_reported() {
     assert_errors(
         "fn main() {
-    let x = 1;
-    x = \"now a string\";
     let y = if true { 1 } else { \"two\" };
     let z = match 3 { 1 => \"one\", _ => 2 };
 }",
@@ -493,7 +491,53 @@ fn variables_without_a_written_type_take_anything() {
 }
 
 #[test]
-fn strict_variables_keep_their_first_type_and_branches_agree() {
+fn a_variable_keeps_the_type_of_its_first_value() {
+    assert_errors(
+        "fn main() {
+    let x = 1;
+    x = \"now a string\";
+    let x = \"another variable\";
+    let best = None;
+    best = Some(5);
+    let late;
+    late = 5;
+    late = \"five\";
+    let set = |v| { best = v; };
+    let n = 0;
+    n = 0.5;
+}",
+        &[
+            "3:9: expected `i64`, found `str`",
+            "9:12: expected `i64`, found `str`",
+            "12:9: expected `i64`, found `f64`",
+        ],
+    );
+}
+
+#[test]
+fn a_variable_that_may_change_type_takes_anything() {
+    let body = "let x = 1; x = \"a\"; x.anything(); let n: u8 = 1; n = \"b\";";
+    assert_errors(
+        &format!("#![dynamic_typing]\nfn main() {{ {body} }}"),
+        &["2:66: expected `u8`, found `str`"],
+    );
+    let src = "fn main() {
+    let x: _ = 1;
+    x = \"a\";
+    x.anything();
+    let (a, b): (_, i64) = (1, 2);
+    a = \"a\";
+    let f = |v: _| { v = \"b\"; };
+}";
+    assert_errors(src, &[]);
+    assert_eq!(
+        errors_with(src, Options { strict: true }),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn strict_branches_and_list_elements_agree() {
     let src = "fn main() {
     let x = 1;
     x = \"now a string\";
@@ -638,7 +682,7 @@ fn unknown_methods_are_reported() {
 #[test]
 fn methods_of_values_of_unknown_type_are_not_reported() {
     assert_errors(
-        r#"fn f() { let x = 1; x = "a"; x.anything(); }
+        r#"fn f() { let x: _ = 1; x = "a"; x.anything(); }
            fn g<T>(x: T) { x.anything(); }
            fn main() { let r = record { a: 1 }; r.keys(); }"#,
         &[],

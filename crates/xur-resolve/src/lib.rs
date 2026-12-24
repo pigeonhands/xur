@@ -131,6 +131,9 @@ pub use parse_cache::ParseCache;
 pub use program::{Import, LoadOptions, Program};
 pub use rt_type::{FloatKind, IntKind, RtType};
 
+/// The name of the attribute [`Resolutions::has_dynamic_typing`] looks for.
+pub const DYNAMIC_TYPING: &str = "dynamic_typing";
+
 use imports::UseImport;
 use scope::{Binding, Scope, Vis};
 
@@ -289,6 +292,23 @@ impl Resolutions {
             .get(&target)?
             .get(&Symbol::intern(name))?
             .downcast_ref::<T>()
+    }
+
+    /// Whether the file `def` is in, or is the module of, says
+    /// `#![dynamic_typing]`: its variables without a written type may change
+    /// type.
+    pub fn has_dynamic_typing(&self, def: DefId) -> bool {
+        let mut module = def;
+        loop {
+            let definition = self.definitions().get(module);
+            match definition.parent {
+                Some(parent) if !matches!(definition.kind, DefKind::Mod) => module = parent,
+                _ => break,
+            }
+        }
+        self.attributes
+            .get(&AttrTarget::Module(module))
+            .is_some_and(|attributes| attributes.contains_key(&Symbol::intern(DYNAMIC_TYPING)))
     }
 
     /// What segment `segment` (from 0) of the `use` path with node id

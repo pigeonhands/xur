@@ -476,8 +476,12 @@ Returns from the function.
 .BI "let " Pattern ": " T " = " expr ;
 A statement that binds the pattern's variables. The type may be left
 out. A value the pattern does not match is a runtime error. A variable
-keeps its written type: what is assigned to it later is converted as the
-first value is.
+keeps its type, the written one or else that of its first value: what is
+assigned to it later is converted to it, or is an error. Declared
+.B let x: _
+it may change type, as may every variable without a written type in a file
+that starts with
+.BR #![dynamic_typing] .
 .SH OPERATORS
 From loosest to tightest binding:
 .TP

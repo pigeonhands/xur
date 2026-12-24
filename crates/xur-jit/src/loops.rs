@@ -174,9 +174,11 @@ fn inst_mentions(kind: &InstKind, reg: Reg) -> bool {
         InstKind::Const { dst, .. }
         | InstKind::Def { dst, .. }
         | InstKind::TypeLiteral { dst, .. } => is(dst),
-        InstKind::Copy { dst, src } => is(dst) || is(src),
+        InstKind::Copy { dst, src } | InstKind::Assign { dst, src, .. } => is(dst) || is(src),
         InstKind::Unary { dst, src, .. } => is(dst) || is(src),
-        InstKind::Binary { dst, lhs, rhs, .. } => is(dst) || is(lhs) || is(rhs),
+        InstKind::Binary { dst, lhs, rhs, .. } | InstKind::AssignBinary { dst, lhs, rhs, .. } => {
+            is(dst) || is(lhs) || is(rhs)
+        }
         InstKind::Call {
             dst, callee, args, ..
         } => is(dst) || is(callee) || args.contains(&reg),

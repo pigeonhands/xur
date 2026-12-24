@@ -324,7 +324,7 @@ fn for_loops_iterate() {
   bb2:
     r5 = ()
     r6 = r2 + r4
-    r2 = r6
+    assign r2 = r6
     r7 = ()
     r8 = ()
     goto bb1
@@ -615,7 +615,7 @@ fn an_assignment_reading_its_own_variable_folds() {
     // `s = s + i` writes the sum into `s`'s own register.
     let self_updates = count(
         &function,
-        |kind| matches!(kind, crate::ir::InstKind::Binary { dst, lhs, .. } if dst == lhs),
+        |kind| matches!(kind, crate::ir::InstKind::AssignBinary { dst, lhs, .. } if dst == lhs),
     );
     assert_eq!(self_updates, 2, "both `s = s + i` and `i = i + 1`");
 }

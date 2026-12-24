@@ -31,7 +31,7 @@ fn main() -> Result<()> {
     io::println("[game_inspector] {} modules loaded", modules.len());
 
     // Find the GameAssembly module — the sign we're inside a Unity Il2Cpp game.
-    let game_assembly_base = 0;
+    let game_assembly_base;
     let game_assembly_size = 0;
     let game_assembly_path = "";
     let found = false;

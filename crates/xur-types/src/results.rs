@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use xur_ast::NodeId;
-use xur_resolve::{DefId, NativeFnId};
+use xur_resolve::{DefId, NativeFnId, PrimTy};
 use xur_span::Span;
 
 use crate::ty::{DisplayCx, Ty};
@@ -44,6 +44,9 @@ pub enum TypeErrorKind {
     /// A value of type `found` where the program wrote `expected`: an
     /// argument, a returned value, a field, or a variable's value.
     Mismatch { expected: Ty, found: Ty },
+    /// A value of type `found` assigned to a variable without a written type,
+    /// whose first value is of type `first`.
+    ChangesType { first: Ty, found: Ty },
     /// `receiver.name(..)` where values of type `receiver` have no such
     /// method.
     NoMethod {
@@ -78,7 +81,11 @@ impl TypeErrorKind {
     /// What went wrong, in a sentence.
     pub fn message(&self, cx: &DisplayCx<'_>) -> String {
         match self {
-            TypeErrorKind::Mismatch { expected, found } => format!(
+            TypeErrorKind::Mismatch { expected, found }
+            | TypeErrorKind::ChangesType {
+                first: expected,
+                found,
+            } => format!(
                 "expected `{}`, found `{}`",
                 expected.display(cx),
                 found.display(cx)
@@ -118,7 +125,9 @@ impl TypeErrorKind {
     /// What to point at the span with.
     fn label(&self, cx: &DisplayCx<'_>) -> String {
         match self {
-            TypeErrorKind::Mismatch { found, .. } => format!("this is `{}`", found.display(cx)),
+            TypeErrorKind::Mismatch { found, .. } | TypeErrorKind::ChangesType { found, .. } => {
+                format!("this is `{}`", found.display(cx))
+            }
             TypeErrorKind::NoMethod { .. } => "unknown method".to_owned(),
             TypeErrorKind::NoField { .. } => "unknown field".to_owned(),
             TypeErrorKind::ArgCount { found, .. } => match found {
@@ -133,6 +142,7 @@ impl TypeErrorKind {
     /// A hint at the fix, if there is one.
     fn note(&self, cx: &DisplayCx<'_>) -> Option<String> {
         match self {
+            TypeErrorKind::ChangesType { first, found } => Some(changes_type_note(first, found)),
             TypeErrorKind::UntypedList { expected } => Some(format!(
                 "convert it with `as {}`, which checks each item",
                 expected.display(cx)
@@ -156,13 +166,29 @@ impl TypeErrorKind {
     /// The types in the error, to resolve once inference is done.
     pub(crate) fn types_mut(&mut self) -> Vec<&mut Ty> {
         match self {
-            TypeErrorKind::Mismatch { expected, found } => vec![expected, found],
+            TypeErrorKind::Mismatch { expected, found }
+            | TypeErrorKind::ChangesType {
+                first: expected,
+                found,
+            } => vec![expected, found],
             TypeErrorKind::NoMethod { receiver: ty, .. }
             | TypeErrorKind::NoField { base: ty, .. }
             | TypeErrorKind::NotCallable { callee: ty }
             | TypeErrorKind::UntypedList { expected: ty } => vec![ty],
             TypeErrorKind::ArgCount { .. } => Vec::new(),
         }
+    }
+}
+
+/// How to let a variable hold a `found` after its first value, a `first`.
+fn changes_type_note(first: &Ty, found: &Ty) -> String {
+    let is_int = |ty: &Ty| matches!(ty, Ty::Prim(PrimTy::Int(_)));
+    let is_float = |ty: &Ty| matches!(ty, Ty::Prim(PrimTy::Float(_)));
+    if is_int(first) && is_float(found) {
+        "a variable keeps the type of its first value: make that a float, as in `0.0`".to_owned()
+    } else {
+        "a variable keeps the type of its first value: `let` it again, or declare it `let x: _`"
+            .to_owned()
     }
 }
 

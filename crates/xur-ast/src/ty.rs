@@ -8,6 +8,18 @@ pub struct Ty {
     pub span: Span,
 }
 
+impl Ty {
+    /// Whether this is a written `_`. The type of a closure parameter without
+    /// one is [`TyKind::Infer`] as well, with an empty span.
+    pub fn is_written_placeholder(&self) -> bool {
+        match &self.kind {
+            TyKind::Infer => !self.span.is_empty(),
+            TyKind::Paren(inner) => inner.is_written_placeholder(),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TyKind {
     /// `u32`, `Result<u32, MathError>`, `math::MathError`

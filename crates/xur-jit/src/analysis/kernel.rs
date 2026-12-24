@@ -128,7 +128,8 @@ pub(super) fn inst_supported(kind: &InstKind) -> bool {
                 | Constant::Bytes(_),
             ..
         }
-        | InstKind::Copy { .. } => true,
+        | InstKind::Copy { .. }
+        | InstKind::Assign { .. } => true,
         // A `check` against a native type is a no-op when it matches the
         // register's inferred type (verified in `analyze`), and a conversion
         // right after a `Copy` (see `find_casts`); any other is rejected, so
@@ -256,6 +257,8 @@ pub(super) fn inst_supported(kind: &InstKind) -> bool {
         | InstKind::TyParamCall { .. }
         | InstKind::TypeLiteral { .. }
         | InstKind::Deref { .. }
-        | InstKind::Error { .. } => false,
+        | InstKind::Error { .. }
+        // Split before the analysis (see `assignments`).
+        | InstKind::AssignBinary { .. } => false,
     }
 }

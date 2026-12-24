@@ -11,7 +11,7 @@ mod method;
 mod pat;
 mod table;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use xur_ast::{Block, FnRetTy, NodeId, Pat, PatKind, StmtKind, TyKind};
 use xur_resolve::DefId;
@@ -29,6 +29,7 @@ pub(crate) use table::{Table, VarKind};
 /// Checks `body`, adding what it finds to the environment's results.
 pub(crate) fn check_body(env: &Env<'_>, body: Body) {
     let mut fcx = FnCtxt::new(env);
+    fcx.has_dynamic_typing = env.resolutions.has_dynamic_typing(body.def());
     match body {
         Body::Fn { def, item, imp } => {
             fcx.self_ty = imp.map(|imp| env.impl_self_ty(imp));
@@ -101,6 +102,10 @@ pub(crate) struct FnCtxt<'e, 'p> {
     /// The written types of the local variables that have one, as the
     /// runtime checks them: what assigning to them requires.
     pub written: HashMap<NodeId, Ty>,
+    /// The local variables that may change type, as `let x: _` says.
+    pub dynamic: HashSet<NodeId>,
+    /// Whether the body's file says `#![dynamic_typing]`.
+    pub has_dynamic_typing: bool,
     /// The enclosing function and closures.
     pub ret_stack: Vec<Ret>,
     /// The enclosing loops: what `break` gives each, and whether one does.
@@ -116,6 +121,8 @@ impl<'e, 'p> FnCtxt<'e, 'p> {
             table: Table::default(),
             locals: HashMap::new(),
             written: HashMap::new(),
+            dynamic: HashSet::new(),
+            has_dynamic_typing: false,
             ret_stack: Vec::new(),
             loops: Vec::new(),
             self_ty: None,
@@ -166,10 +173,26 @@ impl<'e, 'p> FnCtxt<'e, 'p> {
     /// Notes the written type of the variable `pat` binds, if it binds one
     /// variable and a type is written for it.
     pub fn note_written(&mut self, pat: &Pat, written: &xur_ast::Ty, ty: &Ty) {
-        if !matches!(written.kind, TyKind::Infer)
+        if written.is_written_placeholder() {
+            self.note_dynamic(pat);
+        } else if let (PatKind::Tuple(pats), TyKind::Tuple(tys)) = (&pat.kind, &written.kind) {
+            for (pat, _) in pats
+                .iter()
+                .zip(tys)
+                .filter(|(_, ty)| ty.is_written_placeholder())
+            {
+                self.note_dynamic(pat);
+            }
+        } else if !matches!(written.kind, TyKind::Infer)
             && let PatKind::Ident(_) = pat.kind
         {
             self.written.insert(pat.id, erase_params(ty));
+        }
+    }
+
+    fn note_dynamic(&mut self, pat: &Pat) {
+        if let PatKind::Ident(_) = pat.kind {
+            self.dynamic.insert(pat.id);
         }
     }
 

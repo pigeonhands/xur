@@ -114,6 +114,7 @@
 
 mod abi;
 mod analysis;
+mod assignments;
 mod codegen;
 mod conversions;
 mod devirtualize;

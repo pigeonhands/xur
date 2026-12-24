@@ -30,6 +30,8 @@ pub(crate) enum DefinedKind {
     Is(IntKind),
     /// What this register holds.
     SameAs(Reg),
+    /// What the register holds already.
+    Unchanged,
 }
 
 impl UnsignedKinds {
@@ -62,6 +64,7 @@ impl UnsignedKinds {
                         let kind = match Self::defined(casts, &inst.kind) {
                             Some(DefinedKind::Is(kind)) => Some(UnsignedKind::Known(kind)),
                             Some(DefinedKind::SameAs(reg)) => seen[reg.0 as usize],
+                            Some(DefinedKind::Unchanged) => None,
                             None => Some(declared_kind(dst)),
                         };
                         seen[dst] = join(seen[dst], kind);
@@ -112,6 +115,7 @@ impl UnsignedKinds {
                 src,
                 ..
             } => Some(DefinedKind::SameAs(*src)),
+            InstKind::Assign { .. } => Some(DefinedKind::Unchanged),
             InstKind::Binary { .. } => Some(DefinedKind::Is(IntKind::U64)),
             _ => None,
         }

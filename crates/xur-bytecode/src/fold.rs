@@ -25,7 +25,8 @@ use crate::liveness::{RegSet, live_in, live_out};
 ///
 /// `rT = <inst>; rV = rT` becomes `rV = <inst>` when nothing reads `rT`
 /// afterwards and `<inst>` reads all its operands before writing its result
-/// (so `r7 = r7 + r11` is fine).
+/// (so `r7 = r7 + r11` is fine). `rT = a + b; assign rV = rT` likewise becomes
+/// the one instruction `assign rV = a + b`.
 pub fn fold_copies(function: &mut Function) {
     for closure in &mut function.closures {
         fold_copies(Arc::make_mut(closure));
@@ -65,6 +66,25 @@ pub fn fold_copies(function: &mut Function) {
                 && !is_cast_of(insts.get(i + 2), var)
             {
                 set_result_register(&mut inst.kind, var);
+                insts[i + 1] = None;
+            }
+            // An operator's result stored in a variable that keeps its type.
+            if let Some(Some(next)) = insts.get(i + 1)
+                && let InstKind::Assign {
+                    dst: var,
+                    src,
+                    may_be_unset: false,
+                } = next.kind
+                && let InstKind::Binary { dst, op, lhs, rhs } = inst.kind
+                && dst == src
+                && !live_after[i + 1].contains(src)
+            {
+                inst.kind = InstKind::AssignBinary {
+                    dst: var,
+                    op,
+                    lhs,
+                    rhs,
+                };
                 insts[i + 1] = None;
             }
             folded.push(inst);
@@ -109,6 +129,8 @@ fn result_register(kind: &InstKind) -> Option<Reg> {
         | InstKind::TyParamCall { dst, .. }
         | InstKind::TypeLiteral { dst, .. } => Some(*dst),
         InstKind::Copy { .. }
+        | InstKind::Assign { .. }
+        | InstKind::AssignBinary { .. }
         | InstKind::SetField { .. }
         | InstKind::SetIndex { .. }
         | InstKind::IsCtor { .. }
@@ -148,6 +170,8 @@ fn set_result_register(kind: &mut InstKind, reg: Reg) {
         | InstKind::TyParamCall { dst, .. }
         | InstKind::TypeLiteral { dst, .. } => *dst = reg,
         InstKind::Copy { .. }
+        | InstKind::Assign { .. }
+        | InstKind::AssignBinary { .. }
         | InstKind::SetField { .. }
         | InstKind::SetIndex { .. }
         | InstKind::IsCtor { .. }

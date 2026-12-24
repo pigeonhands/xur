@@ -182,7 +182,9 @@ fn definition(
         _ => Declared::Unknown,
     };
     vec![match inst {
-        InstKind::Copy { dst, src } => (dst.0 as usize, of(src)),
+        InstKind::Copy { dst, src } | InstKind::Assign { dst, src, .. } => {
+            (dst.0 as usize, of(src))
+        }
         // A field assignment yields the same struct.
         InstKind::SetField { dst, base, .. } => (dst.0 as usize, of(base)),
         InstKind::Field {
@@ -320,6 +322,8 @@ pub(crate) fn defined_registers(inst: &InstKind) -> Vec<usize> {
     match inst {
         InstKind::Const { dst, .. }
         | InstKind::Copy { dst, .. }
+        | InstKind::Assign { dst, .. }
+        | InstKind::AssignBinary { dst, .. }
         | InstKind::Def { dst, .. }
         | InstKind::Unary { dst, .. }
         | InstKind::Binary { dst, .. }

@@ -171,6 +171,13 @@ pub(super) fn register_types(
                             equate!(dst, src);
                         }
                     }
+                    InstKind::Assign { dst, src, .. } => {
+                        let (dst, src) = (dst.0 as usize, src.0 as usize);
+                        if let (None, Some(NativeTy::F32)) = (types[dst], types[src]) {
+                            unify!(dst, NativeTy::F32);
+                        }
+                        equate!(dst, src);
+                    }
                     InstKind::Unary { dst, op, src } => match op {
                         // `!` is a logical negation: both the result and the
                         // operand are bools (xur's `!` is defined on `bool`
@@ -332,7 +339,9 @@ pub(super) fn register_types(
                     InstKind::TyParamCall { .. }
                     | InstKind::TypeLiteral { .. }
                     | InstKind::Deref { .. }
-                    | InstKind::Error { .. } => {}
+                    | InstKind::Error { .. }
+                    // Split before the analysis (see `assignments`).
+                    | InstKind::AssignBinary { .. } => {}
                 }
             }
             match &block.term {
@@ -509,6 +518,8 @@ pub(super) fn literal_registers(
             // A literal of another kind, and everything that is no literal.
             InstKind::Const { .. }
             | InstKind::Copy { .. }
+            | InstKind::Assign { .. }
+            | InstKind::AssignBinary { .. }
             | InstKind::Def { .. }
             | InstKind::Unary { .. }
             | InstKind::Binary { .. }

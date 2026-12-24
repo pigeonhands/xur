@@ -32,3 +32,10 @@ pub struct DisableJit;
 /// arguments; only its presence matters.
 #[derive(Facet, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DisableAutoJit;
+
+/// `#![dynamic_typing]` — an inner (module) attribute that lets the variables
+/// of its file without a written type hold a value of another type than their
+/// first. It says nothing of the files that one imports. A marker with no
+/// arguments; only its presence matters.
+#[derive(Facet, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DynamicTyping;

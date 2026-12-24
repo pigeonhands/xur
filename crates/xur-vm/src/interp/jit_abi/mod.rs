@@ -79,6 +79,7 @@ pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         (Helper::SetIndex.name(), set_index as *const u8),
         (Helper::CheckType.name(), check_type as *const u8),
         (Helper::CheckSlot.name(), check_slot as *const u8),
+        (Helper::AssignSlot.name(), assign_slot as *const u8),
         (Helper::CheckParam.name(), check_param as *const u8),
         (
             Helper::BuildCollection.name(),

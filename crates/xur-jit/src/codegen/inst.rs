@@ -142,6 +142,24 @@ pub(super) fn translate_inst(
                 b.def_var(vars[dst.0 as usize], v);
             }
         }
+        // The VM stores a heap value, which may be of another type than the
+        // one it replaces. A register holds one native type throughout, so any
+        // other value is of the variable's type already.
+        InstKind::Assign {
+            dst,
+            src,
+            may_be_unset,
+        } => {
+            if ctx.ty(*dst).is_heap() {
+                emit_assign_slot(b, ctx, vars, *dst, *src, *may_be_unset);
+            } else {
+                let v = match ctx.int_literals.get(&(src.0 as usize)) {
+                    Some(&literal) => int_const(b, ctx.ty(*dst), literal),
+                    None => b.use_var(vars[src.0 as usize]),
+                };
+                b.def_var(vars[dst.0 as usize], v);
+            }
+        }
         // A method call: a zero-arg numeric intrinsic on a native receiver
         // (`x.to_float()`, `x.sqrt()`, …) lowers to a native instruction; every
         // other method dispatches through the VM trampoline.

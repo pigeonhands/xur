@@ -173,19 +173,34 @@ let w: u16 = n * 1000;   // a u16
 Two typed integers of different widths give the wider type, signed if
 either is.
 
-### A variable keeps its declared type
+### A variable keeps its type
 
-What is assigned to a variable or parameter with a written type is converted
-to it, as on its `let`. One without takes whatever it is given:
+What is assigned to a variable or parameter is converted to its type, as on
+its `let`. That is the written type, or without one the type of the first
+value. For another type, `let` the name again:
 
 ```rust
 let x: f32 = 0.1;
-let v: f32 = 0.0;
+let v = x;
 v = v + x * 0.5;         // x * 0.5 is an f64; v rounds it to an f32
 let small: u8 = 200;
 small = 300;             // error: expected `u8`, found 300
-let free = 1;
-free = "one";            // fine: nothing says what `free` holds
+let label = 1;
+label = "one";           // error: expected `i64`, found `str`
+let label = "one";       // fine: a new variable
+```
+
+A `let x;` takes the type of the first value assigned, `None` may become
+`Some(5)`, and `[]` a list of anything. `let total = 0` is an integer: write
+`0.0` for a total of floats.
+
+A variable declared `_` may change type, and `#![dynamic_typing]` at the top of
+a file lets all its variables without a written type do so. It says nothing of
+the files that one imports.
+
+```rust
+let value: _ = 1;
+value = "one";
 ```
 
 ### Lists know their type
@@ -862,13 +877,12 @@ error: could not type-check `example.xur` due to 1 error(s)
   `xs[i] = v`);
 - a method or field the value's type doesn't have, with the closest name
   when one is a likely misspelling;
+- a variable given a value of another type than its first;
 - the wrong number of arguments, and calls of values that aren't functions.
 
 The check is gradual. It allows what the runtime converts (any integer
-width for another, a record for a struct), and a variable without a written
-type takes values of any type, as at runtime. `--strict` also reports a
-variable given a value of another type than its first, and branches or list
-elements that disagree. The same errors show in an editor through
+width for another, a record for a struct). `--strict` also reports branches or
+list elements that disagree. The same errors show in an editor through
 `xur lsp`, and `xur run --checked` prints them as warnings before running;
 plain `xur run` skips the check, which costs start-up time on big programs.
 [`example/lang/checking.xur`](example/lang/checking.xur) walks through it.

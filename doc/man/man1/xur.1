@@ -197,7 +197,11 @@ function, a
 enum for an integer (a Xur function needs
 .BR "as u8" ,
 say).
-Variables without a written type take values of any type.
+A variable without a written type takes only values of its first one's type,
+unless it is declared
+.B let x: _
+or the file says
+.BR #![dynamic_typing] .
 Also reported are the mistakes otherwise found when a function first runs:
 a struct literal or pattern with a missing, unknown or repeated field, a
 tuple struct or variant given the wrong number of values,
@@ -209,8 +213,7 @@ or element.
 .RS
 .TP
 .B \-\-strict
-Also report what is suspicious rather than sure to fail: a variable without
-a written type given a value of another type than its first, and
+Also report what is suspicious rather than sure to fail:
 .BR if / match
 branches or list elements of different types.
 .RE

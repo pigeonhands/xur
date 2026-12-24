@@ -69,6 +69,7 @@ mod interrupt;
 mod jit_inspect;
 #[cfg(feature = "jit")]
 mod jit_mode;
+mod keep_type;
 mod method_cache;
 mod ops;
 mod options;

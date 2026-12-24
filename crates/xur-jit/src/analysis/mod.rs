@@ -330,7 +330,9 @@ pub(crate) fn analyze_with_captures(
         for block in &function.blocks {
             for inst in &block.insts {
                 match &inst.kind {
-                    InstKind::Copy { dst, src } => share(dst.0 as usize, src.0 as usize),
+                    InstKind::Copy { dst, src } | InstKind::Assign { dst, src, .. } => {
+                        share(dst.0 as usize, src.0 as usize)
+                    }
                     InstKind::Binary { dst, op, lhs, rhs } => {
                         share(lhs.0 as usize, rhs.0 as usize);
                         if !is_comparison(*op) {
@@ -386,7 +388,9 @@ pub(crate) fn analyze_with_captures(
         for inst in &block.insts {
             check_result_type(&inst.kind, &types, &untyped_ints, &maybe_untyped)?;
             match &inst.kind {
-                InstKind::Copy { dst, src } if !casts.contains_key(&dst.0) => {
+                InstKind::Copy { dst, src } | InstKind::Assign { dst, src, .. }
+                    if !casts.contains_key(&dst.0) =>
+                {
                     let (to, from) = (types[dst.0 as usize], types[src.0 as usize]);
                     // A literal is made at the type its copy has.
                     let literal = int_literals.get(&(src.0 as usize));
@@ -569,6 +573,9 @@ pub(crate) fn analyze_with_captures(
                 InstKind::Const { .. }
                 // A conversion, checked with the others below.
                 | InstKind::Copy { .. }
+                | InstKind::Assign { .. }
+                // Split before the analysis (see `assignments`).
+                | InstKind::AssignBinary { .. }
                 | InstKind::Def { .. }
                 | InstKind::CallStatic { .. }
                 | InstKind::MethodCall { .. }
@@ -645,7 +652,11 @@ pub(crate) fn analyze_with_captures(
                 InstKind::Call { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
                 // A direct call whose result is a heap value.
                 InstKind::CallStatic { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
-                InstKind::Copy { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
+                InstKind::Copy { dst, .. } | InstKind::Assign { dst, .. }
+                    if types[dst.0 as usize].is_heap() =>
+                {
+                    Some(dst.0)
+                }
                 // A heap-result binary operator (string/list `+` concatenation).
                 InstKind::Binary { dst, .. } if types[dst.0 as usize].is_heap() => Some(dst.0),
                 // A heap-result field read (a field that is a string/struct):

@@ -210,6 +210,7 @@ fn emit_changed_kind(b: &mut FunctionBuilder, ctx: InnerCtx<'_>, inst: &InstKind
     };
     let tag = match UnsignedKinds::defined(ctx.casts, inst) {
         Some(DefinedKind::Is(kind)) => int_kind_tag(b, kind),
+        Some(DefinedKind::Unchanged) => return,
         Some(DefinedKind::SameAs(src)) => match ctx.unsigned_64_kinds.kind(src) {
             UnsignedKind::Known(kind) => int_kind_tag(b, kind),
             UnsignedKind::Changing => b.use_var(ctx.changing_kinds[&(src.0 as usize)]),

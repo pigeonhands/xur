@@ -77,13 +77,13 @@ fn a_literal_where_a_list_type_is_written_converts_its_items() {
 }
 
 #[test]
-fn a_variable_without_a_written_type_takes_any_list() {
+fn a_variable_keeps_the_list_type_of_its_first_value() {
     assert_errors(
         "fn main() {
     let xs = [\"a\"];
     xs = [1];
 }",
-        &[],
+        &["3:10: expected `[str]`, found `[i64]`"],
     );
 }
 

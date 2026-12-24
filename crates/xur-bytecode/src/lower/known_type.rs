@@ -1,10 +1,11 @@
-//! Expressions whose number type follows from the declared types alone.
+//! What the source tells of a variable's type: the one written for it, or that
+//! of a first value whose number type follows from the declared types alone.
 //!
 //! In `i = i + 1`, with `i` declared `i64`, the sum is an `i64` too, so
 //! storing it needs no check. Loops are full of such assignments.
 
-use xur_ast::{BinOpKind, Expr, ExprKind, LitKind, UnOp};
-use xur_resolve::{IntKind, PrimTy, Res};
+use xur_ast::{BinOpKind, Expr, ExprKind, LitKind, Local, UnOp};
+use xur_resolve::{FloatKind, IntKind, PrimTy, Res};
 
 use super::Lowerer;
 use crate::ir::RtType;
@@ -19,7 +20,77 @@ fn keeps_operand_type(ty: &RtType) -> bool {
     }
 }
 
+fn is_float(ty: &RtType) -> bool {
+    matches!(ty, RtType::Prim(PrimTy::Float(_)))
+}
+
+/// Whether `op` is one of `+ - * / %`.
+fn is_arithmetic(op: BinOpKind) -> bool {
+    matches!(
+        op,
+        BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul | BinOpKind::Div | BinOpKind::Rem
+    )
+}
+
 impl Lowerer<'_> {
+    /// Remembers what `local` says of the type of the variables it binds.
+    ///
+    /// A variable without a written type has that of its first value. Where
+    /// that is a number of a type told here, it is as if it were written;
+    /// anywhere else, assigning compares with the value the variable holds.
+    pub(super) fn record_let_type(&mut self, local: &Local) {
+        if let Some(ty) = &local.ty {
+            self.record_binding_type(&local.pat, ty);
+        }
+        let Some(binding) = self.binding_of(&local.pat) else {
+            return;
+        };
+        if self.is_dynamic(binding) || self.local_types.contains_key(&binding) {
+            return;
+        }
+        match local.init.as_deref() {
+            Some(init) => {
+                if let Some(ty) = self.first_number_type(init) {
+                    self.local_types.insert(binding, ty);
+                }
+            }
+            None => {
+                self.unset_locals.insert(binding);
+            }
+        }
+    }
+
+    /// The type of `expr`, when it is a number of a type the source tells. An
+    /// integer literal has none yet: it takes that of the integer it meets.
+    fn first_number_type(&self, expr: &Expr) -> Option<RtType> {
+        let float = |kind| RtType::Prim(PrimTy::Float(kind));
+        let ty = match &expr.kind {
+            ExprKind::Paren(inner) | ExprKind::Unary(UnOp::Neg, inner) => {
+                self.first_number_type(inner)?
+            }
+            ExprKind::Lit(lit) if matches!(lit.kind, LitKind::Float(_)) => float(FloatKind::F64),
+            ExprKind::Path(path) => match self.resolutions.resolution_of(path.id) {
+                Some(Res::Local(binding)) => self.local_types.get(&binding)?.clone(),
+                _ => return None,
+            },
+            ExprKind::Cast(_, ty) => self.rt_type(ty)?,
+            ExprKind::Binary(op, lhs, rhs) => {
+                let (left, right) = (self.first_number_type(lhs), self.first_number_type(rhs));
+                let ty = left.clone().or_else(|| right.clone())?;
+                if self.is_known_result(op.kind, lhs, rhs, &ty) {
+                    ty
+                } else if is_arithmetic(op.kind) && is_float(&left?) && is_float(&right?) {
+                    // An `f32` beside an `f64` (a float literal is one).
+                    float(FloatKind::F64)
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        };
+        matches!(ty, RtType::Prim(PrimTy::Int(_) | PrimTy::Float(_))).then_some(ty)
+    }
+
     /// Whether the value of `expr`, if it has one at all, is a number of
     /// exactly the type `ty`. `false` when that can't be told from the
     /// declared types.
@@ -46,6 +117,11 @@ impl Lowerer<'_> {
                 Some(Res::Local(binding)) => self.local_types.get(&binding) == Some(ty),
                 _ => false,
             },
+            ExprKind::Lit(lit) => {
+                matches!(lit.kind, LitKind::Float(_))
+                    && *ty == RtType::Prim(PrimTy::Float(FloatKind::F64))
+            }
+            ExprKind::Cast(_, cast) => self.rt_type(cast).as_ref() == Some(ty),
             _ => self.is_known_number(expr, ty),
         }
     }

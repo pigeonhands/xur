@@ -527,6 +527,46 @@ pub(super) fn emit_check_type(
     b.switch_to_block(cont);
 }
 
+/// Emits the assignment of the heap value `src` to the variable in `dst`'s
+/// owned slot, which keeps its type: see [`Helper::AssignSlot`]. A value of
+/// another type raises.
+pub(super) fn emit_assign_slot(
+    b: &mut FunctionBuilder,
+    ctx: InnerCtx<'_>,
+    vars: &[Variable],
+    dst: Reg,
+    src: Reg,
+    may_be_unset: bool,
+) {
+    let heap = ctx
+        .heap
+        .expect("a heap assignment implies an owned-heap spill area");
+    let slot = heap.slots[dst.0 as usize].expect("an assigned heap register is an owned slot");
+    let slot_ptr = b.use_var(vars[dst.0 as usize]);
+    let src_ptr = b.use_var(vars[src.0 as usize]);
+    let bit_v = b.ins().iconst(types::I32, slot as i64);
+    let unset_v = b.ins().iconst(types::I32, may_be_unset as i64);
+    let call = b.ins().call(
+        ctx.helper(Helper::AssignSlot),
+        &[
+            ctx.interp,
+            slot_ptr,
+            heap.mask,
+            bit_v,
+            src_ptr,
+            unset_v,
+            ctx.err_out,
+        ],
+    );
+    let ok = b.inst_results(call)[0];
+    let cont = b.create_block();
+    let bail = b.create_block();
+    b.ins().brif(ok, cont, &[], bail, &[]);
+    b.switch_to_block(bail);
+    emit_error_return(b, ctx);
+    b.switch_to_block(cont);
+}
+
 /// Emits a check of the heap value in `value`'s owned slot against the type
 /// at `ty` (a pointer the JIT keeps alive), storing back what the check
 /// converts it to. A mismatch raises.

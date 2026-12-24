@@ -13,7 +13,7 @@ mod program;
 
 pub use program::{LoweredProgram, lower_program};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use xur_ast::{Block as AstBlock, Expr, FnRetTy, LitKind, NodeId, Param, Ty, TyKind};
@@ -103,10 +103,16 @@ struct LoopScope {
 }
 
 struct Lowerer<'a> {
-    /// The declared type of each local binding that has one written (on its
-    /// `let` or parameter), by binding; a closure records the types of those
-    /// it captures.
+    /// The type of each local binding that has one written (on its `let` or
+    /// parameter), or whose first value is a number of a type the source
+    /// tells, by binding; a closure records the types of those it captures.
     local_types: HashMap<NodeId, RtType>,
+    /// The local bindings that may change type, as `let x: _` says.
+    dynamic_locals: HashSet<NodeId>,
+    /// The local bindings declared without a type or a value, `let x;`.
+    unset_locals: HashSet<NodeId>,
+    /// Whether the file says `#![dynamic_typing]`.
+    has_dynamic_typing: bool,
     /// For a closure body, the declared types of its captures, in order.
     capture_types: Vec<Option<RtType>>,
     /// The function's path, e.g. `mymod::f`; a closure's is its parent's
@@ -140,10 +146,11 @@ struct Lowerer<'a> {
 
 impl<'a> Lowerer<'a> {
     fn new(program: &'a Program, items: &'a ItemIndex, module: ModuleIdx, name: String) -> Self {
+        let resolutions = program.resolutions();
         let mut lowerer = Self {
             name,
             program,
-            resolutions: program.resolutions(),
+            resolutions,
             items,
             module,
             blocks: Vec::new(),
@@ -160,6 +167,9 @@ impl<'a> Lowerer<'a> {
             param_names: Vec::new(),
             param_types: Vec::new(),
             local_types: HashMap::new(),
+            dynamic_locals: HashSet::new(),
+            unset_locals: HashSet::new(),
+            has_dynamic_typing: resolutions.has_dynamic_typing(resolutions.module_def(module)),
             capture_types: Vec::new(),
             ret_ty: None,
             diags: Vec::new(),
@@ -247,13 +257,29 @@ impl<'a> Lowerer<'a> {
             }
             return;
         }
-        if let xur_ast::PatKind::Ident(_) = &pat.kind
-            && let Some(Res::Local(binding)) = self.resolutions.resolution_of(pat.id)
-            && binding == pat.id
-            && let Some(ty) = self.rt_type(ty)
-        {
+        let Some(binding) = self.binding_of(pat) else {
+            return;
+        };
+        if ty.is_written_placeholder() {
+            self.dynamic_locals.insert(binding);
+        } else if let Some(ty) = self.rt_type(ty).filter(|ty| *ty != RtType::Any) {
             self.local_types.insert(binding, ty);
         }
+    }
+
+    /// The variable `pat` binds, when it is a plain name.
+    fn binding_of(&self, pat: &xur_ast::Pat) -> Option<NodeId> {
+        match (&pat.kind, self.resolutions.resolution_of(pat.id)) {
+            (xur_ast::PatKind::Ident(_), Some(Res::Local(binding))) if binding == pat.id => {
+                Some(binding)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the variable `binding` may change type.
+    fn is_dynamic(&self, binding: NodeId) -> bool {
+        self.has_dynamic_typing || self.dynamic_locals.contains(&binding)
     }
 
     /// If `ty` is a bare type parameter, returns its index.

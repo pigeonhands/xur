@@ -331,8 +331,10 @@ impl FnCtxt<'_, '_> {
     }
 
     /// `place = value`. A variable or field with a written type requires
-    /// the value to be one; a variable without one takes whatever it is
-    /// given, so one given values of different types is `_` from there on.
+    /// the value to be one, and a variable without one a value of its first
+    /// one's type. One that may change type takes whatever it is given, and
+    /// is `_` once that was values of different types.
+    ///
     /// Checks storing a value of type `value_ty`, written at `value_span`,
     /// in `place`, whose current type is `place_ty`.
     fn assign(&mut self, place: &Expr, place_ty: &Ty, value_ty: &Ty, value_span: Span) {
@@ -343,11 +345,15 @@ impl FnCtxt<'_, '_> {
                 };
                 if let Some(written) = self.written.get(&id).cloned() {
                     self.require(value_span, &written, value_ty, Conv::Xur);
-                } else if self.env.options.strict {
-                    // Strict, a variable keeps the type of its first value.
-                    self.require(value_span, place_ty, value_ty, Conv::Xur);
-                } else if !self.compatible(place_ty, value_ty, Conv::Xur) {
+                } else if self.compatible(place_ty, value_ty, Conv::Xur) {
+                } else if self.has_dynamic_typing || self.dynamic.contains(&id) {
                     self.locals.insert(id, Ty::Unknown);
+                } else {
+                    let kind = TypeErrorKind::ChangesType {
+                        first: place_ty.clone(),
+                        found: value_ty.clone(),
+                    };
+                    self.error(value_span, kind);
                 }
             }
             ExprKind::Field(base, ident) => {

@@ -149,6 +149,28 @@ impl Interp<'_> {
                 let value = frame.get(*src).clone();
                 frame.set(*dst, value);
             }
+            InstKind::AssignBinary { dst, op, lhs, rhs } => {
+                let value = self.binary(*op, frame.get(*lhs), frame.get(*rhs))?;
+                // Integers of one type are what nearly every loop adds up.
+                let value = match (frame.get(*dst), &value) {
+                    (Value::Int(held), Value::Int(int))
+                        if std::mem::discriminant(held) == std::mem::discriminant(int) =>
+                    {
+                        value
+                    }
+                    (held, _) => self.keep_type(held, value, false)?,
+                };
+                frame.set(*dst, value);
+            }
+            InstKind::Assign {
+                dst,
+                src,
+                may_be_unset,
+            } => {
+                let value = frame.get(*src).clone();
+                let value = self.keep_type(frame.get(*dst), value, *may_be_unset)?;
+                frame.set(*dst, value);
+            }
             InstKind::Binary { dst, op, lhs, rhs } => {
                 let value = self.binary(*op, frame.get(*lhs), frame.get(*rhs))?;
                 frame.set(*dst, value);
@@ -527,6 +549,8 @@ impl Interp<'_> {
             // The hot kinds are handled inline by `exec` and never delegate here.
             InstKind::Const { .. }
             | InstKind::Copy { .. }
+            | InstKind::Assign { .. }
+            | InstKind::AssignBinary { .. }
             | InstKind::Binary { .. }
             | InstKind::CallStatic { .. }
             | InstKind::Field { .. }

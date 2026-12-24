@@ -261,6 +261,24 @@ pub enum InstKind {
         dst: Reg,
         src: Reg,
     },
+    /// Stores `src` in the variable `dst`, which has no written type: the
+    /// value is converted to the type of the one `dst` holds, and raises if it
+    /// can't be. `may_be_unset` is for a variable declared without a value,
+    /// which takes its type from the first one it is given.
+    Assign {
+        dst: Reg,
+        src: Reg,
+        may_be_unset: bool,
+    },
+    /// `lhs op rhs` stored in the variable `dst` as [`Assign`](Self::Assign)
+    /// stores a value: the two instructions in one, which
+    /// [`fold_copies`](crate::fold_copies) makes of them.
+    AssignBinary {
+        dst: Reg,
+        op: BinOpKind,
+        lhs: Reg,
+        rhs: Reg,
+    },
     Def {
         dst: Reg,
         def: DefRef,

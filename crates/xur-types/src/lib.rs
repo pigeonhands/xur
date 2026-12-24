@@ -10,7 +10,8 @@
 //! The language server shows these types. Where the program writes a type
 //! (a parameter, a return type, a field, an annotated variable) the value
 //! there must be one, as the runtime checks it; [`TypeError`]s record where
-//! it can't be. Inference itself never complains: what the context expects
+//! it can't be. A variable without one keeps the type of its first value,
+//! unless it is declared `let x: _` or its file says `#![dynamic_typing]`. Inference itself never complains: what the context expects
 //! of an expression only guides its type.
 //!
 //! What native functions take and return, and the fields and methods of
@@ -85,10 +86,9 @@ pub fn check_program(
 /// How strictly to check.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options {
-    /// Also report what is only suspicious, not sure to fail: a variable
-    /// without a written type given a value of another type than its
-    /// first, and branches or list elements of different types. By
-    /// default these make the variable or value `_`, as at runtime.
+    /// Also report what is only suspicious, not sure to fail: branches or
+    /// list elements of different types. By default these make the value
+    /// `_`, as at runtime.
     pub strict: bool,
 }
 

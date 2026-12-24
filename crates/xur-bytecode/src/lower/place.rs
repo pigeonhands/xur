@@ -5,7 +5,7 @@
 //! contains (a list, an index) into registers. It can then be read and
 //! written any number of times without running those expressions again.
 
-use xur_ast::{BinOp, BinOpKind, Expr, ExprKind};
+use xur_ast::{BinOp, BinOpKind, Expr, ExprKind, NodeId};
 use xur_span::{Span, Symbol};
 
 use super::Lowerer;
@@ -13,10 +13,9 @@ use crate::ir::{FieldSlot, InstKind, Reg, RtType};
 
 /// A place whose sub-expressions have been evaluated.
 pub(super) enum Place {
-    /// A local variable, held in this register, and the type written where it
-    /// is declared, which every value assigned to it takes; `None` when there
-    /// is none, or the value is known to be of it.
-    Local(Reg, Option<RtType>),
+    /// A local variable, held in this register, and what becomes of a value
+    /// assigned to it.
+    Local(Reg, Stored),
     /// A field of another place. Structs are values, so writing the field
     /// builds an updated struct and writes that to `base`.
     Field { base: Box<Place>, field: Symbol },
@@ -27,12 +26,26 @@ pub(super) enum Place {
     Invalid { message: &'static str, span: Span },
 }
 
+/// What becomes of a value assigned to a local variable.
+pub(super) enum Stored {
+    /// It is converted to the variable's declared type.
+    As(RtType),
+    /// It is converted to the type of the value the variable holds, if it
+    /// holds one: `may_be_unset` says it was declared without.
+    LikeCurrent { may_be_unset: bool },
+    /// It is stored as it is: the variable may change type, or the value is
+    /// known to be of its type.
+    Unchanged,
+}
+
 impl Place {
     /// This place, ready for a value for which `is_of_type` tells whether it
     /// is known to be of a type: one that is needs no conversion.
     pub(super) fn accepting(self, is_of_type: impl FnOnce(&RtType) -> bool) -> Self {
         match self {
-            Place::Local(local, Some(ty)) if is_of_type(&ty) => Place::Local(local, None),
+            Place::Local(local, Stored::As(ty)) if is_of_type(&ty) => {
+                Place::Local(local, Stored::Unchanged)
+            }
             place => place,
         }
     }
@@ -64,14 +77,25 @@ impl Lowerer<'_> {
         self.unit(span)
     }
 
+    /// What becomes of a value assigned to the variable `binding`.
+    fn stored(&self, binding: NodeId) -> Stored {
+        if let Some(ty) = self.local_types.get(&binding) {
+            Stored::As(ty.clone())
+        } else if self.is_dynamic(binding) {
+            Stored::Unchanged
+        } else {
+            Stored::LikeCurrent {
+                may_be_unset: self.unset_locals.contains(&binding),
+            }
+        }
+    }
+
     /// Evaluates the sub-expressions of `place`, leaving it ready to be read
     /// and written.
     pub(super) fn lower_place(&mut self, place: &Expr) -> Place {
         match &place.kind {
             ExprKind::Path(_) => match self.local_binding(place) {
-                Some((binding, local)) => {
-                    Place::Local(local, self.local_types.get(&binding).cloned())
-                }
+                Some((binding, local)) => Place::Local(local, self.stored(binding)),
                 None => Place::Invalid {
                     message: "only local variables can be assigned to",
                     span: place.span,
@@ -123,20 +147,23 @@ impl Lowerer<'_> {
     /// Stores `value` in `place`.
     pub(super) fn write_place(&mut self, place: &Place, value: Reg, span: Span) {
         match place {
-            Place::Local(local, declared) => {
-                // Converted before it is stored: a value that isn't of the
-                // type leaves the variable as it was.
-                let value = match declared {
-                    Some(ty) => self.converted(value, ty.clone(), span),
-                    None => value,
-                };
-                self.emit(
-                    InstKind::Copy {
-                        dst: *local,
-                        src: value,
+            Place::Local(local, stored) => {
+                let dst = *local;
+                let kind = match stored {
+                    // Converted before it is stored: a value that isn't of
+                    // the type leaves the variable as it was.
+                    Stored::As(ty) => InstKind::Copy {
+                        dst,
+                        src: self.converted(value, ty.clone(), span),
                     },
-                    span,
-                );
+                    &Stored::LikeCurrent { may_be_unset } => InstKind::Assign {
+                        dst,
+                        src: value,
+                        may_be_unset,
+                    },
+                    Stored::Unchanged => InstKind::Copy { dst, src: value },
+                };
+                self.emit(kind, span);
             }
             Place::Field { base, field } => {
                 // A field of a local is written in place (`dst == base`), so

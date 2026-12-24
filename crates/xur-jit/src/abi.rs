@@ -200,6 +200,13 @@ pub enum Helper {
     /// `(interp, ty, slot, mask, bit, out) -> ok`.
     #[strum(serialize = "xur_jit_check_slot")]
     CheckSlot,
+    /// Assigns the value at `src` to the variable in owned spill slot `*slot`
+    /// (bit `bit` of `*mask` set), as the interpreter's `assign` does: it is
+    /// converted to the type of the value there, or raises. `may_be_unset`
+    /// says the variable was declared without a value.
+    /// `(interp, slot, mask, bit, src, may_be_unset, out) -> ok`.
+    #[strum(serialize = "xur_jit_assign_slot")]
+    AssignSlot,
     /// Runs a parameter's `check` on frame register `reg` in place, exactly as
     /// the interpreter does on entry: an integer is range-checked and retyped,
     /// an untyped record becomes the struct. `ty` is a `*const RtType` the JIT
@@ -458,6 +465,7 @@ impl Helper {
             Helper::SetIndex => &[Ptr, Ptr, Ptr, I32, Ptr],
             Helper::CheckType => &[Ptr, Ptr, Ptr, Ptr],
             Helper::CheckSlot => &[Ptr, Ptr, Ptr, Ptr, I32, Ptr],
+            Helper::AssignSlot => &[Ptr, Ptr, Ptr, I32, Ptr, I32, Ptr],
             Helper::CheckParam => &[Ptr, Ptr, I32, Ptr, Ptr],
             Helper::BuildCollection => &[Ptr, I32, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
             Helper::BuildTypedList => &[Ptr, Ptr, Ptr, Ptr, I32, Ptr, Ptr, I32, Ptr],
@@ -517,6 +525,7 @@ impl Helper {
             | Helper::SetIndex
             | Helper::CheckType
             | Helper::CheckSlot
+            | Helper::AssignSlot
             | Helper::CheckParam
             | Helper::BuildCollection
             | Helper::BuildTypedList

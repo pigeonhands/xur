@@ -144,6 +144,7 @@ fn helper_results(function: &Function) -> HashSet<Reg> {
                 inst.kind,
                 InstKind::Const { .. }
                     | InstKind::Copy { .. }
+                    | InstKind::Assign { .. }
                     | InstKind::Unary { .. }
                     | InstKind::Binary { .. }
             );

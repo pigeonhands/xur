@@ -86,21 +86,25 @@ fn main() -> Result<()> {
     let from_record: Item = @{ name: "cap", price: 0.5 };
     assert::is_eq(from_record.price, 0.5);
 
-    // A variable without a written type takes whatever it's given, as at
-    // runtime: from here on `label` could be either, so it's `_`.
-    let label = ids.len();
-    label = "two items"; // --strict: expected `i64`, found `str`
-    io::println("{}", label);
-
-    // `--strict` reports that too: it keeps a variable at the type of its
-    // first value, and wants branches and list elements to agree.
+    // A variable keeps the type of its first value, checked when it runs
+    // too. `let` the name again for another type:
     //
     //     let count = 1;
     //     count = "many";
-    //         error (strict): expected `i64`, found `str`
+    //         error: expected `i64`, found `str`
     let count = 1;
     count = count + 1;
     assert::is_eq(count, 2);
+    let count = "many";
+    assert::is_eq(count, "many");
+
+    // Declared `_`, a variable may change type. `#![dynamic_typing]` at the
+    // top of a file says so of all its variables without a written type.
+    let label: _ = ids.len();
+    label = "two items";
+    io::println("{}", label);
+
+    // `--strict` also wants branches and list elements to agree.
 
     io::println("checked: {} items, {}", ids.len(), total(items));
     Ok(())

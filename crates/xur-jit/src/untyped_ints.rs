@@ -97,7 +97,7 @@ fn yields_untyped<F: FnMut(u32) -> bool>(
             value: Constant::Int(_),
             ..
         } => true,
-        InstKind::Copy { src, .. } => is_untyped(*src),
+        InstKind::Copy { src, .. } | InstKind::Assign { src, .. } => is_untyped(*src),
         InstKind::Binary { op, lhs, rhs, .. } => match op {
             BinOpKind::Shl | BinOpKind::Shr => is_untyped(*lhs),
             BinOpKind::Add

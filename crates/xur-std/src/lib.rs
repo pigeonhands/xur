@@ -175,6 +175,11 @@ pub fn register(registry: &Registry) {
         .register_attribute::<xur_runtime::DisableAutoJit>(
             "disable_auto_jit",
             xur_resolve::AttributeKind::Module,
+        )
+        // Read where variables are assigned, by the checker and by lowering.
+        .register_attribute::<xur_runtime::DynamicTyping>(
+            xur_resolve::DYNAMIC_TYPING,
+            xur_resolve::AttributeKind::Module,
         );
     registry.module("std::fmt").raw_function_sig(
         "format",

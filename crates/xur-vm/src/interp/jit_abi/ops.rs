@@ -365,6 +365,52 @@ pub(super) extern "C" fn check_type(
     })
 }
 
+/// Assigns the value at `src` to the variable in owned spill slot `*slot`, as
+/// the interpreter's `assign` does: it takes the type of the value there, or
+/// raises. A slot holding nothing (bit `bit` of `*mask` clear) raises.
+pub(super) extern "C" fn assign_slot(
+    interp: *mut u8,
+    slot: *mut u8,
+    mask: *mut u64,
+    bit: u32,
+    src: *const u8,
+    may_be_unset: u32,
+    out: *mut u8,
+) -> u8 {
+    guarded(out, 0, || {
+        // SAFETY: `interp` is the live `*mut Interp`; `src` is a live
+        // `*const Value`; `mask` is the function's live mask.
+        let interp = unsafe { &*(interp as *const Interp) };
+        let value = unsafe { (*(src as *const Value)).clone() };
+        let (word, bitmask) = unsafe { mask_bit(mask, bit) };
+        let assigned = if unsafe { *word } & bitmask != 0 {
+            // SAFETY: the set bit says `*slot` holds an initialised `Value`.
+            interp.keep_type(
+                unsafe { &*(slot as *const Value) },
+                value,
+                may_be_unset != 0,
+            )
+        } else {
+            Err(RuntimeError::new(
+                "jit: an assignment to a variable not yet made",
+            ))
+        };
+        match assigned {
+            Ok(value) => {
+                // SAFETY: an owned slot and its mask; the borrow of the old value
+                // ended when `keep_type` returned.
+                unsafe { jit_store_slot(slot, mask, bit, value) };
+                1
+            }
+            Err(e) => {
+                // SAFETY: `out` is the caller's result slot; it returns at once.
+                unsafe { (out as *mut RunResult<Value>).write(Err(e)) };
+                0
+            }
+        }
+    })
+}
+
 /// Checks the value in owned spill slot `*slot` against the type at `ty`, as
 /// the interpreter's `check rN: T` does: the value the check converts it to
 /// (a record made the struct, a struct made a record) replaces it. A slot

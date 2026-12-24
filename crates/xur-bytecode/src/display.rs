@@ -61,6 +61,10 @@ fn inst_text(kind: &InstKind, resolutions: &Resolutions) -> String {
     match kind {
         InstKind::Const { dst, value } => format!("{dst:?} = {}", constant_text(value)),
         InstKind::Copy { dst, src } => format!("{dst:?} = {src:?}"),
+        InstKind::AssignBinary { dst, op, lhs, rhs } => {
+            format!("assign {dst:?} = {lhs:?} {op} {rhs:?}")
+        }
+        InstKind::Assign { dst, src, .. } => format!("assign {dst:?} = {src:?}"),
         InstKind::Def { dst, def } => {
             let def = match *def {
                 DefRef::Fn(def) => format!("fn {}", path(def)),
