@@ -1,7 +1,7 @@
 //! Formatting values, as `{}` does.
 
 use xur_resolve::{PrimTy, RtType};
-use xur_runtime::{Value, lock};
+use xur_runtime::{Pointee, Value, lock};
 
 use crate::interp::Interp;
 
@@ -184,6 +184,20 @@ impl Interp<'_> {
         }
     }
 
+    /// The type a pointer says it points at.
+    fn pointee_type(&self, pointee: Pointee) -> RtType {
+        match pointee {
+            Pointee::Unknown => RtType::Any,
+            Pointee::Prim(prim) => RtType::Prim(prim),
+            Pointee::Struct(def) => RtType::Adt {
+                def,
+                name: self.shared.program().resolutions().def_path(def),
+                args: Vec::new(),
+            },
+            Pointee::Pointer => RtType::Ptr(Box::new(RtType::Any)),
+        }
+    }
+
     /// The runtime type of `value` as an [`RtType`], preserving int/float width.
     pub(crate) fn type_of(&self, value: &Value) -> RtType {
         match value {
@@ -193,7 +207,7 @@ impl Interp<'_> {
             Value::Float(f) => f.rt_type(),
             Value::Str(_) => RtType::Prim(PrimTy::Str),
             Value::Bytes(_) => RtType::Prim(PrimTy::Bytes),
-            Value::Ptr(_) => RtType::Ptr,
+            Value::Ptr(pointer) => RtType::Ptr(Box::new(self.pointee_type(pointer.pointee))),
             Value::List(list) => RtType::List(Box::new(match self.list_elem(list) {
                 xur_runtime::ListElem::Typed(elem) => (*elem).clone(),
                 xur_runtime::ListElem::Unset | xur_runtime::ListElem::Untyped => RtType::Any,

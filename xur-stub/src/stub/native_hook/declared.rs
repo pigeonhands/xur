@@ -23,7 +23,7 @@ use hooking::native::{CallConv, Signature, Type, Value};
 use hooking::{HookTarget, NativeCall, NativeHook, NativeOutcome};
 use xur_resolve::{FloatKind, IntKind, PrimTy, RtType};
 use xur_runtime::convert::ConvertCx;
-use xur_runtime::{FloatValue, IntValue, Value as XurValue, XurCallback};
+use xur_runtime::{FloatValue, IntValue, Pointee, Pointer, Value as XurValue, XurCallback};
 
 use super::EnteredFrom;
 #[cfg(any(feature = "hao-runtime", feature = "mono"))]
@@ -76,7 +76,7 @@ pub(crate) enum Conversion {
     /// `f32` or `f64`.
     Float,
     /// `*T`, a raw pointer.
-    Pointer,
+    Pointer(Pointee),
     /// A native value type, by its own layout.
     Value(&'static ValueType),
     /// A struct of no type xur knows: no value converts to or from it.
@@ -99,7 +99,7 @@ impl Param {
     pub(super) fn from_declared(cx: &dyn ConvertCx, declared: &RtType) -> Result<Self, String> {
         let (native, conversion) = match declared {
             RtType::Unit => (Type::Void, Conversion::Unit),
-            RtType::Ptr => (Type::Pointer, Conversion::Pointer),
+            RtType::Ptr(pointee) => (Type::Pointer, Conversion::Pointer(Pointee::of(pointee))),
             RtType::Prim(PrimTy::Bool) => (Type::I32, Conversion::Bool),
             RtType::Prim(PrimTy::Int(kind)) => (int_type(*kind), Conversion::Int),
             RtType::Prim(PrimTy::Float(FloatKind::F32)) => (Type::F32, Conversion::Float),
@@ -141,7 +141,9 @@ impl Param {
             }
             (Conversion::Float, Value::F32(x)) => XurValue::Float(FloatValue::F32(*x)),
             (Conversion::Float, Value::F64(x)) => XurValue::Float(FloatValue::F64(*x)),
-            (Conversion::Pointer, Value::Ptr(p)) => XurValue::ptr(*p as usize as u64),
+            (Conversion::Pointer(pointee), Value::Ptr(p)) => {
+                XurValue::Ptr(Pointer::untyped(*p as usize as u64).typed(pointee))
+            }
             (Conversion::Value(value_type), value) => {
                 let mut bytes = vec![0u8; self.native.size()];
                 // SAFETY: `bytes` has room for the param's native type, which
@@ -159,7 +161,7 @@ impl Param {
                 unsafe { value.write_to(bytes.as_mut_ptr().cast()) };
                 XurValue::bytes(bytes)
             }
-            (Conversion::Float | Conversion::Pointer, _) => XurValue::Unit,
+            (Conversion::Float | Conversion::Pointer(_), _) => XurValue::Unit,
         }
     }
 
@@ -178,10 +180,10 @@ impl Param {
                 Type::F32 => Value::F32(n.to_i128() as f32),
                 _ => Value::F64(n.to_i128() as f64),
             },
-            (Conversion::Pointer, XurValue::Ptr(p)) => {
+            (Conversion::Pointer(_), XurValue::Ptr(p)) => {
                 Value::Ptr(p.address as usize as *mut c_void)
             }
-            (Conversion::Pointer, XurValue::Int(n)) => {
+            (Conversion::Pointer(_), XurValue::Int(n)) => {
                 Value::Ptr(n.to_i128() as usize as *mut c_void)
             }
             (Conversion::Value(value_type), value) => {
@@ -205,7 +207,10 @@ impl Param {
             }
             #[cfg(feature = "il2cpp-runtime")]
             (Conversion::Bytes, _) => return None,
-            (Conversion::Int | Conversion::Bool | Conversion::Float | Conversion::Pointer, _) => {
+            (
+                Conversion::Int | Conversion::Bool | Conversion::Float | Conversion::Pointer(_),
+                _,
+            ) => {
                 return None;
             }
         })
@@ -260,7 +265,7 @@ impl Param {
         let as_integer = struct_of_one_integer(native);
         let compatible = match self.conversion {
             Conversion::Unit => *native == Type::Void,
-            Conversion::Int | Conversion::Bool | Conversion::Pointer => {
+            Conversion::Int | Conversion::Bool | Conversion::Pointer(_) => {
                 is_integer(as_integer.as_ref().unwrap_or(native))
             }
             Conversion::Float => matches!(native, Type::F32 | Type::F64),
@@ -271,7 +276,7 @@ impl Param {
             Conversion::Bytes => false,
         };
         let native = match (self.conversion, as_integer) {
-            (Conversion::Int | Conversion::Bool | Conversion::Pointer, Some(integer)) => integer,
+            (Conversion::Int | Conversion::Bool | Conversion::Pointer(_), Some(integer)) => integer,
             (_, _) => native.clone(),
         };
         compatible.then_some(Self {
@@ -711,7 +716,7 @@ impl DeclaredHook {
                     | Conversion::Int
                     | Conversion::Bool
                     | Conversion::Float
-                    | Conversion::Pointer
+                    | Conversion::Pointer(_)
                     | Conversion::Opaque => None,
                     #[cfg(feature = "il2cpp-runtime")]
                     Conversion::Bytes => None,

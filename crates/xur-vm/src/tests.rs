@@ -40,6 +40,7 @@ mod try_operator;
 mod tuple_ctors;
 mod typed_lets;
 mod typed_lists;
+mod typed_pointers;
 mod types_and_layout;
 mod unjoined_threads;
 mod use_files;

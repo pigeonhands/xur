@@ -210,7 +210,7 @@ pub(crate) fn native_ty(ty: &RtType) -> Option<NativeTy> {
         | RtType::Native { .. }
         | RtType::Fn { .. } => Some(NativeTy::Heap),
         // `*T` raw pointers and `_`/type params (`Any`) aren't handled.
-        RtType::Ptr | RtType::Any => None,
+        RtType::Ptr(_) | RtType::Any => None,
     }
 }
 

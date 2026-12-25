@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use xur_bytecode::{PrimTy, RtType};
 
 use xur_runtime::{
-    IntValue, ListData, ListElem, RunResult, RuntimeError, RuntimeErrorKind, Value, lock,
+    IntValue, ListData, ListElem, Pointee, RunResult, RuntimeError, RuntimeErrorKind, Value, lock,
 };
 
 impl Interp<'_> {
@@ -21,6 +21,17 @@ impl Interp<'_> {
     pub(crate) fn check_type(&self, value: &Value, ty: &RtType) -> RunResult<Option<Value>> {
         if let Some(result) = self.retype_number(value, ty) {
             return result;
+        }
+        if let Some(typed) = retype_pointer(value, ty) {
+            return Ok(Some(typed));
+        }
+        // A list of pointers passes for one of any other, but `as` gives each
+        // its new type.
+        if let (RtType::List(elem), Value::List(list)) = (ty, value)
+            && matches!(&**elem, RtType::Ptr(pointee) if **pointee != RtType::Any)
+            && self.list_elem(list) != ListElem::Typed(Arc::new(RtType::clone(elem)))
+        {
+            return self.convert_list(list, elem).map(Some);
         }
         if self.has_type(value, ty) {
             return Ok(None);
@@ -88,6 +99,9 @@ impl Interp<'_> {
     pub(crate) fn strict_check_type(&self, value: &Value, ty: &RtType) -> RunResult<Option<Value>> {
         if let Some(result) = self.retype_number(value, ty) {
             return result;
+        }
+        if let Some(typed) = retype_pointer(value, ty) {
+            return Ok(Some(typed));
         }
         if self.has_type(value, ty) {
             return Ok(None);
@@ -222,7 +236,7 @@ impl Interp<'_> {
         match (ty, value) {
             (RtType::Any, _) => true,
             (RtType::Prim(p), v) => Self::prim_matches(*p, v),
-            (RtType::Unit, Value::Unit) | (RtType::Ptr, Value::Ptr(_)) => true,
+            (RtType::Unit, Value::Unit) | (RtType::Ptr(_), Value::Ptr(_)) => true,
             (RtType::List(want), Value::List(list)) => self.list_has_type(list, want),
             (RtType::Tuple(tys), Value::Tuple(items)) => {
                 tys.len() == items.len()
@@ -369,6 +383,17 @@ impl Interp<'_> {
         let Some(ty) = self.elem_type_of(first) else {
             return ListElem::Untyped;
         };
+        // Pointers share a list whatever each points at.
+        if let RtType::Ptr(_) = ty
+            && items.iter().all(|item| matches!(item, Value::Ptr(_)))
+        {
+            let alike = items.iter().all(|item| self.type_of(item) == ty);
+            return ListElem::Typed(Arc::new(if alike {
+                ty
+            } else {
+                RtType::Ptr(Box::new(RtType::Any))
+            }));
+        }
         if items[1..].iter().all(|item| self.is_exactly(item, &ty)) {
             ListElem::Typed(Arc::new(ty))
         } else {
@@ -461,6 +486,18 @@ fn convert_number(value: &Value, ty: &RtType) -> Option<Value> {
     }
 }
 
+/// The pointer `value` as one to the type a `*T` written as `ty` points at,
+/// or `None` if it already is one, `ty` is `*_`, or either isn't a pointer.
+/// Any pointer can become a pointer to anything: the program vouches for
+/// what is there.
+fn retype_pointer(value: &Value, ty: &RtType) -> Option<Value> {
+    let (Value::Ptr(pointer), RtType::Ptr(pointee)) = (value, ty) else {
+        return None;
+    };
+    let typed = pointer.typed(Pointee::of(pointee));
+    (typed.pointee != pointer.pointee).then_some(Value::Ptr(typed))
+}
+
 /// Whether a list whose elements are `have` passes where `[want]` is
 /// written: the same type, but for parts of `want` written `_`. Functions
 /// match any function, and structs and enums by their definition, as
@@ -469,7 +506,7 @@ fn elem_matches(want: &RtType, have: &RtType) -> bool {
     match (want, have) {
         (RtType::Any, _) => true,
         (RtType::Prim(a), RtType::Prim(b)) => a == b,
-        (RtType::Unit, RtType::Unit) | (RtType::Ptr, RtType::Ptr) => true,
+        (RtType::Unit, RtType::Unit) | (RtType::Ptr(_), RtType::Ptr(_)) => true,
         (RtType::Fn { .. }, RtType::Fn { .. }) => true,
         (RtType::List(a), RtType::List(b)) => elem_matches(a, b),
         (RtType::Tuple(a), RtType::Tuple(b)) => {

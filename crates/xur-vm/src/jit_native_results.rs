@@ -30,7 +30,7 @@ pub(crate) fn native_method_result(
         RtType::Prim(prim) => registry.builtin_method_sym(builtin_type(*prim)?, method)?,
         RtType::List(_) => registry.builtin_method_sym(BuiltinType::List, method)?,
         RtType::Tuple(_) => registry.builtin_method_sym(BuiltinType::Tuple, method)?,
-        RtType::Ptr => registry.builtin_method_sym(BuiltinType::Ptr, method)?,
+        RtType::Ptr(_) => registry.builtin_method_sym(BuiltinType::Ptr, method)?,
         // A struct or enum's own methods are xur functions, typed from their
         // signature elsewhere; the rest have no registry methods to type.
         RtType::Adt { .. } | RtType::Any | RtType::Unit | RtType::Fn { .. } => return None,

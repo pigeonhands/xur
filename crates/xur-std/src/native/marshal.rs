@@ -168,7 +168,7 @@ pub(super) fn rt_to_native_type(ty: &RtType) -> Result<ffi::Type, RuntimeError> 
     use xur_resolve::{FloatKind, IntKind, PrimTy};
     Ok(match ty {
         RtType::Unit => ffi::Type::Void,
-        RtType::Ptr => ffi::Type::Pointer,
+        RtType::Ptr(_) => ffi::Type::Pointer,
         RtType::Prim(p) => match p {
             PrimTy::Bool => ffi::Type::U8,
             PrimTy::Str | PrimTy::Bytes => ffi::Type::Pointer,

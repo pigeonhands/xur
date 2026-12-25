@@ -14,7 +14,9 @@ use xur_resolve::{IntKind, PrimTy, RtType};
 use xur_runtime::convert::ConvertCx;
 use xur_runtime::marshal::{FromValue, IntoXurValue, XurCallback};
 use xur_runtime::registry::ModuleBuilder;
-use xur_runtime::{FloatValue, IntValue, OptionalArg, RunResult, RuntimeError, Value};
+use xur_runtime::{
+    FloatValue, IntValue, OptionalArg, Pointee, Pointer, RunResult, RuntimeError, Value,
+};
 
 use super::marshal::rt_to_native_type;
 use super::structs::{FieldInput, StructValue};
@@ -96,6 +98,8 @@ enum Shown {
     /// An integer of this kind: `usize` and `u64` are the same native type.
     Int(IntKind),
     Bool,
+    /// A pointer to this.
+    Pointer(Pointee),
 }
 
 /// `argument` as the script function sees it.
@@ -122,7 +126,13 @@ fn to_script(cx: &dyn ConvertCx, argument: ffi::Value, shown: Shown) -> RunResul
         ffi::Value::U64(number) => Value::Int(IntValue::U64(number)),
         ffi::Value::F32(number) => Value::Float(FloatValue::from(number)),
         ffi::Value::F64(number) => Value::Float(FloatValue::from(number)),
-        ffi::Value::Ptr(pointer) => Value::ptr(pointer as usize as u64),
+        ffi::Value::Ptr(pointer) => {
+            let pointer = Pointer::untyped(pointer as usize as u64);
+            Value::Ptr(match shown {
+                Shown::Pointer(pointee) => pointer.typed(pointee),
+                Shown::AsPassed | Shown::Int(_) | Shown::Bool => pointer,
+            })
+        }
         ffi::Value::Struct(value) => StructValue(value).into_xur_value(cx)?,
         other => {
             return Err(RuntimeError::new(format!(
@@ -226,6 +236,7 @@ fn declared(ty: &RtType) -> Result<(ffi::Type, Shown), String> {
         }
         RtType::Prim(PrimTy::Bool) => Shown::Bool,
         RtType::Prim(PrimTy::Int(kind)) => Shown::Int(*kind),
+        RtType::Ptr(pointee) => Shown::Pointer(Pointee::of(pointee)),
         _ => Shown::AsPassed,
     };
     let native = rt_to_native_type(ty).map_err(|error| error.to_string())?;

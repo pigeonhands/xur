@@ -312,7 +312,8 @@ fn without_type_args(ty: RtType) -> RtType {
             params: params.into_iter().map(without_type_args).collect(),
             ret: Box::new(without_type_args(*ret)),
         },
-        RtType::Prim(_) | RtType::Any | RtType::Unit | RtType::Native { .. } | RtType::Ptr => ty,
+        RtType::Ptr(pointee) => RtType::Ptr(Box::new(without_type_args(*pointee))),
+        RtType::Prim(_) | RtType::Any | RtType::Unit | RtType::Native { .. } => ty,
     }
 }
 

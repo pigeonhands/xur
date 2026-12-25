@@ -58,7 +58,7 @@ fn hooked_type(param: &Param) -> HookedType {
         Conversion::Int
         | Conversion::Bool
         | Conversion::Float
-        | Conversion::Pointer
+        | Conversion::Pointer(_)
         | Conversion::Value(_)
         | Conversion::Opaque => HookedType::Value(param.native.clone()),
         #[cfg(feature = "il2cpp-runtime")]

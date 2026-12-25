@@ -405,7 +405,7 @@ impl Interp<'_> {
                 {
                     if let Some(actual) = actual
                         && *expected != RtType::Any
-                        && actual != expected
+                        && !same_type(actual, expected)
                     {
                         return Ok(self.result_err(format!(
                             "`{name_str}` param {} has type {actual}, expected {expected}",
@@ -416,7 +416,7 @@ impl Interp<'_> {
             }
             if **sig_ret != RtType::Any {
                 match &fn_ret_type {
-                    Some(actual_ret) if actual_ret != sig_ret.as_ref() => {
+                    Some(actual_ret) if !same_type(actual_ret, sig_ret) => {
                         return Ok(self.result_err(format!(
                             "`{name_str}` returns {actual_ret}, expected {sig_ret}"
                         )));
@@ -520,4 +520,14 @@ impl Interp<'_> {
 fn numbered(items: &[Value], field: Symbol) -> Option<Value> {
     let index: usize = field.as_str().parse().ok()?;
     items.get(index).cloned()
+}
+
+/// Whether a function's type `actual` is the one asked for: the same, or a
+/// pointer where any pointer (`*_`) will do.
+fn same_type(actual: &xur_bytecode::RtType, expected: &xur_bytecode::RtType) -> bool {
+    use xur_bytecode::RtType;
+    match (actual, expected) {
+        (RtType::Ptr(_), RtType::Ptr(pointee)) if **pointee == RtType::Any => true,
+        _ => actual == expected,
+    }
 }

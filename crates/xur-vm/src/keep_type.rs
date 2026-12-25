@@ -2,7 +2,7 @@
 //! value it holds.
 
 use xur_bytecode::RtType;
-use xur_runtime::{IntValue, ListElem, RunResult, RuntimeError, RuntimeErrorKind, Value};
+use xur_runtime::{IntValue, ListElem, Pointee, RunResult, RuntimeError, RuntimeErrorKind, Value};
 
 use crate::interp::Interp;
 
@@ -55,6 +55,16 @@ impl Interp<'_> {
                 None => Err(self.type_error(&value, &held.rt_type())),
             };
         }
+        // A pointer still points at what it did, and one to something unknown
+        // takes the type of the first that says.
+        if let (Value::Ptr(held), Value::Ptr(pointer)) = (current, &value) {
+            let typed = pointer.typed(held.pointee);
+            return if pointer.pointee == Pointee::Unknown || pointer.pointee == typed.pointee {
+                Ok(Value::Ptr(typed))
+            } else {
+                Err(self.changes_type_error(current, &value))
+            };
+        }
         if self.is_same_type(current, &value) {
             return Ok(value);
         }
@@ -84,7 +94,9 @@ impl Interp<'_> {
                 a.ctor == b.ctor || self.ctor_facts(a.ctor).ty == self.ctor_facts(b.ctor).ty
             }
             (Value::List(a), Value::List(b)) => match (self.list_elem(a), self.list_elem(b)) {
-                (ListElem::Typed(a), ListElem::Typed(b)) => a == b,
+                (ListElem::Typed(a), ListElem::Typed(b)) => {
+                    a == b || matches!((&*a, &*b), (RtType::Ptr(_), RtType::Ptr(_)))
+                }
                 // Empty, so it can still become a list of anything.
                 (ListElem::Unset, _) | (_, ListElem::Unset) => true,
                 // A list that holds values of any type.

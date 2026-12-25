@@ -33,8 +33,8 @@ pub enum RtType {
         id: NativeTypeId,
         name: String,
     },
-    /// `*T`, a raw pointer.
-    Ptr,
+    /// `*T`, a raw pointer to a `T` (`Any` for `*_`, a pointer to anything).
+    Ptr(Box<RtType>),
     /// A function type `fn(A, B) -> C`.
     Fn {
         params: Vec<RtType>,
@@ -52,7 +52,7 @@ impl std::fmt::Display for RtType {
                 let tys: Vec<_> = tys.iter().map(ToString::to_string).collect();
                 write!(f, "({})", tys.join(", "))
             }
-            Self::Ptr => f.write_str("*_"),
+            Self::Ptr(pointee) => write!(f, "*{pointee}"),
             Self::List(elem) => write!(f, "[{elem}]"),
             Self::Adt { name, args, .. } if !args.is_empty() => {
                 let args: Vec<_> = args.iter().map(ToString::to_string).collect();
