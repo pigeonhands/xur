@@ -125,6 +125,12 @@ fn main() -> Result<()> {
     let strlen_by_signature = libc.function("strlen")?.signature(signature).build()?;
     io::println("{} takes {} argument(s)", signature, strlen_by_signature.signature().args().len());
 
+    // The generated code a call goes through is a value too: made once, given
+    // to every function that should use it.
+    let stub = native::CallStub::new(strlen_by_signature.signature())?;
+    let strlen_by_stub = libc.function("strlen")?.call_stub(stub).build()?;
+    io::println("strlen through its own stub: {}", strlen_by_stub.call("hello"));
+
     // One native value read and written at an address.
     let page = std::mem::alloc_page(4096);
     native::write(native::Type::U32, page, 3735928559);

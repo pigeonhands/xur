@@ -49,6 +49,7 @@
 //! native value at an address. A [`Callback`] (`callback.rs`) is a function
 //! pointer that runs a script function, for native code that takes one.
 
+mod call_stub;
 mod callback;
 mod library;
 mod marshal;
@@ -68,6 +69,7 @@ use xur_runtime::{Context, OptionalArg, Registry, RunResult, RuntimeError, Value
 use ::native as ffi;
 use xur_runtime::TypeDesc;
 
+pub use call_stub::CallStub;
 pub use callback::Callback;
 pub use library::{Address, ModuleInfo};
 use marshal::{do_call, is_bool, rt_to_native_type};
@@ -416,6 +418,12 @@ pub(crate) fn register(registry: &Registry) {
                 Builder(b.0.clone().flavor(flavor))
             },
         )
+        // Call through `stub`, taking its signature and flavor.
+        .named_method(
+            "call_stub",
+            &["stub"],
+            |b: &Builder, stub: CallStub| -> Builder { Builder(b.0.clone().call_stub(stub.0)) },
+        )
         // A C++ member function under the Microsoft ABI: `this` goes before
         // the hidden pointer a struct is returned through.
         .method("this_before_hidden_return", |b: &Builder| -> Builder {
@@ -472,6 +480,10 @@ pub(crate) fn register(registry: &Registry) {
         .method("flavor", |f: &Func| -> ffi::abi::Flavor {
             f.function.flavor()
         })
+        // The code the function is called through.
+        .method("call_stub", |f: &Func| -> CallStub {
+            CallStub(f.function.call_stub().clone())
+        })
         // A builder that starts from this function: same address,
         // signature and flavor.
         .method("to_builder", |f: &Func| -> Builder {
@@ -496,4 +508,5 @@ pub(crate) fn register(registry: &Registry) {
     }
     signature::register(&mut m);
     callback::register(&mut m);
+    call_stub::register(&mut m);
 }

@@ -432,3 +432,26 @@ fn a_call_plan_says_where_arguments_and_the_return_value_go() {
          32 ArgPlan::ByRef { size: 16, align: 8, loc: Loc::Gpr(2) } 0\ntrue\n"
     );
 }
+
+#[test]
+fn a_call_stub_is_shared_or_made_and_given_to_a_function() {
+    let printed = with_libc(
+        r#"    let abs = libc.bind::<fn(i32) -> i32>("abs")?;
+    let toupper = libc.bind::<fn(i32) -> i32>("toupper")?;
+    // Functions of one signature share a stub.
+    io::println("{}", abs.call_stub().address() == toupper.call_stub().address());
+    // One of its own, for two functions.
+    let stub = native::CallStub::new(abs.signature())?;
+    io::println("{}", stub.address() != abs.call_stub().address());
+    io::println("{} {}", stub.signature() == abs.signature(), stub.flavor() == abs.flavor());
+    let abs = libc.function("abs")?.call_stub(stub).build()?;
+    let toupper = libc.function("toupper")?.call_stub(stub).build()?;
+    io::println("{} {}", abs.call(-4), toupper.call(97));
+    io::println("{}", abs.call_stub().address() == stub.address());
+    // It makes calls of its own signature only.
+    let two = libc.function("abs")?.call_stub(stub).arg(Type::I32).build();
+    io::println("{}", two.is_err());"#,
+    )
+    .unwrap();
+    assert_eq!(printed, "true\ntrue\ntrue true\n4 65\ntrue\ntrue\n");
+}

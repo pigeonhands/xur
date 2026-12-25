@@ -377,6 +377,13 @@ Replace everything declared so far (arguments, return type, convention,
 variadic) with
 .IR signature .
 .TP
+.B call_stub(stub: CallStub) -> Builder
+Call through
+.IR stub ,
+taking its signature and flavor in place of everything declared so far.
+.B build
+fails if either is changed afterwards.
+.TP
 .B build() -> Result<Func>
 Freeze the signature into a callable
 .BR Func ;
@@ -454,6 +461,10 @@ for one at a bare address.
 .B flavor() -> Flavor
 The compiler family the function is called as.
 .TP
+.B call_stub() -> CallStub
+The generated code the function is called through: the one its builder was
+given, or the one all functions of its signature and flavor share.
+.TP
 .B to_builder() -> Builder
 A builder that starts from this function: the same address, signature and
 flavor, to change and build again. A function from a
@@ -527,6 +538,26 @@ The callback's signature.
 .TP
 .B flavor() -> Flavor
 The compiler family its callers are of.
+.SH "CallStub"
+The generated machine code that makes a call of one signature, whichever
+function it calls. Functions share one for each signature and flavor, so a
+script needs its own only to know or control where that code is.
+.TP
+.B CallStub::new(signature: Signature, flavor?: Flavor) -> Result<CallStub>
+Generate a stub apart from the shared one, for functions
+.IR flavor 's
+compiler built (default: this platform's).
+.TP
+.B address() -> u64
+Where its code is. It is not a function of
+.IR signature :
+.B Builder.call_stub
+gives it to a function.
+.TP
+.B signature() -> Signature
+.TQ
+.B flavor() -> Flavor
+What the stub was made for.
 .SH "Signature"
 A checked function signature as a value. Two signatures alike are equal, and
 one prints as C declares it.
