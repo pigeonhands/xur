@@ -82,8 +82,8 @@ pub(super) fn generate_proxy(
 }
 
 /// A generated proxy and the resolved names used, for the status line.
-struct Proxy {
-    bytes: Vec<u8>,
+pub(super) struct Proxy {
+    pub(super) bytes: Vec<u8>,
     /// Exports in the real library (forwarded for PE; resolved transitively for ELF).
     forwarded: usize,
     /// The renamed real library the proxy defers to.
@@ -96,7 +96,7 @@ struct Proxy {
 /// first extension: PE forwarder modules drop the extension (`version` →
 /// `version_orig`), while an ELF `DT_NEEDED` keeps the full soname (`libz.so.1`
 /// → `libz_orig.so.1`).
-fn default_renamed(real_name: &str, is_pe: bool) -> String {
+pub(super) fn default_renamed(real_name: &str, is_pe: bool) -> String {
     let (stem, ext) = match real_name.find('.') {
         Some(i) => real_name.split_at(i),
         None => (real_name, ""),
@@ -113,7 +113,7 @@ fn default_renamed(real_name: &str, is_pe: bool) -> String {
 /// Kept file-free so it can be unit-tested in memory. The generation itself
 /// lives in pewter (`AnyImage::forwarding_proxy`); this picks the default stub
 /// name for the format and counts the exports for the status line.
-fn build_proxy(
+pub(super) fn build_proxy(
     data: &[u8],
     real_name: &str,
     out_name: &str,

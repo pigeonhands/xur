@@ -177,7 +177,7 @@ it.
 Steam > Megabonk > Properties > Launch options:
 
 ```sh
-XUR_STUB_PATH=/path/to/xur/xur-stub/example/hook_check/megabonk.xur LD_PRELOAD=/path/to/xur/target/debug/libxur_stub.so %command%
+xur stub launch --stub /path/to/xur/target/debug/libxur_stub.so --script /path/to/xur/xur-stub/example/hook_check/megabonk.xur -- %command%
 ```
 
 Log: `/tmp/hook-check-megabonk.log`.

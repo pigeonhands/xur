@@ -307,6 +307,47 @@ fn launch_starts_the_game_whatever_is_wrong() {
     }
 }
 
+/// A command as Steam's for a Windows game, with a shell for Proton.
+#[test]
+#[cfg(target_os = "linux")]
+fn launch_gives_a_windows_game_its_script_and_no_preload() {
+    let dir = TempDir::new("launch-windows");
+    dir.write("Game.exe", "");
+    dir.write("mod.xur", "fn stub_main() {}");
+    let launch = |config: &str| {
+        dir.write("games.toml", config);
+        std::process::Command::new(env!("CARGO_BIN_EXE_xur"))
+            .args(["stub", "launch", "--config", "games.toml", "--", "sh", "-c"])
+            .arg("echo \"$LD_PRELOAD|$XUR_STUB_PATH|$WINEDLLOVERRIDES\"")
+            .arg(dir.0.join("Game.exe"))
+            .current_dir(&dir.0)
+            .env("LD_PRELOAD", "")
+            .env("WINEDLLOVERRIDES", "dxgi=n")
+            .env_remove("XUR_STUB_PATH")
+            .output()
+            .unwrap()
+    };
+    let script = dir.0.canonicalize().unwrap().join("mod.xur");
+    let output = launch("[game.Game]\nscript = 'mod.xur'");
+    assert_eq!(stdout(&output), format!("|Z:{}|dxgi=n\n", script.display()));
+    for (config, said) in [
+        ("[game.Other]\nscript = 'mod.xur'", "no entry"),
+        (
+            "[game.Game]\nscript = 'mod.xur'\nenabled = false",
+            "turned off",
+        ),
+        // There is no stub to install.
+        (
+            "[game.Game]\nscript = 'mod.xur'\nproxy_dll = 'winhttp'\n[stub]\nwindows = 'no.dll'",
+            "no.dll",
+        ),
+    ] {
+        let output = launch(config);
+        assert_eq!(stdout(&output), "||dxgi=n\n", "{config}");
+        assert!(stderr(&output).contains(said), "{}", stderr(&output));
+    }
+}
+
 #[test]
 fn launch_options_are_one_line_for_a_listed_game() {
     let dir = TempDir::new("launch-options");

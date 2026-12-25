@@ -682,6 +682,20 @@ It adds the stub to `LD_PRELOAD`, so Steam's overlay keeps working, and then
 becomes the game's process. If something is wrong (no stub, a mistake in the
 config), the game starts without the stub, and `/tmp/xur-stub.log` says why.
 
+**Windows games (Proton).** The line is the same. A `.exe` can't be preloaded
+into, so it loads the stub through a proxy of a DLL it uses. Name that DLL in the
+game's entry, `proxy_dll = "winhttp"`, and `launch` puts three files in the game's
+folder: the proxy (`winhttp.dll`), Proton's own (`winhttp_orig.dll`) and
+`xur_stub.dll`. It updates them when Proton or the stub changes, and sets
+`WINEDLLOVERRIDES`. It never replaces a DLL it didn't make: if another mod loader
+has a `winhttp.dll` there, it says so and starts the game without the stub, and
+you pick another DLL the game loads, such as `version`. To undo it, delete the
+three files. Without `proxy_dll` nothing is written, and only the script's path is
+passed on, for a folder you set up yourself. 64-bit games only.
+
+The Windows stub is in the releases, or build it with `cargo build --release -p
+xur-stub --target x86_64-pc-windows-gnu`; `[stub] windows` says where it is.
+
 | Option | |
 |---|---|
 | `--script PATH` | run this script, whatever the config says |

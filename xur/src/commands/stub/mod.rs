@@ -3,6 +3,7 @@
 mod inject;
 mod launch;
 mod launch_options;
+mod proton;
 mod proxy;
 
 use std::path::{Path, PathBuf};

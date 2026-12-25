@@ -410,6 +410,32 @@ If the stub, the config or the script can't be used, the reason goes to
 standard error and
 .BR /tmp/xur\-stub.log ,
 and the game starts without the stub. Linux only.
+.IP
+A command with a Windows game's
+.B .exe
+in it, as Steam's for Proton has, gets no
+.BR LD_PRELOAD :
+the script is given as
+.B XUR_STUB_PATH
+on Wine's
+.B Z:
+drive. If the game's entry has a
+.BR proxy_dll ,
+such as
+.BR winhttp ,
+these are put in the game's folder, and replaced when they are out of date:
+.B winhttp.dll
+(the proxy; see
+.BR "stub generate\-proxy" ),
+.B winhttp_orig.dll
+(the real one, of the game's Proton) and
+.BR xur_stub.dll .
+.B WINEDLLOVERRIDES
+then has the game load the proxy. A
+.B winhttp.dll
+that doesn't load the stub is another program's: nothing is changed, and the
+game starts without the stub. Delete the three files to undo it. The game has
+to be 64\-bit.
 .RS
 .TP
 .B \-\-script \fIpath\fR
@@ -427,7 +453,9 @@ The stub library to load. By default the one the config's
 .B [stub]
 names, or else the one
 .B stub path
-finds.
+finds; for a Windows game
+.BR xur_stub.dll ,
+looked for in the same places.
 .RE
 .TP
 .B stub launch\-options \fR[\fIoptions\fR] [\fIgame\fR]

@@ -14,7 +14,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use xur_std::stub_config::{CONFIG_PATH_VARIABLE, StubConfig, central_config_path};
 use xur_std::stub_install::{ELF_LIBRARY_FILE_NAME, LOG_FILE_PATH, SCRIPT_PATH_VARIABLE};
 
-use super::resolve_library;
+use super::{proton, resolve_library};
 
 /// What `xur stub launch` was asked for, besides the game's command.
 #[derive(Default)]
@@ -35,7 +35,11 @@ pub(super) fn launch(options: LaunchOptions, command: &[OsString]) -> Result<()>
         .ok_or_else(|| anyhow!("no command to launch"))?;
     let mut game = Command::new(program);
     game.args(arguments);
-    match variables(&options) {
+    let variables = match proton::windows_game(command) {
+        Some(windows_game) => proton::variables(&options, windows_game, command),
+        None => native_variables(&options),
+    };
+    match variables {
         Ok(variables) => {
             game.envs(variables);
         }
@@ -75,7 +79,7 @@ pub(super) fn report(message: &str) {
 
 /// The environment variables that load the stub into a native game and tell
 /// it what to run.
-fn variables(options: &LaunchOptions) -> Result<Vec<(&'static str, OsString)>> {
+fn native_variables(options: &LaunchOptions) -> Result<Vec<(&'static str, OsString)>> {
     let config = read_config(options.config.as_deref())?;
     let given = options.stub.clone();
     let configured = config.as_ref().and_then(|config| config.stub.linux.clone());

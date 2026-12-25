@@ -10,15 +10,19 @@
 // Unity's main thread, which the trainer only reaches through a gameplay hook
 // (Run.FixedUpdate drains mono::dispatch), so icons fill in once a run is live.
 //
-// RoR2 is Windows-only (runs via Proton). Inject the Windows stub with a
-// generated proxy DLL:
+// RoR2 is Windows-only (runs via Proton), so a proxy DLL loads the Windows stub:
 //
 //     cargo build --release -p xur-stub --target x86_64-pc-windows-gnu
-//     xur stub generate-proxy --dll winhttp \
-//         target/x86_64-pc-windows-gnu/release/xur_stub.dll
-//     # copy the generated winhttp.dll + xur_stub.dll into the RoR2 folder, then
+//
+//     # ~/.config/xur/xur-stub.toml:
+//     [game."Risk of Rain 2"]
+//     script = "/path/to/xur/xur-stub/example/ror2/main.xur"
+//     proxy_dll = "winhttp"
+//     [stub]
+//     windows = "/path/to/xur/target/x86_64-pc-windows-gnu/release/xur_stub.dll"
+//
 //     # Steam > Risk of Rain 2 > Properties > Launch options:
-//     XUR_STUB_PATH=Z:\path\to\xur-stub\example\ror2\main.xur %command%
+//     xur stub launch -- %command%
 //
 // A native-Linux Mono game can instead use LD_PRELOAD=target/release/libxur_stub.so.
 
