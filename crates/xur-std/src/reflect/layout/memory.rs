@@ -7,7 +7,9 @@
 use std::sync::Arc;
 
 use xur_resolve::{DefId, PrimTy, RtType};
-use xur_runtime::{Context, HostMemory, Pointee, RunResult, RuntimeError, StructMemory, Value};
+use xur_runtime::{
+    Context, FieldPlace, HostMemory, Pointee, RunResult, RuntimeError, StructMemory, Value,
+};
 
 use super::{Field, Kind, Layout, LayoutData, layout_of_def};
 
@@ -76,6 +78,28 @@ impl StructMemory for Layout {
             }
         }
         Ok(())
+    }
+
+    fn place(&self, index: usize) -> Option<FieldPlace> {
+        let Field { kind, offset, .. } = self.0.fields.get(index)?;
+        let offset = *offset;
+        match kind {
+            // A single byte has no order.
+            Kind::Int { .. } | Kind::Float { .. } | Kind::Bool
+                if kind.size() > 1 && self.0.big_endian != cfg!(target_endian = "big") =>
+            {
+                None
+            }
+            Kind::Int { .. } | Kind::Float { .. } | Kind::Bool => Some(FieldPlace::Scalar {
+                offset,
+                size: kind.size(),
+            }),
+            Kind::Struct(inner) => Some(FieldPlace::Struct {
+                offset,
+                def: inner.0.ctor?,
+            }),
+            Kind::Bytes(_) | Kind::Pointer(_) => None,
+        }
     }
 }
 

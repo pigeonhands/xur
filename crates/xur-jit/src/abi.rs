@@ -386,6 +386,10 @@ pub enum Helper {
     /// fields. `(interp, value, len) -> is`.
     #[strum(serialize = "xur_jit_record_arity")]
     RecordArity,
+    /// The address a value holds if it is a pointer to the struct `def`, or 0
+    /// if it is anything else. `(value, def) -> address`.
+    #[strum(serialize = "xur_jit_pointer_to")]
+    PointerTo,
     /// Records a `?` early-return at the source span `[start, end)` in the
     /// current frame, so a JIT-propagated error carries the same `?`-location
     /// trace as the interpreter (via `Interp::record_try`). Only meaningful when
@@ -491,6 +495,7 @@ impl Helper {
             Helper::IsList => &[Ptr, Ptr, I32, I8],
             Helper::IsRecord => &[Ptr, Ptr, I32, I32, I8],
             Helper::RecordArity => &[Ptr, Ptr, I32],
+            Helper::PointerTo => &[Ptr, I32],
             Helper::Fround => &[F64],
             Helper::Frem => &[F64, F64],
             Helper::Enter => &[Ptr, Ptr],
@@ -501,7 +506,7 @@ impl Helper {
     /// The helper's return type, if it returns a value.
     pub fn ret(self) -> Option<AbiTy> {
         match self {
-            Helper::RegI64 => Some(AbiTy::I64),
+            Helper::RegI64 | Helper::PointerTo => Some(AbiTy::I64),
             Helper::RegF64 | Helper::Fround | Helper::Frem => Some(AbiTy::F64),
             Helper::RegValuePtr | Helper::InterruptFlag => Some(AbiTy::Ptr),
             Helper::Call

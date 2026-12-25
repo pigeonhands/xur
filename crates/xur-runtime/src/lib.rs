@@ -129,7 +129,7 @@ mod value;
 pub use attrs::{DisableAutoJit, DisableJit, DynamicTyping, JitLevel};
 pub use convert::{CallHandle, ConvertCx};
 pub use error::{RunResult, RuntimeError, RuntimeErrorKind};
-pub use host_memory::{HostMemory, StructMemory};
+pub use host_memory::{FieldPlace, HostMemory, StructMemory};
 pub use marshal::{
     Describe, Dyn, FromArg, FromValue, IntoXurValue, Nested, OneOf, OneOfVariants, Opt,
     OptionalArg, Raise, RaiseExt, Res, Rest, TypeDesc, XurBytes, XurCallback, XurFn, XurList,

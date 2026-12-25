@@ -32,6 +32,7 @@ use xur_bytecode::{
 
 use crate::FnSource;
 use crate::abi::CellKind;
+use crate::field_access::FieldAccess;
 use crate::loops::{RangeLoops, recognize_range_loops};
 use crate::reject::{Reject, variant_name};
 use crate::untyped_ints::{
@@ -118,6 +119,9 @@ pub(crate) struct Analysis {
     /// The results a helper converts to a declared integer type, by block
     /// and instruction (see [`declared_results`]).
     pub(crate) declared_results: HashMap<(usize, usize), DeclaredInt>,
+    /// The fields the code reads and writes through a pointer itself, by
+    /// block and instruction (see [`crate::field_access`]).
+    pub(crate) field_accesses: HashMap<(usize, usize), FieldAccess>,
 }
 
 /// Analyses `function` for compilation, or returns `None` if it isn't in the
@@ -843,6 +847,16 @@ pub(crate) fn analyze_with_captures(
     let param_checks =
         crate::param_checks::plan(function, source, &types, &untyped_ints, &declared);
     let declared_results = declared_results::declared_results(function, &types, &assigned_captures);
+    let field_accesses = crate::field_access::plan(
+        function,
+        source,
+        &crate::field_access::Registers {
+            types: &types,
+            declared: &declared,
+            untyped_ints: &untyped_ints,
+            int_literals: &int_literals,
+        },
+    );
     Ok(Analysis {
         types,
         params,
@@ -862,6 +876,7 @@ pub(crate) fn analyze_with_captures(
         unsigned_64_kinds,
         returns_untyped,
         declared_results,
+        field_accesses,
     })
 }
 

@@ -1102,7 +1102,12 @@ when the type has that method and it isn't generic, and so is one on a
 `match` arm's payload: with `o: Option<Game>`, `Some(game) => game.bonus()`. A tight integer loop and
 recursive `fib` run tens of times faster than interpreted
 ([`benchmark/jit/`](benchmark/jit) has the measurements). Heap values (strings, lists, structs, enums) compile as
-opaque values passed back to the VM, and so do typed pointers. A closure's body compiles once it is hot,
+opaque values passed back to the VM. A typed pointer is one too, but a number or
+bool field read or written through it is a load or store at the field's offset,
+fields of nested structs included (`ball.at.x`). It stays with the VM for a
+`#[endian]` other than the machine's, for a field that is a pointer, `bytes` or
+a whole struct, and for an integer value that needs a range check first (an `i64`
+stored in a `u32` field). A closure's body compiles once it is hot,
 for the types its inputs have then: a captured variable with a declared type
 (a parameter, or `let game: Game`) keeps it, any other capture and any
 parameter written without a type (`xs.filter(|x| x % 2 == 0)`) takes the type

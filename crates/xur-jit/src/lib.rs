@@ -120,6 +120,7 @@ mod conversions;
 mod devirtualize;
 mod event;
 mod explain;
+mod field_access;
 mod group;
 #[cfg(test)]
 mod group_tests;
@@ -200,6 +201,14 @@ pub trait FnSource {
         None
     }
 
+    /// Where the named field `field` of the struct `adt` is in memory, when
+    /// that is in this process and compiled code may go there itself. Asked
+    /// of a struct a pointer points at. Defaults to `None`, which leaves
+    /// every such access to the VM; the VM overrides it from its registry.
+    fn field_place(&self, _adt: u32, _field: xur_span::Symbol) -> Option<FieldPlace> {
+        None
+    }
+
     /// The xur function `receiver.method(..)` runs for a receiver of the
     /// struct or enum `adt`: its `impl` function named `method`, if it has
     /// one written in xur. Lets a method call's result be typed by the
@@ -221,6 +230,17 @@ pub trait FnSource {
     ) -> Option<RtType> {
         None
     }
+}
+
+/// Where a field of a struct in memory is, by its distance in bytes from the
+/// start of the struct (see [`FnSource::field_place`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldPlace {
+    /// A number or a bool of `size` bytes, in this machine's byte order. A
+    /// bool is true if its byte isn't zero.
+    Scalar { offset: u32, size: u32 },
+    /// The struct `def`.
+    Struct { offset: u32, def: u32 },
 }
 
 #[derive(Debug, Error)]

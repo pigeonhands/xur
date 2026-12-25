@@ -1,0 +1,20 @@
+// A tight loop reading and writing fields of a struct in memory through a
+// typed pointer, one of them in a nested struct (`ball.at.x`). Compiled, each is
+// a load or a store.
+struct Vec2 { x: f64 y: f64 }
+struct Ball { count: u32 #[field(offset = 0x10)] at: Vec2 }
+#[jit(always)]
+fn compute(ball: *Ball, n: i64) -> f64 {
+    let i = 0;
+    while i < n {
+        ball.at.x = ball.at.x + 0.5;
+        ball.count = ball.count + 1;
+        i = i + 1;
+    }
+    ball.at.x
+}
+
+fn main() {
+    let page = std::mem::alloc_page(4096);
+    std::io::println("{}", compute(page, 2000000));
+}

@@ -1,7 +1,7 @@
 // Struct fields in memory, read and written by compiled code.
 //
 // `ball.at.x` through a `*Ball` is at a place in memory that is known when
-// the function is compiled.
+// the function is compiled, so it compiles to one load or store there.
 //
 // Run it (a build without the `jit` feature gives the same answers):
 //

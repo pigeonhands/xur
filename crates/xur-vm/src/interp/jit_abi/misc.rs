@@ -1,5 +1,7 @@
 //! Pattern predicates, float helpers and the call-depth guard.
 
+use xur_runtime::Pointee;
+
 use super::*;
 
 /// Pattern-match predicates. Each tests a borrowed `*const Value` and returns
@@ -54,6 +56,20 @@ pub(super) extern "C" fn record_arity(interp: *const u8, value: *const u8, len: 
     let interp = unsafe { &*(interp as *const Interp) };
     let value = unsafe { &*(value as *const Value) };
     interp.record_arity(value, len) as u8
+}
+
+/// The address `value` holds if it is a pointer to the struct `def`, or 0,
+/// which is no address a field can be read at.
+///
+/// # Safety
+/// `value` is a live borrowed `*const Value`.
+pub(super) extern "C" fn pointer_to(value: *const u8, def: u32) -> u64 {
+    match unsafe { &*(value as *const Value) } {
+        Value::Ptr(pointer) if pointer.pointee == Pointee::Struct(DefId::from_u32(def)) => {
+            pointer.address
+        }
+        _ => 0,
+    }
 }
 
 /// Rounds `x` half away from zero, matching the `Float::round` builtin

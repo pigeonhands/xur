@@ -27,6 +27,7 @@ mod arith;
 mod build;
 mod calls;
 mod exits;
+mod field_access;
 mod heap_ops;
 mod inst;
 mod loops;
@@ -670,6 +671,9 @@ pub(crate) fn build_inner(
                 };
                 emit_interrupt_poll(&mut b, at_jump);
             }
+            // Where a field access made without the VM comes back together with
+            // the instructions it stands for, and the last of those.
+            let mut rejoin: Option<(usize, Block)> = None;
             for (ii, inst) in bytecode_block.insts.iter().enumerate() {
                 let ctx = InnerCtx {
                     span: inst.span,
@@ -696,8 +700,18 @@ pub(crate) fn build_inner(
                     emit_call(&mut b, ctx, &vars, *dst, def.as_u32(), args, direct);
                     continue;
                 }
+                if ptr == types::I64
+                    && let Some(access) = analysis.field_accesses.get(&(bi, ii))
+                {
+                    let done = field_access::emit_field_access(&mut b, ctx, &vars, access);
+                    rejoin = Some((ii + access.instructions - 1, done));
+                }
                 translate_inst(&mut b, &inst.kind, &vars, ctx);
                 emit_changed_kind(&mut b, ctx, &inst.kind);
+                if let Some((_, done)) = rejoin.take_if(|(last, _)| *last == ii) {
+                    b.ins().jump(done, &[]);
+                    b.switch_to_block(done);
+                }
             }
             let ctx = InnerCtx {
                 span: bytecode_block.term_span,

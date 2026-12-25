@@ -40,6 +40,8 @@ function `#[jit(always)]`. Build `xur` with the `jit` feature and run them all:
   cells).
 - `setfield_{jit,interp}.xur` — a loop assigning two fields of a local struct
   (each a `SetField` dispatched to the VM, which writes the field in place).
+- `pointer_{jit,interp}.xur` — a loop reading and writing two fields of a struct
+  in memory through a `*Ball`, one of them nested (each a load or a store).
 - `strlit_{jit,interp}.xur` — a loop evaluating a string literal each
   iteration (the value shares the literal's text).
 - `byteslit_{jit,interp}.xur` — a loop evaluating a 64-byte `b"..."` literal

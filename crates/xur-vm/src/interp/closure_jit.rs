@@ -331,7 +331,7 @@ impl Shared {
     /// Compiles the hot closure code `body` for `inputs` and adds the version
     /// to its versions, for every interpreter of the VM. Gives them all.
     pub(crate) fn add_closure_version(
-        &self,
+        self: &Arc<Self>,
         body: &Arc<Function>,
         inputs: InputTypes,
     ) -> Option<ClosureVersions> {
@@ -357,7 +357,11 @@ impl Shared {
 
     /// Compiles the closure body `body` for `inputs`, with the functions it
     /// calls; the version has no code if it can't be.
-    fn compile_closure(&self, body: &Arc<Function>, inputs: InputTypes) -> ClosureVersion {
+    fn compile_closure(
+        self: &Arc<Self>,
+        body: &Arc<Function>,
+        inputs: InputTypes,
+    ) -> ClosureVersion {
         let outcome = {
             let source = JitFns(self);
             self.jit

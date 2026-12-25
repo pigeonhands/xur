@@ -102,3 +102,204 @@ fn a_pointer_that_cannot_be_followed_raises_the_same() {
         assert_eq!(same_compiled_and_interpreted(&source, &[name]), "");
     }
 }
+
+differential!(
+    a_field_of_every_width_is_read_and_written_in_place,
+    ["fill", "sums", "literals"],
+    "-1 -2 -3 -4 250 65000 4000000000 18446744073709551615 9 -10 1.5 -2.25 true\n\
+     12345 false\n\
+     ff feff fdffffff fcffffffffffffff fa e8fd 00286bee ffffffffffffffff\n\
+     -128 255 -5 7 0.10000000149011612 0.1 false\n",
+    r#"
+    use std::{io, mem};
+    #[repr(packed)]
+    struct All {
+        a: i8, b: i16, c: i32, d: i64, e: u8, f: u16, g: u32, h: u64,
+        i: usize, j: isize, k: f32, l: f64, m: bool,
+    }
+    #[jit(always)]
+    fn fill(p: *All, a: i8, b: i16, c: i32, d: i64, e: u8, f: u16, g: u32, h: u64,
+            i: usize, j: isize, k: f32, l: f64, m: bool) {
+        p.a = a; p.b = b; p.c = c; p.d = d; p.e = e; p.f = f; p.g = g; p.h = h;
+        p.i = i; p.j = j; p.k = k; p.l = l; p.m = m;
+    }
+    #[jit(always)]
+    fn sums(p: *All, n: i64) -> i64 {
+        let total = 0;
+        for i in 0..n { total += p.d + (p.b as i64); }
+        p.m = !p.m;
+        total + 12645
+    }
+    #[jit(always)]
+    fn literals(p: *All, wide: f64) {
+        p.a = -128; p.e = 255; p.j = -5; p.i = 7; p.k = wide; p.l = wide; p.m = false;
+    }
+    fn show(p: *All) {
+        io::println("{} {} {} {} {} {} {} {} {} {} {} {} {}",
+            p.a, p.b, p.c, p.d, p.e, p.f, p.g, p.h, p.i, p.j, p.k as f64, p.l, p.m);
+    }
+    fn main() {
+        let page = mem::alloc_page(4096);
+        fill(page + 1, -1, -2, -3, -4, 250, 65000, 4000000000, 18446744073709551615,
+             9, -10, 1.5, -2.25, true);
+        let p = (page + 1) as *All;
+        show(p);
+        io::println("{} {}", sums(p, 50), p.m);
+        let at = page + 1;
+        io::println("{} {} {} {} {} {} {} {}",
+            mem::read_bytes(at, 1).to_hex(), mem::read_bytes(at + 1, 2).to_hex(),
+            mem::read_bytes(at + 3, 4).to_hex(), mem::read_bytes(at + 7, 8).to_hex(),
+            mem::read_bytes(at + 15, 1).to_hex(), mem::read_bytes(at + 16, 2).to_hex(),
+            mem::read_bytes(at + 18, 4).to_hex(), mem::read_bytes(at + 22, 8).to_hex());
+        literals(p, 0.1);
+        io::println("{} {} {} {} {} {} {}", p.a, p.e, p.j, p.i, p.k as f64, p.l, p.m);
+    }"#
+);
+
+differential!(
+    a_nested_field_is_one_access_and_writes_nothing_else,
+    ["get", "set", "bump", "odd_bool", "swapped"],
+    "2.5 7\n\
+     eeeeeeee00002041eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\n\
+     11.5\ntrue 1\n258 0102\n",
+    r#"
+    use std::{io, mem};
+    struct Inner { a: u32, x: f32 }
+    struct Middle { inner: Inner, tail: u32 }
+    struct Outer { middle: Middle, #[field(offset = 16)] live: bool, #[field(offset = 20)] end: u32 }
+    #[endian(Big)]
+    struct Swapped { size: u16 }
+    #[jit(always)]
+    fn get(p: *Outer) -> f32 { p.middle.inner.x }
+    #[jit(always)]
+    fn set(p: *Outer, x: f32) { p.middle.inner.x = x; }
+    #[jit(always)]
+    fn bump(p: *Outer, by: f32) -> f32 { p.middle.inner.x += by; p.middle.inner.x }
+    #[jit(always)]
+    fn odd_bool(p: *Outer) -> bool { p.live }
+    #[jit(always)]
+    fn swapped(p: *Swapped, size: u16) -> u16 { p.size = size; p.size }
+    fn main() {
+        let page = mem::alloc_page(4096);
+        let p = page as *Outer;
+        p.middle = Middle { inner: Inner { a: 7, x: 2.5 }, tail: 1 };
+        io::println("{} {}", get(p), p.middle.inner.a);
+        mem::write_bytes(page, std::bytes::from_hex("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee").unwrap());
+        set(p, 10.0);
+        io::println("{}", mem::read_bytes(page, 24).to_hex());
+        io::println("{}", bump(p, 1.5));
+        // Any byte but zero is true.
+        mem::write_bytes(page + 16, b"\x02");
+        io::println("{} {}", odd_bool(p), mem::read_bytes(page, 1).len());
+        io::println("{} {}", swapped(page, 258), mem::read_bytes(page, 2).to_hex());
+    }"#
+);
+
+/// A pointer that isn't what its variable is declared to be is read as what
+/// it is, and one that can't be followed raises as when interpreted.
+#[test]
+fn an_access_that_cannot_be_made_in_place_is_left_to_the_vm() {
+    let source = |body: &str| {
+        format!(
+            r#"use std::{{io, mem, ptr}};
+            struct Pos {{ x: f32, y: f32 }}
+            struct Header {{ size: u8, #[field(offset = 8)] pos: Pos }}
+            #[jit(always)]
+            fn read(h: *Header) -> f32 {{ h.pos.y }}
+            #[jit(always)]
+            fn write(h: *Header, y: f32) {{ h.pos.y = y; }}
+            #[jit(always)]
+            fn narrow(h: *Header, size: i64) {{ h.size = size; }}
+            #[jit(always)]
+            fn literal(h: *Header) {{ h.size = 256; }}
+            #[jit(always)]
+            fn walk(hs: [*Header]) -> f64 {{ let n = 0.0; for h in hs {{ n += read(h) as f64; }} n }}
+            fn main() {{ {body} }}"#
+        )
+    };
+    for (body, compiled) in [
+        ("read(ptr::null());", "read"),
+        ("write(ptr::null(), 1.0);", "write"),
+        // The field would be past the end of memory.
+        ("read(ptr::null() - 1);", "read"),
+        ("read(ptr::null() - 16);", "read"),
+        ("write(ptr::null() - 12, 1.0);", "write"),
+        ("narrow(mem::alloc_page(4096), 256);", "narrow"),
+        ("literal(mem::alloc_page(4096));", "literal"),
+        ("walk([ptr::null()]);", "walk"),
+    ] {
+        assert_eq!(
+            same_compiled_and_interpreted(&source(body), &[compiled]),
+            ""
+        );
+    }
+    let printed = same_compiled_and_interpreted(
+        &source(
+            r#"let page = mem::alloc_page(4096);
+            write(page, 2.5);
+            narrow(page, 255);
+            let untyped = [page, page];
+            io::println("{} {}", walk(untyped), (page as *Header).size);"#,
+        ),
+        &["read", "write", "narrow", "walk"],
+    );
+    assert_eq!(printed, "5 255\n");
+}
+
+/// The accesses above agree with the interpreter whether or not they are made
+/// in place, so this looks at the code: one load or store of the memory for
+/// each access, which is never merged with another.
+#[test]
+fn fields_are_accessed_in_place() {
+    let source = r#"
+        struct Pos { x: f32, y: f32 }
+        #[repr(packed)]
+        struct Header { size: u8, live: bool, pos: Pos, next: *Header }
+        #[jit(always)]
+        fn twice(h: *Header) -> f32 { h.pos.y + h.pos.y }
+        #[jit(always)]
+        fn store(h: *Header, y: f32) { h.pos.y = y; }
+        #[jit(always)]
+        fn whole(h: *Header) -> Pos { h.pos }
+        fn main() {
+            let page = std::mem::alloc_page(4096);
+            store(page, 1.5);
+            whole(page);
+            std::io::println("{}", twice(page));
+        }"#;
+    let registry = Arc::new(xur_std::registry());
+    let (program, diags) = Program::load(
+        Path::new("main.xur"),
+        Box::new(MemoryFileLoader::new([("main.xur", source)])),
+        Box::new(Arc::clone(&registry)),
+        Some(xur_std::PRELUDE),
+    )
+    .unwrap();
+    assert!(diags.is_empty(), "{diags:?}");
+    let output = Output::default();
+    let vm = Vm::new(program, registry, Box::new(output.clone()));
+    let ir: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let collected = Arc::clone(&ir);
+    vm.set_jit_ir_sink(Box::new(move |name, ir| {
+        collected
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), ir.to_owned()));
+    }));
+    vm.run_main().unwrap();
+    assert_eq!(*output.0.lock().unwrap(), b"3\n");
+    let ir = ir.lock().unwrap();
+    let accesses = |function: &str| -> Vec<String> {
+        let (_, ir) = ir.iter().find(|(name, _)| name == function).unwrap();
+        ir.lines()
+            .filter(|line| line.contains("volatile") && line.contains("+6"))
+            .map(|line| {
+                let op = line.split('=').next_back().unwrap().trim();
+                op.split_whitespace().next().unwrap().to_owned()
+            })
+            .collect()
+    };
+    assert_eq!(accesses("twice"), ["load.f32", "load.f32"]);
+    assert_eq!(accesses("store"), ["load.i32", "store.i32"]);
+    assert!(accesses("whole").is_empty());
+}

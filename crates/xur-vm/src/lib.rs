@@ -882,7 +882,7 @@ impl Shared {
     /// every member. `None` means the JIT is unavailable or `def` itself isn't
     /// compilable (cached so we don't retry); the caller interprets instead.
     #[cfg(feature = "jit")]
-    fn jit_compiled(&self, def: DefId) -> Option<Arc<xur_jit::CompiledFn>> {
+    fn jit_compiled(self: &Arc<Self>, def: DefId) -> Option<Arc<xur_jit::CompiledFn>> {
         if let Some(cached) = self
             .jit_code
             .read()
@@ -932,7 +932,10 @@ impl Shared {
     /// interpret it for good. Always settled here; with the `jit-background`
     /// feature it can be still in progress instead (see `jit_worker`).
     #[cfg(all(feature = "jit", not(feature = "jit-background")))]
-    fn jit_compiled_when_hot(&self, def: DefId) -> Option<Option<Arc<xur_jit::CompiledFn>>> {
+    fn jit_compiled_when_hot(
+        self: &Arc<Self>,
+        def: DefId,
+    ) -> Option<Option<Arc<xur_jit::CompiledFn>>> {
         Some(self.jit_compiled(def))
     }
 
@@ -981,7 +984,7 @@ impl Shared {
     }
 
     #[cfg(feature = "jit")]
-    fn compile_eager(&self) {
+    fn compile_eager(self: &Arc<Self>) {
         if self.jit_switches.is_off() {
             return;
         }
@@ -1001,7 +1004,7 @@ impl Shared {
 /// `#[jit(never)]` function is withheld (its calls stay on the trampoline); so
 /// is anything without Xur bytecode (native functions, missing defs).
 #[cfg(feature = "jit")]
-struct JitFns<'a>(&'a Shared);
+struct JitFns<'a>(&'a Arc<Shared>);
 
 #[cfg(feature = "jit")]
 impl xur_jit::FnSource for JitFns<'_> {
@@ -1056,6 +1059,29 @@ impl xur_jit::FnSource for JitFns<'_> {
             .iter()
             .position(|name| *name == field)?;
         self.0.field_type(adt, index)
+    }
+
+    fn field_place(&self, adt: u32, field: Symbol) -> Option<xur_jit::FieldPlace> {
+        let adt = DefId::from_u32(adt);
+        let index = self
+            .0
+            .field_names(adt)?
+            .iter()
+            .position(|name| *name == field)?;
+        // Laying a struct out reads its attributes and runs no script code,
+        // so it can be done while compiling. A struct that can't be laid out
+        // raises when the program gets there.
+        let layout = Interp::new(self.0).struct_memory(adt).ok()?;
+        Some(match layout.place(index)? {
+            xur_runtime::FieldPlace::Scalar { offset, size } => xur_jit::FieldPlace::Scalar {
+                offset: offset.try_into().ok()?,
+                size: size.try_into().ok()?,
+            },
+            xur_runtime::FieldPlace::Struct { offset, def } => xur_jit::FieldPlace::Struct {
+                offset: offset.try_into().ok()?,
+                def: def.as_u32(),
+            },
+        })
     }
 }
 

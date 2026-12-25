@@ -35,4 +35,23 @@ pub trait StructMemory: Send + Sync {
     /// the struct at `address`. Parts of the field that hold their new value
     /// already are not written. On an error nothing is.
     fn write_field(&self, address: u64, index: usize, value: &Value) -> RunResult<()>;
+
+    /// Where the field `index` is, if an address is one in this process and
+    /// reading or writing its bytes there is all that
+    /// [`read_field`](Self::read_field) and [`write_field`](Self::write_field)
+    /// do: compiled code then does it itself. `None`, the default, has it
+    /// call them.
+    fn place(&self, _index: usize) -> Option<FieldPlace> {
+        None
+    }
+}
+
+/// Where a field is, by its distance in bytes from the start of its struct.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldPlace {
+    /// A number or a bool of `size` bytes, in this machine's byte order. A
+    /// bool is true if its byte isn't zero.
+    Scalar { offset: usize, size: usize },
+    /// A struct.
+    Struct { offset: usize, def: DefId },
 }

@@ -105,6 +105,7 @@ pub(crate) fn symbols() -> Vec<(&'static str, *const u8)> {
         (Helper::IsList.name(), is_list as *const u8),
         (Helper::IsRecord.name(), is_record as *const u8),
         (Helper::RecordArity.name(), record_arity as *const u8),
+        (Helper::PointerTo.name(), pointer_to as *const u8),
         (Helper::RecordTry.name(), record_try as *const u8),
         (Helper::IsTryUnwrap.name(), is_try_unwrap as *const u8),
         (
